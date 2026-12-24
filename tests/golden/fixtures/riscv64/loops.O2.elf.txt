@@ -44,7 +44,7 @@ int sum_till_neg(const int *p, int n) {
         if (v3 < 0) {
             break;
         }
-        n -= 1U;
+        --n;
         v2 += v3;
         ++v1;
     }
@@ -64,7 +64,7 @@ int sum_until_zero(const int *p, int n) {
         if (v2 == 0) {
             break;
         }
-        n -= 1U;
+        --n;
         result += v2 & -(0 < v2);
         ++p;
     }

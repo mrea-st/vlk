@@ -84,7 +84,7 @@ int find_first(const int *p, int n, int v) {
         if (*v1 == v) {
             return v2;
         }
-        n -= 1U;
+        --n;
         ++v2;
         ++v1;
     }

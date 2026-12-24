@@ -142,7 +142,7 @@ int find_first(const int *p, int n, int v) {
     if (n <= 0) {
         return -1;
     }
-    for (int64_t i = 0; (uint32_t)n != i; i += 1ULL) {
+    for (int64_t i = 0; (uint32_t)n != i; i++) {
         if (p[i] == v) {
             return i;
         }

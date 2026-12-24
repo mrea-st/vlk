@@ -1,8 +1,8 @@
 //! What each instruction does, in IR.
 
 use super::instruction::{
-    Accumulate, Address, Alu, Amount, Barrier, Index, Instruction, Offset, Op, Operand, Reversal,
-    Shift,
+    Accumulate, Address, Alu, Amount, Barrier, Coprocessor, Index, Instruction, Offset, Op,
+    Operand, Reversal, Shift,
 };
 use super::{
     BinOp, CallKind, Cond, Expr, Flags, FxHashSet, Isa, Lifter, Stmt, StmtKind, Write, divide,
@@ -735,6 +735,31 @@ impl Lifter<'_> {
             Op::Float(operation) => operation.execute(self, place.pc, place.thumb),
             Op::Simd(operation) => operation.execute(self, place.pc, place.thumb),
             Op::Media(operation) => operation.execute(self),
+            Op::Coprocessor {
+                number: 15,
+                second: false,
+                operation:
+                    Coprocessor::Transfer {
+                        load: true,
+                        opc1: 0,
+                        t,
+                        n: 13,
+                        m: 0,
+                        opc2: number @ (2 | 3),
+                    },
+            } if t != 15 => {
+                let output = RegRef {
+                    index: vlk_ir::ir::temporaries::ARM32_HELD,
+                    width: 64,
+                };
+                self.out.preserve(Write::Register(output.index, None));
+                self.out.stmts.push(Stmt::machine(
+                    MachineInstruction::ArmThreadRegister { number },
+                    Vec::new(),
+                    vec![output],
+                ));
+                self.assign(t, Expr::reg(output.index, 32));
+            }
             Op::TransferMultiple { .. }
             | Op::Synchronize { .. }
             | Op::Swap { .. }

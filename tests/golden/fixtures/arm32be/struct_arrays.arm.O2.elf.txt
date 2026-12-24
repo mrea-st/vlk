@@ -44,7 +44,7 @@ int32_t item_last_key(struct item *items, int n) {
         if (v4 >= 1) {
             v2 = v1[-1].f_8;
         }
-        n -= 1U;
+        --n;
         v1 = v3;
     }
     return v2;

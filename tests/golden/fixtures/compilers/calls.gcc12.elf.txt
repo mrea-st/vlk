@@ -71,7 +71,7 @@ int factorial(int n) {
     }
     while (n != 1) {
         uint32_t v2 = n;
-        n -= 1U;
+        --n;
         v1 *= v2;
     }
     return v1;

@@ -1236,6 +1236,12 @@ pub enum MachineInstruction {
         register: u8,
         write: bool,
     },
+    /// A thread register of 32-bit ARM read into the output, by the number that ends its
+    /// name in the system coprocessor (`c13, c0`): 2 is the one programs may write, where
+    /// Windows keeps its thread block, and 3 the thread pointer of other systems.
+    ArmThreadRegister {
+        number: u8,
+    },
     PowerPcFloatStatus(FloatStatus),
     /// The x87 status or control word read into the output. The status word's
     /// condition bits are not the IR's, which holds them apart.
@@ -1414,6 +1420,7 @@ impl MachineInstruction {
             | Self::MipsFloatControl { .. }
             | Self::ArmFloatStatus { .. }
             | Self::ArmFloatSystem { .. }
+            | Self::ArmThreadRegister { .. }
             | Self::PowerPcFloatStatus(_)
             | Self::X87Word { .. }
             | Self::ArmBarrier { .. }
@@ -1461,6 +1468,7 @@ impl MachineInstruction {
             | Self::MipsFloatControl { .. }
             | Self::ArmFloatStatus { .. }
             | Self::ArmFloatSystem { .. }
+            | Self::ArmThreadRegister { .. }
             | Self::PowerPcFloatStatus(_)
             | Self::X87Word { .. }
             | Self::ArmCacheZero

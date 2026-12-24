@@ -42,7 +42,7 @@ int array_sum(const int *a, int n) {
         while (v5 != v3) {
             uint32_t v7 = *(uint32_t *)(v4 + 0x10);
             v4 += 16;
-            v3 -= 4U;
+            v3 -= 4;
             struct S1 *v8 = (struct S1 *)(v4 + 4);
             v10 = v10 + v7 + v8->f_0 + v8->f_4 + v8->f_8;
         }

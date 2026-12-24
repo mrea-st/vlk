@@ -249,7 +249,7 @@ int sum_varargs(int count, ...) {
         v26 = v3;
     } else {
         uint32_t v25 = -v7;
-        for (i = 0; v25 != i; i -= 1U) {
+        for (i = 0; v25 != i; i--) {
             uintptr_t v10 = (uint32_t)v6;
             v6 += 4U;
             local_0 = (uint32_t *)(uintptr_t)v6;

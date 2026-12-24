@@ -495,6 +495,17 @@ fn places_whose_value_the_file_does_not_tell_are_reported() {
 }
 
 #[test]
+fn the_descriptors_of_a_linked_file_are_those_its_loader_fills() {
+    let types = [elf::R_X86_64_TLSDESC.0, elf::R_X86_64_GLOB_DAT.0];
+    let bytes = shared_object(62, 8, object::Endianness::Little, &types, true);
+    let image = loaded(&bytes, "descriptors");
+    assert_eq!(
+        image.thread_descriptors,
+        std::collections::BTreeSet::from([0x10200])
+    );
+}
+
+#[test]
 fn aarch64_fields_take_the_distance_or_the_part_of_the_value_they_name() {
     // b.eq, tbz w0, #0, ldr x0 (literal) and adr x0, each to 0x10 before them.
     assert_eq!(

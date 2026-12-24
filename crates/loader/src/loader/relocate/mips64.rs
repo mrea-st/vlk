@@ -8,7 +8,9 @@ use object::elf::{
 use object::read::File as ObjFile;
 use object::{Object, ObjectSection, RelocationFlags, RelocationTarget};
 
-use super::{Bases, MipsTable, end_of_sections, read_u32, symbol_address, write_u32, write_u64};
+use super::{
+    Bases, MipsTable, end_of_sections, read_u32, symbol_address, thread, write_u32, write_u64,
+};
 
 /// A 32-bit distance from the place, a GNU extension.
 const R_MIPS_PC32: RelocationType = RelocationType(248);
@@ -129,6 +131,27 @@ pub(super) fn apply(
                 }
                 [R_MIPS_GPREL16, R_MIPS_NONE, R_MIPS_NONE] if placed.is_some() => {
                     write_field(bytes, place, value.wrapping_sub(global_pointer));
+                }
+                [r_type, R_MIPS_NONE, R_MIPS_NONE]
+                    if let Some(thread) = thread::mips(r_type, index) =>
+                {
+                    let field = match thread {
+                        thread::Mips::Entry(entry) => entries
+                            .thread(file, bases, entry)
+                            .wrapping_sub(global_pointer),
+                        thread::Mips::Distance { taken, low } => {
+                            let Some(distance) = thread::distance(file, bases, index, taken) else {
+                                continue;
+                            };
+                            let distance = distance.wrapping_add_signed(relocation.addend());
+                            if low {
+                                distance
+                            } else {
+                                distance.wrapping_add(0x8000) >> 16
+                            }
+                        }
+                    };
+                    write_field(bytes, place, field);
                 }
                 [R_MIPS_GPREL32, R_MIPS_64, R_MIPS_NONE] if placed.is_some() => {
                     let field = value.wrapping_sub(global_pointer);

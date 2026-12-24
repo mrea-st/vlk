@@ -194,6 +194,10 @@ pub(super) fn render(
                 )
             }
         }
+        MachineInstruction::ArmThreadRegister { number } => format!(
+            "__asm__ volatile (\"mrc p15, 0, %0, c13, c0, {number}\" : \"=r\"({}));",
+            output(0)
+        ),
         MachineInstruction::PowerPcFloatStatus(status) => match status {
             FloatStatus::Read => {
                 format!("__asm__ volatile (\"mffs %0\" : \"=d\"({}));", output(0))

@@ -44,7 +44,7 @@ int32_t sum_till_neg(uint32_t *a0, int64_t a1) {
         if (v3 < 0) {
             break;
         }
-        a1 -= 1ULL;
+        --a1;
         v2 += v3;
         ++v1;
     }
@@ -64,7 +64,7 @@ int32_t sum_until_zero(uint32_t *a0, int64_t a1) {
         if (v2 == 0) {
             break;
         }
-        a1 -= 1ULL;
+        --a1;
         result += v2 & -(0 < v2);
         ++a0;
     }

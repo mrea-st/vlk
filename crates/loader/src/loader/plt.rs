@@ -10,7 +10,7 @@ use object::read::{
 use object::{RelocationTarget, SymbolIndex};
 
 use super::discover::{Decode, Transfer, sweep};
-use super::relocate::{indirect, placed_at_load};
+use super::relocate::{indirect, placed_at_load, thread};
 
 /// Whether a section holds linkage stubs, whose code no prologue scan
 /// should split.
@@ -52,6 +52,10 @@ fn named_slots(file: &ObjFile, outside: bool) -> Option<FxHashMap<u64, String>> 
         let RelocationTarget::Symbol(index) = relocation.target() else {
             return None;
         };
+        // The function a descriptor holds is not the variable it is of.
+        if thread::fills_descriptor(file.architecture(), &relocation) {
+            return None;
+        }
         let symbol = symbols.symbol_by_index(index).ok()?;
         let name = symbol.name().ok()?;
         (!name.is_empty() && (placed_at_load(file, &symbol) || !outside))

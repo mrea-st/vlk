@@ -227,7 +227,7 @@ int skip_negatives(const int *p, int n) {
         while (v5 != v3) {
             int32_t v7 = *(uint32_t *)(v4 + 0x10);
             v4 += 16;
-            v3 -= 4U;
+            v3 -= 4;
             struct S1 *v8 = (struct S1 *)(v4 + 4);
             int32_t v10 = v8->f_0;
             int32_t v11 = v8->f_4;

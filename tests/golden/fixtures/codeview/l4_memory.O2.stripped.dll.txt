@@ -50,7 +50,7 @@ int32_t array_sum(uint32_t *a0, int32_t a1) {
         int64_t v4 = (uint64_t)((a1 & 0xffffffff) >> 3) << 5;
         struct vlk_vector vector = { .low.u64 = 0, .high.u64 = 0 };
         struct vlk_vector vector_2 = { .low.u64 = 0, .high.u64 = 0 };
-        for (int64_t v7 = 0; v4 != v7; v7 += 32ULL) {
+        for (int64_t v7 = 0; v4 != v7; v7 += 32) {
             vector_2.low.u64 = vlk_add_lanes32(vector_2.low.u64, *(uint64_t *)(a0 + v7 / 4));
             vector_2.high.u64 = vlk_add_lanes32(vector_2.high.u64, *(uint64_t *)(a0 + (int64_t)((uint64_t)(v7 / 4) + 0x2)));
             vector.low.u64 = vlk_add_lanes32(vector.low.u64, *(uint64_t *)(a0 + (int64_t)((uint64_t)(v7 / 4) + 0x4)));

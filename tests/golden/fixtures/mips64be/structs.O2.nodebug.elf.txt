@@ -34,7 +34,7 @@ int64_t record_total(struct S2 *a0, int64_t a1) {
     while (v7 != ((int64_t)(int32_t)a1 - 1 & 0x1fffffffffffffff) + 1) {
         int16_t v5 = a0[v7].f_10;
         uint64_t v6 = a0[v7].f_8;
-        v7 += 1ULL;
+        ++v7;
         v4 += v6 * v5;
     }
     return v4;

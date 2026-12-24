@@ -71,7 +71,7 @@ int sum_until_zero(const int *p, int n) {
         int32_t v3 = *(uint32_t *)v1;
         v1 += 4;
         if (v3 == 0) break;
-        n -= 1U;
+        --n;
         v2 += v3 & (v3 >> 31 ^ 0xffffffff);
         if (n == 0) {
             return v2;

@@ -27,7 +27,9 @@ pub(super) fn elf_type(
         RelocationFlags::MachO { r_type, .. } => match architecture {
             object::Architecture::Aarch64 => macho_aarch64_type(r_type, instruction),
             object::Architecture::X86_64 => match r_type {
-                object::macho::X86_64_RELOC_GOT_LOAD => Some(object::elf::R_X86_64_REX_GOTPCRELX),
+                object::macho::X86_64_RELOC_GOT_LOAD | object::macho::X86_64_RELOC_TLV => {
+                    Some(object::elf::R_X86_64_REX_GOTPCRELX)
+                }
                 object::macho::X86_64_RELOC_GOT => Some(object::elf::R_X86_64_GOTPCREL),
                 _ => None,
             },
@@ -78,8 +80,13 @@ fn macho_aarch64_type(
     Some(match r_type {
         macho::ARM64_RELOC_BRANCH26 => elf::R_AARCH64_CALL26,
         macho::ARM64_RELOC_PAGE21 => elf::R_AARCH64_ADR_PREL_PG_HI21,
-        macho::ARM64_RELOC_GOT_LOAD_PAGE21 => elf::R_AARCH64_ADR_GOT_PAGE,
-        macho::ARM64_RELOC_GOT_LOAD_PAGEOFF12 => elf::R_AARCH64_LD64_GOT_LO12_NC,
+        // The descriptor of a thread-local variable is data like any other.
+        macho::ARM64_RELOC_GOT_LOAD_PAGE21 | macho::ARM64_RELOC_TLVP_LOAD_PAGE21 => {
+            elf::R_AARCH64_ADR_GOT_PAGE
+        }
+        macho::ARM64_RELOC_GOT_LOAD_PAGEOFF12 | macho::ARM64_RELOC_TLVP_LOAD_PAGEOFF12 => {
+            elf::R_AARCH64_LD64_GOT_LO12_NC
+        }
         macho::ARM64_RELOC_PAGEOFF12 => page_offset_type(instruction()?)?,
         _ => return None,
     })
@@ -158,6 +165,7 @@ fn instruction_addend(word: u32, r_type: object::elf::RelocationType) -> i64 {
         elf::R_AARCH64_ADD_ABS_LO12_NC | elf::R_AARCH64_LDST8_ABS_LO12_NC => {
             i64::from(word >> 10 & 0xfff)
         }
+        elf::R_AARCH64_TLSLE_ADD_TPREL_HI12 => i64::from(word >> 10 & 0xfff) << 12,
         elf::R_AARCH64_LDST16_ABS_LO12_NC => i64::from(word >> 10 & 0xfff) << 1,
         elf::R_AARCH64_LDST32_ABS_LO12_NC => i64::from(word >> 10 & 0xfff) << 2,
         elf::R_AARCH64_LDST64_ABS_LO12_NC => i64::from(word >> 10 & 0xfff) << 3,
@@ -343,7 +351,10 @@ fn asks_nothing(architecture: object::Architecture, relocation: &object::Relocat
                     Architecture::Arm => r_type == elf::R_ARM_V4BX,
                     Architecture::Riscv32 | Architecture::Riscv64 => matches!(
                         r_type,
-                        elf::R_RISCV_RELAX | elf::R_RISCV_ALIGN | elf::R_RISCV_TPREL_ADD
+                        elf::R_RISCV_RELAX
+                            | elf::R_RISCV_ALIGN
+                            | elf::R_RISCV_TPREL_ADD
+                            | elf::R_RISCV_TLSDESC_CALL
                     ),
                     Architecture::PowerPc => {
                         matches!(r_type, elf::R_PPC_TLS | elf::R_PPC_TLSGD | elf::R_PPC_TLSLD)
@@ -559,6 +570,8 @@ pub(super) fn x86_branch_address(
     // A conditional jump has two bytes of opcode.
     let before = match bytes.get(..field)? {
         [.., 0x0f, 0x80..=0x8f] => 2,
+        // The padded call of the general dynamic model, after the address of the entry.
+        [.., 0x8d, 0x3d, _, _, _, _, 0x66, 0x66, 0x48, 0xe8] => 4,
         [.., 0xe8 | 0xe9] => 1,
         _ => return None,
     };
@@ -572,6 +585,7 @@ pub struct Bases {
     /// The common symbols, by where each starts, and the bytes they take together.
     commons: FxHashMap<SymbolIndex, u64>,
     common: Range<u64>,
+    thread: thread::Block,
 }
 
 impl Bases {
@@ -588,6 +602,7 @@ impl Bases {
 pub(super) fn layout(file: &ObjFile) -> Bases {
     let mut bases = Bases {
         sections: section_bases(file),
+        thread: thread::layout(file),
         ..Bases::default()
     };
     place_commons(file, &mut bases);
@@ -781,6 +796,7 @@ fn linker_defined(name: &str) -> bool {
             | ".TOC."
             | "_GLOBAL_OFFSET_TABLE_"
             | "__global_pointer$"
+            | thread::BLOCK_START
     )
 }
 
@@ -807,6 +823,7 @@ pub(super) fn externals(
                 || symbol
                     .name()
                     .is_ok_and(|name| name.is_empty() || linker_defined(name))
+                || thread::concerns(file.architecture(), &relocation)
                 || branch(&section, offset, &relocation)
             {
                 continue;
@@ -959,6 +976,19 @@ pub(super) fn apply(
                 }
             };
             let applied = 'applied: {
+                let place = usize::try_from(file_offset.saturating_add(offset)).ok();
+                let instruction = || read_u32(bytes, place?);
+                if let Some(model) = thread::model(file.architecture(), &relocation, instruction)
+                    && let Some(place) = place
+                {
+                    let tables = (bases, got, toc);
+                    let address =
+                        model.apply(file, tables, bytes.to_mut(), (place, pc), &relocation);
+                    if let Some(address) = address.flatten() {
+                        put(address);
+                    }
+                    break 'applied address.is_some();
+                }
                 if got::reaches_through(file.architecture(), &relocation)
                     && let Ok(place) = usize::try_from(file_offset.saturating_add(offset))
                 {
@@ -1242,6 +1272,7 @@ pub(super) struct MipsTable {
     /// The direct calls and jumps to symbols the object does not define:
     /// where each is, and the entry that stands for its symbol.
     pub outside_calls: Vec<(u64, u64)>,
+    pub open: got::Open,
 }
 
 /// The entries of a table being built, each found again by what it holds.
@@ -1251,7 +1282,9 @@ struct Entries {
     held: Vec<u64>,
     values: FxHashMap<u64, u64>,
     symbols: FxHashMap<object::SymbolIndex, u64>,
+    threads: FxHashMap<got::Entry, u64>,
     imports: Vec<(u64, String)>,
+    open: got::Open,
 }
 
 impl Entries {
@@ -1262,7 +1295,9 @@ impl Entries {
             held: Vec::new(),
             values: FxHashMap::default(),
             symbols: FxHashMap::default(),
+            threads: FxHashMap::default(),
             imports: Vec::new(),
+            open: got::Open::default(),
         }
     }
 
@@ -1295,24 +1330,48 @@ impl Entries {
         })
     }
 
+    /// That of the entry for a thread-local variable.
+    fn thread(&mut self, file: &ObjFile, bases: &Bases, entry: got::Entry) -> u64 {
+        let next = self.next();
+        *self.threads.entry(entry).or_insert_with(|| {
+            let words = thread::words(file, bases, entry);
+            self.open.note(file, entry, next, &words, self.width);
+            self.held
+                .extend(words.into_iter().map(|word| word.unwrap_or(0)));
+            next
+        })
+    }
+
     fn finish(self, big: bool, global_pointer: u64, outside_calls: Vec<(u64, u64)>) -> MipsTable {
         let width = self.width as usize;
-        let bytes = self.held.iter().flat_map(|value| {
-            let (big_end, little_end) = (value.to_be_bytes(), value.to_le_bytes());
-            let bytes = if big {
-                &big_end[8 - width..]
-            } else {
-                &little_end[..width]
-            };
-            bytes.to_vec()
-        });
+        let mut bytes = Vec::new();
+        for value in self.held {
+            push_word(&mut bytes, value, width, big);
+        }
         MipsTable {
             address: self.address,
-            bytes: bytes.collect(),
+            bytes,
             global_pointer,
             imports: self.imports,
             outside_calls,
+            open: self.open,
         }
+    }
+}
+
+/// Whether a relocation is of the low half of a distance, or of the high one, and what it
+/// is of a thread-local variable where it is not from the instruction.
+fn mips_distance(
+    r_type: object::elf::RelocationType,
+    index: SymbolIndex,
+) -> Option<(bool, Option<thread::Taken>)> {
+    match r_type {
+        R_MIPS_PCHI16 => Some((false, None)),
+        R_MIPS_PCLO16 => Some((true, None)),
+        _ => match thread::mips(r_type, index)? {
+            thread::Mips::Distance { taken, low } => Some((low, Some(taken))),
+            thread::Mips::Entry(_) => None,
+        },
     }
 }
 
@@ -1361,8 +1420,9 @@ pub(super) fn apply_mips(
         // is, its address, whether it is an entry of the table, and what
         // it refers to.
         let mut waiting: Vec<(usize, u64, bool, Option<u64>, bool)> = Vec::new();
-        // The same for the high halves of distances from the instruction.
-        let mut pc_waiting: Vec<(usize, u64, u64)> = Vec::new();
+        // The same for the high halves of distances, each with whether it is from the
+        // instruction or what it is of a thread-local variable.
+        let mut distances: Vec<(usize, u64, Option<thread::Taken>, u64)> = Vec::new();
         for (offset, relocation) in section.relocations() {
             let RelocationFlags::Elf { r_type } = relocation.flags() else {
                 continue;
@@ -1381,8 +1441,11 @@ pub(super) fn apply_mips(
             };
             let pc = base.wrapping_add(offset);
             let displaced = symbol.name() == Ok("_gp_disp");
-            let defined =
-                (!placed_at_load(file, &symbol)).then(|| symbol_address(file, &symbol, bases));
+            let defined = if symbol.name() == Ok("__gnu_local_gp") {
+                Some(global_pointer)
+            } else {
+                (!placed_at_load(file, &symbol)).then(|| symbol_address(file, &symbol, bases))
+            };
             // What the instruction holds the address of itself, rather than
             // through the table, may be another module's.
             let placed = defined.or_else(|| externals.places.get(&index).copied());
@@ -1442,23 +1505,36 @@ pub(super) fn apply_mips(
                     let entry = displacement(entries.symbol(&symbol, defined));
                     write(bytes.to_mut(), place, with_low(word, entry));
                 }
-                R_MIPS_PCHI16 if let Some(target) = placed => {
-                    pc_waiting.push((place, pc, target));
-                    continue;
+                _ if let Some(thread::Mips::Entry(entry)) = thread::mips(r_type, index) => {
+                    let entry = displacement(entries.thread(file, bases, entry));
+                    write(bytes.to_mut(), place, with_low(word, entry));
                 }
-                R_MIPS_PCLO16 if let Some(target) = placed => {
+                _ if let Some((low, taken)) = mips_distance(r_type, index) => {
+                    let distance = match taken {
+                        None => placed.map(|target| target.wrapping_sub(pc)),
+                        Some(taken) => thread::distance(file, bases, index, taken),
+                    };
+                    let Some(distance) = distance else {
+                        continue;
+                    };
+                    if !low {
+                        distances.push((place, pc, taken, distance));
+                        continue;
+                    }
                     let low = i64::from(word as u16 as i16);
-                    for (place, high_pc, target) in pc_waiting.drain(..) {
+                    for (place, high_pc, _, distance) in
+                        distances.extract_if(.., |(_, _, waits, _)| *waits == taken)
+                    {
                         let Some(high) = read(bytes, place) else {
                             continue;
                         };
                         let addend = (i64::from(high & 0xffff) << 16).wrapping_add(low);
-                        let distance = target.wrapping_add_signed(addend).wrapping_sub(high_pc);
+                        let distance = distance.wrapping_add_signed(addend);
                         let field = (distance.wrapping_add(0x8000) >> 16) as u32;
                         write(bytes.to_mut(), place, with_low(high, field));
                         unresolved.remove(&high_pc);
                     }
-                    let distance = target.wrapping_add_signed(low).wrapping_sub(pc);
+                    let distance = distance.wrapping_add_signed(low);
                     write(bytes.to_mut(), place, with_low(word, distance as u32));
                 }
                 _ if let Some(form @ (bits, scale)) = pc_relative(r_type) => {
@@ -1801,6 +1877,10 @@ fn patch_aarch64(
         }
         elf::R_AARCH64_ADR_PREL_LO21 => page(relative as u32),
         elf::R_AARCH64_ADD_ABS_LO12_NC | elf::R_AARCH64_LDST8_ABS_LO12_NC => offset(0),
+        // Of a distance, which has no page to go with it.
+        elf::R_AARCH64_TLSLE_ADD_TPREL_HI12 => {
+            instruction & !(0xfff << 10) | ((value >> 12) as u32 & 0xfff) << 10
+        }
         elf::R_AARCH64_LDST16_ABS_LO12_NC => offset(1),
         elf::R_AARCH64_LDST32_ABS_LO12_NC => offset(2),
         elf::R_AARCH64_LDST64_ABS_LO12_NC => offset(3),
@@ -1892,14 +1972,17 @@ fn patch_riscv(
             }
         }
         elf::R_RISCV_PCREL_HI20 => word(bytes, &|instruction| riscv_upper(instruction, relative)),
-        elf::R_RISCV_PCREL_LO12_I | elf::R_RISCV_PCREL_LO12_S => {
+        elf::R_RISCV_PCREL_LO12_I
+        | elf::R_RISCV_PCREL_LO12_S
+        | elf::R_RISCV_TLSDESC_LOAD_LO12
+        | elf::R_RISCV_TLSDESC_ADD_LO12 => {
             // `value` is the address of the instruction with the high part.
             let target = high_parts.get(&value)?;
             let low = target.wrapping_sub(value);
-            if r_type == elf::R_RISCV_PCREL_LO12_I {
-                word(bytes, &|instruction| immediate(instruction, low));
-            } else {
+            if r_type == elf::R_RISCV_PCREL_LO12_S {
                 word(bytes, &|instruction| store(instruction, low));
+            } else {
+                word(bytes, &|instruction| immediate(instruction, low));
             }
         }
         elf::R_RISCV_HI20 => word(bytes, &|instruction| riscv_upper(instruction, value)),
@@ -2287,6 +2370,12 @@ fn riscv_upper(instruction: u32, value: u64) -> u32 {
     instruction & 0xfff | value.wrapping_add(0x800) as u32 & 0xffff_f000
 }
 
+fn push_word(bytes: &mut Vec<u8>, value: u64, width: usize, big: bool) {
+    let place = bytes.len();
+    bytes.resize(place + width, 0);
+    write_field(bytes, place, width, big, value);
+}
+
 /// The little-endian word at `place`.
 fn read_u32(bytes: &[u8], place: usize) -> Option<u32> {
     field(bytes, place, 4, true).map(|word| word as u32)
@@ -2313,6 +2402,7 @@ fn write_u64(bytes: &mut [u8], place: usize, value: u64) {
 pub(super) mod got;
 mod macho32;
 mod mips64;
+pub(super) mod thread;
 
 #[cfg(test)]
 mod tests;

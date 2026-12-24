@@ -25,47 +25,47 @@ int d7(int x) {
         }
         break;
     case 1:
-        for (int32_t i = 0; 1 >= i; i += 1U) {
+        for (int32_t i = 0; 1 >= i; i++) {
             g += (uint32_t)i;
         }
         break;
     case 2:
-        for (int32_t i_2 = 0; 2 >= i_2; i_2 += 1U) {
+        for (int32_t i_2 = 0; 2 >= i_2; i_2++) {
             g += (uint32_t)i_2;
         }
         break;
     case 3:
-        for (int32_t i_3 = 0; 3 >= i_3; i_3 += 1U) {
+        for (int32_t i_3 = 0; 3 >= i_3; i_3++) {
             g += (uint32_t)i_3;
         }
         break;
     case 4:
-        for (int32_t i_4 = 0; 4 >= i_4; i_4 += 1U) {
+        for (int32_t i_4 = 0; 4 >= i_4; i_4++) {
             g += (uint32_t)i_4;
         }
         break;
     case 5:
-        for (int32_t i_5 = 0; 5 >= i_5; i_5 += 1U) {
+        for (int32_t i_5 = 0; 5 >= i_5; i_5++) {
             g += (uint32_t)i_5;
         }
         break;
     case 6:
-        for (int32_t i_6 = 0; 6 >= i_6; i_6 += 1U) {
+        for (int32_t i_6 = 0; 6 >= i_6; i_6++) {
             g += (uint32_t)i_6;
         }
         break;
     case 7:
-        for (int32_t i_7 = 0; 7 >= i_7; i_7 += 1U) {
+        for (int32_t i_7 = 0; 7 >= i_7; i_7++) {
             g += (uint32_t)i_7;
         }
         break;
     case 8:
-        for (int32_t i_8 = 0; 8 >= i_8; i_8 += 1U) {
+        for (int32_t i_8 = 0; 8 >= i_8; i_8++) {
             g += (uint32_t)i_8;
         }
         break;
     case 9:
-        for (int32_t i_9 = 0; 9 >= i_9; i_9 += 1U) {
+        for (int32_t i_9 = 0; 9 >= i_9; i_9++) {
             g += (uint32_t)i_9;
         }
         break;

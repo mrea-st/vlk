@@ -15,8 +15,8 @@
 /* vlk pseudo-C: matrix_trace @ 0x20230 */
 int matrix_trace(const int *m, int n) {
     uint32_t result = 0;
-    for (int32_t i = 0; i < n; i += 1U) {
-        for (int32_t j = 0; j < n; j += 1U) {
+    for (int32_t i = 0; i < n; i++) {
+        for (int32_t j = 0; j < n; j++) {
             if (i == j) {
                 result += m[(int32_t)((uint32_t)i * n + j)];
             }
@@ -109,7 +109,7 @@ int short_circuit(const int *p, int n) {
 /* vlk pseudo-C: skip_negatives @ 0x20698 */
 int skip_negatives(const int *p, int n) {
     uint32_t result = 0;
-    for (int32_t i = 0; i < n; i += 1U) {
+    for (int32_t i = 0; i < n; i++) {
         if (p[i] >= 0) {
             result += p[i];
         }
@@ -126,14 +126,14 @@ int find_pair(const int *p, int n, int target) {
         int32_t v4 = (uint32_t)v3 + 1;
         for (;;) {
             if (v4 >= n) {
-                v3 += 1U;
+                ++v3;
                 break;
             }
             if ((uint32_t)p[v3] + p[v4] == target) {
                 int32_t v5 = (uint32_t)v3 * n + v4;
                 return v5;
             }
-            v4 += 1U;
+            ++v4;
         }
     }
     return -1;

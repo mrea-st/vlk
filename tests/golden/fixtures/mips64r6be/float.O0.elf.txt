@@ -24,7 +24,7 @@ static inline int32_t vlk_int32_from_double_sat(double x) {
 /* vlk pseudo-C: average @ 0x20210 */
 double average(const double *values, int n) {
     double v2 = 0.0;
-    for (int32_t i = 0; i < n; i += 1U) {
+    for (int32_t i = 0; i < n; i++) {
         v2 = v2 + values[i];
     }
     if (n <= 0) {

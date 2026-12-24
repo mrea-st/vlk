@@ -1222,7 +1222,9 @@ fn named(image: &Image, name: &str, imported: bool) -> Summary {
             .filter(|prototype| in_float_register(&&prototype.ret))
             .and_then(|prototype| prototype.ret.precision())
             .map_or(0, |precision| precision.bits() / 8),
-        clobbers: None,
+        // The run-time ABI has it leave the other registers of arguments alone.
+        clobbers: (image.isa == vlk_base::target::Isa::Arm32 && name == "__aeabi_read_tp")
+            .then(|| [0, 12, 14].into_iter().collect()),
         returned: prototype.map_or(Returned::Unknown, |prototype| of_type(&prototype.ret)),
         writes_only_frame: false,
     }

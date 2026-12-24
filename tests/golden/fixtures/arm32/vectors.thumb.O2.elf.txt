@@ -2049,7 +2049,7 @@ void swap_bytes(unsigned int *out, const unsigned int *a, int n) {
     while (n != 0) {
         uint32_t v1 = *a;
         ++a;
-        n -= 1U;
+        --n;
         *out = v1 << 24 | (v1 >> 8 & 0xff) << 16 | (v1 >> 16 & 0xff) << 8 | v1 >> 24;
         ++out;
     }

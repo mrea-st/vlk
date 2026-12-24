@@ -84,7 +84,7 @@ int32_t find_first(uint32_t *a0, int64_t a1, int64_t a2) {
         if ((int32_t)*v1 == a2) {
             return v2;
         }
-        a1 -= 1ULL;
+        --a1;
         ++v2;
         ++v1;
     }

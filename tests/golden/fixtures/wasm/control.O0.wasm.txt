@@ -52,10 +52,10 @@ int32_t fallthrough(int32_t a0) {
     switch (a0) {
     case 0:
         v1 = 1;
-        v1 += 2U;
+        v1 += 2;
         break;
     case 1:
-        v1 += 2U;
+        v1 += 2;
         return (uint32_t)v1 + 4;
     case 2:
         break;

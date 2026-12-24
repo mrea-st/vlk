@@ -381,6 +381,10 @@ pub fn i386_import(image: &Image, name: &str) -> Option<(vlk_types::types::Conve
     if image.isa != Isa::I386 {
         return None;
     }
+    // The variant for code that passes its argument in a register.
+    if image.format == Format::Elf && name == "___tls_get_addr" {
+        return Some((vlk_types::types::Convention::Regparm, 0));
+    }
     let Some(qualified) = qualified_name(name, image) else {
         return None;
     };

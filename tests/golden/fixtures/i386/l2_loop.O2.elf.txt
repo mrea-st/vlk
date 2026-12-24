@@ -138,7 +138,7 @@ int find_first(const int *p, int n, int v) {
     }
     int32_t v3 = v;
     uintptr_t v4 = (uintptr_t)p;
-    for (int32_t i = 0; v1 != i; i += 1U) {
+    for (int32_t i = 0; v1 != i; i++) {
         if (*(uint32_t *)(v4 + (int64_t)i * 0x4) == v3) {
             return i;
         }

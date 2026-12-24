@@ -21,7 +21,7 @@ int sum3(int a, int b, int c) {
 /* vlk pseudo-C: helper @ 0x10010210 */
 int helper(int x) {
     int32_t result = 0;
-    for (int32_t i = 0; i < x; i += 1U) {
+    for (int32_t i = 0; i < x; i++) {
         result += (uint32_t)i * i;
     }
     return result;
@@ -39,7 +39,7 @@ int pair_sum(struct pair *p) {
 /* vlk pseudo-C: sum_arr @ 0x100102a0 */
 int sum_arr(const int *p, int n) {
     int32_t result = 0;
-    for (int32_t i = 0; i < n; i += 1U) {
+    for (int32_t i = 0; i < n; i++) {
         result += (uint32_t)p[i];
     }
     return result;

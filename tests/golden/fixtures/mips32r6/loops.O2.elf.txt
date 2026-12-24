@@ -67,7 +67,7 @@ int sum_until_zero(const int *p, int n) {
             break;
         }
         result += (uint32_t)(v2 >= 1 ? v2 : 0);
-        n -= 1U;
+        --n;
         ++p;
     }
     return result;

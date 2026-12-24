@@ -94,7 +94,7 @@ int matrix_trace(const int *m, int n) {
                 --j_2;
             } while (v5 != j_2);
         }
-        v7 += 1ULL;
+        ++v7;
         --v6;
     }
     return v8;

@@ -37,7 +37,7 @@ int32_t record_total(struct record *items, int n) {
     while (v7 != ((uint32_t)n - 1 & 0x3fffffff) + 1) {
         uint32_t v5 = items[v7].value;
         int16_t v6 = items[v7].count;
-        v7 += 1U;
+        ++v7;
         v2 += v5 * v6;
     }
     return v2;

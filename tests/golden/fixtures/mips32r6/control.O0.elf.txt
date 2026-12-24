@@ -45,10 +45,10 @@ int fallthrough(int x) {
     switch ((uint32_t)x) {
     case 0:
         v3 = 1;
-        v3 += 2U;
+        v3 += 2;
         break;
     case 1:
-        v3 += 2U;
+        v3 += 2;
         return (uint32_t)v3 + 4;
     case 2:
         break;

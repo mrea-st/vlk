@@ -50,7 +50,7 @@ int32_t sum_till_neg(const int32_t *p, int32_t n) {
 /* vlk pseudo-C: sum_until_zero @ 0x120 */
 int32_t sum_until_zero(const int32_t *p, int32_t n) {
     int32_t result = 0;
-    for (int32_t i = 0; i < n && p[i] != 0; i += 1U) {
+    for (int32_t i = 0; i < n && p[i] != 0; i++) {
         if ((p[i] & 0x80000000) == 0) {
             result += (uint32_t)p[i];
         }

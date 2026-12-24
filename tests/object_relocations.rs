@@ -223,30 +223,23 @@ fn a_branch_of_an_unknown_type_goes_to_no_function() {
     }
 }
 
+/// The distance from the thread pointer of a variable that another module defines is one the
+/// linker cannot tell either.
 #[test]
 fn an_instruction_without_its_address_is_named() {
     let source = "extern __thread int own; int thread(void) { return own; }";
     for target in [
-        "x86_64-apple-macosx10.13",
-        "arm64-apple-ios12",
         "x86_64-linux-gnu",
         "aarch64-linux-gnu",
         "x86_64-pc-windows-msvc",
     ] {
         let target = format!("--target={target}");
-        let flags = [target.as_str(), "-O1", "-Wno-incompatible-sysroot"];
+        let flags = [target.as_str(), "-O1", "-fno-pic", "-ftls-model=local-exec"];
         let Some(mut binary) = common::compiler::object("unresolved-address", &flags, source)
         else {
             continue;
         };
-        let code = printed(
-            &mut binary,
-            if target.contains("apple") {
-                "_thread"
-            } else {
-                "thread"
-            },
-        );
+        let code = printed(&mut binary, "thread");
         assert!(
             code.contains("relocation not applied at")
                 && code
@@ -254,6 +247,224 @@ fn an_instruction_without_its_address_is_named() {
                     .is_some_and(|(_, body)| body.contains("unresolved_own")),
             "{target}:\n{code}"
         );
+    }
+}
+
+const THREAD_LOCAL: &str = "_Thread_local int first = 7;
+    _Thread_local int second = 9;
+    _Thread_local long long zero;
+    extern _Thread_local int other;
+    int reads(void) { return second; }
+    long long *address(void) { return &zero; }
+    int outside(void) { return other; }
+    int kept(int a, int b) { return second + a + other * b; }";
+
+/// Prints `reads` and `outside` of an object for `flags`, which have to hold the texts given,
+/// and checks that no other value is lost over the accesses of `kept`.
+fn thread_local(flags: &[&str], reads: &str, outside: &str) -> Option<Binary> {
+    let mut all = flags.to_vec();
+    all.extend(["-O1", "-ffreestanding", "-fomit-frame-pointer"]);
+    let mut binary = common::compiler::object("thread-local", &all, THREAD_LOCAL)?;
+    let prefix = if underscored(flags[0]) { "_" } else { "" };
+    for (function, expected) in [("reads", reads), ("outside", outside), ("kept", "a0")] {
+        let code = body(&mut binary, &format!("{prefix}{function}"));
+        assert!(
+            code.contains(expected),
+            "{flags:?}: no {expected} in\n{code}"
+        );
+        for text in [
+            "not applied",
+            "unresolved",
+            "undefined",
+            "unsupported",
+            "unknown",
+            "a2",
+        ] {
+            assert!(!code.contains(text), "{flags:?}: {text} in\n{code}");
+        }
+    }
+    Some(binary)
+}
+
+/// The linker of an executable lays the block out behind the thread pointer or before it.
+#[test]
+fn thread_local_variables_have_their_distance_from_the_thread_pointer() {
+    for (target, reads) in [
+        ("x86_64-linux-gnu", "fs_base - 0xc)"),
+        ("i386-linux-gnu", "gs_base - 0xc)"),
+        ("aarch64-linux-gnu", " + 0x14)"),
+        ("armv7-linux-gnueabihf", " + 12)"),
+        ("thumbv7-linux-gnueabihf", " + 12)"),
+        ("armv5te-linux-gnueabi", " + 12)"),
+        ("riscv64-linux-gnu", " + 0x4)"),
+        ("riscv32-linux-gnu", " + 4)"),
+        ("powerpc64le-linux-gnu", " - 0x6ffc)"),
+        ("powerpc-linux-gnu", " - 0x6ffc)"),
+        ("mips-linux-gnu", " - 0x6ffc)"),
+        ("mipsel-linux-gnu", " - 0x6ffc)"),
+        ("mips64el-linux-gnu", " - 0x6ffc)"),
+    ] {
+        let target = format!("--target={target}");
+        thread_local(
+            &[&target, "-fno-pic", "-ftls-model=initial-exec"],
+            reads,
+            "other_",
+        );
+    }
+}
+
+/// The table holds the place of the variable in the block of the module, and the module only
+/// once the program is loaded.
+#[test]
+fn a_shared_object_asks_for_its_thread_local_variables() {
+    for (target, offset) in [
+        ("x86_64-linux-gnu", 4),
+        ("i386-linux-gnu", 4),
+        ("armv7-linux-gnueabihf", 4),
+        ("thumbv7-linux-gnueabihf", 4),
+        ("riscv64-linux-gnu", 4 - 0x800),
+        ("riscv32-linux-gnu", 4 - 0x800),
+        ("powerpc64le-linux-gnu", 4 - 0x8000),
+        ("mips-linux-gnu", 4 - 0x8000),
+        ("mips64el-linux-gnu", 4 - 0x8000),
+    ] {
+        let target = format!("--target={target}");
+        let flags = [target.as_str(), "-fPIC", "-ftls-model=global-dynamic"];
+        let Some(mut binary) = thread_local(&flags, "__tls_get_addr(&g_", "(&other_") else {
+            continue;
+        };
+        let code = body(&mut binary, "reads");
+        let (_, rest) = code.split_once("&g_").expect("the entry");
+        let entry = rest.split(')').next().expect("its address");
+        let entry = u64::from_str_radix(entry, 16).expect("a number");
+        let image = binary.image();
+        let word = u64::from(vlk_arch::arch::pointer_bytes(image.isa));
+        assert!(image.unread.hides(&(entry..entry + word)), "{target}");
+        let bytes = image.read_vaddr(entry + word, word).expect("the offset");
+        let unused = 64 - 8 * word as u32;
+        let held = (image.value(bytes) << unused) as i64 >> unused;
+        assert_eq!(held, offset, "{target}");
+    }
+}
+
+#[test]
+fn local_dynamic_code_adds_the_place_in_the_block() {
+    for (target, reads) in [
+        ("x86_64-linux-gnu", "[1]"),
+        ("i386-linux-gnu", " + 4)"),
+        ("powerpc64le-linux-gnu", "[-8191]"),
+        ("mips-linux-gnu", " - 0x7ffc)"),
+        ("mips64el-linux-gnu", "[-8191]"),
+    ] {
+        let target = format!("--target={target}");
+        let flags = [
+            target.as_str(),
+            "-fPIC",
+            "-ftls-model=local-dynamic",
+            "-O1",
+            "-ffreestanding",
+        ];
+        let Some(mut binary) = common::compiler::object("local-dynamic", &flags, THREAD_LOCAL)
+        else {
+            continue;
+        };
+        let code = body(&mut binary, "reads");
+        assert!(
+            code.contains("__tls_get_addr(&g_") && code.contains(reads),
+            "{target}:\n{code}"
+        );
+    }
+}
+
+/// The function a descriptor holds takes the descriptor and changes no register but that of
+/// its result.
+#[test]
+fn a_call_through_a_descriptor_keeps_the_other_registers() {
+    for flags in [
+        &["--target=aarch64-linux-gnu", "-fPIC"][..],
+        &["--target=x86_64-linux-gnu", "-fPIC", "-mtls-dialect=gnu2"],
+        &["--target=riscv64-linux-gnu", "-fPIC", "-mtls-dialect=desc"],
+    ] {
+        thread_local(flags, ")&g_", ")&other");
+    }
+    for target in ["x86_64-apple-macosx11", "arm64-apple-macosx11"] {
+        let target = format!("--target={target}");
+        let flags = [target.as_str(), "-Wno-incompatible-sysroot"];
+        let Some(binary) = thread_local(&flags, "_tlv_bootstrap(&_tlv_bootstrap_", ")&other")
+        else {
+            continue;
+        };
+        // The third word of a descriptor is the place in the block, no address.
+        let image = binary.image();
+        let descriptors = image
+            .imports
+            .iter()
+            .filter(|(_, name)| *name == "__tlv_bootstrap");
+        let mut places: Vec<_> = descriptors
+            .map(|(at, _)| image.value(image.read_vaddr(at + 16, 8).expect("the place")))
+            .collect();
+        places.sort_unstable();
+        assert_eq!(places, [0, 4, 8], "{target}");
+    }
+}
+
+#[test]
+fn windows_objects_add_the_place_in_the_section_of_all_blocks() {
+    for (target, expected) in [
+        ("x86_64-pc-windows-msvc", " + 0x4)"),
+        ("aarch64-pc-windows-msvc", " + 0x4)"),
+        ("i686-pc-windows-msvc", " + 4)"),
+    ] {
+        let target = format!("--target={target}");
+        let flags = [target.as_str(), "-O1", "-ffreestanding"];
+        let Some(mut binary) = common::compiler::object("windows-block", &flags, THREAD_LOCAL)
+        else {
+            continue;
+        };
+        let code = body(&mut binary, "reads");
+        assert!(
+            code.contains(expected) && code.contains("_tls_index"),
+            "{target}:\n{code}"
+        );
+        assert!(!code.contains("not applied"), "{target}:\n{code}");
+    }
+}
+
+/// Each section starts at its alignment, those without initial values as one at the
+/// strictest of theirs, and the common symbols follow.
+#[test]
+fn the_block_of_an_object_is_laid_out_as_a_linker_does() {
+    let mut binary = common::compiler::assembled(
+        "thread-block",
+        "x86_64-linux-gnu",
+        ".text
+        .globl reads
+        .type reads,@function
+        reads:
+        movl %fs:last@tpoff, %eax
+        addl %fs:wide@tpoff, %eax
+        addl %fs:strict@tpoff, %eax
+        addl %fs:shared@tpoff, %eax
+        ret
+        .size reads, .-reads
+        .type shared,@tls_object
+        .comm shared,4,4
+        .section .tbss.a,\"awT\",@nobits
+        .p2align 2
+        wide: .zero 4
+        .section .tbss.b,\"awT\",@nobits
+        .p2align 5
+        strict: .zero 4
+        .section .tdata,\"awT\",@progbits
+        .zero 36
+        last: .long 7\n",
+    );
+    // The data takes 40 bytes; `wide` follows at 64, `strict` at 96 and the common symbol at
+    // 100, in a block of 128.
+    let code = body(&mut binary, "reads");
+    for place in ["0x5c", "0x40", "0x20", "0x1c"] {
+        let text = format!("fs_base - {place})");
+        assert!(code.contains(&text), "no {text} in\n{code}");
     }
 }
 

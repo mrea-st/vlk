@@ -183,7 +183,7 @@ int sum_varargs(int count, ...) {
     int32_t v3 = 0;
     while (count != 0) {
         int32_t v7 = va_arg(varargs, int);
-        count -= 1U;
+        --count;
         v3 += (uint32_t)v7;
     }
     va_end(varargs);

@@ -17,7 +17,7 @@ int alt_sum3(int a, int b, int c) {
 /* vlk pseudo-C: alt_helper @ 0x20268 */
 int alt_helper(int x) {
     uint32_t result = 0;
-    for (int32_t i = 0; i < x; i += 1U) {
+    for (int32_t i = 0; i < x; i++) {
         result += (uint32_t)i * i;
     }
     return result;

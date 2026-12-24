@@ -30,7 +30,7 @@ void cell_set(struct cell *cells, long i, int v) {
 /* vlk pseudo-C: item_last_key @ 0x202d8 */
 long item_last_key(struct item *items, int n) {
     int64_t result = 0;
-    for (int32_t i = 0; i < n; i += 1U) {
+    for (int32_t i = 0; i < n; i++) {
         if (items[i].count > 0) {
             result = items[i].key;
         }

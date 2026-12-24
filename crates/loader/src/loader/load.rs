@@ -147,6 +147,8 @@ pub fn load_input(
         &mut unresolved,
         &mut relocated,
     );
+    let thread_functions = relocate::thread::fill_descriptors(&file, &bases, &mut relocated);
+    let thread_descriptors = relocate::thread::descriptors(&file, &externals);
     let mips_table_offset = relocated.len() as u64;
     if let Some(table) = &mips_table {
         relocated.to_mut().extend_from_slice(&table.bytes);
@@ -421,11 +423,15 @@ pub fn load_input(
     }
     image.imports.extend(import_slots);
     image.imports.extend(got.imports);
+    image.fill_at_load(got.open);
+    image.imports.extend(thread_functions);
+    image.add_thread_descriptors(thread_descriptors);
     image.imports.extend(outside.pointers);
     if let Some(table) = mips_table {
         image.global_pointer = Some(table.global_pointer);
         image.imports.extend(table.imports);
         image.outside_calls.extend(table.outside_calls);
+        image.fill_at_load(table.open);
     }
     // Instructions show what their fields hold; data does not.
     for &place in image.unresolved_relocations.keys() {

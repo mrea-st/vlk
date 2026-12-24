@@ -142,7 +142,7 @@ int32_t sub_2013b0(uint32_t *a0, int32_t a1, int32_t a2) {
     if (a1 <= 0) {
         return -1;
     }
-    for (int64_t i = 0; (uint32_t)a1 != i; i += 1ULL) {
+    for (int64_t i = 0; (uint32_t)a1 != i; i++) {
         if (a0[i] == a2) {
             return i;
         }

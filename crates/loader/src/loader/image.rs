@@ -271,6 +271,9 @@ pub struct Image {
     /// not define: the address of each, and the table entry that stands
     /// for its symbol.
     pub outside_calls: FxHashMap<u64, u64>,
+    /// The descriptors of thread-local variables: a call through the word at each tells where
+    /// the variable is.
+    pub thread_descriptors: BTreeSet<u64>,
     /// The functions of the image itself that its linkage stubs reach, by the address of
     /// the stub, unless another module replaces them.
     pub local_stubs: FxHashMap<u64, u64>,
@@ -364,6 +367,28 @@ pub(super) struct LandingSite {
 }
 
 impl Image {
+    /// Notes what only loading the program tells of the thread-local variables of an object.
+    pub(super) fn fill_at_load(&mut self, open: super::relocate::got::Open) {
+        for word in open.words {
+            self.unread.hide(word);
+        }
+        self.imports.extend(open.imports);
+        self.add_thread_descriptors(open.descriptors);
+    }
+
+    /// Notes descriptors, each with the name of a variable of another module.
+    pub(super) fn add_thread_descriptors(
+        &mut self,
+        descriptors: impl IntoIterator<Item = (u64, Option<String>)>,
+    ) {
+        for (address, name) in descriptors {
+            self.thread_descriptors.insert(address);
+            if let Some(name) = name {
+                self.data_symbols.entry(address).or_insert(name);
+            }
+        }
+    }
+
     fn import_names(&self) -> &ImportNames {
         self.import_names.get_or_init(|| {
             let mut names = ImportNames::default();
@@ -607,6 +632,7 @@ impl Image {
             subprograms: Default::default(),
             function_types: Default::default(),
             outside_calls: Default::default(),
+            thread_descriptors: Default::default(),
             go_facts: Default::default(),
             local_stubs: Default::default(),
             go_types: Default::default(),

@@ -140,7 +140,9 @@ impl<'a> Kept<'a> {
         for child in vlk_ir::ir::visit::children(value) {
             let mut held = self.addresses(child, state, registers);
             if sum {
-                held.values_mut().for_each(|offset| *offset = None);
+                for offset in held.values_mut() {
+                    *offset = None;
+                }
             }
             merge(found, &held);
             self.lost(child, state, registers, found);

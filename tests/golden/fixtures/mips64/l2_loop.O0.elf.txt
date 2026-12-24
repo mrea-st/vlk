@@ -15,7 +15,7 @@ extern volatile int sink; /* address: 0x30520 */
 /* ref: 0x30520 .bss */
 int sum_while(int n) {
     uint32_t result = 0;
-    for (int32_t i = 0; i < n; i += 1U) {
+    for (int32_t i = 0; i < n; i++) {
         result += i;
         sink = result;
     }
@@ -47,7 +47,7 @@ int count_down(int n) {
 /* ref: 0x30520 .bss */
 int sum_skip_odd(int n) {
     uint32_t result = 0;
-    for (int32_t i = 0; i < n; i += 1U) {
+    for (int32_t i = 0; i < n; i++) {
         if ((i & 0x1) != 0) {
             result += i;
             sink = result;
@@ -62,7 +62,7 @@ int sum_skip_odd(int n) {
 -- decompile
 /* vlk pseudo-C: find_first @ 0x20428 */
 int find_first(const int *p, int n, int v) {
-    for (int32_t i = 0; i < n; i += 1U) {
+    for (int32_t i = 0; i < n; i++) {
         if (p[i] == v) {
             int32_t v2 = i;
             return v2;

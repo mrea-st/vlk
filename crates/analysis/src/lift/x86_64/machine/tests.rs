@@ -96,6 +96,7 @@ fn source(instruction: MachineInstruction, inputs: &[u64]) -> Result<Vec<u64>, &
         | MachineInstruction::MipsFloatControl { .. }
         | MachineInstruction::ArmFloatStatus { .. }
         | MachineInstruction::ArmFloatSystem { .. }
+        | MachineInstruction::ArmThreadRegister { .. }
         | MachineInstruction::PowerPcFloatStatus(_)
         | MachineInstruction::ArmBarrier { .. }
         | MachineInstruction::ArmHint { .. }

@@ -49,7 +49,7 @@ void copy_bytes(unsigned char *dst, const unsigned char *src, unsigned long n) {
                 int64_t v19 = (uintptr_t)(dst + (int64_t)((uint64_t)v5 + 0x10));
                 int64_t v20 = (uintptr_t)(src + (int64_t)((uint64_t)v5 + 0x10));
                 uint8_t v21 = v4 << 5;
-                for (int64_t i = 0; v21 != i; i += 32ULL) {
+                for (int64_t i = 0; v21 != i; i += 32) {
                     __builtin_memmove((void *)((uint64_t)v19 + i - 0x10), (void *)((uint64_t)v20 + i - 0x10), 32);
                 }
             }

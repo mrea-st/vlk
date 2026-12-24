@@ -43,12 +43,16 @@ pub(super) fn name_indirect_result(ir: &mut FunctionIr) -> Option<u16> {
 }
 
 /// Drops values `AArch64` code leaves in x8 that no path reads: a call reads x8 only
-/// when its callee may return through memory.
+/// when its callee may return through memory, which no declared import does.
 pub(super) fn drop_unread_indirect_result(ir: &mut FunctionIr, program: &Program) {
     const INDIRECT: u16 = 8;
     if ir.isa != vlk_base::target::Isa::AArch64 {
         return;
     }
+    let declared = |through: &Expr| {
+        crate::lift::import_called(program.image(), through)
+            .is_some_and(|summary| summary.arguments.is_some())
+    };
     let before = |stmt: &Stmt, after: bool| match &stmt.kind {
         _ if stmt
             .operands()
@@ -64,6 +68,12 @@ pub(super) fn drop_unread_indirect_result(ir: &mut FunctionIr, program: &Program
         }) if !summary::summary(program, *target).indirect_result => {
             after && !stmt.call_clobbers().contains(&INDIRECT)
         }
+        StmtKind::Call(Call {
+            target: None,
+            through: Some(through),
+            args: Some(_),
+            ..
+        }) if declared(through) => after && !stmt.call_clobbers().contains(&INDIRECT),
         _ => {
             vlk_ir::ir::visit::statement_reads_register(stmt, INDIRECT)
                 || (after && !vlk_ir::ir::visit::statement_writes_register(stmt, INDIRECT))

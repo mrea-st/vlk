@@ -535,18 +535,17 @@ void fmt__hfc70ec386a676510();
 /* vlk pseudo-C: rust_probe::main @ 0x8420 */
 /* ref: 0x4a3b0 .data.rel.ro */
 int64_t rust_probe__main(void) {
-    uint32_t local_0; /* [sp-44] */
-    _Alignas(16) struct __attribute__((packed)) { uint32_t *f_0; void *f_8; } local_1; /* [sp-40] */
-    _Alignas(16) struct __attribute__((packed)) { void *f_0; int64_t f_8; int64_t f_10; uint8_t gap_18[0x8]; int64_t *f_20; int64_t f_28; } local_2; /* [sp-30] */
+    _Alignas(16) struct __attribute__((packed)) { uint32_t f_0; uint32_t *f_4; void *f_c; void *f_14; int64_t f_1c; int64_t f_24; uint8_t gap_2c[0x8]; int64_t *f_34; int64_t f_3c; } local_0; /* [sp-44] */
 
-    local_0 = 3;
-    local_1 = (__typeof__(local_1)){ &local_0, (void *)fmt__hfc70ec386a676510 };
-    local_2.f_0 = &g_4a3b0;
-    local_2.f_8 = 2;
-    local_2.f_10 = 0;
-    local_2.f_20 = (int64_t *)(&local_1.f_0);
-    local_2.f_28 = 1;
-    return stdio___print(&local_2.f_0);
+    local_0.f_0 = 3;
+    local_0.f_4 = &local_0.f_0;
+    local_0.f_c = (void *)fmt__hfc70ec386a676510;
+    local_0.f_14 = &g_4a3b0;
+    local_0.f_1c = 2;
+    local_0.f_24 = 0;
+    local_0.f_34 = (int64_t *)(&local_0.f_4);
+    local_0.f_3c = 1;
+    return stdio___print(&local_0.f_14);
 }
 -- references
 0x4a3b0 .data.rel.ro

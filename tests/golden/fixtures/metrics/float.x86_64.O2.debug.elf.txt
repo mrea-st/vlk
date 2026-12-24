@@ -40,7 +40,7 @@ double average(const double *values, int n) {
         }
         if (v4 != 0) {
             const double *v7 = values + i;
-            for (int64_t i_2 = 0; v4 != i_2; i_2 += 1ULL) {
+            for (int64_t i_2 = 0; v4 != i_2; i_2++) {
                 v2 = v2 + v7[i_2];
             }
         }

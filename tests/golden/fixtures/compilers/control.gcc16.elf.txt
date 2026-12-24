@@ -141,7 +141,7 @@ int find_pair(const int *p, int n, int target) {
             }
             v9 += 1ULL;
             if (n <= (int32_t)v9) {
-                v1 += 4ULL;
+                v1 += 4;
                 v5 -= 4ULL;
                 v6 = v7;
                 if (v1 != v3) {

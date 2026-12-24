@@ -59,7 +59,7 @@ int fallthrough(int x) {
     default:
         return -1;
     }
-    v3 += 2U;
+    v3 += 2;
     return (uint32_t)v3 + 4;
 }
 -- references

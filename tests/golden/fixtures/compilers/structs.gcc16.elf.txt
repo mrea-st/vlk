@@ -42,7 +42,7 @@ long int record_total(struct record *items, int n) {
     int64_t v5 = 0;
     while (v5 != (n & 0xffffffff)) {
         uint64_t v4 = (uint64_t)items[v5].count * items[v5].value;
-        v5 += 1ULL;
+        ++v5;
         v2 += v4;
     }
     return v2;

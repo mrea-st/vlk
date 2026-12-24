@@ -100,7 +100,7 @@ int matrix_trace(const int *m, int n) {
             --j_2;
         } while (v5 != j_2);
     L_180001040:
-        v8 += 1ULL;
+        ++v8;
         --v7;
     }
     return v6;
@@ -177,7 +177,7 @@ int skip_negatives(const int *p, int n) {
         int64_t v4 = (uint64_t)((n & 0xffffffff) >> 3) << 5;
         struct vlk_vector vector = { .low.u64 = 0, .high.u64 = 0 };
         struct vlk_vector vector_2 = { .low.u64 = 0, .high.u64 = 0 };
-        for (int64_t v5 = 0; v4 != v5; v5 += 32ULL) {
+        for (int64_t v5 = 0; v4 != v5; v5 += 32) {
             struct vlk_vector vector_3 = { .low.u64 = *(uint64_t *)(p + v5 / 4), .high.u64 = *(uint64_t *)(p + (int64_t)((uint64_t)(v5 / 4) + 0x2)) };
             struct vlk_vector vector_4 = { .low.u64 = *(uint64_t *)(p + (int64_t)((uint64_t)(v5 / 4) + 0x4)), .high.u64 = *(uint64_t *)(p + (int64_t)((uint64_t)(v5 / 4) + 0x6)) };
             vector.low.u64 = vlk_add_lanes32(vector.low.u64, vlk_greater_lanes32(vector_3.low.u64, 0) & vector_3.low.u64);

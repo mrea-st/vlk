@@ -501,7 +501,7 @@ fn undefined_words_and_parts_of_frame_addresses_agree() {
         "
         .globl above_five, passes_place, reads_low_byte, reads_both_words
         .globl keeps_above_five, reads_both_kept
-        .globl marks_a_byte, reads_the_mark
+        .globl marks_a_byte, reads_the_mark, marks_after_a_copy, reads_the_mark_after
         .type above_five,@function
         above_five:
             xorl %eax, %eax
@@ -576,12 +576,31 @@ fn undefined_words_and_parts_of_frame_addresses_agree() {
             addq $8, %rsp
             retq
         .size reads_the_mark, .-reads_the_mark
+        .type marks_after_a_copy,@function
+        marks_after_a_copy:
+            pushq %rbx
+            movq %rdi, %rbx
+            callq memcpy
+            movb $28, %dl
+            movl (%rbx), %eax
+            popq %rbx
+            retq
+        .size marks_after_a_copy, .-marks_after_a_copy
+        .type reads_the_mark_after,@function
+        reads_the_mark_after:
+            subq $8, %rsp
+            callq marks_after_a_copy
+            movzbl %dl, %edx
+            addq %rdx, %rax
+            addq $8, %rsp
+            retq
+        .size reads_the_mark_after, .-reads_the_mark_after
         ",
     );
     let unit = oracle::prepare(&object, std::path::Path::new("undefined-words"), None);
     let scratch = execution::scratch_dir("execution-undefined-words");
     let checked = oracle::check(&unit, &host, &scratch);
-    assert_eq!(checked.len(), 8, "{:?}", unit.settled);
+    assert_eq!(checked.len(), 10, "{:?}", unit.settled);
     for (checked, case) in checked.iter().zip(&unit.cases) {
         assert!(
             matches!(checked.verdict, oracle::Verdict::Agree { .. }) && checked.skipped.is_empty(),
@@ -597,6 +616,7 @@ fn undefined_words_and_parts_of_frame_addresses_agree() {
     for (label, right, wrong) in [
         ("above_five", "v1 = 0;", "v1 = 2;"),
         ("marks_a_byte", "| 0x1c", "| 0x1d"),
+        ("marks_after_a_copy", "| 0x1c", "| 0x1d"),
     ] {
         let case = unit.cases.iter().find(|case| case.label.ends_with(label));
         let case = case.expect(label);

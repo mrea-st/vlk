@@ -30,7 +30,7 @@ int rect_area(struct rect *r) {
 /* vlk pseudo-C: record_total @ 0x112d8 */
 long record_total(struct record *items, int n) {
     int64_t result = 0;
-    for (int32_t i = 0; i < n; i += 1U) {
+    for (int32_t i = 0; i < n; i++) {
         struct record *v2 = items + i;
         result += (uint64_t)v2->value * v2->count;
     }

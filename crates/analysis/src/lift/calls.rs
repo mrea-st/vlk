@@ -576,7 +576,7 @@ pub(super) fn count_formats(
                 count_further(summaries, stmt, held, handed, constant);
                 held.pass(stmt, counts);
             }
-            note_loaded(&mut loaded, stmt, |expr| {
+            note_loaded(&mut loaded, stmt, |_, expr| {
                 super::constants::value(&known, expr, image, rules).map(|(value, _)| value)
             });
             apply(&mut known, stmt, image, rules);
@@ -588,21 +588,24 @@ pub(super) fn count_formats(
 fn note_loaded(
     loaded: &mut FxHashMap<u16, Expr>,
     stmt: &Stmt,
-    value: impl Fn(&Expr) -> Option<u64>,
+    value: impl Fn(&FxHashMap<u16, Expr>, &Expr) -> Option<u64>,
 ) {
+    let address = match &stmt.kind {
+        StmtKind::Assign {
+            value: Expr::Load { addr, .. },
+            ..
+        } => value(loaded, addr),
+        _ => None,
+    };
     vlk_ir::ir::visit::for_each_write(stmt, |register| {
         loaded.remove(&register);
     });
     if let StmtKind::Assign {
         dest,
-        value: Expr::Load {
-            addr,
-            width,
-            signed,
-        },
+        value: Expr::Load { width, signed, .. },
         ..
     } = &stmt.kind
-        && let Some(address) = value(addr)
+        && let Some(address) = address
     {
         loaded.insert(
             dest.index,
@@ -615,27 +618,67 @@ fn note_loaded(
     }
 }
 
-/// The registers a call through `slot` changes where the loader puts the function there
-/// that gives the address of a thread-local variable of a Mach-O image: compilers rely on
-/// it keeping the others.
-fn thread_local_clobbers(image: &Image, slot: &Expr) -> Option<Registers> {
-    let name = vlk_prototypes::prototypes::import_name(image, slot)?;
-    if !is_thread_local_function(name) {
+/// What a call through a slot that tells where a thread-local variable is changes and,
+/// where no name of a function gives them, its arguments.
+struct ThreadLocalCall {
+    clobbers: Registers,
+    args: Option<Vec<Expr>>,
+}
+
+/// The call through `slot` where the loader puts the function there that tells where a
+/// thread-local variable is: compilers rely on it keeping the other registers.
+fn thread_local_call(image: &Image, slot: &Expr) -> Option<ThreadLocalCall> {
+    use vlk_arch::arch::{RETURN, pointer_bytes, riscv64};
+    let descriptor = matches!(slot, Expr::Load { addr, .. }
+        if matches!(**addr, Expr::Const(at, _) if image.thread_descriptors.contains(&at)));
+    if !descriptor
+        && !vlk_prototypes::prototypes::import_name(image, slot)
+            .is_some_and(is_thread_local_function)
+    {
         return None;
     }
-    let changed: &[u16] = match image.isa {
-        Isa::AArch64 => &[0, 16, 17, 30],
-        Isa::X86_64 => &[vlk_arch::arch::RETURN],
+    let apple = image.format == Format::MachO;
+    let (taken, changed) = match image.isa {
+        Isa::AArch64 if apple => (RETURN, vec![RETURN, 16, 17, 30]),
+        Isa::AArch64 => (RETURN, vec![RETURN, 30]),
+        Isa::RiscV32 | Isa::RiscV64 => {
+            let link = riscv64::slot(5);
+            (RETURN, link.into_iter().chain([RETURN]).collect())
+        }
+        Isa::X86_64 if apple => (Convention::SysV.arguments()[0], vec![RETURN]),
+        Isa::X86_64 | Isa::I386 => (RETURN, vec![RETURN]),
         _ => return None,
     };
-    Some(changed.iter().copied().collect())
+    Some(ThreadLocalCall {
+        clobbers: changed.into_iter().collect(),
+        args: descriptor.then(|| vec![Expr::reg(taken, pointer_bytes(image.isa) * 8)]),
+    })
+}
+
+/// The address `expr` holds where it was loaded from an entry of the global offset table.
+fn entry_loaded(image: &Image, loaded: &FxHashMap<u16, Expr>, expr: &Expr) -> Option<u64> {
+    let Expr::Reg { index, .. } = expr else {
+        return None;
+    };
+    let Expr::Load {
+        addr,
+        width,
+        signed,
+    } = loaded.get(index)?
+    else {
+        return None;
+    };
+    match crate::analysis::constant_data::fixed_load(image, addr, *width, *signed)? {
+        Expr::Const(address, _) => Some(address),
+        _ => None,
+    }
 }
 
 fn is_thread_local_function(name: &str) -> bool {
     name.trim_start_matches('_') == "tlv_bootstrap"
 }
 
-/// Tells the calls for the address of a thread-local variable what they change. The
+/// Tells the calls that say where a thread-local variable is what they change. The
 /// address of a later variable may be in a register that an earlier such call keeps.
 fn keep_registers_over_thread_locals(
     image: &Image,
@@ -653,15 +696,18 @@ fn keep_registers_over_thread_locals(
             })
         )
     };
-    if image.format != Format::MachO
-        || !blocks
-            .iter()
-            .flat_map(|block| &block.stmts)
-            .any(through_slot)
-        || !image
-            .imports
-            .values()
-            .any(|name| is_thread_local_function(name))
+    let functions = || {
+        image.format == Format::MachO
+            && image
+                .imports
+                .values()
+                .any(|name| is_thread_local_function(name))
+    };
+    if !blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .any(through_slot)
+        || image.thread_descriptors.is_empty() && !functions()
     {
         return;
     }
@@ -672,13 +718,17 @@ fn keep_registers_over_thread_locals(
             let mut known = begins.get(&block.start).cloned().unwrap_or_default();
             let mut loaded = FxHashMap::default();
             for stmt in &mut block.stmts {
-                let value = |expr: &Expr| {
-                    super::constants::value(&known, expr, image, rules).map(|(value, _)| value)
+                let value = |loaded: &FxHashMap<u16, Expr>, expr: &Expr| {
+                    super::constants::value(&known, expr, image, rules)
+                        .map(|(value, _)| value)
+                        .or_else(|| entry_loaded(image, loaded, expr))
                 };
                 if let StmtKind::Call(Call {
                     through: Some(through),
                     clobbers: clobbers @ None,
                     convention,
+                    args,
+                    floats_named,
                     outputs,
                     ..
                 }) = &mut stmt.kind
@@ -689,21 +739,21 @@ fn keep_registers_over_thread_locals(
                             addr,
                             width,
                             signed,
-                        } => value(addr).map(|address| Expr::Load {
+                        } => value(&loaded, addr).map(|address| Expr::Load {
                             addr: Box::new(Expr::address(address)),
                             width: *width,
                             signed: *signed,
                         }),
                         _ => None,
                     };
-                    if let Some(changed) = slot.and_then(|slot| thread_local_clobbers(image, &slot))
-                    {
-                        *clobbers = Some(changed);
-                        *outputs = vlk_ir::ir::fallback_call_outputs(
-                            *convention,
-                            image.isa,
-                            Some(changed),
-                        );
+                    if let Some(call) = slot.and_then(|slot| thread_local_call(image, &slot)) {
+                        *clobbers = Some(call.clobbers);
+                        if call.args.is_some() {
+                            *args = call.args;
+                            *floats_named = true;
+                        }
+                        *outputs =
+                            vlk_ir::ir::fallback_call_outputs(*convention, image.isa, *clobbers);
                         found = true;
                     }
                 }
@@ -1850,10 +1900,12 @@ pub(crate) fn call_through_as(
     let args = taken.and_then(|taken| passed(kind, image, convention, taken, 0));
     let floats_named = args.is_some()
         && taken.is_some_and(|taken| taken.count_in(convention.float_arguments()) != 0);
-    let clobbers = thread_local_clobbers(image, &through);
+    let (clobbers, descriptor) = thread_local_call(image, &through)
+        .map_or((None, None), |call| (Some(call.clobbers), call.args));
+    let floats_named = floats_named || descriptor.is_some();
     let mut call = Stmt::from(Call {
         through: Some(through),
-        args,
+        args: descriptor.or(args),
         floats_named,
         outputs: vlk_ir::ir::fallback_call_outputs(convention, image.isa, clobbers),
         clobbers,

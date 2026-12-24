@@ -358,6 +358,8 @@ pub struct Callee {
     pub widths: Vec<u32>,
     /// The width of the integer its declaration returns.
     pub ret: Option<u32>,
+    /// Whether what its declaration returns fits in one register.
+    pub one_word: bool,
 }
 
 /// The widths of the integers a declaration outside the printed code gives
@@ -366,6 +368,16 @@ pub struct Callee {
 pub struct Widths {
     pub params: Vec<u32>,
     pub ret: Option<u32>,
+    /// Whether what it returns fits in one register.
+    pub one_word: bool,
+}
+
+fn one_word(ty: &CType, model: DataModel, isa: Isa) -> bool {
+    match Kind::of(ty, model) {
+        Some(Kind::Integer { bits, .. }) => bits <= 8 * u32::from(vlk::arch::pointer_bytes(isa)),
+        Some(Kind::Pointer) => true,
+        Some(Kind::Float { .. }) | None => false,
+    }
 }
 
 /// How much of the register a function returning `ty` leaves its result
@@ -400,11 +412,15 @@ fn declared_widths(image: &vlk::loader::Image, address: u64, name: &str) -> Widt
                 .map(|(_, ty)| ty.as_ref().map_or(64, bits))
                 .collect(),
             ret: types.ret.as_ref().map(bits),
+            one_word: types
+                .ret
+                .as_ref()
+                .is_some_and(|ty| one_word(ty, model, image.isa)),
         };
     }
     Widths {
         params: mangled_widths(name),
-        ret: None,
+        ..Widths::default()
     }
 }
 
@@ -828,6 +844,7 @@ pub fn prepare(path: &Path, label_path: &Path, only: Option<&BTreeSet<String>>) 
             named: None,
             widths: Vec::new(),
             ret: None,
+            one_word: false,
         });
     }
     let mut bound = BTreeMap::new();
@@ -846,6 +863,7 @@ pub fn prepare(path: &Path, label_path: &Path, only: Option<&BTreeSet<String>>) 
             named: None,
             widths: Vec::new(),
             ret: None,
+            one_word: false,
         });
     }
     for function in &functions {
@@ -857,6 +875,7 @@ pub fn prepare(path: &Path, label_path: &Path, only: Option<&BTreeSet<String>>) 
             named: None,
             widths: Vec::new(),
             ret: None,
+            one_word: false,
         });
     }
     let described = |prototype: &vlk::prototypes::Prototype| {
@@ -869,6 +888,7 @@ pub fn prepare(path: &Path, label_path: &Path, only: Option<&BTreeSet<String>>) 
                     .map(|ty| Kind::of(ty, model).map_or(64, Kind::bits))
                     .collect(),
                 ret: returned_bits(&prototype.ret, model),
+                one_word: one_word(&prototype.ret, model, isa),
             },
         )
     };
@@ -920,6 +940,7 @@ pub fn prepare(path: &Path, label_path: &Path, only: Option<&BTreeSet<String>>) 
             callee.widths = widths.params;
         }
         callee.ret = widths.ret;
+        callee.one_word = widths.one_word;
         let declared = declarations.entry(callee.address).or_default();
         if *declared == Declaration::default()
             && let Some(prototype) = symbols
@@ -2809,6 +2830,13 @@ pub fn interpret(
         touched: BTreeSet::new(),
         flip,
         narrow_returns: &case.narrow_returns,
+        one_word: unit
+            .callees
+            .values()
+            .filter(|callee| callee.one_word)
+            .map(|callee| callee.address)
+            .collect(),
+        first: unit.convention.results().first().copied(),
         halves: (isa == Isa::I386).then(|| unit.convention.results()),
         seed: trial.seed,
         ordinal: 0,
@@ -2892,6 +2920,9 @@ struct Watched<'a, F> {
     on_call: F,
     flip: Flip,
     narrow_returns: &'a BTreeMap<u64, (u32, bool)>,
+    /// The callees declared to return their result in the register `first` alone.
+    one_word: BTreeSet<u64>,
+    first: Option<u16>,
     /// The registers of the halves of a 64-bit result, which the lifter has a
     /// call return whole in the first.
     halves: Option<&'static [u16]>,
@@ -2909,6 +2940,11 @@ impl<F: FnMut(&eval::Call, Option<u64>, &dyn eval::CallState)> eval::Observer fo
     }
 
     fn result(&mut self, target: Option<u64>, register: u16, value: u64) -> u64 {
+        if self.first != Some(register)
+            && target.is_some_and(|target| self.one_word.contains(&target))
+        {
+            return self.unreliable();
+        }
         let value = match self.halves {
             Some([low, high, ..]) if *low == register => {
                 let high = eval::hash(self.seed ^ self.ordinal, 0x2_0000 + u64::from(*high));

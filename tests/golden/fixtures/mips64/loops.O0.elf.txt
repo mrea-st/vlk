@@ -36,7 +36,7 @@ int sum_until(int limit) {
 /* vlk pseudo-C: sum_till_neg @ 0x20320 */
 int sum_till_neg(const int *p, int n) {
     uint32_t result = 0;
-    for (int32_t i = 0; i < n; i += 1U) {
+    for (int32_t i = 0; i < n; i++) {
         int32_t v1 = p[i];
         if (v1 < 0) {
             break;

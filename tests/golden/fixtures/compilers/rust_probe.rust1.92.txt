@@ -591,18 +591,17 @@ void memchr_raw__find_sse2();
 /* vlk pseudo-C: rust_probe::main @ 0x14b10 */
 /* ref: 0x55878 .tbss */
 int64_t rust_probe__main(void) {
-    uint32_t local_0; /* [sp-44] */
-    _Alignas(16) struct __attribute__((packed)) { uint32_t *f_0; void *f_8; } local_1; /* [sp-40] */
-    _Alignas(16) struct __attribute__((packed)) { void *f_0; int64_t f_8; int64_t *f_10; int64_t f_18; int64_t f_20; uint8_t gap_28[0x8]; } local_2; /* [sp-30] */
+    _Alignas(16) struct __attribute__((packed)) { uint32_t f_0; uint32_t *f_4; void *f_c; void *f_14; int64_t f_1c; int64_t *f_24; int64_t f_2c; int64_t f_34; uint8_t gap_3c[0x8]; } local_0; /* [sp-44] */
 
-    local_0 = 3;
-    local_1 = (__typeof__(local_1)){ &local_0, (void *)fmt__hf9cd6342de4889e1 };
-    local_2.f_0 = &g_55878;
-    local_2.f_8 = 2;
-    local_2.f_20 = 0;
-    local_2.f_10 = (int64_t *)(&local_1.f_0);
-    local_2.f_18 = 1;
-    return stdio___print(&local_2.f_0);
+    local_0.f_0 = 3;
+    local_0.f_4 = &local_0.f_0;
+    local_0.f_c = (void *)fmt__hf9cd6342de4889e1;
+    local_0.f_14 = &g_55878;
+    local_0.f_1c = 2;
+    local_0.f_34 = 0;
+    local_0.f_24 = (int64_t *)(&local_0.f_4);
+    local_0.f_2c = 1;
+    return stdio___print(&local_0.f_14);
 }
 -- references
 0x55878 .tbss

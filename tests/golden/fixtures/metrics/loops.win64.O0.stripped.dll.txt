@@ -51,7 +51,7 @@ int32_t sub_180001090(uint32_t *a0, int32_t a1) {
 /* vlk pseudo-C: sub_180001100 @ 0x180001100 */
 int32_t sub_180001100(uint32_t *a0, int32_t a1) {
     int32_t result = 0;
-    for (int32_t i = 0; i < a1 && a0[i] != 0; i += 1U) {
+    for (int32_t i = 0; i < a1 && a0[i] != 0; i++) {
         if ((int32_t)a0[i] >= 0) {
             result += a0[i];
         }

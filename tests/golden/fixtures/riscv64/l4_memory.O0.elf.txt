@@ -24,7 +24,7 @@ int point_dot(struct point *a, struct point *b) {
 /* vlk pseudo-C: array_sum @ 0x11286 */
 int array_sum(const int *a, int n) {
     uint32_t result = 0;
-    for (int32_t i = 0; i < n; i += 1U) {
+    for (int32_t i = 0; i < n; i++) {
         result += a[i];
     }
     return result;
