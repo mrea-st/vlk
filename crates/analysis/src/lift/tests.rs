@@ -2159,3 +2159,37 @@ fn an_i386_offset_in_a_segment_may_lie_below_its_base() {
         assert_eq!(read as u32, 0x55);
     }
 }
+
+/// An instruction reads its operand in memory once, whatever it uses it for, and so do
+/// those that ask about the flags a comparison of it leaves.
+#[test]
+fn an_x86_instruction_reads_its_operand_in_memory_once() {
+    let loads = |code: &[u8]| -> usize {
+        let blocks = blocks(code.to_vec());
+        let stmts = blocks.iter().flat_map(|block| &block.stmts);
+        stmts
+            .map(|stmt| vlk_ir::ir::visit::statement_loads(stmt).len())
+            .sum()
+    };
+    for (name, code) in [
+        ("inc dword [rdi]", &[0xff, 0x07, 0xc3][..]),
+        ("neg dword [rdi]", &[0xf7, 0x1f, 0xc3]),
+        ("add dword [rdi], eax; jo", &[0x01, 0x07, 0x70, 0x00, 0xc3]),
+        ("add eax, [rdi]; jz", &[0x03, 0x07, 0x74, 0x00, 0xc3]),
+        ("shl dword [rdi], cl", &[0xd3, 0x27, 0xc3]),
+        ("div dword [rdi]", &[0xf7, 0x37, 0xc3]),
+        (
+            "cmp dword [rdi], 5; setl al; setg cl",
+            &[0x83, 0x3f, 0x05, 0x0f, 0x9c, 0xc0, 0x0f, 0x9f, 0xc1, 0xc3],
+        ),
+        (
+            "cmp dword [rdi], 5; jl; jg",
+            &[0x83, 0x3f, 0x05, 0x7c, 0x03, 0x7f, 0x01, 0x90, 0xc3],
+        ),
+    ] {
+        assert_eq!(loads(code), 1, "{name}");
+    }
+    // Two instructions read twice, and one whose flags nothing asks about reads nothing.
+    assert_eq!(loads(&[0x8b, 0x07, 0x03, 0x07, 0xc3]), 2);
+    assert_eq!(loads(&[0x83, 0x3f, 0x05, 0xc3]), 0);
+}

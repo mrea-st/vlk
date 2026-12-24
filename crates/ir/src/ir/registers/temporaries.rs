@@ -60,6 +60,8 @@ pub const MIPS_SWAPPED: u16 = TEMP_BASE + 0x65;
 /// The values an x86 EVEX instruction holds while it writes their sources.
 pub const X86_HELD: u16 = TEMP_BASE + 0x70;
 pub const X86_HELD_COUNT: u16 = 32;
+/// What an x86 instruction that uses its operand in memory more than once read there.
+pub const X86_READ: std::ops::Range<u16> = TEMP_BASE + 0x90..TEMP_BASE + 0x98;
 /// The values an ARM32 vector instruction holds while it writes their
 /// sources.
 pub const ARM32_HELD: u16 = TEMP_BASE + 0x70;
@@ -210,6 +212,12 @@ pub const ALL: &[Temporary] = &[
         name: "x86 held",
         first: X86_HELD,
         count: X86_HELD_COUNT,
+        isas: X86,
+    },
+    Temporary {
+        name: "x86 read",
+        first: X86_READ.start,
+        count: X86_READ.end - X86_READ.start,
         isas: X86,
     },
     Temporary {

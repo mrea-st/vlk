@@ -1,8 +1,9 @@
 use rustc_hash::FxHashSet;
 
 use vlk_base::target::Isa;
+use vlk_ir::ir::temporaries::X86_READ;
 use vlk_ir::ir::visit::{
-    children_mut, collect_reads, for_each_write, reads_memory, reads_register, unmasked,
+    children, children_mut, collect_reads, for_each_write, reads_memory, reads_register, unmasked,
 };
 use vlk_ir::ir::{
     Block, Cond, Expr, FLAG_OPERANDS, MachineInstruction, Operation, Ordering, RegRef,
@@ -388,6 +389,73 @@ impl Emitter {
         Expr::reg(vlk_ir::ir::EXCHANGE, 64)
     }
 
+    /// Has the statements from `from` on, those of one instruction, load each place they
+    /// load more than once a single time, together with the pending flags where the
+    /// instruction uses `flags`.
+    pub(super) fn read_once(&mut self, from: usize, flags: bool) {
+        let mut found = Vec::new();
+        for operand in self.stmts[from..].iter().flat_map(Stmt::operands) {
+            outermost_loads(operand, &mut found);
+        }
+        for load in found {
+            // Up to where the place, or what it holds, may change.
+            let changes = |stmt: &Stmt| {
+                let mut changes = matches!(
+                    stmt.kind,
+                    StmtKind::Store { .. } | StmtKind::Call(_) | StmtKind::Machine { .. }
+                );
+                for_each_write(stmt, |register| changes |= reads_register(&load, register));
+                changes
+            };
+            let mut read = |register: u16| {
+                let mut operands = self.stmts[from..].iter().flat_map(Stmt::operands);
+                operands.any(|operand| reads_register(operand, register))
+                    || self.flags.pending.as_mut().is_some_and(|flags| {
+                        let mut operands = flags.operands_mut().into_iter();
+                        operands.any(|(operand, _)| reads_register(operand, register))
+                    })
+            };
+            let Some(held) = X86_READ.clone().find(|held| !read(*held)) else {
+                return;
+            };
+            let new = &self.stmts[from..];
+            let changed = new.iter().position(changes);
+            let end = from + changed.map_or(new.len(), |last| last + 1);
+            let mut uses: Vec<&mut Expr> = self.stmts[from..end]
+                .iter_mut()
+                .flat_map(Stmt::operands_mut)
+                .collect();
+            let stated = uses
+                .iter()
+                .map(|expr| occurrences(expr, &load))
+                .sum::<usize>();
+            let pending = self.flags.pending.as_mut();
+            if let Some(pending) = pending.filter(|_| flags && changed.is_none()) {
+                uses.extend(
+                    pending
+                        .operands_mut()
+                        .into_iter()
+                        .map(|(operand, _)| operand),
+                );
+            }
+            let all = uses
+                .iter()
+                .map(|expr| occurrences(expr, &load))
+                .sum::<usize>();
+            if stated == 0 || all < 2 {
+                continue;
+            }
+            for expr in uses {
+                replace(expr, &load, &Expr::reg(held, 64));
+            }
+            let dest = RegRef {
+                index: held,
+                width: 64,
+            };
+            self.stmts.insert(from, Stmt::assign(dest, load));
+        }
+    }
+
     pub(super) fn fence(&mut self, ordering: Ordering) {
         self.preserve(Write::Memory);
         self.stmts.push(Stmt::machine(
@@ -430,6 +498,37 @@ impl Emitter {
             }
             self.save_operand(position);
         }
+    }
+}
+
+/// The loads of `expr` that lie in no other's address, each once.
+fn outermost_loads(expr: &Expr, found: &mut Vec<Expr>) {
+    if matches!(expr, Expr::Load { .. }) {
+        if !found.contains(expr) {
+            found.push(expr.clone());
+        }
+        return;
+    }
+    for child in children(expr) {
+        outermost_loads(child, found);
+    }
+}
+
+fn occurrences(expr: &Expr, load: &Expr) -> usize {
+    if expr == load {
+        return 1;
+    }
+    let children = children(expr).into_iter();
+    children.map(|child| occurrences(child, load)).sum()
+}
+
+fn replace(expr: &mut Expr, load: &Expr, value: &Expr) {
+    if expr == load {
+        *expr = value.clone();
+        return;
+    }
+    for child in children_mut(expr) {
+        replace(child, load, value);
     }
 }
 

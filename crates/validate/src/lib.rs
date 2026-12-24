@@ -1167,6 +1167,14 @@ fn record(
             }
             continue;
         }
+        // Each statement may give the value it gave and the block still read a place again.
+        let loads = |stmts: &[Stmt]| -> usize {
+            let of = |stmt| vlk_ir::ir::visit::statement_loads(stmt).len();
+            stmts.iter().map(of).sum()
+        };
+        if loads(&block.stmts) > loads(&original.stmts) {
+            skip(site, application, "loads were added".to_owned());
+        }
         let mut state = Block::new((
             u32::from(vlk_arch::arch::pointer_bits(ir.isa)),
             ir.big_endian,

@@ -465,17 +465,20 @@ fn check_with(
     rlimit: u64,
     bounded_rlimit: u64,
 ) -> Verdict {
+    let read = reads::more(application)
+        // A value read back from a slot of the frame is the one stored there.
+        .and_then(|more| match slots::separated(application) {
+            Some(separated) => reads::more(&separated),
+            None => Some(more),
+        });
+    if let Some(refuted @ Verdict::NotProved { .. }) = read {
+        return refuted;
+    }
     let verdict = crate::constants::with(&application.constant_reads, || {
         check_result(application, solver, rlimit, bounded_rlimit)
     });
     let verdict = match verdict {
-        Verdict::Proved => reads::more(application)
-            // A value read back from a slot of the frame is the one stored there.
-            .and_then(|more| match slots::separated(application) {
-                Some(separated) => reads::more(&separated),
-                None => Some(more),
-            })
-            .unwrap_or(Verdict::Proved),
+        Verdict::Proved => read.unwrap_or(Verdict::Proved),
         verdict => verdict,
     };
     // A pass may rely on a frame its own analysis finds private, which the check takes from

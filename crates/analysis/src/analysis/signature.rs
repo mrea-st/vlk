@@ -366,6 +366,17 @@ pub(super) fn recover_for(
             typing,
         );
     }
+    // At a fixed address a datum is named by its place, and a parameter added to it is an
+    // index.
+    if !image.relocated.complete {
+        for access in &mut signature.accesses {
+            let field = |(offset, _): &(u64, _)| image.section_at(*offset).is_none();
+            access.fields.retain(field);
+        }
+        signature
+            .accesses
+            .retain(|access| !access.fields.is_empty());
+    }
     if let Some(ty) = image
         .wasm
         .as_ref()
@@ -752,13 +763,9 @@ fn add_register_parameters(
     }
     signature.inputs = Some(recovered.incoming);
     if typing == Typing::Typed {
-        signature.signed.extend(parameter_types(
-            &ir.blocks,
-            isa,
-            &|_| None,
-            &mut signature.params,
-        ));
-        signature.accesses = parameter_accesses(blocks, &signature.params);
+        let (signed, accesses) = parameter_types(&ir.blocks, isa, &|_| None, &mut signature.params);
+        signature.signed.extend(signed);
+        signature.accesses = accesses;
     }
 }
 
@@ -967,14 +974,13 @@ fn recover_in(
         });
     }
 
-    let (signed_args, ret, accesses) = if typing == Typing::Typed {
+    let ((signed_args, accesses), ret) = if typing == Typing::Typed {
         (
             parameter_types(blocks, isa, callees, &mut params),
             vlk_ir::ir::cfg::own_return(blocks).map_or(CType::U64, expression_type),
-            parameter_accesses(blocks, &params),
         )
     } else {
-        (FxHashSet::default(), CType::U64, Vec::new())
+        (Default::default(), CType::U64)
     };
 
     let registers_full = arguments
@@ -1074,9 +1080,9 @@ fn parameter_types(
     isa: Isa,
     callees: CalleePrototypeLookup<'_>,
     params: &mut [Param],
-) -> FxHashSet<u16> {
+) -> (FxHashSet<u16>, Vec<Access>) {
     if params.is_empty() {
-        return FxHashSet::default();
+        return Default::default();
     }
     // Which argument each register derives from through copies and base-preserving
     // arithmetic. A register written once has one origin everywhere; one written more
@@ -1273,7 +1279,8 @@ fn parameter_types(
             param.ty = CType::pointer_to(CType::Void);
         }
     }
-    let offered = prototype_types(blocks, &settle(true), callees);
+    let copied = settle(true);
+    let offered = prototype_types(blocks, &copied, callees);
     for param in params.iter_mut() {
         if let Some(ty) = offered.get(&param.index) {
             crate::analysis::typing::settle_param(param, ty);
@@ -1309,7 +1316,10 @@ fn parameter_types(
         }
     }
 
-    signed_parameters(blocks, &origins, &entry)
+    (
+        signed_parameters(blocks, &origins, &entry),
+        parameter_accesses(blocks, params, &copied),
+    )
 }
 
 fn signed_parameters(
@@ -1341,76 +1351,27 @@ fn signed_parameters(
     signed_args
 }
 
-fn parameter_accesses(blocks: &[Block], params: &[Param]) -> Vec<Access> {
-    if params.is_empty() {
-        return Vec::new();
-    }
-    // Field offsets count from the argument itself: a register only copied
-    // from it, never one advanced from it.
-    let mut copies: FxHashMap<u16, u16> = params
-        .iter()
-        .map(|param| (param.index, param.index))
-        .collect();
-    loop {
-        let mut changed = false;
-        for stmt in blocks.iter().flat_map(|block| &block.stmts) {
-            if let StmtKind::Assign {
-                dest,
-                value: Expr::Reg { index, .. },
-                ..
-            } = &stmt.kind
-                && !copies.contains_key(&dest.index)
-                && let Some(param) = copies.get(index).copied()
-            {
-                copies.insert(dest.index, param);
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-    let redefined: FxHashSet<u16> = blocks
-        .iter()
-        .flat_map(|block| &block.stmts)
-        .filter_map(|stmt| match &stmt.kind {
-            StmtKind::Assign { dest, value, .. } if !matches!(value, Expr::Reg { .. }) => {
-                let Some(param) = copies.get(&dest.index) else {
-                    return None;
-                };
-                let mut read = FxHashSet::default();
-                vlk_ir::ir::visit::collect_reads(value, &mut read);
-                read.iter()
-                    .any(|register| copies.get(register) == Some(param))
-                    .then_some(dest.index)
-            }
-            _ => None,
-        })
-        .collect();
+/// The fields read and written through each parameter, counted from the argument
+/// itself.
+fn parameter_accesses(blocks: &[Block], params: &[Param], copied: &Origins) -> Vec<Access> {
     let mut offsets: FxHashMap<u16, std::collections::BTreeMap<u64, u8>> = FxHashMap::default();
-    for block in blocks {
-        for stmt in &block.stmts {
-            let (addr, width) = match &stmt.kind {
-                StmtKind::Assign { value, .. } => match load_of(value) {
-                    Some((addr, width)) => (addr, width),
-                    None => continue,
-                },
-                StmtKind::Store { addr, width, .. } => (addr, *width),
-                _ => continue,
-            };
-            let Some((base, offset)) = split_address(addr) else {
-                continue;
-            };
-            let Some(param) = copies.get(&base).filter(|_| !redefined.contains(&base)) else {
-                continue;
-            };
+    copied.visit_on_some_way(blocks, &mut |_, _, stmt, origin| {
+        let access = match &stmt.kind {
+            StmtKind::Assign { value, .. } => load_of(value),
+            StmtKind::Store { addr, width, .. } => Some((addr, *width)),
+            _ => None,
+        };
+        if let Some((addr, width)) = access
+            && let Some((base, offset)) = split_address(addr)
+            && let Some(param) = origin.get(&base)
+        {
             offsets
                 .entry(*param)
                 .or_default()
                 .entry(offset)
                 .or_insert(width);
         }
-    }
+    });
     params
         .iter()
         .filter_map(|param| {
@@ -2174,6 +2135,23 @@ impl Origins {
     /// a guess that lets a register saved and loaded anew within a loop, or a pointer
     /// moved on in its slot, keep its argument where every store agrees.
     fn saved(&self, blocks: &[Block]) -> FxHashMap<Expr, Option<u16>> {
+        let mut saved = FxHashMap::default();
+        self.visit_on_some_way(blocks, &mut |_, _, stmt, origin| {
+            if let StmtKind::Store {
+                addr, value, width, ..
+            } = &stmt.kind
+                && *width == self.pointer
+                && let Some(index) = register_of(unwrapped(value, self.pointer))
+                && let Some(param) = origin.get(&index)
+            {
+                saved.entry(addr.clone()).or_insert(Some(*param));
+            }
+        });
+        saved
+    }
+
+    /// Visits each statement with an argument each register holds on some way there.
+    fn visit_on_some_way(&self, blocks: &[Block], visit: &mut OriginVisit<'_>) {
         let mut analysis = vlk_ir::ir::cfg::analysis(
             |origin: &mut FxHashMap<u16, u16>, _, stmt| self.step(stmt, origin, None),
             |known: &mut FxHashMap<u16, u16>, other: &FxHashMap<u16, u16>| {
@@ -2187,19 +2165,9 @@ impl Origins {
         let cfg = vlk_ir::ir::cfg::Cfg::normal(blocks);
         let entry =
             vlk_ir::ir::cfg::forward(&mut analysis, blocks, &cfg, [(0, self.entry.clone())]);
-        let mut saved = FxHashMap::default();
-        vlk_ir::ir::cfg::visit(&mut analysis, blocks, &entry, |origin, _, stmt| {
-            if let StmtKind::Store {
-                addr, value, width, ..
-            } = &stmt.kind
-                && *width == self.pointer
-                && let Some(index) = register_of(unwrapped(value, self.pointer))
-                && let Some(param) = origin.get(&index)
-            {
-                saved.entry(addr.clone()).or_insert(Some(*param));
-            }
+        vlk_ir::ir::cfg::visit(&mut analysis, blocks, &entry, |origin, at, stmt| {
+            visit(at.block, at.position, stmt, origin)
         });
-        saved
     }
 
     fn walk(&self, blocks: &[Block], visit: &mut OriginVisit<'_>) -> FoundOrigins {

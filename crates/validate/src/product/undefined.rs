@@ -2,11 +2,12 @@
 
 use std::collections::BTreeSet;
 
-use vlk_ir::ir::{Block, Expr, RegRef, Stmt, StmtKind};
+use vlk_ir::ir::{Block, Expr, Operation, RegRef, Stmt, StmtKind};
 
 use super::Application;
 use super::run::{observable, same_kind};
 use super::side::undefined_count;
+use crate::boundary::returned_values;
 use crate::registers_read;
 
 /// Why a refutation of a rewrite of such a statement may be of a right one.
@@ -27,6 +28,25 @@ fn applies_undefined(stmt: &Stmt) -> bool {
             .operands()
             .into_iter()
             .any(|expr| undefined_count(expr) > 0)
+}
+
+/// The operands of `stmt`, of a return each value it hands back.
+fn operands(stmt: &Stmt) -> Vec<&Expr> {
+    let operands = stmt.operands().into_iter();
+    operands.flat_map(returned_values).collect()
+}
+
+fn operands_mut(stmt: &mut Stmt) -> Vec<&mut Expr> {
+    let operands = stmt.operands_mut().into_iter();
+    operands
+        .flat_map(|expr| match expr {
+            Expr::Apply {
+                op: Operation::Results,
+                args,
+            } => args.iter_mut().collect(),
+            expr => vec![expr],
+        })
+        .collect()
 }
 
 /// `application` with each operand that has an undefined value on either side, in a
@@ -77,7 +97,7 @@ pub(super) fn assigned(application: &Application) -> Option<Application> {
             if !applies_undefined(a) && !applies_undefined(b) {
                 continue;
             }
-            let [x, y] = [a, b].map(|stmt| stmt.operands().into_iter().collect::<Vec<_>>());
+            let [x, y] = [a, b].map(operands);
             if !same_kind(a, b) || x.len() != y.len() {
                 return None;
             }
@@ -113,7 +133,7 @@ pub(super) fn assigned(application: &Application) -> Option<Application> {
             for (at, mut stmt) in std::mem::take(&mut block.stmts).into_iter().enumerate() {
                 if let Some((_, operands)) = moved.next_if(|(moved, _)| *moved == at) {
                     let origin = stmt.at;
-                    let mut values: Vec<&mut Expr> = stmt.operands_mut().into_iter().collect();
+                    let mut values = operands_mut(&mut stmt);
                     for (operand, register) in operands {
                         let value =
                             std::mem::replace(&mut *values[operand], Expr::reg(register, 64));

@@ -133,6 +133,63 @@ fn an_argument_kept_in_a_stack_slot_is_typed_by_its_loads() {
 }
 
 #[test]
+fn a_register_given_another_value_shows_no_fields_of_the_argument_it_held() {
+    let register = |index| RegRef { index, width: 64 };
+    let [first, second] = [
+        Convention::SysV.arguments()[0],
+        Convention::SysV.arguments()[1],
+    ];
+    let blocks = [Block {
+        start: 0,
+        stmts: vec![
+            Stmt::store(Expr::number(0x2000), Expr::reg(second, 32), 4),
+            Stmt::assign(register(second), Expr::reg(first, 64)),
+            Stmt::assign(register(0), stack_load(second, 0x1c, 4)),
+            Stmt::assign(register(second), Expr::number(0x3000)),
+            Stmt::assign(register(0), stack_load(second, 0x20, 4)),
+            Stmt::ret(Expr::reg(0, 64)),
+        ],
+    }];
+    let signature = recover(&blocks, Isa::X86_64, Convention::SysV, false);
+    let fields: Vec<_> = (signature.accesses.iter())
+        .map(|access| {
+            let offsets: Vec<_> = access.fields.iter().map(|(offset, _)| *offset).collect();
+            (access.register, offsets)
+        })
+        .collect();
+    assert_eq!(fields, [(first, vec![0x1c])]);
+}
+
+#[test]
+fn fields_read_where_a_register_holds_the_argument_on_one_way_are_noted() {
+    let argument = Convention::SysV.arguments()[0];
+    let register = RegRef {
+        index: argument,
+        width: 64,
+    };
+    let blocks = [
+        block(0, vec![brif(vlk_ir::ir::Cond::Eq, 8)]),
+        block(4, vec![Stmt::assign(register, Expr::number(0x3000))]),
+        block(
+            8,
+            vec![
+                Stmt::assign(
+                    RegRef {
+                        index: 0,
+                        width: 64,
+                    },
+                    stack_load(argument, 0x10, 8),
+                ),
+                Stmt::ret(Expr::reg(0, 64)),
+            ],
+        ),
+    ];
+    let signature = recover(&blocks, Isa::X86_64, Convention::SysV, false);
+    assert_eq!(signature.accesses.len(), 1);
+    assert_eq!(signature.accesses[0].register, argument);
+}
+
+#[test]
 fn an_argument_saved_and_loaded_anew_within_a_loop_stays_a_pointer() {
     // The loop saves the register that holds the argument, uses it for a count and loads
     // it again; the code after the loop stores through it.

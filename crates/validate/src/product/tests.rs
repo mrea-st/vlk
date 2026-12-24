@@ -4220,6 +4220,17 @@ fn only_what_undefined_bits_reach_may_be_anything() {
         vec![block(0, vec![assign(1, undefined()), ret(both(old))])],
         vec![block(0, vec![ret(both(number(1)))])],
     )));
+    // One of them undefined, where the other is not.
+    let results = |first: Expr, second: Expr| {
+        Expr::apply(vlk_ir::ir::Operation::Results, vec![first, second])
+    };
+    let left = |value: Expr| vec![block(0, vec![assign(1, undefined()), ret(value)])];
+    let old = left(results(r(6), r(1)));
+    assert_eq!(
+        verdict(old.clone(), left(results(r(6), undefined()))),
+        Verdict::Proved
+    );
+    assert!(not_proved(&verdict(old, left(results(undefined(), r(1))))));
     let side = |value: Expr| vec![block(0, vec![assign(1, undefined()), ret(value)])];
     let given = assumed(&application(side(r(1)), side(number(0))));
     assert!(given.contains(&Assumption::UndefinedApart));
@@ -11250,14 +11261,14 @@ fn memory_outside_the_frame_is_not_read_more_often_on_a_path() {
     )));
 
     // One place read twice where the original read two, whatever registers name it.
-    let element = |register, used: Expr| {
+    let element = |second: Expr, used: Expr| {
         vec![
             block(
                 0,
                 vec![
                     assign(8, plus(7, 0)),
                     assign(5, read()),
-                    assign(6, load_of(r(register), 8)),
+                    assign(6, load_of(second, 8)),
                     branch(2),
                 ],
             ),
@@ -11273,13 +11284,26 @@ fn memory_outside_the_frame_is_not_read_more_often_on_a_path() {
             block(2, vec![ret(Expr::number(0))]),
         ]
     };
-    let unread = || element(9, r(5));
+    let unread = || element(r(9), r(5));
     assert_eq!(checked(unread(), unread()), Verdict::Proved);
     assert!(matches!(
-        checked(unread(), element(8, r(5))),
+        checked(unread(), element(r(8), r(5))),
         Verdict::Unsure { .. }
     ));
-    assert_eq!(checked(element(8, r(5)), element(8, r(6))), Verdict::Proved);
+    assert_eq!(
+        checked(element(r(8), r(5)), element(r(8), r(6))),
+        Verdict::Proved
+    );
+    // An address computed otherwise may be the same.
+    let computed = || {
+        let rounded = Expr::unfolded(BinOp::And, r(9), Expr::number(!7));
+        element(rounded, r(5))
+    };
+    assert_eq!(checked(computed(), computed()), Verdict::Proved);
+    assert!(matches!(
+        checked(computed(), element(r(8), r(5))),
+        Verdict::Unsure { .. }
+    ));
 
     // A load split into its halves reads each byte once.
     let half = |offset| load_of(plus(7, offset), 4);
@@ -11301,6 +11325,252 @@ fn memory_outside_the_frame_is_not_read_more_often_on_a_path() {
         ])
     };
     assert_eq!(checked(kept(r(5)), kept(slot())), Verdict::Proved);
+}
+
+#[test]
+fn a_read_before_a_loop_without_an_end_counts() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    let read = || load_of(r(7), 8);
+    let function = |second: Expr, stored: Expr| {
+        vec![
+            block(0, vec![assign(5, read()), assign(10, second), br(1)]),
+            block(1, vec![store(r(8), stored), br(1)]),
+        ]
+    };
+    let both = || Expr::unfolded(BinOp::Or, r(5), r(10));
+    let once = || function(r(5), both());
+    assert!(not_proved(&verdict(once(), function(read(), both()))));
+    assert_eq!(verdict(once(), once()), Verdict::Proved);
+    assert_eq!(verdict(function(read(), both()), once()), Verdict::Proved);
+}
+
+#[test]
+fn a_place_the_original_does_not_read_is_not_read() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    let read = |register| load_of(r(register), 8);
+    let returned = |value| vec![block(0, vec![ret(value)])];
+    // Bytes past those the original reads.
+    let low = |value| Expr::unfolded(BinOp::And, value, Expr::number(0xffff_ffff));
+    assert!(not_proved(&verdict(
+        returned(load_of(r(1), 4)),
+        returned(low(read(1)))
+    )));
+    assert_eq!(
+        verdict(returned(low(read(1))), returned(load_of(r(1), 4))),
+        Verdict::Proved
+    );
+    // Another place whose value counts for nothing.
+    let beside = |register| {
+        let nothing = Expr::unfolded(BinOp::And, read(register), Expr::number(0));
+        returned(Expr::unfolded(BinOp::Or, nothing, read(2)))
+    };
+    assert!(matches!(
+        verdict(beside(1), beside(3)),
+        Verdict::Unsure { .. }
+    ));
+    assert_eq!(verdict(beside(1), beside(1)), Verdict::Proved);
+    // The same place, by another register that the function sets to it.
+    let copied = vec![block(0, vec![assign(5, r(1)), ret(read(5))])];
+    assert_eq!(verdict(copied, returned(read(1))), Verdict::Proved);
+}
+
+/// A narrow load has no bits for the mask to clear, and names one place with and without it.
+#[test]
+fn a_mask_that_clears_nothing_of_a_load_leaves_the_place_the_same() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    let masked = |bits| Expr::unfolded(BinOp::And, r(5), Expr::number(bits));
+    let function = |addr| {
+        let sum = Expr::unfolded(BinOp::Add, r(6), load_of(r(5), 8));
+        vec![block(
+            0,
+            vec![
+                assign(5, load_of(r(7), 4)),
+                assign(6, load_of(addr, 8)),
+                ret(sum),
+            ],
+        )]
+    };
+    assert_eq!(
+        verdict(function(masked(0xffff_ffff)), function(r(5))),
+        Verdict::Proved
+    );
+    assert_ne!(
+        verdict(function(masked(0xffff)), function(r(5))),
+        Verdict::Proved
+    );
+}
+
+/// Of two loads through a pointer that memory holds, the second reads another place where a
+/// store between them may have changed the pointer.
+#[test]
+fn a_pointer_read_again_past_a_store_may_lead_elsewhere() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    let pointer = || load_of(r(7), 8);
+    let nothing = |value| Expr::unfolded(BinOp::And, value, Expr::number(0));
+    let function = |second| {
+        let sum = Expr::unfolded(
+            BinOp::Or,
+            Expr::unfolded(BinOp::Xor, r(6), r(9)),
+            nothing(load_of(second, 8)),
+        );
+        vec![block(
+            0,
+            vec![
+                assign(5, pointer()),
+                assign(6, load_of(r(5), 8)),
+                store(r(7), r(8)),
+                assign(9, pointer()),
+                ret(sum),
+            ],
+        )]
+    };
+    assert_eq!(verdict(function(r(9)), function(r(9))), Verdict::Proved);
+    assert!(matches!(
+        verdict(function(r(9)), function(r(5))),
+        Verdict::Unsure { .. }
+    ));
+}
+
+/// The value a slot of the frame gives back is the one stored there.
+#[test]
+fn a_place_read_through_a_slot_of_the_frame_is_the_same() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    let function = |second: Expr| {
+        let sum = Expr::unfolded(BinOp::Add, r(6), load_of(second, 8));
+        in_frame(vec![
+            store(plus(4, 8), r(7)),
+            assign(6, load_of(r(7), 8)),
+            assign(0, sum),
+        ])
+    };
+    let checked = |before, after| check(&framed(before, after), 50_000_000, 1_000_000_000);
+    let held = || function(r(7));
+    let stored = || function(frame_load(8));
+    assert_eq!(checked(stored(), held()), Verdict::Proved);
+    assert_eq!(checked(held(), stored()), Verdict::Proved);
+    assert!(not_proved(&checked(
+        in_frame(vec![assign(0, load_of(r(7), 8))]),
+        in_frame(vec![
+            assign(6, load_of(r(7), 8)),
+            assign(
+                0,
+                Expr::unfolded(
+                    BinOp::Or,
+                    r(6),
+                    Expr::unfolded(BinOp::And, load_of(r(7), 8), r(6))
+                )
+            ),
+        ])
+    )));
+}
+
+/// However its address is cut to 32 bits, and where a loop copies a register to itself.
+#[test]
+fn a_place_is_the_same_however_its_address_is_written() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    let low = |value| Expr::unfolded(BinOp::And, value, Expr::number(0xffff_ffff));
+    let add = |value, by| Expr::unfolded(BinOp::Add, value, Expr::number(by));
+    let twice = |second| {
+        vec![block(
+            0,
+            vec![
+                assign(5, load_of(low(plus(7, 16)), 8)),
+                ret(Expr::unfolded(BinOp::Add, r(5), load_of(second, 8))),
+            ],
+        )]
+    };
+    let steps = || twice(low(add(low(plus(7, 12)), 4)));
+    let sum = || twice(low(add(plus(7, 12), 4)));
+    assert_eq!(verdict(steps(), sum()), Verdict::Proved);
+    assert_eq!(verdict(sum(), steps()), Verdict::Proved);
+
+    let around = |copied: bool| {
+        let mut body = vec![assign(5, load_of(r(6), 8)), assign(9, load_of(r(6), 8))];
+        if copied {
+            body.push(assign(6, r(6)));
+        }
+        body.push(store(r(8), Expr::unfolded(BinOp::Add, r(5), r(9))));
+        body.push(Stmt::branch_if(Cond::Eq, 64, r(5), Expr::number(0), 1));
+        vec![
+            block(0, vec![br(1)]),
+            block(1, body),
+            block(2, vec![ret(load_of(r(6), 8))]),
+        ]
+    };
+    assert_eq!(verdict(around(true), around(false)), Verdict::Proved);
+}
+
+/// Whether a constant address is written out, added up or read from constant data.
+#[test]
+fn a_place_at_a_constant_is_the_same_however_it_is_computed() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    let sum = |a: u64, b: u64| Expr::unfolded(BinOp::Add, Expr::number(a), Expr::number(b));
+    let function = |first: Expr, second: Expr| {
+        let read = Expr::unfolded(BinOp::Add, r(5), load_of(r(6), 8));
+        vec![block(
+            0,
+            vec![
+                assign(5, load_of(first, 8)),
+                store(r(1), r(2)),
+                assign(6, second),
+                ret(read),
+            ],
+        )]
+    };
+    let data = || Expr::Load {
+        addr: Box::new(Expr::number(0x500)),
+        width: 4,
+        signed: false,
+    };
+    let checked = |before, after| {
+        let application = Application {
+            constant_reads: (0x500..).zip(0x3000_u32.to_le_bytes()).collect(),
+            ..application(before, after)
+        };
+        check(&application, 50_000_000, 1_000_000_000)
+    };
+    let written = || function(Expr::number(0x3000), Expr::number(0x3000));
+    for second in [sum(0x1000, 0x2000), data()] {
+        let computed = function(Expr::number(0x3000), second);
+        assert_eq!(checked(computed, written()), Verdict::Proved);
+    }
+    let other = function(Expr::number(0x3000), Expr::number(0x3008));
+    assert!(!matches!(checked(other, written()), Verdict::Proved));
+}
+
+#[test]
+fn an_application_the_solver_does_not_model_is_refuted_where_it_reads_more_often() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    let read = || load_of(r(7), 8);
+    let checked = |second: Expr| {
+        let function = |second| {
+            let sum = Expr::unfolded(BinOp::Add, r(5), second);
+            in_frame(vec![assign(5, read()), assign(0, sum)])
+        };
+        let application = Application {
+            unmodeled: Some("a reason"),
+            ..framed(function(r(5)), function(second))
+        };
+        check(&application, 50_000_000, 1_000_000_000)
+    };
+    assert_eq!(checked(plus(5, 0)), Verdict::Unchecked("a reason"));
+    assert!(not_proved(&checked(read())));
 }
 
 #[test]

@@ -1919,3 +1919,40 @@ fn a_factor_set_before_a_loop_is_known_in_it() {
     assert_eq!(checked(0xd1b7_1759), product::Verdict::Proved);
     assert_ne!(checked(0xd1b7_1700), product::Verdict::Proved);
 }
+
+/// Each statement gives the value it gave, and the function reads the place twice.
+#[test]
+fn a_load_copied_to_where_its_value_is_used_goes_to_the_whole_check() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    let read = || list_load(Expr::reg(7, 64), 8);
+    let function = |second: Expr| {
+        let sum = Expr::unfolded(BinOp::Add, Expr::reg(0x1100, 64), second);
+        let mut ir = FunctionIr::single_block(
+            vlk_base::target::Isa::X86_64,
+            vec![assign(0x1100, 64, read()), Stmt::ret(sum)],
+        );
+        ir.addr = 0x40;
+        ir
+    };
+    let once = function(Expr::reg(0x1100, 64));
+    let checked = |after: &FunctionIr| {
+        let _serial = SERIAL.lock().expect("serial validation tests");
+        begin("test");
+        applied("test", 0, once.clone(), after, &Default::default());
+        !take().unchecked.is_empty()
+    };
+    assert!(checked(&function(read())));
+    assert!(!checked(&function(Expr::unfolded(
+        BinOp::Or,
+        Expr::reg(0x1100, 64),
+        Expr::number(0)
+    ))));
+    let application = whole_application(once.clone(), &function(read()));
+    let verdict = product::check(&application, 50_000_000, 1_000_000_000);
+    assert!(
+        matches!(verdict, product::Verdict::NotProved { .. }),
+        "{verdict:?}"
+    );
+}

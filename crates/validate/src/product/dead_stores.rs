@@ -105,7 +105,7 @@ impl Frame {
 
     /// Whether the `width` bytes at `start` are where a call that names all it passes places
     /// its stack arguments, or below. No object an address was handed out of lies there.
-    fn passed_on(&self, stmt: &Stmt, at: (usize, usize), start: i64, width: u8) -> bool {
+    pub(super) fn passed_on(&self, stmt: &Stmt, at: (usize, usize), start: i64, width: u8) -> bool {
         let named = stmt.call().is_some_and(|call| !call.may_pass_more());
         let reach = named
             .then(|| call_reach(stmt, self.convention, |addr| sp_offset(addr, self.sp)))

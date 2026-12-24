@@ -831,11 +831,19 @@ impl Machine for Lifter<'_> {
     fn step(&mut self, instruction: &Instruction, pc: u64) -> bool {
         let relocation_target = self.image.relocations.get(&pc).copied();
         let from = self.out.stmts.len();
-        lift_instruction(self, instruction, relocation_target).unwrap_or_else(|| {
-            let note = format!("{:?} at 0x{pc:x}", instruction.mnemonic());
-            self.out.give_up(from, note);
-            false
-        })
+        match lift_instruction(self, instruction, relocation_target) {
+            Some(ended) => {
+                let flags =
+                    self.out.flags.written || instruction.rflags_read() & CONDITION_FLAGS != 0;
+                self.out.read_once(from, flags);
+                ended
+            }
+            None => {
+                let note = format!("{:?} at 0x{pc:x}", instruction.mnemonic());
+                self.out.give_up(from, note);
+                false
+            }
+        }
     }
 
     fn written(&mut self, instruction: &Instruction) -> Option<Vec<u16>> {

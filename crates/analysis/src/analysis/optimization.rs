@@ -8,7 +8,7 @@ use crate::passes;
 use vlk_base::deadline::passed;
 use vlk_base::error::Error;
 use vlk_base::target::Isa;
-use vlk_ir::ir::temporaries::{X86_HELD, X86_HELD_COUNT};
+use vlk_ir::ir::temporaries::{X86_HELD, X86_HELD_COUNT, X86_READ};
 use vlk_ir::ir::{Call, FunctionIr, StmtKind};
 
 use super::call_arguments::set_up_arguments;
@@ -360,6 +360,7 @@ pub(super) fn registers_to_split(ir: &FunctionIr) -> Vec<u16> {
     } else {
         Vec::new()
     };
+    let x86 = matches!(ir.isa, Isa::X86_64 | Isa::I386);
     general
         .into_iter()
         .filter(|register| *register != sp && (*register != fp || !addresses_frame))
@@ -374,6 +375,7 @@ pub(super) fn registers_to_split(ir: &FunctionIr) -> Vec<u16> {
                 }),
         )
         .chain(x87)
+        .chain(X86_READ.filter(|_| x86))
         .chain(vlk_ir::ir::FLAG_OPERANDS)
         .chain(vlk_ir::ir::FLAG_CARRIED)
         .chain([vlk_ir::ir::EXCHANGE, vlk_ir::ir::SWITCH_INDEX])
