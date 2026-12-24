@@ -96,3 +96,30 @@ fn no_alignment_is_chosen_where_a_result_shows_it() {
     );
     assert!(!chosen(vec![assign(EAX, lower)]));
 }
+
+#[test]
+fn what_either_of_two_locals_holds_is_no_address_kept_elsewhere() {
+    // The address of a local is stored at `kept`; the code widens the double at one of
+    // two others.
+    let code = |kept| {
+        let either = Expr::choice(
+            vlk_ir::ir::Cond::Eq,
+            reg(EAX),
+            Expr::number(0),
+            at(ESP, 8),
+            at(ESP, 16),
+        );
+        let double = Expr::Load {
+            addr: Box::new(either),
+            width: 8,
+            signed: false,
+        };
+        let widened = Expr::apply(
+            vlk_ir::ir::Operation::RoundExtended(vlk_types::types::Precision::Double),
+            vec![double, Expr::number(0)],
+        );
+        vec![store(at(ESP, kept), at(ESP, 8)), assign(EAX, widened)]
+    };
+    assert!(chosen(code(0)));
+    assert!(!chosen(code(12)));
+}

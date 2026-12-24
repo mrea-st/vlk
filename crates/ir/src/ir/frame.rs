@@ -109,6 +109,10 @@ impl CallReach {
         if self == Self::Entry {
             return at.base == Base::Stack && at.offset >= 0;
         }
+        // A stack pointer with no bound may be on a stack from elsewhere, which others know.
+        if matches!(at.base, Base::Moved { below: None, .. }) {
+            return false;
+        }
         // How far past the stack pointer at the call it is at least.
         let start = match (at.base, sp.base) {
             (one, other) if one == other => at.offset.checked_sub(sp.offset),

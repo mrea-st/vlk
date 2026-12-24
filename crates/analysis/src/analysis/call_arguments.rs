@@ -11,7 +11,7 @@ use super::import_arguments::{AtPointerCall, at_pointer_calls};
 mod closure;
 mod stacked;
 
-pub(crate) use stacked::place_stacked;
+pub(crate) use stacked::{own_words, pass_on_stack, place_stacked};
 
 /// Whether how many arguments the call of `number` takes depends on the second.
 fn asks_operation(isa: vlk_base::target::Isa, convention: Convention, number: u64) -> bool {

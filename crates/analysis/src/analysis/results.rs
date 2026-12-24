@@ -415,7 +415,8 @@ fn further_used(program: &Program, addr: u64) -> Uses {
         return none(0);
     }
     let uses = uses_by_callers(program, addr);
-    if uses.is_empty() && !go {
+    let left = !go && registers::second_left(program, addr);
+    if uses.is_empty() && !go && !left {
         return none(0);
     }
     let summary = summary.unwrap_or_default();
@@ -467,10 +468,10 @@ fn further_used(program: &Program, addr: u64) -> Uses {
         return none(0);
     }
     // A function value, as a closure is, is called where the calls do not name it.
-    if uses.is_empty() {
+    if uses.is_empty() && go {
         let left = results
             .iter()
-            .take_while(|register| returned::leaves_unread(&own, **register));
+            .take_while(|register| returned::leaves_unread(image.isa, &own, **register, true));
         return none(if compiled(image, addr) {
             left.count()
         } else {
@@ -478,7 +479,7 @@ fn further_used(program: &Program, addr: u64) -> Uses {
         });
     }
     let kept = (1u32 << results.len()) - 1;
-    let mut used = 0;
+    let mut used = usize::from(left);
     for (_, uses) in &uses {
         used = used.max(furthest(uses.read & kept));
         for (callee, convention, handed) in &uses.handed {
@@ -1087,6 +1088,7 @@ pub(crate) mod left;
 pub(crate) mod registers;
 pub(crate) use registers::{first_integer_read, float_members, result_registers};
 mod returned;
+pub(crate) use returned::{adds_to_entry, leaves_unread};
 
 #[cfg(test)]
 mod tests;

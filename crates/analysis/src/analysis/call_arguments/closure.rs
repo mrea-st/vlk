@@ -2,6 +2,7 @@
 
 use rustc_hash::FxHashMap;
 
+use vlk_ir::ir::memory::split_offset;
 use vlk_ir::ir::{Expr, FunctionIr, Stmt, StmtKind};
 
 /// Gives each call that goes to the code a closure begins with the closure, which its
@@ -50,7 +51,7 @@ pub(super) fn pass(ir: &mut FunctionIr, known: impl Fn(&Stmt) -> bool) {
                 return false;
             };
             matches!(defined(through, &definitions), Expr::Load { addr, width: 8, .. }
-                if origin(addr, &definitions) == origin(closure, &definitions))
+                if place(addr, &definitions) == place(closure, &definitions))
         });
         if !passed && let StmtKind::Call(call) = &mut ir.blocks[block].stmts[position].kind {
             call.closure = None;
@@ -66,6 +67,13 @@ fn origin<'a>(mut expr: &'a Expr, definitions: &FxHashMap<u16, &'a Expr>) -> &'a
         expr = value;
     }
     expr
+}
+
+/// The value `expr` is some bytes past, and how many: a closure on the frame is addressed
+/// from the stack pointer each time.
+fn place<'a>(expr: &'a Expr, definitions: &FxHashMap<u16, &'a Expr>) -> (&'a Expr, i64) {
+    let (base, offset) = split_offset(defined(expr, definitions));
+    (origin(base, definitions), offset)
 }
 
 /// What computes `expr`, where that is a register.
@@ -93,11 +101,11 @@ mod tests {
             let closure = convention.closure().unwrap();
             let reg = |index| Expr::reg(index, 64);
             let set = |index, value| Stmt::assign(RegRef::new(index, 64), value);
-            let passed = |code: Expr| {
+            let passed_from = |from: Expr, code: Expr| {
                 let mut ir = FunctionIr::single_block(
                     isa,
                     vec![
-                        set(closure, reg(3)),
+                        set(closure, from),
                         set(1, code),
                         Call::through(reg(1), convention).into(),
                         Stmt::ret(reg(0)),
@@ -110,11 +118,17 @@ mod tests {
                 };
                 call.closure.clone()
             };
+            let passed = |code| passed_from(reg(3), code);
             let method = Expr::bin(BinOp::Add, reg(3), Expr::number(0x18));
             assert_eq!(passed(Expr::load(reg(closure), 8)), Some(reg(closure)));
             assert_eq!(passed(Expr::load(reg(3), 8)), Some(reg(closure)));
             assert_eq!(passed(Expr::load(method, 8)), None);
             assert_eq!(passed(reg(4)), None);
+            let sp = vlk_arch::arch::stack_pointer(isa);
+            let on_frame = |at| Expr::bin(BinOp::Add, reg(sp), Expr::number(at));
+            let through = |at| passed_from(on_frame(0x48), Expr::load(on_frame(at), 8));
+            assert_eq!(through(0x48), Some(reg(closure)));
+            assert_eq!(through(0x50), None);
         }
     }
 }

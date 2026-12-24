@@ -67,6 +67,9 @@ struct Site {
     integers: Vec<Register>,
     floats: Vec<Register>,
     result_address: Option<Register>,
+    /// Whether it passes an argument on the stack once these registers are taken, each by
+    /// an argument or to align one.
+    full: bool,
 }
 
 /// Whether the calls of an import show that it returns its result in memory: the
@@ -197,30 +200,59 @@ fn positions(sites: &[Site], convention: Convention) -> Option<(u16, usize)> {
     (integers & floats & within == 0).then_some((floats & within, count))
 }
 
-/// How many leading floats a call under o32 passes in floating-point registers, how
-/// many words they take, and up to which integer register it passes the others. None
-/// where the calls show different ones.
-fn leading_floats(sites: &[Site]) -> Option<(usize, usize, usize)> {
-    let floats = count(sites.iter().map(|site| site.floats.as_slice()))?;
-    let mut shown = sites
-        .iter()
-        .filter(|site| last_set(&site.floats).is_some() || last_set(&site.integers).is_some());
-    if shown.any(|site| last_set(&site.floats).is_none()) {
+/// The leading floats a call under o32 passes in floating-point registers.
+#[derive(Debug, PartialEq, Eq)]
+struct Leading {
+    floats: Vec<Precision>,
+    /// How many argument words they take.
+    words: usize,
+    /// Up to which integer register the call passes the others.
+    integers: usize,
+}
+
+/// How many leading floats the call at `site` shows under o32: those it sets, and one it
+/// was entered with where the word it would take is known to hold no argument.
+fn floats_shown(site: &Site) -> usize {
+    let handed = site.floats.first() == Some(&Register::Handed)
+        && site.integers.first() == Some(&Register::Lost)
+        && last_set(&site.integers).is_some();
+    last_set(&site.floats).unwrap_or(usize::from(handed))
+}
+
+/// The leading floats the calls of an import show under o32. None where they show none,
+/// or one passes an integer in the place of the first.
+fn leading_floats(sites: &[Site]) -> Option<Leading> {
+    let shown = || sites.iter().filter(|site| floats_shown(site) != 0);
+    let count = shown().map(floats_shown).min()?;
+    let contradicts = |site: &Site| {
+        site.integers.first() == Some(&Register::Set)
+            || site.floats[..count].contains(&Register::Lost)
+    };
+    if sites.iter().any(contradicts) {
         return None;
     }
     // A double takes two words, and the next argument tells which each float is.
-    let first = sites
+    let next = sites
         .iter()
         .filter_map(|site| {
             let last = last_set(&site.integers)?;
-            (floats..last)
+            (count..last)
                 .find(|word| matches!(site.integers[*word], Register::Set | Register::Handed))
         })
-        .min()
-        .map_or(floats, |first| first.min(2 * floats));
-    let integers = count(sites.iter().map(|site| &site.integers[first..]))
-        .map_or(0, |integers| integers + first);
-    Some((floats, first, integers))
+        .min();
+    let words = next.map_or(2 * count, |next| next.min(2 * count));
+    let floats = match words - count {
+        0 => vec![Precision::Single; count],
+        1 if count == 2 => vec![Precision::Double, Precision::Single],
+        _ => vec![Precision::Double; count],
+    };
+    let integers = self::count(sites.iter().map(|site| &site.integers[words..]))
+        .map_or(0, |integers| integers + words);
+    Some(Leading {
+        floats,
+        words,
+        integers,
+    })
 }
 
 /// What the calls of one import show of its arguments; `None` where they show none, which
@@ -232,11 +264,26 @@ fn arguments(sites: &[Site], convention: Convention, float_registers: &[u16]) ->
         return Some(at_positions(convention, float_registers, floats));
     }
     let count = |kind: fn(&Site) -> &[Register]| count(sites.iter().map(kind));
-    if convention == Convention::O32 && sites.iter().any(|site| last_set(&site.floats).is_some()) {
-        let (floats, words, integers) = leading_floats(sites)?;
-        let integers = convention.arguments().iter().take(integers).skip(words);
-        let registers = float_registers.iter().take(floats).chain(integers);
-        return Some(least(convention, registers.copied(), false));
+    if convention == Convention::O32 && sites.iter().any(|site| floats_shown(site) != 0) {
+        let leading = leading_floats(sites)?;
+        let integers = convention.arguments().iter();
+        let integers = integers.take(leading.integers).skip(leading.words);
+        let registers = float_registers.iter().take(leading.floats.len());
+        let mut arguments = least(convention, registers.chain(integers).copied(), false);
+        for ((value, register), precision) in arguments
+            .values
+            .iter_mut()
+            .zip(float_registers)
+            .zip(&leading.floats)
+        {
+            let bytes = u64::from(precision.bits() / 8);
+            *value = ValueAbi::scalar(
+                AbiLocation::Register(*register),
+                bytes,
+                Some(RegisterClass::Simd),
+            );
+        }
+        return Some(arguments);
     }
     let floats = count(|site| &site.floats);
     let integers = count(|site| &site.integers);
@@ -400,7 +447,7 @@ fn undecided(
     let words = if floats == 0 {
         0
     } else {
-        leading_floats(sites).map_or(0, |(_, words, _)| words)
+        leading_floats(sites).map_or(0, |leading| leading.words)
     };
     let known = floats + integers.saturating_sub(words);
     if integers > words {
@@ -416,7 +463,7 @@ fn undecided(
         // What the next word is depends on how wide the floats are.
         handed: if more_floats != 0 {
             handed(0, 0, floats, more_floats)
-        } else if words == 2 * floats {
+        } else if words == 2 * floats && (floats == 0 || more_integers(floats) == 0) {
             handed(words, more_integers(words), 0, 0)
         } else {
             Vec::new()
@@ -427,7 +474,8 @@ fn undecided(
 /// The call at `site`, which shows no argument, where its first argument register is
 /// untouched since its function was entered or holds the result of another call: it may
 /// pass a parameter nothing tells of, or that result. Not where the calls together show
-/// the `arguments`, which it passes too.
+/// the `arguments`, which it passes too. One that sets a float may pass an integer that
+/// nothing tells of as well.
 fn unshown(
     site: &Site,
     sites: &[Site],
@@ -441,12 +489,40 @@ fn unshown(
             site.integers.first().copied()
         }
     };
+    if let Some(arguments) = arguments
+        && last_set(&site.floats).is_some()
+        && last_set(&site.integers).is_none()
+        && beside_floats(sites, arguments.counted(convention), convention)
+    {
+        return Some(Undecided {
+            known: arguments.registers().count(),
+            handed: Vec::new(),
+        });
+    }
     let sets = [&site.integers, &site.floats].map(|kind| last_set(kind)) != [None; 2];
     (arguments.is_none()
         && !sets
         && matches!(first(site), Some(Register::Entered | Register::Given))
         && !sites.iter().any(|site| first(site) == Some(Register::Lost)))
     .then(Undecided::default)
+}
+
+/// Whether every one of `sites`, which show `count` arguments with floats among them, may
+/// pass an integer that its function was entered with, where nothing tells whether that is
+/// a parameter.
+fn beside_floats(sites: &[Site], count: usize, convention: Convention) -> bool {
+    let entered = |site: &Site, at: usize| site.integers.get(at) == Some(&Register::Entered);
+    match convention {
+        Convention::O32 => false,
+        // Before the last float, or in place of one.
+        Convention::Elfv2 => sites.iter().all(|site| entered(site, 0)),
+        _ if convention.counts_floats_with_integers() => (0..count).any(|at| {
+            sites
+                .iter()
+                .all(|site| entered(site, at) && site.floats.get(at) == Some(&Register::Entered))
+        }),
+        _ => count == 0 && sites.iter().all(|site| entered(site, 0)),
+    }
 }
 
 /// Whether [`hand_on`] has parameters to list in `blocks`.
@@ -635,6 +711,12 @@ pub(crate) fn hand_on(program: &Program, unseen: Handed, blocks: &mut [Block]) {
     }
 }
 
+/// The registers in which the call `stmt` may hand on parameters of its function, beyond
+/// what is known of its arguments.
+pub(crate) fn handed_registers<'a>(program: &'a Program, stmt: &Stmt) -> &'a [u16] {
+    may_pass_more(program, stmt).map_or(&[], |call| &call.handed)
+}
+
 fn may_pass_more<'a>(program: &'a Program, stmt: &Stmt) -> Option<&'a Undecided> {
     let Stmt {
         at: Some(at),
@@ -700,15 +782,17 @@ pub(super) fn floats(
     let mut precisions = Named::of(program.image(), addr, convention)
         .map_or_else(Vec::new, |named| named.precisions())
         .into_iter();
-    let held = if program.image().float_abi.in_registers(8) {
-        Precision::Double
-    } else {
-        Precision::Single
-    };
+    let doubles = program.image().float_abi.in_registers(8);
     let params = arguments
         .pieces()
         .map(|piece| {
-            (piece.class == Some(RegisterClass::Simd)).then(|| precisions.next().unwrap_or(held))
+            (piece.class == Some(RegisterClass::Simd)).then(|| {
+                precisions.next().unwrap_or(if doubles && piece.bytes == 8 {
+                    Precision::Double
+                } else {
+                    Precision::Single
+                })
+            })
         })
         .collect::<Vec<_>>();
     ir.blocks
@@ -742,7 +826,10 @@ pub(super) fn parameter_types(
     floats: &vlk_ir::ir::FloatBits,
 ) -> Option<Vec<CType>> {
     let image = program.image();
-    if image.float_abi.in_registers(8) {
+    // Under o32 a double takes the place of the next argument as well.
+    let o32 = crate::lift::language_convention(image, addr) == Convention::O32;
+    let single = floats.arguments.contains(&Some(Precision::Single));
+    if image.float_abi.in_registers(8) && !(o32 && single) {
         return None;
     }
     let decided = |caller: &u64| {
@@ -1204,8 +1291,8 @@ impl Parameters<'_> {
     /// What the calls of `function` and its own code show of its argument registers.
     fn shown(&self, function: u64) -> FxHashMap<u16, bool> {
         let image = self.program.image();
-        let registers =
-            argument_registers(image, crate::lift::convention_of(self.program, function));
+        let convention = crate::lift::convention_of(self.program, function);
+        let registers = argument_registers(image, convention);
         let mut known = FxHashMap::default();
         let mut handed = Vec::new();
         for site in self.calls.get(&function).into_iter().flatten() {
@@ -1229,8 +1316,19 @@ impl Parameters<'_> {
         for register in handed {
             known.entry(register).or_insert(true);
         }
-        for register in self.read.get(&function).into_iter().flatten() {
+        let read = self.read.get(&function);
+        for register in read.into_iter().flatten() {
             known.insert(*register, true);
+        }
+        // Integers that count apart from floats and take a register each leave none out.
+        if !convention.counts_floats_with_integers() && !convention.splits_wide_arguments() {
+            let arguments = convention.arguments();
+            let last = arguments
+                .iter()
+                .rposition(|register| read.is_some_and(|read| read.contains(register)));
+            for register in &arguments[..last.unwrap_or(0)] {
+                known.entry(*register).or_insert(true);
+            }
         }
         known
     }
@@ -1254,6 +1352,16 @@ impl Parameters<'_> {
                     Some(false) => Register::Lost,
                     None => Register::Entered,
                 };
+            }
+        }
+        if site.full {
+            for state in &mut site.integers {
+                if matches!(state, Register::Entered | Register::Lost) {
+                    *state = Register::Held;
+                }
+            }
+            if let Some(last) = site.integers.last_mut() {
+                *last = Register::Set;
             }
         }
         site
@@ -1509,6 +1617,21 @@ fn sites_of(
     let entries = entries(image, blocks, &registers);
     let frame = frame_registers(blocks, image.isa);
     let doubles = crate::lift::pairs32::doubles_in_registers(image, convention, blocks);
+    // Where floats have registers of their own, they may be what is on the stack.
+    let full = if convention.stack_arguments().is_some()
+        && float_registers(image, convention).is_empty()
+        && !convention.go_registers()
+    {
+        super::call_arguments::pass_on_stack(
+            image.isa,
+            image.abi(convention).big_endian,
+            convention,
+            &landing_pads(image, blocks),
+            blocks,
+        )
+    } else {
+        FxHashSet::default()
+    };
     let mut kept: FxHashSet<(usize, usize)> = FxHashSet::default();
     let mut readers: FxHashMap<(usize, usize), Reader> = FxHashMap::default();
     let mut calls = Vec::new();
@@ -1619,8 +1742,17 @@ fn sites_of(
                 integers: shown,
                 floats,
                 result_address,
+                full: full.contains(&at),
             }
         })
+        .collect()
+}
+
+/// The landing pads among `blocks`, with the code that unwinds to each.
+fn landing_pads(image: &Image, blocks: &[Block]) -> Vec<(u64, Vec<(u64, u64)>)> {
+    blocks
+        .iter()
+        .filter_map(|block| Some((block.start, image.landing_pads.get(&block.start)?.clone())))
         .collect()
 }
 

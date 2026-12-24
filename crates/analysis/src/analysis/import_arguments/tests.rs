@@ -1,6 +1,6 @@
 use super::{
-    Register, Site, count, count_floats, leading_floats, parameters_read, positions, results_of,
-    returns_in_memory, sites_of, undecided, unshown,
+    Leading, Register, Site, count, count_floats, leading_floats, parameters_read, positions,
+    results_of, returns_in_memory, sites_of, undecided, unshown,
 };
 use crate::testing::assign;
 use vlk_ir::ir::{BinOp, Block, Call, Cond, Expr, RegRef, Stmt, StmtKind};
@@ -277,6 +277,7 @@ fn floating_point_arguments_take_the_positions_no_integer_does() {
         integers: registers(4, integers),
         floats: registers(4, floats),
         result_address: None,
+        full: false,
     };
     fn registers(count: usize, set: &[usize]) -> Vec<Register> {
         (0..count)
@@ -446,6 +447,7 @@ fn site(integers: [Register; 4], floats: [Register; 3]) -> Site {
         integers: integers.to_vec(),
         floats: floats.to_vec(),
         result_address: None,
+        full: false,
     }
 }
 
@@ -591,7 +593,19 @@ fn leading_floats_of_o32_take_the_words_of_the_integer_registers() {
             .collect::<Vec<_>>()
     };
     let two = site([Held; 4], [Set, Set, Held]);
-    assert_eq!(leading_floats(&[two]), Some((2, 2, 0)));
+    let leading = |floats: &[Precision], words, integers| Leading {
+        floats: floats.to_vec(),
+        words,
+        integers,
+    };
+    let (single, double) = (Precision::Single, Precision::Double);
+    assert_eq!(leading_floats(&[two]), Some(leading(&[double; 2], 4, 0)));
+    // The integer after them shows how wide they are.
+    let after = site([Held, Held, Set, Held], [Set, Set, Held]);
+    assert_eq!(leading_floats(&[after]), Some(leading(&[single; 2], 2, 3)));
+    let after = site([Held, Held, Held, Set], [Set, Set, Held]);
+    let mixed = leading(&[double, single], 3, 4);
+    assert_eq!(leading_floats(&[after]), Some(mixed));
     // f(double, int), f(float, int), f(double, double) and f(int, int).
     let registers = Convention::O32.arguments();
     let floats = Convention::O32.float_arguments();

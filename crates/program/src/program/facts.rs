@@ -54,6 +54,10 @@ pub struct Facts {
     /// each such number of calls.
     #[serde(skip)]
     pub floats_made: Memo<(u64, u8), usize>,
+    /// Whether the code of each function leaves its second integer result for nothing but
+    /// its return, for each such number of calls.
+    #[serde(skip)]
+    pub second_left: Memo<(u64, u8), bool>,
     /// How many floats each function returns.
     #[serde(skip)]
     pub float_results: Memo<u64, usize>,

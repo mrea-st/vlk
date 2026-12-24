@@ -34,6 +34,43 @@ pub(super) struct Access {
     pub(super) stores: bool,
 }
 
+/// Whether the load at `at` only takes a word off the stack as the function returns: a pop
+/// into a register that nothing reads after. The second result register is one only beside
+/// the first.
+fn releases(code: &Code<'_>, at: Place) -> bool {
+    let stmts = &code.blocks[at.block].stmts;
+    let StmtKind::Assign { dest, .. } = &stmts[at.position].kind else {
+        return false;
+    };
+    let (register, convention) = (dest.index, code.convention);
+    let returns = matches!(
+        stmts.last().map(|stmt| &stmt.kind),
+        Some(StmtKind::Ret { .. })
+    );
+    let popped = stmts[at.position..]
+        .iter()
+        .skip(1)
+        .take_while(|stmt| stmt.at == stmts[at.position].at)
+        .any(|stmt| {
+            let sp = vlk_arch::arch::stack_pointer(code.isa);
+            vlk_ir::ir::visit::statement_writes_register(stmt, sp)
+        });
+    let first_loaded = || {
+        let first = convention.results().first();
+        stmts.iter().any(|stmt| {
+            matches!(&stmt.kind, StmtKind::Assign { dest, value: Expr::Load { .. } }
+                if Some(&dest.index) == first)
+        })
+    };
+    returns
+        && popped
+        && convention.clobbers_register(None, register)
+        && !(convention.results().contains(&register) && first_loaded())
+        && !stmts[at.position + 1..]
+            .iter()
+            .any(|stmt| vlk_ir::ir::visit::statement_reads_register(stmt, register))
+}
+
 impl Own {
     pub(super) fn of(code: &Code<'_>, program: Option<&Program>) -> Self {
         let mut own = Self::default();
@@ -86,6 +123,8 @@ impl Own {
             .iter()
             .filter(|(register, _)| own.read_lost.contains(register));
         own.addressed.extend(lost.map(|(_, address)| *address));
+        own.accesses
+            .retain(|access| access.stores || !releases(code, access.at));
         own.loaded = loaded(&own.accesses, &code.cfg);
         own.unoptimized = homes.iter().any(|home| own.loaded.contains(home));
         own

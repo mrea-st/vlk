@@ -169,20 +169,22 @@ impl Calls {
         match &mut stmt.kind {
             // A register that keeps an address is read as it, so its own
             // write can stay as the machine computes it where it reads an
-            // argument register: that register is used there, and is no
-            // argument of a later call.
+            // argument register, and so can a load: that register is used
+            // there, and is no argument of a later call.
             StmtKind::Assign {
                 dest,
                 value: assigned,
                 ..
-            } if self.rules.fixed.contains(&dest.index) && {
-                let mut reads = rustc_hash::FxHashSet::default();
-                vlk_ir::ir::visit::collect_reads(assigned, &mut reads);
-                crate::lift::language_convention(image, self.start)
-                    .arguments()
-                    .iter()
-                    .any(|register| reads.contains(register))
-            } => {}
+            } if (self.rules.fixed.contains(&dest.index)
+                || !vlk_ir::ir::visit::loads(assigned).is_empty())
+                && {
+                    let mut reads = rustc_hash::FxHashSet::default();
+                    vlk_ir::ir::visit::collect_reads(assigned, &mut reads);
+                    crate::lift::language_convention(image, self.start)
+                        .arguments()
+                        .iter()
+                        .any(|register| reads.contains(register))
+                } => {}
             StmtKind::Assign {
                 value: assigned, ..
             } => {
@@ -722,6 +724,8 @@ struct Held {
     written: Registers,
     /// Those of them not read after.
     set: Registers,
+    /// Those of them that hold a constant.
+    constant: Registers,
     /// Still what the function was entered with.
     entered: Registers,
     /// Those of them known to be the function's own parameters.
@@ -777,6 +781,13 @@ impl Held {
         for operand in stmt.operands() {
             crate::analysis::call_arguments::collect_used(operand, &mut read);
         }
+        for operand in stmt.operands() {
+            read.extend(
+                vlk_ir::ir::visit::loads(operand)
+                    .into_iter()
+                    .filter_map(|(addr, _)| self.first_part(addr)),
+            );
+        }
         for register in read {
             self.set.remove(register);
         }
@@ -787,12 +798,41 @@ impl Held {
         vlk_ir::ir::visit::for_each_write(stmt, |register| {
             self.written.insert(register);
             self.set.insert(register);
+            self.constant.remove(register);
             self.entered.remove(register);
             self.own.remove(register);
             if Some(register) == counts {
                 self.count = counted;
             }
         });
+        if let StmtKind::Assign {
+            dest,
+            value: Expr::Const(..),
+        } = &stmt.kind
+        {
+            self.constant.insert(dest.index);
+        }
+    }
+
+    /// The register with the first part of the address `addr`, where the load adds the
+    /// rest: it holds nothing a call could take.
+    fn first_part(&self, addr: &Expr) -> Option<u16> {
+        match addr {
+            Expr::Bin {
+                op: BinOp::Add,
+                lhs,
+                rhs,
+                ..
+            } => match (lhs.as_ref(), rhs.as_ref()) {
+                (Expr::Reg { index, .. }, Expr::Const(offset, _))
+                    if *offset != 0 && self.constant.contains(*index) =>
+                {
+                    Some(*index)
+                }
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     /// What each block starts with, where a call to a function that takes further
@@ -838,6 +878,7 @@ impl Held {
                 let joined = Self {
                     written: known.written.intersection(other.written),
                     set: known.set.intersection(other.set),
+                    constant: known.constant.intersection(other.constant),
                     entered: known.entered.intersection(other.entered),
                     own: Registers::default(),
                     singles: Registers::default(),

@@ -1,7 +1,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_base::target::Isa;
-use vlk_ir::ir::{BinOp, Call, Cond, Expr, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Call, Cond, Expr, MachineAccess, Stmt, StmtKind};
 use vlk_program::program::Program;
 use vlk_program::program::pairs32::Declaration;
 use vlk_types::types::{CType, Convention, Precision};
@@ -1186,6 +1186,39 @@ impl Evidence {
                 let b = self.eval(rhs, state);
                 self.used |= a.inputs | b.inputs;
             }
+            StmtKind::Machine {
+                instruction,
+                inputs,
+                outputs,
+            } => {
+                // The floats it reads and writes are not followed.
+                if self.floats.is_some() {
+                    return None;
+                }
+                state.conditions.clear();
+                for input in inputs {
+                    self.used |= self.eval(input, state).inputs;
+                }
+                let writes = match instruction.access() {
+                    MachineAccess::None => false,
+                    MachineAccess::Known(accessed) => accessed.writes,
+                    MachineAccess::Unknown => true,
+                };
+                if writes {
+                    state.expressions.clear();
+                    state.forget_stack();
+                }
+                for output in outputs {
+                    state.expressions.retain(|(register, expression)| {
+                        *register != output.index
+                            && vlk_ir::ir::visit::count_register(expression, output.index) == 0
+                    });
+                    state.registers.insert(output.index, Value::default());
+                    if output.index < 32 {
+                        state.arrived &= !(1 << output.index);
+                    }
+                }
+            }
             _ => {}
         }
         Some(())
@@ -1421,6 +1454,10 @@ impl Evidence {
             return None;
         };
         let target = crate::lift::called(image, stmt);
+        self.hand_on(
+            crate::analysis::import_arguments::handed_registers(program, stmt),
+            state,
+        );
         let declared = target
             .and_then(|target| super::declared_types(program, target))
             .or_else(|| super::format_types(image, stmt, |place| self.eval(place, state).constant))
@@ -1613,6 +1650,17 @@ impl Evidence {
             }
         }
         Some((ret.is_none(), narrow))
+    }
+
+    /// Counts what `registers` still hold of the parameters as used.
+    fn hand_on(&mut self, registers: &[u16], state: &mut State) {
+        for register in registers {
+            let double = register.checked_sub(vlk_arch::arch::arm32::D0);
+            match (double, &mut self.floats) {
+                (Some(double), Some(floats)) => floats.read((0, 3 << (2 * double)), state),
+                _ => self.used |= state.registers.get(register).map_or(0, |held| held.inputs),
+            }
+        }
     }
 
     /// What a statement tells of the floats the function takes and returns.
@@ -2006,7 +2054,6 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
             matches!(
                 &stmt.kind,
                 StmtKind::Unsupported { .. }
-                    | StmtKind::Machine { .. }
                     | StmtKind::BrIndirect { .. }
                     | StmtKind::BrifFlags { .. }
             )
@@ -2183,6 +2230,24 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
                     })
         })
         .collect();
+    let (low, high) = super::result_registers(image);
+    let second = if high == vlk_arch::arch::RETURN {
+        low
+    } else {
+        high
+    };
+    // The same word in both registers is a copy that was left, not a wide value.
+    let copied = |low: &Value, high: &Value| {
+        low.constant.is_none()
+            && (low.word.is_some() && low.word == high.word
+                || low.number.is_some() && low.number == high.number)
+    };
+    let left = written.iter().all(|written| *written)
+        && !returns.iter().any(|(low, high)| copied(low, high))
+        && (convention.arguments().contains(&second)
+            || !crate::analysis::results::adds_to_entry(&blocks, second))
+        && !super::callers::tell(program, address)
+        && crate::analysis::results::leaves_unread(image.isa, &blocks, second, true);
     let changes_high =
         image.isa != Isa::Arm32 || returns.iter().any(|(_, high)| high.word != Some(1));
     let ret = if !returns.is_empty()
@@ -2193,6 +2258,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
             .zip(&written)
             .all(|(((low, high), paired), written)| {
                 *paired
+                    || left
                     || caller_evidence.high_result
                         && (*written || !partial && low.known && high.known)
             }) {

@@ -34,10 +34,13 @@ pub(super) fn float_result_of(
     };
     let serving = |results: CallResults| {
         let slot = float_return_slot(image)?;
+        let integers = crate::lift::language_convention(image, addr).integer_results();
+        let mut registers = vec![vlk_arch::arch::RETURN, slot];
+        registers.extend(integers.iter().skip(1));
         let made = made_to_return(
             super::summary::whole(image, addr, blocks),
             addr,
-            &[vlk_arch::arch::RETURN, slot],
+            &registers,
             &|stmt| {
                 returned_precision(image, stmt, callee_float).map(|_| match results {
                     CallResults::Returned => vec![slot],
@@ -49,7 +52,7 @@ pub(super) fn float_result_of(
         // register may be nobody's result; a float the function itself puts in the register
         // for nothing else is one.
         let integer = vlk_arch::arch::RETURN;
-        match made[..] {
+        match made[..2] {
             [Made::Own, Made::Nothing] => Some(Returned::Integer),
             [_, Made::Nothing] => None,
             [Made::Nothing, _] => Some(Returned::Float),

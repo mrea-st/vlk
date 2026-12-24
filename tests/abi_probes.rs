@@ -153,12 +153,6 @@ pub const TARGETS: &[Target] = &[
 /// reason. One that comes right fails its test until its line is removed.
 const KNOWN: &[(&str, &[&str], &[&str], &str)] = &[
     (
-        "two words through a pointer",
-        &["x86_64", "aarch64", "mips64", "powerpc64", "riscv64"],
-        &["uncalled"],
-        "the second result of a function nothing calls is dropped",
-    ),
-    (
         "formats",
         &["i386"],
         &["many"],

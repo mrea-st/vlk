@@ -176,6 +176,7 @@ pub(super) fn same_kind(old: &Stmt, new: &Stmt) -> bool {
         let mut kind = stmt.clone();
         if let StmtKind::Call(Call {
             args,
+            closure,
             outputs,
             pushed_args,
             stack_depth,
@@ -183,6 +184,7 @@ pub(super) fn same_kind(old: &Stmt, new: &Stmt) -> bool {
         }) = &mut kind.kind
         {
             *args = None;
+            *closure = None;
             *pushed_args = 0;
             *stack_depth = 0;
             outputs.clear();
@@ -522,6 +524,7 @@ pub(super) fn run(
     if let [Some(old), Some(new)] = entered[..] {
         for side in [&mut before, &mut after] {
             side.stacks = Some(((*sp, pointer_bits), [old, new]));
+            side.spills = application.spills;
         }
     }
     let left_by_calls = left
@@ -1063,7 +1066,9 @@ fn run_stretch<'a>(
             if filled(kept, value, &mut holes) && !holes.is_empty() {
                 return 0;
             }
-            if through_copies(old, position, value).is_some() {
+            if through_copies(old, position, value).is_some()
+                || undefined_count(kept) == undefined_count(value)
+            {
                 return 0;
             }
         }
@@ -1153,6 +1158,8 @@ fn run_stretch<'a>(
                     })
                     .collect();
                 chosen.push((other, terms));
+            } else if own.len() == undefined_count(other) {
+                chosen.push((other, own.clone()));
             }
         }
         if let StmtKind::Assign { dest, value, .. } = &stmt.kind {

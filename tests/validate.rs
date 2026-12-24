@@ -117,7 +117,15 @@ fn decompile(fixture: &std::path::Path, each: &mut dyn FnMut()) -> Vec<String> {
             .map(|section| (section.vaddr, section.vaddr.saturating_add(section.size)))
             .collect(),
     );
-    let addresses: Vec<u64> = image.functions.keys().copied().collect();
+    // What an object calls outside itself has an address here and no code.
+    let addresses: Vec<u64> = image
+        .functions
+        .values()
+        .filter(|function| {
+            !function.is_import_stub() || image.read_vaddr(function.addr, 1).is_some()
+        })
+        .map(|function| function.addr)
+        .collect();
     let mut failed = Vec::new();
     for address in addresses {
         if let Err(error) = binary.decompile(address, None) {

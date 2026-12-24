@@ -8,7 +8,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_ir::ir::cfg::{Cfg, LandingPads, Place};
 use vlk_ir::ir::frame::{Address, Base, Frame, Rules, State, Value};
 use vlk_ir::ir::{Block, Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
-use vlk_types::types::{CallKind, Convention};
+use vlk_types::types::{CType, CallKind, Convention};
 
 use own::Own;
 
@@ -456,21 +456,41 @@ pub(super) fn decide(ir: &mut FunctionIr, program: Option<&Program>) -> FxHashMa
     left
 }
 
+/// How many words of the stack the parameters take that a function of `convention` is
+/// declared with, where that is known.
+pub(crate) fn own_words(
+    image: &vlk_loader::loader::Image,
+    convention: Convention,
+    types: &vlk_loader::loader::dwarf::FunctionTypes,
+) -> Option<usize> {
+    use crate::lift::pairs32;
+    if types.variadic || crate::analysis::abi::has_aggregate(types) {
+        return None;
+    }
+    let params = types.params.iter().map(|(_, ty)| ty.clone());
+    let params: Vec<CType> = params.collect::<Option<_>>()?;
+    let places = pairs32::locations(image.isa, convention, image.float_abi, &params, None)?;
+    let word = usize::from(vlk_arch::arch::pointer_bytes(image.isa));
+    Some(usize::from(pairs32::stack_bytes(&places)) / word)
+}
+
 /// Gives each call that names no arguments and whose convention passes all of
 /// them on the stack those the code stores for it, and no fewer than `named`
-/// tells of its callee. A call it tells nothing of is left as it is.
+/// tells of its callee. A call it tells nothing of is left as it is. One the function
+/// ends in passes its `own` words on where it does not store others in their place.
 pub(crate) fn place_stacked(
     isa: vlk_base::target::Isa,
     convention: Convention,
     landing_pads: &LandingPads,
     named: impl Fn(Option<u64>) -> Option<usize>,
+    own: Option<usize>,
     blocks: &mut [Block],
 ) {
     let mut least = FxHashMap::default();
     for (block, body) in blocks.iter().enumerate() {
         for (position, stmt) in body.stmts.iter().enumerate() {
             if let StmtKind::Call(Call {
-                kind: CallKind::Invoke,
+                kind: kind @ (CallKind::Invoke | CallKind::Tail),
                 target,
                 convention,
                 args: None,
@@ -480,6 +500,10 @@ pub(crate) fn place_stacked(
                 && convention.stack_arguments().is_some()
                 && let Some(words) = named(*target)
             {
+                let words = match kind {
+                    CallKind::Tail => words.max(own.unwrap_or(0)),
+                    _ => words,
+                };
                 let shown = Shown {
                     registers: Vec::new(),
                     words,
@@ -509,10 +533,48 @@ pub(crate) fn place_stacked(
         let StmtKind::Call(call) = &mut blocks[place.block].stmts[place.position].kind else {
             continue;
         };
-        if let Some(passed) = found.get(&place).filter(|passed| !passed.places.is_empty()) {
-            call.args = Some(passed.loads(isa, call));
+        let Some(passed) = found.get(&place) else {
+            continue;
+        };
+        if passed.places.is_empty() && !(call.kind == CallKind::Tail && own == Some(0)) {
+            continue;
         }
+        if call.kind == CallKind::Tail {
+            // Whatever follows is in place as well, and the callee may take it.
+            let sure = passed.certain && own.is_some();
+            if !sure && call.convention.callee_removes_arguments() {
+                continue;
+            }
+            call.undecided |= !sure;
+        }
+        call.args = Some(passed.loads(isa, call));
     }
+}
+
+/// The calls in `blocks` known to pass an argument on the stack, by their block and
+/// position.
+pub(crate) fn pass_on_stack(
+    isa: vlk_base::target::Isa,
+    big_endian: bool,
+    convention: Convention,
+    landing_pads: &LandingPads,
+    blocks: &[Block],
+) -> FxHashSet<(usize, usize)> {
+    let cfg = Cfg::new(blocks, landing_pads);
+    let code = Code {
+        isa,
+        big_endian,
+        convention,
+        table: None,
+        blocks,
+        frame: Frame::new(blocks, &cfg, Rules::new(isa, convention, None)),
+        cfg,
+    };
+    stored(&code, None, &FxHashMap::default())
+        .into_iter()
+        .filter(|(_, passed)| passed.certain && !passed.places.is_empty())
+        .map(|(place, _)| (place.block, place.position))
+        .collect()
 }
 
 /// What each call of `code` passes on the stack, those of `shown` no less than
@@ -618,7 +680,20 @@ fn passed(
             .then(|| Some(half(at)?.certain && half(at + step)?.certain))
             .flatten()
     };
-    let known = step * least as i64;
+    // The words before one stored for the call the function ends in are arguments of its
+    // own that it leaves in place.
+    let replaced = if call.kind == CallKind::Tail && call.convention.arguments().is_empty() {
+        let end = |(address, word): (&Address, &Word)| {
+            let start = place(0).filter(|start| start.base == address.base)?;
+            let offset = address.offset - start.offset;
+            (offset >= 0).then(|| offset + i64::from(word.width))
+        };
+        let ends = stored.iter().filter_map(end);
+        Some((ends.max().unwrap_or(0) + step - 1) / step * step)
+    } else {
+        None
+    };
+    let known = (step * least as i64).max(replaced.unwrap_or(0));
     let mut found = none;
     let mut pair = doubles;
     let mut at = 0;
@@ -644,6 +719,7 @@ fn passed(
             found.certain = true;
             at = next;
         } else {
+            found.certain &= replaced.is_none_or(|replaced| at <= replaced);
             return found;
         }
         pair = doubles;

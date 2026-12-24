@@ -132,6 +132,15 @@ pub fn callee_names(program: &Program) -> Symbols {
             .filter(|&address| image.arm_mode(address) == vlk_loader::loader::ArmMode::Thumb)
             .collect();
     }
+    if import_wrappers {
+        // The printed names of the stubs are not those the runtime declares.
+        for (address, name) in &symbols.functions {
+            if let Some(prototype) = vlk_analysis::analysis::runtime::imported(image, *address) {
+                let prototype = prototype.clone();
+                symbols.library_prototypes.insert(name.clone(), prototype);
+            }
+        }
+    }
     reserve_names(image, named, &mut symbols);
     symbols
 }

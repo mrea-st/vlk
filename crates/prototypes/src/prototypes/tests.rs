@@ -61,6 +61,8 @@ fn library_names_give_their_arity() {
     for name in ["_Unwind_Resume", "__Unwind_Resume"] {
         assert_eq!(of(name, true).map(|p| p.fixed()), Some(1));
     }
+    let lsda = of("_Unwind_GetLanguageSpecificData@GCC_3.0", false);
+    assert_eq!(lsda.map(|p| p.fixed()), Some(1));
     let printf = of("__printf_chk", false).expect("known");
     assert_eq!((printf.fixed(), printf.format), (2, Some(1)));
     let open = of("open", false).expect("known");

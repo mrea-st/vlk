@@ -267,6 +267,14 @@ impl Pointers<'_> {
             .map(|field| vlk_prototypes::prototypes::parse_type(&field.c_type))
     }
 
+    /// The words of the stack from the return address on that the function's own
+    /// parameters end at.
+    fn own_words(&self) -> Option<i64> {
+        let types = &self.declared.types;
+        let words = super::call_arguments::own_words(self.image, self.ir.convention, types)?;
+        Some(words as i64 + 1)
+    }
+
     /// The declared function `call` reaches, with the convention it is
     /// called under and the bytes it removes from the stack.
     fn declared(&self, call: &Stmt, state: &State) -> Option<(CType, Convention, u16)> {
@@ -297,10 +305,13 @@ impl Pointers<'_> {
                 pairs32::declared_places(self.ir.isa, *convention, self.abi, params, ret)?;
             return Some((*function.clone(), *convention, removed));
         }
-        if *kind != CallKind::Invoke {
-            return None;
-        }
-        // The caller stores every argument the call takes on the stack.
+        // The caller stores every argument the call takes on the stack. One it ends in may
+        // take the function's own where they are.
+        let kept = match kind {
+            CallKind::Invoke => 0,
+            CallKind::Tail if state.frame == Some(0) => self.own_words()?,
+            _ => return None,
+        };
         let (places, removed) =
             pairs32::declared_places(self.ir.isa, self.unnamed, self.abi, params, ret)?;
         let stored = |offset: i64, pair: bool| {
@@ -309,8 +320,11 @@ impl Pointers<'_> {
             };
             kind.stack_offset(self.ir.isa, self.unnamed, offset)
                 .is_some_and(|offset| {
-                    state.stored.contains(&(frame + offset))
-                        && (!pair || state.stored.contains(&(frame + offset + 4)))
+                    let given = |offset: i64| {
+                        state.stored.contains(&(frame + offset))
+                            || (0..kept).contains(&(offset / 4))
+                    };
+                    given(offset) && (!pair || given(offset + 4))
                 })
         };
         places

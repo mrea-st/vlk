@@ -511,7 +511,7 @@ pub fn listed_as_declared(program: &Program, address: u64) -> bool {
 }
 
 /// The bytes of the stack arguments at `locations` take.
-fn stack_bytes(locations: &[(Location, bool)]) -> u16 {
+pub(crate) fn stack_bytes(locations: &[(Location, bool)]) -> u16 {
     locations
         .iter()
         .map(|(location, pair)| match location {

@@ -2,7 +2,7 @@
 //! runtimes.
 
 use vlk_ir::ir::{FunctionIr, Stmt};
-use vlk_loader::loader::{Function, dwarf, go};
+use vlk_loader::loader::{Function, Image, dwarf, go};
 use vlk_program::program::{Program, Summary};
 use vlk_prototypes::prototypes::{self, Prototype};
 use vlk_types::types::{Abi, AbiLocation, CType, Param, Passing};
@@ -28,6 +28,13 @@ pub fn declaration(program: &Program, address: u64) -> Option<&'static Prototype
         .runtime_declarations
         .get_or(address, || holds(program, function, prototype))
         .then_some(prototype)
+}
+
+/// The known declaration of the runtime function another module defines and the code calls
+/// at `address`.
+pub fn imported(image: &Image, address: u64) -> Option<&'static Prototype> {
+    let (name, outside) = pairs32::callee_name(image, address)?;
+    prototypes::runtime(name).filter(|_| outside)
 }
 
 fn abi_of(program: &Program, address: u64) -> Abi {

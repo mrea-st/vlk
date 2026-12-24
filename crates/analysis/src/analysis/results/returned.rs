@@ -9,15 +9,16 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::RETURN;
 use vlk_base::target::Isa;
 use vlk_ir::ir::cfg::{Cfg, Forward, Place, backward};
-use vlk_ir::ir::visit::{statement_reads_register, statement_writes_register};
-use vlk_ir::ir::{Block, Call, Expr, Operation, Stmt, StmtKind};
+use vlk_ir::ir::visit::{children, low_word, statement_reads_register, statement_writes_register};
+use vlk_ir::ir::{BinOp, Block, Call, Expr, Operation, Stmt, StmtKind, is_temp};
 use vlk_program::program::Program;
 use vlk_types::types::{CType, Convention};
 
 /// Whether an assignment gives `register` a value that every path from there returns with
-/// and none reads: compilers leave no such value but a result, or what an instruction that
-/// writes memory gives besides.
-pub(super) fn leaves_unread(blocks: &[Block], register: u16) -> bool {
+/// and none reads: compilers leave no such value but a result, or what an instruction gives
+/// besides what it is there for. One that also writes memory or another register tells nothing,
+/// unless it loads both, nor does one whose flags are used. A constant counts with `constants`.
+pub(crate) fn leaves_unread(isa: Isa, blocks: &[Block], register: u16, constants: bool) -> bool {
     let cfg = Cfg::normal(blocks);
     // Whether some path may read the register, or not return with what it holds.
     let before = |stmt: &Stmt, after: bool| match &stmt.kind {
@@ -29,8 +30,22 @@ pub(super) fn leaves_unread(blocks: &[Block], register: u16) -> bool {
                 || statement_writes_register(stmt, register)
         }
     };
-    let accesses =
-        |stmt: &Stmt| matches!(stmt.kind, StmtKind::Store { .. } | StmtKind::Machine { .. });
+    let besides = |block: &Block, stmt: &Stmt| match &stmt.kind {
+        StmtKind::Store { .. } | StmtKind::Machine { .. } => true,
+        StmtKind::Assign { dest, value, .. } => {
+            // A load of two registers goes through temporaries where one held the address.
+            let loaded = match value {
+                Expr::Load { .. } => true,
+                Expr::Reg { index, .. } if is_temp(*index) => block.stmts.iter().any(|stmt| {
+                    matches!(&stmt.kind, StmtKind::Assign { dest, value: Expr::Load { .. } }
+                        if dest.index == *index)
+                }),
+                _ => false,
+            };
+            dest.index != register && !loaded
+        }
+        _ => false,
+    };
     let out = |block: usize, entries: &[bool]| {
         let successors = &cfg.successors[block];
         successors.is_empty() || successors.iter().any(|next| entries[*next])
@@ -41,16 +56,115 @@ pub(super) fn leaves_unread(blocks: &[Block], register: u16) -> bool {
     });
     blocks.iter().enumerate().any(|(index, block)| {
         let mut after = out(index, &entries);
-        block.stmts.iter().rev().any(|stmt| {
+        block.stmts.iter().enumerate().rev().any(|(position, stmt)| {
             let assigned = !after
-                && matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == register)
+                && matches!(&stmt.kind, StmtKind::Assign { dest, value } if dest.index == register
+                    && !matches!(value, Expr::Apply { op: Operation::Undefined, .. })
+                    && !(matches!(value, Expr::Const(..))
+                        && (!constants || constants_follow(isa, blocks, &cfg, (index, position)))))
+                && !flags_read(isa, blocks, &cfg, (index, position))
                 && !block
                     .stmts
                     .iter()
-                    .any(|other| other.at == stmt.at && accesses(other));
+                    .any(|other| other.at == stmt.at && besides(block, other));
             after = before(stmt, after);
             assigned
         })
+    })
+}
+
+/// Whether the code makes a value of what `register` held on entry, as a write of its low half
+/// does.
+pub(crate) fn adds_to_entry(blocks: &[Block], register: u16) -> bool {
+    reaches(blocks, &Cfg::normal(blocks), (0, 0), &|stmt| {
+        let StmtKind::Assign { value, .. } = &stmt.kind else {
+            return statement_writes_register(stmt, register).then_some(false);
+        };
+        let mut read = FxHashSet::default();
+        super::value_reads(value, &mut read);
+        let read = read.contains(&register);
+        (read || statement_writes_register(stmt, register)).then_some(read)
+    })
+}
+
+/// Whether a path from `from`, a block and a position in it, gets to a statement for which
+/// `found` tells true before one for which it tells false.
+fn reaches(
+    blocks: &[Block],
+    cfg: &Cfg,
+    from: (usize, usize),
+    found: &dyn Fn(&Stmt) -> Option<bool>,
+) -> bool {
+    let mut seen = vec![false; blocks.len()];
+    let mut pending = vec![from];
+    while let Some((index, start)) = pending.pop() {
+        match blocks[index].stmts[start..].iter().find_map(found) {
+            Some(true) => return true,
+            Some(false) => continue,
+            None => {}
+        }
+        for &next in &cfg.successors[index] {
+            if !std::mem::replace(&mut seen[next], true) {
+                pending.push((next, 0));
+            }
+        }
+    }
+    false
+}
+
+/// Whether code after `from` has a constant beside the offsets of its frame. The lift makes
+/// one of what is computed from constants, so such code may have read one that was in a
+/// register.
+fn constants_follow(isa: Isa, blocks: &[Block], cfg: &Cfg, from: (usize, usize)) -> bool {
+    fn has(expr: &Expr, sp: u16) -> bool {
+        match low_word(expr) {
+            Expr::Const(..) => true,
+            Expr::Bin {
+                op: BinOp::Add,
+                lhs,
+                ..
+            } if matches!(low_word(lhs), Expr::Reg { index, .. } if *index == sp) => false,
+            expr => children(expr).into_iter().any(|child| has(child, sp)),
+        }
+    }
+    let sp = vlk_arch::arch::stack_pointer(isa);
+    reaches(blocks, cfg, (from.0, from.1 + 1), &|stmt| {
+        let constant = !statement_writes_register(stmt, sp)
+            && stmt.operands().into_iter().any(|operand| has(operand, sp));
+        constant.then_some(true)
+    })
+}
+
+/// Whether code after the instruction at `from` reads the flags it sets, which the lift keeps
+/// in a register of its own. On x86 an instruction there for its flags leaves its value in a
+/// register too; the others have a register or an instruction that drops it.
+fn flags_read(isa: Isa, blocks: &[Block], cfg: &Cfg, from: (usize, usize)) -> bool {
+    fn part_of(value: &Expr, whole: &Expr) -> bool {
+        value == whole
+            || children(whole)
+                .into_iter()
+                .any(|child| part_of(value, child))
+    }
+    let (index, position) = from;
+    let stmts = &blocks[index].stmts;
+    let StmtKind::Assign { value: whole, .. } = &stmts[position].kind else {
+        return false;
+    };
+    // A conditional move reads flags and sets none.
+    if !matches!(isa, Isa::X86_64 | Isa::I386) || matches!(low_word(whole), Expr::Select { .. }) {
+        return false;
+    }
+    let before = stmts[..position].iter().rev();
+    let mut kept = before.map_while(|stmt| match &stmt.kind {
+        StmtKind::Assign { dest, value } if is_temp(dest.index) => Some((dest.index, value)),
+        _ => None,
+    });
+    kept.any(|(temporary, value)| {
+        part_of(value, whole)
+            && reaches(blocks, cfg, (index, position + 1), &|stmt| {
+                let read = statement_reads_register(stmt, temporary);
+                (read || statement_writes_register(stmt, temporary)).then_some(read)
+            })
     })
 }
 

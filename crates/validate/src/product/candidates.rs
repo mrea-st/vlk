@@ -1042,7 +1042,12 @@ fn decided_branches(application: &Application, push: &mut impl FnMut(Candidate))
             }
         }
         for (lhs, rhs) in limited {
-            for cond in [*cond, cond.invert()] {
+            let mut conds = vec![*cond, cond.invert()];
+            // Ways that meet may each stay on one side of a constant that one of them equals.
+            if matches!(cond, Cond::Eq | Cond::Ne) && matches!(rhs, Expr::Const(..)) {
+                conds.extend([Cond::Cs, Cond::Ls]);
+            }
+            for cond in conds {
                 let holds = Expr::holds(cond, *width, lhs.clone(), rhs.clone());
                 push((holds, Expr::number(1)));
             }

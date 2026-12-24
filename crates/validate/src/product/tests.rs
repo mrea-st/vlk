@@ -1587,6 +1587,58 @@ fn an_undefined_value_copied_on_is_the_originals() {
 }
 
 #[test]
+fn the_closure_of_a_call_is_compared_wherever_it_is_named() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    let closure = Convention::GoAmd64.closure().expect("a register");
+    let calling = |args: Option<Vec<Expr>>, closure: Option<Expr>| {
+        let call = Call {
+            through: Some(r(6)),
+            args,
+            closure,
+            ..Call::new(vlk_types::types::CallKind::Invoke, Convention::GoAmd64)
+        };
+        vec![block(0, vec![call.into(), ret(Expr::number(0))])]
+    };
+    let unsettled = |closure| calling(None, closure);
+    let named = Some(r(closure));
+    assert_eq!(
+        verdict(unsettled(None), unsettled(named.clone())),
+        Verdict::Proved
+    );
+    assert!(not_proved(&verdict(unsettled(None), unsettled(Some(r(5))))));
+    let settled = |args| verdict(unsettled(named.clone()), calling(Some(args), None));
+    assert_eq!(settled(vec![r(0), r(closure)]), Verdict::Proved);
+    assert!(not_proved(&settled(vec![r(5), r(closure)])));
+    assert!(matches!(settled(vec![r(0)]), Verdict::Unchecked(_)));
+}
+
+#[test]
+fn an_undefined_value_beside_an_inlined_copy_is_the_originals() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    let undefined = || Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new());
+    let stored = |mut stmts: Vec<Stmt>| {
+        stmts.extend([store(Expr::number(0x4000), r(12)), ret(Expr::number(0))]);
+        vec![block(0, stmts)]
+    };
+    let inlined = |op: BinOp| {
+        let copied = Expr::unfolded(BinOp::And, r(10), undefined());
+        verdict(
+            stored(vec![assign(10, Expr::load(r(3), 8)), assign(12, copied)]),
+            stored(vec![assign(
+                12,
+                Expr::unfolded(op, Expr::load(r(3), 8), undefined()),
+            )]),
+        )
+    };
+    assert_eq!(inlined(BinOp::And), Verdict::Proved);
+    assert!(not_proved(&inlined(BinOp::Or)));
+}
+
+#[test]
 fn an_undefined_value_is_no_particular_value() {
     if !vlk_smt::smt::z3_available("product validation") {
         return;
@@ -2101,6 +2153,35 @@ fn a_test_an_earlier_branch_decides_may_go() {
         blocks(5000, tested(r(1))),
         blocks(5000, shifted(r(1)))
     )));
+}
+
+#[test]
+fn a_test_two_ways_that_meet_decide_may_go() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    // A value that is two, or no less than `least`, and no more than two.
+    let blocks = |least: u64, last: Stmt| {
+        let test = |cond, value| Stmt::brif(cond, r(1), Expr::number(value), 3);
+        vec![
+            block(0, vec![test(Cond::Eq, 2)]),
+            block(1, vec![test(Cond::Cs, least)]),
+            block(2, vec![ret(Expr::number(0))]),
+            block(3, vec![Stmt::brif(Cond::Hi, r(1), Expr::number(2), 6)]),
+            block(4, vec![last]),
+            block(5, vec![ret(Expr::number(1))]),
+            block(6, vec![ret(Expr::number(2))]),
+        ]
+    };
+    let tested = || Stmt::brif(Cond::Ne, r(1), Expr::number(2), 6);
+    let decided = || Stmt::brif(Cond::Ne, Expr::number(0), Expr::number(0), 6);
+    let compared = |least| verdict(blocks(least, tested()), blocks(least, decided()));
+    assert_eq!(compared(3), Verdict::Proved);
+    assert!(not_proved(&compared(1)));
+    let application = application(blocks(3, tested()), blocks(3, decided()));
+    let (candidates, _) = super::candidates::candidates(&application, true);
+    let least = Expr::holds(Cond::Cs, 64, r(1), Expr::number(2));
+    assert!(candidates.contains(&(least, Expr::number(1))));
 }
 
 #[test]
@@ -3082,6 +3163,41 @@ fn a_store_from_outside_misses_the_functions_own_stack_arguments() {
     // Past the arguments is the caller's memory.
     assert!(not_proved(&checked(20, Some((8, 24)))));
     assert!(not_proved(&checked(24, Some((8, 24)))));
+}
+
+#[test]
+fn a_load_from_outside_misses_the_room_a_caller_leaves() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    let function = |saved: bool, offset: i64| {
+        // Another change besides the store, which the solver has to compare.
+        let doubled = if saved {
+            Expr::unfolded(BinOp::Add, r(0), r(0))
+        } else {
+            Expr::unfolded(BinOp::Shl, r(0), Expr::number(1))
+        };
+        let mut stmts = vec![assign(4, plus(4, -32))];
+        stmts.extend(saved.then(|| store(plus(4, 32 + offset), r(3))));
+        stmts.extend([
+            assign(0, load_of(r(7), 8)),
+            assign(0, doubled),
+            store(plus(4, 32 + offset), r(1)),
+            ret(r(0)),
+        ]);
+        vec![block(0x1000, stmts)]
+    };
+    let checked = |offset, spills| {
+        let application = Application {
+            spills,
+            ..followed(function(true, offset), function(false, offset))
+        };
+        check(&application, 50_000_000, 1_000_000_000)
+    };
+    assert_eq!(checked(8, Some((8, 24))), Verdict::Proved);
+    assert_ne!(checked(8, None), Verdict::Proved);
+    // Past the room is the caller's memory.
+    assert_ne!(checked(20, Some((8, 24))), Verdict::Proved);
 }
 
 #[test]

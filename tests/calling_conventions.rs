@@ -1158,3 +1158,133 @@ CALLS(passed, "%rbx")
         assert_eq!((arguments.len(), note), (count, noted), "{name}\n{code}");
     }
 }
+
+/// Calls that pass a parameter of their function on without setting it, to imports that
+/// nothing declares, and what each target prints as their arguments.
+const PASSED_ON: &str = "double three(double, int, double); int trio(int, double, int);
+float little(float, int, float);
+#define FUNCTION __attribute__((noinline))
+FUNCTION double constant(double x, int k) { return three(x, k, 3.14159) + 1; }
+FUNCTION double handed(double x, int k) { return three(x, k, 2.0) + 1; }
+FUNCTION int padded(int a, double x) { return trio(a, x, 5) + 1; }
+FUNCTION float single(float a, int b) { return little(a * 3, b, 2) + 1; }
+double use(double x, int k) {
+    return constant(x * 2, k + 1) + handed(x * 3, k + 2) + padded(k + 3, x * 4) + single(k * 5, k + 4);
+}
+";
+
+fn arguments_of(
+    target: &str,
+    options: &[&str],
+    source: &str,
+    caller: &str,
+    callee: &str,
+) -> (Vec<String>, bool, String) {
+    let mut binary = functions(target, "passed-on", options, source);
+    let code = printed(&mut binary, caller);
+    let (arguments, noted) =
+        printed_call(&code, callee).unwrap_or_else(|| panic!("{target}: {code}"));
+    (arguments, noted, code)
+}
+
+/// The first part of the address of a constant is no argument.
+#[test]
+fn an_address_a_constant_is_loaded_from_is_no_argument() {
+    for (target, options) in [
+        ("powerpc-linux-gnu", &[][..]),
+        ("powerpc64le-linux-gnu", &[]),
+        ("riscv64-linux-gnu", &["-march=rv64gc", "-mabi=lp64d"]),
+    ] {
+        let (arguments, _, code) = arguments_of(target, options, PASSED_ON, "constant", "three");
+        assert_eq!(arguments[1], "3.14159e0", "{target}: {code}");
+        // Under ELFv2 nothing tells that an integer lies between the two.
+        let count = if target.starts_with("powerpc64") {
+            2
+        } else {
+            3
+        };
+        assert_eq!(arguments.len(), count, "{target}: {code}");
+    }
+}
+
+/// A register that a call may hand on is a parameter of the function, which its callers set.
+#[test]
+fn a_register_arm_code_hands_on_is_its_parameter() {
+    let target = "armv7-linux-gnueabihf";
+    let (arguments, _, code) = arguments_of(target, &[], PASSED_ON, "handed", "three");
+    assert_eq!(arguments, ["a1", "2.0", "a0"], "{code}");
+    assert!(
+        code.contains("double handed(int32_t a0, double a1)"),
+        "{code}"
+    );
+    let (arguments, _, code) = arguments_of(target, &[], PASSED_ON, "use", "handed");
+    assert!(arguments[0].contains("+ 2"), "{code}");
+    assert_eq!(arguments.len(), 2, "{code}");
+}
+
+/// An argument on the stack comes after those in all the registers, one of which may only
+/// align another.
+#[test]
+fn an_argument_on_the_stack_follows_every_register() {
+    let target = "armv7-linux-gnueabi";
+    let (arguments, noted, code) = arguments_of(target, &[], PASSED_ON, "handed", "three");
+    assert!(!noted, "{code}");
+    assert_eq!(
+        arguments,
+        ["a0", "a1", "a2", "a3", "0x4000000000000000"],
+        "{code}"
+    );
+    let (arguments, noted, code) = arguments_of(target, &[], PASSED_ON, "padded", "trio");
+    assert!(!noted, "{code}");
+    assert_eq!(arguments.len(), 5, "{code}");
+    assert_eq!(arguments[4], "5", "{code}");
+}
+
+/// Under o32 a single takes one word, which the integer after it shows.
+#[test]
+fn a_leading_single_of_o32_is_passed_as_one() {
+    for target in ["mips-linux-gnu", "mipsel-linux-gnu"] {
+        let (arguments, noted, code) = arguments_of(target, &[], PASSED_ON, "single", "little");
+        assert!(!noted, "{target}: {code}");
+        assert_eq!(
+            arguments,
+            ["a0 * 3.0f", "a1", "0x40000000"],
+            "{target}: {code}"
+        );
+    }
+}
+
+/// Floats and integers that count apart leave open whether a call that sets only a float
+/// passes the first integer register on as well.
+#[test]
+fn a_call_that_sets_a_float_may_hand_an_integer_on() {
+    let source = "double three(double, int, double);
+double alone(double x, int k) { return three(x, k, 2.0) + 1; }
+";
+    for target in [
+        "x86_64-linux-gnu",
+        "aarch64-linux-gnu",
+        "powerpc64le-linux-gnu",
+    ] {
+        let (_, noted, code) = arguments_of(target, &[], source, "alone", "three");
+        assert!(noted, "{target}: {code}");
+    }
+}
+
+/// Integers count from the first, so what comes before one that the code reads are parameters
+/// too, which a call may hand on.
+#[test]
+fn a_parameter_before_one_that_is_read_is_handed_on() {
+    let source = "int note(int);
+__attribute__((noinline)) int ignores(int a, int unused, int b) { return note(a) + b; }
+int caller(int x, int y) { return ignores(x, y * 3, 7) + 1; }
+";
+    for target in ["x86_64-linux-gnu", "aarch64-linux-gnu"] {
+        let (arguments, noted, code) = arguments_of(target, &[], source, "ignores", "note");
+        assert!(noted, "{target}: {code}");
+        assert_eq!(arguments[0], "a0", "{target}: {code}");
+        let (arguments, _, code) = arguments_of(target, &[], source, "caller", "ignores");
+        assert_eq!(arguments[0], "a0", "{target}: {code}");
+        assert_eq!(arguments[2], "7", "{target}: {code}");
+    }
+}

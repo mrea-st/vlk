@@ -303,6 +303,14 @@ pub(super) fn reads_high_result(program: &Program, caller: u64, target: u64) -> 
     }
 }
 
+/// Whether a caller of `target` does anything but return its result, and so tells how many
+/// words it reads.
+pub(super) fn tell(program: &Program, target: u64) -> bool {
+    crate::analysis::results::callers(program, target)
+        .iter()
+        .any(|caller| !calls(program, *caller).handed_on.contains(&target))
+}
+
 /// The singles s0 to s7 that the function at `address` takes its
 /// arguments in, or with `result` returns its result in: alone, and as
 /// halves of double registers.
@@ -881,11 +889,15 @@ fn lifted_calls(program: &Program, address: u64) -> Calls {
                     ..
                 } => {
                     let (low, high) = super::result_registers(image);
-                    if let Value::Word(Object::Result(target, _), high) =
+                    if let Value::Word(object @ Object::Result(target, _), high) =
                         state.register(low.max(high))
                         && high != high_first
                     {
                         out.returned.insert(target);
+                        if state.register(vlk_arch::arch::RETURN) == Value::Word(object, high_first)
+                        {
+                            out.handed_on.insert(target);
+                        }
                         if super::declared_types(program, function.addr).is_some_and(|(_, ret)| {
                             super::wide(&super::passed_as(
                                 &ret,

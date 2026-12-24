@@ -105,6 +105,57 @@ fn both_words_of_an_undeclared_result_are_returned() {
     }
 }
 
+/// The vector register both words are loaded through holds no float result.
+#[test]
+fn words_moved_out_of_a_vector_register_are_no_float() {
+    let Some(mut binary) = common::compiler::object(
+        "words-through-a-vector",
+        &["--target=powerpc64le-linux-gnu", "-O2", "-ffreestanding"],
+        "struct words { long long a, b; };\n\
+         struct words load(struct words *p, int i) { return p[i]; }\n",
+    ) else {
+        return;
+    };
+    let address = binary.find("load").unwrap().addr;
+    let code = binary.decompile(address, None).unwrap();
+    assert!(!code.contains("double"), "{code}");
+}
+
+/// Where no caller tells, a second word that only the return can be for is one, made by the
+/// function, loaded beside the first or left by a call whose callers read it.
+/// Skipped for a target the compiler does not have.
+#[test]
+fn a_second_word_no_caller_reads_is_returned() {
+    let source = "struct words { long long a, b; };\n\
+         struct words moved(long long a, long long b, long long c) { struct words r = { a + c, b ^ c }; return r; }\n\
+         struct words load(struct words *p) { return *p; }\n\
+         struct words outside(long long a);\n\
+         long long reads(long long a) { struct words r = outside(a); return r.a * 3 + r.b; }\n\
+         struct words handed(long long a) { return outside(a + 1); }\n\
+         long long quotient(long long a, long long b) { return a / b; }\n\
+         long long total(long long *p, int n) { long long s = 0; for (int i = 0; i < n; i++) s += p[i]; return s; }\n";
+    for (target, flags) in TARGETS {
+        let target = format!("--target={target}");
+        let mut all = vec![target.as_str(), "-O2", "-ffreestanding", "-fno-vectorize"];
+        all.extend(flags);
+        let Some(mut binary) = common::compiler::object("unread-pair", &all, source) else {
+            continue;
+        };
+        for (name, words) in [
+            ("moved", 2),
+            ("load", 2),
+            ("handed", 2),
+            ("quotient", 1),
+            ("total", 1),
+        ] {
+            let address = binary.find(name).unwrap().addr;
+            let code = binary.decompile(address, None).unwrap();
+            let pair = code.contains(&format!("struct vlk_results2 {name}("));
+            assert_eq!(pair, words == 2, "{target}: {code}");
+        }
+    }
+}
+
 /// Without a declaration, a function that fills several float result registers returns a
 /// structure of them, and a call of a function that nothing declares gives the members
 /// read after it. Skipped for a target the compiler does not have.

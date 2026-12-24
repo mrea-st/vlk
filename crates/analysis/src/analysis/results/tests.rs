@@ -891,3 +891,105 @@ fn a_go_function_no_call_names_returns_what_it_leaves_unread() {
         );
     }
 }
+
+/// What an instruction leaves in the second register is a result where it is there for
+/// nothing else.
+#[test]
+fn a_value_left_unread_is_a_result_where_nothing_else_needs_its_instruction() {
+    use vlk_base::target::Isa;
+    use vlk_ir::ir::{BinOp, Cond, Operation, TEMP_BASE};
+    let (rax, rdx, rsi) = (vlk_arch::arch::RETURN, 2, 6);
+    let sum = || Expr::bin(BinOp::Add, Expr::reg(rdx, 64), Expr::reg(rsi, 64));
+    let at = |address: u64, mut stmt: Stmt| {
+        stmt.at = Some(address);
+        stmt
+    };
+    let load = |offset: i64| {
+        let address = Expr::bin(BinOp::Add, Expr::reg(rsi, 64), Expr::number(offset as u64));
+        Expr::load(address, 8)
+    };
+    let returns = || Stmt::ret(Expr::reg(rax, 64));
+    let branch = || Stmt {
+        at: Some(2),
+        kind: StmtKind::Brif {
+            cond: Cond::Eq,
+            width: 64,
+            lhs: Expr::reg(TEMP_BASE, 64),
+            rhs: Expr::number(0),
+            target: 0x20,
+        },
+    };
+    let undefined = Expr::apply(Operation::Undefined, Vec::new());
+    let moved = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number(8));
+    for (name, first, second, expected) in [
+        ("a sum", vec![at(1, assign(rdx, sum()))], vec![], true),
+        (
+            "its flags are read",
+            vec![
+                assign(TEMP_BASE, sum()),
+                at(1, assign(rdx, sum())),
+                branch(),
+            ],
+            vec![],
+            false,
+        ),
+        (
+            "both words of a pair are loaded",
+            vec![at(1, assign(rax, load(0))), at(1, assign(rdx, load(8)))],
+            vec![],
+            true,
+        ),
+        (
+            "the first register held their address",
+            vec![
+                at(1, assign(TEMP_BASE, load(0))),
+                at(1, assign(rdx, load(8))),
+                at(1, assign(rax, Expr::reg(TEMP_BASE, 64))),
+            ],
+            vec![],
+            true,
+        ),
+        (
+            "a remainder beside its quotient",
+            vec![
+                assign(TEMP_BASE, sum()),
+                at(1, assign(rdx, load(0))),
+                at(1, assign(rax, Expr::reg(TEMP_BASE, 64))),
+            ],
+            vec![],
+            false,
+        ),
+        (
+            "a pop moves the stack",
+            vec![at(1, assign(rdx, load(0))), at(1, assign(4, moved))],
+            vec![],
+            false,
+        ),
+        (
+            "a constant",
+            vec![at(1, assign(rdx, Expr::number(3)))],
+            vec![at(4, assign(rax, Expr::reg(rsi, 64)))],
+            true,
+        ),
+        (
+            "a constant that a later one may be made of",
+            vec![at(1, assign(rdx, Expr::number(3)))],
+            vec![at(4, assign(rax, Expr::number(15)))],
+            false,
+        ),
+        (
+            "the address of a case",
+            vec![at(1, assign(rdx, undefined))],
+            vec![],
+            false,
+        ),
+    ] {
+        let second = second.into_iter().chain([returns()]).collect();
+        let function = crate::testing::function(Isa::X86_64, vec![first, second, vec![returns()]]);
+        assert_eq!(
+            super::returned::leaves_unread(Isa::X86_64, &function.blocks, rdx, true),
+            expected,
+            "{name}"
+        );
+    }
+}

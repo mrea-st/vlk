@@ -125,11 +125,15 @@ fn prepare_frame(
     if ir.isa == Isa::I386 {
         passes::checked("analysis::call_arguments::place_stacked", ir, |ir| {
             let pointer = |target: Option<u64>| target.is_none().then_some(0);
+            let words = declared.and_then(|declared| {
+                super::call_arguments::own_words(image, ir.convention, &declared.types)
+            });
             super::call_arguments::place_stacked(
                 ir.isa,
                 ir.convention,
                 &ir.landing_pads,
                 pointer,
+                words,
                 &mut ir.blocks,
             )
         });

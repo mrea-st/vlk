@@ -43,8 +43,10 @@ pub struct Calls {
     pub calls: FxHashMap<u64, CallEvidence>,
     /// The functions whose second result word the code after a call reads.
     pub high_results: FxHashSet<u64>,
-    /// The functions whose result this function returns unchanged.
+    /// The functions whose second result word this function returns with.
     pub returned: FxHashSet<u64>,
+    /// The functions it returns both result words of as their call left them.
+    pub handed_on: FxHashSet<u64>,
     /// Whether the body was lifted whole, with no jump to an unknown place.
     pub complete: bool,
 }

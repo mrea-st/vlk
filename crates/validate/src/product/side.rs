@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+use super::Assumption;
 use super::frame::FrameAddresses;
 use crate::{BITS, Script, modeled, registers_read};
 use vlk_ir::ir::semantics::mask;
@@ -37,6 +38,8 @@ pub(super) struct Side {
     /// The stack pointer with the pointers' width, and what each side's was on entry to the
     /// function, where both are known.
     pub(super) stacks: Option<((u16, u8), [Term; 2])>,
+    /// Where past the stack pointer on entry the caller leaves the function room.
+    pub(super) spills: Option<(i64, i64)>,
     /// The registers that take variable arguments, which lie apart from the list they are
     /// read through.
     pub(super) arguments: Rc<BTreeSet<u16>>,
@@ -174,6 +177,7 @@ impl Side {
             layers: Rc::clone(layers),
             frame: None,
             stacks: None,
+            spills: None,
             arguments: Rc::default(),
         }
     }
@@ -528,7 +532,9 @@ impl Side {
         let offset = load.frame.map(|offset| offset + i64::from(byte));
         let kept = match (writes, offset) {
             (Writes::Frame(start, end), Some(offset)) => offset < *start || offset >= *end,
-            (Writes::Frame(_, end), None) => *end <= 0 && load.outside,
+            (Writes::Frame(start, end), None) => {
+                load.outside && (*end <= 0 || self.own_room(*start, *end))
+            }
             (
                 Writes::Span {
                     base,
@@ -755,10 +761,16 @@ impl Side {
             };
         }
         self.memory = script.define(memory);
+        let writes = self.writes(place);
+        if let Some(Writes::Frame(start, end)) = writes
+            && self.own_room(start, end)
+        {
+            script.trust(Assumption::OwnArguments);
+        }
         self.layers.borrow_mut().push(Layer {
             memory: self.memory,
             inner,
-            writes: self.writes(place),
+            writes,
             stored: Some(Stored {
                 base: place.base,
                 offset: place.offset,
@@ -783,6 +795,13 @@ impl Side {
             writes: Some(writes),
             stored: None,
         });
+    }
+
+    /// Whether the bytes from `start` to `end` past the stack pointer on entry lie in the room
+    /// the caller leaves the function.
+    fn own_room(&self, start: i64, end: i64) -> bool {
+        self.spills
+            .is_some_and(|(first, limit)| first <= start && end <= limit)
     }
 
     /// The bytes a write of `place` may change, told from others in a frame only its bases

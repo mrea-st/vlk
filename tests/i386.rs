@@ -258,3 +258,137 @@ fn an_argument_only_its_address_is_taken_of_has_a_name() {
         assert!(!code.contains("only()"), "{flags:?}\n{code}");
     }
 }
+
+/// Code of `text`, whose functions are named in its labels.
+fn assembled(text: &str) -> vlk::service::Binary {
+    let mut assembly = String::from(".intel_syntax noprefix\n.text\n");
+    for line in text.lines().map(str::trim) {
+        if let Some(name) = line.strip_suffix(':') {
+            assembly += &format!(".globl {name}\n.type {name}, @function\n");
+        }
+        assembly += &format!("{line}\n");
+    }
+    common::compiler::assembled("i386-tail-calls", "i386-linux-gnu", &assembly)
+}
+
+/// A call that a function ends in finds the arguments in the function's own: those stored
+/// over them, and those before them, which stay.
+#[test]
+fn a_call_a_function_ends_in_passes_its_own_words_on() {
+    let mut binary = assembled(
+        "last:
+         mov dword ptr [esp + 12], 7
+         jmp out
+         through:
+         mov dword ptr [esp + 12], 7
+         jmp dword ptr [table + 4]
+         swapped:
+         mov eax, dword ptr [esp + 4]
+         mov edx, dword ptr [esp + 8]
+         mov dword ptr [esp + 8], eax
+         mov dword ptr [esp + 4], edx
+         jmp out
+         caller:
+         push 3
+         push 2
+         push 1
+         call through
+         add esp, 12
+         inc eax
+         ret",
+    );
+    let mut printed = |name| common::printed(&mut binary, name);
+    for (name, passed) in [
+        ("last", "(a0, a1, 7)"),
+        ("through", "(a0, a1, 7)"),
+        ("caller", "through(1, 2, 3)"),
+    ] {
+        let code = printed(name);
+        assert!(code.contains(passed), "{name}\n{code}");
+        assert!(!code.contains("_arg_"), "{name}\n{code}");
+    }
+    // Whether the callee takes more is not known.
+    for name in ["last", "through", "swapped"] {
+        let code = printed(name);
+        assert!(
+            code.contains("/* unknown call arguments */"),
+            "{name}\n{code}"
+        );
+        assert!(
+            !code.contains("unresolved call signature"),
+            "{name}\n{code}"
+        );
+    }
+}
+
+/// The declared type of a pointer tells what a call that a function ends in takes of the
+/// function's own arguments.
+#[test]
+fn a_declared_pointer_a_function_ends_in_calling_takes_what_it_names() {
+    let Some(mut binary) = common::compiler::object(
+        "declared-tail-call",
+        &["--target=i386-linux-gnu", "-O2", "-g", "-fno-pic"],
+        "typedef int (*function)(int, int, int);\n\
+         __attribute__((naked)) int apply(function f, int a, int b, int c) {\n\
+             __asm__(\"movl 4(%esp), %eax\\n movl 8(%esp), %edx\\n movl %edx, 4(%esp)\\n\"\n\
+                     \"movl 12(%esp), %edx\\n movl %edx, 8(%esp)\\n movl $4, 12(%esp)\\n\"\n\
+                     \"jmp *%eax\");\n\
+         }\n",
+    ) else {
+        return;
+    };
+    let code = common::printed(&mut binary, "apply");
+    assert!(!code.contains("unknown call arguments"), "{code}");
+    assert!(code.contains(", 4);"), "{code}");
+}
+
+/// A pop that only takes a word off the stack before the return reads no local, and what was
+/// stored there for a call is its argument.
+#[test]
+fn a_word_popped_to_release_the_stack_was_an_argument() {
+    let mut binary = assembled(
+        "each:
+         push ebx
+         sub esp, 8
+         mov ebx, dword ptr [esp + 16]
+         mov dword ptr [esp + 4], ebx
+         mov dword ptr [esp], 5
+         call dword ptr [table + 4]
+         pop edx
+         pop ecx
+         pop ebx
+         ret",
+    );
+    let code = common::printed(&mut binary, "each");
+    assert!(code.contains(")(5, a0)"), "{code}");
+    assert!(!code.contains("unknown call arguments"), "{code}");
+}
+
+/// Of two locals the code picks between, neither is the word that holds the address of one.
+#[test]
+fn a_realigned_function_may_pick_one_of_two_locals() {
+    let mut binary = assembled(
+        "either:
+         push ebp
+         mov ebp, esp
+         and esp, -16
+         sub esp, 20
+         fld qword ptr [ebp + 8]
+         lea eax, [esp + 4]
+         mov dword ptr [esp], eax
+         fstp qword ptr [esp + 4]
+         fild dword ptr [ebp + 16]
+         fstp qword ptr [esp + 12]
+         call out
+         lea ecx, [esp + 4]
+         mov edx, eax
+         lea eax, [esp + 12]
+         test edx, edx
+         cmovne eax, ecx
+         fld qword ptr [eax]
+         leave
+         ret",
+    );
+    let code = common::printed(&mut binary, "either");
+    assert!(!code.contains("vlk_entry_stack_pointer"), "{code}");
+}

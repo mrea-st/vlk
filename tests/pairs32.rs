@@ -1174,3 +1174,81 @@ fn a_wide_sum_of_a_converted_float_is_whole() {
         "(int64_t)late(-3, -1.5) == -6 && (int64_t)late(0x7fffffff, 1.0) == 0x80000001ll",
     );
 }
+
+/// A second word that only the return can be for shows a 64-bit result where no caller tells.
+#[test]
+fn a_second_word_left_unread_is_returned() {
+    for target in [
+        "i386-linux-gnu",
+        "armv7a-linux-gnueabihf",
+        "powerpc-linux-gnu",
+        "riscv32-linux-gnu",
+    ] {
+        printed_functions_run(
+            "second-word-left",
+            target,
+            &["-O0"],
+            "long long added(long long *p, int v) { *p += v; return *p; }\n",
+            &["added"],
+            "added((void *)&(int64_t){ 0x100000001ll }, 1) == 0x100000002ll",
+        );
+    }
+}
+
+/// The remainder a division leaves beside its quotient, and a constant that made another in
+/// the lift, are no second word.
+#[test]
+fn a_second_word_with_another_use_is_no_result() {
+    for (target, source) in [
+        (
+            "i386-linux-gnu",
+            "int tenth(int a, int b) { return a / b; }\n",
+        ),
+        (
+            "mipsel-linux-gnu",
+            "int tenth(int a, int b) { return b > 3 ? a * 5 : a + 9; }\n",
+        ),
+    ] {
+        let Some(mut binary) = common::compiler::object(
+            "second-word-used",
+            &["-target", target, "-fno-pic", "-O2"],
+            source,
+        ) else {
+            continue;
+        };
+        let address = binary.find("tenth").unwrap().addr;
+        let code = binary.decompile(address, None).unwrap();
+        assert!(code.contains("int32_t tenth("), "{target}: {code}");
+    }
+}
+
+/// The conversion sets the rounding of the x87 unit around its store of both words.
+#[test]
+fn a_double_converted_by_the_x87_unit_is_whole() {
+    printed_functions_run(
+        "x87-conversion",
+        "i386-linux-gnu",
+        &["-mno-sse"],
+        "long long whole(double x) { return (long long)x; }\n",
+        &["whole"],
+        "(int64_t)whole(-3e10) == -30000000000ll",
+    );
+}
+
+/// A constant passed to a division helper keeps its high word where the names of the target
+/// begin with an underscore.
+#[test]
+fn a_division_helper_of_a_windows_object_is_declared() {
+    let Some(mut binary) = common::compiler::object(
+        "windows-division",
+        &["-target", "i686-w64-mingw32", "-O2"],
+        "long long quotient(long long a, long long b) { return a / b; }\n\
+         long long inverse(long long a) { return 1000000007 / a; }\n",
+    ) else {
+        return;
+    };
+    let address = binary.find("_inverse").unwrap().addr;
+    let code = binary.decompile(address, None).unwrap();
+    let declared = "int64_t (___divdi3_plt)(int64_t, int64_t);";
+    assert!(code.contains(declared), "{code}");
+}

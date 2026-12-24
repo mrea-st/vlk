@@ -33,6 +33,7 @@ fn call_inputs(
                     target,
                     through: old_through,
                     args: old_args,
+                    closure: old_closure,
                     convention,
                     ..
                 }),
@@ -43,6 +44,7 @@ fn call_inputs(
                 StmtKind::Call(Call {
                     through: new_through,
                     args: new_args,
+                    closure: new_closure,
                     ..
                 }),
             ..
@@ -56,7 +58,30 @@ fn call_inputs(
         .zip(new_through)
         .map(|(old, new)| (old.clone(), new.clone(), 64))
         .collect();
-    let named = match (old_args, new_args) {
+    let mut new_args = new_args.clone();
+    match (old_closure, new_closure) {
+        (None, None) => {}
+        (Some(old), Some(new)) => inputs.push((old.clone(), new.clone(), 64)),
+        // The original reads the register unnamed.
+        (None, Some(new)) => {
+            let Some(register) = convention.closure() else {
+                return Err("a call passes a closure in no register");
+            };
+            inputs.push((Expr::reg(register, 64), new.clone(), 64));
+        }
+        // Once the arguments are known, the closure is listed among them.
+        (Some(old), None) => {
+            let listed = new_args.as_mut().and_then(|args| {
+                let position = args.iter().rposition(|arg| arg == old)?;
+                Some(args.remove(position))
+            });
+            let Some(new) = listed else {
+                return Err("a call passes its closure no more");
+            };
+            inputs.push((old.clone(), new, 64));
+        }
+    }
+    let named = match (old_args, &new_args) {
         (Some(old), Some(new)) if old.len() == new.len() => {
             let singles = target.and_then(|target| singles.get(&target));
             inputs.extend(

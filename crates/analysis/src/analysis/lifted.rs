@@ -167,6 +167,15 @@ pub(super) fn tail_calls_through_pointers(
             .stmts
             .push(Stmt::ret(crate::lift::returned(image.isa)));
     }
+    if image.isa == Isa::I386 && vlk_loader::loader::dwarf::function_types(image, addr).is_none() {
+        let size = image
+            .functions
+            .get(&addr)
+            .and_then(|function| function.size);
+        let pads = image.landing_pads_of(addr..addr.saturating_add(size.unwrap_or(0)));
+        let pointer = |target: Option<u64>| target.is_none().then_some(0);
+        super::call_arguments::place_stacked(image.isa, convention, &pads, pointer, None, blocks);
+    }
 }
 
 /// Whether `entry` is indexed in a table whose first word is the address of code within

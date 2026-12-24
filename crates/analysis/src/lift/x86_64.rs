@@ -858,6 +858,11 @@ impl Machine for Lifter<'_> {
         if self.image.isa != Isa::I386 {
             return;
         }
+        let own = super::convention_of(self.program, start);
+        let types = vlk_loader::loader::dwarf::function_types(self.image, start);
+        let words = types
+            .as_deref()
+            .and_then(|types| crate::analysis::call_arguments::own_words(self.image, own, types));
         // What a pointer's type says of a call is not known here.
         let named = |target: Option<u64>| {
             let target = target?;
@@ -865,13 +870,12 @@ impl Machine for Lifter<'_> {
             let taken = summaries(target).arguments;
             Some(taken.map_or(0, |arguments| arguments.counted(convention)))
         };
-        let own = super::convention_of(self.program, start);
         let function = self.image.functions.get(&start);
         let size = function.and_then(|function| function.size).unwrap_or(0);
         let pads = self
             .image
             .landing_pads_of(start..start.saturating_add(size));
-        crate::analysis::call_arguments::place_stacked(Isa::I386, own, &pads, named, blocks);
+        crate::analysis::call_arguments::place_stacked(Isa::I386, own, &pads, named, words, blocks);
     }
 
     fn finish(&self, blocks: &mut Vec<Block>) {

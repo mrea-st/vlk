@@ -62,13 +62,16 @@ fn rounding(stmt: &Stmt, sp: u16) -> Option<u32> {
     None
 }
 
+/// The least and the greatest distance an address may have.
+type Span = (i64, i64);
+
 /// What a value holds of the stack's addresses, each with its distance from
 /// the stack pointer on entry or from the rounded one where that is known.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Held {
     Other,
-    Entry(Option<i64>),
-    Rounded(Option<i64>),
+    Entry(Option<Span>),
+    Rounded(Option<Span>),
     /// Either of the two, or a part of one.
     Unclear,
 }
@@ -86,8 +89,24 @@ impl Held {
         }
     }
 
+    /// Either of two values the code picks from.
+    fn either(self, other: Self) -> Self {
+        let span = |a: Option<Span>, b: Option<Span>| {
+            let ((a, b), (c, d)) = (a?, b?);
+            Some((a.min(c), b.max(d)))
+        };
+        match (self, other) {
+            (Self::Entry(a), Self::Entry(b)) => Self::Entry(span(a, b)),
+            (Self::Rounded(a), Self::Rounded(b)) => Self::Rounded(span(a, b)),
+            _ => self.joined(other),
+        }
+    }
+
     fn moved(self, by: Option<i64>) -> Self {
-        let moved = |at: Option<i64>| Some(at?.wrapping_add(by?));
+        let moved = |at: Option<Span>| {
+            let ((first, last), by) = (at?, by?);
+            Some((first.checked_add(by)?, last.checked_add(by)?))
+        };
         match self {
             Self::Entry(at) => Self::Entry(moved(at)),
             Self::Rounded(at) => Self::Rounded(moved(at)),
@@ -129,13 +148,24 @@ impl Saved {
         if self.anywhere {
             return Held::Unclear;
         }
-        let Some(at) = at else {
+        let Some((at, last)) = at else {
             return if self.words.is_empty() {
                 Held::Other
             } else {
                 Held::Unclear
             };
         };
+        if at != last {
+            // No load is wider than a vector.
+            let near = |(side, word): &(bool, i64)| {
+                *side == rounded && *word > at.saturating_sub(4) && *word < last.saturating_add(16)
+            };
+            return if self.words.keys().any(near) {
+                Held::Unclear
+            } else {
+                Held::Other
+            };
+        }
         match self.words.get(&(rounded, at)) {
             Some(held) => *held,
             None if (-3..=3).any(|by| self.words.contains_key(&(rounded, at + by))) => {
@@ -155,13 +185,13 @@ impl Saved {
         };
         match at {
             _ if value == Held::Other => {}
-            Some(at) => {
+            Some((at, last)) if at == last => {
                 self.words
                     .entry((rounded, at))
                     .and_modify(|held| *held = held.joined(value))
                     .or_insert(value);
             }
-            None => self.anywhere = true,
+            _ => self.anywhere = true,
         }
     }
 }
@@ -216,7 +246,7 @@ impl Follow {
                 if !value(lhs)?.comparable(value(rhs)?) {
                     return None;
                 }
-                value(then)?.joined(value(els)?)
+                value(then)?.either(value(els)?)
             }
             Expr::SignExtend { value: inner, .. } => self.plain([inner.as_ref()], registers)?,
             Expr::Apply { args, .. } => self.plain(args, registers)?,
@@ -243,7 +273,7 @@ impl Follow {
                 kind: StmtKind::Assign { dest, .. },
                 ..
             } if rounding(stmt, self.sp).is_some() => {
-                assigned = Some((dest.index, Held::Rounded(Some(0))));
+                assigned = Some((dest.index, Held::Rounded(Some((0, 0)))));
             }
             Stmt {
                 kind: StmtKind::Assign { dest, value, .. },
@@ -328,7 +358,7 @@ fn unobserved(blocks: &[Block], cfg: &Cfg, sp: u16, multiple: u32) -> bool {
                 .collect();
             replace(known, joined)
         };
-        let start = Registers::from_iter([(sp, Held::Entry(Some(0)))]);
+        let start = Registers::from_iter([(sp, Held::Entry(Some((0, 0))))]);
         forward(&mut analysis(step, join), blocks, cfg, [(0, start)]);
         if observed {
             return false;

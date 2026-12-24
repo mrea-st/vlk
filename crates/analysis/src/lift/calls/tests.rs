@@ -346,6 +346,7 @@ fn guessed(stmts: Vec<Stmt>) -> Option<usize> {
         Convention::Cdecl,
         &[],
         |_| Some(0),
+        None,
         &mut blocks,
     );
     blocks[0].stmts.iter().find_map(|stmt| match &stmt.kind {
@@ -651,6 +652,7 @@ fn a_stack_call_passes_at_least_what_its_callee_names() {
         Convention::Cdecl,
         &[],
         |_| Some(2),
+        None,
         &mut blocks,
     );
     let StmtKind::Call(Call { args, .. }) = &blocks[0].stmts[0].kind else {

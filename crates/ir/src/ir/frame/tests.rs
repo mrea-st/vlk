@@ -204,6 +204,33 @@ fn a_slot_kept_across_a_rounding_is_apart_from_what_lies_below_it() {
 }
 
 #[test]
+fn a_callee_may_reach_a_stack_that_came_from_elsewhere() {
+    let elsewhere = load(Expr::reg(3, 64));
+    let room = |from, by| less(from, BinOp::Sub, by);
+    for (name, value, kept) in [
+        (
+            "an allocation",
+            room(Expr::reg(SP, 64), Expr::reg(1, 64)),
+            true,
+        ),
+        ("another stack", elsewhere.clone(), false),
+        (
+            "room on another stack",
+            room(elsewhere, Expr::number(16)),
+            false,
+        ),
+    ] {
+        let state = end(&function(vec![vec![set(SP, value)]]));
+        let sp = state.stack_pointer().expect("a place");
+        let reach = CallReach::Stack {
+            past: 0x100,
+            kept: (0, 0x100),
+        };
+        assert_eq!(reach.leaves(sp, sp, 8), kept, "{name}");
+    }
+}
+
+#[test]
 fn a_call_sees_an_address_a_slot_holds_once_one_has_left_the_function() {
     let call = |args: Option<Vec<Expr>>, convention| Stmt {
         at: None,
