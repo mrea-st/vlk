@@ -22,6 +22,8 @@ pub enum Assumption {
     OwnArguments,
     /// The caller extends a narrow argument as the convention has it.
     ExtendedArgument,
+    /// A parameter has no more bits than its type, whatever its register holds above them.
+    TypedParameter,
     /// The declaration takes every argument the function reads.
     DeclaredArguments,
     /// A scratch register that carries no argument has no meaningful value on entry.
@@ -78,7 +80,7 @@ pub enum Assumption {
 }
 
 impl Assumption {
-    pub const ALL: [Self; 32] = [
+    pub const ALL: [Self; 33] = [
         Self::UnreadResult,
         Self::UnseenCallers,
         Self::AlignedStack,
@@ -87,6 +89,7 @@ impl Assumption {
         Self::StackOutsideSections,
         Self::OwnArguments,
         Self::ExtendedArgument,
+        Self::TypedParameter,
         Self::DeclaredArguments,
         Self::MeaninglessScratch,
         Self::NarrowCallee,
@@ -135,6 +138,7 @@ impl Assumption {
                 "no address from outside reaches the function's own stack arguments"
             }
             Self::ExtendedArgument => "the caller extends a narrow argument",
+            Self::TypedParameter => "a parameter has no more bits than its type",
             Self::DeclaredArguments => "the declaration takes every argument the function reads",
             Self::MeaninglessScratch => {
                 "a scratch register that carries no argument has no meaningful value on entry"

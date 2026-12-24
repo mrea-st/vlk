@@ -145,6 +145,26 @@ fn a_jump_into_another_function_s_body_continues_there() {
 }
 
 #[test]
+fn branches_into_one_body_take_its_code_in_once() {
+    // test edi, edi; je 0x11; js 0x12; ret;
+    // 0x10: mov eax, 0xc031; 0x15: nop; mov al, 7; ret, with 0x11 and 0x12 in the middle
+    // of the first instruction and the code from there meeting at 0x15.
+    let mut code = vec![0x85, 0xff, 0x74, 0x0d, 0x78, 0x0c, 0xc3];
+    code.resize(0x10, 0xcc);
+    code.extend([0xb8, 0x31, 0xc0, 0, 0, 0x90, 0xb0, 7, 0xc3]);
+    let program =
+        vlk_program::program::Program::new(image(Isa::X86_64, code, &[(0, 7), (0x10, 9)]));
+    let blocks = lifted(&program);
+    let mut starts: Vec<u64> = blocks.iter().map(|block| block.start).collect();
+    let count = starts.len();
+    starts.sort_unstable();
+    starts.dedup();
+    assert_eq!(starts.len(), count, "{blocks:?}");
+    assert!(starts.contains(&0x15), "{blocks:?}");
+    assert_eq!(calls(&blocks), []);
+}
+
+#[test]
 fn a_branch_to_padding_goes_on_to_the_code_after_it() {
     // test edi, edi; jne 7; jmp 6; 6: nop; 7: mov eax, 2; ret
     let code = vec![

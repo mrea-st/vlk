@@ -497,32 +497,37 @@ fn known_go_runtime_summaries() {
 
 #[test]
 fn a_call_into_the_middle_of_a_function_is_summarized_alike_whether_asked_for_first() {
-    let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
-        .join("tests/fixtures/go_probe_arm64");
-    let summaries = |binary: &vlk::service::Binary| {
-        let program = binary.program();
-        program
-            .image()
-            .functions
-            .keys()
-            .map(|addr| (*addr, program.facts().summaries.get(*addr)))
-            .collect::<std::collections::BTreeMap<_, _>>()
+    let program = || {
+        // str x30, [sp, #-16]!; bl 0x14; ldr x30, [sp], #16; ret
+        let mut words = vec![0xf81f_0ffe, 0x9400_0004, 0xf841_07fe, 0xd65f_03c0];
+        // mov x0, #1; 0x14: mov x9, #2; add x0, x9, x3; ret
+        words.extend([0xd280_0020, 0xd280_0049, 0x8b03_0120, 0xd65f_03c0]);
+        let mut image = image(&words);
+        let template = image.functions[&0].clone();
+        for addr in [0, 0x10] {
+            let size = Some(0x10);
+            let function = Function {
+                addr,
+                size,
+                ..template.clone()
+            };
+            image.functions.insert(addr, function);
+        }
+        vlk_program::program::Program::new(image)
     };
-    let cold = vlk::service::Binary::open(&path).expect("fixture");
-    super::prepare(cold.program(), None, super::Bodies::Dropped).expect("no deadline");
-    let asked = vlk::service::Binary::open(&path).expect("fixture");
-    let program = asked.program();
-    let entries: std::collections::BTreeSet<u64> = program
-        .image()
-        .functions
-        .keys()
-        .flat_map(|&addr| super::callees(program, addr).2)
-        .collect();
-    assert!(!entries.is_empty());
-    for &entry in &entries {
-        super::summary(program, entry);
-    }
-    super::prepare(program, None, super::Bodies::Dropped).expect("no deadline");
+    let entry = 0x14;
+    let summaries = |program: &vlk_program::program::Program| {
+        let summaries = &program.facts().summaries;
+        [0, 0x10, entry].map(|addr| summaries.get(addr))
+    };
+    let cold = program();
+    super::prepare(&cold, None, super::Bodies::Dropped).expect("no deadline");
+    super::summary(&cold, entry);
+    let asked = program();
+    assert_eq!(super::callees(&asked, 0).2, [entry]);
+    let clobbers = super::summary(&asked, entry).clobbers.expect("followed");
+    assert!(clobbers.contains(0) && clobbers.contains(9) && !clobbers.contains(3));
+    super::prepare(&asked, None, super::Bodies::Dropped).expect("no deadline");
     assert_eq!(summaries(&cold), summaries(&asked));
 }
 

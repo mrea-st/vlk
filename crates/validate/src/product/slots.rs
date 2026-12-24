@@ -8,18 +8,18 @@
 //! for the function to keep its register arguments. Nothing but the function then reaches those bytes,
 //! and a callee only from its own stack pointer, as far as [`call_reach`] says. Each slot,
 //! the bytes such accesses reach, is a register both sides have: a store to it assigns the
-//! register and a load reads it, so that a pass that adds or removes such stores changes
+//! register and a load reads it, or its low part, so that a pass that adds or removes such stores changes
 //! only assignments, private to each side. The registers enter the function as the frame's
 //! bytes do, alike on both sides.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use vlk_ir::ir::memory::{CallReach, call_reach, sp_offset};
-use vlk_ir::ir::{Block, Expr, RegRef, Stmt, StmtKind};
+use vlk_ir::ir::{Block, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 
 use super::Application;
 use super::facts::frame_private;
-use super::frame::FrameAddresses;
+use super::frame::{FrameAddresses, unwound_frame_addresses};
 use super::run::observable;
 use crate::registers_read;
 
@@ -109,6 +109,52 @@ fn accesses(state: &Frame<'_>, stmt: &Stmt) -> Vec<Option<Place>> {
     found
 }
 
+/// Which of `slots` the `width` bytes at `addr` are.
+fn slot<'a>(state: &Frame<'_>, addr: &Expr, width: u8, slots: &'a [Slot]) -> Option<&'a Slot> {
+    let Some(Place::Slot(offset, _)) = place(state, addr, width) else {
+        return None;
+    };
+    slots
+        .iter()
+        .find(|slot| slot.offset == offset && width <= slot.width)
+}
+
+/// Whether the bytes a function reaches at a distance and in a width are loaded, and stored.
+type Found = BTreeMap<(i64, u8), (bool, bool)>;
+
+/// Adds the accesses `stmt` makes; none where one goes nowhere that is known.
+fn find(state: &Frame<'_>, stmt: &Stmt, found: &mut Found) -> Option<()> {
+    let stores = matches!(stmt.kind, StmtKind::Store { .. });
+    let mut known = Some(());
+    for (position, access) in accesses(state, stmt).into_iter().enumerate() {
+        match access {
+            Some(Place::Slot(offset, width)) => {
+                let (loaded, stored) = found.entry((offset, width)).or_default();
+                *(if stores && position == 0 {
+                    stored
+                } else {
+                    loaded
+                }) = true;
+            }
+            Some(Place::Memory) => {}
+            None => known = None,
+        }
+    }
+    known
+}
+
+/// Whether every access to the `width` bytes at `offset` is of all of them, or loads their
+/// low part where they start.
+fn is_slot(found: &Found, (offset, width): (i64, u8), big_endian: bool) -> bool {
+    width <= 8
+        && found.iter().all(|(&(other, bytes), &(_, stored))| {
+            (other, bytes) == (offset, width)
+                || other + i64::from(bytes) <= offset
+                || offset + i64::from(width) <= other
+                || other == offset && bytes < width && !stored && !big_endian
+        })
+}
+
 /// Replaces the loads of slots in `expr` by their registers.
 fn read(state: &Frame<'_>, expr: &mut Expr, slots: &[Slot]) {
     for child in vlk_ir::ir::visit::children_mut(expr) {
@@ -119,17 +165,13 @@ fn read(state: &Frame<'_>, expr: &mut Expr, slots: &[Slot]) {
         width,
         signed,
     } = expr
-        && let Some(Place::Slot(offset, _)) = place(state, addr, *width)
+        && let Some(slot) = slot(state, addr, *width, slots)
     {
-        let slot = slots
-            .iter()
-            .find(|slot| slot.offset == offset)
-            .expect("every access to a slot found");
-        let value = Expr::reg(slot.register, slot.width * 8);
+        let value = Expr::reg(slot.register, *width * 8);
         *expr = if *signed {
             Expr::SignExtend {
                 value: Box::new(value),
-                width: slot.width,
+                width: *width,
             }
         } else {
             value
@@ -167,11 +209,10 @@ fn keeping_apart(application: &Application, spills: Option<(i64, i64)>) -> Optio
     if !application.landing_pads.is_empty() || !frame_private(&application.after, &[], sp) {
         return None;
     }
-    let [Some(old), Some(new)] = &application.frame_addresses else {
-        return None;
-    };
-    let sides = [(&application.before, old), (&application.after, new)];
-    let mut found = BTreeSet::new();
+    let [old, new] = [0, 1].map(|side| application.followed(side));
+    let (old, new) = (old?, new?);
+    let sides = [(&application.before, &old), (&application.after, &new)];
+    let mut found = Found::new();
     let mut highest = 0;
     let mut reaches = [BTreeMap::new(), BTreeMap::new()];
     let mut calls_at = BTreeMap::new();
@@ -179,11 +220,7 @@ fn keeping_apart(application: &Application, spills: Option<(i64, i64)>) -> Optio
         for (index, (block, entry)) in blocks.iter().zip(entries).enumerate() {
             let mut state = entry.clone();
             for (position, stmt) in block.stmts.iter().enumerate() {
-                for access in accesses(&Frame(&state, spills), stmt) {
-                    if let Place::Slot(offset, width) = access? {
-                        found.insert((offset, width));
-                    }
-                }
+                find(&Frame(&state, spills), stmt, &mut found)?;
                 if matches!(&stmt.kind, StmtKind::Call(_)) {
                     let reach =
                         call_reach(stmt, application.convention, |addr| sp_offset(addr, sp))?;
@@ -194,14 +231,7 @@ fn keeping_apart(application: &Application, spills: Option<(i64, i64)>) -> Optio
                         calls_at.insert((index, position), at);
                     }
                 }
-                let mut read = BTreeSet::new();
-                for expr in stmt.operands() {
-                    registers_read(expr, &mut read);
-                }
-                vlk_ir::ir::visit::for_each_write(stmt, |register| {
-                    read.insert(register);
-                });
-                highest = highest.max(read.last().copied().unwrap_or(0));
+                highest = highest.max(highest_register(stmt));
                 state.step(stmt, sp)?;
             }
         }
@@ -210,16 +240,18 @@ fn keeping_apart(application: &Application, spills: Option<(i64, i64)>) -> Optio
         return None;
     }
     // Each byte is in one slot at most, and a slot fits a register.
-    let found: Vec<(i64, u8)> = found.into_iter().collect();
-    if found.iter().any(|&(_, width)| width > 8)
-        || found
-            .windows(2)
-            .any(|pair| pair[0].0 + i64::from(pair[0].1) > pair[1].0)
-    {
+    let big_endian = application.big_endian;
+    let whole: Vec<(i64, u8)> = found
+        .keys()
+        .copied()
+        .filter(|&bytes| is_slot(&found, bytes, big_endian))
+        .collect();
+    let starts: BTreeSet<i64> = whole.iter().map(|&(offset, _)| offset).collect();
+    if !found.keys().all(|(offset, _)| starts.contains(offset)) {
         return None;
     }
     let base = highest.checked_add(1)?;
-    let slots: Vec<Slot> = found
+    let slots: Vec<Slot> = whole
         .into_iter()
         .zip(base..)
         .map(|((offset, width), register)| Slot {
@@ -234,56 +266,10 @@ fn keeping_apart(application: &Application, spills: Option<(i64, i64)>) -> Optio
     {
         return None;
     }
-    let rewrite = |blocks: &[Block], entries: &[FrameAddresses]| -> Vec<Block> {
-        blocks
-            .iter()
-            .zip(entries)
-            .map(|(block, entry)| {
-                let mut state = entry.clone();
-                let stmts = block
-                    .stmts
-                    .iter()
-                    .map(|stmt| {
-                        let mut rewritten = stmt.clone();
-                        for expr in rewritten.operands_mut() {
-                            read(&Frame(&state, spills), expr, &slots);
-                        }
-                        if let Stmt {
-                            at,
-                            kind: StmtKind::Store { addr, value, width },
-                        } = &rewritten
-                            && let Some(Place::Slot(offset, _)) =
-                                place(&Frame(&state, spills), addr, *width)
-                        {
-                            let slot = slots
-                                .iter()
-                                .find(|slot| slot.offset == offset)
-                                .expect("every access to a slot found");
-                            rewritten = Stmt {
-                                at: *at,
-                                kind: StmtKind::Assign {
-                                    dest: RegRef {
-                                        index: slot.register,
-                                        width: slot.width * 8,
-                                    },
-                                    value: value.clone(),
-                                },
-                            };
-                        }
-                        let _ = state.step(stmt, sp);
-                        rewritten
-                    })
-                    .collect();
-                Block {
-                    start: block.start,
-                    stmts,
-                }
-            })
-            .collect()
-    };
+    let rewrite = |blocks, entries| in_registers(blocks, entries, spills, sp, &slots);
     Some(Application {
-        before: rewrite(&application.before, old),
-        after: rewrite(&application.after, new),
+        before: rewrite(&application.before, &old),
+        after: rewrite(&application.after, &new),
         separated: Some(Separated {
             slots,
             reaches,
@@ -291,6 +277,126 @@ fn keeping_apart(application: &Application, spills: Option<(i64, i64)>) -> Optio
         }),
         ..application.clone()
     })
+}
+
+/// `blocks`, entered with the frame as `entries` holds it, with the accesses to `slots` on
+/// their registers.
+fn in_registers(
+    blocks: &[Block],
+    entries: &[FrameAddresses],
+    spills: Option<(i64, i64)>,
+    sp: u16,
+    slots: &[Slot],
+) -> Vec<Block> {
+    let rewritten = |state: &FrameAddresses, stmt: &Stmt| {
+        let mut rewritten = stmt.clone();
+        for expr in rewritten.operands_mut() {
+            read(&Frame(state, spills), expr, slots);
+        }
+        if let StmtKind::Store { addr, value, width } = &rewritten.kind
+            && let Some(slot) = slot(&Frame(state, spills), addr, *width, slots)
+        {
+            rewritten.kind = StmtKind::Assign {
+                dest: RegRef {
+                    index: slot.register,
+                    width: slot.width * 8,
+                },
+                value: value.clone(),
+            };
+        }
+        rewritten
+    };
+    let in_block = |(block, entry): (&Block, &FrameAddresses)| {
+        let mut state = entry.clone();
+        let stmts = block.stmts.iter().map(|stmt| {
+            let stmt_rewritten = rewritten(&state, stmt);
+            let _ = state.step(stmt, sp);
+            stmt_rewritten
+        });
+        Block {
+            start: block.start,
+            stmts: stmts.collect(),
+        }
+    };
+    blocks.iter().zip(entries).map(in_block).collect()
+}
+
+/// The blocks of `ir` with the slots it only spills values to as registers: those below the
+/// stack pointer's entry value that it loads again, that it stores whole wherever it stores
+/// at a constant distance, of which it hands out no address, and that lie past the stack
+/// arguments of every call that names its own. An address of other bytes of the frame, and a
+/// callee whose arguments are not known, are taken not to reach them.
+pub fn spilled(ir: &FunctionIr) -> Option<Vec<Block>> {
+    let sp = vlk_arch::arch::stack_pointer(ir.isa);
+    let narrow = vlk_arch::arch::pointer_bits(ir.isa) == 32;
+    let entries = unwound_frame_addresses(&ir.blocks, sp, narrow, &ir.landing_pads)?;
+    let mut found = Found::new();
+    // Bytes that others may read.
+    let mut shared: Vec<(i64, i64)> = Vec::new();
+    let mut highest = 0;
+    for (block, entry) in ir.blocks.iter().zip(&entries) {
+        let mut state = entry.clone();
+        for stmt in &block.stmts {
+            // One at a distance not known is taken to go elsewhere.
+            let _ = find(&Frame(&state, None), stmt, &mut found);
+            let mut handed = |value: &Expr| {
+                shared.extend(state.offset(value).map(|offset| (offset, offset + 1)));
+            };
+            match &stmt.kind {
+                StmtKind::Assign { .. } => {}
+                StmtKind::Store { value, .. } => handed(value),
+                _ => stmt.operands().into_iter().for_each(&mut handed),
+            }
+            if let (Some(call), Some(&at)) = (stmt.call(), state.bases.get(&sp))
+                && let Some(CallReach::Stack { past, .. }) =
+                    call_reach(stmt, call.convention, |addr| Some(state.offset(addr)? - at))
+            {
+                shared.push((i64::MIN, at + past));
+            }
+            highest = highest.max(highest_register(stmt));
+            state.step(stmt, sp)?;
+        }
+    }
+    let loaded: BTreeSet<i64> = found
+        .iter()
+        .filter(|(_, (loaded, _))| *loaded)
+        .map(|(&(offset, _), _)| offset)
+        .collect();
+    let slots: Vec<Slot> = found
+        .keys()
+        .filter(|&&(offset, width)| {
+            loaded.contains(&offset)
+                && is_slot(&found, (offset, width), ir.big_endian)
+                && shared
+                    .iter()
+                    .all(|&(start, end)| end <= offset || offset + i64::from(width) <= start)
+        })
+        .zip(highest.checked_add(1)?..)
+        .map(|(&(offset, width), register)| Slot {
+            register,
+            offset,
+            width,
+        })
+        .collect();
+    if slots
+        .last()
+        .is_some_and(|slot| super::poison::is(slot.register))
+    {
+        return None;
+    }
+    Some(in_registers(&ir.blocks, &entries, None, sp, &slots))
+}
+
+/// The highest register `stmt` names.
+fn highest_register(stmt: &Stmt) -> u16 {
+    let mut named = BTreeSet::new();
+    for expr in stmt.operands() {
+        registers_read(expr, &mut named);
+    }
+    vlk_ir::ir::visit::for_each_write(stmt, |register| {
+        named.insert(register);
+    });
+    named.last().copied().unwrap_or(0)
 }
 
 /// The slots a call may write, from the stack pointer `at` past its value on entry, where

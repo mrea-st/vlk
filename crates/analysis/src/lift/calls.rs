@@ -1691,7 +1691,15 @@ pub(crate) fn call(
     if let (Some(summary), Some(args)) = (&known, &mut args) {
         args.extend(result_address(convention, summary));
     }
-    let clobbers = known.as_ref().and_then(|summary| summary.clobbers);
+    let mut clobbers = known.as_ref().and_then(|summary| summary.clobbers);
+    // Results on the stack come through registers the callee itself may not write.
+    if let (true, Some(clobbers), Some(summary)) = (convention.go_assembly(), &mut clobbers, &known)
+    {
+        let results = summary.stack_results.iter().zip(convention.results());
+        for (_, register) in results.take_while(|((_, width), _)| *width != 0) {
+            clobbers.insert(*register);
+        }
+    }
     let mut outputs = vlk_ir::ir::fallback_call_outputs(convention, image.isa, clobbers);
     // What a function leaves in a register it should have kept, as one that switches
     // Go's goroutine does, its callers go on with.
@@ -1706,7 +1714,10 @@ pub(crate) fn call(
     }));
     let argument_bytes = target
         .filter(|_| convention.go_assembly())
-        .and_then(|target| image.go_argument_sizes.get(&target).copied());
+        .and_then(|target| {
+            let stated = image.go_argument_sizes.get(&target).copied();
+            stated.or_else(|| known.as_ref()?.stack_bytes)
+        });
     let mut call = Stmt::from(Call {
         target,
         args,

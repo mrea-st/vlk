@@ -117,7 +117,13 @@ impl Fact {
     pub(super) fn assumption(&self, application: &Application) -> Option<Assumption> {
         match *self {
             Self::Narrow(_) | Self::Joined(..) | Self::Half(..) => None,
-            Self::Extended(..) => Some(Assumption::ExtendedArgument),
+            Self::Extended(register, _) => {
+                Some(if application.typed_parameters.contains(&register) {
+                    Assumption::TypedParameter
+                } else {
+                    Assumption::ExtendedArgument
+                })
+            }
             Self::StackPlace(_) => Some(Assumption::StackPlace),
             Self::Aligned(_, alignment) => Some(application.alignment_assumed(alignment)),
         }

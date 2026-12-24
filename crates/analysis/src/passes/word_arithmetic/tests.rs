@@ -269,6 +269,29 @@ fn run(stmts: Vec<Stmt>) -> FunctionIr {
     ir
 }
 
+#[test]
+fn a_loaded_word_that_stays_in_use_is_not_loaded_again() {
+    let mut stmts = stored_sum();
+    stmts.pop();
+    stmts.push(Stmt::ret(word(12)));
+    let ir = run(stmts);
+    let (_, value) = joined_store(&ir).expect("one store of the sum");
+    let words = bin(
+        BinOp::Or,
+        word(10),
+        bin(BinOp::Shl, word(12), Expr::number(32)),
+    );
+    assert_eq!(*value, bin(BinOp::Add, words, reg(B)), "{}", ir.render());
+    let ir = run(stored_sum());
+    let (_, value) = joined_store(&ir).expect("one store of the sum");
+    let whole = Expr::Load {
+        addr: Box::new(reg(8)),
+        width: 8,
+        signed: false,
+    };
+    assert_eq!(*value, bin(BinOp::Add, whole, reg(B)), "{}", ir.render());
+}
+
 fn returned(ir: &FunctionIr) -> &Expr {
     ir.blocks[0]
         .stmts

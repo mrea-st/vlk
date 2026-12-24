@@ -95,6 +95,7 @@ fn application(before: Vec<Block>, after: Vec<Block>) -> Application {
         entry_pairs: BTreeMap::new(),
         entry_halves: BTreeMap::new(),
         entry_extensions: BTreeMap::new(),
+        typed_parameters: BTreeSet::new(),
         result_extensions: Default::default(),
         constant_reads: BTreeMap::new(),
         loaded: Vec::new(),
@@ -733,7 +734,8 @@ fn a_call_is_entered_with_one_stack_pointer_also_where_no_walk_relates_the_sides
     };
     let checked = |after| {
         let application = followed(calling(r(5)), calling(after));
-        assert_eq!(application.stack_entries.1, [vec![], vec![]]);
+        let lost = || vec![Some(0), None];
+        assert_eq!(application.stack_entries.1, [lost(), lost()]);
         check(&application, 50_000_000, 1_000_000_000)
     };
     assert_eq!(
@@ -1972,11 +1974,7 @@ fn a_result_address_register_is_read_unless_the_callee_takes_none() {
     }
     // A value left in x8 before a call that reads it as a result address
     // unless the callee's summary says it takes none.
-    let scratch = |called: Convention, without: BTreeSet<u64>| {
-        let mut calling = call();
-        if let StmtKind::Call(Call { convention, .. }) = &mut calling.kind {
-            *convention = called;
-        }
+    let checked = |calling: Stmt, without: BTreeSet<u64>| {
         let mut application = Application {
             ..application(
                 vec![
@@ -1993,8 +1991,28 @@ fn a_result_address_register_is_read_unless_the_callee_takes_none() {
         check(&application, 50_000_000, 1_000_000_000)
     };
     for convention in [Convention::Aapcs64, Convention::AppleArm64] {
-        assert_eq!(scratch(convention, [0x2000].into()), Verdict::Proved);
-        assert!(not_proved(&scratch(convention, BTreeSet::new())));
+        let calling = |target: Option<u64>, clobbers: Option<&[u16]>| {
+            let mut calling = call();
+            if let StmtKind::Call(call) = &mut calling.kind {
+                call.convention = convention;
+                call.target = target;
+                call.through = target.is_none().then(|| Expr::number(0x3000));
+                call.clobbers = clobbers.map(|changed| changed.iter().copied().collect());
+            }
+            calling
+        };
+        let direct = calling(Some(0x2000), None);
+        assert_eq!(checked(direct.clone(), [0x2000].into()), Verdict::Proved);
+        assert!(not_proved(&checked(direct, BTreeSet::new())));
+        // Through a pointer, only a function known to keep the register takes none in it.
+        for (clobbers, proved) in [
+            (Some(&[0, 16, 17, 30][..]), true),
+            (Some(&[0, 8, 16, 17, 30]), false),
+            (None, false),
+        ] {
+            let verdict = checked(calling(None, clobbers), BTreeSet::new());
+            assert_eq!(verdict == Verdict::Proved, proved, "{verdict:?}");
+        }
     }
 }
 
@@ -2964,19 +2982,11 @@ fn a_frame_addressed_from_a_frame_pointer_is_followed_too() {
 /// An application with each side's stack pointer and frame bases followed
 /// as the pass validation follows them.
 fn followed(before: Vec<Block>, after: Vec<Block>) -> Application {
-    let entries = |blocks: &[Block]| {
-        stack_offsets(blocks, 4, &[])
-            .map(|offsets| {
-                offsets
-                    .iter()
-                    .map(|block| block.first().copied().flatten())
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
+    let entries = |blocks: &[Block]| frame::stack_entries(blocks, 4, &[]);
     Application {
         stack_entries: (4, [entries(&before), entries(&after)]),
-        frame_addresses: [&before, &after].map(|blocks| frame::frame_addresses(blocks, 4, false)),
+        frame_addresses: [&before, &after]
+            .map(|blocks| frame::partly_followed(blocks, 4, false, &[])),
         ..application(before, after)
     }
 }
@@ -3238,7 +3248,7 @@ fn a_frame_address_computed_in_32_bits_is_a_frame_base_with_32_bit_addresses() {
     let checked = |narrow: bool| {
         let (before, after) = (function(Expr::reg(1, 32)), function(plus(4, 16)));
         let frame_addresses =
-            [&before, &after].map(|blocks| frame::frame_addresses(blocks, 4, narrow));
+            [&before, &after].map(|blocks| frame::partly_followed(blocks, 4, narrow, &[]));
         check(
             &Application {
                 narrow_stack: narrow.then_some(4),
@@ -5702,7 +5712,7 @@ fn a_split_parameter_stored_and_read_back_keeps_the_equations_of_its_halves() {
         ]);
         let before = body(Vec::new());
         let frame_addresses =
-            [&before, &after].map(|blocks| frame::frame_addresses(blocks, 28, true));
+            [&before, &after].map(|blocks| frame::partly_followed(blocks, 28, true, &[]));
         let entries = vec![Some(0), Some(-512), Some(-512), Some(-512), Some(-512)];
         check(
             &Application {
@@ -7092,7 +7102,7 @@ fn a_call_leaves_the_frame_until_an_address_of_it_is_handed_out() {
             vec![block(0, [entry, calls.clone(), leave].concat())]
         };
         let (before, after) = (function(load_of(plus(4, 8), 8)), function(r(3)));
-        let entries = frame::frame_addresses(&before, 4, false).expect("followed");
+        let entries = frame::partly_followed(&before, 4, false, &[]).expect("followed");
         let application = Application {
             private_frame: private_frame(&before, &[], 4),
             private_first: frame::private_first(&before, &entries, 4),
@@ -7143,7 +7153,7 @@ fn a_slot_read_back_past_a_call_or_a_store_is_related_between_blocks() {
             ]
         };
         let (before, after) = (function(load_of(plus(4, 8), 8)), function(returned));
-        let entries = frame::frame_addresses(&before, 4, false).expect("followed");
+        let entries = frame::partly_followed(&before, 4, false, &[]).expect("followed");
         let application = Application {
             private_frame: private_frame(&before, &[], 4),
             private_first: frame::private_first(&before, &entries, 4),
@@ -7179,7 +7189,7 @@ fn a_slot_filled_from_another_is_related_to_what_that_one_holds() {
             ]
         };
         let (before, after) = (function(load_of(second(), 8)), function(returned));
-        let entries = frame::frame_addresses(&before, 4, false).expect("followed");
+        let entries = frame::partly_followed(&before, 4, false, &[]).expect("followed");
         let application = Application {
             private_first: frame::private_first(&before, &entries, 4),
             ..followed(before, after)
@@ -7540,6 +7550,87 @@ fn a_branch_is_left_out_by_what_an_earlier_one_found_of_the_register_copied() {
     assert_eq!(agrees(2, r(1)), Verdict::Proved);
     assert!(not_proved(&agrees(0, r(1))));
     assert!(not_proved(&agrees(2, r(5))));
+}
+
+#[test]
+fn a_branch_is_left_out_by_the_limit_of_a_register_a_constant_away() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    // r2 is r1, which is at most 100, or eight past it, and stays so in a loop. An eighth of
+    // it is compared.
+    let function = |limit: u64, folded: bool| {
+        let branch = if folded {
+            when(Cond::Ne, Expr::number(0), 0, 0x60)
+        } else {
+            when(Cond::Hi, r(2), limit, 0x60)
+        };
+        let waits = Stmt::brif(
+            Cond::Ne,
+            load_of(Expr::number(0x4000), 8),
+            Expr::number(0),
+            0x40,
+        );
+        vec![
+            block(0, vec![when(Cond::Hi, r(1), 100, 0x60)]),
+            block(0x10, vec![when(Cond::Eq, r(5), 0, 0x30)]),
+            block(0x20, vec![assign(2, r(1)), br(0x40)]),
+            block(
+                0x30,
+                vec![assign(2, Expr::bin(BinOp::Add, r(1), Expr::number(8)))],
+            ),
+            block(0x40, vec![waits]),
+            block(
+                0x48,
+                vec![
+                    assign(2, Expr::bin(BinOp::Shr, r(2), Expr::number(3))),
+                    branch,
+                ],
+            ),
+            block(0x50, vec![store(r(3), r(2))]),
+            block(0x60, vec![ret(r(1))]),
+        ]
+    };
+    let agrees = |limit| verdict(function(limit, false), function(limit, true));
+    let offered = candidates(&application(function(13, false), function(13, true)));
+    let within = Expr::holds(Cond::Ls, 64, r(2), Expr::number(108));
+    assert!(offered.contains(&(within, Expr::number(1))));
+    assert_eq!(agrees(13), Verdict::Proved);
+    assert!(not_proved(&agrees(12)));
+}
+
+#[test]
+fn a_mask_dropped_from_a_computed_register_is_followed_to_those_it_comes_from() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    let masked = |value: Expr, mask: u64| Expr::unfolded(BinOp::And, value, Expr::number(mask));
+    let function = |within: u64, dropped: bool| {
+        let read = |value: Expr, mask| if dropped { value } else { masked(value, mask) };
+        let either = Expr::unfolded(BinOp::Or, r(1), r(2));
+        masked_loop(
+            vec![
+                assign(1, masked(r(5), within)),
+                assign(2, masked(r(6), 0xff)),
+            ],
+            vec![assign(1, read(r(1), 0xffff_ffff))],
+            vec![
+                assign(8, either),
+                store(r(3), read(r(8), 0xff)),
+                assign(1, r(7)),
+                assign(2, r(7)),
+                ret(r(1)),
+            ],
+        )
+    };
+    let offered = candidates(&application(function(0xff, false), function(0xff, true)));
+    for (register, mask) in [(1, 0xff), (1, 0xffff_ffff), (2, 0xff)] {
+        let pair = (masked(r(register), mask), r(register));
+        assert!(offered.contains(&pair), "r{register} {mask:#x}");
+    }
+    let agrees = |within| verdict(function(within, false), function(within, true));
+    assert_eq!(agrees(0xff), Verdict::Proved);
+    assert!(not_proved(&agrees(0x1ff)));
 }
 
 #[test]
@@ -8369,10 +8460,46 @@ fn a_run_with_a_pointer_into_an_unfollowed_frame_breaks_what_holds_only_while_it
     // Where the frame addresses are followed, a pointer from elsewhere misses the frame.
     let followed = Application {
         frame_addresses: [&application.before, &application.after]
-            .map(|blocks| frame::frame_addresses(blocks, 31, false)),
+            .map(|blocks| frame::partly_followed(blocks, 31, false, &[])),
         ..application.clone()
     };
     assert!(samples::broken(&followed, &candidates)[1].is_empty());
+}
+
+#[test]
+fn a_pointer_misses_the_frame_before_ways_leave_the_stack_pointer_at_different_places() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    // A word kept below the stack pointer past a store through an argument, after which the
+    // ways meet without the stack pointer taken back.
+    let function = |through: Expr, forwarded: bool| {
+        let read = if forwarded {
+            r(3)
+        } else {
+            load_of(plus(4, -8), 8)
+        };
+        vec![
+            block(0, vec![when(Cond::Eq, r(6), 0, 0x30)]),
+            block(
+                0x10,
+                vec![
+                    assign(4, plus(4, -32)),
+                    assign(3, load_of(r(7), 8)),
+                    store(plus(4, -8), r(3)),
+                    store(through, r(6)),
+                    store(plus(7, 8), read),
+                ],
+            ),
+            block(0x30, vec![ret(r(6))]),
+        ]
+    };
+    let agrees = |through: Expr| {
+        let [before, after] = [false, true].map(|it| function(through.clone(), it));
+        check(&followed(before, after), 50_000_000, 1_000_000_000)
+    };
+    assert_eq!(agrees(r(7)), Verdict::Proved);
+    assert!(not_proved(&agrees(plus(4, -8))));
 }
 
 #[test]
@@ -8447,7 +8574,7 @@ fn a_save_and_its_reload_may_go_from_a_frame_whose_addresses_escape_on_an_assump
         let (before, after) = (in_frame(before), in_frame(after));
         Application {
             frame_addresses: [&before, &after]
-                .map(|blocks| frame::frame_addresses(blocks, 4, false)),
+                .map(|blocks| frame::partly_followed(blocks, 4, false, &[])),
             ..framed_unfollowed(before, after)
         }
     };
@@ -8501,7 +8628,7 @@ fn a_store_may_go_where_no_address_handed_out_is_used_after_it() {
         let after = in_frame([start, end].concat());
         Application {
             frame_addresses: [&before, &after]
-                .map(|blocks| frame::frame_addresses(blocks, 4, false)),
+                .map(|blocks| frame::partly_followed(blocks, 4, false, &[])),
             ..framed_unfollowed(before, after)
         }
     };
@@ -8571,7 +8698,7 @@ fn a_save_that_is_never_reloaded_may_go_from_a_frame_whose_addresses_escape() {
         let application = Application {
             convention,
             frame_addresses: [&before, &after]
-                .map(|blocks| frame::frame_addresses(blocks, 4, false)),
+                .map(|blocks| frame::partly_followed(blocks, 4, false, &[])),
             ..framed_unfollowed(before, after)
         };
         (
@@ -8615,7 +8742,7 @@ fn bytes_of_a_frame_that_differ_where_no_address_handed_out_is_used_again_are_le
         let after = function(assign(11, Expr::number(0)));
         let application = Application {
             frame_addresses: [&before, &after]
-                .map(|blocks| frame::frame_addresses(blocks, 4, false)),
+                .map(|blocks| frame::partly_followed(blocks, 4, false, &[])),
             ..framed_unfollowed(before, after)
         };
         check(&application, 50_000_000, 1_000_000_000)
@@ -8808,7 +8935,7 @@ fn a_removed_store_is_followed_past_atomic_accesses_elsewhere() {
         let (before, after) = (in_frame(around.concat()), in_frame(kept));
         let application = Application {
             frame_addresses: [&before, &after]
-                .map(|blocks| frame::frame_addresses(blocks, 4, false)),
+                .map(|blocks| frame::partly_followed(blocks, 4, false, &[])),
             ..framed_unfollowed(before, after)
         };
         super::dead_stores::check(&application)
@@ -8963,6 +9090,16 @@ fn a_call_of_unknown_arguments_takes_no_saved_register_on_an_assumption() {
     assert_eq!(
         checked(Convention::SysV, passing(true), passing(false)),
         (false, false)
+    );
+
+    // What lies below the stack pointer is no argument.
+    let below = |stored: bool| {
+        let word = stored.then(|| store(plus(4, -8), r(1)));
+        in_frame(word.into_iter().chain([unknown(0, None)]).collect())
+    };
+    assert_eq!(
+        checked(Convention::SysV, below(true), below(false)),
+        (true, false)
     );
 
     // Neither the return address nor Go's frame pointer carries an argument.
@@ -10535,6 +10672,38 @@ fn a_read_whose_value_goes_where_nothing_reads_it_is_not_counted() {
         let used = vec![assign(11, held.clone())];
         assert!(not_proved(&checked(kept, held, used)));
     }
+}
+
+#[test]
+fn a_place_read_through_a_reloaded_address_is_the_same_place() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    // The address is saved in the frame, and loaded again for the second read.
+    let read = |register| load_of(r(register), 8);
+    let sum = |a: Expr| assign(0, Expr::unfolded(BinOp::Add, r(5), a));
+    let checked = |second: Expr| {
+        let first = || assign(5, read(7));
+        let before = vec![
+            store(plus(4, 8), r(7)),
+            first(),
+            assign(8, frame_load(8)),
+            sum(read(8)),
+        ];
+        let after = vec![assign(9, r(7)), first(), assign(8, r(9)), sum(second)];
+        let application = Application {
+            private_frame: Some(4),
+            ..followed(in_frame(before), in_frame(after))
+        };
+        check(&application, 50_000_000, 1_000_000_000)
+    };
+    assert_eq!(checked(read(8)), Verdict::Proved);
+    let twice = Expr::unfolded(
+        BinOp::Or,
+        read(8),
+        Expr::unfolded(BinOp::And, read(8), Expr::number(0)),
+    );
+    assert!(not_proved(&checked(twice)));
 }
 
 #[test]

@@ -200,7 +200,7 @@ struct abi_triple abi_indirect_make(struct abi_pair value, unsigned long long de
     uint32_t v2 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x4, 4);
     uint32_t v3 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x8, 4);
     uint32_t v4 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0xc, 4);
-    result.first = value.low + delta;
+    result.first = (v1 | (uint64_t)v2 << 32) + delta;
     __builtin_memcpy(result_address + 0x8, &(uint32_t){v3 ^ v7}, 4);
     __builtin_memcpy(result_address + 0xc, &(uint32_t){v8 ^ v4}, 4);
     __builtin_memcpy(result_address + 0x10, &(uint32_t){v1 - v3}, 4);

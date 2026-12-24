@@ -1060,3 +1060,20 @@ fn a_selector_is_noted_only_where_the_register_holds_no_parameter() {
         "{text}"
     );
 }
+
+#[test]
+fn a_call_of_a_function_that_returns_a_word_has_zeros_above_it() {
+    let mut ir = FunctionIr::single_block(
+        Isa::X86_64,
+        vec![call(0x1000, vec![]), Stmt::ret(Expr::reg(0, 64))],
+    );
+    ir.ret_type = CType::U64;
+    for (word, returned) in [
+        (false, "return sub_1000();"),
+        (true, "return (uint32_t)sub_1000();"),
+    ] {
+        ir.callee_mut(0x1000).word = word;
+        let text = crate::render::render(&ir, &[], &Default::default(), &[]);
+        assert!(text.contains(returned), "{text}");
+    }
+}

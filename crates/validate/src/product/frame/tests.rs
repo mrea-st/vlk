@@ -1,5 +1,5 @@
 use super::*;
-use vlk_ir::ir::{Cond, fallback_call_outputs};
+use vlk_ir::ir::{Cond, Trap, fallback_call_outputs};
 use vlk_types::types::{CallKind, Convention};
 
 /// The x86-64 stack pointer, rbx, rax and rdi.
@@ -200,6 +200,7 @@ fn entry(narrow: bool) -> FrameAddresses {
     FrameAddresses {
         bases: FrameBases::from([(SP, 0)]),
         others: BTreeSet::new(),
+        slots: BTreeSet::new(),
         escaped: false,
         narrow,
     }
@@ -217,6 +218,40 @@ fn frame_addresses_escape_only_through_memory_callees_and_machine_code() {
         (
             "a frame address stored",
             vec![store(Expr::reg(RAX, 64), sp_minus(8))],
+            true,
+        ),
+        (
+            "a frame address kept in the frame",
+            vec![
+                assign(SP, sp_minus(16)),
+                store(Expr::reg(SP, 64), Expr::reg(SP, 64)),
+                assign(RBX, Expr::load(Expr::reg(SP, 64), 8)),
+                call_with(vec![Expr::number(7)]),
+            ],
+            false,
+        ),
+        (
+            "one read back and passed",
+            vec![
+                assign(SP, sp_minus(16)),
+                store(Expr::reg(SP, 64), Expr::reg(SP, 64)),
+                assign(RBX, Expr::load(Expr::reg(SP, 64), 8)),
+                call_with(vec![Expr::reg(RBX, 64)]),
+            ],
+            true,
+        ),
+        (
+            "one kept where the caller sees it",
+            vec![store(Expr::reg(SP, 64), sp_minus(16))],
+            true,
+        ),
+        (
+            "one kept where a callee may take arguments",
+            vec![
+                assign(SP, sp_minus(16)),
+                store(Expr::reg(SP, 64), Expr::reg(SP, 64)),
+                call(Convention::SysV, None),
+            ],
             true,
         ),
         (
@@ -313,6 +348,49 @@ fn frame_addresses_drop_a_base_two_edges_bring_at_different_offsets() {
         vec![assign(SP, load(Expr::reg(SP, 64), 8)), ret()],
     )];
     assert_eq!(frame_addresses(&moved, SP, false), None);
+}
+
+#[test]
+fn a_frame_is_followed_up_to_where_the_stack_pointer_is_lost() {
+    let tested = |target| Stmt::brif(Cond::Eq, Expr::reg(RAX, 64), Expr::number(0), target);
+    let mut blocks = vec![
+        block(0, vec![tested(2)]),
+        block(1, vec![assign(SP, sp_minus(16))]),
+        block(2, vec![tested(4)]),
+        block(3, vec![ret()]),
+        block(4, vec![ret()]),
+    ];
+    let known = |blocks: &[Block]| -> Vec<bool> {
+        let entries = partly_followed(blocks, SP, false, &[]).expect("no way leads anywhere");
+        entries.iter().map(Option::is_some).collect()
+    };
+    // Two ways bring the stack pointer to block 2 at different places.
+    assert_eq!(known(&blocks), [true, true, false, false, false]);
+    assert_eq!(
+        stack_entries(&blocks, SP, &[]),
+        [Some(0), Some(0), None, None, None]
+    );
+    blocks[1] = block(1, vec![ret()]);
+    assert_eq!(known(&blocks), [true; 5]);
+    // No way enters block 3, which goes on into block 4.
+    blocks[2] = block(2, vec![Stmt::branch(4)]);
+    blocks[3] = block(3, vec![assign(RDI, Expr::number(1))]);
+    assert_eq!(known(&blocks), [true, true, true, false, false]);
+    assert_eq!(frame_addresses(&blocks, SP, false), None);
+    blocks[3] = block(3, vec![StmtKind::Trap(Trap::Other).into()]);
+    assert_eq!(known(&blocks), [true; 5]);
+    // The two ways meet at a return.
+    let meeting = |value: Expr| {
+        let blocks = [
+            block(0, vec![tested(2)]),
+            block(1, vec![assign(SP, sp_minus(16))]),
+            block(2, vec![Stmt::ret(value)]),
+        ];
+        assert_eq!(known(&blocks), [true, true, false]);
+        frame_addresses(&blocks, SP, false).is_some()
+    };
+    assert!(meeting(Expr::number(0)));
+    assert!(!meeting(sp_minus(16)));
 }
 
 #[test]
@@ -473,7 +551,7 @@ fn a_run_finds_the_frame_where_the_analysis_places_it() {
                                 );
                             }
                         }
-                        let stored = memory.keys().any(|&start| {
+                        let mut stored = memory.keys().copied().filter(|&start| {
                             let bytes: Option<Vec<u8>> = (0..8)
                                 .map(|at| memory.get(&start.wrapping_add(at)).copied())
                                 .collect();
@@ -481,8 +559,12 @@ fn a_run_finds_the_frame_where_the_analysis_places_it() {
                                 in_frame(u64::from_le_bytes(bytes.try_into().expect("8 bytes")))
                             })
                         });
-                        assert!(!stored || state.escaped, "{at}, {position} of {blocks:#?}");
-                        escapes += usize::from(stored);
+                        let followed = |start: u64| {
+                            state.escaped
+                                || state.slots.contains(&(start.wrapping_sub(entry) as i64))
+                        };
+                        escapes += usize::from(stored.clone().next().is_some());
+                        assert!(stored.all(followed), "{at}, {position} of {blocks:#?}");
                     }
                 }
                 if let Some(state) = &mut state {

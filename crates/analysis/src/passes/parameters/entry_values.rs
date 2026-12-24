@@ -2,7 +2,7 @@
 
 use rustc_hash::FxHashMap;
 
-use vlk_ir::ir::cfg::{Cfg, Forward, Place, agree, forward};
+use vlk_ir::ir::cfg::{Cfg, Forward, Place, forward};
 use vlk_ir::ir::frame::{Address, Base, Cursor, Frame, Rules, State as FrameState, VolatileSlots};
 use vlk_ir::ir::visit::for_each_write;
 use vlk_ir::ir::{BinOp, Block, Expr, FunctionIr, Stmt, StmtKind};
@@ -11,7 +11,7 @@ use vlk_types::types::Convention;
 use crate::passes::memory::writes::Writes;
 
 /// The low `bits` of what the parameter in the register `param` was on entry, and
-/// zeros above them.
+/// zeros above them, or on some ways what the parameter has there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Held {
     pub param: u16,
@@ -24,6 +24,11 @@ impl Held {
             bits: self.bits.min(bits),
             ..self
         }
+    }
+
+    /// What holds where one way leaves `self` and another `other`.
+    fn join(self, other: Self) -> Option<Self> {
+        (self.param == other.param).then(|| self.low(other.bits))
     }
 }
 
@@ -169,8 +174,13 @@ impl Forward for Follow<'_> {
     }
 
     fn join(&self, known: &mut Known, other: &Known, _: usize) -> bool {
-        let registers = agree(&mut known.registers, &other.registers);
-        agree(&mut known.slots, &other.slots) || registers
+        let registers = join(&mut known.registers, &other.registers, |held, other| {
+            held.join(*other)
+        });
+        let slots = join(&mut known.slots, &other.slots, |(bytes, held), other| {
+            (*bytes == other.0).then_some((*bytes, held.join(other.1)?))
+        });
+        registers || slots
     }
 
     fn unwind(&mut self, known: &mut Known, at: Place, call: &Stmt) {
@@ -180,6 +190,22 @@ impl Forward for Follow<'_> {
             known.registers.remove(register);
         }
     }
+}
+
+/// Keeps in `known` what `of` finds for the places `other` holds too, and says whether
+/// anything changed.
+fn join<K: Eq + std::hash::Hash, V: PartialEq>(
+    known: &mut FxHashMap<K, V>,
+    other: &FxHashMap<K, V>,
+    of: impl Fn(&V, &V) -> Option<V>,
+) -> bool {
+    let mut changed = false;
+    known.retain(|place, held| {
+        let joined = other.get(place).and_then(|other| of(held, other));
+        changed |= joined.as_ref() != Some(held);
+        joined.map(|joined| *held = joined).is_some()
+    });
+    changed
 }
 
 impl EntryValues {

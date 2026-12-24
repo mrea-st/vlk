@@ -34,6 +34,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     facts: Vec::new(),
     returns: BTreeMap::new(),
     results_read: BTreeMap::new(),
+    words: BTreeSet::new(),
     result_places: BTreeMap::new(),
     revisit: None,
 });
@@ -53,6 +54,8 @@ struct State {
     /// of the results of each they call, as their pipelines were given them since [`begin`].
     returns: BTreeMap<u64, boundary::Returned>,
     results_read: BTreeMap<u64, boundary::Wanted>,
+    /// The functions whose calls print their result as a word below zeros.
+    words: BTreeSet<u64>,
     /// The register each place of the value a function returns stands for.
     result_places: BTreeMap<u64, Vec<Option<u16>>>,
     /// Applications to hand over whole instead of checking statements: keeping each
@@ -289,6 +292,7 @@ pub fn begin(tag: &str) {
     state.revisit = None;
     state.returns.clear();
     state.results_read.clear();
+    state.words.clear();
     state.result_places.clear();
     ENABLED.store(true, Ordering::SeqCst);
 }
@@ -313,13 +317,16 @@ pub fn revisit(
     ENABLED.store(true, Ordering::SeqCst);
 }
 
-/// Where past the stack pointer on entry the caller leaves the function room for its
-/// register arguments: the home slots of Windows x64 and MIPS O32, unless the debug info
-/// places a parameter in the caller's frame there, and what Go's function data gives.
+/// Where past the stack pointer on entry the caller leaves the function room: for its
+/// register arguments the home slots of Windows x64 and MIPS O32, unless the debug info
+/// places a parameter in the caller's frame there, and what Go's function data gives; on
+/// 64-bit PowerPC for the condition and link registers and for the table pointer, which the
+/// stub of a call to another module saves.
 fn spills(ir: &FunctionIr) -> Option<(i64, i64)> {
     use vlk_types::types::Convention;
     match ir.convention {
         Convention::Win64 => Some((8, 40)),
+        Convention::Elfv2 => Some((8, 32)),
         Convention::O32 if ir.stack_params.is_empty() => Some((0, 16)),
         _ => ir.stack_spills,
     }
@@ -630,6 +637,8 @@ struct Boundary {
     /// The low bits its callers read of its result registers; none without a caller that
     /// reads one.
     read: Option<boundary::Wanted>,
+    /// Its calls print its result as a word below zeros.
+    word: bool,
     /// The register each place of the value it returns stands for.
     places: Vec<Option<u16>>,
 }
@@ -657,7 +666,10 @@ fn result_registers(ir: &FunctionIr, places: &[Option<u16>]) -> BTreeSet<u16> {
 
 /// The registers compared at each return, with the low bits compared.
 fn compared(original: &FunctionIr, boundary: &Boundary) -> BTreeMap<u16, (u32, product::Compared)> {
-    let returns = boundary.returns.left.iter().map(|(&register, left)| {
+    let results = result_registers(original, &boundary.places);
+    let left = boundary.returns.left.iter();
+    let unnamed = left.filter(|(register, _)| !results.contains(register));
+    let returns = unnamed.map(|(&register, left)| {
         let compared = match left {
             _ if original.convention.go_frame_pointer() == Some(register) => {
                 product::Compared::FramePointer
@@ -667,7 +679,6 @@ fn compared(original: &FunctionIr, boundary: &Boundary) -> BTreeMap<u16, (u32, p
         };
         (register, (64, compared))
     });
-    let results = result_registers(original, &boundary.places);
     boundary
         .read
         .iter()
@@ -685,14 +696,73 @@ fn compared(original: &FunctionIr, boundary: &Boundary) -> BTreeMap<u16, (u32, p
         .collect()
 }
 
-/// How the rewritten side returns less than the original, where its type does.
+/// What the rewritten side returns: as much as its type keeps, or less where the pass at
+/// `site` finds that every return sets only the low part of the register, and clears the rest.
+fn kept(site: &str, ir: &FunctionIr) -> Option<(u32, bool)> {
+    let whole = returned(ir)?;
+    if site != "analysis::typing::apply_partial_return" {
+        return Some(whole);
+    }
+    let returns = ir
+        .blocks
+        .iter()
+        .filter_map(|block| match &block.stmts.last()?.kind {
+            StmtKind::Ret { value, .. } => Some(value),
+            _ => None,
+        });
+    let low = |value: &Expr| match value {
+        Expr::Bin {
+            op: BinOp::And,
+            rhs,
+            ..
+        } => match **rhs {
+            Expr::Const(mask, _) if mask & mask.wrapping_add(1) == 0 => Some(mask.count_ones()),
+            _ => None,
+        },
+        _ => None,
+    };
+    let bits: Option<Vec<u32>> = returns.map(low).collect();
+    let bits = bits.and_then(|bits| bits.into_iter().max());
+    // The parts of a register that x86 writes alone.
+    let part = bits.filter(|bits| matches!(bits, 8 | 16) && *bits < whole.0);
+    Some(part.map_or(whole, |bits| (bits, false)))
+}
+
+/// The parameters the convention leaves the high bits of open, by their registers, which the
+/// pass at `site` takes to hold what the parameter's type does.
+fn typed_parameters(
+    site: &str,
+    original: &FunctionIr,
+) -> BTreeMap<u16, vlk_types::types::Extension> {
+    if site != "passes::parameters::fold_parameter_copies" {
+        return BTreeMap::new();
+    }
+    let width = vlk_arch::arch::pointer_bits(original.isa);
+    let params = original.params.iter().filter(|param| {
+        param.index < vlk_ir::ir::TEMP_BASE && !original.entry_extensions.contains_key(&param.index)
+    });
+    params
+        .filter_map(|param| {
+            let (bits, signed) = param.ty.integer()?;
+            let bits = u8::try_from(bits).ok().filter(|bits| *bits < width)?;
+            let extension = vlk_types::types::Extension {
+                bits,
+                width,
+                signed,
+            };
+            Some((param.index, extension))
+        })
+        .collect()
+}
+
+/// How the rewritten side returns less than the original, of which it has the bits `kept`.
 fn narrowed(
     original: &FunctionIr,
     ir: &FunctionIr,
+    kept: Option<(u32, bool)>,
     boundary: &Boundary,
 ) -> Option<product::Narrowed> {
     let (bits, _) = returned(original)?;
-    let kept = returned(ir);
     if kept.is_some_and(|(kept, _)| kept >= bits) {
         return None;
     }
@@ -708,7 +778,7 @@ fn narrowed(
         .map_or(0, |extension| u32::from(extension.width));
     Some(product::Narrowed {
         bits,
-        signed: kept.is_some_and(|(_, signed)| signed),
+        signed: kept.is_some_and(|(bits, signed)| signed && !(bits == 32 && boundary.word)),
         declared,
         read: boundary.read.as_ref().map(|read| {
             primary
@@ -741,6 +811,12 @@ fn whole(
     boundary: &Boundary,
 ) -> product::Application {
     let (meaning, after_meaning) = (Meaning::of(original), Meaning::of(ir));
+    let kept = kept(site, ir);
+    let typed = typed_parameters(site, original);
+    let entry_extensions = original.entry_extensions.iter().chain(&typed);
+    let entry_extensions = entry_extensions
+        .map(|(&register, &extension)| (register, extension))
+        .collect();
     let before = &original.blocks;
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let private_frame = product::private_frame(before, &original.landing_pads, sp);
@@ -791,23 +867,14 @@ fn whole(
         (before, &original.landing_pads),
         (&ir.blocks, &ir.landing_pads),
     ]
-    .map(|(blocks, landing_pads)| {
-        product::frame::stack_offsets(blocks, sp, landing_pads)
-            .map(|offsets| {
-                offsets
-                    .iter()
-                    .map(|block| block.first().copied().flatten())
-                    .collect()
-            })
-            .unwrap_or_default()
-    });
+    .map(|(blocks, landing_pads)| product::frame::stack_entries(blocks, sp, landing_pads));
     let narrow = vlk_arch::arch::pointer_bytes(ir.isa) == 4;
     let frame_addresses = [
         (before, &original.landing_pads),
         (&ir.blocks, &ir.landing_pads),
     ]
     .map(|(blocks, landing_pads)| {
-        product::frame::unwound_frame_addresses(blocks, sp, narrow, landing_pads)
+        product::frame::partly_followed(blocks, sp, narrow, landing_pads)
     });
     let private_first = private_frame.is_none()
         && frame_addresses[0]
@@ -910,10 +977,11 @@ fn whole(
             .collect(),
         entry_pairs,
         entry_halves,
-        entry_extensions: original.entry_extensions.clone(),
+        entry_extensions,
+        typed_parameters: typed.into_keys().collect(),
         result_extensions: original.result_extensions.clone(),
-        returned: after_meaning.returned.map(|(bits, _)| bits),
-        narrowed: narrowed(original, ir, boundary),
+        returned: kept.map(|(bits, _)| bits),
+        narrowed: narrowed(original, ir, kept, boundary),
         compared: compared(original, boundary),
         addressed_saves: boundary.returns.addressed_saves,
         own_return: boundary.returns.own_return.clone(),
@@ -969,6 +1037,10 @@ fn record(
         let revisiting = state.revisit.is_some();
         let function = application.function;
         boundary::result_places(&original, state.result_places.entry(function).or_default());
+        if !revisiting {
+            let words = original.callees.iter().filter(|(_, callee)| callee.word);
+            state.words.extend(words.map(|(callee, _)| *callee));
+        }
         if application.index == 0 && !revisiting {
             state.returns.insert(function, boundary::changed(&original));
             for (callee, read) in boundary::results_read(&original) {
@@ -988,6 +1060,7 @@ fn record(
             let boundary = Boundary {
                 returns: state.returns.get(&function).cloned().unwrap_or_default(),
                 read: state.results_read.get(&function).cloned(),
+                word: state.words.contains(&function),
                 places: state
                     .result_places
                     .get(&function)

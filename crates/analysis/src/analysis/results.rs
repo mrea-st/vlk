@@ -171,6 +171,14 @@ fn assembly(image: &Image, addr: u64) -> bool {
         .is_some_and(|name| name.ends_with(".abi0"))
 }
 
+/// Whether Go's function table lists the function as compiled, not written in assembly.
+fn compiled(image: &Image, addr: u64) -> bool {
+    use vlk_loader::loader::{Function, NameSource, go};
+    let listed = |function: &Function| function.sources.contains(&NameSource::Pclntab);
+    image.functions.get(&addr).is_some_and(listed)
+        && go::assembly_functions(image).is_some_and(|assembly| !assembly.contains(&addr))
+}
+
 fn declared(image: &Image, addr: u64) -> bool {
     let Some(function) = image.functions.get(&addr) else {
         return true;
@@ -407,7 +415,7 @@ fn further_used(program: &Program, addr: u64) -> Uses {
         return none(0);
     }
     let uses = uses_by_callers(program, addr);
-    if uses.is_empty() {
+    if uses.is_empty() && !go {
         return none(0);
     }
     let summary = summary.unwrap_or_default();
@@ -457,6 +465,17 @@ fn further_used(program: &Program, addr: u64) -> Uses {
     };
     if results.is_empty() {
         return none(0);
+    }
+    // A function value, as a closure is, is called where the calls do not name it.
+    if uses.is_empty() {
+        let left = results
+            .iter()
+            .take_while(|register| returned::leaves_unread(&own, **register));
+        return none(if compiled(image, addr) {
+            left.count()
+        } else {
+            0
+        });
     }
     let kept = (1u32 << results.len()) - 1;
     let mut used = 0;

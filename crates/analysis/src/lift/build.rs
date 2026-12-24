@@ -176,7 +176,7 @@ pub(super) fn lift_continuing<M: Machine>(
             extra_targets: &targets,
             ..request
         };
-        let mut built = build_carrying(known_targets, &machine, addr, &decoded, stop)?;
+        let mut built = build_carrying(known_targets, &machine, addr, &decoded, stop, &pulled)?;
         let known = (pulled.len(), targets.len());
         targets.extend(built.jumps);
         pulled.extend(built.pulled);
@@ -202,9 +202,18 @@ fn decode_with_fragments<M: Machine>(
     pulled: &exits::ContinuedCode,
 ) -> (Vec<Decoded<M::Instruction>>, Option<String>) {
     let (mut decoded, stop) = decode(bytes, addr);
+    // Several branches into one body each pull the rest of it.
+    let mut known: FxHashSet<u64> = FxHashSet::default();
+    if !pulled.is_empty() {
+        known.extend(decoded.iter().map(|d| d.pc));
+    }
     for (start, size) in pulled {
+        if known.contains(start) {
+            continue;
+        }
         if let Some(bytes) = image.read_vaddr(*start, *size) {
-            decoded.extend(decode(bytes, *start).0);
+            let code = decode(bytes, *start).0;
+            decoded.extend(code.into_iter().filter(|d| known.insert(d.pc)));
         }
     }
     let mut included = FxHashSet::default();
@@ -229,13 +238,15 @@ fn decode_with_fragments<M: Machine>(
 
 /// Lifts once to find the blocks that read unknown flags, the constants registers hold
 /// and the rounding modes, then again with what is found until the flags the blocks
-/// leave are those the blocks after them began with.
+/// leave are those the blocks after them began with. Where the first lift shows more
+/// code than `pulled` and the targets hold, it is lifted with that instead.
 fn build_carrying<M: Machine>(
     request: Request<'_>,
     machine: impl Fn() -> M,
     start: u64,
     decoded: &[Decoded<M::Instruction>],
     stop: Option<String>,
+    pulled: &exits::ContinuedCode,
 ) -> Result<Built, LiftError> {
     let image = request.program.image();
     let extra_targets = request.extra_targets;
@@ -243,6 +254,14 @@ fn build_carrying<M: Machine>(
     let mut first = true;
     loop {
         let built = build(request, machine(), start, decoded, stop.clone(), &carried)?;
+        let more = built.pulled.keys().any(|start| !pulled.contains_key(start))
+            || built
+                .jumps
+                .iter()
+                .any(|target| !extra_targets.contains(target));
+        if first && more {
+            return Ok(built);
+        }
         let blocks = &built.blocks;
         let mut next = carry::flags(image.isa, blocks, &built.exits, extra_targets, &carried);
         if first {
@@ -311,6 +330,15 @@ fn build<M: Machine>(
         .filter_map(|d| machine.branch_target(&d.instruction, d.pc))
         .collect();
     targets.extend(extra_targets);
+    // Code pulled in from the middle of an instruction runs on into code listed before it.
+    let following = decoded.iter().skip(1).map(|d| Some(d.pc)).chain([None]);
+    targets.extend(
+        decoded
+            .iter()
+            .zip(following)
+            .filter(|(d, following)| Some(d.next) != *following)
+            .map(|(d, _)| d.next),
+    );
 
     let mut blocks = Vec::new();
     let mut block_start = start;
@@ -442,6 +470,10 @@ fn build<M: Machine>(
     pending.append(&mut machine.out().stmts);
     if let Some(text) = stop {
         pending.push(Stmt::unsupported(text));
+    } else if (block_start != expected || !pending.is_empty())
+        && decoded.iter().any(|d| d.pc == expected)
+    {
+        pending.push(Stmt::branch(expected));
     }
     if !pending.is_empty() {
         blocks.push(end(

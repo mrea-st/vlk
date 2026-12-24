@@ -20,9 +20,14 @@ const PASSED_ON: u8 = 2;
 
 /// The integers the function at `addr` returns before the floats; a list of one where it
 /// is not known to return more. Those of Go's assembly ABI are on the stack, and a call
-/// has each in the register of its position.
+/// has each in the register of its position. A sequence that runs as a piece of its callers
+/// returns what it leaves them in any register.
 pub(crate) fn result_registers(program: &Program, addr: u64) -> Vec<ResultRegister> {
     let image = program.image();
+    let left = crate::lift::aarch64::left_by_sequence(program, addr);
+    if !left.is_empty() {
+        return ResultRegister::integers(&left);
+    }
     let assembly = crate::lift::convention_of(program, addr);
     if assembly.go_assembly() {
         let summary = super::super::summary::summary(program, addr);
@@ -660,6 +665,36 @@ mod tests {
         assert_eq!(results.remove(2), named(&[(0, "int32_t"), (42, "float")]));
         for (at, one) in results.iter().enumerate() {
             assert!(one.len() < 2, "{at}: {one:?}");
+        }
+    }
+
+    #[test]
+    fn a_sequence_returns_what_it_leaves_its_callers_in_any_register() {
+        let words: [u32; 13] = [
+            // fmov x8, d0; and w21, w8, #0xff; lsr x26, x8, #8; ret
+            0x9e66_0008,
+            0x1200_1d15,
+            0xd348_fd1a,
+            0xd65f_03c0,
+            // mov w22, #0; str wzr, [sp, #8]; ret
+            0x5280_0016,
+            0xb900_0bff,
+            0xd65f_03c0,
+            // One that keeps x21: str x21, [sp, #-16]!; mov x21, x0; ldr x21, [sp], #16; ret
+            0xf81f_0ff5,
+            0xaa00_03f5,
+            0xf841_07f5,
+            0xd65f_03c0,
+            // mov x0, x1; ret
+            0xaa01_03e0,
+            0xd65f_03c0,
+        ];
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let results = results_of_code(Isa::AArch64, &code, &[0, 0x10, 0x1c, 0x2c]);
+        assert_eq!(results[0], named(&[(21, "int64_t"), (26, "int64_t")]));
+        assert_eq!(results[1], named(&[(22, "int64_t")]));
+        for kept in &results[2..] {
+            assert!(kept.iter().all(|(register, _)| *register == 0), "{kept:?}");
         }
     }
 

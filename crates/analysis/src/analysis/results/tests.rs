@@ -844,3 +844,50 @@ fn only_a_variadic_import_reads_the_count_of_floats() {
     assert_eq!(handed("free"), Fate::Unused);
     assert_eq!(handed("printf"), Fate::Read);
 }
+
+/// Closures and methods called only through a pointer; the last leaves the old value an
+/// exchange gives in the second register.
+#[test]
+fn a_go_function_no_call_names_returns_what_it_leaves_unread() {
+    for (file, name, further) in [
+        (
+            "compilers/go_probe.go1.19",
+            "runtime.(*pageAlloc).sysGrow.func1",
+            1,
+        ),
+        (
+            "compilers/go_probe.go1.19",
+            "runtime.(*scavengerState).init.func2",
+            1,
+        ),
+        ("go_probe_arm64_1_27", "runtime.traceback2.func1", 1),
+        ("go_probe_arm64_1_27", "runtime.finalizercommit", 0),
+        (
+            "compilers/go_probe.go1.25",
+            "internal/runtime/atomic.(*Int32).Store",
+            0,
+        ),
+        (
+            "compilers/go_probe.go1.25",
+            "runtime.sigprofNonGoWrapper",
+            0,
+        ),
+    ] {
+        let path =
+            std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures"));
+        let program =
+            vlk_program::program::Program::new(crate::lift::load(&path.join(file)).unwrap());
+        let mut functions = program.image().functions.values();
+        let named =
+            |function: &&vlk_loader::loader::Function| function.name.as_deref() == Some(name);
+        let addr = functions
+            .find(named)
+            .unwrap_or_else(|| panic!("{name}"))
+            .addr;
+        assert_eq!(
+            super::further_results(&program, addr),
+            further,
+            "{file} {name}"
+        );
+    }
+}

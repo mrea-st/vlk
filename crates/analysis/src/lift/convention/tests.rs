@@ -300,6 +300,14 @@ fn the_shared_write_barrier_of_go_1_21_takes_a_size_and_returns_a_buffer() {
         let program = fixture(file);
         let calls = barrier_calls(&program, "runtime.gcWriteBarrier2", "gcWriteBarrier");
         assert_eq!(calls, [(vec![register], vec![register])], "{file}");
+        for name in ["runtime.gcWriteBarrier2", "gcWriteBarrier"] {
+            let mut functions = program.image().functions.values();
+            let function = functions
+                .find(|function| function.name.as_deref() == Some(name))
+                .unwrap();
+            let analysis = crate::analysis::analyze(&program, function, None).unwrap();
+            assert!(analysis.ir.ret_type.is_pointer(), "{file} {name}");
+        }
     }
 }
 

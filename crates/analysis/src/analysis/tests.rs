@@ -1206,6 +1206,37 @@ fn a_pointer_a_callee_returns_is_passed_on_whole() {
     assert_eq!(returned(0x20).integer().map(|(bits, _)| bits), Some(64));
 }
 
+/// Only a function whose callers take the low word alone returns the word its callee does.
+#[test]
+fn a_word_a_callee_returns_is_passed_on_as_wide_as_callers_read_it() {
+    let words: [u32; 6] = [
+        0x5280_0000, // 0x0: mov w0, #0; ret
+        0xd65f_03c0,
+        0xb940_0000, // 0x8: ldr w0, [x0]; ret
+        0xd65f_03c0,
+        0x17ff_fffc, // 0x10: b 0x0
+        0x17ff_fffd, // 0x14: b 0x8
+    ];
+    let code = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+    let isa = vlk_base::target::Isa::AArch64;
+    let mut program = vlk_program::program::Program::new(Image::from_code(isa, 0, code));
+    for (addr, size) in [(0, 8), (8, 8), (0x10, 4), (0x14, 4)] {
+        vlk_loader::loader::upsert(
+            &mut program.image_mut().functions,
+            addr,
+            Some(format!("f_{addr:x}")),
+            Some(size),
+            vlk_loader::loader::NameSource::Symtab,
+        );
+    }
+    for (addr, narrow, bits) in [(0x10, false, 64), (0x14, true, 32)] {
+        assert_eq!(super::summary(&program, addr).narrow_return, narrow);
+        let function = &program.image().functions[&addr];
+        let ir = super::analyze(&program, function, None).unwrap().ir;
+        assert_eq!(ir.ret_type.integer().map(|(bits, _)| bits), Some(bits));
+    }
+}
+
 #[test]
 fn callees_that_tell_nothing_take_no_place_among_the_neighbors() {
     let pointed = 0x100;

@@ -13,6 +13,9 @@ pub struct Summary {
     /// ABI, in order: offset from the first argument, and width in bytes.
     /// A zero width ends them.
     pub stack_results: [(u16, u8); 9],
+    /// The bytes those arguments and results take, where its code shows every access to
+    /// its caller's frame.
+    pub stack_bytes: Option<u32>,
     /// It reads `AArch64`'s indirect result register: it returns through
     /// memory the caller points it at.
     pub indirect_result: bool,

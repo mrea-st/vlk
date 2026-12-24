@@ -792,6 +792,119 @@ fn first_entry_reads_survive_unknown_backedges_without_adding_results() {
     }
 }
 
+#[test]
+fn go_assembly_shows_the_bytes_of_its_caller_it_uses_unless_a_place_is_lost() {
+    use vlk_types::types::CallKind;
+    let argument = stack_assign(12, stack_load(4, 8, 4));
+    let result = stack_store(4, 16, 8);
+    let call = |kind, value| {
+        let mut call = Call::new(kind, Convention::GoAbi0);
+        call.target = Some(0x100);
+        call.args = Some(vec![value]);
+        Stmt::from(call)
+    };
+    let rounded = Expr::bin(BinOp::And, Expr::reg(4, 64), Expr::number(!15));
+    for (row, stmts, bytes) in [
+        ("an argument", vec![argument.clone()], Some(4)),
+        ("a result", vec![argument.clone(), result], Some(16)),
+        (
+            "its own frame below a rounded stack pointer",
+            vec![
+                argument.clone(),
+                stack_assign(4, stack_address(4, -32)),
+                stack_assign(4, rounded),
+                stack_store(4, 8, 8),
+            ],
+            Some(4),
+        ),
+        (
+            "a result past a stack pointer read back",
+            vec![
+                argument.clone(),
+                stack_assign(3, Expr::reg(4, 64)),
+                stack_assign(4, stack_load(3, -64, 8)),
+                stack_store(4, 16, 8),
+            ],
+            Some(16),
+        ),
+        (
+            "a store past another stack pointer",
+            vec![
+                argument.clone(),
+                stack_assign(3, Expr::reg(4, 64)),
+                stack_assign(4, stack_load(3, -64, 8)),
+                stack_store(4, 16, 8),
+                stack_assign(4, Expr::reg(3, 64)),
+            ],
+            None,
+        ),
+        (
+            "a call of a value",
+            vec![argument.clone(), call(CallKind::Invoke, Expr::number(1))],
+            Some(4),
+        ),
+        (
+            "the address of an argument handed on",
+            vec![
+                argument.clone(),
+                call(CallKind::Invoke, stack_address(4, 8)),
+            ],
+            None,
+        ),
+        (
+            "a jump to another function",
+            vec![argument, call(CallKind::Tail, Expr::number(1))],
+            None,
+        ),
+    ] {
+        let mut stmts = stmts;
+        stmts.push(Stmt::ret(Expr::reg(0, 64)));
+        let blocks = [Block { start: 0, stmts }];
+        let frame = super::stack_arguments(&blocks, &[], Isa::X86_64, Convention::GoAbi0);
+        assert_eq!(frame.bytes, bytes, "{row}");
+    }
+}
+
+/// A callee that runs on an aligned stack, where the caller keeps its own stack pointer.
+#[test]
+fn a_result_stored_after_the_stack_pointer_is_taken_back_is_found() {
+    let sp = || Expr::reg(4, 64);
+    let past = |by: i64| Expr::unfolded(BinOp::Add, sp(), Expr::number(by as u64));
+    let set = |index, value| Stmt::assign(RegRef { index, width: 64 }, value);
+    let load = |addr| Expr::Load {
+        addr: Box::new(addr),
+        width: 8,
+        signed: false,
+    };
+    let frame = |popped: i64| {
+        let aligned = Expr::unfolded(BinOp::And, sp(), Expr::number(!15));
+        let stmts = vec![
+            set(4, past(-24)),
+            set(7, load(past(32))),
+            set(3, sp()),
+            set(4, aligned),
+            Stmt::store(sp(), Expr::reg(3, 64), 8),
+            Stmt {
+                at: None,
+                kind: StmtKind::Call(Call::new(
+                    vlk_types::types::CallKind::Invoke,
+                    Convention::SysV,
+                )),
+            },
+            set(4, load(sp())),
+            Stmt::store(past(40), Expr::reg(0, 64), 8),
+            set(4, past(popped)),
+            Stmt::ret(Expr::reg(0, 64)),
+        ];
+        let blocks = [Block { start: 0, stmts }];
+        super::stack_arguments(&blocks, &[], Isa::X86_64, Convention::GoAbi0)
+    };
+    let found = frame(24);
+    assert_eq!((found.offsets, found.results), (vec![8], vec![(16, 8)]));
+    // One that leaves the store below the caller's frame.
+    assert_eq!(frame(48).results, vec![]);
+}
+
 /// The incoming stack slots that one block of 64-bit Arm code reads as
 /// arguments.
 #[test]

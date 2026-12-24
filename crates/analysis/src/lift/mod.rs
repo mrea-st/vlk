@@ -77,7 +77,7 @@ use vlk_program::program::{Program, Returned, Summary};
 
 pub use convention::callee_cleanup;
 pub use convention::{convention_of, language_convention, pointer_convention};
-pub(crate) use convention::{only_stored, write_barrier_arguments};
+pub(crate) use convention::{only_stored, write_barrier_arguments, write_barrier_buffer};
 
 /// A signed operand in the text of an instruction.
 fn hex(value: i64) -> String {

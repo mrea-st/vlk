@@ -1187,3 +1187,33 @@ fn a_format_in_another_encoding_is_read() {
     let format = super::format_string(&image, 0x1000).expect("a format");
     assert!(format.ends_with(" %d %s"), "{format}");
 }
+
+#[test]
+fn a_call_changes_the_registers_its_stack_results_come_through() {
+    let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .join("tests/fixtures/go_probe");
+    let program = Program::new(crate::lift::load(&path).unwrap());
+    let summaries = |target| crate::analysis::summary::summary(&program, target);
+    // The first stores a constant and writes no register, the second stores its results from
+    // the registers `cpuid` leaves them in.
+    for (name, count) in [
+        ("internal/cpu.getGOAMD64level", 1),
+        ("internal/cpu.cpuid", 4),
+    ] {
+        let mut functions = program.image().functions.values();
+        let target = functions
+            .find(|function| function.name.as_deref() == Some(name))
+            .expect(name)
+            .addr;
+        let call = super::call(CallKind::Invoke, &program, &summaries, Some(target), target);
+        let results = &Convention::GoAbi0.results()[..count];
+        let outputs = call.call_outputs();
+        for result in results {
+            assert!(call.call_clobbers().contains(result), "{name}: {result}");
+            assert!(
+                outputs.iter().any(|output| output.register == *result),
+                "{name}: {result}"
+            );
+        }
+    }
+}

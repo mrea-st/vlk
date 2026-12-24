@@ -8,7 +8,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_ir::ir::cfg::{Cfg, backward};
 use vlk_ir::ir::semantics::mask;
 use vlk_ir::ir::visit::{for_each_write, reads_memory};
-use vlk_ir::ir::{BinOp, Block, Expr, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Block, Cond, Expr, RegRef, Stmt, StmtKind};
 
 /// The statements of the two sides that come from the same instruction, in
 /// order, when the statements of an instruction both sides keep are as many
@@ -379,7 +379,22 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
         }
     };
     // A register no longer read where it was may hold a constant there, as
-    // when a constant takes its place: each constant it is assigned.
+    // when a constant takes its place, or be computed from one, as a quotient
+    // is from its factor: each constant they are assigned.
+    let mut computed: Vec<u16> = replaced.iter().copied().collect();
+    while let Some(register) = computed.pop() {
+        for block in &application.before {
+            for stmt in &block.stmts {
+                if let StmtKind::Assign { dest, value, .. } = &stmt.kind
+                    && dest.index == register
+                {
+                    let mut read = BTreeSet::new();
+                    registers_read(value, &mut read);
+                    computed.extend(read.into_iter().filter(|&index| replaced.insert(index)));
+                }
+            }
+        }
+    }
     for block in &application.before {
         for stmt in &block.stmts {
             if let StmtKind::Assign { dest, value, .. } = &stmt.kind
@@ -526,25 +541,34 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
     let mut sources: BTreeSet<(u16, u64)> = BTreeSet::new();
     for (blocks, others) in &sides {
         for stmt in blocks.iter().flat_map(|block| &block.stmts) {
-            if let StmtKind::Assign {
-                value:
-                    Expr::Bin {
-                        op: vlk_ir::ir::BinOp::And,
-                        lhs,
-                        rhs,
-                        ..
-                    },
-                ..
-            } = &stmt.kind
-                && let (Expr::Reg { index, .. }, Expr::Const(mask, _)) =
-                    (lhs.as_ref(), rhs.as_ref())
-                && !others.contains(stmt)
-            {
-                sources.insert((*index, *mask));
+            if !others.contains(stmt) {
+                for expr in stmt.operands() {
+                    masked_registers(expr, &mut sources);
+                }
             }
         }
     }
-    let masks: Vec<BTreeMap<u16, u64>> = sides
+    // What such a register is computed from fits as well.
+    let mut dropped = sources.clone();
+    dropped.retain(|(_, mask)| *mask < 0xffff_ffff && mask.wrapping_add(1).is_power_of_two());
+    let mut left: Vec<(u16, u64)> = dropped.iter().copied().collect();
+    while let Some((register, mask)) = left.pop() {
+        for stmt in sides
+            .iter()
+            .flat_map(|(blocks, _)| blocks.iter())
+            .flat_map(|block| &block.stmts)
+        {
+            if let StmtKind::Assign { dest, value } = &stmt.kind
+                && dest.index == register
+            {
+                let mut from = BTreeSet::new();
+                bits_of(value, &mut from);
+                let new = from.into_iter().map(|register| (register, mask));
+                left.extend(new.filter(|pair| dropped.insert(*pair)));
+            }
+        }
+    }
+    let masks: Vec<BTreeSet<(u16, u64)>> = sides
         .iter()
         .map(|(blocks, others)| {
             let bounds = bounds(blocks);
@@ -579,6 +603,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
                         signed: false,
                         ..
                     } => *width < 8,
+                    Expr::Const(..) => only_here,
                     _ => false,
                 };
                 if !masked {
@@ -599,7 +624,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
                     keep(dest.index, mask);
                 }
             }
-            masks
+            masks.into_iter().chain(dropped.iter().copied()).collect()
         })
         .collect();
     let pairs: Vec<(u16, u16)> = found
@@ -625,18 +650,14 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
             Expr::number(mask),
         )
     };
+    let held = |side: usize, register: u16| {
+        let of = masks[side].range((register, 0)..=(register, u64::MAX));
+        of.map(|&(_, mask)| mask)
+    };
     for (a, b) in pairs {
-        for pair in [
-            masks[0]
-                .get(&a)
-                .map(|&mask| (masked(a, mask), Expr::reg(b, 64))),
-            masks[1]
-                .get(&b)
-                .map(|&mask| (Expr::reg(a, 64), masked(b, mask))),
-        ]
-        .into_iter()
-        .flatten()
-        {
+        let old = held(0, a).map(|mask| (masked(a, mask), Expr::reg(b, 64)));
+        let new = held(1, b).map(|mask| (Expr::reg(a, 64), masked(b, mask)));
+        for pair in old.chain(new) {
             if seen.insert(pair.clone()) {
                 found.push(pair);
             }
@@ -644,7 +665,6 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
     }
     // A register a branch compares with a constant may stay within it, as a loop's
     // counter does: on each side the comparison holding is a candidate too.
-    use vlk_ir::ir::Cond;
     let mut bounded: BTreeSet<(u16, u8, u64, bool)> = BTreeSet::new();
     const UNSIGNED_AT_MOST: u8 = 0;
     const AT_MOST: u8 = 1;
@@ -762,7 +782,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
     for (side, frames) in application.frame_addresses.iter().enumerate() {
         let other = &entries[1 - side];
         for (block, frame) in frames.iter().flatten().enumerate() {
-            let Some(Some(at)) = other.get(block) else {
+            let (Some(Some(at)), Some(frame)) = (other.get(block), frame) else {
                 continue;
             };
             for (&register, &offset) in &frame.bases {
@@ -815,43 +835,73 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
     (found, all)
 }
 
-/// A slot of the frame may hold what a register or another slot did, copied there earlier:
-/// an equation of the slot is offered of each of those too.
+/// A slot of the frame may hold what a register or another slot did, copied there earlier,
+/// and a register what it was copied or loaded from: an equation of the one is offered of
+/// each of the others too. An equation of one register on both sides is offered only of
+/// what one side alone loads into it.
 fn copied_slots(
     application: &Application,
     found: &mut Vec<Candidate>,
     seen: &mut FxHashSet<Candidate>,
 ) {
+    /// What a place was copied from, and whether one side alone does so.
+    type Copies = FxHashMap<Expr, Vec<(Expr, bool)>>;
     let sp = Expr::reg(application.stack_entries.0, 64);
-    let copies = |blocks: &[Block]| {
-        let mut copies: FxHashMap<Expr, Vec<Expr>> = FxHashMap::default();
-        for stmt in blocks.iter().flat_map(|block| &block.stmts) {
-            if let StmtKind::Store {
-                addr,
-                value: value @ (Expr::Reg { width: 64, .. } | Expr::Load { width: 8, .. }),
-                width: 8,
-            } = &stmt.kind
-                && *vlk_ir::ir::memory::split_offset(addr).0 == sp
-                && determined(value)
-            {
-                let held = copies.entry(Expr::load(addr.clone(), 8)).or_default();
-                if !held.contains(value) {
-                    held.push(value.clone());
+    let slot = |addr: &Expr| *vlk_ir::ir::memory::split_offset(addr).0 == sp;
+    let copies = |blocks: &[Block], others: &[Block]| {
+        let mut copies = Copies::default();
+        let mut add = |place: Expr, value: &Expr, alone: bool| {
+            let held = copies.entry(place).or_default();
+            if !held.iter().any(|(known, _)| known == value) {
+                held.push((value.clone(), alone));
+            }
+        };
+        for (block, other) in blocks.iter().zip(others) {
+            for stmt in &block.stmts {
+                match &stmt.kind {
+                    StmtKind::Store { addr, value, width } if slot(addr) && determined(value) => {
+                        let place = Expr::load(addr.clone(), *width);
+                        match value {
+                            Expr::Reg { index, .. } if *width <= 8 => {
+                                add(place, &Expr::reg(*index, width * 8), true);
+                            }
+                            Expr::Load { width: read, .. } if read == width => {
+                                add(place, value, true);
+                            }
+                            _ => {}
+                        }
+                    }
+                    StmtKind::Assign {
+                        dest: RegRef { index, width: 64 },
+                        value: value @ Expr::Load { addr, width, .. },
+                    } if slot(addr) && *width <= 8 => {
+                        let alone = !other.stmts.contains(stmt);
+                        add(Expr::reg(*index, width * 8), value, alone);
+                    }
+                    StmtKind::Assign {
+                        dest: RegRef { index, width: 64 },
+                        value: value @ Expr::Reg { width: 64, .. },
+                    } => add(Expr::reg(*index, 64), value, false),
+                    _ => {}
                 }
             }
         }
         copies
     };
-    let (old, new) = (copies(&application.before), copies(&application.after));
+    let old = copies(&application.before, &application.after);
+    let new = copies(&application.after, &application.before);
     let mut next = 0;
     while let Some((a, b)) = found.get(next).cloned() {
         next += 1;
-        let first = old.get(&a).into_iter().flatten();
-        let second = new.get(&b).into_iter().flatten();
-        let pairs = first
-            .map(|held| (held.clone(), b.clone()))
-            .chain(second.map(|held| (a.clone(), held.clone())));
-        for pair in pairs {
+        let held = |copies: &Copies, place: &Expr| -> Vec<Expr> {
+            let held = copies.get(place).into_iter().flatten();
+            held.filter(|(_, alone)| *alone || a != b)
+                .map(|(value, _)| value.clone())
+                .collect()
+        };
+        let first = held(&old, &a).into_iter().map(|held| (held, b.clone()));
+        let second = held(&new, &b).into_iter().map(|held| (a.clone(), held));
+        for pair in first.chain(second) {
             if seen.insert(pair.clone()) {
                 found.push(pair);
             }
@@ -859,9 +909,10 @@ fn copied_slots(
     }
 }
 
-/// What may say why a branch goes the one way the rewritten side leaves it: the registers it
-/// compares may be copies of others or stay a constant apart from them, or never be equal in
-/// their low bits, and other branches on any of these may have gone either way.
+/// What may say why a branch goes the one way the rewritten side leaves it, or a switch no way
+/// but those of its cases: the registers it compares may be copies of others or stay a constant
+/// apart from them, or never be equal in their low bits, and other branches on any of these may
+/// have gone either way.
 fn decided_branches(application: &Application, push: &mut impl FnMut(Candidate)) {
     let constant = |stmt: &&Stmt| {
         matches!(
@@ -875,15 +926,20 @@ fn decided_branches(application: &Application, push: &mut impl FnMut(Candidate))
     };
     let mut compared = BTreeSet::new();
     for (old, new) in application.before.iter().zip(&application.after) {
-        if let Some(
-            old @ Stmt {
-                kind: StmtKind::Brif { .. },
-                ..
-            },
-        ) = old.stmts.last()
-            && !constant(&old)
-            && new.stmts.last().filter(constant).is_some()
-        {
+        let (Some(old), Some(new)) = (old.stmts.last(), new.stmts.last()) else {
+            continue;
+        };
+        let decided = match (&old.kind, &new.kind) {
+            (StmtKind::Brif { .. }, _) => !constant(&old) && constant(&new),
+            (
+                StmtKind::Switch {
+                    default: Some(_), ..
+                },
+                StmtKind::Switch { default, .. },
+            ) => default.is_none(),
+            _ => false,
+        };
+        if decided {
             for expr in old.operands() {
                 registers_read(expr, &mut compared);
             }
@@ -902,7 +958,8 @@ fn decided_branches(application: &Application, push: &mut impl FnMut(Candidate))
         );
         push((low, Expr::number(value)));
     }
-    // An earlier branch may have compared the register one of these is a copy of.
+    // An earlier branch may have compared the register one of these is a copy of, or another
+    // copy of it.
     loop {
         let known = compared.len();
         for stmt in stmts() {
@@ -912,9 +969,9 @@ fn decided_branches(application: &Application, push: &mut impl FnMut(Candidate))
                 ..
             } = &stmt.kind
                 && dest.width == 64
-                && compared.contains(&dest.index)
+                && (compared.contains(&dest.index) || compared.contains(index))
             {
-                compared.insert(*index);
+                compared.extend([dest.index, *index]);
             }
         }
         if compared.len() == known {
@@ -922,21 +979,35 @@ fn decided_branches(application: &Application, push: &mut impl FnMut(Candidate))
         }
     }
     let mut related = compared.clone();
+    let mut moved: Vec<(u16, u16, u64)> = Vec::new();
     for stmt in stmts() {
         if let StmtKind::Assign { dest, value, .. } = &stmt.kind
             && dest.width == 64
+            && let Expr::Reg { index, width: 64 } = value
+        {
+            moved.push((*index, dest.index, 0));
+        }
+        if let StmtKind::Assign { dest, value, .. } = &stmt.kind
+            && dest.width == 64
             && let Expr::Bin {
-                op: vlk_ir::ir::BinOp::Add | vlk_ir::ir::BinOp::Sub,
+                op: op @ (BinOp::Add | BinOp::Sub),
                 lhs,
                 rhs,
                 ..
             } = value
-            && let (Expr::Reg { index, width: 64 }, Expr::Const(..)) = (lhs.as_ref(), rhs.as_ref())
+            && let (Expr::Reg { index, width: 64 }, Expr::Const(by, _)) =
+                (lhs.as_ref(), rhs.as_ref())
             && *index != dest.index
             && *index != sp
             && (compared.contains(index) || compared.contains(&dest.index))
         {
             related.extend([*index, dest.index]);
+            let by = if *op == BinOp::Add {
+                *by
+            } else {
+                by.wrapping_neg()
+            };
+            moved.push((*index, dest.index, by));
             push((Expr::reg(dest.index, 64), value.clone()));
         }
     }
@@ -957,9 +1028,24 @@ fn decided_branches(application: &Application, push: &mut impl FnMut(Candidate))
         if reads_memory(lhs) || reads_memory(rhs) || read.is_disjoint(&related) {
             continue;
         }
-        for cond in [*cond, cond.invert()] {
-            let holds = Expr::holds(cond, *width, lhs.clone(), rhs.clone());
-            push((holds, Expr::number(1)));
+        // A register a constant away from one that stays within a limit stays within one as
+        // far away.
+        let mut limited = vec![(lhs.clone(), rhs.clone())];
+        if let (Expr::Reg { index, .. }, Expr::Const(limit, _)) = (lhs, rhs) {
+            for &(from, to, by) in &moved {
+                let (other, limit) = match *index {
+                    index if index == from => (to, limit.wrapping_add(by)),
+                    index if index == to => (from, limit.wrapping_sub(by)),
+                    _ => continue,
+                };
+                limited.push((Expr::reg(other, *width), Expr::number(limit)));
+            }
+        }
+        for (lhs, rhs) in limited {
+            for cond in [*cond, cond.invert()] {
+                let holds = Expr::holds(cond, *width, lhs.clone(), rhs.clone());
+                push((holds, Expr::number(1)));
+            }
         }
     }
 }
@@ -1128,7 +1214,7 @@ pub(super) fn bounds(blocks: &[Block]) -> BTreeMap<u16, u64> {
     for stmt in blocks.iter().flat_map(|block| &block.stmts) {
         match &stmt.kind {
             StmtKind::Assign { dest, value, .. } => {
-                writes.push((dest.index, (dest.width == 64).then_some(value)));
+                writes.push((dest.index, (dest.width >= 32).then_some(value)));
             }
             StmtKind::Call(_) => writes.extend(
                 stmt.call_clobbers()
@@ -1161,6 +1247,46 @@ pub(super) fn bounds(blocks: &[Block]) -> BTreeMap<u16, u64> {
             return bounds;
         }
         bounds = next;
+    }
+}
+
+/// The registers whose bits `expr` puts together one by one.
+fn bits_of(expr: &Expr, found: &mut BTreeSet<u16>) {
+    match expr {
+        Expr::Reg { index, .. } => {
+            found.insert(*index);
+        }
+        Expr::Select { then, els, .. } => {
+            bits_of(then, found);
+            bits_of(els, found);
+        }
+        Expr::Bin {
+            op: BinOp::And | BinOp::Or | BinOp::Xor,
+            lhs,
+            rhs,
+            ..
+        } => {
+            bits_of(lhs, found);
+            bits_of(rhs, found);
+        }
+        _ => {}
+    }
+}
+
+/// The registers `expr` reads under a mask, with the mask.
+fn masked_registers(expr: &Expr, found: &mut BTreeSet<(u16, u64)>) {
+    if let Expr::Bin {
+        op: BinOp::And,
+        lhs,
+        rhs,
+        ..
+    } = expr
+        && let (Expr::Reg { index, .. }, Expr::Const(mask, _)) = (lhs.as_ref(), rhs.as_ref())
+    {
+        found.insert((*index, *mask));
+    }
+    for child in vlk_ir::ir::visit::children(expr) {
+        masked_registers(child, found);
     }
 }
 

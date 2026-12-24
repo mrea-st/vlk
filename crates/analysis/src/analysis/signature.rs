@@ -36,6 +36,8 @@ pub struct Signature {
     /// assembly ABI writes in its caller's frame: offset from the stack
     /// pointer on entry, and width.
     pub stack_results: Vec<(i64, u8)>,
+    /// The bytes those and the stack arguments take, where every access to them is known.
+    pub stack_bytes: Option<u32>,
     pub indirect_result: bool,
     /// The stack arguments come while argument registers are left free:
     /// they are one structure passed by value.
@@ -1005,6 +1007,7 @@ fn recover_in(
             Vec::new()
         },
         stack_results: frame.results,
+        stack_bytes: frame.bytes,
         stack_extended: frame.extended,
         stack_pair: false,
         stack_unknown: frame.unknown,

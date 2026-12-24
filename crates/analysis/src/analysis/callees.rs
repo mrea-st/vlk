@@ -84,6 +84,12 @@ pub(super) fn record(ir: &mut FunctionIr, program: &Program) {
         if seen.insert(target) {
             callee.lists_arguments = image.go_code(ir.addr)
                 && vlk_loader::loader::go::argument_registers(image, target).is_some();
+            callee.word = summary.narrow_return
+                && convention.result_extension(&CType::I32).is_none()
+                && image
+                    .functions
+                    .get(&target)
+                    .is_some_and(|function| !function.is_import_stub());
             callee.named_parameters = calls::named_parameters(program, target);
             callee.untyped = calls::untyped_parameters(image, target);
             callee.wide = calls::wide_parameters(program, target, &summary);

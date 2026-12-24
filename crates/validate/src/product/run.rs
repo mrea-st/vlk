@@ -1,5 +1,6 @@
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::convert::Infallible;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -11,7 +12,8 @@ use super::walk::{Graph, Walk, Way, walk};
 use super::{Application, Assumption, Candidate, Shared};
 use super::{entry, poison};
 use crate::{BITS, MEMORY, Script, registers_read, shape};
-use vlk_ir::ir::{Call, Cond, Expr, MachineInstruction, RegRef, Stmt, StmtKind};
+use vlk_ir::ir::visit::statement_reads;
+use vlk_ir::ir::{Block, Call, Cond, Expr, MachineInstruction, RegRef, Stmt, StmtKind};
 use vlk_smt::smt::{Value, condition, constant, low};
 
 mod calls;
@@ -442,7 +444,7 @@ pub(super) fn run(
     (candidates, kept): (&[Candidate], &[BTreeSet<usize>]),
     registers: &[u16],
     shared: &Shared,
-    (left, met): (&BTreeSet<u16>, &BTreeSet<usize>),
+    (left, constants, met): (&BTreeSet<u16>, &Constants, &BTreeSet<usize>),
 ) -> Result<Run, &'static str> {
     let masked = &poison::masked(registers);
     let old = &application.before[index].stmts;
@@ -464,7 +466,22 @@ pub(super) fn run(
         .into_iter()
         .zip(&application.frame_addresses)
     {
-        side.frame = entries.as_ref().map(|entries| entries[index].clone());
+        side.frame = entries.as_ref().and_then(|entries| entries[index].clone());
+    }
+    let mut facts = vec!["true".to_owned()];
+    // The value stands in the terms, where they are written in one form by it.
+    for ((side, stmts), entries) in [(&mut before, old), (&mut after, new)]
+        .into_iter()
+        .zip(constants)
+    {
+        let read: BTreeSet<u16> = stmts.iter().flat_map(statement_reads).collect();
+        for (&register, &value) in &entries[index] {
+            if read.contains(&register) {
+                let (held, value) = (side.term(&mut script, register), constant(value));
+                facts.push(format!("(= {held} {value})"));
+                side.registers.insert(register, value);
+            }
+        }
     }
     let assumed = {
         let (mut before, mut after) = (before.clone(), after.clone());
@@ -480,7 +497,6 @@ pub(super) fn run(
     // starts each block that far from it, which on a 32-bit architecture
     // lies clear of the ends of the address space, and is aligned as the
     // convention aligns it on entry.
-    let mut facts = vec!["true".to_owned()];
     let (sp, entries) = &application.stack_entries;
     let entered: Vec<Option<String>> = [&mut before, &mut after]
         .into_iter()
@@ -1554,6 +1570,68 @@ pub(super) fn returns_leftover(application: &Application) -> bool {
             kept
         })
     })
+}
+
+/// The constants the registers of each side hold wherever a block is entered, by block.
+pub(super) type Constants = [Vec<BTreeMap<u16, u64>>; 2];
+
+struct Held;
+
+impl Walk for Held {
+    type State = BTreeMap<u16, u64>;
+    type Stop = Infallible;
+
+    fn step(
+        &mut self,
+        state: &mut Self::State,
+        _: (usize, usize),
+        stmt: &Stmt,
+    ) -> Result<Way, Infallible> {
+        vlk_ir::ir::visit::for_each_write(stmt, |register| {
+            state.remove(&register);
+        });
+        if let StmtKind::Assign {
+            dest,
+            value: Expr::Const(value, _),
+            ..
+        } = &stmt.kind
+            && dest.width == 64
+        {
+            state.insert(dest.index, *value);
+        }
+        Ok(Way::On)
+    }
+
+    fn join(&self, known: &Self::State, other: &Self::State) -> Result<Self::State, Infallible> {
+        let mut known = known.clone();
+        known.retain(|register, value| other.get(register) == Some(value));
+        Ok(known)
+    }
+
+    fn unwind(&self, _: &Self::State, after: &Self::State, call: &Stmt) -> Self::State {
+        let mut state = after.clone();
+        if let StmtKind::Call(Call { convention, .. }) = &call.kind {
+            for register in convention.clobbered() {
+                state.remove(register);
+            }
+        }
+        state
+    }
+}
+
+/// The constants the registers of `blocks` hold wherever a block is entered.
+pub(super) fn constants_on_entry(
+    blocks: &[Block],
+    landing_pads: &[(u64, Vec<(u64, u64)>)],
+) -> Vec<BTreeMap<u16, u64>> {
+    let index = vlk_ir::ir::cfg::index(blocks);
+    let graph = Graph {
+        blocks,
+        landing_pads,
+        index: &index,
+    };
+    let Ok(entries) = walk(&mut Held, graph, (0, 0), BTreeMap::new());
+    entries.into_iter().map(Option::unwrap_or_default).collect()
 }
 
 /// The registers each block of `blocks` enters holding nothing to rely on,

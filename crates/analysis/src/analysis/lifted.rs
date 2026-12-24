@@ -309,16 +309,25 @@ fn register_return(
         let mut types = results.iter().map(|result| &result.ty);
         types.any(|ty| ty.precision().is_some())
     };
+    let left = match &several[..] {
+        [left] if left.register != vlk_arch::arch::RETURN && left.ty.integer().is_some() => {
+            Some(left.value())
+        }
+        _ => None,
+    };
     if several.len() < 2 || !go && found.is_some() && !holds_float(&several) {
         several.clear();
     }
     let found = found.filter(|_| several.is_empty());
     let elsewhere = found.is_some() || stack_results;
+    let buffer = lift::write_barrier_buffer(image, function.addr);
     // A Go function returns what its debug information says, a method also
     // what the method table of its type says.
     let ignored = declared.is_none()
         && !elsewhere
+        && buffer.is_none()
         && several.is_empty()
+        && left.is_none()
         && !function.is_import_stub()
         && match results::stated_results(image, function.addr) {
             Some(results) => results == 0,
@@ -348,10 +357,12 @@ fn register_return(
     };
     let value = if extended {
         Some(lift::x87_long_double_result())
-    } else if let Some(value) = float.and_then(float_value) {
+    } else if let Some(value) = float.and_then(float_value).or(left) {
         Some(value)
     } else if ignored || declared == Some(&CType::Void) {
         Some(Expr::number(0))
+    } else if let Some(buffer) = buffer {
+        Some(Expr::reg(buffer, 64))
     } else if vlk_arch::arch::register_pairs(image.isa)
         && declared.is_some_and(|ty| lift::pairs32::wide(&lift::pairs32::passed_as(ty, abi)))
     {
@@ -365,6 +376,7 @@ fn register_return(
         several,
         ty: match found {
             _ if ignored => Some(CType::Void),
+            _ if buffer.is_some() => Some(CType::pointer_to(CType::Void)),
             Some(X87Result::Float(precision)) => Some(CType::Named(precision.name().to_owned())),
             Some(X87Result::Extended) => Some(CType::Named("long double".to_owned())),
             None => None,

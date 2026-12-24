@@ -33,15 +33,101 @@ fn join_unchecked(ir: &mut FunctionIr) -> bool {
     }) {
         return false;
     }
+    let mut kept = FxHashSet::default();
+    loop {
+        let Some(joined) = join_keeping(ir, &kept) else {
+            return false;
+        };
+        let again = read_again(&joined);
+        let known = kept.len();
+        kept.extend(again);
+        if kept.len() == known {
+            *ir = crate::ssa::lower(joined);
+            return true;
+        }
+    }
+}
+
+/// The values loaded as words that something still reads after a load of the 64 bits they are
+/// words of. Those of the function's own frame may be.
+fn read_again(ssa: &crate::ssa::Ssa) -> Vec<u16> {
+    let mut again = Vec::new();
+    let mut live = None;
+    let stack = entry_stack_pointer(ssa);
+    for block in &ssa.ir.blocks {
+        for (at, stmt) in block.stmts.iter().enumerate() {
+            let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
+                continue;
+            };
+            let Expr::Load { addr, width: 4, .. } = value else {
+                continue;
+            };
+            let (base, offset) = vlk_ir::ir::memory::split_offset(address(addr));
+            if matches!(base, Expr::Reg { index, .. } if *index == stack) {
+                continue;
+            }
+            let covers = |(access, width): &(&Expr, u8)| {
+                let (whole, start) = vlk_ir::ir::memory::split_offset(address(access));
+                *width == 8 && whole == base && [0, 4].contains(&offset.wrapping_sub(start))
+            };
+            let read = block.stmts[at + 1..].iter().any(|stmt| {
+                let operands = stmt.operands();
+                let mut loads = operands.into_iter().flat_map(vlk_ir::ir::visit::loads);
+                loads.any(|load| covers(&load))
+            });
+            if read
+                && live
+                    .get_or_insert_with(|| live_values(ssa))
+                    .contains(&dest.index)
+            {
+                again.push(dest.index);
+            }
+        }
+    }
+    again
+}
+
+fn entry_stack_pointer(ssa: &crate::ssa::Ssa) -> u16 {
+    let stack = vlk_arch::arch::stack_pointer(ssa.ir.isa);
+    ssa.entry.get(&stack).copied().unwrap_or(stack)
+}
+
+/// The values that a statement other than an unread assignment reads, through others too.
+fn live_values(ssa: &crate::ssa::Ssa) -> FxHashSet<u16> {
+    let mut sources: FxHashMap<u16, Vec<u16>> = FxHashMap::default();
+    for phi in ssa.phis.iter().flatten() {
+        sources.insert(phi.value, phi.args.clone());
+    }
+    let implicit = ssa.implicit_reads.values().flatten();
+    let mut pending: Vec<u16> = implicit.map(|(_, value)| *value).collect();
+    for stmt in ssa.ir.blocks.iter().flat_map(|block| &block.stmts) {
+        let reads = vlk_ir::ir::visit::statement_reads(stmt);
+        match &stmt.kind {
+            StmtKind::Assign { dest, .. } if crate::ssa::Ssa::is_value(dest.index) => {
+                sources.insert(dest.index, reads.into_iter().collect());
+            }
+            _ => pending.extend(reads),
+        }
+    }
+    let mut live = FxHashSet::default();
+    while let Some(value) = pending.pop() {
+        if live.insert(value) {
+            pending.extend(sources.get(&value).into_iter().flatten());
+        }
+    }
+    live
+}
+
+/// The function with its words joined, None where none are. A value of `kept` stays in use as
+/// a word, and is not loaded again as part of a longer one.
+fn join_keeping(ir: &FunctionIr, kept: &FxHashSet<u16>) -> Option<crate::ssa::Ssa> {
     let mut assignments: FxHashMap<u16, usize> = FxHashMap::default();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
         for register in vlk_ir::ir::visit::statement_writes(stmt) {
             *assignments.entry(register).or_default() += 1;
         }
     }
-    let Some(mut ssa) = crate::ssa::build(ir) else {
-        return false;
-    };
+    let mut ssa = crate::ssa::build(ir)?;
     let mut definitions = FxHashMap::default();
     let mut widths = FxHashMap::default();
     for stmt in ssa.ir.blocks.iter().flat_map(|block| &block.stmts) {
@@ -77,8 +163,7 @@ fn join_unchecked(ir: &mut FunctionIr) -> bool {
         .filter(|value| held(*value))
         .collect();
     let mut defined = FxHashMap::default();
-    let stack = vlk_arch::arch::stack_pointer(ssa.ir.isa);
-    let stack = ssa.entry.get(&stack).copied().unwrap_or(stack);
+    let stack = entry_stack_pointer(&ssa);
     // The stack arguments are objects of this function: where it uses the
     // stack pointer only to access memory, and calls nothing, only accesses
     // through the stack pointer reach them.
@@ -130,6 +215,7 @@ fn join_unchecked(ir: &mut FunctionIr) -> bool {
         definitions,
         widths,
         held,
+        kept,
         layout: crate::passes::simplify::Layout::new(&ssa.ir, stack),
         stack,
         private_frame,
@@ -156,19 +242,18 @@ fn join_unchecked(ir: &mut FunctionIr) -> bool {
         }
         changed |= words.join_stores(index, &mut block.stmts);
     }
-    if changed {
-        *ir = crate::ssa::lower(ssa);
-    }
-    changed
+    changed.then_some(ssa)
 }
 
-struct Words {
+struct Words<'k> {
     /// Each value an assignment gives, with the width it is assigned at.
     definitions: FxHashMap<u16, (u8, Expr)>,
     /// The values assigned narrower than 64 bits, by their width.
     widths: FxHashMap<u16, u32>,
     /// The values their register holds wherever they are read.
     held: FxHashSet<u16>,
+    /// The loaded words that stay in use, and so are not loaded again.
+    kept: &'k FxHashSet<u16>,
     layout: crate::passes::simplify::Layout<'static>,
     /// The block and statement that assign each value.
     defined: FxHashMap<u16, (usize, usize)>,
@@ -294,7 +379,7 @@ enum Part {
     NotSecond,
 }
 
-impl Words {
+impl Words<'_> {
     fn rewrite(&self, expr: &mut Expr) -> bool {
         let mut changed = false;
         for child in vlk_ir::ir::visit::children_mut(expr) {
@@ -382,6 +467,35 @@ impl Words {
                 signed: false,
             } => Some(addr),
             _ => None,
+        }
+    }
+
+    /// The value the load of the word `expr` was assigned to.
+    fn loaded_into<'e>(&'e self, mut expr: &'e Expr) -> Option<u16> {
+        let mut last = None;
+        loop {
+            match expr {
+                Expr::Bin {
+                    op: BinOp::And,
+                    lhs,
+                    rhs,
+                    ..
+                } if **rhs == Expr::number(WORD) => expr = lhs,
+                Expr::Bin {
+                    op: BinOp::And,
+                    lhs,
+                    rhs,
+                    ..
+                } if **lhs == Expr::number(WORD) => expr = rhs,
+                Expr::Reg { index, .. } => {
+                    last = Some(*index);
+                    match self.definitions.get(index) {
+                        Some((_, value)) => expr = value,
+                        None => return last,
+                    }
+                }
+                _ => return last,
+            }
         }
     }
 
@@ -623,7 +737,7 @@ impl Words {
 }
 
 struct Search<'w> {
-    words: &'w Words,
+    words: &'w Words<'w>,
     steps: usize,
 }
 
@@ -1137,10 +1251,30 @@ impl Search<'_> {
     /// cut from, or the low word extended with its sign.
     fn high_of(&self, low: &Expr, high: &Expr) -> Option<Expr> {
         let words = self.words;
+        let (low_word, high_word) = (low, high);
         if let (Some(low), Some(high)) = (words.loaded(low), words.loaded(high))
             && let Some(whole) = words.layout.whole(address(low), address(high))
             && words.one_argument(whole)
         {
+            let registers = [low_word, high_word].map(|word| words.loaded_into(word));
+            if registers
+                .iter()
+                .flatten()
+                .any(|value| words.kept.contains(value))
+            {
+                let word = |at: usize, addr: &Expr| {
+                    registers[at].map_or_else(
+                        || Expr::Load {
+                            addr: Box::new(addr.clone()),
+                            width: 4,
+                            signed: false,
+                        },
+                        |value| Expr::reg(value, 32),
+                    )
+                };
+                let high = Expr::bin(BinOp::Shl, word(1, high), Expr::number(32));
+                return Some(Expr::bin(BinOp::Or, word(0, low), high));
+            }
             return Some(Expr::Load {
                 addr: Box::new(whole.clone()),
                 width: 8,

@@ -312,3 +312,71 @@ fn a_body_normalized_again_gets_the_same_form_and_defines_nothing() {
         assert_eq!(script.definitions.len(), defined);
     }
 }
+
+/// The quotient `x * factor >> shift` is written as, for an `x` of `bits` bits.
+fn quotient(bits: u32, factor: u64, shift: u32) -> Option<(String, u64)> {
+    let mut script = Script::default();
+    let product = format!("(bvmul {} {})", low("x", bits), constant(factor));
+    let before = format!("(bvlshr {product} {})", constant(u64::from(shift)));
+    let after = script.normalized(before);
+    let divisor = after.strip_prefix(&format!("(bvudiv {} (_ bv", low("x", bits)))?;
+    let divisor = divisor.strip_suffix(" 64))")?.parse().expect("a constant");
+    Some((after, divisor))
+}
+
+#[test]
+fn a_product_and_a_shift_are_a_quotient_only_where_they_are_for_every_dividend() {
+    // What compilers emit for a dividend of 32 and 14 bits.
+    for (bits, factor, shift, divisor) in [
+        (32, 0xd1b7_1759, 45, 10_000),
+        (32, 0xcccc_cccd, 35, 10),
+        (32, 0xaaaa_aaab, 33, 3),
+        (14, 0x147b, 19, 100),
+        (14, 0x147b, 17, 25),
+    ] {
+        let found = quotient(bits, factor, shift).map(|(_, divisor)| divisor);
+        assert_eq!(found, Some(divisor), "{factor:#x} >> {shift}");
+    }
+    // Products that pass 64 bits, a factor one off, and a dividend too large for its factor.
+    assert_eq!(quotient(33, 0xd1b7_1759, 45), None);
+    assert_eq!(quotient(32, 0xd1b7_1758, 45), None);
+    assert_eq!(quotient(63, 0xcccc_cccd, 35), None);
+    assert_eq!(quotient(16, 0x147b, 19), None);
+    // Every dividend of a few bits by every factor and shift.
+    let mut found = 0;
+    for bits in 1..=6 {
+        for factor in 1..=300_u64 {
+            for shift in 1..=12 {
+                let value = |x: u64| (x * factor) >> shift;
+                let dividends = 0..1_u64 << bits;
+                if let Some((_, divisor)) = quotient(bits, factor, shift) {
+                    found += 1;
+                    let mut dividends = dividends;
+                    assert!(
+                        dividends.all(|x| value(x) == x / divisor),
+                        "{bits} {factor} {shift}"
+                    );
+                }
+            }
+        }
+    }
+    assert!(found > 1000, "{found}");
+}
+
+#[test]
+fn the_high_half_of_a_product_shifted_is_a_quotient_of_a_whole_word() {
+    let quotient = |factor: u64, shift: u64| {
+        let mut script = Script::default();
+        let extended = |term: &str| format!("((_ zero_extend 64) {term})");
+        let product = format!("(bvmul {} {})", extended("x"), extended(&constant(factor)));
+        let high = format!("((_ extract 127 64) {product})");
+        let after = script.normalized(format!("(bvlshr {high} {})", constant(shift)));
+        let divisor = after.strip_prefix("(bvudiv x (_ bv")?;
+        divisor.strip_suffix(" 64))")?.parse::<u64>().ok()
+    };
+    assert_eq!(quotient(0x346d_c5d6_3886_594b, 11), Some(10_000));
+    assert_eq!(quotient(0xcccc_cccc_cccc_cccd, 3), Some(10));
+    // A factor one too low, and one whose error the largest dividends show.
+    assert_eq!(quotient(0x346d_c5d6_3886_594a, 11), None);
+    assert_eq!(quotient(0x346d_c5d6_3886_5a4b, 11), None);
+}

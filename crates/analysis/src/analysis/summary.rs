@@ -1083,6 +1083,7 @@ fn merge(current: Summary, next: Summary, convention: Convention) -> Summary {
         },
         noreturn: current.noreturn || next.noreturn,
         stack_results: current.stack_results.max(next.stack_results),
+        stack_bytes: next.stack_bytes,
         indirect_result: current.indirect_result || next.indirect_result,
         narrow_return: current.narrow_return && next.narrow_return,
         float_return: current.float_return.max(next.float_return),
@@ -1214,6 +1215,7 @@ fn named(image: &Image, name: &str, imported: bool) -> Summary {
         arguments,
         noreturn,
         stack_results: [(0, 0); 9],
+        stack_bytes: None,
         indirect_result: false,
         narrow_return: prototype.is_some_and(vlk_prototypes::prototypes::Prototype::narrow_return),
         float_return: prototype
@@ -1694,6 +1696,7 @@ fn compute(
                 _ => (0, 0),
             }
         }),
+        stack_bytes: signature.stack_bytes,
         indirect_result: signature.indirect_result,
         // One returning on the stack leaves nothing in the return register.
         narrow_return: go_runtime.map_or_else(

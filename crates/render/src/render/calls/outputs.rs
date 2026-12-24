@@ -150,7 +150,16 @@ fn value(call: &Stmt, text: &str, ctx: &Ctx<'_>) -> Printed {
     if let Some(precision) = super::returned_bits(call, ctx) {
         return crate::render::expr::float_bits(Printed::float(text, precision, 13), precision);
     }
-    let ty = return_type(call, ctx);
+    let callee = match &call.kind {
+        StmtKind::Call(Call {
+            target: Some(target),
+            through: None,
+            ..
+        }) => ctx.ir.callee(*target),
+        _ => None,
+    };
+    let narrow = callee.is_some_and(|callee| callee.word);
+    let ty = return_type(call, ctx).or(narrow.then_some(&CType::I32));
     let word = u32::from(vlk_arch::arch::pointer_bits(ctx.isa));
     let undeclared = if super::joins_registers(call, ctx.isa) {
         8
@@ -197,7 +206,7 @@ fn value(call: &Stmt, text: &str, ctx: &Ctx<'_>) -> Printed {
                                 .is_some_and(|unread| unread.params.is_empty())
                     })
         );
-    let exact = if zero_extended && signed && bits == 32 {
+    let exact = if (narrow || zero_extended) && signed && bits == 32 {
         32
     } else {
         ALL

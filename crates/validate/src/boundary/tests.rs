@@ -467,3 +467,41 @@ fn a_register_other_code_sets_on_another_way_may_be_left_over_from_the_call() {
     assert_eq!(read(vec![call(0x50)], 2), BTreeMap::from([(2, sure(64))]));
     assert_eq!(read(set(), 0), BTreeMap::from([(0, maybe)]));
 }
+
+#[test]
+fn a_spilled_result_is_read_as_far_as_what_is_loaded_again() {
+    let sp = |offset| plus(4, offset);
+    let read = |between: Vec<Stmt>, loaded: i64| {
+        let begins = vec![call(0x40), store(sp(-16), r(0))];
+        let ends = vec![
+            assign(6, 64, load(sp(loaded))),
+            Stmt::store(r(3), Expr::reg(6, 8), 1),
+            ret(),
+        ];
+        let ir = FunctionIr::single_block(Isa::X86_64, [begins, between, ends].concat());
+        results_read(&ir).remove(&0x40).unwrap_or_default()
+    };
+    assert_eq!(read(vec![], -16).get(&0), Some(&sure(8)));
+    // Another slot loaded, one that overlaps it, and its address handed out.
+    assert_eq!(read(vec![], -32).get(&0), Some(&sure(64)));
+    assert_eq!(read(vec![], -12).get(&0), Some(&sure(64)));
+    let handed = |offset| vec![store(r(3), sp(offset))];
+    assert_eq!(read(handed(-16), -16).get(&0), Some(&sure(64)));
+    assert_eq!(read(handed(-40), -16).get(&0), Some(&sure(8)));
+    // Its low half loaded, which big-endian code finds elsewhere.
+    let half = |big_endian| {
+        let low = Expr::Load {
+            addr: Box::new(sp(-16)),
+            width: 4,
+            signed: false,
+        };
+        let stmts = vec![call(0x40), store(sp(-16), r(0)), store(r(3), low), ret()];
+        let ir = FunctionIr {
+            big_endian,
+            ..FunctionIr::single_block(Isa::X86_64, stmts)
+        };
+        results_read(&ir).remove(&0x40).unwrap_or_default()
+    };
+    assert_eq!(half(false).get(&0), Some(&sure(32)));
+    assert_eq!(half(true).get(&0), Some(&sure(64)));
+}

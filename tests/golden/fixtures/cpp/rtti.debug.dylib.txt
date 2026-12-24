@@ -573,7 +573,7 @@ int32_t catch_cleanup(int64_t a0) {
     _Alignas(16) uint8_t local_0[0x10]; /* [sp-30] */
 
     Single__Single_6f4(local_0, a0);
-    int32_t v4 = imported_value((int64_t)Single__value((uint32_t *)(local_0)));
+    int32_t v4 = imported_value((int64_t)(uint32_t)Single__value((uint32_t *)(local_0)));
     Single___Single_724(local_0);
     return v4;
 /* landing pad: an exception thrown by a call at 0xabc-0xac0 arrives here */

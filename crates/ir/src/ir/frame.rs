@@ -373,6 +373,11 @@ impl State {
         self.register(self.rules.sp).in_frame()
     }
 
+    /// Takes the stack pointer to be `offset` past its value on entry.
+    pub fn place_stack_pointer(&mut self, offset: i64) {
+        self.set(self.rules.sp, Value::At(Address::stack(offset)));
+    }
+
     /// How far the stack pointer is from its value on entry, when known.
     pub fn displacement(&self) -> Option<i64> {
         self.register(self.rules.sp).stack()

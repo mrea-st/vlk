@@ -115,6 +115,10 @@ pub(super) fn apply_call_return(ir: &mut FunctionIr, program: &Program) {
                 }
             }
         }
+        // Callers read all of a result that is not known to be narrow, and what the callee
+        // leaves above the low word need not be its extension.
+        (Some(CType::Int { bytes: 4, .. }), CType::Int { bytes: 8, .. })
+            if !summary::summary(program, ir.addr).narrow_return => {}
         (Some(CType::Int { bytes, .. }), CType::Int { signed, .. }) => {
             ir.ret_type = CType::int(bytes, *signed);
         }

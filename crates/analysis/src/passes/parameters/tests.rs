@@ -691,3 +691,65 @@ fn a_call_in_a_loop_replaces_a_parameter_the_next_turn_passes_again() {
     let parameters = [PASSED].into_iter().collect();
     assert!(super::replaced(&ir, &parameters).contains(&PASSED));
 }
+
+#[test]
+fn a_parameter_reloaded_in_a_loop_is_read_through_its_entry_variable_there() {
+    let isa = Isa::X86_64;
+    let sp = stack_pointer(isa);
+    let above = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset as u64));
+    let low = Expr::bin(BinOp::And, Expr::reg(PASSED, 64), Expr::number(0xffff_ffff));
+    let block = |start, stmts| vlk_ir::ir::Block { start, stmts };
+    let mut ir = FunctionIr::single_block(isa, Vec::new());
+    ir.blocks = vec![
+        block(
+            0,
+            vec![
+                Stmt::assign(RegRef::new(sp, 64), above(-24)),
+                Stmt::store(above(8), Expr::reg(PASSED, 32), 4),
+            ],
+        ),
+        block(
+            0x10,
+            vec![
+                Stmt::from(StmtKind::Call(Call {
+                    target: Some(0x100),
+                    args: Some(vec![low]),
+                    floats_named: true,
+                    ..Call::new(vlk_types::types::CallKind::Invoke, Convention::SysV)
+                })),
+                Stmt::assign(RegRef::new(PASSED, 64), Expr::load(above(8), 4)),
+                Stmt::brif(
+                    vlk_ir::ir::Cond::Ne,
+                    Expr::load(Expr::number(0x4000), 8),
+                    Expr::number(0),
+                    0x10,
+                ),
+            ],
+        ),
+        block(0x20, vec![Stmt::ret(Expr::number(0))]),
+    ];
+    ir.params.push(Param {
+        index: PASSED,
+        name: "value".into(),
+        ty: CType::U32,
+    });
+    fold_saved_parameters(&mut ir);
+    let holder = parameter_variables(&ir)
+        .into_iter()
+        .find_map(|(variable, param)| (param == PASSED).then_some(variable))
+        .unwrap_or_else(|| panic!("{}", ir.render()));
+    // The register holds the whole parameter on the first turn and its low word on the
+    // next, and nothing on the way back after the call.
+    assert_eq!(
+        ir.blocks[1].stmts[0]
+            .call()
+            .and_then(|call| call.args.clone()),
+        Some(vec![Expr::bin(
+            BinOp::And,
+            Expr::reg(holder, 64),
+            Expr::number(0xffff_ffff)
+        )]),
+        "{}",
+        ir.render()
+    );
+}

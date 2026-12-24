@@ -57,6 +57,9 @@ pub(crate) fn of_type(ty: &CType) -> Returned {
 /// The type something outside the body gives the function's result.
 fn stated(program: &Program, addr: u64) -> Option<CType> {
     let image = program.image();
+    if crate::lift::write_barrier_buffer(image, addr).is_some() {
+        return Some(CType::pointer_to(CType::Void));
+    }
     if let Some(prototype) = crate::analysis::runtime::declaration(program, addr) {
         return Some(prototype.ret.clone());
     }

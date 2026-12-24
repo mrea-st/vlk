@@ -595,7 +595,7 @@ pub fn read(image: &Image) -> Types {
     {
         return types;
     }
-    let Some(module) = super::module(image).filter(|module| module.current) else {
+    let Some(module) = super::module(image) else {
         return types;
     };
     let Some(layout) = module.layout else {
@@ -608,10 +608,9 @@ pub fn read(image: &Image) -> Types {
             .and_then(|address| super::u64_at(image, address))
             .unwrap_or(0)
     };
-    // Go 1.20 and later include coverage counters before the type region.
     let reader = Reader {
         image,
-        start: word(super::MODULE_TYPES),
+        start: word(layout.types),
         end: word(layout.types_end),
         map: super::version(image).and_then(map_descriptor),
     };

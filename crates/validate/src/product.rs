@@ -117,9 +117,8 @@ pub struct Application {
     /// The stack pointer, on an architecture with 32-bit addresses.
     pub narrow_stack: Option<u16>,
     pub big_endian: bool,
-    /// The stack pointer, and how far each side's is from its value on
-    /// entry when each block starts, original side first; empty for a side
-    /// whose stack pointer moves other than by constants.
+    /// The stack pointer, and how far each side's is from its value on entry when each block
+    /// starts, original side first, as [`frame::stack_entries`] has it.
     pub stack_entries: (u16, [Vec<Option<i64>>; 2]),
     /// The stack pointer, when the function hands out no address of its
     /// frame.
@@ -131,8 +130,8 @@ pub struct Application {
     /// memory accesses before it does, which leaves the frame as a private one.
     pub private_first: bool,
     /// What each side's registers and memory hold of the frame on entry to each
-    /// block, where [`frame::frame_addresses`] follows them.
-    pub frame_addresses: [Option<Vec<frame::FrameAddresses>>; 2],
+    /// block, where [`frame::partly_followed`] follows them.
+    pub frame_addresses: [Option<Vec<Option<frame::FrameAddresses>>>; 2],
     /// Only when constants alone move each side's stack pointer and no atomic or barrier
     /// can write the frame below the entry stack pointer.
     pub frames: Option<Frames>,
@@ -166,6 +165,9 @@ pub struct Application {
     /// as the ABI has callers extend the narrow integers its declaration
     /// takes.
     pub entry_extensions: BTreeMap<u16, vlk_types::types::Extension>,
+    /// Those among them that only the parameter's type extends: the function as printed has
+    /// no more of it than that.
+    pub typed_parameters: BTreeSet<u16>,
     /// The calls whose callees are declared to return narrow integers the
     /// ABI has them extend.
     pub result_extensions: vlk_ir::ir::ResultExtensions,
@@ -249,6 +251,7 @@ impl Application {
             entry_pairs,
             entry_halves,
             entry_extensions,
+            typed_parameters,
             result_extensions,
             constant_reads,
             loaded,
@@ -281,7 +284,7 @@ impl Application {
              single_arguments {single_arguments:?}\n\
              scratch_reads {scratch_reads:?}\nnarrow_registers {narrow_registers:?}\n\
              entry_pairs {entry_pairs:?}\nentry_halves {entry_halves:?}\n\
-             entry_extensions {entry_extensions:?}\nresult_extensions {result_extensions:?}\n\
+             entry_extensions {entry_extensions:?}\ntyped_parameters {typed_parameters:?}\nresult_extensions {result_extensions:?}\n\
              constant_reads {constant_reads:?}\nloaded {loaded:?}\nunset_on_entry {unset_on_entry:?}\n\
              variable_arguments {variable_arguments:?}\n\
              list_fields {list_fields:?}\n\
@@ -317,6 +320,13 @@ impl Application {
 impl Application {
     fn pointer_bits(&self) -> u32 {
         if self.narrow_stack.is_some() { 32 } else { 64 }
+    }
+
+    /// What `side` holds of the frame on entry to each block, where it is followed throughout.
+    fn followed(&self, side: usize) -> Option<Vec<frame::FrameAddresses>> {
+        let blocks = [&self.before, &self.after][side];
+        let entries = self.frame_addresses[side].clone()?;
+        frame::throughout(blocks, self.stack_entries.0, entries)
     }
 }
 
@@ -456,7 +466,13 @@ fn check_with(
         check_result(application, solver, rlimit, bounded_rlimit)
     });
     let verdict = match verdict {
-        Verdict::Proved => reads::more(application).unwrap_or(Verdict::Proved),
+        Verdict::Proved => reads::more(application)
+            // A value read back from a slot of the frame is the one stored there.
+            .and_then(|more| match slots::separated(application) {
+                Some(separated) => reads::more(&separated),
+                None => Some(more),
+            })
+            .unwrap_or(Verdict::Proved),
         verdict => verdict,
     };
     // A pass may rely on a frame its own analysis finds private, which the check takes from
@@ -939,6 +955,7 @@ struct Product {
     /// The registers each block enters holding what a call left, on the
     /// original side.
     left: Vec<BTreeSet<u16>>,
+    constants: run::Constants,
     /// The candidates each block starts with: not those a concrete run breaks on
     /// entering it, nor, until the quick inference without them fails, those it need not keep
     /// and those `samples::turned` finds.
@@ -1040,6 +1057,8 @@ impl Product {
             &application.landing_pads,
             &application.unset_on_entry,
         );
+        let constants = [before, after]
+            .map(|blocks| run::constants_on_entry(blocks, &application.landing_pads));
         // The blocks' edges, which the candidates each keeps follow from.
         let none = vec![BTreeSet::new(); before.len()];
         let runs = (0..before.len())
@@ -1051,7 +1070,7 @@ impl Product {
                     (&candidates, &none),
                     &registers,
                     &Shared::default(),
-                    (&left[index], &BTreeSet::new()),
+                    (&left[index], &constants, &BTreeSet::new()),
                 )
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -1090,6 +1109,7 @@ impl Product {
             reached,
             entered_again,
             left,
+            constants,
             kept: read.clone(),
             read,
             settled: vec![BTreeSet::new(); broken.len()],
@@ -1775,7 +1795,7 @@ impl Product {
             (&self.candidates, &self.kept),
             &self.registers,
             shared,
-            (&self.left[index], met),
+            (&self.left[index], &self.constants, met),
         )
         .expect("a block that ran once runs again")
     }

@@ -690,7 +690,10 @@ fn outlined(program: &vlk_program::program::Program, address: u64) -> Outlined {
         let Some(body) = returning_body(image, address) else {
             return Outlined::Never;
         };
-        if named_outlined(image, address) || leaves_preserved(program, address, &body) {
+        if named_outlined(image, address)
+            || in_go_block_code(image, address)
+            || leaves_preserved(program, address, &body)
+        {
             Outlined::Always
         } else if body.iter().any(|step| sets_flags(&step.instruction)) {
             Outlined::WhereFlagsAreRead
@@ -709,11 +712,30 @@ fn named_outlined(image: &vlk_loader::loader::Image, address: u64) -> bool {
     })
 }
 
+/// Whether `address` lies in the code Go zeroes or copies a block with, entered where as much
+/// of it is left as the block needs. It takes the block in registers that no convention
+/// passes an argument in.
+fn in_go_block_code(image: &vlk_loader::loader::Image, address: u64) -> bool {
+    let function = image.functions.range(..=address).next_back();
+    function.is_some_and(|(_, function)| {
+        image.go_code(function.addr)
+            && matches!(
+                function.name.as_deref(),
+                Some("runtime.duffzero" | "runtime.duffcopy")
+            )
+    })
+}
+
+/// The instructions of Go's code that copies a block: a load and a store of 16 bytes each
+/// for up to 2048 bytes, and a return.
+const GO_BLOCK_LIMIT: u64 = 256;
+
 fn instructions(
     image: &vlk_loader::loader::Image,
     address: u64,
+    limit: u64,
 ) -> impl Iterator<Item = Decoded<Instruction>> + '_ {
-    (0..=OUTLINED_LIMIT).map_while(move |index| {
+    (0..=limit).map_while(move |index| {
         let pc = address.checked_add(index * 4)?;
         decode(image.read_vaddr(pc, 4)?, pc).0.pop()
     })
@@ -723,7 +745,7 @@ fn instructions(
 /// before it sets them. No convention keeps flags over a call, so a callee
 /// that sets them is then a piece of its caller.
 fn flags_read_from(image: &vlk_loader::loader::Image, address: u64) -> bool {
-    instructions(image, address)
+    instructions(image, address, OUTLINED_LIMIT)
         .find_map(|step| {
             let opcode = step.instruction.opcode;
             if uses_flags(opcode) {
@@ -743,8 +765,13 @@ fn returning_body(
     image: &vlk_loader::loader::Image,
     address: u64,
 ) -> Option<Vec<Decoded<Instruction>>> {
+    let limit = if in_go_block_code(image, address) {
+        GO_BLOCK_LIMIT
+    } else {
+        OUTLINED_LIMIT
+    };
     let mut body = Vec::new();
-    for step in instructions(image, address) {
+    for step in instructions(image, address, limit) {
         if step.instruction.opcode == a64::Opcode::RET {
             let plain = matches!(step.instruction.operands[0], Operand::Register(_, LR));
             return plain.then_some(body);
@@ -775,14 +802,10 @@ fn leaves_preserved(
     ) {
         return false;
     }
-    let mut lifter = Lifter::new(program, address);
-    for step in body {
-        Machine::step(&mut lifter, &step.instruction, step.pc);
-    }
     let general = 19..=28;
     let vectors = vlk_arch::arch::aarch64::V0..vlk_arch::arch::aarch64::V0 + 64;
     let mut stored = rustc_hash::FxHashSet::default();
-    lifter.out.stmts.iter().any(|stmt| {
+    lifted(program, address, body).iter().any(|stmt| {
         match &stmt.kind {
             StmtKind::Store { value, .. } => {
                 vlk_ir::ir::visit::collect_reads(value, &mut stored);
@@ -796,6 +819,43 @@ fn leaves_preserved(
         }
         false
     })
+}
+
+fn lifted(
+    program: &vlk_program::program::Program,
+    address: u64,
+    body: &[Decoded<Instruction>],
+) -> Vec<Stmt> {
+    let mut lifter = Lifter::new(program, address);
+    for step in body {
+        Machine::step(&mut lifter, &step.instruction, step.pc);
+    }
+    lifter.out.stmts
+}
+
+/// The general registers in which the sequence at `address` leaves its callers a value, where
+/// it runs as a piece of each: those it writes and does not read again, and those the
+/// convention preserves.
+pub(crate) fn left_by_sequence(program: &vlk_program::program::Program, address: u64) -> Vec<u16> {
+    if program.image().isa != vlk_base::target::Isa::AArch64
+        || !matches!(outlined(program, address), Outlined::Always)
+    {
+        return Vec::new();
+    }
+    let body = returning_body(program.image(), address).unwrap_or_default();
+    let preserved = 19..=28;
+    let mut read = rustc_hash::FxHashSet::default();
+    let mut left = std::collections::BTreeSet::new();
+    for stmt in lifted(program, address, &body).iter().rev() {
+        if let StmtKind::Assign { dest, .. } = &stmt.kind
+            && dest.index < LR
+            && (preserved.contains(&dest.index) || !read.contains(&dest.index))
+        {
+            left.insert(dest.index);
+        }
+        read.extend(vlk_ir::ir::visit::statement_reads(stmt));
+    }
+    left.into_iter().collect()
 }
 
 fn uses_flags(opcode: a64::Opcode) -> bool {

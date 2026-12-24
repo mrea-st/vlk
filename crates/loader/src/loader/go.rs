@@ -14,6 +14,7 @@ pub(crate) struct Facts {
     /// The registers the results of each Go function its debug information describes fill.
     /// Built on first use.
     pub results: std::sync::OnceLock<rustc_hash::FxHashMap<u64, super::dwarf::go_results::Filled>>,
+    pub assembly: std::sync::OnceLock<Option<FxHashSet<u64>>>,
 }
 
 pub fn stack_spills(image: &Image, addr: u64) -> Option<(i64, i64)> {
@@ -64,11 +65,11 @@ const MODULE_PC_TABLE: u64 = 104;
 const MODULE_FUNCTION_TABLE: u64 = 128;
 const MODULE_TEXT: u64 = 176;
 const MODULE_TEXT_END: u64 = 184;
-const MODULE_TYPES: u64 = 296;
 
 /// Where the module data holds what Go releases have moved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ModuleLayout {
+    pub(super) types: u64,
     pub(super) types_end: u64,
     pub(super) function_data: u64,
     /// The slice of type offsets and the slice of interface tables, in
@@ -76,10 +77,16 @@ pub(crate) struct ModuleLayout {
     pub(super) links: Option<(u64, u64)>,
 }
 
-/// Told by where the slice of text sections sits. Go 1.26 put the end of the function
+/// Told by where the slice of text sections sits. Go 1.20 put the coverage counters before
+/// the types; what comes before it is not `current`. Go 1.26 put the end of the function
 /// table before that slice; Go 1.27 also added the type descriptors' size and the
 /// interface tables' place before it and dropped the two link slices after it.
-pub(super) fn module_layout(image: &Image, module: u64, pclntab: u64) -> Option<ModuleLayout> {
+pub(super) fn module_layout(
+    image: &Image,
+    module: u64,
+    pclntab: u64,
+    current: bool,
+) -> Option<ModuleLayout> {
     let word = |offset: u64| {
         module
             .checked_add(offset)
@@ -95,30 +102,42 @@ pub(super) fn module_layout(image: &Image, module: u64, pclntab: u64) -> Option<
     };
     let after = |offset: u64, start: u64| matches!((word(offset), word(start)), (Some(end), Some(start)) if end >= start);
     let table_end = |offset: u64| word(offset).is_some_and(|end| end > pclntab);
+    if !current {
+        let found = sections(312) && after(288, 280) && word(304).is_some_and(mapped);
+        return found.then_some(ModuleLayout {
+            types: 280,
+            types_end: 288,
+            function_data: 304,
+            links: Some((336, 360)),
+        });
+    }
     let mut found = Vec::new();
-    if sections(328) && after(304, MODULE_TYPES) && word(320).is_some_and(mapped) {
+    if sections(328) && after(304, 296) && word(320).is_some_and(mapped) {
         found.push(ModuleLayout {
+            types: 296,
             types_end: 304,
             function_data: 320,
             links: Some((352, 376)),
         });
     }
-    if sections(336) && after(304, MODULE_TYPES) && table_end(328) {
+    if sections(336) && after(304, 296) && table_end(328) {
         found.push(ModuleLayout {
+            types: 296,
             types_end: 304,
             function_data: 320,
             links: Some((360, 384)),
         });
     }
     if sections(360)
-        && after(312, MODULE_TYPES)
+        && after(312, 296)
         && table_end(352)
         && matches!(
-            (word(MODULE_TYPES), word(304), word(312)),
+            (word(296), word(304), word(312)),
             (Some(start), Some(length), Some(end)) if start.checked_add(length).is_some_and(|sum| sum <= end)
         )
     {
         found.push(ModuleLayout {
+            types: 296,
             types_end: 312,
             function_data: 344,
             links: None,
@@ -234,14 +253,13 @@ fn module_at(image: &Image, address: u64, table: u64) -> Option<Module> {
     image.read_vaddr(data.0, data.1)?;
     image.read_vaddr(functions.0, functions.1.checked_mul(8)?)?;
     image.read_vaddr(names.0, names.1)?;
+    let current = image.read_vaddr(table, 1)? == [0xf1];
     let found = functions.1 > 1 && names.1 > 0 && image.is_code(text);
     found.then(|| Module {
         address,
-        current: image
-            .read_vaddr(table, 1)
-            .is_some_and(|magic| magic[0] == 0xf1),
+        current,
         text,
-        layout: module_layout(image, address, table),
+        layout: module_layout(image, address, table, current),
         data,
         functions,
         names,
@@ -255,6 +273,13 @@ struct Tables<'a> {
 }
 
 impl Module {
+    /// How many bytes start the data of each function: entryOff, nameOff, args,
+    /// deferreturn, pcsp, pcfile, pcln, npcdata, cuOffset and, from Go 1.20 on, startLine
+    /// take four each, then funcID, the flags, a zero and nfuncdata one each.
+    fn function_header(&self) -> usize {
+        if self.current { 44 } else { 40 }
+    }
+
     fn tables<'a>(&self, image: &'a Image) -> Option<Tables<'a>> {
         let bytes = |(at, length)| image.read_vaddr(at, length);
         let entries = bytes((self.functions.0, self.functions.1.checked_mul(8)?))?;
@@ -323,18 +348,21 @@ pub fn functions(image: &Image) -> Vec<GoFunction> {
 /// Go's flag for a function written in assembly, in its table entry.
 const FUNC_FLAG_ASM: u8 = 4;
 
-/// The functions the table flags as written in assembly; none when its
-/// layout is not Go 1.20's or a later one's, or it flags none, as a table
-/// of a version without the flag would.
-pub fn assembly_functions(image: &Image) -> Option<FxHashSet<u64>> {
-    let module = module(image).filter(|module| module.current)?;
+/// The functions the table flags as written in assembly; none when it flags none, as a
+/// table of a version without the flag would.
+pub fn assembly_functions(image: &Image) -> Option<&FxHashSet<u64>> {
+    let assembly = &image.go_facts.assembly;
+    assembly.get_or_init(|| flagged_assembly(image)).as_ref()
+}
+
+fn flagged_assembly(image: &Image) -> Option<FxHashSet<u64>> {
+    let module = module(image)?;
     let Tables { entries, data, .. } = module.tables(image)?;
     let mut functions = FxHashSet::default();
     for (address, function) in table_functions(entries, module.text) {
-        // entryOff, nameOff, args, deferreturn, pcsp, pcfile, pcln,
-        // npcdata, cuOffset and startLine take four bytes each, then
-        // funcID one: the flags follow.
-        let flags = function.checked_add(41).and_then(|at| data.get(at));
+        let flags = function
+            .checked_add(module.function_header() - 3)
+            .and_then(|at| data.get(at));
         if flags.is_some_and(|flags| flags & FUNC_FLAG_ASM != 0) {
             functions.insert(address);
         }

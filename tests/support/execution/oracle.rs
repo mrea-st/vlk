@@ -1077,9 +1077,13 @@ fn case(
                         })
                 })
         });
+    // The convention has nobody pass a piece of its callers what it takes from them.
+    if !own_results(&lifted).is_empty() && rendered.code.contains(" on entry */") {
+        return Err("reads a register that is not a parameter".to_owned().into());
+    }
     let result = match signature {
         Some(signature) => declared_result(signature),
-        None => several_results(&rendered.code, &optimized),
+        None => several_results(&rendered.code, &optimized, &own_results(&lifted)),
     };
     let ret = match signature.map_or(&optimized.ret_type, |signature| &signature.ret) {
         _ if result.is_some() => None,
@@ -1471,7 +1475,13 @@ fn case(
                 64,
             )),
             (kind, _) => {
-                let [low, further @ ..] = convention.results() else {
+                let own = own_results(&lifted);
+                let results = if own.is_empty() {
+                    convention.results()
+                } else {
+                    &own
+                };
+                let [low, further @ ..] = results else {
                     return Err("returns a value in no register the convention names"
                         .to_owned()
                         .into());
@@ -1778,11 +1788,46 @@ fn declared_result(signature: &vlk::types::DeclaredSignature) -> Option<Object> 
     })
 }
 
+/// The registers the returns of a function as lifted name, where some are none its
+/// convention returns in: a sequence that runs as a piece of its callers leaves them values
+/// in any register.
+fn own_results(lifted: &FunctionIr) -> Vec<u16> {
+    let returned = lifted.blocks.iter().find_map(|block| {
+        let StmtKind::Ret { value, .. } = &block.stmts.last()?.kind else {
+            return None;
+        };
+        Some(match value {
+            Expr::Apply {
+                op: vlk::ir::Operation::Results,
+                args,
+            } => args.as_slice(),
+            value => std::slice::from_ref(value),
+        })
+    });
+    let registers: Option<Vec<u16>> = returned
+        .unwrap_or_default()
+        .iter()
+        .map(|value| match value {
+            Expr::Reg { index, .. } => Some(*index),
+            _ => None,
+        })
+        .collect();
+    let convention = lifted.convention.results();
+    registers
+        .filter(|registers| registers.iter().any(|index| !convention.contains(index)))
+        .unwrap_or_default()
+}
+
 /// The structure the printed code makes of the registers the function
-/// returns several values in: a member of a register for each.
-fn several_results(code: &str, ir: &FunctionIr) -> Option<Object> {
+/// returns several values in: a member of a register for each, `own` where it names them.
+fn several_results(code: &str, ir: &FunctionIr, own: &[u16]) -> Option<Object> {
     let members = crate::support::execution::returned_members(code);
-    let mut integers = ir.convention.integer_results().iter();
+    let mut integers = if own.is_empty() {
+        ir.convention.integer_results()
+    } else {
+        own
+    }
+    .iter();
     let mut floats = ir.convention.float_results().iter();
     let mut pieces = Vec::new();
     let (mut size, mut alignment) = (0u64, 1);

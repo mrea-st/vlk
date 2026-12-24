@@ -8,10 +8,51 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_arch::arch::RETURN;
 use vlk_base::target::Isa;
-use vlk_ir::ir::cfg::{Forward, Place};
+use vlk_ir::ir::cfg::{Cfg, Forward, Place, backward};
+use vlk_ir::ir::visit::{statement_reads_register, statement_writes_register};
 use vlk_ir::ir::{Block, Call, Expr, Operation, Stmt, StmtKind};
 use vlk_program::program::Program;
 use vlk_types::types::{CType, Convention};
+
+/// Whether an assignment gives `register` a value that every path from there returns with
+/// and none reads: compilers leave no such value but a result, or what an instruction that
+/// writes memory gives besides.
+pub(super) fn leaves_unread(blocks: &[Block], register: u16) -> bool {
+    let cfg = Cfg::normal(blocks);
+    // Whether some path may read the register, or not return with what it holds.
+    let before = |stmt: &Stmt, after: bool| match &stmt.kind {
+        StmtKind::Ret { .. } => false,
+        StmtKind::Call(_) | StmtKind::Unsupported { .. } => true,
+        _ => {
+            after
+                || statement_reads_register(stmt, register)
+                || statement_writes_register(stmt, register)
+        }
+    };
+    let accesses =
+        |stmt: &Stmt| matches!(stmt.kind, StmtKind::Store { .. } | StmtKind::Machine { .. });
+    let out = |block: usize, entries: &[bool]| {
+        let successors = &cfg.successors[block];
+        successors.is_empty() || successors.iter().any(|next| entries[*next])
+    };
+    let entries = backward(&cfg, &false, |block, entries, live| {
+        let stmts = blocks[block].stmts.iter().rev();
+        *live = stmts.fold(out(block, entries), |after, stmt| before(stmt, after));
+    });
+    blocks.iter().enumerate().any(|(index, block)| {
+        let mut after = out(index, &entries);
+        block.stmts.iter().rev().any(|stmt| {
+            let assigned = !after
+                && matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == register)
+                && !block
+                    .stmts
+                    .iter()
+                    .any(|other| other.at == stmt.at && accesses(other));
+            after = before(stmt, after);
+            assigned
+        })
+    })
+}
 
 /// How many of `registers`, from the first, hold a value on every path to a
 /// return: one an assignment gives, one of the first `taken`, which are
@@ -29,7 +70,7 @@ pub(crate) fn set_on_every_path(
     never: &mut dyn FnMut(&Stmt) -> bool,
     leftover: Option<u64>,
 ) -> usize {
-    let cfg = vlk_ir::ir::cfg::Cfg::normal(blocks);
+    let cfg = Cfg::normal(blocks);
     // Where each block stops: at a return, or at a call that never returns,
     // after which nothing of the block runs and none of its successors.
     let stops: Vec<(Option<usize>, bool)> = blocks
@@ -196,7 +237,7 @@ pub(crate) fn in_memory(
         address: BTreeSet::from([first]),
         second: taken.contains(&second),
     };
-    let cfg = vlk_ir::ir::cfg::Cfg::normal(blocks);
+    let cfg = Cfg::normal(blocks);
     let entries = vlk_ir::ir::cfg::forward(&mut analysis, blocks, &cfg, [(0, start)]);
     let mut stores = false;
     let mut leaves_second = true;

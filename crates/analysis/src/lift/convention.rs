@@ -61,6 +61,18 @@ pub(crate) fn write_barrier_arguments(image: &Image, addr: u64) -> Option<&'stat
     }
 }
 
+/// The register the function at `addr` returns a buffer in, if it is a write barrier of Go
+/// that does.
+pub(crate) fn write_barrier_buffer(image: &Image, addr: u64) -> Option<u16> {
+    let takes = write_barrier_arguments(image, addr)?;
+    let convention = if image.isa == Isa::AArch64 {
+        vlk_types::types::Convention::GoWriteBarrierArm64
+    } else {
+        vlk_types::types::Convention::GoWriteBarrier
+    };
+    (takes.len() < 2).then(|| convention.results()[0])
+}
+
 /// The convention of the language of the function at `addr`, which it
 /// calls a callee it does not know with: Go's register ABI from Go code,
 /// the platform's from code of any other language.
@@ -197,7 +209,8 @@ fn arm64_assembly_callees(image: &Image) -> rustc_hash::FxHashSet<u64> {
     };
     let decoder = InstDecoder::default();
     assembly
-        .into_iter()
+        .iter()
+        .copied()
         .filter(|addr| {
             let Some(size) = image.functions.get(addr).and_then(|function| function.size) else {
                 return false;

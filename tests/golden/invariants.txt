@@ -2,10 +2,7 @@ arm32/float.thumb.O0.elf 0x201b8 widen: reads r1 without assigning it
 arm32/float.thumb.O2.elf 0x201f8 widen: reads r1 without assigning it
 arm32be/float.thumb.O0.elf 0x201b8 widen: reads r1 without assigning it
 arm32be/float.thumb.O2.elf 0x201f8 widen: reads r1 without assigning it
-compilers/go_probe.go1.19 0x413040 runtime.gcStart: prints an undefined value
-compilers/go_probe.go1.19 0x413920 runtime.gcMarkDone: prints an undefined value
 compilers/go_probe.go1.19 0x413e60 runtime.gcMarkTermination: prints an undefined value
-compilers/go_probe.go1.19 0x421340 runtime.(*mheap).allocSpan: prints an undefined value
 compilers/go_probe.go1.19 0x43aee0 runtime.sysmon: prints an undefined value
 compilers/go_probe.go1.19 0x457140 runtime.epollwait: reads r9 without assigning it
 compilers/go_probe.go1.20 0x43a260 runtime.sysmon: prints an undefined value
@@ -126,7 +123,6 @@ go_probe_arm64 0x3ca40 runtime.goPanicSliceBU: reads x30 without assigning it
 go_probe_arm64 0x3cae0 runtime.goPanicSlice3Alen: reads x30 without assigning it
 go_probe_arm64 0x3cb80 runtime.goPanicSlice3C: reads x30 without assigning it
 go_probe_arm64 0x3cc20 runtime.panicshift: reads x30 without assigning it
-go_probe_arm64 0x3d7c0 runtime.(*_panic).nextFrame.func1: reads x0 without assigning it
 go_probe_arm64 0x6a380 runtime.panicunsafeslicelen: reads x30 without assigning it
 go_probe_arm64 0x6ed30 runtime.entersyscall: reads x30 without assigning it
 go_probe_arm64 0x72a50 runtime.spillArgs: reads x20 without assigning it
@@ -160,7 +156,6 @@ go_stripped_arm64 0x3ca40 runtime.goPanicSliceBU: reads x30 without assigning it
 go_stripped_arm64 0x3cae0 runtime.goPanicSlice3Alen: reads x30 without assigning it
 go_stripped_arm64 0x3cb80 runtime.goPanicSlice3C: reads x30 without assigning it
 go_stripped_arm64 0x3cc20 runtime.panicshift: reads x30 without assigning it
-go_stripped_arm64 0x3d7c0 runtime.(*_panic).nextFrame.func1: reads x0 without assigning it
 go_stripped_arm64 0x6a380 runtime.panicunsafeslicelen: reads x30 without assigning it
 go_stripped_arm64 0x6ed30 runtime.entersyscall: reads x30 without assigning it
 go_stripped_arm64 0x72a50 runtime.spillArgs: reads x20 without assigning it
@@ -186,6 +181,7 @@ rust_demo 0x4c141 miniz_oxide::inflate::core::decompress_fast: prints an undefin
 rust_demo_arm64 0x1000037cc core::ptr::drop_glue::<std::sys::pal::unix::sync::mutex::AttrGuard>: prints an undefined value
 rust_demo_arm64 0x10000bf00 <std::sys::pal::unix::sync::mutex::Mutex>::init: prints an undefined value
 rust_demo_arm64 0x100011598 <std::backtrace_rs::symbolize::gimli::Context>::new: prints an undefined value
+rust_demo_arm64 0x100022058 _OUTLINED_FUNCTION_35: reads v0_hi without assigning it
 rust_demo_arm64 0x1000249f4 <alloc::raw_vec::RawVecInner>::grow_amortized: prints an undefined value
 rust_demo_arm64 0x1000293d8 rustc_demangle::v0::basic_type: prints an undefined value
 rust_demo_arm64 0x100034124 <std::sys::sync::once::queue::Once>::call: prints an undefined value
@@ -207,6 +203,7 @@ rust_probe 0x4c141 miniz_oxide::inflate::core::decompress_fast: prints an undefi
 rust_probe_arm64 0x1000037cc core::ptr::drop_glue::<std::sys::pal::unix::sync::mutex::AttrGuard>: prints an undefined value
 rust_probe_arm64 0x10000bf00 <std::sys::pal::unix::sync::mutex::Mutex>::init: prints an undefined value
 rust_probe_arm64 0x100011598 <std::backtrace_rs::symbolize::gimli::Context>::new: prints an undefined value
+rust_probe_arm64 0x100022058 _OUTLINED_FUNCTION_35: reads v0_hi without assigning it
 rust_probe_arm64 0x1000249f4 <alloc::raw_vec::RawVecInner>::grow_amortized: prints an undefined value
 rust_probe_arm64 0x1000293d8 rustc_demangle::v0::basic_type: prints an undefined value
 rust_probe_arm64 0x100034124 <std::sys::sync::once::queue::Once>::call: prints an undefined value
@@ -214,6 +211,7 @@ rust_probe_arm64 0x1000349d0 <alloc::raw_vec::RawVecInner<std::alloc::System>>::
 rust_probe_arm64_stripped 0x1000037cc -: prints an undefined value
 rust_probe_arm64_stripped 0x10000bf00 <std::sys::pal::unix::sync::mutex::Mutex>::init: prints an undefined value
 rust_probe_arm64_stripped 0x100011598 -: prints an undefined value
+rust_probe_arm64_stripped 0x100022058 -: reads v0_hi without assigning it
 rust_probe_arm64_stripped 0x1000249f4 <alloc::raw_vec::RawVecInner>::grow_amortized: prints an undefined value
 rust_probe_arm64_stripped 0x1000293d8 -: prints an undefined value
 rust_probe_arm64_stripped 0x100034124 <std::sys::sync::once::queue::Once>::call: prints an undefined value

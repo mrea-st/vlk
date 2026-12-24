@@ -645,7 +645,10 @@ fn constants_that_hold_addresses_are_read_only_in_every_linked_file() {
         }
         let address = binary.find("run").unwrap().addr;
         let code = binary.decompile(address, None).unwrap();
-        assert!(code.contains("return second("), "{flag}: {code}");
+        assert!(
+            code.contains("return (uint32_t)second();"),
+            "{flag}: {code}"
+        );
     }
 }
 

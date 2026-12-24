@@ -421,16 +421,21 @@ impl Execution<'_> {
         // An argument one side names is compared with the register the other
         // side's call reads it from, above.
         read.retain(|register| !paired.contains(register));
-        // A callee whose summary takes no result address does not
-        // read the register that would carry one.
+        // A callee whose summary takes no result address does not read the register that
+        // would carry one; nor does one through a pointer that is known to keep it, as the
+        // function that gives the address of a thread-local variable is.
         if let StmtKind::Call(Call {
-            target: Some(target),
+            target,
             args: Some(_),
             convention,
+            clobbers,
             ..
         }) = &old_stmt.kind
-            && application.without_result_address.contains(target)
             && let Some(address) = convention.indirect_result()
+            && target.map_or_else(
+                || clobbers.is_some_and(|clobbers| !clobbers.contains(address)),
+                |target| application.without_result_address.contains(&target),
+            )
             && read.remove(&address)
         {
             self.script.trust(Assumption::NoResultAddress);

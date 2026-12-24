@@ -1,4 +1,4 @@
-# compilers/go_probe.go1.20: elf x86_64 0x456ca0, 1062 functions, 0 lift failures, 0 unsupported, 38 gotos
+# compilers/go_probe.go1.20: elf x86_64 0x456ca0, 1062 functions, 0 lift failures, 0 unsupported, 35 gotos
 0x401000 96 internal/cpu.Initialize pclntab
 0x401060 1376 internal/cpu.processOptions pclntab
 0x4015c0 2176 internal/cpu.doinit pclntab

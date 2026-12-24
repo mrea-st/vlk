@@ -2,9 +2,10 @@ use rustc_hash::FxHashMap;
 
 use vlk_base::target::Isa;
 use vlk_ir::ir::cfg::{Cfg, Place, analysis, forward_on_known_ways, replace};
-use vlk_ir::ir::frame::{Address, Frame, Rules, State};
+use vlk_ir::ir::frame::{Address, Base, Frame, Rules, State, Value};
+use vlk_ir::ir::memory::sp_offset;
 use vlk_ir::ir::{Block, Expr, Stmt, StmtKind};
-use vlk_types::types::Convention;
+use vlk_types::types::{CallKind, Convention};
 
 #[derive(Default)]
 pub(super) struct StackFrame {
@@ -16,6 +17,9 @@ pub(super) struct StackFrame {
     /// first such access: the argument is a pointer to that element.
     pub(super) pointees: Vec<Option<u8>>,
     pub(super) results: Vec<(i64, u8)>,
+    /// The bytes the arguments and results take under Go's assembly ABI, where every
+    /// access to the caller's frame is followed.
+    pub(super) bytes: Option<u32>,
     /// The arguments an x87 load reads as an extended value, by the offset
     /// of their significand.
     pub(super) extended: Vec<i64>,
@@ -51,6 +55,8 @@ struct FrameUses {
     pointees: FxHashMap<i64, u8>,
     extended: std::collections::BTreeSet<i64>,
     beyond: bool,
+    /// Something may reach the caller's frame at a place not known.
+    lost: bool,
 }
 
 /// Arguments are loads from the caller's frame up to the last one read, or the first
@@ -142,6 +148,46 @@ impl CallerFrame {
             .filter(|at| *at >= self.start && at - self.start < 8 * STACK_SLOTS as i64)
     }
 
+    /// Whether `width` bytes at `value` may lie in the caller's frame, at no known place.
+    fn loses(&self, value: Value, width: u8) -> bool {
+        let (from, offset) = match value {
+            Value::At(Address { base, offset }) => match base {
+                Base::Stack => return offset >= self.start + 8 * STACK_SLOTS as i64,
+                Base::Moved { below, .. } => (below, offset),
+                Base::Entry(_) | Base::Zero => return false,
+            },
+            Value::MayPoint => return true,
+            Value::Outside => return false,
+        };
+        from.and_then(|from| from.checked_add(offset)?.checked_add(i64::from(width)))
+            .is_none_or(|end| end > self.start)
+    }
+
+    /// Whether what `stmt` hands to other code may reach the caller's frame.
+    fn hands_caller(&self, stmt: &Stmt, state: &State) -> bool {
+        match &stmt.kind {
+            StmtKind::Call(call) if call.kind == CallKind::Tail => true,
+            StmtKind::Call(_) | StmtKind::Machine { .. } => {
+                let sp = vlk_arch::arch::stack_pointer(self.isa);
+                let through = usize::from(stmt.plain_machine_memory().is_some());
+                let named = stmt.operands().into_iter().skip(through);
+                let unnamed = stmt.unnamed_call_reads().into_iter();
+                named
+                    .map(|operand| state.value(operand))
+                    .chain(
+                        unnamed
+                            .filter(|register| *register != sp)
+                            .map(|register| state.register(register)),
+                    )
+                    .any(|value| {
+                        self.loses(value, 1) || value.stack().is_some_and(|at| at >= self.start)
+                    })
+            }
+            StmtKind::Unsupported { .. } => true,
+            _ => false,
+        }
+    }
+
     fn bounded_bytes(&self, at: i64, width: u8) -> Option<std::ops::Range<i64>> {
         if !matches!(width, 1 | 2 | 4 | 8) {
             return None;
@@ -180,6 +226,12 @@ impl CallerFrame {
     ) {
         // Registers that hold an argument loaded from its slot.
         let mut arguments: FxHashMap<u16, i64> = FxHashMap::default();
+        let sp = vlk_arch::arch::stack_pointer(self.isa);
+        // A return under Go's assembly ABI pops nothing.
+        let restored = self
+            .go_assembly
+            .then(|| restored(&blocks[block].stmts, sp))
+            .flatten();
         for (position, stmt) in blocks[block].stmts.iter().enumerate() {
             let loads = vlk_ir::ir::visit::statement_loads(stmt);
             let stored = match &stmt.kind {
@@ -187,6 +239,7 @@ impl CallerFrame {
                 _ => None,
             };
             for (addr, width) in loads.iter().copied().chain(stored) {
+                uses.lost |= self.go_assembly && self.loses(state.value(addr), width);
                 if let Some(slot) = self.argument_base(addr, &state, &arguments) {
                     uses.pointees.entry(slot).or_insert(width);
                 }
@@ -235,6 +288,7 @@ impl CallerFrame {
                     *reach = (*reach).max(at - self.slot(at) + i64::from(width));
                 }
             }
+            uses.lost |= self.go_assembly && self.hands_caller(stmt, &state);
             match &stmt.kind {
                 StmtKind::Store { addr, width, .. } if self.go_assembly && effects => {
                     if let Some(at) = self.located(addr, &state) {
@@ -259,6 +313,12 @@ impl CallerFrame {
                 self.write(&mut initialized, bytes);
             }
             state.step(Place { block, position }, stmt);
+            if let Some((at, offset)) = restored
+                && at == position
+                && state.displacement().is_none()
+            {
+                state.place_stack_pointer(offset);
+            }
             vlk_ir::ir::visit::for_each_write(stmt, |register| {
                 arguments.remove(&register);
             });
@@ -367,6 +427,14 @@ impl CallerFrame {
         let results = first.map_or_else(Vec::new, |first| {
             results_from(first, &uses.written, &uses.handed, result_limit)
         });
+        let bytes = (self.go_assembly && !uses.lost)
+            .then(|| {
+                let read = uses.extent.iter().map(|(at, reach)| at + reach);
+                let written = uses.written.iter().map(|(at, width)| at + width);
+                let end = read.chain(written).max().unwrap_or(self.start);
+                u32::try_from(end - self.start).ok()
+            })
+            .flatten();
         let pointees = offsets
             .iter()
             .map(|at| uses.pointees.get(at).copied())
@@ -382,9 +450,43 @@ impl CallerFrame {
             widths,
             pointees,
             results,
+            bytes,
             unknown: false,
         }
     }
+}
+
+/// The statement that takes the stack pointer from elsewhere before the return that ends
+/// `stmts`, as from where it was kept while a callee ran on another stack, and how far that
+/// is past its value on entry, which it has again at the return.
+fn restored(stmts: &[Stmt], sp: u16) -> Option<(usize, i64)> {
+    let (
+        Stmt {
+            kind: StmtKind::Ret { .. },
+            ..
+        },
+        before,
+    ) = stmts.split_last()?
+    else {
+        return None;
+    };
+    let mut offset = 0;
+    for (position, stmt) in before.iter().enumerate().rev() {
+        if !vlk_ir::ir::visit::statement_writes_register(stmt, sp) {
+            continue;
+        }
+        let StmtKind::Assign { value, .. } = &stmt.kind else {
+            return None;
+        };
+        match sp_offset(value, sp) {
+            Some(by) => offset -= by,
+            None => {
+                let elsewhere = matches!(value, Expr::Reg { .. } | Expr::Load { .. });
+                return elsewhere.then_some((position, offset));
+            }
+        }
+    }
+    None
 }
 
 /// The results at `first` and after: the written bytes and the slots handed

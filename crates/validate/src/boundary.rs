@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 
+use crate::product::slots;
 use crate::product::walk::{self, Graph, Way};
 use vlk_ir::ir::cfg::{Cfg, backward};
 use vlk_ir::ir::{
@@ -588,10 +589,12 @@ pub fn changed(ir: &FunctionIr) -> Returned {
 }
 
 /// Adds to `places` the register each place of the returns' values stands for, from returns
-/// that still name the convention's result registers.
+/// that still name the convention's result registers, or those it preserves in which a piece
+/// of its callers leaves them a value.
 pub fn result_places(ir: &FunctionIr, places: &mut Vec<Option<u16>>) {
     let integers = ir.convention.integer_results();
     let floats = ir.convention.float_results();
+    let clobbered = ir.convention.clobbered();
     for stmt in ir.blocks.iter().filter_map(|block| block.stmts.last()) {
         let StmtKind::Ret { value, .. } = &stmt.kind else {
             continue;
@@ -602,7 +605,8 @@ pub fn result_places(ir: &FunctionIr, places: &mut Vec<Option<u16>>) {
         }
         for (place, value) in places.iter_mut().zip(values) {
             if let Expr::Reg { index, .. } = value
-                && integers.iter().chain(floats).any(|result| result == index)
+                && (integers.iter().chain(floats).any(|result| result == index)
+                    || *index < vlk_ir::ir::TEMP_BASE && !clobbered.contains(index))
             {
                 place.get_or_insert(*index);
             }
@@ -904,12 +908,14 @@ impl walk::Walk for Origins {
 
 /// The low bits that the code after each direct call in `ir` reads of the registers
 /// its convention returns results in, by callee and register. What another call, a machine
-/// instruction or the function's own caller reads of them is not counted. Go's assembly
+/// instruction or the function's own caller reads of them is not counted, and one the function
+/// spills counts for what is read of it where it is loaded again. Go's assembly
 /// functions return on the stack: the registers a call has their results in only count them.
 pub fn results_read(ir: &FunctionIr) -> BTreeMap<u64, Wanted> {
     let pointer = u32::from(vlk_arch::arch::pointer_bits(ir.isa));
     let cfg = Cfg::of(ir);
-    let blocks = decided(&ir.blocks, &cfg.predecessors);
+    let spilled = slots::spilled(ir);
+    let blocks = decided(spilled.as_ref().unwrap_or(&ir.blocks), &cfg.predecessors);
     let index = vlk_ir::ir::cfg::index(&blocks);
     let graph = Graph {
         blocks: &blocks,

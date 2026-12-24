@@ -40,8 +40,8 @@ impl Frame {
         let (states, escaped) = match kept_frame(blocks, sp, landing_pads) {
             Some(states) => (states, false),
             None if landing_pads.is_empty() => {
-                let states = match application.frame_addresses[side].as_deref() {
-                    Some(entries) => escaped_states(blocks, sp, entries)?,
+                let states = match application.followed(side) {
+                    Some(entries) => escaped_states(blocks, sp, &entries)?,
                     None => {
                         switched = true;
                         let narrow = application.narrow_stack.is_some();
@@ -603,8 +603,8 @@ impl Walk for Saved<'_> {
 }
 
 /// What a call of unknown arguments may read of the `width` bytes at `start` of the frame,
-/// going by the bytes of stack arguments known of it: nothing, or what it is passed there;
-/// none where nothing is known.
+/// going by where it is made and the bytes of stack arguments known of it: nothing, or what it
+/// is passed there; none where nothing is known.
 fn passed(frame: &Frame, stmt: &Stmt, at: (usize, usize), start: i64, width: u8) -> Option<bool> {
     let StmtKind::Call(Call {
         pushed_args,
@@ -617,6 +617,9 @@ fn passed(frame: &Frame, stmt: &Stmt, at: (usize, usize), start: i64, width: u8)
     };
     let sp = frame.states[at.0][at.1].bases.get(&frame.sp)?;
     let bottom = sp.checked_sub_unsigned(*stack_depth)?;
+    if start + i64::from(width) <= bottom {
+        return Some(false);
+    }
     let reaches = |bytes: u64| {
         i64::try_from(bytes)
             .ok()

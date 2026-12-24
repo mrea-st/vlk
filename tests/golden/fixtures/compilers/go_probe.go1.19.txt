@@ -1,4 +1,4 @@
-# compilers/go_probe.go1.19: elf x86_64 0x456780, 1042 functions, 0 lift failures, 0 unsupported, 40 gotos
+# compilers/go_probe.go1.19: elf x86_64 0x456780, 1042 functions, 0 lift failures, 0 unsupported, 37 gotos
 0x401000 96 internal/cpu.Initialize pclntab
 0x401060 1376 internal/cpu.processOptions pclntab
 0x4015c0 2112 internal/cpu.doinit pclntab
@@ -1047,12 +1047,9 @@
 struct go_string { uint8_t * ptr; int64_t len; };
 struct vlk_results2 { int64_t r0; int64_t r1; };
 
-extern uint8_t *main_kindName_458180_arg_8; /* entry stack offset: 0x8 */
-extern uint8_t *main_sumSlice_458160_arg_8; /* entry stack offset: 0x8 */
-extern uint8_t *runtime_printstring_42fc80_arg_8; /* entry stack offset: 0x8 */
-extern uint8_t g_45d0c0; /* address: 0x45d0c0 */
-extern uint8_t g_45d500; /* address: 0x45d500 */
 extern uint8_t g_47c960; /* address: 0x47c960 */
+extern uint8_t type_int; /* address: 0x45d0c0 */
+extern uint8_t type_string; /* address: 0x45d500 */
 
 int32_t main_kindName(uint32_t *a0, int64_t a1);
 int64_t main_add(uint64_t a0, uint64_t a1);
@@ -1071,10 +1068,8 @@ void runtime_printunlock();
 -- decompile
 /* vlk pseudo-C: runtime.printstring @ 0x42fc80 */
 void runtime_printstring(const void *a0, int64_t a1) {
-    uint8_t *arg_8 = runtime_printstring_42fc80_arg_8;
     struct go_string string = { .ptr = (uint8_t *)a0, .len = (int64_t)a1 };
 
-    *(uint64_t *)(arg_8) = (uintptr_t)string.ptr;
     runtime_gwrite(string.ptr, string.len, string.len);
 }
 
@@ -1112,9 +1107,6 @@ struct vlk_results2 main_divmod(int64_t a0, int64_t a1) {
 -- decompile
 /* vlk pseudo-C: main.sumSlice @ 0x458160 */
 int64_t main_sumSlice(uint64_t *a0, int64_t a1) {
-    uint8_t *arg_8 = main_sumSlice_458160_arg_8;
-
-    *(uint64_t *)(arg_8) = (uintptr_t)a0;
     int64_t v1 = 0;
     int64_t result = 0;
     while (a1 > v1) {
@@ -1131,22 +1123,18 @@ int64_t main_sumSlice(uint64_t *a0, int64_t a1) {
 /* ref: 0x45d0c0 .rodata */
 /* ref: 0x45d500 .rodata */
 int32_t main_kindName(uint32_t *a0, int64_t a1) {
-    uint8_t *arg_8 = main_kindName_458180_arg_8;
-
-    *(uint64_t *)(arg_8) = (uintptr_t)a0;
-    *(uint64_t *)(arg_8 + 0x8) = a1;
     if (a0 == 0) {
         return 0;
     }
     int32_t v1 = a0[4];
     switch (v1) {
     case 125357496:
-        if ((uintptr_t)a0 == (uintptr_t)&g_45d500) {
+        if ((uintptr_t)a0 == (uintptr_t)&type_string) {
             return 2;
         }
         break;
     case -881633390:
-        if ((uintptr_t)a0 == (uintptr_t)&g_45d0c0) {
+        if ((uintptr_t)a0 == (uintptr_t)&type_int) {
             return 1;
         }
         break;
@@ -1190,7 +1178,7 @@ void main_main(void) {
     runtime_printint(local_1);
     runtime_printnl();
     runtime_printunlock();
-    local_3 = main_kindName(&g_45d0c0, &g_47c960);
+    local_3 = main_kindName(&type_int, &g_47c960);
     runtime_printlock();
     runtime_printint(local_3);
     runtime_printnl();

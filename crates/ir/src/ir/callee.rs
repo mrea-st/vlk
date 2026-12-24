@@ -44,6 +44,8 @@ pub struct Callee {
     pub order: Option<Vec<Passed>>,
     /// What its definition returns, where that is nothing or an integer.
     pub returns: Option<CType>,
+    /// Its code returns 32 bits, and the convention does not say what is above them.
+    pub word: bool,
     /// The types all calls of an import that nothing declares pass it.
     pub import_arguments: Option<Vec<CType>>,
     /// No call to it returns.

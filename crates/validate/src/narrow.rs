@@ -11,7 +11,8 @@
 //!
 //! A mask of the low `k` bits is written as `low(.., k)`. A remainder computed from its
 //! quotient, and one guarded against a divisor of zero, are written as the remainder, by
-//! its definition for every divisor.
+//! its definition for every divisor. A quotient by a constant computed as a product and a
+//! right shift is written as the quotient.
 
 use super::{BITS, Script};
 use vlk_smt::smt::Value;
@@ -137,6 +138,26 @@ fn masked(term: &Term) -> Option<Term> {
     (mask != u64::MAX && mask >> bits == 0).then(|| low_term(operand.clone(), bits))
 }
 
+/// The 64-bit operands of the product whose high half `term` is.
+fn high_product(term: &Term) -> Option<(Term, Term)> {
+    let list = |term: &Term| match term {
+        Term::List(items) => <[Term; 2]>::try_from(items.clone()).ok(),
+        Term::Atom(_) => None,
+    };
+    let [half, Term::List(product)] = list(term)? else {
+        return None;
+    };
+    let [times, a, b] = product.as_slice() else {
+        return None;
+    };
+    let extended = |term: &Term| {
+        let [extension, operand] = list(term)?;
+        (text(&extension) == "(_ zero_extend 64)").then_some(operand)
+    };
+    (text(&half) == "(_ extract 127 64)" && atom(times) == Some("bvmul"))
+        .then_some((extended(a)?, extended(b)?))
+}
+
 fn low_term(operand: Term, bits: u32) -> Term {
     if bits == 0 {
         return constant_term(0);
@@ -185,7 +206,7 @@ impl Script {
 
     /// `body` with each operand of a `low(.., k)` in it written by its low `k` bits alone.
     pub(super) fn normalized(&mut self, body: String) -> String {
-        if !["zero_extend", "bvmul", "bvand", "rem "]
+        if !["zero_extend", "bvmul", "bvand", "bvlshr", "rem "]
             .iter()
             .any(|op| body.contains(op))
         {
@@ -229,6 +250,9 @@ impl Script {
             .or_else(|| self.guarded_remainder(items))
         {
             return self.normal(&remainder);
+        }
+        if let Some(quotient) = self.constant_quotient(items) {
+            return quotient;
         }
         // A product by a multiple of 2^s reads its other operand in the low 64 - s bits.
         if let [op, first, second] = items.as_mut_slice()
@@ -358,6 +382,71 @@ impl Script {
             return (division == "bvudiv" && narrow).then_some((division, dividend, divisor));
         }
         self.binary(term)
+    }
+
+    /// `x * k >> n` as the quotient of `x` by a constant `d` it is, for an `x` below `2^w`:
+    /// where `k * d` is `2^n + e` with `e <= 2^(n - w)`, `x * k / 2^n` exceeds `x / d` by
+    /// `x * e / (d * 2^n)`, which is less than `1 / d` and so reaches no next integer.
+    fn constant_quotient(&self, items: &[Term]) -> Option<Term> {
+        let [op, product, shift] = items else {
+            return None;
+        };
+        let shift = constant(shift).filter(|shift| *shift < 64)?;
+        if atom(op)? != "bvlshr" {
+            return None;
+        }
+        let product = self.expanded(product);
+        let (bits, a, b) = if let Some((a, b)) = high_product(&product) {
+            (128, a, b)
+        } else {
+            let (bits, product) = match low(&product) {
+                Some((bits, operand)) => (bits, self.expanded(operand)),
+                None => (64, product),
+            };
+            let (times, a, b) = self.binary(&product)?;
+            if times != "bvmul" {
+                return None;
+            }
+            (bits, a, b)
+        };
+        let (dividend, factor) = match (constant(&a), constant(&b)) {
+            (None, Some(factor)) => (a, u128::from(factor)),
+            (Some(factor), None) => (b, u128::from(factor)),
+            _ => return None,
+        };
+        let shift = if bits == 128 { 64 + shift } else { shift };
+        let width = u64::from(self.width(&dividend));
+        let whole = bits == 128 || factor * ((1 << width) - 1) < 1 << bits;
+        if !whole || factor < 2 || width > shift {
+            return None;
+        }
+        let power = 1_u128 << shift;
+        let divisor = u64::try_from(power.div_ceil(factor)).ok()?;
+        let excess = factor * u128::from(divisor) - power;
+        (divisor > 1 && excess <= 1 << (shift - width)).then(|| {
+            Term::List(vec![
+                Term::Atom("bvudiv".to_owned()),
+                dividend,
+                constant_term(divisor),
+            ])
+        })
+    }
+
+    /// The bits `term` has at most, as its form shows.
+    fn width(&self, term: &Term) -> u32 {
+        let term = self.expanded(term);
+        if let Some((bits, operand)) = low(&term) {
+            return bits.min(self.width(operand));
+        }
+        match self.binary(&term) {
+            Some((op, a, by)) if op == "bvlshr" => match constant(&by) {
+                Some(by) => self
+                    .width(&a)
+                    .saturating_sub(u32::try_from(by).unwrap_or(64)),
+                None => 64,
+            },
+            _ => 64,
+        }
     }
 
     /// `(ite (= b 0) a (rem a b))` as the remainder it is.

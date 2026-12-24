@@ -125,6 +125,42 @@ fn a_sequence_that_leaves_a_value_in_a_preserved_register_runs_in_the_caller() {
 }
 
 #[test]
+fn the_code_go_zeroes_a_block_with_runs_in_the_caller_from_where_it_enters() {
+    // mov x20, x0; bl to the second `stp xzr, xzr, [x20], #16` of three; ret
+    let clear = 0xa881_7e9f;
+    let code: Vec<u8> = [0xaa00_03f4, 0x9400_0003, RET, clear, clear, clear, RET]
+        .iter()
+        .flat_map(|word: &u32| word.to_le_bytes())
+        .collect();
+    for (name, called) in [("runtime.duffzero", 0), ("runtime.other", 1)] {
+        let mut image = Image::from_code(Isa::AArch64, 0x1000, code.clone());
+        image.go = true;
+        for (addr, size, name) in [(0x1000, 12, "main.clear"), (0x100c, 16, name)] {
+            vlk_loader::loader::upsert(
+                &mut image.functions,
+                addr,
+                Some(name.into()),
+                Some(size),
+                vlk_loader::loader::NameSource::Pclntab,
+            );
+        }
+        let program = vlk_program::program::Program::new(image);
+        let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
+        ir.blocks =
+            crate::lift::lift(&program, 0x1000, 12, &FxHashSet::default()).expect("decoded lift");
+        assert_eq!(calls(&ir), called, "{}", ir.render());
+        let stores = ir.blocks.iter().flat_map(|block| &block.stmts);
+        let bytes: u64 = stores
+            .filter_map(|stmt| match &stmt.kind {
+                StmtKind::Store { width, .. } => Some(u64::from(*width)),
+                _ => None,
+            })
+            .sum();
+        assert_eq!(bytes, if called == 0 { 32 } else { 0 }, "{}", ir.render());
+    }
+}
+
+#[test]
 fn a_sequence_that_moves_the_stack_pointer_moves_its_callers() {
     // sub sp, sp, #16; cmp x0, #0; ret
     let ir = calling_a_sequence(None, &[0xd100_43ff, 0xf100_001f, RET]);

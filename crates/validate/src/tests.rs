@@ -116,6 +116,7 @@ fn application_of_blocks(
         entry_pairs: BTreeMap::new(),
         entry_halves: BTreeMap::new(),
         entry_extensions: BTreeMap::new(),
+        typed_parameters: BTreeSet::new(),
         result_extensions: Default::default(),
         constant_reads: BTreeMap::new(),
         loaded: Vec::new(),
@@ -681,6 +682,43 @@ fn a_second_result_is_compared_by_its_place_in_the_return() {
         &returning(2, alone.clone()),
         &returning(9, alone)
     )));
+}
+
+#[test]
+fn what_a_piece_of_its_callers_leaves_in_a_preserved_register_is_compared_by_its_place() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    let leaving = |stmts: Vec<Stmt>, returned: Expr| {
+        let stmts = [stmts, vec![Stmt::ret(returned)]].concat();
+        FunctionIr::single_block(vlk_base::target::Isa::X86_64, stmts)
+    };
+    let set = || vec![assign(3, 64, Expr::reg(6, 64))];
+    let before = leaving(set(), Expr::reg(3, 64));
+    let boundary = |of: &FunctionIr| {
+        let mut places = Vec::new();
+        boundary::result_places(of, &mut places);
+        Boundary {
+            returns: boundary::Returned {
+                left: BTreeMap::from([(3, boundary::Return::Changed)]),
+                ..Default::default()
+            },
+            places,
+            ..Boundary::default()
+        }
+    };
+    let proved = |before: &FunctionIr, after: &FunctionIr| {
+        let application = product::Application {
+            compared: compared(before, &boundary(before)),
+            ..whole_application(before.clone(), after)
+        };
+        product::check(&application, 50_000_000, 1_000_000_000) == product::Verdict::Proved
+    };
+    assert!(proved(&before, &leaving(Vec::new(), Expr::reg(6, 64))));
+    assert!(!proved(&before, &leaving(Vec::new(), Expr::reg(7, 64))));
+    // Where the return does not name it, it is compared itself.
+    let unnamed = leaving(set(), Expr::number(0));
+    assert!(!proved(&unnamed, &leaving(Vec::new(), Expr::number(0))));
 }
 
 #[test]
@@ -1371,9 +1409,9 @@ fn a_pass_that_drops_unread_stores_from_a_kept_frame_is_checked_in_two_halves() 
         let ret = Stmt::ret(value);
         FunctionIr::single_block(vlk_base::target::Isa::X86_64, [stmts, vec![ret]].concat())
     };
-    // Four bytes of a slot of eight are read, so the slots are no registers of the frame.
+    // The high half of a slot is read, so the slots are no registers of the frame.
     let kept = || list_store(sp(-24), Expr::reg(7, 64), 8);
-    let part = || list_load(sp(-24), 4);
+    let part = || list_load(sp(-20), 4);
     let before = |stored: i64| {
         function(
             vec![
@@ -1394,7 +1432,7 @@ fn a_pass_that_drops_unread_stores_from_a_kept_frame_is_checked_in_two_halves() 
         checked(&before(-16), &after),
         (true, product::Verdict::Proved)
     );
-    let (halves, verdict) = checked(&before(-16), &function(vec![kept()], list_load(sp(-20), 4)));
+    let (halves, verdict) = checked(&before(-16), &function(vec![kept()], list_load(sp(-24), 4)));
     assert!(halves && matches!(verdict, product::Verdict::NotProved { .. }));
     // A slot that is read, and one of the caller's.
     let mut read = before(-16);
@@ -1746,4 +1784,137 @@ fn the_check_digest_covers_the_code_the_check_runs() {
             }
         }
     }
+}
+
+#[test]
+fn a_word_is_returned_with_what_its_calls_print_above_it() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    let mut before = returning(Expr::bin(
+        BinOp::And,
+        Expr::reg(6, 64),
+        Expr::number(0xffff_ffff),
+    ));
+    before.ret_type = vlk_types::types::CType::U64;
+    let mut after = before.clone();
+    after.ret_type = vlk_types::types::CType::I32;
+    let whole = boundary::Read {
+        bits: 64,
+        sure: true,
+    };
+    for word in [false, true] {
+        let boundary = Boundary {
+            read: Some(BTreeMap::from([(0, whole)])),
+            word,
+            ..Boundary::default()
+        };
+        let application = product::Application {
+            narrowed: narrowed(&before, &after, returned(&after), &boundary),
+            ..whole_application(before.clone(), &after)
+        };
+        let verdict = product::check(&application, 50_000_000, 1_000_000_000);
+        assert_eq!(verdict == product::Verdict::Proved, word, "{verdict:?}");
+    }
+}
+
+#[test]
+fn a_return_of_the_part_of_a_register_a_function_sets_keeps_what_its_callers_read() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    const SITE: &str = "analysis::typing::apply_partial_return";
+    let low = |register, mask| Expr::unfolded(BinOp::And, Expr::reg(register, 64), mask);
+    let byte = |register| low(register, Expr::number(0xff));
+    let merged = Expr::unfolded(BinOp::Or, low(0, Expr::number(!0xff)), byte(6));
+    let checked = |site, returned: Expr, read: Option<u32>| {
+        let (before, after) = (returning(merged.clone()), returning(returned));
+        let read = read.map(|bits| BTreeMap::from([(0, boundary::Read { bits, sure: true })]));
+        let boundary = Boundary {
+            read,
+            ..Boundary::default()
+        };
+        let application = product::Application {
+            narrowed: narrowed(&before, &after, kept(site, &after), &boundary),
+            ..application_of(site, before, &after)
+        };
+        product::check(&application, 50_000_000, 1_000_000_000) == product::Verdict::Proved
+    };
+    assert!(checked(SITE, byte(6), None));
+    assert!(checked(SITE, byte(6), Some(8)));
+    assert!(!checked(SITE, byte(6), Some(9)));
+    assert!(!checked(SITE, byte(7), None));
+    assert!(!checked(SITE, low(6, Expr::number(0xf)), None));
+    assert!(!checked("test", byte(6), None));
+}
+
+#[test]
+fn a_copy_of_a_narrow_parameter_is_the_parameter_as_its_type_has_it() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    let ty = vlk_types::types::CType::Named("uint8_t".to_owned());
+    let function = |passed: Expr| {
+        let mut ir = returning(passed);
+        ir.params.push(vlk_types::types::Param {
+            index: 6,
+            name: "a".to_owned(),
+            ty: ty.clone(),
+        });
+        ir
+    };
+    let low = |bits| Expr::unfolded(BinOp::And, Expr::reg(6, 64), Expr::number(bits));
+    let verdict = |site, copy: Expr| {
+        let application = application_of(site, function(copy), &function(Expr::reg(6, 64)));
+        product::check(&application, 50_000_000, 1_000_000_000)
+    };
+    let site = "passes::parameters::fold_parameter_copies";
+    assert_eq!(verdict(site, low(0xff)), product::Verdict::Proved);
+    assert_ne!(verdict(site, low(0x7f)), product::Verdict::Proved);
+    assert_ne!(verdict("test", low(0xff)), product::Verdict::Proved);
+}
+
+#[test]
+fn a_factor_set_before_a_loop_is_known_in_it() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    let block = |start, stmts| vlk_ir::ir::Block { start, stmts };
+    let dividend = || Expr::reg(0, 32);
+    let function = |factor: u64, quotient: Vec<Stmt>| {
+        let next = Stmt::brif(
+            vlk_ir::ir::Cond::Hi,
+            Expr::reg(0, 64),
+            Expr::number(9),
+            0x20,
+        );
+        let mut ir = FunctionIr::single_block(vlk_base::target::Isa::X86_64, Vec::new());
+        ir.blocks = vec![
+            block(0x10, vec![assign(9, 64, Expr::number(factor))]),
+            block(0x20, [quotient, vec![next]].concat()),
+            block(0x30, vec![Stmt::ret(Expr::reg(0, 64))]),
+        ];
+        ir
+    };
+    let product = || Expr::unfolded(BinOp::Mul, dividend(), Expr::reg(9, 64));
+    let shifted = || Expr::unfolded(BinOp::Shr, Expr::reg(6, 64), Expr::number(45));
+    let before = |factor| {
+        function(
+            factor,
+            vec![assign(6, 64, product()), assign(0, 64, shifted())],
+        )
+    };
+    let after = |factor| {
+        let divided = Expr::unfolded(BinOp::DivU, dividend(), Expr::number(10_000));
+        function(
+            factor,
+            vec![assign(6, 64, product()), assign(0, 64, divided)],
+        )
+    };
+    let checked = |factor| {
+        let application = whole_application(before(factor), &after(factor));
+        product::check(&application, 50_000_000, 1_000_000_000)
+    };
+    assert_eq!(checked(0xd1b7_1759), product::Verdict::Proved);
+    assert_ne!(checked(0xd1b7_1700), product::Verdict::Proved);
 }

@@ -66,7 +66,7 @@ fn function_data(image: &Image, index: u8, mut visit: impl FnMut(u64, i32, u64))
     if !matches!(image.isa, Isa::X86_64 | Isa::AArch64) {
         return;
     }
-    let Some(module) = super::module(image).filter(|module| module.current) else {
+    let Some(module) = super::module(image) else {
         return;
     };
     let (Some(layout), Some(tables)) = (module.layout, module.tables(image)) else {
@@ -83,10 +83,10 @@ fn function_data(image: &Image, index: u8, mut visit: impl FnMut(u64, i32, u64))
         let Some(function) = tables.data.get(offset..) else {
             continue;
         };
-        let Some(header) = function.get(..44) else {
+        let Some(header) = function.get(..module.function_header()) else {
             continue;
         };
-        if header[43] <= index {
+        if header[header.len() - 1] <= index {
             continue;
         }
         let args = i32::from_le_bytes(header[8..12].try_into().expect("four bytes"));
@@ -94,7 +94,7 @@ fn function_data(image: &Image, index: u8, mut visit: impl FnMut(u64, i32, u64))
         let Some(offset) = u64::from(count)
             .checked_add(u64::from(index))
             .and_then(|count| count.checked_mul(4))
-            .and_then(|offset| offset.checked_add(44))
+            .and_then(|offset| offset.checked_add(header.len() as u64))
         else {
             continue;
         };
@@ -156,6 +156,7 @@ mod tests {
     #[test]
     fn fixture_spills_follow_stack_arguments() {
         for (file, name) in [
+            ("compilers/go_probe.go1.19", "main.sumSlice"),
             ("go_probe", "main.sumSlice"),
             ("go_probe_arm64", "main.sumSlice"),
             ("go_probe_arm64_1_27", "main.sumSlice"),
@@ -177,7 +178,12 @@ mod tests {
 
     #[test]
     fn argument_registers_follow_the_types_of_the_arguments() {
-        for file in ["go_probe", "go_probe_arm64", "go_probe_arm64_1_27"] {
+        for file in [
+            "compilers/go_probe.go1.19",
+            "go_probe",
+            "go_probe_arm64",
+            "go_probe_arm64_1_27",
+        ] {
             let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
                 .join("tests/fixtures")
                 .join(file);
@@ -205,6 +211,9 @@ mod tests {
             let image = crate::loader::load_file(&path).unwrap();
             crate::loader::go::module(&image).unwrap().layout
         };
+        let found = layout("compilers/go_probe.go1.19").expect("Go 1.19 layout");
+        assert_eq!((found.types, found.types_end), (280, 288));
+        assert_eq!((found.function_data, found.links), (304, Some((336, 360))));
         for file in ["go_probe", "go_probe_arm64"] {
             let found = layout(file).expect("Go 1.23 layout");
             assert_eq!((found.types_end, found.function_data), (304, 320), "{file}");
