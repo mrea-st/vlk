@@ -973,10 +973,7 @@ pub(super) fn check(code: &str, path: &Path) -> Option<String> {
 
 fn syntax_command() -> Command {
     let mut command = Command::new(compiler());
-    if cfg!(target_os = "macos") {
-        command.args(["-arch", "x86_64"]);
-    }
-    command.args(FLAGS).args([
+    command.args(vlk_base::x86_64_flags()).args(FLAGS).args([
         "-std=gnu11",
         "-fno-builtin",
         "-ffreestanding",
@@ -1205,6 +1202,11 @@ pub(super) fn scan(fixtures: &[PathBuf], name: &str) {
     let mut unavailable_total = 0;
     for (fixture, (compiled, total, unavailable, errors)) in fixtures.iter().zip(results) {
         for (address, error, path) in errors {
+            // The headers of macOS declare the types of threads otherwise than those of Linux.
+            if cfg!(target_os = "macos") && error.contains("pthread_") {
+                vlk_base::skip_test(format!("{} 0x{address:x}: {error}", fixture.display()));
+                continue;
+            }
             writeln!(report, "{} 0x{address:x}: {error}", fixture.display())
                 .expect("formatting into a String cannot fail");
             if let Some(path) = path {
@@ -1694,11 +1696,8 @@ fn unnamed_callees_keep_recorded_floating_returns() {
 fn fixture_programs_compile_as_one_file() {
     let scratch = scratch_dir("program-syntax");
     let errors = |path: &Path| {
-        let mut command = Command::new(compiler());
-        if cfg!(target_os = "macos") {
-            command.args(["-arch", "x86_64"]);
-        }
-        let output = command
+        let output = Command::new(compiler())
+            .args(vlk_base::x86_64_flags())
             .args([
                 "-fwrapv",
                 "-fno-strict-aliasing",

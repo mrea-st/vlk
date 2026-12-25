@@ -31,12 +31,7 @@ fn compile_with_args(
     ]);
     command.arg(format!("-Wl,-e,{entry}"));
     command.args(extra_args);
-    let result = command
-        .arg(source)
-        .arg("-o")
-        .arg(output)
-        .output()
-        .expect("running clang and ld.lld");
+    let result = common::compiler::run(command.arg(source).arg("-o").arg(output), None);
     assert!(result.status.success(), "{result:?}");
 }
 
@@ -240,7 +235,7 @@ fn packed_pe(directory: &Path, architecture: &str, start: &str) -> PathBuf {
         _ => ("x86", "i686-pc-windows-msvc"),
     };
     let run = |command: &mut Command| {
-        let result = command.output().expect("running the Windows toolchain");
+        let result = common::compiler::run(command, None);
         assert!(result.status.success(), "{command:?}: {result:?}");
     };
     // The functions the start imports; 32-bit names carry the bytes of
@@ -608,7 +603,7 @@ fn carrying_pe(directory: &Path, architecture: &str) -> (PathBuf, PathBuf) {
         _ => ("i686-pc-windows-msvc", "_"),
     };
     let run = |command: &mut Command| {
-        let result = command.output().expect("running the Windows toolchain");
+        let result = common::compiler::run(command, None);
         assert!(result.status.success(), "{command:?}: {result:?}");
     };
     let file = |name: &str| directory.join(format!("{architecture}-{name}"));

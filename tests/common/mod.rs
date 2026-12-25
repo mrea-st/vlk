@@ -274,6 +274,14 @@ fn build(script: &str, args: &[&str]) -> PathBuf {
             .args(args)
             .output()
             .unwrap_or_else(|error| panic!("{}: {error}", script.display()));
+        let text = std::fs::read_to_string(&script).unwrap_or_default();
+        let mut tools = BUILDER_TOOLS.iter().zip(builder_versions());
+        if !output.status.success()
+            && let Some((tool, _)) =
+                tools.find(|(tool, version)| version.is_none() && text.contains(*tool))
+        {
+            vlk_base::end_test(format!("no {tool} on PATH"));
+        }
         assert!(
             output.status.success(),
             "{}: {}",

@@ -3137,7 +3137,8 @@ pub fn run(program: &Path, input: &str) -> String {
 
 /// Linux places libraries and the stack at random addresses, where the
 /// programs then cannot map the pages a run reaches, so they run without that
-/// randomization when the system allows it.
+/// randomization when the system allows it. The allocator of macOS may keep its small
+/// blocks from 0x600000000000 on, where the arguments of a run add up to: it does without them.
 pub fn program_command(program: &Path) -> Command {
     static FIXED_LAYOUT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let fixed = *FIXED_LAYOUT.get_or_init(|| {
@@ -3152,7 +3153,11 @@ pub fn program_command(program: &Path) -> Command {
         command.arg("-R").arg(program);
         command
     } else {
-        Command::new(program)
+        let mut command = Command::new(program);
+        if cfg!(target_os = "macos") {
+            command.env("MallocNanoZone", "0");
+        }
+        command
     }
 }
 

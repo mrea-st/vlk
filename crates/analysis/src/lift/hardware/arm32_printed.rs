@@ -228,25 +228,25 @@ pub(super) fn freestanding(scratch: &Path) {
 }
 
 pub(super) fn build(arguments: &[&str], inputs: &[&Path], output: &Path) {
-    let build = Command::new("clang")
-        .args([
-            "--target=armv7a-linux-gnueabihf",
-            "-mfpu=vfpv3",
-            "-mfloat-abi=hard",
-            "-ffp-contract=off",
-            "-ffreestanding",
-            "-fno-builtin",
-            "-nostdlib",
-            "-static",
-            "-O2",
-            "-fno-strict-aliasing",
-        ])
-        .args(arguments)
-        .args(inputs)
-        .arg("-o")
-        .arg(output)
-        .output()
-        .unwrap();
+    let build = vlk_base::tool_output(
+        Command::new("clang")
+            .args([
+                "--target=armv7a-linux-gnueabihf",
+                "-mfpu=vfpv3",
+                "-mfloat-abi=hard",
+                "-ffp-contract=off",
+                "-ffreestanding",
+                "-fno-builtin",
+                "-nostdlib",
+                "-static",
+                "-O2",
+                "-fno-strict-aliasing",
+            ])
+            .args(arguments)
+            .args(inputs)
+            .arg("-o")
+            .arg(output),
+    );
     assert!(
         build.status.success(),
         "{}",

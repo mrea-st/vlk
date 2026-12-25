@@ -39,12 +39,7 @@ fn link(scratch: &Path, name: &str, objects: &[PathBuf], shared: bool) -> PathBu
     } else {
         command.args(["-e", "main"]);
     }
-    let output = command
-        .args(objects)
-        .arg("-o")
-        .arg(&executable)
-        .output()
-        .expect("fixture linker starts");
+    let output = common::compiler::run(command.args(objects).arg("-o").arg(&executable), None);
     assert!(
         output.status.success(),
         "{}",
@@ -86,14 +81,18 @@ fn library_format_and_distant_integer_parameters_compile() {
     let symbols = vlk::render::callee_names(binary.program());
     let format = program.render(&ir, &[], &symbols, &[]);
     assert!(format.contains("(void *)"), "{format}");
-    common::compiler::object_file(
-        "forwarded-format",
-        &[
-            "--target=x86_64-unknown-linux-gnu",
-            "-std=gnu11",
-            "-Werror=int-conversion",
-            "-Werror=incompatible-pointer-types",
-        ],
+    let path = scratch.join("forwarded-format.c");
+    common::compiler::compile_file(
+        common::compiler::native()
+            .args(vlk_base::x86_64_flags())
+            .args([
+                "-std=gnu11",
+                "-Werror=int-conversion",
+                "-Werror=incompatible-pointer-types",
+                "-fsyntax-only",
+            ])
+            .arg(&path),
+        &path,
         &format,
     );
     let format = format.replace("vprintf(", "format_probe(");

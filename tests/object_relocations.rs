@@ -496,7 +496,9 @@ fn common_symbols_have_memory_of_their_own() {
             // Not through pointers that only the linker fills.
             flags.push("-static");
         }
-        let mut binary = common::compiler::object("commons", &flags, SOURCE).expect("an object");
+        let Some(mut binary) = common::compiler::object("commons", &flags, SOURCE) else {
+            continue;
+        };
         let prefix = if underscored(target) { "_" } else { "" };
         let image = binary.image();
         let word = u64::from(vlk_arch::arch::pointer_bytes(image.isa));

@@ -404,8 +404,9 @@ fn source_results(
         format!("{HEADER}{text}\nint main(void) {{\n{calls}    return 0;\n}}\n"),
     )
     .expect("the program is written");
-    let printed = common::compiler::compile_and_run_with(&program, &[])
-        .unwrap_or_else(|error| panic!("{}: {error}", program.display()));
+    let printed =
+        common::compiler::compile_and_run_with(&program, common::compiler::pointer_list_flags())
+            .unwrap_or_else(|error| panic!("{}: {error}", program.display()));
     let mut results: BTreeMap<&str, Vec<u64>> = functions()
         .map(|function| (function.name, Vec::new()))
         .collect();
@@ -829,7 +830,9 @@ fn every_target_computes_what_the_source_says() {
             ),
         )
         .expect("the program is written");
-        if let Err(error) = common::compiler::compile_and_run(&path) {
+        if let Err(error) =
+            common::compiler::compile_and_run_with(&path, common::compiler::pointer_list_flags())
+        {
             failures.push(format!(
                 "{}: the printed C fails: {error}\n{}",
                 fixture.display(),
@@ -1331,13 +1334,16 @@ fn every_target_calls_as_the_source_does() {
         let known = KNOWN.iter().find(|(function, builds, _)| {
             *function == first && builds.iter().any(|build| Path::new(build) == fixture)
         });
-        let failure = match (common::compiler::compile_and_run(&path), known) {
+        let failure = match (
+            common::compiler::compile_and_run_with(&path, common::compiler::pointer_list_flags()),
+            known,
+        ) {
             (Err(error), None) => Some(format!(
                 "{}: {error}\n{}",
                 fixture.display(),
                 path.display()
             )),
-            (Ok(()), Some((.., reason))) => Some(format!(
+            (Ok(_), Some((.., reason))) => Some(format!(
                 "{} {first} is right now; take it out of KNOWN: {reason}",
                 fixture.display()
             )),

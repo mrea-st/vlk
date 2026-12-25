@@ -81,13 +81,11 @@ pub(super) fn compile_run(code: &str, name: &str) {
         let binary = dir.join(format!("{name}{level}"));
         let mut command = Command::new("clang");
         if name == "wide" {
-            command.arg("-mcx16");
-            if cfg!(all(target_arch = "aarch64", target_os = "macos")) {
-                command.args(["-arch", "x86_64"]);
-            }
+            command.args(vlk_base::x86_64_flags()).arg("-mcx16");
         }
         let compiled = command
-            .args(["-std=c11", level, "-Werror", "-Wno-unused-variable"])
+            .args(["-std=c11", level, "-fno-strict-aliasing"])
+            .args(["-Werror", "-Wno-unused-variable"])
             .arg(&source)
             .arg("-o")
             .arg(&binary)

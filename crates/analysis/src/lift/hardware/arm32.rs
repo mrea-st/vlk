@@ -11,20 +11,20 @@ fn compile(assembly: &Path, executable: &Path, entry: &str) {
 }
 
 pub(super) fn compile_with(assembly: &Path, executable: &Path, entry: &str, options: &[&str]) {
-    let build = Command::new("clang")
-        .args([
-            "--target=armv7a-linux-gnueabihf",
-            "-fuse-ld=lld",
-            "-nostdlib",
-            "-static",
-        ])
-        .arg(format!("-Wl,-e,{entry}"))
-        .args(options)
-        .arg(assembly)
-        .arg("-o")
-        .arg(executable)
-        .output()
-        .unwrap();
+    let build = vlk_base::tool_output(
+        Command::new("clang")
+            .args([
+                "--target=armv7a-linux-gnueabihf",
+                "-fuse-ld=lld",
+                "-nostdlib",
+                "-static",
+            ])
+            .arg(format!("-Wl,-e,{entry}"))
+            .args(options)
+            .arg(assembly)
+            .arg("-o")
+            .arg(executable),
+    );
     assert!(
         build.status.success(),
         "{}",
@@ -377,23 +377,23 @@ int check(void) {{
         )
         .unwrap();
         let executable = scratch.join(format!("{mode}-check"));
-        let build = Command::new("clang")
-            .args([
-                "--target=armv7a-linux-gnueabihf",
-                "-fuse-ld=lld",
-                "-ffreestanding",
-                "-fno-builtin",
-                "-nostdlib",
-                "-static",
-                "-Wl,-e,_start",
-            ])
-            .arg(&source)
-            .arg(&fixture)
-            .arg(&start)
-            .arg("-o")
-            .arg(&executable)
-            .output()
-            .unwrap();
+        let build = vlk_base::tool_output(
+            Command::new("clang")
+                .args([
+                    "--target=armv7a-linux-gnueabihf",
+                    "-fuse-ld=lld",
+                    "-ffreestanding",
+                    "-fno-builtin",
+                    "-nostdlib",
+                    "-static",
+                    "-Wl,-e,_start",
+                ])
+                .arg(&source)
+                .arg(&fixture)
+                .arg(&start)
+                .arg("-o")
+                .arg(&executable),
+        );
         assert!(
             build.status.success(),
             "{}\n{code}",

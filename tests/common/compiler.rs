@@ -8,7 +8,7 @@ pub fn run(command: &mut Command, source: Option<&str>) -> Output {
     use std::io::Write as _;
 
     let Some(source) = source else {
-        return command.output().expect("C compiler");
+        return vlk_base::tool_output(command);
     };
     let mut compiler = command
         .stdin(Stdio::piped())
@@ -108,16 +108,21 @@ pub fn assembled_file(name: &str, target: &str, assembly: &str) -> Built {
     let directory = super::scratch(name);
     let input = directory.join("source.s");
     let object = directory.join("source.o");
-    compile_file(
-        Command::new(cross().0)
-            .arg(format!("--target={target}"))
-            .arg("-c")
-            .arg(&input)
-            .arg("-o")
-            .arg(&object),
-        &input,
-        assembly,
-    );
+    fs::write(&input, assembly).expect("writing the assembly");
+    let (compiler, has_every_target) = cross();
+    let assembled = Command::new(compiler)
+        .arg(format!("--target={target}"))
+        .arg("-c")
+        .arg(&input)
+        .arg("-o")
+        .arg(&object)
+        .output()
+        .expect("the compiler runs");
+    if !assembled.status.success() {
+        let reason = format!("{target}: {}", String::from_utf8_lossy(&assembled.stderr));
+        assert!(!has_every_target, "{reason}\n{assembly}");
+        vlk_base::end_test(reason);
+    }
     Built {
         path: object,
         _directory: directory,
@@ -128,13 +133,14 @@ pub fn assembled_file(name: &str, target: &str, assembly: &str) -> Built {
 pub fn link(name: &str, flags: &[&str], objects: &[&Path]) -> Built {
     let directory = super::scratch(name);
     let image = directory.join("image");
-    let linked = Command::new("ld.lld")
-        .args(flags)
-        .args(objects)
-        .arg("-o")
-        .arg(&image)
-        .output()
-        .expect("the linker runs");
+    let linked = run(
+        Command::new("ld.lld")
+            .args(flags)
+            .args(objects)
+            .arg("-o")
+            .arg(&image),
+        None,
+    );
     assert!(
         linked.status.success(),
         "{name} {flags:?}: {}",
@@ -149,6 +155,17 @@ pub fn link(name: &str, flags: &[&str], objects: &[&Path]) -> Built {
 /// The compiler of this host's own code.
 pub fn native() -> Command {
     Command::new(std::env::var_os("VLK_TEST_CC").unwrap_or("clang".into()))
+}
+
+/// Flags for printed C that takes a `va_list` for an address or a `wchar_t` for a signed
+/// integer, as the target of the binary has them: Linux on arm64 has neither, and runs such C
+/// as a program of x86-64.
+pub fn pointer_list_flags() -> &'static [&'static str] {
+    if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        vlk_base::x86_64_flags()
+    } else {
+        &[]
+    }
 }
 
 /// What printed C is compiled with: its arithmetic wraps and its pointers
@@ -227,7 +244,11 @@ pub fn compiles(name: &str, code: &str) {
     let directory = super::scratch(name);
     let source = directory.join("program.c");
     compile_file(
-        native().args(FLAGS).arg("-fsyntax-only").arg(&source),
+        native()
+            .args(pointer_list_flags())
+            .args(FLAGS)
+            .arg("-fsyntax-only")
+            .arg(&source),
         &source,
         code,
     );

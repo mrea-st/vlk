@@ -9,7 +9,7 @@ use std::process::Command;
 use vlk::service::Binary;
 
 fn run(command: &mut Command) {
-    let output = command.output().expect("running a fixture command");
+    let output = common::compiler::run(command, None);
     assert!(output.status.success(), "{command:?}: {output:?}");
 }
 

@@ -396,3 +396,48 @@ fn optimized_code_of_gcc_does_what_its_source_does() {
     }
     assert!(unexpected.is_empty(), "{unexpected}");
 }
+
+/// The startup code of the C library takes the address of `main` and calls nothing itself,
+/// which does not show that nobody reads what `main` returns.
+#[test]
+fn main_returns_the_result_of_its_last_call_in_a_linked_program() {
+    let scratch = common::scratch("linked-main");
+    let source = scratch.join("main.c");
+    std::fs::write(
+        &source,
+        "__attribute__((noipa)) unsigned next(unsigned x) { return x + 1; }\n\
+         __attribute__((noipa)) unsigned forward(unsigned x) { return next(x); }\n\
+         int main(void) { return forward(1); }\n",
+    )
+    .expect("the source is written");
+    let mut targets = vec![
+        ("aarch64-linux-gnu-gcc", &[][..]),
+        ("arm-linux-gnueabihf-gcc", &[]),
+        ("x86_64-linux-gnu-gcc", &[]),
+    ];
+    // Only the compiler of an x86-64 host has the libraries of both widths.
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        targets.push(("x86_64-linux-gnu-gcc", &["-m32"]));
+    }
+    for (compiler, flags) in targets {
+        if !common::tool_available(compiler, "a program linked with the C library") {
+            continue;
+        }
+        let program = scratch.join("program");
+        let linked = Command::new(compiler)
+            .args(["-O2", "-fPIE", "-pie"])
+            .args(flags)
+            .arg(&source)
+            .arg("-o")
+            .arg(&program)
+            .output()
+            .expect("the compiler runs");
+        assert!(linked.status.success(), "{compiler} {flags:?}: {linked:?}");
+        let mut binary = Binary::open(&program).expect("the program");
+        let code = common::printed(&mut binary, "main");
+        assert!(
+            code.contains("return forward(1);"),
+            "{compiler} {flags:?}: {code}"
+        );
+    }
+}

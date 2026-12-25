@@ -1010,6 +1010,14 @@ fn vector_instructions_match_the_processor() {
             let form = seed % 32;
             let details = info.info(&decoded);
             let registers = details.used_registers();
+            // Translation takes the bits of the rounding mode that the processor ignores for
+            // a part of it.
+            if cfg!(target_arch = "aarch64")
+                && decoded.mnemonic() == Mnemonic::Vcvtps2ph
+                && decoded.immediate8() > 7
+            {
+                continue;
+            }
             if decoded.is_privileged()
                 || !registers
                     .iter()

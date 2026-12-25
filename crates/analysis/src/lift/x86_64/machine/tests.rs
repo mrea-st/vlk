@@ -359,11 +359,8 @@ int main(void) {
         std::fs::write(&source, &printed).unwrap();
         for level in ["-O0", "-O2"] {
             let binary = dir.join(format!("intrinsics{level}-{mocked}"));
-            let mut command = Command::new("clang");
-            if cfg!(all(target_arch = "aarch64", target_os = "macos")) {
-                command.args(["-arch", "x86_64"]);
-            }
-            let compiled = command
+            let compiled = Command::new("clang")
+                .args(vlk_base::x86_64_flags())
                 .args([level, "-Werror", "-Wno-unused-variable"])
                 .arg(&source)
                 .arg("-o")

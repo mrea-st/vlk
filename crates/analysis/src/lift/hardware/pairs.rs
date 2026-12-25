@@ -75,15 +75,15 @@ impl Target {
     }
 
     fn compile(&self, assembly: &Path, executable: &Path) {
-        let output = Command::new("clang")
-            .arg(self.triple)
-            .args(self.flags)
-            .args(["-fuse-ld=lld", "-nostdlib", "-static", "-Wl,-e,_start"])
-            .arg(assembly)
-            .arg("-o")
-            .arg(executable)
-            .output()
-            .unwrap();
+        let output = vlk_base::tool_output(
+            Command::new("clang")
+                .arg(self.triple)
+                .args(self.flags)
+                .args(["-fuse-ld=lld", "-nostdlib", "-static", "-Wl,-e,_start"])
+                .arg(assembly)
+                .arg("-o")
+                .arg(executable),
+        );
         assert!(
             output.status.success(),
             "{}",

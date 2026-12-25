@@ -319,8 +319,9 @@ jobs:
           path: fuzz/artifacts
           if-no-files-found: ignore
 
-  # On the host itself, with the tools its package manager has; a check
-  # whose tool is missing skips.
+  # On the host itself. Linux gets the versions of the reference image as far
+  # as they exist for AArch64, macOS what its package manager has. A check whose
+  # tool is missing skips: VLK_REQUIRE_TOOLS is set only in the reference image.
   host:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ${{ inputs.host == 'macos' && 'macos-15' || 'ubuntu-24.04-arm' }}
@@ -340,11 +341,35 @@ jobs:
           key: ${{ inputs.host }}
           save-if: ${{ matrix.partition == 1 }}
       - if: inputs.host == 'macos'
-        run: brew install z3
-      - if: inputs.host == 'linux-arm'
         run: |
+          brew install z3 llvm lld
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
+      - if: inputs.host == 'linux-arm'
+        env:
+          LLVM_MAJOR: 23
+          UV_VERSION: 0.14.0
+          UV_SHA256: 8c02faed8eca1fba99194a9ee56c4795ff78d894bb28559cc2898257d7a88fef
+          Z3_VERSION: 5.4.1
+          Z3_SHA256: 9e8f781f15a423ede5bd491b665966dbb607d9f9c4f9f9b502116f271d1b050f
+        run: |
+          curl --retry 5 -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm.gpg
+          echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/noble/ llvm-toolchain-noble-$LLVM_MAJOR main" | sudo tee /etc/apt/sources.list.d/llvm.list
           sudo apt-get update
-          sudo apt-get install -y z3 clang
+          sudo apt-get install -y --no-install-recommends \
+            "clang-$LLVM_MAJOR" "lld-$LLVM_MAJOR" "llvm-$LLVM_MAJOR" "libclang-rt-$LLVM_MAJOR-dev" \
+            qemu-user qemu-user-binfmt zlib1g-dev mingw-w64 \
+            gcc-x86-64-linux-gnu libc6-dev-amd64-cross gcc-arm-linux-gnueabihf libc6-dev-armhf-cross
+          # Runs the test programs of x86-64 under the emulator.
+          sudo systemctl restart systemd-binfmt
+          curl --retry 5 -fsSLo "$RUNNER_TEMP/uv.tar.gz" "https://github.com/astral-sh/uv/releases/download/$UV_VERSION/uv-aarch64-unknown-linux-gnu.tar.gz"
+          echo "$UV_SHA256  $RUNNER_TEMP/uv.tar.gz" | sha256sum -c -
+          sudo tar -xzf "$RUNNER_TEMP/uv.tar.gz" --strip-components=1 -C /usr/local/bin uv-aarch64-unknown-linux-gnu/uv
+          curl --retry 5 -fsSLo "$RUNNER_TEMP/z3.zip" "https://github.com/Z3Prover/z3/releases/download/z3-$Z3_VERSION/z3-$Z3_VERSION-arm64-glibc-2.38.zip"
+          echo "$Z3_SHA256  $RUNNER_TEMP/z3.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/z3.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/z3-$Z3_VERSION-arm64-glibc-2.38/bin" >> "$GITHUB_PATH"
+          echo "/usr/lib/llvm-$LLVM_MAJOR/bin" >> "$GITHUB_PATH"
       - run: |
           archive="cargo-nextest-$NEXTEST_VERSION-$NEXTEST_TARGET.tar.gz"
           curl -fsSLo "$RUNNER_TEMP/nextest.tar.gz" "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$NEXTEST_VERSION/$archive"

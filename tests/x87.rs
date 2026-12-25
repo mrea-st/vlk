@@ -550,16 +550,11 @@ static double call_clamped(double x, double y, double z) { return clamped(x, y, 
         );
         let path = dir.join(format!("run-{level}.c"));
         std::fs::write(&path, program).expect("the program must be writable");
-        if cfg!(all(target_arch = "aarch64", not(target_os = "macos"))) {
-            continue;
-        }
         for run_level in ["-O0", "-O2"] {
             let executable = path.with_extension("run");
-            let mut command = std::process::Command::new("cc");
-            if cfg!(target_os = "macos") {
-                command.args(["-arch", "x86_64"]);
-            }
-            let compiled = command
+            let native = cfg!(target_arch = "x86_64");
+            let compiled = std::process::Command::new(if native { "cc" } else { "clang" })
+                .args(vlk_base::x86_64_flags())
                 .args(["-fwrapv", "-fno-strict-aliasing", run_level])
                 .arg(&path)
                 .arg("-lm")

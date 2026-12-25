@@ -258,10 +258,6 @@ fn raw_system_calls_read_write_and_end_the_program() {
 }
 
 #[test]
-#[cfg_attr(
-    not(any(target_arch = "x86_64", target_os = "macos")),
-    ignore = "requires native or translated x86-64 execution"
-)]
 fn printed_string_instructions_match_assembly_memory_flags_and_counts() {
     use std::fmt::Write as _;
     let mut binary = Binary::open(&fixtures().join("strings.elf")).expect("string fixture opens");
@@ -312,11 +308,8 @@ fn printed_string_instructions_match_assembly_memory_flags_and_counts() {
     let path = fixtures().join("strings-rendered.c");
     std::fs::write(&path, source).expect("comparison source writes");
     let program = fixtures().join("strings-rendered");
-    let mut compiler = Command::new("clang");
-    if cfg!(target_os = "macos") {
-        compiler.args(["-arch", "x86_64"]);
-    }
-    let output = compiler
+    let output = Command::new("clang")
+        .args(vlk_base::x86_64_flags())
         .args(["-std=c17", "-O1", "-Werror=implicit-function-declaration"])
         .arg(&path)
         .arg(fixtures().join("strings.S"))

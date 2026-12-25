@@ -19,13 +19,14 @@ fn elf_segments_include_zero_filled_pages() {
             "unsigned char initialized[4] = {1, 2, 3, 4};\nunsigned char zeroed[4100];\nint segment_read(volatile unsigned char *p) { return *p; }\nint segment_write(volatile unsigned char *p) { *p = 37; return *p; }\n",
         );
         let path = directory.join("memory.elf");
-        let output = Command::new("ld.lld")
-            .args(["-e", "segment_write"])
-            .arg(&object)
-            .arg("-o")
-            .arg(&path)
-            .output()
-            .unwrap();
+        let output = common::compiler::run(
+            Command::new("ld.lld")
+                .args(["-e", "segment_write"])
+                .arg(&object)
+                .arg("-o")
+                .arg(&path),
+            None,
+        );
         assert!(output.status.success(), "{output:?}");
         let bytes = fs::read(&path).unwrap();
         let file = object::File::parse(bytes.as_slice()).unwrap();

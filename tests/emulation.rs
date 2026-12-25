@@ -196,6 +196,8 @@ fn check_imported_hooks(architecture: &str) {
     assert_eq!(region.bytes, vec![1, 1, 2, 1]);
 }
 
+const NATIVE_X86: bool = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+
 fn check_architecture(architecture: &str) {
     check_imported_hooks(architecture);
     let path = fixture(architecture);
@@ -269,8 +271,8 @@ fn check_architecture(architecture: &str) {
     let runner = match architecture {
         "aarch64" => Some("qemu-aarch64"),
         "arm32" | "thumb32" => Some("qemu-arm"),
-        "x86_64" if !cfg!(target_os = "linux") => Some("qemu-x86_64"),
-        "i386" if !cfg!(target_os = "linux") => Some("qemu-i386"),
+        "x86_64" if !NATIVE_X86 => Some("qemu-x86_64"),
+        "i386" if !NATIVE_X86 => Some("qemu-i386"),
         _ => None,
     };
     let output = match runner {
@@ -484,9 +486,7 @@ int main(void) {
     fs::write(scratch.join("hooks.c"), source).expect("valid compiled fixture state");
     let path = scratch.join("hooks.elf");
     let mut compiler = Command::new("clang");
-    if cfg!(target_os = "macos") {
-        compiler.args(["-arch", "x86_64"]);
-    }
+    compiler.args(vlk_base::x86_64_flags());
     let output = common::compiler::run(
         compiler
             .args([

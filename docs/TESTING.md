@@ -122,6 +122,10 @@ Checks that need a tool that is not installed (an SMT solver, a cross compiler, 
 print a skip line and pass. Set `VLK_REQUIRE_TOOLS=1` to make them fail instead, as CI does. The
 SMT checks are described in [SMT_RULES.md](SMT_RULES.md).
 
+Some printed C runs only as a program of x86-64. A Mac translates such programs. Linux on another
+architecture needs the C library of x86-64 (`libc6-dev-amd64-cross`) and an emulator the kernel
+starts by itself (`qemu-user-binfmt`), and skips these checks without them.
+
 The [CI workflow](../.github/workflows/ci.yml) runs the tests on Linux x86-64 for every push. It
 runs them on macOS or on Linux AArch64 only when started by hand (`gh workflow run ci.yml -f
 host=macos`), for a change to host-specific code or before a release.

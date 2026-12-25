@@ -1348,6 +1348,13 @@ fn case(
             .to_owned()
             .into());
     }
+    if cfg!(all(target_os = "linux", target_arch = "aarch64")) && code.contains("_t)varargs") {
+        return Err(
+            "takes the address of a list, which is a structure on this host"
+                .to_owned()
+                .into(),
+        );
+    }
     let used: BTreeMap<String, u64> = names
         .iter()
         .filter_map(|name| {

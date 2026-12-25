@@ -293,12 +293,13 @@ fn arm64e_hardware_validates_authenticated_returns_calls_and_loads() {
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
-    assert!(
-        std::process::Command::new(executable)
-            .status()
-            .unwrap()
-            .success()
-    );
+    let status = std::process::Command::new(executable).status().unwrap();
+    // The system of a virtual machine ends such a program before it starts.
+    if std::os::unix::process::ExitStatusExt::signal(&status) == Some(9) {
+        vlk_base::skip_test("this system runs no arm64e programs");
+        return;
+    }
+    assert!(status.success(), "{status}");
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]

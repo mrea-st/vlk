@@ -308,7 +308,8 @@ fn functions(target: &str, name: &str, options: &[&str], text: &str) -> vlk::ser
     let target = format!("--target={target}");
     let mut flags = vec![target.as_str(), "-O2", "-fno-pic", "-ffreestanding"];
     flags.extend(options);
-    common::compiler::object(name, &flags, text).expect("a compiler for every target")
+    common::compiler::object(name, &flags, text)
+        .unwrap_or_else(|| vlk_base::end_test(format!("no compiler for {target}")))
 }
 
 fn printed(binary: &mut vlk::service::Binary, name: &str) -> String {

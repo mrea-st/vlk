@@ -41,10 +41,14 @@ fn header_prototypes_print_arguments_results_and_record_fields() {
         assert!(wide.contains("const int *"), "{wide}");
         assert!(wide.contains("return wcslen("), "{wide}");
         assert!(wide.contains("size_t library_wide_length("), "{wide}");
-        syntax::run_printed(
-            &format!("size_t wcslen(const int *);\n{wide}"),
-            "size_t wcslen(const int *text) { return UINT64_C(0x100000000) + (unsigned int)text[0]; }",
-            "int text[] = {37, 0}; return library_wide_length(text) != UINT64_C(0x100000025);",
+        common::compiler::run_c_with(
+            "wide-length",
+            common::compiler::pointer_list_flags(),
+            &format!(
+                "{HEADER}size_t wcslen(const int *);\n{wide}\n\
+                 size_t wcslen(const int *text) {{ return UINT64_C(0x100000000) + (unsigned int)text[0]; }}\n\
+                 int main(void) {{ int text[] = {{37, 0}}; return library_wide_length(text) != UINT64_C(0x100000025); }}"
+            ),
         );
     }
 }

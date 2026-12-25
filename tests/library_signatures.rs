@@ -540,11 +540,12 @@ fn scratch_register_match_names_printed_c_and_preserves_reference_results() {
             target.clone(),
         ],
     ] {
-        let output = Command::new("clang")
-            .args(["--target=x86_64-unknown-linux-gnu"])
-            .args(arguments)
-            .output()
-            .unwrap();
+        let output = common::compiler::run(
+            Command::new("clang")
+                .args(["--target=x86_64-unknown-linux-gnu"])
+                .args(arguments),
+            None,
+        );
         assert!(
             output.status.success(),
             "{}",
