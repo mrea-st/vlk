@@ -67,12 +67,13 @@ use stack_results::take_stack_results;
 pub(crate) use stack_results::{stack_result_places, stored_stack_results};
 
 use rustc_hash::FxHashSet;
+use std::ops::{Bound, RangeBounds};
 use std::sync::Arc;
 
 use crate::analysis::x87_result::EXTENDED_BYTES;
 use vlk_base::error::LiftError;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{Block, Call, Expr, Stmt, StmtKind};
+use vlk_ir::ir::{Block, Call, Expr, Stmt, StmtKind, visit};
 use vlk_loader::loader::Image;
 use vlk_program::program::{Program, Returned, Summary};
 
@@ -351,68 +352,13 @@ fn lift_bytes(
         extra_targets,
         mode,
     };
-    let mut blocks = match image.isa {
-        Isa::Arm32 if !arm32::lifts(image, addr, bytes) => Err(LiftError::UnsupportedIsa),
-        Isa::Arm32 => lift_continuing(
-            request,
-            || arm32::Lifter::new(program),
-            addr,
-            bytes,
-            &|bytes, at| arm32::decode_known(image, bytes, at),
-        ),
-        Isa::AArch64 => lift_continuing(
-            request,
-            || aarch64::Lifter::new(program, addr),
-            addr,
-            bytes,
-            &aarch64::decode,
-        ),
-        Isa::I386 | Isa::X86_64 => lift_continuing(
-            request,
-            || x86_64::Lifter::new(program, addr),
-            addr,
-            bytes,
-            if image.isa == Isa::I386 {
-                &x86_64::decode32
-            } else {
-                &x86_64::decode
-            },
-        ),
-        Isa::RiscV32 | Isa::RiscV64 => lift_continuing(
-            request,
-            || riscv64::Lifter::new(program),
-            addr,
-            bytes,
-            &|bytes, at| riscv64::decode_known(bytes, at, riscv64::decode::Xlen::of(image.isa)),
-        ),
-        Isa::Mips32 | Isa::Mips64 => lift_continuing(
-            request,
-            || mips32::Lifter::new(program, addr),
-            addr,
-            bytes,
-            &|bytes, at| mips32::decode_ordered(bytes, at, mips32::decode::Variant::of(image)),
-        ),
-        Isa::PowerPc | Isa::PowerPc64 => lift_continuing(
-            request,
-            || powerpc::Lifter::new(program, addr),
-            addr,
-            bytes,
-            &|bytes, at| powerpc::decode_words(bytes, at, powerpc::Variant::of(image)),
-        ),
-        Isa::Wasm32 => {
-            let Some(module) = image.wasm.as_deref() else {
-                return Err(LiftError::UnsupportedIsa);
-            };
-            lift_continuing(
-                request,
-                || wasm::Lifter::new(program, module, addr),
-                addr,
-                bytes,
-                &|bytes, at| wasm::decode::decode(module, bytes, at),
-            )
-        }
-        Isa::Unsupported => Err(LiftError::UnsupportedIsa),
-    }?;
+    let lift = Lift {
+        request,
+        addr,
+        bytes,
+    };
+    let mut blocks =
+        with_lifter(program, addr, bytes, &lift).ok_or(LiftError::UnsupportedIsa)??;
     if image.go
         && mode == execution::Mode::Analysis
         && matches!(image.isa, Isa::AArch64 | Isa::I386 | Isa::X86_64)
@@ -420,6 +366,158 @@ fn lift_bytes(
         take_stack_results(&mut blocks, program, summaries, addr);
     }
     Ok(blocks)
+}
+
+/// What is done with the lifter and the decoder of an instruction set.
+trait WithLifter {
+    type Found;
+    fn run<M: Machine>(
+        &self,
+        machine: impl Fn() -> M,
+        decode: build::Decoder<'_, M::Instruction>,
+    ) -> Self::Found;
+}
+
+/// Runs `task` for the code `bytes` at `addr`; none where it cannot be lifted.
+fn with_lifter<T: WithLifter>(
+    program: &Program,
+    addr: u64,
+    bytes: &[u8],
+    task: &T,
+) -> Option<T::Found> {
+    let image = program.image();
+    Some(match image.isa {
+        Isa::Arm32 if !arm32::lifts(image, addr, bytes) => return None,
+        Isa::Arm32 => task.run(|| arm32::Lifter::new(program), &|bytes, at| {
+            arm32::decode_known(image, bytes, at)
+        }),
+        Isa::AArch64 => task.run(|| aarch64::Lifter::new(program, addr), &aarch64::decode),
+        Isa::I386 | Isa::X86_64 => task.run(
+            || x86_64::Lifter::new(program, addr),
+            if image.isa == Isa::I386 {
+                &x86_64::decode32
+            } else {
+                &x86_64::decode
+            },
+        ),
+        Isa::RiscV32 | Isa::RiscV64 => task.run(|| riscv64::Lifter::new(program), &|bytes, at| {
+            riscv64::decode_known(bytes, at, riscv64::decode::Xlen::of(image.isa))
+        }),
+        Isa::Mips32 | Isa::Mips64 => task
+            .run(|| mips32::Lifter::new(program, addr), &|bytes, at| {
+                mips32::decode_ordered(bytes, at, mips32::decode::Variant::of(image))
+            }),
+        Isa::PowerPc | Isa::PowerPc64 => task
+            .run(|| powerpc::Lifter::new(program, addr), &|bytes, at| {
+                powerpc::decode_words(bytes, at, powerpc::Variant::of(image))
+            }),
+        Isa::Wasm32 => {
+            let module = image.wasm.as_deref()?;
+            task.run(|| wasm::Lifter::new(program, module, addr), &|bytes, at| {
+                wasm::decode::decode(module, bytes, at)
+            })
+        }
+        Isa::Unsupported => return None,
+    })
+}
+
+struct Lift<'a> {
+    request: Request<'a>,
+    addr: u64,
+    bytes: &'a [u8],
+}
+
+impl WithLifter for Lift<'_> {
+    type Found = Result<Vec<Block>, LiftError>;
+
+    fn run<M: Machine>(
+        &self,
+        machine: impl Fn() -> M,
+        decode: build::Decoder<'_, M::Instruction>,
+    ) -> Self::Found {
+        lift_continuing(self.request, machine, self.addr, self.bytes, decode)
+    }
+}
+
+/// Whether instructions read a register, as they are encoded: the lifted code no longer shows
+/// it where what the register held was known, or where nothing uses what they compute.
+struct Reads<'a> {
+    register: u16,
+    start: u64,
+    /// Where the instructions that count are.
+    addresses: (Bound<u64>, Bound<u64>),
+    except: &'a [u64],
+    bytes: &'a [u8],
+}
+
+impl WithLifter for Reads<'_> {
+    type Found = bool;
+
+    fn run<M: Machine>(
+        &self,
+        machine: impl Fn() -> M,
+        decode: build::Decoder<'_, M::Instruction>,
+    ) -> bool {
+        let mut machine = machine();
+        let (mut decoded, _) = decode(self.bytes, self.start);
+        decoded.retain(|decoded| {
+            let origin = machine.origin(&decoded.instruction, decoded.pc);
+            self.addresses.contains(&origin) && !self.except.contains(&origin)
+        });
+        machine.prepare(&decoded, &FxHashSet::default(), &|_| true);
+        decoded.iter().any(|decoded| {
+            machine.step(&decoded.instruction, decoded.pc);
+            let blocks = machine.take_extra_blocks();
+            let out = machine.out();
+            let stmts = std::mem::take(&mut out.stmts);
+            let compared = out
+                .flags
+                .pending
+                .iter_mut()
+                .flat_map(flags::Flags::operands_mut)
+                .any(|(value, _)| visit::reads_register(value, self.register));
+            compared
+                || blocks
+                    .iter()
+                    .flat_map(|(block, _)| &block.stmts)
+                    .chain(&stmts)
+                    .any(|stmt| visit::statement_reads_register(stmt, self.register))
+        })
+    }
+}
+
+/// Whether an instruction at one of the addresses from `start` to `end`, or one in its delay
+/// slot, reads `register`. That at `start` counts with `first`, and none does that is in
+/// `except`.
+pub(crate) fn instructions_read(
+    program: &Program,
+    (start, end): (u64, u64),
+    first: bool,
+    except: &[u64],
+    register: u16,
+) -> bool {
+    let size = end.saturating_sub(start);
+    // No instruction is longer than 15 bytes.
+    let bytes = (1..=15)
+        .rev()
+        .find_map(|last| program.image().read_vaddr(start, size.saturating_add(last)));
+    bytes.is_none_or(|bytes| {
+        let reads = Reads {
+            register,
+            start,
+            addresses: (
+                if first {
+                    Bound::Included(start)
+                } else {
+                    Bound::Excluded(start)
+                },
+                Bound::Included(end),
+            ),
+            except,
+            bytes,
+        };
+        with_lifter(program, start, bytes, &reads).unwrap_or(true)
+    })
 }
 
 /// The instruction word `bytes` hold, in the given byte order.

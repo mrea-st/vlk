@@ -24,9 +24,14 @@ use vlk_types::types::{CType, Convention};
 /// unless it loads both or the register gets the high word of a product: for the low one alone
 /// there is a multiplication that leaves no other. Nor does one whose flags are used. A constant
 /// counts with `constants`, unless others may be made of it.
-pub(crate) fn leaves_unread(isa: Isa, blocks: &[Block], register: u16, constants: bool) -> bool {
-    leaves(isa, blocks, register, false, &|_| true)
-        || constants && leaves(isa, blocks, register, true, &|_| true)
+pub(crate) fn leaves_unread(
+    program: &Program,
+    blocks: &[Block],
+    register: u16,
+    constants: bool,
+) -> bool {
+    leaves(program, blocks, register, false, &|_| true)
+        || constants && leaves(program, blocks, register, true, &|_| true)
 }
 
 /// As [`leaves_unread`], of constants or of other values that are `counted`. With registers of 32
@@ -34,12 +39,13 @@ pub(crate) fn leaves_unread(isa: Isa, blocks: &[Block], register: u16, constants
 /// code that returns one word sets it there at once, unless other paths leave the word in this
 /// register too.
 fn leaves(
-    isa: Isa,
+    program: &Program,
     blocks: &[Block],
     register: u16,
     constants: bool,
     counted: &dyn Fn(&Expr) -> bool,
 ) -> bool {
+    let isa = program.image().isa;
     let cfg = Cfg::normal(blocks);
     let mut copies: Vec<(&Stmt, bool)> = Vec::new();
     let extends = |value: &Expr| {
@@ -141,7 +147,14 @@ fn leaves(
                     && !matches!(value, Expr::Apply { op: Operation::Undefined, .. })
                     && match value {
                         Expr::Const(constant, _) => constants
-                            && !constants_made_of(isa, blocks, &cfg, (index, position), *constant),
+                            && !constants_made_of(
+                                program,
+                                blocks,
+                                &cfg,
+                                (index, position),
+                                register,
+                                *constant,
+                            ),
                         _ => !constants && counted(value),
                     })
                 && !flags_read(isa, blocks, &cfg, (index, position))
@@ -229,8 +242,9 @@ fn sign(value: &Expr) -> bool {
 
 /// Whether what [`leaves_unread`] finds is a constant or the sign of a word: the high word of a
 /// value of two, however many its callers read.
-pub(crate) fn leaves_extension(isa: Isa, blocks: &[Block], register: u16) -> bool {
-    leaves(isa, blocks, register, true, &|_| true) || leaves(isa, blocks, register, false, &sign)
+pub(crate) fn leaves_extension(program: &Program, blocks: &[Block], register: u16) -> bool {
+    leaves(program, blocks, register, true, &|_| true)
+        || leaves(program, blocks, register, false, &sign)
 }
 
 /// Whether a return finds in `register` what it held on entry, or a value made of that, as a
@@ -277,30 +291,101 @@ pub(crate) fn reaches(
     false
 }
 
-/// Whether code after `from`, which puts `constant` in a register, may have read it there. The
-/// lift leaves no read where all that is computed is a constant: that is a copy, another number,
-/// or an address as far from `constant` as an instruction can add. No other is made of zero or of
-/// all ones, nor either of another. The same again is taken for a copy of those two only with 64-bit
-/// registers: with those of 32 bits they are mostly the high word of the result.
+/// Whether code after `from`, which puts `constant` in `register`, may have read it there. The
+/// lift leaves no read where all that is computed is a constant. With registers of 32 bits the
+/// instructions tell. With those of 64 bits a later constant does: it is a copy, another number,
+/// or an address as far from `constant` as an instruction can add. No other is made of zero or
+/// of all ones, nor either of another.
 fn constants_made_of(
-    isa: Isa,
+    program: &Program,
     blocks: &[Block],
     cfg: &Cfg,
     from: (usize, usize),
+    register: u16,
     constant: u64,
 ) -> bool {
+    let isa = program.image().isa;
+    if vlk_arch::arch::pointer_bytes(isa) == 4 {
+        return instructions_read(program, blocks, cfg, from, register, constant);
+    }
     let sp = vlk_arch::arch::stack_pointer(isa);
-    let bytes = vlk_arch::arch::pointer_bytes(isa);
-    let ones = vlk_ir::ir::semantics::mask(8 * u32::from(bytes));
-    let extends = |constant: u64| [0, ones].contains(&(constant & ones));
+    let extends = |constant: u64| [0, u64::MAX].contains(&constant);
     let extension = extends(constant);
-    let made = |other: u64| bytes == 8 && other == constant || !extends(other) && !extension;
+    let made = |other: u64| other == constant || !extends(other) && !extension;
     reaches(blocks, cfg, (from.0, from.1 + 1), &|stmt| {
         let number = !statement_writes_register(stmt, sp)
             && matches!(&stmt.kind, StmtKind::Assign { value, .. }
                 if matches!(low_word(value), Expr::Const(other, _) if made(*other)));
         (number || !extension && addresses_beside(isa, stmt, constant)).then_some(true)
     })
+}
+
+/// Whether an instruction on a path from the one that performs the statement at `from`, which
+/// puts `constant` in `register`, reads it there other than to copy it to the first result
+/// register: that makes the other word of the result. Where the lift shows only the constant, a
+/// copy is one made right away, or one of zero or of all ones.
+fn instructions_read(
+    program: &Program,
+    blocks: &[Block],
+    cfg: &Cfg,
+    from: (usize, usize),
+    register: u16,
+    constant: u64,
+) -> bool {
+    let Some(writes) = blocks[from.0].stmts[from.1].at else {
+        return true;
+    };
+    let next = blocks[from.0].stmts.get(from.1 + 1);
+    let extension = [0, 0xffff_ffff].contains(&(constant & 0xffff_ffff));
+    let copy = |stmt: &Stmt| {
+        let StmtKind::Assign { dest, value } = &stmt.kind else {
+            return false;
+        };
+        dest.index == RETURN
+            && match low_word(value) {
+                Expr::Reg { index, .. } => *index == register,
+                Expr::Const(value, _) => {
+                    *value == constant
+                        && (extension || next.is_some_and(|next| std::ptr::eq(next, stmt)))
+                }
+                _ => false,
+            }
+    };
+    let copies: Vec<u64> = blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .filter(|stmt| copy(stmt))
+        .filter_map(|stmt| stmt.at)
+        .collect();
+    let last = |start: u64, stmts: &[Stmt]| {
+        let addresses = stmts.iter().filter_map(|stmt| stmt.at);
+        addresses.fold(start, u64::max)
+    };
+    let end = last(writes, &blocks[from.0].stmts[from.1..]);
+    if crate::lift::instructions_read(program, (writes, end), false, &copies, register) {
+        return true;
+    }
+    let mut seen = vec![false; blocks.len()];
+    let mut pending = cfg.successors[from.0].clone();
+    while let Some(index) = pending.pop() {
+        if !std::mem::replace(&mut seen[index], true) {
+            let Block { start, stmts } = &blocks[index];
+            // A block of what an instruction does under a condition starts past its address.
+            let addresses = stmts.iter().filter_map(|stmt| stmt.at);
+            let first = addresses.fold(*start, u64::min);
+            if crate::lift::instructions_read(
+                program,
+                (first, last(first, stmts)),
+                true,
+                &copies,
+                register,
+            ) {
+                return true;
+            }
+            pending.extend(&cfg.successors[index]);
+        }
+    }
+    false
 }
 
 /// Whether `stmt` reaches memory at a constant address an instruction can form from `base`.

@@ -2318,8 +2318,8 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
         && !returns.iter().any(|(low, high)| copied(low, high))
         && (convention.arguments().contains(&second)
             || !crate::analysis::results::returns_entry(&blocks, second))
-        && (crate::analysis::results::leaves_extension(image.isa, &blocks, second)
-            || crate::analysis::results::leaves_unread(image.isa, &blocks, second, false)
+        && (crate::analysis::results::leaves_extension(program, &blocks, second)
+            || crate::analysis::results::leaves_unread(program, &blocks, second, false)
                 && !super::callers::tell(program, address));
     // Two words the function keeps elsewhere may only have been left beside a float.
     let float = !caller_evidence.high_result

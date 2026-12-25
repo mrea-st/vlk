@@ -473,7 +473,7 @@ fn further_used(program: &Program, addr: u64) -> Uses {
     if uses.is_empty() && go {
         let left = results
             .iter()
-            .take_while(|register| returned::leaves_unread(image.isa, &own, **register, true));
+            .take_while(|register| returned::leaves_unread(program, &own, **register, true));
         return none(if compiled(image, addr) {
             left.count()
         } else {

@@ -393,7 +393,7 @@ fn second_left_within(program: &Program, addr: u64, passes: u8) -> bool {
         // What a call left counts only where its callee leaves more than a constant, which
         // hand-written code may leave as well.
         let constants = passes == PASSED_ON;
-        if super::returned::leaves_unread(image.isa, &blocks, second, constants) {
+        if super::returned::leaves_unread(program, &blocks, second, constants) {
             return true;
         }
         let of_call = |stmt: &Stmt| {
@@ -493,7 +493,7 @@ fn floats_made(program: &Program, addr: u64, passes: u8) -> usize {
             // second one, which no result has beside a float.
             let second = || {
                 of_integers[1..].iter().any(|made| made.shown())
-                    && super::returned::leaves_unread(image.isa, &blocks, integers[1], true)
+                    && super::returned::leaves_unread(program, &blocks, integers[1], true)
             };
             // Where a structure of both comes back in registers of one kind, an integer made
             // for nothing else is the result beside a first float that is not.

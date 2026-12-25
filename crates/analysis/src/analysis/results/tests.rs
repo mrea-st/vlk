@@ -913,6 +913,8 @@ fn a_go_function_no_call_names_returns_what_it_leaves_unread() {
 fn a_value_left_unread_is_a_result_where_nothing_else_needs_its_instruction() {
     use vlk_base::target::Isa;
     use vlk_ir::ir::{BinOp, Cond, Operation, TEMP_BASE};
+    let image = vlk_loader::loader::Image::from_code(Isa::X86_64, 0, Vec::new());
+    let program = vlk_program::program::Program::new(image);
     let (rax, rdx, rsi) = (vlk_arch::arch::RETURN, 2, 6);
     let sum = || Expr::bin(BinOp::Add, Expr::reg(rdx, 64), Expr::reg(rsi, 64));
     let at = |address: u64, mut stmt: Stmt| {
@@ -1025,7 +1027,7 @@ fn a_value_left_unread_is_a_result_where_nothing_else_needs_its_instruction() {
         let second = second.into_iter().chain([returns()]).collect();
         let function = crate::testing::function(Isa::X86_64, vec![first, second, vec![returns()]]);
         assert_eq!(
-            super::returned::leaves_unread(Isa::X86_64, &function.blocks, rdx, true),
+            super::returned::leaves_unread(&program, &function.blocks, rdx, true),
             expected,
             "{name}"
         );

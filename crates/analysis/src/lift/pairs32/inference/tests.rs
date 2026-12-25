@@ -1152,3 +1152,213 @@ fn what_a_division_or_a_loop_leaves_in_the_second_result_register_is_not_returne
         Some(CType::U64)
     );
 }
+
+/// Whether the result of the first function has two words.
+fn returns_two_words(isa: Isa, words: &[u32], names: &[(u64, &str)]) -> bool {
+    let program = program_of(isa, FloatAbi::Soft, words, names);
+    declaration(&program, 0, 2).and_then(|declaration| declaration.ret) == Some(CType::U64)
+}
+
+#[test]
+fn a_constant_no_instruction_reads_is_a_word_of_the_result_in_either_order() {
+    let cases: [(Isa, &[u32]); 18] = [
+        // li a1, 0; mv a0, a1; ret
+        (Isa::RiscV32, &[0x0000_0593, 0x0005_8513, 0x0000_8067]),
+        // li v1, 0; jr ra; move v0, v1
+        (Isa::Mips32, &[0x2403_0000, 0x03e0_0008, 0x0060_1025]),
+        // li v1, 5; move v0, v1; jr ra; nop
+        (Isa::Mips32, &[0x2403_0005, 0x0060_1025, 0x03e0_0008, 0]),
+        // li 3, 2; li 4, 7; blr
+        (Isa::PowerPc, &[0x3860_0002, 0x3880_0007, 0x4e80_0020]),
+        // li 4, 7; li 3, 2; blr
+        (Isa::PowerPc, &[0x3880_0007, 0x3860_0002, 0x4e80_0020]),
+        // lis 3, -84; ori 4, 3, 18992; li 3, 2; blr
+        (
+            Isa::PowerPc,
+            &[0x3c60_ffac, 0x6064_4a30, 0x3860_0002, 0x4e80_0020],
+        ),
+        // lis 4, -84; ori 4, 4, 18992; li 3, 2; blr
+        (
+            Isa::PowerPc,
+            &[0x3c80_ffac, 0x6084_4a30, 0x3860_0002, 0x4e80_0020],
+        ),
+        // li 4, 7; stwu 1, -16(1); mflr 0; stw 0, 20(1); li 3, 2; lwz 0, 20(1); mtlr 0;
+        // addi 1, 1, 16; blr
+        (
+            Isa::PowerPc,
+            &[
+                0x3880_0007,
+                0x9421_fff0,
+                0x7c08_02a6,
+                0x9001_0014,
+                0x3860_0002,
+                0x8001_0014,
+                0x7c08_03a6,
+                0x3821_0010,
+                0x4e80_0020,
+            ],
+        ),
+        // mov eax, 7; mov edx, 2; ret
+        (Isa::I386, &[0x0000_07b8, 0x0002_ba00, 0x90c3_0000]),
+        // mov edx, 2; mov eax, 7; ret
+        (Isa::I386, &[0x0000_02ba, 0x0007_b800, 0x90c3_0000]),
+        // mov r0, #7; mov r1, #2; bx lr
+        (Isa::Arm32, &[0xe3a0_0007, 0xe3a0_1002, 0xe12f_ff1e]),
+        // mov r1, #2; mov r0, #7; bx lr
+        (Isa::Arm32, &[0xe3a0_1002, 0xe3a0_0007, 0xe12f_ff1e]),
+        // li a0, 7; li a1, 2; ret
+        (Isa::RiscV32, &[0x0070_0513, 0x0020_0593, 0x0000_8067]),
+        // li a1, 2; li a0, 7; ret
+        (Isa::RiscV32, &[0x0020_0593, 0x0070_0513, 0x0000_8067]),
+        // li a1, 2; bnez a0, 1f; li a0, 7; j 2f; 1: li a0, 5; 2: ret
+        (
+            Isa::RiscV32,
+            &[
+                0x0020_0593,
+                0x0005_1663,
+                0x0070_0513,
+                0x0080_006f,
+                0x0050_0513,
+                0x0000_8067,
+            ],
+        ),
+        // li v0, 7; jr ra; li v1, 2
+        (Isa::Mips32, &[0x2402_0007, 0x03e0_0008, 0x2403_0002]),
+        // li v1, 2; jr ra; li v0, 7
+        (Isa::Mips32, &[0x2403_0002, 0x03e0_0008, 0x2402_0007]),
+        // lui at, 0x1234; ori v1, at, 0x5678; jr ra; li v0, 5
+        (
+            Isa::Mips32,
+            &[0x3c01_1234, 0x3423_5678, 0x03e0_0008, 0x2402_0005],
+        ),
+    ];
+    for (isa, words) in cases {
+        assert!(
+            returns_two_words(isa, words, &[(0, "f")]),
+            "{isa:?} {words:x?}"
+        );
+    }
+}
+
+#[test]
+fn a_constant_something_needs_is_no_word_of_the_result() {
+    let cases: [(Isa, &[u32]); 11] = [
+        // lis 6, 0x1234; ori 4, 6, 0x5678; mr 5, 3; mr 3, 4; stw 6, 0(5); blr
+        (
+            Isa::PowerPc,
+            &[
+                0x3cc0_1234,
+                0x60c4_5678,
+                0x7c65_1b78,
+                0x7c83_2378,
+                0x90c5_0000,
+                0x4e80_0020,
+            ],
+        ),
+        // cmplwi 3, 0; li 4, 7; li 3, 9; beq 1f; mr 3, 4; 1: blr
+        (
+            Isa::PowerPc,
+            &[
+                0x2803_0000,
+                0x3880_0007,
+                0x3860_0009,
+                0x4182_0008,
+                0x7c83_2378,
+                0x4e80_0020,
+            ],
+        ),
+        // li 4, 7; addi 5, 4, -7; stw 5, 0(3); li 3, 2; blr
+        (
+            Isa::PowerPc,
+            &[
+                0x3880_0007,
+                0x38a4_fff9,
+                0x90a3_0000,
+                0x3860_0002,
+                0x4e80_0020,
+            ],
+        ),
+        // mov r1, #2; cmp r1, #3; mov r0, #7; bx lr
+        (
+            Isa::Arm32,
+            &[0xe3a0_1002, 0xe351_0003, 0xe3a0_0007, 0xe12f_ff1e],
+        ),
+        // li 4, 7; ori 5, 4, 8; stw 5, 0(3); li 3, 2; blr
+        (
+            Isa::PowerPc,
+            &[
+                0x3880_0007,
+                0x6085_0008,
+                0x90a3_0000,
+                0x3860_0002,
+                0x4e80_0020,
+            ],
+        ),
+        // li v1, 2; jr ra; addiu v0, v1, 5
+        (Isa::Mips32, &[0x2403_0002, 0x03e0_0008, 0x2462_0005]),
+        // lui v1, 0x1234; ori a1, v1, 0x5678; sw a1, 0(a0); jr ra; li v0, 5
+        (
+            Isa::Mips32,
+            &[
+                0x3c03_1234,
+                0x3465_5678,
+                0xac85_0000,
+                0x03e0_0008,
+                0x2402_0005,
+            ],
+        ),
+        // li a1, 2; bnez a0, 1f; li a0, 7; ret; 1: mv a0, a1; ret
+        (
+            Isa::RiscV32,
+            &[
+                0x0020_0593,
+                0x0005_1663,
+                0x0070_0513,
+                0x0000_8067,
+                0x0005_8513,
+                0x0000_8067,
+            ],
+        ),
+        // bnez a0, 1f; li a1, 2; li a0, 7; j 2f; 1: li a0, 5; 2: ret
+        (
+            Isa::RiscV32,
+            &[
+                0x0005_1863,
+                0x0020_0593,
+                0x0070_0513,
+                0x0080_006f,
+                0x0050_0513,
+                0x0000_8067,
+            ],
+        ),
+        // mov r1, #2; mov r0, #7; svc #0; bx lr
+        (
+            Isa::Arm32,
+            &[0xe3a0_1002, 0xe3a0_0007, 0xef00_0000, 0xe12f_ff1e],
+        ),
+        // mov edx, 3; mov eax, 4; int 0x80; ret
+        (
+            Isa::I386,
+            &[0x0000_03ba, 0x0004_b800, 0x80cd_0000, 0x9090_90c3],
+        ),
+    ];
+    for (isa, words) in cases {
+        assert!(
+            !returns_two_words(isa, words, &[(0, "f")]),
+            "{isa:?} {words:x?}"
+        );
+    }
+    // f: mov r1, #2; mov r0, #7; b g; g: add r0, r0, r1; bx lr
+    let words = [
+        0xe3a0_1002,
+        0xe3a0_0007,
+        0xeaff_ffff,
+        0xe080_0001,
+        0xe12f_ff1e,
+    ];
+    assert!(!returns_two_words(
+        Isa::Arm32,
+        &words,
+        &[(0, "f"), (12, "g")]
+    ));
+}
