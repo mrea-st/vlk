@@ -268,7 +268,7 @@ impl Graph {
                 // The highest bit is a sign.
                 BinOp::Shr => (
                     true,
-                    known(b).is_some_and(|amount| amount + 1 == u64::from(bits(a))),
+                    known(b).is_some_and(|amount| amount.checked_add(1) == Some(bits(a).into())),
                 ),
                 BinOp::And => (true, false),
                 BinOp::Mul => (

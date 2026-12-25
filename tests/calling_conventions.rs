@@ -1187,16 +1187,17 @@ fn arguments_of(
     (arguments, noted, code)
 }
 
-/// The first part of the address of a constant is no argument.
+/// The first part of the address of a constant is no argument. A float takes the place of an
+/// integer register in 64-bit PowerPC code, so an integer keeps its place among floats there.
 #[test]
 fn an_address_a_constant_is_loaded_from_is_no_argument() {
-    for (target, options) in [
-        ("powerpc-linux-gnu", &[][..]),
-        ("powerpc64le-linux-gnu", &[]),
-        ("riscv64-linux-gnu", &["-march=rv64gc", "-mabi=lp64d"]),
+    for (target, options, place) in [
+        ("powerpc-linux-gnu", &[][..], 1),
+        ("powerpc64le-linux-gnu", &[], 2),
+        ("riscv64-linux-gnu", &["-march=rv64gc", "-mabi=lp64d"], 1),
     ] {
         let (arguments, _, code) = arguments_of(target, options, PASSED_ON, "constant", "three");
-        assert_eq!(arguments[1], "3.14159e0", "{target}: {code}");
+        assert_eq!(arguments[place], "3.14159e0", "{target}: {code}");
         assert_eq!(arguments.len(), 3, "{target}: {code}");
     }
 }
@@ -1327,5 +1328,94 @@ double call_handed(double x) { return handed(x, 9) + 1; }
         let code = printed(&mut binary, "three");
         assert!(code.contains("(double a0, "), "{target}: {code}");
         assert!(code.contains(", double a2)"), "{target}: {code}");
+    }
+}
+
+/// The callee extends the word it returns by its sign, and a caller reads the whole register.
+#[test]
+fn a_word_result_read_whole_is_extended_by_its_sign() {
+    for (target, flags) in [
+        ("riscv64-linux-gnu", &["-march=rv64gc"][..]),
+        ("powerpc64le-linux-gnu", &[]),
+        ("mips64el-linux-gnuabi64", &["-mcpu=mips64r2"]),
+    ] {
+        crate::pairs32::printed_functions_run(
+            "word-result",
+            target,
+            flags,
+            "int less(int a) { return a - 7; }\n\
+             long scaled(long a, int b) { return less(b) * a; }\n",
+            &["less", "scaled"],
+            "(int64_t)scaled(5, 3) == -20",
+        );
+    }
+}
+
+/// A word of the frame that passes a float to one call and the address of a local to another.
+#[test]
+fn a_local_passed_where_another_call_takes_a_float_is_named() {
+    crate::pairs32::printed_functions_run(
+        "address-as-float",
+        "i386-linux-gnu",
+        &["-O0"],
+        "struct s { int a[8]; };\n\
+         int whole(int a, float f) { return f > 1.5f ? a : 1; }\n\
+         int filled(int a, struct s *q) { return a + q->a[3]; }\n\
+         int both(int a, float f) { int r = 0;\n\
+             for (int i = 0; i < 3; i++) { struct s o = {{0}}; o.a[3] = i;\n\
+                 r += whole(a, f + i); r += filled(a, &o); }\n\
+             return r; }\n",
+        &["whole", "filled", "both"],
+        "both(7, 0.25f) == 33",
+    );
+}
+
+#[test]
+fn a_local_function_takes_arguments_in_registers_outside_the_convention() {
+    let text = "extern double sink; extern int g;
+__attribute__((noinline)) static void keep(float a, double b, int n) { sink = a * b; g = n; }
+void calls(float a, double b, int n) { keep(a + 1, b * 2, n + 3); keep(b, a, 7); }
+__attribute__((noinline)) static int many(int a, int b, int c, int d, int e, int f) {
+    return a * b - c * d + e % (f + 1);
+}
+int words(int a, int b) { return many(a, b, a + b, a - b, a ^ b, 5) + many(1, 2, 3, 4, 5, a); }
+";
+    for (target, options) in [
+        ("i386-linux-gnu", &["-msse2", "-mfpmath=sse"][..]),
+        ("mipsel-linux-gnu", &["-march=mips32r2", "-mno-abicalls"]),
+        ("mips64el-linux-gnuabi64", &["-march=mips64r2"]),
+    ] {
+        let mut binary = functions(target, "outside-arguments", options, text);
+        for (function, count) in [("keep", 3), ("many", 6)] {
+            let code = printed(&mut binary, function);
+            let header = code.lines().find(|line| line.ends_with('{')).unwrap();
+            assert_eq!(header.matches(", ").count() + 1, count, "{target}: {code}");
+        }
+        let code = printed(&mut binary, "calls");
+        for bits in ["}).bits,", "}).bits)"] {
+            assert!(!code.contains(bits), "{target}: {code}");
+        }
+        let body = code.split("/* end vlk prelude */").last().unwrap();
+        assert_eq!(body.matches("keep(").count(), 2, "{target}: {code}");
+        let code = printed(&mut binary, "words");
+        assert!(code.contains("many(1, 2, 3, 4, 5, "), "{target}: {code}");
+    }
+}
+
+#[test]
+fn an_argument_of_one_word_is_not_passed_as_two() {
+    let text = "unsigned part(unsigned (*p)(unsigned, unsigned), unsigned a, unsigned b) {
+    return p(1, (unsigned long long)a * b >> 9);
+}
+";
+    for target in [
+        "armv7a-linux-gnueabihf",
+        "i386-linux-gnu",
+        "mipsel-linux-gnu",
+        "powerpc-linux-gnu",
+    ] {
+        let mut binary = functions(target, "word-argument", &["-fno-pic"], text);
+        let code = printed(&mut binary, "part");
+        assert!(code.contains("(1, (uint32_t)("), "{target}: {code}");
     }
 }

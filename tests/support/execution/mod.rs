@@ -883,6 +883,9 @@ pub fn function_candidates(
     // the value the function returns.
     let first = &mut candidates[0];
     let members = returned_members(&first.code);
+    if members.iter().any(|ty| ty.vector_bytes().is_some()) {
+        return Err("returns neither an integer nor a float");
+    }
     let word = first.ir.ret_type.clone();
     let returned = |ty: &CType| match ty.precision() {
         Some(_) => ty.clone(),
@@ -1071,8 +1074,10 @@ pub fn returned_members(code: &str) -> Vec<CType> {
         .split("; ")
         .map(|member| match member.split(' ').next() {
             Some("int64_t") => CType::I64,
-            Some(float @ ("float" | "double")) => CType::Named(float.to_owned()),
-            _ => panic!("a result of an unknown type: {member}"),
+            Some(name) => Some(CType::Named(name.to_owned()))
+                .filter(|ty| ty.precision().is_some() || ty.vector_bytes().is_some())
+                .unwrap_or_else(|| panic!("a result of an unknown type: {member}")),
+            None => panic!("a result without a type in:\n{code}"),
         })
         .collect()
 }

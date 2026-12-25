@@ -49,6 +49,12 @@ pub(super) fn record(ir: &mut FunctionIr, program: &Program) {
             }
             if args.is_some() && asked.insert(called) {
                 callee.float_bits = soft_float::bits(program, called);
+                // Each call tells its own.
+                if let Some(bits) = &mut callee.float_bits
+                    && import_arguments::passed_of(program, stmt.at).is_some()
+                {
+                    bits.arguments.clear();
+                }
                 if callee.float_bits.is_none()
                     && let Some(floats) = import_arguments::floats(program, called, ir)
                 {

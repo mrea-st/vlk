@@ -243,6 +243,24 @@ fn a_call_that_reads_only_the_named_argument_keeps_the_saves_variadic() {
     assert_eq!(ir.params.len(), 1);
 }
 
+/// A register that held a further argument is used for another value once that is saved.
+#[test]
+fn a_further_register_may_hold_another_value_later() {
+    let read_of = |stmts: Vec<Stmt>| {
+        let mut ir = saves_from_register(1);
+        let end = ir.blocks[0].stmts.len() - 1;
+        ir.blocks[0].stmts.splice(end..end, stmts);
+        let stores: Vec<(usize, usize)> = (0..end).map(|position| (0, position)).collect();
+        super::read_elsewhere(&ir, &stores, &[1, 2, 3])
+    };
+    let register = |index| RegRef { index, width: 64 };
+    let copy = Stmt::assign(register(9), Expr::reg(3, 64));
+    let written = Stmt::assign(register(3), Expr::number(1));
+    assert!(read_of(vec![copy.clone()]));
+    assert!(read_of(vec![copy.clone(), written.clone()]));
+    assert!(!read_of(vec![written, copy]));
+}
+
 /// The entry of a 32-bit `PowerPC` `f(int named, ...)`: r3 to r10 as words
 /// from `area`, f1 to f8 as doubles 32 bytes on, and `va_start` keeping the
 /// address of the area; r3 is then read as the named parameter.

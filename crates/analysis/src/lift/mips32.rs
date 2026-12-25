@@ -38,6 +38,16 @@ const HELD: [u16; 2] = vlk_ir::ir::temporaries::MIPS_HELD;
 const HALF_ADDRESS: u16 = vlk_ir::ir::temporaries::MIPS_HALF_ADDRESS;
 const SWAPPED: u16 = vlk_ir::ir::temporaries::MIPS_SWAPPED;
 
+/// What is known of the other half where an instruction is one half of an unaligned access.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Half {
+    Alone,
+    /// It follows, and loads the rest of the register.
+    Completed,
+    /// The instruction stands for both.
+    Joined,
+}
+
 pub(super) struct Step {
     instruction: Instruction,
     /// The delay slot of a transfer, lifted before the transfer leaves.
@@ -45,7 +55,7 @@ pub(super) struct Step {
     /// For a delay slot that is a step of its own, as that of a branch that
     /// skips it when not taken: where the code goes on once it has run.
     then: Option<u64>,
-    unaligned: bool,
+    half: Half,
     /// The pairs of float registers, a bit each, that the code uses for
     /// more than a single in the even register.
     shared_pairs: u16,
@@ -348,7 +358,7 @@ impl<'a> Lifter<'a> {
 
     /// One half of an unaligned access alone, to a word or a doubleword. The address is
     /// held: the destination may be its base.
-    fn half_word(&mut self, op: Op, rs: u8, rt: u8, imm: i64) {
+    fn half_word(&mut self, op: Op, rs: u8, rt: u8, imm: i64, half: Half) {
         let double = matches!(
             op,
             Op::LoadLeft { double: true }
@@ -419,7 +429,11 @@ impl<'a> Lifter<'a> {
             ),
         };
         let old = if load { register } else { word };
-        let value = Expr::bin(BinOp::Or, Expr::bin(BinOp::And, old, kept), moved);
+        let value = if half == Half::Completed {
+            moved
+        } else {
+            Expr::bin(BinOp::Or, Expr::bin(BinOp::And, old, kept), moved)
+        };
         if load {
             let value = if double { value } else { self.word(value) };
             self.write(rt, value);
@@ -428,7 +442,7 @@ impl<'a> Lifter<'a> {
         }
     }
 
-    fn plain(&mut self, instruction: &Instruction, pc: u64, unaligned: bool) {
+    fn plain(&mut self, instruction: &Instruction, pc: u64, half: Half) {
         let Instruction {
             op,
             rs,
@@ -576,7 +590,7 @@ impl<'a> Lifter<'a> {
             | Op::LoadLeft { .. }
             | Op::StoreLeft { .. }
             | Op::LoadLinked { .. }
-            | Op::StoreConditional { .. } => self.memory_op(instruction, unaligned),
+            | Op::StoreConditional { .. } => self.memory_op(instruction, half),
             Op::Syscall => {
                 self.forget();
                 let convention = if self.wide {
@@ -826,7 +840,7 @@ impl<'a> Lifter<'a> {
     }
 
     /// Loads and stores of general registers.
-    fn memory_op(&mut self, instruction: &Instruction, unaligned: bool) {
+    fn memory_op(&mut self, instruction: &Instruction, half: Half) {
         let Instruction {
             op, rs, rt, imm, ..
         } = *instruction;
@@ -849,7 +863,7 @@ impl<'a> Lifter<'a> {
             }
             // The two halves of an unaligned access, matched as a pair by
             // the decoder: the right half names the address.
-            Op::LoadRight { double } if unaligned => {
+            Op::LoadRight { double } if half == Half::Joined => {
                 let value = Expr::Load {
                     addr: Box::new(self.address(rs, imm)),
                     width: if double { 8 } else { 4 },
@@ -857,7 +871,7 @@ impl<'a> Lifter<'a> {
                 };
                 self.write(rt, value);
             }
-            Op::StoreRight { double } if unaligned => {
+            Op::StoreRight { double } if half == Half::Joined => {
                 self.out.stmts.push(Stmt::store(
                     self.address(rs, imm),
                     self.operand(rt),
@@ -868,7 +882,7 @@ impl<'a> Lifter<'a> {
             | Op::LoadRight { .. }
             | Op::StoreLeft { .. }
             | Op::StoreRight { .. } => {
-                self.half_word(op, rs, rt, imm);
+                self.half_word(op, rs, rt, imm, half);
             }
             Op::LoadLinked { double } | Op::StoreConditional { double } => {
                 let output = vlk_ir::ir::temporaries::MIPS_OUTPUT;
@@ -1273,7 +1287,7 @@ impl<'a> Lifter<'a> {
 
     fn delay_slot(&mut self, step: &Step, pc: u64) {
         if let Some(slot_instruction) = &step.slot {
-            self.plain(slot_instruction, pc.wrapping_add(4), false);
+            self.plain(slot_instruction, pc.wrapping_add(4), Half::Alone);
         }
     }
 
@@ -1610,7 +1624,7 @@ impl<'a> Lifter<'a> {
             }
             Op::Trap { .. } => self.trap(step, pc),
             _ => {
-                self.plain(&step.instruction, pc, step.unaligned);
+                self.plain(&step.instruction, pc, step.half);
                 false
             }
         };

@@ -205,3 +205,16 @@ fn an_aarch64_branch_is_a_tail_call_only_once_the_frame_is_gone() {
         vlk_program::program::Program::new(image(Isa::AArch64, bare, &[(0, 4), (0x10, 8)]));
     assert_eq!(calls(&lifted(&bare_image)), [Some(0x10)]);
 }
+
+#[test]
+fn a_jump_through_a_register_to_a_function_is_a_tail_call() {
+    // adrp x16, 0; add x16, x16, #0x10; br x16
+    let aarch64 = words(&[0x9000_0010, 0x9100_4210, 0xd61f_0200, 0xd503_201f]);
+    // movw r12, #0x11; movt r12, #0; bx r12
+    let arm = words(&[0xe300_c011, 0xe340_c000, 0xe12f_ff1c, 0xe320_f000]);
+    for (isa, mut code) in [(Isa::AArch64, aarch64), (Isa::Arm32, arm)] {
+        code.extend([0; 8]);
+        let program = vlk_program::program::Program::new(image(isa, code, &[(0, 0xc), (0x10, 8)]));
+        assert_eq!(calls(&lifted(&program)), [Some(0x10)], "{isa:?}");
+    }
+}

@@ -296,16 +296,16 @@ impl Argument<'_> {
             None => argument(value, ctx),
         };
         match &self.kind {
-            Kind::List { taken: true, .. } => Printed::opaque(variadic::list_name(ctx), 13),
+            Kind::List { taken: true, .. } => Printed::opaque(variadic::handed(value, ctx), 13),
             Kind::List {
                 ty: Some(ty @ CType::Pointer(target)),
                 ..
             } => Printed::pointer(
-                format!("({ty}){}", variadic::list_name(ctx)),
+                format!("({ty}){}", variadic::handed(value, ctx)),
                 12,
                 Some(target.as_ref().clone()),
             ),
-            Kind::List { .. } => Printed::opaque(variadic::address(ctx), 12),
+            Kind::List { .. } => Printed::opaque(variadic::address(value, ctx), 12),
             Kind::Memory => {
                 let ty = CType::pointer_to(CType::Named("const void".to_owned()));
                 conformed(value, print_address(value, ctx), Some(&ty), ctx)

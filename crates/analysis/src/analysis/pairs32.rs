@@ -125,7 +125,14 @@ fn place_named_parameters(parameters: &[(Option<String>, Option<CType>)], ir: &m
         .into_iter()
         .map(|(location, wide)| Placed::Scalar(location, wide))
         .collect();
+    let outside = ir.convention.outside_arguments();
+    let mut others = ir.params.clone();
+    others.retain(|param| outside.contains(&param.index));
     place(parameters, params, placed, &|_, _, _| None, ir);
+    for mut param in others {
+        param.name = format!("a{}", ir.params.len() + ir.stack_params.len());
+        ir.params.push(param);
+    }
 }
 
 /// Whether the declaration has a place for each argument register the code of

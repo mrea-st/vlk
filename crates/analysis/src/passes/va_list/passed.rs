@@ -1,14 +1,14 @@
 //! A list the function sets up and hands to a function that takes a
 //! `va_list`, without reading an argument itself.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{
     Facts, List, ListLayout, Variadic, address, drop_unused_addresses, leaves_frame_open,
-    mentions_arguments, normalize_addresses, observed, references_ranges, save_areas, saved_places,
-    slot, start, unread_without_floats,
+    mentions_arguments, normalize_addresses, observed, references_ranges, region::read_past,
+    save_areas, saved_places, slot, start, unread_without_floats,
 };
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, MachineInstruction, Operation, Stmt, StmtKind};
 use vlk_types::types::Convention;
@@ -499,8 +499,8 @@ pub(super) fn any_callee(convention: Convention, layout: Variadic) -> bool {
 }
 
 /// Names `list` in each call that takes it as the statements before leave
-/// it, and gives the copies of it that the calls took: nothing else may
-/// refer to them. None where a call takes another list.
+/// it, or takes its address, and gives the copies of it that the calls took:
+/// nothing else may refer to them.
 pub(super) fn hand_on(
     ir: &mut FunctionIr,
     list: &List,
@@ -513,94 +513,209 @@ pub(super) fn hand_on(
         width: descriptor.pointer,
         signed: false,
     };
-    let names_list = |stmts: &[Stmt], position: usize| {
-        let StmtKind::Call(Call {
-            args: Some(args), ..
-        }) = &stmts[position].kind
-        else {
-            return None;
-        };
-        args.iter().position(|arg| {
-            if list.layout.has_register_area() {
-                slot(arg, list.sp) == Some(list.base)
-            } else {
-                bare(arg, list) == whole || in_list(&stmts[..position], list, arg)
-            }
-        })
-    };
+    // A structure is passed as the address of a copy.
+    let by_reference = matches!(list.layout.list, ListLayout::Aapcs64);
     let mut copies = Vec::new();
-    for block in &mut ir.blocks {
+    for block in 0..ir.blocks.len() {
         let mut position = 0;
-        while position < block.stmts.len() {
-            let stmt = &block.stmts[position];
-            let argument = (facts.takes_list)(stmt).or_else(|| {
-                any_callee
-                    .then(|| names_list(&block.stmts, position))
-                    .flatten()
-            });
-            if let Some(argument) = argument {
-                let StmtKind::Call(Call {
-                    args: Some(args), ..
-                }) = &block.stmts[position].kind
-                else {
-                    return None;
+        while position < ir.blocks[block].stmts.len() {
+            let stmts = &ir.blocks[block].stmts;
+            let StmtKind::Call(Call {
+                args: Some(args), ..
+            }) = &stmts[position].kind
+            else {
+                position += 1;
+                continue;
+            };
+            let takes = (facts.takes_list)(&stmts[position]);
+            let holds =
+                |arg: &Expr| bare(arg, list) == whole || in_list(&stmts[..position], list, arg);
+            let mut copied_by = Vec::new();
+            let mut named = Vec::new();
+            for (argument, given) in args.iter().enumerate() {
+                let by_value = match takes {
+                    Some(takes) => takes == argument,
+                    None => any_callee,
                 };
-                let given = args.get(argument)?;
-                let taken = if list.layout.has_register_area() {
-                    let at = slot(given, list.sp)?;
-                    if at != list.base {
-                        for store in copied(&block.stmts[..position], list, at)? {
-                            block.stmts.remove(store);
-                            position -= 1;
-                        }
-                        copies.push((at, u8::try_from(descriptor.size).ok()?));
-                    }
-                    address(list.sp, list.base)
-                } else {
-                    if bare(given, list) != whole && !in_list(&block.stmts[..position], list, given)
-                    {
-                        return None;
-                    }
-                    whole.clone()
-                };
-                if let StmtKind::Call(Call {
-                    args: Some(args), ..
-                }) = &mut block.stmts[position].kind
+                let at = slot(given, list.sp);
+                if at == Some(list.base) {
+                    let op = if by_value && list.layout.has_register_area() {
+                        Operation::VaList
+                    } else {
+                        Operation::VaListAddress
+                    };
+                    named.push((argument, op, address(list.sp, list.base)));
+                } else if by_value && !list.layout.has_register_area() && holds(given) {
+                    named.push((argument, Operation::VaList, whole.clone()));
+                } else if by_reference
+                    && takes == Some(argument)
+                    && let Some(at) = at
+                    && let Some(stores) = copied(&stmts[..position], list, at)
+                    && !read_past(
+                        ir,
+                        list,
+                        (block, position + 1),
+                        (list.stack(), descriptor.pointer),
+                    )
                 {
-                    args[argument] = Expr::apply(Operation::VaList, vec![taken]);
+                    copies.push((at, u8::try_from(descriptor.size).ok()?));
+                    copied_by = stores;
+                    named.push((argument, Operation::VaList, address(list.sp, list.base)));
                 }
             }
-            position += 1;
+            let stmts = &mut ir.blocks[block].stmts;
+            if let StmtKind::Call(Call {
+                args: Some(args), ..
+            }) = &mut stmts[position].kind
+            {
+                for (argument, op, taken) in named {
+                    args[argument] = Expr::apply(op, vec![taken]);
+                }
+            }
+            for store in &copied_by {
+                stmts.remove(*store);
+            }
+            position = position + 1 - copied_by.len();
         }
     }
     Some(copies)
 }
 
-/// Whether the function uses its list after a call that took it: the call
-/// leaves it with no defined value.
-pub(super) fn used_after_call(ir: &FunctionIr) -> bool {
-    let mut calls = Vec::new();
-    let mut uses = Vec::new();
-    for (block, contents) in ir.blocks.iter().enumerate() {
-        for (position, stmt) in contents.stmts.iter().enumerate() {
-            if stmt
-                .operands()
-                .into_iter()
-                .any(vlk_ir::ir::va_list::is_list)
-            {
-                calls.push((block, position));
-                uses.push((block, position));
-            } else if vlk_ir::ir::va_list::is_list_access(stmt) {
-                uses.push((block, position));
-            }
-        }
+/// The calls that took a list and may have moved it, by the address of the list.
+type Spent = FxHashMap<Expr, BTreeSet<(usize, usize)>>;
+
+/// The list that is the value of `expr`, where that is what a call takes.
+fn given(expr: &Expr) -> Option<&Expr> {
+    match expr {
+        Expr::Apply {
+            op: Operation::VaList,
+            args,
+        } => match args.first()? {
+            Expr::Load { addr, .. } => Some(addr),
+            list => Some(list),
+        },
+        _ => None,
     }
-    follow(ir, &calls, &uses).contains(&true)
 }
 
-/// The `va_start` that sets the list of `setup`, whose save areas are
-/// `areas` inputs, up once more.
-fn start_again(setup: &Stmt, areas: usize) -> Option<Stmt> {
+/// The lists `stmt` reads an argument from, copies, or hands on.
+fn uses(stmt: &Stmt) -> Vec<Expr> {
+    match &stmt.kind {
+        StmtKind::Machine {
+            instruction: MachineInstruction::VaArg(_),
+            inputs,
+            ..
+        } => inputs.clone(),
+        StmtKind::Machine {
+            instruction: MachineInstruction::VaCopy(_),
+            inputs,
+            ..
+        } => inputs[1..].to_vec(),
+        StmtKind::Call(_) => stmt
+            .operands()
+            .into_iter()
+            .filter_map(|expr| match expr {
+                Expr::Apply {
+                    op: Operation::VaListAddress,
+                    args,
+                } => args.first(),
+                expr => given(expr),
+            })
+            .cloned()
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Leaves out the setup of each list but `first` that nothing uses, as one that the code
+/// sets up only to copy what it knows to be in it.
+pub(super) fn drop_unused(ir: &mut FunctionIr, first: &Expr) {
+    loop {
+        let stmts = || ir.blocks.iter().flat_map(|block| &block.stmts);
+        let mut used: FxHashSet<Expr> = stmts().flat_map(uses).collect();
+        used.insert(first.clone());
+        let unused = |stmt: &Stmt| {
+            vlk_ir::ir::va_list::started(stmt).is_some_and(|list| !used.contains(list))
+        };
+        if !stmts().any(unused) {
+            return;
+        }
+        for block in &mut ir.blocks {
+            block.stmts.retain(|stmt| !unused(stmt));
+        }
+    }
+}
+
+/// Hands on by its address each list that the function goes on to use: a call that takes
+/// the list itself leaves it with no defined value. None where a callee is declared to
+/// take that, or a call that is has got no list.
+pub(super) fn settle(ir: &mut FunctionIr, facts: &Facts<'_>) -> Option<()> {
+    let mut calls = vlk_ir::ir::cfg::analysis(
+        |spent: &mut Spent, at: vlk_ir::ir::cfg::Place, stmt: &Stmt| {
+            if let Some(list) = vlk_ir::ir::va_list::started(stmt) {
+                spent.remove(list);
+            }
+            for list in stmt.operands().into_iter().filter_map(given) {
+                let calls = spent.entry(list.clone()).or_default();
+                calls.insert((at.block, at.position));
+            }
+        },
+        |known: &mut Spent, other: &Spent| {
+            let mut grown = false;
+            for (list, calls) in other {
+                let known = known.entry(list.clone()).or_default();
+                for call in calls {
+                    grown |= known.insert(*call);
+                }
+            }
+            grown
+        },
+    );
+    let cfg = vlk_ir::ir::cfg::Cfg::of(ir);
+    let entries = vlk_ir::ir::cfg::forward(&mut calls, &ir.blocks, &cfg, [(0, Spent::default())]);
+    let mut used: BTreeSet<((usize, usize), i64)> = BTreeSet::new();
+    let sp = vlk_arch::arch::stack_pointer(ir.isa);
+    let mut taken = true;
+    vlk_ir::ir::cfg::visit(&mut calls, &ir.blocks, &entries, |spent, _, stmt| {
+        for list in uses(stmt) {
+            let calls = spent.get(&list).into_iter().flatten();
+            used.extend(calls.filter_map(|call| Some((*call, slot(&list, sp)?))));
+        }
+        if let Some(position) = (facts.takes_list)(stmt) {
+            taken &= matches!(&stmt.kind, StmtKind::Call(Call { args: Some(args), .. })
+                if args.get(position).and_then(given).is_some());
+        }
+    });
+    if !taken {
+        return None;
+    }
+    for ((block, position), list) in used {
+        let stmt = &mut ir.blocks[block].stmts[position];
+        if (facts.takes_list)(stmt).is_some() {
+            return None;
+        }
+        for operand in stmt.operands_mut() {
+            if let Expr::Apply { op, args } = operand
+                && *op == Operation::VaList
+                && slot(args.first()?, sp) == Some(list)
+            {
+                *op = Operation::VaListAddress;
+            }
+        }
+        if stmt
+            .operands()
+            .into_iter()
+            .filter_map(given)
+            .any(|at| slot(at, sp) == Some(list))
+        {
+            return None;
+        }
+    }
+    Some(())
+}
+
+/// The `va_start` that sets `list` up like the one `setup` does, past the first.
+pub(super) fn start_again(setup: &Stmt, list: &List) -> Option<Stmt> {
     let mut again = setup.clone();
     let StmtKind::Machine {
         instruction: MachineInstruction::VaStart(start),
@@ -610,7 +725,8 @@ fn start_again(setup: &Stmt, areas: usize) -> Option<Stmt> {
     else {
         return None;
     };
-    inputs.truncate(2 + areas);
+    inputs.truncate(2 + start.layout.areas());
+    inputs[0] = address(list.sp, list.base);
     start.guarded = false;
     start.again = true;
     Some(again)
@@ -704,7 +820,6 @@ pub(super) fn recover(ir: &FunctionIr, layout: Variadic, facts: &Facts<'_>) -> O
         Some(base) => *base,
         None => super::below_frame(&found, sp)?,
     };
-    let count = areas.len();
     let setup = start(&found, &list, saves.as_ref(), areas)?;
     let taken = if layout.has_register_area() {
         address(sp, list.base)
@@ -726,7 +841,7 @@ pub(super) fn recover(ir: &FunctionIr, layout: Variadic, facts: &Facts<'_>) -> O
     // The saves come before the calls, so their places stay.
     for (&(block, position), again) in passed.calls.iter().zip(again).rev() {
         if again {
-            let restart = start_again(&setup, count)?;
+            let restart = start_again(&setup, &list)?;
             found.blocks[block].stmts.insert(position, restart);
         }
     }

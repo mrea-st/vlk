@@ -78,8 +78,13 @@ fn recovered(original: &FunctionIr) -> FunctionIr {
     super::super::read_from_list(&mut ir, &classes[0]);
     crate::passes::dce::dce(&mut ir);
     let mut fresh = (0..16).map(variable).collect();
-    while super::super::region::recover(&mut ir, &classes, &mut fresh) {}
-    super::super::ways::join(&mut ir, &classes[0]);
+    let list = classes[0];
+    let frame = super::super::contents::Frame::new(&[list], &[], ir.big_endian);
+    let lists = [classes];
+    while let Some(next) = super::super::region::recover(&ir, &lists, &frame, &mut fresh) {
+        ir = next;
+    }
+    super::super::ways::join(&mut ir, &list);
     ir
 }
 

@@ -4056,6 +4056,43 @@ fn va_start_and_va_arg_print_as_the_macros_on_the_named_list() {
 }
 
 #[test]
+fn each_list_prints_under_a_name_of_its_own() {
+    use vlk_ir::ir::MachineInstruction;
+    use vlk_ir::ir::va_list::{Arg, Layout};
+    let mut ir = variadic_ir(Arg {
+        layout: Layout::SysV,
+        float: false,
+        width: 4,
+        signed: true,
+    });
+    let at = |by: i64| Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number(by as u64));
+    let list = |instruction, inputs| Stmt::machine(instruction, inputs, Vec::new());
+    let stmts = &mut ir.blocks[0].stmts;
+    let StmtKind::Machine { inputs, .. } = &mut stmts[1].kind else {
+        panic!("an argument is read");
+    };
+    inputs[0] = at(-0x40);
+    let copy = list(
+        MachineInstruction::VaCopy(Layout::SysV),
+        vec![at(-0x40), at(-0x20)],
+    );
+    stmts.insert(1, copy);
+    let text = rendered(&ir);
+    for part in [
+        "va_list varargs;\n    va_list varargs_2;\n    va_start(varargs, count);\n",
+        "va_copy(varargs_2, varargs);",
+        "va_arg(varargs_2, int)",
+        "va_end(varargs_2); va_end(varargs);",
+    ] {
+        assert!(text.contains(part), "{text}");
+    }
+    let end = list(MachineInstruction::VaEnd(Layout::SysV), vec![at(-0x40)]);
+    ir.blocks[0].stmts.insert(3, end);
+    let text = rendered(&ir);
+    assert_eq!(text.matches("va_end(varargs_2);").count(), 1, "{text}");
+}
+
+#[test]
 fn va_start_names_the_last_parameter_where_that_is_on_the_stack() {
     use vlk_ir::ir::va_list::{Arg, Layout};
     let mut ir = variadic_ir(Arg {

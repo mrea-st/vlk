@@ -1938,6 +1938,7 @@ fn a_result_register_only_returned_is_no_register_parameter() {
         let mut signature = recover(&blocks, Isa::X86_64, Convention::Win64, false);
         super::add_register_parameters(
             &mut signature,
+            &[0, 1, 2, 3],
             &blocks,
             &[],
             Isa::X86_64,

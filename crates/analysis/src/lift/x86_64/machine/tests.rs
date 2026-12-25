@@ -88,6 +88,8 @@ fn source(instruction: MachineInstruction, inputs: &[u64]) -> Result<Vec<u64>, &
         MachineInstruction::X87Word { .. } => vec![0x37f],
         MachineInstruction::VaStart(_)
         | MachineInstruction::VaArg(_)
+        | MachineInstruction::VaCopy(_)
+        | MachineInstruction::VaEnd(_)
         | MachineInstruction::Kept { .. } => {
             panic!("argument lists are plain statements")
         }

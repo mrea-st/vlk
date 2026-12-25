@@ -103,6 +103,11 @@ pub(crate) fn apply_width_types(
                 && !(bits == 32 && *value >= SMALL_NEGATIVE));
         }
     }
+    if bits == 32
+        && let Some(signed) = returned.and_then(|returned| returned.signed)
+    {
+        unsigned = !signed;
+    }
     if !unsigned {
         if ir.ret_type == CType::U32 {
             ir.ret_type = CType::I32;

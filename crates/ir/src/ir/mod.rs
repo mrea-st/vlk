@@ -553,6 +553,8 @@ pub enum Operation {
     /// The argument list at the address in the argument, or for a list that
     /// is a pointer the pointer itself, as a call takes it: that value.
     VaList,
+    /// The address in the argument, of the argument list there, which a call may move on.
+    VaListAddress,
     /// What a C string function gives for the strings at its arguments.
     String(StringFunction),
     /// What a register holds after a call that changes it without returning
@@ -842,6 +844,7 @@ impl Operation {
             | Operation::HalfToFloat { .. }
             | Operation::FloatToHalf(_)
             | Operation::VaList
+            | Operation::VaListAddress
             | Operation::ExtendSignificand { .. }
             | Operation::ExtendTop(_)
             | Operation::FloatQuiet(_)
@@ -1345,6 +1348,11 @@ pub enum MachineInstruction {
     VaStart(va_list::Start),
     /// `va_arg`, as [`va_list::Arg`] describes its input and output.
     VaArg(va_list::Arg),
+    /// `va_copy`: the list at the first input becomes what the one at the second is.
+    VaCopy(va_list::Layout),
+    /// `va_end` for the list at the input, where [`va_list::open_at_returns`] does not
+    /// say that it ends with the function.
+    VaEnd(va_list::Layout),
     /// No instruction of the code: so many bytes at the address that is its input stay as
     /// they are, but count as read and as written. What was stored there before is needed,
     /// and what is loaded there after is not known, though the same.
@@ -1428,6 +1436,8 @@ impl MachineInstruction {
             | Self::ArmSemihost { .. }
             | Self::VaStart(_)
             | Self::VaArg(_)
+            | Self::VaCopy(_)
+            | Self::VaEnd(_)
             | Self::WasmMemory { grow: true } => MachineAccess::Unknown,
             Self::ArmSystem { .. }
             | Self::RiscvCsr { .. }
@@ -1499,6 +1509,8 @@ impl MachineInstruction {
             | Self::WasmMemory { .. }
             | Self::VaStart(_)
             | Self::VaArg(_)
+            | Self::VaCopy(_)
+            | Self::VaEnd(_)
             | Self::Kept { .. } => false,
         }
     }

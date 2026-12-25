@@ -213,7 +213,7 @@ fn restores(known: &Facts, register: u16, read: &Expr, image: &Image, rules: &Ru
 }
 
 /// The register of `Rules::fixed` a statement stores in the frame, and the offset.
-fn stores_fixed(stmt: &Stmt, image: &Image, rules: &Rules) -> Option<(u16, u64)> {
+pub(super) fn stores_fixed(stmt: &Stmt, image: &Image, rules: &Rules) -> Option<(u16, u64)> {
     let StmtKind::Store {
         addr, value, width, ..
     } = &stmt.kind
@@ -413,7 +413,8 @@ fn solve(
 
 /// A register that keeps one value through the function, where the blocks setting it
 /// agree, has it in every block, including jump-table cases and unreachable blocks. Every
-/// block that runs and writes it has to leave it known: it may hold a variable instead.
+/// block that runs and writes it, but for a call or a reload of what it held, has to leave it
+/// known: it may hold a variable instead.
 pub(super) fn entries(
     image: &Image,
     blocks: &[Block],
@@ -435,10 +436,16 @@ pub(super) fn entries(
         let left_unknown = blocks.iter().zip(&ends).any(|(block, end)| {
             end.as_ref()
                 .is_some_and(|known| !known.registers.contains_key(register))
-                && block
-                    .stmts
-                    .iter()
-                    .any(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, *register))
+                && block.stmts.iter().any(|stmt| {
+                    let keeps = match &stmt.kind {
+                        StmtKind::Assign { value, .. } => {
+                            restores(&kept, *register, value, image, rules)
+                        }
+                        StmtKind::Call(_) => true,
+                        _ => false,
+                    };
+                    !keeps && vlk_ir::ir::visit::statement_writes_register(stmt, *register)
+                })
         });
         if !left_unknown
             && let Some(first) = values.next()

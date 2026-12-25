@@ -1823,11 +1823,15 @@ fn taken(
         arguments.push_stack(convention, slot, &[width(slot)], false);
     }
     let mut arguments = arguments.with_floats(&convention.float_arguments()[..places.floats]);
-    for param in &signature.params {
-        if signature.arguments.contains(param.index)
-            && param.ty.precision() == Some(Precision::Single)
-        {
-            arguments.take_single(param.index);
+    let single = |register: u16| {
+        signature.arguments.contains(register)
+            && signature.params.iter().any(|param| {
+                param.index == register && param.ty.precision() == Some(Precision::Single)
+            })
+    };
+    for register in convention.float_arguments() {
+        if single(*register) {
+            arguments.take_single(*register);
         }
     }
     if let Some(read) = places.read {
@@ -1843,19 +1847,19 @@ fn taken(
             });
         let stack_pointer = vlk_arch::arch::stack_pointer(image.isa);
         let others = read.iter().filter(|register| {
-            *register < 16
+            own && *register < 16
                 && *register != stack_pointer
                 && !convention.arguments().contains(register)
+                || convention.outside_arguments().contains(register)
         });
-        if own {
-            arguments.values.extend(others.map(|register| {
-                ValueAbi::scalar(
-                    AbiLocation::Register(register),
-                    convention.stack_slot_bytes() as u64,
-                    Some(RegisterClass::Integer),
-                )
-            }));
-        }
+        arguments.values.extend(others.map(|register| {
+            let (bytes, class) = match vlk_arch::arch::vector_half(image.isa, register) {
+                Some(_) if single(register) => (4, RegisterClass::Simd),
+                Some(_) => (8, RegisterClass::Simd),
+                None => (convention.stack_slot_bytes() as u64, RegisterClass::Integer),
+            };
+            ValueAbi::scalar(AbiLocation::Register(register), bytes, Some(class))
+        }));
     }
     // The assembly of Go's runtime takes an argument where a closure has its variables, a
     // parameter before those on the stack.

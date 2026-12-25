@@ -1110,7 +1110,9 @@ pub(crate) mod left;
 pub(crate) mod registers;
 pub(crate) use registers::{first_integer_read, float_members, result_registers};
 mod returned;
-pub(crate) use returned::{adds_to_entry, leaves_unread};
+pub(crate) use returned::{
+    addresses_memory, leaves_extension, leaves_unread, reaches, returns_entry,
+};
 
 #[cfg(test)]
 mod tests;

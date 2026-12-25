@@ -99,8 +99,13 @@ fn a_push_of_eax_is_an_argument_where_a_caller_sets_eax_for_the_call() {
     let mut stored = FIVE.to_vec();
     stored.extend([0x89, 0x01]);
     let uses = (CALLER, calling(CALLER, &stored, LEAF));
+    // mov eax, 5; sbb eax, ecx; jae to the call
+    let mut compared = FIVE.to_vec();
+    compared.extend([0x19, 0xc8, 0x73, 0x00]);
+    let compares = (CALLER, calling(CALLER, &compared, LEAF));
     assert_eq!(found(&[pushes.clone(), sets], &[]), [LEAF]);
-    assert!(found(&[pushes, uses], &[]).is_empty());
+    assert!(found(&[pushes.clone(), uses], &[]).is_empty());
+    assert!(found(&[pushes, compares], &[]).is_empty());
 }
 
 #[test]
@@ -160,6 +165,11 @@ fn a_register_stored_only_to_make_room_is_not_read() {
         0x55, 0x89, 0xe5, 0x51, 0xc7, 0x45, 0xfc, 0, 0, 0, 0, 0x8b, 0x45, 0xfc, 0xc9, 0xc3,
     ];
     assert_eq!(alone(&framed), (0, ECX));
+    // push eax; mov al, [esp + 8]; mov ecx, eax; mov edx, 1; shl edx, cl; pop eax; ret
+    let copied = [
+        0x50, 0x8a, 0x44, 0x24, 0x08, 0x89, 0xc1, 0xba, 1, 0, 0, 0, 0xd3, 0xe2, 0x58, 0xc3,
+    ];
+    assert_eq!(alone(&copied), (0, EAX));
     // push eax; call next; next: pop ecx; mov eax, [ecx]; add esp, 4; ret
     let positioned = [
         0x50, 0xe8, 0, 0, 0, 0, 0x59, 0x8b, 0x01, 0x83, 0xc4, 0x04, 0xc3,

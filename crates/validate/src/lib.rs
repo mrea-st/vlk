@@ -1449,6 +1449,7 @@ pub(crate) fn modeled(op: Operation) -> bool {
         | Operation::Results
         | Operation::LongDouble
         | Operation::VaList
+        | Operation::VaListAddress
         | Operation::String(_)
         | Operation::Undefined
         | Operation::Crc32 { .. }

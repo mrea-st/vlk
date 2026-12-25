@@ -586,6 +586,15 @@ fn drop_unread(expr: &mut Expr, needed: u64, volatile: &MayBeVolatile) -> bool {
                 rhs,
                 ..
             } => rhs.known_bits().unwrap_or(u64::MAX),
+            Expr::Bin {
+                op: BinOp::Shl,
+                lhs,
+                rhs,
+                ..
+            } => match rhs.as_ref() {
+                Expr::Const(count, _) if *count < 64 => set(lhs) << count,
+                _ => u64::MAX,
+            },
             Expr::Const(..) => super::ranges::of(expr).possible(),
             _ => u64::MAX,
         }

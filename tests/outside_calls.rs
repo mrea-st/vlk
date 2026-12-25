@@ -552,7 +552,7 @@ fn the_address_of_a_list_the_function_still_reaches_is_an_argument() {
     let addr = binary.find("list").unwrap().addr;
     let code = binary.decompile(addr, None).unwrap();
     assert!(
-        code.contains("/* unknown call arguments */ sink(&"),
+        code.contains("/* unknown call arguments */ sink((uint64_t)&varargs);"),
         "{code}"
     );
 }
@@ -732,5 +732,113 @@ fn a_call_that_passes_more_integers_than_another_keeps_its_float() {
         let addr = binary.find("two").unwrap().addr;
         let code = binary.decompile(addr, None).unwrap();
         assert!(code.contains(", 7, 2.5e0)"), "{target}:\n{code}");
+    }
+}
+
+/// The calls of a function without a prototype need not agree on which arguments are floats.
+/// Each lists what its own code sets, wherever its convention puts that.
+#[test]
+fn calls_that_differ_in_where_a_float_goes_each_list_their_own_arguments() {
+    let source = "int log_all(); int first();\n\
+        int one(int a) { return log_all(a + 1, 2.5) + 1; }\n\
+        int two(int a) { return log_all(a + 2, 7, 2.5) + 1; }\n\
+        int three(int a, double x) { return log_all(a + 3, x * 2, 9) + 1; }\n\
+        int integers(int a) { return first(a + 1, 7) + 1; }\n\
+        int floats(double x) { return first(x + 1.0, 2.5) + 1; }\n";
+    let by_position = [
+        "2.5e0",
+        ", 7, 2.5e0)",
+        " + a1, 9)",
+        ", 7)",
+        " + 1.0, 2.5e0)",
+    ];
+    let apart = [
+        "2.5e0",
+        ", 7, 2.5e0)",
+        ", 9, a1 + a1)",
+        ", 7",
+        " + 1.0, 2.5e0",
+    ];
+    let in_words = [
+        "0x40040000, 0)",
+        ", 7, 0x40040000, 0)",
+        "",
+        ", 7",
+        " + 1.0, 2.5e0)",
+    ];
+    for (target, lists) in [
+        ("x86_64-w64-mingw32", by_position),
+        ("mips64el-linux-gnuabi64", by_position),
+        ("mips64-linux-gnuabi64", by_position),
+        ("powerpc64le-linux-gnu", by_position),
+        ("armv7-linux-gnueabihf", apart),
+        ("x86_64-linux-gnu", apart),
+        ("mips-linux-gnu", in_words),
+    ] {
+        let flag = format!("--target={target}");
+        let flags = [flag.as_str(), "-O2", "-std=c89"];
+        let Some(mut binary) = common::compiler::object("differing-calls", &flags, source) else {
+            continue;
+        };
+        let names = ["one", "two", "three", "integers", "floats"];
+        for (name, list) in names.into_iter().zip(lists) {
+            let addr = binary.find(name).unwrap().addr;
+            let code = binary.decompile(addr, None).unwrap();
+            assert!(code.contains(list), "{target} {name}:\n{code}");
+        }
+    }
+}
+
+/// The PowerPC ELF v2 ABI passes a float no prototype names in both kinds of register.
+#[test]
+fn a_float_passed_in_two_registers_is_one_argument() {
+    let source = "int log_all(int, ...);\n\
+        int two(int a) { return log_all(a + 2, 7, 2.5) + 1; }\n\
+        int both(int a) { return log_all(a + 2, 1.5, 2.5) + 1; }\n";
+    let flags = ["--target=powerpc64le-linux-gnu", "-O2"];
+    let Some(mut binary) = common::compiler::object("doubled-float", &flags, source) else {
+        return;
+    };
+    for (name, list) in [("two", ", 7, 2.5e0)"), ("both", ", 1.5e0, 2.5e0)")] {
+        let addr = binary.find(name).unwrap().addr;
+        let code = binary.decompile(addr, None).unwrap();
+        assert!(code.contains(list), "{code}");
+    }
+}
+
+/// The register after the last argument may pass a parameter the code only hands on. Another
+/// call that leaves it changed shows that it passes nothing.
+#[test]
+fn a_call_that_leaves_the_next_register_untouched_is_noted() {
+    let source = "int untold(int); int settled(int); int other(void);\n\
+        int before(int a) { return untold(a + 1) + 1; }\n\
+        int within(int a) { return settled(a + 1) + 1; }\n\
+        int after(void) { return settled(other() + 2) + 1; }\n";
+    // On ARM and 32-bit PowerPC that register may hold the second word of a result.
+    for (target, settled) in [
+        ("x86_64-linux-gnu", true),
+        ("x86_64-w64-mingw32", true),
+        ("armv7-linux-gnueabihf", false),
+        ("aarch64-linux-gnu", true),
+        ("riscv64-linux-gnu", true),
+        ("mips-linux-gnu", true),
+        ("powerpc-linux-gnu", false),
+        ("powerpc64le-linux-gnu", true),
+    ] {
+        let flag = format!("--target={target}");
+        let flags = [flag.as_str(), "-O2"];
+        let Some(mut binary) = common::compiler::object("next-register", &flags, source) else {
+            continue;
+        };
+        for (name, callee, open) in [
+            ("before", "untold", true),
+            ("within", "settled", !settled),
+            ("after", "settled", false),
+        ] {
+            let addr = binary.find(name).unwrap().addr;
+            let code = binary.decompile(addr, None).unwrap();
+            let note = code.contains(&format!("/* unknown call arguments */ {callee}("));
+            assert_eq!(note, open, "{target} {name}:\n{code}");
+        }
     }
 }

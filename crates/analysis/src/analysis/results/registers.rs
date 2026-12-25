@@ -411,6 +411,7 @@ fn second_left_within(program: &Program, addr: u64, passes: u8) -> bool {
         super::callers(program, addr).is_empty()
             && blocks.iter().flat_map(|block| &block.stmts).any(of_call)
             && made_to_return(
+                image,
                 super::super::summary::whole(image, addr, &blocks),
                 addr,
                 &[first, second],
@@ -462,6 +463,7 @@ fn floats_made(program: &Program, addr: u64, passes: u8) -> usize {
         let made = |of_call: &dyn Fn(&Stmt) -> usize| {
             let registers = [integers, floats].concat();
             let made = made_to_return(
+                image,
                 super::super::summary::whole(image, addr, &blocks),
                 addr,
                 &registers,
@@ -493,7 +495,13 @@ fn floats_made(program: &Program, addr: u64, passes: u8) -> usize {
                 of_integers[1..].iter().any(|made| made.shown())
                     && super::returned::leaves_unread(image.isa, &blocks, integers[1], true)
             };
+            // Where a structure of both comes back in registers of one kind, an integer made
+            // for nothing else is the result beside a first float that is not.
+            let integer = !convention.mixed_results()
+                && of_integers.first() == Some(&Made::Own)
+                && !of_floats[0].shown();
             match last {
+                _ if integer => 0,
                 Some(0)
                     if mixed
                         && of_floats[0] == Made::Own

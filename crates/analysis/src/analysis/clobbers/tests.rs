@@ -768,6 +768,38 @@ fn a_frame_pointer_stored_in_the_frame_leaves_its_save_alone() {
     assert!(body(vec![], vec![reg(RBP)]).contains(RBP));
 }
 
+/// On arm64 a function of Go saves its frame pointer in the word below its frame, which its
+/// callees leave alone.
+#[test]
+fn a_frame_pointer_saved_below_the_stack_pointer_is_kept_over_calls_of_go() {
+    let (sp, frame_pointer) = (31, 29);
+    let below = |depth: u64| Expr::bin(BinOp::Sub, reg(sp), Expr::number(depth));
+    let changed = |convention: Convention| {
+        let called = Call::to(0x2000, convention)
+            .with_args(vec![])
+            .with_results(vlk_base::target::Isa::AArch64);
+        let stmts = vec![
+            assign(sp, below(0x20)),
+            Stmt::store(below(8), reg(frame_pointer), 8),
+            assign(frame_pointer, below(8)),
+            Stmt::from(called),
+            assign(
+                frame_pointer,
+                Expr::Load {
+                    addr: Box::new(below(8)),
+                    width: 8,
+                    signed: false,
+                },
+            ),
+            assign(sp, Expr::bin(BinOp::Add, reg(sp), Expr::number(0x20))),
+            ret(),
+        ];
+        clobbers(&[block(0x1000, stmts)], convention, sp).unwrap()
+    };
+    assert!(!changed(Convention::GoArm64).contains(frame_pointer));
+    assert!(changed(Convention::Aapcs64).contains(frame_pointer));
+}
+
 #[test]
 fn precise_callee_effects_override_stale_fallback_outputs() {
     let blocks = [block(0x1000, vec![call(), ret()])];

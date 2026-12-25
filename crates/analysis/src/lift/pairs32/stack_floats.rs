@@ -293,35 +293,32 @@ fn computes_with_floats(expr: &Expr) -> bool {
         || children(expr).into_iter().any(computes_with_floats)
 }
 
-/// Reads each argument on the stack from a variable, which holds its slot on entry, and
-/// adds the words the function itself writes, or reads a part of, to `written`.
+/// Reads each argument on the stack from a variable, which holds its slot on entry, where a way
+/// there leaves the slot as it was, and adds the words it reads a part of to `parts`.
 fn name_loads(
     ir: &mut FunctionIr,
     first: i64,
     high_first: bool,
-    written: &mut BTreeSet<i64>,
+    parts: &mut BTreeSet<i64>,
 ) -> Copies {
     let frame = Frame::of(ir);
+    let overwritten = overwritten(ir, &frame);
     let mut variables = ir.unused_variables();
     let mut named: BTreeMap<Slot, u16> = BTreeMap::new();
     for (block, body) in ir.blocks.iter_mut().enumerate() {
-        let Some(mut state) = frame.entry(block).cloned() else {
+        let (Some(mut state), Some(mut gone)) =
+            (frame.entry(block).cloned(), overwritten[block].clone())
+        else {
             continue;
         };
         for (position, stmt) in body.stmts.iter_mut().enumerate() {
             let original = stmt.clone();
-            if let StmtKind::Store { addr, width, .. } = &original.kind
-                && let Some(offset) = state.stack(addr)
-            {
-                // Below them lies the function's own frame.
-                written.extend(words((offset, *width)).filter(|word| *word >= first));
-            }
             let mut name = |slot: Slot| {
-                if slot.0 < first {
+                if slot.0 < first || words(slot).any(|word| gone.contains(&word)) {
                     return None;
                 }
                 if slot.0 % 4 != 0 || !matches!(slot.1, 4 | 8) {
-                    written.extend(words(slot));
+                    parts.extend(words(slot));
                     return None;
                 }
                 if let Some(variable) = named.get(&slot) {
@@ -334,6 +331,7 @@ fn name_loads(
             for operand in stmt.operands_mut() {
                 name_loads_in(operand, &state, &mut name);
             }
+            gone.extend(stored(&original, &state));
             state.step(Place { block, position }, &original);
         }
     }
@@ -349,6 +347,49 @@ fn name_loads(
             (variable, halves)
         })
         .collect()
+}
+
+/// The words of the stack that every way to each block writes.
+fn overwritten(ir: &FunctionIr, frame: &Frame) -> Vec<Option<BTreeSet<i64>>> {
+    let mut written: BTreeMap<(usize, usize), Vec<i64>> = BTreeMap::new();
+    for (block, body) in ir.blocks.iter().enumerate() {
+        let Some(mut state) = frame.entry(block).cloned() else {
+            continue;
+        };
+        for (position, stmt) in body.stmts.iter().enumerate() {
+            let words: Vec<i64> = stored(stmt, &state).collect();
+            if !words.is_empty() {
+                written.insert((block, position), words);
+            }
+            state.step(Place { block, position }, stmt);
+        }
+    }
+    let mut writes = analysis(
+        |gone: &mut BTreeSet<i64>, place: Place, _| {
+            gone.extend(
+                written
+                    .get(&(place.block, place.position))
+                    .into_iter()
+                    .flatten(),
+            );
+        },
+        |gone: &mut BTreeSet<i64>, other: &BTreeSet<i64>| {
+            let before = gone.len();
+            gone.retain(|word| other.contains(word));
+            gone.len() != before
+        },
+    );
+    let entry = [(0, BTreeSet::new())];
+    forward(&mut writes, &ir.blocks, &Cfg::of(ir), entry)
+}
+
+/// The words of the stack `stmt` writes.
+fn stored(stmt: &Stmt, state: &State) -> impl Iterator<Item = i64> + use<> {
+    let slot = match &stmt.kind {
+        StmtKind::Store { addr, width, .. } => state.stack(addr).map(|offset| (offset, *width)),
+        _ => None,
+    };
+    slot.into_iter().flat_map(words)
 }
 
 fn name_loads_in(expr: &mut Expr, state: &State, name: &mut dyn FnMut(Slot) -> Option<u16>) {
@@ -517,7 +558,7 @@ impl Uses {
 mod tests {
     use super::*;
     use vlk_arch::arch::x86::RSP;
-    use vlk_ir::ir::RegRef;
+    use vlk_ir::ir::{Cond, RegRef};
 
     fn load(offset: u64, width: u8) -> Expr {
         Expr::Load {
@@ -586,6 +627,45 @@ mod tests {
         assert_eq!(
             found(vec![result(root(Precision::Single, load(12, 4)))]),
             [(12, Precision::Single)]
+        );
+    }
+
+    /// Code compiled without optimization assigns to a parameter in its slot.
+    #[test]
+    fn a_word_is_an_argument_until_the_function_writes_it() {
+        let root = Expr::Apply {
+            op: Operation::FloatSqrt(Precision::Double),
+            args: vec![load(4, 8)],
+        };
+        let slot = Expr::bin(BinOp::Add, Expr::reg(RSP, 64), Expr::number(4));
+        let written = Stmt::store(slot, Expr::reg(40, 64), 8);
+        let sum = result(Expr::bin(BinOp::Add, load(4, 4), Expr::number(1)));
+        let read = result(root);
+        assert_eq!(
+            found(vec![read.clone(), written.clone(), sum]),
+            [(4, Precision::Double)]
+        );
+        assert_eq!(found(vec![written, read]), []);
+    }
+
+    #[test]
+    fn a_word_a_loop_reads_and_writes_is_an_argument() {
+        let slot = Expr::bin(BinOp::Add, Expr::reg(RSP, 64), Expr::number(4));
+        let root = Expr::Apply {
+            op: Operation::FloatSqrt(Precision::Double),
+            args: vec![load(4, 8)],
+        };
+        let done = Stmt::branch_if(Cond::Eq, 32, Expr::reg(1, 32), Expr::number(0), 0x30);
+        let blocks = [
+            (0, vec![assign(1, Expr::number(3))]),
+            (0x10, vec![done]),
+            (0x20, vec![Stmt::store(slot, root, 8), Stmt::branch(0x10)]),
+            (0x30, vec![result(Expr::number(0))]),
+        ]
+        .map(|(start, stmts)| Block { start, stmts });
+        assert_eq!(
+            arguments(Isa::I386, Convention::Cdecl, &blocks, &[], false),
+            BTreeMap::from([(4, Precision::Double)])
         );
     }
 

@@ -542,6 +542,22 @@ impl Image {
         Some(self.value(bytes)).filter(|value| *value != 0 || self.local_entry(address))
     }
 
+    /// Whether a fixed table entry that an instruction reaches from `base` holds `value`.
+    pub fn table_entry_beside(&self, base: u64, value: u64) -> bool {
+        let bytes = u64::from(vlk_arch::arch::pointer_bytes(self.isa));
+        let reached = base.saturating_sub(0x8000)..base.saturating_add(0x8000);
+        self.sections
+            .iter()
+            .filter(|section| self.fixed_table(section))
+            .flat_map(|section| {
+                let end = section.vaddr.saturating_add(section.size);
+                let skipped = reached.start.saturating_sub(section.vaddr);
+                let first = section.vaddr + skipped.next_multiple_of(bytes);
+                (first..end.min(reached.end)).step_by(bytes as usize)
+            })
+            .any(|address| self.fixed_table_entry(address) == Some(value))
+    }
+
     /// Whether the word at `address` is an entry of the MIPS global offset table that the
     /// loader adds the load address to, a page that holds no section included.
     pub fn local_entry(&self, address: u64) -> bool {

@@ -43,6 +43,8 @@ pub struct Calls {
     pub calls: FxHashMap<u64, CallEvidence>,
     /// The functions whose second result word the code after a call reads.
     pub high_results: FxHashSet<u64>,
+    /// The functions whose first result word the code after a call may read or return.
+    pub results: FxHashSet<u64>,
     /// The functions whose second result word this function returns with.
     pub returned: FxHashSet<u64>,
     /// The functions it returns both result words of as their call left them.

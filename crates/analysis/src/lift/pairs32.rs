@@ -823,9 +823,10 @@ pub(super) fn call(program: &Program, caller: u64, target: Option<u64>, stmt: &m
     {
         return composite_call(image, target, &types, stmt);
     }
-    let inferred = types(program, target);
-    let (params, ret) = match inferred {
-        Some((params, ret)) => (params, Some(ret)),
+    let own = crate::analysis::import_arguments::declared_by_call(program, stmt);
+    let inferred = types(program, target).map(|(params, ret)| (params, Some(ret)));
+    let (params, ret) = match own.or(inferred) {
+        Some(types) => types,
         None => match inference::parameters(program, target) {
             Some(params) => (params, None),
             None if undeclared_wide_result(program, caller, target) => {
@@ -856,6 +857,10 @@ pub(super) fn call(program: &Program, caller: u64, target: Option<u64>, stmt: &m
         && args.iter().flatten().any(
             |arg| matches!(arg, Expr::Reg { index, .. } if !convention.arguments().contains(index)),
         );
+    let outside = args.iter().flatten().filter(|arg| {
+        matches!(arg, Expr::Reg { index, .. } if convention.outside_arguments().contains(index))
+    });
+    let outside: Vec<Expr> = outside.cloned().collect();
     let values = call_locations(program, Some(target), *convention, abi, &params)
         .filter(|_| !local)
         .and_then(|locations| {
@@ -864,8 +869,9 @@ pub(super) fn call(program: &Program, caller: u64, target: Option<u64>, stmt: &m
                 .map(|(location, pair)| location_value(image, *kind, *convention, location, pair))
                 .collect::<Option<Vec<_>>>()
         });
-    if values.is_some() {
-        *args = values;
+    if let Some(mut values) = values {
+        values.extend(outside);
+        *args = Some(values);
         *floats_named |= matches!(
             convention,
             Convention::O32 | Convention::Ilp32 | Convention::PowerPc

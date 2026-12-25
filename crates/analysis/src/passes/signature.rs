@@ -6,7 +6,9 @@ use std::collections::BTreeMap;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
-use vlk_types::types::{CType, Precision};
+use vlk_types::types::{CType, Param, Precision};
+
+use crate::analysis::value_width;
 
 /// The parameter and result types the program's symbols give the functions
 /// a function calls, by address.
@@ -109,20 +111,27 @@ fn name_main_parameters(ir: &mut FunctionIr, apple: bool) {
     ir.variadic = false;
 }
 
-/// Reads a `float` parameter whose register holds a double through a variable of its
-/// own where the body assigns the register: what it assigns may be no `float`.
-pub(super) fn keep_unrounded_values(ir: &mut FunctionIr) {
+/// Reads a parameter through a variable of its own where the body assigns its register
+/// what the parameter's type has no room for: a double for a `float`, or an integer past
+/// a type narrower than `int`.
+pub(super) fn keep_whole_values(ir: &mut FunctionIr) {
     let widened: Vec<_> = ir
         .params
         .iter()
-        .filter(|param| ir.widened(param) && super::parameters::assigned(ir, param.index))
-        .map(|param| (param.index, param.ty.held(ir.isa, ir.float_abi)))
+        .filter_map(|param| {
+            if ir.widened(param) {
+                super::parameters::assigned(ir, param.index)
+                    .then(|| (param.index, Some(param.ty.held(ir.isa, ir.float_abi))))
+            } else {
+                outgrown(ir, param).then_some((param.index, None))
+            }
+        })
         .collect();
     for (register, ty) in widened {
         let Some(variable) = ir.unused_variable() else {
             return;
         };
-        super::checked("passes::signature::keep_unrounded_values", ir, |ir| {
+        super::checked("passes::signature::keep_whole_values", ir, |ir| {
             let renamed = FxHashMap::from_iter([(register, variable)]);
             for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
                 super::coalesce::rename(stmt, &renamed);
@@ -130,9 +139,51 @@ pub(super) fn keep_unrounded_values(ir: &mut FunctionIr) {
             let whole = |index| vlk_ir::ir::RegRef { index, width: 64 };
             let entry = vlk_ir::ir::Stmt::assign(whole(variable), Expr::reg(register, 64));
             ir.entry_statements().insert(0, entry);
-            ir.value_types.insert(variable, ty);
+            ir.value_types.extend(ty.map(|ty| (variable, ty)));
         });
     }
+}
+
+/// Whether the register of `param`, of a type narrower than `int`, is assigned a value the
+/// type does not have and read past the bits of the type.
+fn outgrown(ir: &FunctionIr, param: &Param) -> bool {
+    let Some((bits, signed)) = param.ty.integer().filter(|(bits, _)| *bits < 32) else {
+        return false;
+    };
+    let stmts = || ir.blocks.iter().flat_map(|block| &block.stmts);
+    let assigned = stmts().any(|stmt| {
+        matches!(&stmt.kind, StmtKind::Assign { dest, value }
+            if dest.index == param.index && !fits(value, param.index, bits, signed))
+    });
+    assigned
+        && stmts()
+            .flat_map(Stmt::operands)
+            .any(|operand| reads_past(operand, param.index, bits))
+}
+
+/// Whether an integer of `bits` has the value of `expr`, where `register` holds one.
+fn fits(expr: &Expr, register: u16, bits: u32, signed: bool) -> bool {
+    match expr {
+        Expr::Reg { index, .. } if *index == register => true,
+        Expr::Select { then, els, .. } => {
+            fits(then, register, bits, signed) && fits(els, register, bits, signed)
+        }
+        _ => {
+            let width = value_width::value_width_in(expr, &FxHashMap::default());
+            if signed {
+                width < bits || value_width::sign_bits(expr).is_some_and(|held| held <= bits)
+            } else {
+                width <= bits
+            }
+        }
+    }
+}
+
+fn reads_past(expr: &Expr, register: u16, bits: u32) -> bool {
+    matches!(expr, Expr::Reg { index, width } if *index == register && u32::from(*width) > bits)
+        || vlk_ir::ir::visit::children(expr)
+            .into_iter()
+            .any(|child| reads_past(child, register, bits))
 }
 
 /// Types as whole registers the float parameters in vector registers that

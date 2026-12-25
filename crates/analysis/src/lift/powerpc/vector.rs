@@ -395,7 +395,7 @@ impl Lifter<'_> {
                 let single = Expr::bin(BinOp::Shr, first(b), Expr::number(32));
                 self.write_scalar(target, to_double(single), false);
             }
-            Op::VectorScalarCopySign => {
+            Op::CopySign => {
                 let value = Expr::bin(
                     BinOp::Or,
                     Expr::bin(BinOp::And, first(a), Expr::number(SIGN)),

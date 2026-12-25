@@ -16,10 +16,10 @@ on:
   workflow_dispatch:
     inputs:
       again:
-        description: What to check again whatever earlier runs kept
+        description: What to check beside changed rewrites (all with these checks, the undecided too, or without kept replies)
         type: choice
-        options: [undecided, all]
-        default: undecided
+        options: [changed, checks, undecided, all]
+        default: changed
 
 permissions:
   contents: read
@@ -31,9 +31,11 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
-  SHARDS: 16
-  # A run started by hand checks again what earlier checks left undecided, or
-  # everything but that: the run to measure the checks without changing them.
+  SHARDS: 32
+  # A run started by hand checks the rewrites no build of the checks has proved. On
+  # request it has these checks prove every one, as the runs on main do, with what was
+  # left undecided too, or without any kept reply, to measure the checks.
+  CHANGED: ${{ github.event_name == 'workflow_dispatch' && inputs.again == 'changed' && '1' || '' }}
   RETRY: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && inputs.again == 'undecided') && '1' || '' }}
   FRESH: ${{ github.event_name == 'workflow_dispatch' && inputs.again == 'all' && '1' || '' }}
 
@@ -129,7 +131,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -169,6 +171,7 @@ jobs:
           VLK_REQUIRE_TOOLS: 1
           VLK_VALIDATE_SHARD: ${{ matrix.shard }}/${{ env.SHARDS }}
           VLK_VALIDATE_RETRY: ${{ env.RETRY }}
+          VLK_VALIDATE_CHANGED: ${{ env.CHANGED }}
       # Kept when a newer push cancels the run, so the next run goes on from here.
       - if: always()
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -260,13 +263,14 @@ jobs:
       # Only the files this run's shards wrote: one of another name holds the
       # replies of another solver, or checks undecided under other limits. Each
       # shard writes the replies its checks still ask, so their union replaces the
-      # older replies; the proved and undecided checks carry over.
+      # older replies; the undecided checks carry over, and the proofs of a run that
+      # took those of any checks. Another run may have refuted what older checks proved.
       - run: |
           mkdir -p merged target/validate-kept-shared
           if [ -n "$RETRY" ]; then rm -f target/validate-kept-shared/undecided-*; fi
           for name in $(find shards -mindepth 2 -maxdepth 2 -name '*.jsonl' -exec basename {} \; | sort -u); do
             older=target/validate-kept-shared/"$name"
-            case "$name" in replies-*) older= ;; esac
+            case "$name" in replies-*) older= ;; proved-*) [ -n "$CHANGED" ] || older= ;; esac
             for file in shards/*/"$name" $older; do
               if [ -f "$file" ]; then awk 1 "$file"; fi
             done | grep '}$' | sort -u > merged/"$name"

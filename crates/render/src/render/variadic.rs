@@ -1,8 +1,9 @@
-//! The `va_list` a function's `va_start` sets up, and each `va_arg` on it,
-//! as the C it prints names them.
+//! The lists a function's `va_start` and `va_copy` set up, and each `va_arg`
+//! on one, as the C it prints names them.
 
-use vlk_ir::ir::va_list::Arg;
-use vlk_ir::ir::{Call, Expr, FunctionIr, MachineInstruction, RegRef, Stmt, StmtKind};
+use vlk_ir::ir::memory::split_offset;
+use vlk_ir::ir::va_list::{Arg, open_at_returns, started};
+use vlk_ir::ir::{Call, Expr, FunctionIr, MachineInstruction, Operation, RegRef, Stmt, StmtKind};
 
 use super::expr::Ctx;
 use super::lines::Body;
@@ -10,29 +11,77 @@ use super::names::Names;
 use super::{Node, Symbols};
 
 pub(super) struct Plan {
-    pub name: String,
-    pub last: String,
+    /// Each list by how far it is from the stack pointer on entry, the one the function
+    /// starts with first.
+    lists: Vec<(i64, String)>,
+    /// The lists that end where the function returns.
+    left: Vec<i64>,
+    last: String,
     pub result: String,
 }
 
 impl Plan {
-    pub fn start(&self, ctx: &Ctx<'_>) -> String {
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.lists.iter().map(|(_, name)| name.as_str())
+    }
+
+    /// The name of the list at the address `list`, or that a list that is a pointer is
+    /// loaded from.
+    fn name(&self, list: &Expr) -> &str {
+        let at = place(list);
+        let found = self.lists.iter().find(|(place, _)| *place == at);
+        found.map_or("varargs", |(_, name)| name)
+    }
+
+    fn start(&self, name: &str, ctx: &Ctx<'_>) -> String {
         let last = ctx
             .interface
             .parameters()
             .last()
             .map_or(self.last.as_str(), |(name, _)| name);
-        format!("va_start({}, {last});", self.name)
+        format!("va_start({name}, {last});")
+    }
+
+    /// The `va_start` the function begins with.
+    pub fn first(&self, ctx: &Ctx<'_>) -> Option<String> {
+        Some(self.start(self.names().next()?, ctx))
+    }
+
+    /// Ends the lists still open where the function returns, the last one first, each
+    /// with `after` past it.
+    pub fn end(&self, after: &str) -> String {
+        self.lists
+            .iter()
+            .rev()
+            .filter(|(at, _)| self.left.contains(at))
+            .map(|(_, name)| format!("va_end({name});{after}"))
+            .collect()
     }
 }
 
-/// A `va_start` past the first, which the function's declarations have.
-pub(super) fn restart(start: vlk_ir::ir::va_list::Start, ctx: &Ctx<'_>) -> Body {
-    match ctx.variadic {
-        Some(plan) if start.again => {
-            Body::of_text(&format!("va_end({});\n{}", plan.name, plan.start(ctx)))
+fn place(list: &Expr) -> i64 {
+    match list {
+        Expr::Load { addr, .. } => split_offset(addr).1,
+        list => split_offset(list).1,
+    }
+}
+
+/// `va_start` past the first, which the function's declarations have, `va_copy` or
+/// `va_end`.
+pub(super) fn statement(
+    instruction: MachineInstruction,
+    inputs: &[Expr],
+    ctx: &Ctx<'_>,
+) -> Option<String> {
+    let plan = ctx.variadic?;
+    let name = plan.name(inputs.first()?);
+    match instruction {
+        MachineInstruction::VaStart(start) if start.again => Some(plan.start(name, ctx)),
+        MachineInstruction::VaCopy(_) => {
+            Some(format!("va_copy({name}, {});", plan.name(inputs.get(1)?)))
         }
-        _ => Body::default(),
+        MachineInstruction::VaEnd(_) => Some(format!("va_end({name});")),
+        _ => None,
     }
 }
 
@@ -90,39 +139,55 @@ pub(super) fn is_structure(ir: &FunctionIr) -> bool {
     matches!(ir.convention, Convention::Aapcs32 | Convention::Aapcs64)
 }
 
-pub(super) fn list_name(ctx: &Ctx<'_>) -> String {
-    ctx.variadic
-        .map_or_else(|| "varargs".to_owned(), |plan| plan.name.clone())
+/// The list `given` hands on, or its address, as a call takes it.
+pub(super) fn handed(given: &Expr, ctx: &Ctx<'_>) -> String {
+    let (by_address, list) = match given {
+        Expr::Apply { op, args } => (*op == Operation::VaListAddress, args.first()),
+        _ => (false, None),
+    };
+    let name = ctx
+        .variadic
+        .zip(list)
+        .map_or("varargs", |(plan, list)| plan.name(list));
+    if by_address {
+        format!("&{name}")
+    } else {
+        name.to_owned()
+    }
 }
 
 /// The address a call that takes the list gets, which a list that is a
 /// pointer holds.
-pub(super) fn address(ctx: &Ctx<'_>) -> String {
+pub(super) fn address(given: &Expr, ctx: &Ctx<'_>) -> String {
     let bits = u32::from(vlk_arch::arch::pointer_bits(ctx.isa));
-    let name = list_name(ctx);
-    if is_structure(ctx.ir) {
-        format!("*(uint{bits}_t *)&{name}")
+    let handed = handed(given, ctx);
+    if is_structure(ctx.ir) && !handed.starts_with('&') {
+        format!("*(uint{bits}_t *)&{handed}")
     } else {
-        format!("(uint{bits}_t){name}")
+        format!("(uint{bits}_t){handed}")
     }
 }
 
-/// The names of the list `ir` sets up, when it has `va_start`.
+/// The names of the lists `ir` sets up, when it has `va_start`.
 pub(super) fn plan(ir: &FunctionIr, names: &mut Names<'_>) -> Option<Plan> {
     let stmts = || ir.blocks.iter().flat_map(|block| &block.stmts);
-    if !stmts().any(|stmt| {
-        matches!(
-            &stmt.kind,
-            StmtKind::Machine {
-                instruction: MachineInstruction::VaStart(_),
-                ..
-            }
-        )
-    }) {
+    let saves = |stmt: &&Stmt| {
+        matches!(&stmt.kind, StmtKind::Machine { instruction: MachineInstruction::VaStart(start), .. }
+            if !start.again)
+    };
+    let mut lists: Vec<(i64, String)> = Vec::new();
+    for list in stmts().filter(saves).chain(stmts()).filter_map(started) {
+        let at = place(list);
+        if !lists.iter().any(|(known, _)| *known == at) {
+            lists.push((at, super::vacant_name("varargs", names)));
+        }
+    }
+    if lists.is_empty() {
         return None;
     }
     Some(Plan {
-        name: super::vacant_name("varargs", names),
+        lists,
+        left: open_at_returns(ir).iter().map(place).collect(),
         result: super::vacant_name("variadic_result", names),
         last: match ir.stack_params.last() {
             Some(param) => param.name.clone(),
@@ -131,23 +196,23 @@ pub(super) fn plan(ir: &FunctionIr, names: &mut Names<'_>) -> Option<Plan> {
     })
 }
 
-/// `va_arg` on the function's list for the argument `arg` reads: a double,
+/// `va_arg` on the list at `list` for the argument `arg` reads: a double,
 /// or a signed integer of its width, as the default argument promotions
 /// leave an integer argument.
-fn value(arg: Arg, ctx: &Ctx<'_>) -> String {
+fn value(arg: Arg, list: &Expr, ctx: &Ctx<'_>) -> String {
     let ty = match (arg.float, arg.width, arg.signed) {
         (true, ..) => "double",
         (false, 8, _) => "long long",
         (false, _, true) => "int",
         (false, _, false) => "unsigned int",
     };
-    let name = ctx.variadic.map_or("varargs", |plan| plan.name.as_str());
+    let name = ctx.variadic.map_or("varargs", |plan| plan.name(list));
     format!("va_arg({name}, {ty})")
 }
 
 /// The argument read, as `dest` holds it.
-pub(super) fn read(arg: Arg, dest: RegRef, ctx: &Ctx<'_>) -> String {
-    let value = value(arg, ctx);
+pub(super) fn read(arg: Arg, list: &Expr, dest: RegRef, ctx: &Ctx<'_>) -> String {
+    let value = value(arg, list, ctx);
     if arg.float && ctx.known(dest.index).float.is_none() {
         let precision = vlk_types::types::Precision::Double;
         super::expr::float_bits(super::int::Printed::float(value, precision, 13), precision).text
@@ -177,13 +242,13 @@ pub(super) fn unchanged_by_end(value: &Expr, ctx: &Ctx<'_>) -> bool {
 pub(super) fn in_reader(stmt: &Stmt, next: &Node, depth: usize, ctx: &Ctx<'_>) -> Option<Body> {
     let StmtKind::Machine {
         instruction: MachineInstruction::VaArg(arg),
+        inputs,
         outputs,
-        ..
     } = &stmt.kind
     else {
         return None;
     };
-    let [dest] = outputs.as_slice() else {
+    let ([list], [dest]) = (inputs.as_slice(), outputs.as_slice()) else {
         return None;
     };
     // C leaves open whether a call's `va_arg` argument comes before the list
@@ -196,7 +261,7 @@ pub(super) fn in_reader(stmt: &Stmt, next: &Node, depth: usize, ctx: &Ctx<'_>) -
     {
         return None;
     }
-    let value = value(*arg, ctx);
+    let value = value(*arg, list, ctx);
     let captured = super::int::Printed::word(value.clone());
     let rendered = super::calls::read_in(captured, dest.index, ctx, || {
         let mut rendered = Body::default();

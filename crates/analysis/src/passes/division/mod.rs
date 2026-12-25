@@ -418,15 +418,15 @@ impl<'a> Rewrite<'a> {
                 StmtKind::Assign { dest, .. } if part == 0 => u32::from(dest.width),
                 StmtKind::Ret { .. } if part == 0 => {
                     let extension = self.ir.convention.result_extension(&self.ir.ret_type);
-                    match (extension, self.values.returned.get(&place)) {
+                    match (extension, self.ir.ret_type.integer()) {
                         (Some(extension), _) if division.width >= u32::from(extension.width) => {
                             u32::from(extension.width)
                         }
-                        (_, Some(returned)) => {
+                        (_, Some((bits, _))) if bits < 64 => {
                             left = extension;
-                            self.values.graph.bits(*returned).max(8)
+                            bits.max(8)
                         }
-                        (_, None) => 64,
+                        _ => 64,
                     }
                 }
                 _ => 64,

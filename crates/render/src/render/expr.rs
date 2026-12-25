@@ -309,6 +309,9 @@ fn shift(op: BinOp, width: u32, lhs: &Expr, rhs: &Expr, ctx: &Ctx<'_>, bits: u32
         }
     }
     let mut value = integral_in(lhs, ctx, read, ConstantUse::Hex);
+    if op == BinOp::Shl && bits > 32 && value.ty == Int::U64 && is_narrow_address(lhs, ctx) {
+        value = address_in_64_bits(value);
+    }
     let value_bits = value.unsigned_bits().min(if value.exact == ALL {
         value_width(lhs, ctx)
     } else {
@@ -1028,6 +1031,18 @@ fn binary(
         let target = target.clone();
         return Printed::moved(operator(op), (lhs, rhs), target);
     }
+    let narrow = |side: &Printed, expr| side.ty.bits <= 32 || is_narrow_address(expr, ctx);
+    let (lhs, rhs) = if op == BinOp::Mul && bits > 32 && narrow(&lhs, left) && narrow(&rhs, right) {
+        if is_narrow_address(left, ctx) {
+            (address_in_64_bits(lhs), rhs)
+        } else if is_narrow_address(right, ctx) {
+            (lhs, address_in_64_bits(rhs))
+        } else {
+            (lhs, rhs)
+        }
+    } else {
+        (lhs, rhs)
+    };
     let (zero_left, zero_right) = (value_width(left, ctx), value_width(right, ctx));
     let keeps = |lhs: &Printed, rhs: &Printed| {
         let ty = lhs.ty.common(rhs.ty);
@@ -1128,6 +1143,24 @@ fn widened(printed: Printed, expr: &Expr, bits: u32, keeps: impl Fn(&Printed) ->
             WidenSign::Preserve,
         )
     }
+}
+
+/// Whether `expr` is a register declared `uintptr_t` on a target with 32-bit addresses, which
+/// computes on it in 32 bits.
+fn is_narrow_address(expr: &Expr, ctx: &Ctx<'_>) -> bool {
+    vlk_arch::arch::pointer_bits(ctx.isa) <= 32
+        && matches!(vlk_ir::ir::visit::low_word(expr), Expr::Reg { index, .. }
+            if ctx.known(*index).address)
+}
+
+/// `printed`, a register declared `uintptr_t`, cast to 64 bits.
+fn address_in_64_bits(printed: Printed) -> Printed {
+    let exact = printed.exact;
+    Printed {
+        ty: Int::U32,
+        ..printed
+    }
+    .cast(64, false, exact)
 }
 
 /// `printed` converted to the 64-bit type of its sign, so that C computes

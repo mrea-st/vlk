@@ -1,7 +1,7 @@
 use rustc_hash::FxHashSet;
 
 use super::decode::{self, Alu, Branch, FloatFormat, Instruction, Op, Variant};
-use super::{Step, text};
+use super::{Half, Step, text};
 use crate::lift::{Decoded, known};
 
 pub(super) fn written_register(instruction: &Instruction) -> Option<u8> {
@@ -243,6 +243,44 @@ pub(super) fn separated_pair(
     None
 }
 
+/// Where the other half of a load follows that takes the rest of its register, whatever is
+/// stored between them.
+fn completing_half(instructions: &[Instruction], index: usize, big: bool) -> Option<usize> {
+    let first = &instructions[index];
+    if !matches!(first.op, Op::LoadLeft { .. } | Op::LoadRight { .. }) {
+        return None;
+    }
+    for other in index + 1..=index + PAIR_REACH {
+        let next = instructions.get(other)?;
+        if unaligned_pair(first, next, big).is_some() {
+            return Some(other);
+        }
+        let straight = matches!(
+            next.op,
+            Op::Register(_)
+                | Op::Immediate(_)
+                | Op::Shift(_)
+                | Op::DoubleRegister(_)
+                | Op::DoubleImmediate
+                | Op::DoubleShift(_)
+                | Op::Lui
+                | Op::Load { .. }
+                | Op::LoadLeft { .. }
+                | Op::LoadRight { .. }
+                | Op::Store { .. }
+                | Op::StoreLeft { .. }
+                | Op::StoreRight { .. }
+        );
+        if !straight
+            || [next.rs, next.rt, next.rd].contains(&first.rt)
+            || written_register(next).is_some_and(|written| written == first.rs)
+        {
+            return None;
+        }
+    }
+    None
+}
+
 pub(in crate::lift) fn decode_ordered(
     bytes: &[u8],
     addr: u64,
@@ -303,7 +341,7 @@ pub(in crate::lift) fn decode_ordered(
                                 instruction: slot,
                                 slot: None,
                                 then: Some(next),
-                                unaligned: false,
+                                half: Half::Alone,
                                 shared_pairs,
                             },
                         });
@@ -313,7 +351,7 @@ pub(in crate::lift) fn decode_ordered(
                             instruction,
                             slot: Some(slot),
                             then: None,
-                            unaligned: false,
+                            half: Half::Alone,
                             shared_pairs,
                         },
                         2,
@@ -324,7 +362,7 @@ pub(in crate::lift) fn decode_ordered(
                         instruction: Instruction::unknown(instruction.word, variant.wide),
                         slot: None,
                         then: None,
-                        unaligned: false,
+                        half: Half::Alone,
                         shared_pairs,
                     },
                     1,
@@ -347,7 +385,7 @@ pub(in crate::lift) fn decode_ordered(
                     instruction: joined,
                     slot: None,
                     then: None,
-                    unaligned: true,
+                    half: Half::Joined,
                     shared_pairs,
                 },
                 2,
@@ -362,7 +400,7 @@ pub(in crate::lift) fn decode_ordered(
                     instruction: whole,
                     slot: None,
                     then: None,
-                    unaligned: true,
+                    half: Half::Joined,
                     shared_pairs,
                 },
                 1,
@@ -376,7 +414,12 @@ pub(in crate::lift) fn decode_ordered(
                     instruction,
                     slot: None,
                     then: after,
-                    unaligned: false,
+                    half: match completing_half(&instructions, index, big) {
+                        Some(other) if !(index + 1..=other).any(|at| targets.contains(&at)) => {
+                            Half::Completed
+                        }
+                        _ => Half::Alone,
+                    },
                     shared_pairs,
                 },
                 1,

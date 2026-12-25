@@ -325,6 +325,17 @@ fn closed_blocks_name_every_target() {
     assert!(!super::closed(&blocks, &[], Function));
     blocks[0].stmts = vec![Stmt::jump(Expr::reg(1, 64))];
     assert!(!super::closed(&blocks, &[], Branches));
+    // Without a default, a switch that may have more cases leads elsewhere.
+    for open in [false, true] {
+        blocks[0].stmts = vec![Stmt::from(StmtKind::Switch {
+            width: 64,
+            index: Expr::reg(1, 64),
+            cases: vec![(0, 8)],
+            default: None,
+            open,
+        })];
+        assert_eq!(super::closed(&blocks, &[], Branches), !open);
+    }
 }
 
 #[test]

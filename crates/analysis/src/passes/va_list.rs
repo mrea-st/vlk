@@ -1,5 +1,7 @@
-//! Recovers `va_start` and each `va_arg` of a variadic function from the
-//! code its compiler made of them, as [`vlk_ir::ir::va_list`] defines them.
+//! Recovers the argument lists of a variadic function, each with its `va_start` or
+//! `va_copy`, `va_arg` and `va_end`, from the code its compiler made of them, as
+//! [`vlk_ir::ir::va_list`] defines them. All lists point to the same saves of the
+//! argument registers, so these go only when every list is recovered.
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
@@ -15,11 +17,14 @@ use vlk_types::types::variadic::{ListLayout, Variadic};
 use vlk_types::types::{CType, Convention};
 
 mod addressed;
+mod contents;
 mod counts;
+mod ends;
 mod kept;
 mod passed;
 mod region;
 mod registers;
+mod setups;
 mod ways;
 
 pub(crate) use kept::{is_kept, keep, release};
@@ -46,13 +51,21 @@ pub struct Facts<'a> {
 /// The field a list has no use for when `saves` keep no floating-point
 /// register. Not every compiler sets it then.
 fn unread_without_floats(layout: &Variadic, saves: Option<&RegisterSaves>) -> Option<i64> {
+    saves
+        .filter(|saves| !saves.floats)
+        .and_then(|_| unread_field(layout))
+}
+
+/// The field only floating-point arguments use.
+fn unread_field(layout: &Variadic) -> Option<i64> {
     match layout.list {
-        ListLayout::SysV if saves.is_some_and(|saves| !saves.floats) => Some(4),
-        ListLayout::Aapcs64 if saves.is_some_and(|saves| !saves.floats) => Some(16),
+        ListLayout::SysV => Some(4),
+        ListLayout::Aapcs64 => Some(16),
         _ => None,
     }
 }
 
+#[derive(Clone, Copy)]
 struct List {
     floating: bool,
     /// An integer that takes two registers, as a `long long` does in the
@@ -65,6 +78,20 @@ struct List {
 }
 
 impl List {
+    /// The classes of argument the list may hand out.
+    fn classes(self) -> Vec<List> {
+        let class = |floating, pair| List {
+            floating,
+            pair,
+            ..self
+        };
+        let mut classes = vec![class(false, false), class(true, false)];
+        if self.layout.list == ListLayout::PowerPc {
+            classes.push(class(false, true));
+        }
+        classes
+    }
+
     /// Whether the frame offset `offset` lies in the list.
     fn holds(&self, offset: i64) -> bool {
         (self.base..self.base + self.layout.list.descriptor().size).contains(&offset)
@@ -590,19 +617,16 @@ fn recover_unchecked(ir: &mut FunctionIr, facts: &Facts<'_>) -> Option<()> {
     }) {
         return None;
     }
-    if let Some(recovered) = passed::recover(ir, layout, facts) {
-        *ir = recovered;
-        return Some(());
-    }
-    if recover_reads(ir, layout, facts).is_some() {
-        return Some(());
-    }
-    *ir = addressed::recover(ir, layout)?;
+    let mut recovered = passed::recover(ir, layout, facts)
+        .or_else(|| recover_reads(ir, layout, facts))
+        .or_else(|| addressed::recover(ir, layout))?;
+    ends::insert(&mut recovered, layout.list);
+    *ir = recovered;
     Some(())
 }
 
 /// Turns each read of an argument into `va_arg`, when all can be told apart.
-fn recover_reads(ir: &mut FunctionIr, layout: Variadic, facts: &Facts<'_>) -> Option<()> {
+fn recover_reads(ir: &FunctionIr, layout: Variadic, facts: &Facts<'_>) -> Option<FunctionIr> {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     if !recoverable(ir, sp) {
         return None;
@@ -617,6 +641,9 @@ fn recover_reads(ir: &mut FunctionIr, layout: Variadic, facts: &Facts<'_>) -> Op
         return None;
     }
     propagate_frame_addresses(&mut candidate, layout, sp);
+    if contents::read_addresses(&mut candidate, layout.list.descriptor().pointer, sp) {
+        propagate_frame_addresses(&mut candidate, layout, sp);
+    }
     for block in &mut candidate.blocks {
         pass_stored_lists(&mut block.stmts, layout.list.descriptor().pointer, sp);
     }
@@ -653,14 +680,14 @@ fn recover_reads(ir: &mut FunctionIr, layout: Variadic, facts: &Facts<'_>) -> Op
         let split = split_setups(whole, layout, facts, declared, sp, &mut used);
         candidates.extend(split);
     }
-    let setup = init_blocks - 1;
+    let setup_block = init_blocks - 1;
     // The block that goes on where the setup ends, in place of the one that
     // sets the list up.
     let mut rests: Vec<Option<u64>> = candidates
         .iter()
         .map(|split| Some(split.blocks.get(1)?.start))
         .collect();
-    rests[0] = split_after_setup(&mut candidates[0], layout, setup, sp);
+    rests[0] = split_after_setup(&mut candidates[0], layout, setup_block, sp);
     for (candidate, rest) in candidates.iter().zip(rests) {
         let saves = crate::analysis::variadic::register_saves(candidate);
         if layout.saves.is_some() && saves.is_none() {
@@ -681,20 +708,14 @@ fn recover_reads(ir: &mut FunctionIr, layout: Variadic, facts: &Facts<'_>) -> Op
             if base.checked_add(32).is_none() {
                 continue;
             }
-            // The classes of argument one list may hand out.
-            let class = |floating, pair| List {
-                floating,
-                pair,
+            let list = List {
+                floating: false,
+                pair: false,
                 layout,
                 base,
                 sp,
                 named: ir.params.len() as i64,
             };
-            let list = class(false, false);
-            let mut classes = vec![class(false, false), class(true, false)];
-            if layout.list == ListLayout::PowerPc {
-                classes.push(class(false, true));
-            }
             let Some(areas) = initial_areas(candidate, &initial, &list) else {
                 continue;
             };
@@ -706,92 +727,178 @@ fn recover_reads(ir: &mut FunctionIr, layout: Variadic, facts: &Facts<'_>) -> Op
             let Some(start) = start(candidate, &list, saves.as_ref(), areas) else {
                 continue;
             };
-            let mut rewritten = candidate.clone();
-            registers::keep_in_list(&mut rewritten, &list);
-            read_from_list(&mut rewritten, &list);
-            let Some(copies) = passed::hand_on(&mut rewritten, &list, facts) else {
+            let Some(mut saved) = saved_places(candidate, saves.as_ref(), sp) else {
                 continue;
             };
-            // What only served to read the list or to pass it on would stand
-            // between the statements of an access.
-            super::dce::dce(&mut rewritten);
-            let saves_now = crate::analysis::variadic::register_saves(&rewritten);
-            if saves.is_some() != saves_now.is_some()
-                || !place_start(
-                    &mut rewritten,
-                    &list,
-                    saves_now.as_ref(),
-                    init_blocks,
-                    &start,
-                )
-            {
-                continue;
-            }
-            let mut fresh = used.clone();
-            read_arguments_first(&mut rewritten, &list, &mut fresh);
-            let mut count = 0;
-            while region::recover(&mut rewritten, &classes, &mut fresh) {
-                count += 1;
-            }
-            if count == 0 {
-                continue;
-            }
-            ways::join(&mut rewritten, &list);
-            super::dce::dce(&mut rewritten);
-            let Some(mut saved_ranges) = saved_places(candidate, saves.as_ref(), sp) else {
+            saved.extend(named);
+            let setup = Setup {
+                candidate,
+                list,
+                start: &start,
+                saves: saves.as_ref(),
+                saved: &saved,
+                blocks: init_blocks,
+                used: &used,
+                facts,
+            };
+            // A pointer kept elsewhere for a while looks like another list.
+            let recovered = if layout.has_register_area() {
+                setup.recover(true)
+            } else {
+                setup.recover(false).or_else(|| setup.recover(true))
+            };
+            let Some(mut rewritten) = recovered else {
                 continue;
             };
-            saved_ranges.extend(named);
-            // A slot that holds the address of the list or of the saves, as
-            // unoptimized code keeps one, goes when nothing reads it.
-            let mut addressed = saved_ranges.clone();
-            addressed
-                .extend(u8::try_from(layout.list.descriptor().size).map(|size| (list.base, size)));
-            // So does one that holds the address of an argument.
-            let incoming = layout.incoming(list.named);
-            addressed.extend(
-                rewritten
-                    .blocks
-                    .iter()
-                    .flat_map(|block| &block.stmts)
-                    .filter_map(|stmt| match &stmt.kind {
-                        StmtKind::Store { value, .. } | StmtKind::Assign { value, .. } => {
-                            slot(value, sp)
-                                .filter(|at| *at >= incoming)
-                                .map(|at| (at, 1))
-                        }
-                        _ => None,
-                    }),
-            );
-            drop_unused_addresses(&mut rewritten, sp, &addressed);
-            if passed::used_after_call(&rewritten) {
-                continue;
-            }
-            let own: Vec<_> = saved_ranges.iter().chain(&copies).copied().collect();
-            // Nothing but the list's own statements may still observe the
-            // saved registers, the list or its address.
-            if observed(&rewritten, |expr| {
-                references_ranges(expr, sp, &own)
-                    || mentions_list(expr, &list)
-                    || mentions_arguments(expr, incoming, sp)
-            }) {
-                continue;
-            }
             if rest.is_some_and(|rest| {
                 rewritten
                     .blocks
-                    .get(setup + 1)
+                    .get(setup_block + 1)
                     .is_some_and(|block| block.start == rest)
             }) {
-                let rest = rewritten.blocks.remove(setup + 1);
-                rewritten.blocks[setup].stmts.extend(rest.stmts);
+                let rest = rewritten.blocks.remove(setup_block + 1);
+                rewritten.blocks[setup_block].stmts.extend(rest.stmts);
             }
             sign_unextended_arguments(&mut rewritten);
-            *ir = rewritten;
-            return Some(());
+            return Some(rewritten);
         }
     }
     None
+}
+
+/// The first list a function sets up, and where.
+struct Setup<'a> {
+    candidate: &'a FunctionIr,
+    list: List,
+    start: &'a Stmt,
+    saves: Option<&'a RegisterSaves>,
+    /// The places of the saved registers, with those of the named ones.
+    saved: &'a [(i64, u8)],
+    /// How many blocks set it up.
+    blocks: usize,
+    used: &'a FxHashSet<u16>,
+    facts: &'a Facts<'a>,
+}
+
+impl Setup<'_> {
+    /// The function with every argument it reads taken from a list, and every list it
+    /// hands on named; where `further` allows more than one list.
+    fn recover(&self, further: bool) -> Option<FunctionIr> {
+        let Self { list, facts, .. } = *self;
+        let sp = list.sp;
+        let mut ir = self.candidate.clone();
+        let mut copies = Vec::new();
+        let mut name = |ir: &mut FunctionIr, list: &List| {
+            registers::keep_in_list(ir, list);
+            read_from_list(ir, list);
+            copies.extend(passed::hand_on(ir, list, facts)?);
+            Some(())
+        };
+        name(&mut ir, &list)?;
+        // What only served to read the list or to pass it on would stand
+        // between the statements of an access.
+        super::dce::dce(&mut ir);
+        let saves = crate::analysis::variadic::register_saves(&ir);
+        if self.saves.is_some() != saves.is_some()
+            || !place_start(&mut ir, &list, saves.as_ref(), self.blocks, self.start)
+        {
+            return None;
+        }
+        let mut lists = vec![list];
+        let mut started_again = false;
+        loop {
+            let known = lists.len();
+            let marked = if further {
+                setups::mark(&mut ir, &mut lists, self.start, self.saved)
+            } else {
+                Vec::new()
+            };
+            if marked.is_empty() {
+                break;
+            }
+            started_again = true;
+            for list in &lists[..known] {
+                if marked.contains(&list.base) {
+                    read_from_list(&mut ir, list);
+                }
+            }
+            for list in &lists[known..] {
+                name(&mut ir, list)?;
+            }
+            super::dce::dce(&mut ir);
+        }
+        if further && !started_again && !list.layout.has_register_area() {
+            return None;
+        }
+        let mut fresh = self.used.clone();
+        let classes: Vec<Vec<List>> = lists.iter().map(|list| list.classes()).collect();
+        for list in &lists {
+            read_arguments_first(&mut ir, list, &mut fresh);
+        }
+        let frame = contents::Frame::new(&lists, self.saved, ir.big_endian);
+        while let Some(next) = region::recover(&ir, &classes, &frame, &mut fresh) {
+            ir = next;
+        }
+        if !ir
+            .blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .any(takes_from_list)
+        {
+            return None;
+        }
+        for list in &lists {
+            ways::join(&mut ir, list);
+        }
+        super::dce::dce(&mut ir);
+        // A slot that holds the address of a list or of the saves, as
+        // unoptimized code keeps one, goes when nothing reads it.
+        let size = u8::try_from(list.layout.list.descriptor().size).ok()?;
+        let mut addressed = self.saved.to_vec();
+        addressed.extend(lists.iter().map(|list| (list.base, size)));
+        // So does one that holds the address of an argument.
+        let incoming = list.layout.incoming(list.named);
+        addressed.extend(
+            ir.blocks
+                .iter()
+                .flat_map(|block| &block.stmts)
+                .filter_map(|stmt| match &stmt.kind {
+                    StmtKind::Store { value, .. } | StmtKind::Assign { value, .. } => {
+                        slot(value, sp)
+                            .filter(|at| *at >= incoming)
+                            .map(|at| (at, 1))
+                    }
+                    _ => None,
+                }),
+        );
+        drop_unused_addresses(&mut ir, sp, &addressed);
+        passed::settle(&mut ir, facts)?;
+        passed::drop_unused(&mut ir, &address(sp, list.base));
+        let own: Vec<_> = self.saved.iter().chain(&copies).copied().collect();
+        // Nothing but the lists' own statements may still observe the
+        // saved registers, a list or its address.
+        let seen = observed(&ir, |expr| {
+            references_ranges(expr, sp, &own)
+                || lists.iter().any(|list| mentions_list(expr, list))
+                || mentions_arguments(expr, incoming, sp)
+        });
+        (!seen).then_some(ir)
+    }
+}
+
+/// Whether `stmt` reads an argument from a list or hands a list on.
+fn takes_from_list(stmt: &Stmt) -> bool {
+    matches!(
+        &stmt.kind,
+        StmtKind::Machine {
+            instruction: MachineInstruction::VaArg(_),
+            ..
+        }
+    ) || matches!(&stmt.kind, StmtKind::Call(_))
+        && stmt
+            .operands()
+            .into_iter()
+            .any(vlk_ir::ir::va_list::is_list)
 }
 
 /// Ends the block that sets a list up before it first reads one or does what
@@ -2567,10 +2674,27 @@ fn step_held(stmt: &Stmt, list: &List, addressed: bool, known: &mut Known) {
                 set(known, *index, Held { field, past: 0 }, *width == 8);
             }
         }
-        stmt => vlk_ir::ir::visit::for_each_write(stmt, |index| {
-            known.retain(|(register, _), _| *register != index);
-        }),
+        stmt => {
+            if moves_list(stmt, list) {
+                known.clear();
+            }
+            vlk_ir::ir::visit::for_each_write(stmt, |index| {
+                known.retain(|(register, _), _| *register != index);
+            });
+        }
     }
+}
+
+/// Whether `stmt` starts `list` or takes from it, or is a call that may.
+fn moves_list(stmt: &Stmt, list: &List) -> bool {
+    let access = vlk_ir::ir::va_list::is_list_access(stmt);
+    if !access && !matches!(&stmt.kind, StmtKind::Call(_)) {
+        return false;
+    }
+    stmt.operands()
+        .into_iter()
+        .take(if access { 1 } else { usize::MAX })
+        .any(|expr| takes_address(expr, list))
 }
 
 /// Whether a store whose address does not say so may reach the list.
@@ -2588,14 +2712,7 @@ fn list_reached(ir: &FunctionIr, list: &List) -> bool {
                 Some(offset) => !list.holds(offset) && takes_address(value, list),
                 None => takes_address(addr, list) || takes_address(value, list),
             },
-            Stmt {
-                kind:
-                    StmtKind::Machine {
-                        instruction: MachineInstruction::VaStart(_) | MachineInstruction::VaArg(_),
-                        ..
-                    },
-                ..
-            } => false,
+            stmt if vlk_ir::ir::va_list::is_list_access(stmt) => false,
             stmt => stmt
                 .operands()
                 .into_iter()

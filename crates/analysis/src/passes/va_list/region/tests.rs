@@ -23,6 +23,12 @@ fn classes() -> Vec<List> {
         .into()
 }
 
+fn recover(ir: &mut FunctionIr, classes: &[List], fresh: &mut FxHashSet<u16>) -> bool {
+    let frame = Frame::new(&classes[..1], &[], ir.big_endian);
+    let found = super::recover(ir, &[classes.to_vec()], &frame, fresh);
+    found.map(|found| *ir = found).is_some()
+}
+
 fn low(expr: Expr) -> Expr {
     Expr::bin(BinOp::And, expr, Expr::number(0xffff_ffff))
 }

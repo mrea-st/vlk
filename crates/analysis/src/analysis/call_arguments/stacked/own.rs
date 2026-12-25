@@ -165,10 +165,7 @@ impl Own {
             }) => {
                 // The words a call passes on the stack are its own.
                 let args = args.iter().flatten();
-                for expr in args
-                    .filter(|arg| !matches!(arg, Expr::Load { .. }))
-                    .chain(through)
-                {
+                for expr in args.filter(|arg| !super::on_stack(arg)).chain(through) {
                     self.read(at, state, expr, true);
                 }
                 // Whatever the register for the address of a result holds, a

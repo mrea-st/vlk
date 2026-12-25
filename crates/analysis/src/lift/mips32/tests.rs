@@ -1,6 +1,6 @@
 use rustc_hash::FxHashSet;
 
-use super::{decode, text};
+use super::{Half, decode, text};
 use crate::lift::testing;
 use vlk_arch::arch::mips32::{FP, GP, SP};
 use vlk_base::target::Isa;
@@ -145,18 +145,34 @@ fn the_halves_of_an_unaligned_word_are_one_access_unless_something_comes_between
         let aligned = exprs.iter().any(|expr| **expr == Expr::number(0xffff_fffc));
         assert_eq!(!aligned, whole, "{name}\n{}", ir.render());
     }
-    // The word at 0x101 of the bytes 0x11, 0x22, ... at 0x100.
-    let ir = lifted(code(&[0x9882_0000, 0x8882_0003, RETURN, NOP]));
-    let registers = [(2, 0x101)];
-    let unaligned = eval::Setup {
-        memory: &[(0x100, 0x8877_6655_4433_2211)],
-        ..testing::setup(&registers)
-    };
-    assert!(
-        matches!(eval::run(&ir, &unaligned), eval::Outcome::Return { value, .. } if value & 0xffff_ffff == 0x5544_3322),
-        "{}",
-        ir.render()
-    );
+    // The word at 0x101 of the bytes 0x11, 0x22, ... at 0x100; between the halves of the
+    // second, sw $a1, 0($a1).
+    for words in [
+        &[0x9882_0000, 0x8882_0003, RETURN, NOP][..],
+        &[0x8882_0003, 0xaca5_0000, 0x9882_0000, RETURN, NOP],
+    ] {
+        let ir = lifted(code(words));
+        let registers = [(2, 0x101), (3, 0x200)];
+        let unaligned = eval::Setup {
+            memory: &[(0x100, 0x8877_6655_4433_2211), (0x200, 0)],
+            ..testing::setup(&registers)
+        };
+        assert!(
+            matches!(eval::run(&ir, &unaligned), eval::Outcome::Return { value, .. } if value & 0xffff_ffff == 0x5544_3322),
+            "{}",
+            ir.render()
+        );
+        use vlk_ir::ir::visit::{statement_reads_register, statement_writes_register};
+        let result = vlk_arch::arch::RETURN;
+        let mut first = ir.blocks[0].stmts.iter().filter(|stmt| {
+            statement_reads_register(stmt, result) || statement_writes_register(stmt, result)
+        });
+        assert!(
+            !statement_reads_register(first.next().expect("a write"), result),
+            "{}",
+            ir.render()
+        );
+    }
 }
 
 /// t9, which holds the address of the function it calls.
@@ -1669,12 +1685,12 @@ fn every_word_that_decodes_can_be_lifted() {
                 return;
             };
             text::text(&instruction, 0x1000);
-            for unaligned in [false, true] {
+            for half in [Half::Alone, Half::Completed, Half::Joined] {
                 let step = super::Step {
                     instruction,
                     slot: decode(NOP),
                     then: None,
-                    unaligned,
+                    half,
                     shared_pairs: 0,
                 };
                 super::Lifter::new(&program, 0x1000).step(&step, 0x1000);

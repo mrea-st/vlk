@@ -15,7 +15,7 @@ use vlk_types::types::{
 };
 
 use super::Summaries;
-use super::constants::{Facts, Rules, apply, value};
+use super::constants::{Facts, Rules, apply, stores_fixed, value};
 use super::x86_64::{leave_extended, leaves_extended};
 use crate::analysis::x87_result::EXTENDED_BYTES;
 use vlk_ir::ir::visit::low_word;
@@ -165,7 +165,10 @@ impl Calls {
             })
             .collect();
         let stmt = &mut stmts[index];
-        vlk_ir::ir::visit::replace_reads(stmt, &fixed);
+        // Not where the function saves the register, whose value on entry it is.
+        if stores_fixed(stmt, image, &self.rules).is_none() {
+            vlk_ir::ir::visit::replace_reads(stmt, &fixed);
+        }
         match &mut stmt.kind {
             // A register that keeps an address is read as it, so its own
             // write can stay as the machine computes it where it reads an
@@ -1177,7 +1180,10 @@ impl<'a> Handed<'a> {
 
 /// How many places for integers the arguments `taken` take under a convention that has one
 /// for a float as well.
-fn places_taken(taken: &vlk_program::program::Arguments, convention: Convention) -> usize {
+pub(crate) fn places_taken(
+    taken: &vlk_program::program::Arguments,
+    convention: Convention,
+) -> usize {
     if convention != Convention::O32 {
         return taken.values.len();
     }
@@ -1208,6 +1214,7 @@ fn count_further(
     let Some(target) = crate::lift::called(image, call) else {
         return;
     };
+    let at = call.at;
     let StmtKind::Call(Call {
         kind,
         convention,
@@ -1245,6 +1252,9 @@ fn count_further(
         None => image.imports.contains_key(&target),
     };
     if import {
+        let own = crate::analysis::import_arguments::passed_of(handed.program, at);
+        let taken = own.cloned().unwrap_or(taken);
+        let named = taken.counted(*convention);
         let float_registers = convention.float_arguments();
         let floats = taken.count_in(float_registers);
         // An ARM call takes its floats from the declaration its import gets.
@@ -1263,8 +1273,15 @@ fn count_further(
                 let last = last_set(registers);
                 passed.extend(registers.get(from..last).unwrap_or_default());
             }
+            // Win64 passes a float that no prototype names in both registers of its position.
+            let twin = |register| {
+                let position = registers.iter().position(|known| *known == register);
+                *convention == Convention::Win64
+                    && position.is_some_and(|at| passed.contains(&float_registers[at]))
+            };
             if held.set.iter().all(|register| {
                 passed.contains(&register)
+                    || twin(register)
                     || !registers.contains(&register) && !float_registers.contains(&register)
             }) {
                 let word = vlk_arch::arch::pointer_bits(image.isa);
@@ -1534,7 +1551,7 @@ fn passed(
             match (piece.location, begin) {
                 (AbiLocation::Register(register), _) => {
                     let integer = convention.arguments().contains(&register);
-                    let float = convention.float_arguments().contains(&register);
+                    let float = piece.class == Some(RegisterClass::Simd);
                     if !integer {
                         others.get_or_insert(args.len());
                     }

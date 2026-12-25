@@ -132,7 +132,7 @@ pub(crate) fn float(expr: &Expr, precision: Precision, ctx: &Ctx<'_>) -> Printed
             )
         }
         // Of any other value, as of an integer variable, C would convert the number.
-        _ => bits_to_float(print(expr, ctx, 64), precision),
+        _ => bits_to_float(super::print_value_at(expr, ctx, 64, true), precision),
     }
 }
 
@@ -417,7 +417,13 @@ pub(super) fn operation(op: Operation, args: &[Expr], ctx: &Ctx<'_>) -> Printed 
                 13,
             )
         }
-        Operation::VaList => Printed::opaque(super::super::variadic::address(ctx), 13),
+        Operation::VaList | Operation::VaListAddress => {
+            let list = Expr::Apply {
+                op,
+                args: args.to_vec(),
+            };
+            Printed::opaque(super::super::variadic::address(&list, ctx), 13)
+        }
         Operation::String(function) => string_function(function, args, ctx),
         // Any value would do; the comment says none was meant.
         Operation::Undefined => Printed::opaque("0 /* undefined */".to_owned(), 13),

@@ -116,7 +116,8 @@ fn placed_parameters(ir: &vlk_ir::ir::FunctionIr, as_declared: bool) -> Option<P
     }
     // The parameters, each with where a call passes it: a call lists
     // the integer registers, then the stack, then the float registers,
-    // then the address of a result returned in memory.
+    // then the registers outside the convention, then the address of a
+    // result returned in memory.
     let integers = ir.convention.arguments();
     let floats = ir.convention.float_arguments();
     let word = vlk_arch::arch::pointer_bytes(ir.isa);
@@ -158,10 +159,14 @@ fn placed_parameters(ir: &vlk_ir::ir::FunctionIr, as_declared: bool) -> Option<P
                         .position(|register| *register == param.index)
                         .map(|at| (2, at))
                 })
-                .or_else(|| {
-                    (ir.convention.indirect_result() == Some(param.index)).then_some((3, 0))
+                .unwrap_or_else(|| {
+                    if ir.convention.indirect_result() == Some(param.index) {
+                        (4, 0)
+                    } else {
+                        (3, usize::from(param.index))
+                    }
                 });
-            declared.push((place?, param.ty.clone(), 1));
+            declared.push((place, param.ty.clone(), 1));
         }
     }
     let mut passed: Vec<usize> = (0..declared.len()).collect();

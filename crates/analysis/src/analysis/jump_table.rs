@@ -202,8 +202,27 @@ impl Tables<'_> {
                 .into_iter()
                 .collect();
         }
+        // Another index into the same table has as many entries.
+        let table = whole[0].1.table.clone();
+        let count = whole[0].1.cases.len();
+        let same = estimated.into_iter().filter_map(|(way, mut entries)| {
+            if entries.table.start != table.start || entries.cases.len() < count {
+                return None;
+            }
+            entries.cases.truncate(count);
+            let (table, estimated) = (table.clone(), false);
+            Some((
+                way,
+                Entries {
+                    table,
+                    estimated,
+                    ..entries
+                },
+            ))
+        });
         whole
             .into_iter()
+            .chain(same)
             .map(|(way, entries)| self.counted(way, width, entries))
             .collect()
     }

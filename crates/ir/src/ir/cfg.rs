@@ -465,7 +465,11 @@ pub fn closed(blocks: &[Block], landing_pads: &LandingPads, closure: Closure) ->
                     &stmt.kind,
                     StmtKind::Unsupported { .. }
                         | StmtKind::BrifFlags { .. }
-                        | StmtKind::Switch { default: None, .. }
+                        | StmtKind::Switch {
+                            default: None,
+                            open: true,
+                            ..
+                        }
                 )
             })
     })

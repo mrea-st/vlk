@@ -2606,6 +2606,31 @@ fn an_extension_that_words_of_either_sign_get_tells_no_sign() {
     }
 }
 
+/// PowerPC code extends the word it returns as the type says.
+#[test]
+fn the_extension_of_a_powerpc_result_tells_its_sign() {
+    let difference = || Expr::op(BinOp::Sub, 64, Expr::reg(7, 64), Expr::reg(8, 64));
+    for (value, expected) in [
+        (
+            Expr::bin(BinOp::And, difference(), Expr::number(0xffff_ffff)),
+            CType::U32,
+        ),
+        (
+            Expr::SignExtend {
+                value: Box::new(difference()),
+                width: 4,
+            },
+            CType::I32,
+        ),
+    ] {
+        let mut ir = FunctionIr::single_block(Isa::PowerPc64, returned(value));
+        ir.ret_type = CType::U32;
+        let width = crate::analysis::returned_width::returned_width(&ir, &|_| false);
+        super::apply_width_types(&mut ir, &Default::default(), width.as_ref());
+        assert_eq!(ir.ret_type, expected, "{:?}", ir.blocks);
+    }
+}
+
 #[test]
 fn the_operation_that_gives_a_result_tells_its_sign() {
     // `x / 16` as a shift, with the bias a negative `x` needs taken from its sign.

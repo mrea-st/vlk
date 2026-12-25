@@ -1060,6 +1060,33 @@ fn va_arg_proves_only_with_the_class_and_the_width_it_reads() {
 }
 
 #[test]
+fn va_copy_proves_only_for_a_copy_of_every_field() {
+    if !vlk_smt::smt::z3_available("va_copy validation") {
+        return;
+    }
+    let base = vlk_ir::ir::VARIABLE_BASE + 1;
+    let from = |by: u64| Expr::unfolded(BinOp::Add, Expr::reg(base, 64), Expr::number(by));
+    let word = |by: u64, width| list_store(list_field(by), list_load(from(by), width), width);
+    let done = Stmt::ret(Expr::number(0));
+    let copy = Stmt::machine(
+        vlk_ir::ir::MachineInstruction::VaCopy(vlk_ir::ir::va_list::Layout::SysV),
+        vec![Expr::reg(7, 64), Expr::reg(base, 64)],
+        Vec::new(),
+    );
+    let apart = |mut stmts: Vec<Stmt>| {
+        // The two lists are a constant apart, so that no store reaches the other.
+        stmts.insert(0, assign(base, 64, list_field(64)));
+        stmts.push(done.clone());
+        stmts
+    };
+    let check = |original| va_list_verdict(apart(original), apart(vec![copy.clone()]));
+    let whole = vec![word(0, 4), word(4, 4), word(8, 8), word(16, 8)];
+    assert_eq!(check(whole), product::Verdict::Proved);
+    let part = vec![word(0, 4), word(8, 8), word(16, 8)];
+    assert!(matches!(check(part), product::Verdict::NotProved { .. }));
+}
+
+#[test]
 fn va_start_proves_only_with_the_named_count_it_stores() {
     if !vlk_smt::smt::z3_available("va_start validation") {
         return;

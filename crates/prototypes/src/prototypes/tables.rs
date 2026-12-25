@@ -5,6 +5,7 @@ const STARTUP: &str = "int __libc_start_main(int (*)(int, char **, char **), int
 /// library and POSIX, and the entry points of the C++ runtime.
 pub(super) const LIBRARY: &[&str] = &[
     "int __cxa_atexit(void (*)(void *), void *, void *)",
+    "int __cxa_thread_atexit_impl(void (*)(void *), void *, void *)",
     "void __cxa_finalize(void *)",
     STARTUP,
     "void __stack_chk_fail(void)",
@@ -56,6 +57,7 @@ pub(super) const LIBRARY: &[&str] = &[
     "unsigned long __isoc23_strtoul(const char *, char **, int)",
     "long long __isoc23_strtoll(const char *, char **, int)",
     "unsigned long long __isoc23_strtoull(const char *, char **, int)",
+    "int __xpg_strerror_r(int, char *, size_t)",
     "uint32_t arc4random(void)",
     "uint32_t arc4random_uniform(uint32_t)",
     "void memset_pattern4(void *, const void *, size_t)",

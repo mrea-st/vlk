@@ -4,8 +4,8 @@ use std::ops::Range;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use iced_x86::{
-    Decoder, DecoderOptions, FlowControl, Instruction, InstructionInfoFactory, Mnemonic, OpAccess,
-    OpKind, Register, UsedMemory,
+    ConditionCode, Decoder, DecoderOptions, FlowControl, Instruction, InstructionInfoFactory,
+    Mnemonic, OpAccess, OpKind, Register, UsedMemory,
 };
 
 use vlk_loader::loader::{Function, Image, NameSource};
@@ -241,6 +241,8 @@ struct State {
     /// The registers whose value was written for what follows: nothing has
     /// read it yet.
     unread: u16,
+    /// Of those, the ones the last instruction to set the flags wrote.
+    compared: u16,
     /// Where the stack and the frame pointer are, from the return address.
     stack: Option<i32>,
     frame: Option<i32>,
@@ -257,6 +259,7 @@ impl State {
         Self {
             held,
             unread: 0,
+            compared: 0,
             stack: Some(0),
             frame: None,
             slots: BTreeMap::new(),
@@ -281,6 +284,7 @@ impl State {
         Self {
             held: std::array::from_fn(|number| self.held[number] | other.held[number]),
             unread: self.unread & other.unread,
+            compared: self.compared | other.compared,
             stack: self.stack.filter(|_| self.stack == other.stack),
             frame: self.frame.filter(|_| self.frame == other.frame),
             slots,
@@ -397,6 +401,12 @@ impl Flow {
                     by.wrapping_neg()
                 };
                 self.leave_stack(state, stack(state, by));
+                return;
+            }
+            (Mnemonic::Mov, Some(to), Some(from))
+                if ![to, from].iter().any(|at| [ESP, EBP].contains(at)) =>
+            {
+                state.held[to] = state.held[from];
                 return;
             }
             // `mov` of a whole register to a slot stores the value, and back into the
@@ -837,13 +847,23 @@ fn flow_in(
                 let used = Access::entry(&access.reads) | Access::entry(&access.writes);
                 flow.step(instruction, access, &mut state);
                 state.unread &= !used;
+                state.compared &= !used;
+                let mut written = 0;
                 // Other instructions write registers they do not name.
                 if instruction.op0_kind() == OpKind::Register
                     && instruction.mnemonic() != Mnemonic::Pop
                 {
                     let number = number(instruction.op0_register());
                     let whole = number.and_then(|number| ENTRY.get(number));
-                    state.unread |= Access::entry(&access.writes) & whole.copied().unwrap_or(0);
+                    written = Access::entry(&access.writes) & whole.copied().unwrap_or(0);
+                    state.unread |= written;
+                }
+                if instruction.rflags_modified() != 0 {
+                    state.compared = written;
+                }
+                // The value may be there for the flags alone.
+                if instruction.condition_code() != ConditionCode::None {
+                    state.unread &= !state.compared;
                 }
             }
         }

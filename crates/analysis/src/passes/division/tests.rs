@@ -1556,3 +1556,29 @@ fn a_quotient_is_returned_extended_where_the_convention_extends_results() {
         assert_eq!(divisors(&after), [(BinOp::DivS, 3)], "{}", after.render());
     }
 }
+
+#[test]
+fn a_shift_by_all_ones_is_no_quotient() {
+    let mut graph = super::value::Graph::default();
+    let value = graph.leaf(64);
+    let amount = graph.constant(u64::MAX);
+    let shifted = graph.bin(BinOp::Shr, 64, value, amount);
+    assert!(!graph.may_divide(shifted));
+}
+
+#[test]
+fn a_part_of_a_quotient_that_is_returned_stays_a_part() {
+    let product = by(BinOp::Mul, Expr::reg(0, 32), 0xcccc_cccd);
+    let part = |bits: u64| {
+        let quotient = by(BinOp::Shr, product.clone(), 34);
+        by(BinOp::Shr, by(BinOp::Shl, quotient, 64 - bits), 64 - bits)
+    };
+    for isa in [Isa::Mips32, Isa::Arm32, Isa::RiscV64, Isa::X86_64] {
+        for bits in [8, 16] {
+            let mut ir = FunctionIr::single_block(isa, vec![Stmt::ret(part(bits))]);
+            ir.ret_type = vlk_types::types::CType::int(4, false);
+            let after = recovered(&ir, dividends(32, 5));
+            assert_eq!(divisors(&after), [(BinOp::DivU, 5)], "{}", after.render());
+        }
+    }
+}

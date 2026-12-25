@@ -392,9 +392,14 @@ pub(super) fn render(
             output(0)
         ),
         MachineInstruction::Kept { .. } => String::new(),
-        MachineInstruction::VaStart(start) => return super::variadic::restart(start, ctx),
+        MachineInstruction::VaStart(_)
+        | MachineInstruction::VaCopy(_)
+        | MachineInstruction::VaEnd(_) => {
+            return super::variadic::statement(instruction, inputs, ctx)
+                .map_or_else(Body::default, |text| Body::of_text(&text));
+        }
         MachineInstruction::VaArg(arg) => {
-            return assign(0, super::variadic::read(arg, outputs[0], ctx));
+            return assign(0, super::variadic::read(arg, &inputs[0], outputs[0], ctx));
         }
     };
     Body::of_text(&text)

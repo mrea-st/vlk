@@ -142,3 +142,50 @@ fn a_product_with_zero_is_zero_unless_the_other_factor_may_fault() {
         Expr::Bin { .. }
     ));
 }
+
+/// A list is open from where it starts to its `va_end`, on every way that leads there.
+#[test]
+fn a_list_open_at_only_one_return_is_not_open_at_all() {
+    use super::va_list::{Layout, expansion, open_at_returns};
+    use super::{Block, Cond, FunctionIr, MachineInstruction, Stmt};
+    use vlk_base::target::Isa;
+    let list = |at: u64| Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number(at));
+    let copy = |to| {
+        let inputs = vec![list(to), list(0)];
+        Stmt::machine(MachineInstruction::VaCopy(Layout::SysV), inputs, Vec::new())
+    };
+    let end = Stmt::machine(
+        MachineInstruction::VaEnd(Layout::SysV),
+        vec![list(32)],
+        Vec::new(),
+    );
+    let ret = || Stmt::ret(Expr::number(0));
+    let left = |second: Vec<Stmt>| {
+        let first = vec![
+            copy(32),
+            copy(64),
+            Stmt::brif(Cond::Eq, Expr::reg(0, 64), Expr::number(0), 2),
+        ];
+        let blocks = [first, second, vec![ret()]].into_iter().enumerate();
+        let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
+        ir.blocks = blocks
+            .map(|(start, stmts)| Block {
+                start: start as u64,
+                stmts,
+            })
+            .collect();
+        open_at_returns(&ir)
+    };
+    assert_eq!(
+        left(vec![ret()]),
+        [list(32), list(64)].into_iter().collect()
+    );
+    assert_eq!(
+        left(vec![end.clone(), copy(96), ret()]),
+        [list(64)].into_iter().collect()
+    );
+    assert_eq!(expansion(&end, false), Some(Vec::new()));
+    // Every word of the list, whichever fields share one.
+    let words = expansion(&copy(32), false).expect("a copy");
+    assert_eq!(words.len(), 3);
+}

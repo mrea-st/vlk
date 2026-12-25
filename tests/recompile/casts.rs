@@ -112,6 +112,57 @@ fn wrapping_locals_keep_unsigned_bits_for_every_architecture() {
     check_candidates("unsigned-wrapping-locals", candidates, Mode::Registers, &[]);
 }
 
+/// The register of a parameter narrower than `int` is given a value its type does not have.
+#[test]
+fn a_wider_value_in_the_register_of_a_narrow_parameter_is_whole() {
+    let mut candidates = Vec::new();
+    for isa in [Isa::X86_64, Isa::AArch64] {
+        for (width, signed) in [(1, true), (1, false), (2, true), (2, false)] {
+            let bits = u32::from(width) * 8;
+            let ty = CType::int(width, signed);
+            let mut ir = synthetic_ir(
+                &format!("narrow_parameter_{isa:?}_{bits}_{signed}"),
+                vec![
+                    Param::new(7, "input", ty),
+                    Param::new(6, "other", CType::U32),
+                ],
+                CType::U32,
+                Vec::new(),
+            );
+            ir.isa = isa;
+            ir.blocks = vec![
+                Block {
+                    start: 0,
+                    stmts: vec![Stmt::brif(Cond::Eq, Expr::reg(6, 32), Expr::number(0), 2)],
+                },
+                Block {
+                    start: 1,
+                    stmts: vec![Stmt::assign(
+                        RegRef::new(7, 32),
+                        Expr::bin(BinOp::Or, Expr::reg(6, 32), Expr::number(0x8080)),
+                    )],
+                },
+                Block {
+                    start: 2,
+                    stmts: vec![Stmt::ret(Expr::bin(
+                        BinOp::Add,
+                        Expr::reg(7, 32),
+                        Expr::number(1),
+                    ))],
+                },
+            ];
+            let highest = (1 << (bits - 1)) - 1;
+            let last = if signed { u64::MAX } else { highest * 2 + 1 };
+            let inputs = [0, 1, highest, last]
+                .into_iter()
+                .flat_map(|input| [0, 1, 0xffff_ffff].map(|other| vec![input, other]))
+                .collect();
+            candidates.push(printed_candidate(ir, inputs));
+        }
+    }
+    check_candidates("narrow-parameters", candidates, Mode::Registers, &[]);
+}
+
 #[test]
 fn unsigned_parameter_arithmetic_matches_machine_bits_for_every_architecture() {
     let mut candidates = Vec::new();

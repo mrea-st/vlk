@@ -104,7 +104,7 @@ fn variant(
 fn prepared(mut ir: FunctionIr, inputs: &Inputs<'_>, saves: &[(i64, i64)]) -> Variant {
     // A saved parameter returned reads as the parameter now.
     crate::analysis::typing::apply_pointer_return(&mut ir);
-    super::signature::keep_unrounded_values(&mut ir);
+    super::signature::keep_whole_values(&mut ir);
     super::signature::standard_main(&mut ir, inputs.name, inputs.format == Some(Format::MachO));
     let prototypes = (inputs.prototypes)(&ir);
     let float_entries = super::signature::physical_float_parameters(&mut ir, &prototypes);

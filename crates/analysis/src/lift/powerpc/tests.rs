@@ -53,6 +53,7 @@ fn instructions_decode_to_their_usual_text() {
     for (word, wide, expected) in [
         (0x7c63_2214u32, false, "add 3, 3, 4"),
         (0xfc82_1808, true, "xsaddqp 4, 2, 3"),
+        (0xfc00_0810, false, "fcpsgn 0, 0, 1"),
         (0x1082_1f44, true, "vslv 4, 2, 3"),
         (0x1082_1f04, true, "vsrv 4, 2, 3"),
         (0x1082_1885, true, "vrlwmi 4, 2, 3"),
@@ -534,6 +535,21 @@ fn a_double_moves_to_the_single_in_the_first_word_and_back() {
             ir.render()
         );
     }
+}
+
+#[test]
+fn a_magnitude_takes_the_sign_of_another_float() {
+    // mtfprd 1, 3; mtfprd 2, 4; fcpsgn 1, 1, 2; mffprd 3, 1; blr
+    let words: [u32; 5] = [0x7c23_0166, 0x7c44_0166, 0xfc21_1010, 0x7c23_0066, RETURN];
+    let bytes = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+    let ir = testing::lifted(Isa::PowerPc64, bytes);
+    let arguments = [(0, (-0.0_f64).to_bits()), (1, 2.5_f64.to_bits())];
+    let outcome = eval::run(&ir, &testing::setup(&arguments));
+    assert!(
+        matches!(outcome, eval::Outcome::Return { value, .. } if value == (-2.5_f64).to_bits()),
+        "{outcome:?}\n{}",
+        ir.render()
+    );
 }
 
 #[test]

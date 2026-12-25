@@ -1,9 +1,10 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_base::target::Isa;
+use vlk_ir::ir::visit::reads_register;
 use vlk_ir::ir::{BinOp, Call, Cond, Expr, MachineAccess, Stmt, StmtKind};
-use vlk_program::program::Program;
 use vlk_program::program::pairs32::Declaration;
+use vlk_program::program::{Program, Summary};
 use vlk_types::types::{CType, Convention, Precision};
 
 use crate::analysis::lifted::lift_unpaired;
@@ -339,7 +340,7 @@ struct Results {
     whole: u8,
     /// Of those, the ones nothing read since.
     unread: u8,
-    /// Whether r0 was written after s0.
+    /// Whether r0 was written after s0 and nothing read it since.
     core: bool,
     /// Those that hold on some path what the caller passed there.
     passed: u8,
@@ -474,11 +475,15 @@ impl State {
         Some(state)
     }
 
-    /// After a store through an address that may point into the frame.
+    /// After a store through an address that may point into the frame. The slots may still
+    /// hold the argument words they got.
     fn forget_stack(&mut self) {
         self.unknown_stack = true;
         for value in self.stack.values_mut() {
-            *value = Value::default();
+            *value = Value {
+                inputs: value.inputs,
+                ..Value::default()
+            };
         }
     }
 
@@ -564,8 +569,8 @@ struct Observed {
     /// Whether each return leaves in the result registers the two words of
     /// one 64-bit value.
     paired: Vec<bool>,
-    /// Whether the function wrote both result registers before each return.
-    written: Vec<bool>,
+    /// Whether the function wrote the first and the second result register before each return.
+    written: Vec<[bool; 2]>,
     /// The words from the first of these on that go as they are to a callee that declares
     /// a float there.
     handed: Vec<(u32, Precision)>,
@@ -587,6 +592,8 @@ struct Evidence {
     high_first: bool,
     used: u64,
     reads: u64,
+    /// The words that something is computed from, not only copied.
+    computed: u64,
     pairs: u64,
     parameter_pairs: u64,
     /// The pairs a carry from one word into the next proves.
@@ -1037,12 +1044,22 @@ impl Evidence {
                     value.lowered = None;
                     value.call = None;
                     value.bitwise = None;
+                    value.low_of = None;
+                    value.number = None;
                 }
                 value
             }
-            _ => Value::default(),
+            expr => Value {
+                inputs: vlk_ir::ir::visit::children(expr)
+                    .into_iter()
+                    .fold(0, |inputs, child| inputs | self.eval(child, state).inputs),
+                ..Value::default()
+            },
         };
         self.reads |= value.inputs;
+        if !copies(expr) {
+            self.computed |= value.inputs;
+        }
         value
     }
 
@@ -1182,9 +1199,10 @@ impl Evidence {
                         || (low_value.bitwise.is_some() || low_value.call.is_some())
                             && self.halves(&low_value, &high_value),
                 );
+                let first = vlk_arch::arch::RETURN;
                 observed
                     .written
-                    .push([low, high].into_iter().all(|register| {
+                    .push([first, low.max(high)].map(|register| {
                         state.registers.contains_key(&register)
                             && state.arrived >> register & 1 == 0
                     }));
@@ -1475,7 +1493,13 @@ impl Evidence {
                 if depth == 0 {
                     None
                 } else {
-                    target.and_then(|target| declaration(program, target, depth - 1))
+                    let own = crate::analysis::import_arguments::declared_by_call(program, stmt);
+                    own.map(|(params, ret)| Declaration {
+                        params,
+                        ret,
+                        homogeneous: None,
+                    })
+                    .or_else(|| target.and_then(|target| declaration(program, target, depth - 1)))
                 }
             });
         let Some(Declaration {
@@ -1679,6 +1703,7 @@ impl Evidence {
                 let reads = super::vfp::reads(read);
                 floats.read(reads, state);
                 state.results.read(reads);
+                state.results.core &= !reads_register(value, vlk_arch::arch::RETURN);
                 if dest
                     .index
                     .checked_sub(vlk_arch::arch::arm32::D0)
@@ -1706,6 +1731,7 @@ impl Evidence {
                     let reads = super::vfp::reads(operand);
                     floats.read(reads, state);
                     state.results.read(reads);
+                    state.results.core &= !reads_register(operand, vlk_arch::arch::RETURN);
                 }
             }
             StmtKind::Brif { lhs, rhs, .. } => {
@@ -1713,6 +1739,7 @@ impl Evidence {
                     let reads = super::vfp::reads(operand);
                     floats.read(reads, state);
                     state.results.read(reads);
+                    state.results.core &= !reads_register(operand, vlk_arch::arch::RETURN);
                 }
             }
             StmtKind::Machine {
@@ -1722,6 +1749,7 @@ impl Evidence {
                     let reads = super::vfp::reads(operand);
                     floats.read(reads, state);
                     state.results.read(reads);
+                    state.results.core &= !reads_register(operand, vlk_arch::arch::RETURN);
                 }
                 for output in outputs {
                     let (written, _) = super::vfp::written(output.index, &Expr::number(0));
@@ -1948,12 +1976,25 @@ impl Evidence {
                     self.bitwise.insert(self.values, (*op, left, right));
                     self.values
                 });
+        // The high word may start as a constant, which takes the carry in its lowest bit.
+        let onto_constant = [(left, right), (right, left)]
+            .into_iter()
+            .find_map(|(low, high)| {
+                let taken = low.carry
+                    && high
+                        .constant
+                        .is_some_and(|high| *op == BinOp::Add || *op == BinOp::Or && high & 1 == 0);
+                low.carry_of.filter(|_| taken)
+            });
         let (low_of, product, high_of) = match op {
             BinOp::Mul => (fresh, long, None),
             // More added to the high word leaves it that of the same low word. One that
             // two paths meet as is older than the sums since.
             BinOp::Add | BinOp::Sub => {
-                let other = right.high_of.filter(|_| *op == BinOp::Add);
+                let other = right
+                    .high_of
+                    .filter(|_| *op == BinOp::Add || left.constant.is_some())
+                    .or(onto_constant);
                 let kept = [left.high_of, other]
                     .into_iter()
                     .flatten()
@@ -1962,6 +2003,7 @@ impl Evidence {
             }
             BinOp::And if word_mask => (left.low_of, None, left.high_of),
             BinOp::Shr if right.constant == Some(32) => (None, None, left.product),
+            BinOp::Or => (None, None, onto_constant),
             _ => (None, None, None),
         };
         let by = right.constant.and_then(|by| u32::try_from(by).ok());
@@ -2061,11 +2103,10 @@ impl Evidence {
 
 fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declaration> {
     let image = program.image();
-    let Ok(mut blocks) = lift_unpaired(program, address, size, FxHashSet::default(), &|_| {
-        vlk_program::program::Summary::default()
-    }) else {
-        return None;
-    };
+    let mut blocks = lift_unpaired(program, address, size, FxHashSet::default(), &|_| {
+        Summary::default()
+    })
+    .ok()?;
     if blocks.is_empty()
         || blocks.len() > 2048
         || blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
@@ -2088,6 +2129,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
         high_first: super::high_first(image),
         used: 0,
         reads: 0,
+        computed: 0,
         pairs: 0,
         parameter_pairs: 0,
         carry_pairs: 0,
@@ -2164,6 +2206,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
     evidence = Evidence {
         used: 0,
         reads: 0,
+        computed: 0,
         pairs: 0,
         parameter_pairs: 0,
         carry_pairs: 0,
@@ -2249,26 +2292,30 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
         })
         .collect();
     let (low, high) = super::result_registers(image);
-    let second = if high == vlk_arch::arch::RETURN {
-        low
-    } else {
-        high
-    };
+    let second = low.max(high);
     // The same word in both registers is a copy that was left, not a wide value.
     let copied = |low: &Value, high: &Value| {
         low.constant.is_none()
             && (low.word.is_some() && low.word == high.word
                 || low.number.is_some() && low.number == high.number)
     };
-    let left = written.iter().all(|written| *written)
+    let left = written.iter().all(|[_, second]| *second)
         && !returns.iter().any(|(low, high)| copied(low, high))
         && (convention.arguments().contains(&second)
-            || !crate::analysis::results::adds_to_entry(&blocks, second))
-        && !super::callers::tell(program, address)
-        && crate::analysis::results::leaves_unread(image.isa, &blocks, second, true);
+            || !crate::analysis::results::returns_entry(&blocks, second))
+        && (crate::analysis::results::leaves_extension(image.isa, &blocks, second)
+            || crate::analysis::results::leaves_unread(image.isa, &blocks, second, false)
+                && !super::callers::tell(program, address))
+        && !crate::analysis::float_result::leaves_float_alone(image, address, &blocks);
     let changes_high =
         image.isa != Isa::Arm32 || returns.iter().any(|(_, high)| high.word != Some(1));
+    // What the x87 stack holds is the result, whatever the two registers have.
+    let extended = blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
+        matches!(&stmt.kind, StmtKind::Ret { value, .. }
+            if crate::analysis::x87_result::returns_extended(value))
+    });
     let ret = if !returns.is_empty()
+        && !extended
         && changes_high
         && returns
             .iter()
@@ -2278,7 +2325,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
                 *paired
                     || left
                     || caller_evidence.high_result
-                        && (*written || !partial && low.known && high.known)
+                        && (*written == [true; 2] || !partial && low.known && high.known)
             }) {
         for ((low, high), paired) in returns.iter().zip(&paired) {
             evidence.used |= low.inputs | high.inputs;
@@ -2377,6 +2424,24 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
         }
         evidence.used |= evidence.reads;
     }
+    // A word of the stack is read for nothing but its value, which a copy of a structure
+    // leaves unused where it is padding. One past the named parameters is a further argument.
+    if evidence.reads >> registers != 0 {
+        let named = crate::analysis::variadic::further_arguments(
+            image.isa,
+            super::high_first(image),
+            None,
+            convention,
+            &blocks,
+            &[],
+        )
+        .from;
+        if named == 0 {
+            evidence.used |= evidence.computed >> registers << registers;
+        } else if image.isa == Isa::I386 {
+            evidence.used &= (1 << named) - 1;
+        }
+    }
     let mut words = 64 - evidence.used.leading_zeros();
     // An i386 callee that removes its arguments from the stack shows how
     // many words they take, whether it reads them or not.
@@ -2455,6 +2520,14 @@ fn made_result(
         Precision::Double => Some(CType::U64),
         Precision::Single => None,
     }
+}
+
+/// Whether the value of `expr` is one that it reads as it is.
+fn copies(expr: &Expr) -> bool {
+    matches!(
+        word_of(expr),
+        Expr::Const(..) | Expr::Reg { .. } | Expr::Load { .. }
+    )
 }
 
 /// `expr` without the mask that keeps it to a word.
@@ -2599,9 +2672,9 @@ fn word_params(evidence: &Evidence, words: u32, first: u32) -> Vec<CType> {
 
 /// The float result the returns and the callers show: the floats or
 /// doubles in s0 to s3 or d0 to d3 that every return leaves, written by
-/// the function or returned by its last call and not r0 after them, as far
-/// as some of them are results: a return leaves one with nothing reading
-/// it after it was written, or a caller reads one after the call. One the
+/// the function or returned by its last call, with no r0 after them that is
+/// left unread, as far as some of them are results: a return leaves one with
+/// nothing reading it after it was written, or a caller reads one after the call. One the
 /// caller passed counts where another path gives it a value. One is a
 /// float or double, two to four a homogeneous aggregate of them.
 fn float_result(returns: &[Results], callers: (u8, u8)) -> Option<(Precision, u8)> {

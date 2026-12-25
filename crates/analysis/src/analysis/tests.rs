@@ -569,7 +569,7 @@ fn float_result(
         callee_float,
         || false,
         || false,
-        |_| None,
+        |_, _| None,
     )
 }
 

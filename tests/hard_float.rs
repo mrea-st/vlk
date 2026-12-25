@@ -1,4 +1,5 @@
 use crate::common;
+use vlk::service::Binary;
 
 const FUNCTIONS: [&str; 14] = [
     "fscale",
@@ -201,4 +202,165 @@ fn hard_float_code_takes_and_returns_floats_in_float_registers() {
             );
         }
     }
+}
+
+/// The integer return register is left with the base the code reads the global offset table
+/// from.
+#[test]
+fn a_float_is_returned_beside_the_base_of_the_offset_table() {
+    let flags = ["-target", "mips64el-linux-gnuabi64", "-O2", "-fno-inline"];
+    let source = "\
+const int table[4] = {1, 2, 3, 4}; char apart[0x20000]; int last;
+double shown(float a, unsigned *from, int n) {
+    if (table[n & 3] == from[0]) from[1] = 2; else last = from[1] > 2 ? from[2] : from[3] - 1;
+    return a - (a - a);
+}
+int ignores(unsigned *from) { shown(1, from, 2); return from[3]; }
+";
+    let Some(object) = common::compiler::object_file("beside-table", &flags, source) else {
+        return;
+    };
+    let linker = ["-m", "elf64ltsmip", "-e", "shown"];
+    let image = common::compiler::link("beside-table-linked", &linker, &[&object]);
+    let mut binary = Binary::open(&image).expect("an image");
+    let address = binary.find("shown").expect("the function").addr;
+    let code = binary.decompile(address, None).expect("prints");
+    assert!(code.contains("\ndouble shown(float a0, "), "{code}");
+}
+
+/// A caller that drops the float leaves open what a call or a division left in the integer
+/// register before it.
+#[test]
+fn a_float_computed_last_is_returned_whatever_its_callers_do() {
+    let source = "int left[4], set; __attribute__((noinline)) long long f(int a) {\n\
+             set = a; return a * 0x123456789ll; }\n\
+         __attribute__((noinline)) float ratio(double a) {\n\
+             int v = set; if (v) left[3] = v % ((v & 7) + 1); else f(v); return a / (a + .5); }\n\
+         int drops(int n) { for (int i = 0; i < n; i++) ratio(i); return set; }\n";
+    for target in [
+        "x86_64-linux-gnu",
+        "riscv64-linux-gnu",
+        "aarch64-linux-gnu",
+        "mipsel-linux-gnu",
+    ] {
+        let target = format!("--target={target}");
+        let Some(mut binary) = common::compiler::object("float-last", &[&target, "-O2"], source)
+        else {
+            return;
+        };
+        let address = binary.find("ratio").unwrap().addr;
+        let code = binary.decompile(address, None).unwrap();
+        assert!(code.contains("float ratio("), "{target}: {code}");
+    }
+}
+
+/// The words of an `int` made wide are left in the integer registers, the first of which then
+/// serves the float.
+#[test]
+fn a_float_is_returned_over_the_words_of_an_unread_value() {
+    let source = "float left(short a, double b, signed char c) {\n\
+             a = (short)(b > b ? (unsigned long long)c : (long long)a); return 0.1f; }\n";
+    for (flags, declared) in [
+        (
+            &[
+                "--target=riscv32-linux-gnu",
+                "-march=rv32imafdc",
+                "-mabi=ilp32d",
+                "-O0",
+            ][..],
+            "float left(",
+        ),
+        // The register has it as a double.
+        (&["--target=powerpc-linux-gnu", "-O0"], "double left("),
+    ] {
+        let Some(mut binary) = common::compiler::object("float-left", flags, source) else {
+            return;
+        };
+        let address = binary.find("left").unwrap().addr;
+        let code = binary.decompile(address, None).unwrap();
+        assert!(code.contains(declared), "{flags:?}: {code}");
+    }
+}
+
+/// The code reads the single itself, and the second float register holds it as a double.
+#[test]
+fn a_single_the_function_uses_is_no_second_result() {
+    let source = "extern double sink; extern int g;\n\
+         int used(double x) { float t = x - x, u = t * x; sink = t * u + x; return g; }\n";
+    let flags = ["--target=powerpc64le-linux-gnu", "-O1"];
+    let Some(mut binary) = common::compiler::object("single-used", &flags, source) else {
+        return;
+    };
+    let address = binary.find("used").unwrap().addr;
+    let code = binary.decompile(address, None).unwrap();
+    assert!(code.contains("int32_t used("), "{code}");
+}
+
+/// Every value of the index has a case, so the jump table hides no other read: the second
+/// place holds a float alone.
+#[test]
+fn a_float_past_a_switch_over_every_value_keeps_its_place() {
+    let source = "extern int g; extern double to[4];\n\
+         __attribute__((noinline)) void shown(int a, double b) {\n\
+             switch (a & 3) { case 0: g = 3; break; case 1: g = a; break;\n\
+                 case 2: g = 9; default: g ^= 8; }\n\
+             to[a & 3] = b; }\n\
+         void calls(int a) { shown(a, 0); }\n";
+    let flags = ["--target=mips64el-linux-gnuabi64", "-march=mips64r2", "-O2"];
+    let Some(mut binary) = common::compiler::object("switch-float", &flags, source) else {
+        return;
+    };
+    let address = binary.find("calls").unwrap().addr;
+    let code = binary.decompile(address, None).unwrap();
+    assert!(code.contains("shown(a0, 0.0)"), "{code}");
+}
+
+#[test]
+fn a_float_parameter_returned_untouched_on_one_path_is_the_result() {
+    let text =
+        "double whole(double a, int n) { while (n-- > 0) a = (double)(long long)a; return a; }
+double either(double a, int n) { return n > 0 ? a : 1.5; }
+int count(double a, int n) { return n > 0 ? n : 3; }
+";
+    for (target, options) in [
+        ("riscv32-linux-gnu", &["-march=rv32gc", "-mabi=ilp32d"][..]),
+        ("riscv64-linux-gnu", &["-march=rv64gc", "-mabi=lp64d"]),
+        ("powerpc-linux-gnu", &[]),
+        ("powerpc64le-linux-gnu", &[]),
+    ] {
+        let target_option = format!("--target={target}");
+        let flags = [&[target_option.as_str(), "-O2", "-fno-pic"], options].concat();
+        let Some(mut binary) = common::compiler::object("untouched-float", &flags, text) else {
+            continue;
+        };
+        for (function, ret) in [
+            ("whole", "double "),
+            ("either", "double "),
+            ("count", "int"),
+        ] {
+            let address = binary.find(function).unwrap().addr;
+            let code = binary.decompile(address, None).unwrap();
+            let header = code
+                .lines()
+                .find(|line| line.contains(&format!(" {function}(")) && line.ends_with('{'))
+                .unwrap_or_else(|| panic!("{target}: {code}"));
+            assert!(header.starts_with(ret), "{target}: {code}");
+        }
+    }
+}
+
+/// Without optimization the code leaves the constants and the quotient in the registers that
+/// return floats.
+#[test]
+fn a_constant_the_function_computes_with_is_no_second_result() {
+    let source = "unsigned left(int *a, unsigned short b, short c) {\n\
+             double x = 0.5f, y = (0.5f + 1.0f) / (x * x);\n\
+             float z = ((double)b * y) / (-2.25 * y); return (unsigned)~*a << (c & 31); }\n";
+    let flags = ["--target=mips64el-linux-gnuabi64", "-march=mips64r2", "-O0"];
+    let Some(mut binary) = common::compiler::object("float-constant", &flags, source) else {
+        return;
+    };
+    let address = binary.find("left").unwrap().addr;
+    let code = binary.decompile(address, None).unwrap();
+    assert!(code.contains("int32_t left("), "{code}");
 }

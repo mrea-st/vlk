@@ -1,11 +1,11 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_base::target::Isa;
-use vlk_ir::ir::{Block, Call, Expr, Stmt, StmtKind};
+use vlk_ir::ir::{Block, Call, Expr, Operation, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_program::program::Program;
 use vlk_prototypes::prototypes;
-use vlk_types::types::Precision;
+use vlk_types::types::{CType, Precision};
 
 use super::results::left_alone_by_callers;
 
@@ -37,7 +37,10 @@ pub(super) fn float_result_of(
             .is_some_and(|slot| left_alone_by_callers(program, addr, slot, vlk_arch::arch::RETURN))
     };
     let integer_ignored = |slot| left_alone_by_callers(program, addr, vlk_arch::arch::RETURN, slot);
-    let serving = |results| serving(blocks, image, addr, callee_float, results, integer_ignored);
+    let serving = |results, last| {
+        let ignored = |slot| last || integer_ignored(slot);
+        serving(blocks, image, addr, callee_float, results, ignored)
+    };
     in_registers(
         image,
         float_result_read(blocks, image, callee_float, read, ignored, serving),
@@ -51,7 +54,7 @@ pub(crate) fn float_result_shown(
     addr: u64,
     callee_float: &dyn Fn(u64) -> u8,
 ) -> Option<Precision> {
-    let serving = |results| serving(blocks, image, addr, callee_float, results, |_| false);
+    let serving = |results, last| serving(blocks, image, addr, callee_float, results, |_| last);
     in_registers(
         image,
         float_result_read(blocks, image, callee_float, || false, || false, serving),
@@ -67,7 +70,8 @@ fn in_registers(image: &Image, float: Option<Precision>) -> Option<Precision> {
 }
 
 /// Which return register of the function at `addr` holds a value that serves nothing else.
-/// `integer_ignored` tells whether its callers leave the integer one alone, given the other.
+/// `integer_ignored` tells whether the integer one is no result where the function makes the
+/// other, given that: its callers leave it alone, or the float is computed last.
 fn serving(
     blocks: &[Block],
     image: &Image,
@@ -81,6 +85,7 @@ fn serving(
     let mut registers = vec![vlk_arch::arch::RETURN, slot];
     registers.extend(integers.iter().skip(1));
     let made = made_to_return(
+        image,
         super::summary::whole(image, addr, blocks),
         addr,
         &registers,
@@ -195,11 +200,12 @@ impl Made {
 }
 
 /// Who makes the values `ir` leaves in each of `registers` that serve nothing but its return: a
-/// counter, an address or the bits another result is made of may be left in one, and a pop
-/// that only frees the stack fills the integer one. What a call of the function at `addr`
-/// itself leaves tells nothing; `float_call` lists the results in float registers of one
+/// counter, an address, a part of one or the bits another result is made of may be left in one,
+/// and a pop that only frees the stack fills the integer one. What a call of the function at
+/// `addr` itself leaves tells nothing; `float_call` lists the results in float registers of one
 /// that returns such, which leaves no integer.
 pub(super) fn made_to_return(
+    image: &Image,
     mut ir: vlk_ir::ir::FunctionIr,
     addr: u64,
     registers: &[u16],
@@ -208,7 +214,7 @@ pub(super) fn made_to_return(
     let results = registers.iter().map(|&register| Expr::reg(register, 64));
     super::lifted::set_returns(
         &mut ir.blocks,
-        &Expr::apply(vlk_ir::ir::Operation::Results, results.collect()),
+        &Expr::apply(Operation::Results, results.collect()),
     );
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let at_stack = |addr: &Expr| matches!(addr, Expr::Reg { index, .. } if *index == sp);
@@ -253,7 +259,7 @@ pub(super) fn made_to_return(
                     };
                     if let Expr::Apply {
                         op:
-                            vlk_ir::ir::Operation::FloatConvert {
+                            Operation::FloatConvert {
                                 from: Precision::Single,
                                 to: Precision::Double,
                             },
@@ -276,6 +282,9 @@ pub(super) fn made_to_return(
                     }
                     let mut read = Vec::new();
                     vlk_ir::ir::visit::for_each_expr_read(value, &mut |value| read.push(value));
+                    // The words of a result of two registers are parts the lift takes.
+                    let part = at.is_none()
+                        && matches!(read[..], [whole] if made.get(&whole) == Some(&Made::Call));
                     sources.insert(dest.index, read);
                     let frees = pushed
                         && matches!(&ir.blocks[block].stmts[position].kind, StmtKind::Assign {
@@ -286,18 +295,44 @@ pub(super) fn made_to_return(
                     let nothing = matches!(
                         value,
                         Expr::Apply {
-                            op: vlk_ir::ir::Operation::Undefined,
+                            op: Operation::Undefined,
                             ..
                         }
                     );
-                    if !frees && !nothing {
-                        made.insert(dest.index, Made::Own);
+                    // The lift computes the address, and leaves no read of what it is made of.
+                    let base = matches!(value, Expr::Const(base, _)
+                    if super::results::addresses_memory(
+                        image,
+                        &ir.blocks,
+                        ssa.register_of(dest.index),
+                        (block, position),
+                        *base,
+                    ));
+                    if !frees && !nothing && !base {
+                        made.insert(dest.index, if part { Made::Call } else { Made::Own });
                     }
                 }
                 stmt => {
-                    vlk_ir::ir::visit::for_each_read(stmt, |value| pending.push(value));
+                    let mut read = Vec::new();
+                    vlk_ir::ir::visit::for_each_read(stmt, |value| read.push(value));
                     let implicit = ssa.implicit_reads.get(&(block, position));
-                    pending.extend(implicit.into_iter().flatten().map(|(_, value)| *value));
+                    read.extend(implicit.into_iter().flatten().map(|(_, value)| *value));
+                    let lifted = &ir.blocks[block].stmts[position];
+                    if only_computes(image, lifted) {
+                        let results = float_call(lifted).unwrap_or_else(|| {
+                            let convention =
+                                vlk_types::types::Convention::of(image.isa, image.format, false);
+                            convention.integer_results().to_vec()
+                        });
+                        let defined = ssa.defined((block, position));
+                        sources.extend(
+                            defined
+                                .filter(|value| results.contains(&ssa.register_of(*value)))
+                                .map(|value| (value, read.clone())),
+                        );
+                    } else {
+                        pending.extend(read);
+                    }
                     let itself = matches!(&stmt.kind, StmtKind::Call(Call { target: Some(target), .. })
                         if *target == addr);
                     let written = ssa.implicit_writes.get(&(block, position));
@@ -401,6 +436,32 @@ pub(super) fn made_to_return(
     Some(returned.into_iter().enumerate().map(maker).collect())
 }
 
+/// Whether `stmt` calls a function of the compiler's runtime that does no more than compute
+/// a number from numbers.
+fn only_computes(image: &Image, stmt: &Stmt) -> bool {
+    let number = |ty: &CType| ty.precision().is_some() || ty.integer().is_some();
+    crate::lift::called(image, stmt)
+        .and_then(|target| crate::lift::pairs32::callee_name(image, target))
+        .and_then(|(name, _)| prototypes::runtime(name))
+        .is_some_and(|prototype| {
+            !prototype.params.is_empty()
+                && prototype.params.iter().chain([&prototype.ret]).all(number)
+        })
+}
+
+/// Whether the function at `addr` leaves a value made for nothing but its return in the float
+/// register, and in the integer register only what it uses, as the bits of that float or the
+/// address of a constant.
+pub(crate) fn leaves_float_alone(image: &Image, addr: u64, blocks: &[Block]) -> bool {
+    float_return_slot(image).is_some_and(|slot| {
+        let registers = [vlk_arch::arch::RETURN, slot];
+        let whole = super::summary::whole(image, addr, blocks);
+        image.float_abi.in_registers(4)
+            && made_to_return(image, whole, addr, &registers, &|_| None)
+                .is_some_and(|made| made == [Made::Nothing, Made::Own])
+    })
+}
+
 /// The entries of its table that a block ending in a switch still loads, and the addresses
 /// made of them.
 fn case_addresses(block: &Block) -> FxHashSet<u16> {
@@ -487,7 +548,8 @@ impl Held {
 struct Written {
     float: bool,
     int: bool,
-    float_last: bool,
+    /// Whether the float register was written after the integer one, where either was.
+    float_last: Option<bool>,
     /// Some path leaves the float register as the caller passed it.
     entered: bool,
     held: Held,
@@ -498,7 +560,10 @@ impl Written {
         Written {
             float: self.float && other.float,
             int: self.int && other.int,
-            float_last: self.float_last && other.float_last,
+            float_last: match (self.float_last, other.float_last) {
+                (Some(one), Some(other)) => Some(one && other),
+                (one, other) => one.or(other),
+            },
             entered: self.entered || other.entered,
             held: self.held.join(other.held),
         }
@@ -520,12 +585,14 @@ fn returned_precision(
     }
 }
 
+/// What each return finds, and whether the code shows the float register to hold a value where
+/// it is left as the caller passed it: only a parameter is one.
 fn written_at_returns(
     blocks: &[Block],
     image: &Image,
     slot: u16,
     returned: &dyn Fn(&Stmt) -> Option<Precision>,
-) -> Vec<Written> {
+) -> (Vec<Written>, bool) {
     use vlk_ir::ir::cfg;
     // A push of the integer return register on entry, which only aligns
     // the stack: the pop that undoes it gives the register what it had.
@@ -541,11 +608,11 @@ fn written_at_returns(
             } if pushed && dest.index == vlk_arch::arch::RETURN && at_stack(addr) => {}
             StmtKind::Assign { dest, .. } if dest.index == vlk_arch::arch::RETURN => {
                 state.int = true;
-                state.float_last = false;
+                state.float_last = Some(false);
             }
             StmtKind::Assign { dest, value, .. } if dest.index == slot => {
                 state.float = true;
-                state.float_last = true;
+                state.float_last = Some(true);
                 state.entered = false;
                 state.held = match (half_kept(value, slot), value) {
                     (Some((LOWER, _)), _) => Held::Upper,
@@ -564,19 +631,19 @@ fn written_at_returns(
                 let written = vlk_ir::ir::visit::statement_writes(stmt);
                 if written.contains(&slot) {
                     state.float = false;
-                    state.float_last = false;
+                    state.float_last = Some(false);
                     state.entered = false;
                     state.held = Held::Unknown;
                 }
                 if written.contains(&vlk_arch::arch::RETURN) {
                     state.int = true;
-                    state.float_last = false;
+                    state.float_last = Some(false);
                 }
                 if written.contains(&slot)
                     && let Some(precision) = returned(stmt)
                 {
                     state.float = true;
-                    state.float_last = true;
+                    state.float_last = Some(true);
                     state.held = Held::Float(precision);
                 }
             }
@@ -610,11 +677,8 @@ fn written_at_returns(
             });
         }
     });
-    // Only a parameter is a value on the paths that leave it.
-    for state in &mut returns {
-        state.float &= parameter || !state.entered;
-    }
-    returns
+    let told = parameter || returns.iter().all(|state| !state.entered);
+    (returns, told)
 }
 
 fn always_left(returns: &[Written]) -> bool {
@@ -646,15 +710,16 @@ pub(super) fn left_on_every_path(
     if blocks.is_empty() {
         return None;
     }
-    let returns = written_at_returns(blocks, image, slot, returned);
-    always_left(&returns).then(|| precision_left(&returns))
+    let (returns, told) = written_at_returns(blocks, image, slot, returned);
+    (told && always_left(&returns)).then(|| precision_left(&returns))
 }
 
 /// Every path to a return writes the float return register, and some path leaves
 /// the integer one as it came in or every path writes it first. On `AArch64` an
 /// untouched integer register is the first argument, which says nothing. Where a path
 /// returns the register as it was passed, or all callers leave alone what it holds, the
-/// value another leaves there has to serve nothing else. Where
+/// value another leaves there has to serve nothing else. A float computed last serves the
+/// return, whatever a call or an instruction made for another value left before it. Where
 /// only the integer serves nothing else, it is the result.
 pub(super) fn float_result_read(
     blocks: &[Block],
@@ -662,7 +727,7 @@ pub(super) fn float_result_read(
     callee_float: &dyn Fn(u64) -> u8,
     read_by_callers: impl FnOnce() -> bool,
     ignored_by_callers: impl FnOnce() -> bool,
-    serving: impl FnOnce(CallResults) -> Option<Returned>,
+    serving: impl FnOnce(CallResults, bool) -> Option<Returned>,
 ) -> Option<Precision> {
     let Some(slot) = float_return_slot(image) else {
         return None;
@@ -670,13 +735,15 @@ pub(super) fn float_result_read(
     if blocks.is_empty() {
         return None;
     }
-    let returns = written_at_returns(blocks, image, slot, &|stmt| {
+    let (returns, told) = written_at_returns(blocks, image, slot, &|stmt| {
         returned_precision(image, stmt, callee_float)
     });
-    let floats = always_left(&returns);
+    // A float the function itself puts there for nothing else shows a parameter as well.
+    let made = || returns.iter().any(|state| state.held != Held::Either);
+    let floats = always_left(&returns) && (told || made());
     let integer_unwritten_or_float_last = returns
         .iter()
-        .all(|state| !state.entered && (!state.int || state.float_last));
+        .all(|state| !state.entered && (!state.int || state.float_last == Some(true)));
     // What a caller reads is the function's own where that writes the register.
     let left = || {
         !returns.is_empty()
@@ -688,16 +755,27 @@ pub(super) fn float_result_read(
     };
     let returned = floats && {
         let ignored = ignored_by_callers();
-        let results = if ignored {
+        let results = if ignored || !told {
             CallResults::Dropped
         } else {
             CallResults::Returned
         };
+        // A path that writes neither register tells nothing.
+        let mut deciding = returns
+            .iter()
+            .filter(|state| state.float_last.is_some())
+            .peekable();
+        let computed_last = deciding.peek().is_some()
+            && deciding.all(|state| {
+                (state.float_last == Some(true) || !state.entered && !state.int)
+                    && matches!(state.held, Held::Float(_))
+            });
         if integer_unwritten_or_float_last && !ignored {
             // A float written last may only be stored, and the integer be the result.
-            !returns.iter().any(|state| state.int) || serving(results) != Some(Returned::Integer)
+            !returns.iter().any(|state| state.int)
+                || serving(results, computed_last) != Some(Returned::Integer)
         } else {
-            serving(results) == Some(Returned::Float)
+            serving(results, computed_last) == Some(Returned::Float)
         }
     };
     (returned || left()).then(|| precision_left(&returns).unwrap_or(Precision::Double))

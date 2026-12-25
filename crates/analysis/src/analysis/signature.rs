@@ -306,6 +306,26 @@ pub(super) enum Typing {
     Untyped,
 }
 
+/// The registers outside the convention whose value on entry the code uses: of a vector
+/// register its low half, as a write of that half reads the other only to keep it.
+fn outside_inputs(
+    blocks: &[Block],
+    landing_pads: &[(u64, Vec<(u64, u64)>)],
+    isa: Isa,
+    convention: Convention,
+) -> Vec<u16> {
+    let mut ir = vlk_ir::ir::FunctionIr::new(isa, convention, blocks.to_vec());
+    ir.landing_pads = landing_pads.to_vec();
+    crate::passes::frame_slots::settle(&mut ir);
+    let demands = crate::ssa::entry_demands(&ir, &[]).unwrap_or_default();
+    let used = |register: &u16| {
+        let bits = demands.get(register).copied().unwrap_or(0);
+        bits & 0xffff_ffff != 0
+    };
+    let outside = convention.outside_arguments().iter().copied();
+    outside.filter(used).collect()
+}
+
 /// The signature of `function` from its body `blocks`. A function known
 /// only from calls to it, or an i386 function that shows no parameter
 /// otherwise, also gets the registers it reads as parameters.
@@ -350,13 +370,30 @@ pub(super) fn recover_for(
         &unset,
         typing,
     );
+    let outside = convention.outside_arguments();
+    let mut registers: Vec<u16> = Vec::new();
     if function
         .sources
         .contains(&vlk_loader::loader::NameSource::Call)
         || (image.isa == Isa::I386 && signature.params.is_empty() && signature.stack.is_empty())
     {
+        registers.extend(match image.isa {
+            Isa::X86_64 => 0..16,
+            Isa::I386 => 0..8,
+            _ => 0..0,
+        });
+        registers.retain(|register| *register != vlk_arch::arch::stack_pointer(image.isa));
+    }
+    if signature
+        .inputs
+        .is_some_and(|inputs| outside.iter().any(|register| inputs.contains(*register)))
+    {
+        registers.extend(outside_inputs(blocks, landing_pads, image.isa, convention));
+    }
+    if !registers.is_empty() {
         add_register_parameters(
             &mut signature,
+            &registers,
             blocks,
             landing_pads,
             image.isa,
@@ -721,6 +758,7 @@ fn stored_whole(stmts: &[Stmt], position: usize, registers: &[u16]) -> bool {
 )]
 fn add_register_parameters(
     signature: &mut Signature,
+    registers: &[u16],
     blocks: &[Block],
     landing_pads: &[(u64, Vec<(u64, u64)>)],
     isa: Isa,
@@ -729,11 +767,6 @@ fn add_register_parameters(
     stored: Registers,
     typing: Typing,
 ) {
-    let registers: Vec<u16> = match isa {
-        Isa::X86_64 => (0..16).filter(|register| *register != 4).collect(),
-        Isa::I386 => (0..8).filter(|register| *register != 4).collect(),
-        _ => return,
-    };
     let mut ir = vlk_ir::ir::FunctionIr::new(isa, convention, blocks.to_vec());
     ir.landing_pads = landing_pads.to_vec();
     crate::passes::frame_slots::settle(&mut ir);
@@ -743,7 +776,7 @@ fn add_register_parameters(
         isa,
         convention,
         false,
-        &registers,
+        registers,
         &[],
         callees,
         &|_, _| false,
@@ -762,7 +795,7 @@ fn add_register_parameters(
                     && vlk_ir::ir::visit::statement_reads_register(stmt, register)
             })
     };
-    for register in registers {
+    for &register in registers {
         if !recovered.inputs.contains(&register)
             || passed_through(register)
             || signature.params.iter().any(|param| param.index == register)
@@ -772,11 +805,21 @@ fn add_register_parameters(
         signature.params.push(Param {
             index: register,
             name: format!("a{}", signature.params.len()),
-            ty: register_word(isa),
+            ty: match vlk_arch::arch::vector_half(isa, register) {
+                Some(_) if recovered.wide_inputs.contains(&register) => {
+                    CType::Named("double".to_owned())
+                }
+                Some(_) => CType::Named("float".to_owned()),
+                None => register_word(isa),
+            },
         });
         signature.arguments.insert(register);
     }
-    signature.inputs = Some(recovered.incoming);
+    let others = signature
+        .inputs
+        .unwrap_or_default()
+        .difference(registers.iter().copied().collect());
+    signature.inputs = Some(others.union(recovered.incoming));
     if typing == Typing::Typed {
         let (signed, accesses) = parameter_types(&ir.blocks, isa, &|_| None, &mut signature.params);
         signature.signed.extend(signed);
@@ -906,7 +949,8 @@ fn recover_in(
             }
         }
     }
-    let float_count = if float_count == float_arguments.len()
+    let float_count = if convention.counts_floats_apart()
+        && float_count == float_arguments.len()
         && float_arguments
             .iter()
             .all(|register| !taken.contains(register))

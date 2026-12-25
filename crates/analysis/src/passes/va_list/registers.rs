@@ -59,7 +59,7 @@ fn moved_from(expr: &Expr, sp: u16) -> Option<u16> {
 
 /// The registers that are loaded from `field` or stored there, with those
 /// they are copied to or from.
-fn stand_for(ir: &FunctionIr, list: &List, field: (i64, u8)) -> BTreeSet<u16> {
+pub(super) fn stand_for(ir: &FunctionIr, list: &List, field: (i64, u8)) -> BTreeSet<u16> {
     let mut found = BTreeSet::new();
     loop {
         let before = found.len();

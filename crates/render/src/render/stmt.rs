@@ -31,6 +31,22 @@ pub(super) fn argument(value: &Expr, ctx: &Ctx<'_>) -> Printed {
     {
         return expr::print_value_at(value, ctx, 32, false);
     }
+    // C passes an argument whose type has 64 bits in two words, also one whose value fits in
+    // one.
+    if vlk_arch::arch::pointer_bytes(ctx.isa) == 4
+        && !matches!(
+            value,
+            Expr::Reg { .. } | Expr::Load { .. } | Expr::Const(..)
+        )
+        && int::value_width(value, ctx) <= 32
+    {
+        let printed = expr::print_value_at(value, ctx, 32, false);
+        return if printed.kind == int::ValueKind::Integer && printed.ty.bits == 64 {
+            printed.cast(32, false, int::ALL)
+        } else {
+            printed
+        };
+    }
     expr::print_value_at(value, ctx, 64, false)
 }
 
@@ -447,7 +463,7 @@ pub(super) fn render_stmt(stmt: &Stmt, ctx: &Ctx<'_>) -> Body {
     ) = (stmt, ctx.variadic)
     {
         if ctx.void_return {
-            return Body::of_text(&format!("va_end({});\nreturn;", plan.name));
+            return Body::of_text(&format!("{}return;", plan.end("\n")));
         }
         let printed = match ctx.float_return {
             Some(precision) => expr::float_assignment(value, precision, ctx).text,
@@ -455,11 +471,14 @@ pub(super) fn render_stmt(stmt: &Stmt, ctx: &Ctx<'_>) -> Body {
         };
         // Reading an argument, or memory the list may be in, comes first.
         if super::variadic::unchanged_by_end(value, ctx) {
-            return Body::of_text(&format!("va_end({});\nreturn {printed};", plan.name));
+            return Body::of_text(&format!("{}return {printed};", plan.end("\n")));
         }
         return Body::of(format!(
-            "{{ {} {} = {printed}; va_end({}); return {}; }}",
-            ctx.return_type, plan.result, plan.name, plan.result
+            "{{ {} {} = {printed}; {}return {}; }}",
+            ctx.return_type,
+            plan.result,
+            plan.end(" "),
+            plan.result
         ));
     }
     let text = match &stmt.kind {

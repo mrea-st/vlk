@@ -22,6 +22,8 @@ pub enum Width {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Returned {
     pub width: Width,
+    /// Whether a word is signed, where the convention extends each word as its type says.
+    pub signed: Option<bool>,
     /// The registers whose whole value on entry may be returned: the result
     /// is also as wide as each of them.
     pub entered: Vec<u16>,
@@ -355,6 +357,9 @@ pub fn returned_width(ir: &FunctionIr, narrow_return: &dyn Fn(u64) -> bool) -> O
         || upper.has(Upper::SIGN) && !sign_extended && (!by_type || upper.has(Upper::ZERO))
         || upper.has(Upper::ZERO) && sign_extended
         || upper.has(Upper::COUNTED) && !negative;
+    let signed = [(Upper::ZERO, false), (Upper::SIGN, true)]
+        .into_iter()
+        .find_map(|(extended, signed)| (by_type && !wide && upper.has(extended)).then_some(signed));
     let passed = !wide && upper.has(Upper::PASSED);
     let width = if wide || passed {
         Width::Wide
@@ -379,6 +384,7 @@ pub fn returned_width(ir: &FunctionIr, narrow_return: &dyn Fn(u64) -> bool) -> O
     calls.sort_unstable();
     Some(Returned {
         width,
+        signed,
         entered,
         passed,
         negative,

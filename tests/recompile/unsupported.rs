@@ -237,7 +237,7 @@ fn printed_arm64_exclusive_and_system_operations_preserve_memory() {
             2,
             "uint64_t data = 41;",
             "data == (status ? 41 : 42) && status <= 1",
-            "stlxr",
+            "__atomic_compare_exchange_n",
         ),
         (
             "exclusive_pair",
@@ -259,7 +259,7 @@ fn printed_arm64_exclusive_and_system_operations_preserve_memory() {
             3,
             "uint64_t data = 41;",
             "status == 1 && (data == 41 || data == 42)",
-            "stlxr",
+            "__atomic_compare_exchange_n",
         ),
         (
             "exclusive_byte",
@@ -267,7 +267,7 @@ fn printed_arm64_exclusive_and_system_operations_preserve_memory() {
             2,
             "uint64_t data = 41;",
             "data == 41 && status <= 1",
-            "stlxrb",
+            "__atomic_compare_exchange_n",
         ),
         (
             "exclusive_half",
@@ -275,7 +275,7 @@ fn printed_arm64_exclusive_and_system_operations_preserve_memory() {
             2,
             "uint64_t data = 41;",
             "data == 41 && status <= 1",
-            "stlxrh",
+            "__atomic_compare_exchange_n",
         ),
         (
             "acquire",
@@ -327,10 +327,10 @@ fn printed_arm64_exclusive_and_system_operations_preserve_memory() {
         ),
         (
             "barriers",
-            vec![0xd503_39bf, 0xd503_3b9f, 0xd503_3fdf],
-            0,
+            vec![0xd503_39bf, 0xd503_3b9f, 0xd503_3fdf, 0xd280_0541],
+            1,
             "uint64_t data = 41;",
-            "status == (uint64_t)&data && data == 41",
+            "status == 42 && data == 41",
             "isb",
         ),
         (
@@ -351,7 +351,7 @@ fn printed_arm64_exclusive_and_system_operations_preserve_memory() {
         let program = vlk::program::Program::new(instruction_image(&code, "aarch64"));
         let mut ir = synthetic_ir(
             name,
-            vec![Param::new(0, "p", CType::U64)],
+            vec![Param::new(0, "p", CType::pointer_to(CType::U64))],
             CType::U64,
             vec![],
         );
@@ -371,7 +371,7 @@ fn printed_arm64_exclusive_and_system_operations_preserve_memory() {
             &code,
             "",
             &format!(
-                "{initialization} uint64_t status = {name}((uint64_t)&data); return !({assertion});"
+                "{initialization} uint64_t status = {name}((void *)&data); return !({assertion});"
             ),
         );
     }

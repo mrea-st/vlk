@@ -8,6 +8,8 @@
 //! - `VLK_VALIDATE_SECONDS`: limit of one whole check, 60 by default, none when 0.
 //! - `VLK_VALIDATE_RETRY`: when set, whole checks an earlier build of the checks left
 //!   undecided are run again.
+//! - `VLK_VALIDATE_CHANGED`: when set, a whole check any build of the checks proved is
+//!   not run again, so only what the passes now do otherwise is checked.
 //!
 //! The solver's replies are kept in `target/validate-kept` under everything they depend
 //! on, and a check runs whole again unless a build of the same checks proved it, taking
@@ -156,16 +158,14 @@ fn saved_at(
 }
 
 /// The solver's replies, kept by [`validate::Replies`] under everything a reply depends
-/// on but z3 itself, in a file named by z3's version; the applications proved, in a file
-/// named by the source of the checks, the solver and the limits, as a proof depends on
-/// all of them; and the whole checks left undecided in a file named by the solver and
-/// the limits. A run removes the other files, and writes the replies it used, with the
+/// on but z3 itself, in a file named by z3's version; and the applications proved, each
+/// with the source of the checks that did, and those left undecided, in files named by
+/// the solver and the limits. A run removes the other files, and writes the replies it used, with the
 /// others when it reuses proofs, so the store holds what the checks ask.
 struct Kept {
     replies: std::sync::Arc<Replies>,
-    /// Applications proved by a build of the same checks, with what their proofs take on
-    /// trust, and the file of them.
-    proved: Mutex<FxHashMap<String, BTreeSet<Assumption>>>,
+    /// The proofs this run takes, by application, and the file of them.
+    proved: Mutex<FxHashMap<String, Proof>>,
     proved_file: Mutex<std::fs::File>,
     /// Whole checks left undecided by any build of the checks, with the solver and
     /// limits of this run; none when they are to be run again.
@@ -174,7 +174,7 @@ struct Kept {
     again: FxHashSet<String>,
     undecided_file: Mutex<std::fs::File>,
     /// Statements the kept replies decided, whole checks not run again because a run
-    /// left them undecided, and whole checks a build of the same checks proved.
+    /// left them undecided, and whole checks an earlier run proved.
     reused: [AtomicUsize; 3],
 }
 
@@ -235,10 +235,7 @@ impl Kept {
             hex(&context.finalize().into())
         };
         let name = format!("replies-{}.jsonl", digest(""));
-        let proved_name = format!(
-            "proved-{}.jsonl",
-            digest(&format!("{} {limits}", validate::SOURCE))
-        );
+        let proved_name = format!("proved-{}.jsonl", digest(&limits));
         let undecided_name = format!("undecided-{}.jsonl", digest(&limits));
         let directory = common::root().join("target/validate-kept");
         std::fs::create_dir_all(&directory).expect("create target/validate-kept");
@@ -258,18 +255,11 @@ impl Kept {
                 replies.insert(key.to_owned(), (reply.to_owned(), false));
             }
         }
-        let proved: FxHashMap<String, BTreeSet<Assumption>> = read(&proved_name)
-            .iter()
-            .flat_map(|lines| lines.lines())
-            .filter_map(|line| {
-                let kept: serde_json::Value = serde_json::from_str(line).ok()?;
-                let assumed = kept["assumed"].as_array()?.iter();
-                let assumed = assumed
-                    .map(|text| Assumption::named(text.as_str()?))
-                    .collect::<Option<_>>()?;
-                Some((kept["proved"].as_str()?.to_owned(), assumed))
-            })
-            .collect();
+        let changed = std::env::var("VLK_VALIDATE_CHANGED").is_ok_and(|set| !set.is_empty());
+        let proved = proofs(
+            read(&proved_name).iter().flat_map(|lines| lines.lines()),
+            changed,
+        );
         for entry in std::fs::read_dir(&directory)
             .expect("list target/validate-kept")
             .flatten()
@@ -292,8 +282,8 @@ impl Kept {
         }
         let mut proved_file =
             std::fs::File::create(directory.join(&proved_name)).expect("open the proved checks");
-        for (key, assumed) in &proved {
-            std::io::Write::write_all(&mut proved_file, proved_line(key, assumed).as_bytes())
+        for (key, proof) in &proved {
+            std::io::Write::write_all(&mut proved_file, proof.line(key).as_bytes())
                 .expect("keep a proved check");
         }
         let undecided_path = directory.join(&undecided_name);
@@ -349,9 +339,9 @@ impl Kept {
         key: &validate::Digest,
         seconds: Option<u64>,
     ) -> Option<(Verdict, BTreeSet<Assumption>)> {
-        if let Some(assumed) = self.proved.lock().expect("proved checks").get(&hex(key)) {
+        if let Some(proof) = self.proved.lock().expect("proved checks").get(&hex(key)) {
             self.reused[2].fetch_add(1, Ordering::Relaxed);
-            return Some((Verdict::Proved, assumed.clone()));
+            return Some((Verdict::Proved, proof.assumed.clone()));
         }
         let kept = self
             .undecided
@@ -393,17 +383,18 @@ impl Kept {
         seconds: Option<u64>,
         elapsed: f64,
     ) {
-        if matches!(verdict, Verdict::Proved)
-            && self
-                .proved
-                .lock()
-                .expect("proved checks")
-                .insert(hex(key), assumed.clone())
-                .is_none()
-        {
-            let mut file = self.proved_file.lock().expect("proved checks");
-            std::io::Write::write_all(&mut *file, proved_line(&hex(key), assumed).as_bytes())
-                .expect("keep a proved check");
+        if matches!(verdict, Verdict::Proved) {
+            let proof = Proof {
+                checks: validate::SOURCE.to_owned(),
+                assumed: assumed.clone(),
+            };
+            let line = proof.line(&hex(key));
+            let mut proved = self.proved.lock().expect("proved checks");
+            if proved.insert(hex(key), proof).is_none() {
+                let mut file = self.proved_file.lock().expect("proved checks");
+                std::io::Write::write_all(&mut *file, line.as_bytes())
+                    .expect("keep a proved check");
+            }
         }
         let mut line = match (verdict, seconds) {
             (Verdict::Proved, _) => serde_json::json!({ "verdict": "proved" }),
@@ -526,13 +517,69 @@ fn a_check_marked_as_proved_is_not_carried_as_undecided() {
     }
 }
 
-/// The line that keeps the proof of the application under `key`.
-fn proved_line(key: &str, assumed: &BTreeSet<Assumption>) -> String {
-    let assumed: Vec<String> = assumed.iter().map(Assumption::to_string).collect();
-    format!(
-        "{}\n",
-        serde_json::json!({ "proved": key, "assumed": assumed })
-    )
+#[test]
+fn proofs_of_other_checks_are_taken_only_on_request() {
+    let proof = |checks: &str| Proof {
+        checks: checks.to_owned(),
+        assumed: BTreeSet::new(),
+    };
+    let lines = [
+        proof("other").line("a"),
+        proof(validate::SOURCE).line("a"),
+        proof("other").line("a"),
+        proof("other").line("b"),
+        "{\"proved\": \"c\", \"che".to_owned(),
+    ];
+    let read = |any| proofs(lines.iter().map(String::as_str), any);
+    assert_eq!(read(false).into_keys().collect::<Vec<_>>(), ["a"]);
+    let any = read(true);
+    assert_eq!(any.len(), 2);
+    assert_eq!(any["a"].checks, validate::SOURCE);
+    assert_eq!(any["b"].checks, "other");
+}
+
+/// That a build of the checks proved an application, and what it took for granted.
+struct Proof {
+    /// The digest of the source of those checks.
+    checks: String,
+    assumed: BTreeSet<Assumption>,
+}
+
+impl Proof {
+    /// The line that keeps the proof of the application under `key`.
+    fn line(&self, key: &str) -> String {
+        let assumed: Vec<String> = self.assumed.iter().map(Assumption::to_string).collect();
+        format!(
+            "{}\n",
+            serde_json::json!({ "proved": key, "checks": self.checks, "assumed": assumed })
+        )
+    }
+}
+
+/// The proofs filed: those of these checks, and with `any` those of every build. These
+/// checks' own proof of an application stands before another's.
+fn proofs<'a>(lines: impl Iterator<Item = &'a str>, any: bool) -> FxHashMap<String, Proof> {
+    let mut proofs = FxHashMap::default();
+    // A line a run cut short does not parse and is passed over.
+    let read = |line: &str| {
+        let kept: serde_json::Value = serde_json::from_str(line).ok()?;
+        let assumed = kept["assumed"].as_array()?.iter();
+        let proof = Proof {
+            checks: kept["checks"].as_str()?.to_owned(),
+            assumed: assumed
+                .map(|text| Assumption::named(text.as_str()?))
+                .collect::<Option<_>>()?,
+        };
+        Some((kept["proved"].as_str()?.to_owned(), proof))
+    };
+    for (key, proof) in lines.filter_map(read) {
+        if proof.checks == validate::SOURCE {
+            proofs.insert(key, proof);
+        } else if any {
+            proofs.entry(key).or_insert(proof);
+        }
+    }
+    proofs
 }
 
 fn proved_mark(key: &str) -> String {
@@ -1111,7 +1158,7 @@ fn every_applied_rewrite_keeps_what_the_function_does() {
     }
     eprintln!(
         "validation over {} fixtures, taking {} solver replies from earlier runs, which \
-         decided {} statements, reusing {} applications the same checks proved, and not \
+         decided {} statements, reusing {} applications earlier runs proved, and not \
          running again {} whole checks that earlier runs left undecided:",
         fixtures.len(),
         kept.replies.recalled.load(Ordering::Relaxed),

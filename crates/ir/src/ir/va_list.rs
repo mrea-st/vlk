@@ -1,7 +1,13 @@
-//! Variable argument lists: how each ABI lays one out, and `va_start` and
-//! `va_arg` on one, whose meaning is the plain statements they expand to.
+//! Variable argument lists: how each ABI lays one out, and `va_start`, `va_arg`,
+//! `va_copy` and `va_end` on one, whose meaning is the plain statements they
+//! expand to.
 
-use super::{BinOp, Block, Cond, Expr, MachineInstruction, RegRef, Stmt, StmtKind};
+use rustc_hash::FxHashSet;
+
+use super::cfg::{Cfg, analysis, common, forward};
+use super::{
+    BinOp, Block, Cond, Expr, FunctionIr, MachineInstruction, Operation, RegRef, Stmt, StmtKind,
+};
 
 pub use vlk_types::types::variadic::{Descriptor, ListLayout as Layout};
 
@@ -14,7 +20,7 @@ pub use vlk_types::types::variadic::{Descriptor, ListLayout as Layout};
 /// first `floats` floating-point argument registers, low half then high
 /// half where the area keeps 16 bytes of each; and, when `guarded`, the
 /// register whose low byte, when zero, leaves the floating-point saves out.
-/// One that starts the list `again`, after a `va_end`, saves no register: the
+/// One that starts a list `again`, the same or another, saves no register: the
 /// areas still hold them. The AAPCS64 list counts only the `floats` saved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Start {
@@ -410,33 +416,109 @@ impl Arg {
     }
 }
 
-/// Whether `expr` is a list a call takes.
+/// `va_copy` of the list at `from` to the one at `to`, a word at a time.
+fn copy(layout: Layout, to: &Expr, from: &Expr, at: Option<u64>) -> Vec<Stmt> {
+    let descriptor = layout.descriptor();
+    let word = descriptor.pointer;
+    (0..descriptor.size)
+        .step_by(usize::from(word))
+        .map(|by| Stmt {
+            at,
+            kind: StmtKind::Store {
+                addr: offset(to, by),
+                value: load(offset(from, by), word),
+                width: word,
+            },
+        })
+        .collect()
+}
+
+/// Whether `expr` is a list a call takes, or the address of one.
 #[must_use]
 pub fn is_list(expr: &Expr) -> bool {
     matches!(
         expr,
         Expr::Apply {
-            op: super::Operation::VaList,
+            op: Operation::VaList | Operation::VaListAddress,
             ..
         }
     )
 }
 
-/// Whether `stmt` is `va_start` or `va_arg`, which hand the frame addresses
-/// they take to nothing but each other.
+/// Whether `stmt` is `va_start`, `va_arg`, `va_copy` or `va_end`, which hand the
+/// frame addresses they take to nothing but each other.
 #[must_use]
 pub fn is_list_access(stmt: &Stmt) -> bool {
     matches!(
         &stmt.kind,
         StmtKind::Machine {
-            instruction: MachineInstruction::VaStart(_) | MachineInstruction::VaArg(_),
+            instruction: MachineInstruction::VaStart(_)
+                | MachineInstruction::VaArg(_)
+                | MachineInstruction::VaCopy(_)
+                | MachineInstruction::VaEnd(_),
             ..
         }
     )
 }
 
-/// The plain statements `stmt` stands for, when it is `va_start`, `va_arg` or
-/// [`MachineInstruction::Kept`], which stands for none.
+/// The address of the list `stmt` starts, if it starts one.
+#[must_use]
+pub fn started(stmt: &Stmt) -> Option<&Expr> {
+    match &stmt.kind {
+        StmtKind::Machine {
+            instruction: MachineInstruction::VaStart(_) | MachineInstruction::VaCopy(_),
+            inputs,
+            ..
+        } => inputs.first(),
+        _ => None,
+    }
+}
+
+/// The addresses of the lists that are started and not ended as each block is
+/// entered, whatever way leads there; none for a block nothing leads to.
+#[must_use]
+pub fn open(ir: &FunctionIr, cfg: &Cfg) -> Vec<Option<FxHashSet<Expr>>> {
+    let mut lists = analysis(
+        |open: &mut FxHashSet<Expr>, _, stmt| step(open, stmt),
+        common,
+    );
+    forward(&mut lists, &ir.blocks, cfg, [(0, FxHashSet::default())])
+}
+
+/// Takes the lists that are `open` before `stmt` past it.
+pub fn step(open: &mut FxHashSet<Expr>, stmt: &Stmt) {
+    if let Some(list) = started(stmt) {
+        open.insert(list.clone());
+    } else if let StmtKind::Machine {
+        instruction: MachineInstruction::VaEnd(_),
+        inputs,
+        ..
+    } = &stmt.kind
+        && let Some(list) = inputs.first()
+    {
+        open.remove(list);
+    }
+}
+
+/// The addresses of the lists that are open at every return, where they end.
+#[must_use]
+pub fn open_at_returns(ir: &FunctionIr) -> FxHashSet<Expr> {
+    let mut left: Option<FxHashSet<Expr>> = None;
+    for (block, entry) in ir.blocks.iter().zip(open(ir, &Cfg::of(ir))) {
+        let Some(mut open) = entry else { continue };
+        for stmt in &block.stmts {
+            if matches!(stmt.kind, StmtKind::Ret { .. }) {
+                left.get_or_insert_with(|| open.clone())
+                    .retain(|list| open.contains(list));
+            }
+            step(&mut open, stmt);
+        }
+    }
+    left.unwrap_or_default()
+}
+
+/// The plain statements `stmt` stands for, when it is one of the operations on a
+/// list or [`MachineInstruction::Kept`]. This and `va_end` stand for none.
 #[must_use]
 pub fn expansion(stmt: &Stmt, big_endian: bool) -> Option<Vec<Stmt>> {
     let Stmt {
@@ -456,7 +538,10 @@ pub fn expansion(stmt: &Stmt, big_endian: bool) -> Option<Vec<Stmt>> {
         MachineInstruction::VaArg(arg) => {
             Some(arg.expand(inputs.first()?, *outputs.first()?, big_endian, *at))
         }
-        MachineInstruction::Kept { .. } => Some(Vec::new()),
+        MachineInstruction::VaCopy(layout) => {
+            Some(copy(*layout, inputs.first()?, inputs.get(1)?, *at))
+        }
+        MachineInstruction::VaEnd(_) | MachineInstruction::Kept { .. } => Some(Vec::new()),
         _ => None,
     }
 }
@@ -474,8 +559,8 @@ fn expand_lists(expr: &mut Expr) {
     }
 }
 
-/// `blocks` with each `va_start` and `va_arg`, and each list a call takes,
-/// in plain statements.
+/// `blocks` with each operation on a list, and each list a call takes, in
+/// plain statements.
 pub fn expand(blocks: &mut [Block], big_endian: bool) {
     for block in blocks {
         for expr in block.stmts.iter_mut().flat_map(Stmt::operands_mut) {

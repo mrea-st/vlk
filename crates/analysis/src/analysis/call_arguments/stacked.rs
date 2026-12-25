@@ -7,7 +7,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_ir::ir::cfg::{Cfg, LandingPads, Place};
 use vlk_ir::ir::frame::{Address, Base, Frame, Rules, State, Value};
-use vlk_ir::ir::{Block, Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
 use vlk_types::types::{CType, CallKind, Convention};
 
 use own::Own;
@@ -32,6 +32,8 @@ struct Shown {
     registers: Vec<Expr>,
     /// How many words of the stack it passes at least.
     words: usize,
+    /// Where those of two words that the callee names start, from the first word.
+    pairs: Vec<i64>,
     /// Whether what it passes on the stack are doubles: the registers for
     /// them are full, and those for integers are not.
     doubles_follow: bool,
@@ -110,7 +112,7 @@ impl Passed {
         let sp = Expr::reg(vlk_arch::arch::stack_pointer(isa), 64);
         let load = |at: i64, width: u8| Expr::Load {
             addr: Box::new(Expr::bin(
-                vlk_ir::ir::BinOp::Add,
+                BinOp::Add,
                 sp.clone(),
                 Expr::number((first + at) as u64),
             )),
@@ -171,20 +173,43 @@ fn shown(program: &Program, stmt: &Stmt, stores_extended: bool) -> Option<Shown>
         return None;
     }
     let word = vlk_arch::arch::pointer_bytes(image.isa);
-    let (words, registers): (Vec<Expr>, Vec<Expr>) = args
-        .iter()
-        .cloned()
-        .partition(|arg| matches!(arg, Expr::Load { .. }));
-    let words = words.iter().map(|arg| match arg {
-        Expr::Load { width, .. } => usize::from(width.div_ceil(word)),
-        _ => 1,
-    });
+    let (words, registers): (Vec<Expr>, Vec<Expr>) = args.iter().cloned().partition(on_stack);
+    let pairs_aligned = pairs_aligned(*convention);
+    let mut pairs = Vec::new();
+    let mut count = 0usize;
+    for argument in &words {
+        let loads = vlk_ir::ir::visit::loads(argument).into_iter();
+        let words: usize = loads
+            .map(|(_, width)| usize::from(width.div_ceil(word)))
+            .sum();
+        if word == 4 && words == 2 {
+            if pairs_aligned {
+                count = count.next_multiple_of(2);
+            }
+            pairs.push(count as i64 * 4);
+        }
+        count += words;
+    }
     Some(Shown {
         registers,
-        words: words.sum(),
+        words: count,
+        pairs,
         doubles_follow: further && doubles && !integers && !stacked,
         registers_left: !further && !integers,
     })
+}
+
+/// Whether the argument `arg` is on the stack: a load, or two joined as the halves of a
+/// wide value.
+fn on_stack(arg: &Expr) -> bool {
+    match arg {
+        Expr::Load { .. } => true,
+        Expr::Bin { op, lhs, rhs, .. } => match op {
+            BinOp::Or => on_stack(lhs) && on_stack(rhs),
+            _ => matches!(rhs.as_ref(), Expr::Const(..)) && on_stack(lhs),
+        },
+        _ => false,
+    }
 }
 
 /// The positions of the doubles `call` passes in registers to a variadic
@@ -507,6 +532,7 @@ pub(crate) fn place_stacked(
                 let shown = Shown {
                     registers: Vec::new(),
                     words,
+                    pairs: Vec::new(),
                     doubles_follow: false,
                     registers_left: false,
                 };
@@ -619,6 +645,13 @@ fn stored(
     found
 }
 
+/// Whether a call of `convention` passes a value of two words at an even one.
+fn pairs_aligned(convention: Convention) -> bool {
+    convention
+        .variadic()
+        .is_none_or(|variadic| variadic.stack.pairs_aligned)
+}
+
 /// The arguments `call` passes on the stack past its registers: those from
 /// the first on that the caller has `stored`, and the words of `shown` whether
 /// it was seen to or not. A value of two words is one argument, which most
@@ -668,10 +701,7 @@ fn passed(
                     })
         })
     };
-    let pairs_aligned = call
-        .convention
-        .variadic()
-        .is_none_or(|variadic| variadic.stack.pairs_aligned);
+    let pairs_aligned = pairs_aligned(call.convention);
     let aligned =
         |at: i64| pairs_aligned && (first + at).wrapping_add_unsigned(call.stack_depth) % 8 == 0;
     let halves = |at: i64| {
@@ -699,7 +729,11 @@ fn passed(
     let mut at = 0;
     loop {
         let next = at + step;
-        if let Some(certain) = halves(at).filter(|_| pair) {
+        if shown.is_some_and(|shown| shown.pairs.contains(&at)) {
+            found.places.push((at, 8));
+            found.certain = true;
+            at += 8;
+        } else if let Some(certain) = halves(at).filter(|_| pair) {
             found.places.push((at, 8));
             found.certain = certain;
             at += 8;

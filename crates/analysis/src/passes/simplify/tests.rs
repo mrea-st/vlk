@@ -600,8 +600,7 @@ fn a_word_of_a_register_holding_two_joined_words_reads_as_that_word() {
             ],
             Some(word(2)),
         ),
-        // A constant gives either word, and a mask keeps what it keeps of
-        // each; a loaded word moves to its reads while memory stays.
+        // A constant gives either word.
         (
             vec![
                 assign(
@@ -612,6 +611,7 @@ fn a_word_of_a_register_holding_two_joined_words_reads_as_that_word() {
             ],
             Some(Expr::number(0x4000_0000)),
         ),
+        // A mask keeps what it keeps of each word.
         (
             vec![
                 assign(
@@ -623,11 +623,7 @@ fn a_word_of_a_register_holding_two_joined_words_reads_as_that_word() {
                             Expr::bin(BinOp::Shl, word(2), Expr::number(32)),
                             Expr::number(0xffff_ffff_0000_0000),
                         ),
-                        Expr::Load {
-                            addr: Box::new(Expr::reg(13, 64)),
-                            width: 4,
-                            signed: false,
-                        },
+                        word(1),
                     ),
                 ),
                 assign(3, Expr::number(1)),
@@ -635,23 +631,11 @@ fn a_word_of_a_register_holding_two_joined_words_reads_as_that_word() {
             ],
             Some(Expr::bin(
                 BinOp::Add,
-                Expr::bin(
-                    BinOp::Mul,
-                    Expr::Load {
-                        addr: Box::new(Expr::reg(13, 64)),
-                        width: 4,
-                        signed: false,
-                    },
-                    Expr::Load {
-                        addr: Box::new(Expr::reg(13, 64)),
-                        width: 4,
-                        signed: false,
-                    },
-                ),
+                Expr::bin(BinOp::Mul, word(1), word(1)),
                 word(2),
             )),
         ),
-        // A store between leaves a loaded word alone.
+        // A loaded word would be read again.
         (
             vec![
                 assign(
@@ -665,7 +649,6 @@ fn a_word_of_a_register_holding_two_joined_words_reads_as_that_word() {
                         word(2),
                     ),
                 ),
-                Stmt::store(Expr::reg(13, 64), Expr::number(0), 4),
                 ret(reads.clone()),
             ],
             None,

@@ -293,6 +293,7 @@ pub fn operation_name(op: Operation) -> String {
         Operation::Results => "results".to_owned(),
         Operation::LongDouble => "long_double".to_owned(),
         Operation::VaList => "va_list".to_owned(),
+        Operation::VaListAddress => "va_list_address".to_owned(),
         Operation::String(StringFunction::Length) => "strlen".to_owned(),
         Operation::String(StringFunction::Compare) => "strcmp".to_owned(),
         Operation::String(StringFunction::CompareCounted) => "strncmp".to_owned(),

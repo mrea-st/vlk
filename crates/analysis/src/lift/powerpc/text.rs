@@ -461,6 +461,7 @@ pub fn text(instruction: &Instruction, pc: u64, wide: bool) -> String {
                 _ => format!("{name}{s}{dot} {rt}, {ra}, {rc}, {rb}"),
             }
         }
+        Op::CopySign => format!("fcpsgn{dot} {rt}, {ra}, {rb}"),
         Op::FloatUnary(op) => {
             let name = match op {
                 FloatUnary::Move => "fmr",
@@ -622,7 +623,7 @@ fn vector_text(instruction: &Instruction) -> String {
             if ordered { "xscmpodp" } else { "xscmpudp" },
             instruction.field_written()
         ),
-        Op::VectorScalarCopySign => three("xscpsgndp"),
+        Op::CopySign => three("xscpsgndp"),
         Op::FloatToInteger {
             double, unsigned, ..
         } => two(&format!(

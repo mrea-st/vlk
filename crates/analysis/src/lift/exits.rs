@@ -37,6 +37,7 @@ pub(super) fn resolve_exits(
     let extent = own.and_then(|function| function.size).unwrap_or(0);
     let starts: FxHashSet<u64> = blocks.iter().map(|block| block.start).collect();
     let heights = stack_heights(blocks, image, function);
+    direct_jumps(program, blocks, &starts, &heights);
     // The place each is reached from first.
     let mut exits: BTreeMap<u64, Option<u64>> = BTreeMap::new();
     let mut continued_code = ContinuedCode::new();
@@ -128,6 +129,31 @@ pub(super) fn resolve_exits(
         });
     }
     continued_code
+}
+
+/// Makes a branch of each jump through a register that the block itself gives the address of
+/// another function, as the code has it that a linker adds to reach one that is too far away or
+/// in the other mode.
+fn direct_jumps(
+    program: &Program,
+    blocks: &mut [Block],
+    starts: &FxHashSet<u64>,
+    heights: &[Option<i64>],
+) {
+    let image = program.image();
+    let known = crate::analysis::constant_branch_targets(blocks, program);
+    for (block, height) in blocks.iter_mut().zip(heights) {
+        let Some(target) = known.get(&block.start).map(|at| image.code_address(*at)) else {
+            continue;
+        };
+        if height.is_none_or(|height| height == 0)
+            && !starts.contains(&target)
+            && image.functions.contains_key(&target)
+            && let Some(last) = block.stmts.last_mut()
+        {
+            last.kind = StmtKind::Br { target };
+        }
+    }
 }
 
 /// Into another function's body, or to a start with a frame still set up, the code

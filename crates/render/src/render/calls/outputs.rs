@@ -212,7 +212,7 @@ fn value(call: &Stmt, text: &str, ctx: &Ctx<'_>) -> Printed {
         };
     };
     // A callee printed here leaves the whole register, of which its signed
-    // type says the low half.
+    // type says the low half, unless its convention has it extend the word by the type.
     let zero_extended = ctx.virtual_tables.signature(call, ctx).is_some()
         || matches!(
             &call.kind,
@@ -224,7 +224,12 @@ fn value(call: &Stmt, text: &str, ctx: &Ctx<'_>) -> Printed {
                                 .is_some_and(|unread| unread.params.is_empty())
                     })
         );
-    let exact = if (narrow || zero_extended) && signed && bits == 32 {
+    let sign_extended = call.call().is_some_and(|call| {
+        call.convention
+            .result_extension(&CType::I32)
+            .is_some_and(|extension| extension.width == 64)
+    });
+    let exact = if (narrow || zero_extended) && !sign_extended && signed && bits == 32 {
         32
     } else {
         ALL

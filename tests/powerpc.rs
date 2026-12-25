@@ -51,6 +51,38 @@ fn singles_of_library_calls_are_converted() {
     }
 }
 
+/// The word of the caller's frame that keeps the condition register for the return is no
+/// argument, and the fields it copies are no values of the function.
+#[test]
+fn the_saved_condition_register_is_not_printed() {
+    let source = "extern int g; int f(int);\n\
+         int keeps(int a, int n) { int r = 0; _Bool b = a < 5, c = a > n;\n\
+             for (int i = 0; i < n; i++) {\n\
+                 r += f(i); if (b) r ^= 3; if (c) r += g; if (b || c) f(r); }\n\
+             return r; }\n";
+    let flags = ["--target=powerpc64le-linux-gnu", "-O2"];
+    let Some(mut binary) = common::compiler::object("condition", &flags, source) else {
+        return;
+    };
+    let code = printed(&mut binary, "keeps");
+    assert!(
+        !code.contains("arg_8") && !code.contains("on entry"),
+        "{code}"
+    );
+}
+
+/// A comparison of two words keeps the condition register for the bits of one field of it.
+#[test]
+fn only_the_condition_bits_a_copy_is_read_for_are_printed() {
+    let source = "int above(unsigned long long a, unsigned long long b) { return a > b; }\n";
+    let flags = ["--target=powerpc-linux-gnu", "-O0"];
+    let Some(mut binary) = common::compiler::object("condition-copy", &flags, source) else {
+        return;
+    };
+    let code = printed(&mut binary, "above");
+    assert!(!code.contains("on entry"), "{code}");
+}
+
 /// A function is declared with the types its debug information gives, and a value the
 /// body keeps in the register of a `float` parameter loses no bits.
 #[test]

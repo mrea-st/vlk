@@ -119,5 +119,14 @@ fn a_saved_register_is_read_through_the_list() {
     );
     let end = ir.blocks[0].stmts.len() - 1;
     ir.blocks[0].stmts.insert(end, write);
-    assert!(recovered(&ir).is_none(), "{}", ir.render());
+    let after = recovered(&ir).expect("the list");
+    let [.., write, ret] = after.blocks[0].stmts.as_slice() else {
+        panic!("{}", after.render());
+    };
+    assert!(
+        vlk_ir::ir::visit::statement_writes_register(write, arguments[1])
+            && vlk_ir::ir::visit::statement_reads_register(ret, arguments[1]),
+        "{}",
+        after.render()
+    );
 }

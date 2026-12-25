@@ -745,6 +745,33 @@ impl Convention {
         }
     }
 
+    /// The registers past those for arguments in which a compiler passes more to a function
+    /// that only the code it compiles with it calls: ones a call may change that serve
+    /// nothing else in one.
+    #[must_use]
+    pub fn outside_arguments(self) -> &'static [u16] {
+        match self {
+            // xmm0 to xmm7.
+            Self::Cdecl | Self::Stdcall | Self::Fastcall | Self::Thiscall | Self::Regparm => {
+                &[18, 20, 22, 24, 26, 28, 30, 32]
+            }
+            // t2 to t6, ft0 to ft7 and ft8 to ft11.
+            Self::Lp64 | Self::Ilp32 => &[
+                10, 11, 12, 13, 14, 32, 33, 34, 35, 36, 37, 38, 39, 60, 61, 62, 63,
+            ],
+            // v1, t0 to t8, and f0 to f18 without f12 and f14.
+            Self::O32 => &[
+                1, 6, 7, 8, 9, 10, 11, 12, 13, 14, 34, 35, 36, 37, 38, 39, 42, 43,
+            ],
+            // v1, t0 to t3, t8, f0 to f11 and f20 to f23.
+            Self::N64 => &[
+                1, 10, 11, 12, 13, 14, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 54, 55, 56,
+                57,
+            ],
+            _ => &[],
+        }
+    }
+
     /// The argument registers, the goroutine and [`Self::call_extra`].
     /// A register holding the address called (from `addressing`) is no vector count: a
     /// variadic call sets al after choosing another register for the address. With
@@ -821,6 +848,16 @@ impl Convention {
             Self::GoAmd64 | Self::GoAbi0 => Some(5),
             Self::GoArm64 | Self::GoAbi0Arm64 => Some(29),
             _ => None,
+        }
+    }
+
+    /// The bytes below the stack pointer of a caller that no callee writes: on arm64 a
+    /// function of Go saves its frame pointer there.
+    #[must_use]
+    pub fn kept_below_stack(self) -> i64 {
+        match self {
+            Self::GoArm64 | Self::GoAbi0Arm64 => 8,
+            _ => 0,
         }
     }
 

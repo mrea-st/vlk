@@ -4,6 +4,7 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use vlk_ir::ir::cfg;
 use vlk_ir::ir::memory::split_offset;
 use vlk_ir::ir::visit::low_word;
 use vlk_ir::ir::{BinOp, Call, Cond, Expr, FunctionIr, Stmt, StmtKind};
@@ -312,18 +313,36 @@ fn counted_list(ir: &FunctionIr, saved: &dyn Fn(u16, u64) -> bool) -> Option<(us
     })
 }
 
-/// Whether a statement other than `stores` reads one of `registers`.
+/// Whether a statement other than `stores` reads what one of `registers` holds on entry.
 fn read_elsewhere(ir: &FunctionIr, stores: &[(usize, usize)], registers: &[u16]) -> bool {
-    ir.blocks.iter().enumerate().any(|(block, contents)| {
-        contents.stmts.iter().enumerate().any(|(position, stmt)| {
-            !stores.contains(&(block, position))
-                && stmt.operands().into_iter().any(|operand| {
-                    let mut read = FxHashSet::default();
-                    vlk_ir::ir::visit::collect_reads(operand, &mut read);
-                    registers.iter().any(|register| read.contains(register))
-                })
-        })
-    })
+    let mut unwritten = cfg::analysis(
+        |held: &mut FxHashSet<u16>, _, stmt| {
+            vlk_ir::ir::visit::for_each_write(stmt, |register| {
+                held.remove(&register);
+            });
+        },
+        |held: &mut FxHashSet<u16>, other: &FxHashSet<u16>| {
+            let before = held.len();
+            held.extend(other);
+            held.len() != before
+        },
+    );
+    let entries = cfg::forward(
+        &mut unwritten,
+        &ir.blocks,
+        &cfg::Cfg::of(ir),
+        [(0, registers.iter().copied().collect())],
+    );
+    let mut found = false;
+    cfg::visit(&mut unwritten, &ir.blocks, &entries, |held, at, stmt| {
+        found |= !stores.contains(&(at.block, at.position))
+            && stmt.operands().into_iter().any(|operand| {
+                let mut read = FxHashSet::default();
+                vlk_ir::ir::visit::collect_reads(operand, &mut read);
+                held.iter().any(|register| read.contains(register))
+            });
+    });
+    found
 }
 
 /// Whether a statement uses the frame address at `offset` from the stack
@@ -1074,10 +1093,16 @@ pub(crate) fn mark_stack_variadic(ir: &mut FunctionIr, program: &super::Program)
             let register = param.index;
             !arguments.contains(&register) || named.contains(&register) || read.contains(&register)
         };
-        let stacked = from - named.len();
+        // A named argument may fill more than one place.
+        let place = ir.convention.stack_slot_bytes();
+        let end = ir.convention.pushed_by_call() + (from - named.len()) as i64 * place;
+        let stacked = ir.stack_params.partition_point(|param| param.offset < end);
+        let filled = ir.stack_params[..stacked]
+            .last()
+            .is_some_and(|param| param.offset + param.size as i64 > end - place);
         if from != 0
             && ir.params.iter().filter(|param| kept(param)).count() == named.len()
-            && ir.stack_params.len() >= stacked
+            && (from == named.len() || filled)
         {
             ir.params.retain(kept);
             ir.stack_params.truncate(stacked);

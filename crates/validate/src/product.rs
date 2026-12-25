@@ -1635,7 +1635,10 @@ fn happens(
         .filter(|(_, applied)| {
             !matches!(
                 applied.op,
-                Operation::Results | Operation::LongDouble | Operation::VaList
+                Operation::Results
+                    | Operation::LongDouble
+                    | Operation::VaList
+                    | Operation::VaListAddress
             )
         })
         .collect();

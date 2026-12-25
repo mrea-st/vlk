@@ -119,3 +119,26 @@ fn release_6_pc_relative_relocations_are_applied() {
         );
     }
 }
+
+/// The global pointer each function saves and sets is the same in the cases of a switch, though
+/// the way to them is known only once their table is found.
+#[test]
+fn the_cases_of_a_switch_call_through_the_table_after_functions_that_save_its_address() {
+    let source = "extern long h; void f(int, int);\n\
+         __attribute__((noinline)) void through(int a, int b) { f(a, b); f(b, a); }\n\
+         void cases(long a, int b) {\n\
+             through(b, 1); through(b, 2);\n\
+             switch (a & 3) { case 0: break; case 1: through(h, 3); break;\n\
+                 case 2: f(b, h); break; default: through(b + 1, h + 1); }\n\
+             through(b, 7); }\n";
+    let flags = ["--target=mips64el-linux-gnuabi64", "-O2"];
+    let Some(mut binary) = common::compiler::object("mips-switch-table", &flags, source) else {
+        return;
+    };
+    let code = printed(&mut binary, "cases");
+    assert!(code.contains("return through("), "{code}");
+    assert!(
+        !code.contains("undefined") && !code.contains("(*)("),
+        "{code}"
+    );
+}

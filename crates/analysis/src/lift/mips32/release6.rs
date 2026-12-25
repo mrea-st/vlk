@@ -4,7 +4,7 @@
 
 use super::decode::{Compare, Extreme, FloatChoice, Instruction, Op};
 use super::steps::written_float;
-use super::{HELD, Lifter, SWAPPED, Step, WORD, low, precision, sign_extend};
+use super::{HELD, Half, Lifter, SWAPPED, Step, WORD, low, precision, sign_extend};
 use crate::lift::float_bits::{self, by_key, choose, default_nan, layout, nan, unless_nan};
 use vlk_ir::ir::{BinOp, Cond, Expr, Operation, Stmt};
 use vlk_types::types::Precision;
@@ -116,7 +116,7 @@ impl Lifter<'_> {
                     },
                     ..*instruction
                 };
-                self.plain(&instruction, pc, false);
+                self.plain(&instruction, pc, Half::Alone);
             }
             Op::ShiftAdd { double } => {
                 let value = Expr::bin(

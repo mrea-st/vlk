@@ -6,12 +6,13 @@ use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::analysis::results::reaches;
 use vlk_base::target::Isa;
 use vlk_ir::ir::cfg::Cfg;
 use vlk_ir::ir::frame::{Frame, Rules};
 use vlk_ir::ir::{BinOp, Call, Expr, Stmt, StmtKind};
-use vlk_program::program::Program;
 use vlk_program::program::pairs32::{CallEvidence, Calls};
+use vlk_program::program::{Program, Summary};
 use vlk_types::types::Convention;
 
 use crate::analysis::lifted::lift_unpaired;
@@ -150,7 +151,13 @@ impl State {
                 use_result(value, self.high_first, results);
                 Value::Unknown
             }
-            _ => Value::Unknown,
+            _ => {
+                for child in vlk_ir::ir::visit::children(expr) {
+                    let value = self.eval(child, results);
+                    use_result(value, self.high_first, results);
+                }
+                Value::Unknown
+            }
         }
     }
 
@@ -305,12 +312,15 @@ pub(super) fn reads_high_result(program: &Program, caller: u64, target: u64) -> 
     }
 }
 
-/// Whether a caller of `target` does anything but return its result, and so tells how many
-/// words it reads.
+/// Whether a caller of `target` uses its result for anything but its own, and so tells how
+/// many words it reads.
 pub(super) fn tell(program: &Program, target: u64) -> bool {
     crate::analysis::results::callers(program, target)
         .iter()
-        .any(|caller| !calls(program, *caller).handed_on.contains(&target))
+        .any(|caller| {
+            let calls = calls(program, *caller);
+            calls.results.contains(&target) && !calls.handed_on.contains(&target)
+        })
 }
 
 /// The singles s0 to s7 that the function at `address` takes its
@@ -722,6 +732,19 @@ fn half_of_vector(stmts: &[Stmt], position: usize) -> bool {
     stores.count() > 1
 }
 
+/// Whether `stmt` may read the first result word of a call, or None where it leaves the
+/// register alone.
+fn may_read_result(stmt: &Stmt) -> Option<bool> {
+    use vlk_ir::ir::visit::{statement_reads_register, statement_writes_register};
+    let result = vlk_arch::arch::RETURN;
+    match &stmt.kind {
+        StmtKind::Ret { .. } | StmtKind::Unsupported { .. } => Some(true),
+        StmtKind::Call(call) => Some(call.convention.arguments().contains(&result)),
+        _ if statement_reads_register(stmt, result) => Some(true),
+        _ => statement_writes_register(stmt, result).then_some(false),
+    }
+}
+
 fn lifted_calls(program: &Program, address: u64) -> Calls {
     let image = program.image();
     let mut out = Calls {
@@ -740,7 +763,7 @@ fn lifted_calls(program: &Program, address: u64) -> Calls {
         return out;
     };
     let Ok(blocks) = lift_unpaired(program, function.addr, size, FxHashSet::default(), &|_| {
-        vlk_program::program::Summary::default()
+        Summary::default()
     }) else {
         out.complete = false;
         return out;
@@ -869,6 +892,9 @@ fn lifted_calls(program: &Program, address: u64) -> Calls {
                             &mut evidence.floats,
                         );
                     }
+                    if reaches(&blocks, &cfg, (index, position + 1), &may_read_result) {
+                        out.results.insert(*target);
+                    }
                     state.clobber(*convention);
                     let object = Object::Result(*target, state.serial);
                     state.registers.insert(0, Value::Word(object, high_first));
@@ -920,7 +946,8 @@ fn lifted_calls(program: &Program, address: u64) -> Calls {
                 }
                 other => {
                     for operand in other.operands() {
-                        state.eval(operand, &mut out.high_results);
+                        let value = state.eval(operand, &mut out.high_results);
+                        use_result(value, state.high_first, &mut out.high_results);
                     }
                     for register in vlk_ir::ir::visit::statement_writes(other) {
                         state.registers.remove(&register);

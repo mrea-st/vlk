@@ -404,6 +404,39 @@ fn a_fixed_register_a_block_changes_unknowably_is_not_kept() {
     }
 }
 
+#[test]
+fn a_fixed_register_reloaded_after_the_cases_of_a_switch_is_kept_in_them() {
+    let (program, rules) = (vlk_program::program::Program::new(image()), rules());
+    // The second and third blocks are cases; the last restores gp as the function ends.
+    let blocks = vec![
+        block(
+            0x1000,
+            vec![
+                store(slot(16), Expr::reg(GP, 64)),
+                assign(GP, Expr::number(0x5a_4c90)),
+            ],
+        ),
+        block(
+            0x1010,
+            vec![bare(CallKind::Invoke, &program, Some(0x2000)), jump(0x1030)],
+        ),
+        block(0x1020, vec![jump(0x1030)]),
+        block(0x1030, vec![assign(GP, load(slot(16)))]),
+    ];
+    let cases = FxHashSet::from_iter([0x1010, 0x1020]);
+    let begins = entries(program.image(), &blocks, &cases, &rules);
+    for start in [0x1010, 0x1020, 0x1030] {
+        assert_eq!(
+            begins
+                .get(&start)
+                .and_then(|known| known.registers.get(&GP))
+                .map(|known| known.0),
+            Some(0x5a_4c90),
+            "{start:x}"
+        );
+    }
+}
+
 /// Code that needs no gp uses the register for other values.
 #[test]
 fn a_fixed_register_loaded_from_where_it_was_not_stored_is_a_variable() {

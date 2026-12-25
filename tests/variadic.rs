@@ -867,6 +867,207 @@ fn vectorized_pointer_lists_recompile() {
     }
 }
 
+/// Functions that read their arguments more than once.
+const SEVERAL: &str = "typedef __builtin_va_list va_list;
+#define va_start __builtin_va_start
+#define va_arg __builtin_va_arg
+#define va_copy __builtin_va_copy
+#define va_end __builtin_va_end
+int copied(int count, ...) {
+    va_list a, b;
+    va_start(a, count);
+    va_copy(b, a);
+    int sum = 0, product = 1;
+    for (int i = 0; i < count; i++) sum += va_arg(a, int);
+    for (int i = 0; i < count; i++) product *= va_arg(b, int);
+    va_end(b);
+    va_end(a);
+    return sum ^ product;
+}
+int copied_late(int count, ...) {
+    va_list a, b;
+    va_start(a, count);
+    int sum = va_arg(a, int), product = 1;
+    va_copy(b, a);
+    for (int i = 1; i < count; i++) sum += va_arg(a, int);
+    for (int i = 1; i < count; i++) product *= va_arg(b, int);
+    va_end(b);
+    va_end(a);
+    return sum ^ product;
+}
+int in_branch(int count, ...) {
+    va_list a, b;
+    int sum = 0;
+    va_start(a, count);
+    if (count > 3) {
+        va_copy(b, a);
+        for (int i = 0; i < count; i++) sum ^= va_arg(b, int);
+        va_end(b);
+    }
+    for (int i = 0; i < count; i++) sum += va_arg(a, int);
+    va_end(a);
+    return sum;
+}
+int twice(int count, ...) {
+    va_list a;
+    int sum = 0, product = 1;
+    va_start(a, count);
+    for (int i = 0; i < count; i++) sum += va_arg(a, int);
+    va_end(a);
+    va_start(a, count);
+    for (int i = 0; i < count; i++) product *= va_arg(a, int);
+    va_end(a);
+    return sum ^ product;
+}
+int two_lists(int count, ...) {
+    va_list a, b;
+    int sum = 0;
+    va_start(a, count);
+    va_start(b, count);
+    for (int i = 0; i < count; i++) sum += va_arg(a, int) * va_arg(b, int);
+    va_end(a);
+    va_end(b);
+    return sum;
+}
+int peeked(int count, ...) {
+    va_list a, b;
+    int sum = 0;
+    va_start(a, count);
+    for (int i = 0; i < count; i++) {
+        va_copy(b, a);
+        sum ^= va_arg(b, int);
+        va_end(b);
+        sum += va_arg(a, int);
+    }
+    va_end(a);
+    return sum;
+}
+";
+
+/// Where a list is a structure that points to the saved registers, each of several is
+/// recovered, however the compiler copies it, and the function runs as its source does.
+#[test]
+fn several_lists_recompile() {
+    let functions = [
+        ("copied", "va_arg(varargs_2, int)"),
+        ("copied_late", "va_copy(varargs_2, varargs)"),
+        ("in_branch", "va_arg(varargs_2, int)"),
+        ("twice", "va_end(varargs);"),
+        ("two_lists", "va_arg(varargs_2, int)"),
+        ("peeked", "va_copy(varargs_2, varargs)"),
+    ];
+    for target in [
+        "x86_64-unknown-linux-gnu",
+        "x86_64-apple-macos11",
+        "aarch64-unknown-linux-gnu",
+        "powerpc-unknown-linux-gnu",
+    ] {
+        for level in ["-O0", "-O2"] {
+            let flag = format!("--target={target}");
+            let flags = [
+                flag.as_str(),
+                level,
+                "-fno-vectorize",
+                "-fno-unroll-loops",
+                "-g",
+            ];
+            let Some(mut binary) = common::compiler::object("several-lists", &flags, SEVERAL)
+            else {
+                continue;
+            };
+            for (function, read) in functions {
+                let address = binary
+                    .find(function)
+                    .or_else(|_| binary.find(&format!("_{function}")))
+                    .expect("the compiled function")
+                    .addr;
+                let code = binary.decompile(address, None).expect("pseudo-C");
+                let tag = format!("{target}{level}-{function}");
+                assert!(code.contains(read), "{tag}: {code}");
+                assert!(!code.contains("vlk_entry_stack_pointer"), "{tag}: {code}");
+                let starts = code.matches("va_start(").count() + code.matches("va_copy(").count();
+                assert!(starts >= 2, "{tag}: {code}");
+                let source = SEVERAL.replace(&format!("int {function}("), "int expected(");
+                common::compiler::run_c(
+                    "several-lists",
+                    &format!(
+                        "#include <stdint.h>\n#include <stdbool.h>\n#include <stdarg.h>\n{code}\n\
+                         #undef va_start\n#undef va_arg\n#undef va_copy\n#undef va_end\n\
+                         #define va_list source_list\n{source}\n\
+                         int main(void) {{\nfor (int count = 1; count <= 12; ++count)\n\
+                         if ({function}(count, {ARGUMENTS}) != expected(count, {ARGUMENTS})) return 1;\n\
+                         return 0;\n}}\n",
+                        ARGUMENTS = INTEGERS.arguments[0],
+                    ),
+                );
+            }
+        }
+    }
+}
+
+/// A function that gives its list to one nothing declares passes no saved register with it.
+/// It gives the address where it goes on with the list.
+#[test]
+fn a_list_given_to_an_unknown_function_is_its_only_argument() {
+    let source = "int sink(__builtin_va_list *args);
+int gives(int count, ...) {
+    __builtin_va_list args;
+    __builtin_va_start(args, count);
+    int sum = sink(&args);
+    __builtin_va_end(args);
+    return sum + count;
+}
+int goes_on(int count, ...) {
+    __builtin_va_list args;
+    __builtin_va_start(args, count);
+    int sum = sink(&args);
+    sum ^= __builtin_va_arg(args, int);
+    __builtin_va_end(args);
+    return sum;
+}
+";
+    for (target, word) in [
+        ("x86_64-unknown-linux-gnu", 64),
+        ("x86_64-apple-macos11", 64),
+        ("aarch64-unknown-linux-gnu", 64),
+        ("powerpc-unknown-linux-gnu", 32),
+    ] {
+        let flag = format!("--target={target}");
+        for level in ["-O0", "-O2"] {
+            let Some(mut binary) =
+                common::compiler::object("given-list", &[&flag, level, "-g"], source)
+            else {
+                continue;
+            };
+            for function in ["gives", "goes_on"] {
+                // The address of the list is read back from the frame after the call, which may
+                // have written there.
+                if (target, level, function) == ("powerpc-unknown-linux-gnu", "-O0", "goes_on") {
+                    continue;
+                }
+                let address = binary
+                    .find(function)
+                    .or_else(|_| binary.find(&format!("_{function}")))
+                    .expect("the compiled function")
+                    .addr;
+                let code = binary.decompile(address, None).expect("pseudo-C");
+                let by_address = format!("sink((uint{word}_t)&varargs)");
+                // An array passes its own address.
+                let whole = format!("sink((uint{word}_t)varargs)");
+                assert!(
+                    code.contains(&by_address) || function == "gives" && code.contains(&whole),
+                    "{target}{level}: {code}"
+                );
+                assert_eq!(
+                    code.contains("va_arg(varargs, int)"),
+                    function == "goes_on",
+                    "{target}{level}: {code}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn pointer_lists_recompile() {
     let doubles = List {
@@ -1844,4 +2045,47 @@ int five(int x) { return plain(\"name\", x, x + 1, x + 2, x + 3); }
             }
         }
     }
+}
+
+#[test]
+fn a_variadic_function_of_i386_names_a_parameter_of_two_words() {
+    let text = "double wide(long long n, ...) {
+    __builtin_va_list args;
+    __builtin_va_start(args, n);
+    double total = n * n;
+    for (int i = 0; i < n; i++) total = total * 2 + __builtin_va_arg(args, int);
+    __builtin_va_end(args);
+    return total;
+}
+double real(double x, int n, ...) {
+    __builtin_va_list args;
+    __builtin_va_start(args, n);
+    for (int i = 0; i < n; i++) x = x * 2 + __builtin_va_arg(args, int);
+    __builtin_va_end(args);
+    return x;
+}
+double calls(long long n, double x, int k) { return wide(n, k, 5) + real(x, 2, k, 7); }
+";
+    let flags = ["--target=i386-unknown-linux-gnu", "-O0", "-msse2"];
+    let Some(mut binary) = common::compiler::object("variadic-wide", &flags, text) else {
+        return;
+    };
+    let mut printed = |name| {
+        let address = binary.find(name).unwrap().addr;
+        binary.decompile(address, None).unwrap()
+    };
+    let code = printed("wide");
+    assert!(code.contains("wide(uint64_t a0, ...) {"), "{code}");
+    let code = printed("real");
+    assert!(
+        code.contains("real(double a0, int32_t a1, ...) {"),
+        "{code}"
+    );
+    let code = printed("calls");
+    let count = |callee: &str| {
+        let call = code.rsplit(callee).next().unwrap().split(';').next();
+        call.unwrap().matches(", ").count() + 1
+    };
+    assert_eq!(count("wide("), 3, "{code}");
+    assert_eq!(count("real("), 4, "{code}");
 }

@@ -234,6 +234,33 @@ fn a_word_stored_through_a_copy_of_the_stack_pointer_is_passed() {
 }
 
 #[test]
+fn a_wide_argument_of_a_later_call_is_no_load_of_the_functions_own() {
+    let word = |offset| Expr::Load {
+        addr: Box::new(at(offset)),
+        width: 4,
+        signed: false,
+    };
+    let mut later = crate::lift::call(
+        CallKind::Invoke,
+        &vlk_program::program::Program::new(vlk_loader::loader::Image::from_code(
+            ISA,
+            0,
+            Vec::new(),
+        )),
+        &|_| Default::default(),
+        Some(0x2000),
+        0,
+    );
+    let StmtKind::Call(Call { args, .. }) = &mut later.kind else {
+        unreachable!("a call");
+    };
+    *args = Some(vec![crate::lift::pairs32::join(word(0), word(4))]);
+    let double = Stmt::store(at(0), Expr::number(5), 8);
+    let next = vec![store(0, Expr::number(6)), store(4, Expr::number(7)), later];
+    assert_eq!(passed(with(registers(4), vec![double]), next).len(), 5);
+}
+
+#[test]
 fn a_store_is_the_functions_own_where_a_load_may_see_it() {
     let place = |position| Place { block: 0, position };
     let access = |(position, offset, width, stores): &(usize, i64, u8, bool)| Access {
@@ -304,6 +331,7 @@ fn doubles_past_the_registers_are_read_whole() {
         let shown = Shown {
             registers: Vec::new(),
             words: 0,
+            pairs: Vec::new(),
             doubles_follow: doubles,
             registers_left: false,
         };

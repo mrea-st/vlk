@@ -1226,6 +1226,316 @@ fn a_second_word_left_unread_is_returned() {
     }
 }
 
+/// The zero above an unsigned word is set for the return alone, whatever constants the code
+/// after it has.
+#[test]
+fn a_zero_left_unread_above_a_result_is_returned() {
+    for (target, flags) in [
+        ("riscv32-linux-gnu", &["-march=rv32gc", "-mabi=ilp32d"][..]),
+        ("powerpc-linux-gnu", &["-mhard-float"]),
+        ("armv7a-linux-gnueabihf", &[]),
+    ] {
+        printed_functions_run(
+            "zero-above",
+            target,
+            flags,
+            "long long late(unsigned short *p) { p[5] = p[1] >= p[5]; return 0xffffd3ed; }\n",
+            &["late"],
+            "({ uint16_t p[6] = {0}; late((void *)p) == 0xffffd3ed && sizeof late((void *)p) == 8; })",
+        );
+    }
+}
+
+/// The first word is made of a zero of its own, which is no copy of the second.
+#[test]
+fn a_zero_above_a_result_made_of_another_zero_is_returned() {
+    printed_functions_run(
+        "two-zeros",
+        "armv7a-linux-gnueabihf",
+        &["-mcpu=cortex-a15"],
+        "unsigned long long both(unsigned long long *p, unsigned char *t) {\n\
+             unsigned long long x = 0xffffffffffc3022f;\n\
+             for (short i = 0; i < (x & 7); i++)\n\
+                 x = (t[i] / ((*p & 63) + 1)) & (x >> (x & 63));\n\
+             return (x & 1) != 0 && *p >= x; }\n",
+        &["both"],
+        "({ uint64_t p = 5; uint8_t t[2] = {6, 6};\n\
+             both((void *)&p, (void *)t) == 1 && sizeof both((void *)&p, (void *)t) == 8; })",
+    );
+}
+
+/// A caller that compares only the high word reads two, and one that drops the result
+/// tells nothing of it.
+#[test]
+fn a_caller_tells_the_width_of_a_result_by_what_it_reads() {
+    for (target, flags) in [
+        ("riscv32-linux-gnu", &["-march=rv32gc", "-mabi=ilp32d"][..]),
+        ("armv7a-linux-gnueabihf", &[]),
+        ("i386-linux-gnu", &[]),
+    ] {
+        printed_functions_run(
+            "told-by-callers",
+            target,
+            flags,
+            "long long shifted(unsigned a, unsigned n) {\n\
+             return (unsigned long long)(a + 5) << (n & 63); }\n\
+             void negative(unsigned short *p) { if (shifted(p[0], p[1]) < 0) p[2] = 1; }\n\
+             long long late(unsigned short *p) { p[5] = p[1] >= p[5]; return 0xffffd3ed; }\n\
+             void drops(unsigned short *p) { late(p); p[0] = 1; }\n",
+            &["shifted", "late"],
+            "({ uint16_t p[6] = {0}; shifted(2, 40) == 7ll << 40 \
+             && late((void *)p) == 0xffffd3ed && sizeof late((void *)p) == 8; })",
+        );
+    }
+}
+
+/// The first word of the result is the parameter, which no instruction moves.
+#[test]
+fn a_parameter_extended_by_a_zero_word_is_returned() {
+    for (target, flags) in [
+        ("riscv32-linux-gnu", &["-march=rv32gc", "-mabi=ilp32d"][..]),
+        ("armv7a-linux-gnueabihf", &[]),
+    ] {
+        printed_functions_run(
+            "extended-parameter",
+            target,
+            flags,
+            "unsigned long long same(unsigned a, unsigned *to) { *to = a * 205 ^ 1; return a; }\n",
+            &["same"],
+            "({ uint32_t to; same(0x80000001, &to) == 0x80000001 && sizeof same(1, &to) == 8; })",
+        );
+    }
+}
+
+/// The high word of a constant is set for the return alone, though a caller reads the low one.
+#[test]
+fn a_constant_of_two_words_is_returned_whole() {
+    for (target, flags) in [
+        (
+            "riscv32-linux-gnu",
+            &["-O0", "-march=rv32gc", "-mabi=ilp32d"][..],
+        ),
+        ("armv7a-linux-gnueabihf", &["-O0"]),
+        ("mipsel-linux-gnu", &["-O0"]),
+        ("i386-linux-gnu", &["-O0"]),
+    ] {
+        printed_functions_run(
+            "wide-constant",
+            target,
+            flags,
+            "long long fixed(void) { return -129; }\n\
+             long long none(void) { return 0; }\n\
+             int stored(int *p) { *p = 0; return 0; }\n\
+             int low(void) { return (int)fixed() + (int)none(); }\n",
+            &["fixed", "none", "stored"],
+            "fixed() == -129 && sizeof fixed() == 8 && sizeof none() == 8 && sizeof stored(0) == 4",
+        );
+    }
+}
+
+/// Both paths leave the word in the second register, and each copies it.
+#[test]
+fn a_word_copied_from_the_second_register_is_returned_alone() {
+    printed_functions_run(
+        "copied-word",
+        "armv7a-linux-gnueabihf",
+        &["-O2"],
+        "int term(int n) { int a = 0, b = 1;\n\
+             for (int i = 0; i < n; i++) { int t = a + b; a = b; b = t; } return a; }\n",
+        &["term"],
+        "term(6) == 8 && sizeof term(0) == 4",
+    );
+}
+
+/// The low word is loaded through the register that all ones are put in after it.
+#[test]
+fn a_constant_under_all_ones_is_returned_whole() {
+    printed_functions_run(
+        "under-ones",
+        "powerpc-linux-gnu",
+        &["-O2"],
+        "long long negative(int *p) { *p = 0; return 0xffffffff0000936all; }\n",
+        &["negative"],
+        "({ int32_t to; negative((void *)&to) == (int64_t)0xffffffff0000936aull; })",
+    );
+}
+
+/// The carry goes into a constant high word, or the high word is taken from one.
+#[test]
+fn a_carry_into_a_constant_high_word_shows_a_wide_result() {
+    for (target, flags) in [
+        (
+            "riscv32-linux-gnu",
+            &["-O2", "-march=rv32gc", "-mabi=ilp32d"][..],
+        ),
+        ("mipsel-linux-gnu", &["-O2"]),
+    ] {
+        printed_functions_run(
+            "constant-high-word",
+            target,
+            flags,
+            "__attribute__((noinline)) long long raised(unsigned a) {\n\
+                 return 0x4520b3eaccf96d8fLL + a; }\n\
+             int low(int a) { return (int)raised(a) + 1; }\n",
+            &["raised"],
+            "raised(-1) == 0x4520b3ebccf96d8ell",
+        );
+    }
+}
+
+/// The low words have no form that leaves the condition bits or the carry alone.
+#[test]
+fn a_word_that_sets_flags_for_nothing_is_returned() {
+    printed_functions_run(
+        "masked-word",
+        "powerpc-linux-gnu",
+        &["-O2"],
+        "long long masked(int a, int *p) { *p = a; return 0x5b2f & a; }\n\
+         long long moved(int a, int *p) { *p = a; return (unsigned)(a >> 3); }\n",
+        &["masked", "moved"],
+        "({ int32_t to; masked(0x1234f, (void *)&to) == 0x30f && moved(-8, (void *)&to) == 0xffffffff; })",
+    );
+}
+
+/// The byte of a sum is another value, which borrows for itself.
+#[test]
+fn a_borrow_of_the_byte_of_a_sum_shows_a_wide_result() {
+    for target in ["mipsel-linux-gnu", "powerpc-linux-gnu"] {
+        printed_functions_run(
+            "byte-borrow",
+            target,
+            &["-O2"],
+            "__attribute__((noinline)) void set(int *p, int a) { p[a & 1] = a; }\n\
+             __attribute__((noinline)) long long under(int *p) {\n\
+                 signed char c = p[2] - 107; set(p, c); return 0x4520b3eaccf96d8fLL - c; }\n\
+             int low(int *p) { return (int)under(p) + 1; }\n",
+            &["set", "under"],
+            "({ int32_t p[3] = {0, 0, 0x6d00006d}; under((void *)p) == 0x4520b3eaccf96d8dll && p[0] == 2; })",
+        );
+    }
+}
+
+/// The product of an index that is part of an address too has 64 bits.
+#[test]
+fn a_wide_product_of_an_index_is_whole() {
+    printed_functions_run(
+        "index-product",
+        "i386-linux-gnu",
+        &["-O2"],
+        "unsigned long long product(unsigned a, char *to) {\n\
+             to[a & 7] = 0; to[(a & 3) + 8] = 0; return (unsigned long long)a * 0xaaaaaaabu; }\n",
+        &["product"],
+        "({ char to[16]; product(-1, (void *)to) == 0xaaaaaaaa55555555ull; })",
+    );
+}
+
+/// A caller that writes its own byte over the result reads nothing of it.
+#[test]
+fn a_result_under_a_byte_written_later_is_whole() {
+    printed_functions_run(
+        "byte-over-result",
+        "i386-linux-gnu",
+        &["-O1"],
+        "unsigned long long fixed(unsigned *to) { *to = 0; return 117; }\n\
+         signed char drops(unsigned *to) { if (to) fixed(to); return -1; }\n",
+        &["fixed"],
+        "({ uint32_t to; fixed((void *)&to) == 117 && sizeof fixed((void *)&to) == 8; })",
+    );
+}
+
+/// The cases of a switch lead to the return, so its table is read before the result is known.
+#[test]
+fn the_result_after_a_switch_through_a_table_is_whole() {
+    for (target, flags) in [
+        (
+            "riscv32-linux-gnu",
+            &["-O0", "-march=rv32gc", "-mabi=ilp32d"][..],
+        ),
+        ("armv7a-linux-gnueabihf", &["-O0"]),
+        ("mipsel-linux-gnu", &["-O0"]),
+        ("powerpc-linux-gnu", &["-O0"]),
+        ("i386-linux-gnu", &["-O0"]),
+    ] {
+        printed_functions_run(
+            "wide-after-switch",
+            target,
+            flags,
+            "long long after(unsigned x, int y) {\n\
+                 switch (x) { case 1: y = 11; break; case 2: y += 9; break; case 3: y *= 8; break;\n\
+                     case 4: y -= 3; break; case 5: y ^= 3; break; case 6: y = 4; break; }\n\
+                 return (long long)y << 20; }\n",
+            &["after"],
+            "sizeof after(1, 2) == 8 && after(3, 0x4000) == 0x2000000000ll && after(9, -1) == -1048576",
+        );
+    }
+}
+
+/// The store may have changed the words of the frame that hold the parameters, or not.
+#[test]
+fn parameters_kept_in_the_frame_over_a_store_are_declared() {
+    for target in [
+        "riscv32-linux-gnu",
+        "powerpc-linux-gnu",
+        "armv7a-linux-gnueabihf",
+        "mipsel-linux-gnu",
+    ] {
+        printed_functions_run(
+            "kept-parameters",
+            target,
+            &["-O0"],
+            "long long left(unsigned short *to, int n, int m) { *to = 1; return m - n; }\n",
+            &["left"],
+            "sizeof left(0, 7, 9) == 8",
+        );
+    }
+}
+
+/// The words of the stack that a quotient or a float is made of are parameters, and what the
+/// x87 stack holds is the result, though edx has a word of its own.
+#[test]
+fn i386_quotients_and_floats_of_stack_words_have_their_parameters() {
+    for level in ["-O0", "-O2"] {
+        printed_functions_run(
+            "stack-words",
+            "i386-linux-gnu",
+            &[level],
+            "unsigned long long quotient(unsigned a, unsigned b) { return a / b; }\n\
+             double widened(int unused, unsigned long long a) { return a; }\n",
+            &["quotient", "widened"],
+            "quotient(43, 6) == 7 && widened(0, 5, 0) == 5.0",
+        );
+    }
+}
+
+/// r0 has what the code stores, and nothing reads d0.
+#[test]
+fn a_double_is_returned_where_r0_served_a_store() {
+    printed_functions_run(
+        "double-beside-store",
+        "armv7-linux-gnueabihf",
+        &[],
+        "double kept(unsigned a, int b, unsigned char *to) {\n\
+         *to = (a - b) % 1000; return (double)a - (float)b; }\n",
+        &["kept"],
+        "({ uint8_t to = 0; kept(5, 3, (void *)&to) == 2.0 && to == 2; })",
+    );
+}
+
+/// r3 is left with the address of the constant that the sum takes, and the caller reads
+/// neither register.
+#[test]
+fn a_double_is_returned_beside_the_address_of_its_constant() {
+    printed_functions_run(
+        "double-beside-address",
+        "powerpc-linux-gnu",
+        &["-mhard-float"],
+        "double sum(int *to, int a, long long b) { *to = a; return 100.0f + (double)b; }\n\
+         int ignores(int *to, int x) { sum(to, x, 3); return x; }\n",
+        &["sum"],
+        "({ int32_t to = 0; sum((void *)&to, 5, 3) == 103.0 && to == 5; })",
+    );
+}
+
 /// The remainder a division leaves beside its quotient, and a constant that made another in
 /// the lift, are no second word.
 #[test]
@@ -1310,4 +1620,20 @@ fn a_division_helper_of_a_windows_object_is_declared() {
     let code = binary.decompile(address, None).unwrap();
     let declared = "int64_t (__divdi3)(int64_t, int64_t);";
     assert!(code.contains(declared), "{code}");
+}
+
+/// A float register that the code only stores passes a parameter like one that it reads, and
+/// the general registers after the words of the floats pass the next, read or not.
+#[test]
+fn parameters_of_o32_beside_stored_floats_keep_their_places() {
+    printed_functions_run(
+        "stored-floats",
+        "mipsel-linux-gnu",
+        &["-O0"],
+        "int last(double a, double b, signed char c) { return c + 1; }\n\
+         __attribute__((noinline)) int third(float a, int b, int c) { return c - 2; }\n\
+         int call(int a) { return third(a, 7, a) + last(a, 2, a); }\n",
+        &["last", "third", "call"],
+        "last(1, 2, 3) == 4 && third(1, 5, 9) == 7 && call(6) == 11",
+    );
 }

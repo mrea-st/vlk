@@ -582,7 +582,11 @@ pub(crate) fn constant_branch_targets(blocks: &[Block], program: &Program) -> Fx
         returns: None,
     };
     let mut targets = FxHashMap::default();
-    for (index, block) in blocks.iter().enumerate() {
+    let jumps = |block: &Block| {
+        let last = block.stmts.last();
+        last.is_some_and(|stmt| matches!(stmt.kind, StmtKind::BrIndirect { .. }))
+    };
+    for (index, block) in blocks.iter().enumerate().filter(|(_, block)| jumps(block)) {
         let mut state = State::unknown(Rest::Unknown);
         for (position, stmt) in block.stmts.iter().enumerate() {
             let site = (index as u32, position as u32);

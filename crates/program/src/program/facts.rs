@@ -5,7 +5,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
 use super::memo::{Memo, whole};
-use super::{Lifts, ParameterKinds, Summary, pairs32};
+use super::{Arguments, Lifts, ParameterKinds, Summary, pairs32};
 
 /// What is derived from an image, each part on first use. The parts that are not saved
 /// are cheap to find again, or are needed only while a whole image is analyzed.
@@ -217,9 +217,9 @@ pub struct ImportArguments {
     pub shown: BTreeMap<u64, Summary>,
     /// The calls, by address, whose next argument register may be one more argument.
     pub undecided: BTreeMap<u64, Undecided>,
-    /// How many integers and then how many floats the calls of an import pass, by address,
-    /// where they differ in it.
-    pub passed: BTreeMap<u64, (usize, usize)>,
+    /// What each call of an import passes, by address, where they differ in it and floats are
+    /// among it.
+    pub passed: BTreeMap<u64, Arc<Arguments>>,
 }
 
 /// A call that may pass more than it is known to.
@@ -227,6 +227,6 @@ pub struct ImportArguments {
 pub struct Undecided {
     pub known: usize,
     /// The argument registers after the known ones that still hold parameters of the
-    /// calling function.
+    /// calling function, or what it keeps in its frame.
     pub handed: Vec<u16>,
 }

@@ -98,6 +98,7 @@ fn evidence() -> Evidence {
         high_first: false,
         used: 0,
         reads: 0,
+        computed: 0,
         pairs: 0,
         parameter_pairs: 0,
         carry_pairs: 0,

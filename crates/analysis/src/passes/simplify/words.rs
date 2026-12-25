@@ -115,14 +115,17 @@ fn joined_words(expr: &Expr) -> Option<(Expr, Expr)> {
 
 /// Records a register assigned two words joined, as [`joined_words`] reads
 /// them, with each word as the simplifier reads it, where both are small
-/// enough to copy, until a statement writes the register, what a word
-/// reads, or memory a word loads.
+/// enough to copy, until a statement writes the register or what a word
+/// reads. A word loaded from memory would be read again.
 pub(super) fn record_packed(stmt: &Stmt, packed: &mut Packed) {
     packed.step(stmt);
     let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
         return;
     };
-    if dest.width != 64 || !matches!(value, Expr::Bin { op: BinOp::Or, .. }) {
+    if dest.width != 64
+        || !matches!(value, Expr::Bin { op: BinOp::Or, .. })
+        || vlk_ir::ir::visit::reads_memory(value)
+    {
         return;
     }
     let Some((low, high)) = joined_words(value) else {

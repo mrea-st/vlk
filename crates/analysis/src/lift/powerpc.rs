@@ -48,6 +48,8 @@ pub(super) struct Lifter<'a> {
     /// The register an `mflr` copied the return address to, while it
     /// holds it.
     link: Option<u8>,
+    /// The register an `mfcr` copied the condition register to, while it holds it.
+    condition: Option<u8>,
     /// The size of the frame the code before opened.
     opened: i64,
     /// The float registers whose single is in their `SINGLE` temporary.
@@ -206,6 +208,7 @@ impl<'a> Lifter<'a> {
             copied: None,
             kept: 0,
             link: None,
+            condition: None,
             opened: 0,
             singles: 0,
         }
@@ -455,22 +458,25 @@ impl<'a> Lifter<'a> {
         true
     }
 
-    /// Whether the instruction stores the return address where the ABI keeps
-    /// it, in the frame of the caller, for the unwinder; a return does not
-    /// read it back from there.
-    fn saves_link(&self, instruction: &Instruction) -> bool {
-        let place = if self.wide { 16 } else { 4 };
+    /// Whether the instruction stores the return address or the condition register where the
+    /// ABI keeps it, in the frame of the caller; a return needs neither from there.
+    fn saves_for_return(&self, instruction: &Instruction) -> bool {
+        let Op::Store {
+            bytes,
+            update: false,
+            indexed: false,
+        } = instruction.op
+        else {
+            return false;
+        };
+        let stored = Some(instruction.rt());
         let displacement = instruction.displacement();
-        matches!(
-            instruction.op,
-            Op::Store {
-                bytes,
-                update: false,
-                indexed: false,
-            } if bytes == self.pointer_bytes()
-        ) && self.link == Some(instruction.rt())
-            && instruction.ra() == 1
-            && (displacement == place || displacement == self.opened + place)
+        let at = |place| displacement == place || displacement == self.opened + place;
+        instruction.ra() == 1
+            && (bytes == self.pointer_bytes()
+                && stored == self.link
+                && at(if self.wide { 16 } else { 4 })
+                || self.wide && bytes == 4 && stored == self.condition && at(8))
     }
 
     fn ret(&self) -> Stmt {
@@ -1178,7 +1184,8 @@ impl<'a> Lifter<'a> {
                 let value = (0..32u8)
                     .filter(|bit| fields & (0x80 >> (bit / 4)) != 0)
                     .map(|bit| {
-                        Expr::bin(BinOp::Shl, self.bit(bit), Expr::number(u64::from(31 - bit)))
+                        let set = Expr::bin(BinOp::And, self.bit(bit), Expr::number(1));
+                        Expr::bin(BinOp::Shl, set, Expr::number(u64::from(31 - bit)))
                     })
                     .reduce(|all, bit| Expr::bin(BinOp::Or, all, bit))
                     .unwrap_or(Expr::number(0));
@@ -1370,6 +1377,7 @@ impl<'a> Lifter<'a> {
                 self.out.stmts.push(super::undecodable(pc));
                 self.singles = 0;
                 self.link = None;
+                self.condition = None;
             }
             Op::Illegal => {
                 self.out.stmts.push(Stmt::trap());
@@ -1511,7 +1519,7 @@ impl<'a> Lifter<'a> {
             | Op::MoveToFloatStatusBit { .. }
             | Op::MoveToFloatStatusImmediate
             | Op::VectorScalarWord { .. }
-            | Op::VectorScalarCopySign
+            | Op::CopySign
             | Op::QuadAdd => {
                 let from = self.out.stmts.len();
                 self.float_op(instruction, pc);
@@ -1666,31 +1674,36 @@ impl Machine for Lifter<'_> {
             self.condition_bits(instruction, fields);
             return false;
         }
-        if self.saves_link(instruction) {
+        if self.saves_for_return(instruction) {
             return false;
         }
         let from = self.out.stmts.len();
         self.kept = 0;
         let ends = self.instruction(instruction, pc);
-        let link = self.link.map(slot);
-        let mut link_lost = ends;
+        let holds = |kept: Option<u8>, written| kept.map(slot) == Some(written);
+        let (link, condition) = (self.link, self.condition);
         for stmt in &self.out.stmts[from.min(self.out.stmts.len())..] {
             vlk_ir::ir::visit::for_each_write(stmt, |written| {
                 if let Some(register) = written.checked_sub(F0).filter(|register| *register < 32) {
                     self.singles &= !(1 << register);
                 }
-                link_lost |= link == Some(written);
+                if holds(link, written) {
+                    self.link = None;
+                }
+                if holds(condition, written) {
+                    self.condition = None;
+                }
             });
         }
         self.singles |= self.kept;
-        if link_lost {
-            self.link = None;
-        }
         if ends {
+            self.link = None;
+            self.condition = None;
             self.singles = 0;
         }
         if instruction.op == Op::MoveFromCondition {
             self.copied = Some((pc, instruction.rt(), copied_fields(instruction)));
+            self.condition = Some(instruction.rt());
         }
         if instruction.op == Op::MoveFromSpecial && instruction.special() == decode::LR {
             self.link = Some(instruction.rt());

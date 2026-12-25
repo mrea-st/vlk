@@ -147,11 +147,14 @@ control it:
 | `VLK_VALIDATE_WORKERS` | How many checks run at once; one per processor by default. |
 | `VLK_VALIDATE_SECONDS` | Elapsed time the check of one application may take; 60 by default, `0` for no bound. |
 | `VLK_VALIDATE_RETRY` | When set, checks again the applications an earlier checker left undecided. |
+| `VLK_VALIDATE_CHANGED` | When set, takes the proofs of every build of the checker, and so checks only what the passes now do otherwise. |
 | `VLK_VALIDATE_APPLICATIONS` | Checks only the listed applications, as a run prints them, and reuses no saved answers. Each is the entry of its function in hexadecimal and its place among the passes of that function's own analysis, as `0x1f00:12`. |
 
 Answers are kept in `target/validate-kept/` at two levels, each under everything it depends on.
-A proved application is filed under its inputs, a digest of the checker's and the IR's source,
-the Z3 version and the limits, and is reused only by a build of the same source. Below that, Z3's
+A proved application is filed under its inputs, the Z3 version and the limits, with a digest of the
+checker's and the IR's source, and is reused by a build of the same source, or by any with
+`VLK_VALIDATE_CHANGED`. Such a run leaves out what a stricter checker would refute, so before a
+release a run without it has the current checker prove everything. Below that, Z3's
 replies are filed under a digest of everything a reply depends on: the request as Z3 receives it,
 which holds the query after any translation, the strategy's tactic and the work limit; the values
 asked of a model; and, for Horn clauses and samples, the clauses or the seed. That file is named by
@@ -180,11 +183,14 @@ run does not check it again, even after the checker changed, while it allows no 
 run that left it undecided: it took the whole time limit and proved nothing, and such checks were
 two fifths of the checking time of one large fixture measured without kept answers. This never
 keeps a proof; it only delays finding a check a changed checker would refute.
-`VLK_VALIDATE_RETRY=1` checks them again, as the workflow does once a week and when started by
-hand, with four times the time limit; a run by hand is the one to make after a change meant to
-decide more of them, or one that has many proved ones asked again from nothing. Started with
-`-f again=all`, the workflow instead drops the kept replies and checks everything but the undecided
-ones again, which measures the checks without kept replies.
+`VLK_VALIDATE_RETRY=1` checks them again, with four times the time limit, as the workflow does once
+a week.
+
+Started by hand, the workflow checks only the changed applications, as with `VLK_VALIDATE_CHANGED`.
+With `-f again=checks` it checks what a run on main does; with `-f again=undecided` the undecided
+ones too, which is the run to make after a change meant to decide more of them; and with
+`-f again=all` it drops the kept replies and checks everything but the undecided ones, which
+measures the checks without kept replies.
 
 A check that takes close to the time limit is proved by one run and left undecided by another:
 between two runs of the same checks on the workflow's machines, a check of twenty seconds or more

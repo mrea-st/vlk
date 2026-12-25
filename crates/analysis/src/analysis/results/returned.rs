@@ -11,6 +11,7 @@ use vlk_base::target::Isa;
 use vlk_ir::ir::cfg::{Cfg, Forward, Place, backward};
 use vlk_ir::ir::visit::{children, low_word, statement_reads_register, statement_writes_register};
 use vlk_ir::ir::{BinOp, Block, Call, Expr, Operation, Stmt, StmtKind, is_temp};
+use vlk_loader::loader::{Image, Section};
 use vlk_program::program::Program;
 use vlk_types::types::{CType, Convention};
 
@@ -19,16 +20,73 @@ use vlk_types::types::{CType, Convention};
 /// besides what it is there for. One that also writes memory or another register tells nothing,
 /// unless it loads both or the register gets the high word of a product: for the low one alone
 /// there is a multiplication that leaves no other. Nor does one whose flags are used. A constant
-/// counts with `constants`.
+/// counts with `constants`, unless others may be made of it.
 pub(crate) fn leaves_unread(isa: Isa, blocks: &[Block], register: u16, constants: bool) -> bool {
+    leaves(isa, blocks, register, false, &|_| true)
+        || constants && leaves(isa, blocks, register, true, &|_| true)
+}
+
+/// As [`leaves_unread`], of constants or of other values that are `counted`. With registers of 32
+/// bits a constant may be copied to the first result register right away: code that returns one
+/// word sets it there at once, unless other paths leave the word in this register too.
+fn leaves(
+    isa: Isa,
+    blocks: &[Block],
+    register: u16,
+    constants: bool,
+    counted: &dyn Fn(&Expr) -> bool,
+) -> bool {
     let cfg = Cfg::normal(blocks);
+    let mut copies: Vec<(&Stmt, bool)> = Vec::new();
+    if constants && vlk_arch::arch::pointer_bytes(isa) == 4 {
+        for block in blocks {
+            let mut constant = false;
+            for stmt in &block.stmts {
+                match &stmt.kind {
+                    StmtKind::Assign { dest, value } if dest.index == register => {
+                        constant = matches!(value, Expr::Const(..));
+                    }
+                    StmtKind::Assign { dest, value }
+                        if dest.index == vlk_arch::arch::RETURN
+                            && matches!(low_word(value), Expr::Reg { index, .. }
+                                if *index == register) =>
+                    {
+                        copies.push((stmt, constant));
+                    }
+                    _ => constant &= !statement_writes_register(stmt, register),
+                }
+            }
+        }
+    }
+    if copies.iter().any(|(_, constant)| !constant) {
+        copies.clear();
+    }
+    let copied = |stmt: &Stmt| copies.iter().any(|(copy, _)| std::ptr::eq(*copy, stmt));
+    // Some PowerPC instructions have no form that leaves the condition bits or the carry alone.
+    let powerpc = matches!(isa, Isa::PowerPc | Isa::PowerPc64);
+    let mut read = FxHashSet::default();
+    if powerpc {
+        for stmt in blocks.iter().flat_map(|block| &block.stmts) {
+            vlk_ir::ir::visit::for_each_read(stmt, |register| {
+                read.insert(register);
+            });
+        }
+    }
+    let idle = |stmt: &Stmt| {
+        matches!(&stmt.kind, StmtKind::Assign { dest, .. }
+            if powerpc
+                && (dest.index == vlk_arch::arch::powerpc::CA
+                    || vlk_arch::arch::powerpc::condition_name(dest.index).is_some())
+                && !read.contains(&dest.index))
+    };
     // Whether some path may read the register, or not return with what it holds.
     let before = |stmt: &Stmt, after: bool| match &stmt.kind {
+        _ if idle(stmt) => after,
         StmtKind::Ret { .. } => false,
         StmtKind::Call(_) | StmtKind::Unsupported { .. } => true,
         _ => {
             after
-                || statement_reads_register(stmt, register)
+                || statement_reads_register(stmt, register) && !copied(stmt)
                 || statement_writes_register(stmt, register)
         }
     };
@@ -44,7 +102,7 @@ pub(crate) fn leaves_unread(isa: Isa, blocks: &[Block], register: u16, constants
                 }),
                 _ => false,
             };
-            dest.index != register && !loaded
+            dest.index != register && !loaded && !idle(stmt)
         }
         _ => false,
     };
@@ -70,8 +128,11 @@ pub(crate) fn leaves_unread(isa: Isa, blocks: &[Block], register: u16, constants
             let assigned = !after
                 && matches!(&stmt.kind, StmtKind::Assign { dest, value } if dest.index == register
                     && !matches!(value, Expr::Apply { op: Operation::Undefined, .. })
-                    && !(matches!(value, Expr::Const(..))
-                        && (!constants || constants_follow(isa, blocks, &cfg, (index, position)))))
+                    && match value {
+                        Expr::Const(constant, _) => constants
+                            && !constants_made_of(isa, blocks, &cfg, (index, position), *constant),
+                        _ => !constants && counted(value),
+                    })
                 && !flags_read(isa, blocks, &cfg, (index, position))
                 && !block
                     .stmts
@@ -85,23 +146,38 @@ pub(crate) fn leaves_unread(isa: Isa, blocks: &[Block], register: u16, constants
     })
 }
 
-/// Whether the code makes a value of what `register` held on entry, as a write of its low half
-/// does.
-pub(crate) fn adds_to_entry(blocks: &[Block], register: u16) -> bool {
-    reaches(blocks, &Cfg::normal(blocks), (0, 0), &|stmt| {
-        let StmtKind::Assign { value, .. } = &stmt.kind else {
-            return statement_writes_register(stmt, register).then_some(false);
-        };
-        let mut read = FxHashSet::default();
-        super::value_reads(value, &mut read);
-        let read = read.contains(&register);
-        (read || statement_writes_register(stmt, register)).then_some(read)
-    })
+/// Whether what [`leaves_unread`] finds is a constant or the sign of a word: the high word of a
+/// value of two, however many its callers read.
+pub(crate) fn leaves_extension(isa: Isa, blocks: &[Block], register: u16) -> bool {
+    let sign = |value: &Expr| {
+        matches!(low_word(value), Expr::Bin { op: BinOp::Sar, rhs, .. }
+            if matches!(rhs.as_ref(), Expr::Const(31, _)))
+    };
+    leaves(isa, blocks, register, true, &|_| true) || leaves(isa, blocks, register, false, &sign)
+}
+
+/// Whether a return finds in `register` what it held on entry, or a value made of that, as a
+/// write of its low half does.
+pub(crate) fn returns_entry(blocks: &[Block], register: u16) -> bool {
+    reaches(
+        blocks,
+        &Cfg::normal(blocks),
+        (0, 0),
+        &|stmt| match &stmt.kind {
+            StmtKind::Ret { .. } => Some(true),
+            StmtKind::Assign { dest, value } if dest.index == register => {
+                let mut read = FxHashSet::default();
+                super::value_reads(value, &mut read);
+                (!read.contains(&register)).then_some(false)
+            }
+            _ => statement_writes_register(stmt, register).then_some(false),
+        },
+    )
 }
 
 /// Whether a path from `from`, a block and a position in it, gets to a statement for which
 /// `found` tells true before one for which it tells false.
-fn reaches(
+pub(crate) fn reaches(
     blocks: &[Block],
     cfg: &Cfg,
     from: (usize, usize),
@@ -124,27 +200,85 @@ fn reaches(
     false
 }
 
-/// Whether code after `from` has a constant beside the offsets of its frame. The lift makes
-/// one of what is computed from constants, so such code may have read one that was in a
-/// register.
-fn constants_follow(isa: Isa, blocks: &[Block], cfg: &Cfg, from: (usize, usize)) -> bool {
-    fn has(expr: &Expr, sp: u16) -> bool {
-        match low_word(expr) {
-            Expr::Const(..) => true,
-            Expr::Bin {
-                op: BinOp::Add,
-                lhs,
-                ..
-            } if matches!(low_word(lhs), Expr::Reg { index, .. } if *index == sp) => false,
-            expr => children(expr).into_iter().any(|child| has(child, sp)),
-        }
-    }
+/// Whether code after `from`, which puts `constant` in a register, may have read it there. The
+/// lift leaves no read where all that is computed is a constant: that is a copy, another number,
+/// or an address as far from `constant` as an instruction can add. No other is made of zero or of
+/// all ones, nor either of another. The same again is taken for a copy of those two only with 64-bit
+/// registers: with those of 32 bits they are mostly the high word of the result.
+fn constants_made_of(
+    isa: Isa,
+    blocks: &[Block],
+    cfg: &Cfg,
+    from: (usize, usize),
+    constant: u64,
+) -> bool {
     let sp = vlk_arch::arch::stack_pointer(isa);
+    let bytes = vlk_arch::arch::pointer_bytes(isa);
+    let ones = vlk_ir::ir::semantics::mask(8 * u32::from(bytes));
+    let extends = |constant: u64| [0, ones].contains(&(constant & ones));
+    let extension = extends(constant);
+    let made = |other: u64| bytes == 8 && other == constant || !extends(other) && !extension;
     reaches(blocks, cfg, (from.0, from.1 + 1), &|stmt| {
-        let constant = !statement_writes_register(stmt, sp)
-            && stmt.operands().into_iter().any(|operand| has(operand, sp));
-        constant.then_some(true)
+        let number = !statement_writes_register(stmt, sp)
+            && matches!(&stmt.kind, StmtKind::Assign { value, .. }
+                if matches!(low_word(value), Expr::Const(other, _) if made(*other)));
+        (number || !extension && addresses_beside(isa, stmt, constant)).then_some(true)
     })
+}
+
+/// Whether `stmt` reaches memory at a constant address an instruction can form from `base`.
+fn addresses_beside(isa: Isa, stmt: &Stmt, base: u64) -> bool {
+    let unused = 64 - 8 * u32::from(vlk_arch::arch::pointer_bytes(isa));
+    let stored = match &stmt.kind {
+        StmtKind::Store { addr, .. } => Some(addr),
+        _ => None,
+    };
+    let loaded = vlk_ir::ir::visit::statement_loads(stmt);
+    let mut addresses = stored
+        .into_iter()
+        .chain(loaded.into_iter().map(|(addr, _)| addr));
+    addresses.any(|addr| {
+        matches!(low_word(addr), Expr::Const(address, _)
+            if i16::try_from((address.wrapping_sub(base) << unused) as i64 >> unused).is_ok())
+    })
+}
+
+/// Whether `base`, which the statement at `from` puts in `register`, may be there for an
+/// address the code reaches before it writes the register again. The lift reads what never
+/// changes: a constant is left of a float, which no instruction makes, and of a table entry.
+/// The bits of a float made in a general register are left of it as well.
+pub(crate) fn addresses_memory(
+    image: &Image,
+    blocks: &[Block],
+    register: u16,
+    from: (usize, usize),
+    base: u64,
+) -> bool {
+    let near = |section: &Section| {
+        section.read_only
+            && section.vaddr < base.saturating_add(0x8000)
+            && base
+                < section
+                    .vaddr
+                    .saturating_add(section.size)
+                    .saturating_add(0x8000)
+    };
+    let fixed = image.sections.iter().any(near);
+    base != 0
+        && reaches(
+            blocks,
+            &Cfg::normal(blocks),
+            (from.0, from.1 + 1),
+            &|stmt| {
+                let read = matches!(&stmt.kind,
+                    StmtKind::Assign { dest, value: Expr::Const(value @ 1.., _) }
+                        if (fixed || *value == base)
+                            && vlk_arch::arch::vector_half(image.isa, dest.index).is_some()
+                            || image.table_entry_beside(base, *value));
+                let beside = read || addresses_beside(image.isa, stmt, base);
+                (beside || statement_writes_register(stmt, register)).then_some(beside)
+            },
+        )
 }
 
 /// Whether code after the instruction at `from` reads the flags it sets, which the lift keeps

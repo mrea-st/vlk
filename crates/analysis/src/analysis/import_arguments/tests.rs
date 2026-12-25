@@ -1,7 +1,9 @@
 use super::{
-    Leading, Register, Site, count, count_floats, leading_floats, parameters_read, positions,
+    Leading, Register, Site, count, count_floats, entry_reads, leading_floats, positions,
     results_of, returns_in_memory, sites_of, undecided, unshown,
 };
+use rustc_hash::FxHashSet;
+
 use crate::testing::assign;
 use vlk_ir::ir::{BinOp, Block, Call, Cond, Expr, RegRef, Stmt, StmtKind};
 use vlk_program::program::Arguments;
@@ -305,10 +307,14 @@ fn floating_point_arguments_take_the_positions_no_integer_does() {
         assert_eq!(positions(&sites, convention), Some((0b111, 3)));
     }
     // A variadic call passes a float in both registers of its position.
-    assert_eq!(positions(&[site(&[0, 1], &[1])], Convention::Win64), None);
+    assert_eq!(
+        positions(&[site(&[0, 1], &[1])], Convention::Win64),
+        Some((0b10, 2))
+    );
+    // Calls that differ in the first position agree on none.
     assert_eq!(
         positions(&[mixed(), site(&[0], &[1])], Convention::Win64),
-        None
+        Some((0, 0))
     );
     assert_eq!(
         positions(&[mixed(), site(&[], &[])], Convention::Win64),
@@ -689,6 +695,15 @@ fn a_call_that_shows_no_argument_is_open_while_the_first_register_is_untouched()
         // What the last call returned may be what this one takes.
         let result = site([Register::Given, Held, Held, Held], [Held; 3]);
         assert!(unshown(&result, std::slice::from_ref(&result), None, convention).is_some());
+        // So may what the function also keeps in its frame.
+        let kept = site([Register::Kept, Register::Kept, Held, Held], [Held; 3]);
+        assert_eq!(
+            unshown(&kept, std::slice::from_ref(&kept), None, convention),
+            Some(super::Undecided {
+                known: 0,
+                handed: convention.arguments()[..2].to_vec(),
+            })
+        );
         let held = site([Held; 4], [Held; 3]);
         assert_eq!(
             unshown(&held, std::slice::from_ref(&held), None, convention),
@@ -810,7 +825,8 @@ fn a_write_of_part_of_a_register_reads_no_parameter() {
             start: 0,
             stmts: vec![assign(3, value)],
         }];
-        parameters_read(&image(), &blocks, Convention::Aapcs64)
+        let reads = entry_reads(&image(), &blocks, Convention::Aapcs64);
+        reads.into_keys().collect::<FxHashSet<u16>>()
     };
     assert!(read(low(Expr::reg(3, 64))).is_empty());
     assert!(read(low(Expr::reg(2, 64))).contains(&2));
@@ -959,4 +975,104 @@ fn go_s_assembly_hands_its_arguments_on_to_c() {
     let summary = crate::analysis::summary(&program, addr);
     let arguments = summary.arguments.expect("known arguments");
     assert_eq!(arguments.registers().collect::<Vec<_>>(), [0, 1, 2, 3, 4]);
+}
+
+/// A variadic function saves the registers past its named parameters; one that saves them all,
+/// as unoptimized code does, reads a parameter from each.
+#[test]
+fn a_saved_register_of_a_variadic_function_is_no_parameter() {
+    let read = |first: u16| {
+        let store = |register: u16, at: i64| {
+            let to = Expr::bin(BinOp::Add, Expr::reg(SP, 64), Expr::number(at as u64));
+            Stmt::store(to, Expr::reg(register, 64), 8)
+        };
+        let mut stmts: Vec<Stmt> = (first..8)
+            .map(|register| store(register, -0x40 + 8 * i64::from(register)))
+            .collect();
+        stmts.extend((32..48).map(|half| store(half, -0xc0 + 8 * i64::from(half - 32))));
+        stmts.push(Stmt::ret(Expr::reg(0, 64)));
+        let blocks = [Block { start: 0, stmts }];
+        super::Read::of(&image(), &blocks, Convention::Aapcs64)
+    };
+    let variadic = read(2);
+    assert_eq!(variadic.parameters, [0].into_iter().collect());
+    assert_eq!(variadic.further, (2..8).collect());
+    let spilled = read(0);
+    assert!((0..8).all(|register| spilled.parameters.contains(&register)));
+    assert!(spilled.further.is_empty());
+}
+
+#[test]
+fn calls_agree_up_to_where_one_passes_an_integer_and_one_a_float() {
+    use Register::{Entered, Held, Lost, Set};
+    let kinds = |site: &Site, sites: &[Site], convention: Convention| {
+        let floats = convention.float_arguments();
+        let shown = arguments(sites, convention);
+        let own = super::passed(site, &shown, convention, floats);
+        let own: Vec<bool> = own.pieces().map(super::is_float).collect();
+        (shown.values.len(), own)
+    };
+    // f(k, 7, 2.5) beside f(k, 2.5, 9).
+    let two = site([Set, Set, Lost, Lost], [Held, Held, Set]);
+    let three = site([Set, Lost, Set, Lost], [Held, Set, Held]);
+    let sites = [two, three];
+    for convention in [Convention::Win64, Convention::N64] {
+        let (agreed, own) = kinds(&sites[0], &sites, convention);
+        assert_eq!((agreed, own), (1, vec![false, false, true]));
+        let (_, own) = kinds(&sites[1], &sites, convention);
+        assert_eq!(own, [false, true, false]);
+    }
+    // Windows passes a float in both registers where no prototype names it.
+    let doubled = site([Set, Set, Lost, Lost], [Held, Set, Held]);
+    let (_, own) = kinds(&doubled, std::slice::from_ref(&doubled), Convention::Win64);
+    assert_eq!(own, [false, true]);
+    // Under the PowerPC ELF v2 ABI the first float registers hold them. g(x, 2.5) uses the
+    // first integer register for something else, which g(k, x, 7) sets.
+    let integers = site([Set, Set, Lost, Lost], [Held; 3]);
+    let floats = site([Held, Entered, Lost, Lost], [Set, Set, Held]);
+    let sites = [integers, floats];
+    let (_, own) = kinds(&sites[1], &sites, Convention::Elfv2);
+    assert_eq!(own, [true, true]);
+    // Where that may be a parameter it hands on, it is one.
+    let floats = site([Entered, Set, Lost, Lost], [Set, Held, Held]);
+    let sites = [sites[0].clone(), floats];
+    let (_, own) = kinds(&sites[1], &sites, Convention::Elfv2);
+    assert_eq!(own, [false, false, true]);
+}
+
+#[test]
+fn a_call_is_open_while_the_register_after_its_arguments_is_untouched() {
+    use Register::{Entered, Held, Lost, Set};
+    let open = |site: &Site, sites: &[Site], convention: Convention| {
+        let floats = convention.float_arguments();
+        let shown = arguments(sites, convention);
+        let own = super::passed(site, &shown, convention, floats);
+        super::untouched(site, sites, &own, convention).map(|call| (call.known, call.handed))
+    };
+    let call = site([Set, Entered, Entered, Entered], [Entered; 3]);
+    let changed = site([Set, Lost, Lost, Lost], [Lost; 3]);
+    let more = site([Set, Set, Held, Held], [Held; 3]);
+    for convention in [
+        Convention::SysV,
+        Convention::Win64,
+        Convention::O32,
+        Convention::Elfv2,
+    ] {
+        let alone = std::slice::from_ref(&call);
+        assert_eq!(open(&call, alone, convention), Some((1, vec![])));
+        let settled = [call.clone(), changed.clone()];
+        assert_eq!(open(&call, &settled, convention), None, "{convention:?}");
+        assert_eq!(open(&more, std::slice::from_ref(&more), convention), None);
+    }
+    // Under the PowerPC ELF v2 ABI the third place, a float's, may hold a parameter, as the
+    // other call has an integer there.
+    let float = site([Set, Set, Entered, Lost], [Set, Held, Held]);
+    let integer = site([Set, Lost, Set, Lost], [Set, Held, Held]);
+    let sites = [float, integer];
+    assert_eq!(
+        open(&sites[0], &sites, Convention::Elfv2),
+        Some((3, vec![]))
+    );
+    let alone = std::slice::from_ref(&sites[0]);
+    assert_eq!(open(&sites[0], alone, Convention::Elfv2), None);
 }

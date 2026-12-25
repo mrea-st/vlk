@@ -146,11 +146,6 @@ fn a_pointer_list_is_handed_on_when_nothing_else_sees_it() {
             true,
         ),
         (
-            "after a callee got the list",
-            vec![set.clone(), other(at(isa, LIST)), print(load(LIST))],
-            false,
-        ),
-        (
             "to a function of the program",
             vec![other(at(isa, first))],
             true,
@@ -184,6 +179,26 @@ fn a_pointer_list_is_handed_on_when_nothing_else_sees_it() {
         let ir = variadic(isa, Convention::Lp64, body);
         assert_eq!(recovered(&ir), expected, "{name}: {}", ir.render());
     }
+    // A callee that gets the address of the list may move it, and what it leaves is handed on.
+    let body = vec![set.clone(), other(at(isa, LIST)), print(load(LIST))];
+    let (_, after) = after_recovery(&variadic(isa, Convention::Lp64, body));
+    let calls = after.blocks[0]
+        .stmts
+        .iter()
+        .filter_map(|stmt| match &stmt.kind {
+            StmtKind::Call(Call { args, .. }) => args.clone()?.pop(),
+            _ => None,
+        });
+    let expected = [
+        Expr::apply(Operation::VaListAddress, vec![at(isa, LIST)]),
+        Expr::apply(Operation::VaList, vec![load(LIST)]),
+    ];
+    assert_eq!(calls.collect::<Vec<Expr>>(), expected, "{}", after.render());
+    let starts = after.blocks[0]
+        .stmts
+        .iter()
+        .filter_map(vlk_ir::ir::va_list::started);
+    assert_eq!(starts.count(), 1, "{}", after.render());
     // In a loop every turn passes the list as it starts.
     let mut looping = variadic(isa, Convention::Lp64, vec![set]);
     let ret = looping.blocks[0].stmts.pop().unwrap();
@@ -434,4 +449,71 @@ fn a_word_copied_through_a_register_keeps_the_parts_that_are_known() {
     assert_eq!(copied(Some(elsewhere)), Some(Expr::number(0x200)));
     let changed = Stmt::store(at(isa, LIST), Expr::number(0x300), 2);
     assert_eq!(copied(Some(changed)), None);
+}
+
+fn operation(instruction: MachineInstruction, lists: &[i64]) -> Stmt {
+    let inputs = lists.iter().map(|list| at(Isa::X86_64, *list)).collect();
+    Stmt::machine(instruction, inputs, Vec::new())
+}
+
+/// A call leaves the list it takes with no defined value, so one the function goes on with
+/// is given by its address, which a callee declared to take a `va_list` cannot be.
+#[test]
+fn a_list_used_after_a_call_is_given_by_its_address() {
+    let isa = Isa::X86_64;
+    let facts = Facts {
+        format: Some(Format::Elf),
+        declared_variadic: false,
+        takes_list: &|stmt| {
+            matches!(
+                &stmt.kind,
+                StmtKind::Call(Call {
+                    target: Some(PRINT),
+                    ..
+                })
+            )
+            .then_some(0)
+        },
+    };
+    let given = |op| Expr::apply(op, vec![at(isa, LIST)]);
+    let hand = |target| call(isa, target, vec![given(Operation::VaList)]);
+    let copy = || operation(MachineInstruction::VaCopy(ListLayout::SysV), &[COPY, LIST]);
+    let again = || operation(MachineInstruction::VaCopy(ListLayout::SysV), &[LIST, COPY]);
+    let settled = |stmts: Vec<Stmt>| {
+        let mut ir = FunctionIr::single_block(isa, stmts);
+        settle(&mut ir, &facts)?;
+        let calls = ir.blocks[0]
+            .stmts
+            .iter()
+            .filter_map(|stmt| match &stmt.kind {
+                StmtKind::Call(Call { args, .. }) => args.clone()?.pop(),
+                _ => None,
+            });
+        Some(calls.collect::<Vec<Expr>>())
+    };
+    let (whole, address) = (given(Operation::VaList), given(Operation::VaListAddress));
+    assert_eq!(settled(vec![hand(OTHER)]), Some(vec![whole.clone()]));
+    assert_eq!(settled(vec![hand(PRINT)]), Some(vec![whole.clone()]));
+    let twice = settled(vec![hand(OTHER), hand(OTHER)]);
+    assert_eq!(twice, Some(vec![address.clone(), whole.clone()]));
+    assert_eq!(settled(vec![hand(OTHER), copy()]), Some(vec![address]));
+    assert_eq!(settled(vec![hand(PRINT), copy()]), None);
+    // Set up once more between the two.
+    let started = settled(vec![hand(PRINT), again(), hand(PRINT)]);
+    assert_eq!(started, Some(vec![whole.clone(), whole]));
+}
+
+#[test]
+fn a_list_nothing_uses_is_not_set_up() {
+    const LAST: i64 = -200;
+    let copy = |to, from| operation(MachineInstruction::VaCopy(ListLayout::SysV), &[to, from]);
+    let left = |copies: Vec<Stmt>| {
+        let mut ir = FunctionIr::single_block(Isa::X86_64, copies);
+        drop_unused(&mut ir, &at(Isa::X86_64, LIST));
+        ir.blocks.remove(0).stmts
+    };
+    // One that is only copied to another unused one goes with it; the first stays.
+    assert_eq!(left(vec![copy(COPY, LIST), copy(LAST, COPY)]), []);
+    let first = vec![copy(LIST, COPY)];
+    assert_eq!(left(first.clone()), first);
 }

@@ -1863,22 +1863,33 @@ fn several_results(code: &str, ir: &FunctionIr, own: &[u16]) -> Option<Object> {
     let mut pieces = Vec::new();
     let (mut size, mut alignment) = (0u64, 1);
     for ty in &members {
-        let (register, class, bytes) = match ty.precision() {
-            Some(precision) => (floats.next()?, RegisterClass::Simd, precision.bits() / 8),
-            None => (integers.next()?, RegisterClass::Integer, 8),
+        let (registers, class, bytes) = match (ty.vector_bytes(), ty.precision()) {
+            (Some(bytes), _) => (
+                vlk::arch::vector_slots(ir.isa, *floats.next()?, bytes),
+                RegisterClass::Simd,
+                8,
+            ),
+            (_, Some(precision)) => (
+                vec![*floats.next()?],
+                RegisterClass::Simd,
+                u64::from(precision.bits() / 8),
+            ),
+            _ => (vec![*integers.next()?], RegisterClass::Integer, 8),
         };
-        let bytes = u64::from(bytes);
-        let object_offset = size.next_multiple_of(bytes);
-        pieces.push(AbiPiece {
-            low: 0,
-            copy: None,
-            location: AbiLocation::Register(*register),
-            object_offset,
-            bytes,
-            class: Some(class),
-        });
-        size = object_offset + bytes;
-        alignment = alignment.max(bytes);
+        let whole = bytes * registers.len() as u64;
+        size = size.next_multiple_of(whole);
+        alignment = alignment.max(whole);
+        for register in registers {
+            pieces.push(AbiPiece {
+                low: 0,
+                copy: None,
+                location: AbiLocation::Register(register),
+                object_offset: size,
+                bytes,
+                class: Some(class),
+            });
+            size += bytes;
+        }
     }
     let ty = code
         .lines()
@@ -2183,6 +2194,36 @@ pub fn identifiers(code: &str) -> BTreeSet<String> {
     found
 }
 
+/// The code with the image's address in place of each literal it computes on as a number,
+/// as the literal of the program lies elsewhere. The notes above the code tell the address
+/// of one whose text is found at no other.
+fn place_literals(code: &str) -> String {
+    let mut addresses: BTreeMap<&str, Option<&str>> = BTreeMap::new();
+    for line in code.lines() {
+        let note = line
+            .strip_prefix("/* ref: ")
+            .and_then(|note| note.strip_suffix(" */"));
+        if let Some((address, text)) = note.and_then(|note| note.split_once(' '))
+            && text.starts_with('"')
+        {
+            addresses
+                .entry(text)
+                .and_modify(|known| *known = None)
+                .or_insert(Some(address));
+        }
+    }
+    let mut placed = code.to_owned();
+    for (text, address) in addresses {
+        if let Some(address) = address {
+            placed = placed.replace(
+                &format!("(uintptr_t){text}"),
+                &format!("(uintptr_t){address}ULL"),
+            );
+        }
+    }
+    placed
+}
+
 /// The translation unit of one function: its callees bound to the callee
 /// table's symbols once the prelude declares them, and an entry that calls
 /// it with the trial's arguments.
@@ -2190,7 +2231,7 @@ pub fn translation_unit(case: &Case, index: usize) -> String {
     let function = format!("vlk_function_{index}");
     let code = replace_c_identifier(&case.code, "vlk_function", &function);
     // The recorder reads the arguments of every call where the host's convention has them.
-    let code = code.replace("__attribute__((ms_abi))", "");
+    let code = place_literals(&code.replace("__attribute__((ms_abi))", ""));
     const PRELUDE_END: &str = "/* end vlk prelude */\n";
     let (prelude, body) = code.split_once(PRELUDE_END).unwrap_or(("", &code));
     let mut text = String::from(prelude);

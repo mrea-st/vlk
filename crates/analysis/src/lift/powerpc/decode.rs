@@ -337,9 +337,9 @@ pub enum Op {
     VectorScalarWord {
         to_word: bool,
     },
-    /// xscpsgndp: the magnitude of the second source with the sign of the
-    /// first.
-    VectorScalarCopySign,
+    /// fcpsgn and xscpsgndp: the magnitude of the second source with the sign
+    /// of the first.
+    CopySign,
     /// xvadddp, xvsubdp, xvmuldp, xvdivdp and the fused products, as
     /// xvmaddadp: on the double each doubleword holds.
     VectorFloat(FloatArith),
@@ -934,7 +934,7 @@ fn vector_scalar(word: u32) -> Option<Op> {
         },
         _ if xx3 & 0x67 == 0x61 => Op::VectorFloat(fused()),
         35 | 43 if word & 0x0060_0001 == 0 => Op::FloatCompare { ordered: xx3 == 43 },
-        176 => Op::VectorScalarCopySign,
+        176 => Op::CopySign,
         130 => Op::VectorLogical(Logic::And),
         138 => Op::VectorLogical(Logic::AndComplement),
         146 => Op::VectorLogical(Logic::Or),
@@ -1292,6 +1292,7 @@ fn float(word: u32, wide: bool) -> Option<Op> {
     match op {
         0 | 32 if word & 0x0060_0001 == 0 => Some(Op::FloatCompare { ordered: op == 32 }),
         4 if !record => Some(Op::QuadAdd),
+        8 => Some(Op::CopySign),
         12 => unary(FloatUnary::RoundToSingle),
         40 => unary(FloatUnary::Negate),
         72 => unary(FloatUnary::Move),

@@ -970,6 +970,25 @@ fn an_index_kept_in_a_frame_slot_is_read_from_it() {
     assert_eq!((table.index, table.read_at), (low(index), None));
 }
 
+/// The masked value the entries are counted from is in no register at the jump, and nothing
+/// keeps the index, one less, from being negative.
+#[test]
+fn an_index_moved_down_from_a_value_not_kept_is_read() {
+    let loaded = Expr::Load {
+        addr: Box::new(Expr::reg(5, 64)),
+        width: 4,
+        signed: false,
+    };
+    let masked = Expr::bin(BinOp::And, loaded, Expr::number(3));
+    let moved = Expr::bin(BinOp::Add, masked, Expr::number(u64::MAX));
+    let table = only(
+        &table_of(3),
+        vec![vec![set(2, moved), through(Expr::reg(2, 64))]],
+    );
+    assert_eq!(labels(&table), [1, 2, 3]);
+    assert!(!table.estimated);
+}
+
 #[test]
 fn the_index_is_what_counts_the_entries_not_their_address() {
     for size in [1u8, 2, 4, 8] {

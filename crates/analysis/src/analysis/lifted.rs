@@ -218,7 +218,7 @@ pub(super) fn lift_with_tables<E>(
 }
 
 /// The code of a function with the switches it holds, before 64-bit values are found in
-/// pairs of registers: what they are found from.
+/// pairs of registers: what they are found from. The bytes of its tables are not among them.
 pub(crate) fn lift_unpaired(
     program: &Program,
     addr: u64,
@@ -228,7 +228,9 @@ pub(crate) fn lift_unpaired(
 ) -> Result<Vec<Block>, LiftError> {
     let extent = addr..addr.saturating_add(size);
     let lift = |starts: &_| lift::lift_unpaired(program, addr, size, starts, summaries);
-    lift_with_tables(program, extent, starts, summaries, lift).map(|(blocks, _)| blocks)
+    let (mut blocks, tables) = lift_with_tables(program, extent, starts, summaries, lift)?;
+    jump_table::drop_data(&mut blocks, &tables, &[]);
+    Ok(blocks)
 }
 
 /// As `lift_with_tables`, from the blocks already lifted from `starts`.

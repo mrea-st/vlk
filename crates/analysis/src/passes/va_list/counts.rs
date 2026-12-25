@@ -194,7 +194,10 @@ impl<'a> Counts<'a> {
                 None => {}
             },
             StmtKind::Machine {
-                instruction: MachineInstruction::VaStart(_),
+                instruction:
+                    MachineInstruction::VaStart(_)
+                    | MachineInstruction::VaCopy(_)
+                    | MachineInstruction::VaEnd(_),
                 ..
             } => {
                 for store in expansion(stmt, self.ir.big_endian).into_iter().flatten() {
@@ -203,9 +206,13 @@ impl<'a> Counts<'a> {
             }
             StmtKind::Machine {
                 instruction: MachineInstruction::VaArg(arg),
+                inputs,
                 ..
             } => {
-                known.count = known.count.and_then(|count| self.taken(*arg, count));
+                let from = inputs.first().and_then(|list| slot(list, self.list.sp));
+                if from == Some(self.list.base) {
+                    known.count = known.count.and_then(|count| self.taken(*arg, count));
+                }
                 vlk_ir::ir::visit::for_each_write(stmt, |register| {
                     known.registers.remove(&register);
                 });

@@ -87,6 +87,7 @@ pub fn width(expr: &Expr) -> u32 {
             | Operation::Results
             | Operation::LongDouble
             | Operation::VaList
+            | Operation::VaListAddress
             | Operation::String(StringFunction::Length | StringFunction::Find)
             | Operation::ExtendSignificand { .. }
             | Operation::ReciprocalEstimate {
@@ -327,6 +328,7 @@ pub fn fold(op: Operation, args: &[u64]) -> Option<u64> {
                 | Operation::Results
                 | Operation::LongDouble
                 | Operation::VaList
+                | Operation::VaListAddress
                 | Operation::String(_)
         )
     {
@@ -536,6 +538,7 @@ pub fn argument_mask(op: Operation) -> u64 {
         | Operation::Results
         | Operation::LongDouble
         | Operation::VaList
+        | Operation::VaListAddress
         | Operation::String(_)
         | Operation::RoundExtended(_)
         | Operation::Extended(_)
@@ -826,9 +829,10 @@ pub fn apply(op: Operation, args: &[u64]) -> u64 {
             });
             sum as u64 & mask(2 * bits)
         }
-        Operation::Results | Operation::LongDouble | Operation::VaList => {
-            args.first().copied().unwrap_or(0)
-        }
+        Operation::Results
+        | Operation::LongDouble
+        | Operation::VaList
+        | Operation::VaListAddress => args.first().copied().unwrap_or(0),
         Operation::String(_) => unreachable!("only the printer calls a string function"),
         Operation::Undefined => 0,
         Operation::Crc32 { castagnoli, bits } => {

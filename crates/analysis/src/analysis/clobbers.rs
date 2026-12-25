@@ -812,7 +812,8 @@ impl State {
         // The callee's frame lies below the stack pointer.
         match self.register(self.rules.sp) {
             Value::Frame(top) | Value::Beneath(top) => {
-                self.slots.retain(|slot, _| *slot >= top);
+                let end = top.saturating_sub(convention.kept_below_stack());
+                self.slots.retain(|slot, _| *slot >= end);
             }
             _ => self.slots.clear(),
         }

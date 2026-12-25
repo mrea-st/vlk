@@ -225,6 +225,21 @@ impl Arguments {
                 .is_some_and(|register| passed.contains(*register))
                 && !passed.contains(integers[position])
         };
+        // The words the floats of o32 take, which come first, each double at an even one. A
+        // function that reads a general register of these takes its arguments otherwise.
+        let covered = self
+            .pieces()
+            .filter(|piece| {
+                let mut floats = floats.iter();
+                floats.any(|register| piece.location == AbiLocation::Register(*register))
+            })
+            .fold(0, |words: u64, piece| {
+                words.next_multiple_of(piece.bytes / 4) + piece.bytes / 4
+            });
+        let mut before = (0u64..)
+            .zip(integers)
+            .take_while(|(word, _)| *word < covered);
+        let conforms = !before.any(|(_, register)| passed.contains(*register));
         self.values.retain(|value| {
             let Some(AbiLocation::Register(register)) =
                 pieces(value).first().map(|piece| piece.location)
@@ -235,7 +250,9 @@ impl Arguments {
                 (Some(position), _) => match convention {
                     Convention::N64 | Convention::Win64 => !in_float(position),
                     // A float takes the place of general registers, which then hold none.
-                    Convention::O32 => passed.contains(register),
+                    Convention::O32 => {
+                        passed.contains(register) || conforms && position as u64 >= covered
+                    }
                     Convention::Elfv2 => !in_order.contains(&position),
                     _ => true,
                 },

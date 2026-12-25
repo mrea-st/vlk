@@ -32,7 +32,7 @@ impl X87Result {
 }
 
 /// Whether the lifter returned what the x87 stack holds.
-pub(super) fn returns_extended(value: &Expr) -> bool {
+pub(crate) fn returns_extended(value: &Expr) -> bool {
     matches!(
         value,
         Expr::Apply {
