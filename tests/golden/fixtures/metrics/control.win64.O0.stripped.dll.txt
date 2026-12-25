@@ -90,17 +90,15 @@ int32_t sub_1800011d0(uint32_t *a0, int32_t a1) {
     if (a0 == 0) {
         return v1;
     }
-    uint8_t v7 = 0;
+    uint8_t v4 = 0;
     if (a1 <= 0) {
-        return v7;
+        return v4;
     }
-    uint8_t v8 = 1;
+    uint8_t v5 = 1;
     if (*a0 != 1) {
-        int64_t v4 = (int32_t)((uint32_t)a1 - 1);
-        int32_t v5 = a0[v4];
-        v8 = a0[v4] == 1;
+        v5 = a0[(int32_t)((uint32_t)a1 - 1)] == 1;
     }
-    return v8;
+    return v5;
 }
 
 == 0x180001240 -

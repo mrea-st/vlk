@@ -186,12 +186,12 @@ int pdiv10(int x) {
 -- decompile
 /* vlk pseudo-C: __LongThunk___divdi3 @ 0x10010514 */
 uint64_t __LongThunk___divdi3(uint64_t a0, int32_t a1, int32_t a2) {
-    return sub_0(a0 >> 32, a0 & 0xffffffff, a1, a2);
+    return sub_0((uint32_t)(a0 >> 32), (uint32_t)a0, a1, a2);
 }
 
 == 0x10010524 __LongThunk___moddi3
 -- decompile
 /* vlk pseudo-C: __LongThunk___moddi3 @ 0x10010524 */
 uint64_t __LongThunk___moddi3(uint64_t a0, int32_t a1, int32_t a2) {
-    return sub_0(a0 >> 32, a0 & 0xffffffff, a1, a2);
+    return sub_0((uint32_t)(a0 >> 32), (uint32_t)a0, a1, a2);
 }

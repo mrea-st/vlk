@@ -1226,8 +1226,8 @@ fn an_argument_on_the_stack_follows_every_register() {
     assert!(!noted, "{code}");
     // Some compilers store the constant as two words and leave one of them in the register.
     let words = [
-        "a0 & 0xffffffff",
-        "a0 >> 32",
+        "(uint32_t)a0",
+        "(uint32_t)(a0 >> 32)",
         "a1",
         "0x40000000",
         "0",

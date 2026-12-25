@@ -52,8 +52,8 @@ void state_tally(struct state *s, unsigned char symbol);
 -- decompile
 /* vlk pseudo-C: state_tally @ 0x2011c0 */
 void state_tally(struct state *s, unsigned char symbol) {
-    uint16_t *t1 = (uint16_t *)((uint8_t *)s + (symbol & 0xf) * 0x4 + 0x24);
-    ++*t1;
+    uint8_t v1 = symbol & 0xf;
+    ++*(uint16_t *)((uint8_t *)s + v1 * 0x4 + 0x24);
     ++s->pending;
 }
 

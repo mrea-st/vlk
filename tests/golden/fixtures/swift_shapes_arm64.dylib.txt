@@ -178,7 +178,7 @@ int64_t shapes_Counter_count_getter___Swift_Int(void) {
     uint64_t v3; /* x20 on entry */
     _Alignas(16) uint8_t local_0[0x18]; /* [sp-28] */
 
-    swift_beginAccess(v3 + 16, local_0, 0, 0);
+    /* unknown call arguments */ swift_beginAccess(v3 + 16, local_0, 0, 0);
     return *(uint64_t *)(v3 + 0x10);
 }
 
@@ -189,7 +189,7 @@ int64_t shapes_Counter_count_setter___Swift_Int(int64_t a0) {
     uint64_t v3; /* x20 on entry */
     _Alignas(16) uint8_t local_0[0x18]; /* [sp-38] */
 
-    int64_t v2 = swift_beginAccess(v3 + 16, local_0, 1, 0);
+    int64_t v2 = /* unknown call arguments */ swift_beginAccess(v3 + 16, local_0, 1, 0);
     *(uint64_t *)(v3 + 0x10) = a0;
     return v2;
 }
@@ -200,7 +200,7 @@ int64_t shapes_Counter_count_setter___Swift_Int(int64_t a0) {
 struct vlk_results2 shapes_Counter_count_modify___Swift_Int(int64_t a0) {
     uint64_t v2; /* x20 on entry */
 
-    swift_beginAccess(v2 + 16, a0, 33, 0);
+    /* unknown call arguments */ swift_beginAccess(v2 + 16, a0, 33, 0);
     return (struct vlk_results2){ (uintptr_t)&__s6shapes5PointV1xSivpMV - 0x90, v2 + 16 };
 }
 
@@ -218,7 +218,7 @@ struct vlk_results2 shapes_Counter_label_getter___Swift_String(void) {
     uint64_t v5; /* x20 on entry */
     _Alignas(16) uint8_t local_0[0x18]; /* [sp-38] */
 
-    swift_beginAccess(v5 + 24, local_0, 0, 0);
+    /* unknown call arguments */ swift_beginAccess(v5 + 24, local_0, 0, 0);
     uint64_t v1 = *(uint64_t *)(v5 + 0x18);
     uint64_t v2 = *(uint64_t *)(v5 + 0x20);
     swift_bridgeObjectRetain(v2);
@@ -232,7 +232,7 @@ int64_t shapes_Counter_label_setter___Swift_String(int64_t a0, int64_t a1) {
     uint64_t v1; /* x20 on entry */
     _Alignas(16) uint8_t local_0[0x18]; /* [sp-48] */
 
-    swift_beginAccess(v1 + 24, local_0, 1, 0);
+    /* unknown call arguments */ swift_beginAccess(v1 + 24, local_0, 1, 0);
     int64_t v3 = *(uint64_t *)(v1 + 0x20);
     *(uint64_t *)(v1 + 0x18) = a0;
     *(uint64_t *)(v1 + 0x20) = a1;
@@ -245,7 +245,7 @@ int64_t shapes_Counter_label_setter___Swift_String(int64_t a0, int64_t a1) {
 struct vlk_results2 shapes_Counter_label_modify___Swift_String(int64_t a0) {
     uint64_t v2; /* x20 on entry */
 
-    swift_beginAccess(v2 + 24, a0, 33, 0);
+    /* unknown call arguments */ swift_beginAccess(v2 + 24, a0, 33, 0);
     return (struct vlk_results2){ (uintptr_t)&__s6shapes5PointV1xSivpMV - 0x90, v2 + 24 };
 }
 
@@ -279,7 +279,7 @@ int64_t shapes_Counter_bump_by__Swift_Int____Swift_Int(int64_t a0) {
     uint64_t v5; /* x20 on entry */
     _Alignas(16) uint8_t local_0[0x18]; /* [sp-38] */
 
-    swift_beginAccess(v5 + 16, local_0, 1, 0);
+    /* unknown call arguments */ swift_beginAccess(v5 + 16, local_0, 1, 0);
     int64_t v2 = *(uint64_t *)(v5 + 0x10);
     int64_t v3 = (uint64_t)v2 + a0;
     int64_t t1 = (uint64_t)v2 + a0;
@@ -344,7 +344,7 @@ int64_t sub_c44(void) {
     uint64_t v4; /* x20 on entry */
     _Alignas(16) uint8_t local_0[0x18]; /* [sp-28] */
 
-    swift_beginAccess(v4 + 16, local_0, 0, 0);
+    /* unknown call arguments */ swift_beginAccess(v4 + 16, local_0, 0, 0);
     return swift_bridgeObjectRetain(*(uint64_t *)(v4 + 0x10));
 }
 
@@ -355,7 +355,7 @@ int64_t sub_c78(int64_t a0) {
     uint64_t v3; /* x20 on entry */
     _Alignas(16) uint8_t local_0[0x18]; /* [sp-38] */
 
-    swift_beginAccess(v3 + 16, local_0, 1, 0);
+    /* unknown call arguments */ swift_beginAccess(v3 + 16, local_0, 1, 0);
     int64_t v2 = *(uint64_t *)(v3 + 0x10);
     *(uint64_t *)(v3 + 0x10) = a0;
     return swift_bridgeObjectRelease(v2);
@@ -367,7 +367,7 @@ int64_t sub_c78(int64_t a0) {
 struct vlk_results2 sub_cbc(int64_t a0) {
     uint64_t v2; /* x20 on entry */
 
-    swift_beginAccess(v2 + 16, a0, 33, 0);
+    /* unknown call arguments */ swift_beginAccess(v2 + 16, a0, 33, 0);
     return (struct vlk_results2){ (uintptr_t)&__s6shapes5PointV1xSivpMV - 0x4bc, v2 + 16 };
 }
 
@@ -429,8 +429,6 @@ int64_t sub_d5c(void) {
 -- decompile
 /* vlk pseudo-C: shapes.record(Swift.Int8, Swift.Int) -> Swift.Int @ 0xd70 */
 /* ref: 0x41d8 __got */
-/* struct: a0 +0x10:uint64_t, +0x18:uint64_t */
-/* struct: a1 +0x10:uint64_t */
 int64_t shapes_record_Swift_Int8__Swift_Int____Swift_Int(int32_t a0, int64_t a1) {
     _Alignas(16) struct __attribute__((packed)) { void *f_0; } local_0; /* [sp-38] */
     _Alignas(16) uint8_t local_1[0x28]; /* [sp-60] */
@@ -438,7 +436,7 @@ int64_t shapes_record_Swift_Int8__Swift_Int____Swift_Int(int32_t a0, int64_t a1)
     uint8_t v2 = a0;
     int64_t v3 = _swiftEmptyArrayStorage_41d8;
     local_0.f_0 = (void *)v3;
-    swift_beginAccess(&local_0.f_0, local_1, 33, 0);
+    /* unknown call arguments */ swift_beginAccess(&local_0.f_0, local_1, 33, 0);
     struct shapes_record_Swift_Int8__Swift_Int____Swift_Int_s1 *v4 = (struct shapes_record_Swift_Int8__Swift_Int____Swift_Int_s1 *)sub_e34(0, 1, 1, (void *)v3).r0;
     uint64_t v5 = (uintptr_t)v4->f_10;
     uint64_t v6 = v4->f_18;
@@ -662,7 +660,7 @@ struct vlk_results2 type_metadata_accessor_for_shapes_Shape(void) {
 /* vlk pseudo-C: type metadata accessor for shapes.Counter @ 0x1074 */
 /* ref: 0x81d0 __data */
 struct vlk_results2 type_metadata_accessor_for_shapes_Counter(void) {
-    uint64_t v1 = objc_opt_self(&__s6shapes7CounterCN);
+    uint64_t v1 = /* unknown call arguments */ objc_opt_self(&__s6shapes7CounterCN);
     return (struct vlk_results2){ v1, 0 };
 }
 -- references
@@ -683,7 +681,7 @@ struct vlk_results2 type_metadata_accessor_for_shapes_Tally(void) {
 /* vlk pseudo-C: type metadata accessor for shapes.Ledger @ 0x10a4 */
 /* ref: 0x8278 __data */
 struct vlk_results2 type_metadata_accessor_for_shapes_Ledger(void) {
-    uint64_t v1 = objc_opt_self(&g_8278);
+    uint64_t v1 = /* unknown call arguments */ objc_opt_self(&g_8278);
     return (struct vlk_results2){ v1, 0 };
 }
 -- references
@@ -696,7 +694,7 @@ int64_t sub_10c4(uint64_t *a0, uint64_t *a1) {
     int64_t v2 = *a0;
     if (v2 == 0 || (v2 & 0x1) != 0) {
         int64_t v3 = *a1;
-        v2 = swift_getTypeByMangledNameInContext2((uint8_t *)a1 + (int32_t)v3, v3 >> 32, 0, 0);
+        v2 = /* unknown call arguments */ swift_getTypeByMangledNameInContext2((uint8_t *)a1 + (int32_t)v3, v3 >> 32, 0, 0);
         *a0 = v2;
     }
     return v2;

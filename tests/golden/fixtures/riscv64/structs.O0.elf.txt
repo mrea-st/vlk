@@ -53,7 +53,6 @@ struct point point_add(struct point a, struct point b) {
 == 0x11362 big_make
 -- decompile
 /* vlk pseudo-C: big_make @ 0x11362 */
-/* struct: seed +0x0:uint64_t, +0x8:uint64_t, +0x10:uint64_t, +0x18:uint64_t */
 struct big big_make(long seed) {
     struct big result = {0};
 
@@ -67,6 +66,7 @@ struct big big_make(long seed) {
 == 0x11396 big_sum
 -- decompile
 /* vlk pseudo-C: big_sum @ 0x11396 */
+/* struct: a0 +0x0:uint64_t, +0x8:uint64_t, +0x10:uint64_t, +0x18:uint64_t */
 long big_sum(struct big value) {
     return (uint64_t)value.a + value.b + value.c + value.d;
 }
@@ -99,7 +99,6 @@ unsigned int flags_level(struct flags f) {
 == 0x11404 flags_set_mode
 -- decompile
 /* vlk pseudo-C: flags_set_mode @ 0x11404 */
-/* struct: mode +0x0:uint8_t */
 void flags_set_mode(struct flags *f, unsigned int mode) {
     *(uint8_t *)f = *(uint8_t *)f & 0xf1 | ((int32_t)mode & 0x7) << 1;
 }

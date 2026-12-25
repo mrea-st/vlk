@@ -104,9 +104,10 @@ int sdiv16(int x) {
 /* vlk pseudo-C: ldiv16 @ 0x4014c0 */
 long long ldiv16(long long x) {
     int32_t v1 = (uint32_t)((uint64_t)x >> 32);
-    uint32_t v2 = ((uint32_t)(v1 >> 31) >> 28) + (uint32_t)x;
-    uint32_t v4 = (uint32_t)v1 + (v2 - (uint32_t)x > ((uint32_t)x ^ 0xffffffff));
-    return v2 >> 4 | v4 << 28 | (uint64_t)((int32_t)v4 >> 4) << 32;
+    uint32_t v2 = (uint32_t)x;
+    uint32_t v3 = ((uint32_t)(v1 >> 31) >> 28) + v2;
+    uint32_t v5 = (uint32_t)v1 + (v3 - v2 > (v2 ^ 0xffffffff));
+    return v3 >> 4 | v5 << 28 | (uint64_t)((int32_t)v5 >> 4) << 32;
 }
 
 == 0x4014e0 smod3

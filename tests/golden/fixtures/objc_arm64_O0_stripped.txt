@@ -64,7 +64,7 @@ int64_t _Counter_twice__(int64_t a0, int64_t a1, uint64_t a2) {
 /* ref: 0x1000081e0 -> 0x100000a3a "add:with:" */
 int64_t sub_100000960(int64_t a0, int64_t a1, int64_t a2) {
     uint32_t v2 = (uintptr_t)&g_100008000;
-    return objc_msgSend(a0, g_1000081e0 /* @selector(add:with:) */, a1, a2);
+    return /* unknown call arguments */ objc_msgSend(a0, g_1000081e0 /* @selector(add:with:) */, a1, a2);
 }
 -- references
 0x100004060 __got
@@ -75,7 +75,6 @@ int64_t sub_100000960(int64_t a0, int64_t a1, int64_t a2) {
 -- decompile
 /* vlk pseudo-C: sub_1000009a4 @ 0x1000009a4 */
 /* ref: 0x100004020 __const */
-/* struct: a0 +0x10:uint64_t */
 int64_t sub_1000009a4(int64_t a0) {
     return sub_1000009dc((uintptr_t)&_NSConcreteGlobalBlock_100004020, a0); /* via pointer at 0x100004030 */
 }

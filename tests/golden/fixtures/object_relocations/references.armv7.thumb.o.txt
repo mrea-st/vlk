@@ -23,7 +23,7 @@ uint32_t outside();
 -- decompile
 /* vlk pseudo-C: _calls @ 0x0 */
 int32_t calls(uint32_t a0) {
-    uint32_t v2 = outside(a0);
+    uint32_t v2 = /* unknown call arguments */ outside(a0);
     return (uint32_t)twice(a0 + 1) + v2;
 }
 
@@ -56,7 +56,7 @@ int32_t reads(uint32_t a0) {
 -- decompile
 /* vlk pseudo-C: _leaves @ 0x58 */
 int32_t leaves(uint32_t a0) {
-    return outside(a0 + 3);
+    return /* unknown call arguments */ outside(a0 + 3);
 }
 
 == 0x5e _near

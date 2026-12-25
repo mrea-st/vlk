@@ -64,7 +64,7 @@ int64_t _Counter_Extra__twice__(int64_t a0, int64_t a1, uint64_t a2) {
 /* ref: 0x1000081e0 -> 0x100000a3a "add:with:" */
 int64_t send_value(int64_t a0, int64_t a1, int64_t a2) {
     uint32_t v2 = (uintptr_t)&__OBJC___CLASS_METHODS_Counter;
-    return objc_msgSend(a0, g_1000081e0 /* @selector(add:with:) */, a1, a2);
+    return /* unknown call arguments */ objc_msgSend(a0, g_1000081e0 /* @selector(add:with:) */, a1, a2);
 }
 -- references
 0x100004060 __got
@@ -75,7 +75,6 @@ int64_t send_value(int64_t a0, int64_t a1, int64_t a2) {
 -- decompile
 /* vlk pseudo-C: _use_block @ 0x1000009a4 */
 /* ref: 0x100004020 __const */
-/* struct: a0 +0x10:uint64_t */
 int64_t use_block(int64_t a0) {
     return __use_block_block_invoke((uintptr_t)&__block_literal_global, a0); /* via pointer at 0x100004030 */
 }

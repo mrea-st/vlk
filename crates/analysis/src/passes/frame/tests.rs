@@ -478,8 +478,10 @@ fn keeps_a_spill_the_body_reads_other_than_into_its_register() {
 fn a_comparison_with_the_end_of_an_array_does_not_reach_what_lies_there() {
     const RAX: u16 = 0;
     let top = || Expr::bin(BinOp::Sub, Expr::reg(RSP, 64), Expr::number(8));
+    let past = Expr::bin(BinOp::Sub, Expr::reg(7, 64), top());
     for (kept, reader) in [
         (false, Stmt::brif(Cond::Ne, Expr::reg(7, 64), top(), 0)),
+        (false, Stmt::brif(Cond::Cc, past, Expr::number(8), 0)),
         (true, assign(7, top())),
     ] {
         let mut ir = FunctionIr::single_block(

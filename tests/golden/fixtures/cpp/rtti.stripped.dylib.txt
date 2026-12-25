@@ -471,7 +471,6 @@ int64_t virtual_base(int64_t a0) {
    catch (Error) { handler L_9ac; }
    Exception dispatch is described by unwind metadata. */
 /* vlk pseudo-C: _catch_one @ 0x990 */
-/* struct: a0 +0x0:uint32_t */
 int64_t catch_one(int64_t a0) {
     return imported_value(a0);
 /* landing pad: an exception thrown by a call at 0x99c-0x9a0 arrives here */
@@ -490,7 +489,6 @@ L_9ac:;
    catch (...) { handler L_9dc; }
    Exception dispatch is described by unwind metadata. */
 /* vlk pseudo-C: _catch_many @ 0x9c0 */
-/* struct: a0 +0x0:uint32_t */
 int64_t catch_many(int64_t a0) {
     uint32_t *v4;
     uint32_t v8;

@@ -35,7 +35,7 @@ int32_t sum3(int32_t a0, int32_t a1, int32_t a2) {
 == 0x10010200 helper
 -- decompile
 /* vlk pseudo-C: helper @ 0x10010200 */
-uint32_t helper(int32_t a0) {
+int32_t helper(int32_t a0) {
     if (a0 <= 0) {
         return 0;
     }

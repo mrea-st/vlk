@@ -104,9 +104,10 @@ int32_t sdiv16(int32_t a0) {
 /* vlk pseudo-C: ldiv16 @ 0x4014c0 */
 uint64_t ldiv16(uint32_t a0, int32_t a1) {
     int32_t v1 = a1;
-    uint32_t v2 = ((uint32_t)(v1 >> 31) >> 28) + a0;
-    uint32_t v4 = (uint32_t)v1 + (v2 - a0 > (a0 ^ 0xffffffff));
-    return v2 >> 4 | v4 << 28 | (uint64_t)((int32_t)v4 >> 4) << 32;
+    uint32_t v2 = a0;
+    uint32_t v3 = ((uint32_t)(v1 >> 31) >> 28) + v2;
+    uint32_t v5 = (uint32_t)v1 + (v3 - v2 > (v2 ^ 0xffffffff));
+    return v3 >> 4 | v5 << 28 | (uint64_t)((int32_t)v5 >> 4) << 32;
 }
 
 == 0x4014e0 smod3

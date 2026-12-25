@@ -10,7 +10,8 @@
 -- decompile
 /* vlk pseudo-C: classify @ 0x1220 */
 int32_t classify(int32_t a0) {
-    return (int8_t)((a0 > 0) - (a0 < 0));
+    int32_t v1 = a0;
+    return (int8_t)((v1 > 0) - (v1 < 0));
 }
 
 == 0x1240 clamp
@@ -27,5 +28,6 @@ int32_t clamp(int32_t a0, int32_t a1, int32_t a2) {
 -- decompile
 /* vlk pseudo-C: sign_of @ 0x1260 */
 int32_t sign_of(int32_t a0) {
-    return (int8_t)((a0 > 0) - (a0 < 0));
+    int32_t v1 = a0;
+    return (int8_t)((v1 > 0) - (v1 < 0));
 }

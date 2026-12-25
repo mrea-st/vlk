@@ -72,9 +72,9 @@ static inline uint64_t vlk_narrow_lanes64(uint64_t a, uint64_t b) {
 #endif
 int32_t is_even(int32_t a0);
 int32_t is_odd(int32_t a0);
-int32_t square(int32_t a0);
 int32_t twice(int32_t a0);
 int64_t sum9(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7, uint64_t a8);
+uint32_t square(int32_t a0);
 /* end vlk prelude */
 
 == 0x10010300 twice
@@ -87,7 +87,7 @@ int32_t twice(int32_t a0) {
 == 0x10010320 square
 -- decompile
 /* vlk pseudo-C: square @ 0x10010320 */
-int32_t square(int32_t a0) {
+uint32_t square(int32_t a0) {
     uint32_t t1 = a0;
     return t1 * t1;
 }

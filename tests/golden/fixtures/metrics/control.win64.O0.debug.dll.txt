@@ -90,17 +90,15 @@ int short_circuit(const int *p, int n) {
     if (p == 0) {
         return v1;
     }
-    uint8_t v7 = 0;
+    uint8_t v4 = 0;
     if (n <= 0) {
-        return v7;
+        return v4;
     }
-    uint8_t v8 = 1;
+    uint8_t v5 = 1;
     if (*p != 1) {
-        int64_t v4 = (int32_t)((uint32_t)n - 1);
-        int32_t v5 = p[v4];
-        v8 = p[v4] == 1;
+        v5 = p[(int32_t)((uint32_t)n - 1)] == 1;
     }
-    return v8;
+    return v5;
 }
 
 == 0x180001240 skip_negatives

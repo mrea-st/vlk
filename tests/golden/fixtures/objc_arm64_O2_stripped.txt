@@ -57,7 +57,7 @@ int64_t _Counter_twice__(int64_t a0, int64_t a1, uint64_t a2) {
 /* vlk pseudo-C: sub_100000988 @ 0x100000988 */
 /* ref: 0x100008138 -> 0x100000a7a "add:with:" */
 int64_t sub_100000988(int64_t a0, int64_t a1, int64_t a2) {
-    return objc_msgSend(a0, g_100008138 /* @selector(add:with:) */, a1, a2);
+    return /* unknown call arguments */ objc_msgSend(a0, g_100008138 /* @selector(add:with:) */, a1, a2);
 }
 -- references
 0x100008138 -> 0x100000a7a "add:with:"

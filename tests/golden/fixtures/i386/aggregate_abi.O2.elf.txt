@@ -148,21 +148,22 @@ int32_t abi_hfa4_adjust(struct S5 *a0, uint32_t a1, uint32_t a2, uint32_t a3, ui
 /* vlk pseudo-C: abi_exhaust_five @ 0x401380 */
 unsigned long long abi_exhaust_five(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7, uint32_t a8, uint32_t a9, uint32_t a10, uint32_t a11, uint32_t a12, uint32_t a13, uint32_t a14, uint32_t a15) {
     int64_t v1 = 3 * (uint64_t)a2;
-    uint32_t v3 = v1 + a0;
-    int64_t v4 = 5 * (uint64_t)a4;
-    uint32_t v5 = v4 + v3;
-    int64_t v7 = 7 * (uint64_t)a6;
-    uint32_t v9 = a7;
-    uint32_t v10 = v7 + v5;
-    int64_t v12 = 11 * (uint64_t)a8;
-    uint32_t v13 = v12 + v10;
-    int64_t v15 = 13 * (uint64_t)a10;
-    uint32_t v16 = v15 + v13;
-    int64_t v18 = 17 * (uint64_t)a12;
-    uint32_t v19 = v18 + v16;
-    int64_t v21 = 19 * (uint64_t)a14;
-    uint32_t v22 = v21 + v19;
-    return v22 | ((uint64_t)((v21 >> 32) + a15 * 19) + (int64_t)((uint64_t)((v18 >> 32) + ((a13 << 4) + a13)) + (int64_t)((uint64_t)((v15 >> 32) + a11 * 13) + (int64_t)((uint64_t)((v12 >> 32) + a9 * 11) + (int64_t)((uint64_t)((v7 >> 32) + v9 * 8) - v9 + (int64_t)((uint64_t)((v4 >> 32) + a5 * 5) + (int64_t)((uint64_t)((v1 >> 32) + a3 * 3) + a1 + (v3 - a0 > (a0 ^ 0xffffffff))) + (v5 - v3 > (v3 ^ 0xffffffff))) + (v10 - v5 > (v5 ^ 0xffffffff))) + (v13 - v10 > (v10 ^ 0xffffffff))) + (v16 - v13 > (v13 ^ 0xffffffff))) + (v19 - v16 > (v16 ^ 0xffffffff))) + (v22 - v19 > (v19 ^ 0xffffffff))) << 32;
+    uint32_t v3 = a0;
+    uint32_t v4 = v1 + v3;
+    int64_t v5 = 5 * (uint64_t)a4;
+    uint32_t v6 = v5 + v4;
+    int64_t v8 = 7 * (uint64_t)a6;
+    uint32_t v10 = a7;
+    uint32_t v11 = v8 + v6;
+    int64_t v13 = 11 * (uint64_t)a8;
+    uint32_t v14 = v13 + v11;
+    int64_t v16 = 13 * (uint64_t)a10;
+    uint32_t v17 = v16 + v14;
+    int64_t v19 = 17 * (uint64_t)a12;
+    uint32_t v20 = v19 + v17;
+    int64_t v22 = 19 * (uint64_t)a14;
+    uint32_t v23 = v22 + v20;
+    return v23 | ((uint64_t)((v22 >> 32) + a15 * 19) + (int64_t)((uint64_t)((v19 >> 32) + ((a13 << 4) + a13)) + (int64_t)((uint64_t)((v16 >> 32) + a11 * 13) + (int64_t)((uint64_t)((v13 >> 32) + a9 * 11) + (int64_t)((uint64_t)((v8 >> 32) + v10 * 8) - v10 + (int64_t)((uint64_t)((v5 >> 32) + a5 * 5) + (int64_t)((uint64_t)((v1 >> 32) + a3 * 3) + a1 + (v4 - v3 > (v3 ^ 0xffffffff))) + (v6 - v4 > (v4 ^ 0xffffffff))) + (v11 - v6 > (v6 ^ 0xffffffff))) + (v14 - v11 > (v11 ^ 0xffffffff))) + (v17 - v14 > (v14 ^ 0xffffffff))) + (v20 - v17 > (v17 ^ 0xffffffff))) + (v23 - v20 > (v20 ^ 0xffffffff))) << 32;
 }
 
 == 0x401460 abi_exhaust_seven
@@ -170,30 +171,31 @@ unsigned long long abi_exhaust_five(uint32_t a0, uint32_t a1, uint32_t a2, uint3
 /* vlk pseudo-C: abi_exhaust_seven @ 0x401460 */
 unsigned long long abi_exhaust_seven(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7, uint32_t a8, uint32_t a9, uint32_t a10, uint32_t a11, uint32_t a12, uint32_t a13, uint32_t a14, uint32_t a15, uint32_t a16, uint32_t a17, uint32_t a18, uint32_t a19) {
     int64_t v1 = 3 * (uint64_t)a2;
-    uint32_t v3 = v1 + a0;
-    int64_t v4 = 5 * (uint64_t)a4;
-    uint32_t v2 = v4 + v3;
-    int64_t v6 = 7 * (uint64_t)a6;
-    uint32_t v7 = a7;
-    uint32_t v8 = v6 + v2;
-    uint32_t v26 = (int64_t)((uint64_t)((v6 >> 32) + v7 * 8) - v7 + (int64_t)((uint64_t)((v4 >> 32) + a5 * 5) + (int64_t)((uint64_t)((v1 >> 32) + a3 * 3) + a1 + (v3 - a0 > (a0 ^ 0xffffffff))) + (v2 - v3 > (v3 ^ 0xffffffff))) + (v8 - v2 > (v2 ^ 0xffffffff)));
-    int64_t v27 = 11 * (uint64_t)a8;
-    v2 = v27 + v8;
-    int64_t v28 = 13 * (uint64_t)a10;
-    uint32_t v13 = v28 + v2;
-    uint32_t v29 = (int64_t)((uint64_t)((v28 >> 32) + a11 * 13) + (int64_t)((uint64_t)((v27 >> 32) + a9 * 11) + v26 + (v2 - v8 > (v8 ^ 0xffffffff))) + (v13 - v2 > (v2 ^ 0xffffffff)));
-    int64_t v30 = 17 * (uint64_t)a12;
-    v2 = v30 + v13;
-    int64_t v31 = 19 * (uint64_t)a14;
-    uint32_t v18 = v31 + v2;
-    uint32_t v32 = (int64_t)((uint64_t)((v31 >> 32) + a15 * 19) + (int64_t)((uint64_t)((v30 >> 32) + a13 * 17) + v29 + (v2 - v13 > (v13 ^ 0xffffffff))) + (v18 - v2 > (v2 ^ 0xffffffff)));
-    int64_t v33 = 23 * (uint64_t)a16;
-    uint32_t v34 = a17;
+    uint32_t v3 = a0;
+    uint32_t v4 = v1 + v3;
+    int64_t v5 = 5 * (uint64_t)a4;
+    uint32_t v2 = v5 + v4;
+    int64_t v7 = 7 * (uint64_t)a6;
+    uint32_t v8 = a7;
+    uint32_t v9 = v7 + v2;
+    uint32_t v27 = (int64_t)((uint64_t)((v7 >> 32) + v8 * 8) - v8 + (int64_t)((uint64_t)((v5 >> 32) + a5 * 5) + (int64_t)((uint64_t)((v1 >> 32) + a3 * 3) + a1 + (v4 - v3 > (v3 ^ 0xffffffff))) + (v2 - v4 > (v4 ^ 0xffffffff))) + (v9 - v2 > (v2 ^ 0xffffffff)));
+    int64_t v28 = 11 * (uint64_t)a8;
+    v2 = v28 + v9;
+    int64_t v29 = 13 * (uint64_t)a10;
+    uint32_t v14 = v29 + v2;
+    uint32_t v30 = (int64_t)((uint64_t)((v29 >> 32) + a11 * 13) + (int64_t)((uint64_t)((v28 >> 32) + a9 * 11) + v27 + (v2 - v9 > (v9 ^ 0xffffffff))) + (v14 - v2 > (v2 ^ 0xffffffff)));
+    int64_t v31 = 17 * (uint64_t)a12;
+    v2 = v31 + v14;
+    int64_t v32 = 19 * (uint64_t)a14;
+    uint32_t v19 = v32 + v2;
+    uint32_t v33 = (int64_t)((uint64_t)((v32 >> 32) + a15 * 19) + (int64_t)((uint64_t)((v31 >> 32) + a13 * 17) + v30 + (v2 - v14 > (v14 ^ 0xffffffff))) + (v19 - v2 > (v2 ^ 0xffffffff)));
+    int64_t v34 = 23 * (uint64_t)a16;
+    uint32_t v35 = a17;
     v2 = a19;
-    uint32_t v22 = v33 + v18;
-    int64_t v35 = 29 * (uint64_t)a18;
-    uint32_t v25 = v35 + v22;
-    return v25 | ((uint64_t)((v35 >> 32) + v2 * 2) + v2 * 9 * 3 + (int64_t)((uint64_t)((v33 >> 32) + v34 * 3 * 8) - v34 + v32 + (v22 - v18 > (v18 ^ 0xffffffff))) + (v25 - v22 > (v22 ^ 0xffffffff))) << 32;
+    uint32_t v23 = v34 + v19;
+    int64_t v36 = 29 * (uint64_t)a18;
+    uint32_t v26 = v36 + v23;
+    return v26 | ((uint64_t)((v36 >> 32) + v2 * 2) + v2 * 9 * 3 + (int64_t)((uint64_t)((v34 >> 32) + v35 * 3 * 8) - v35 + v33 + (v23 - v19 > (v19 ^ 0xffffffff))) + (v26 - v23 > (v23 ^ 0xffffffff))) << 32;
 }
 
 == 0x401570 abi_indirect_make
@@ -223,21 +225,22 @@ int32_t abi_indirect_make(struct S6 *a0, uint32_t a1, uint32_t a2, uint32_t a3, 
 /* vlk pseudo-C: abi_exhaust_five_aligned @ 0x4015c0 */
 unsigned long long abi_exhaust_five_aligned(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7, uint32_t a8, uint32_t a9, uint32_t a10, uint32_t a11, uint32_t a12, uint32_t a13, uint32_t a14, uint32_t a15) {
     int64_t v1 = 3 * (uint64_t)a2;
-    uint32_t v3 = v1 + a0;
-    int64_t v4 = 5 * (uint64_t)a4;
-    uint32_t v5 = v4 + v3;
-    int64_t v7 = 7 * (uint64_t)a6;
-    uint32_t v9 = a7;
-    uint32_t v10 = v7 + v5;
-    int64_t v12 = 11 * (uint64_t)a8;
-    uint32_t v13 = v12 + v10;
-    int64_t v15 = 13 * (uint64_t)a10;
-    uint32_t v16 = v15 + v13;
-    int64_t v18 = 17 * (uint64_t)a12;
-    uint32_t v19 = v18 + v16;
-    int64_t v21 = 19 * (uint64_t)a14;
-    uint32_t v22 = v21 + v19;
-    return v22 | ((uint64_t)((v21 >> 32) + a15 * 19) + (int64_t)((uint64_t)((v18 >> 32) + ((a13 << 4) + a13)) + (int64_t)((uint64_t)((v15 >> 32) + a11 * 13) + (int64_t)((uint64_t)((v12 >> 32) + a9 * 11) + (int64_t)((uint64_t)((v7 >> 32) + v9 * 8) - v9 + (int64_t)((uint64_t)((v4 >> 32) + a5 * 5) + (int64_t)((uint64_t)((v1 >> 32) + a3 * 3) + a1 + (v3 - a0 > (a0 ^ 0xffffffff))) + (v5 - v3 > (v3 ^ 0xffffffff))) + (v10 - v5 > (v5 ^ 0xffffffff))) + (v13 - v10 > (v10 ^ 0xffffffff))) + (v16 - v13 > (v13 ^ 0xffffffff))) + (v19 - v16 > (v16 ^ 0xffffffff))) + (v22 - v19 > (v19 ^ 0xffffffff))) << 32;
+    uint32_t v3 = a0;
+    uint32_t v4 = v1 + v3;
+    int64_t v5 = 5 * (uint64_t)a4;
+    uint32_t v6 = v5 + v4;
+    int64_t v8 = 7 * (uint64_t)a6;
+    uint32_t v10 = a7;
+    uint32_t v11 = v8 + v6;
+    int64_t v13 = 11 * (uint64_t)a8;
+    uint32_t v14 = v13 + v11;
+    int64_t v16 = 13 * (uint64_t)a10;
+    uint32_t v17 = v16 + v14;
+    int64_t v19 = 17 * (uint64_t)a12;
+    uint32_t v20 = v19 + v17;
+    int64_t v22 = 19 * (uint64_t)a14;
+    uint32_t v23 = v22 + v20;
+    return v23 | ((uint64_t)((v22 >> 32) + a15 * 19) + (int64_t)((uint64_t)((v19 >> 32) + ((a13 << 4) + a13)) + (int64_t)((uint64_t)((v16 >> 32) + a11 * 13) + (int64_t)((uint64_t)((v13 >> 32) + a9 * 11) + (int64_t)((uint64_t)((v8 >> 32) + v10 * 8) - v10 + (int64_t)((uint64_t)((v5 >> 32) + a5 * 5) + (int64_t)((uint64_t)((v1 >> 32) + a3 * 3) + a1 + (v4 - v3 > (v3 ^ 0xffffffff))) + (v6 - v4 > (v4 ^ 0xffffffff))) + (v11 - v6 > (v6 ^ 0xffffffff))) + (v14 - v11 > (v11 ^ 0xffffffff))) + (v17 - v14 > (v14 ^ 0xffffffff))) + (v20 - v17 > (v17 ^ 0xffffffff))) + (v23 - v20 > (v20 ^ 0xffffffff))) << 32;
 }
 
 == 0x4016a0 abi_exhaust_seven_aligned
@@ -245,28 +248,29 @@ unsigned long long abi_exhaust_five_aligned(uint32_t a0, uint32_t a1, uint32_t a
 /* vlk pseudo-C: abi_exhaust_seven_aligned @ 0x4016a0 */
 unsigned long long abi_exhaust_seven_aligned(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7, uint32_t a8, uint32_t a9, uint32_t a10, uint32_t a11, uint32_t a12, uint32_t a13, uint32_t a14, uint32_t a15, uint32_t a16, uint32_t a17, uint32_t a18, uint32_t a19) {
     int64_t v1 = 3 * (uint64_t)a2;
-    uint32_t v3 = v1 + a0;
-    int64_t v4 = 5 * (uint64_t)a4;
-    uint32_t v2 = v4 + v3;
-    int64_t v6 = 7 * (uint64_t)a6;
-    uint32_t v7 = a7;
-    uint32_t v8 = v6 + v2;
-    uint32_t v26 = (int64_t)((uint64_t)((v6 >> 32) + v7 * 8) - v7 + (int64_t)((uint64_t)((v4 >> 32) + a5 * 5) + (int64_t)((uint64_t)((v1 >> 32) + a3 * 3) + a1 + (v3 - a0 > (a0 ^ 0xffffffff))) + (v2 - v3 > (v3 ^ 0xffffffff))) + (v8 - v2 > (v2 ^ 0xffffffff)));
-    int64_t v27 = 11 * (uint64_t)a8;
-    v2 = v27 + v8;
-    int64_t v28 = 13 * (uint64_t)a10;
-    uint32_t v13 = v28 + v2;
-    uint32_t v29 = (int64_t)((uint64_t)((v28 >> 32) + a11 * 13) + (int64_t)((uint64_t)((v27 >> 32) + a9 * 11) + v26 + (v2 - v8 > (v8 ^ 0xffffffff))) + (v13 - v2 > (v2 ^ 0xffffffff)));
-    int64_t v30 = 17 * (uint64_t)a12;
-    v2 = v30 + v13;
-    int64_t v31 = 19 * (uint64_t)a14;
-    uint32_t v18 = v31 + v2;
-    uint32_t v32 = (int64_t)((uint64_t)((v31 >> 32) + a15 * 19) + (int64_t)((uint64_t)((v30 >> 32) + a13 * 17) + v29 + (v2 - v13 > (v13 ^ 0xffffffff))) + (v18 - v2 > (v2 ^ 0xffffffff)));
-    int64_t v33 = 23 * (uint64_t)a16;
-    uint32_t v34 = a17;
+    uint32_t v3 = a0;
+    uint32_t v4 = v1 + v3;
+    int64_t v5 = 5 * (uint64_t)a4;
+    uint32_t v2 = v5 + v4;
+    int64_t v7 = 7 * (uint64_t)a6;
+    uint32_t v8 = a7;
+    uint32_t v9 = v7 + v2;
+    uint32_t v27 = (int64_t)((uint64_t)((v7 >> 32) + v8 * 8) - v8 + (int64_t)((uint64_t)((v5 >> 32) + a5 * 5) + (int64_t)((uint64_t)((v1 >> 32) + a3 * 3) + a1 + (v4 - v3 > (v3 ^ 0xffffffff))) + (v2 - v4 > (v4 ^ 0xffffffff))) + (v9 - v2 > (v2 ^ 0xffffffff)));
+    int64_t v28 = 11 * (uint64_t)a8;
+    v2 = v28 + v9;
+    int64_t v29 = 13 * (uint64_t)a10;
+    uint32_t v14 = v29 + v2;
+    uint32_t v30 = (int64_t)((uint64_t)((v29 >> 32) + a11 * 13) + (int64_t)((uint64_t)((v28 >> 32) + a9 * 11) + v27 + (v2 - v9 > (v9 ^ 0xffffffff))) + (v14 - v2 > (v2 ^ 0xffffffff)));
+    int64_t v31 = 17 * (uint64_t)a12;
+    v2 = v31 + v14;
+    int64_t v32 = 19 * (uint64_t)a14;
+    uint32_t v19 = v32 + v2;
+    uint32_t v33 = (int64_t)((uint64_t)((v32 >> 32) + a15 * 19) + (int64_t)((uint64_t)((v31 >> 32) + a13 * 17) + v30 + (v2 - v14 > (v14 ^ 0xffffffff))) + (v19 - v2 > (v2 ^ 0xffffffff)));
+    int64_t v34 = 23 * (uint64_t)a16;
+    uint32_t v35 = a17;
     v2 = a19;
-    uint32_t v22 = v33 + v18;
-    int64_t v35 = 29 * (uint64_t)a18;
-    uint32_t v25 = v35 + v22;
-    return v25 | ((uint64_t)((v35 >> 32) + v2 * 2) + v2 * 9 * 3 + (int64_t)((uint64_t)((v33 >> 32) + v34 * 3 * 8) - v34 + v32 + (v22 - v18 > (v18 ^ 0xffffffff))) + (v25 - v22 > (v22 ^ 0xffffffff))) << 32;
+    uint32_t v23 = v34 + v19;
+    int64_t v36 = 29 * (uint64_t)a18;
+    uint32_t v26 = v36 + v23;
+    return v26 | ((uint64_t)((v36 >> 32) + v2 * 2) + v2 * 9 * 3 + (int64_t)((uint64_t)((v34 >> 32) + v35 * 3 * 8) - v35 + v33 + (v23 - v19 > (v19 ^ 0xffffffff))) + (v26 - v23 > (v23 ^ 0xffffffff))) << 32;
 }

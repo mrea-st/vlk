@@ -68,7 +68,6 @@ int32_t chain(uint32_t a0) {
 -- decompile
 /* vlk pseudo-C: sub_153c @ 0x153c */
 /* ref: 0x36e8 .bss */
-/* struct: a0 +0x17c:uint64_t */
 int32_t sub_153c(uint32_t a0) {
     sink = a0;
     return a0 + 1;

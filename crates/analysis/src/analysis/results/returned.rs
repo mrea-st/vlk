@@ -246,7 +246,8 @@ fn addresses_beside(isa: Isa, stmt: &Stmt, base: u64) -> bool {
 /// Whether `base`, which the statement at `from` puts in `register`, may be there for an
 /// address the code reaches before it writes the register again. The lift reads what never
 /// changes: a constant is left of a float, which no instruction makes, and of a table entry.
-/// The bits of a float made in a general register are left of it as well.
+/// The bits of a float made in a general register are left of it as well, but where one
+/// instruction fills several float registers with a value, none is left of another.
 pub(crate) fn addresses_memory(
     image: &Image,
     blocks: &[Block],
@@ -264,6 +265,7 @@ pub(crate) fn addresses_memory(
                     .saturating_add(0x8000)
     };
     let fixed = image.sections.iter().any(near);
+    let float = |register| vlk_arch::arch::vector_half(image.isa, register).is_some();
     base != 0
         && reaches(
             blocks,
@@ -272,8 +274,7 @@ pub(crate) fn addresses_memory(
             &|stmt| {
                 let read = matches!(&stmt.kind,
                     StmtKind::Assign { dest, value: Expr::Const(value @ 1.., _) }
-                        if (fixed || *value == base)
-                            && vlk_arch::arch::vector_half(image.isa, dest.index).is_some()
+                        if (fixed || *value == base && !float(register)) && float(dest.index)
                             || image.table_entry_beside(base, *value));
                 let beside = read || addresses_beside(image.isa, stmt, base);
                 (beside || statement_writes_register(stmt, register)).then_some(beside)

@@ -69,7 +69,7 @@ struct big big_make(int32_t seed) {
 == 0x180001110 big_sum
 -- decompile
 /* vlk pseudo-C: big_sum @ 0x180001110 */
-/* struct: rcx +0x0:uint32_t */
+/* struct: rcx +0x0:uint32_t, +0x4:uint32_t, +0x8:uint32_t, +0xc:uint32_t */
 int32_t big_sum(struct big value) {
     return (uint32_t)value.a + value.b + value.c + value.d;
 }

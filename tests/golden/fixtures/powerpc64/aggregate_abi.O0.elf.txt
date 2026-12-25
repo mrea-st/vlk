@@ -151,7 +151,6 @@ unsigned long long abi_exhaust_seven(unsigned long long a, unsigned long long b,
 == 0x10010590 abi_indirect_make
 -- decompile
 /* vlk pseudo-C: abi_indirect_make @ 0x10010590 */
-/* struct: value.low +0x0:uint64_t, +0x8:uint64_t, +0x10:uint64_t */
 struct abi_triple abi_indirect_make(struct abi_pair value, unsigned long long delta) {
     struct abi_triple result = {0};
 

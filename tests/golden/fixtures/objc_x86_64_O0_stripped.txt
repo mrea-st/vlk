@@ -61,7 +61,7 @@ int64_t _Counter_twice__(int64_t a0, int64_t a1, uint64_t a2) {
 /* ref: 0x100001060 __got */
 /* ref: 0x1000021e0 -> 0x100000a15 "add:with:" */
 int64_t sub_100000950(int64_t a0, int64_t a1, int64_t a2) {
-    return objc_msgSend(a0, g_1000021e0 /* @selector(add:with:) */, a1, a2);
+    return /* unknown call arguments */ objc_msgSend(a0, g_1000021e0 /* @selector(add:with:) */, a1, a2);
 }
 -- references
 0x100001060 __got

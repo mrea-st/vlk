@@ -10,7 +10,8 @@
 -- decompile
 /* vlk pseudo-C: _classify @ 0x10001000 */
 int _classify(int x) {
-    return (int8_t)((x > 0) - (x < 0));
+    int32_t v1 = x;
+    return (int8_t)((v1 > 0) - (v1 < 0));
 }
 
 == 0x10001020 _clamp
@@ -27,5 +28,6 @@ int _clamp(int x, int lo, int hi) {
 -- decompile
 /* vlk pseudo-C: _sign_of @ 0x10001040 */
 int _sign_of(int x) {
-    return (int8_t)((x > 0) - (x < 0));
+    int32_t v1 = x;
+    return (int8_t)((v1 > 0) - (v1 < 0));
 }

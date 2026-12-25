@@ -143,7 +143,7 @@ int smod10(int x) {
 -- decompile
 /* vlk pseudo-C: lmod10 @ 0x1174a */
 long long lmod10(long long x) {
-    return sub_1175e(x & 0xffffffff, (uint64_t)x >> 32, 10, 0);
+    return sub_1175e((uint32_t)x, (uint32_t)((uint64_t)x >> 32), 10, 0);
 }
 
 == 0x1176a umod10b
@@ -214,19 +214,19 @@ int32_t lnegate(int32_t x) {
 -- decompile
 /* vlk pseudo-C: lmod3 @ 0x11882 */
 long long lmod3(long long x) {
-    return sub_11896(x & 0xffffffff, (uint64_t)x >> 32, 3, 0);
+    return sub_11896((uint32_t)x, (uint32_t)((uint64_t)x >> 32), 3, 0);
 }
 
 == 0x118a2 ldiv3
 -- decompile
 /* vlk pseudo-C: ldiv3 @ 0x118a2 */
 long long ldiv3(long long x) {
-    return sub_118b6(x & 0xffffffff, (uint64_t)x >> 32, 3, 0);
+    return sub_118b6((uint32_t)x, (uint32_t)((uint64_t)x >> 32), 3, 0);
 }
 
 == 0x118c2 ldiv10
 -- decompile
 /* vlk pseudo-C: ldiv10 @ 0x118c2 */
 long long ldiv10(long long x) {
-    return sub_118d6(x & 0xffffffff, (uint64_t)x >> 32, 10, 0);
+    return sub_118d6((uint32_t)x, (uint32_t)((uint64_t)x >> 32), 10, 0);
 }

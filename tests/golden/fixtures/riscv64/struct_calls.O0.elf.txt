@@ -76,7 +76,6 @@ int state_step(struct state *s, int flush) {
 == 0x1133e stream_run
 -- decompile
 /* vlk pseudo-C: stream_run @ 0x1133e */
-/* struct: flush +0x18:uint64_t */
 int stream_run(struct stream *strm, int flush) {
     struct state *v1 = strm->state;
     if (v1 == 0 || v1->owner != strm) {

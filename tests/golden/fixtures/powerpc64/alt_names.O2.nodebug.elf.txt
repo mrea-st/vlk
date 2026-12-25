@@ -15,7 +15,7 @@ int32_t alt_sum3(int32_t a0, int32_t a1, int32_t a2) {
 == 0x100101c0 alt_helper
 -- decompile
 /* vlk pseudo-C: alt_helper @ 0x100101c0 */
-uint32_t alt_helper(int32_t a0) {
+int32_t alt_helper(int32_t a0) {
     if (a0 <= 0) {
         return 0;
     }

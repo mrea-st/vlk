@@ -625,6 +625,22 @@ mod tests {
     }
 
     #[test]
+    fn constants_each_put_in_both_halves_of_a_register_are_results() {
+        // vspltisw 2, 1; vspltisw 3, 2; xvcvsxwdp 1, 34; xvcvsxwdp 2, 35; blr
+        let words = [
+            0x1041_038c_u32,
+            0x1062_038c,
+            0xf020_13e2,
+            0xf040_1be2,
+            0x4e80_0020,
+        ];
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let results = results_of_code(Isa::PowerPc64, &code, &[0]);
+        let types: Vec<&str> = results[0].iter().map(|(_, ty)| ty.as_str()).collect();
+        assert_eq!(types, ["double", "double"]);
+    }
+
+    #[test]
     fn an_integer_and_a_float_a_caller_reads_are_both_returned() {
         let code = [
             // lea rax, [rdi + 1]; addsd xmm0, xmm0; ret

@@ -674,7 +674,7 @@
 
 extern uint8_t g_100035d74; /* address: 0x100035d74 */
 
-int64_t stdio___print(void *, int64_t);
+int64_t stdio___print(int64_t, int64_t);
 void i32__fmt_10002ff74();
 /* end vlk prelude */
 
@@ -688,7 +688,7 @@ int64_t rust_demo__main(void) {
 
     local_0 = 42;
     local_1 = (__typeof__(local_1)){ &local_0, (void *)i32__fmt_10002ff74 };
-    return stdio___print(&g_100035d74, (uintptr_t)(&local_1.f_0));
+    return stdio___print((uintptr_t)&g_100035d74, (uintptr_t)(&local_1.f_0));
 }
 -- references
 0x100035d74 __cstring

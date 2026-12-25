@@ -41,7 +41,6 @@ unsigned int address_store(unsigned int *pointer, unsigned int value) {
 == 0x202e8 address_branch
 -- decompile
 /* vlk pseudo-C: address_branch @ 0x202e8 */
-/* struct: value +0x0:uint32_t */
 unsigned int address_branch(unsigned int *pointer, unsigned int value) {
     if (((int32_t)value & 0x1) == 0) {
         *pointer = value ^ 0x55;

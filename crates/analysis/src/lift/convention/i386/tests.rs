@@ -137,6 +137,46 @@ fn a_constant_made_from_a_register_does_not_read_it() {
 }
 
 #[test]
+fn what_a_narrow_value_leaves_in_the_rest_of_its_register_is_not_read() {
+    const UPPER: u16 = 0xc;
+    let divided = [
+        0x66, 0xb8, 0xf1, 0x17, // mov ax, 0x17f1
+        0x31, 0xd2, // xor edx, edx
+        0x66, 0xf7, 0xf3, // div bx
+        0x29, 0xd8, // sub eax, ebx
+    ];
+    let stored = [0x66, 0xa3, 0, 0x20, 0, 0]; // mov [0x2000], ax
+    for (after, reads) in [
+        (stored.to_vec(), 0),
+        (vec![], 0),
+        (vec![0x0f, 0xb7, 0xc0, 0xa3, 0, 0x20, 0, 0], 0), // movzx eax, ax; mov [0x2000], eax
+        (vec![0xa3, 0, 0x20, 0, 0], UPPER),               // mov [0x2000], eax
+        (vec![0x50, 0x59], UPPER),                        // push eax; pop ecx
+        (vec![0x8a, 0x00], UPPER),                        // mov al, [eax]
+        (vec![0x78, 0x00], UPPER),                        // js to the next instruction
+        ([&[0xc1, 0xe8, 0x08][..], &stored].concat(), UPPER), // shr eax, 8
+    ] {
+        let mut code = divided.to_vec();
+        code.extend(&after);
+        code.push(0xc3);
+        let flow = flow_in(&code, LEAF, |_| None, |_| Callee::default(), |_| Vec::new());
+        assert_eq!(flow.reads, reads, "{after:x?}");
+    }
+}
+
+#[test]
+fn a_value_computed_from_a_register_and_handed_on_reads_it() {
+    // inc eax; call or jmp to the next function
+    let called = calling(LEAF, &[0x40], CALLER);
+    let mut jumped = vec![0x40, 0xe9];
+    jumped.extend((CALLER.wrapping_sub(LEAF + 6) as u32).to_le_bytes());
+    for code in [called, jumped, vec![0x40, 0xc3]] {
+        let flow = flow_in(&code, LEAF, |_| None, |_| Callee::default(), |_| Vec::new());
+        assert_eq!(flow.reads, EAX, "{code:x?}");
+    }
+}
+
+#[test]
 fn debug_information_decides_before_the_code() {
     let unset = (CALLER, calling(CALLER, &[], LEAF));
     let set = (CALLER, calling(CALLER, &FIVE, LEAF));

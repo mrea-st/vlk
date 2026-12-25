@@ -6,6 +6,7 @@
 /* vlk prelude */
 #include <stdint.h>
 
+struct S1_e24 { uint16_t f_0; uint8_t gap_0x2[0x2]; };
 struct S1 {
     struct sub_2011d0_s1 *f_0;
     uint8_t *f_8;
@@ -13,7 +14,7 @@ struct S1 {
     uint32_t f_18;
     uint32_t f_1c;
     uint32_t f_20;
-    uint8_t gap_0x24[0x40];
+    struct S1_e24 f_24[16];
     union { uint32_t as_u32; uint16_t as_u16; } f_64;
     uint32_t f_68;
     uint8_t gap_0x6c[0x4];
@@ -45,8 +46,8 @@ void sub_2011c0(struct S1 *a0, int32_t a1);
 -- decompile
 /* vlk pseudo-C: sub_2011c0 @ 0x2011c0 */
 void sub_2011c0(struct S1 *a0, int32_t a1) {
-    uint16_t *t1 = (uint16_t *)((uint8_t *)a0 + (a1 & 0xf) * 0x4 + 0x24);
-    ++*t1;
+    uint8_t v1 = a1 & 0xf;
+    ++a0->f_24[v1].f_0;
     ++a0->f_10;
 }
 

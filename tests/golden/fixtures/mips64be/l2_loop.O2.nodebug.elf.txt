@@ -33,7 +33,6 @@ int32_t sum_while(int64_t a0) {
 -- decompile
 /* vlk pseudo-C: count_down @ 0x20250 */
 /* ref: 0x30340 .bss */
-/* struct: a0 +0x0:uint32_t */
 int32_t count_down(int64_t a0) {
     uint32_t v1 = 1;
     int64_t v2 = (a0 >= 2 ? a0 : 1);

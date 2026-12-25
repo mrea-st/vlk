@@ -5,7 +5,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use iced_x86::{
     ConditionCode, Decoder, DecoderOptions, FlowControl, Instruction, InstructionInfoFactory,
-    Mnemonic, OpAccess, OpKind, Register, UsedMemory,
+    Mnemonic, OpAccess, OpKind, Register, RflagsBits, UsedMemory,
 };
 
 use vlk_loader::loader::{Function, Image, NameSource};
@@ -238,6 +238,11 @@ struct State {
     /// For each register the bytes of the values on entry that it may hold: byte `n`
     /// of a value is always in byte `n`.
     held: [u16; 8],
+    /// For each byte of each register the values on entry it was computed from, where
+    /// nothing has used the result yet.
+    made: [[u16; 4]; 8],
+    /// The same for the flags.
+    flags: u16,
     /// The registers whose value was written for what follows: nothing has
     /// read it yet.
     unread: u16,
@@ -258,6 +263,8 @@ impl State {
         held[..3].copy_from_slice(&ENTRY);
         Self {
             held,
+            made: [[0; 4]; 8],
+            flags: 0,
             unread: 0,
             compared: 0,
             stack: Some(0),
@@ -272,6 +279,27 @@ impl State {
         (0..3).map(|number| self.held[number] & ENTRY[number]).sum()
     }
 
+    /// The bytes of the values on entry that a register is computed from.
+    fn computed(&self, number: usize) -> u16 {
+        self.made[number].iter().fold(0, |all, made| all | made)
+    }
+
+    /// The bytes of the values on entry that reading `positions` of a register uses.
+    fn used(&self, number: usize, positions: u16) -> u16 {
+        let made = self.made[number].iter().enumerate();
+        made.filter(|(byte, _)| positions >> byte & 1 != 0)
+            .fold(self.held[number] & positions, |all, (_, made)| all | made)
+    }
+
+    /// The bytes of the values on entry that eax, ecx and edx are computed from, for a
+    /// place that may read them. Only what reaches the low byte tells that a value is
+    /// there: one narrower than its register leaves anything in the rest.
+    fn left(&self) -> u16 {
+        (0..3)
+            .map(|number| self.computed(number) & spread(self.made[number][0]))
+            .fold(0, |all, bytes| all | bytes)
+    }
+
     fn stored(&self) -> u16 {
         self.slots.values().fold(0, |all, held| all | held)
     }
@@ -283,6 +311,10 @@ impl State {
         }
         Self {
             held: std::array::from_fn(|number| self.held[number] | other.held[number]),
+            made: std::array::from_fn(|number| {
+                std::array::from_fn(|byte| self.made[number][byte] | other.made[number][byte])
+            }),
+            flags: self.flags | other.flags,
             unread: self.unread & other.unread,
             compared: self.compared | other.compared,
             stack: self.stack.filter(|_| self.stack == other.stack),
@@ -362,6 +394,7 @@ impl Flow {
             }
             (Mnemonic::Push, Some(number), _) => {
                 let held = state.held[number];
+                self.reads |= state.computed(number);
                 state.move_stack(stack(state, -4));
                 self.store(state, state.stack, held);
                 return;
@@ -371,6 +404,7 @@ impl Flow {
                     Some(at) => state.slots.get(&at).copied().unwrap_or(0),
                     None => 0,
                 };
+                state.made[number] = [0; 4];
                 state.unread &= !ENTRY.get(number).copied().unwrap_or(0);
                 if number == EBP {
                     state.frame = None;
@@ -407,6 +441,7 @@ impl Flow {
                 if ![to, from].iter().any(|at| [ESP, EBP].contains(at)) =>
             {
                 state.held[to] = state.held[from];
+                state.made[to] = state.made[from];
                 return;
             }
             // `mov` of a whole register to a slot stores the value, and back into the
@@ -419,6 +454,7 @@ impl Flow {
                     && at < 0
                 {
                     let held = state.held[number];
+                    self.reads |= state.computed(number);
                     self.store(state, Some(at), held);
                     return;
                 }
@@ -429,6 +465,7 @@ impl Flow {
                     && *held & !ENTRY[number] == 0
                 {
                     state.held[number] = *held;
+                    state.made[number] = [0; 4];
                     state.unread &= !ENTRY[number];
                     return;
                 }
@@ -436,8 +473,22 @@ impl Flow {
             _ => {}
         }
 
+        let result = computed(instruction, state);
         for (number, positions) in &access.reads {
-            self.reads |= state.held[*number] & positions;
+            let addresses = || {
+                let mut memory = access.memory.iter();
+                memory.any(|(memory, _)| {
+                    [memory.base(), memory.index()]
+                        .into_iter()
+                        .any(|register| self::number(register) == Some(*number))
+                })
+            };
+            if result.is_none() || addresses() {
+                self.reads |= state.used(*number, *positions);
+            }
+        }
+        if instruction.rflags_read() != 0 {
+            self.reads |= state.flags;
         }
         for (memory, how) in &access.memory {
             self.memory(state, memory, *how);
@@ -484,6 +535,16 @@ impl Flow {
         }
         for (number, positions) in &access.writes {
             state.held[*number] &= !positions;
+            for (byte, made) in state.made[*number].iter_mut().enumerate() {
+                if positions >> byte & 1 != 0 {
+                    *made = result.map_or(0, |result| result[byte]);
+                }
+            }
+        }
+        let set = instruction.rflags_modified() & STATUS;
+        if set != 0 {
+            let made = result.iter().flatten().fold(0, |all, made| all | made);
+            state.flags = made | if set == STATUS { 0 } else { state.flags };
         }
         match mnemonic {
             Mnemonic::Lea if matches!(register(0), Some(ESP | EBP)) => {
@@ -636,6 +697,101 @@ impl Access {
             .map(|(number, positions)| positions & ENTRY.get(*number).copied().unwrap_or(0))
             .fold(0, |all, bytes| all | bytes)
     }
+}
+
+/// The status flags that computing a value sets.
+const STATUS: u32 = RflagsBits::OF
+    | RflagsBits::SF
+    | RflagsBits::ZF
+    | RflagsBits::AF
+    | RflagsBits::CF
+    | RflagsBits::PF;
+
+/// For each byte of the register `instruction` writes the bytes of the values on entry it
+/// is computed from; None where the instruction does more with what it reads than to
+/// compute that register and the flags.
+fn computed(instruction: &Instruction, state: &State) -> Option<[u16; 4]> {
+    /// The bytes of an operand that a byte of the result depends on.
+    enum Reach {
+        Same,
+        /// And those below, from which it takes a carry.
+        Below,
+        /// Those from the first to the last so many bytes further up.
+        Up(usize, usize),
+        /// Its own, and past the end of the operand the sign.
+        Signed,
+    }
+    use Mnemonic as M;
+    let mnemonic = instruction.mnemonic();
+    let low = |register: Register| {
+        let number = number(register).filter(|_| positions(register) & 1 != 0)?;
+        Some((number, register.size().min(4)))
+    };
+    if instruction.op0_kind() != OpKind::Register {
+        return None;
+    }
+    low(instruction.op0_register())?;
+    let count = instruction.op_count();
+    let constant = |operand| match instruction.op_kind(operand) {
+        OpKind::Register | OpKind::Memory => None,
+        _ => Some(instruction.immediate(operand) as u32),
+    };
+    let reach = match mnemonic {
+        M::And | M::Or | M::Xor | M::Not | M::Mov | M::Movzx => Reach::Same,
+        M::Movsx => Reach::Signed,
+        M::Add | M::Sub | M::Inc | M::Dec | M::Neg | M::Lea => Reach::Below,
+        M::Imul if count > 1 => Reach::Below,
+        M::Shl if constant(1).is_some() => Reach::Below,
+        M::Shr if constant(1).is_some() => {
+            let by = constant(1)? as usize & 31;
+            Reach::Up(by.saturating_sub(1) / 8, by.div_ceil(8))
+        }
+        _ => return None,
+    };
+    let operands = || (0..count).filter(|at| instruction.op_kind(*at) == OpKind::Register);
+    if matches!(mnemonic, M::Xor | M::Sub)
+        && operands().count() == 2
+        && instruction.op0_register() == instruction.op1_register()
+    {
+        return Some([0; 4]);
+    }
+    // One that only writes its first operand does not depend on it.
+    let writes = matches!(mnemonic, M::Mov | M::Movzx | M::Movsx | M::Lea)
+        || mnemonic == M::Imul && count == 3;
+    let mut sources: Vec<Register> = operands()
+        .skip(usize::from(writes))
+        .map(|at| instruction.op_register(at))
+        .collect();
+    if mnemonic == M::Lea {
+        sources.extend([instruction.memory_base(), instruction.memory_index()]);
+        sources.retain(|register| *register != Register::None);
+    }
+    let mut result = [0; 4];
+    for source in sources {
+        let (number, size) = low(source)?;
+        let all = state.used(number, positions(source));
+        let from = |bytes: Range<usize>| {
+            bytes
+                .filter(|byte| *byte < size)
+                .any(|byte| state.used(number, 0x111 << byte) != 0)
+        };
+        for (byte, made) in result.iter_mut().enumerate() {
+            let reached = match reach {
+                Reach::Same => from(byte..byte + 1),
+                Reach::Below => from(0..byte + 1),
+                Reach::Up(first, last) => from(byte + first..byte + last + 1),
+                Reach::Signed => from(byte.min(size - 1)..byte.min(size - 1) + 1),
+            };
+            let cleared = constant(1).is_some_and(|value| {
+                let value = value >> (8 * byte) & 0xff;
+                mnemonic == M::And && value == 0 || mnemonic == M::Or && value == 0xff
+            });
+            if reached && !cleared {
+                *made |= all;
+            }
+        }
+    }
+    Some(result)
 }
 
 /// Whether the instruction gives its first operand a value that does not
@@ -817,8 +973,9 @@ fn flow_in(
             }
             FlowControl::Call | FlowControl::IndirectCall => {
                 for (number, positions) in &access.reads {
-                    flow.reads |= state.held[*number] & positions;
+                    flow.reads |= state.used(*number, *positions);
                 }
+                flow.reads |= state.left();
                 let called = if instruction.flow_control() == FlowControl::Call {
                     callee(target(instruction))
                 } else {
@@ -831,6 +988,8 @@ fn flow_in(
                     Callee::default()
                 };
                 state.held[..3].fill(0);
+                state.made[..3].fill([0; 4]);
+                state.flags = 0;
                 state.unread = 0;
                 state.call();
                 // The caller removes them itself where nothing tells otherwise.
@@ -841,6 +1000,7 @@ fn flow_in(
             FlowControl::Return => {
                 // A pop into eax may only take the room back.
                 flow.passed |= state.held[0];
+                flow.reads |= state.left();
                 flow.balanced &= state.stack == Some(0);
             }
             _ => {
@@ -872,6 +1032,10 @@ fn flow_in(
             FlowControl::UnconditionalBranch | FlowControl::ConditionalBranch
         );
         let taken = branches.then(|| index_of(target(instruction))).flatten();
+        if branches && taken.is_none() || instruction.flow_control() == FlowControl::IndirectBranch
+        {
+            flow.reads |= state.left();
+        }
         let falls_through = !matches!(
             instruction.flow_control(),
             FlowControl::Return

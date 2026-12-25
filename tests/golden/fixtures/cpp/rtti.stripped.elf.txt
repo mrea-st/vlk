@@ -327,7 +327,7 @@ void sub_201bc0(void) {
 /* vlk pseudo-C: sub_201bd0 @ 0x201bd0 */
 int64_t sub_201bd0(uint64_t *a0) {
     uint64_t *v1 = (uint64_t *)*a0;
-    uint32_t v2 = (uintptr_t)((uint8_t *)a0 + v1[-4]);
+    int32_t v2 = v1[-4];
     sub_201bc0();
     return (uintptr_t)v1;
 }

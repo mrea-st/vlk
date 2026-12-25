@@ -56,7 +56,6 @@ struct abi_pair abi_pair_adjust(struct abi_pair value, unsigned long long tail) 
 == 0x201bc abi_mixed_adjust
 -- decompile
 /* vlk pseudo-C: abi_mixed_adjust @ 0x201bc */
-/* struct: r1 +0x0:uint64_t */
 struct abi_mixed abi_mixed_adjust(struct abi_mixed value, unsigned long long delta, double bias) {
     struct abi_mixed result = {0};
     uint32_t value_bits = 0;

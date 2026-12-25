@@ -30,6 +30,7 @@ struct abi_triple {
 == 0x180001000 abi_pair_adjust
 -- decompile
 /* vlk pseudo-C: abi_pair_adjust @ 0x180001000 */
+/* struct: rdx +0x0:uint64_t, +0x8:uint64_t */
 struct abi_pair abi_pair_adjust(struct abi_pair value, unsigned long long tail) {
     struct abi_pair result = {0};
 
@@ -41,6 +42,7 @@ struct abi_pair abi_pair_adjust(struct abi_pair value, unsigned long long tail) 
 == 0x180001040 abi_mixed_adjust
 -- decompile
 /* vlk pseudo-C: abi_mixed_adjust @ 0x180001040 */
+/* struct: rdx +0x0:uint64_t, +0x8:uint64_t */
 struct abi_mixed abi_mixed_adjust(struct abi_mixed value, unsigned long long delta, double bias) {
     struct abi_mixed result = {0};
     uint64_t bias_bits = 0;
@@ -68,6 +70,7 @@ struct abi_hfa1 abi_hfa1_adjust(struct abi_hfa1 value, double bias) {
 == 0x1800010c0 abi_hfa2_adjust
 -- decompile
 /* vlk pseudo-C: abi_hfa2_adjust @ 0x1800010c0 */
+/* struct: rdx +0x0:uint64_t, +0x8:uint64_t */
 struct abi_hfa2 abi_hfa2_adjust(struct abi_hfa2 value, double bias) {
     struct abi_hfa2 result = {0};
     uint64_t bias_bits = 0;
@@ -84,6 +87,7 @@ struct abi_hfa2 abi_hfa2_adjust(struct abi_hfa2 value, double bias) {
 == 0x180001100 abi_hfa3_adjust
 -- decompile
 /* vlk pseudo-C: abi_hfa3_adjust @ 0x180001100 */
+/* struct: rdx +0x0:uint64_t, +0x8:uint64_t, +0x10:uint64_t */
 struct abi_hfa3 abi_hfa3_adjust(struct abi_hfa3 value, double bias) {
     struct abi_hfa3 result = {0};
     uint64_t bias_bits = 0;
@@ -101,6 +105,7 @@ struct abi_hfa3 abi_hfa3_adjust(struct abi_hfa3 value, double bias) {
 == 0x180001150 abi_hfa4_adjust
 -- decompile
 /* vlk pseudo-C: abi_hfa4_adjust @ 0x180001150 */
+/* struct: rdx +0x0:uint64_t, +0x8:uint64_t, +0x10:uint64_t, +0x18:uint64_t */
 struct abi_hfa4 abi_hfa4_adjust(struct abi_hfa4 value, double bias) {
     struct abi_hfa4 result = {0};
     uint64_t bias_bits = 0;
@@ -133,7 +138,7 @@ unsigned long long abi_exhaust_seven(unsigned long long a, unsigned long long b,
 == 0x1800012a0 abi_indirect_make
 -- decompile
 /* vlk pseudo-C: abi_indirect_make @ 0x1800012a0 */
-/* struct: delta +0x0:uint64_t, +0x8:uint64_t */
+/* struct: rdx +0x0:uint64_t, +0x8:uint64_t */
 struct abi_triple abi_indirect_make(struct abi_pair value, unsigned long long delta) {
     struct abi_triple result = {0};
 

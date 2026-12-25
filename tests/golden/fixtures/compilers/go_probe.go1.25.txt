@@ -1403,7 +1403,7 @@ void runtime_printunlock();
 == 0x4391c0 runtime.printstring
 -- decompile
 /* vlk pseudo-C: runtime.printstring @ 0x4391c0 */
-void runtime_printstring(void *a0, int64_t a1) {
+void runtime_printstring(const void *a0, int64_t a1) {
     struct go_string string = { .ptr = (uint8_t *)a0, .len = (int64_t)a1 };
 
     runtime_gwrite(string.ptr, string.len, string.len);

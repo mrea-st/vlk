@@ -20,7 +20,6 @@ void __wasm_call_ctors(void) {
 == 0x1000001f0 address_effect
 -- decompile
 /* vlk pseudo-C: address_effect @ 0x1000001f0 */
-/* struct: a0 +0x10000:uint32_t */
 int32_t address_effect(int32_t a0) {
     *(uint32_t *)0x10000 = a0;
     return a0;
@@ -54,6 +53,6 @@ int32_t address_branch(uint32_t *a0, uint32_t a1) {
 == 0x100000239 address_call
 -- decompile
 /* vlk pseudo-C: address_call @ 0x100000239 */
-int32_t address_call(void *a0) {
-    return (uint32_t)address_effect((uintptr_t)a0) + 7;
+int32_t address_call(int32_t a0) {
+    return (uint32_t)address_effect(a0) + 7;
 }

@@ -288,11 +288,21 @@ fn named(expr: &Expr, state: &State, see: &mut impl FnMut(Address)) {
 }
 
 /// The operands of a comparison but for addresses in the frame: comparing one, as with the
-/// end of an array, reaches nothing there.
+/// end of an array, or how far from one a pointer is, reaches nothing there.
 fn compared<'a>(operands: [&'a Expr; 2], state: &'a State) -> impl Iterator<Item = &'a Expr> {
+    let framed = |operand: &Expr| state.value(operand).in_frame().is_some();
     operands
         .into_iter()
-        .filter(|operand| state.value(operand).in_frame().is_none())
+        .filter(move |operand| !framed(operand))
+        .map(move |operand| match operand {
+            Expr::Bin {
+                op: BinOp::Sub,
+                lhs,
+                rhs,
+                ..
+            } if framed(rhs) => lhs.as_ref(),
+            _ => operand,
+        })
 }
 
 /// A place in the frame, a number and other terms that are added up.

@@ -28,7 +28,6 @@ int matrix_trace(const int *m, int n) {
 == 0x112fe cleanup_on_error
 -- decompile
 /* vlk pseudo-C: cleanup_on_error @ 0x112fe */
-/* struct: b +0x0:uint32_t */
 int cleanup_on_error(int a, int b, int *out) {
     int32_t result = -1;
     if (a >= 0 && b != 0) {

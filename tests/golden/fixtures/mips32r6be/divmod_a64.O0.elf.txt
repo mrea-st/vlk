@@ -144,7 +144,7 @@ int smod10(int x) {
 long long lmod10(long long x) {
     uint64_t v4;
 
-    uint32_t v5 = ((uint32_t (*)())(uintptr_t)g_308d8)((uint64_t)x >> 32, x & 0xffffffff, 0, 10);
+    uint32_t v5 = ((uint32_t (*)())(uintptr_t)g_308d8)((uint32_t)((uint64_t)x >> 32), (uint32_t)x, 0, 10);
     int32_t v6 = v4; /* also returned by the call */
     return (uint32_t)v6 | (uint64_t)v5 << 32;
 }
@@ -222,7 +222,7 @@ int32_t lnegate(int32_t x) {
 long long lmod3(long long x) {
     uint64_t v4;
 
-    uint32_t v5 = ((uint32_t (*)())(uintptr_t)g_308d8)((uint64_t)x >> 32, x & 0xffffffff, 0, 3);
+    uint32_t v5 = ((uint32_t (*)())(uintptr_t)g_308d8)((uint32_t)((uint64_t)x >> 32), (uint32_t)x, 0, 3);
     int32_t v6 = v4; /* also returned by the call */
     return (uint32_t)v6 | (uint64_t)v5 << 32;
 }
@@ -236,7 +236,7 @@ long long lmod3(long long x) {
 long long ldiv3(long long x) {
     uint64_t v4;
 
-    uint32_t v5 = ((uint32_t (*)())(uintptr_t)g_308dc)((uint64_t)x >> 32, x & 0xffffffff, 0, 3);
+    uint32_t v5 = ((uint32_t (*)())(uintptr_t)g_308dc)((uint32_t)((uint64_t)x >> 32), (uint32_t)x, 0, 3);
     int32_t v6 = v4; /* also returned by the call */
     return (uint32_t)v6 | (uint64_t)v5 << 32;
 }
@@ -250,7 +250,7 @@ long long ldiv3(long long x) {
 long long ldiv10(long long x) {
     uint64_t v4;
 
-    uint32_t v5 = ((uint32_t (*)())(uintptr_t)g_308dc)((uint64_t)x >> 32, x & 0xffffffff, 0, 10);
+    uint32_t v5 = ((uint32_t (*)())(uintptr_t)g_308dc)((uint32_t)((uint64_t)x >> 32), (uint32_t)x, 0, 10);
     int32_t v6 = v4; /* also returned by the call */
     return (uint32_t)v6 | (uint64_t)v5 << 32;
 }
