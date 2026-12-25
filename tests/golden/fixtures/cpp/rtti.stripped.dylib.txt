@@ -133,7 +133,8 @@ int64_t sub_6c0(int64_t a0) {
 == 0x6c4 -
 -- decompile
 /* vlk pseudo-C: sub_6c4 @ 0x6c4 */
-void sub_6c4(void) {
+int64_t sub_6c4(int64_t a0) {
+    return a0;
 }
 
 == 0x6c8 -

@@ -82,7 +82,7 @@ RUN if [ "$SIGNATURE_BUILD" = 1 ]; then \
       apt-get update \
       && apt-get install -y --no-install-recommends \
            lib32gcc-15-dev cmake perl python3-venv \
-      && uv pip install --python /usr/bin/python3 --break-system-packages jinja2==3.1.6 \
+      && uv pip install --python /usr/bin/python3 --break-system-packages jinja2==3.1.6 jsonschema==4.26.0 \
       && rustup component add rust-src rust-docs \
       && rustup target add aarch64-unknown-linux-gnu i686-unknown-linux-gnu armv7-unknown-linux-gnueabihf \
       && rm -rf /var/lib/apt/lists/*; \

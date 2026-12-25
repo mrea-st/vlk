@@ -133,7 +133,8 @@ int64_t Root___Root_6c0(int64_t a0) {
 == 0x6c4 Root::~Root()
 -- decompile
 /* vlk pseudo-C: Root::~Root() @ 0x6c4 */
-void Root___Root_6c4(void) {
+int64_t Root___Root_6c4(int64_t a0) {
+    return a0;
 }
 
 == 0x6c8 Root::~Root()

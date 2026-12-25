@@ -38,6 +38,8 @@ services:
     environment:
       CARGO_BUILD_JOBS: "2"
       CARGO_PROFILE_RELEASE_INCREMENTAL: "true"
+      # The signatures are made with the Rust of the image, not that of rust-toolchain.toml.
+      RUSTUP_TOOLCHAIN: "1.99.1"
       UV_CACHE_DIR: /work/target/uv-cache
     command: ["sh", "-ec", "cargo build --release; uv run --no-project python tools/signatures/fetch_sources.py --all; uv run --no-project python tools/signatures/build_fixtures.py"]
 

@@ -102,7 +102,7 @@ def build_c(library, arch, level, source):
         archive = directory / 'library/libmbedtls.a'
         if not archive.exists():
             wrapper = OUT / 'uv-python'
-            wrapper.write_text('#!/bin/sh\nexec uv run --no-project /usr/bin/python3 "$@"\n')
+            wrapper.write_text('#!/bin/sh\nexec uv run --no-project --python /usr/bin/python3 /usr/bin/python3 "$@"\n')
             wrapper.chmod(0o755)
             run_logged_command(['cmake', '-S', source, '-B', directory, f'-DCMAKE_C_COMPILER={cc}',
                  f'-DCMAKE_C_FLAGS={" ".join(flags)}', '-DCMAKE_BUILD_TYPE=', '-DCMAKE_SYSTEM_NAME=Linux', '-DCMAKE_POLICY_VERSION_MINIMUM=3.5',
@@ -208,7 +208,7 @@ def main():
     (OUT / 'tools').mkdir(exist_ok=True)
     for name in ('python', 'python3'):
         wrapper = OUT / 'tools' / name
-        wrapper.write_text('#!/bin/sh\nexec uv run --no-project /usr/bin/python3 \"$@\"\n')
+        wrapper.write_text('#!/bin/sh\nexec uv run --no-project --python /usr/bin/python3 /usr/bin/python3 \"$@\"\n')
         wrapper.chmod(0o755)
     manifest_path = ROOT / 'tools/signatures/library_sources.json'
     manifest = json.loads(manifest_path.read_text())
