@@ -229,12 +229,10 @@ impl Types {
             }
             leaf::PROCEDURE => {
                 let (ret, params, variadic, convention) = self.procedure(index)?;
-                let params = params.into_iter().map(|ty| self.spelling(ty, depth - 1));
+                let params = params.into_iter().map(|ty| self.value(ty, depth - 1));
                 Some(CType::Function {
-                    params: params
-                        .map(|ty| Some(ty?.unqualified()))
-                        .collect::<Option<_>>()?,
-                    ret: Box::new(self.spelling(ret, depth - 1)?.unqualified()),
+                    params: params.collect::<Option<_>>()?,
+                    ret: Box::new(self.value(ret, depth - 1)?),
                     variadic,
                     // Only 32-bit x86 has several.
                     convention: match self.machine {
@@ -257,6 +255,12 @@ impl Types {
             }
             _ => None,
         }
+    }
+
+    /// The type of what a function takes or returns, which its qualifiers say nothing of.
+    pub(super) fn value(&self, index: u32, depth: usize) -> Option<CType> {
+        let vector = self.vector(index, depth).map(|(ty, _)| ty);
+        vector.or_else(|| Some(self.spelling(index, depth)?.unqualified()))
     }
 
     pub(super) fn tagged(&self, index: u32) -> Option<Tagged> {
@@ -538,6 +542,42 @@ impl Types {
             }
             _ => None,
         }
+    }
+
+    /// The type and layout of the vector that a function takes or returns as the type `index`.
+    /// It takes and returns no array, so that one stands for the vector of its elements. The
+    /// vectors a compiler defines itself are unions with names of their own.
+    pub(super) fn vector(&self, index: u32, depth: usize) -> Option<(CType, TypeLayout)> {
+        let depth = depth.checked_sub(1)?;
+        let (kind, data) = self.record(index)?;
+        let size = match kind {
+            leaf::MODIFIER => return self.vector(modifier(data)?.0, depth),
+            leaf::ARRAY => self.layout(index, depth)?.size,
+            leaf::UNION => match self.tagged(index)?.name.as_str() {
+                "__n64" => 8,
+                "__m128" | "__m128d" | "__m128i" | "__n128" => 16,
+                "__m256" | "__m256d" | "__m256i" => 32,
+                "__m512" | "__m512d" | "__m512i" => 64,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        if !vlk_arch::arch::vector_sizes(self.machine.isa()).contains(&size) {
+            return None;
+        }
+        let (ty, kind) = if size == 8 {
+            let double = CType::Named("double".to_owned());
+            (double, LayoutKind::Float(Precision::Double))
+        } else {
+            (CType::vector(size), LayoutKind::Vector)
+        };
+        let layout = TypeLayout {
+            size,
+            alignment: Some(size),
+            kind,
+            trivial: true,
+        };
+        Some((ty, layout))
     }
 
     /// The alignment is unknown where members are misaligned or the size is not the end of

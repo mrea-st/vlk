@@ -365,6 +365,40 @@ fn arrays_preserve_element_counts_and_reject_fractional_sizes() {
     assert!(data.layout(0x1003, 16).is_none());
 }
 
+/// An array is no type of a parameter or a result, and the vectors a compiler defines are unions.
+#[test]
+fn a_function_takes_and_returns_the_vector_an_array_stands_for() {
+    let array = |bytes: u16| {
+        let numbers = [0x41u32.to_le_bytes(), 0x77u32.to_le_bytes()].concat();
+        (
+            leaf::ARRAY,
+            [&numbers[..], &bytes.to_le_bytes(), &[0]].concat(),
+        )
+    };
+    let union = |name: &str| {
+        let data = [&[0; 8][..], &16u16.to_le_bytes(), name.as_bytes(), &[0]].concat();
+        (leaf::UNION, data)
+    };
+    let mut types = scalar_types();
+    types.records.insert(0x1002, array(16));
+    types.records.insert(0x1003, array(24));
+    types.records.insert(0x1004, union("__m128d"));
+    types.records.insert(0x1005, union("Words"));
+    let vector = |index| {
+        let (ty, layout) = types.vector(index, 16)?;
+        Some((ty.to_string(), layout.size))
+    };
+    let expected = Some(("vlk_vector128".to_owned(), 16));
+    assert_eq!(vector(0x1002), expected);
+    assert_eq!(vector(0x1003), None);
+    assert_eq!(vector(0x1004), expected);
+    assert_eq!(vector(0x1005), None);
+    assert!(matches!(
+        types.spelling(0x1002, 16),
+        Some(vlk_types::types::CType::Array(_))
+    ));
+}
+
 #[test]
 fn missing_mismatched_and_damaged_sidecars_leave_the_image_loadable() {
     let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));

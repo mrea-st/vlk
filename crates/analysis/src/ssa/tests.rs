@@ -1924,3 +1924,19 @@ fn an_operation_on_half_the_lanes_reads_that_half_of_a_register() {
         assert_eq!(super::read_for(&value, 32, u64::MAX), Some(read), "{op:?}");
     }
 }
+
+#[test]
+fn an_operation_none_of_whose_bits_are_read_reads_nothing() {
+    let sum = Expr::apply(
+        Operation::FloatAdd(Precision::Single),
+        vec![Expr::reg(32, 64), Expr::reg(33, 64)],
+    );
+    let above = Expr::Bin {
+        op: BinOp::Shl,
+        lhs: Box::new(sum),
+        rhs: Box::new(Expr::number(32)),
+        width: 64,
+    };
+    assert_eq!(super::read_for(&above, 32, 0xffff_ffff), Some(0));
+    assert_eq!(super::read_for(&above, 32, u64::MAX), Some(0xffff_ffff));
+}

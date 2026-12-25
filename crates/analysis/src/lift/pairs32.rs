@@ -205,16 +205,34 @@ pub(crate) fn scalar_layout(ty: &CType, word: u8) -> Option<TypeLayout> {
 /// A declaration with `params` that returns a structure of `count` members
 /// of `precision`, which the structure's definition declares.
 fn homogeneous_types(params: Vec<CType>, precision: Precision, count: u8, abi: Abi) -> Declared {
-    use vlk_types::types::abi::LayoutField;
     let element = vfp::float(precision);
-    let bytes = u64::from(precision.bits() / 8);
-    let CType::Named(element_name) = &element else {
-        unreachable!("a float type is named");
+    let layout = scalar_layout(&element, 4).expect("a float");
+    let (ret, unit) = homogeneous_structure(&element, &layout, count, abi.convention);
+    let params = params.into_iter().map(|ty| {
+        let layout = scalar_layout(&ty, 4).ok_or(AbiIssue::UnsupportedType);
+        (ty, layout)
+    });
+    Declared {
+        types: Arc::new(undescribed(params.collect(), Some(ret), abi)),
+        unit: Arc::new(unit),
+    }
+}
+
+/// A structure of `count` members of the type `element`, and its definition.
+pub(crate) fn homogeneous_structure(
+    element: &CType,
+    member_layout: &TypeLayout,
+    count: u8,
+    convention: Convention,
+) -> ((CType, TypeLayout), UnitTypes) {
+    use vlk_types::types::abi::LayoutField;
+    let bytes = member_layout.size;
+    let CType::Named(element_name) = element else {
+        unreachable!("a float or vector type is named");
     };
-    let structure = format!("vlk_{element_name}s{count}");
+    let structure = format!("vlk_{}s{count}", element_name.trim_start_matches("vlk_"));
     let fields: Vec<String> = (0..count).map(|member| format!("f{member}")).collect();
     let size = bytes * u64::from(count);
-    let member_layout = scalar_layout(&element, 4).expect("a float");
     let ret_layout = TypeLayout {
         size,
         alignment: Some(bytes),
@@ -252,23 +270,12 @@ fn homogeneous_types(params: Vec<CType>, precision: Precision, count: u8, abi: A
             contains: Vec::new(),
             size,
             alignment: Some(bytes),
-            compatible_with: vec![abi.convention],
+            compatible_with: vec![convention],
         }],
         ..UnitTypes::default()
     };
-    let params = params.into_iter().map(|ty| {
-        let layout = scalar_layout(&ty, 4).ok_or(AbiIssue::UnsupportedType);
-        (ty, layout)
-    });
-    let types = undescribed(
-        params.collect(),
-        Some((CType::Named(format!("struct {structure}")), ret_layout)),
-        abi,
-    );
-    Declared {
-        types: Arc::new(types),
-        unit: Arc::new(unit),
-    }
+    let ty = CType::Named(format!("struct {structure}"));
+    ((ty, ret_layout), unit)
 }
 
 /// The name of the function at `address`, or of the symbol whose import

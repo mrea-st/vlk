@@ -143,30 +143,35 @@ fn full(args: &[Expr], registers: &[u16]) -> bool {
 }
 
 /// What is known of the arguments of `call`, where it may pass more on the
-/// stack: one of an import nothing declares or of a variadic function of the
-/// program, once the registers for a kind of argument are full, or where the code
-/// `stores_extended` values, which no register takes.
+/// stack: one of an import nothing declares, of a variadic function of the program or
+/// through a pointer, once the registers for a kind of argument are full, or where the
+/// code `stores_extended` values, which no register takes.
 fn shown(program: &Program, stmt: &Stmt, stores_extended: bool) -> Option<Shown> {
     let image = program.image();
-    let callee = crate::lift::called(image, stmt)?;
+    let callee = crate::lift::called(image, stmt);
     let StmtKind::Call(Call {
         convention,
         args: Some(args),
+        through,
+        floats_named,
         ..
     }) = &stmt.kind
     else {
         return None;
     };
-    let further = variadic::of_program(program, callee);
+    let further = callee.is_some_and(|callee| variadic::of_program(program, callee));
+    let pointer = callee.is_none() && through.is_some() && *floats_named;
     let (registers, floats) = (convention.arguments(), convention.float_arguments());
-    let undeclared = !further && import_arguments::undeclared(image, callee);
+    let import = callee.filter(|callee| !further && import_arguments::undeclared(image, *callee));
+    let undeclared = import.is_some();
     let paired = import_arguments::paired_of(program, stmt).unwrap_or_default();
     let taken: Vec<u16> = (registers.iter().enumerate())
         .filter(|(at, _)| !paired.skips(*at))
         .map(|(_, register)| *register)
         .collect();
     let integers = full(args, &taken)
-        || undeclared && import_arguments::floats_fill_places(program, stmt, callee);
+        || import_arguments::floats_fill_places(program, stmt, import)
+        || pointer && convention.counts_floats_with_integers() && args.len() >= registers.len();
     let doubles = convention.counts_floats_apart() && full(args, floats);
     let stacked = convention
         .variadic()
@@ -174,7 +179,7 @@ fn shown(program: &Program, stmt: &Stmt, stores_extended: bool) -> Option<Shown>
     let more = if further {
         integers || doubles || stacked
     } else {
-        (integers || doubles || stores_extended) && !registers.is_empty() && undeclared
+        (integers || doubles || stores_extended) && !registers.is_empty() && (undeclared || pointer)
     };
     if !more {
         return None;

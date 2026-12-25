@@ -815,13 +815,8 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
         keep_registers_read_after_calls(&mut blocks);
     }
     let shown_places = lift::pairs32::stated(program, function.addr).is_none();
-    let declaration = lift::pairs32::declared(program, function.addr).or_else(|| {
-        let types = super::wide_values::function_types(program, function.addr)?;
-        Some(lift::pairs32::Declared {
-            types: types.into(),
-            unit: std::sync::Arc::default(),
-        })
-    });
+    let declaration = lift::pairs32::declared(program, function.addr)
+        .or_else(|| super::wide_values::declaration(program, function.addr));
     let types = declaration.as_ref().map(|declaration| &declaration.types);
     let float_abi = lift::soft_float::declared_float_abi(
         image,
@@ -876,6 +871,9 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
         second_word = tell_second_word(program, function.addr, &mut blocks);
     }
     super::wide_calls::hand_on(program, &mut blocks);
+    super::wide_calls::hand_on_upper(program, function.addr, &mut blocks);
+    let floats = super::import_arguments::pass_floats(program, function.addr, &mut blocks);
+    super::wide_values::halves::pass(program, function.addr, &mut blocks, 1);
     jump_table::drop_data(&mut blocks, &tables, &landing_pads);
     if matches!(image.isa, Isa::I386 | Isa::X86_64) {
         crate::passes::x87::drop_unread(&mut blocks);
@@ -916,10 +914,13 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
     }
     let (stack_params, structures) = stack_parameters(&signature, function, program);
     let mut ir = FunctionIr {
+        double_arguments: super::import_arguments::listed_doubles(&blocks, &floats),
         stack_removed: lift::callee_cleanup(program, function.addr),
         params: signature.params,
         declared_signature,
         shown_places,
+        open_vector: super::wide_values::of(program, function.addr)
+            .and_then(|values| values.open.clone()),
         second_word,
         stack_params,
         stack_spills: vlk_loader::loader::go::stack_spills(image, function.addr),

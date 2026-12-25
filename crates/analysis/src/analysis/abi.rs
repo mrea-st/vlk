@@ -260,21 +260,25 @@ pub(crate) fn composite_call(
         crate::lift::pairs32::function_types(program, target)
             .filter(|types| has_aggregate(types) || has_wide_scalar(types))
             .filter(|types| !in_narrow_registers(program, target, types))
-            .and_then(|types| called_by_types(image, &types))
+            .and_then(|types| {
+                called_by_types(&types, || {
+                    vlk_loader::loader::dwarf::unit_types(image, &types)
+                })
+            })
             .map(std::sync::Arc::new)
     })
 }
 
 /// The declaration a call is printed with, with an entry for each word the call passes on
-/// the stack.
+/// the stack. `unit` has the definitions of the structures it names.
 fn called_by_types(
-    image: &vlk_loader::loader::Image,
     types: &FunctionTypes,
+    unit: impl FnOnce() -> std::sync::Arc<vlk_loader::loader::dwarf::UnitTypes>,
 ) -> Option<DeclaredSignature> {
     let mut signature = callee_declaration(types);
     let abi = signature.abi.as_mut().ok()?;
     let result = abi.result.as_ref();
-    let unit = std::cell::LazyCell::new(|| vlk_loader::loader::dwarf::unit_types(image, types));
+    let unit = std::cell::LazyCell::new(unit);
     let printable = |ty: &CType, value: &ValueAbi| {
         !value.aggregate
             || unit.definitions.iter().any(|definition| {
@@ -350,8 +354,8 @@ pub(crate) fn callee_composite(
         return Some(declared_with(&types, abi)).filter(|signature| signature.abi.is_ok());
     }
     let signature = composite_call(program, target).or_else(|| {
-        let types = super::wide_values::function_types(program, target)?;
-        called_by_types(image, &types).map(std::sync::Arc::new)
+        let declared = super::wide_values::declaration(program, target)?;
+        called_by_types(&declared.types, || declared.unit.clone()).map(std::sync::Arc::new)
     })?;
     let passed = passed_words(signature.abi.as_ref().ok()?);
     (args?.len() == passed).then(|| (*signature).clone())

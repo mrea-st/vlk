@@ -9,6 +9,7 @@ use crate::loader::discover::read_word;
 use crate::loader::dwarf::FunctionTypes;
 use crate::loader::qualifiers::assignable;
 use vlk_types::types::DebugLocal;
+use vlk_types::types::abi::TypeLayout;
 use vlk_types::types::calls::{FunctionSource, TypeSource};
 use vlk_types::types::{AbiIssue, CType};
 
@@ -416,17 +417,12 @@ fn finish(data: &mut CodeViewData, function: PendingProcedure, budget: &mut usiz
                 variadic,
                 param_layouts: args
                     .iter()
-                    .map(|ty| {
-                        types
-                            .layout_with_budget(*ty, 16, budget)
-                            .ok_or(AbiIssue::UnknownLayout)
-                    })
+                    .map(|ty| layout_of_value(types, *ty, budget).ok_or(AbiIssue::UnknownLayout))
                     .collect(),
                 ret_layout: if ret == 3 {
                     Ok(None)
                 } else {
-                    types
-                        .layout_with_budget(ret, 16, budget)
+                    layout_of_value(types, ret, budget)
                         .map(Some)
                         .ok_or(AbiIssue::UnknownLayout)
                 },
@@ -464,14 +460,17 @@ fn finish(data: &mut CodeViewData, function: PendingProcedure, budget: &mut usiz
     });
 }
 
-/// The type of what a function takes or returns, which its qualifiers say
-/// nothing of.
 fn of_value(types: &Types, index: u32) -> Option<CType> {
-    types.spelling(index, 16).map(|ty| ty.unqualified())
+    types.value(index, 16)
+}
+
+fn layout_of_value(types: &Types, index: u32, budget: &mut usize) -> Option<TypeLayout> {
+    let vector = types.vector(index, 16).map(|(_, layout)| layout);
+    vector.or_else(|| types.layout_with_budget(index, 16, budget))
 }
 
 fn aggregate_size(types: &Types, index: u32) -> Option<u64> {
-    match types.spelling(index, 16) {
+    match of_value(types, index) {
         Some(CType::Named(text)) if is_aggregate(&text) => {
             types.layout(index, 16).map(|layout| layout.size)
         }

@@ -1104,6 +1104,19 @@ fn leading_comments(
             vlk_base::text::in_comment(&reference.describe())
         ));
     }
+    if let Some(arguments) = &ir.open_vector
+        && (ir.ret_type.precision().is_some() || ir.ret_type == CType::Void)
+    {
+        let name = |register: &u16| vlk_ir::ir::reg_name(ir.isa, *register, 64);
+        let taken = arguments.iter().map(name).collect::<Vec<_>>().join(", ");
+        let taken = match taken.as_str() {
+            "" => String::new(),
+            taken => format!(" and take those of {taken}"),
+        };
+        out.push_str(&format!(
+            "/* vector: may return all 16 bytes of xmm0{taken}, not the low 8 alone */\n"
+        ));
+    }
     if let Some(register) = ir.second_word {
         let name = vlk_ir::ir::reg_name(ir.isa, register, 32);
         out.push_str(&format!(

@@ -1,6 +1,7 @@
 //! What differs between the processors whose code `CodeView` describes.
 
 use object::Architecture;
+use vlk_base::target::Isa;
 use vlk_types::types::Convention;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -38,6 +39,14 @@ impl Machine {
             Self::X86 => 0x14c,
             Self::X64 => 0x8664,
             Self::Arm64 => 0xaa64,
+        }
+    }
+
+    pub fn isa(self) -> Isa {
+        match self {
+            Self::X86 => Isa::I386,
+            Self::X64 => Isa::X86_64,
+            Self::Arm64 => Isa::AArch64,
         }
     }
 

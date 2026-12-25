@@ -291,6 +291,15 @@ impl Argument<'_> {
     }
 
     fn printed(&self, value: &Expr, ctx: &Ctx<'_>) -> Printed {
+        // A vector in one register.
+        if let Expr::Apply {
+            op: vlk_ir::ir::Operation::Results,
+            args,
+        } = value
+        {
+            let ty = CType::vector(args.len() as u64 * 8);
+            return Printed::opaque(super::composites::gathered(&ty, args, ctx), 13);
+        }
         let plain = || match self.number {
             Some(precision) => float(value, precision, ctx),
             None => argument(value, ctx),

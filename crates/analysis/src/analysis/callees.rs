@@ -151,7 +151,9 @@ fn define_composites(ir: &mut FunctionIr, program: &Program) {
         {
             continue;
         }
-        let Some(declared) = pairs32::declared(program, *target) else {
+        let Some(declared) = pairs32::declared(program, *target)
+            .or_else(|| super::wide_values::declaration(program, *target))
+        else {
             continue;
         };
         for definition in &declared.unit.definitions {

@@ -69,6 +69,13 @@ pub struct Facts {
     /// number of calls in a row that may pass one on.
     #[serde(skip)]
     pub wide_values: Memo<(u64, u8), Option<Arc<super::WideValues>>>,
+    /// How each function uses the xmm register its calls return a value in.
+    #[serde(skip)]
+    pub upper_uses: Memo<u64, Arc<[super::UpperUse]>>,
+    /// What the calls through pointers in each function pass in registers, by the address of
+    /// each call.
+    #[serde(skip)]
+    pub pointer_calls: Memo<u64, Arc<FxHashMap<u64, PointerCall>>>,
     /// Whether the known declaration of a runtime function holds for the
     /// function of its name at each address.
     #[serde(skip)]
@@ -275,6 +282,14 @@ impl Paired {
                 word - before.saved()
             })
     }
+}
+
+/// What the code before a call through a pointer shows of its arguments.
+#[derive(Clone, Debug)]
+pub struct PointerCall {
+    /// The registers it passes them in, where one takes a float.
+    pub registers: Option<Vec<u16>>,
+    pub undecided: bool,
 }
 
 /// A call that may pass more than it is known to.

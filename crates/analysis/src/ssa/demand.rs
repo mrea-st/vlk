@@ -74,7 +74,10 @@ pub(crate) fn operand_demand(expr: &Expr, needed: u64) -> Needs {
         Expr::SignExtend { width, .. } => ([mask(u32::from(*width) * 8); 2], 0),
         Expr::Select { width, .. } => ([mask(u32::from(*width)); 2], needed),
         Expr::Apply { op, .. } => {
-            let bits = vlk_ir::ir::semantics::argument_mask(*op);
+            let bits = match needed {
+                0 => 0,
+                _ => vlk_ir::ir::semantics::argument_mask(*op),
+            };
             ([bits; 2], bits)
         }
         Expr::Load { .. } | Expr::Reg { .. } | Expr::Const(..) => ([ALL; 2], 0),

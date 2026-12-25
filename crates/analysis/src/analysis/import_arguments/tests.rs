@@ -179,6 +179,20 @@ fn a_write_an_instruction_makes_beside_another_shows_no_argument() {
 }
 
 #[test]
+fn an_instruction_that_loads_a_pair_sets_two_arguments() {
+    // ldp x0, x1, [x2]
+    let loaded = |index| Stmt {
+        at: Some(0x4000),
+        kind: StmtKind::Assign {
+            dest: RegRef { index, width: 64 },
+            value: load(2),
+        },
+    };
+    let shown = integers(vec![vec![loaded(0), loaded(1), call(IMPORT), ret()]]);
+    assert_eq!(shown[..2], [Register::Set; 2]);
+}
+
+#[test]
 fn calls_with_different_counts_show_the_least() {
     // g(1, 2), and g(1) after a call that leaves x1 changed.
     let two = vec![vec![

@@ -875,38 +875,46 @@ pub(super) fn read_by_callers(program: &Program, addr: u64, register: u16) -> bo
         let Some(blocks) = body(program, caller) else {
             return false;
         };
-        let mut pending = Vec::new();
+        let mut calls = Vec::new();
         for (index, block) in blocks.iter().enumerate() {
             for (position, stmt) in block.stmts.iter().enumerate() {
                 if matches!(&stmt.kind, StmtKind::Call(Call { target: Some(target), .. }) if *target == addr)
                 {
-                    pending.push((index, position + 1));
+                    calls.push((index, position));
                 }
             }
         }
-        if pending.is_empty() {
-            return false;
-        }
-        let successors = vlk_ir::ir::cfg::Cfg::normal(&blocks).successors;
-        let mut seen = FxHashSet::default();
-        while let Some((index, position)) = pending.pop() {
-            let fate = blocks[index].stmts[position..].iter().find_map(|stmt| {
-                if matches!(&stmt.kind, StmtKind::Call(_) | StmtKind::Unsupported { .. }) {
-                    return Some(Fate::Unused);
-                }
-                event(stmt, register, &mut |_| Fate::Unused)
-            });
-            match fate {
-                Some(Fate::Read) => return true,
-                Some(_) => {}
-                None => {
-                    let unseen = successors[index].iter().filter(|next| seen.insert(**next));
-                    pending.extend(unseen.map(|next| (*next, 0)));
-                }
-            }
-        }
-        false
+        read_after(&blocks, calls, register)
     })
+}
+
+/// Whether the code computes with what one of `calls`, each at a statement of a block, leaves
+/// in `register`.
+pub(super) fn read_after(blocks: &[Block], calls: Vec<(usize, usize)>, register: u16) -> bool {
+    if calls.is_empty() {
+        return false;
+    }
+    let after = calls.into_iter();
+    let mut pending: Vec<_> = after.map(|(index, call)| (index, call + 1)).collect();
+    let successors = vlk_ir::ir::cfg::Cfg::normal(blocks).successors;
+    let mut seen = FxHashSet::default();
+    while let Some((index, position)) = pending.pop() {
+        let fate = blocks[index].stmts[position..].iter().find_map(|stmt| {
+            if matches!(&stmt.kind, StmtKind::Call(_) | StmtKind::Unsupported { .. }) {
+                return Some(Fate::Unused);
+            }
+            event(stmt, register, &mut |_| Fate::Unused)
+        });
+        match fate {
+            Some(Fate::Read) => return true,
+            Some(_) => {}
+            None => {
+                let unseen = successors[index].iter().filter(|next| seen.insert(**next));
+                pending.extend(unseen.map(|next| (*next, 0)));
+            }
+        }
+    }
+    false
 }
 
 /// What the name of the function at `target` tells of it.

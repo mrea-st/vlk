@@ -162,3 +162,47 @@ fn a_float_a_call_through_a_pointer_returns_alone_is_its_result() {
         }
     }
 }
+
+/// The registers a structure is returned in are taken from what a call through a pointer
+/// leaves in them, also where the pointer is declared to return the structure by name.
+#[test]
+fn a_structure_a_declared_pointer_returns_is_taken_whole() {
+    let source = "\
+        struct pair { long x, y; };\n\
+        struct point { double x, y; };\n\
+        struct singles { float x, y; };\n\
+        struct one { long x; };\n\
+        void pair(long *p, struct pair (*f)(long *)) { struct pair r = f(p); *p = r.x - r.y; }\n\
+        void point(double *p, struct point (*f)(double *)) { struct point r = f(p); *p = r.x - r.y; }\n\
+        void singles(float *p, struct singles (*f)(float *)) {\n\
+            struct singles r = f(p); *p = r.x - r.y; }\n\
+        void one(long *p, struct one (*f)(long *)) { *p = f(p).x - 1; }\n";
+    let checks = "\
+        ({ long v[2] = { 9, 4 }; pair(v, (void *)longs); v[0] == 5; })\n\
+        && ({ double v[2] = { 9, 4 }; point(v, (void *)doubles); v[0] == 5; })\n\
+        && ({ float v[2] = { 9, 4 }; singles(v, (void *)floats); v[0] == 5; })\n\
+        && ({ long v[2] = { 9, 4 }; one(v, (void *)first); v[0] == 8; })";
+    let callees = "\
+        struct longs { long x, y; } longs(long *p) { return *(struct longs *)p; }\n\
+        struct doubles { double x, y; } doubles(double *p) { return *(struct doubles *)p; }\n\
+        struct floats { float x, y; } floats(float *p) { return *(struct floats *)p; }\n\
+        long first(long *p) { return *p; }\n";
+    for target in ["x86_64-linux-gnu", "aarch64-linux-gnu", "riscv64-linux-gnu"] {
+        let target_flag = format!("--target={target}");
+        let flags = [target_flag.as_str(), "-O2", "-g"];
+        let Some(mut binary) = common::compiler::object("declared-structure", &flags, source)
+        else {
+            continue;
+        };
+        let mut code = String::new();
+        for name in ["pair", "point", "singles", "one"] {
+            code.push_str(&decompiled(&mut binary, name));
+        }
+        assert!(!code.contains("also returned by"), "{target}\n{code}");
+        // A value in one register of the machine is not in one of another.
+        if target.starts_with(std::env::consts::ARCH) {
+            let program = format!("{code}{callees}int main(void) {{ return !({checks}); }}\n");
+            common::compiler::run_c("declared-structure", &program);
+        }
+    }
+}

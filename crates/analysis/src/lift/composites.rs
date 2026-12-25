@@ -7,9 +7,9 @@
 
 use vlk_ir::ir::{BinOp, Call, CallOutput, Expr, RegRef, Stmt, StmtKind};
 use vlk_loader::loader::Image;
-use vlk_program::program::{Program, Summary};
+use vlk_program::program::{Program, Summary, WideValues};
 use vlk_types::types::{
-    AbiLocation, AbiPiece, CType, CallKind, Convention, Passing, RegisterClass, ValueAbi,
+    AbiLocation, AbiPiece, CallKind, Convention, Passing, RegisterClass, ValueAbi,
 };
 
 use crate::analysis::wide_values;
@@ -32,9 +32,13 @@ pub(super) fn call(program: &Program, stmt: &mut Stmt, summaries: super::Summari
     };
     let Some(signature) = crate::analysis::abi::composite_call(program, *target) else {
         if let Some(args) = args
-            && let Some((register, ty)) = widen(program, &summaries(*target), *target, args)
+            && let Some(values) = widen(program, &summaries(*target), *target, args)
+            && !values.results.is_empty()
         {
-            call.set_outputs(wide_values::outputs(program.image().isa, register, &ty));
+            let results = values.results.iter();
+            let outputs =
+                results.flat_map(|(low, ty)| wide_values::outputs(program.image().isa, *low, ty));
+            call.set_outputs(outputs.collect());
         }
         return;
     };
@@ -93,14 +97,13 @@ pub(super) fn call(program: &Program, stmt: &mut Stmt, summaries: super::Summari
     call.set_outputs(outputs);
 }
 
-/// Gives each argument that fills a vector register all its slots. The register the call
-/// returns such a value in, and its type.
+/// Gives each argument that fills a vector register all its slots.
 fn widen(
     program: &Program,
     summary: &Summary,
     target: u64,
     args: &mut Vec<Expr>,
-) -> Option<(u16, CType)> {
+) -> Option<std::sync::Arc<WideValues>> {
     let given = &summary.arguments.as_ref()?.values;
     let values = wide_values::of(program, target)?;
     let params = wide_values::parameters(program.image(), summary, &values)?;
@@ -116,12 +119,13 @@ fn widen(
             let at = given.iter().position(|value| {
                 matches!(&value.passing, Passing::Direct(pieces)
                     if pieces[0].location == AbiLocation::Register(*register))
-            })?;
-            passed.push(args[at].clone());
+            });
+            // The summary leaves out a float the callee does not read.
+            passed.push(at.map_or_else(|| Expr::reg(*register, 64), |at| args[at].clone()));
         }
     }
     *args = passed;
-    values.results.first().cloned()
+    Some(values)
 }
 
 fn word(

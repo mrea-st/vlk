@@ -2,7 +2,8 @@
 //! after the call.
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use vlk_ir::ir::{Call, Expr, FunctionIr, ResultRegister, Stmt, StmtKind};
+use vlk_base::target::Isa;
+use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, ResultRegister, Stmt, StmtKind};
 use vlk_types::types::{CType, Precision};
 
 use super::import_arguments::float_read;
@@ -42,15 +43,16 @@ pub fn read(ir: &FunctionIr) -> Results {
             .skip(1)
             .take_while(|register| call.convention.several_results() && taken(register).is_some())
             .count();
-        let vectors = if ir.isa == vlk_base::target::Isa::X86_64 {
-            vectors(call, &read)
-        } else {
-            Vec::new()
+        let vectors = match ir.isa {
+            Isa::X86_64 => vectors(call, &read),
+            Isa::AArch64 => vector_members(call, &read),
+            _ => Vec::new(),
         };
         if !vectors.is_empty()
             && let Some(key) = key(stmt)
         {
-            let first = usize::from(taken(&registers[0]).is_some());
+            // An integer and vectors come back together on x86-64 alone.
+            let first = usize::from(ir.isa == Isa::X86_64 && taken(&registers[0]).is_some());
             let integers = if further > 0 { further + 1 } else { first };
             let mut results = ResultRegister::integers(&registers[..integers]);
             results.extend(vectors);
@@ -112,7 +114,7 @@ pub fn read(ir: &FunctionIr) -> Results {
 }
 
 /// The results `call` returns in x86-64 vector registers, each as wide as `read` tells, where
-/// one of them is more than 16 bytes.
+/// one of them is a vector.
 fn vectors(call: &Call, read: &FxHashSet<u16>) -> Vec<ResultRegister> {
     use vlk_arch::arch::x86::{vector_part, vector_slot};
     let mut parts = std::collections::BTreeMap::<u16, u16>::new();
@@ -124,7 +126,7 @@ fn vectors(call: &Call, read: &FxHashSet<u16>) -> Vec<ResultRegister> {
             *last = part.max(*last);
         }
     }
-    if parts.values().all(|last| *last < 2) {
+    if parts.values().all(|last| *last == 0) {
         return Vec::new();
     }
     let result = |(number, last): (u16, u16)| {
@@ -138,13 +140,44 @@ fn vectors(call: &Call, read: &FxHashSet<u16>) -> Vec<ResultRegister> {
     parts.into_iter().filter_map(result).collect()
 }
 
+/// The `AArch64` vectors `call` returns, up to the last of which `read` has the upper half: a
+/// structure of several has members of one type.
+fn vector_members(call: &Call, read: &FxHashSet<u16>) -> Vec<ResultRegister> {
+    let registers = call.convention.float_results();
+    let whole = |low: &u16| {
+        let mut outputs = call.outputs.iter();
+        outputs.any(|output| output.register == low + 1 && read.contains(&output.dest.index))
+    };
+    let count = registers.iter().rposition(whole).map_or(0, |last| last + 1);
+    let vector = |register: &u16| ResultRegister {
+        register: *register,
+        ty: CType::vector(16),
+    };
+    registers[..count].iter().map(vector).collect()
+}
+
 /// The precision of the float that `ir` reads in the register `index`, where all its uses
 /// agree on one.
 fn read_as(ir: &FunctionIr, index: u16) -> Option<Precision> {
     let stmts = ir.blocks.iter().flat_map(|block| &block.stmts);
-    let mut read = stmts.filter_map(|stmt| float_read(stmt, index));
+    let mut read = stmts.filter_map(|stmt| {
+        let mut operands = stmt.operands().into_iter();
+        if operands.any(|value| shifted(value, index)) {
+            return Some(Precision::Double);
+        }
+        float_read(stmt, index)
+    });
     let first = read.next()?;
     read.all(|precision| precision == first).then_some(first)
+}
+
+/// Whether `value` takes the second of two singles from the register `index`.
+fn shifted(value: &Expr, index: u16) -> bool {
+    let second = matches!(value, Expr::Bin { op: BinOp::Shr, lhs, rhs, .. }
+        if matches!(lhs.as_ref(), Expr::Reg { index: register, .. } if *register == index)
+            && matches!(rhs.as_ref(), Expr::Const(32.., _)));
+    let mut parts = vlk_ir::ir::visit::children(value).into_iter();
+    second || parts.any(|part| shifted(part, index))
 }
 
 /// A later call's arguments count as read only where Go lists the callee's arguments:
@@ -218,7 +251,6 @@ fn read_after(ir: &FunctionIr) -> Vec<(&Stmt, FxHashSet<u16>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vlk_base::target::Isa;
     use vlk_types::types::{CallKind, Convention};
 
     #[test]
@@ -251,6 +283,34 @@ mod tests {
             Some(ResultRegister::integers(&[0, 3]).as_slice())
         );
         assert_eq!(of(&results, &first), None);
+    }
+
+    #[test]
+    fn two_singles_in_one_register_are_returned_whole() {
+        let xmm0 = Convention::SysV.float_results()[0];
+        let call = Stmt {
+            at: None,
+            kind: StmtKind::Call(Call {
+                through: Some(Expr::reg(8, 64)),
+                outputs: vlk_ir::ir::fallback_call_outputs(Convention::SysV, Isa::X86_64, None),
+                ..Call::new(CallKind::Invoke, Convention::SysV)
+            }),
+        };
+        let store = |value| Stmt::store(Expr::number(0x5000), value, 4);
+        let second = Expr::bin(BinOp::Shr, Expr::reg(xmm0, 64), Expr::number(32));
+        for (stores, ty) in [
+            (vec![store(Expr::reg(xmm0, 64))], "float"),
+            (vec![store(Expr::reg(xmm0, 64)), store(second)], "double"),
+        ] {
+            let stmts = std::iter::once(call.clone())
+                .chain(stores)
+                .chain([Stmt::ret(Expr::number(0))]);
+            let ir = FunctionIr::single_block(Isa::X86_64, stmts.collect());
+            let found = read(&ir);
+            let results = of(&found, &call).unwrap_or_default();
+            let types: Vec<_> = results.iter().map(|result| result.ty.to_string()).collect();
+            assert_eq!(types, [ty]);
+        }
     }
 
     #[test]

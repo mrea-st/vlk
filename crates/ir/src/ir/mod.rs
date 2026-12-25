@@ -2005,6 +2005,9 @@ pub struct FunctionIr {
     /// Whether that declaration is only of the places of the values, as the code shows
     /// them: an integer has the type its register has in `params`.
     pub shown_places: bool,
+    /// Where the function may return the whole of its xmm result register and not only the
+    /// float in it: the argument registers it would take whole.
+    pub open_vector: Option<Vec<u16>>,
     /// The second result register, where the function leaves a word in it beside its result
     /// and no caller tells whether that is the high word of one of two.
     pub second_word: Option<u16>,
@@ -2132,6 +2135,7 @@ impl FunctionIr {
             params: Vec::new(),
             declared_signature: None,
             shown_places: false,
+            open_vector: None,
             second_word: None,
             stack_params: Vec::new(),
             stack_spills: None,

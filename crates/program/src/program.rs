@@ -9,12 +9,12 @@ use vlk_loader::loader::Image;
 
 pub use arguments::{Arguments, Further, Source};
 pub use facts::{
-    Facts, I386, I386Inputs, I386Scan, ImportArguments, Kinds, Outlined, Paired, ResultUse,
-    ResultsShown, Undecided, VirtualTables,
+    Facts, I386, I386Inputs, I386Scan, ImportArguments, Kinds, Outlined, Paired, PointerCall,
+    ResultUse, ResultsShown, Undecided, VirtualTables,
 };
 pub use lifts::{Body, Lifts};
 pub use memo::Memo;
-pub use summary::{ParameterKinds, Returned, Summary, WideValues};
+pub use summary::{ParameterKinds, Returned, Summary, UpperUse, WideValues};
 
 /// An image and what is derived from it. The derived facts hold for the image as it is,
 /// so changing it drops them all.

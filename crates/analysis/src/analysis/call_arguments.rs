@@ -635,7 +635,7 @@ pub(super) fn set_up_arguments(
                         .rposition(|register| parameters.contains(register)),
                     None => last,
                 };
-                *undecided = called.is_none() && set != Some(&false);
+                *undecided |= called.is_none() && set != Some(&false);
                 *args = last
                     .map(|last| {
                         registers[..=last]

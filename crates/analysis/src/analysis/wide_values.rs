@@ -1,10 +1,12 @@
 //! The vectors that a function nothing declares takes and returns, as its code shows: those of
-//! 16 bytes on `AArch64` and 64-bit `PowerPC`, and wider ones on x86-64. On `AArch64` an
+//! 16 bytes on `AArch64` and 64-bit `PowerPC`, and those of any size on x86-64. On `AArch64` an
 //! instruction on a scalar clears the upper half of the register it writes and reads no upper
 //! half; on `PowerPC` scalars are passed in other registers. What a vectorized loop leaves in
 //! such a register serves something other than the return, and a result does not. On x86-64
 //! compilers clear what is past 16 bytes of every register before a return, for the code that
 //! follows may be slow otherwise, unless it holds the result.
+
+pub(crate) mod halves;
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -15,7 +17,6 @@ use vlk_base::target::Isa;
 use vlk_ir::ir::visit::{for_each_expr_read, reads_memory};
 use vlk_ir::ir::{BinOp, Call, CallOutput, Expr, Operation, Stmt, StmtKind};
 use vlk_loader::loader::Image;
-use vlk_loader::loader::dwarf::FunctionTypes;
 use vlk_program::program::{Program, Returned, Summary, WideValues};
 use vlk_types::types::abi::TypeLayout;
 use vlk_types::types::{
@@ -45,7 +46,9 @@ fn found(program: &Program, address: u64, passes: u8) -> Option<Arc<WideValues>>
     }
     program.facts().wide_values.get_or((address, passes), || {
         read(program, address, passes)
-            .filter(|values| !values.results.is_empty() || !values.params.is_empty())
+            .filter(|values| {
+                !values.results.is_empty() || !values.params.is_empty() || values.open.is_some()
+            })
             .map(Arc::new)
     })
 }
@@ -163,6 +166,22 @@ pub(crate) fn parameters(
             params.push((low, wide(low).cloned().unwrap_or_else(|| CType::vector(16))));
         }
     }
+    let lows = low_halves(abi.convention);
+    if image.isa == Isa::X86_64
+        && let Some(last) = lows.iter().rposition(|low| wide(*low).is_some())
+    {
+        // The summary lists none of which only the upper half is read.
+        for low in &lows[..=last] {
+            if !params.iter().any(|(register, _)| register == low) {
+                let ty = wide(*low).cloned();
+                params.push((
+                    *low,
+                    ty.unwrap_or_else(|| CType::Named("double".to_owned())),
+                ));
+            }
+        }
+        params.sort_by_key(|(register, _)| lows.iter().position(|low| low == register));
+    }
     let params = params.into_iter().map(|(register, ty)| {
         let layout = pairs32::value_layout(&ty, image.isa)?;
         Some((register, ty, layout))
@@ -183,11 +202,13 @@ pub(crate) fn parameters(
 }
 
 /// The declaration of the function at `address` where it takes or returns such a value.
-pub(crate) fn function_types(program: &Program, address: u64) -> Option<FunctionTypes> {
-    let values = of(program, address)?;
+pub(crate) fn declaration(program: &Program, address: u64) -> Option<pairs32::Declared> {
+    let values = of(program, address)
+        .filter(|values| !values.results.is_empty() || !values.params.is_empty())?;
     let image = program.image();
     let summary = super::summary(program, address);
     let params = parameters(image, &summary, &values)?;
+    let mut unit = vlk_loader::loader::dwarf::UnitTypes::default();
     let ret = match (
         values.results.first(),
         summary.float_return,
@@ -199,7 +220,15 @@ pub(crate) fn function_types(program: &Program, address: u64) -> Option<Function
         (None, _, Returned::Nothing | Returned::Never) => None,
         _ => Some(CType::I64),
     };
+    let abi = image.platform_abi().ok()?;
     let ret = match ret {
+        Some(ty) if values.results.len() > 1 => {
+            let layout = pairs32::value_layout(&ty, image.isa)?;
+            let count = values.results.len() as u8;
+            let ret;
+            (ret, unit) = pairs32::homogeneous_structure(&ty, &layout, count, abi.convention);
+            Some(ret)
+        }
         Some(ty) => {
             let layout = pairs32::value_layout(&ty, image.isa)?;
             Some((ty, layout))
@@ -207,11 +236,10 @@ pub(crate) fn function_types(program: &Program, address: u64) -> Option<Function
         None => None,
     };
     let params = params.into_iter().map(|(_, ty, layout)| (ty, Ok(layout)));
-    Some(pairs32::undescribed(
-        params.collect(),
-        ret,
-        image.platform_abi().ok()?,
-    ))
+    Some(pairs32::Declared {
+        types: Arc::new(pairs32::undescribed(params.collect(), ret, abi)),
+        unit: Arc::new(unit),
+    })
 }
 
 /// The slots of a vector of type `ty` in the register whose low half is `low`, as a call
@@ -227,6 +255,11 @@ fn read(program: &Program, address: u64, passes: u8) -> Option<WideValues> {
     let blocks = super::results::body(program, address)?;
     let convention = crate::lift::convention_of(program, address);
     let mut ir = super::summary::whole(image, address, &blocks);
+    super::import_arguments::pass_floats(program, address, &mut ir.blocks);
+    super::import_arguments::pass_shown(program, &mut ir.blocks);
+    halves::pass(program, address, &mut ir.blocks, passes);
+    // The registers of Go have only what its assembly puts there.
+    let halves = isa == Isa::X86_64 && !image.go_code(address);
     let mut calls = FxHashMap::default();
     for (block, body) in ir.blocks.iter_mut().enumerate() {
         let mut position = 0;
@@ -275,11 +308,48 @@ fn read(program: &Program, address: u64, passes: u8) -> Option<WideValues> {
             && stmts().any(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, *slot))
             && read(*slot)
     };
+    // How callers use a value that one passes on is not asked again.
+    let used_by_callers = || {
+        let asked = passes > 0;
+        asked.then(|| halves::used_by_callers(program, address))?
+    };
+    // An upper half may cross the bounds of the function only as one that it reads before it
+    // sets it, or that it leaves in the result register.
+    let crosses = || {
+        let crossings = halves::Crossings::of(&ir.blocks, &lows);
+        let halves::Crossing { constant, made, .. } = crossings.returned;
+        crossings.takes()
+            || (constant || made)
+                && match used_by_callers() {
+                    Some(used) => used,
+                    None => made,
+                }
+                && !read(vlk_arch::arch::RETURN)
+    };
     if calls.is_empty()
         && !stmts().any(touched)
-        && !(isa == Isa::X86_64 && !go && returning.iter().flatten().any(set))
+        && !(halves && (returning.iter().flatten().any(set) || crosses()))
     {
         return None;
+    }
+    if halves {
+        let mut kept = FxHashMap::default();
+        for (block, body) in ir.blocks.iter_mut().enumerate() {
+            let count = body.stmts.len();
+            let mut position = 0;
+            while position < body.stmts.len() {
+                let before = position + count - body.stmts.len();
+                if let Some(values) = calls.remove(&(block, before)) {
+                    kept.insert((block, position), values);
+                }
+                if halves::leave_upper(&mut body.stmts[position]) {
+                    super::wide_calls::keep_outputs(&mut body.stmts, position);
+                }
+                position += 1;
+            }
+        }
+        calls = kept;
+        halves::keep_spills(&mut ir);
     }
     // Either the vectors or scalars in other registers are what it returns.
     let mut returned = returning.concat();
@@ -288,22 +358,52 @@ fn read(program: &Program, address: u64, passes: u8) -> Option<WideValues> {
     let floats = convention.float_results().iter();
     returned.extend(floats.filter(|float| !returning.iter().any(|slots| slots.contains(float))));
     let scalars = scalars..returned.len();
+    // A structure of vectors has a register for each: the upper halves of the further ones.
+    let further: Vec<u16> = match isa {
+        Isa::AArch64 => {
+            let lows = convention.float_results().iter().skip(1);
+            lows.map(|low| upper_half(isa, *low)).collect()
+        }
+        _ => Vec::new(),
+    };
+    returned.extend(&further);
     let returned = returned.into_iter().map(|register| Expr::reg(register, 64));
     let returned = Expr::apply(Operation::Results, returned.collect());
     super::lifted::set_returns(&mut ir.blocks, &returned);
     super::wide_calls::hand_on(program, &mut ir.blocks);
     let ssa = crate::ssa::build(&ir)?;
-    let values = Values::of(&ssa, &calls, &lows);
+    let mut values = Values::of(&ssa, &calls, &lows);
+    let mut open = None;
     let results = if go {
         values.go_results(&returning, &read)
     } else {
         let slots = &returning[0];
-        let result = values.result(slots, &read).filter(|_| {
+        let mut result = values.result(slots, &read).filter(|_| {
             !read(vlk_arch::arch::RETURN)
                 && (slots[1..].iter().any(|slot| alone(*slot) && read(*slot))
                     || values.returns_vector(slots, scalars.clone()))
         });
-        result.map(|ty| (slots[0], ty)).into_iter().collect()
+        if halves && result.is_none() && !read(vlk_arch::arch::RETURN) {
+            let constant = |addr, width: u8| {
+                let bytes = image.read_vaddr(addr, u64::from(width.min(8)))?;
+                Some(image.value(bytes))
+            };
+            match values.upper_half(scalars.clone(), used_by_callers, &constant) {
+                halves::Shown::Vector => result = Some(CType::vector(16)),
+                halves::Shown::Open => open = Some(values.upper_arguments()),
+                halves::Shown::Nothing => {}
+            }
+        }
+        let members = match further.is_empty() || read(vlk_arch::arch::RETURN) {
+            true => 0,
+            false => values.members(&scalars, &further, &read),
+        };
+        if members > 1 {
+            let lows = convention.float_results()[..members].iter();
+            lows.map(|low| (*low, CType::vector(16))).collect()
+        } else {
+            result.map(|ty| (slots[0], ty)).into_iter().collect()
+        }
     };
     if go {
         return Some(WideValues {
@@ -312,10 +412,29 @@ fn read(program: &Program, address: u64, passes: u8) -> Option<WideValues> {
         });
     }
     let result: Option<&CType> = results.first().map(|(_, ty)| ty);
-    let observed = values.observed(match result {
-        Some(ty) => 0..slots(isa, returning[0][0], ty).len(),
-        None => scalars,
-    });
+    if halves {
+        values.unsure = values.left_over(program, 0..result.map_or(0, slots_of));
+    }
+    // Without one the low half may be a scalar the function returns.
+    let scalar = !alone(returning[0][0]);
+    let members = member_places(&scalars, results.len());
+    let observed = match result {
+        Some(_) if results.len() > 1 => {
+            let members = members.iter().flatten();
+            members.fold(FxHashSet::default(), |mut observed, at| {
+                observed.extend(values.observed(*at..at + 1));
+                observed
+            })
+        }
+        Some(ty) => values.observed(0..slots(isa, returning[0][0], ty).len()),
+        None => {
+            let mut observed = values.observed(scalars);
+            if scalar {
+                observed.extend(values.observed_bits(0..1, values.returned_bits()));
+            }
+            observed
+        }
+    };
     let mut taken = Taken {
         values: &values,
         observed: &observed,
@@ -363,15 +482,24 @@ fn read(program: &Program, address: u64, passes: u8) -> Option<WideValues> {
             }
         }
     }
-    if let Some(ty) = result {
-        for value in values.returned(1..slots(isa, returning[0][0], ty).len()) {
-            taken.at(value, Some(ty), false);
+    let returned = match result {
+        Some(ty) => slots(isa, returning[0][0], ty).len(),
+        None => usize::from(scalar),
+    };
+    for value in values.returned(0..returned) {
+        taken.at(value, result, false);
+    }
+    for at in members.iter().skip(1).flatten() {
+        for value in values.returned(*at..at + 1) {
+            taken.at(value, result, false);
         }
     }
+    let unset = |low| halves && super::import_arguments::left_unset(program, address, low);
     Some(WideValues {
-        params: taken.params(),
+        params: taken.params(&unset),
         unread: unread.filter(|_| result.is_some()),
         results,
+        open,
     })
 }
 
@@ -405,17 +533,23 @@ fn called(program: &Program, stmt: &mut Stmt, passes: u8) -> Option<Arc<WideValu
             .map(|index| Expr::reg(*index, 64))
             .collect(),
     };
-    passed.retain(|arg| {
-        matches!(arg, Expr::Reg { index, .. }
-            if general.contains(index) && Some(*index) != unread)
+    passed.retain(|arg| match arg {
+        Expr::Reg { index, .. } => general.contains(index) && Some(*index) != unread,
+        // A vector.
+        Expr::Apply { op, .. } => *op == vlk_ir::ir::Operation::Results,
+        _ => false,
     });
     for (low, ty) in values.iter().flat_map(|values| &values.params) {
         let slots = slots(isa, *low, ty).into_iter();
         passed.extend(slots.map(|slot| Expr::reg(slot, 64)));
     }
     *args = Some(passed);
-    if let Some((register, ty)) = values.as_ref().and_then(|values| values.results.first()) {
-        call.set_outputs(outputs(isa, *register, ty));
+    let results = values.iter().flat_map(|values| &values.results);
+    let returned: Vec<CallOutput> = results
+        .flat_map(|(register, ty)| outputs(isa, *register, ty))
+        .collect();
+    if !returned.is_empty() {
+        call.set_outputs(returned);
     }
     values
 }
@@ -453,7 +587,15 @@ fn declared(isa: Isa, signature: &DeclaredSignature) -> Option<WideValues> {
             .filter_map(|value| wide(&signature.ret, value))
             .collect(),
         unread: None,
+        open: None,
     })
+}
+
+/// Where a return lists the halves of each of `count` vectors in registers of their own,
+/// `scalars` being the places of the integer and of the lower halves after the first.
+fn member_places(scalars: &Range<usize>, count: usize) -> Vec<[usize; 2]> {
+    let further = (1..count).map(|at| [scalars.start + at, scalars.end + at - 1]);
+    std::iter::once([0, 1]).chain(further).collect()
 }
 
 /// How many slots a vector of type `ty` has.
@@ -500,6 +642,15 @@ struct Values<'a> {
     used: FxHashSet<u16>,
     entered: FxHashMap<u16, u16>,
     made: FxHashMap<u16, Made<'a>>,
+    /// The address of the instruction that sets each value.
+    placed: FxHashMap<u16, u64>,
+    /// The φ-functions, by their values, with those of their operands that are left out: what a
+    /// call left in the register, where nothing tells that it is a value.
+    unsure: FxHashSet<(u16, u16)>,
+    /// The calls of which it is asked what they pass, whose arguments are no use of a value.
+    asked: FxHashSet<(usize, usize)>,
+    /// What stands for the values a return lists, where it is asked of a call.
+    listed: Option<Vec<u16>>,
 }
 
 impl<'a> Values<'a> {
@@ -509,6 +660,7 @@ impl<'a> Values<'a> {
         arguments: &'a [u16],
     ) -> Self {
         let mut made = FxHashMap::default();
+        let mut placed = FxHashMap::default();
         for phi in ssa.phis.iter().flatten() {
             made.insert(phi.value, Made::Joined(&phi.args));
         }
@@ -516,21 +668,25 @@ impl<'a> Values<'a> {
             for (position, stmt) in body.stmts.iter().enumerate() {
                 if let StmtKind::Assign { dest, value, .. } = &stmt.kind {
                     made.insert(dest.index, Made::Computed(value));
+                    placed.extend(stmt.at.map(|at| (dest.index, at)));
                 }
-                let result = calls
-                    .get(&(block, position))
-                    .and_then(|values| values.results.first());
-                let known = result.map(|(low, ty)| (slots(ssa.ir.isa, *low, ty), ty));
+                let results = calls.get(&(block, position)).into_iter();
+                let known: Vec<_> = results
+                    .flat_map(|values| &values.results)
+                    .map(|(low, ty)| (slots(ssa.ir.isa, *low, ty), ty))
+                    .collect();
                 for output in stmt.call_outputs() {
-                    let returned = match &known {
-                        Some((slots, ty)) if slots.contains(&output.register) => Some(*ty),
+                    let of = |(slots, _): &&(Vec<u16>, _)| slots.contains(&output.register);
+                    let returned = match known.iter().find(of) {
+                        Some((_, ty)) => Some(*ty),
                         // The vector another call returns is as wide as its reads show.
-                        _ if vector_alone(ssa.ir.isa, output.register)
-                            && ssa.ir.isa == Isa::X86_64 =>
+                        None if ssa.ir.isa == Isa::X86_64
+                            && (vector_alone(ssa.ir.isa, output.register)
+                                || halves::upper(ssa.ir.isa, output.register)) =>
                         {
                             None
                         }
-                        _ => continue,
+                        None => continue,
                     };
                     made.insert(output.dest.index, Made::Returned(returned));
                 }
@@ -545,6 +701,10 @@ impl<'a> Values<'a> {
                 .map(|(register, value)| (*value, *register))
                 .collect(),
             made,
+            placed,
+            unsure: FxHashSet::default(),
+            asked: FxHashSet::default(),
+            listed: None,
         };
         values.used = values.observed(0..0);
         values
@@ -558,8 +718,11 @@ impl<'a> Values<'a> {
             Expr::Const(..) => Some((Vec::new(), false)),
             Expr::Reg { index, .. } => {
                 let register = self.ssa.register_of(*index);
-                (register >= vlk_ir::ir::TEMP_BASE || vector_alone(self.ssa.ir.isa, register))
-                    .then(|| (vec![*index], false))
+                let isa = self.ssa.ir.isa;
+                (register >= vlk_ir::ir::TEMP_BASE
+                    || vector_alone(isa, register)
+                    || halves::upper(isa, register))
+                .then(|| (vec![*index], false))
             }
             Expr::Bin {
                 op: BinOp::And | BinOp::Or | BinOp::Xor,
@@ -637,8 +800,15 @@ impl<'a> Values<'a> {
 
     /// What each return leaves in the registers `at` of those it lists.
     fn returned(&self, at: Range<usize>) -> impl Iterator<Item = u16> {
+        let listed = self.listed.iter();
+        let listed = listed.flat_map({
+            let at = at.clone();
+            move |listed| listed.get(at.clone()).unwrap_or_default()
+        });
         let blocks = self.ssa.ir.blocks.iter();
-        let returned = blocks.flat_map(|block| &block.stmts).flat_map(move |stmt| {
+        let stmts = blocks.flat_map(|block| &block.stmts);
+        let stmts = stmts.filter(|_| self.listed.is_none());
+        let returned = stmts.flat_map(move |stmt| {
             let args = match &stmt.kind {
                 StmtKind::Ret {
                     value: Expr::Apply { args, .. },
@@ -648,10 +818,11 @@ impl<'a> Values<'a> {
             };
             args.iter()
         });
-        returned.filter_map(|value| match value {
+        let returned = returned.filter_map(|value| match value {
             Expr::Reg { index, .. } => Some(*index),
             _ => None,
-        })
+        });
+        listed.copied().chain(returned)
     }
 
     /// The type of the vector the function may return in the register of `slots`, the first a
@@ -673,6 +844,52 @@ impl<'a> Values<'a> {
             }
         }
         result
+    }
+
+    /// How many vectors the function returns as members of one structure: those up to the last
+    /// that callers `read`, or that the function makes for its return alone. `scalars` and
+    /// `further` are the places and the registers of what a return lists after the first.
+    fn members(
+        &self,
+        scalars: &Range<usize>,
+        further: &[u16],
+        read: &dyn Fn(u16) -> bool,
+    ) -> usize {
+        let places = member_places(scalars, further.len() + 1);
+        let origins = |at: usize| {
+            let highs = self.returned(places[at][1]..places[at][1] + 1);
+            highs
+                .flat_map(|value| self.origins(value))
+                .collect::<Vec<_>>()
+        };
+        // An instruction on a scalar clears the upper half.
+        let set = |at: usize, read: bool| {
+            let origins = origins(at);
+            !origins.is_empty()
+                && origins.iter().all(|(value, origin)| match origin {
+                    Origin::Made(_) | Origin::Called => read || !self.used.contains(value),
+                    Origin::Entry(register) => self.arguments.contains(&(register - 1)),
+                    Origin::Constant => read,
+                    Origin::Unset => false,
+                })
+        };
+        let last = (1..places.len()).rev().find(|&last| {
+            let read = read(further[last - 1]);
+            if !(0..=last).all(|at| set(at, read)) {
+                return false;
+            }
+            let alone = || {
+                let mut others = FxHashSet::default();
+                for at in (0..scalars.end + further.len()).filter(|at| !places[last].contains(at)) {
+                    others.extend(self.observed(at..at + 1));
+                }
+                origins(last).iter().any(|(value, origin)| {
+                    matches!(origin, Origin::Made(_) | Origin::Called) && !others.contains(value)
+                })
+            };
+            read || alone()
+        });
+        last.map_or(0, |last| last + 1)
     }
 
     /// The type of the vector of more than 16 bytes in the x86-64 register of `slots`, which
@@ -813,7 +1030,10 @@ impl<'a> Values<'a> {
                 continue;
             }
             match self.made.get(&value) {
-                Some(Made::Joined(args)) => pending.extend(*args),
+                Some(Made::Joined(args)) => {
+                    let args = args.iter().copied();
+                    pending.extend(args.filter(|arg| !self.unsure.contains(&(value, *arg))));
+                }
                 Some(Made::Computed(expr)) => {
                     for_each_expr_read(expr, &mut |value| pending.push(value));
                 }
@@ -826,8 +1046,13 @@ impl<'a> Values<'a> {
     /// The values that serve an effect of the function or the registers `returned` of those
     /// a return lists.
     fn observed(&self, returned: Range<usize>) -> FxHashSet<u16> {
+        self.observed_bits(returned, u64::MAX)
+    }
+
+    /// The same where only `bits` of each of the registers are returned.
+    fn observed_bits(&self, returned: Range<usize>, bits: u64) -> FxHashSet<u16> {
         let masks: Vec<u64> = (0..returned.end.max(1))
-            .map(|at| if returned.contains(&at) { u64::MAX } else { 0 })
+            .map(|at| if returned.contains(&at) { bits } else { 0 })
             .collect();
         let mut pending: Vec<u16> = self.returned(returned).collect();
         for (block, body) in self.ssa.ir.blocks.iter().enumerate() {
@@ -835,7 +1060,11 @@ impl<'a> Values<'a> {
                 if matches!(stmt.kind, StmtKind::Ret { .. } | StmtKind::Assign { .. }) {
                     continue;
                 }
-                for operand in stmt.operands() {
+                let asked = self.asked.contains(&(block, position));
+                let through = stmt.call().and_then(|call| call.through.as_ref());
+                let through = through.into_iter().filter(|_| asked);
+                let operands = stmt.operands().into_iter().filter(|_| !asked);
+                for operand in operands.chain(through) {
                     for_each_expr_read(operand, &mut |value| pending.push(value));
                 }
                 let named = stmt.unnamed_call_reads();
@@ -888,10 +1117,6 @@ impl Taken<'_> {
             if part == 0 && !vector_alone(isa, register) {
                 continue;
             }
-            // Compilers keep a scalar in memory with the rest of its 16 bytes.
-            if isa == Isa::X86_64 && part == 1 && stored {
-                continue;
-            }
             let param = self.params.entry(low).or_insert((CType::vector(16), true));
             settle(&mut param.0, Some(&up_to(part.max(1))));
             settle(&mut param.0, ty);
@@ -899,13 +1124,17 @@ impl Taken<'_> {
         }
     }
 
-    /// A variadic function saves its registers up to the last one.
-    fn params(self) -> Vec<(u16, CType)> {
+    /// A variadic function saves its registers up to the last one. One of 16 bytes that is only
+    /// stored may be what its callers left `unset`.
+    fn params(self, unset: &dyn Fn(u16) -> bool) -> Vec<(u16, CType)> {
         let last = self.arguments.last().and_then(|last| self.params.get(last));
         let saves = last.is_some_and(|(_, stored)| *stored);
         let params = self.params.into_iter();
         params
             .filter(|(_, (_, stored))| !(saves && *stored))
+            .filter(|(low, (ty, stored))| {
+                !(*stored && ty.vector_bytes() == Some(16) && unset(*low))
+            })
             .map(|(register, (ty, _))| (register, ty))
             .collect()
     }

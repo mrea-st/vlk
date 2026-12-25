@@ -77,6 +77,21 @@ pub struct WideValues {
     /// The first integer argument register where the function returns such a value and
     /// otherwise leaves the register alone, which is then no argument.
     pub unread: Option<u16>,
+    /// Where the function leaves something in the upper half of the xmm register of its
+    /// result and nothing tells whether the result has it: the registers of the arguments
+    /// whose upper halves that is made of.
+    pub open: Option<Vec<u16>>,
+}
+
+/// What a function does with the halves of the xmm result register after a call.
+#[derive(Debug, Clone, Copy)]
+pub struct UpperUse {
+    /// The address of the call.
+    pub at: u64,
+    /// The function called, where that is known.
+    pub target: Option<u64>,
+    pub low: bool,
+    pub high: bool,
 }
 
 /// What the types of a function's parameters tell the analysis of a caller

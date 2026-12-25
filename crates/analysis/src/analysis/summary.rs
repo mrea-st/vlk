@@ -1519,6 +1519,13 @@ fn name_calls(
             Arc::make_mut(blocks).as_mut_slice(),
         );
     }
+    let through = |stmt: &Stmt| {
+        stmt.call()
+            .is_some_and(|call| call.through.is_some() && call.args.is_none())
+    };
+    if blocks.iter().flat_map(|block| &block.stmts).any(through) {
+        super::import_arguments::pass_floats(program, addr, Arc::make_mut(blocks).as_mut_slice());
+    }
     unseen
 }
 
