@@ -260,13 +260,7 @@ fn may_promote_frame_slots(ir: &FunctionIr, image: &vlk_loader::loader::Image) -
         if args.is_none() {
             return false;
         }
-        let name = target
-            .and_then(|target| image.functions.get(&target))
-            .and_then(|function| function.name.as_deref())
-            .or_else(|| match through {
-                Some(through) => vlk_prototypes::prototypes::import_name(image, through),
-                None => None,
-            });
+        let name = vlk_prototypes::prototypes::called_name(image, *target, through.as_ref());
         !name.is_some_and(vlk_prototypes::prototypes::moves_control)
     })
 }

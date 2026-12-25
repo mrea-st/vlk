@@ -533,11 +533,9 @@ pub const READ_CALLERS: usize = 16;
 /// calls writes, or reads and writes, where its declaration tells. One that
 /// only reads them finds there what is written elsewhere.
 fn written(image: &vlk_loader::loader::Image, stmt: &Stmt, position: usize) -> Option<u64> {
-    let StmtKind::Call(Call { target, args, .. }) = &stmt.kind else {
-        return None;
-    };
-    if let Some((name, _)) =
-        target.and_then(|target| crate::lift::pairs32::callee_name(image, target))
+    let args = &stmt.call()?.args;
+    if let Some((name, _)) = crate::lift::called(image, stmt)
+        .and_then(|target| crate::lift::pairs32::callee_name(image, target))
         && let Some(effects) = vlk_prototypes::prototypes::effects::lookup(name)
         && let Some(buffer) = &effects.buffer
         && buffer.arguments.contains(&position)

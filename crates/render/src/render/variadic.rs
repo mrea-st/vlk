@@ -113,7 +113,11 @@ pub(super) fn facts<'a>(
 
 /// The position of the `va_list` that the library function a call reaches
 /// takes.
-pub(super) fn takes_list(call: &Stmt, symbols: &super::FunctionSymbols<'_>) -> Option<usize> {
+pub(super) fn takes_list(
+    call: &Stmt,
+    isa: vlk_base::target::Isa,
+    symbols: &super::FunctionSymbols<'_>,
+) -> Option<usize> {
     let StmtKind::Call(Call {
         target, through, ..
     }) = &call.kind
@@ -121,8 +125,9 @@ pub(super) fn takes_list(call: &Stmt, symbols: &super::FunctionSymbols<'_>) -> O
         return None;
     };
     let name = match (through, target) {
-        (Some(Expr::Load { addr, .. }), _) if let Expr::Const(slot, _) = addr.as_ref() => {
-            symbols.import_name(slot)?.clone()
+        (Some(through), _) => {
+            let slot = vlk_prototypes::prototypes::pointer_slot(isa, through)?;
+            symbols.import_name(&slot)?.clone()
         }
         (None, Some(target)) if symbols.import_thunks.contains(target) => {
             symbols.function_name(*target)

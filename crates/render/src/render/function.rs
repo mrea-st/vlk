@@ -149,7 +149,7 @@ fn prepare_function<'a>(
         |_: &FunctionIr, call: &vlk_ir::ir::Stmt| super::virtual_calls::keeps_target(call, symbols);
     let prototypes = |ir: &FunctionIr| variables::prototypes(ir, symbols);
     let call_names = super::locals::call_names(ir.isa, symbols);
-    let takes_list = |call: &vlk_ir::ir::Stmt| super::variadic::takes_list(call, symbols);
+    let takes_list = |call: &vlk_ir::ir::Stmt| super::variadic::takes_list(call, ir.isa, symbols);
     let inputs = vlk_analysis::passes::printing::Inputs {
         format: symbols.target_format,
         name: symbols

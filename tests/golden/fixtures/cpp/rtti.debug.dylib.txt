@@ -21,21 +21,21 @@
 0x7a8 4 Multiple::Multiple(int) symtab,function-starts
 0x7ac 12 Multiple::value() const symtab,function-starts
 0x7b8 12 Multiple::other() const symtab,function-starts
-0x7c4 8 {virtual override thunk({offset(-16)}, Multiple::other() const)} symtab,function-starts
+0x7c4 8 non-virtual thunk to Multiple::other() const symtab,function-starts
 0x7cc 4 Multiple::~Multiple() symtab,function-starts
 0x7d0 4 Multiple::~Multiple() symtab,function-starts
-0x7d4 4 {virtual override thunk({offset(-16)}, Multiple::~Multiple())} symtab,function-starts
+0x7d4 4 non-virtual thunk to Multiple::~Multiple() symtab,function-starts
 0x7d8 8 Multiple::~Multiple() symtab,function-starts
-0x7e0 8 {virtual override thunk({offset(-16)}, Multiple::~Multiple())} symtab,function-starts
+0x7e0 8 non-virtual thunk to Multiple::~Multiple() symtab,function-starts
 0x7e8 32 Virtual::Virtual(int) symtab,function-starts
 0x808 68 Virtual::Virtual(int) symtab,function-starts
 0x84c 28 Virtual::value() const symtab,function-starts
-0x868 16 {virtual override thunk({virtual offset(0, -24)}, Virtual::value() const)} symtab,function-starts
+0x868 16 virtual thunk to Virtual::value() const symtab,function-starts
 0x878 4 Virtual::~Virtual() symtab,function-starts
 0x87c 4 Virtual::~Virtual() symtab,function-starts
-0x880 4 {virtual override thunk({virtual offset(0, -32)}, Virtual::~Virtual())} symtab,function-starts
+0x880 4 virtual thunk to Virtual::~Virtual() symtab,function-starts
 0x884 8 Virtual::~Virtual() symtab,function-starts
-0x88c 16 {virtual override thunk({virtual offset(0, -32)}, Virtual::~Virtual())} symtab,function-starts
+0x88c 16 virtual thunk to Virtual::~Virtual() symtab,function-starts
 0x89c 12 _dispatch symtab,dynamic,function-starts
 0x8a8 12 _dispatch_multiple symtab,dynamic,function-starts
 0x8b4 88 _single symtab,dynamic,function-starts
@@ -288,10 +288,10 @@ int32_t Multiple__other(uint32_t *a0) {
     return a0[2] + 3;
 }
 
-== 0x7c4 {virtual override thunk({offset(-16)}, Multiple::other() const)}
+== 0x7c4 non-virtual thunk to Multiple::other() const
 -- decompile
-/* vlk pseudo-C: {virtual override thunk({offset(-16)}, Multiple::other() const)} @ 0x7c4 */
-int32_t virtual_override_thunk__offset__16____Multiple__other___const__(uint64_t a0) {
+/* vlk pseudo-C: non-virtual thunk to Multiple::other() const @ 0x7c4 */
+int32_t non_virtual_thunk_to_Multiple__other(uint64_t a0) {
     return Multiple__other((uint32_t *)(a0 - 16));
 }
 
@@ -309,10 +309,10 @@ int64_t Multiple___Multiple_7d0(int64_t a0) {
     return a0;
 }
 
-== 0x7d4 {virtual override thunk({offset(-16)}, Multiple::~Multiple())}
+== 0x7d4 non-virtual thunk to Multiple::~Multiple()
 -- decompile
-/* vlk pseudo-C: {virtual override thunk({offset(-16)}, Multiple::~Multiple())} @ 0x7d4 */
-int64_t virtual_override_thunk__offset__16____Multiple___Multiple_____7d4(int64_t a0) {
+/* vlk pseudo-C: non-virtual thunk to Multiple::~Multiple() @ 0x7d4 */
+int64_t non_virtual_thunk_to_Multiple___Multiple_7d4(int64_t a0) {
     return a0;
 }
 
@@ -324,10 +324,10 @@ int64_t Multiple___Multiple_7d8(int64_t a0) {
     return a0;
 }
 
-== 0x7e0 {virtual override thunk({offset(-16)}, Multiple::~Multiple())}
+== 0x7e0 non-virtual thunk to Multiple::~Multiple()
 -- decompile
-/* vlk pseudo-C: {virtual override thunk({offset(-16)}, Multiple::~Multiple())} @ 0x7e0 */
-int64_t virtual_override_thunk__offset__16____Multiple___Multiple_____7e0(uint64_t a0) {
+/* vlk pseudo-C: non-virtual thunk to Multiple::~Multiple() @ 0x7e0 */
+int64_t non_virtual_thunk_to_Multiple___Multiple_7e0(uint64_t a0) {
     int64_t v1 = a0 - 16;
     Multiple___Multiple_7d8(v1);
     return v1;
@@ -369,10 +369,10 @@ int32_t Virtual__value(struct S4 *a0) {
     return a0->f_8 + *(uint32_t *)((uint8_t *)a0 + *(uint64_t *)(a0->f_0 - 0x18) + 0x8);
 }
 
-== 0x868 {virtual override thunk({virtual offset(0, -24)}, Virtual::value() const)}
+== 0x868 virtual thunk to Virtual::value() const
 -- decompile
-/* vlk pseudo-C: {virtual override thunk({virtual offset(0, -24)}, Virtual::value() const)} @ 0x868 */
-int32_t virtual_override_thunk__virtual_offset_0___24____Virtual__value___const__(uint64_t *a0) {
+/* vlk pseudo-C: virtual thunk to Virtual::value() const @ 0x868 */
+int32_t virtual_thunk_to_Virtual__value(uint64_t *a0) {
     return Virtual__value((uint8_t *)a0 + *(uint64_t *)(*a0 - 0x18));
 }
 
@@ -390,10 +390,10 @@ int64_t Virtual___Virtual_87c(int64_t a0) {
     return a0;
 }
 
-== 0x880 {virtual override thunk({virtual offset(0, -32)}, Virtual::~Virtual())}
+== 0x880 virtual thunk to Virtual::~Virtual()
 -- decompile
-/* vlk pseudo-C: {virtual override thunk({virtual offset(0, -32)}, Virtual::~Virtual())} @ 0x880 */
-int64_t virtual_override_thunk__virtual_offset_0___32____Virtual___Virtual_____880(int64_t a0) {
+/* vlk pseudo-C: virtual thunk to Virtual::~Virtual() @ 0x880 */
+int64_t virtual_thunk_to_Virtual___Virtual_880(int64_t a0) {
     return a0;
 }
 
@@ -405,10 +405,10 @@ int64_t Virtual___Virtual_884(int64_t a0) {
     return a0;
 }
 
-== 0x88c {virtual override thunk({virtual offset(0, -32)}, Virtual::~Virtual())}
+== 0x88c virtual thunk to Virtual::~Virtual()
 -- decompile
-/* vlk pseudo-C: {virtual override thunk({virtual offset(0, -32)}, Virtual::~Virtual())} @ 0x88c */
-int64_t virtual_override_thunk__virtual_offset_0___32____Virtual___Virtual_____88c(uint64_t *a0) {
+/* vlk pseudo-C: virtual thunk to Virtual::~Virtual() @ 0x88c */
+int64_t virtual_thunk_to_Virtual___Virtual_88c(uint64_t *a0) {
     int64_t v2 = (uintptr_t)((uint8_t *)a0 + *(uint64_t *)(*a0 - 0x20));
     Virtual___Virtual_884(v2);
     return v2;

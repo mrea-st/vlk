@@ -1985,8 +1985,8 @@ fn lifted(program: &Program, addr: u64) -> Option<Vec<Block>> {
     Some(blocks)
 }
 
-/// The argument registers whose value on entry something other than a call reads, each
-/// with the statements that do.
+/// The argument registers whose value on entry is read otherwise than as the argument of a
+/// call, each with the statements that do.
 fn entry_reads<'a>(
     image: &Image,
     blocks: &'a [Block],
@@ -2002,20 +2002,26 @@ fn entry_reads<'a>(
             continue;
         };
         for stmt in &block.stmts {
-            if !matches!(&stmt.kind, StmtKind::Call(_)) {
-                let mut used = FxHashSet::default();
-                if let StmtKind::Assign { dest, value, .. } = &stmt.kind {
+            let mut used = FxHashSet::default();
+            match &stmt.kind {
+                StmtKind::Assign { dest, value, .. } => {
                     let source = super::signature::assigned_source(value, dest.index);
                     vlk_ir::ir::visit::collect_reads(source, &mut used);
-                } else {
+                }
+                StmtKind::Call(Call { through, .. }) => {
+                    if let Some(through) = through {
+                        vlk_ir::ir::visit::collect_reads(through, &mut used);
+                    }
+                }
+                _ => {
                     for operand in stmt.operands() {
                         vlk_ir::ir::visit::collect_reads(operand, &mut used);
                     }
                 }
-                for (register, sources) in registers.iter().zip(&sources) {
-                    if used.contains(register) && sources.iter().eq([&Source::Entered]) {
-                        found.entry(*register).or_default().push(stmt);
-                    }
+            }
+            for (register, sources) in registers.iter().zip(&sources) {
+                if used.contains(register) && sources.iter().eq([&Source::Entered]) {
+                    found.entry(*register).or_default().push(stmt);
                 }
             }
             pass(image, &registers, &mut sources, stmt, (0, 0));

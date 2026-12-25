@@ -1,6 +1,6 @@
 use super::arguments::{Argument, ParameterTypes, Parameters, arguments, declared_argument};
 use super::{
-    Call, Ctx, Expr, Stmt, StmtKind, called_slot, pointer_function, pointer_type, results,
+    Call, Ctx, Expr, Stmt, StmtKind, pointer_function, pointer_slot, pointer_type, results,
     return_type, returns_used,
 };
 use vlk_ir::ir::Passed;
@@ -33,7 +33,7 @@ fn callee_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
     match (through, target) {
         _ if convention.is_system_call() => "syscall".to_owned(),
         (Some(through), _)
-            if let Some(slot) = called_slot(through, ctx.isa)
+            if let Some(slot) = pointer_slot(ctx.isa, through)
                 && let Some(name) = ctx.symbols.import_name(&slot) =>
         {
             vlk_types::types::sanitize(name)
@@ -96,7 +96,7 @@ pub(super) fn returns_word(call: &Stmt, ctx: &Ctx<'_>) -> bool {
     }
     match (through, target) {
         (Some(through), _)
-            if called_slot(through, ctx.isa)
+            if pointer_slot(ctx.isa, through)
                 .is_some_and(|slot| ctx.symbols.import_name(&slot).is_some()) =>
         {
             false
@@ -307,7 +307,7 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
     }
     // A list left as the frame object it is has a type of its own; where
     // `va_list` is a structure, no cast makes it one.
-    let list = super::super::variadic::takes_list(call, ctx.symbols).filter(|position| {
+    let list = super::super::variadic::takes_list(call, ctx.isa, ctx.symbols).filter(|position| {
         args.as_ref()
             .and_then(|values| values.get(*position))
             .is_none_or(|value| !vlk_ir::ir::va_list::is_list(value))

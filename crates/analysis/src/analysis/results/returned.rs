@@ -292,10 +292,10 @@ pub(crate) fn reaches(
 }
 
 /// Whether code after `from`, which puts `constant` in `register`, may have read it there. The
-/// lift leaves no read where all that is computed is a constant. With registers of 32 bits the
-/// instructions tell. With those of 64 bits a later constant does: it is a copy, another number,
-/// or an address as far from `constant` as an instruction can add. No other is made of zero or
-/// of all ones, nor either of another.
+/// lift leaves no read where all that is computed is a constant. With registers of 32 bits, and
+/// of the first result register, the instructions tell. Of others a later constant does: it is
+/// a copy, another number, or an address as far from `constant` as an instruction can add. No
+/// other is made of zero or of all ones, nor either of another.
 fn constants_made_of(
     program: &Program,
     blocks: &[Block],
@@ -305,7 +305,7 @@ fn constants_made_of(
     constant: u64,
 ) -> bool {
     let isa = program.image().isa;
-    if vlk_arch::arch::pointer_bytes(isa) == 4 {
+    if vlk_arch::arch::pointer_bytes(isa) == 4 || register == RETURN {
         return instructions_read(program, blocks, cfg, from, register, constant);
     }
     let sp = vlk_arch::arch::stack_pointer(isa);
@@ -772,10 +772,7 @@ pub(crate) fn integer_results_of(
         return (Some(registers), false);
     }
     let declared = if function.is_import_stub() {
-        function
-            .name
-            .as_deref()
-            .and_then(|name| vlk_prototypes::prototypes::for_image(name, image))
+        vlk_prototypes::prototypes::called(image, call)
             .map(|prototype| (prototype.ret.clone(), prototype.variadic))
     } else {
         if image.go_code(target)

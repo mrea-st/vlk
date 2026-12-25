@@ -1,6 +1,6 @@
 //! Variadic import thunks preserve all arguments through a library counterpart.
 
-use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind};
+use vlk_ir::ir::{Call, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::{CType, CallKind};
 
 use super::unit::{Definition, Definitions};
@@ -16,7 +16,7 @@ pub(super) fn render(ir: &FunctionIr, symbols: &Symbols) -> Option<(Definitions,
             kind:
                 StmtKind::Call(Call {
                     kind: CallKind::Tail,
-                    through: Some(Expr::Load { addr, .. }),
+                    through: Some(through),
                     args: None,
                     ..
                 }),
@@ -30,10 +30,8 @@ pub(super) fn render(ir: &FunctionIr, symbols: &Symbols) -> Option<(Definitions,
     else {
         return None;
     };
-    let Expr::Const(slot, _) = addr.as_ref() else {
-        return None;
-    };
-    let import = symbols.import_name(slot)?;
+    let slot = vlk_prototypes::prototypes::pointer_slot(ir.isa, through)?;
+    let import = symbols.import_name(&slot)?;
     let target = sanitize(import);
     let prototype = symbols.library_prototypes.get(&target)?;
     if !prototype.variadic {

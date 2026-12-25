@@ -791,16 +791,6 @@ fn narrow_only(
     }
 }
 
-/// Whether some statement may read more of `register` than its low half. A
-/// call whose arguments are not known may.
-pub(super) fn reads_wide(blocks: &[vlk_ir::ir::Block], register: u16) -> bool {
-    use vlk_ir::ir::{Call, StmtKind};
-    blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
-        matches!(&stmt.kind, StmtKind::Call(Call { args: None, .. }))
-            || crate::ssa::needed_by(stmt, register) >> 32 != 0
-    })
-}
-
 #[derive(Default)]
 struct WidthUses {
     writes: bool,

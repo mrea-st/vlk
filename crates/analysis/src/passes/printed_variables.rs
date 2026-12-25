@@ -196,6 +196,7 @@ pub fn exception_edges(original: &FunctionIr, lowered: &mut FunctionIr) {
             }
         }
     }
+    let cfg = cfg::Cfg::of(original);
     let mut landing_pads = Vec::new();
     for (pad, sites) in &original.landing_pads {
         let Some(address) = addresses.get(pad) else {
@@ -203,9 +204,10 @@ pub fn exception_edges(original: &FunctionIr, lowered: &mut FunctionIr) {
         };
         let mut from: std::collections::BTreeSet<(u64, u64)> = sites.iter().copied().collect();
         for (index, block) in original.blocks.iter().enumerate() {
-            for stmt in block.stmts.iter().filter(|stmt| throws(stmt)) {
-                if cfg::unwinds_into(&original.blocks, index, stmt.at, sites)
-                    && let Some(blocks) = shared.get(&format!("{:?}", stmt.kind))
+            for unwind in &cfg.unwinds[index] {
+                if original.blocks[unwind.pad].start == *pad
+                    && let Some(blocks) =
+                        shared.get(&format!("{:?}", block.stmts[unwind.position].kind))
                 {
                     from.extend(blocks.iter().map(|block| (*block, block + 1)));
                 }

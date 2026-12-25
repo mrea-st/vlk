@@ -1002,6 +1002,24 @@ fn a_write_of_part_of_a_register_reads_no_parameter() {
 }
 
 #[test]
+fn a_call_through_a_parameter_reads_it_and_no_argument() {
+    // blr x2
+    let mut through = call(OTHER);
+    let StmtKind::Call(call) = &mut through.kind else {
+        unreachable!()
+    };
+    call.target = None;
+    call.through = Some(Expr::reg(2, 64));
+    call.args = Some(vec![Expr::reg(0, 64)]);
+    let blocks = [Block {
+        start: 0,
+        stmts: vec![through, ret()],
+    }];
+    let reads = entry_reads(&image(), &blocks, Convention::Aapcs64);
+    assert_eq!(reads.into_keys().collect::<Vec<_>>(), [2]);
+}
+
+#[test]
 fn the_name_of_an_import_bounds_its_arguments() {
     use Register::{Entered, Handed, Held, Lost, Set};
     let settled = |name: &str, convention, integers| {

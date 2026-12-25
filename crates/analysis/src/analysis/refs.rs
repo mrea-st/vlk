@@ -243,13 +243,7 @@ impl Found<'_> {
     ) {
         let image = self.image;
         let guessed = self.guessed();
-        let prototype = target
-            .and_then(|target| image.functions.get(&target))
-            .and_then(|function| function.name.as_deref())
-            .or_else(|| match through {
-                Some(through) => vlk_prototypes::prototypes::import_name(image, through),
-                None => None,
-            })
+        let prototype = vlk_prototypes::prototypes::called_name(image, target, through)
             .and_then(|name| vlk_prototypes::prototypes::for_image(name, image));
         // A parameter the prototype declares a C string ends at its zero byte,
         // whatever argument follows it.

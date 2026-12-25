@@ -1968,7 +1968,7 @@ fn wide_arguments(
     blocks: &[Block],
 ) -> u32 {
     let image = program.image();
-    let mut candidates: Vec<(usize, u16)> = crate::lift::convention_of(program, addr)
+    let candidates: Vec<(usize, u16)> = crate::lift::convention_of(program, addr)
         .arguments()
         .iter()
         .copied()
@@ -1982,8 +1982,6 @@ fn wide_arguments(
             })
         })
         .collect();
-    // Most narrow arguments show in how the registers are read.
-    candidates.retain(|(_, register)| super::typing::reads_wide(blocks, *register));
     if candidates.is_empty() {
         return 0;
     }

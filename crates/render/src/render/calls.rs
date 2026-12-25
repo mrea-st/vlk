@@ -9,6 +9,7 @@ use vlk_ir::ir::visit::reads_memory;
 use vlk_ir::ir::{
     BinOp, Call, CallOutput, Cond, Expr, FunctionIr, ResultRegister, Stmt, StmtKind, VARIABLE_BASE,
 };
+use vlk_prototypes::prototypes::pointer_slot;
 use vlk_types::types::{CType, Precision};
 
 /// The longest call written into a condition, which has other operands to hold.
@@ -307,20 +308,7 @@ pub(super) fn named_address(call: &Stmt, isa: vlk_base::target::Isa) -> Option<u
     };
     match through {
         None => *target,
-        Some(through) => called_slot(through, isa),
-    }
-}
-
-/// The slot that holds the function called `through` it.
-pub(super) fn called_slot(through: &Expr, isa: vlk_base::target::Isa) -> Option<u64> {
-    match through {
-        Expr::Load { addr, width, .. } if *width == vlk_arch::arch::pointer_bytes(isa) => {
-            match addr.as_ref() {
-                Expr::Const(slot, _) => Some(*slot),
-                _ => None,
-            }
-        }
-        _ => None,
+        Some(through) => pointer_slot(isa, through),
     }
 }
 
@@ -397,15 +385,11 @@ fn declared_return<'a>(call: &Stmt, ctx: &'a Ctx<'_>) -> Option<&'a vlk_types::t
         return Some(&signature.ret);
     }
     match through {
-        Some(Expr::Load { addr, width, .. })
-            if *width == vlk_arch::arch::pointer_bytes(ctx.isa)
-                && let Expr::Const(slot, _) = addr.as_ref() =>
-        {
-            ctx.symbols
-                .import_returns
-                .get(slot)
-                .or_else(|| ctx.ir.callee(*slot)?.float_return.as_ref())
-        }
+        Some(through) if let Some(slot) = pointer_slot(ctx.isa, through) => ctx
+            .symbols
+            .import_returns
+            .get(&slot)
+            .or_else(|| ctx.ir.callee(slot)?.float_return.as_ref()),
         Some(_) => pointer_function(call, ctx).map(|(_, ret)| ret),
         None => {
             let target = target.as_ref()?;

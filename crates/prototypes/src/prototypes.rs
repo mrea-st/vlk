@@ -446,11 +446,12 @@ pub fn long_double_library(name: &str, format: LongDouble) -> Option<Prototype> 
     })
 }
 
-pub fn pointer_slot(image: &Image, through: &vlk_ir::ir::Expr) -> Option<u64> {
+/// The slot that holds the address `through` loads.
+pub fn pointer_slot(isa: vlk_base::target::Isa, through: &vlk_ir::ir::Expr) -> Option<u64> {
     let vlk_ir::ir::Expr::Load { addr, width, .. } = through else {
         return None;
     };
-    if *width != vlk_arch::arch::pointer_bytes(image.isa) {
+    if *width != vlk_arch::arch::pointer_bytes(isa) {
         return None;
     }
     let vlk_ir::ir::Expr::Const(slot, _) = addr.as_ref() else {
@@ -460,7 +461,7 @@ pub fn pointer_slot(image: &Image, through: &vlk_ir::ir::Expr) -> Option<u64> {
 }
 
 pub fn import_name<'a>(image: &'a Image, through: &vlk_ir::ir::Expr) -> Option<&'a str> {
-    let Some(slot) = pointer_slot(image, through) else {
+    let Some(slot) = pointer_slot(image.isa, through) else {
         return None;
     };
     if image
@@ -471,6 +472,19 @@ pub fn import_name<'a>(image: &'a Image, through: &vlk_ir::ir::Expr) -> Option<&
         return None;
     }
     image.imports.get(&slot).map(String::as_str)
+}
+
+/// The name of the function a call of `target` reaches, or of the import whose slot it goes
+/// `through`.
+pub fn called_name<'a>(
+    image: &'a Image,
+    target: Option<u64>,
+    through: Option<&vlk_ir::ir::Expr>,
+) -> Option<&'a str> {
+    match target {
+        Some(target) => image.functions.get(&target)?.name.as_deref(),
+        None => import_name(image, through?),
+    }
 }
 
 /// The prototype of the function a call reaches: an import, through its

@@ -120,7 +120,7 @@ pub(super) fn split_at_unwinding_calls(ir: &mut FunctionIr) {
         return;
     }
     let live = vlk_ir::ir::cfg::live_in(ir);
-    let index = vlk_ir::ir::cfg::index(&ir.blocks);
+    let cfg = vlk_ir::ir::cfg::Cfg::of(ir);
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let mut starts: FxHashSet<u64> = ir.blocks.iter().map(|block| block.start).collect();
     let mut split = Vec::with_capacity(ir.blocks.len());
@@ -134,21 +134,14 @@ pub(super) fn split_at_unwinding_calls(ir: &mut FunctionIr) {
             vlk_ir::ir::visit::for_each_write(stmt, |register| {
                 own.insert(register);
             });
-            if let Stmt {
-                at: Some(call),
-                kind: StmtKind::Call(_),
-            } = stmt
-                && ir.landing_pads.iter().any(|(pad, sites)| {
-                    sites.iter().any(|(from, to)| from <= call && call < to)
-                        && index.get(pad).is_some_and(|pad| {
-                            live[*pad].iter().any(|register| {
-                                *register != sp
-                                    && written.contains(register)
-                                    && !own.contains(register)
-                            })
+            if let Some(call) = stmt.at
+                && cfg.unwinds[position].iter().any(|unwind| {
+                    unwind.position == at
+                        && live[unwind.pad].iter().any(|register| {
+                            *register != sp && written.contains(register) && !own.contains(register)
                         })
                 })
-                && let Some((next, start)) = following(&block.stmts, at, *call)
+                && let Some((next, start)) = following(&block.stmts, at, call)
                 && starts.insert(start)
             {
                 cuts.push((next, start));

@@ -26,35 +26,17 @@ pub(super) fn drop_stack_probes(blocks: &mut [Block], image: &Image) {
         let mut addresses: FxHashMap<u16, semantics::Constant> = FxHashMap::default();
         let mut probes = Vec::new();
         for (position, stmt) in block.stmts.iter().enumerate() {
-            let name = match &stmt.kind {
+            let callee = match &stmt.kind {
                 StmtKind::Call(Call {
                     through: Some(Expr::Reg { index, width: 64 }),
                     ..
-                }) => slots
-                    .get(index)
-                    .filter(|slot| {
-                        image
-                            .import_addends
-                            .get(slot)
-                            .is_none_or(|addend| *addend == 0)
-                    })
-                    .and_then(|slot| image.imports.get(slot))
-                    .map(String::as_str),
-                StmtKind::Call(Call {
-                    through: Some(through),
-                    ..
-                }) => vlk_prototypes::prototypes::import_name(image, through),
-                StmtKind::Call(Call {
-                    target: Some(target),
-                    through: None,
-                    ..
-                }) => image
-                    .functions
-                    .get(target)
-                    .filter(|function| function.is_import_stub())
-                    .and_then(|function| function.name.as_deref()),
-                _ => None,
+                }) => slots.get(index).copied(),
+                _ => super::called(image, stmt),
             };
+            let name = callee
+                .and_then(|callee| super::pairs32::callee_name(image, callee))
+                .filter(|(_, outside)| *outside)
+                .map(|(name, _)| name);
             let probe = STACK_PROBES.iter().any(|probe| {
                 (image.format, image.isa) == (probe.0, probe.1) && name == Some(probe.2)
             });

@@ -374,6 +374,8 @@ fn read(program: &Program, address: u64, passes: u8) -> Option<WideValues> {
     let ssa = crate::ssa::build(&ir)?;
     let mut values = Values::of(&ssa, &calls, &lows);
     let mut open = None;
+    // A constant put in the result register for nothing else is what the function returns.
+    let integer = || super::results::leaves_unread(program, &blocks, vlk_arch::arch::RETURN, true);
     let results = if go {
         values.go_results(&returning, &read)
     } else {
@@ -381,14 +383,15 @@ fn read(program: &Program, address: u64, passes: u8) -> Option<WideValues> {
         let mut result = values.result(slots, &read).filter(|_| {
             !read(vlk_arch::arch::RETURN)
                 && (slots[1..].iter().any(|slot| alone(*slot) && read(*slot))
-                    || values.returns_vector(slots, scalars.clone()))
+                    || values.returns_vector(slots, scalars.clone()) && !integer())
         });
         if halves && result.is_none() && !read(vlk_arch::arch::RETURN) {
             let constant = |addr, width: u8| {
                 let bytes = image.read_vaddr(addr, u64::from(width.min(8)))?;
                 Some(image.value(bytes))
             };
-            match values.upper_half(scalars.clone(), used_by_callers, &constant) {
+            let used = || used_by_callers().or_else(|| integer().then_some(false));
+            match values.upper_half(scalars.clone(), used, &constant) {
                 halves::Shown::Vector => result = Some(CType::vector(16)),
                 halves::Shown::Open => open = Some(values.upper_arguments()),
                 halves::Shown::Nothing => {}

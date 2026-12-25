@@ -1396,21 +1396,10 @@ fn format_prototype(
     call: &Stmt,
     through: Option<&Expr>,
 ) -> Option<&'static vlk_prototypes::prototypes::Prototype> {
-    let name = match &call.kind {
-        StmtKind::Call(Call {
-            target: Some(target),
-            ..
-        }) => image
-            .functions
-            .get(target)
-            .and_then(|function| function.name.as_deref()),
-        StmtKind::Call(Call {
-            through: Some(called),
-            ..
-        }) => vlk_prototypes::prototypes::import_name(image, through.unwrap_or(called)),
-        _ => None,
-    };
-    name.and_then(|name| vlk_prototypes::prototypes::for_image(name, image))
+    let call = call.call()?;
+    let through = through.or(call.through.as_ref());
+    vlk_prototypes::prototypes::called_name(image, call.target, through)
+        .and_then(|name| vlk_prototypes::prototypes::for_image(name, image))
         .filter(|prototype| prototype.format.is_some())
 }
 
@@ -1861,7 +1850,7 @@ pub(crate) fn call(
 /// `call [slot]`, where the slot holds a known function's address and neither the
 /// program nor its loader writes another there.
 pub(crate) fn pointer_target(image: &Image, through: &Expr) -> Option<u64> {
-    let Some(slot) = vlk_prototypes::prototypes::pointer_slot(image, through) else {
+    let Some(slot) = vlk_prototypes::prototypes::pointer_slot(image.isa, through) else {
         return None;
     };
     let Some(section) = image.section_at(slot) else {

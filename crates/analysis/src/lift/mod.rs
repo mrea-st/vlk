@@ -259,12 +259,10 @@ pub(crate) fn called(image: &vlk_loader::loader::Image, stmt: &Stmt) -> Option<u
     match &stmt.kind {
         StmtKind::Call(Call {
             target: None,
-            through: Some(Expr::Load { addr: slot, .. }),
+            through: Some(through),
             ..
-        }) => match slot.as_ref() {
-            Expr::Const(slot, _) if image.imports.contains_key(slot) => Some(*slot),
-            _ => None,
-        },
+        }) => vlk_prototypes::prototypes::pointer_slot(image.isa, through)
+            .filter(|slot| image.imports.contains_key(slot)),
         StmtKind::Call(Call { target, .. }) => *target,
         _ => None,
     }
@@ -481,6 +479,7 @@ impl WithLifter for Reads<'_> {
                     .iter()
                     .flat_map(|(block, _)| &block.stmts)
                     .chain(&stmts)
+                    .filter(|stmt| !matches!(stmt.kind, StmtKind::Ret { .. }))
                     .any(|stmt| visit::statement_reads_register(stmt, self.register))
         })
     }
@@ -488,7 +487,7 @@ impl WithLifter for Reads<'_> {
 
 /// Whether an instruction at one of the addresses from `start` to `end`, or one in its delay
 /// slot, reads `register`. That at `start` counts with `first`, and none does that is in
-/// `except`.
+/// `except` or that returns.
 pub(crate) fn instructions_read(
     program: &Program,
     (start, end): (u64, u64),

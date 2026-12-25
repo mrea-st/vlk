@@ -83,7 +83,7 @@ pub(super) fn arguments<'a>(
     let direct = target.filter(|_| through.is_none());
     let callee = direct.and_then(|target| ctx.ir.callee(target));
     let numbers = numbers(call, values, ctx);
-    let list = variadic::takes_list(call, ctx.symbols);
+    let list = variadic::takes_list(call, ctx.isa, ctx.symbols);
     let conversions = match parameters {
         Parameters::Library { prototype, .. } => conversions(values, prototype, *convention, ctx),
         _ => FxHashMap::default(),

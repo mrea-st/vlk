@@ -294,7 +294,7 @@ pub(in crate::render) fn infer_with_nodes(
         let name = target
             .and_then(|address| symbols.original_or_printed_function_name(address))
             .or_else(|| {
-                let slot = crate::render::calls::called_slot(through.as_ref()?, ir.isa)?;
+                let slot = vlk_prototypes::prototypes::pointer_slot(ir.isa, through.as_ref()?)?;
                 symbols.import_name(&slot)
             });
         let signature = target

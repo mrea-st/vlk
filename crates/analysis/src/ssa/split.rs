@@ -721,7 +721,7 @@ fn values_unreachable_code_hands_on(ir: &FunctionIr, ssa: &Ssa) -> Vec<u16> {
 
 /// The values that have to stay in their registers for landing pads. Unwinding leaves a
 /// block at a call, with what the call changed in its registers, and enters a pad there: a
-/// register the pad reads that the block changes from its first call on keeps the value
+/// register the pad reads that the block changes from that call on keeps the value
 /// the block leaves in it, and the one the pad takes.
 fn values_landing_pads_find(ir: &FunctionIr, ssa: &Ssa) -> Vec<u16> {
     let mut found = Vec::new();
@@ -736,11 +736,7 @@ fn values_landing_pads_find(ir: &FunctionIr, ssa: &Ssa) -> Vec<u16> {
             continue;
         }
         let stmts = &body.stmts;
-        let Some(first) = stmts.iter().position(|stmt| {
-            matches!(&stmt.kind, StmtKind::Call(_) | StmtKind::Unsupported { .. })
-        }) else {
-            continue;
-        };
+        let first = cfg.unwinds[block][0].position;
         let late: FxHashSet<u16> = (first..stmts.len())
             .flat_map(|position| ssa.defined((block, position)))
             .map(|value| ssa.register_of(value))

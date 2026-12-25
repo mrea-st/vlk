@@ -13,23 +13,9 @@ pub fn count_variadic_arguments(ir: &mut FunctionIr, image: &Image) {
     }
     // The function a call reaches directly or through the slot of an import.
     let variadic = |stmt: &Stmt| {
-        let name = match &stmt.kind {
-            StmtKind::Call(Call {
-                target: Some(target),
-                ..
-            }) => image
-                .functions
-                .get(target)
-                .and_then(|function| function.name.as_deref()),
-            StmtKind::Call(Call {
-                through: Some(through),
-                ..
-            }) => vlk_prototypes::prototypes::import_name(image, through),
-            _ => None,
-        };
-        let Some(name) = name else {
-            return None;
-        };
+        let call = stmt.call()?;
+        let name =
+            vlk_prototypes::prototypes::called_name(image, call.target, call.through.as_ref())?;
         let Some(prototype) = vlk_prototypes::prototypes::for_image(name, image) else {
             return None;
         };

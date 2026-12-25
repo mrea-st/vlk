@@ -14,20 +14,20 @@
 0x201ad0 41 Multiple::Multiple(int) symtab,dwarf,unwind
 0x201b00 7 Multiple::value() const symtab,dwarf,unwind
 0x201b08 7 Multiple::other() const symtab,dwarf,unwind
-0x201b10 9 {virtual override thunk({offset(-16)}, Multiple::other() const)} symtab,dwarf,unwind
+0x201b10 9 non-virtual thunk to Multiple::other() const symtab,dwarf,unwind
 0x201b1a 1 Multiple::~Multiple() symtab,dwarf,unwind
-0x201b1c 1 {virtual override thunk({offset(-16)}, Multiple::~Multiple())} symtab,dwarf,unwind
+0x201b1c 1 non-virtual thunk to Multiple::~Multiple() symtab,dwarf,unwind
 0x201b20 10 Multiple::~Multiple() symtab,dwarf,unwind
-0x201b30 9 {virtual override thunk({offset(-16)}, Multiple::~Multiple())} symtab,dwarf,unwind
+0x201b30 9 non-virtual thunk to Multiple::~Multiple() symtab,dwarf,unwind
 0x201b40 26 Virtual::Virtual(int) symtab,dwarf,unwind
 0x201b60 43 Virtual::Virtual(int) symtab,dwarf,unwind
 0x201b90 15 Virtual::value() const symtab,dwarf,unwind
-0x201ba0 12 {virtual override thunk({virtual offset(0, -24)}, Virtual::value() const)} symtab,dwarf,unwind
+0x201ba0 12 virtual thunk to Virtual::value() const symtab,dwarf,unwind
 0x201bac 1 Virtual::~Virtual() symtab,dwarf,unwind
 0x201bae 1 Virtual::~Virtual() symtab,dwarf,unwind
-0x201bb0 1 {virtual override thunk({virtual offset(0, -32)}, Virtual::~Virtual())} symtab,dwarf,unwind
+0x201bb0 1 virtual thunk to Virtual::~Virtual() symtab,dwarf,unwind
 0x201bc0 10 Virtual::~Virtual() symtab,dwarf,unwind
-0x201bd0 12 {virtual override thunk({virtual offset(0, -32)}, Virtual::~Virtual())} symtab,dwarf,unwind
+0x201bd0 12 virtual thunk to Virtual::~Virtual() symtab,dwarf,unwind
 0x201be0 5 dispatch symtab,dwarf,unwind
 0x201be8 6 dispatch_multiple symtab,dwarf,unwind
 0x201bf0 63 single symtab,entry,dwarf,unwind
@@ -218,10 +218,10 @@ int Multiple__other(struct Multiple *this) {
     return *(uint32_t *)((uint8_t *)this + 0x8) + 3;
 }
 
-== 0x201b10 {virtual override thunk({offset(-16)}, Multiple::other() const)}
+== 0x201b10 non-virtual thunk to Multiple::other() const
 -- decompile
-/* vlk pseudo-C: {virtual override thunk({offset(-16)}, Multiple::other() const)} @ 0x201b10 */
-int32_t _virtual_override_thunk__offset__16____Multiple__other___const__(uint64_t a0) {
+/* vlk pseudo-C: non-virtual thunk to Multiple::other() const @ 0x201b10 */
+int32_t non_virtual_thunk_to_Multiple__other(uint64_t a0) {
     return Multiple__other((void *)(a0 - 16));
 }
 
@@ -231,10 +231,10 @@ int32_t _virtual_override_thunk__offset__16____Multiple__other___const__(uint64_
 void Multiple___Multiple_201b1a(struct Multiple *this) {
 }
 
-== 0x201b1c {virtual override thunk({offset(-16)}, Multiple::~Multiple())}
+== 0x201b1c non-virtual thunk to Multiple::~Multiple()
 -- decompile
-/* vlk pseudo-C: {virtual override thunk({offset(-16)}, Multiple::~Multiple())} @ 0x201b1c */
-void _virtual_override_thunk__offset__16____Multiple___Multiple_____201b1c(void) {
+/* vlk pseudo-C: non-virtual thunk to Multiple::~Multiple() @ 0x201b1c */
+void non_virtual_thunk_to_Multiple___Multiple_201b1c(void) {
 }
 
 == 0x201b20 Multiple::~Multiple()
@@ -244,10 +244,10 @@ void Multiple___Multiple_201b20(struct Multiple *this) {
     operator_delete_201a5a(this, 24);
 }
 
-== 0x201b30 {virtual override thunk({offset(-16)}, Multiple::~Multiple())}
+== 0x201b30 non-virtual thunk to Multiple::~Multiple()
 -- decompile
-/* vlk pseudo-C: {virtual override thunk({offset(-16)}, Multiple::~Multiple())} @ 0x201b30 */
-void _virtual_override_thunk__offset__16____Multiple___Multiple_____201b30(uint64_t a0) {
+/* vlk pseudo-C: non-virtual thunk to Multiple::~Multiple() @ 0x201b30 */
+void non_virtual_thunk_to_Multiple___Multiple_201b30(uint64_t a0) {
     Multiple___Multiple_201b20((void *)(a0 - 16));
 }
 
@@ -285,10 +285,10 @@ int Virtual__value(struct Virtual *this) {
     return this->extra + *(uint32_t *)((uint8_t *)this + *(uint64_t *)(*(uint64_t *)this - 0x18) + 0x8);
 }
 
-== 0x201ba0 {virtual override thunk({virtual offset(0, -24)}, Virtual::value() const)}
+== 0x201ba0 virtual thunk to Virtual::value() const
 -- decompile
-/* vlk pseudo-C: {virtual override thunk({virtual offset(0, -24)}, Virtual::value() const)} @ 0x201ba0 */
-int32_t _virtual_override_thunk__virtual_offset_0___24____Virtual__value___const__(uint64_t *a0) {
+/* vlk pseudo-C: virtual thunk to Virtual::value() const @ 0x201ba0 */
+int32_t virtual_thunk_to_Virtual__value(uint64_t *a0) {
     return Virtual__value((uint8_t *)a0 + *(uint64_t *)(*a0 - 0x18));
 }
 
@@ -304,10 +304,10 @@ void Virtual___Virtual_201bac(struct Virtual *this, void **vtt) {
 void Virtual___Virtual_201bae(struct Virtual *this) {
 }
 
-== 0x201bb0 {virtual override thunk({virtual offset(0, -32)}, Virtual::~Virtual())}
+== 0x201bb0 virtual thunk to Virtual::~Virtual()
 -- decompile
-/* vlk pseudo-C: {virtual override thunk({virtual offset(0, -32)}, Virtual::~Virtual())} @ 0x201bb0 */
-void _virtual_override_thunk__virtual_offset_0___32____Virtual___Virtual_____201bb0(void) {
+/* vlk pseudo-C: virtual thunk to Virtual::~Virtual() @ 0x201bb0 */
+void virtual_thunk_to_Virtual___Virtual_201bb0(void) {
 }
 
 == 0x201bc0 Virtual::~Virtual()
@@ -317,10 +317,10 @@ void Virtual___Virtual_201bc0(struct Virtual *this) {
     operator_delete_201a5a(this, 32);
 }
 
-== 0x201bd0 {virtual override thunk({virtual offset(0, -32)}, Virtual::~Virtual())}
+== 0x201bd0 virtual thunk to Virtual::~Virtual()
 -- decompile
-/* vlk pseudo-C: {virtual override thunk({virtual offset(0, -32)}, Virtual::~Virtual())} @ 0x201bd0 */
-int64_t _virtual_override_thunk__virtual_offset_0___32____Virtual___Virtual_____201bd0(uint64_t *a0) {
+/* vlk pseudo-C: virtual thunk to Virtual::~Virtual() @ 0x201bd0 */
+int64_t virtual_thunk_to_Virtual___Virtual_201bd0(uint64_t *a0) {
     uint64_t *v1 = (uint64_t *)*a0;
     Virtual___Virtual_201bc0((uint8_t *)a0 + v1[-4]);
     return (uintptr_t)v1;
@@ -330,7 +330,7 @@ int64_t _virtual_override_thunk__virtual_offset_0___32____Virtual___Virtual_____
 -- decompile
 /* vlk pseudo-C: dispatch @ 0x201be0 */
 int dispatch(struct Root *object) {
-    return ((struct Root_2 *)(object))->vtable->value(object); /* vtable slot 0: Root__value, Single__value, Multiple__value, _virtual_override_thunk__virtual_offset_0___24____Virtual__value___const__ */
+    return ((struct Root_2 *)(object))->vtable->value(object); /* vtable slot 0: Root__value, Single__value, Multiple__value, virtual_thunk_to_Virtual__value */
 }
 
 == 0x201be8 dispatch_multiple

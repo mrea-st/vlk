@@ -264,12 +264,17 @@ fn what_is_left_in_a_register_is_no_vector() {
         .globl returned\n.type returned, @function\n\
         returned: push rbx\n mov rbx, rdi\n call count\n test eax, eax\n je 2f\n\
         movups xmm0, [rbx + 32]\n2: movups [rbx + 48], xmm0\n pop rbx\n ret\n\
-        .size returned, .-returned\n";
+        .size returned, .-returned\n\
+        .globl constant\n.type constant, @function\n\
+        constant: movdqu xmm0, [rdi]\n pinsrb xmm0, esi, 8\n movdqu [rdx], xmm0\n\
+        mov eax, 7\n ret\n.size constant, .-constant\n";
     let mut binary = common::compiler::assembled("left-over", "x86_64-linux-gnu", assembly);
-    for name in ["entered", "count", "returned"] {
+    for name in ["entered", "count", "returned", "constant"] {
         let code = common::printed(&mut binary, name);
         assert!(!code.contains("vlk_vector128 "), "{code}");
     }
+    let constant = common::printed(&mut binary, "constant");
+    assert!(constant.contains("return 7;"), "{constant}");
 }
 
 /// Code built without the wide registers passes such a vector in other places than its type
@@ -523,13 +528,15 @@ fn floats_and_vectors_are_passed_through_pointers() {
                 double l(long a, long b, long c, long d, long e, long f, long g, long h,\n\
                         double i, long j, long k) {\n\
                     return a + b + c + d + e + f + g + h + i * 100 + j * 1000 + k * 10000; }\n\
+                // Printed calls pass arguments in their registers, not in the order declared.\n\
+                void *volatile called[] = { f, g, h, k, l };\n\
                 int main(void) {\n\
                     wide p[3] = { { 2, 3 }, { 5, 7 } };\n\
-                    wide v = ((wide (*)(wide, double, void *))vectors)(p[0], 4, h);\n\
-                    ((void (*)(wide *, void *))loaded)(p, k);\n\
-                    return !(((double (*)(double, float, int, void *))scalars)(1, 2, 3, f) == 247\n\
-                        && ((float (*)(float, void *))single)(5, g) == 31\n\
-                        && ((double (*)(long, double, void *))stacked)(1, 2, l) == 109337\n\
+                    wide v = ((wide (*)(wide, double, void *))vectors)(p[0], 4, called[2]);\n\
+                    ((void (*)(wide *, void *))loaded)(p, called[3]);\n\
+                    return !(((double (*)(double, float, int, void *))scalars)(1, 2, 3, called[0]) == 247\n\
+                        && ((float (*)(float, void *))single)(5, called[1]) == 31\n\
+                        && ((double (*)(long, double, void *))stacked)(1, 2, called[4]) == 109337\n\
                         && v[0] == 68 && v[1] == 100 && p[2][0] == 17 && p[2][1] == 28);\n\
                 }\n";
             let printed = format!("{}{checks}", program.joined(&code));
