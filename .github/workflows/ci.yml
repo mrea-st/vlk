@@ -349,6 +349,9 @@ jobs:
           archive="cargo-nextest-$NEXTEST_VERSION-$NEXTEST_TARGET.tar.gz"
           curl -fsSLo "$RUNNER_TEMP/nextest.tar.gz" "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$NEXTEST_VERSION/$archive"
           echo "$NEXTEST_SHA256  $RUNNER_TEMP/nextest.tar.gz" | shasum -a 256 -c -
+          # The macOS image keeps cargo elsewhere.
+          mkdir -p "$HOME/.cargo/bin"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           tar -xzf "$RUNNER_TEMP/nextest.tar.gz" -C "$HOME/.cargo/bin"
       - run: cargo nextest run --workspace --profile ci --partition "count:${{ matrix.partition }}/3"
       - if: always()

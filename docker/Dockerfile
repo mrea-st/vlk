@@ -94,7 +94,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/* \
  && if [ "$SIGNATURE_BUILD" = 1 ]; then \
       curl --retry 5 -fsSL "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz" -o /tmp/uv.tar.gz \
-      && printf '5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9  /tmp/uv.tar.gz\n' | sha256sum -c - \
+      && printf 'f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f  /tmp/uv.tar.gz\n' | sha256sum -c - \
       && tar -xzf /tmp/uv.tar.gz --strip-components=1 -C /usr/local/bin uv-x86_64-unknown-linux-gnu/uv \
       && rm /tmp/uv.tar.gz; \
     fi
