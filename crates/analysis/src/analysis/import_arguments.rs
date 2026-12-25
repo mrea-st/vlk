@@ -1257,20 +1257,20 @@ fn paired_at(program: &Program, at: Option<u64>) -> Option<Paired> {
     calls.paired.get(&at?).copied()
 }
 
-/// The doubles the call `stmt` of an import passes in two integer registers.
+/// The values the call `stmt` of an import passes in two integer registers each.
 pub(super) fn paired_of(program: &Program, stmt: &Stmt) -> Option<Paired> {
     crate::lift::called(program.image(), stmt)
         .filter(|target| undeclared(program.image(), *target))?;
     paired_at(program, stmt.at)
 }
 
-/// Whether the call at `at` of an import passes a double in two integer registers.
+/// Whether the call at `at` of an import passes a value in two integer registers.
 pub(crate) fn passes_pairs(program: &Program, at: Option<u64>) -> bool {
     paired_at(program, at).is_some()
 }
 
-/// Joins the registers that hold a double in the arguments of the call `stmt`, and drops those
-/// left out before one.
+/// Joins the registers that hold a value of two words in the arguments of the call `stmt`, and
+/// drops those left out before one.
 pub(crate) fn join_doubles(program: &Program, stmt: &mut Stmt) {
     let Some(paired) = paired_of(program, stmt) else {
         return;
@@ -1286,7 +1286,7 @@ pub(crate) fn join_doubles(program: &Program, stmt: &mut Stmt) {
     let registers = convention.arguments();
     let is =
         |arg: &Expr, register: &u16| matches!(arg, Expr::Reg { index, .. } if index == register);
-    let last = 16 - paired.pairs.leading_zeros() as usize;
+    let last = 16 - (paired.doubles | paired.integers).leading_zeros() as usize;
     let in_place = |args: &[Expr]| {
         args.iter()
             .zip(registers)
@@ -1522,7 +1522,7 @@ fn all(program: &Program) -> ImportArguments {
         let further = passes_floats_apart
             && different
                 .iter()
-                .any(|site| pairs::paired(site, convention, aligned).0.pairs != 0);
+                .any(|site| pairs::paired(site, convention, aligned).0.doubles != 0);
         if further {
             found.variadic.insert(target);
             for site in &mut different {
@@ -1553,7 +1553,7 @@ fn all(program: &Program) -> ImportArguments {
                 .passed
                 .extend(calls.map(|(at, place)| (*at, own[*place].clone())));
         }
-        let paired: Vec<(Paired, bool)> = different
+        let paired: Vec<(Paired, u16)> = different
             .iter()
             .enumerate()
             .map(|(place, site)| match own.get(place) {
@@ -1561,6 +1561,7 @@ fn all(program: &Program) -> ImportArguments {
                 _ => Default::default(),
             })
             .collect();
+        let others = (paired.iter()).fold(0, |all, (paired, open)| all | paired.skipped | open);
         for (at, place) in &calls {
             let (paired, _) = paired[*place];
             if paired != Paired::default() {
@@ -1585,6 +1586,9 @@ fn all(program: &Program) -> ImportArguments {
             .iter()
             .enumerate()
             .map(|(place, site)| {
+                if pairs::told(site).is_some() {
+                    return None;
+                }
                 let own = own.get(place).map(Arc::as_ref);
                 let open = || {
                     let call = undecided(
@@ -1617,8 +1621,10 @@ fn all(program: &Program) -> ImportArguments {
                     Some(named) => named.undecided(site, convention, open),
                     None => open(),
                 };
-                let (paired, unknown) = paired[place];
+                let (paired, open) = paired[place];
                 let known = own.map_or(0, |own| own.counted(convention));
+                let unknown = open != 0
+                    || paired == Paired::default() && pairs::may_leave_out(site, known, others);
                 let undecided = undecided.or(unknown.then_some(Undecided {
                     known,
                     handed: Vec::new(),

@@ -1270,25 +1270,32 @@ fn a_double_moved_to_two_registers_leaves_out_the_one_before() {
             ..site([Set, second, Set, Set], [Entered; 3])
         };
         let (paired, open) = super::pairs::paired(&call, Convention::Aapcs32, true);
-        (paired.skipped, paired.pairs, open)
+        (paired.skipped, paired.doubles, open)
     };
     for doubles in [moved, number] {
-        assert_eq!(paired(Lost, doubles), (0b10, 0b100, false));
+        assert_eq!(paired(Lost, doubles), (0b10, 0b100, 0));
         // It may be a parameter no code reads.
-        assert_eq!(paired(Entered, doubles), (0b10, 0b100, true));
+        assert_eq!(paired(Entered, doubles), (0b10, 0b100, 0b10));
     }
     // It is one, which the function may have another use for.
-    assert_eq!(paired(Handed, moved), (0, 0b100, true));
+    assert_eq!(paired(Handed, moved), (0, 0b100, 0b10));
     let handed = Site {
         doubles: moved,
         unused: 0b10,
         ..site([Set, Handed, Set, Set], [Entered; 3])
     };
     let (_, open) = super::pairs::paired(&handed, Convention::Aapcs32, true);
-    assert!(!open);
+    assert_eq!(open, 0);
     // Two integers after an integer are as likely.
-    assert_eq!(paired(Set, number), (0, 0, false));
-    assert_eq!(paired(Entered, integers), (0, 0, true));
+    assert_eq!(paired(Set, number), (0, 0, 0));
+    assert_eq!(paired(Entered, integers), (0, 0, 0b10));
+    // So are two copies of what the function was entered with, and another call that hands on
+    // the registers as they are passes no more than that shows.
+    assert_eq!(paired(Handed, Default::default()), (0, 0, 0b10));
+    let as_entered = site([Set, Handed, Handed, Handed], [Entered; 3]);
+    assert!(super::pairs::may_leave_out(&as_entered, 4, 0b10));
+    assert!(!super::pairs::may_leave_out(&as_entered, 2, 0b10));
+    assert!(!super::pairs::may_leave_out(&as_entered, 4, 0));
 }
 
 #[test]
@@ -1375,7 +1382,8 @@ fn an_argument_kept_in_the_frame_is_passed_where_the_calls_show_it() {
 #[test]
 fn an_argument_past_the_registers_is_part_of_no_double() {
     let paired = vlk_program::program::Paired {
-        pairs: 0b100,
+        doubles: 0b100,
+        integers: 0,
         skipped: 0b10,
     };
     assert_eq!((paired.skips(1), paired.starts(2)), (true, true));
@@ -1384,4 +1392,36 @@ fn an_argument_past_the_registers_is_part_of_no_double() {
             .iter()
             .any(|at| paired.skips(*at) || paired.starts(*at))
     );
+}
+
+/// A format tells which registers its conversions take, where those are the ones a call sets.
+#[test]
+fn a_format_tells_the_values_of_two_words() {
+    use Register::{Handed, Set};
+    use vlk_base::target::Isa;
+    let told = |format: &str, states: [Register; 4]| {
+        let bytes = [format.as_bytes(), &[0]].concat();
+        let image = vlk_loader::loader::Image::from_code(Isa::Arm32, 0x1000, bytes);
+        let stmts = [assign(0, Expr::number(0x1000))];
+        let doubles = super::pairs::Doubles::of(&image, &stmts, 1, Convention::Aapcs32);
+        let call = Site {
+            doubles,
+            ..site(states, [Register::Entered; 3])
+        };
+        let told = super::pairs::told(&call)?;
+        assert_eq!(
+            super::pairs::paired(&call, Convention::Aapcs32, true),
+            (told, 0)
+        );
+        Some((told.skipped, told.doubles, told.integers))
+    };
+    let passed = [Set, Handed, Set, Set];
+    assert_eq!(told("%f", passed), Some((0b10, 0b100, 0)));
+    assert_eq!(told("%lld", passed), Some((0b10, 0, 0b100)));
+    assert_eq!(told("%d %f", [Set; 4]), Some((0, 0b100, 0)));
+    // The call sets the register the format leaves out, or fewer than it takes.
+    assert_eq!(told("%f", [Set; 4]), None);
+    assert_eq!(told("%f", [Set, Set, Handed, Handed]), None);
+    assert_eq!(told("%d %d %d", [Set; 4]), None);
+    assert_eq!(told("none", passed), None);
 }

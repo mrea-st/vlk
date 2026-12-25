@@ -223,19 +223,22 @@ pub struct ImportArguments {
     /// How many integer registers a call passes, by address, where its own code leaves it open
     /// and other calls tell.
     pub counts: BTreeMap<u64, usize>,
-    /// The calls, by address, that pass doubles in pairs of integer registers.
+    /// The calls, by address, that pass values of two words in pairs of integer registers.
     pub paired: BTreeMap<u64, Paired>,
     /// The imports called with such a pair where a parameter of theirs would take a
     /// floating-point register: the double is one of their further arguments.
     pub variadic: BTreeSet<u64>,
 }
 
-/// The integer argument registers of a call that take doubles, one bit for each from the first.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// The integer argument registers of a call that take values of two words, one bit for each from
+/// the first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Paired {
-    /// The first of the two of each.
-    pub pairs: u16,
-    /// Those before one that pass nothing.
+    /// The first of the two of each double.
+    pub doubles: u16,
+    /// The first of the two of each integer of two words.
+    pub integers: u16,
+    /// Those before a pair that pass nothing.
     pub skipped: u16,
 }
 
@@ -243,29 +246,30 @@ impl Paired {
     /// How many registers more it takes than arguments it passes.
     #[must_use]
     pub fn saved(self) -> usize {
-        (self.pairs.count_ones() + self.skipped.count_ones()) as usize
+        ((self.doubles | self.integers).count_ones() + self.skipped.count_ones()) as usize
     }
 
-    /// Whether the call leaves the argument register at `position` out before a double.
+    /// Whether the call leaves the argument register at `position` out before a pair.
     #[must_use]
     pub fn skips(self, position: usize) -> bool {
         position < 16 && self.skipped >> position & 1 != 0
     }
 
-    /// Whether the register at `position` is the first of two that take a double.
+    /// Whether the register at `position` is the first of two that take one value.
     #[must_use]
     pub fn starts(self, position: usize) -> bool {
-        position < 16 && self.pairs >> position & 1 != 0
+        position < 16 && (self.doubles | self.integers) >> position & 1 != 0
     }
 
     /// The positions of the doubles among the arguments.
     pub fn positions(self) -> impl Iterator<Item = usize> {
         (0..16)
-            .filter(move |word| self.starts(*word))
+            .filter(move |word| self.doubles >> word & 1 != 0)
             .map(move |word| {
                 let before = (1u16 << word) - 1;
                 let before = Self {
-                    pairs: self.pairs & before,
+                    doubles: self.doubles & before,
+                    integers: self.integers & before,
                     skipped: self.skipped & before,
                 };
                 word - before.saved()

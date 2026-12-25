@@ -1039,3 +1039,52 @@ fn a_float_copied_to_the_integer_register_of_its_position_is_one_argument() {
         }
     }
 }
+
+/// A double parameter in two registers is handed on in two others, past one left out: the
+/// format tells so, and the note says where nothing does.
+#[test]
+fn a_double_handed_on_in_two_registers_is_what_the_format_asks_for() {
+    let source = "int log_all(int, ...); int text(const char *, ...);\n\
+        int one(double x) { return text(\"%f\\n\", x) + 1; }\n\
+        int wide(long long x) { return text(\"%lld\\n\", x) + 1; }\n\
+        int none(double x) { return log_all(3, x) + 1; }\n\
+        int first(int a, double x) { return log_all(a, x) + 1; }\n";
+    for flags in [
+        &["--target=armv7-linux-gnueabi"][..],
+        &[
+            "--target=riscv32-linux-gnu",
+            "-march=rv32imac",
+            "-mabi=ilp32",
+        ],
+        &["--target=mips-linux-gnu", "-msoft-float"],
+    ] {
+        let flags = [flags, &["-O2"]].concat();
+        let Some(mut binary) = common::compiler::object("handed-double", &flags, source) else {
+            continue;
+        };
+        let mut call = |name: &str, callee: &str| {
+            let addr = binary.find(name).unwrap().addr;
+            let code = binary.decompile(addr, None).unwrap();
+            let call = code.lines().rfind(|line| line.contains(callee));
+            call.unwrap_or_else(|| panic!("{flags:?}:\n{code}"))
+                .to_owned()
+        };
+        let one = call("one", "text(");
+        assert!(
+            one.contains("double value") && !one.contains("/*"),
+            "{flags:?}: {one}"
+        );
+        let wide = call("wide", "text(");
+        assert!(
+            wide.contains("<< 32)") && !wide.contains("/*"),
+            "{flags:?}: {wide}"
+        );
+        for name in ["none", "first"] {
+            let call = call(name, "log_all(");
+            assert!(
+                call.contains("/* unknown call arguments */"),
+                "{flags:?}: {call}"
+            );
+        }
+    }
+}
