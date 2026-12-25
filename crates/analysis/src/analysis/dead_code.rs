@@ -21,7 +21,9 @@ pub(super) fn drop_unreached(
 
 /// Whether blocks went that nothing leads to since branches were decided. A landing pad no
 /// path reached to begin with stays, and what a case that a switch does not show may lead to.
-pub(super) fn drop_folded_away(ir: &mut FunctionIr, before: &Cfg) -> bool {
+/// Other code no path reached goes where only a jump to an unknown place could have led there,
+/// and no exception handler.
+pub(super) fn drop_folded_away(ir: &mut FunctionIr, image: &Image, before: &Cfg) -> bool {
     let now = Cfg::of(ir);
     let open = |block: usize| {
         matches!(
@@ -39,11 +41,17 @@ pub(super) fn drop_folded_away(ir: &mut FunctionIr, before: &Cfg) -> bool {
     let place = |start: u64| before.index.get(&start).copied();
     let switches = reached.iter().filter(|at| open(**at));
     let cases = before.after(switches.filter_map(|at| place(ir.blocks[*at].start)));
+    let left =
+        image.exception_handlers.is_empty() && before.order().iter().any(|at| before.leaves(*at));
+    let pads: Vec<usize> = (ir.landing_pads.iter())
+        .filter_map(|(pad, _)| place(*pad))
+        .collect();
+    let from_pads = before.after(pads.iter().copied());
+    let unreached =
+        |at: usize| !before.reached()[at] && (!left || pads.contains(&at) || from_pads[at]);
     let blocks = ir.blocks.len();
     ir.blocks.retain(|block| {
-        now.reaches(block.start)
-            || !before.reaches(block.start)
-            || place(block.start).is_some_and(|at| cases[at])
+        now.reaches(block.start) || place(block.start).is_none_or(|at| cases[at] || unreached(at))
     });
     ir.blocks.len() != blocks
 }

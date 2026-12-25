@@ -18,6 +18,7 @@ struct S3 { uint32_t f_0; uint32_t f_4; };
 == 0x1001018c rect_area
 -- decompile
 /* vlk pseudo-C: rect_area @ 0x1001018c */
+/* leaves a word in r4 too, which may be the high one of a 64-bit result */
 int32_t rect_area(struct S1 *a0) {
     return (a0->f_c - a0->f_4) * (a0->f_8 - a0->f_0);
 }
@@ -85,6 +86,7 @@ struct S1 *big_make(struct S1 *a0, uint32_t a1) {
 == 0x1001028c big_sum
 -- decompile
 /* vlk pseudo-C: big_sum @ 0x1001028c */
+/* leaves a word in r4 too, which may be the high one of a 64-bit result */
 int32_t big_sum(struct S1 *a0) {
     return a0->f_4 + a0->f_0 + a0->f_8 + a0->f_c;
 }

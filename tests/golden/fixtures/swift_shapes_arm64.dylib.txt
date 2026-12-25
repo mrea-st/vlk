@@ -221,7 +221,7 @@ struct vlk_results2 shapes_Counter_label_getter___Swift_String(void) {
     /* unknown call arguments */ swift_beginAccess(v5 + 24, local_0, 0, 0);
     uint64_t v1 = *(uint64_t *)(v5 + 0x18);
     uint64_t v2 = *(uint64_t *)(v5 + 0x20);
-    swift_bridgeObjectRetain(v2);
+    /* unknown call arguments */ swift_bridgeObjectRetain(v2);
     return (struct vlk_results2){ v1, v2 };
 }
 
@@ -307,7 +307,7 @@ int64_t shapes_Counter___deallocating_deinit(void) {
     uint64_t v4; /* x20 on entry */
 
     swift_bridgeObjectRelease(*(uint64_t *)(v4 + 0x20));
-    return swift_deallocClassInstance(v4, 40, 7);
+    return /* unknown call arguments */ swift_deallocClassInstance(v4, 40, 7);
 }
 
 == 0xc10 shapes.area(shapes.Shape) -> Swift.Double
@@ -345,7 +345,7 @@ int64_t sub_c44(void) {
     _Alignas(16) uint8_t local_0[0x18]; /* [sp-28] */
 
     /* unknown call arguments */ swift_beginAccess(v4 + 16, local_0, 0, 0);
-    return swift_bridgeObjectRetain(*(uint64_t *)(v4 + 0x10));
+    return /* unknown call arguments */ swift_bridgeObjectRetain(*(uint64_t *)(v4 + 0x10));
 }
 
 == 0xc78 -
@@ -395,7 +395,7 @@ int64_t sub_d0c(void) {
     uint64_t v4; /* x20 on entry */
 
     swift_bridgeObjectRelease(*(uint64_t *)(v4 + 0x10));
-    return swift_deallocClassInstance(v4, 24, 7);
+    return /* unknown call arguments */ swift_deallocClassInstance(v4, 24, 7);
 }
 
 == 0xd30 -
@@ -494,7 +494,7 @@ struct vlk_results2 sub_e34(int64_t a0, int64_t a1, int32_t a2, struct S3 *a3) {
         }
         int64_t v11 = sub_10c4((uint64_t *)&g_82d8, (uint64_t *)&g_11f0);
         {
-            call_values[0] = swift_allocObject(v11, v18 + 32, 7);
+            call_values[0] = /* unknown call arguments */ swift_allocObject(v11, v18 + 32, 7);
             call_values[1] = v13; /* also returned by the call */
             a0 = call_values[0];
             a1 = call_values[1];

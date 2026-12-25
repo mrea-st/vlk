@@ -263,6 +263,17 @@ fn explicit_return_assignment_is_not_an_incidental_result() {
             "{isa:?} {constant}"
         );
     }
+    // A flag of the value that nothing reads, though the function reads the flag before.
+    let flag = vlk_ir::ir::TEMP_BASE;
+    let sets = assign(flag, Expr::reg(vlk_arch::arch::RETURN, 64));
+    let reads = assign(9, Expr::reg(flag, 64));
+    let mut stmts = vec![sets.clone(), reads.clone(), result.clone(), sets];
+    assert!(super::returns_value(
+        AArch64,
+        &block([&stmts[..], std::slice::from_ref(&ret)].concat())
+    ));
+    stmts.extend([reads, ret.clone()]);
+    assert!(!super::returns_value(AArch64, &block(stmts)));
     let call = Stmt {
         at: None,
         kind: StmtKind::Call(Call {

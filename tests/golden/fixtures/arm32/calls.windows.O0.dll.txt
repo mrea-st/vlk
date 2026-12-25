@@ -41,6 +41,7 @@ int32_t square(uint32_t a0) {
 == 0x10001028 pick_op
 -- decompile
 /* vlk pseudo-C: pick_op @ 0x10001028 */
+/* leaves a word in r1 too, which may be the high one of a 64-bit result */
 int32_t pick_op(int32_t a0) {
     return (a0 != 0 ? (uintptr_t)square : (uintptr_t)twice);
 }

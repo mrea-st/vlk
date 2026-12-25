@@ -94,6 +94,8 @@ pub struct Value {
     held: Option<Operand>,
     /// The word whose sign fills this one.
     sign_of: Option<Operand>,
+    /// The word this holds moved down, and so shares the sign of.
+    sign_as: Option<Operand>,
     /// The word this holds moved up by that many bits, and the one it holds moved down: the
     /// same for a word turned around.
     raised: Option<(Operand, u32)>,
@@ -274,6 +276,11 @@ impl Value {
         }
     }
 
+    /// Whether `high` holds nothing but the sign of this word.
+    fn extended_by(&self, high: &Self) -> bool {
+        high.sign_of.is_some() && [self.held, self.sign_as].contains(&high.sign_of)
+    }
+
     fn merge(self, other: Self) -> Self {
         Self {
             inputs: self.inputs | other.inputs,
@@ -304,6 +311,7 @@ impl Value {
             number: self.number.filter(|number| Some(*number) == other.number),
             held: self.held.filter(|held| Some(*held) == other.held),
             sign_of: self.sign_of.filter(|word| Some(*word) == other.sign_of),
+            sign_as: self.sign_as.filter(|word| Some(*word) == other.sign_as),
             raised: self.raised.filter(|word| Some(*word) == other.raised),
             lowered: self.lowered.filter(|word| Some(*word) == other.lowered),
             call: self.call.filter(|call| Some(*call) == other.call),
@@ -772,17 +780,16 @@ impl Evidence {
                 Some((*register, value.merge(*other.registers.get(register)?)))
             })
             .collect();
-        let extended = |low: &Value, high: &Value| low.held.is_some() && low.held == high.sign_of;
         let halves = |low: &Value, high: &Value| {
             self.halves(low, high)
-                || extended(low, high)
+                || low.extended_by(high)
                 || low.constant.is_some() && high.constant.is_some()
         };
         let computed = |low: &Value, high: &Value| {
             low.low_of.is_some()
                 || low.call.is_some()
                 || low.bitwise.is_some()
-                || extended(low, high)
+                || low.extended_by(high)
         };
         let mut numbers: Vec<u16> = registers.keys().copied().collect();
         numbers.sort_unstable();
@@ -922,6 +929,7 @@ impl Evidence {
                         value.frame = None;
                         value.held = None;
                         value.sign_of = None;
+                        value.sign_as = None;
                         value.raised = None;
                         value.lowered = None;
                         value.call = None;
@@ -1040,6 +1048,7 @@ impl Evidence {
                 if *width < 4 {
                     value.held = None;
                     value.sign_of = None;
+                    value.sign_as = None;
                     value.raised = None;
                     value.lowered = None;
                     value.call = None;
@@ -1193,7 +1202,7 @@ impl Evidence {
                         || low_value
                             .low_of
                             .is_some_and(|id| high_value.high_of == Some(id))
-                        || low_value.held.is_some() && low_value.held == high_value.sign_of
+                        || low_value.extended_by(&high_value)
                         || shifted_apart(&low_value, &high_value)
                         // A call's result nothing touched.
                         || (low_value.bitwise.is_some() || low_value.call.is_some())
@@ -2059,6 +2068,12 @@ impl Evidence {
                 left.held
                     .filter(|_| *op == BinOp::Sar && right.constant == Some(31))
             },
+            sign_as: if word_mask {
+                left.sign_as
+            } else {
+                left.held
+                    .filter(|_| *op == BinOp::Sar && matches!(right.constant, Some(1..31)))
+            },
             raised,
             lowered,
             call: left.call.filter(|_| word_mask),
@@ -2305,8 +2320,11 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
             || !crate::analysis::results::returns_entry(&blocks, second))
         && (crate::analysis::results::leaves_extension(image.isa, &blocks, second)
             || crate::analysis::results::leaves_unread(image.isa, &blocks, second, false)
-                && !super::callers::tell(program, address))
-        && !crate::analysis::float_result::leaves_float_alone(image, address, &blocks);
+                && !super::callers::tell(program, address));
+    // Two words the function keeps elsewhere may only have been left beside a float.
+    let float = !caller_evidence.high_result
+        && (left || paired.contains(&true))
+        && crate::analysis::float_result::leaves_float_alone(image, address, &blocks);
     let changes_high =
         image.isa != Isa::Arm32 || returns.iter().any(|(_, high)| high.word != Some(1));
     // What the x87 stack holds is the result, whatever the two registers have.
@@ -2316,6 +2334,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
     });
     let ret = if !returns.is_empty()
         && !extended
+        && !float
         && changes_high
         && returns
             .iter()
@@ -2348,6 +2367,14 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
     } else {
         None
     };
+    // Both words as a call left them may be nobody's result.
+    let handed_on = !caller_evidence.high_result
+        && returns
+            .iter()
+            .all(|(low, high)| match (low.call, high.call) {
+                (Some((low, false)), Some((high, true))) => low == high,
+                _ => false,
+            });
     let undecided = ret.is_none() || partial;
     let ret = made_result(program, &blocks, address, depth)
         .filter(|ret| ret.precision() != Some(Precision::Single) || !caller_evidence.high_result)
@@ -2457,7 +2484,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
         }
         words = words.max(taken);
     }
-    let ret = ret.or_else(|| {
+    let float = || {
         let sizes = |target| {
             let ret = match super::declared_types(program, target) {
                 Some((_, ret)) => Some(ret),
@@ -2470,7 +2497,12 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
         };
         crate::analysis::float_result::float_result_shown(&blocks, image, address, &sizes)
             .map(super::vfp::float)
-    });
+    };
+    let ret = if handed_on {
+        float().or(ret)
+    } else {
+        ret.or_else(float)
+    };
     Some(Declaration {
         params: float_params(program, &blocks, &evidence, words, address)
             .unwrap_or_else(|| word_params(&evidence, words, 0)),

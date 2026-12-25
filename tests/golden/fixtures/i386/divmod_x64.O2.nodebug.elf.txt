@@ -67,6 +67,7 @@ uint64_t h10(uint64_t a0) {
 == 0x4013f0 u64
 -- decompile
 /* vlk pseudo-C: u64 @ 0x4013f0 */
+/* leaves a word in edx too, which may be the high one of a 64-bit result */
 uint32_t u64(uint32_t a0) {
     return a0 / 3;
 }
@@ -179,6 +180,7 @@ uint64_t qdiv64(uint32_t a0, int32_t a1) {
 == 0x401590 pdiv10
 -- decompile
 /* vlk pseudo-C: pdiv10 @ 0x401590 */
+/* leaves a word in edx too, which may be the high one of a 64-bit result */
 int32_t pdiv10(int32_t a0) {
     return a0 / 10;
 }

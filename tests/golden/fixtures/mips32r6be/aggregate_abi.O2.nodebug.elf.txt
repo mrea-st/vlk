@@ -118,35 +118,29 @@ uint64_t abi_exhaust_five(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, ui
 == 0x204b4 abi_exhaust_seven
 -- decompile
 /* vlk pseudo-C: abi_exhaust_seven @ 0x204b4 */
+/* leaves a word in v1 too, which may be the high one of a 64-bit result */
 uint32_t abi_exhaust_seven(uint32_t a0, uint32_t a1, uint32_t a2, int32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7, uint32_t a8, int32_t a9, uint32_t a10, int32_t a11, uint32_t a12, uint32_t a13, uint32_t a14, int32_t a15, uint32_t a16, uint32_t a17, uint32_t a18, int32_t a19) {
     uint32_t v1 = (uint64_t)a3 << 1;
     uint32_t v2 = v1 + a3;
     uint32_t v3 = a5;
     uint32_t v5 = v3 << 2;
-    uint32_t v6 = a4;
     uint32_t v7 = a19;
     uint32_t v8 = v2 + a1;
     uint32_t v9 = a15;
-    uint32_t v10 = a16;
     uint32_t v11 = a17;
     uint32_t v12 = v5 + v3;
     uint32_t v13 = v9 << 1;
     uint32_t v14 = v7 << 1;
-    uint32_t v15 = a14;
-    uint32_t v19 = a10;
     uint32_t v20 = a11;
-    uint32_t v21 = a18;
     uint32_t v22 = v14 + v7;
     uint32_t v23 = v13 + v9;
     uint32_t v24 = v11 << 3;
     uint32_t v25 = v20 << 1;
-    uint32_t v28 = a6;
     uint32_t v29 = a13;
     uint32_t v30 = a7;
     uint32_t v31 = v25 + v20;
     uint32_t v32 = v8 + v12;
     uint32_t v34 = v30 << 3;
-    uint32_t v42 = a12;
     uint32_t v45 = v32 + (v34 - v30);
     uint32_t v47 = v7 << 5;
     uint32_t v49 = a9;
@@ -166,8 +160,7 @@ uint32_t abi_exhaust_seven(uint32_t a0, uint32_t a1, uint32_t a2, int32_t a3, ui
     uint32_t v74 = v71 + v23;
     uint32_t v78 = v73 + v74;
     uint32_t v79 = v78 + (v47 - v22);
-    uint32_t v82 = a8;
-    return (a2 << 1 | (uint32_t)a3 >> 31) + a2 + (v2 < v1) + a0 + (v8 < v2) + ((v6 << 2 | v3 >> 30) + v6 + (v12 < v5)) + (v32 < v8) + ((v28 << 3 | v30 >> 29) - v28 - (v34 < v30)) + (v45 < v32) + ((v82 << 3 | v49 >> 29) + ((v82 << 1 | v49 >> 31) + v82 + (v54 < v52)) + (v58 < v56)) + (v60 < v45) + ((v19 << 4 | v20 >> 28) - ((v19 << 1 | v20 >> 31) + v19 + (v31 < v25)) - (v64 < v31)) + (v66 < v60) + ((v42 << 4 | v29 >> 28) + v42 + (v70 < v69)) + (v73 < v66) + ((v15 << 4 | v9 >> 28) + ((v15 << 1 | v9 >> 31) + v15 + (v23 < v13)) + (v74 < v71)) + (v78 < v73) + ((v21 << 5 | v7 >> 27) - ((v21 << 1 | v7 >> 31) + v21 + (v22 < v14)) - (v47 < v22)) + (v79 < v78) + ((v10 << 4 | v11 >> 28) + ((v10 << 3 | v11 >> 29) - v10 - (v24 < v11)) + (v67 < v51)) + (v79 + v67 < v79);
+    return (a2 << 1 | (uint32_t)a3 >> 31) + a2 + (v2 < v1) + a0 + (v8 < v2) + ((a4 << 2 | v3 >> 30) + a4 + (v12 < v5)) + (v32 < v8) + ((a6 << 3 | v30 >> 29) - a6 - (v34 < v30)) + (v45 < v32) + ((a8 << 3 | v49 >> 29) + ((a8 << 1 | v49 >> 31) + a8 + (v54 < v52)) + (v58 < v56)) + (v60 < v45) + ((a10 << 4 | v20 >> 28) - ((a10 << 1 | v20 >> 31) + a10 + (v31 < v25)) - (v64 < v31)) + (v66 < v60) + ((a12 << 4 | v29 >> 28) + a12 + (v70 < v69)) + (v73 < v66) + ((a14 << 4 | v9 >> 28) + ((a14 << 1 | v9 >> 31) + a14 + (v23 < v13)) + (v74 < v71)) + (v78 < v73) + ((a18 << 5 | v7 >> 27) - ((a18 << 1 | v7 >> 31) + a18 + (v22 < v14)) - (v47 < v22)) + (v79 < v78) + ((a16 << 4 | v11 >> 28) + ((a16 << 3 | v11 >> 29) - a16 - (v24 < v11)) + (v67 < v51)) + (v79 + v67 < v79);
 }
 
 == 0x207a8 abi_indirect_make
@@ -200,35 +193,29 @@ uint64_t abi_exhaust_five_aligned(uint64_t a0, uint64_t a1, uint64_t a2, uint64_
 == 0x20a3c abi_exhaust_seven_aligned
 -- decompile
 /* vlk pseudo-C: abi_exhaust_seven_aligned @ 0x20a3c */
+/* leaves a word in v1 too, which may be the high one of a 64-bit result */
 uint32_t abi_exhaust_seven_aligned(uint32_t a0, uint32_t a1, uint32_t a2, int32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7, uint32_t a8, int32_t a9, uint32_t a10, int32_t a11, uint32_t a12, uint32_t a13, uint32_t a14, int32_t a15, uint32_t a16, uint32_t a17, uint32_t a18, int32_t a19) {
     uint32_t v1 = (uint64_t)a3 << 1;
     uint32_t v2 = v1 + a3;
     uint32_t v3 = a5;
     uint32_t v5 = v3 << 2;
-    uint32_t v6 = a4;
     uint32_t v7 = a19;
     uint32_t v8 = v2 + a1;
     uint32_t v9 = a15;
-    uint32_t v10 = a16;
     uint32_t v11 = a17;
     uint32_t v12 = v5 + v3;
     uint32_t v13 = v9 << 1;
     uint32_t v14 = v7 << 1;
-    uint32_t v15 = a14;
-    uint32_t v19 = a10;
     uint32_t v20 = a11;
-    uint32_t v21 = a18;
     uint32_t v22 = v14 + v7;
     uint32_t v23 = v13 + v9;
     uint32_t v24 = v11 << 3;
     uint32_t v25 = v20 << 1;
-    uint32_t v28 = a6;
     uint32_t v29 = a13;
     uint32_t v30 = a7;
     uint32_t v31 = v25 + v20;
     uint32_t v32 = v8 + v12;
     uint32_t v34 = v30 << 3;
-    uint32_t v42 = a12;
     uint32_t v45 = v32 + (v34 - v30);
     uint32_t v47 = v7 << 5;
     uint32_t v49 = a9;
@@ -248,6 +235,5 @@ uint32_t abi_exhaust_seven_aligned(uint32_t a0, uint32_t a1, uint32_t a2, int32_
     uint32_t v74 = v71 + v23;
     uint32_t v78 = v73 + v74;
     uint32_t v79 = v78 + (v47 - v22);
-    uint32_t v82 = a8;
-    return (a2 << 1 | (uint32_t)a3 >> 31) + a2 + (v2 < v1) + a0 + (v8 < v2) + ((v6 << 2 | v3 >> 30) + v6 + (v12 < v5)) + (v32 < v8) + ((v28 << 3 | v30 >> 29) - v28 - (v34 < v30)) + (v45 < v32) + ((v82 << 3 | v49 >> 29) + ((v82 << 1 | v49 >> 31) + v82 + (v54 < v52)) + (v58 < v56)) + (v60 < v45) + ((v19 << 4 | v20 >> 28) - ((v19 << 1 | v20 >> 31) + v19 + (v31 < v25)) - (v64 < v31)) + (v66 < v60) + ((v42 << 4 | v29 >> 28) + v42 + (v70 < v69)) + (v73 < v66) + ((v15 << 4 | v9 >> 28) + ((v15 << 1 | v9 >> 31) + v15 + (v23 < v13)) + (v74 < v71)) + (v78 < v73) + ((v21 << 5 | v7 >> 27) - ((v21 << 1 | v7 >> 31) + v21 + (v22 < v14)) - (v47 < v22)) + (v79 < v78) + ((v10 << 4 | v11 >> 28) + ((v10 << 3 | v11 >> 29) - v10 - (v24 < v11)) + (v67 < v51)) + (v79 + v67 < v79);
+    return (a2 << 1 | (uint32_t)a3 >> 31) + a2 + (v2 < v1) + a0 + (v8 < v2) + ((a4 << 2 | v3 >> 30) + a4 + (v12 < v5)) + (v32 < v8) + ((a6 << 3 | v30 >> 29) - a6 - (v34 < v30)) + (v45 < v32) + ((a8 << 3 | v49 >> 29) + ((a8 << 1 | v49 >> 31) + a8 + (v54 < v52)) + (v58 < v56)) + (v60 < v45) + ((a10 << 4 | v20 >> 28) - ((a10 << 1 | v20 >> 31) + a10 + (v31 < v25)) - (v64 < v31)) + (v66 < v60) + ((a12 << 4 | v29 >> 28) + a12 + (v70 < v69)) + (v73 < v66) + ((a14 << 4 | v9 >> 28) + ((a14 << 1 | v9 >> 31) + a14 + (v23 < v13)) + (v74 < v71)) + (v78 < v73) + ((a18 << 5 | v7 >> 27) - ((a18 << 1 | v7 >> 31) + a18 + (v22 < v14)) - (v47 < v22)) + (v79 < v78) + ((a16 << 4 | v11 >> 28) + ((a16 << 3 | v11 >> 29) - a16 - (v24 < v11)) + (v67 < v51)) + (v79 + v67 < v79);
 }

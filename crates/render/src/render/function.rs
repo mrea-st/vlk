@@ -1104,6 +1104,12 @@ fn leading_comments(
             vlk_base::text::in_comment(&reference.describe())
         ));
     }
+    if let Some(register) = ir.second_word {
+        let name = vlk_ir::ir::reg_name(ir.isa, register, 32);
+        out.push_str(&format!(
+            "/* leaves a word in {name} too, which may be the high one of a 64-bit result */\n"
+        ));
+    }
     // A pointer read as one scalar is no structure, and one to a structure
     // the debug info names, or the result address to the object the body
     // returns, needs no note of its fields.

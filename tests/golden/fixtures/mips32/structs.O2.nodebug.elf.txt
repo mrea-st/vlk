@@ -78,6 +78,7 @@ int32_t word_low_byte(int32_t a0) {
 == 0x20210 flags_level
 -- decompile
 /* vlk pseudo-C: flags_level @ 0x20210 */
+/* leaves a word in v1 too, which may be the high one of a 64-bit result */
 int32_t flags_level(int32_t a0) {
     return ((a0 & 0x1) == 0 ? a0 >> 1 & 0x7 : a0 >> 4 & 0xf);
 }

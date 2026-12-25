@@ -52,6 +52,7 @@ void string_length(void) {
 -- decompile
 /* vlk pseudo-C: grid_get @ 0x111ce */
 /* ref: 0x12218 .bss */
+/* leaves a word in a1 too, which may be the high one of a 64-bit result */
 int32_t grid_get(int32_t a0, int32_t a1) {
     return grid[(a0 & 0x3) * 8 + (a1 & 0x7)];
 }

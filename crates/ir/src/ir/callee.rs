@@ -11,6 +11,9 @@ pub struct Callee {
     /// Its declaration, where it takes or returns a structure or union whose words the
     /// calls pass.
     pub composite: Option<DeclaredSignature>,
+    /// `composite` has the pointers its code shows, of which only its definition tells what
+    /// they point to.
+    pub shown_pointers: bool,
     /// Its declaration, where it is a method in a virtual table.
     pub method: Option<DeclaredSignature>,
     /// The parameters it declares as pointers to void.

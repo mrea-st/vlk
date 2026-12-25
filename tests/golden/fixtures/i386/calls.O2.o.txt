@@ -72,8 +72,7 @@ int32_t twice(uint32_t a0) {
 -- decompile
 /* vlk pseudo-C: square @ 0x8 */
 int32_t square(uint32_t a0) {
-    uint32_t v1 = a0;
-    return v1 * v1;
+    return a0 * a0;
 }
 
 == 0x10 pick_op

@@ -44,10 +44,9 @@ unsigned int address_store(unsigned int *pointer, unsigned int value) {
 -- decompile
 /* vlk pseudo-C: address_branch @ 0x4011b0 */
 unsigned int address_branch(unsigned int *pointer, unsigned int value) {
-    uint32_t v1 = value;
-    uint32_t v3 = ((v1 & 0x1) == 0 ? v1 ^ 0x55 : v1 + 3);
-    *pointer = v3;
-    return v3 + 7;
+    uint32_t v1 = ((value & 0x1) == 0 ? value ^ 0x55 : value + 3);
+    *pointer = v1;
+    return v1 + 7;
 }
 
 == 0x4011d0 address_call

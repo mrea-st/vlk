@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use vlk_arch::arch::RETURN;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{Block, Call, Expr, Operation, Stmt, StmtKind};
+use vlk_ir::ir::{Block, Call, Expr, Operation, Stmt, StmtKind, is_temp};
 use vlk_loader::loader::Image;
 use vlk_program::program::{Memo, Program, ResultUse, ResultsShown};
 
@@ -803,8 +803,9 @@ fn writes_result(blocks: &[Block]) -> bool {
 /// Whether a path returns a constant or assigns a value used only by its
 /// return. Known callers may discard a result even though others can use it.
 /// A constant that a store also takes was only put in a register for the return
-/// where the store needs none for it.
-fn returns_value(isa: Isa, blocks: &[Block]) -> bool {
+/// where the store needs none for it. What the lift computes of the value and
+/// nothing reads, as a flag, is no use of it.
+pub(super) fn returns_value(isa: Isa, blocks: &[Block]) -> bool {
     let predecessors = vlk_ir::ir::cfg::Cfg::normal(blocks).predecessors;
     let mut pending: Vec<_> = (0..blocks.len())
         .filter(|index| {
@@ -818,14 +819,30 @@ fn returns_value(isa: Isa, blocks: &[Block]) -> bool {
         })
         .map(|index| (index, false))
         .collect();
+    // The temporaries some block reads that another set.
+    let mut handed_on = FxHashSet::default();
+    for block in blocks {
+        let mut set = FxHashSet::default();
+        for stmt in &block.stmts {
+            let (written, read) = vlk_ir::ir::visit::statement_registers(stmt);
+            handed_on.extend(read.difference(&set).copied().filter(|of| is_temp(*of)));
+            set.extend(written);
+        }
+    }
     let mut seen = FxHashSet::default();
     while let Some((index, mut used)) = pending.pop() {
         if !seen.insert((index, used)) {
             continue;
         }
         let mut defined = false;
+        let mut needed = handed_on.clone();
         for stmt in blocks[index].stmts.iter().rev() {
             if matches!(&stmt.kind, StmtKind::Ret { .. }) {
+                continue;
+            }
+            if matches!(&stmt.kind, StmtKind::Assign { dest, .. }
+                if is_temp(dest.index) && !needed.remove(&dest.index))
+            {
                 continue;
             }
             let (written, read) = vlk_ir::ir::visit::statement_registers(stmt);
@@ -840,6 +857,7 @@ fn returns_value(isa: Isa, blocks: &[Block]) -> bool {
                 break;
             }
             used |= read.contains(&RETURN);
+            needed.extend(read);
         }
         if !defined {
             for previous in &predecessors[index] {
@@ -1111,7 +1129,7 @@ pub(crate) mod registers;
 pub(crate) use registers::{first_integer_read, float_members, result_registers};
 mod returned;
 pub(crate) use returned::{
-    addresses_memory, leaves_extension, leaves_unread, reaches, returns_entry,
+    Beside, addresses_memory, leaves_extension, leaves_unread, left_beside, reaches, returns_entry,
 };
 
 #[cfg(test)]

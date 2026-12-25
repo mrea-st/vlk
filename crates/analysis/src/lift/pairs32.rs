@@ -55,18 +55,21 @@ pub(crate) struct Declared {
 /// them, as the standard returns such a homogeneous aggregate. One that
 /// takes or returns floats of 16 bytes is declared as its name tells.
 pub(crate) fn declared(program: &Program, address: u64) -> Option<Declared> {
+    stated(program, address).or_else(|| homogeneous_result(program, address))
+}
+
+/// What [`declared`] finds outside the code.
+pub(crate) fn stated(program: &Program, address: u64) -> Option<Declared> {
     let image = program.image();
     if let Some(types) = dwarf::function_types(image, address) {
         let unit = dwarf::unit_types(image, &types);
         return Some(Declared { types, unit });
     }
-    if let Some(types) = wide_float_function(image, address) {
-        return Some(Declared {
-            types: Arc::new(types),
-            unit: Arc::new(UnitTypes::default()),
-        });
-    }
-    homogeneous_result(program, address)
+    let types = wide_float_function(image, address)?;
+    Some(Declared {
+        types: Arc::new(types),
+        unit: Arc::new(UnitTypes::default()),
+    })
 }
 
 /// The declaration alone of what [`declared`] finds.

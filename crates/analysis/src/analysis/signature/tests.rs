@@ -2118,3 +2118,46 @@ fn the_address_of_the_first_argument_alone_shows_it_where_a_call_gets_it() {
     ];
     assert!(arguments(realigned).is_empty());
 }
+
+#[test]
+fn a_place_holds_the_float_the_body_reads_and_not_the_integer_a_call_hands_on() {
+    let convention = Convention::N64;
+    let (word, float) = (convention.arguments()[0], convention.float_arguments()[0]);
+    let first = |read: Option<u16>| {
+        let mut stmts = vec![
+            Stmt::store(Expr::number(0x2000), Expr::reg(float, 64), 8),
+            Stmt {
+                at: None,
+                kind: StmtKind::Call(Call {
+                    target: Some(0x1000),
+                    args: Some(vec![Expr::reg(word, 64), Expr::number(1)]),
+                    floats_named: true,
+                    ..Call::new(vlk_types::types::CallKind::Invoke, convention)
+                }),
+            },
+            // The register is written again, and read then.
+            Stmt::assign(
+                RegRef {
+                    index: word,
+                    width: 64,
+                },
+                Expr::number(3),
+            ),
+            Stmt::store(Expr::reg(word, 64), Expr::number(0), 8),
+            Stmt::ret(Expr::number(0)),
+        ];
+        if let Some(register) = read {
+            let sum = Expr::bin(BinOp::Add, Expr::reg(register, 64), Expr::number(1));
+            stmts.insert(0, Stmt::store(Expr::number(0x3000), sum, 8));
+        }
+        let blocks = [Block { start: 0, stmts }];
+        let signature = recover(&blocks, Isa::Mips64, convention, false);
+        signature
+            .params
+            .iter()
+            .map(|param| param.index)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(first(None), [float]);
+    assert_eq!(first(Some(word)), [word, float]);
+}

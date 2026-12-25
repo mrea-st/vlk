@@ -282,7 +282,9 @@ fn apply_pointers(analysis: &mut Analysis, placed: &FxHashMap<u64, Placed>) {
         if placed.pointers.is_empty() {
             continue;
         }
-        if let Some(signature) = &mut analysis.ir.callee_mut(target).composite {
+        let callee = analysis.ir.callee_mut(target);
+        if let Some(signature) = &mut callee.composite {
+            callee.shown_pointers = true;
             for position in &placed.pointers {
                 if let Some((_, ty)) = signature.params.get_mut(*position) {
                     *ty = CType::pointer_to(CType::Void);

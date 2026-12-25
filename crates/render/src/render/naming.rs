@@ -59,7 +59,7 @@ pub(crate) fn array_access(addr: &Expr, view: View, ctx: &Ctx<'_>) -> Option<Pri
         return None;
     }
     global_pointer(&Expr::address(base), view, ctx)?;
-    let name = ctx.globals.array_pointer(base, view);
+    let name = ctx.globals.array_pointer(base, view, 0);
     // Each term as an index and how many elements one step of it moves; a
     // 32-bit mask on a term that fits changes nothing.
     let steps = |term: &Expr| {

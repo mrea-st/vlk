@@ -87,7 +87,8 @@ fn placeholders(code: &str) -> FxHashSet<&str> {
 struct Global {
     name: String,
     view: View,
-    array: bool,
+    /// How many bytes from there are known to be used, where it is an array.
+    array: Option<u64>,
 }
 
 #[derive(Default)]
@@ -331,7 +332,7 @@ impl<'shared> Globals<'shared> {
                 Global {
                     name: name.clone(),
                     view,
-                    array: false,
+                    array: None,
                 },
             );
             return placeholder(&name);
@@ -350,16 +351,17 @@ impl<'shared> Globals<'shared> {
             Global {
                 name: name.clone(),
                 view,
-                array: false,
+                array: None,
             },
         );
         placeholder(&name)
     }
 
-    pub(super) fn array_pointer(&self, address: u64, view: View) -> String {
+    /// The array at `address`, of which `bytes` are known to be used.
+    pub(super) fn array_pointer(&self, address: u64, view: View, bytes: u64) -> String {
         let pointer = self.pointer(address, view);
         if let Some(global) = self.used.borrow_mut().views.get_mut(&(address, view.key())) {
-            global.array = true;
+            global.array = global.array.max(Some(bytes));
         }
         pointer
     }

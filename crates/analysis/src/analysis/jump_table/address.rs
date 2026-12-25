@@ -103,8 +103,9 @@ impl Jump<'_> {
         Some((fixed, 64))
     }
 
-    /// The values `expr` comes from that nothing assigns.
-    fn sources(&self, expr: &Expr) -> Vec<u16> {
+    /// The values `expr` comes from that nothing assigns, among them those of loads the
+    /// image keeps fixed when `loads`.
+    fn sources(&self, expr: &Expr, loads: bool) -> Vec<u16> {
         let mut found = Vec::new();
         let mut seen = FxHashSet::default();
         let mut pending = vec![expr.clone()];
@@ -116,8 +117,10 @@ impl Jump<'_> {
                     continue;
                 }
                 match self.assigned(value) {
-                    Some((assigned, _)) => pending.push(assigned),
-                    None => found.push(value),
+                    Some((assigned, _)) if !loads || self.graph.memory.read_of(value).is_none() => {
+                        pending.push(assigned);
+                    }
+                    _ => found.push(value),
                 }
             }
         }
@@ -146,7 +149,11 @@ impl Jump<'_> {
 
     /// The load the target is computed from and constants, when it is one.
     pub fn entry(&self) -> Option<u16> {
-        let mut sources = self.sources(self.target);
+        let mut sources = self.sources(self.target, false);
+        // An index of one value reads one entry, which the image may keep fixed.
+        if sources.is_empty() {
+            sources = self.sources(self.target, true);
+        }
         if sources.len() > 1 {
             sources.retain(|value| self.spilled(*value).is_none());
         }

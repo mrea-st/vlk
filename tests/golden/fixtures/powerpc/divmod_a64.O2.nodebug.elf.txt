@@ -80,6 +80,7 @@ uint64_t hdiv10(uint32_t a0, uint32_t a1) {
 == 0x10010404 sdiv3
 -- decompile
 /* vlk pseudo-C: sdiv3 @ 0x10010404 */
+/* leaves a word in r4 too, which may be the high one of a 64-bit result */
 int32_t sdiv3(int32_t a0) {
     return a0 / 3;
 }
@@ -87,6 +88,7 @@ int32_t sdiv3(int32_t a0) {
 == 0x1001041c sdiv10
 -- decompile
 /* vlk pseudo-C: sdiv10 @ 0x1001041c */
+/* leaves a word in r4 too, which may be the high one of a 64-bit result */
 int32_t sdiv10(int32_t a0) {
     return a0 / 10;
 }
@@ -112,6 +114,7 @@ uint64_t ldiv16(uint64_t a0) {
 == 0x10010464 smod3
 -- decompile
 /* vlk pseudo-C: smod3 @ 0x10010464 */
+/* leaves a word in r4 too, which may be the high one of a 64-bit result */
 int32_t smod3(int32_t a0) {
     return a0 % 3;
 }
@@ -119,6 +122,7 @@ int32_t smod3(int32_t a0) {
 == 0x10010484 umod3
 -- decompile
 /* vlk pseudo-C: umod3 @ 0x10010484 */
+/* leaves a word in r4 too, which may be the high one of a 64-bit result */
 uint32_t umod3(uint32_t a0) {
     return a0 % 3;
 }
@@ -126,6 +130,7 @@ uint32_t umod3(uint32_t a0) {
 == 0x100104a0 umod10
 -- decompile
 /* vlk pseudo-C: umod10 @ 0x100104a0 */
+/* leaves a word in r4 too, which may be the high one of a 64-bit result */
 uint32_t umod10(uint32_t a0) {
     return a0 % 10;
 }
@@ -133,6 +138,7 @@ uint32_t umod10(uint32_t a0) {
 == 0x100104bc smod10
 -- decompile
 /* vlk pseudo-C: smod10 @ 0x100104bc */
+/* leaves a word in r4 too, which may be the high one of a 64-bit result */
 int32_t smod10(int32_t a0) {
     return a0 % 10;
 }
@@ -167,6 +173,7 @@ uint64_t lmod16(uint64_t a0) {
 == 0x10010560 smod4
 -- decompile
 /* vlk pseudo-C: smod4 @ 0x10010560 */
+/* leaves a word in r4 too, which may be the high one of a 64-bit result */
 int32_t smod4(int32_t a0) {
     return a0 % 4;
 }
@@ -195,6 +202,7 @@ int32_t is_zero(int32_t a0) {
 == 0x10010590 is_pos
 -- decompile
 /* vlk pseudo-C: is_pos @ 0x10010590 */
+/* leaves a word in r4 too, which may be the high one of a 64-bit result */
 int32_t is_pos(int32_t a0) {
     return (-(uint32_t)a0 & ((uint32_t)a0 ^ 0xffffffff)) >> 31;
 }

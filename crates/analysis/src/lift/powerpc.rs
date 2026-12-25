@@ -315,6 +315,11 @@ impl<'a> Lifter<'a> {
         Expr::reg(condition(bit), 64)
     }
 
+    /// Bit `bit` alone: what the caller left in its slot is unknown, so may have more set.
+    fn held(&self, bit: u8) -> Expr {
+        Expr::bin(BinOp::And, self.bit(bit), Expr::number(1))
+    }
+
     fn set_bit(&mut self, bit: u8, value: Expr) {
         self.assign(condition(bit), value);
     }
@@ -788,8 +793,8 @@ impl<'a> Lifter<'a> {
             .filter_map(|bit| {
                 let place = 31 - ((bit + 32 - sh) % 32);
                 (bits >> place & 1 != 0).then(|| match place {
-                    0 => self.bit(bit),
-                    _ => Expr::bin(BinOp::Shl, self.bit(bit), Expr::number(u64::from(place))),
+                    0 => self.held(bit),
+                    _ => Expr::bin(BinOp::Shl, self.held(bit), Expr::number(u64::from(place))),
                 })
             })
             .reduce(|all, bit| Expr::bin(BinOp::Or, all, bit))
@@ -1184,8 +1189,11 @@ impl<'a> Lifter<'a> {
                 let value = (0..32u8)
                     .filter(|bit| fields & (0x80 >> (bit / 4)) != 0)
                     .map(|bit| {
-                        let set = Expr::bin(BinOp::And, self.bit(bit), Expr::number(1));
-                        Expr::bin(BinOp::Shl, set, Expr::number(u64::from(31 - bit)))
+                        Expr::bin(
+                            BinOp::Shl,
+                            self.held(bit),
+                            Expr::number(u64::from(31 - bit)),
+                        )
                     })
                     .reduce(|all, bit| Expr::bin(BinOp::Or, all, bit))
                     .unwrap_or(Expr::number(0));

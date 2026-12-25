@@ -25,9 +25,7 @@ int scale(int x) {
 -- decompile
 /* vlk pseudo-C: pick @ 0x401150 */
 int pick(int a, int b) {
-    int32_t v1 = b;
-    int32_t v2 = a;
-    return (v2 > v1 ? v2 : v1);
+    return (a > b ? a : b);
 }
 
 == 0x401160 negate

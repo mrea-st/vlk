@@ -342,12 +342,14 @@ void q31_to_q15(short *out, const int *a, int n) {
     }
     int32_t v1 = 4;
     while (v1 <= n) {
-        uint64_t v2 = *(uint64_t *)a << 32 | *(uint64_t *)a >> 32;
-        uint64_t v3 = *(uint64_t *)(a + 0x2) << 32 | *(uint64_t *)(a + 0x2) >> 32;
+        uint64_t v2 = *(uint64_t *)a;
+        uint64_t v3 = *(uint64_t *)(a + 0x2);
+        v2 = v2 << 32 | v2 >> 32;
+        v3 = v3 << 32 | v3 >> 32;
         a += 0x4;
         v1 += 4U;
-        uint64_t v5 = vlk_pack_lanes32(vlk_add_lanes32(vlk_shift_right_lanes_s32(v2, 16), vlk_shift_right_lanes32(v2, 15) & 0x100000001), vlk_add_lanes32(vlk_shift_right_lanes_s32(v3, 16), vlk_shift_right_lanes32(v3, 15) & 0x100000001));
-        *(uint64_t *)out = v5 << 48 | (v5 >> 16 & 0xffff) << 32 | (v5 >> 32 & 0xffff) << 16 | v5 >> 48;
+        uint64_t v7 = vlk_pack_lanes32(vlk_add_lanes32(vlk_shift_right_lanes_s32(v2, 16), vlk_shift_right_lanes32(v2, 15) & 0x100000001), vlk_add_lanes32(vlk_shift_right_lanes_s32(v3, 16), vlk_shift_right_lanes32(v3, 15) & 0x100000001));
+        *(uint64_t *)out = v7 << 48 | (v7 >> 16 & 0xffff) << 32 | (v7 >> 32 & 0xffff) << 16 | v7 >> 48;
         out += 0x4;
     }
 }
@@ -356,21 +358,23 @@ void q31_to_q15(short *out, const int *a, int n) {
 -- decompile
 /* vlk pseudo-C: pixels_to_bytes @ 0x2014c */
 void pixels_to_bytes(unsigned char *out, const short *a, int n) {
-    int32_t v5;
+    int32_t v7;
 
     if (n < 8) {
         return;
     }
     int32_t v1 = 0;
     do {
-        uint64_t v2 = *(uint64_t *)a << 48 | (*(uint64_t *)a >> 16 & 0xffff) << 32 | (*(uint64_t *)a >> 32 & 0xffff) << 16 | *(uint64_t *)a >> 48;
-        uint64_t v3 = *(uint64_t *)(a + 0x4) << 48 | (*(uint64_t *)(a + 0x4) >> 16 & 0xffff) << 32 | (*(uint64_t *)(a + 0x4) >> 32 & 0xffff) << 16 | *(uint64_t *)(a + 0x4) >> 48;
+        uint64_t v2 = *(uint64_t *)a;
+        uint64_t v3 = *(uint64_t *)(a + 0x4);
+        v2 = v2 << 48 | (v2 >> 16 & 0xffff) << 32 | (v2 >> 32 & 0xffff) << 16 | v2 >> 48;
+        v3 = v3 << 48 | (v3 >> 16 & 0xffff) << 32 | (v3 >> 32 & 0xffff) << 16 | v3 >> 48;
         a += 0x8;
-        uint64_t v6 = vlk_pack_lanes16_u(vlk_add_lanes16(vlk_shift_right_lanes_s16(v2, 6), vlk_shift_right_lanes16(v2, 5) & 0x1000100010001), vlk_add_lanes16(vlk_shift_right_lanes_s16(v3, 6), vlk_shift_right_lanes16(v3, 5) & 0x1000100010001));
-        *(uint64_t *)(out + v1) = v6 << 56 | (v6 >> 8 & 0xff) << 48 | (v6 >> 16 & 0xff) << 40 | (v6 >> 24 & 0xff) << 32 | (v6 >> 32 & 0xff) << 24 | (v6 >> 40 & 0xff) << 16 | (v6 >> 48 & 0xff) << 8 | v6 >> 56;
-        v5 = (uint32_t)v1 + 16;
+        uint64_t v8 = vlk_pack_lanes16_u(vlk_add_lanes16(vlk_shift_right_lanes_s16(v2, 6), vlk_shift_right_lanes16(v2, 5) & 0x1000100010001), vlk_add_lanes16(vlk_shift_right_lanes_s16(v3, 6), vlk_shift_right_lanes16(v3, 5) & 0x1000100010001));
+        *(uint64_t *)(out + v1) = v8 << 56 | (v8 >> 8 & 0xff) << 48 | (v8 >> 16 & 0xff) << 40 | (v8 >> 24 & 0xff) << 32 | (v8 >> 32 & 0xff) << 24 | (v8 >> 40 & 0xff) << 16 | (v8 >> 48 & 0xff) << 8 | v8 >> 56;
+        v7 = (uint32_t)v1 + 16;
         v1 += 8U;
-    } while (v5 <= n);
+    } while (v7 <= n);
 }
 
 == 0x20188 scaled_unsigned
@@ -382,11 +386,10 @@ void scaled_unsigned(unsigned short *out, const unsigned int *a, int n) {
     }
     int32_t v1 = 4;
     while (v1 <= n) {
-        uint64_t v2 = *(uint64_t *)a << 32 | *(uint64_t *)a >> 32;
-        uint64_t v3 = *(uint64_t *)(a + 0x2) << 32 | *(uint64_t *)(a + 0x2) >> 32;
+        struct vlk_vector vector = { .low.u64 = *(uint64_t *)a, .high.u64 = *(uint64_t *)(a + 0x2) };
         a += 0x4;
         v1 += 4U;
-        uint64_t v5 = vlk_narrow_lanes32(vlk_min_lanes_u32(vlk_shift_right_lanes32(v2, 4), 0xffff0000ffff), vlk_min_lanes_u32(vlk_shift_right_lanes32(v3, 4), 0xffff0000ffff));
+        uint64_t v5 = vlk_narrow_lanes32(vlk_min_lanes_u32(vlk_shift_right_lanes32(vector.low.u64 << 32 | vector.low.u64 >> 32, 4), 0xffff0000ffff), vlk_min_lanes_u32(vlk_shift_right_lanes32(vector.high.u64 << 32 | vector.high.u64 >> 32, 4), 0xffff0000ffff));
         *(uint64_t *)out = v5 << 48 | (v5 >> 16 & 0xffff) << 32 | (v5 >> 32 & 0xffff) << 16 | v5 >> 48;
         out += 0x4;
     }
@@ -401,11 +404,10 @@ void scaled_to_unsigned(unsigned short *out, const int *a, int n) {
     }
     int32_t v1 = 4;
     while (v1 <= n) {
-        uint64_t v2 = *(uint64_t *)a << 32 | *(uint64_t *)a >> 32;
-        uint64_t v3 = *(uint64_t *)(a + 0x2) << 32 | *(uint64_t *)(a + 0x2) >> 32;
+        struct vlk_vector vector = { .low.u64 = *(uint64_t *)a, .high.u64 = *(uint64_t *)(a + 0x2) };
         a += 0x4;
         v1 += 4U;
-        uint64_t v5 = vlk_pack_lanes32_u(vlk_shift_right_lanes_s32(v2, 12), vlk_shift_right_lanes_s32(v3, 12));
+        uint64_t v5 = vlk_pack_lanes32_u(vlk_shift_right_lanes_s32(vector.low.u64 << 32 | vector.low.u64 >> 32, 12), vlk_shift_right_lanes_s32(vector.high.u64 << 32 | vector.high.u64 >> 32, 12));
         *(uint64_t *)out = v5 << 48 | (v5 >> 16 & 0xffff) << 32 | (v5 >> 32 & 0xffff) << 16 | v5 >> 48;
         out += 0x4;
     }
@@ -415,21 +417,23 @@ void scaled_to_unsigned(unsigned short *out, const int *a, int n) {
 -- decompile
 /* vlk pseudo-C: rounded_unsigned @ 0x201d8 */
 void rounded_unsigned(unsigned char *out, const unsigned short *a, int n) {
-    int32_t v5;
+    int32_t v7;
 
     if (n < 8) {
         return;
     }
     int32_t v1 = 0;
     do {
-        uint64_t v2 = *(uint64_t *)a << 48 | (*(uint64_t *)a >> 16 & 0xffff) << 32 | (*(uint64_t *)a >> 32 & 0xffff) << 16 | *(uint64_t *)a >> 48;
-        uint64_t v3 = *(uint64_t *)(a + 0x4) << 48 | (*(uint64_t *)(a + 0x4) >> 16 & 0xffff) << 32 | (*(uint64_t *)(a + 0x4) >> 32 & 0xffff) << 16 | *(uint64_t *)(a + 0x4) >> 48;
+        uint64_t v2 = *(uint64_t *)a;
+        uint64_t v3 = *(uint64_t *)(a + 0x4);
+        v2 = v2 << 48 | (v2 >> 16 & 0xffff) << 32 | (v2 >> 32 & 0xffff) << 16 | v2 >> 48;
+        v3 = v3 << 48 | (v3 >> 16 & 0xffff) << 32 | (v3 >> 32 & 0xffff) << 16 | v3 >> 48;
         a += 0x8;
-        uint64_t v6 = vlk_narrow_lanes16(vlk_min_lanes_u16(vlk_add_lanes16(vlk_shift_right_lanes16(v2, 3), vlk_shift_right_lanes16(v2, 2) & 0x1000100010001), 0xff00ff00ff00ff), vlk_min_lanes_u16(vlk_add_lanes16(vlk_shift_right_lanes16(v3, 3), vlk_shift_right_lanes16(v3, 2) & 0x1000100010001), 0xff00ff00ff00ff));
-        *(uint64_t *)(out + v1) = v6 << 56 | (v6 >> 8 & 0xff) << 48 | (v6 >> 16 & 0xff) << 40 | (v6 >> 24 & 0xff) << 32 | (v6 >> 32 & 0xff) << 24 | (v6 >> 40 & 0xff) << 16 | (v6 >> 48 & 0xff) << 8 | v6 >> 56;
-        v5 = (uint32_t)v1 + 16;
+        uint64_t v8 = vlk_narrow_lanes16(vlk_min_lanes_u16(vlk_add_lanes16(vlk_shift_right_lanes16(v2, 3), vlk_shift_right_lanes16(v2, 2) & 0x1000100010001), 0xff00ff00ff00ff), vlk_min_lanes_u16(vlk_add_lanes16(vlk_shift_right_lanes16(v3, 3), vlk_shift_right_lanes16(v3, 2) & 0x1000100010001), 0xff00ff00ff00ff));
+        *(uint64_t *)(out + v1) = v8 << 56 | (v8 >> 8 & 0xff) << 48 | (v8 >> 16 & 0xff) << 40 | (v8 >> 24 & 0xff) << 32 | (v8 >> 32 & 0xff) << 24 | (v8 >> 40 & 0xff) << 16 | (v8 >> 48 & 0xff) << 8 | v8 >> 56;
+        v7 = (uint32_t)v1 + 16;
         v1 += 8U;
-    } while (v5 <= n);
+    } while (v7 <= n);
 }
 
 == 0x20214 gain
@@ -441,7 +445,9 @@ void gain(short *out, const short *a, int n) {
     }
     int32_t v1 = 8;
     while (v1 <= n) {
-        struct vlk_vector vector = { .low.u64 = *(uint64_t *)a << 48 | (*(uint64_t *)a >> 16 & 0xffff) << 32 | (*(uint64_t *)a >> 32 & 0xffff) << 16 | *(uint64_t *)a >> 48, .high.u64 = *(uint64_t *)(a + 0x4) << 48 | (*(uint64_t *)(a + 0x4) >> 16 & 0xffff) << 32 | (*(uint64_t *)(a + 0x4) >> 32 & 0xffff) << 16 | *(uint64_t *)(a + 0x4) >> 48 };
+        struct vlk_vector vector = { .low.u64 = *(uint64_t *)a, .high.u64 = *(uint64_t *)(a + 0x4) };
+        vector.low.u64 = vector.low.u64 << 48 | (vector.low.u64 >> 16 & 0xffff) << 32 | (vector.low.u64 >> 32 & 0xffff) << 16 | vector.low.u64 >> 48;
+        vector.high.u64 = vector.high.u64 << 48 | (vector.high.u64 >> 16 & 0xffff) << 32 | (vector.high.u64 >> 32 & 0xffff) << 16 | vector.high.u64 >> 48;
         a += 0x8;
         v1 += 8U;
         uint64_t t1 = vlk_shift_right_lanes_s16(vector.low.u64, 15);
@@ -486,7 +492,9 @@ void positive_gain(unsigned int *out, const int *a, int n) {
     }
     int32_t v1 = 4;
     while (v1 <= n) {
-        struct vlk_vector vector = { .low.u64 = *(uint64_t *)a << 32 | *(uint64_t *)a >> 32, .high.u64 = *(uint64_t *)(a + 0x2) << 32 | *(uint64_t *)(a + 0x2) >> 32 };
+        struct vlk_vector vector = { .low.u64 = *(uint64_t *)a, .high.u64 = *(uint64_t *)(a + 0x2) };
+        vector.low.u64 = vector.low.u64 << 32 | vector.low.u64 >> 32;
+        vector.high.u64 = vector.high.u64 << 32 | vector.high.u64 >> 32;
         a += 0x4;
         v1 += 4U;
         uint64_t t1 = vlk_equal_lanes32(vlk_shift_right_lanes32(vector.low.u64, 27), 0);
@@ -503,7 +511,7 @@ void positive_gain(unsigned int *out, const int *a, int n) {
 -- decompile
 /* vlk pseudo-C: narrowed @ 0x202a8 */
 int narrowed(signed char *out, const short *a, int n) {
-    int32_t v6;
+    int32_t v8;
 
     int32_t v1 = 0;
     __asm__ volatile ("vmrs %1, fpscr\n\tlsr %1, %1, #28\n\tbfi %0, %1, #28, #4\n\tvmsr fpscr, %0" : "+r"((uint32_t){ 0x0 }), "=&r"((uint32_t){ 0 }));
@@ -512,17 +520,19 @@ int narrowed(signed char *out, const short *a, int n) {
         return 0;
     }
     do {
-        uint64_t v3 = *(uint64_t *)a << 48 | (*(uint64_t *)a >> 16 & 0xffff) << 32 | (*(uint64_t *)a >> 32 & 0xffff) << 16 | *(uint64_t *)a >> 48;
-        uint64_t v4 = *(uint64_t *)(a + 0x4) << 48 | (*(uint64_t *)(a + 0x4) >> 16 & 0xffff) << 32 | (*(uint64_t *)(a + 0x4) >> 32 & 0xffff) << 16 | *(uint64_t *)(a + 0x4) >> 48;
+        uint64_t v3 = *(uint64_t *)a;
+        uint64_t v4 = *(uint64_t *)(a + 0x4);
+        v3 = v3 << 48 | (v3 >> 16 & 0xffff) << 32 | (v3 >> 32 & 0xffff) << 16 | v3 >> 48;
+        v4 = v4 << 48 | (v4 >> 16 & 0xffff) << 32 | (v4 >> 32 & 0xffff) << 16 | v4 >> 48;
         a += 0x8;
         uint64_t t1 = vlk_shift_right_lanes_s16(v3, 2);
         uint64_t t2 = vlk_shift_right_lanes_s16(v4, 2);
         uint64_t t3 = vlk_pack_lanes16(t1, t2);
         v2 |= (vlk_widen_low8_s(t3) ^ t1 | vlk_widen_high8_s(t3) ^ t2) != 0;
-        uint64_t v7 = vlk_pack_lanes16(vlk_shift_right_lanes_s16(v3, 2), vlk_shift_right_lanes_s16(v4, 2));
-        *(uint64_t *)(out + v1) = v7 << 56 | (v7 >> 8 & 0xff) << 48 | (v7 >> 16 & 0xff) << 40 | (v7 >> 24 & 0xff) << 32 | (v7 >> 32 & 0xff) << 24 | (v7 >> 40 & 0xff) << 16 | (v7 >> 48 & 0xff) << 8 | v7 >> 56;
-        v6 = (uint32_t)v1 + 16;
+        uint64_t v9 = vlk_pack_lanes16(vlk_shift_right_lanes_s16(v3, 2), vlk_shift_right_lanes_s16(v4, 2));
+        *(uint64_t *)(out + v1) = v9 << 56 | (v9 >> 8 & 0xff) << 48 | (v9 >> 16 & 0xff) << 40 | (v9 >> 24 & 0xff) << 32 | (v9 >> 32 & 0xff) << 24 | (v9 >> 40 & 0xff) << 16 | (v9 >> 48 & 0xff) << 8 | v9 >> 56;
+        v8 = (uint32_t)v1 + 16;
         v1 += 8U;
-    } while (v6 <= n);
+    } while (v8 <= n);
     return v2;
 }

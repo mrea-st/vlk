@@ -962,6 +962,18 @@ fn recover_in(
     // Under the Windows x64 and n64 conventions each argument has a place, and takes the
     // general or the float register of that place.
     let positional = matches!(convention, Convention::Win64 | Convention::N64);
+    // Of the two registers of a place, one that calls only hand on holds what was left there.
+    let used = |register: u16| {
+        read_at[&register].iter().any(|(block, position)| {
+            let stmt = &blocks[*block].stmts[*position];
+            let call = matches!(&stmt.kind, StmtKind::Call(_));
+            stmt.operands().into_iter().any(|operand| {
+                !(call && matches!(vlk_ir::ir::visit::low_word(operand), Expr::Reg { .. }))
+                    && vlk_ir::ir::visit::reads_register(operand, register)
+            })
+        })
+    };
+    let left = |position: usize| !used(arguments[position]) && used(float_arguments[position]);
     if positional {
         for (position, register) in arguments.iter().enumerate().take(float_count).skip(count) {
             params.push(Param {
@@ -979,7 +991,8 @@ fn recover_in(
         let narrow = !wide_inputs.contains(register);
         let in_order = places.next().filter(|place| *place < params.len());
         let position = in_order.unwrap_or(position);
-        let shared = in_order.is_some() || positional && !inputs.contains(&arguments[position]);
+        let shared = in_order.is_some()
+            || positional && (!inputs.contains(&arguments[position]) || left(position));
         let param = Param {
             index: *register,
             name: format!("a{}", if shared { position } else { params.len() }),

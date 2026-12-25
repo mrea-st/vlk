@@ -33,6 +33,7 @@ uint32_t sub_0();
 == 0x4013b0 udiv3
 -- decompile
 /* vlk pseudo-C: udiv3 @ 0x4013b0 */
+/* leaves a word in edx too, which may be the high one of a 64-bit result */
 uint32_t udiv3(uint32_t a0) {
     return a0 / 3;
 }
@@ -40,6 +41,7 @@ uint32_t udiv3(uint32_t a0) {
 == 0x4013c0 udiv10
 -- decompile
 /* vlk pseudo-C: udiv10 @ 0x4013c0 */
+/* leaves a word in edx too, which may be the high one of a 64-bit result */
 uint32_t udiv10(uint32_t a0) {
     return a0 / 10;
 }
@@ -81,6 +83,7 @@ uint64_t hdiv10(uint64_t a0) {
 == 0x401470 sdiv3
 -- decompile
 /* vlk pseudo-C: sdiv3 @ 0x401470 */
+/* leaves a word in edx too, which may be the high one of a 64-bit result */
 int32_t sdiv3(int32_t a0) {
     return a0 / 3;
 }
@@ -88,6 +91,7 @@ int32_t sdiv3(int32_t a0) {
 == 0x401490 sdiv10
 -- decompile
 /* vlk pseudo-C: sdiv10 @ 0x401490 */
+/* leaves a word in edx too, which may be the high one of a 64-bit result */
 int32_t sdiv10(int32_t a0) {
     return a0 / 10;
 }

@@ -149,10 +149,12 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
     else {
         unreachable!("a call expression requires a call");
     };
+    let called = target.and_then(|target| ctx.ir.callee(target));
     if let Some(signature) = super::composites::signature(call, ctx) {
         let callee = callee_expression(call, ctx);
         let known = ParameterTypes {
-            recovered: super::composites::recovered(signature, ctx.ir),
+            recovered: super::composites::recovered(signature, ctx.ir)
+                || called.is_some_and(|callee| callee.shown_pointers),
             unread: false,
         };
         let scalar = |position: usize, value: &Expr, ty: &CType| match ty.precision() {
@@ -200,7 +202,6 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
     }
     let direct = target.filter(|_| through.is_none());
     let own = direct == Some(ctx.ir.addr);
-    let called = target.and_then(|target| ctx.ir.callee(target));
     let signature = called.and_then(|callee| callee.signature.as_ref());
     let unused = called.and_then(|callee| callee.unread.as_ref());
     let promoted = unused.filter(|types| {

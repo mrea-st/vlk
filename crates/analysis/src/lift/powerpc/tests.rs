@@ -229,6 +229,19 @@ fn a_division_that_records_overflow_sets_it_for_a_zero_or_negated_least_divisor(
 }
 
 #[test]
+fn a_condition_bit_the_caller_left_reaches_no_other_bit_of_the_word() {
+    // mfcr 3; rotlwi 3, 3, 28; blr
+    let ir = lifted(&[0x7c60_0026, 0x5463_e03e, RETURN]);
+    let left: Vec<_> = (0..32)
+        .map(|bit| (vlk_arch::arch::powerpc::condition(bit), u64::MAX << 1))
+        .collect();
+    match eval::run(&ir, &testing::setup(&left)) {
+        eval::Outcome::Return { value, .. } => assert_eq!(value, 0, "{}", ir.render()),
+        outcome => panic!("{outcome:?}\n{}", ir.render()),
+    }
+}
+
+#[test]
 fn the_frame_link_and_the_saved_return_address_are_not_stores() {
     // mflr 0; stwu 1, -16(1); stw 0, 20(1); addi 1, 1, 16; mtlr 0; blr
     let ir = lifted(&[

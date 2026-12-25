@@ -42,6 +42,7 @@ int32_t address_store(uint32_t *a0, uint32_t a1) {
 == 0x20180 address_branch
 -- decompile
 /* vlk pseudo-C: address_branch @ 0x20180 */
+/* leaves a word in v1 too, which may be the high one of a 64-bit result */
 int32_t address_branch(uint32_t *a0, uint32_t a1) {
     uint32_t v1 = a1 & 0x1;
     v1 = (v1 == 0 ? a1 ^ 0x55 : 0) | (v1 != 0 ? a1 + 3 : 0);

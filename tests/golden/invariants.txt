@@ -21,7 +21,6 @@ compilers/go_probe.go1.25 0x41a820 runtime.gcMarkTermination: prints an undefine
 compilers/go_probe.go1.25 0x4465c0 runtime.sysmon: prints an undefined value
 compilers/go_probe.go1.25 0x46ac60 runtime.spillArgs: reads r12 without assigning it
 compilers/go_probe.go1.25 0x46ad20 runtime.unspillArgs: reads r12 without assigning it
-compilers/go_probe.go1.26 0x40f240 internal/runtime/gc/scan.scanSpanPackedAVX512: prints an undefined value
 compilers/go_probe.go1.26 0x422420 runtime.gcMarkTermination: prints an undefined value
 compilers/go_probe.go1.26 0x427840 runtime.gcNextMarkRoot: reads rbx without assigning it
 compilers/go_probe.go1.26 0x450f00 runtime.sysmon: prints an undefined value
@@ -30,7 +29,6 @@ compilers/go_probe.go1.26 0x475c60 runtime.spillArgs: reads r12 without assignin
 compilers/go_probe.go1.26 0x475d20 runtime.unspillArgs: reads r12 without assigning it
 compilers/go_probe.go1.27 0x40c060 internal/strconv.shortFloat[go.shape.float64]: reads rcx without assigning it
 compilers/go_probe.go1.27 0x40c2e0 internal/strconv.shortFloat[go.shape.float32]: reads rcx without assigning it
-compilers/go_probe.go1.27 0x410280 internal/runtime/gc/scan.scanSpanPackedAVX512: prints an undefined value
 compilers/go_probe.go1.27 0x425400 runtime.gcMarkTermination: prints an undefined value
 compilers/go_probe.go1.27 0x42a120 runtime.gcNextMarkRoot: reads rbx without assigning it
 compilers/go_probe.go1.27 0x451920 runtime.sysmon: prints an undefined value
@@ -114,6 +112,7 @@ go_probe_arm64 0x750d0 runtime.duffcopy: reads x20 without assigning it
 go_probe_arm64 0x750d0 runtime.duffcopy: reads x21 without assigning it
 go_probe_arm64_1_27 0x1b130 internal/strconv.shortFloat[go.shape.float64]: reads x2 without assigning it
 go_probe_arm64_1_27 0x1b3a0 internal/strconv.shortFloat[go.shape.float32]: reads x2 without assigning it
+go_probe_arm64_1_27 0x223c0 runtime.panicwrap: reads x30 without assigning it
 go_probe_arm64_1_27 0x4d260 runtime.panicshift: reads x30 without assigning it
 go_probe_arm64_1_27 0x79700 runtime.panicunsafeslicelen: reads x30 without assigning it
 go_probe_arm64_1_27 0x797a0 runtime.panicunsafeslicenilptr: reads x30 without assigning it

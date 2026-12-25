@@ -36,6 +36,7 @@ uint32_t sub_1152e();
 == 0x11300 udiv3
 -- decompile
 /* vlk pseudo-C: udiv3 @ 0x11300 */
+/* leaves a word in a1 too, which may be the high one of a 64-bit result */
 uint32_t udiv3(uint32_t a0) {
     return a0 / 3;
 }
@@ -43,6 +44,7 @@ uint32_t udiv3(uint32_t a0) {
 == 0x11310 udiv10
 -- decompile
 /* vlk pseudo-C: udiv10 @ 0x11310 */
+/* leaves a word in a1 too, which may be the high one of a 64-bit result */
 uint32_t udiv10(uint32_t a0) {
     return a0 / 10;
 }
@@ -82,6 +84,7 @@ uint64_t hdiv10(uint64_t a0) {
 == 0x113b6 sdiv3
 -- decompile
 /* vlk pseudo-C: sdiv3 @ 0x113b6 */
+/* leaves a word in a1 too, which may be the high one of a 64-bit result */
 int32_t sdiv3(int32_t a0) {
     return a0 / 3;
 }
@@ -89,6 +92,7 @@ int32_t sdiv3(int32_t a0) {
 == 0x113ca sdiv10
 -- decompile
 /* vlk pseudo-C: sdiv10 @ 0x113ca */
+/* leaves a word in a1 too, which may be the high one of a 64-bit result */
 int32_t sdiv10(int32_t a0) {
     return a0 / 10;
 }
@@ -96,6 +100,7 @@ int32_t sdiv10(int32_t a0) {
 == 0x113e0 sdiv16
 -- decompile
 /* vlk pseudo-C: sdiv16 @ 0x113e0 */
+/* leaves a word in a1 too, which may be the high one of a 64-bit result */
 int32_t sdiv16(int32_t a0) {
     return a0 / 16;
 }
@@ -114,6 +119,7 @@ uint64_t ldiv16(uint64_t a0) {
 == 0x11406 smod3
 -- decompile
 /* vlk pseudo-C: smod3 @ 0x11406 */
+/* leaves a word in a1 too, which may be the high one of a 64-bit result */
 int32_t smod3(int32_t a0) {
     return a0 % 3;
 }
@@ -121,6 +127,7 @@ int32_t smod3(int32_t a0) {
 == 0x11422 umod3
 -- decompile
 /* vlk pseudo-C: umod3 @ 0x11422 */
+/* leaves a word in a1 too, which may be the high one of a 64-bit result */
 uint32_t umod3(uint32_t a0) {
     return a0 % 3;
 }
@@ -128,6 +135,7 @@ uint32_t umod3(uint32_t a0) {
 == 0x1143a umod10
 -- decompile
 /* vlk pseudo-C: umod10 @ 0x1143a */
+/* leaves a word in a1 too, which may be the high one of a 64-bit result */
 uint32_t umod10(uint32_t a0) {
     return a0 % 10;
 }
@@ -135,6 +143,7 @@ uint32_t umod10(uint32_t a0) {
 == 0x11454 smod10
 -- decompile
 /* vlk pseudo-C: smod10 @ 0x11454 */
+/* leaves a word in a1 too, which may be the high one of a 64-bit result */
 int32_t smod10(int32_t a0) {
     return a0 % 10;
 }
@@ -170,6 +179,7 @@ uint64_t lmod16(uint64_t a0) {
 == 0x114d8 smod4
 -- decompile
 /* vlk pseudo-C: smod4 @ 0x114d8 */
+/* leaves a word in a1 too, which may be the high one of a 64-bit result */
 int32_t smod4(int32_t a0) {
     return a0 % 4;
 }

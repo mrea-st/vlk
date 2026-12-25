@@ -379,3 +379,35 @@ fn a_constant_the_function_computes_with_is_no_second_result() {
     let code = binary.decompile(address, None).unwrap();
     assert!(code.contains("int32_t left("), "{code}");
 }
+
+/// The code tells that it returns two floats, and that it reads a structure through an
+/// address a caller has of other data.
+#[test]
+fn a_function_that_returns_two_floats_takes_the_pointer_it_reads_through() {
+    let source = "struct pair { float lo, hi; }; struct s { unsigned char m, k[2], n; };\n\
+        __attribute__((noinline)) struct pair both(float a, struct s *s) {\n\
+            s->n += 3; s->m = s->n; return (struct pair){ a + s->n, a - 1 }; }\n\
+        float used(float a, int i) { unsigned w[2] = { i, i };\n\
+            struct pair p = both(a, (struct s *)w); return p.lo * p.hi + w[0]; }\n";
+    let flags = [
+        "--target=armv7-unknown-linux-gnueabihf",
+        "-mfloat-abi=hard",
+        "-fno-pic",
+        "-O1",
+    ];
+    let Some(mut binary) = common::compiler::object("float-pair-pointer", &flags, source) else {
+        return;
+    };
+    let program = common::Program::default();
+    let mut code = String::new();
+    for function in ["both", "used"] {
+        let address = binary.find(function).unwrap().addr;
+        code.push_str(&program.decompile(&mut binary, address, None).unwrap());
+    }
+    let code = program.joined(&code);
+    assert!(
+        code.contains("struct vlk_floats2 both(struct S1 *a0, float a1) {"),
+        "{code}"
+    );
+    common::compiler::compiles("float-pair-pointer", &code);
+}

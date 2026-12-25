@@ -76,6 +76,33 @@ fn absolute32_entries_are_unsigned_and_checked() {
     }
 }
 
+#[test]
+fn an_index_of_one_value_reads_its_entry_from_data_never_written() {
+    let start = 0x8000_0000u64;
+    let mut bytes = vec![0; 40];
+    bytes[16..20].copy_from_slice(&((start + 32) as u32).to_le_bytes());
+    let mut image = Image::from_code(vlk_base::target::Isa::I386, start, bytes);
+    image.constant_sections.push(start + 16..start + 24);
+    let program = vlk_program::program::Program::new(image);
+    let blocks = [Block {
+        start,
+        stmts: vec![
+            Stmt::assign(
+                vlk_ir::ir::RegRef {
+                    index: 0,
+                    width: 64,
+                },
+                Expr::load(Expr::number(start + 16), 4),
+            ),
+            Stmt::jump(Expr::reg(0, 32)),
+        ],
+    }];
+    let recovered = recover(&blocks, &program, start..start + 40, &FxHashSet::default());
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].cases, [(0, start + 32)]);
+    assert_eq!(recovered[0].table, (start + 16, 4));
+}
+
 const START: u64 = 0x2_0000;
 
 /// Three 4-byte offsets at `START + 8` to cases on either side of the table,

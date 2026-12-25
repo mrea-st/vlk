@@ -81,8 +81,12 @@ pub(super) fn optimize(
     let (found, changed) = passes::deobfuscation::simplify(&mut ir);
     // A slot that became a variable may hold the constant that decides a branch.
     let dropped = checked_in_time(deadline, "analysis::drop_folded_away", &mut ir, |ir| {
-        drop_folded_away(ir, &reached)
+        drop_folded_away(ir, image, &reached)
     })?;
+    if dropped {
+        // Code that went may have been what kept the stack pointer from being followed.
+        passes::frame_slots::settle(&mut ir);
+    }
     let ended = passes::checked("analysis::ends::name", &mut ir, |ir| {
         super::ends::name(ir, image)
     });
@@ -620,7 +624,7 @@ fn cleanup_before_split(
         super::table_offsets::join(ir, program.image())
     });
     checked_in_time(deadline, "analysis::drop_folded_away", ir, |ir| {
-        drop_folded_away(ir, reached)
+        drop_folded_away(ir, program.image(), reached)
     })?;
     Ok(changes)
 }

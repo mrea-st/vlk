@@ -2005,6 +2005,9 @@ pub struct FunctionIr {
     /// Whether that declaration is only of the places of the values, as the code shows
     /// them: an integer has the type its register has in `params`.
     pub shown_places: bool,
+    /// The second result register, where the function leaves a word in it beside its result
+    /// and no caller tells whether that is the high word of one of two.
+    pub second_word: Option<u16>,
     /// Parameters the debug info places in the caller's stack frame.
     pub stack_params: Vec<StackParam>,
     /// Entry-stack bounds of register argument spill storage, when known.
@@ -2129,6 +2132,7 @@ impl FunctionIr {
             params: Vec::new(),
             declared_signature: None,
             shown_places: false,
+            second_word: None,
             stack_params: Vec::new(),
             stack_spills: None,
             debug_locals: Vec::new(),

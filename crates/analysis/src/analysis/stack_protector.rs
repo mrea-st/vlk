@@ -130,7 +130,7 @@ pub(super) fn drop_stack_protector(ir: &mut FunctionIr, image: &Image) {
             }))
         });
     }
-    super::dead_code::drop_folded_away(ir, &before);
+    super::dead_code::drop_folded_away(ir, image, &before);
     // What only the check read of the two.
     super::dead_code::drop_dead(ir, &mut |_, value| {
         vlk_ir::ir::visit::loads(value).iter().all(|(addr, _)| {

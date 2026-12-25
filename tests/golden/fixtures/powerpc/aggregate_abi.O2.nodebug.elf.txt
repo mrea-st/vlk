@@ -171,6 +171,7 @@ uint64_t abi_exhaust_five(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, ui
 == 0x10010498 abi_exhaust_seven
 -- decompile
 /* vlk pseudo-C: abi_exhaust_seven @ 0x10010498 */
+/* leaves a word in r4 too, which may be the high one of a 64-bit result */
 uint32_t abi_exhaust_seven(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7, uint32_t a8, uint32_t a9, uint32_t a10, uint32_t a11, uint32_t a12, uint32_t a13, struct S1 *a14, uint32_t a15, uint32_t a16, uint32_t a17) {
     uint32_t v2 = a9;
     uint32_t v3 = a3 * 3;
@@ -246,6 +247,7 @@ uint64_t abi_exhaust_five_aligned(uint64_t a0, uint64_t a1, uint64_t a2, uint64_
 == 0x100107cc abi_exhaust_seven_aligned
 -- decompile
 /* vlk pseudo-C: abi_exhaust_seven_aligned @ 0x100107cc */
+/* leaves a word in r4 too, which may be the high one of a 64-bit result */
 uint32_t abi_exhaust_seven_aligned(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7, uint32_t a8, uint32_t a9, uint32_t a10, uint32_t a11, uint32_t a12, uint32_t a13, struct S1 *a14, uint32_t a15, uint32_t a16, uint32_t a17) {
     uint32_t v2 = a9;
     uint32_t v3 = a3 * 3;

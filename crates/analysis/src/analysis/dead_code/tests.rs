@@ -38,6 +38,7 @@ fn a_block_cut_off_goes_unless_an_unknown_case_may_lead_there() {
     use super::drop_folded_away;
     use vlk_ir::ir::cfg::Cfg;
     use vlk_ir::ir::{Cond, FunctionIr};
+    let image = vlk_loader::loader::Image::from_code(vlk_base::target::Isa::AArch64, 0, Vec::new());
     // 0 goes to 0x10 or 0x20, 0x20 to 0x30 or 0x40, and 0x40 to 0x30 or 0x50.
     let branch = |target| Stmt::brif(Cond::Eq, Expr::reg(1, 64), Expr::number(0), target);
     for (open, left) in [
@@ -63,9 +64,38 @@ fn a_block_cut_off_goes_unless_an_unknown_case_may_lead_there() {
         let before = Cfg::of(&ir);
         ir.blocks[0].stmts = vec![Stmt::branch(0x20)];
         ir.blocks[4].stmts = vec![Stmt::branch(0x30)];
-        assert!(drop_folded_away(&mut ir, &before));
+        assert!(drop_folded_away(&mut ir, &image, &before));
         let starts: Vec<u64> = ir.blocks.iter().map(|block| block.start).collect();
         assert_eq!(starts, left, "open: {open}");
+    }
+}
+
+#[test]
+fn a_block_only_an_unknown_jump_led_to_goes_with_the_jump() {
+    use super::drop_folded_away;
+    use vlk_base::target::Isa;
+    use vlk_ir::ir::FunctionIr;
+    use vlk_ir::ir::cfg::Cfg;
+    let image = vlk_loader::loader::Image::from_code(Isa::AArch64, 0, Vec::new());
+    for (jump, left) in [
+        (Stmt::jump(Expr::reg(1, 64)), &[0, 0x10, 0x30, 0x40][..]),
+        (Stmt::branch(0x10), &[0, 0x10, 0x20, 0x30, 0x40]),
+    ] {
+        let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
+        // The landing pad at 0x30 goes on to 0x40.
+        ir.blocks = vec![
+            block(0, vec![jump]),
+            block(0x10, vec![ret()]),
+            block(0x20, vec![Stmt::branch(0x10)]),
+            block(0x30, vec![Stmt::branch(0x40)]),
+            block(0x40, vec![ret()]),
+        ];
+        ir.landing_pads = vec![(0x30, vec![(0x100, 0x110)])];
+        let before = Cfg::of(&ir);
+        ir.blocks[0].stmts = vec![Stmt::branch(0x10)];
+        drop_folded_away(&mut ir, &image, &before);
+        let starts: Vec<u64> = ir.blocks.iter().map(|block| block.start).collect();
+        assert_eq!(starts, left);
     }
 }
 

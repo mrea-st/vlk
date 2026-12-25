@@ -60,8 +60,7 @@ double average(const double *values, int n) {
 -- decompile
 /* vlk pseudo-C: lerp @ 0x401210 */
 float lerp(float a, float b, float t) {
-    float v1 = a;
-    return (b - v1) * t + v1;
+    return (b - a) * t + a;
 }
 
 == 0x401238 truncate_to_int
@@ -83,7 +82,5 @@ double widen(float x) {
 -- decompile
 /* vlk pseudo-C: compare_doubles @ 0x401260 */
 int compare_doubles(double a, double b) {
-    double v1 = b;
-    double v2 = a;
-    return (!(v2 < v1) ? v1 < v2 : 0xffffffff);
+    return (!(a < b) ? b < a : 0xffffffff);
 }

@@ -109,6 +109,7 @@ int32_t string_length(const char *a0) {
 -- decompile
 /* vlk pseudo-C: grid_get @ 0x150 */
 /* ref: 0x1e4 .bss */
+/* leaves a word in edx too, which may be the high one of a 64-bit result */
 int32_t grid_get(uint32_t a0, uint32_t a1) {
     return grid[(a0 & 0x3) * 8 + (a1 & 0x7)];
 }

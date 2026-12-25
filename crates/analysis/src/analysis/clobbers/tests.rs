@@ -1055,3 +1055,24 @@ fn a_function_that_puts_another_goroutine_in_the_slot_changes_the_register() {
     let changed = clobbers_knowing(&caller, Convention::GoAmd64, 4, &callee).unwrap();
     assert!(changed.contains(14));
 }
+
+#[test]
+fn a_store_at_an_index_of_few_bits_set_in_an_aligned_address_keeps_the_saves_past_it() {
+    // push rbx; rsp -= 0x18; [rsp | (rdi & mask) << 1] = si; rsp += 0x18; pop rbx; ret
+    let body = |mask: u64| {
+        let index = Expr::bin(BinOp::And, reg(7), Expr::number(mask));
+        let index = Expr::bin(BinOp::Shl, index, Expr::number(1));
+        let mut stmts: Vec<Stmt> = push(RBX).into();
+        stmts.extend([
+            assign(RSP, Expr::bin(BinOp::Sub, reg(RSP), Expr::number(0x18))),
+            assign(0, Expr::bin(BinOp::Or, reg(RSP), index)),
+            Stmt::store(reg(0), Expr::reg(6, 16), 2),
+            assign(RSP, Expr::bin(BinOp::Add, reg(RSP), Expr::number(0x18))),
+        ]);
+        stmts.extend(pop(RBX));
+        stmts.push(ret());
+        clobbers(&[block(0x1000, stmts)], Convention::SysV, RSP)
+    };
+    assert!(!body(3).unwrap().contains(RBX));
+    assert!(body(7).is_none_or(|changed| changed.contains(RBX)));
+}

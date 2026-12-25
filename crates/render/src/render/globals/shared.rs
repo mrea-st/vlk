@@ -17,8 +17,9 @@ use super::{Base, CLOSE, OPEN, View, object_part, placeholders, table_definition
 pub(in crate::render) struct Uses {
     pub(super) base: Arc<Base>,
     pub(super) objects: BTreeMap<u64, Object>,
-    /// Each view by the name its places hold: its address, and whether it is indexed.
-    pub(super) views: FxHashMap<String, (u64, View, bool)>,
+    /// Each view by the name its places hold: its address, and how many bytes from there are
+    /// known to be used, where it is an array.
+    pub(super) views: FxHashMap<String, (u64, View, Option<u64>)>,
     /// The name of each datum viewed, which nothing else in the function has.
     pub(super) names: BTreeMap<u64, String>,
     pub(super) tables: Vec<ConstantTable>,
@@ -94,7 +95,7 @@ struct Written {
 /// Views that overlap, or that read parts of one named datum, from its start.
 struct Group {
     base: u64,
-    views: Vec<(u64, View, bool)>,
+    views: Vec<(u64, View, Option<u64>)>,
 }
 
 /// The declarations of what several functions name, and how each view is written under
@@ -122,7 +123,7 @@ impl Shared {
         };
         let base = &first.base;
         let mut objects: BTreeMap<u64, &Object> = BTreeMap::new();
-        let mut views: BTreeMap<(u64, u8), (View, bool)> = BTreeMap::new();
+        let mut views: BTreeMap<(u64, u8), (View, Option<u64>)> = BTreeMap::new();
         let mut viewers: FxHashMap<(u64, u8), Vec<usize>> = FxHashMap::default();
         for (at, (uses, code)) in functions.iter().enumerate() {
             for (address, object) in &uses.objects {
@@ -135,7 +136,7 @@ impl Shared {
                 }
                 views
                     .entry((*address, view.key()))
-                    .and_modify(|(_, known)| *known |= array)
+                    .and_modify(|(_, known)| *known = (*known).max(*array))
                     .or_insert((*view, *array));
                 viewers.entry((*address, view.key())).or_default().push(at);
             }
@@ -216,11 +217,10 @@ impl Shared {
                 primary = *view;
             }
             extent = extent.max((address - start).saturating_add(view.width()));
-            array |= indexed;
+            array |= indexed.is_some();
         }
         // A datum read in one width at whole steps is an array of it.
-        let elements = base.extents.contains_key(&start)
-            && group.views.iter().any(|(address, ..)| *address != start)
+        let elements = group.views.iter().any(|(address, ..)| *address != start)
             && group.views.iter().all(|(address, view, _)| {
                 (matches!(view, View::Address) || view.key() == element.key())
                     && (address - start).is_multiple_of(element.width())
@@ -345,7 +345,7 @@ fn groups(
     base: &Base,
     objects: &BTreeMap<u64, &Object>,
     named: &FxHashSet<u64>,
-    views: &BTreeMap<(u64, u8), (View, bool)>,
+    views: &BTreeMap<(u64, u8), (View, Option<u64>)>,
 ) -> Vec<Group> {
     let datum_of = |address: u64, view: View| {
         let part_of = base
@@ -403,7 +403,7 @@ fn groups(
                 views: Vec::new(),
             });
         }
-        end = end.max(address.saturating_add(view.width()));
+        end = end.max(address.saturating_add(view.width().max(array.unwrap_or(0))));
         let group = groups.last_mut().expect("a group was just inserted");
         group.views.push((*address, *view, *array));
     }
@@ -462,12 +462,9 @@ mod tests {
             values: values.to_vec(),
         };
         Uses {
-            views: [(
-                "g_b50".to_owned(),
-                (0xb50, View::Unsigned(width), /* indexed */ true),
-            )]
-            .into_iter()
-            .collect(),
+            views: [("g_b50".to_owned(), (0xb50, View::Unsigned(width), Some(0)))]
+                .into_iter()
+                .collect(),
             names: [(0xb50, "g_b50".to_owned())].into(),
             tables: if values.is_empty() {
                 Vec::new()
@@ -501,7 +498,7 @@ mod tests {
     #[test]
     fn a_datum_read_as_a_float_and_as_its_bits_is_a_float() {
         let read = |view| Uses {
-            views: [("g_b50".to_owned(), (0xb50, view, false))]
+            views: [("g_b50".to_owned(), (0xb50, view, None))]
                 .into_iter()
                 .collect(),
             tables: Vec::new(),
@@ -561,10 +558,10 @@ mod tests {
             let uses = Uses {
                 base: Arc::new(base),
                 views: [
-                    ("g0".to_owned(), (0x2000, View::Unsigned(8), true)),
+                    ("g0".to_owned(), (0x2000, View::Unsigned(8), Some(0))),
                     (
                         "g_2028".to_owned(),
-                        (0x2028, View::Float(Precision::Double), false),
+                        (0x2028, View::Float(Precision::Double), None),
                     ),
                 ]
                 .into_iter()
@@ -587,6 +584,33 @@ mod tests {
             )
         );
         assert_eq!(written(0..0), ("g_2028 = g0[a0];".to_owned(), 2));
+    }
+
+    #[test]
+    fn what_a_copy_reaches_is_part_of_the_datum_it_starts_at() {
+        let written = |bytes, width| {
+            let uses = Uses {
+                views: [
+                    (
+                        "g_2000".to_owned(),
+                        (0x2000, View::Unsigned(4), Some(bytes)),
+                    ),
+                    ("g_2004".to_owned(), (0x2004, View::Unsigned(width), None)),
+                ]
+                .into_iter()
+                .collect(),
+                names: [(0x2000, "g_2000".to_owned()), (0x2004, "g_2004".to_owned())].into(),
+                ..Uses::default()
+            };
+            let code = format!("f({OPEN}g_2000{CLOSE}, *{OPEN}g_2004{CLOSE})");
+            Shared::of([(&uses, code.as_str())].into_iter()).written(&uses, &code)
+        };
+        assert_eq!(written(8, 4), "f(g_2000, g_2000[1])");
+        assert_eq!(
+            written(8, 2),
+            "f(((uint32_t *)g_2000), *((uint16_t *)((uint8_t *)g_2000 + 4)))"
+        );
+        assert_eq!(written(4, 4), "f(g_2000, g_2004)");
     }
 
     #[test]

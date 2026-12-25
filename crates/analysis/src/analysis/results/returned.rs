@@ -9,7 +9,10 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::RETURN;
 use vlk_base::target::Isa;
 use vlk_ir::ir::cfg::{Cfg, Forward, Place, backward};
-use vlk_ir::ir::visit::{children, low_word, statement_reads_register, statement_writes_register};
+use vlk_ir::ir::visit::{
+    children, low_word, reads_register, statement_loads, statement_reads_register,
+    statement_writes_register,
+};
 use vlk_ir::ir::{BinOp, Block, Call, Expr, Operation, Stmt, StmtKind, is_temp};
 use vlk_loader::loader::{Image, Section};
 use vlk_program::program::Program;
@@ -27,8 +30,9 @@ pub(crate) fn leaves_unread(isa: Isa, blocks: &[Block], register: u16, constants
 }
 
 /// As [`leaves_unread`], of constants or of other values that are `counted`. With registers of 32
-/// bits a constant may be copied to the first result register right away: code that returns one
-/// word sets it there at once, unless other paths leave the word in this register too.
+/// bits a constant or the sign of a word may be copied to the first result register right away:
+/// code that returns one word sets it there at once, unless other paths leave the word in this
+/// register too.
 fn leaves(
     isa: Isa,
     blocks: &[Block],
@@ -38,27 +42,34 @@ fn leaves(
 ) -> bool {
     let cfg = Cfg::normal(blocks);
     let mut copies: Vec<(&Stmt, bool)> = Vec::new();
-    if constants && vlk_arch::arch::pointer_bytes(isa) == 4 {
+    let extends = |value: &Expr| {
+        if constants {
+            matches!(value, Expr::Const(..))
+        } else {
+            sign(value)
+        }
+    };
+    if vlk_arch::arch::pointer_bytes(isa) == 4 {
         for block in blocks {
-            let mut constant = false;
+            let mut extension = false;
             for stmt in &block.stmts {
                 match &stmt.kind {
                     StmtKind::Assign { dest, value } if dest.index == register => {
-                        constant = matches!(value, Expr::Const(..));
+                        extension = extends(value);
                     }
                     StmtKind::Assign { dest, value }
                         if dest.index == vlk_arch::arch::RETURN
                             && matches!(low_word(value), Expr::Reg { index, .. }
                                 if *index == register) =>
                     {
-                        copies.push((stmt, constant));
+                        copies.push((stmt, extension));
                     }
-                    _ => constant &= !statement_writes_register(stmt, register),
+                    _ => extension &= !statement_writes_register(stmt, register),
                 }
             }
         }
     }
-    if copies.iter().any(|(_, constant)| !constant) {
+    if copies.iter().any(|(_, extension)| !extension) {
         copies.clear();
     }
     let copied = |stmt: &Stmt| copies.iter().any(|(copy, _)| std::ptr::eq(*copy, stmt));
@@ -146,13 +157,79 @@ fn leaves(
     })
 }
 
+/// What each return leaves in the second result register beside a value it puts in the first:
+/// the high word of a value of two, or a word that was needed for something else.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Beside {
+    Zero,
+    /// One the code computes.
+    Word,
+}
+
+/// What each return leaves in the result register `second`. A copy of another register is
+/// rather an address the function was given, and a word that memory is reached through one it
+/// made.
+pub(crate) fn left_beside(blocks: &[Block], second: u16) -> Option<Beside> {
+    let mut left = None;
+    for block in blocks {
+        let (mut word, mut made) = (None, false);
+        for stmt in &block.stmts {
+            if reaches_through(stmt, second) {
+                word = None;
+            }
+            match &stmt.kind {
+                StmtKind::Ret { .. } => {
+                    let word = word.filter(|_| made)?;
+                    left = Some(match left {
+                        Some(Beside::Word) => Beside::Word,
+                        _ => word,
+                    });
+                    break;
+                }
+                StmtKind::Assign { dest, value } if dest.index == second => {
+                    word = match low_word(value) {
+                        Expr::Const(0, _) => Some(Beside::Zero),
+                        Expr::Const(..) | Expr::Reg { .. } | Expr::Load { .. } => None,
+                        _ => Some(Beside::Word),
+                    };
+                }
+                StmtKind::Assign { dest, value } if dest.index == RETURN => {
+                    made = match low_word(value) {
+                        Expr::Reg { index, .. } => *index == second && word == Some(Beside::Zero),
+                        _ => true,
+                    };
+                }
+                _ => {
+                    word = word.filter(|_| !statement_writes_register(stmt, second));
+                    made &= !statement_writes_register(stmt, RETURN);
+                }
+            }
+        }
+    }
+    left
+}
+
+/// Whether `stmt` reads or writes memory at an address computed from `register`.
+fn reaches_through(stmt: &Stmt, register: u16) -> bool {
+    let stored = match &stmt.kind {
+        StmtKind::Store { addr, .. } => Some(addr),
+        _ => None,
+    };
+    let loaded = statement_loads(stmt).into_iter().map(|(addr, _)| addr);
+    loaded
+        .chain(stored)
+        .any(|addr| reads_register(addr, register))
+}
+
+/// Whether `value` is a word filled with the sign of another.
+fn sign(value: &Expr) -> bool {
+    matches!(low_word(value), Expr::Bin { op: BinOp::Sar, rhs, .. }
+        if matches!(rhs.as_ref(), Expr::Const(31, _)))
+}
+
 /// Whether what [`leaves_unread`] finds is a constant or the sign of a word: the high word of a
 /// value of two, however many its callers read.
 pub(crate) fn leaves_extension(isa: Isa, blocks: &[Block], register: u16) -> bool {
-    let sign = |value: &Expr| {
-        matches!(low_word(value), Expr::Bin { op: BinOp::Sar, rhs, .. }
-            if matches!(rhs.as_ref(), Expr::Const(31, _)))
-    };
     leaves(isa, blocks, register, true, &|_| true) || leaves(isa, blocks, register, false, &sign)
 }
 
@@ -266,6 +343,8 @@ pub(crate) fn addresses_memory(
     };
     let fixed = image.sections.iter().any(near);
     let float = |register| vlk_arch::arch::vector_half(image.isa, register).is_some();
+    // No other instruction of 32-bit PowerPC makes a float that is zero.
+    let zeros_loaded = image.isa == Isa::PowerPc;
     base != 0
         && reaches(
             blocks,
@@ -273,9 +352,11 @@ pub(crate) fn addresses_memory(
             (from.0, from.1 + 1),
             &|stmt| {
                 let read = matches!(&stmt.kind,
-                    StmtKind::Assign { dest, value: Expr::Const(value @ 1.., _) }
-                        if (fixed || *value == base && !float(register)) && float(dest.index)
-                            || image.table_entry_beside(base, *value));
+                    StmtKind::Assign { dest, value: Expr::Const(value, _) }
+                        if (fixed && (*value != 0 || zeros_loaded)
+                            || *value == base && !float(register))
+                            && float(dest.index)
+                            || *value != 0 && image.table_entry_beside(base, *value));
                 let beside = read || addresses_beside(image.isa, stmt, base);
                 (beside || statement_writes_register(stmt, register)).then_some(beside)
             },

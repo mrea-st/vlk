@@ -10,24 +10,19 @@
 -- decompile
 /* vlk pseudo-C: classify @ 0x1220 */
 int classify(int x) {
-    int32_t v1 = x;
-    return (int8_t)((v1 > 0) - (v1 < 0));
+    return (int8_t)((x > 0) - (x < 0));
 }
 
 == 0x1240 clamp
 -- decompile
 /* vlk pseudo-C: clamp @ 0x1240 */
 int clamp(int x, int lo, int hi) {
-    int32_t v1 = lo;
-    int32_t v2 = hi;
-    int32_t v3 = x;
-    return (v3 < v1 ? v1 : (v3 < v2 ? v3 : v2));
+    return (x < lo ? lo : (x < hi ? x : hi));
 }
 
 == 0x1260 sign_of
 -- decompile
 /* vlk pseudo-C: sign_of @ 0x1260 */
 int sign_of(int x) {
-    int32_t v1 = x;
-    return (int8_t)((v1 > 0) - (v1 < 0));
+    return (int8_t)((x > 0) - (x < 0));
 }

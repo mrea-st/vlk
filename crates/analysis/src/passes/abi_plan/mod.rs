@@ -213,7 +213,8 @@ pub(crate) fn recovered_type<'ir>(ir: &'ir FunctionIr, value: &ValueAbi) -> Opti
     }
     let held = |param: &&Param| piece.location == AbiLocation::Register(param.index);
     let ty = &ir.params.iter().find(held)?.ty;
-    let whole = ty.integer().is_some_and(|(bits, _)| bits == 64);
+    let word = u32::from(vlk_arch::arch::pointer_bits(ir.isa));
+    let whole = ty.integer().is_some_and(|(bits, _)| bits == word);
     (ty.is_pointer() || whole).then_some(ty)
 }
 

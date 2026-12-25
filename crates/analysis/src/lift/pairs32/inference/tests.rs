@@ -702,6 +702,15 @@ fn a_borrow_taken_away_with_the_high_word_joins_the_words_of_the_difference() {
 
 /// The program of `words`, each named function from its start to the next.
 fn program_of(isa: Isa, abi: FloatAbi, words: &[u32], names: &[(u64, &str)]) -> Program {
+    Program::new(image_of(isa, abi, words, names))
+}
+
+fn image_of(
+    isa: Isa,
+    abi: FloatAbi,
+    words: &[u32],
+    names: &[(u64, &str)],
+) -> vlk_loader::loader::Image {
     let big_endian = isa == Isa::PowerPc;
     let code: Vec<u8> = words
         .iter()
@@ -728,7 +737,7 @@ fn program_of(isa: Isa, abi: FloatAbi, words: &[u32], names: &[(u64, &str)]) -> 
         };
         image.functions.insert(*addr, function);
     }
-    Program::new(image)
+    image
 }
 
 #[test]
@@ -865,6 +874,224 @@ fn a_call_of_an_o32_function_with_leading_floats_lists_them_first() {
     ];
     let program = program_of(Isa::Mips32, FloatAbi::Double, &words, &[(0, "f")]);
     assert!(crate::lift::pairs32::listed_as_declared(&program, 0));
+}
+
+#[test]
+fn a_word_filled_with_a_sign_and_copied_is_a_value_of_two_words() {
+    let result = |count: u32| {
+        // mov edx, [esp + 4]; sar edx, count; mov eax, edx; ret; nop; nop
+        let words = [0x0424_548b, count << 16 | 0x8900_fac1, 0x9090_c3d0];
+        let program = program_of(Isa::I386, FloatAbi::Soft, &words, &[(0, "f")]);
+        declaration(&program, 0, 2).and_then(|declaration| declaration.ret)
+    };
+    assert_eq!(result(31), Some(CType::U64));
+    assert_ne!(result(30), Some(CType::U64));
+}
+
+#[test]
+fn a_word_moved_down_and_the_sign_of_the_word_it_came_from_are_one_value() {
+    let result = |down: u32| {
+        // addic 6, 5, 1; addze 5, 5; stw 5, 0(6); srawi 4, 3, 15; srawi 3, 3, down; blr
+        let words = [
+            0x30c5_0001,
+            0x7ca5_0194,
+            0x90a6_0000,
+            0x7c64_7e70,
+            0x7c63_0670 | down << 11,
+            0x4e80_0020,
+        ];
+        let program = program_of(Isa::PowerPc, FloatAbi::Double, &words, &[(0, "f")]);
+        declaration(&program, 0, 2).and_then(|declaration| declaration.ret)
+    };
+    assert_eq!(result(31), Some(CType::U64));
+    assert_ne!(result(30), Some(CType::U64));
+}
+
+#[test]
+fn a_float_loaded_for_nothing_else_is_the_result_beside_two_words_that_are_stored() {
+    let returned = |load: u32| {
+        // stwu 1, -32(1); stfs 1, 24(1); srawi 3, 4, 31; stw 4, 16(1); stw 3, 12(1); load;
+        // addi 1, 1, 32; blr
+        let words = [
+            0x9421_ffe0,
+            0xd021_0018,
+            0x7c83_fe70,
+            0x9081_0010,
+            0x9061_000c,
+            load,
+            0x3821_0020,
+            0x4e80_0020,
+        ];
+        let program = program_of(Isa::PowerPc, FloatAbi::Double, &words, &[(0, "f")]);
+        let wide = declaration(&program, 0, 2).and_then(|declaration| declaration.ret);
+        let summary = crate::analysis::summary::summary(&program, 0);
+        (wide == Some(CType::U64), summary.float_return)
+    };
+    // lfs 1, 24(1), and a nop
+    assert_eq!(returned(0xc021_0018), (false, 8));
+    assert_eq!(returned(0x6000_0000), (true, 0));
+}
+
+#[test]
+fn a_zero_double_made_after_a_call_is_returned_and_not_what_the_call_left() {
+    let result = |low: u32, high: u32| {
+        let words = [
+            // f: addiu $sp, $sp, -24; sw $ra, 20($sp); jal g; nop; low; high;
+            //    lw $ra, 20($sp); jr $ra; addiu $sp, $sp, 24
+            0x27bd_ffe8,
+            0xafbf_0014,
+            0x0c00_0009,
+            0,
+            low,
+            high,
+            0x8fbf_0014,
+            0x03e0_0008,
+            0x27bd_0018,
+            // g: addu $2, $4, $6; sltu $1, $2, $6; addu $3, $5, $7; jr $ra; addu $3, $3, $1
+            0x0086_1021,
+            0x0046_082b,
+            0x00a7_1821,
+            0x03e0_0008,
+            0x0061_1821,
+        ];
+        let names = [(0, "f"), (36, "g")];
+        let program = program_of(Isa::Mips32, FloatAbi::Double, &words, &names);
+        declaration(&program, 0, 2).and_then(|declaration| declaration.ret)
+    };
+    // mtc1 $zero, $f0; mthc1 $zero, $f0
+    let zero = result(0x4480_0000, 0x44e0_0000);
+    assert_eq!(zero, Some(super::super::vfp::float(Precision::Double)));
+    assert_eq!(result(0, 0), Some(CType::U64));
+}
+
+#[test]
+fn a_zero_loaded_through_the_result_register_on_powerpc_is_the_result() {
+    let returned = |load: u32| {
+        // stwu 1, -16(1); bl g; lis 3, 32; load; addi 1, 1, 16; blr; g: li 4, 1; li 3, 0; blr;
+        // h: stwu 1, -16(1); bl f; li 3, 0; addi 1, 1, 16; blr
+        let mut words = vec![
+            0x9421_fff0,
+            0x4800_0015,
+            0x3c60_0020,
+            load,
+            0x3821_0010,
+            0x4e80_0020,
+            0x3880_0001,
+            0x3860_0000,
+            0x4e80_0020,
+            0x9421_fff0,
+            0x4bff_ffd9,
+            0x3860_0000,
+            0x3821_0010,
+            0x4e80_0020,
+        ];
+        words.resize(20, 0);
+        let names = [(0, "f"), (24, "g"), (36, "h")];
+        let mut image = image_of(Isa::PowerPc, FloatAbi::Double, &words, &names);
+        image.sections.push(vlk_loader::loader::Section {
+            name: ".rodata".to_owned(),
+            vaddr: 0x20_0000,
+            size: 16,
+            file_offset: Some(64),
+            file_size: 16,
+            executable: false,
+            loaded: true,
+            read_only: true,
+        });
+        image.constant_sections.push(0x20_0000..0x20_0010);
+        crate::analysis::summary::summary(&Program::new(image), 0).float_return
+    };
+    // lfs 1, 8(3), and a nop
+    assert_eq!(returned(0xc023_0008), 8);
+    assert_eq!(returned(0x6000_0000), 0);
+}
+
+#[test]
+fn a_zero_left_as_the_second_word_is_told_without_callers() {
+    // xor edx, edx; mov [ecx], edx; mov eax, edx; ret
+    let left = [0x1189_d231, 0x90c3_d089];
+    // xor edx, edx; mov [ecx], edx; mov eax, ecx; ret
+    let copied = [0x1189_d231, 0x90c3_c889];
+    // li a1, 0; sub a0, a1, a0; ret
+    let used = [0x0000_0593, 0x40a5_8533, 0x0000_8067];
+    // li a1, 0; sw a1, 0(a0); ret
+    let stored = [0x0000_0593, 0x00b5_2023, 0x0000_8067];
+    for (isa, words, told) in [
+        (Isa::I386, &left[..], true),
+        (Isa::I386, &copied, false),
+        (Isa::RiscV32, &used, true),
+        (Isa::RiscV32, &stored, false),
+    ] {
+        let program = program_of(isa, FloatAbi::Soft, words, &[(0, "f")]);
+        let function = &program.image().functions[&0];
+        let ir = crate::analysis::analyze(&program, function, None)
+            .expect("the code lifts")
+            .ir;
+        assert_eq!(ir.render().contains("results("), told, "{}", ir.render());
+    }
+}
+
+#[test]
+fn a_computed_word_left_in_the_second_result_register_is_told_without_callers() {
+    // addi a1, a0, -1; and a0, a1, a2; ret
+    let mask = [0xfff5_0593, 0x00c5_f533, 0x0000_8067];
+    // slli a1, a0, 2; add a1, a1, a2; lw a0, 0(a1); ret
+    let address = [0x0025_1593, 0x00c5_85b3, 0x0005_a503, 0x0000_8067];
+    // f: mask; g: addi sp, sp, -16; sw ra, 12(sp); jal f; lw ra, 12(sp); addi sp, sp, 16; ret
+    let called = [
+        0xfff5_0593,
+        0x00c5_f533,
+        0x0000_8067,
+        0xff01_0113,
+        0x0011_2623,
+        0xfedf_f0ef,
+        0x00c1_2083,
+        0x0101_0113,
+        0x0000_8067,
+    ];
+    let cases = [
+        (&mask[..], &[(0, "f")][..], Some(1)),
+        (&address, &[(0, "f")], None),
+        (&called, &[(0, "f"), (12, "g")], None),
+    ];
+    for (words, names, told) in cases {
+        let program = program_of(Isa::RiscV32, FloatAbi::Soft, words, names);
+        let function = &program.image().functions[&0];
+        let ir = crate::analysis::analyze(&program, function, None)
+            .expect("the code lifts")
+            .ir;
+        assert_eq!(ir.second_word, told, "{}", ir.render());
+    }
+}
+
+#[test]
+fn a_caller_that_hands_a_result_on_where_paths_meet_does_not_tell_its_words() {
+    let result = |last: u32| {
+        let words = [
+            // f: lwz 4, 32(3); li 3, 0; blr
+            0x8083_0020,
+            0x3860_0000,
+            0x4e80_0020,
+            // g: mflr 0; cmpwi 3, 0; beq 1f; bl f; 1: mtlr 0; last; blr
+            0x7c08_02a6,
+            0x2c03_0000,
+            0x4182_0008,
+            0x4bff_ffe9,
+            0x7c08_03a6,
+            last,
+            0x4e80_0020,
+        ];
+        let program = program_of(
+            Isa::PowerPc,
+            FloatAbi::Double,
+            &words,
+            &[(0, "f"), (12, "g")],
+        );
+        declaration(&program, 0, 2).and_then(|declaration| declaration.ret)
+    };
+    // nop, and add 3, 3, 3
+    assert_eq!(result(0x6000_0000), Some(CType::U64));
+    assert_ne!(result(0x7c63_1a14), Some(CType::U64));
 }
 
 /// The register of the high word is one any function may write.

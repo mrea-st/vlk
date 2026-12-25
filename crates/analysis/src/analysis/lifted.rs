@@ -438,6 +438,34 @@ fn return_several(blocks: &mut [Block], isa: Isa, results: &[ResultRegister]) {
     }
 }
 
+/// Tells the word each return leaves in the second result register, which no caller is there
+/// to read, where it may be one of the result: a zero at the returns, and that there is another
+/// by the register, given back.
+fn tell_second_word(program: &Program, addr: u64, blocks: &mut [Block]) -> Option<u16> {
+    let image = program.image();
+    if !vlk_arch::arch::register_pairs(image.isa) || !results::callers(program, addr).is_empty() {
+        return None;
+    }
+    let (low, high) = lift::pairs32::result_registers(image);
+    let second = low.max(high);
+    let left = results::left_beside(blocks, second)?;
+    if !results::returns_value(image.isa, blocks) {
+        return None;
+    }
+    if left == results::Beside::Word {
+        return Some(second);
+    }
+    for stmt in blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+        if let StmtKind::Ret { value, .. } = &mut stmt.kind
+            && matches!(vlk_ir::ir::visit::low_word(value), Expr::Reg { .. })
+        {
+            let first = std::mem::replace(value, Expr::number(0));
+            *value = Expr::apply(Operation::Results, vec![first, Expr::number(0)]);
+        }
+    }
+    None
+}
+
 /// None when a piece of the result is on the stack.
 fn declared_return(binding: &SignatureAbi) -> Option<Expr> {
     match binding.result.as_ref().map(|value| &value.passing) {
@@ -786,9 +814,8 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
     if image.isa.mips() {
         keep_registers_read_after_calls(&mut blocks);
     }
-    let stated = lift::pairs32::declared(program, function.addr);
-    let shown_places = stated.is_none();
-    let declaration = stated.or_else(|| {
+    let shown_places = lift::pairs32::stated(program, function.addr).is_none();
+    let declaration = lift::pairs32::declared(program, function.addr).or_else(|| {
         let types = super::wide_values::function_types(program, function.addr)?;
         Some(lift::pairs32::Declared {
             types: types.into(),
@@ -838,10 +865,15 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
         }
         _ => None,
     };
+    let mut second_word = None;
     if let Some(value) = bound.or(returned.value) {
         set_returns(&mut blocks, &value);
     } else if !returned.several.is_empty() {
         return_several(&mut blocks, image.isa, &returned.several);
+    } else if returned.ty.is_none()
+        && lift::pairs32::function_types(program, function.addr).is_none()
+    {
+        second_word = tell_second_word(program, function.addr, &mut blocks);
     }
     super::wide_calls::hand_on(program, &mut blocks);
     jump_table::drop_data(&mut blocks, &tables, &landing_pads);
@@ -888,6 +920,7 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
         params: signature.params,
         declared_signature,
         shown_places,
+        second_word,
         stack_params,
         stack_spills: vlk_loader::loader::go::stack_spills(image, function.addr),
         debug_globals: declaration

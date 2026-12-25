@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use crate::render::interface::Interface;
 use crate::render::unit::Definition;
 use vlk_ir::ir::{Expr, FunctionIr, Operation, ResultRegister, StmtKind};
-use vlk_types::types::CType;
+use vlk_types::types::{CType, Convention};
 
 /// The values the function returns where they are more than one: only when every return
 /// holds that many, and only under a convention that has places for them.
@@ -40,6 +40,10 @@ pub(super) fn own(ir: &FunctionIr, interface: &Interface) -> Vec<ResultRegister>
         .filter(|results| slots(results, ir.isa) == count)
         .cloned()
         .or_else(|| {
+            // Under ilp32 two integer registers hold the words of one value.
+            if ir.convention == Convention::Ilp32 {
+                return None;
+            }
             let registers = ir.convention.integer_results().get(..count)?;
             Some(ResultRegister::integers(registers))
         })

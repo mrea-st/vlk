@@ -72,8 +72,7 @@ int twice(int x) {
 -- decompile
 /* vlk pseudo-C: square @ 0x4012e8 */
 int square(int x) {
-    uint32_t v1 = x;
-    return v1 * v1;
+    return (uint32_t)x * x;
 }
 
 == 0x4012f0 pick_op

@@ -90,6 +90,7 @@ int32_t min3(int32_t a0, int32_t a1, int32_t a2) {
 == 0x1001024c labs_value
 -- decompile
 /* vlk pseudo-C: labs_value @ 0x1001024c */
+/* leaves a word in r4 too, which may be the high one of a 64-bit result */
 int32_t labs_value(int32_t a0) {
     uint32_t v1 = a0 >> 31;
     return (a0 ^ v1) - v1;

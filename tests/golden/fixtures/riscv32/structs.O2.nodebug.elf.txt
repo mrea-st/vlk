@@ -61,6 +61,7 @@ struct S1 *big_make(struct S1 *a0, uint32_t a1) {
 == 0x111e8 big_sum
 -- decompile
 /* vlk pseudo-C: big_sum @ 0x111e8 */
+/* leaves a word in a1 too, which may be the high one of a 64-bit result */
 int32_t big_sum(struct S1 *a0) {
     return a0->f_c + a0->f_8 + (a0->f_0 + a0->f_4);
 }

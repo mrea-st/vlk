@@ -745,6 +745,20 @@ fn may_read_result(stmt: &Stmt) -> Option<bool> {
     }
 }
 
+/// Whether `stmt` returns with both words a call left there, of which `second` is the register
+/// of the second, or None where it leaves the two alone.
+fn hands_both_on(stmt: &Stmt, second: u16) -> Option<bool> {
+    use vlk_ir::ir::visit::statement_writes_register;
+    match &stmt.kind {
+        StmtKind::Ret { .. } => Some(true),
+        StmtKind::Unsupported { .. } | StmtKind::Call(_) => Some(false),
+        _ => [vlk_arch::arch::RETURN, second]
+            .iter()
+            .any(|register| statement_writes_register(stmt, *register))
+            .then_some(false),
+    }
+}
+
 fn lifted_calls(program: &Program, address: u64) -> Calls {
     let image = program.image();
     let mut out = Calls {
@@ -793,6 +807,8 @@ fn lifted_calls(program: &Program, address: u64) -> Calls {
     let vfp = image.isa == Isa::Arm32
         && crate::lift::soft_float::float_abi_at(image, function.addr).in_registers(8);
     let successors = vfp.then_some(&cfg.successors);
+    let (low, high) = super::result_registers(image);
+    let hands_on = |stmt: &Stmt| hands_both_on(stmt, low.max(high));
     for (index, block) in blocks.iter().enumerate() {
         // What the registers hold is known in full only as the function starts.
         let mut state = if index == 0 && !entered_again {
@@ -894,6 +910,9 @@ fn lifted_calls(program: &Program, address: u64) -> Calls {
                     }
                     if reaches(&blocks, &cfg, (index, position + 1), &may_read_result) {
                         out.results.insert(*target);
+                    }
+                    if reaches(&blocks, &cfg, (index, position + 1), &hands_on) {
+                        out.handed_on.insert(*target);
                     }
                     state.clobber(*convention);
                     let object = Object::Result(*target, state.serial);

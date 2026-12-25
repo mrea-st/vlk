@@ -136,7 +136,7 @@ fn copy_address(value: &Expr, bytes: u64, view: View, ctx: &Ctx<'_>) -> Option<S
     }
     if let Expr::Const(address, _) = value {
         if bytes > view.width() {
-            return Some(ctx.globals.array_pointer(*address, view));
+            return Some(ctx.globals.array_pointer(*address, view, bytes));
         }
         return naming::global_pointer(value, view, ctx);
     }

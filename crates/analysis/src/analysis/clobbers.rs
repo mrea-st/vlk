@@ -361,6 +361,21 @@ impl State {
                     _ => {}
                 }
             }
+            Expr::Bin {
+                op: op @ (BinOp::Shr | BinOp::Shl),
+                lhs,
+                rhs,
+                ..
+            } if let ((Value::Bits(bits), false), Expr::Const(by @ 0..64, _)) =
+                (self.class(lhs), rhs.as_ref()) =>
+            {
+                let moved = if *op == BinOp::Shl {
+                    bits << by
+                } else {
+                    bits >> by
+                };
+                return (Value::Bits(moved), false);
+            }
             Expr::Bin { op, lhs, rhs, .. } if matches!(op, BinOp::Add | BinOp::Sub) => {
                 let (left, right) = (self.class(lhs), self.class(rhs));
                 let based =

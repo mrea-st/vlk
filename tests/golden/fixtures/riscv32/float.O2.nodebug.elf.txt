@@ -60,6 +60,7 @@ double widen(float a0) {
 == 0x11194 compare_doubles
 -- decompile
 /* vlk pseudo-C: compare_doubles @ 0x11194 */
+/* leaves a word in a1 too, which may be the high one of a 64-bit result */
 int32_t compare_doubles(double a0, double a1) {
     return -(uint32_t)(a0 < a1) | (a1 < a0);
 }
