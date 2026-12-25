@@ -56,8 +56,12 @@ jobs:
       # The tests build without the feature, where code only it uses is dead.
       - run: cargo clippy --workspace --all-targets -- -D warnings
       # Building the tests turns on the features that only dev-dependencies ask for;
-      # this build shows library code that needs one of them.
-      - run: cargo check --workspace --locked
+      # this build shows library code that needs one of them, or a newer compiler
+      # than the one Cargo.toml promises.
+      - run: |
+          version=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)
+          rustup toolchain install "$version" --profile minimal
+          cargo "+$version" check --workspace --locked
 
   # The seconds every test took in the last run that finished, as one table for
   # all the test jobs; tests/test_seconds.tsv stands in when no run left them.
