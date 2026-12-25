@@ -275,7 +275,7 @@ jobs:
             case "$name" in replies-*) [ -n "$carried" ] || older= ;; proved-*) [ -n "$CHANGED" ] || older= ;; esac
             for file in shards/*/"$name" $older; do
               if [ -f "$file" ]; then awk 1 "$file"; fi
-            done | grep '}$' | sort -u > merged/"$name"
+            done | LC_ALL=C grep '}$' | LC_ALL=C sort -u -S 50% --compress-program=zstd > merged/"$name"
           done
           rm -rf target/validate-kept-shared && mv merged target/validate-kept-shared
           wc -l target/validate-kept-shared/* || true
