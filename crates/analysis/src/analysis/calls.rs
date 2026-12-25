@@ -115,7 +115,7 @@ pub(crate) fn printable_signatures(
 /// The parameters the function at `target` declares as pointers to void.
 pub(crate) fn untyped_parameters(image: &Image, target: u64) -> BTreeSet<usize> {
     let Some(types) = vlk_loader::loader::dwarf::function_types(image, target)
-        .filter(|types| !super::abi::has_aggregate(types))
+        .filter(|types| !crate::conventions::declared::has_aggregate(types))
     else {
         return BTreeSet::new();
     };
@@ -216,7 +216,7 @@ pub fn virtual_signature(program: &Program, address: u64) -> Option<DeclaredSign
     else {
         return None;
     };
-    let mut signature = super::abi::callee_declaration(&types);
+    let mut signature = crate::conventions::declared::callee_declaration(&types);
     for (_, ty) in &mut signature.params {
         if ty.is_pointer() {
             *ty = CType::Pointer(Box::new(CType::Void));
@@ -380,7 +380,7 @@ fn resolve(image: &Image, address: u64) -> Answer {
             .ok_or(AbiIssue::UnknownLayout)?
             .as_ref()
             .map_err(|issue| *issue)?;
-        let signature = super::abi::callee_declaration(types);
+        let signature = crate::conventions::declared::callee_declaration(types);
         let convention = signature.abi.as_ref().map_err(|issue| *issue)?.convention;
         if types.source.parameters.len() != signature.params.len()
             || types.source.parameters.iter().any(Option::is_none)

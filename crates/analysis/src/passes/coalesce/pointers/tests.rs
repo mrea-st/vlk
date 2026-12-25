@@ -190,7 +190,7 @@ fn full_width_masks_and_merges_cannot_reuse_declared_structure_pointers() {
             )
         };
         ir.blocks[0].stmts[3] = assign(SECOND, value);
-        let types = crate::analysis::variables::types(&ir);
+        let types = crate::types::variables::types(&ir);
         assert_eq!(types[&FIRST], types[&SECOND]);
         assert!(types[&SECOND].is_pointer());
         assert_separate(ir);

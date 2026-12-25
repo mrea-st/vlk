@@ -58,7 +58,7 @@ impl Incoming {
 /// Normalize proven frame addresses, adding the arguments' area only for
 /// crossing accesses. Where there can be none, a read of two parameters is one of each.
 pub fn prepare(ir: &mut FunctionIr) -> Option<Incoming> {
-    super::checked("passes::stack_bytes::prepare", ir, |ir| {
+    crate::observer::checked("passes::stack_bytes::prepare", ir, |ir| {
         let prepared = Entry::of(ir).and_then(|entry| prepare_inner(ir, entry));
         if prepared.is_none() {
             read_by_words(ir);
@@ -86,9 +86,9 @@ fn read_by_words(ir: &mut FunctionIr) {
                 signed: false,
             });
             *expr = if big_endian {
-                crate::lift::pairs32::join(second, first)
+                crate::conventions::words::join(second, first)
             } else {
-                crate::lift::pairs32::join(first, second)
+                crate::conventions::words::join(first, second)
             };
             return;
         }

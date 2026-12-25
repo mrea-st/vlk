@@ -2,9 +2,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::FrameAccess;
-use crate::passes::frame_slots::{Displacements, displacements, frame_slot};
 use vlk_base::target::Isa;
 use vlk_ir::ir::cfg::{self, Cfg, Place};
+use vlk_ir::ir::frame::{Displacements, displacements, frame_slot};
 use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Stmt, StmtKind};
 
 /// The registers that hold an address in the frame, each with the declared object it is

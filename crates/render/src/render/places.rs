@@ -11,7 +11,7 @@ pub(super) type Key = (u16, i64);
 
 /// The key of an address that is a register with constants added.
 pub(super) fn key(addr: &Expr, sp: u16) -> Option<Key> {
-    if let Some(offset) = vlk_analysis::passes::frame_slots::frame_slot(addr, 0, sp) {
+    if let Some(offset) = vlk_ir::ir::frame::frame_slot(addr, 0, sp) {
         return Some((sp, offset));
     }
     match addr {

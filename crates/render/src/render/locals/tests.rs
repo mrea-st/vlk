@@ -1,6 +1,6 @@
 use super::stack_locals;
-use vlk_analysis::passes::frame_slots::displacements;
 use vlk_base::target::Isa;
+use vlk_ir::ir::frame::displacements;
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, RegRef, Stmt, StmtKind, VARIABLE_BASE};
 use vlk_types::types::{CType, Convention, Param, StackParam};
 

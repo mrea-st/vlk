@@ -4,7 +4,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_ir::ir::{BinOp, Block, Call, Cond, Expr, Stmt, StmtKind, cfg};
 use vlk_types::types::CType;
 
-use super::{CalleePrototypeLookup, Origins, base_origin, base_register};
+use super::{Origins, base_origin, base_register};
+use crate::types::pointer_return::CalleePrototypeLookup;
 
 #[derive(Default)]
 pub(super) struct Text {

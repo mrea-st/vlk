@@ -10,10 +10,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rustc_hash::FxHashMap;
 
-use crate::analysis::value_width::value_width_in;
 use vlk_base::target::Isa;
 use vlk_ir::ir::cfg::{self, Cfg, Place};
-use vlk_ir::ir::semantics::mask;
+use vlk_ir::ir::semantics::{mask, value_width_in};
 use vlk_ir::ir::visit::{children_mut, count_register, reads_memory};
 use vlk_ir::ir::{
     AtomicOp, BinOp, Block, Cond, Expr, MachineInstruction, Ordering, RegRef, Stmt, StmtKind,
@@ -140,7 +139,7 @@ impl Pairing {
             StmtKind::Assign { dest, value, .. }
                 if u32::from(dest.width) >= bits
                     && !reads_memory(value)
-                    && crate::passes::copies::expr_size(value) <= LARGEST =>
+                    && !vlk_ir::ir::visit::larger_than(value, LARGEST) =>
             {
                 Some((dest.index, address(value, bits)))
             }
@@ -340,7 +339,7 @@ impl Values {
         }
         let value = self
             .read(value)
-            .filter(|value| crate::passes::copies::expr_size(value) <= LARGEST);
+            .filter(|value| !vlk_ir::ir::visit::larger_than(value, LARGEST));
         self.0.insert(dest.index, value);
         Some(())
     }

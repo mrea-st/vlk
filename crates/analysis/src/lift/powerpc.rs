@@ -103,7 +103,7 @@ fn precision(single: bool) -> Precision {
     }
 }
 
-pub(super) fn to_single(value: Expr) -> Expr {
+pub(crate) fn to_single(value: Expr) -> Expr {
     Expr::apply(
         Operation::FloatConvert {
             from: Precision::Double,
@@ -113,7 +113,7 @@ pub(super) fn to_single(value: Expr) -> Expr {
     )
 }
 
-pub(super) fn to_double(value: Expr) -> Expr {
+pub(crate) fn to_double(value: Expr) -> Expr {
     Expr::apply(
         Operation::FloatConvert {
             from: Precision::Single,

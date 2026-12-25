@@ -132,7 +132,7 @@ pub fn prepare(ir: &mut FunctionIr, objects: &[Object]) -> Option<Vec<Binding>> 
     if objects.is_empty() {
         return Some(Vec::new());
     }
-    let (bindings, spilled) = super::checked("passes::abi_objects::prepare", ir, |ir| {
+    let (bindings, spilled) = crate::observer::checked("passes::abi_objects::prepare", ir, |ir| {
         prepare_inner(ir, objects)
     })?;
     if spilled {

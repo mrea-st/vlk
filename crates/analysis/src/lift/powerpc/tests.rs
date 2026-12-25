@@ -311,7 +311,7 @@ fn a_conditional_call_goes_to_its_whole_64_bit_target() {
     let size = bytes.len() as u64;
     let base = 0x1_0000_1000;
     let program = vlk_program::program::Program::new(Image::from_code(Isa::PowerPc64, base, bytes));
-    let blocks = crate::lift::lift(&program, base, size, &FxHashSet::default()).unwrap();
+    let blocks = crate::analysis::lifts::lift(&program, base, size, &FxHashSet::default()).unwrap();
     assert!(
         blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
             matches!(&stmt.kind, StmtKind::Call(Call { target, .. }) if *target == Some(0x1_0000_1010))

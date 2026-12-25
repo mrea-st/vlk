@@ -425,7 +425,8 @@ fn a_parameter_that_takes_another_pointer_later_is_no_copy_of_it() {
         Stmt::ret(Expr::number(0)),
     ]);
     let source = |ir: &FunctionIr| {
-        super::Copies::of(ir, &super::FrameSlots::of(ir)).copied_from(6, |_| true)
+        super::Copies::of(ir, &crate::types::declared_pointers::FrameSlots::of(ir))
+            .copied_from(6, |_| true)
     };
     assert_eq!(source(&ir), 7);
     ir.params = pointer_and_index();

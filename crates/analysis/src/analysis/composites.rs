@@ -14,7 +14,7 @@ use vlk_types::types::{
 
 use crate::analysis::wide_values;
 
-pub(super) fn call(program: &Program, stmt: &mut Stmt, summaries: super::Summaries<'_>) {
+pub(super) fn call(program: &Program, stmt: &mut Stmt, summaries: crate::lift::Summaries<'_>) {
     let StmtKind::Call(call) = &mut stmt.kind else {
         return;
     };

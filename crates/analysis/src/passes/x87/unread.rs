@@ -8,7 +8,7 @@ use vlk_ir::ir::temporaries::X86_HELD;
 use vlk_ir::ir::visit::{collect_reads, for_each_write};
 use vlk_ir::ir::{Block, Expr, Stmt, StmtKind};
 
-use crate::passes::frame::reads_outside_frame;
+use vlk_ir::ir::frame::reads_outside_frame;
 
 const STACK: std::ops::Range<u16> = ST0..X87_RESULT;
 const HELD: std::ops::Range<u16> = X86_HELD..X86_HELD + 4;

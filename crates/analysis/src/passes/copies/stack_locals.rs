@@ -14,7 +14,7 @@ use crate::passes::memory::Moves;
 /// only when every read sees the same complete value in the slot. The
 /// registers in `declared` stay: the printed declarations give their values.
 pub fn fold_stack_locals(ir: &mut FunctionIr, declared: &FxHashSet<u16>) -> bool {
-    crate::passes::checked("passes::copies::fold_stack_locals", ir, |ir| {
+    crate::observer::checked("passes::copies::fold_stack_locals", ir, |ir| {
         unchecked(ir, declared)
     })
 }
@@ -164,7 +164,7 @@ fn fold(ir: &mut FunctionIr, local: &Local, readers: &[Place], moves: &Moves) ->
 }
 
 fn locals(ir: &FunctionIr, sp: u16, declared: &FxHashSet<u16>) -> Vec<Local> {
-    let types = crate::analysis::variables::types(ir);
+    let types = crate::types::variables::types(ir);
     let definitions = Definitions::new(&ir.blocks);
     let mut locals = Vec::new();
     for (block, body) in ir.blocks.iter().enumerate() {
@@ -229,7 +229,7 @@ fn locals(ir: &FunctionIr, sp: u16, declared: &FxHashSet<u16>) -> Vec<Local> {
 
 /// Whether the program declares an integer of `width` bytes, and nothing else, at `addr`.
 fn declared_integer(ir: &FunctionIr, addr: &Expr, width: u8, sp: u16) -> bool {
-    let slot = crate::passes::frame_slots::frame_slot(addr, 0, sp);
+    let slot = vlk_ir::ir::frame::frame_slot(addr, 0, sp);
     let volatile = VolatileSlots::of(ir);
     let end = |slot: i64, size: u64| i128::from(slot) + i128::from(size);
     ir.debug_locals.iter().any(|local| {

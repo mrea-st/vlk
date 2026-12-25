@@ -4,13 +4,12 @@
 //! it from a pointer that starts there and only moves down.
 
 use rustc_hash::FxHashMap;
-use vlk_ir::ir::frame::Frame;
+use vlk_ir::ir::frame::{Frame, frame_slot};
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, StmtKind, visit};
 
 use super::Layout;
 use super::indexed::descending;
 use super::kept::Kept;
-use crate::passes::frame_slots::frame_slot;
 
 /// The end of an object, as addresses at one height of the stack pointer write it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,7 +110,7 @@ struct Holder {
 /// Writes each address in `ir` that stands for the end of an object as such, and returns
 /// them. `saves` is where a variadic function saves registers.
 pub fn write_ends(ir: &mut FunctionIr, layout: &Layout, saves: &[(i64, i64)]) -> Vec<End> {
-    crate::passes::checked("passes::frame_objects::write_ends", ir, |ir| {
+    crate::observer::checked("passes::frame_objects::write_ends", ir, |ir| {
         written(ir, layout, saves)
     })
 }

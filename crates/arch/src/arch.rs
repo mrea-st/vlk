@@ -27,6 +27,10 @@ pub mod x86 {
     /// half is a pair of slots in the same order as the xmm ones.
     pub const YMM_UPPER: u16 = 50;
 
+    /// The bytes of a `long double` that hold its value, as a summary counts the float a
+    /// function returns.
+    pub const EXTENDED_BYTES: u8 = 10;
+
     /// Bits 256 to 511 of zmm0 to zmm15, four slots each, lowest first.
     pub const ZMM_UPPER: u16 = 82;
     /// zmm16 to zmm31, eight slots each, lowest first.

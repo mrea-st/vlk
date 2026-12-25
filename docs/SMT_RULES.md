@@ -223,7 +223,7 @@ undecided.
 ### What is recorded
 
 With the feature, each step of the pipeline that changes a function's IR runs through
-`passes::checked`, which records the whole function before and after it. Only the analysis a
+`observer::checked`, which records the whole function before and after it. Only the analysis a
 function is kept with records its applications, each under the function's entry and its place
 among them. The analyses made only to summarize every function for the structures they share, or
 to read another function while one is rendered, record nothing, so a function's applications are

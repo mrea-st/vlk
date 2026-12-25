@@ -23,7 +23,7 @@ use vlk_types::types::{
     AbiLocation, CType, Convention, DeclaredSignature, Passing, RegisterClass, ValueAbi,
 };
 
-use crate::lift::pairs32;
+use crate::analysis::word_calls;
 use crate::ssa::Ssa;
 
 /// How many calls in a row may each pass such a value on.
@@ -40,7 +40,7 @@ fn found(program: &Program, address: u64, passes: u8) -> Option<Arc<WideValues>>
         || image.byte_order() == Some(object::Endianness::Big)
         || function.is_import_stub()
         || image.go_code(address)
-        || pairs32::function_types(program, address).is_some()
+        || word_calls::function_types(program, address).is_some()
     {
         return None;
     }
@@ -183,7 +183,7 @@ pub(crate) fn parameters(
         params.sort_by_key(|(register, _)| lows.iter().position(|low| low == register));
     }
     let params = params.into_iter().map(|(register, ty)| {
-        let layout = pairs32::value_layout(&ty, image.isa)?;
+        let layout = crate::conventions::undescribed::value_layout(&ty, image.isa)?;
         Some((register, ty, layout))
     });
     let params: Vec<_> = params.collect::<Option<_>>()?;
@@ -202,7 +202,7 @@ pub(crate) fn parameters(
 }
 
 /// The declaration of the function at `address` where it takes or returns such a value.
-pub(crate) fn declaration(program: &Program, address: u64) -> Option<pairs32::Declared> {
+pub(crate) fn declaration(program: &Program, address: u64) -> Option<word_calls::Declared> {
     let values = of(program, address)
         .filter(|values| !values.results.is_empty() || !values.params.is_empty())?;
     let image = program.image();
@@ -223,21 +223,30 @@ pub(crate) fn declaration(program: &Program, address: u64) -> Option<pairs32::De
     let abi = image.platform_abi().ok()?;
     let ret = match ret {
         Some(ty) if values.results.len() > 1 => {
-            let layout = pairs32::value_layout(&ty, image.isa)?;
+            let layout = crate::conventions::undescribed::value_layout(&ty, image.isa)?;
             let count = values.results.len() as u8;
             let ret;
-            (ret, unit) = pairs32::homogeneous_structure(&ty, &layout, count, abi.convention);
+            (ret, unit) = crate::conventions::undescribed::homogeneous_structure(
+                &ty,
+                &layout,
+                count,
+                abi.convention,
+            );
             Some(ret)
         }
         Some(ty) => {
-            let layout = pairs32::value_layout(&ty, image.isa)?;
+            let layout = crate::conventions::undescribed::value_layout(&ty, image.isa)?;
             Some((ty, layout))
         }
         None => None,
     };
     let params = params.into_iter().map(|(_, ty, layout)| (ty, Ok(layout)));
-    Some(pairs32::Declared {
-        types: Arc::new(pairs32::undescribed(params.collect(), ret, abi)),
+    Some(word_calls::Declared {
+        types: Arc::new(crate::conventions::undescribed::undescribed(
+            params.collect(),
+            ret,
+            abi,
+        )),
         unit: Arc::new(unit),
     })
 }

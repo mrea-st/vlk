@@ -1,5 +1,5 @@
 //! Every change the decompiling pipeline makes to a function's IR goes
-//! through `passes::checked`, so the rewrite validation sees it.
+//! through `observer::checked`, so the rewrite validation sees it.
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
@@ -415,7 +415,7 @@ fn unchecked_steps_are_found() {
     let syntax = syn::parse_file(
         "fn run(ir: &mut FunctionIr) {
             tidy(ir);
-            vlk_analysis::passes::checked(\"tidy\", ir, |ir| tidy(ir));
+            vlk_analysis::observer::checked(\"tidy\", ir, |ir| tidy(ir));
             passes::checked_pass(ir);
             ir.blocks.retain(|_| true);
             for block in &mut ir.blocks {}
@@ -475,7 +475,7 @@ fn the_pipeline_changes_the_ir_only_through_checked_passes() {
     }
     assert!(
         unchecked.is_empty(),
-        "pipeline steps that change the IR outside passes::checked:\n{}",
+        "pipeline steps that change the IR outside observer::checked:\n{}",
         unchecked.join("\n")
     );
 }

@@ -2,6 +2,13 @@
 //! frame hold an address in the frame, a register's value on entry, or a
 //! number, at each statement.
 
+mod places;
+
+pub use places::{
+    Displacements, MayBeVolatile, apart, displacements, frame_address, frame_slot,
+    reads_outside_frame,
+};
+
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -10,9 +17,8 @@ use vlk_types::types::{Convention, EntryAlignment};
 
 use super::cfg::{Cfg, Forward, Place, forward, forward_on_known_ways, leaving, visit};
 use super::memory::{CallReach, NARROW_FRAME, call_reach};
-use super::semantics;
 use super::visit::{for_each_read, statement_writes_register};
-use super::{BinOp, Block, Call, Expr, FunctionIr, Stmt, StmtKind};
+use super::{BinOp, Block, Call, Expr, FunctionIr, Stmt, StmtKind, semantics};
 
 /// What an address is counted from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

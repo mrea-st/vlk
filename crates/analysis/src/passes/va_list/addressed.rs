@@ -54,7 +54,7 @@ pub(super) fn recover(ir: &FunctionIr, layout: Variadic) -> Option<FunctionIr> {
     if let Some(saved) = read_registers_from_saves(&found, layout, sp, &mut used) {
         found = saved;
     }
-    let saves = crate::analysis::variadic::register_saves(&found);
+    let saves = crate::passes::register_saves::register_saves(&found);
     if saves.is_none() && layout.saves.is_some() {
         return None;
     }

@@ -22,7 +22,7 @@ use crate::lift;
 
 pub(super) struct Lifted {
     pub(super) ir: FunctionIr,
-    pub(super) declared: Option<lift::pairs32::Declared>,
+    pub(super) declared: Option<crate::analysis::word_calls::Declared>,
 }
 
 /// The prologue scan takes a jump table case, which follows a return, for a function
@@ -48,11 +48,13 @@ pub fn absorb_jump_table_cases(
             let mut cases = FxHashSet::default();
             let size = size_of(program.image(), function);
             // Function extents are still settling, so no callee is summarized yet.
-            let Ok(blocks) =
-                lift::lift_with(program, function.addr, size, &FxHashSet::default(), &|_| {
-                    vlk_program::program::Summary::default()
-                })
-            else {
+            let Ok(blocks) = crate::analysis::lifts::lift_with(
+                program,
+                function.addr,
+                size,
+                &FxHashSet::default(),
+                &|_| vlk_program::program::Summary::default(),
+            ) else {
                 return Ok(cases);
             };
             let reach = function.addr..function.addr.saturating_add(0x1_0000);
@@ -400,10 +402,15 @@ fn register_return(
     } else if let Some(buffer) = buffer {
         Some(Expr::reg(buffer, 64))
     } else if vlk_arch::arch::register_pairs(image.isa)
-        && declared.is_some_and(|ty| lift::pairs32::wide(&lift::pairs32::passed_as(ty, abi)))
+        && declared.is_some_and(|ty| {
+            crate::conventions::words::wide(&crate::conventions::words::passed_as(ty, abi))
+        })
     {
-        let (low, high) = lift::pairs32::result_registers(image);
-        Some(lift::pairs32::join(Expr::reg(low, 32), Expr::reg(high, 32)))
+        let (low, high) = crate::conventions::words::result_registers(image);
+        Some(crate::conventions::words::join(
+            Expr::reg(low, 32),
+            Expr::reg(high, 32),
+        ))
     } else {
         None
     };
@@ -443,10 +450,12 @@ fn return_several(blocks: &mut [Block], isa: Isa, results: &[ResultRegister]) {
 /// by the register, given back.
 fn tell_second_word(program: &Program, addr: u64, blocks: &mut [Block]) -> Option<u16> {
     let image = program.image();
-    if !vlk_arch::arch::register_pairs(image.isa) || !results::callers(program, addr).is_empty() {
+    if !vlk_arch::arch::register_pairs(image.isa)
+        || !crate::lift::transfers::callers(program, addr).is_empty()
+    {
         return None;
     }
-    let (low, high) = lift::pairs32::result_registers(image);
+    let (low, high) = crate::conventions::words::result_registers(image);
     let second = low.max(high);
     let left = results::left_beside(blocks, second)?;
     if !results::returns_value(image.isa, blocks) {
@@ -473,11 +482,13 @@ fn declared_return(binding: &SignatureAbi) -> Option<Expr> {
             let values: Option<Vec<_>> = pieces
                 .iter()
                 .map(|piece| match piece.location {
-                    AbiLocation::Register(register) => Some(lift::pairs32::result_register(
-                        binding.convention,
-                        register,
-                        piece.bytes,
-                    )),
+                    AbiLocation::Register(register) => {
+                        Some(crate::analysis::word_calls::result_register(
+                            binding.convention,
+                            register,
+                            piece.bytes,
+                        ))
+                    }
                     AbiLocation::Stack(_) => None,
                 })
                 .collect();
@@ -782,7 +793,7 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
         extent,
         starts,
         &|target| summary::summary(program, target),
-        |starts| lift::lift(program, function.addr, size, starts),
+        |starts| crate::analysis::lifts::lift(program, function.addr, size, starts),
     ) {
         Ok(lifted) => lifted,
         Err(error) => return Err(error),
@@ -814,28 +825,28 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
     if image.isa.mips() {
         keep_registers_read_after_calls(&mut blocks);
     }
-    let shown_places = lift::pairs32::stated(program, function.addr).is_none();
-    let declaration = lift::pairs32::declared(program, function.addr)
+    let shown_places = crate::analysis::word_calls::stated(program, function.addr).is_none();
+    let declaration = crate::analysis::word_calls::declared(program, function.addr)
         .or_else(|| super::wide_values::declaration(program, function.addr));
     let types = declaration.as_ref().map(|declaration| &declaration.types);
-    let float_abi = lift::soft_float::declared_float_abi(
+    let float_abi = crate::conventions::runtime::declared_float_abi(
         image,
         function.addr,
         types.is_some_and(|types| types.variadic),
     );
     let declared_signature = types.and_then(|types| {
-        let mut signature = abi::declaration(types, float_abi)?;
+        let mut signature = crate::conventions::declared::declaration(types, float_abi)?;
         if abi::in_narrow_registers(program, function.addr, types) {
             signature.abi = Err(vlk_types::types::AbiIssue::UnsupportedProfile);
         }
         Some(signature)
     });
     let inferred = if types.is_none() {
-        lift::pairs32::definition_types(program, function.addr)
+        crate::analysis::word_calls::definition_types(program, function.addr)
     } else {
         None
     };
-    if summary::by_name(image, function.addr).noreturn {
+    if crate::conventions::named::by_name(image, function.addr).noreturn {
         never_return(&mut blocks);
     }
     let declared = declared_result::declared_result(program, function.addr);
@@ -866,7 +877,7 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
     } else if !returned.several.is_empty() {
         return_several(&mut blocks, image.isa, &returned.several);
     } else if returned.ty.is_none()
-        && lift::pairs32::function_types(program, function.addr).is_none()
+        && crate::analysis::word_calls::function_types(program, function.addr).is_none()
     {
         second_word = tell_second_word(program, function.addr, &mut blocks);
     }
@@ -974,7 +985,7 @@ fn place_locals(ir: &mut FunctionIr, locals: &[(u64, DebugLocal)]) {
     if locals.is_empty() {
         return;
     }
-    let displacements = crate::passes::frame_slots::displacements(ir);
+    let displacements = vlk_ir::ir::frame::displacements(ir);
     let moved = |address: u64| {
         let (index, block) = ir
             .blocks

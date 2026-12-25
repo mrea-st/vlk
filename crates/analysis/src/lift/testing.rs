@@ -17,7 +17,9 @@ pub(super) fn lifted_image(image: Image) -> FunctionIr {
     let mut ir = FunctionIr::single_block(image.isa, Vec::new());
     ir.big_endian = image.byte_order() == Some(object::Endianness::Big);
     let size = image.sections[0].size;
-    ir.blocks = super::lift(&Program::new(image), 0x1000, size, &FxHashSet::default()).unwrap();
+    ir.blocks =
+        crate::analysis::lifts::lift(&Program::new(image), 0x1000, size, &FxHashSet::default())
+            .unwrap();
     ir
 }
 

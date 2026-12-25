@@ -122,7 +122,8 @@ fn render_unannotated(
     let mut prepared =
         prepare_function(merged.as_ref().unwrap_or(ir), references, symbols, deadline)?;
     if let Some(merged) = &merged {
-        prepared.merged = vlk_analysis::passes::step("render::structure::merge_exits", ir, merged);
+        prepared.merged =
+            vlk_analysis::observer::step("render::structure::merge_exits", ir, merged);
     }
     prepared.render(references, symbols, data_ranges, deadline)
 }
@@ -135,7 +136,7 @@ struct PreparedFunction<'a> {
     candidate: Option<Prepared<'a>>,
     /// The rewrite that made the function prepared from the one analyzed, for the
     /// checker.
-    merged: Option<vlk_analysis::passes::Step>,
+    merged: Option<vlk_analysis::observer::Step>,
 }
 
 fn prepare_function<'a>(
@@ -199,7 +200,10 @@ impl PreparedFunction<'_> {
                 }
             }
         };
-        vlk_analysis::passes::printed(chosen.folded.addr, self.merged.iter().chain(&chosen.steps));
+        vlk_analysis::observer::printed(
+            chosen.folded.addr,
+            self.merged.iter().chain(&chosen.steps),
+        );
         Ok(rendered)
     }
 }
@@ -219,7 +223,7 @@ struct Prepared<'a> {
     /// The names in use before the variables have any.
     names: Names<'a>,
     /// The rewrites that made `folded`, for the checker.
-    steps: Vec<vlk_analysis::passes::Step>,
+    steps: Vec<vlk_analysis::observer::Step>,
 }
 
 fn prepare<'a>(
@@ -267,14 +271,14 @@ fn prepare<'a>(
         .iter()
         .map(|block| block.start)
         .collect();
-    let variable_types = vlk_analysis::analysis::variables::variable_types(
+    let variable_types = vlk_analysis::types::variables::variable_types(
         ir,
         &registers_read_narrow(ir),
         plan.as_ref()
             .map_or(&ir.ret_type, |plan| &plan.ret)
             .held(ir.isa, ir.float_abi)
             .precision(),
-        vlk_analysis::analysis::variables::MixedAccess::Untyped,
+        vlk_analysis::types::variables::MixedAccess::Untyped,
     );
     if let Some(plan) = &mut plan {
         let mut taken = Names::default();
@@ -581,7 +585,7 @@ fn render_with(
     ) {
         registers.at(index).bound = true;
     }
-    for (index, scale) in vlk_analysis::analysis::scales::address_register_scales(ir) {
+    for (index, scale) in vlk_analysis::types::scales::address_register_scales(ir) {
         registers.at(index).offset_scale = Some(scale);
     }
     let StructureMembers {
@@ -623,8 +627,8 @@ fn render_with(
     for value in &exception_providers {
         names.insert(value.register, &value.read);
     }
-    let mut value_bits = vlk_analysis::analysis::value_width::value_bits(ir);
-    let mut sign_extended = vlk_analysis::analysis::value_width::sign_extended(ir);
+    let mut value_bits = vlk_analysis::types::value_width::value_bits(ir);
+    let mut sign_extended = vlk_analysis::types::value_width::sign_extended(ir);
     for index in &float_entries {
         value_bits.remove(index);
     }

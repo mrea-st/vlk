@@ -601,12 +601,13 @@ fn an_argument_the_callee_does_not_read_keeps_its_place() {
             .functions
             .insert(0x1010, testing::function(0x1010));
         // The callee reads a0 and a3 of its four registers.
-        let blocks =
-            crate::lift::lift_shared(&program, 0x1000, 0x10, &|_| vlk_program::program::Summary {
+        let blocks = crate::analysis::lifts::lift_shared(&program, 0x1000, 0x10, &|_| {
+            vlk_program::program::Summary {
                 arguments: Some(taken(floats).into()),
                 ..Default::default()
-            })
-            .unwrap();
+            }
+        })
+        .unwrap();
         blocks
             .iter()
             .flat_map(|block| &block.stmts)
@@ -646,8 +647,8 @@ fn format_call(words: &[u32], size: u64) -> Option<(CallKind, usize)> {
         .image_mut()
         .functions
         .insert(0x1040, testing::function(0x1040));
-    let blocks =
-        crate::lift::lift_shared(&program, 0x1000, size, &|_| vlk_program::program::Summary {
+    let blocks = crate::analysis::lifts::lift_shared(&program, 0x1000, size, &|_| {
+        vlk_program::program::Summary {
             arguments: Some(
                 Arguments {
                     further: Some(Further {
@@ -659,8 +660,9 @@ fn format_call(words: &[u32], size: u64) -> Option<(CallKind, usize)> {
                 .into(),
             ),
             ..Default::default()
-        })
-        .unwrap();
+        }
+    })
+    .unwrap();
     blocks
         .iter()
         .flat_map(|block| &block.stmts)
@@ -722,12 +724,13 @@ fn a_call_whose_address_is_set_across_a_block_start_names_its_callee() {
             .image_mut()
             .functions
             .insert(0x1028, testing::function(0x1028));
-        let blocks =
-            crate::lift::lift_shared(&program, 0x1000, size, &|_| vlk_program::program::Summary {
+        let blocks = crate::analysis::lifts::lift_shared(&program, 0x1000, size, &|_| {
+            vlk_program::program::Summary {
                 noreturn,
                 ..Default::default()
-            })
-            .unwrap();
+            }
+        })
+        .unwrap();
         blocks
             .iter()
             .flat_map(|block| block.stmts.iter().cloned())
@@ -1278,7 +1281,7 @@ fn a_copy_of_the_frame_pointer_wraps_at_32_bits() {
 
 #[test]
 fn a_global_pointer_kept_in_the_frame_goes_only_where_nothing_else_names_the_slot() {
-    use crate::lift::drop_global_pointer_saves;
+    use crate::passes::global_pointer::drop_global_pointer_saves;
     const TABLE: u64 = 0x1_0110;
     let mut image = Image::from_code(Isa::Mips32, 0x1000, vec![0; 8]);
     image.global_pointer = Some(TABLE);

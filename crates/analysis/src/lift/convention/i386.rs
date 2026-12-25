@@ -137,7 +137,7 @@ fn on_the_stack(program: &Program, target: u64, bytes: u16) -> Option<u16> {
     if bytes < 8 {
         return Some(usual);
     }
-    for caller in crate::analysis::results::callers(program, target).iter() {
+    for caller in crate::lift::transfers::callers(program, target).iter() {
         let function = image.functions.get(caller);
         let size = function.and_then(|function| function.size);
         let hands_on = function.and_then(named_convention) == Some(Convention::Fastcall);

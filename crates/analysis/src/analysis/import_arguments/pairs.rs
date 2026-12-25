@@ -56,8 +56,8 @@ impl Doubles {
         if !vlk_arch::arch::register_pairs(image.isa) || !convention.splits_wide_arguments() {
             return doubles;
         }
-        let starts = crate::lift::pairs32::pair_starts(image.isa, convention, image.float_abi);
-        let high_first = crate::lift::pairs32::high_first(image);
+        let starts = crate::conventions::words::pair_starts(image.isa, convention, image.float_abi);
+        let high_first = crate::conventions::words::high_first(image);
         let constants = constants(image, stmts);
         let address = |word| word != 0 && image.section_at(word).is_some();
         for word in (0..registers.len().saturating_sub(1)).filter(|word| starts >> word & 1 != 0) {
@@ -156,7 +156,7 @@ fn constants(image: &Image, stmts: &[Stmt]) -> FxHashMap<u16, u64> {
                 let value = match low_word(value) {
                     Expr::Load { addr, width: 4, .. } => {
                         vlk_ir::ir::semantics::evaluate(addr, &|of| known.get(&of).copied())
-                            .and_then(|at| crate::analysis::constant_data::constant(image, at, 4))
+                            .and_then(|at| crate::lift::constant_data::constant(image, at, 4))
                     }
                     value => vlk_ir::ir::semantics::evaluate(value, &|of| known.get(&of).copied()),
                 };
@@ -184,7 +184,7 @@ fn returned(
     let (call, low) = origin(image, stmts, low)?;
     let (other, high) = origin(image, stmts, high)?;
     (call == other
-        && (low, high) == crate::lift::pairs32::result_registers(image)
+        && (low, high) == crate::conventions::words::result_registers(image)
         && returns_double(image, &stmts[call], called(call)))
     .then_some(call)
 }
@@ -286,7 +286,7 @@ fn origin(image: &Image, stmts: &[Stmt], mut register: u16) -> Option<(usize, u1
 /// Whether the call `stmt`, of `known` where that is known, leaves a double it returns in the
 /// registers of an integer result.
 fn returns_double(image: &Image, stmt: &Stmt, known: Option<u64>) -> bool {
-    use crate::lift::soft_float::{declared_float_abi, imported_float_abi};
+    use crate::conventions::runtime::{declared_float_abi, imported_float_abi};
     let Some(call) = stmt.call() else {
         return false;
     };

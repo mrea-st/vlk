@@ -35,7 +35,7 @@ The repository is a Cargo workspace. Each crate depends only on the crates liste
 | `vlk-loader` | `loader`, `tables` | file formats, debug information, the `Image` |
 | `vlk-program` | `program` | an `Image` together with the results cached while analysing it |
 | `vlk-prototypes` | `prototypes` | prototypes of library functions and system calls |
-| `vlk-analysis` | `lift`, `analysis`, `passes`, `ssa` | lifting, analyses and optimization passes |
+| `vlk-analysis` | `observer`, `conventions`, `lift`, `ssa`, `types`, `passes`, `analysis` | lifting, analyses and optimization passes; each module uses only those listed before it |
 | `vlk-render` | `render` | structuring and C output |
 | `vlk-smt` | `smt` | translation of the IR to bit-vector formulas |
 | `vlk-validate` | `validate` | equivalence checks of the rewrites, built only with the feature `validate` |
@@ -93,6 +93,11 @@ each statement's instruction address. Differences between instruction sets in th
 which registers a function saves, are given as data. What loading a file needs from an
 instruction set, such as where functions start in code without symbols, is in
 [lift/scan.rs](../crates/analysis/src/lift/scan.rs).
+
+What the lifter needs of other functions, such as the registers a call of an import passes, it
+asks through the trait in [lift/program.rs](../crates/analysis/src/lift/program.rs), which the
+analysis implements. [analysis/lifts.rs](../crates/analysis/src/analysis/lifts.rs) then completes
+the calls that pass structures, pairs of words or software floats.
 
 ### Instruction set notes
 

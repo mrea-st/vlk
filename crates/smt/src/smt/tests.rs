@@ -473,7 +473,7 @@ fn nested_frame_offsets_and_alias_differences_are_equivalent() {
                     Expr::unfolded(BinOp::Add, Expr::reg(sp, 64), Expr::number(first as u64)),
                     Expr::number(second as u64),
                 );
-                let offset = vlk_analysis::passes::frame_slots::frame_slot(&nested, 0, sp).unwrap();
+                let offset = vlk_ir::ir::frame::frame_slot(&nested, 0, sp).unwrap();
                 let canonical =
                     Expr::unfolded(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset as u64));
                 proofs.expression(

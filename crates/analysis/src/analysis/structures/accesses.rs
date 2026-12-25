@@ -10,7 +10,8 @@ use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, MachineAccess, Stmt, StmtKind, v
 use vlk_types::types::CType;
 
 use super::members::{self, Layout};
-use super::{FrameSlots, field_type, holds_pointer, index_constants, pointers, settle};
+use super::{field_type, index_constants, pointers, settle};
+use crate::types::declared_pointers::{FrameSlots, holds_pointer};
 
 /// Where a statement is: its block and its place there.
 type Position = (usize, usize);
@@ -1128,7 +1129,7 @@ fn memory_accesses(ir: &FunctionIr) -> Vec<MemoryAccess> {
     let mut accesses = Vec::new();
     // A load into a variable only ever used as a signed number, or compared as one
     // itself, reads a signed field.
-    let signs = crate::analysis::typing::SignEvidence::of(ir);
+    let signs = crate::types::signs::SignEvidence::of(ir);
     for (at, stmt) in positions(ir) {
         if let StmtKind::Store { addr, width, .. } = &stmt.kind {
             accesses.push(MemoryAccess {

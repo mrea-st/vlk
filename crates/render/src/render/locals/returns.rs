@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use crate::render::structure::Node;
-use vlk_analysis::passes::frame::MayBeVolatile;
+use vlk_ir::ir::frame::MayBeVolatile;
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::CType;
 
@@ -27,7 +27,7 @@ fn fold_register_returns(ir: &FunctionIr, nodes: &mut Vec<Node>) {
     if ir.ret_type.is_bool() {
         return;
     }
-    let types = vlk_analysis::analysis::variables::types(ir);
+    let types = vlk_analysis::types::variables::types(ir);
     fold_copies(ir, nodes, bits, &types);
 }
 

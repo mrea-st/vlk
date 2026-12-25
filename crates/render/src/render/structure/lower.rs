@@ -260,7 +260,7 @@ pub fn split_variables(ir: &FunctionIr, nodes: &mut Vec<Node>) -> FunctionIr {
     let Some((mut lowered, locations)) = split_variables_before_copy_coalescing(ir, nodes) else {
         return ir.clone();
     };
-    let types = vlk_analysis::analysis::variables::types(&lowered);
+    let types = vlk_analysis::types::variables::types(&lowered);
     coalesce_render_variables(&mut lowered, nodes, &locations, &types);
     lowered
 }

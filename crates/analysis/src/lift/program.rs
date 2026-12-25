@@ -1,0 +1,40 @@
+use std::sync::Arc;
+
+use rustc_hash::FxHashMap;
+
+use vlk_ir::ir::cfg::LandingPads;
+use vlk_ir::ir::{Block, Stmt};
+use vlk_program::program::Arguments;
+use vlk_types::types::{Convention, Registers};
+
+/// What the lifter asks of the whole program, which takes the analysis of other functions.
+pub(crate) trait WholeProgram {
+    /// Where the indirect branches that end `blocks` go, as far as it is constant.
+    fn constant_branch_targets(&self, blocks: &[Block]) -> FxHashMap<u64, u64>;
+
+    /// The registers the declaration of the function at `addr` places its parameters in.
+    fn declared_registers(&self, addr: u64) -> Option<Registers>;
+
+    /// Which argument registers hold parameters of `function`, whose code is `blocks`.
+    fn register_parameters(&self, function: u64, blocks: &[Block]) -> FxHashMap<u16, bool>;
+
+    /// What the call at `at` of an import passes, where the calls of that differ in it.
+    fn passed_of(&self, at: Option<u64>) -> Option<&Arc<Arguments>>;
+
+    /// Whether the call at `at` of an import passes a value in two integer registers.
+    fn passes_pairs(&self, at: Option<u64>) -> bool;
+
+    /// Joins the registers that hold a value of two words in the arguments of `call`.
+    fn join_doubles(&self, call: &mut Stmt);
+
+    /// Gives the calls of `blocks` that name no arguments those stored for them on the
+    /// stack, and no fewer than `named` tells of the callee.
+    fn place_stacked(
+        &self,
+        convention: Convention,
+        landing_pads: &LandingPads,
+        named: &dyn Fn(Option<u64>) -> Option<usize>,
+        own: Option<usize>,
+        blocks: &mut [Block],
+    );
+}

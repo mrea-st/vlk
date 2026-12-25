@@ -8,7 +8,7 @@ use vlk_types::types::CallKind;
 /// change made explicit, but in those the call returns a vector in. A clearing alone, as
 /// each VEX write does, is dropped where no call may have set the register before: no caller
 /// relies on it.
-pub(in crate::lift) fn clobber_wide_registers(blocks: &mut [Block]) {
+pub(crate) fn clobber_wide_registers(blocks: &mut [Block]) {
     let wide = ZMM_UPPER..ST0;
     let clears = |stmt: &Stmt| matches!(&stmt.kind, StmtKind::Assign { dest, value: Expr::Const(0, _), .. } if wide.contains(&dest.index));
     let named = named_wide_x86_registers(

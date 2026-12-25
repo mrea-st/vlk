@@ -10,7 +10,7 @@ use vlk_ir::ir::{Expr, FunctionIr, Stmt, StmtKind};
 /// register that is left without a value, reads the undefined value. A value a φ joins
 /// with others is left as it is.
 pub fn undefine_unset_reads(ir: &mut FunctionIr) {
-    crate::passes::checked(
+    crate::observer::checked(
         "passes::call_results::undefine_unset_reads",
         ir,
         undefine_unset_reads_unchecked,
@@ -118,7 +118,7 @@ fn undefine_unset_reads_unchecked(ir: &mut FunctionIr) {
 /// call goes there directly: `v1 = f(); v2 = v1;` becomes `v2 = f();`, and
 /// every other output retains its own destination.
 pub fn take_results_directly(ir: &mut FunctionIr) {
-    crate::passes::checked(
+    crate::observer::checked(
         "passes::call_results::take_results_directly",
         ir,
         take_results_directly_unchecked,

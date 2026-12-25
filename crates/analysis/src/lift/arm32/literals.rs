@@ -2,7 +2,7 @@ use rustc_hash::FxHashSet;
 
 use super::decode::Step;
 use super::instruction::decode;
-use crate::lift::Decoded;
+use crate::lift::{Decoded, WholeProgram};
 use vlk_ir::ir::{Block, Stmt, StmtKind};
 use vlk_loader::loader::{ArmMode, Image};
 use vlk_program::program::Program;
@@ -22,7 +22,7 @@ pub(super) fn resolve_jumps(
     {
         return Vec::new();
     }
-    let proven = crate::analysis::constant_branch_targets(blocks, program);
+    let proven = program.constant_branch_targets(blocks);
     let starts: FxHashSet<u64> = decoded.iter().map(|step| step.pc).collect();
     let mut targets = Vec::new();
     for block in blocks {

@@ -119,7 +119,7 @@ fn read_after_calls(
     seen: &mut FxHashSet<u64>,
 ) -> bool {
     seen.insert(addr)
-        && super::results::callers(program, addr)
+        && crate::lift::transfers::callers(program, addr)
             .iter()
             .any(|&caller| {
                 let after = after_calls(program, caller);
@@ -459,7 +459,7 @@ pub(super) fn made_to_return(
 fn only_computes(image: &Image, stmt: &Stmt) -> bool {
     let number = |ty: &CType| ty.precision().is_some() || ty.integer().is_some();
     crate::lift::called(image, stmt)
-        .and_then(|target| crate::lift::pairs32::callee_name(image, target))
+        .and_then(|target| crate::conventions::runtime::callee_name(image, target))
         .and_then(|(name, _)| prototypes::runtime(name))
         .is_some_and(|prototype| {
             !prototype.params.is_empty()

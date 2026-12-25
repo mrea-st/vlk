@@ -295,7 +295,7 @@ fn memory_through(
 /// `ir` without the frame slots that only ever hold `register`, read from the
 /// register instead; None where it has none.
 fn read_from_register(ir: &FunctionIr, register: u16) -> Option<FunctionIr> {
-    fn reload(expr: &mut Expr, slots: &super::structures::FrameSlots, register: u16) {
+    fn reload(expr: &mut Expr, slots: &crate::types::declared_pointers::FrameSlots, register: u16) {
         if slots
             .loaded(expr)
             .is_some_and(|slot| slots.held.get(&slot) == Some(&register))
@@ -315,7 +315,7 @@ fn read_from_register(ir: &FunctionIr, register: u16) -> Option<FunctionIr> {
     if !saved || stmts.any(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, register)) {
         return None;
     }
-    let slots = super::structures::FrameSlots::of(ir);
+    let slots = crate::types::declared_pointers::FrameSlots::of(ir);
     if !slots.held.values().any(|held| *held == register) {
         return None;
     }
@@ -535,7 +535,7 @@ pub const READ_CALLERS: usize = 16;
 fn written(image: &vlk_loader::loader::Image, stmt: &Stmt, position: usize) -> Option<u64> {
     let args = &stmt.call()?.args;
     if let Some((name, _)) = crate::lift::called(image, stmt)
-        .and_then(|target| crate::lift::pairs32::callee_name(image, target))
+        .and_then(|target| crate::conventions::runtime::callee_name(image, target))
         && let Some(effects) = vlk_prototypes::prototypes::effects::lookup(name)
         && let Some(buffer) = &effects.buffer
         && buffer.arguments.contains(&position)
@@ -759,7 +759,7 @@ pub fn settle(program: &Program, functions: &mut [Arc<crate::analysis::Analysis>
         else {
             continue;
         };
-        let callers = crate::analysis::results::callers(program, addr);
+        let callers = crate::lift::transfers::callers(program, addr);
         let read = if callers.len() <= READ_CALLERS {
             functions
                 .iter()

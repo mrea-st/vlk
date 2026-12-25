@@ -24,7 +24,7 @@ use vlk_ir::ir::{
 };
 
 pub fn count_stepped_loops(ir: &mut FunctionIr) {
-    crate::passes::checked("passes::induction::count_stepped_loops", ir, |ir| {
+    crate::observer::checked("passes::induction::count_stepped_loops", ir, |ir| {
         // Rewriting one loop leaves what is known of the blocks of another
         // true; loops that share a block wait for the next round.
         while rewrite_apart(ir) {}

@@ -103,7 +103,7 @@ pub fn receiver_type<'ir>(
         }
         Expr::Load { addr, width, .. } if *width == vlk_arch::arch::pointer_bytes(ir.isa) => {
             let Some(offset) =
-                super::frame_slots::frame_slot(addr, 0, vlk_arch::arch::stack_pointer(ir.isa))
+                vlk_ir::ir::frame::frame_slot(addr, 0, vlk_arch::arch::stack_pointer(ir.isa))
             else {
                 return None;
             };
@@ -174,7 +174,7 @@ pub fn inline_com_tables(ir: &mut FunctionIr, format: Option<Format>) {
     if !matches!(format, Some(Format::Pe | Format::Coff)) {
         return;
     }
-    super::checked("passes::call_targets::inline_com_tables", ir, |ir| {
+    crate::observer::checked("passes::call_targets::inline_com_tables", ir, |ir| {
         let width = vlk_arch::arch::pointer_bytes(ir.isa);
         inline_loads(ir, |ir, call, receiver| {
             let StmtKind::Call(Call {
@@ -198,7 +198,7 @@ pub fn inline_com_tables(ir: &mut FunctionIr, format: Option<Format>) {
 /// call's target, as `((uint64_t (*)())*(uint64_t *)(*p + 0x8))(p)`. A call
 /// `keeps_target` holds is left as it is.
 pub fn inline_target_loads(ir: &mut FunctionIr, keeps_target: impl Fn(&FunctionIr, &Stmt) -> bool) {
-    super::checked("passes::call_targets::inline_target_loads", ir, |ir| {
+    crate::observer::checked("passes::call_targets::inline_target_loads", ir, |ir| {
         inline_loads(ir, |ir, call, _| !keeps_target(ir, call));
     });
 }

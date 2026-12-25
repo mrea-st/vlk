@@ -67,7 +67,7 @@ pub(crate) struct Ctx<'a> {
     pub(in crate::render) registers: super::super::registers::Registers,
     pub(in crate::render) value_bits: FxHashMap<u16, u32>,
     pub(in crate::render) sign_extended:
-        FxHashMap<u16, vlk_analysis::analysis::value_width::SignExtended>,
+        FxHashMap<u16, vlk_analysis::types::value_width::SignExtended>,
     pub(in crate::render) read_once: rustc_hash::FxHashSet<u16>,
     /// What is known of the loops, once asked for.
     pub(in crate::render) loops: std::cell::OnceCell<vlk_analysis::analysis::loop_tests::Loops>,

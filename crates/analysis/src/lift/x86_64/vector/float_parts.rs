@@ -4,7 +4,7 @@
 use super::super::{Cond, Expr, Lifter, Mnemonic, Operation, Precision, memory_address};
 use super::floats::{Floats, fraction_rounded, rounding};
 use super::form::{Form, lane, packed};
-use crate::analysis::constant_data::constant;
+use crate::lift::constant_data::constant;
 use vlk_ir::ir::{ChosenSign, SignificandInterval};
 
 /// The operands an instruction computes with, but for the table of a fix-up.

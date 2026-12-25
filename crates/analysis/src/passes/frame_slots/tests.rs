@@ -4,7 +4,7 @@ use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 
 /// How far the stack pointer is from its value on entry as each block is entered.
 fn entries(ir: &FunctionIr) -> Vec<Option<i64>> {
-    super::displacements(ir)
+    vlk_ir::ir::frame::displacements(ir)
         .iter()
         .map(|block| block[0])
         .collect()
@@ -48,7 +48,7 @@ fn a_slot_is_the_stack_pointer_and_constants() {
     let sp = 31;
     for frame in [i64::MIN, -16, 0, 16, i64::MAX] {
         assert_eq!(
-            super::frame_slot(&Expr::reg(sp, 64), frame, sp),
+            vlk_ir::ir::frame::frame_slot(&Expr::reg(sp, 64), frame, sp),
             Some(frame)
         );
         for delta in [i64::MIN, -1, 0, 1, i64::MAX] {
@@ -67,21 +67,25 @@ fn a_slot_is_the_stack_pointer_and_constants() {
                     frame.checked_sub(delta),
                 ),
             ] {
-                assert_eq!(super::frame_slot(&address, frame, sp), slot, "{address:?}");
+                assert_eq!(
+                    vlk_ir::ir::frame::frame_slot(&address, frame, sp),
+                    slot,
+                    "{address:?}"
+                );
             }
         }
         for base in [Expr::reg(sp, 32), Expr::reg(0, 64), Expr::number(0)] {
-            assert_eq!(super::frame_slot(&base, frame, sp), None);
+            assert_eq!(vlk_ir::ir::frame::frame_slot(&base, frame, sp), None);
             for op in [BinOp::Add, BinOp::Sub] {
                 let address = Expr::bin(op, base.clone(), Expr::number(8));
-                assert_eq!(super::frame_slot(&address, frame, sp), None);
+                assert_eq!(vlk_ir::ir::frame::frame_slot(&address, frame, sp), None);
             }
         }
         for address in [
             Expr::bin(BinOp::Sub, Expr::number(8), Expr::reg(sp, 64)),
             Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::reg(0, 64)),
         ] {
-            assert_eq!(super::frame_slot(&address, frame, sp), None);
+            assert_eq!(vlk_ir::ir::frame::frame_slot(&address, frame, sp), None);
         }
     }
 }

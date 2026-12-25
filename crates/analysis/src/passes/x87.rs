@@ -31,7 +31,7 @@ const UNKNOWN: State = [[false; 2]; PLACES];
 /// Keeps the float a place on the register stack was widened from beside it, and
 /// reads the place as that float widened wherever every way there leaves one.
 pub fn read_floats(ir: &mut FunctionIr) {
-    crate::passes::checked("passes::x87::read_floats", ir, read_floats_unchecked)
+    crate::observer::checked("passes::x87::read_floats", ir, read_floats_unchecked)
 }
 
 fn read_floats_unchecked(ir: &mut FunctionIr) {

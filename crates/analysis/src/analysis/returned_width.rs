@@ -406,7 +406,7 @@ pub fn with_words(program: &Program, ir: &FunctionIr, addr: u64, returned: Retur
             .calls
             .iter()
             .any(|(block, position)| declared_wide(program, &ir.blocks[*block].stmts[*position]));
-    let shown = negative || !super::results::callers(program, addr).is_empty();
+    let shown = negative || !crate::lift::transfers::callers(program, addr).is_empty();
     // A test of the low word alone, or a negative word returned elsewhere, tells of a word
     // whoever reads the result.
     let mut untested = returned.passed && !negative;
@@ -462,7 +462,7 @@ pub fn returns_address(ir: &FunctionIr) -> bool {
         values,
         definitions,
     } = reaching(&ssa, &|_| false);
-    let address = |value: &Expr| super::value_width::address(value, &ir.addresses);
+    let address = |value: &Expr| crate::types::value_width::address(value, &ir.addresses);
     let mut pending = Vec::new();
     let mut seen = rustc_hash::FxHashSet::default();
     for value in values {

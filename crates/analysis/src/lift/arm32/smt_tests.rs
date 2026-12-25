@@ -500,10 +500,13 @@ fn long_multiply_matches_a_wide_product() {
             flags: false,
         });
         assert_eq!(executed(&mut lifter, &instruction), Some(false));
-        lifter.out.stmts.push(Stmt::ret(super::super::pairs32::join(
-            Expr::reg(0, 32),
-            Expr::reg(1, 32),
-        )));
+        lifter
+            .out
+            .stmts
+            .push(Stmt::ret(crate::conventions::words::join(
+                Expr::reg(0, 32),
+                Expr::reg(1, 32),
+            )));
         let extend = |index| {
             if signed {
                 Expr::SignExtend {
@@ -520,7 +523,7 @@ fn long_multiply_matches_a_wide_product() {
             Accumulate::Nothing => Vec::new(),
             Accumulate::Doubleword => {
                 let [low, high] = words;
-                vec![super::super::pairs32::join(low, high)]
+                vec![crate::conventions::words::join(low, high)]
             }
             Accumulate::Words => words.into(),
         };

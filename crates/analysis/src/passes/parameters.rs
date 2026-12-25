@@ -10,7 +10,7 @@ use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind, VARIABLE_BASE};
 mod entry_values;
 
 pub fn fold_saved_parameters(ir: &mut FunctionIr) {
-    super::checked(
+    crate::observer::checked(
         "passes::parameters::drop_unused_parameter_outputs",
         ir,
         drop_unused_parameter_outputs,
@@ -18,7 +18,7 @@ pub fn fold_saved_parameters(ir: &mut FunctionIr) {
     let params = ir.params.iter().map(|param| param.index).collect();
     fold_parameter_copies(ir, &params, IntegerTypes::Exact);
     let held = parameter_variables(ir).len();
-    super::checked("passes::parameters::keep_entry_values", ir, |ir| {
+    crate::observer::checked("passes::parameters::keep_entry_values", ir, |ir| {
         let params: Vec<u16> = ir.params.iter().map(|param| param.index).collect();
         let mut values = None;
         for param in params {
@@ -123,7 +123,7 @@ pub fn mutable_copy_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
     {
         return None;
     }
-    let types = crate::analysis::variables::types(ir);
+    let types = crate::types::variables::types(ir);
     for (position, stmt) in entry.stmts.iter().enumerate() {
         let StmtKind::Assign {
             dest,
@@ -185,7 +185,7 @@ pub fn mutable_copy_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
         }
         let mut candidate = ir.clone();
         let renamed = FxHashMap::from_iter([(dest.index, *source)]);
-        super::checked(
+        crate::observer::checked(
             "passes::parameters::mutable_copy_candidate",
             &mut candidate,
             |candidate| {
@@ -212,7 +212,7 @@ fn fold_parameter_copies(
     params: &FxHashSet<u16>,
     integer_types: IntegerTypes,
 ) -> bool {
-    let folded = super::checked("passes::parameters::fold_parameter_copies", ir, |ir| {
+    let folded = crate::observer::checked("passes::parameters::fold_parameter_copies", ir, |ir| {
         fold_copies(ir, params, integer_types)
     });
     if folded {

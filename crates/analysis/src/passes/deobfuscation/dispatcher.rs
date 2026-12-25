@@ -6,7 +6,7 @@ use vlk_ir::ir::cfg::{Closure, UnusedStarts, closed};
 use vlk_ir::ir::{Block, Expr, FunctionIr, Stmt, StmtKind};
 
 pub(super) fn remove(ir: &mut FunctionIr) -> usize {
-    crate::passes::checked("passes::deobfuscation::dispatcher", ir, remove_unchecked)
+    crate::observer::checked("passes::deobfuscation::dispatcher", ir, remove_unchecked)
 }
 
 fn remove_unchecked(ir: &mut FunctionIr) -> usize {

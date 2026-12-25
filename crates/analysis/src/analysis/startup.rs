@@ -47,7 +47,7 @@ fn passed_main(program: &Program) -> Option<u64> {
                 return None;
             };
             let callee = crate::lift::called(image, stmt)?;
-            let (name, _) = crate::lift::pairs32::callee_name(image, callee)?;
+            let (name, _) = crate::conventions::runtime::callee_name(image, callee)?;
             if name != RUNTIME {
                 return None;
             }

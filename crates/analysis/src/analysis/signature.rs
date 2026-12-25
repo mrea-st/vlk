@@ -1,10 +1,12 @@
 use rustc_hash::{FxHashMap, FxHashSet};
-
 use vlk_base::target::Isa;
 use vlk_ir::ir::cfg::{Cfg, Forward, Place};
 use vlk_ir::ir::{Block, Call, Expr, Operation, Stmt, StmtKind};
-use vlk_prototypes::prototypes::{Prototype, preferred};
+use vlk_prototypes::prototypes::preferred;
 use vlk_types::types::{Access, CType, Convention, Param, Registers};
+
+use crate::types::pointer_return::CalleePrototypeLookup;
+use crate::types::variables::unwrapped;
 
 mod paths;
 mod stack;
@@ -165,8 +167,6 @@ fn signed_in_expr(expr: &Expr, signed: &mut FxHashSet<u16>) {
     }
 }
 
-pub type CalleePrototypeLookup<'a> = &'a dyn Fn(&Stmt) -> Option<&'static Prototype>;
-
 /// Assignments whose values can reach an observable use. Unresolved control
 /// flow, exception entries and vector values stay conservative: undeclared
 /// aggregate results can use further vector registers.
@@ -207,7 +207,7 @@ fn needed_assignments(
             }
             let unread = matches!(&stmt.kind, StmtKind::Assign { dest, value, .. }
             if !live.contains(&dest.index)
-                && !crate::passes::frame::reads_outside_frame(
+                && !vlk_ir::ir::frame::reads_outside_frame(
                     value,
                     vlk_arch::arch::stack_pointer(isa),
                 )
@@ -1853,7 +1853,7 @@ fn inherited_call_arguments(
     for earlier in &block.stmts[since..position] {
         let mut read = FxHashSet::default();
         for operand in earlier.operands() {
-            super::call_arguments::collect_used(operand, &mut read);
+            vlk_ir::ir::visit::collect_used(operand, &mut read);
         }
         set.retain(|register| !read.contains(register));
         set.extend(vlk_ir::ir::visit::statement_writes(earlier));
@@ -1906,7 +1906,7 @@ fn system_call_reads(
     });
     match number {
         Some(Some(number)) => used.extend(
-            super::call_arguments::system_call_arguments(isa, called, number, operation)
+            crate::lift::system_calls::system_call_arguments(isa, called, number, operation)
                 .into_iter()
                 .flatten(),
         ),
@@ -2495,16 +2495,6 @@ fn register_of(expr: &Expr) -> Option<u16> {
     match expr {
         Expr::Reg { index, .. } => Some(*index),
         _ => None,
-    }
-}
-
-/// `expr` without the mask that wraps an address to 32 bits where a pointer
-/// has `pointer` bytes, four of them.
-pub(super) fn unwrapped(expr: &Expr, pointer: u8) -> &Expr {
-    if pointer == 4 {
-        vlk_ir::ir::visit::low_word(expr)
-    } else {
-        expr
     }
 }
 

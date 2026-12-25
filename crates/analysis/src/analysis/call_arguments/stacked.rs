@@ -8,11 +8,11 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_ir::ir::cfg::{Cfg, LandingPads, Place};
 use vlk_ir::ir::frame::{Address, Base, Frame, Rules, State, Value};
 use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
-use vlk_types::types::{CType, CallKind, Convention};
+use vlk_types::types::{CallKind, Convention};
 
 use own::Own;
+use vlk_arch::arch::x86::EXTENDED_BYTES;
 
-use crate::analysis::x87_result::EXTENDED_BYTES;
 use crate::analysis::{Program, import_arguments, variadic};
 
 /// A value stored since the last call.
@@ -137,7 +137,7 @@ impl Passed {
 fn full(args: &[Expr], registers: &[u16]) -> bool {
     let mut named = FxHashSet::default();
     for arg in args {
-        super::collect_used(arg, &mut named);
+        vlk_ir::ir::visit::collect_used(arg, &mut named);
     }
     registers.iter().all(|register| named.contains(register))
 }
@@ -382,7 +382,7 @@ impl Setup {
         if !self.set.is_empty() {
             let mut reads = FxHashSet::default();
             for operand in stmt.operands() {
-                super::collect_used(operand, &mut reads);
+                vlk_ir::ir::visit::collect_used(operand, &mut reads);
             }
             self.set.retain(|register| !reads.contains(register));
         }
@@ -495,24 +495,6 @@ pub(super) fn decide(ir: &mut FunctionIr, program: Option<&Program>) -> FxHashMa
         call.undecided |= !passed.certain || shown.undecided;
     }
     left
-}
-
-/// How many words of the stack the parameters take that a function of `convention` is
-/// declared with, where that is known.
-pub(crate) fn own_words(
-    image: &vlk_loader::loader::Image,
-    convention: Convention,
-    types: &vlk_loader::loader::dwarf::FunctionTypes,
-) -> Option<usize> {
-    use crate::lift::pairs32;
-    if types.variadic || crate::analysis::abi::has_aggregate(types) {
-        return None;
-    }
-    let params = types.params.iter().map(|(_, ty)| ty.clone());
-    let params: Vec<CType> = params.collect::<Option<_>>()?;
-    let places = pairs32::locations(image.isa, convention, image.float_abi, &params, None)?;
-    let word = usize::from(vlk_arch::arch::pointer_bytes(image.isa));
-    Some(usize::from(pairs32::stack_bytes(&places)) / word)
 }
 
 /// Gives each call that names no arguments and whose convention passes all of

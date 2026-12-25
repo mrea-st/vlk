@@ -70,7 +70,7 @@ pub fn neighbors(program: &Program, analysis: &Analysis) -> Vec<u64> {
         }
     }
     if ir.params.iter().any(|param| param.ty.is_pointer()) {
-        let callers = super::results::callers(program, addr);
+        let callers = crate::lift::transfers::callers(program, addr);
         neighbors.extend(callers.iter());
     }
     neighbors.remove(&addr);
@@ -260,7 +260,7 @@ pub fn defined_callees(
 pub fn definition(program: &Program, ir: &vlk_ir::ir::FunctionIr) -> Option<Placed> {
     placed_parameters(
         ir,
-        crate::lift::pairs32::listed_as_declared(program, ir.addr),
+        crate::analysis::word_calls::listed_as_declared(program, ir.addr),
     )
 }
 
@@ -443,7 +443,7 @@ fn result_dependencies(program: &Program, functions: &[Arc<Analysis>], root: u64
     let mut wanted = direct.clone();
     for addr in std::iter::once(root).chain(direct) {
         if takes(addr) {
-            let callers = super::results::callers(program, addr);
+            let callers = crate::lift::transfers::callers(program, addr);
             if callers.len() <= super::indirect_result::READ_CALLERS {
                 wanted.extend(callers.iter());
             }
@@ -541,7 +541,7 @@ pub fn shared<E>(
                     .get(&address)
                     .is_some_and(|function| function.is_import_stub())
         },
-        &|address| crate::lift::pairs32::listed_as_declared(program, address),
+        &|address| crate::analysis::word_calls::listed_as_declared(program, address),
     );
     super::declarations::recover(program, &mut functions, addr);
     let root = functions
@@ -630,7 +630,7 @@ pub fn dependencies(program: &Program, root: &Analysis) -> BTreeSet<u64> {
 /// all of them, and a function much of a large binary calls has thousands.
 fn few_callers(program: &Program, target: u64) -> Vec<u64> {
     const MOST: usize = 16;
-    let callers = super::results::callers(program, target);
+    let callers = crate::lift::transfers::callers(program, target);
     if callers.len() > MOST {
         return Vec::new();
     }

@@ -1,8 +1,8 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::passes::frame::MayBeVolatile;
 use crate::passes::memory::{Moves, crosses_barrier, memory_ordering_barrier};
 use vlk_ir::ir::cfg::Liveness;
+use vlk_ir::ir::frame::MayBeVolatile;
 use vlk_ir::ir::visit::{
     children, children_mut, collect_reads, count_register, deeper_than, faults, reads_memory,
     statement_loads, statement_reads, statement_writes,
@@ -35,14 +35,14 @@ enum Moved {
 /// reader, so `x8 = w8; if (x8 & 0x80000000) ...` keeps no temporary. A definition a
 /// later block, or the next pass of a loop, may read stays.
 pub fn inline_local_copies(ir: &mut FunctionIr) {
-    crate::passes::checked("passes::copies::inline_local_copies", ir, |ir| {
+    crate::observer::checked("passes::copies::inline_local_copies", ir, |ir| {
         fold(ir, Moved::Any, |_, _| true);
     });
 }
 
 /// [`inline_local_copies`] for the values that are as easy to read in their reader.
 pub fn copy_propagate(ir: &mut FunctionIr) {
-    crate::passes::checked("passes::copies::copy_propagate", ir, |ir| {
+    crate::observer::checked("passes::copies::copy_propagate", ir, |ir| {
         fold(ir, Moved::Small, |_, _| true);
     });
 }
@@ -54,7 +54,7 @@ pub fn read_stack_parameters(ir: &mut FunctionIr) {
     if ir.stack_params.is_empty() {
         return;
     }
-    crate::passes::checked("passes::copies::read_stack_parameters", ir, |ir| {
+    crate::observer::checked("passes::copies::read_stack_parameters", ir, |ir| {
         let mut pointers: FxHashSet<u16> = (ir.value_types.iter())
             .filter(|(_, ty)| ty.is_pointer())
             .map(|(index, _)| *index)
@@ -83,7 +83,7 @@ pub fn truncated(value: &Expr, width: u8) -> Expr {
 
 /// Folds computed integer temporaries without removing pointer or register bindings.
 pub fn integer_expression_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
-    let types = crate::analysis::variables::types(ir);
+    let types = crate::types::variables::types(ir);
     let volatile = MayBeVolatile::of(ir);
     // A parameter whose register is read above its type's bits is no value of its type.
     let narrow: Vec<(u16, u32)> = ir
@@ -126,7 +126,7 @@ pub fn integer_expression_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
     if folded.debug_locals.is_empty() && fold_stack_locals(&mut folded, &FxHashSet::default()) {
         super::read_once::fold_values_read_once(&mut folded);
     }
-    super::checked(
+    crate::observer::checked(
         "passes::copies::integer_expression_candidate",
         &mut folded,
         |folded| fold(folded, Moved::Small, eligible),
@@ -151,7 +151,7 @@ fn fold(ir: &mut FunctionIr, moved: Moved, eligible: impl Fn(u16, &Expr) -> bool
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let moves = Moves::of(ir);
     let on_stack: FxHashSet<Expr> = if moved == Moved::Parameters && moves.private_frame {
-        let loads = crate::analysis::structures::parameter_loads(ir);
+        let loads = crate::types::declared_pointers::parameter_loads(ir);
         loads.into_keys().cloned().collect()
     } else {
         FxHashSet::default()

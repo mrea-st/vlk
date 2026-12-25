@@ -544,7 +544,7 @@ struct Undecided;
 /// result register; none where they use neither half.
 pub(super) fn used_by_callers(program: &Program, addr: u64) -> Option<bool> {
     let mut found = None;
-    for &caller in super::super::results::callers(program, addr)
+    for &caller in crate::lift::transfers::callers(program, addr)
         .iter()
         .chain([&addr])
     {

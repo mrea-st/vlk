@@ -1,6 +1,6 @@
 use rustc_hash::FxHashSet;
 
-use super::lift;
+use crate::analysis::lifts::lift;
 use vlk_base::target::Isa;
 use vlk_eval::eval;
 use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind};
@@ -930,25 +930,48 @@ fn shared_lifts_use_the_normalized_extra_target_set() {
         vec![0x89, 0xf8, 0x01, 0xf0, 0xc3],
     ));
     let summaries = |_| vlk_program::program::Summary::default();
-    let plain = super::lift_shared(&program, 0, 5, &summaries).expect("plain lift");
-    let empty = super::lift_shared_with_targets(&program, 0, 5, &FxHashSet::default(), &summaries)
-        .expect("empty targets");
+    let plain =
+        crate::analysis::lifts::lift_shared(&program, 0, 5, &summaries).expect("plain lift");
+    let empty = crate::analysis::lifts::lift_shared_with_targets(
+        &program,
+        0,
+        5,
+        &FxHashSet::default(),
+        &summaries,
+    )
+    .expect("empty targets");
     assert!(std::sync::Arc::ptr_eq(&plain, &empty));
-    let first =
-        super::lift_shared_with_targets(&program, 0, 5, &FxHashSet::from_iter([2, 4]), &summaries)
-            .expect("first targets");
-    let reordered =
-        super::lift_shared_with_targets(&program, 0, 5, &FxHashSet::from_iter([4, 2]), &summaries)
-            .expect("reordered targets");
-    let different =
-        super::lift_shared_with_targets(&program, 0, 5, &FxHashSet::from_iter([4]), &summaries)
-            .expect("different targets");
+    let first = crate::analysis::lifts::lift_shared_with_targets(
+        &program,
+        0,
+        5,
+        &FxHashSet::from_iter([2, 4]),
+        &summaries,
+    )
+    .expect("first targets");
+    let reordered = crate::analysis::lifts::lift_shared_with_targets(
+        &program,
+        0,
+        5,
+        &FxHashSet::from_iter([4, 2]),
+        &summaries,
+    )
+    .expect("reordered targets");
+    let different = crate::analysis::lifts::lift_shared_with_targets(
+        &program,
+        0,
+        5,
+        &FxHashSet::from_iter([4]),
+        &summaries,
+    )
+    .expect("different targets");
     assert!(std::sync::Arc::ptr_eq(&first, &reordered));
     assert!(!std::sync::Arc::ptr_eq(&plain, &first));
     assert!(!std::sync::Arc::ptr_eq(&first, &different));
     assert!(first.iter().any(|block| block.start == 2));
     assert!(!different.iter().any(|block| block.start == 2));
-    let again = super::lift_shared(&program, 0, 5, &summaries).expect("plain cached lift");
+    let again =
+        crate::analysis::lifts::lift_shared(&program, 0, 5, &summaries).expect("plain cached lift");
     assert!(std::sync::Arc::ptr_eq(&plain, &again));
 }
 
@@ -965,15 +988,17 @@ fn shared_target_lifts_recheck_callees_outside_the_cache_lock() {
         vlk_program::program::Summary::default()
     };
     let targets = FxHashSet::from_iter([5]);
-    let first = super::lift_shared_with_targets(&program, 0, 6, &targets, &summaries)
-        .expect("returning callee");
-    let changed = super::lift_shared_with_targets(&program, 0, 6, &targets, &|_| {
-        vlk_program::program::Summary {
-            noreturn: true,
-            ..Default::default()
-        }
-    })
-    .expect("changed callee");
+    let first =
+        crate::analysis::lifts::lift_shared_with_targets(&program, 0, 6, &targets, &summaries)
+            .expect("returning callee");
+    let changed =
+        crate::analysis::lifts::lift_shared_with_targets(&program, 0, 6, &targets, &|_| {
+            vlk_program::program::Summary {
+                noreturn: true,
+                ..Default::default()
+            }
+        })
+        .expect("changed callee");
     assert!(!std::sync::Arc::ptr_eq(&first, &changed));
     assert!(
         changed
@@ -981,8 +1006,9 @@ fn shared_target_lifts_recheck_callees_outside_the_cache_lock() {
             .flat_map(|block| &block.stmts)
             .any(|stmt| matches!(&stmt.kind, StmtKind::Trap(_)))
     );
-    let again = super::lift_shared_with_targets(&program, 0, 6, &targets, &summaries)
-        .expect("retained previous version");
+    let again =
+        crate::analysis::lifts::lift_shared_with_targets(&program, 0, 6, &targets, &summaries)
+            .expect("retained previous version");
     assert!(std::sync::Arc::ptr_eq(&first, &again));
 }
 
@@ -999,19 +1025,20 @@ fn forgetting_summarized_lifts_keeps_the_one_without_summaries() {
         ),
         ..Default::default()
     };
-    let plain = super::lift_shared(&program, 0, size, &unknown).unwrap();
-    let summarized = super::lift_shared(&program, 0, size, &summaries).unwrap();
+    let plain = crate::analysis::lifts::lift_shared(&program, 0, size, &unknown).unwrap();
+    let summarized = crate::analysis::lifts::lift_shared(&program, 0, size, &summaries).unwrap();
     program
         .facts()
         .lifts
         .forget_summarized(0, size, &FxHashSet::default());
-    let plain_again = super::lift_shared(&program, 0, size, &unknown).unwrap();
+    let plain_again = crate::analysis::lifts::lift_shared(&program, 0, size, &unknown).unwrap();
     assert!(std::sync::Arc::ptr_eq(&plain, &plain_again));
-    let summarized_again = super::lift_shared(&program, 0, size, &summaries).unwrap();
+    let summarized_again =
+        crate::analysis::lifts::lift_shared(&program, 0, size, &summaries).unwrap();
     assert!(!std::sync::Arc::ptr_eq(&summarized, &summarized_again));
     assert_eq!(format!("{summarized:?}"), format!("{summarized_again:?}"));
     program.facts().lifts.clear();
-    let plain_anew = super::lift_shared(&program, 0, size, &unknown).unwrap();
+    let plain_anew = crate::analysis::lifts::lift_shared(&program, 0, size, &unknown).unwrap();
     assert!(!std::sync::Arc::ptr_eq(&plain, &plain_anew));
     assert_eq!(format!("{plain:?}"), format!("{plain_anew:?}"));
 }
@@ -1022,15 +1049,15 @@ fn forgetting_a_function_drops_the_lift_without_summaries_too() {
     let size = code.len() as u64;
     let program = vlk_program::program::Program::new(Image::from_code(Isa::X86_64, 0, code));
     let unknown = |_| vlk_program::program::Summary::default();
-    let plain = super::lift_shared(&program, 0, size, &unknown).unwrap();
+    let plain = crate::analysis::lifts::lift_shared(&program, 0, size, &unknown).unwrap();
     program
         .facts()
         .lifts
         .forget(0, size + 1, &FxHashSet::default());
-    let kept = super::lift_shared(&program, 0, size, &unknown).unwrap();
+    let kept = crate::analysis::lifts::lift_shared(&program, 0, size, &unknown).unwrap();
     assert!(std::sync::Arc::ptr_eq(&plain, &kept));
     program.facts().lifts.forget(0, size, &FxHashSet::default());
-    let anew = super::lift_shared(&program, 0, size, &unknown).unwrap();
+    let anew = crate::analysis::lifts::lift_shared(&program, 0, size, &unknown).unwrap();
     assert!(!std::sync::Arc::ptr_eq(&plain, &anew));
     assert_eq!(format!("{plain:?}"), format!("{anew:?}"));
 }
@@ -1052,7 +1079,7 @@ fn caller_analysis_retains_the_lift_without_callee_summaries() {
         let size = code.len() as u64;
         let program = vlk_program::program::Program::new(Image::from_code(isa, 0, code));
         let unknown = |_| vlk_program::program::Summary::default();
-        let first = super::lift_shared(&program, 0, size, &unknown).unwrap();
+        let first = crate::analysis::lifts::lift_shared(&program, 0, size, &unknown).unwrap();
         let convention = super::language_convention(program.image(), 0);
         for arity in 0..5 {
             let summaries = |_| vlk_program::program::Summary {
@@ -1061,13 +1088,20 @@ fn caller_analysis_retains_the_lift_without_callee_summaries() {
                 ),
                 ..Default::default()
             };
-            let cached = super::lift_shared(&program, 0, size, &summaries).unwrap();
+            let cached =
+                crate::analysis::lifts::lift_shared(&program, 0, size, &summaries).unwrap();
             assert!(!std::sync::Arc::ptr_eq(&first, &cached), "{isa}");
-            let uncached =
-                super::lift_with(&program, 0, size, &FxHashSet::default(), &summaries).unwrap();
+            let uncached = crate::analysis::lifts::lift_with(
+                &program,
+                0,
+                size,
+                &FxHashSet::default(),
+                &summaries,
+            )
+            .unwrap();
             assert_eq!(format!("{cached:?}"), format!("{uncached:?}"));
         }
-        let again = super::lift_shared(&program, 0, size, &unknown).unwrap();
+        let again = crate::analysis::lifts::lift_shared(&program, 0, size, &unknown).unwrap();
         assert!(std::sync::Arc::ptr_eq(&first, &again), "{isa}");
     }
 }
@@ -1092,7 +1126,8 @@ fn first_call(
             sources: Vec::new(),
         },
     );
-    let blocks = super::lift_shared(&program, 0, len, &|_| summary.clone()).unwrap();
+    let blocks =
+        crate::analysis::lifts::lift_shared(&program, 0, len, &|_| summary.clone()).unwrap();
     let Some(Stmt {
         kind: StmtKind::Call(Call { kind, args, .. }),
         ..
@@ -1588,7 +1623,8 @@ fn an_instruction_that_leaves_the_function_ends_its_block() {
         image.format = format;
         let program = vlk_program::program::Program::new(image);
         let blocks =
-            super::lift(&program, 0, code.len() as u64, &FxHashSet::default()).expect("lifts");
+            crate::analysis::lifts::lift(&program, 0, code.len() as u64, &FxHashSet::default())
+                .expect("lifts");
         blocks[0].stmts.clone()
     };
     // iret, iretd, iretq, sysretd, sysretq, sysexit, sysexitq; ret

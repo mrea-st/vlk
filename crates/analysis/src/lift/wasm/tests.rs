@@ -114,7 +114,7 @@ fn lifted_of(program: &vlk_program::program::Program, count: usize) -> Vec<Funct
                 .find(|function| function.name.as_deref() == Some(&name))
                 .expect("an exported function");
             let mut ir = FunctionIr::single_block(program.image().isa, Vec::new());
-            ir.blocks = crate::lift::lift(
+            ir.blocks = crate::analysis::lifts::lift(
                 program,
                 function.addr,
                 function.size.expect("a body of known size"),

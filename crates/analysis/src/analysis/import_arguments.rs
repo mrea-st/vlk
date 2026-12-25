@@ -1244,7 +1244,7 @@ pub(super) fn parameter_types(
             |precision| CType::Named(precision.name().to_owned()),
         )
     };
-    super::results::callers(program, addr)
+    crate::lift::transfers::callers(program, addr)
         .iter()
         .all(decided)
         .then(|| floats.arguments.iter().map(ty).collect())
@@ -1356,10 +1356,10 @@ pub(crate) fn join_doubles(program: &Program, stmt: &mut Stmt) {
         let second = paired.starts(word).then(|| words.next()).flatten();
         args.push(match second {
             None => value,
-            Some((_, second)) if crate::lift::pairs32::high_first(program.image()) => {
-                crate::lift::pairs32::join(second, value)
+            Some((_, second)) if crate::conventions::words::high_first(program.image()) => {
+                crate::conventions::words::join(second, value)
             }
-            Some((_, second)) => crate::lift::pairs32::join(value, second),
+            Some((_, second)) => crate::conventions::words::join(value, second),
         });
     }
 }
@@ -1442,14 +1442,17 @@ pub(super) fn mark_undecided(program: &Program, ir: &mut FunctionIr) {
 /// arguments nothing tells.
 pub(super) fn undeclared(image: &Image, addr: u64) -> bool {
     let Some(function) = image.functions.get(&addr) else {
-        return image
-            .imports
-            .get(&addr)
-            .is_some_and(|name| super::summary::import(image, name).arguments.is_none());
+        return image.imports.get(&addr).is_some_and(|name| {
+            crate::conventions::named::import(image, name)
+                .arguments
+                .is_none()
+        });
     };
     function.is_import_stub()
-        && super::summary::by_name(image, addr).arguments.is_none()
-        && crate::lift::pairs32::wide_float_function(image, addr).is_none()
+        && crate::conventions::named::by_name(image, addr)
+            .arguments
+            .is_none()
+        && crate::conventions::undescribed::wide_float_function(image, addr).is_none()
         && !matches!(super::calls::declaration(image, addr), Ok(Some(_)))
 }
 
@@ -1464,7 +1467,7 @@ fn all(program: &Program) -> ImportArguments {
         .collect();
     let callers: BTreeSet<u64> = imports
         .iter()
-        .flat_map(|addr| super::results::callers(program, *addr).to_vec())
+        .flat_map(|addr| crate::lift::transfers::callers(program, *addr).to_vec())
         .collect();
     // The calls of the callers too: they tell which registers hold their parameters.
     let targets: FxHashSet<u64> = imports.iter().chain(&callers).copied().collect();
@@ -1749,7 +1752,7 @@ fn unset_by_callers(
     let image = program.image();
     let targets = FxHashSet::from_iter([addr]);
     let mut unset = false;
-    for &caller in super::results::callers(program, addr).iter() {
+    for &caller in crate::lift::transfers::callers(program, addr).iter() {
         let Some(blocks) = lifted(program, caller) else {
             return false;
         };
@@ -1952,7 +1955,7 @@ pub(super) fn listed_doubles(
 fn lifted(program: &Program, addr: u64) -> Option<Vec<Block>> {
     let image = program.image();
     let noreturn = |target| Summary {
-        noreturn: super::summary::by_name(image, target).noreturn,
+        noreturn: crate::conventions::named::by_name(image, target).noreturn,
         ..Summary::default()
     };
     // Which registers make a pair, and on ARM hold a float, is inferred from what this finds.
@@ -2050,7 +2053,7 @@ impl Read {
             .map_or(0, |_| {
                 let further = super::variadic::further_arguments(
                     image.isa,
-                    crate::lift::pairs32::high_first(image),
+                    crate::conventions::words::high_first(image),
                     None,
                     convention,
                     blocks,
@@ -2101,7 +2104,7 @@ fn declared_registers(program: &Program, function: u64) -> Option<FxHashSet<u16>
         return None;
     }
     let abi = vlk_types::types::Abi {
-        floats: crate::lift::soft_float::float_abi_at(image, function),
+        floats: crate::conventions::runtime::float_abi_at(image, function),
         ..image.abi(crate::lift::convention_of(program, function))
     };
     let places = if image.isa == vlk_base::target::Isa::I386 {
@@ -2110,9 +2113,9 @@ fn declared_registers(program: &Program, function: u64) -> Option<FxHashSet<u16>
             .iter()
             .map(|(_, ty)| ty.clone())
             .collect::<Option<_>>()?;
-        crate::lift::pairs32::scalar_places(image.isa, abi, &params, None)?
+        crate::conventions::words::scalar_places(image.isa, abi, &params, None)?
     } else {
-        super::abi::places(&types, abi).ok()?
+        crate::conventions::declared::places(&types, abi).ok()?
     };
     Some(registers_of(&places))
 }
@@ -2218,7 +2221,7 @@ impl Parameters<'_> {
                 .is_none_or(|read| !asked.is_subset(&read.parameters))
             {
                 further.extend(
-                    super::results::callers(self.program, function)
+                    crate::lift::transfers::callers(self.program, function)
                         .iter()
                         .copied()
                         .filter(|caller| !self.lifted.contains(caller)),
@@ -2490,7 +2493,7 @@ fn float_sizes_read(
         return found;
     }
     let targets = FxHashSet::from_iter([addr]);
-    for &caller in super::results::callers(program, addr).iter() {
+    for &caller in crate::lift::transfers::callers(program, addr).iter() {
         let Some(blocks) = lifted(program, caller) else {
             continue;
         };
@@ -2696,7 +2699,7 @@ fn sites_of(
     let float_result = (registers.iter())
         .position(|register| float_registers(image, convention).first() == Some(register));
     let frame = frame_registers(blocks, image.isa);
-    let doubles = crate::lift::pairs32::doubles_in_registers(image, convention, blocks);
+    let doubles = crate::analysis::word_calls::doubles_in_registers(image, convention, blocks);
     // Where floats have registers of their own, they may be what is on the stack.
     let full = if convention.stack_arguments().is_some()
         && float_registers(image, convention).is_empty()

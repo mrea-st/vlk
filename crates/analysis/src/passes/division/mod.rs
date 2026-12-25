@@ -18,16 +18,16 @@ use vlk_ir::ir::{BinOp, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 use vlk_types::types::Extension;
 
 use crate::passes::copies::expr_size;
-use crate::passes::frame::MayBeVolatile;
 use crate::ssa::Ssa;
 use form::Found;
 use recognize::{Division, Written};
 use value::{Graph, Id, Node};
+use vlk_ir::ir::frame::MayBeVolatile;
 
 /// Rewrites values that are quotients and remainders by a constant as `x / d` and `x % d`.
 /// Says whether there was any.
 pub fn recover_divisions(ir: &mut FunctionIr) -> bool {
-    crate::passes::checked(
+    crate::observer::checked(
         "passes::division::recover_divisions",
         ir,
         recover_divisions_unchecked,

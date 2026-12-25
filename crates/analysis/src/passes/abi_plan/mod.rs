@@ -363,7 +363,7 @@ fn held_float(
         return Some(None);
     }
     let (path, precision) = if value.aggregate {
-        let leaf = crate::analysis::layouts::leaves(&ir.members, ty, &value.defined_bits)?
+        let leaf = crate::types::layouts::leaves(&ir.members, ty, &value.defined_bits)?
             .take_while(|leaf| leaf.offset <= piece.object_offset)
             .find(|leaf| leaf.offset == piece.object_offset)?;
         (format!(".{}", leaf.path), leaf.ty.precision()?)

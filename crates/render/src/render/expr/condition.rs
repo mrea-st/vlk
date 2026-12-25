@@ -191,12 +191,8 @@ fn compared(cond: Cond, bits: u32, lhs: &Expr, rhs: &Expr, ctx: &Ctx<'_>) -> [Pr
             super::signed_constant(*value, bits)
         }
         _ if bits == u32::from(vlk_arch::arch::pointer_bits(ctx.isa))
-            && vlk_analysis::passes::frame_slots::frame_slot(
-                side,
-                0,
-                vlk_arch::arch::stack_pointer(ctx.isa),
-            )
-            .is_some() =>
+            && vlk_ir::ir::frame::frame_slot(side, 0, vlk_arch::arch::stack_pointer(ctx.isa))
+                .is_some() =>
         {
             match ctx.bound_at(side) {
                 Some(address) => super::pointer(side, address.clone(), 10, ctx),
@@ -218,12 +214,8 @@ fn compared(cond: Cond, bits: u32, lhs: &Expr, rhs: &Expr, ctx: &Ctx<'_>) -> [Pr
         for (index, expr) in exprs.iter().enumerate() {
             if sides[index].is_pointer()
                 && sides[1 - index].is_pointer()
-                && vlk_analysis::passes::frame_slots::frame_slot(
-                    expr,
-                    0,
-                    vlk_arch::arch::stack_pointer(ctx.isa),
-                )
-                .is_some()
+                && vlk_ir::ir::frame::frame_slot(expr, 0, vlk_arch::arch::stack_pointer(ctx.isa))
+                    .is_some()
                 && sides[index].kind != sides[1 - index].kind
             {
                 sides[index] = Printed::pointer(

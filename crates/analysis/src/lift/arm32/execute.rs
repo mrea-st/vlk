@@ -8,7 +8,7 @@ use super::{
     BinOp, CallKind, Cond, Expr, Flags, FxHashSet, Isa, Lifter, Stmt, StmtKind, Write, divide,
     extend, low, shift_value, shifted_carry, signed_word,
 };
-use crate::analysis::constant_data::fixed_load;
+use crate::lift::constant_data::fixed_load;
 use vlk_ir::ir::{MachineInstruction, RegRef};
 
 const WORD: u64 = 0xffff_ffff;
@@ -386,7 +386,7 @@ impl Lifter<'_> {
                 value = match (accumulate, words) {
                     (Accumulate::Nothing, _) => value,
                     (Accumulate::Doubleword, [least, high]) => {
-                        sum(value, super::super::pairs32::join(least, high))
+                        sum(value, crate::conventions::words::join(least, high))
                     }
                     (Accumulate::Words, [least, high]) => sum(sum(value, low(least)), low(high)),
                 };
@@ -607,7 +607,7 @@ impl Lifter<'_> {
                         .iter()
                         .any(|register| reads.contains(&u16::from(*register)))
                     {
-                        let joined = super::super::pairs32::join(value, second);
+                        let joined = crate::conventions::words::join(value, second);
                         let held = self.out.hold(joined);
                         self.write_back(back);
                         self.assign(t, held.clone());

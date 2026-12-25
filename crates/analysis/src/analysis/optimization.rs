@@ -1,4 +1,4 @@
-use crate::lift::pairs32::Declared;
+use crate::analysis::word_calls::Declared;
 use rustc_hash::FxHashSet;
 use std::time::Instant;
 use vlk_program::program::Program;
@@ -27,7 +27,7 @@ fn checked_in_time<R>(
     run: impl FnOnce(&mut FunctionIr) -> R,
 ) -> Result<R, Error> {
     passed(deadline)?;
-    Ok(passes::checked(site, ir, run))
+    Ok(crate::observer::checked(site, ir, run))
 }
 
 pub(super) fn optimize(
@@ -46,13 +46,14 @@ pub(super) fn optimize(
     }
     passes::x87::read_floats(&mut ir);
     if !vlk_arch::arch::x87_registers(ir.isa).is_empty() {
-        passes::checked("x87::drop_unread", &mut ir, |ir| {
+        crate::observer::checked("x87::drop_unread", &mut ir, |ir| {
             passes::x87::drop_unread(&mut ir.blocks);
         });
     }
-    let consumed = passes::checked("analysis::call_arguments::consumed_writes", &mut ir, |ir| {
-        super::call_arguments::consumed_writes(ir, Some(program))
-    });
+    let consumed =
+        crate::observer::checked("analysis::call_arguments::consumed_writes", &mut ir, |ir| {
+            super::call_arguments::consumed_writes(ir, Some(program))
+        });
     prepare_frame(&mut ir, image, declared.as_ref());
     let declared_return = declared
         .as_ref()
@@ -62,7 +63,7 @@ pub(super) fn optimize(
     let (uniform_32, returned, mut simplification) =
         simplify_registers(&mut ir, program, &reached, deadline)?;
     split_into_variables(&mut ir, program, declared.as_ref(), &consumed, deadline)?;
-    passes::checked("analysis::tables::mark", &mut ir, |ir| {
+    crate::observer::checked("analysis::tables::mark", &mut ir, |ir| {
         super::tables::mark(ir, image)
     });
     apply_types(
@@ -87,7 +88,7 @@ pub(super) fn optimize(
         // Code that went may have been what kept the stack pointer from being followed.
         passes::frame_slots::settle(&mut ir);
     }
-    let ended = passes::checked("analysis::ends::name", &mut ir, |ir| {
+    let ended = crate::observer::checked("analysis::ends::name", &mut ir, |ir| {
         super::ends::name(ir, image)
     });
     if changed || dropped || ended {
@@ -95,19 +96,19 @@ pub(super) fn optimize(
         ir.addresses = refs::addresses(&references);
     }
     simplification.add(found);
-    passes::checked("dce::drop_unread_state", &mut ir, |ir| {
+    crate::observer::checked("dce::drop_unread_state", &mut ir, |ir| {
         passes::dce::drop_unread_state(ir);
     });
     passes::dce::drop_unset(&mut ir);
     super::callees::record(&mut ir, program);
-    passes::checked("import_arguments::mark_undecided", &mut ir, |ir| {
+    crate::observer::checked("import_arguments::mark_undecided", &mut ir, |ir| {
         super::import_arguments::mark_undecided(program, ir);
     });
     ir.constant_tables = super::constant_tables::constant_tables(&ir, image);
     let functions = refs::functions(&ir, image);
     ir.addresses.extend(functions);
     if !declared_return {
-        passes::checked("analysis::typing::widen_returned_address", &mut ir, |ir| {
+        crate::observer::checked("analysis::typing::widen_returned_address", &mut ir, |ir| {
             typing::widen_returned_address(ir)
         });
     }
@@ -123,21 +124,21 @@ fn prepare_frame(
     image: &vlk_loader::loader::Image,
     declared: Option<&Declared>,
 ) {
-    passes::checked("analysis::pointer_calls::place_arguments", ir, |ir| {
+    crate::observer::checked("analysis::pointer_calls::place_arguments", ir, |ir| {
         super::pointer_calls::place_arguments(ir, image, declared)
     });
     // Before the stack adjustments a call reads unseen, such as the push of an argument,
     // are dropped as dead.
-    passes::checked(
+    crate::observer::checked(
         "passes::format_arguments::count_variadic_arguments",
         ir,
         |ir| passes::format_arguments::count_variadic_arguments(ir, image),
     );
     if ir.isa == Isa::I386 {
-        passes::checked("analysis::call_arguments::place_stacked", ir, |ir| {
+        crate::observer::checked("analysis::call_arguments::place_stacked", ir, |ir| {
             let pointer = |target: Option<u64>| target.is_none().then_some(0);
             let words = declared.and_then(|declared| {
-                super::call_arguments::own_words(image, ir.convention, &declared.types)
+                crate::conventions::declared::own_words(image, ir.convention, &declared.types)
             });
             super::call_arguments::place_stacked(
                 ir.isa,
@@ -172,7 +173,7 @@ fn simplify_registers(
     let returned = whole
         .clone()
         .map(|whole| super::returned_width::with_words(program, ir, ir.addr, whole));
-    let mut uniform_32 = passes::checked_assuming(
+    let mut uniform_32 = crate::observer::checked_assuming(
         "passes::widths::specialize_widths",
         ir,
         |ir| callees(ir, program),
@@ -217,20 +218,20 @@ fn split_into_variables(
     passed(deadline)?;
     crate::ssa::narrow_partial_writes(ir);
     passed(deadline)?;
-    passes::checked_assuming(
+    crate::observer::checked_assuming(
         "analysis::drop_unread_indirect_result",
         ir,
         |ir| callees(ir, program),
         |ir| drop_unread_indirect_result(ir, program),
     );
     passed(deadline)?;
-    passes::checked_assuming(
+    crate::observer::checked_assuming(
         "ssa::split_variables",
         ir,
         |ir| callees(ir, program),
         |ir| crate::ssa::split_variables(ir, &general),
     );
-    passes::checked("analysis::structures::declare_slot_values", ir, |ir| {
+    crate::observer::checked("analysis::structures::declare_slot_values", ir, |ir| {
         structures::declare_slot_values(ir);
     });
     let frame_slot_promotion = if promote_slots {
@@ -281,7 +282,7 @@ pub(super) fn registers_to_split(ir: &FunctionIr) -> Vec<u16> {
                 _ => false,
             });
     let word_temporaries: &[u16] = if vlk_arch::arch::pointer_bytes(ir.isa) == 4 {
-        &crate::lift::pairs32::TEMPORARIES
+        &crate::analysis::word_calls::TEMPORARIES
     } else {
         &[]
     };
@@ -387,11 +388,11 @@ fn apply_types(
 ) -> Result<(), Error> {
     passed(deadline)?;
     if vlk_arch::arch::extends_words(ir.isa) {
-        passes::checked("passes::widths::narrow_extended_words", ir, |ir| {
+        crate::observer::checked("passes::widths::narrow_extended_words", ir, |ir| {
             passes::widths::narrow_extended_words(ir);
         });
     }
-    passes::checked("analysis::typing::apply_width_types", ir, |ir| {
+    crate::observer::checked("analysis::typing::apply_width_types", ir, |ir| {
         typing::apply_width_types(ir, uniform_32, returned)
     });
     let never_returns = summary::summary(program, ir.addr).noreturn;
@@ -409,27 +410,27 @@ fn apply_types(
     })?;
     passed(deadline)?;
     let inferred = if declared.is_none() {
-        crate::lift::pairs32::definition_types(program, ir.addr)
+        crate::analysis::word_calls::definition_types(program, ir.addr)
     } else {
         None
     };
     let inferred_parameters = if declared.is_none() && inferred.is_none() {
-        crate::lift::pairs32::inference::parameters(program, ir.addr)
+        crate::analysis::word_calls::inference::parameters(program, ir.addr)
     } else {
         None
     };
-    passes::checked("analysis::typing::apply_dwarf_types", ir, |ir| {
+    crate::observer::checked("analysis::typing::apply_dwarf_types", ir, |ir| {
         typing::apply_dwarf_types(declared, ir)
     });
-    passes::checked("analysis::runtime::apply", ir, |ir| {
+    crate::observer::checked("analysis::runtime::apply", ir, |ir| {
         super::runtime::apply(ir, program)
     });
     if let Some((params, ret)) = inferred {
-        passes::checked("analysis::pairs32::place_inferred", ir, |ir| {
+        crate::observer::checked("analysis::pairs32::place_inferred", ir, |ir| {
             super::pairs32::place_inferred(params, ret, ir)
         });
     } else if let Some(params) = inferred_parameters {
-        passes::checked("analysis::pairs32::place_inferred_parameters", ir, |ir| {
+        crate::observer::checked("analysis::pairs32::place_inferred_parameters", ir, |ir| {
             super::pairs32::place_inferred_parameters(params, ir)
         });
     }
@@ -447,7 +448,7 @@ fn recover_structures(
     let result = if declared_return {
         None
     } else {
-        passes::checked("analysis::name_indirect_result", ir, |ir| {
+        crate::observer::checked("analysis::name_indirect_result", ir, |ir| {
             name_indirect_result(ir)
         })
     };
@@ -458,14 +459,20 @@ fn recover_structures(
         passes::widths::read_words,
     )?;
     let prefix = structures::prefix(program, ir.name.as_deref(), ir.addr);
-    passes::checked("analysis::structures::recover", ir, |ir| {
+    crate::observer::checked("analysis::structures::recover", ir, |ir| {
         structures::recover(ir, &prefix, &|at| program.image().section_at(at).is_some())
     });
     passed(deadline)?;
     if !declared_return {
-        passes::checked("analysis::typing::apply_pointer_return_with", ir, |ir| {
-            typing::apply_pointer_return_with(ir, &|stmt| prototypes::called(program.image(), stmt))
-        });
+        crate::observer::checked(
+            "types::pointer_return::apply_pointer_return_with",
+            ir,
+            |ir| {
+                crate::types::pointer_return::apply_pointer_return_with(ir, &|stmt| {
+                    prototypes::called(program.image(), stmt)
+                })
+            },
+        );
     }
     // It returns the pointer it wrote the result through.
     if let Some(result) = ir.params.iter().find(|param| Some(param.index) == result) {
@@ -482,7 +489,7 @@ fn settle_frame(
     let image = program.image();
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     checked_in_time(deadline, "analysis::fold_constant_data", ir, |ir| {
-        super::constant_data::fold_constant_data(ir, image)
+        crate::lift::constant_data::fold_constant_data(ir, image)
     })?;
     // A multiplier may be constant data, and a quotient right only in the bits the type of
     // the result keeps.
@@ -493,9 +500,11 @@ fn settle_frame(
     let references = refs::collect(&*ir, program);
     passed(deadline)?;
     passes::frame_slots::settle(ir);
-    passes::checked("lift::drop_global_pointer_saves", ir, |ir| {
-        crate::lift::drop_global_pointer_saves(ir, image)
-    });
+    crate::observer::checked(
+        "passes::global_pointer::drop_global_pointer_saves",
+        ir,
+        |ir| passes::global_pointer::drop_global_pointer_saves(ir, image),
+    );
     checked_in_time(deadline, "analysis::drop_stack_protector", ir, |ir| {
         drop_stack_protector(ir, image)
     })?;
@@ -530,7 +539,7 @@ fn settle_frame(
             vlk_ir::ir::Expr::Reg { .. } | vlk_ir::ir::Expr::Const(..)
         ) && matches!(width, 1 | 2 | 4 | 8)
             && passes::memory::private_address(addr, *width, sp)
-            && passes::frame_slots::frame_slot(addr, 0, sp)
+            && vlk_ir::ir::frame::frame_slot(addr, 0, sp)
                 .is_some_and(|slot| slot >= ir.frame_bottom)
     });
     if passes::memory::fixed_private_frame(&*ir, sp)
@@ -577,10 +586,10 @@ fn apply_prototype_types(
     checked_in_time(deadline, "analysis::typing::apply_prototypes", ir, |ir| {
         typing::apply_prototypes(ir, image)
     })?;
-    passes::checked("analysis::pairs32::type_temporaries", ir, |ir| {
+    crate::observer::checked("analysis::pairs32::type_temporaries", ir, |ir| {
         super::pairs32::type_temporaries(ir)
     });
-    passes::checked("prototypes::apply_records", ir, |ir| {
+    crate::observer::checked("prototypes::apply_records", ir, |ir| {
         prototypes::apply_records(ir, image)
     });
     checked_in_time(deadline, "analysis::variadic::mark_variadic", ir, |ir| {
@@ -604,13 +613,13 @@ fn cleanup_before_split(
 ) -> Result<passes::deobfuscation::Simplification, Error> {
     passed(deadline)?;
     let changes = passes::optimize(ir);
-    passes::checked("analysis::lower_soft_float_calls", ir, |ir| {
-        crate::lift::soft_float::lower_calls(ir, program);
+    crate::observer::checked("analysis::lower_soft_float_calls", ir, |ir| {
+        crate::analysis::soft_float::lower_calls(ir, program);
     });
-    passes::checked("analysis::constant_spills::forward", ir, |ir| {
+    crate::observer::checked("analysis::constant_spills::forward", ir, |ir| {
         constant_spills::forward(ir, program)
     });
-    passes::checked("analysis::table_offsets::join", ir, |ir| {
+    crate::observer::checked("analysis::table_offsets::join", ir, |ir| {
         super::table_offsets::join(ir, program.image())
     });
     checked_in_time(deadline, "analysis::drop_folded_away", ir, |ir| {
@@ -667,8 +676,8 @@ fn cleanup_after_types(ir: &mut FunctionIr, deadline: Option<Instant>) -> Result
 }
 
 /// What the passes that ask for it rely on of the functions `ir` calls.
-fn callees(ir: &FunctionIr, program: &Program) -> passes::Callees {
-    let mut callees = passes::Callees::default();
+fn callees(ir: &FunctionIr, program: &Program) -> crate::observer::Callees {
+    let mut callees = crate::observer::Callees::default();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
         if let StmtKind::Call(Call {
             target: Some(target),

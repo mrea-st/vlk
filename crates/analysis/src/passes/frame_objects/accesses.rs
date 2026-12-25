@@ -1,8 +1,8 @@
 use rustc_hash::FxHashMap;
+use vlk_ir::ir::frame::{Displacements, frame_slot};
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, StmtKind};
 
 use super::indexed;
-use crate::passes::frame_slots::{Displacements, frame_slot};
 
 /// The operands of `stmt` that may hold frame addresses the C names: none
 /// of `va_start` and `va_arg`, whose list and save area `va_list` names, and

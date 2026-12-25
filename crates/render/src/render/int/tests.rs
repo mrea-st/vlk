@@ -277,7 +277,7 @@ fn a_variable_fits_in_the_bits_its_values_range_over() {
         )],
     );
     assert_eq!(
-        vlk_analysis::analysis::value_width::value_bits(&ir).get(&VARIABLE_BASE),
+        vlk_analysis::types::value_width::value_bits(&ir).get(&VARIABLE_BASE),
         Some(&8)
     );
 }

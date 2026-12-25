@@ -2,7 +2,7 @@ mod pointed;
 
 use vlk_arch::arch::stack_pointer;
 use vlk_ir::ir::cfg::Place;
-use vlk_ir::ir::frame::{Frame, State};
+use vlk_ir::ir::frame::{Frame, State, frame_address, frame_slot};
 use vlk_ir::ir::memory::NARROW_FRAME;
 use vlk_ir::ir::visit::{children_mut, statement_reads_register, statement_writes_register};
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
@@ -13,7 +13,7 @@ use crate::passes::{copies, dce, frame, simplify};
 /// or slot held its address, where the stack pointer stays a known distance from its value
 /// on entry.
 pub fn name_addresses(ir: &mut FunctionIr) {
-    crate::passes::checked("passes::frame_slots::name_addresses", ir, |ir| {
+    crate::observer::checked("passes::frame_slots::name_addresses", ir, |ir| {
         let frame = Frame::of(ir);
         if followed(ir, &frame) {
             rename(ir, &frame, false);
@@ -24,7 +24,7 @@ pub fn name_addresses(ir: &mut FunctionIr) {
 /// Names each place in the frame from the stack pointer's value on entry and drops what
 /// moves the stack pointer, so that a slot has one address everywhere.
 pub fn settle(ir: &mut FunctionIr) {
-    crate::passes::checked("passes::frame_slots::settle", ir, settle_unchecked)
+    crate::observer::checked("passes::frame_slots::settle", ir, settle_unchecked)
 }
 
 fn settle_unchecked(ir: &mut FunctionIr) {
@@ -203,102 +203,6 @@ fn address_only(expr: &Expr) -> bool {
                 && address_only(lhs)
         }
         _ => false,
-    }
-}
-
-pub fn frame_address(sp: u16, offset: i64) -> Expr {
-    if offset == 0 {
-        Expr::reg(sp, 64)
-    } else {
-        Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset as u64))
-    }
-}
-
-/// How far the stack pointer is from its value on entry before each statement of a block
-/// and after its last; `None` where no path leads or where that is not known.
-pub type Displacements = Vec<Vec<Option<i64>>>;
-
-pub fn displacements(ir: &FunctionIr) -> Displacements {
-    let sp = stack_pointer(ir.isa);
-    let moves = |stmt: &Stmt| match &stmt.kind {
-        StmtKind::Unsupported { .. } => true,
-        StmtKind::Call(Call { pushed_args, .. }) if *pushed_args != 0 => true,
-        _ => statement_writes_register(stmt, sp),
-    };
-    if !ir.blocks.iter().flat_map(|block| &block.stmts).any(moves) {
-        return ir
-            .blocks
-            .iter()
-            .map(|block| vec![Some(0); block.stmts.len() + 1])
-            .collect();
-    }
-    let frame = Frame::of(ir);
-    ir.blocks
-        .iter()
-        .enumerate()
-        .map(|(block, body)| {
-            let Some(mut state) = frame.entry(block).cloned() else {
-                return vec![None; body.stmts.len() + 1];
-            };
-            let mut found = vec![state.displacement()];
-            for (position, stmt) in body.stmts.iter().enumerate() {
-                state.step(Place { block, position }, stmt);
-                found.push(state.displacement());
-            }
-            found
-        })
-        .collect()
-}
-
-/// Whether two places of the frame, each an offset and a width in bytes, share no byte.
-pub(crate) fn apart((one, bytes): (i64, u8), (other, other_bytes): (i64, u8)) -> bool {
-    use vlk_ir::ir::frame::Address;
-    Address::stack(one).apart(bytes, Address::stack(other), other_bytes)
-}
-
-/// The entry-frame offset of an address that is exactly `sp + k`, given the
-/// frame displacement at that point.
-pub fn frame_slot(expr: &Expr, frame: i64, sp: u16) -> Option<i64> {
-    match expr {
-        Expr::Bin {
-            op: BinOp::Or,
-            lhs,
-            rhs,
-            ..
-        } if sp == vlk_arch::arch::aarch64::SP => {
-            let (base, mask) = match (lhs.as_ref(), rhs.as_ref()) {
-                (base, Expr::Const(mask, _)) | (Expr::Const(mask, _), base) if *mask < 16 => {
-                    (base, *mask)
-                }
-                _ => return None,
-            };
-            // AAPCS64 aligns the entry stack pointer to sixteen bytes.
-            frame_slot(base, frame, sp).map(|offset| offset | mask as i64)
-        }
-        Expr::Reg { index, width: 64 } if *index == sp => Some(frame),
-        Expr::Bin {
-            op: BinOp::Add,
-            lhs,
-            rhs,
-            ..
-        } => match (lhs.as_ref(), rhs.as_ref()) {
-            (base, Expr::Const(delta, _)) | (Expr::Const(delta, _), base) => {
-                frame_slot(base, frame, sp).and_then(|offset| offset.checked_add(*delta as i64))
-            }
-            _ => None,
-        },
-        Expr::Bin {
-            op: BinOp::Sub,
-            lhs,
-            rhs,
-            ..
-        } => match rhs.as_ref() {
-            Expr::Const(delta, _) => {
-                frame_slot(lhs, frame, sp).and_then(|offset| offset.checked_sub(*delta as i64))
-            }
-            _ => None,
-        },
-        _ => None,
     }
 }
 

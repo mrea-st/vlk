@@ -766,7 +766,7 @@ fn analyzed(
     deadline: Option<Instant>,
 ) -> Result<Result<Analysis, LiftError>> {
     passed(deadline)?;
-    let analyzed = settled(crate::passes::pipeline(function.addr, || {
+    let analyzed = settled(crate::observer::pipeline(function.addr, || {
         analysis::analyze(program, function, deadline)
     }))?;
     passed(deadline)?;

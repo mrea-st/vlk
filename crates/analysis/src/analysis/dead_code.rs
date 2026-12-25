@@ -60,7 +60,7 @@ pub(super) fn drop_folded_away(ir: &mut FunctionIr, image: &Image, before: &Cfg)
 /// write or what the function's own frame holds that is not volatile; other loads may
 /// touch a device.
 pub(super) fn drop_dead_constant_reads(ir: &mut FunctionIr, image: &Image) {
-    let volatile = crate::passes::frame::MayBeVolatile::of(ir);
+    let volatile = vlk_ir::ir::frame::MayBeVolatile::of(ir);
     let fixed = |address: u64| {
         image
             .section_at(address)

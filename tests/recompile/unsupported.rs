@@ -26,7 +26,7 @@ fn printed_fixture_simd_and_flag_joins_preserve_results() {
         code.push(0xc3);
         let size = code.len() as u64;
         let program = vlk::program::Program::new(code_image(&code));
-        let blocks = vlk::lift::lift(&program, 0, size, &Default::default()).unwrap();
+        let blocks = vlk::analysis::lifts::lift(&program, 0, size, &Default::default()).unwrap();
         assert!(
             blocks
                 .iter()
@@ -95,7 +95,7 @@ fn printed_reverse_string_copies_preserve_memory() {
             })
             .collect();
         let mut ir = synthetic_ir(name, params, CType::U64, vec![]);
-        ir.blocks = vlk::lift::lift(&program, 0, size, &Default::default()).unwrap();
+        ir.blocks = vlk::analysis::lifts::lift(&program, 0, size, &Default::default()).unwrap();
         for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
             if let StmtKind::Ret { value, .. } = &mut stmt.kind {
                 *value = Expr::number(0);
@@ -156,7 +156,8 @@ fn printed_flag_joins_do_not_reuse_flags_across_calls() {
     ];
     let program = vlk::program::Program::new(code_image(&code));
     let mut ir = synthetic_ir("flags_after_call", Vec::new(), CType::U64, Vec::new());
-    ir.blocks = vlk::lift::lift(&program, 0, code.len() as u64, &Default::default()).unwrap();
+    ir.blocks =
+        vlk::analysis::lifts::lift(&program, 0, code.len() as u64, &Default::default()).unwrap();
     let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
     assert!(
         code.contains("/* unsupported: setcc without compare"),
@@ -182,7 +183,7 @@ fn printed_arm64_table_shift_and_aes_preserve_results() {
             .flat_map(u32::to_le_bytes)
             .collect::<Vec<_>>();
         let program = vlk::program::Program::new(instruction_image(&code, "aarch64"));
-        let blocks = vlk::lift::lift(&program, 0, 8, &Default::default()).unwrap();
+        let blocks = vlk::analysis::lifts::lift(&program, 0, 8, &Default::default()).unwrap();
         assert!(
             blocks
                 .iter()
@@ -356,7 +357,7 @@ fn printed_arm64_exclusive_and_system_operations_preserve_memory() {
             vec![],
         );
         ir.isa = vlk::target::Isa::AArch64;
-        ir.blocks = vlk::lift::lift(&program, 0, size, &Default::default()).unwrap();
+        ir.blocks = vlk::analysis::lifts::lift(&program, 0, size, &Default::default()).unwrap();
         for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
             if let StmtKind::Ret { value, .. } = &mut stmt.kind {
                 *value = Expr::reg(result, 64);
@@ -436,7 +437,7 @@ fn printed_arm64_structure_accesses_preserve_lanes_and_writeback() {
             .flat_map(u32::to_le_bytes)
             .collect();
         let program = vlk::program::Program::new(instruction_image(&bytes, "aarch64"));
-        let blocks = vlk::lift::lift(&program, 0, 8, &Default::default()).unwrap();
+        let blocks = vlk::analysis::lifts::lift(&program, 0, 8, &Default::default()).unwrap();
         for output in 0..5 {
             let name = format!("structure_{case}_{output}");
             let params = [0, 10, 11, base, base + 1, base + 2, base + 3]

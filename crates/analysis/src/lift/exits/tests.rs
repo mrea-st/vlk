@@ -1,6 +1,6 @@
 use rustc_hash::FxHashSet;
 
-use crate::lift::lift;
+use crate::analysis::lifts::lift;
 use vlk_base::target::Isa;
 use vlk_eval::eval;
 use vlk_ir::ir::{Block, Call, FunctionIr, StmtKind};

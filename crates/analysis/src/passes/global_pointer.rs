@@ -10,7 +10,7 @@ pub(crate) fn drop_global_pointer_saves(
     ir: &mut vlk_ir::ir::FunctionIr,
     image: &vlk_loader::loader::Image,
 ) {
-    use crate::passes::frame_slots::frame_slot;
+    use vlk_ir::ir::frame::frame_slot;
     let Some(global_pointer) = image.global_pointer else {
         return;
     };

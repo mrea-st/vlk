@@ -180,8 +180,13 @@ fn copies_and_fills_compile_and_preserve_memory_and_final_registers() {
             0,
             code.clone(),
         ));
-        ir.blocks =
-            vlk_analysis::lift::lift(&program, 0, code.len() as u64, &Default::default()).unwrap();
+        ir.blocks = vlk_analysis::analysis::lifts::lift(
+            &program,
+            0,
+            code.len() as u64,
+            &Default::default(),
+        )
+        .unwrap();
         for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
             if matches!(&mut stmt.kind, StmtKind::Ret { .. }) {
                 *stmt = result.clone();

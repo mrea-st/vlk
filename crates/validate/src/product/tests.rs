@@ -4623,7 +4623,7 @@ fn literals_fold_from_fixed_code_bytes_only() {
     };
     let with = |address, value| {
         let mut ir = vlk_ir::ir::FunctionIr::single_block(Isa::Arm32, read(address));
-        vlk_analysis::analysis::fold_constant_data(&mut ir, &image);
+        vlk_analysis::lift::constant_data::fold_constant_data(&mut ir, &image);
         let folded = ir.blocks[0].stmts != read(address);
         let before = vec![block(0, read(address))];
         let after = vec![block(0, vec![ret(Expr::number(value))])];

@@ -7,9 +7,8 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::analysis::counters::natural_loops;
-use crate::passes::frame_slots::apart;
 use vlk_ir::ir::cfg::{self, Cfg, UnusedStarts};
+use vlk_ir::ir::frame::apart;
 use vlk_ir::ir::va_list::Arg;
 use vlk_ir::ir::{BinOp, Block, Expr, FunctionIr, MachineInstruction, RegRef, Stmt, StmtKind};
 
@@ -424,7 +423,7 @@ fn float_top(list: &List) -> u16 {
 /// The region from `entry` to the nearest place where one can end.
 fn find(ir: &FunctionIr, classes: &[List], entry: &Entry) -> Option<Region> {
     let liveness = cfg::Liveness::of(ir);
-    let loops = natural_loops(&Cfg::of(ir));
+    let loops = Cfg::of(ir).natural_loops();
     // A region from before a loop into it would take the arguments of the first turn alone.
     let splits_loop = |(block, position): (usize, usize)| {
         loops.iter().any(|(header, body)| {

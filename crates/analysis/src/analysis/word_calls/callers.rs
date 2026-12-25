@@ -254,7 +254,7 @@ pub(super) fn evidence(program: &Program, target: u64, depth: u8) -> Evidence {
             continue;
         }
         for source in sources {
-            let abi = crate::lift::soft_float::float_abi_at(program.image(), *source);
+            let abi = crate::conventions::runtime::float_abi_at(program.image(), *source);
             let ret = match super::declared_types(program, *source) {
                 Some((_, ret)) => Some(ret),
                 None if depth > 0 && *source != target => {
@@ -263,7 +263,9 @@ pub(super) fn evidence(program: &Program, target: u64, depth: u8) -> Evidence {
                 }
                 None => None,
             };
-            if !ret.is_some_and(|ret| super::wide(&super::passed_as(&ret, abi))) {
+            if !ret.is_some_and(|ret| {
+                crate::conventions::words::wide(&crate::conventions::words::passed_as(&ret, abi))
+            }) {
                 pairs &= !(1 << word);
                 break;
             }
@@ -315,7 +317,7 @@ pub(super) fn reads_high_result(program: &Program, caller: u64, target: u64) -> 
 /// Whether a caller of `target` uses its result for anything but its own, and so tells how
 /// many words it reads.
 pub(super) fn tell(program: &Program, target: u64) -> bool {
-    crate::analysis::results::callers(program, target)
+    crate::lift::transfers::callers(program, target)
         .iter()
         .any(|caller| {
             let calls = calls(program, *caller);
@@ -339,7 +341,7 @@ fn float_registers(program: &Program, address: u64, result: bool, depth: u8) -> 
     let Some(declaration) = declaration else {
         return (0, 0);
     };
-    let abi = crate::lift::soft_float::float_abi_at(image, address);
+    let abi = crate::conventions::runtime::float_abi_at(image, address);
     let mut found = (0u8, 0u8);
     let mut add = |first: u8, double: bool| {
         if first < 8 {
@@ -356,14 +358,15 @@ fn float_registers(program: &Program, address: u64, result: bool, depth: u8) -> 
             for member in 0..count {
                 add(if double { member * 2 } else { member }, double);
             }
-        } else if let Some(precision) = declaration
-            .ret
-            .as_ref()
-            .and_then(|ret| super::float_register(image.isa, &super::passed_as(ret, abi)))
-        {
+        } else if let Some(precision) = declaration.ret.as_ref().and_then(|ret| {
+            crate::conventions::words::float_register(
+                image.isa,
+                &crate::conventions::words::passed_as(ret, abi),
+            )
+        }) {
             add(0, precision == vlk_types::types::Precision::Double);
         }
-    } else if let Some(locations) = super::locations(
+    } else if let Some(locations) = crate::conventions::words::locations(
         image.isa,
         crate::lift::convention_of(program, address),
         abi,
@@ -371,7 +374,7 @@ fn float_registers(program: &Program, address: u64, result: bool, depth: u8) -> 
         None,
     ) {
         for (location, pair) in locations {
-            if let super::Location::Float(first) = location {
+            if let crate::conventions::words::Location::Float(first) = location {
                 add(first, pair);
             }
         }
@@ -384,7 +387,7 @@ fn float_registers(program: &Program, address: u64, result: bool, depth: u8) -> 
 /// in registers, in the frame or at fixed addresses.
 fn entry_state(program: &Program, function: &vlk_loader::loader::Function) -> State {
     let image = program.image();
-    let high_first = super::high_first(image);
+    let high_first = crate::conventions::words::high_first(image);
     let mut entry = State {
         high_first,
         ..State::default()
@@ -394,12 +397,12 @@ fn entry_state(program: &Program, function: &vlk_loader::loader::Function) -> St
         .insert(vlk_arch::arch::stack_pointer(image.isa), Value::Frame(0));
     if let Some(types) = vlk_loader::loader::dwarf::function_types(image, function.addr) {
         for (address, ty, size) in &vlk_loader::loader::dwarf::unit_types(image, &types).globals {
-            if *size == 8 && super::wide(ty) {
+            if *size == 8 && crate::conventions::words::wide(ty) {
                 entry.objects.insert(Address::Absolute(*address), 0);
             }
         }
         for local in &types.locals {
-            if local.size == 8 && super::wide(&local.ty) {
+            if local.size == 8 && crate::conventions::words::wide(&local.ty) {
                 entry.objects.insert(Address::Frame(local.slot), 0);
             }
         }
@@ -411,7 +414,7 @@ fn entry_state(program: &Program, function: &vlk_loader::loader::Function) -> St
             program,
             Some(function.addr),
             convention,
-            crate::lift::soft_float::float_abi_at(image, function.addr),
+            crate::conventions::runtime::float_abi_at(image, function.addr),
             &params,
         )
     {
@@ -420,7 +423,7 @@ fn entry_state(program: &Program, function: &vlk_loader::loader::Function) -> St
                 continue;
             }
             match location {
-                super::Location::Register(register) => {
+                crate::conventions::words::Location::Register(register) => {
                     entry
                         .registers
                         .insert(register, Value::Word(Object::Input(register), high_first));
@@ -429,12 +432,12 @@ fn entry_state(program: &Program, function: &vlk_loader::loader::Function) -> St
                         Value::Word(Object::Input(register), !high_first),
                     );
                 }
-                super::Location::Stack(offset) => {
+                crate::conventions::words::Location::Stack(offset) => {
                     entry.objects.insert(Address::Frame(offset), 0);
                 }
-                super::Location::Split(..)
-                | super::Location::Float(_)
-                | super::Location::Whole(_) => {}
+                crate::conventions::words::Location::Split(..)
+                | crate::conventions::words::Location::Float(_)
+                | crate::conventions::words::Location::Whole(_) => {}
             }
         }
     }
@@ -455,11 +458,14 @@ fn argument_pairs(
     let mut sources = Vec::new();
     for word in 0..16u16 {
         let read = |word: u16| {
-            let registers = super::register_words(convention);
+            let registers = crate::conventions::words::register_words(convention);
             if word < registers {
-                return state.register(super::argument_register(convention, word));
+                return state.register(crate::conventions::words::argument_register(
+                    convention, word,
+                ));
             }
-            let offset = super::stack_first(image.isa) + i64::from(word - registers) * 4;
+            let offset =
+                crate::conventions::words::stack_first(image.isa) + i64::from(word - registers) * 4;
             let Some(offset) = kind.stack_offset(image.isa, convention, offset) else {
                 return Value::Unknown;
             };
@@ -472,7 +478,9 @@ fn argument_pairs(
             };
             state.load(Value::Frame(offset), 4)
         };
-        if super::pair_starts(image.isa, convention, image.float_abi) >> word & 1 == 1
+        if crate::conventions::words::pair_starts(image.isa, convention, image.float_abi) >> word
+            & 1
+            == 1
             && let Some(object) = if high_first {
                 pair(read(word + 1), read(word))
             } else {
@@ -575,7 +583,7 @@ fn declared_argument_words(
     let Some((params, _)) = super::declared_types(program, target) else {
         return Vec::new();
     };
-    let abi = crate::lift::soft_float::float_abi_at(image, target);
+    let abi = crate::conventions::runtime::float_abi_at(image, target);
     let Some(locations) = super::call_locations(program, Some(target), convention, abi, &params)
     else {
         return Vec::new();
@@ -587,23 +595,24 @@ fn declared_argument_words(
     let mut words = Vec::new();
     for (location, pair) in locations {
         match location {
-            super::Location::Register(register) => {
+            crate::conventions::words::Location::Register(register) => {
                 words.push(Word::Register(register));
                 if pair {
                     words.push(Word::Register(convention.register_after(register)));
                 }
             }
-            super::Location::Split(register, offset) => {
+            crate::conventions::words::Location::Split(register, offset) => {
                 words.push(Word::Register(register));
                 words.extend(stack(offset));
             }
-            super::Location::Stack(offset) => {
+            crate::conventions::words::Location::Stack(offset) => {
                 words.extend(stack(offset));
                 if pair {
                     words.extend(offset.checked_add(4).and_then(stack));
                 }
             }
-            super::Location::Float(_) | super::Location::Whole(_) => {}
+            crate::conventions::words::Location::Float(_)
+            | crate::conventions::words::Location::Whole(_) => {}
         }
     }
     words
@@ -620,7 +629,7 @@ fn collect(program: &Program, target: u64) -> Option<Arc<CallEvidence>> {
 
 fn merged_calls(program: &Program, target: u64) -> Option<Arc<CallEvidence>> {
     let image = program.image();
-    let callers = crate::analysis::results::callers(program, target);
+    let callers = crate::lift::transfers::callers(program, target);
     let mut found: Option<CallEvidence> = None;
     let mut complete = true;
     let mut observed = true;
@@ -656,7 +665,9 @@ fn merged_calls(program: &Program, target: u64) -> Option<Arc<CallEvidence>> {
                     .iter()
                     .any(|site| image.function_containing(*site).is_none())
             });
-        if (super::register_words(crate::lift::convention_of(program, target)) > 0 && !complete)
+        if (crate::conventions::words::register_words(crate::lift::convention_of(program, target))
+            > 0
+            && !complete)
             || unowned
             || !observed
         {
@@ -678,7 +689,7 @@ fn high_result(program: &Program, target: u64) -> bool {
         let known = answers.get(function);
         let callers = match known {
             Some(_) => Vec::new(),
-            None => crate::analysis::results::callers(program, function)
+            None => crate::lift::transfers::callers(program, function)
                 .iter()
                 .map(|caller| (*caller, calls(program, *caller)))
                 .collect(),
@@ -794,7 +805,7 @@ fn lifted_calls(program: &Program, address: u64) -> Calls {
     {
         out.complete = false;
     }
-    let high_first = super::high_first(image);
+    let high_first = crate::conventions::words::high_first(image);
     let entry = entry_state(program, function);
     let unknown = State {
         high_first,
@@ -806,9 +817,9 @@ fn lifted_calls(program: &Program, address: u64) -> Calls {
     let rules = Rules::new(image.isa, convention, None);
     let frame = Frame::following(&blocks, &cfg, rules, 0..convention.first_other_register());
     let vfp = image.isa == Isa::Arm32
-        && crate::lift::soft_float::float_abi_at(image, function.addr).in_registers(8);
+        && crate::conventions::runtime::float_abi_at(image, function.addr).in_registers(8);
     let successors = vfp.then_some(&cfg.successors);
-    let (low, high) = super::result_registers(image);
+    let (low, high) = crate::conventions::words::result_registers(image);
     let hands_on = |stmt: &Stmt| hands_both_on(stmt, low.max(high));
     for (index, block) in blocks.iter().enumerate() {
         // What the registers hold is known in full only as the function starts.
@@ -919,9 +930,9 @@ fn lifted_calls(program: &Program, address: u64) -> Calls {
                     let object = Object::Result(*target, state.serial);
                     state.registers.insert(0, Value::Word(object, high_first));
                     if super::declared_types(program, *target).is_none_or(|(_, ret)| {
-                        super::wide(&super::passed_as(
+                        crate::conventions::words::wide(&crate::conventions::words::passed_as(
                             &ret,
-                            crate::lift::soft_float::float_abi_at(image, *target),
+                            crate::conventions::runtime::float_abi_at(image, *target),
                         ))
                     }) {
                         state.registers.insert(
@@ -934,7 +945,7 @@ fn lifted_calls(program: &Program, address: u64) -> Calls {
                     kind: StmtKind::Ret { .. },
                     ..
                 } => {
-                    let (low, high) = super::result_registers(image);
+                    let (low, high) = crate::conventions::words::result_registers(image);
                     if let Value::Word(object @ Object::Result(target, _), high) =
                         state.register(low.max(high))
                         && high != high_first
@@ -945,9 +956,9 @@ fn lifted_calls(program: &Program, address: u64) -> Calls {
                             out.handed_on.insert(target);
                         }
                         if super::declared_types(program, function.addr).is_some_and(|(_, ret)| {
-                            super::wide(&super::passed_as(
+                            crate::conventions::words::wide(&crate::conventions::words::passed_as(
                                 &ret,
-                                crate::lift::soft_float::float_abi_at(image, function.addr),
+                                crate::conventions::runtime::float_abi_at(image, function.addr),
                             ))
                         }) {
                             out.high_results.insert(target);

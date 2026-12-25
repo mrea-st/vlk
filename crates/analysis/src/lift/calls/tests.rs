@@ -993,7 +993,7 @@ fn powerpc_passes_the_doubles_of_a_format_in_float_registers() {
     };
     assert_eq!(
         placed(&"%f".repeat(9)).and_then(|args| args.last().cloned()),
-        Some(crate::lift::pairs32::join(word(12), word(8)))
+        Some(crate::conventions::words::join(word(12), word(8)))
     );
 }
 

@@ -758,7 +758,7 @@ pub(crate) fn integer_results_of(
             // Only an import's slot names what the call reaches.
             let results = vlk_prototypes::prototypes::called(image, call).and_then(|prototype| {
                 let float_abi =
-                    crate::lift::soft_float::imported_float_abi(image, prototype.variadic);
+                    crate::conventions::runtime::imported_float_abi(image, prototype.variadic);
                 scalar_results(&prototype.ret, float_abi)
             });
             return (results, false);
@@ -789,7 +789,8 @@ pub(crate) fn integer_results_of(
     };
     match declared {
         Some((ty, variadic)) => {
-            let float_abi = crate::lift::soft_float::declared_float_abi(image, target, variadic);
+            let float_abi =
+                crate::conventions::runtime::declared_float_abi(image, target, variadic);
             (scalar_results(&ty, float_abi), false)
         }
         None => own_results(program, target, active),

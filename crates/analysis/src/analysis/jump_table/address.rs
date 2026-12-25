@@ -94,7 +94,7 @@ impl Jump<'_> {
             return None;
         }
         let address = self.wrap(self.fact(&read.address, false).singleton()?);
-        let fixed = crate::analysis::constant_data::fixed_load(
+        let fixed = crate::lift::constant_data::fixed_load(
             self.image,
             &Expr::address(address),
             read.width,

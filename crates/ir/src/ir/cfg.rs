@@ -368,6 +368,36 @@ impl Cfg {
             .get_or_init(|| loop_components(&self.successors, &self.predecessors))
     }
 
+    /// Each loop's header and the blocks of the loop.
+    pub fn natural_loops(&self) -> Vec<(usize, FxHashSet<usize>)> {
+        let dominators = self.dominators();
+        (0..self.successors.len())
+            .filter_map(|header| {
+                let latches: Vec<usize> = self.predecessors[header]
+                    .iter()
+                    .copied()
+                    .filter(|latch| dominators.dominates(header, *latch))
+                    .collect();
+                if latches.is_empty() {
+                    return None;
+                }
+                Some((header, self.loop_body(header, latches)))
+            })
+            .collect()
+    }
+
+    /// The blocks of the loop that `latches` close at `header`.
+    pub fn loop_body(&self, header: usize, latches: Vec<usize>) -> FxHashSet<usize> {
+        let mut body = FxHashSet::from_iter([header]);
+        let mut pending = latches;
+        while let Some(block) = pending.pop() {
+            if body.insert(block) {
+                pending.extend(self.predecessors[block].iter().copied());
+            }
+        }
+        body
+    }
+
     /// The blocks some path from one of `starts` enters, which holds a start
     /// only where a path leads back to it.
     pub fn after(&self, starts: impl IntoIterator<Item = usize>) -> Vec<bool> {

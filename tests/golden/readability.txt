@@ -332,7 +332,7 @@ compilers/memory.clang23.elf: 93 lines, 7 prelude lines, 6 variables, 20 casts, 
 compilers/memory.gcc12.elf: 47 lines, 7 prelude lines, 2 variables, 5 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 3 nesting
 compilers/memory.gcc15.elf: 47 lines, 7 prelude lines, 2 variables, 5 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 3 nesting
 compilers/memory.gcc16.elf: 47 lines, 7 prelude lines, 2 variables, 5 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 3 nesting
-compilers/rust_probe.rust1.100: 48432 lines, 2837 prelude lines, 9028 variables, 9807 casts, 3 registers, 0 unsigned, 20 traps, 742 gotos, 80 indirect calls, 9 unknowns, 1328 nesting
+compilers/rust_probe.rust1.100: 48430 lines, 2849 prelude lines, 9026 variables, 9800 casts, 3 registers, 0 unsigned, 20 traps, 742 gotos, 80 indirect calls, 9 unknowns, 1328 nesting
 compilers/rust_probe.rust1.66: 42979 lines, 2487 prelude lines, 7550 variables, 7438 casts, 3 registers, 0 unsigned, 23 traps, 618 gotos, 90 indirect calls, 14 unknowns, 1050 nesting
 compilers/rust_probe.rust1.75: 49912 lines, 3055 prelude lines, 8483 variables, 8510 casts, 3 registers, 0 unsigned, 18 traps, 808 gotos, 63 indirect calls, 22 unknowns, 1257 nesting
 compilers/rust_probe.rust1.83: 50494 lines, 3123 prelude lines, 9192 variables, 9727 casts, 3 registers, 0 unsigned, 44 traps, 849 gotos, 86 indirect calls, 29 unknowns, 1327 nesting

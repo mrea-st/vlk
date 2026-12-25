@@ -1409,7 +1409,7 @@ fn a_double_returned_in_two_registers_is_copied_to_two() {
         name(0x100, "__adddf3");
         name(0x200, "__muldi3");
         let registers = convention.arguments();
-        let (low, high) = crate::lift::pairs32::result_registers(&image);
+        let (low, high) = crate::conventions::words::result_registers(&image);
         let [first, second] = if big { [high, low] } else { [low, high] };
         let copy = |to: u16, from: u16| assign(to, Expr::reg(from, 32));
         let sp = Expr::reg(vlk_arch::arch::stack_pointer(isa), 32);

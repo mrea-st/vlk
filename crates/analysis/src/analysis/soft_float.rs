@@ -1,42 +1,10 @@
-use vlk_base::target::{FloatAbi, Isa};
+use vlk_base::target::FloatAbi;
 use vlk_ir::ir::{BinOp, Call, Expr, Operation, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_program::program::Program;
 use vlk_types::types::{CType, Precision};
 
-/// The float ABI a call to the function at `address` uses: the ARM run-time
-/// helpers take and return floats in core registers whatever the image's
-/// own convention does.
-pub(crate) fn float_abi_at(image: &Image, address: u64) -> FloatAbi {
-    let helper = image.isa == Isa::Arm32
-        && super::pairs32::callee_name(image, address)
-            .is_some_and(|(name, _)| vlk_prototypes::prototypes::runtime(name).is_some());
-    if helper {
-        FloatAbi::Soft
-    } else {
-        image.float_abi
-    }
-}
-
-/// The float ABI of the function at `address`, declared variadic or not:
-/// on ARM a variadic function takes and returns floats in core registers
-/// too.
-pub(crate) fn declared_float_abi(image: &Image, address: u64, variadic: bool) -> FloatAbi {
-    if image.isa == Isa::Arm32 && variadic {
-        FloatAbi::Soft
-    } else {
-        float_abi_at(image, address)
-    }
-}
-
-/// The float ABI of an import called through its slot.
-pub(crate) fn imported_float_abi(image: &Image, variadic: bool) -> FloatAbi {
-    if image.isa == Isa::Arm32 && variadic {
-        FloatAbi::Soft
-    } else {
-        image.float_abi
-    }
-}
+use crate::conventions::runtime::float_abi_at;
 
 /// The precision of each float the function at `address` takes, and of
 /// the float it returns, where its declaration or its code types them and
@@ -45,18 +13,19 @@ pub(crate) fn imported_float_abi(image: &Image, variadic: bool) -> FloatAbi {
 /// result.
 pub(crate) fn bits(program: &Program, address: u64) -> Option<vlk_ir::ir::FloatBits> {
     let image = program.image();
-    let (params, ret) = super::pairs32::declared_scalars(program, address).or_else(|| {
-        super::pairs32::inference::declaration(program, address, 2)
-            .map(|declaration| (declaration.params, declaration.ret.unwrap_or(CType::Void)))
-    })?;
+    let (params, ret) =
+        crate::analysis::word_calls::declared_scalars(program, address).or_else(|| {
+            crate::analysis::word_calls::inference::declaration(program, address, 2)
+                .map(|declaration| (declaration.params, declaration.ret.unwrap_or(CType::Void)))
+        })?;
     let abi = float_abi_at(image, address);
     let arguments: Vec<_> = params
         .iter()
-        .map(|ty| super::pairs32::argument_bits(image.isa, abi, ty))
+        .map(|ty| crate::conventions::words::argument_bits(image.isa, abi, ty))
         .collect();
     let result = ret
         .precision()
-        .filter(|_| super::pairs32::passed_as(&ret, abi) != ret);
+        .filter(|_| crate::conventions::words::passed_as(&ret, abi) != ret);
     (result.is_some() || arguments.iter().any(Option::is_some))
         .then_some(vlk_ir::ir::FloatBits { arguments, result })
 }
@@ -70,7 +39,7 @@ pub(crate) fn lower_calls(ir: &mut vlk_ir::ir::FunctionIr, program: &Program) {
         return;
     }
     for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
-        let target = super::called(image, stmt);
+        let target = crate::lift::called(image, stmt);
         if target.is_some_and(|target| bits(program, target).is_some()) {
             lower(image, target, stmt);
         }
@@ -93,7 +62,8 @@ pub(crate) fn lower(image: &Image, target: Option<u64>, stmt: &mut Stmt) {
     else {
         return;
     };
-    let Some((name, _)) = target.and_then(|target| super::pairs32::callee_name(image, target))
+    let Some((name, _)) =
+        target.and_then(|target| crate::conventions::runtime::callee_name(image, target))
     else {
         return;
     };
@@ -105,7 +75,7 @@ pub(crate) fn lower(image: &Image, target: Option<u64>, stmt: &mut Stmt) {
     let float = target
         .and_then(|target| {
             let ret = &vlk_prototypes::prototypes::runtime(name)?.ret;
-            super::pairs32::passed_as(ret, float_abi_at(image, target)).precision()
+            crate::conventions::words::passed_as(ret, float_abi_at(image, target)).precision()
         })
         .and_then(|precision| Some((precision, convention.float_result()?)));
     let register = float.map_or(0, |(_, register)| register);
@@ -113,7 +83,9 @@ pub(crate) fn lower(image: &Image, target: Option<u64>, stmt: &mut Stmt) {
         return;
     };
     let value = match float {
-        Some((Precision::Single, _)) => super::pairs32::held_single(*convention, value),
+        Some((Precision::Single, _)) => {
+            crate::analysis::word_calls::held_single(*convention, value)
+        }
         _ => value,
     };
     *stmt = Stmt {

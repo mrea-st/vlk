@@ -9,7 +9,8 @@ use vlk_program::program::{Program, Returned, Summary};
 use vlk_types::types::{CType, Param};
 
 use crate::analysis::signature::Signature;
-use crate::lift::pairs32;
+use crate::analysis::word_calls;
+use crate::conventions::declared::of_type;
 
 /// What a function returns by its own code, and what it takes from its callees.
 #[derive(Debug, PartialEq, Eq)]
@@ -45,15 +46,6 @@ impl Left {
     }
 }
 
-pub(crate) fn of_type(ty: &CType) -> Returned {
-    match ty {
-        CType::Void => Returned::Nothing,
-        CType::Int { bytes, .. } => Returned::Integer(*bytes),
-        ty if ty.is_pointer() => Returned::Pointer,
-        _ => Returned::Unknown,
-    }
-}
-
 /// The type something outside the body gives the function's result.
 fn stated(program: &Program, addr: u64) -> Option<CType> {
     let image = program.image();
@@ -68,7 +60,7 @@ fn stated(program: &Program, addr: u64) -> Option<CType> {
     }
     vlk_loader::loader::dwarf::function_types(image, addr)
         .and_then(|types| types.ret.clone())
-        .or_else(|| pairs32::types(program, addr).map(|(_, ret)| ret))
+        .or_else(|| word_calls::types(program, addr).map(|(_, ret)| ret))
 }
 
 /// What reaches the return register at a return.
@@ -186,7 +178,7 @@ fn returns_pointer(
     ir.big_endian = image.byte_order() == Some(object::Endianness::Big);
     ir.params = params.to_vec();
     crate::passes::memory::promote_frame_slots(&mut ir);
-    crate::analysis::typing::apply_pointer_return_with(&mut ir, &|stmt| {
+    crate::types::pointer_return::apply_pointer_return_with(&mut ir, &|stmt| {
         vlk_prototypes::prototypes::called(image, stmt)
     });
     ir.ret_type.is_pointer()

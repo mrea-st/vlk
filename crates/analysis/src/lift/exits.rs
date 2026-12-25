@@ -5,7 +5,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
 
-use crate::lift::{Summaries, tail_call};
+use crate::lift::{Summaries, WholeProgram, tail_call};
 use vlk_ir::ir::cfg::Cfg;
 use vlk_ir::ir::frame::{Frame, Rules};
 use vlk_ir::ir::{Block, Stmt, StmtKind};
@@ -36,7 +36,7 @@ pub(super) fn resolve_exits(
     let exact = own.is_some_and(|function| function.size.is_some() && !function.size_estimated);
     let extent = own.and_then(|function| function.size).unwrap_or(0);
     let starts: FxHashSet<u64> = blocks.iter().map(|block| block.start).collect();
-    let known = crate::analysis::constant_branch_targets(blocks, program);
+    let known = program.constant_branch_targets(blocks);
     let leaves = |block: &Block| {
         let mut targets = block.stmts.last().into_iter().flat_map(Stmt::targets);
         targets.any(|target| !starts.contains(target))

@@ -46,13 +46,13 @@ pub struct Variant {
     /// The objects the frame holds.
     pub frame: super::frame_objects::Layout,
     /// The rewrites that made `ir` from the function, for the checker.
-    pub steps: Vec<super::Step>,
+    pub steps: Vec<crate::observer::Step>,
 }
 
 #[must_use]
 pub fn prepare(ir: &FunctionIr, inputs: &Inputs<'_>) -> Prepared {
-    let saves = crate::analysis::variadic::save_areas(ir);
-    let (folded, folding) = super::steps(|| {
+    let saves = crate::passes::register_saves::save_areas(ir);
+    let (folded, folding) = crate::observer::steps(|| {
         let mut folded = ir.clone();
         super::dce::drop_self_copies(&mut folded);
         super::call_targets::inline_target_loads(&mut folded, inputs.keeps_target);
@@ -77,7 +77,7 @@ pub fn prepare(ir: &FunctionIr, inputs: &Inputs<'_>) -> Prepared {
         super::read_once::frame_load_candidate,
     ];
     let candidate = attempts.into_iter().find_map(|attempt| {
-        let (candidate, made) = super::steps(|| attempt(&folded));
+        let (candidate, made) = crate::observer::steps(|| attempt(&folded));
         candidate.map(|candidate| {
             let mut steps = folding.clone();
             steps.extend(made);
@@ -94,16 +94,16 @@ fn variant(
     ir: FunctionIr,
     inputs: &Inputs<'_>,
     saves: &[(i64, i64)],
-    mut steps: Vec<super::Step>,
+    mut steps: Vec<crate::observer::Step>,
 ) -> Variant {
-    let (variant, made) = super::steps(|| prepared(ir, inputs, saves));
+    let (variant, made) = crate::observer::steps(|| prepared(ir, inputs, saves));
     steps.extend(made);
     Variant { steps, ..variant }
 }
 
 fn prepared(mut ir: FunctionIr, inputs: &Inputs<'_>, saves: &[(i64, i64)]) -> Variant {
     // A saved parameter returned reads as the parameter now.
-    crate::analysis::typing::apply_pointer_return(&mut ir);
+    crate::types::pointer_return::apply_pointer_return(&mut ir);
     super::signature::keep_whole_values(&mut ir);
     super::signature::standard_main(&mut ir, inputs.name, inputs.format == Some(Format::MachO));
     let prototypes = (inputs.prototypes)(&ir);
@@ -124,15 +124,15 @@ fn prepared(mut ir: FunctionIr, inputs: &Inputs<'_>, saves: &[(i64, i64)]) -> Va
         super::read_once::fold_values_read_once_except(&mut ir, &declared);
     }
     let ret = plan.as_ref().map_or(&ir.ret_type, |plan| &plan.ret);
-    let mut types: BTreeMap<u16, CType> = crate::analysis::variables::variable_types(
+    let mut types: BTreeMap<u16, CType> = crate::types::variables::variable_types(
         &ir,
-        &crate::analysis::widths::registers_read_narrow(&ir),
+        &crate::types::widths::registers_read_narrow(&ir),
         ret.held(ir.isa, ir.float_abi).precision(),
-        crate::analysis::variables::MixedAccess::Untyped,
+        crate::types::variables::MixedAccess::Untyped,
     );
     types.extend(inputs.variable_types.iter().cloned());
-    crate::analysis::variables::pointer_fields(&mut ir, &types);
-    let frames = super::frame_slots::displacements(&ir);
+    crate::types::variables::pointer_fields(&mut ir, &types);
+    let frames = vlk_ir::ir::frame::displacements(&ir);
     let mut frame = super::frame_objects::layout(&ir, frames, inputs.call_names);
     super::frame_objects::place(&ir, &frame);
     frame.ends = super::frame_objects::write_ends(&mut ir, &frame, saves);

@@ -10,10 +10,9 @@ pub mod text;
 use decode::{Alu, Atomic, Branch, FloatBinary, FloatCompare, Fused, Instruction, Op, Width, Xlen};
 
 use super::calls::{self, bare, links_only};
-use super::float_bits;
 use super::machine::exclusive;
 use super::registers::{self, WORD, low, offset_by, sign_extend};
-use super::{Decoded, Machine};
+use super::{Decoded, Machine, float_bits};
 use vlk_arch::arch::riscv64::{F0, GP, RA, S0, SP, slot};
 use vlk_ir::ir::{
     AtomicOp, BinOp, Cond, Expr, MachineInstruction, Operation, Ordering, RegRef, Rounding, Stmt,
@@ -22,7 +21,7 @@ use vlk_ir::ir::{
 use vlk_types::types::{CallKind, Convention, Precision};
 
 /// The high half of a float register that holds a single.
-pub(super) const BOXED: u64 = 0xffff_ffff_0000_0000;
+pub(crate) const BOXED: u64 = 0xffff_ffff_0000_0000;
 
 /// An instruction, and for a `jalr` right after the `auipc` or `lui` that
 /// sets its register, the address the two go to.

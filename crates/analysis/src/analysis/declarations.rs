@@ -32,7 +32,7 @@ pub fn recover(program: &Program, functions: &mut [Arc<Analysis>], root: u64) {
                 && ir.stack_params.is_empty()
                 && !ir.variadic
                 && ir.declared_signature.is_none()
-                && crate::analysis::results::callers(program, ir.addr)
+                && crate::lift::transfers::callers(program, ir.addr)
                     .iter()
                     .all(|address| available.contains(address))
                 && !image
@@ -135,7 +135,7 @@ fn import_arguments(
                     .ir
                     .callee(*target)
                     .is_some_and(|callee| callee.float_bits.is_some())
-                || !crate::analysis::results::callers(program, *target)
+                || !crate::lift::transfers::callers(program, *target)
                     .iter()
                     .all(|caller| available.contains(caller))
             {
@@ -161,7 +161,7 @@ fn import_arguments(
     found
         .into_iter()
         .filter_map(|(target, types)| {
-            let callers = crate::analysis::results::callers(program, target);
+            let callers = crate::lift::transfers::callers(program, target);
             if !callers.iter().all(|caller| {
                 seen.get(&target)
                     .is_some_and(|addresses| addresses.contains(caller))

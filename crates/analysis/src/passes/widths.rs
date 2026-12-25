@@ -1,6 +1,7 @@
 use rustc_hash::FxHashMap;
 
-use crate::analysis::value_width::{address, value_width_in};
+use crate::types::value_width::address;
+use vlk_ir::ir::semantics::value_width_in;
 use vlk_ir::ir::visit::children_mut;
 use vlk_ir::ir::{Call, Expr, FunctionIr, StmtKind};
 
@@ -159,7 +160,7 @@ pub fn read_words(ir: &mut FunctionIr) {
     if vlk_arch::arch::pointer_bytes(ir.isa) != 4 {
         return;
     }
-    let words: rustc_hash::FxHashSet<u16> = crate::analysis::value_width::value_bits(ir)
+    let words: rustc_hash::FxHashSet<u16> = crate::types::value_width::value_bits(ir)
         .into_iter()
         .filter(|(variable, bits)| *variable >= vlk_ir::ir::VARIABLE_BASE && *bits <= 32)
         .map(|(variable, _)| variable)

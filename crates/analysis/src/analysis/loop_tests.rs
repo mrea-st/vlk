@@ -4,7 +4,7 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::counters::{ExactSteps, changes_by_itself, compared, exact_steps, loop_body};
+use super::counters::{ExactSteps, changes_by_itself, compared, exact_steps};
 use crate::ssa::ranges::{Ranges, decide};
 use crate::ssa::{ENTRY, Ssa};
 use vlk_ir::ir::semantics::mask;
@@ -137,7 +137,7 @@ impl<'a> Values<'a> {
     /// `None` where the test may fail as the loop is entered.
     fn guards(&self, latch: usize, header: usize) -> Option<Vec<Test>> {
         let test = self.branch(&self.ssa.ir, latch, header)?;
-        let body = loop_body(&self.ssa.cfg, header, vec![latch]);
+        let body = self.ssa.cfg.loop_body(header, vec![latch]);
         let mut common: Option<Vec<Test>> = None;
         for (slot, &from) in self.ssa.predecessors[header].iter().enumerate() {
             if from == ENTRY {

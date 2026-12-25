@@ -303,7 +303,7 @@ fn rewrite(expr: &mut Expr) -> usize {
 }
 
 pub(super) fn simplify(ir: &mut FunctionIr) -> usize {
-    crate::passes::checked("passes::mba::simplify", ir, simplify_unchecked)
+    crate::observer::checked("passes::mba::simplify", ir, simplify_unchecked)
 }
 
 fn simplify_unchecked(ir: &mut FunctionIr) -> usize {

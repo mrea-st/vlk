@@ -593,11 +593,11 @@ mod declarations {
                 let image = program.image();
                 for name in AGGREGATE_FIXTURE_FUNCTIONS {
                     let address = aggregate_fixture_address(image, name);
-                    let types = crate::lift::pairs32::function_types(&program, address)
+                    let types = crate::analysis::word_calls::function_types(&program, address)
                         .expect("the definition's debug information");
-                    let defined = crate::analysis::abi::declaration(
+                    let defined = crate::conventions::declared::declaration(
                         &types,
-                        crate::lift::soft_float::declared_float_abi(image, address, false),
+                        crate::conventions::runtime::declared_float_abi(image, address, false),
                     )
                     .expect("an aggregate signature");
                     let found = declaration(image, address)

@@ -155,20 +155,21 @@ mod tests {
             0x49, 0x89, 0xfa, 0x41, 0x89, 0xf3, 0x4d, 0x01, 0xda, 0x4c, 0x89, 0xd0, 0xc3,
         ];
         let swapped = alternative(Isa::X86_64, &make_body(bytes.clone())).unwrap();
-        let lift = |bytes: Vec<u8>| {
-            let size = bytes.len() as u64;
-            let program = vlk_program::program::Program::new(vlk_loader::loader::Image::from_code(
-                Isa::X86_64,
-                0,
-                bytes,
-            ));
-            let blocks = vlk_analysis::lift::lift(&program, 0, size, &Default::default()).unwrap();
-            assert_eq!(blocks.len(), 1);
-            let mut statements = blocks[0].stmts.clone();
-            statements.retain(|statement| !matches!(&statement.kind, StmtKind::Ret { .. }));
-            statements.push(Stmt::ret(vlk_ir::ir::Expr::reg(0, 64)));
-            statements
-        };
+        let lift =
+            |bytes: Vec<u8>| {
+                let size = bytes.len() as u64;
+                let program = vlk_program::program::Program::new(
+                    vlk_loader::loader::Image::from_code(Isa::X86_64, 0, bytes),
+                );
+                let blocks =
+                    vlk_analysis::analysis::lifts::lift(&program, 0, size, &Default::default())
+                        .unwrap();
+                assert_eq!(blocks.len(), 1);
+                let mut statements = blocks[0].stmts.clone();
+                statements.retain(|statement| !matches!(&statement.kind, StmtKind::Ret { .. }));
+                statements.push(Stmt::ret(vlk_ir::ir::Expr::reg(0, 64)));
+                statements
+            };
         let mut proofs = Proofs::default();
         proofs.program(
             "x86 scratch allocation".to_owned(),

@@ -89,12 +89,18 @@ fn explicit_scalar_return_types_take_precedence_over_pointer_producer_inference(
                 result: None,
             },
         };
-        assert!(super::abi::declaration(&types, vlk_base::target::FloatAbi::default()).is_none());
+        assert!(
+            crate::conventions::declared::declaration(
+                &types,
+                vlk_base::target::FloatAbi::default()
+            )
+            .is_none()
+        );
         let analyzed = super::optimize(
             &program,
             super::lifted::Lifted {
                 ir,
-                declared: Some(crate::lift::pairs32::Declared {
+                declared: Some(crate::analysis::word_calls::Declared {
                     types: std::sync::Arc::new(types),
                     unit: std::sync::Arc::default(),
                 }),
@@ -355,7 +361,7 @@ fn system_call_arguments_are_as_wide_as_the_registers_of_the_instruction_set() {
 fn mips_system_calls_take_the_registers_their_number_asks_for() {
     use vlk_types::types::Convention;
     let registers = |number: u64| {
-        super::call_arguments::system_call_arguments(
+        crate::lift::system_calls::system_call_arguments(
             Isa::Mips32,
             Convention::SyscallMips,
             number,
@@ -375,7 +381,7 @@ fn mips_system_calls_take_the_registers_their_number_asks_for() {
     // function that only makes the call keeps its parameters.
     assert_eq!(registers(4999), Some(arguments[1..5].to_vec()));
     assert_eq!(
-        super::call_arguments::system_call_arguments(
+        crate::lift::system_calls::system_call_arguments(
             Isa::X86_64,
             Convention::SyscallX86,
             9999,
@@ -386,7 +392,7 @@ fn mips_system_calls_take_the_registers_their_number_asks_for() {
     // Waking through a futex takes three arguments, waiting four, and
     // an operation not known all there are in registers.
     let futex = |operation| {
-        super::call_arguments::system_call_arguments(
+        crate::lift::system_calls::system_call_arguments(
             Isa::Mips32,
             Convention::SyscallMips,
             4238,
@@ -398,7 +404,7 @@ fn mips_system_calls_take_the_registers_their_number_asks_for() {
     assert_eq!(futex(Some(128)), Some(4));
     assert_eq!(futex(None), Some(4));
     assert_eq!(
-        super::call_arguments::system_call_arguments(
+        crate::lift::system_calls::system_call_arguments(
             Isa::X86_64,
             Convention::SyscallX86,
             202,
@@ -576,7 +582,8 @@ fn float_result(
 fn ends_through_pointer(isa: Isa, code: Vec<u8>) -> Option<Stmt> {
     let size = code.len() as u64;
     let program = vlk_program::program::Program::new(Image::from_code(isa, 0, code));
-    let mut blocks = crate::lift::lift(&program, 0, size, &FxHashSet::default()).expect("lifts");
+    let mut blocks =
+        crate::analysis::lifts::lift(&program, 0, size, &FxHashSet::default()).expect("lifts");
     super::lifted::tail_calls_through_pointers(&mut blocks, program.image(), 0);
     blocks[0].stmts.iter().rev().nth(1).cloned()
 }
@@ -650,7 +657,8 @@ fn a_jump_through_a_table_of_places_in_the_function_is_no_tail_call() {
         code.resize(0x10, 0xc3);
         code.extend_from_slice(&case.to_le_bytes());
         let program = vlk_program::program::Program::new(Image::from_code(Isa::X86_64, 0, code));
-        let mut blocks = crate::lift::lift(&program, 0, 7, &FxHashSet::default()).expect("lifts");
+        let mut blocks =
+            crate::analysis::lifts::lift(&program, 0, 7, &FxHashSet::default()).expect("lifts");
         super::lifted::tail_calls_through_pointers(&mut blocks, program.image(), 0);
         let called = blocks[0]
             .stmts

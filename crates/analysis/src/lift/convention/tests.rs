@@ -298,7 +298,8 @@ fn barrier_calls(program: &Program, caller: &str, callee: &str) -> Vec<(Vec<u16>
     };
     let (caller, callee) = (named(caller), named(callee).addr);
     let size = caller.size.unwrap();
-    let blocks = crate::lift::lift(program, caller.addr, size, &Default::default()).unwrap();
+    let blocks =
+        crate::analysis::lifts::lift(program, caller.addr, size, &Default::default()).unwrap();
     let mut calls = Vec::new();
     for stmt in blocks.iter().flat_map(|block| &block.stmts) {
         let StmtKind::Call(Call {

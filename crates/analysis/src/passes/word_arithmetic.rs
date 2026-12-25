@@ -19,7 +19,7 @@ pub fn join(ir: &mut FunctionIr) -> bool {
     if !vlk_arch::arch::register_pairs(ir.isa) {
         return false;
     }
-    crate::passes::checked("passes::word_arithmetic::join", ir, join_unchecked)
+    crate::observer::checked("passes::word_arithmetic::join", ir, join_unchecked)
 }
 
 fn join_unchecked(ir: &mut FunctionIr) -> bool {
@@ -133,8 +133,8 @@ fn join_keeping(ir: &FunctionIr, kept: &FxHashSet<u16>) -> Option<crate::ssa::Ss
     for stmt in ssa.ir.blocks.iter().flat_map(|block| &block.stmts) {
         if let StmtKind::Assign { dest, value, .. } = &stmt.kind {
             definitions.insert(dest.index, (dest.width, value.clone()));
-            let width = crate::analysis::value_width::value_width_in(value, &widths)
-                .min(u32::from(dest.width));
+            let width =
+                vlk_ir::ir::semantics::value_width_in(value, &widths).min(u32::from(dest.width));
             if width < 64 {
                 widths.insert(dest.index, width);
             }
@@ -397,7 +397,7 @@ impl Words<'_> {
     /// The 64-bit value whose low word is `low` and whose high word is
     /// `high`, where both are the words of an operation the search joins.
     fn whole_of(&self, low: &Expr, high: &Expr) -> Option<Expr> {
-        if crate::analysis::value_width::value_width_in(low, &self.widths) > 32 {
+        if vlk_ir::ir::semantics::value_width_in(low, &self.widths) > 32 {
             return None;
         }
         let mut search = Search {
@@ -600,9 +600,7 @@ impl Words<'_> {
                             self.at.set((block, first));
                             // The store keeps only the low word.
                             let low =
-                                if crate::analysis::value_width::value_width_in(low, &self.widths)
-                                    > 32
-                                {
+                                if vlk_ir::ir::semantics::value_width_in(low, &self.widths) > 32 {
                                     Expr::bin(BinOp::And, low.clone(), Expr::number(WORD))
                                 } else {
                                     low.clone()
@@ -1049,9 +1047,8 @@ impl Search<'_> {
             return false;
         };
         // Words compare the same at any width that holds them.
-        let word = |expr: &Expr| {
-            crate::analysis::value_width::value_width_in(expr, &self.words.widths) <= 32
-        };
+        let word =
+            |expr: &Expr| vlk_ir::ir::semantics::value_width_in(expr, &self.words.widths) <= 32;
         let width = u32::from(*width);
         if width < 32
             || (width > 32 && !(word(lhs) && word(rhs)))
@@ -1187,7 +1184,7 @@ impl Search<'_> {
                 ..
             } => {
                 **rhs == Expr::number(32 - amount)
-                    && crate::analysis::value_width::value_width_in(lhs, &words_of.widths) <= 32
+                    && vlk_ir::ir::semantics::value_width_in(lhs, &words_of.widths) <= 32
                     && words_of.same(lhs, shifted)
             }
             _ => false,
@@ -1328,9 +1325,7 @@ impl Search<'_> {
                 let low = &words[*slot];
                 match self.words.view(low) {
                     constant @ Expr::Const(..) => constant.clone().low(32),
-                    _ if crate::analysis::value_width::value_width_in(low, &self.words.widths)
-                        <= 32 =>
-                    {
+                    _ if vlk_ir::ir::semantics::value_width_in(low, &self.words.widths) <= 32 => {
                         low.clone()
                     }
                     _ => Expr::bin(BinOp::And, low.clone(), Expr::number(WORD)),

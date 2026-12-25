@@ -66,18 +66,18 @@ pub fn types(
     ret: Option<Precision>,
 ) -> BTreeMap<u16, CType> {
     super::signature::call_pointer_types(ir, prototypes);
-    crate::analysis::structures::declare_split_variables(ir);
+    crate::types::declared_pointers::declare_split_variables(ir);
     let typed = |ir: &FunctionIr| {
-        crate::analysis::variables::variable_types(
+        crate::types::variables::variable_types(
             ir,
-            &crate::analysis::widths::registers_read_narrow(ir),
+            &crate::types::widths::registers_read_narrow(ir),
             ret,
-            crate::analysis::variables::MixedAccess::Bytes,
+            crate::types::variables::MixedAccess::Bytes,
         )
     };
     let mut types = typed(ir);
-    let fields = crate::analysis::variables::field_value_types(ir, &types);
-    if crate::analysis::structures::declare_scalar_pointers(ir, &types) || fields {
+    let fields = crate::types::variables::field_value_types(ir, &types);
+    if crate::types::declared_pointers::declare_scalar_pointers(ir, &types) || fields {
         types = typed(ir);
     }
     types

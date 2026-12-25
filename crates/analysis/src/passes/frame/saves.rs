@@ -35,7 +35,7 @@ struct Touch {
 /// A slot is taken to be reached by the addresses that name it. A pointer to another
 /// object of the frame stays in that object.
 pub fn elide_callee_saves(ir: &mut FunctionIr) {
-    crate::passes::checked("passes::frame::elide_callee_saves", ir, elide)
+    crate::observer::checked("passes::frame::elide_callee_saves", ir, elide)
 }
 
 fn elide(ir: &mut FunctionIr) {

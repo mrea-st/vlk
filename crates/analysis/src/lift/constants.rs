@@ -1,6 +1,6 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::analysis::constant_data::fixed_load;
+use crate::lift::constant_data::fixed_load;
 use vlk_ir::ir::cfg::{Cfg, Forward, Place, forward, leaving};
 use vlk_ir::ir::semantics::{Constant, constant};
 use vlk_ir::ir::visit::low_word;

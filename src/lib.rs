@@ -51,9 +51,9 @@ pub mod string_decoding;
 #[doc(hidden)]
 pub mod xrefs;
 
-pub(crate) use vlk_analysis::passes;
 #[doc(hidden)]
 pub use vlk_analysis::{analysis, lift, ssa};
+pub(crate) use vlk_analysis::{observer, passes};
 #[doc(hidden)]
 pub use vlk_arch::arch;
 #[doc(hidden)]

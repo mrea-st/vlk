@@ -12,18 +12,14 @@ use crate::render::naming::global_pointer;
 use condition::logic;
 pub(crate) use condition::{condition, switch_index};
 pub(crate) use memo::Memo;
-pub(super) use memory::byte_pointer;
-pub(super) use memory::local_offset_integer;
 pub(crate) use memory::local_plus_offset;
-pub(super) use memory::{as_pointer, copy_address, lvalue};
+pub(super) use memory::{as_pointer, byte_pointer, copy_address, local_offset_integer, lvalue};
 use memory::{byte_sum, load};
-pub(super) use operation::bits_to_float;
 pub(in crate::render) use operation::float_argument;
-pub(super) use operation::float_assignment;
-pub(super) use operation::float_bits;
 use operation::operation;
 #[cfg(test)]
 use operation::unmasked_float;
+pub(super) use operation::{bits_to_float, float_assignment, float_bits};
 pub(crate) use operation::{float, float_operand};
 use vlk_types::types::type_of;
 
@@ -33,11 +29,10 @@ use std::sync::Arc;
 use crate::render::int::{
     ALL, Form, Int, Printed, Range, ValueKind, converted, fit, value_width, wrapped,
 };
-use vlk_analysis::passes::frame_slots::frame_slot;
 use vlk_base::target::Isa;
+use vlk_ir::ir::frame::frame_slot;
 use vlk_ir::ir::{BinOp, Cond, Expr, reg_name};
-use vlk_types::types::sanitize;
-use vlk_types::types::{CType, Member, Precision};
+use vlk_types::types::{CType, Member, Precision, sanitize};
 
 pub(crate) fn operator(op: BinOp) -> &'static str {
     match op {

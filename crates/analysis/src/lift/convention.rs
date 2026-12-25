@@ -4,6 +4,7 @@ pub(crate) use i386::only_stored;
 use vlk_base::target::Isa;
 use vlk_loader::loader::Image;
 use vlk_program::program::Program;
+use vlk_types::types::{AbiLocation, Passing, RegisterClass, Registers, ValueAbi};
 
 pub fn convention_of(program: &Program, addr: u64) -> vlk_types::types::Convention {
     let image = program.image();
@@ -284,6 +285,33 @@ fn reaches_callers_frame(code: &[u8]) -> bool {
         }
     }
     false
+}
+
+/// The registers in which the declaration of the function at `addr` places a single float
+/// that leaves their upper half open.
+pub(crate) fn declared_singles(program: &Program, addr: u64) -> Registers {
+    let image = program.image();
+    if vlk_arch::arch::register_pairs(image.isa) || image.isa.powerpc() {
+        return Registers::default();
+    }
+    let places = vlk_loader::loader::dwarf::function_types(image, addr).and_then(|types| {
+        let abi = image.abi(crate::lift::convention_of(program, addr));
+        crate::conventions::declared::places(&types, abi).ok()
+    });
+    let single = |value: ValueAbi| match value.passing {
+        Passing::Direct(pieces) => match pieces.as_slice() {
+            [piece] if piece.class == Some(RegisterClass::Simd) && piece.bytes == 4 => {
+                match piece.location {
+                    AbiLocation::Register(register) => Some(register),
+                    AbiLocation::Stack(_) => None,
+                }
+            }
+            _ => None,
+        },
+        Passing::Indirect { .. } => None,
+    };
+    let values = places.into_iter().flat_map(|places| places.arguments);
+    values.filter_map(single).collect()
 }
 
 #[cfg(test)]

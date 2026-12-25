@@ -2,9 +2,8 @@ use rustc_hash::FxHashMap;
 
 use vlk_arch::arch::aarch64::LR;
 use vlk_base::target::{Format, Isa};
-use vlk_ir::ir::semantics;
 use vlk_ir::ir::visit::for_each_write;
-use vlk_ir::ir::{Block, Call, Expr, Operation, RegRef, Stmt, StmtKind};
+use vlk_ir::ir::{Block, Call, Expr, Operation, RegRef, Stmt, StmtKind, semantics};
 use vlk_loader::loader::Image;
 
 /// The functions that probe the stack for a large frame, by platform.
@@ -16,7 +15,7 @@ const STACK_PROBES: [(Format, Isa, &str); 3] = [
 
 /// The stack probe touches each page the frame will cover and keeps the registers around
 /// it, the arguments included, which a call would leave unknown.
-pub(super) fn drop_stack_probes(blocks: &mut [Block], image: &Image) {
+pub(crate) fn drop_stack_probes(blocks: &mut [Block], image: &Image) {
     if !matches!(image.format, Format::MachO | Format::Pe) {
         return;
     }
@@ -34,7 +33,7 @@ pub(super) fn drop_stack_probes(blocks: &mut [Block], image: &Image) {
                 _ => super::called(image, stmt),
             };
             let name = callee
-                .and_then(|callee| super::pairs32::callee_name(image, callee))
+                .and_then(|callee| crate::conventions::runtime::callee_name(image, callee))
                 .filter(|(_, outside)| *outside)
                 .map(|(name, _)| name);
             let probe = STACK_PROBES.iter().any(|probe| {

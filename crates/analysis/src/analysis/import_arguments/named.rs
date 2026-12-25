@@ -137,7 +137,7 @@ impl Named {
     }
 
     fn taken(&self, image: &Image, convention: Convention, before: usize) -> Option<Taken> {
-        let places = crate::lift::pairs32::scalar_places(
+        let places = crate::conventions::words::scalar_places(
             image.isa,
             image.abi(convention),
             &self.with(before),

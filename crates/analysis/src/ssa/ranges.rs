@@ -1699,7 +1699,7 @@ impl Changes {
 /// are read from; reads under a comparison or a signed operation keep the width it
 /// acts at, as constant propagation's do.
 pub fn simplify(ir: &mut FunctionIr) -> Changes {
-    crate::passes::checked("ssa::ranges::simplify", ir, simplify_unchecked)
+    crate::observer::checked("ssa::ranges::simplify", ir, simplify_unchecked)
 }
 
 fn simplify_unchecked(ir: &mut FunctionIr) -> Changes {
@@ -2038,7 +2038,7 @@ fn rewrite(expr: &mut Expr, ranges: &Ranges, block: usize, context: Width, chang
             let highest =
                 |term: &Expr| Some(ranges.eval(term, block, MAX_GUARD_DEPTH)?.anywhere().hi);
             if shifted
-                && let Some(shorter) = crate::passes::simplify::shifted_back(expr, highest)
+                && let Some(shorter) = crate::ssa::multiples::shifted_back(expr, highest)
                 && (vlk_ir::ir::semantics::width(&shorter) == outer || context == Width::Free)
             {
                 *expr = shorter;

@@ -1,14 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 
-use super::ArgumentReach;
 use rustc_hash::FxHashMap;
 use vlk_ir::ir::cfg::Place;
-use vlk_ir::ir::frame::Frame;
+use vlk_ir::ir::frame::{Displacements, Frame};
 use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind};
 
 use super::FrameAccess;
-use crate::passes::frame_slots::Displacements;
+use crate::observer::ArgumentReach;
 
 /// What is known of the bytes that start at a frame offset.
 #[derive(Default)]

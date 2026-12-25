@@ -259,7 +259,7 @@ fn the_global_pointer_is_read_from_the_startup_code() {
     let mut later = Image::from_code(Isa::RiscV64, 0x1000, code(&[0x0101_8513, RET]));
     later.global_pointer = Some(0x2800);
     let mut ir = FunctionIr::single_block(Isa::RiscV64, Vec::new());
-    ir.blocks = crate::lift::lift(
+    ir.blocks = crate::analysis::lifts::lift(
         &vlk_program::program::Program::new(later),
         0x1000,
         8,
@@ -546,7 +546,8 @@ fn a_branch_to_itself_in_an_object_leaves_only_where_the_linker_fills_it() {
         }
         image.relocations.extend(target.map(|target| (0, target)));
         let program = Program::new(image);
-        let blocks = crate::lift::lift(&program, 0, 4, &FxHashSet::default()).expect("a lift");
+        let blocks =
+            crate::analysis::lifts::lift(&program, 0, 4, &FxHashSet::default()).expect("a lift");
         let last = blocks[0].stmts.last().map(|stmt| &stmt.kind);
         if leaves {
             assert!(matches!(last, Some(StmtKind::Ret { .. })), "{last:?}");

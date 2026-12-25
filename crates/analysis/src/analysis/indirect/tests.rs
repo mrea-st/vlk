@@ -234,9 +234,10 @@ fn pointer_factory_to(
             },
         );
     }
-    let blocks =
-        crate::lift::lift_shared(&program, 0, caller.len() as u64, &|_| Default::default())
-            .expect("caller lifts");
+    let blocks = crate::analysis::lifts::lift_shared(&program, 0, caller.len() as u64, &|_| {
+        Default::default()
+    })
+    .expect("caller lifts");
     (program, std::sync::Arc::unwrap_or_clone(blocks))
 }
 
@@ -474,7 +475,7 @@ fn go_function_value_factories_keep_the_existing_table_provenance() {
             .sources
             .push(vlk_loader::loader::NameSource::Pclntab);
     }
-    let blocks = crate::lift::lift_shared(
+    let blocks = crate::analysis::lifts::lift_shared(
         &program,
         0,
         program.image().functions[&0].size.unwrap(),
@@ -1440,7 +1441,7 @@ fn virtual_call_candidates_follow_the_functions_added_and_removed() {
             .addressed
             .set([0x1010, 0x1028].into_iter().collect())
             .expect("nothing has asked yet");
-        let blocks = crate::lift::lift_shared(program, 0, 6, &|_| Default::default())
+        let blocks = crate::analysis::lifts::lift_shared(program, 0, 6, &|_| Default::default())
             .expect("the caller lifts");
         let mut blocks = std::sync::Arc::unwrap_or_clone(blocks);
         resolve(&mut blocks, &[], program);

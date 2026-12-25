@@ -1,8 +1,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_ir::ir::cfg::{self, Cfg, Forward, Place, common, forward};
-use vlk_ir::ir::visit;
-use vlk_ir::ir::{Expr, FunctionIr, Stmt, StmtKind, VARIABLE_BASE};
+use vlk_ir::ir::{Expr, FunctionIr, Stmt, StmtKind, VARIABLE_BASE, visit};
 use vlk_types::types::CType;
 
 pub fn redundant_copy_renames(ir: &FunctionIr) -> Option<FxHashMap<u16, u16>> {
@@ -12,7 +11,7 @@ pub fn redundant_copy_renames(ir: &FunctionIr) -> Option<FxHashMap<u16, u16>> {
     {
         return None;
     }
-    let types = crate::analysis::variables::types(ir);
+    let types = crate::types::variables::types(ir);
     let mut copies = FxHashMap::default();
     let mut excluded = FxHashSet::default();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {

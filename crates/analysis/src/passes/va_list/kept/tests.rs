@@ -1,8 +1,9 @@
 use super::{is_kept, keep, release};
 use crate::passes::frame::{drop_dead_frame_stores, elide_callee_saves};
-use crate::passes::frame_slots::{frame_address, name_addresses};
+use crate::passes::frame_slots::name_addresses;
 use crate::passes::memory::forward_stored_values;
 use vlk_base::target::Isa;
+use vlk_ir::ir::frame::frame_address;
 use vlk_ir::ir::{BinOp, Block, Cond, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 use vlk_types::types::Convention;
 

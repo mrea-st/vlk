@@ -1,5 +1,5 @@
 use super::*;
-use vlk_analysis::passes::frame_objects::{ArgumentReach, FrameObjects};
+use vlk_analysis::observer::{ArgumentReach, FrameObjects};
 use vlk_base::target::Isa;
 use vlk_ir::ir::BinOp;
 use vlk_types::types::Convention;

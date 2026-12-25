@@ -8,7 +8,7 @@ use vlk_ir::ir::{BinOp, Block, Call, Expr, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_program::program::{Program, Summary};
 
-use crate::analysis::navigation;
+use crate::lift::known_registers;
 
 /// What the registers hold: constants, and what was loaded from an entry.
 #[derive(Default, Clone)]
@@ -27,7 +27,7 @@ impl Held {
                 rhs,
                 ..
             } if matches!(**rhs, Expr::Const(..)) => self.entry(lhs, entries),
-            Expr::Load { addr, .. } => match navigation::resolve(addr, &self.constants) {
+            Expr::Load { addr, .. } => match known_registers::resolve(addr, &self.constants) {
                 Expr::Const(entry, _) => entries.contains_key(&entry).then_some(entry),
                 _ => None,
             },
@@ -42,7 +42,7 @@ impl Held {
             }
             _ => None,
         };
-        navigation::advance(stmt, &mut self.constants);
+        known_registers::advance(stmt, &mut self.constants);
         for_each_write(stmt, |register| {
             self.loaded.remove(&register);
         });

@@ -80,7 +80,7 @@ pub(super) fn arguments(
         let bytes = precision.bits() / 8;
         uses.floats.entry(*offset).or_default().insert(bytes);
     }
-    let first = super::stack_first(isa);
+    let first = crate::conventions::words::stack_first(isa);
     let mut loaded = name_loads(&mut ir, first, high_first, &mut uses.others);
     let registers = convention.arguments().iter().rev();
     loaded.extend((1..).zip(registers).map(|(back, register)| {
@@ -168,7 +168,9 @@ fn kept_in_variables(mut ir: FunctionIr) -> FunctionIr {
                 let (pairs, _) = convention.arguments().as_chunks();
                 pairs
                     .iter()
-                    .map(|&[one, other]| super::join(Expr::reg(one, 64), Expr::reg(other, 64)))
+                    .map(|&[one, other]| {
+                        crate::conventions::words::join(Expr::reg(one, 64), Expr::reg(other, 64))
+                    })
                     .collect()
             });
         }
@@ -194,7 +196,7 @@ pub(super) fn result(
     };
     for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
         if let StmtKind::Ret { value, .. } = &mut stmt.kind {
-            *value = super::join(Expr::reg(low, 64), Expr::reg(high, 64));
+            *value = crate::conventions::words::join(Expr::reg(low, 64), Expr::reg(high, 64));
         }
     }
     let ir = kept_in_variables(ir);

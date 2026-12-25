@@ -14,6 +14,7 @@ use super::{
     BinOp, Cond, Estimated, Expr, ExtendedOp, LaneOp, Operation, Origin, RoundedOperation,
     Rounding, StringFunction,
 };
+use rustc_hash::FxHashMap;
 use vlk_types::types::Precision;
 
 pub fn mask(bits: u32) -> u64 {
@@ -120,6 +121,79 @@ pub fn width(expr: &Expr) -> u32 {
             // A truth value or a count is small and never negative.
             _ => args.first().map_or(64, width).max(1),
         },
+    }
+}
+
+/// The width, in bits, that holds every value of `expr` as an unsigned number, where each
+/// register in `known` holds no more than the bits given for it.
+pub fn value_width_in(expr: &Expr, known: &FxHashMap<u16, u32>) -> u32 {
+    let bits = |expr| value_width_in(expr, known);
+    match expr {
+        Expr::Reg { index, width } => {
+            u32::from(*width).min(known.get(index).copied().unwrap_or(64))
+        }
+        // No place is known to be nearer than an address can be.
+        Expr::Const(value, origin) if origin.is_place() => {
+            if *value <= mask(32) {
+                32
+            } else {
+                64
+            }
+        }
+        Expr::Const(value, _) => 64 - value.leading_zeros(),
+        Expr::Load { width, signed, .. } => {
+            if *signed {
+                64
+            } else {
+                u32::from(*width) * 8
+            }
+        }
+        Expr::SignExtend { value, width } => {
+            let zero = bits(value);
+            if zero < u32::from(*width) * 8 {
+                zero
+            } else {
+                64
+            }
+        }
+        Expr::Bin {
+            op,
+            width,
+            lhs,
+            rhs,
+        } => match op {
+            BinOp::And => bits(lhs).min(bits(rhs)),
+            BinOp::Or | BinOp::Xor => bits(lhs).max(bits(rhs)),
+            BinOp::Add => (bits(lhs).max(bits(rhs)) + 1).min(64),
+            BinOp::Mul => (bits(lhs) + bits(rhs)).min(64),
+            BinOp::Shl => match rhs.as_ref() {
+                Expr::Const(amount, _) => (bits(lhs) + (amount & 63) as u32).min(64),
+                _ => 64,
+            },
+            BinOp::Shr => match rhs.as_ref() {
+                Expr::Const(amount, _) => bits(lhs).saturating_sub((amount & 63) as u32),
+                _ => bits(lhs),
+            },
+            BinOp::DivU => bits(lhs),
+            BinOp::ModU => bits(lhs).min(bits(rhs)),
+            // Without a sign to read, a signed operation is the unsigned one.
+            BinOp::Sar | BinOp::DivS | BinOp::ModS
+                if bits(lhs) < u32::from(*width)
+                    && (*op == BinOp::Sar || bits(rhs) < u32::from(*width)) =>
+            {
+                bits(lhs)
+            }
+            BinOp::Sar | BinOp::DivS | BinOp::ModS => 64,
+            BinOp::Sub | BinOp::MulHigh | BinOp::MulHighS => 64,
+        }
+        .min(u32::from(*width)),
+        Expr::Select { then, els, .. } => bits(then).max(bits(els)),
+        // A comparison of strings is a signed `int`.
+        Expr::Apply {
+            op: Operation::String(_),
+            ..
+        } => 64,
+        Expr::Apply { .. } => width(expr),
     }
 }
 

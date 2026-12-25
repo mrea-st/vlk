@@ -1,7 +1,6 @@
 use super::{Ssa, build, lower};
-use crate::passes::frame::MayBeVolatile;
 use rustc_hash::{FxHashMap, FxHashSet};
-use vlk_ir::ir::frame::{Address, VolatileSlots};
+use vlk_ir::ir::frame::{Address, MayBeVolatile, VolatileSlots};
 use vlk_ir::ir::semantics::mask;
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
 
@@ -262,7 +261,7 @@ fn statement(
 
 fn private_store_demands(ir: &FunctionIr) -> Option<FxHashMap<(usize, usize), u64>> {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
-    if crate::passes::memory::frame_address_escapes(ir, sp)
+    if vlk_ir::ir::memory::frame_addresses_escape(&ir.blocks, sp)
         || ir
             .blocks
             .iter()
@@ -274,7 +273,7 @@ fn private_store_demands(ir: &FunctionIr) -> Option<FxHashMap<(usize, usize), u6
         return None;
     }
     fn slot(addr: &Expr, frame: i64, sp: u16) -> Option<i64> {
-        crate::passes::frame_slots::frame_slot(addr, frame, sp)
+        vlk_ir::ir::frame::frame_slot(addr, frame, sp)
     }
     fn range(addr: &Expr, width: u8, frame: i64, sp: u16) -> Option<(i64, i64)> {
         if !(1..=8).contains(&width) {
@@ -303,7 +302,7 @@ fn private_store_demands(ir: &FunctionIr) -> Option<FxHashMap<(usize, usize), u6
         Some(())
     }
     let volatile = VolatileSlots::of(ir);
-    let frames = crate::passes::frame_slots::displacements(ir);
+    let frames = vlk_ir::ir::frame::displacements(ir);
     let mut read = Vec::new();
     let mut stores = Vec::new();
     for (block, body) in ir.blocks.iter().enumerate() {
@@ -536,7 +535,7 @@ pub fn unobserved_on_entry(
 /// looks at the kept bits, they never matter and the write is just `v = x`; with nothing
 /// written, `v = r & ~m`, it is zero. The same holds inside a larger value.
 pub fn narrow_partial_writes(ir: &mut FunctionIr) {
-    crate::passes::checked(
+    crate::observer::checked(
         "ssa::demand::narrow_partial_writes",
         ir,
         narrow_partial_writes_unchecked,

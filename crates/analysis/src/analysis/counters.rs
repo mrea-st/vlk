@@ -5,7 +5,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::loop_tests::{Test, Values};
 use crate::ssa::ENTRY;
 use crate::ssa::ranges::{Fact, MAX_GUARD_DEPTH};
-use vlk_ir::ir::cfg::Cfg;
+
 use vlk_ir::ir::semantics::{mask, sign_extend};
 use vlk_ir::ir::visit::{collect_reads, reads_memory, unmasked};
 use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Operation, Stmt, StmtKind};
@@ -77,36 +77,6 @@ pub(super) fn exact_steps(ir: &FunctionIr, values: &Values<'_>) -> ExactSteps {
         .into_iter()
         .filter_map(|(key, by)| Some((key, by?)))
         .collect()
-}
-
-/// Each loop's header and the blocks of the loop.
-pub(crate) fn natural_loops(cfg: &Cfg) -> Vec<(usize, FxHashSet<usize>)> {
-    let dominators = cfg.dominators();
-    (0..cfg.successors.len())
-        .filter_map(|header| {
-            let latches: Vec<usize> = cfg.predecessors[header]
-                .iter()
-                .copied()
-                .filter(|latch| dominators.dominates(header, *latch))
-                .collect();
-            if latches.is_empty() {
-                return None;
-            }
-            Some((header, loop_body(cfg, header, latches)))
-        })
-        .collect()
-}
-
-/// The blocks of the loop that `latches` close at `header`.
-pub(crate) fn loop_body(cfg: &Cfg, header: usize, latches: Vec<usize>) -> FxHashSet<usize> {
-    let mut body = FxHashSet::from_iter([header]);
-    let mut pending = latches;
-    while let Some(block) = pending.pop() {
-        if body.insert(block) {
-            pending.extend(cfg.predecessors[block].iter().copied());
-        }
-    }
-    body
 }
 
 /// A statement that adds `by` to the value `before`, which gives `after`, as signed numbers
@@ -242,11 +212,10 @@ impl<'a> Step<'a> {
         let (latches, entries): (Vec<_>, Vec<_>) = self
             .ways(header, args)
             .partition(|(from, _)| *from != ENTRY && values.dominates(header, *from));
-        let body = loop_body(
-            &values.ssa.cfg,
-            header,
-            latches.iter().map(|(from, _)| *from).collect(),
-        );
+        let body = values
+            .ssa
+            .cfg
+            .loop_body(header, latches.iter().map(|(from, _)| *from).collect());
         if !body.contains(&self.block)
             || !(latches.iter()).all(|(_, value)| *value == self.before || *value == self.after)
         {

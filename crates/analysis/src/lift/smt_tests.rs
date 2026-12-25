@@ -1,4 +1,6 @@
 use super::*;
+use crate::analysis::lifts::lift;
+use crate::analysis::word_calls;
 use vlk_smt::smt::{self, Proofs};
 
 #[test]
@@ -121,13 +123,13 @@ fn word_result_splitting_and_joining_preserve_all_bits() {
         let before = [Stmt::ret(Expr::reg(0, 64))];
         let mut after = vec![Stmt::assign(
             vlk_ir::ir::RegRef {
-                index: pairs32::TEMPORARIES[3],
+                index: word_calls::TEMPORARIES[3],
                 width: 64,
             },
             Expr::reg(0, 64),
         )];
-        after.extend(pairs32::split_result(isa, high_first));
-        after.push(Stmt::ret(pairs32::join(
+        after.extend(word_calls::split_result(isa, high_first));
+        after.push(Stmt::ret(crate::conventions::words::join(
             Expr::reg(low, 32),
             Expr::reg(high, 32),
         )));
@@ -139,13 +141,13 @@ fn word_result_splitting_and_joining_preserve_all_bits() {
         let before = [Stmt::ret(Expr::reg(0, 64))];
         let mut after = vec![Stmt::assign(
             vlk_ir::ir::RegRef {
-                index: pairs32::TEMPORARIES[2],
+                index: word_calls::TEMPORARIES[2],
                 width: 64,
             },
             Expr::reg(0, 64),
         )];
-        after.extend(pairs32::split_remainder((low, high)));
-        after.push(Stmt::ret(pairs32::join(
+        after.extend(word_calls::split_remainder((low, high)));
+        after.push(Stmt::ret(crate::conventions::words::join(
             Expr::reg(low, 32),
             Expr::reg(high, 32),
         )));

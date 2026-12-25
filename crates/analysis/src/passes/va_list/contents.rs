@@ -38,7 +38,7 @@ fn number(value: u64) -> Value {
 /// registers to that address, and tells whether there is one: compilers mix the code that
 /// copies a list with the saves.
 pub(super) fn read_addresses(ir: &mut FunctionIr, pointer: u8, sp: u16) -> bool {
-    let last = crate::analysis::variadic::register_saves(ir)
+    let last = crate::passes::register_saves::register_saves(ir)
         .into_iter()
         .flat_map(|saves| saves.stores)
         .filter(|(block, _)| *block == 0)

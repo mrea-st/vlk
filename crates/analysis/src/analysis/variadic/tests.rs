@@ -1,10 +1,10 @@
-use vlk_base::target::Format;
-use vlk_base::target::Isa;
+use vlk_base::target::{Format, Isa};
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 use vlk_types::types::{CType, Param};
 
 fn drop_register_saves(ir: &mut FunctionIr) {
-    let saves = super::register_saves(ir).expect("a function that saves its registers");
+    let saves = crate::passes::register_saves::register_saves(ir)
+        .expect("a function that saves its registers");
     for (block, position) in saves.stores.iter().rev() {
         ir.blocks[*block].stmts.remove(*position);
     }
@@ -251,7 +251,7 @@ fn a_further_register_may_hold_another_value_later() {
         let end = ir.blocks[0].stmts.len() - 1;
         ir.blocks[0].stmts.splice(end..end, stmts);
         let stores: Vec<(usize, usize)> = (0..end).map(|position| (0, position)).collect();
-        super::read_elsewhere(&ir, &stores, &[1, 2, 3])
+        crate::passes::register_saves::read_elsewhere(&ir, &stores, &[1, 2, 3])
     };
     let register = |index| RegRef { index, width: 64 };
     let copy = Stmt::assign(register(9), Expr::reg(3, 64));
@@ -305,7 +305,7 @@ fn powerpc_entry(area: i64, mutate: impl FnOnce(&mut Vec<Stmt>)) -> FunctionIr {
 fn a_powerpc_register_save_area_holds_the_further_arguments() {
     let mut ir = powerpc_entry(-0x70, |_| {});
     assert_eq!(ir.convention, vlk_types::types::Convention::PowerPc);
-    let saves = super::register_saves(&ir).unwrap();
+    let saves = crate::passes::register_saves::register_saves(&ir).unwrap();
     assert_eq!(saves.unnamed, (1..8).collect::<Vec<u16>>());
     assert_eq!(saves.unnamed_floats, (37..45).collect::<Vec<u16>>());
     super::mark_variadic(&mut ir);
@@ -334,7 +334,7 @@ fn a_powerpc_register_save_area_holds_the_further_arguments() {
             Expr::number(-8i64 as u64),
         );
     });
-    let saves = super::register_saves(&ir).unwrap();
+    let saves = crate::passes::register_saves::register_saves(&ir).unwrap();
     assert_eq!(saves.unnamed, (1..8).collect::<Vec<u16>>());
     // Dropping the area keeps the copy stored outside it.
     let mut ir = ir;
@@ -365,7 +365,7 @@ fn a_powerpc_list_counts_the_named_registers_nothing_reads() {
                 ),
             );
         });
-        super::register_saves(&ir).map(|saves| saves.unnamed)
+        crate::passes::register_saves::register_saves(&ir).map(|saves| saves.unnamed)
     };
     assert_eq!(counted(2), Some((2..8).collect::<Vec<u16>>()));
     assert_eq!(counted(0), None);
@@ -385,17 +385,17 @@ fn a_declared_powerpc_parameter_is_named_unread() {
         };
         *value = Expr::number(0);
     });
-    assert!(super::register_saves(&ir).is_none());
+    assert!(crate::passes::register_saves::register_saves(&ir).is_none());
     ir.variadic = true;
     ir.params.truncate(1);
-    let saves = super::register_saves(&ir).unwrap();
+    let saves = crate::passes::register_saves::register_saves(&ir).unwrap();
     assert_eq!(saves.unnamed, (1..8).collect::<Vec<u16>>());
 }
 
 #[test]
 fn a_powerpc_save_area_needs_every_save_and_its_address_taken() {
     let reject = |ir: FunctionIr| {
-        assert!(super::register_saves(&ir).is_none());
+        assert!(crate::passes::register_saves::register_saves(&ir).is_none());
         let mut ir = ir;
         super::mark_variadic(&mut ir);
         assert!(!ir.variadic);
@@ -484,7 +484,7 @@ fn elfv2_entry(mutate: impl FnOnce(&mut Vec<Stmt>)) -> FunctionIr {
 fn elfv2_saves_go_to_the_parameter_save_area() {
     let ir = elfv2_entry(|_| {});
     assert_eq!(ir.convention, vlk_types::types::Convention::Elfv2);
-    let saves = super::register_saves(&ir).unwrap();
+    let saves = crate::passes::register_saves::register_saves(&ir).unwrap();
     assert_eq!(saves.unnamed, (2..8).collect::<Vec<u16>>());
     assert!(saves.unnamed_floats.is_empty());
     // An aggregate passed in those registers is stored the same way, so
@@ -500,13 +500,13 @@ fn elfv2_saves_go_to_the_parameter_save_area() {
 
     // Without the list taking the first address, or not at their own places.
     assert!(
-        super::register_saves(&elfv2_entry(|stmts| {
+        crate::passes::register_saves::register_saves(&elfv2_entry(|stmts| {
             stmts.remove(6);
         }))
         .is_none()
     );
     assert!(
-        super::register_saves(&elfv2_entry(|stmts| {
+        crate::passes::register_saves::register_saves(&elfv2_entry(|stmts| {
             let StmtKind::Store { addr, .. } = &mut stmts[3].kind else {
                 unreachable!()
             };
@@ -534,7 +534,9 @@ fn elfv2_saves_go_to_the_parameter_save_area() {
     // The named registers may be stored to their places too, but the list
     // must not start at the first of them.
     assert_eq!(
-        super::register_saves(&all).unwrap().unnamed,
+        crate::passes::register_saves::register_saves(&all)
+            .unwrap()
+            .unnamed,
         (2..8).collect::<Vec<u16>>()
     );
     let mut from_first = all;
@@ -542,10 +544,10 @@ fn elfv2_saves_go_to_the_parameter_save_area() {
         unreachable!()
     };
     **addr_offset(value) = Expr::number(32);
-    assert!(super::register_saves(&from_first).is_none());
+    assert!(crate::passes::register_saves::register_saves(&from_first).is_none());
     // A further register read elsewhere is a parameter.
     assert!(
-        super::register_saves(&elfv2_entry(|stmts| {
+        crate::passes::register_saves::register_saves(&elfv2_entry(|stmts| {
             let ret = stmts.len() - 1;
             stmts[ret] = Stmt::ret(Expr::reg(4, 64));
         }))
@@ -612,7 +614,7 @@ fn pointer_lists_start_in_an_area_the_stack_arguments_follow() {
         assert_eq!(ir.convention, convention);
         assert_eq!(convention.variadic().unwrap().joined_saves(), Some(area));
         let arguments = convention.arguments();
-        let saves = super::register_saves(&ir).unwrap();
+        let saves = crate::passes::register_saves::register_saves(&ir).unwrap();
         assert_eq!(saves.unnamed, arguments[1..], "{isa:?}");
         // An aggregate passed in those registers is stored the same way.
         let mut marked = ir.clone();
@@ -626,14 +628,14 @@ fn pointer_lists_start_in_an_area_the_stack_arguments_follow() {
         let last = arguments.len() - 2;
         // A save missing, one byte off its place, or of the wrong width.
         assert!(
-            super::register_saves(&pointer_entry(target, |stmts| {
+            crate::passes::register_saves::register_saves(&pointer_entry(target, |stmts| {
                 stmts.remove(last);
             }))
             .is_none(),
             "{isa:?}"
         );
         assert!(
-            super::register_saves(&pointer_entry(target, |stmts| {
+            crate::passes::register_saves::register_saves(&pointer_entry(target, |stmts| {
                 let StmtKind::Store { addr, .. } = &mut stmts[last].kind else {
                     unreachable!()
                 };
@@ -646,7 +648,7 @@ fn pointer_lists_start_in_an_area_the_stack_arguments_follow() {
             "{isa:?}"
         );
         assert!(
-            super::register_saves(&pointer_entry(target, |stmts| {
+            crate::passes::register_saves::register_saves(&pointer_entry(target, |stmts| {
                 let StmtKind::Store { width, .. } = &mut stmts[0].kind else {
                     unreachable!()
                 };
@@ -657,7 +659,7 @@ fn pointer_lists_start_in_an_area_the_stack_arguments_follow() {
         );
         // The list starts at the named register's place.
         assert!(
-            super::register_saves(&pointer_entry(target, |stmts| {
+            crate::passes::register_saves::register_saves(&pointer_entry(target, |stmts| {
                 let StmtKind::Store { value, .. } = &mut stmts[last + 1].kind else {
                     unreachable!()
                 };
@@ -671,7 +673,7 @@ fn pointer_lists_start_in_an_area_the_stack_arguments_follow() {
         );
         // A register written before its save holds no argument.
         assert!(
-            super::register_saves(&pointer_entry(target, |stmts| {
+            crate::passes::register_saves::register_saves(&pointer_entry(target, |stmts| {
                 stmts.insert(
                     0,
                     Stmt::assign(
@@ -688,7 +690,7 @@ fn pointer_lists_start_in_an_area_the_stack_arguments_follow() {
         );
         // An unnamed register read elsewhere is a parameter.
         assert!(
-            super::register_saves(&pointer_entry(target, |stmts| {
+            crate::passes::register_saves::register_saves(&pointer_entry(target, |stmts| {
                 let ret = stmts.len() - 1;
                 stmts[ret] = Stmt::ret(Expr::reg(arguments[1], 64));
             }))

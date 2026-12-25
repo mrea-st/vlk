@@ -28,8 +28,8 @@ mod x86_64;
 use rustc_hash::FxHashSet;
 use std::collections::BTreeMap;
 
-use super::lift;
 use super::testing::setup;
+use crate::analysis::lifts::lift;
 use vlk_base::target::Isa;
 use vlk_eval::eval::{self, hash};
 use vlk_ir::ir::{FunctionIr, StmtKind};

@@ -608,5 +608,49 @@ pub fn faults(expr: &Expr) -> bool {
     divides || children(expr).into_iter().any(faults)
 }
 
+/// The registers `expr` uses other than as the address of a load.
+pub fn collect_used(expr: &Expr, out: &mut FxHashSet<u16>) {
+    match expr {
+        Expr::Load { addr, .. } => match addr.as_ref() {
+            Expr::Reg { .. } => {}
+            Expr::Bin {
+                op: BinOp::Add,
+                lhs,
+                rhs,
+                ..
+            } if matches!(lhs.as_ref(), Expr::Reg { .. })
+                && matches!(rhs.as_ref(), Expr::Const(..)) => {}
+            other => collect_used(other, out),
+        },
+        Expr::Reg { index, .. } => {
+            out.insert(*index);
+        }
+        other => {
+            for child in children(other) {
+                collect_used(child, out);
+            }
+        }
+    }
+}
+
+/// The part of `expr` its low `bits` come from: without a mask that keeps them,
+/// and without the bits above that a partial register write keeps.
+pub fn low_bits(expr: &Expr, bits: u32) -> &Expr {
+    let above = |part: &Expr| {
+        matches!(part, Expr::Bin { op: BinOp::And, rhs, .. }
+            if rhs.known_bits()
+                .is_some_and(|mask| mask & super::semantics::mask(bits) == 0))
+    };
+    match unmasked(expr, bits) {
+        Expr::Bin {
+            op: BinOp::Or,
+            lhs,
+            rhs,
+            ..
+        } if above(lhs) => low_bits(rhs, bits),
+        low => low,
+    }
+}
+
 #[cfg(test)]
 mod tests;

@@ -747,7 +747,7 @@ pub(super) fn recover(ir: &FunctionIr, layout: Variadic, facts: &Facts<'_>) -> O
     }
     let mut found = with_frame_addresses(ir, sp);
     found.variadic = true;
-    let saves = crate::analysis::variadic::register_saves(&found);
+    let saves = crate::passes::register_saves::register_saves(&found);
     if saves.is_none() && layout.saves.is_some() {
         return None;
     }
@@ -867,7 +867,7 @@ pub(super) fn recover(ir: &FunctionIr, layout: Variadic, facts: &Facts<'_>) -> O
 /// saves.
 pub(super) fn place(
     ir: &mut FunctionIr,
-    saves: Option<&crate::analysis::variadic::RegisterSaves>,
+    saves: Option<&crate::passes::register_saves::RegisterSaves>,
     setup: Stmt,
 ) -> Option<()> {
     let Some(saves) = saves else {

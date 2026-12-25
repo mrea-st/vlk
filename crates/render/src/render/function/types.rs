@@ -36,11 +36,11 @@ pub(super) fn body_variable_types(
     incoming: Option<&stack_bytes::Plan>,
     logical: Option<&abi::Plan>,
 ) -> std::collections::BTreeMap<u16, CType> {
-    let mut variable_types = vlk_analysis::analysis::variables::variable_types(
+    let mut variable_types = vlk_analysis::types::variables::variable_types(
         ir,
         registers_read_narrow,
         float_return,
-        vlk_analysis::analysis::variables::MixedAccess::Bytes,
+        vlk_analysis::types::variables::MixedAccess::Bytes,
     );
     variable_types.extend(
         symbols
@@ -125,7 +125,7 @@ pub(super) fn type_machine_integers(
                 })
         })
         .collect();
-    let machine_widths = vlk_analysis::analysis::widths::narrow_variables(
+    let machine_widths = vlk_analysis::types::widths::narrow_variables(
         ir,
         &machine_integers,
         registers_read_narrow,

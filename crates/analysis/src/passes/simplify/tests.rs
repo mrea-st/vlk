@@ -1217,8 +1217,9 @@ fn a_wide_division_of_an_extended_value_divides_the_value() {
             code.to_vec(),
         ));
         let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
-        ir.blocks = crate::lift::lift(&program, 0, code.len() as u64, &FxHashSet::default())
-            .expect("lifts");
+        ir.blocks =
+            crate::analysis::lifts::lift(&program, 0, code.len() as u64, &FxHashSet::default())
+                .expect("lifts");
         simplify(&mut ir);
         fn count(expr: &Expr, wide: &mut usize, narrow: &mut Vec<BinOp>) {
             match expr {

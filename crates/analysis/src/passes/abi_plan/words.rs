@@ -3,8 +3,7 @@
 //! own: a scalar keeps that parameter and each register word of an
 //! aggregate is captured from the logical parameter.
 
-use crate::lift::pairs32::PARAMETER_BASE;
-use vlk_ir::ir::FunctionIr;
+use vlk_ir::ir::{FunctionIr, PARAMETER_BASE};
 use vlk_types::types::{AbiLocation, Param, Passing, ValueAbi};
 
 use super::{Capture, Fixed, Storage};

@@ -14,7 +14,7 @@ pub fn settle_comparisons(ir: &mut FunctionIr) {
     if vlk_arch::arch::x87_registers(ir.isa).is_empty() || !compares(ir) {
         return;
     }
-    crate::passes::checked("passes::x87::settle_comparisons", ir, settle)
+    crate::observer::checked("passes::x87::settle_comparisons", ir, settle)
 }
 
 fn compares(ir: &FunctionIr) -> bool {

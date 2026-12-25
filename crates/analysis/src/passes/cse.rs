@@ -9,7 +9,7 @@ mod tests;
 /// Common-subexpression elimination within each statement: a pure subtree
 /// repeated in one statement is bound once to a `t<n>` temporary.
 pub fn cse(ir: &mut FunctionIr) {
-    crate::passes::checked("passes::cse::cse", ir, cse_unchecked)
+    crate::observer::checked("passes::cse::cse", ir, cse_unchecked)
 }
 
 fn cse_unchecked(ir: &mut FunctionIr) {

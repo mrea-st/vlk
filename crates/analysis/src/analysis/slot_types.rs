@@ -57,7 +57,7 @@ pub fn slot_types<'p>(
     let mut evidence = Evidence::default();
     let mut points_to: FxHashMap<i64, Option<i64>> = FxHashMap::default();
     let mut constant_slots = FxHashSet::default();
-    let literal_offsets = super::variables::literal_offsets(ir);
+    let literal_offsets = crate::types::variables::literal_offsets(ir);
     frame.visit(&ir.blocks, |state, _, stmt| {
         let mut walk = Walk {
             state,

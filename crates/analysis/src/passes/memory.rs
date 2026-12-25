@@ -6,7 +6,7 @@ use vlk_ir::ir::memory::{MayWrite, may_write};
 use vlk_ir::ir::visit::{faults, statement_registers, untruncated};
 use vlk_ir::ir::{Expr, FunctionIr, Stmt, StmtKind};
 
-use crate::passes::frame::MayBeVolatile;
+use vlk_ir::ir::frame::MayBeVolatile;
 
 pub use vlk_ir::ir::memory::{
     disjoint, frame_addresses_escape, loads_avoid, memory_ordering_barrier, split_offset,
@@ -45,7 +45,7 @@ pub fn private_address(addr: &Expr, width: u8, sp: u16) -> bool {
     if !full_frame_register(addr, sp) {
         return false;
     }
-    crate::passes::frame_slots::frame_slot(addr, 0, sp)
+    vlk_ir::ir::frame::frame_slot(addr, 0, sp)
         .and_then(|offset| offset.checked_add(i64::from(width)))
         .is_some_and(|end| end <= 0)
 }
@@ -190,7 +190,7 @@ pub fn frame_address_escapes(ir: &FunctionIr, sp: u16) -> bool {
 /// Fuses `t = *p; t = op(t, x); *p = t` into `*p = op(*p, x)` when the
 /// temporary is read nowhere else in the block.
 pub fn fuse_load_op_store(ir: &mut FunctionIr) {
-    crate::passes::checked(
+    crate::observer::checked(
         "passes::memory::fuse_load_op_store",
         ir,
         fuse_load_op_store_unchecked,

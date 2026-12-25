@@ -74,7 +74,7 @@ pub(super) fn unpack(expr: &mut Expr, packed: &Packed) {
 fn joined_words(expr: &Expr) -> Option<(Expr, Expr)> {
     let or = |left: Expr, right: Expr| Expr::bin(BinOp::Or, left, right);
     match expr {
-        _ if crate::analysis::value_width::value_width_in(expr, &FxHashMap::default()) <= 32 => {
+        _ if vlk_ir::ir::semantics::value_width_in(expr, &FxHashMap::default()) <= 32 => {
             Some((expr.clone(), Expr::number(0)))
         }
         Expr::Bin {
@@ -172,7 +172,7 @@ pub(super) fn rejoin(expr: &mut Expr, words: &Words) {
 /// elsewhere a wide access among narrow ones to the same bytes would read
 /// them differently.
 pub fn join_words(ir: &mut FunctionIr) -> bool {
-    crate::passes::checked("passes::simplify::join_words", ir, |ir| {
+    crate::observer::checked("passes::simplify::join_words", ir, |ir| {
         let result = result_addresses(ir);
         let layout = Layout {
             result: &result,

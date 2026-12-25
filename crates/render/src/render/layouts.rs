@@ -25,7 +25,7 @@ pub(super) fn add_debug(ir: &FunctionIr, arrays: &mut FxHashMap<String, Layout>)
         };
         if defined[definition.name.as_str()] != 1
             || recovered.contains(name)
-            || !vlk_analysis::analysis::layouts::holds(
+            || !vlk_analysis::types::layouts::holds(
                 ir.isa,
                 definition,
                 members.remove(name).unwrap_or_default(),

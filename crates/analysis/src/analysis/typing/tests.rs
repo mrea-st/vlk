@@ -606,7 +606,7 @@ fn check_pointer_return(mut ir: FunctionIr, expected: CType) -> FunctionIr {
     let mut image = vlk_loader::loader::Image::from_code(Isa::AArch64, 0, Vec::new());
     image.imports.insert(0x1000, "memcpy".to_owned());
     let before = ir.clone();
-    super::apply_pointer_return_with(&mut ir, &|stmt| {
+    crate::types::pointer_return::apply_pointer_return_with(&mut ir, &|stmt| {
         vlk_prototypes::prototypes::called(&image, stmt)
     });
     assert_eq!(ir.ret_type, expected);
@@ -1398,7 +1398,7 @@ fn an_index_into_memory_of_a_32_bit_target_is_signed_unless_compared_without_a_s
         let mut stmts = more;
         stmts.push(Stmt::ret(element.clone()));
         let ir = FunctionIr::single_block(isa, stmts);
-        let evidence = super::SignEvidence::of_variables(&ir);
+        let evidence = crate::types::signs::SignEvidence::of_variables(&ir);
         (evidence.signed.contains(&7), evidence.mostly_signed(7))
     };
     assert_eq!(evidence(Isa::Arm32, vec![]), (true, true));
@@ -1418,7 +1418,7 @@ fn a_register_reads_as_signed_unless_more_unsigned_operations_read_it() {
             Isa::X86_64,
             conds.iter().map(|cond| compare(*cond)).collect(),
         );
-        super::SignEvidence::of(&ir).mostly_signed(7)
+        crate::types::signs::SignEvidence::of(&ir).mostly_signed(7)
     };
     assert!(evidence(&[]));
     assert!(evidence(&[Cond::Lt, Cond::Cc]));
@@ -1876,7 +1876,7 @@ fn a_bare_return_of_the_pointer_argument_is_a_pointer_of_the_machine_width() {
         let mut ir = pointer_case(stmts);
         ir.isa = isa;
         ir.ret_type = ret;
-        super::apply_pointer_return(&mut ir);
+        crate::types::pointer_return::apply_pointer_return(&mut ir);
         assert_eq!(ir.ret_type, expected, "{name}");
     }
 }
@@ -1885,7 +1885,7 @@ fn a_bare_return_of_the_pointer_argument_is_a_pointer_of_the_machine_width() {
 /// reads it as unsigned, and whether wrapping arithmetic carries it.
 fn sign_of_seven(stmts: Vec<Stmt>) -> (bool, bool) {
     let ir = FunctionIr::single_block(Isa::Arm32, stmts);
-    let evidence = super::SignEvidence::of(&ir);
+    let evidence = crate::types::signs::SignEvidence::of(&ir);
     (
         evidence.unsigned.contains(&7),
         evidence.wrapping.contains(&7),
@@ -1911,7 +1911,7 @@ fn a_conversion_to_a_float_tells_the_sign_of_what_it_reads() {
             to: vlk_types::types::Precision::Double,
         };
         let ir = FunctionIr::single_block(Isa::Arm32, returned(Expr::apply(op, vec![value])));
-        let evidence = super::SignEvidence::of(&ir);
+        let evidence = crate::types::signs::SignEvidence::of(&ir);
         (evidence.signed.contains(&7), evidence.unsigned.contains(&7))
     };
     let word = || Expr::reg(7, 32);
@@ -2597,7 +2597,9 @@ fn an_extension_that_words_of_either_sign_get_tells_no_sign() {
         };
         let reads = |value| {
             let ir = FunctionIr::single_block(isa, returned(value));
-            super::SignEvidence::of(&ir).signed.contains(&7)
+            crate::types::signs::SignEvidence::of(&ir)
+                .signed
+                .contains(&7)
         };
         assert_eq!(reads(extended(Expr::reg(7, 64), 4)), signed, "{isa:?}");
         assert!(reads(extended(Expr::reg(7, 64), 2)), "{isa:?}");

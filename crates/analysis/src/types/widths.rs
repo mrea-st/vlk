@@ -33,8 +33,8 @@ pub fn narrow_variables(
     narrow: &FxHashSet<u16>,
     pointers: &FxHashSet<u16>,
 ) -> FxHashMap<u16, Narrow> {
-    let held = super::value_width::value_bits(ir);
-    let sign_extended = super::value_width::sign_extended(ir);
+    let held = crate::types::value_width::value_bits(ir);
+    let sign_extended = crate::types::value_width::sign_extended(ir);
     let saved = saved_casts(ir, &held);
     let decide = |readers: &Readers| -> FxHashMap<u16, Narrow> {
         ints.iter()
@@ -364,7 +364,7 @@ impl Reads<'_> {
                     self.read_expression(lhs, bits);
                 }
                 BinOp::Add | BinOp::Sub | BinOp::Mul => {
-                    if super::value_width::value_width_in(expr, self.held) > 31 {
+                    if vlk_ir::ir::semantics::value_width_in(expr, self.held) > 31 {
                         self.widens(lhs, Some(rhs), bits);
                         self.widens(rhs, Some(lhs), bits);
                     }
@@ -376,7 +376,7 @@ impl Reads<'_> {
                     self.read_expression(rhs, bits);
                 }
                 BinOp::Shl => {
-                    if super::value_width::value_width_in(expr, self.held) > 31 {
+                    if vlk_ir::ir::semantics::value_width_in(expr, self.held) > 31 {
                         self.widens(lhs, None, bits);
                     }
                     let kept = match rhs.as_ref() {

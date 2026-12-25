@@ -5,9 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
-use vlk_analysis::passes::Callees;
-use vlk_analysis::passes::Step;
-use vlk_analysis::passes::frame_objects::FrameObjects;
+use vlk_analysis::observer::{Callees, FrameObjects, Step};
 use vlk_ir::ir::FunctionIr;
 
 use crate::{applied, changed, enabled, placed};
@@ -28,7 +26,7 @@ static APPLIED: Mutex<BTreeMap<u64, usize>> = Mutex::new(BTreeMap::new());
 
 pub(crate) struct Observer;
 
-impl vlk_analysis::passes::Observer for Observer {
+impl vlk_analysis::observer::Observer for Observer {
     fn pass(
         &self,
         site: &'static str,

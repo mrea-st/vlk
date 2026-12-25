@@ -192,11 +192,7 @@ pub struct Fact {
     pub outcome: objects::Outcome,
 }
 
-fn placed(
-    site: &'static str,
-    ir: &FunctionIr,
-    objects: &vlk_analysis::passes::frame_objects::FrameObjects,
-) {
+fn placed(site: &'static str, ir: &FunctionIr, objects: &vlk_analysis::observer::FrameObjects) {
     let fact = Fact {
         site,
         function: ir.addr,
@@ -395,7 +391,7 @@ pub fn collect() -> Recorded {
 }
 
 fn install() {
-    let _ = vlk_analysis::passes::OBSERVER.set(&observer::Observer);
+    let _ = vlk_analysis::observer::OBSERVER.set(&observer::Observer);
 }
 
 pub(crate) fn enabled() -> bool {
@@ -609,7 +605,7 @@ fn applied(
     index: usize,
     before: FunctionIr,
     ir: &FunctionIr,
-    callees: &vlk_analysis::passes::Callees,
+    callees: &vlk_analysis::observer::Callees,
 ) {
     let variable_arguments = VariableArguments::of(&before, ir);
     let before = plain(&before).unwrap_or(before);
@@ -810,7 +806,7 @@ fn whole(
     (site, application, tag): (&'static str, ApplicationKey, &String),
     (original, ir): (&FunctionIr, &FunctionIr),
     unmodeled: Option<&'static str>,
-    callees: &vlk_analysis::passes::Callees,
+    callees: &vlk_analysis::observer::Callees,
     constant_reads: &BTreeMap<u64, u8>,
     boundary: &Boundary,
 ) -> product::Application {
@@ -1009,7 +1005,7 @@ fn record(
     application: ApplicationKey,
     before: FunctionIr,
     ir: &FunctionIr,
-    callees: &vlk_analysis::passes::Callees,
+    callees: &vlk_analysis::observer::Callees,
     variable_arguments: VariableArguments,
     constant_reads: &BTreeMap<u64, u8>,
 ) {

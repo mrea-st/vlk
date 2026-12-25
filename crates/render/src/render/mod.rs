@@ -52,17 +52,14 @@ mod virtual_calls;
 pub use abi::prints_declaration;
 pub use addresses::instruction_addresses;
 use body::{render_node, render_nodes, via_comment};
-pub use function::code_mentions;
 pub(crate) use function::declaration;
-pub use function::render_with_symbols;
-pub use function::{element_size, structure_definition};
-pub use function::{render, render_with_dependencies};
+pub use function::{
+    code_mentions, element_size, render, render_with_dependencies, render_with_symbols,
+    structure_definition,
+};
 use names::{vacant_name, variable_name};
-use stmt::render_stmt;
-use stmt::{argument, conformed, narrow_write, returned};
-pub use symbols::FunctionSymbols;
-pub use symbols::Symbols;
-pub use symbols::callee_names;
+use stmt::{argument, conformed, narrow_write, render_stmt, returned};
+pub use symbols::{FunctionSymbols, Symbols, callee_names};
 pub use unit::{Joined, Printed, Unit, join, joined};
 
 /// An x86 segment base supplied by the target execution context.
@@ -127,19 +124,16 @@ use expr::condition;
 use rustc_hash::FxHashMap;
 use vlk_arch::arch::stack_pointer;
 
-use crate::render::expr::Ctx;
-use crate::render::expr::render_expr;
-use crate::render::expr::render_value;
+use crate::render::expr::{Ctx, render_expr, render_value};
 use crate::render::locals::Locals;
 #[cfg(test)]
 use crate::render::locals::stack_locals;
 use crate::render::structure::{Node, structure_best};
 use vlk_analysis::analysis::refs::Reference;
-use vlk_analysis::analysis::widths::registers_read_narrow;
-use vlk_analysis::passes::frame_slots::displacements;
+use vlk_analysis::types::widths::registers_read_narrow;
+use vlk_ir::ir::frame::displacements;
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
-use vlk_types::types::CType;
-use vlk_types::types::type_of;
+use vlk_types::types::{CType, type_of};
 
 /// The loaded, non-executable ranges, where a constant address names data: in order, those
 /// that overlap as one. What other objects define has a range for each datum.
@@ -176,7 +170,7 @@ mod tests;
 pub fn project_locals(
     ir: &vlk_ir::ir::FunctionIr,
 ) -> Vec<(i64, String, vlk_types::types::CType, u64)> {
-    let types = vlk_analysis::analysis::variables::types(ir);
+    let types = vlk_analysis::types::variables::types(ir);
     let frames = displacements(ir);
     let roles = naming::roles::infer(ir, &Symbols::default());
     let layout = vlk_analysis::passes::frame_objects::layout(ir, frames, &|_| None);

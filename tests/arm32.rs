@@ -519,7 +519,8 @@ fn a_halfword_table_branch_prints_as_a_switch() {
     let mut binary = Binary::open(&path).unwrap();
     let report = binary.find_address("report").unwrap();
     let size = binary.image().functions[&report].size.unwrap();
-    let blocks = vlk::lift::lift(binary.program(), report, size, &FxHashSet::default()).unwrap();
+    let blocks =
+        vlk::analysis::lifts::lift(binary.program(), report, size, &FxHashSet::default()).unwrap();
     assert!(
         blocks
             .iter()

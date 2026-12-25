@@ -17,7 +17,8 @@ use vlk_types::types::{
 use super::Summaries;
 use super::constants::{Facts, Rules, apply, stores_fixed, value};
 use super::x86_64::{leave_extended, leaves_extended};
-use crate::analysis::x87_result::EXTENDED_BYTES;
+use crate::lift::WholeProgram;
+use vlk_arch::arch::x86::EXTENDED_BYTES;
 use vlk_ir::ir::visit::low_word;
 
 /// A call as an instruction gives it, which [`Calls::settle`] completes
@@ -93,7 +94,7 @@ fn cleanup(program: &vlk_program::program::Program, target: u64) -> Option<Stmt>
 }
 
 /// The stack pointer's move up by `bytes`.
-pub(super) fn stack_moved(isa: Isa, bytes: u16) -> Stmt {
+pub(crate) fn stack_moved(isa: Isa, bytes: u16) -> Stmt {
     let sp = vlk_arch::arch::stack_pointer(isa);
     let moved = Expr::bin(
         BinOp::Add,
@@ -201,7 +202,7 @@ impl Calls {
                     && *width == vlk_arch::arch::pointer_bytes(image.isa)
                     && let Some((address, _)) = value(&self.known, addr, image, &self.rules)
                 {
-                    if let Some(fixed) = crate::analysis::constant_data::fixed_load(
+                    if let Some(fixed) = crate::lift::constant_data::fixed_load(
                         image,
                         &Expr::address(address),
                         *width,
@@ -472,7 +473,7 @@ impl Calls {
             }) = &mut stmts[index].kind
                 && convention.stack_arguments().is_some()
             {
-                *args = crate::analysis::call_arguments::system_call_with(
+                *args = crate::lift::system_calls::system_call_with(
                     image.isa,
                     *convention,
                     |register| {
@@ -671,7 +672,7 @@ fn entry_loaded(image: &Image, loaded: &FxHashMap<u16, Expr>, expr: &Expr) -> Op
     else {
         return None;
     };
-    match crate::analysis::constant_data::fixed_load(image, addr, *width, *signed)? {
+    match crate::lift::constant_data::fixed_load(image, addr, *width, *signed)? {
         Expr::Const(address, _) => Some(address),
         _ => None,
     }
@@ -832,7 +833,7 @@ impl Held {
         }
         let mut read = rustc_hash::FxHashSet::default();
         for operand in stmt.operands() {
-            crate::analysis::call_arguments::collect_used(operand, &mut read);
+            vlk_ir::ir::visit::collect_used(operand, &mut read);
         }
         for operand in stmt.operands() {
             read.extend(
@@ -950,7 +951,7 @@ impl Held {
         .map(Option::unwrap_or_default)
         .collect();
         let own = own_arguments(program, summaries, convention, blocks, &entries);
-        let singles = crate::analysis::summary::declared_singles(program, blocks[0].start);
+        let singles = crate::lift::convention::declared_singles(program, blocks[0].start);
         for held in &mut entries {
             held.own = own.intersection(held.entered);
             held.singles = singles;
@@ -1090,8 +1091,9 @@ fn own_arguments(
     entries: &[Held],
 ) -> Registers {
     let image = program.image();
-    let mut own =
-        crate::analysis::summary::declared_registers(program, blocks[0].start).unwrap_or_default();
+    let mut own = program
+        .declared_registers(blocks[0].start)
+        .unwrap_or_default();
     for (block, held) in blocks.iter().zip(entries) {
         let mut held = *held;
         for stmt in &block.stmts {
@@ -1145,13 +1147,9 @@ impl<'a> Handed<'a> {
         if held.own.contains(register) {
             return Some(true);
         }
-        let parameters = self.parameters.get_or_init(|| {
-            crate::analysis::import_arguments::register_parameters(
-                self.program,
-                self.function,
-                &self.code,
-            )
-        });
+        let parameters = self
+            .parameters
+            .get_or_init(|| self.program.register_parameters(self.function, &self.code));
         parameters.get(&register).copied()
     }
 
@@ -1252,8 +1250,8 @@ fn count_further(
         None => image.imports.contains_key(&target),
     };
     if import {
-        let own = crate::analysis::import_arguments::passed_of(handed.program, at);
-        let paired = crate::analysis::import_arguments::passes_pairs(handed.program, at);
+        let own = handed.program.passed_of(at);
+        let paired = handed.program.passes_pairs(at);
         let taken = own.cloned().unwrap_or(taken);
         let named = taken.counted(*convention);
         let float_registers = convention.float_arguments();
@@ -1314,7 +1312,7 @@ fn count_further(
                 args.extend(address);
             }
         }
-        crate::analysis::import_arguments::join_doubles(handed.program, call);
+        handed.program.join_doubles(call);
         return;
     }
     if named == 0 {
@@ -1615,9 +1613,9 @@ pub(crate) fn variadic_arguments(
         kind: LayoutKind::Integer,
         trivial: true,
     };
-    let named = named
-        .iter()
-        .map(|ty| super::pairs32::scalar_layout(ty, word).unwrap_or_else(|| integer(word)));
+    let named = named.iter().map(|ty| {
+        crate::conventions::words::scalar_layout(ty, word).unwrap_or_else(|| integer(word))
+    });
     let count = named.len();
     let values = unnamed.iter().map(|conversion| {
         let bytes = conversion.width.bytes(model);
@@ -1702,8 +1700,10 @@ fn passed_value(isa: Isa, kind: CallKind, abi: Abi, value: &ValueAbi) -> Option<
     }
     let mut halves: Vec<Expr> = if word == 4 {
         let join = |words: &[Expr]| match words {
-            [high, low] if abi.big_endian => super::pairs32::join(low.clone(), high.clone()),
-            [low, high] => super::pairs32::join(low.clone(), high.clone()),
+            [high, low] if abi.big_endian => {
+                crate::conventions::words::join(low.clone(), high.clone())
+            }
+            [low, high] => crate::conventions::words::join(low.clone(), high.clone()),
             words => words[0].clone(),
         };
         parts.chunks(2).map(join).collect()
@@ -1873,7 +1873,7 @@ pub(crate) fn import_called(
     through: &Expr,
 ) -> Option<vlk_program::program::Summary> {
     vlk_prototypes::prototypes::import_name(image, through)
-        .map(|name| crate::analysis::summary::import(image, name))
+        .map(|name| crate::conventions::named::import(image, name))
 }
 
 fn append_float_arguments(

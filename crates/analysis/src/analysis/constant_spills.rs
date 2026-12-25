@@ -3,8 +3,7 @@
 use rustc_hash::FxHashSet;
 
 use super::indirect::{Edges, closed_normal_flow};
-use crate::passes::frame_slots::{apart, frame_slot};
-use vlk_ir::ir::frame::{Address, Frame, VolatileSlots};
+use vlk_ir::ir::frame::{Address, Frame, VolatileSlots, apart, frame_slot};
 use vlk_ir::ir::memory::call_reach;
 use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_loader::loader::Image;
@@ -41,7 +40,7 @@ pub(super) fn forward(ir: &mut FunctionIr, program: &Program) {
         return;
     }
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
-    let frames = crate::passes::frame_slots::displacements(ir);
+    let frames = vlk_ir::ir::frame::displacements(ir);
     let call_frames: Vec<Vec<Option<i64>>> = ir
         .blocks
         .iter()
@@ -446,7 +445,7 @@ pub(super) fn writes_only_frame(program: &Program, address: u64, blocks: &[Block
     }
     let convention = crate::lift::convention_of(program, address);
     let mut ir = FunctionIr::new(image.isa, convention, blocks.to_vec());
-    ir.big_endian = crate::lift::pairs32::high_first(image);
+    ir.big_endian = crate::conventions::words::high_first(image);
     ir.entry_alignment = super::lifted::entry_alignment(program, address);
     let sp = vlk_arch::arch::stack_pointer(image.isa);
     crate::passes::frame_slots::settle(&mut ir);

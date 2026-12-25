@@ -482,7 +482,7 @@ fn reordered_blocks_go_to_the_whole_check() {
         0,
         before,
         &ir,
-        &vlk_analysis::passes::Callees::default(),
+        &vlk_analysis::observer::Callees::default(),
     );
     let recorded = take();
     assert!(
@@ -522,7 +522,7 @@ fn application_of(
         0,
         before,
         after,
-        &vlk_analysis::passes::Callees::default(),
+        &vlk_analysis::observer::Callees::default(),
     );
     take();
     let mut taken = taken.lock().expect("applications");
@@ -796,7 +796,7 @@ fn a_changed_result_alone_goes_to_the_whole_check() {
         0,
         before,
         &after,
-        &vlk_analysis::passes::Callees::default(),
+        &vlk_analysis::observer::Callees::default(),
     );
     let recorded = take();
     assert!(
@@ -1144,7 +1144,7 @@ fn key(index: usize) -> ApplicationKey {
 
 #[test]
 fn printed_rewrites_follow_the_pipeline_and_what_is_not_checked_shows() {
-    use vlk_analysis::passes::Step;
+    use vlk_analysis::observer::Step;
     let _serial = SERIAL.lock().expect("serial validation tests");
     let function = |value: u64| {
         let mut ir = FunctionIr::single_block(
@@ -1161,19 +1161,19 @@ fn printed_rewrites_follow_the_pipeline_and_what_is_not_checked_shows() {
         site,
         before: function(before),
         after: function(after),
-        callees: vlk_analysis::passes::Callees::default(),
+        callees: vlk_analysis::observer::Callees::default(),
     };
     begin("test");
     let mut analyzed = function(0);
     analyzed.blocks[0]
         .stmts
         .insert(0, assign(2, 64, Expr::reg(2, 64)));
-    vlk_analysis::passes::pipeline(0x40, || {
+    vlk_analysis::observer::pipeline(0x40, || {
         vlk_analysis::passes::dce::drop_self_copies(&mut analyzed);
     });
     // The third step does not start where the second ended: something between them
     // rewrote the function without reporting it.
-    vlk_analysis::passes::printed(
+    vlk_analysis::observer::printed(
         0x40,
         &[
             step("passes::dce::drop_self_copies", 0, 1),
@@ -1490,7 +1490,7 @@ fn a_step_of_printing_is_one_rewrite_whatever_passes_it_runs() {
     let _serial = SERIAL.lock().expect("serial validation tests");
     begin("test");
     let mut ir = saving();
-    let ((), steps) = vlk_analysis::passes::steps(|| {
+    let ((), steps) = vlk_analysis::observer::steps(|| {
         vlk_analysis::passes::frame_slots::settle(&mut ir);
         vlk_analysis::passes::frame_slots::settle(&mut ir);
     });
@@ -1792,8 +1792,8 @@ fn the_check_digest_covers_the_code_the_check_runs() {
                 );
             }
             // A module path of the analysis crate names the file it is defined
-            // in; the observer of the passes and the callee facts, rewrites and frame
-            // objects they hand over are what the check is given, not code it runs.
+            // in; the observer and what it hands over are what the check is given, not
+            // code it runs.
             for (at, _) in line.match_indices("vlk_analysis::") {
                 let path: Vec<&str> = line[at + "vlk_analysis::".len()..]
                     .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':'))
@@ -1801,11 +1801,7 @@ fn the_check_digest_covers_the_code_the_check_runs() {
                     .unwrap_or_default()
                     .split("::")
                     .collect();
-                if matches!(
-                    path[..],
-                    ["passes", "OBSERVER" | "Observer" | "Callees" | "Step", ..]
-                        | ["passes", "frame_objects", "FrameObjects"]
-                ) {
+                if path[0] == "observer" {
                     continue;
                 }
                 panic!("{file} runs {}", path.join("::"));

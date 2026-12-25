@@ -223,7 +223,7 @@ fn a_pointer_read_back_from_its_slot_holds_its_object_together() {
     let mut ir = through(load(frame(-8)));
     assert_eq!(ir.pointed_ranges, [(-32, -16)]);
     crate::passes::memory::promote_frame_slots(&mut ir);
-    let frames = super::displacements(&ir);
+    let frames = vlk_ir::ir::frame::displacements(&ir);
     let placed = crate::passes::frame_objects::layout(&ir, frames, &|_| None).placement();
     assert_eq!(placed.objects, [(-32, 16)], "{}", ir.render());
 }

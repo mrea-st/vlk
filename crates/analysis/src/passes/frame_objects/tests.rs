@@ -1,7 +1,7 @@
-use super::ArgumentReach;
 use super::layout;
-use crate::passes::frame_slots::displacements;
+use crate::observer::ArgumentReach;
 use vlk_base::target::Isa;
+use vlk_ir::ir::frame::displacements;
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
 
 const SP: u16 = 31;

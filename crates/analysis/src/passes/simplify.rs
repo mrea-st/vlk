@@ -9,8 +9,10 @@ pub(crate) use words::Layout;
 pub use words::join_words;
 use words::{Packed, Words, record_packed, record_word, rejoin, unpack};
 
-use super::frame::MayBeVolatile;
 use super::remembered::Remembered;
+use crate::ssa::multiples::{fits32, low32, multiple, shifted_back, word_source};
+use vlk_ir::ir::frame::MayBeVolatile;
+use vlk_ir::ir::visit::low_bits;
 
 /// The value each register is a copy of the sign of, in its low bits.
 type Signs = Remembered<(u16, u32), Expr>;
@@ -18,7 +20,7 @@ type Signs = Remembered<(u16, u32), Expr>;
 const WORD: u64 = 0xffff_ffff;
 
 pub fn simplify(ir: &mut FunctionIr) {
-    crate::passes::checked("passes::simplify::simplify", ir, simplify_unchecked)
+    crate::observer::checked("passes::simplify::simplify", ir, simplify_unchecked)
 }
 
 fn simplify_unchecked(ir: &mut FunctionIr) {
@@ -228,25 +230,6 @@ fn narrow_divisions(expr: &mut Expr, signs: &Signs) {
     *expr = Expr::op(op, bits as u8, low.clone(), divisor.clone());
 }
 
-/// The part of `expr` its low `bits` come from: without a mask that keeps them,
-/// and without the bits above that a partial register write keeps.
-fn low_bits(expr: &Expr, bits: u32) -> &Expr {
-    let above = |part: &Expr| {
-        matches!(part, Expr::Bin { op: BinOp::And, rhs, .. }
-            if rhs.known_bits()
-                .is_some_and(|mask| mask & vlk_ir::ir::semantics::mask(bits) == 0))
-    };
-    match vlk_ir::ir::visit::unmasked(expr, bits) {
-        Expr::Bin {
-            op: BinOp::Or,
-            lhs,
-            rhs,
-            ..
-        } if above(lhs) => low_bits(rhs, bits),
-        low => low,
-    }
-}
-
 /// The value whose sign fills the low `bits` of `expr`.
 pub(super) fn sign_copied(expr: &Expr, bits: u32) -> Option<&Expr> {
     match low_bits(expr, bits) {
@@ -292,7 +275,7 @@ fn stores_what_it_holds(stmt: &Stmt, volatile: &MayBeVolatile) -> bool {
             ..
         } if **from == *addr
             && read == width
-            && crate::passes::frame_slots::frame_slot(addr, 0, volatile.sp).is_some()
+            && vlk_ir::ir::frame::frame_slot(addr, 0, volatile.sp).is_some()
             && !volatile.reads(value)
     )
 }
@@ -939,32 +922,6 @@ fn converted_word(expr: &Expr) -> Option<Expr> {
     }
 }
 
-/// `x` without a mask to 32 bits it does not need: a value that already
-/// fits.
-fn low32(expr: &Expr) -> &Expr {
-    match expr {
-        Expr::Bin {
-            op: BinOp::And,
-            lhs,
-            rhs,
-            ..
-        } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _)) && fits32(lhs) => lhs,
-        other => other,
-    }
-}
-
-fn fits32(expr: &Expr) -> bool {
-    crate::ssa::ranges::of(expr).hi <= 0xffff_ffff
-}
-
-/// What gives the low 32 bits of `expr`, also under extensions from them.
-fn word_source(expr: &Expr) -> &Expr {
-    match low_bits(expr, 32) {
-        Expr::SignExtend { value, width: 4.. } => word_source(value),
-        low => low,
-    }
-}
-
 /// Whether `a` and `b` have the same low 32 bits, as a register and its low
 /// half do.
 fn same_word(a: &Expr, b: &Expr) -> bool {
@@ -981,54 +938,6 @@ fn same_word(a: &Expr, b: &Expr) -> bool {
         ) => a == b,
         (a, b) => a == b,
     }
-}
-
-/// The term `expr` is a constant multiple of, and the constant; where only
-/// the low 32 bits count, `word`, through masks to them and extensions.
-fn multiple(expr: &Expr, word: bool) -> (&Expr, u64) {
-    if word {
-        let low = word_source(expr);
-        if !std::ptr::eq(low, expr) {
-            return multiple(low, word);
-        }
-    } else if !std::ptr::eq(low32(expr), expr) {
-        return multiple(low32(expr), word);
-    }
-    let Expr::Bin { op, lhs, rhs, .. } = expr else {
-        return (expr, 1);
-    };
-    let (value, factor) = match (op, lhs.as_ref(), rhs.as_ref()) {
-        (BinOp::Mul, value, Expr::Const(factor, _))
-        | (BinOp::Mul, Expr::Const(factor, _), value) => (value, *factor),
-        (BinOp::Shl, value, Expr::Const(amount, _)) => (value, 1u64 << (amount & 63)),
-        _ => return (expr, 1),
-    };
-    let (term, scale) = multiple(value, word);
-    (term, scale.wrapping_mul(factor))
-}
-
-/// `(x * 2^k) >> n` as `x >> (n - k)`, where the product loses none of its bits
-/// with `x` at most what `highest` says.
-pub fn shifted_back(expr: &Expr, highest: impl Fn(&Expr) -> Option<u64>) -> Option<Expr> {
-    let Expr::Bin {
-        op: BinOp::Shr,
-        lhs,
-        rhs,
-        ..
-    } = expr
-    else {
-        return None;
-    };
-    let Expr::Const(amount @ 0..64, _) = **rhs else {
-        return None;
-    };
-    let (term, scale) = multiple(lhs, false);
-    if scale < 2 || !scale.is_power_of_two() {
-        return None;
-    }
-    highest(term)?.checked_mul(scale)?;
-    let left = amount.checked_sub(u64::from(scale.trailing_zeros()))?;
-    Some(Expr::bin(BinOp::Shr, term.clone(), Expr::number(left)))
 }
 
 /// The sum or difference of two multiples of one term as its multiple.

@@ -1,15 +1,16 @@
 pub mod aarch64;
 mod arm32;
 mod convention;
-pub use arm32::disassembly as arm32_disassembly;
-pub use arm32::instruction as arm32_instruction;
-pub use arm32::literal_address as arm32_literal_address;
+pub use arm32::{
+    disassembly as arm32_disassembly, instruction as arm32_instruction,
+    literal_address as arm32_literal_address,
+};
 #[cfg(test)]
 mod atomic_tests;
 mod build;
 mod calls;
 mod carry;
-mod composites;
+pub mod constant_data;
 mod constants;
 mod exclusive_loops;
 pub mod execution;
@@ -17,34 +18,34 @@ mod exits;
 mod flags;
 mod float_bits;
 mod formats;
-mod global_pointer;
 #[cfg(test)]
 mod hardware;
+pub mod known_registers;
 mod lanes;
 mod machine;
 pub mod mips32;
 pub(crate) mod origins;
-pub mod pairs32;
 pub mod powerpc;
+mod program;
+pub(crate) use program::WholeProgram;
 mod registers;
 pub mod riscv64;
 mod rounding;
 mod scan;
-pub(crate) mod soft_float;
 #[cfg(test)]
 mod testing;
 pub mod wasm;
-pub(crate) use global_pointer::drop_global_pointer_saves;
 pub use scan::scan;
 pub(crate) use scan::{arm32_direct_transfers, direct_transfers};
 mod stack_probes;
 mod stack_results;
-mod transfers;
+pub(crate) mod system_calls;
+pub mod transfers;
 pub(crate) use transfers::transfers;
 mod windows;
 mod x86_64;
 pub(crate) use x86_64::{
-    float_result as x87_float_result, leaves_extended,
+    clobber_wide_registers, float_result as x87_float_result, leaves_extended,
     long_double_result as x87_long_double_result, offset_table, place_stack_arguments,
 };
 
@@ -53,7 +54,7 @@ use calls::tail_call;
 pub(crate) use calls::{
     arguments, call, call_through, call_through_as, count_further_arguments, counts_floats_in,
     format_call_arguments, format_string, import_called, places_taken, pointer_target,
-    result_address, returned, stack_argument, take_result_address, unread_arguments,
+    result_address, returned, stack_argument, stack_moved, take_result_address, unread_arguments,
     variadic_arguments,
 };
 #[cfg(test)]
@@ -62,23 +63,21 @@ pub(crate) use exits::stack_heights;
 #[cfg(test)]
 use machine::recover_operand;
 use machine::{Decoded, Emitter, Machine, Write, arm_hint, known, undecodable};
-use stack_probes::drop_stack_probes;
+pub(crate) use stack_probes::drop_stack_probes;
 use stack_results::take_stack_results;
 pub(crate) use stack_results::{stack_result_places, stored_stack_results};
 
 use rustc_hash::FxHashSet;
 use std::ops::{Bound, RangeBounds};
-use std::sync::Arc;
 
-use crate::analysis::x87_result::EXTENDED_BYTES;
+use vlk_arch::arch::x86::EXTENDED_BYTES;
 use vlk_base::error::LiftError;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{Block, Call, Expr, Stmt, StmtKind, visit};
 use vlk_loader::loader::Image;
 use vlk_program::program::{Program, Returned, Summary};
 
-pub use convention::callee_cleanup;
-pub use convention::{convention_of, language_convention, pointer_convention};
+pub use convention::{callee_cleanup, convention_of, language_convention, pointer_convention};
 pub(crate) use convention::{only_stored, write_barrier_arguments, write_barrier_buffer};
 
 /// A signed operand in the text of an instruction.
@@ -126,83 +125,6 @@ pub fn load_with_arch(
 
 pub type Summaries<'a> = &'a dyn Fn(u64) -> Summary;
 
-/// `extra_targets` adds block starts the branches alone do not show, such as jump-table
-/// cases.
-pub fn lift(
-    program: &Program,
-    addr: u64,
-    size: u64,
-    extra_targets: &FxHashSet<u64>,
-) -> Result<Vec<Block>, LiftError> {
-    let summaries = |target| crate::analysis::summary(program, target);
-    if extra_targets.is_empty() {
-        return lift_shared(program, addr, size, &summaries).map(Arc::unwrap_or_clone);
-    }
-    lift_with(program, addr, size, extra_targets, &summaries)
-}
-
-/// `lift_with` and no extra block starts, sharing the lift with every other
-/// caller that gets the same summaries.
-pub fn lift_shared(
-    program: &Program,
-    addr: u64,
-    size: u64,
-    summaries: Summaries<'_>,
-) -> Result<Arc<Vec<Block>>, LiftError> {
-    lift_shared_with_targets(program, addr, size, &FxHashSet::default(), summaries)
-}
-
-#[expect(
-    clippy::rc_buffer,
-    reason = "Shared blocks retain Vec ownership so an unshared lift can be taken without cloning its blocks."
-)]
-pub(crate) fn lift_shared_with_targets(
-    program: &Program,
-    addr: u64,
-    size: u64,
-    extra_targets: &FxHashSet<u64>,
-    summaries: Summaries<'_>,
-) -> Result<Arc<Vec<Block>>, LiftError> {
-    let isa = program.image().isa;
-    if let Some(found) = program
-        .facts()
-        .lifts
-        .find(addr, size, extra_targets, |target, summary| {
-            call_summary(isa, summaries(target)) == *summary
-        })
-    {
-        return found;
-    }
-    let answers = std::cell::RefCell::new(Vec::new());
-    let blocks = lift_with(program, addr, size, extra_targets, &|target| {
-        let summary = summaries(target);
-        answers
-            .borrow_mut()
-            .push((target, call_summary(isa, summary.clone())));
-        summary
-    })
-    .map(|mut blocks| {
-        for block in &mut blocks {
-            block.stmts.shrink_to_fit();
-        }
-        blocks.shrink_to_fit();
-        Arc::new(blocks)
-    });
-    let mut answers = answers.into_inner();
-    answers.sort_unstable_by_key(|(target, _)| *target);
-    answers.dedup_by_key(|(target, _)| *target);
-    let unknown = call_summary(isa, Summary::default());
-    let without_summaries = answers.iter().all(|(_, answer)| *answer == unknown);
-    program.facts().lifts.record(
-        addr,
-        size,
-        extra_targets,
-        answers,
-        without_summaries,
-        blocks,
-    )
-}
-
 /// What a call needs of its callee's summary. Lifting reads nothing else,
 /// so lifts that differ only in the rest are the same lift.
 pub(crate) fn call_summary(isa: Isa, summary: Summary) -> Summary {
@@ -218,39 +140,6 @@ pub(crate) fn call_summary(isa: Isa, summary: Summary) -> Summary {
         },
         ..summary
     }
-}
-
-pub fn lift_with(
-    program: &Program,
-    addr: u64,
-    size: u64,
-    extra_targets: &FxHashSet<u64>,
-    summaries: Summaries<'_>,
-) -> Result<Vec<Block>, LiftError> {
-    let image = program.image();
-    let lifted = lift_unpaired(program, addr, size, extra_targets, summaries);
-    lifted.map(|mut blocks| {
-        if vlk_arch::arch::register_pairs(image.isa) {
-            for block in &mut blocks {
-                block.stmts = std::mem::take(&mut block.stmts)
-                    .into_iter()
-                    .flat_map(|stmt| {
-                        let target = called(image, &stmt);
-                        pairs32::split_call(program, addr, target, stmt)
-                    })
-                    .collect();
-            }
-        } else {
-            for stmt in blocks.iter_mut().flat_map(|block| &mut block.stmts) {
-                composites::call(program, stmt, summaries);
-            }
-        }
-        drop_stack_probes(&mut blocks, image);
-        if image.isa == Isa::X86_64 {
-            x86_64::clobber_wide_registers(&mut blocks);
-        }
-        blocks
-    })
 }
 
 /// The function a call reaches: its target, or for a call through the

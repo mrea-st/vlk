@@ -1,5 +1,4 @@
-use crate::lift::pairs32::Declared;
-use crate::lift::pairs32::stack_word;
+use crate::analysis::word_calls::{Declared, stack_word};
 use std::sync::Arc;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind};
@@ -31,7 +30,8 @@ fn placed(isa: Isa, convention: Convention, function: CType, code: Vec<u8>) -> V
     let program = Program::new(Image::from_code(isa, 0x1000, code));
     let mut ir = FunctionIr::single_block(isa, Vec::new());
     ir.convention = convention;
-    ir.blocks = crate::lift::lift(&program, 0x1000, size, &Default::default()).expect("code");
+    ir.blocks =
+        crate::analysis::lifts::lift(&program, 0x1000, size, &Default::default()).expect("code");
     let CType::Function { params, ret, .. } = &function else {
         panic!("a function type");
     };
@@ -197,7 +197,7 @@ fn a_64_bit_value_takes_two_registers_of_a_call_through_a_pointer() {
             _ => None,
         })
         .expect("a call");
-    let pair = crate::lift::pairs32::join(Expr::reg(2, 32), Expr::reg(3, 32));
+    let pair = crate::conventions::words::join(Expr::reg(2, 32), Expr::reg(3, 32));
     assert_eq!(args, Some(vec![Expr::reg(0, 32), pair]));
     assert_eq!(outputs.len(), 1);
     assert_eq!(outputs[0].dest.width, 64);
@@ -217,7 +217,7 @@ fn a_method_of_a_library_interface_takes_what_its_header_declares() {
     let types = vlk_loader::loader::dwarf::function_types(program.image(), function.addr).unwrap();
     let mut lifted = FunctionIr::single_block(program.image().isa, Vec::new());
     lifted.convention = crate::lift::convention_of(&program, function.addr);
-    lifted.blocks = crate::lift::lift(
+    lifted.blocks = crate::analysis::lifts::lift(
         &program,
         function.addr,
         function.size.unwrap(),

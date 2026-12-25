@@ -219,7 +219,7 @@ impl Index {
                 return Ok(index);
             }
         };
-        let entries = crate::analysis::navigation::constants(&blocks, image);
+        let entries = crate::lift::known_registers::constants(&blocks, image);
         for (block, mut values) in std::iter::zip(&blocks, entries) {
             for (statement, stmt) in block.stmts.iter().enumerate() {
                 let mut add = |target, kind| {
@@ -255,10 +255,10 @@ impl Index {
                     }
                 }
                 if let StmtKind::Store { addr, value, .. } = &stmt.kind {
-                    let addr = crate::analysis::navigation::resolve(addr, &values);
+                    let addr = crate::lift::known_registers::resolve(addr, &values);
                     add_expression_references(&addr, Kind::Write, image, &mut add);
                     add_expression_references(
-                        &crate::analysis::navigation::resolve(value, &values),
+                        &crate::lift::known_registers::resolve(value, &values),
                         Kind::Address,
                         image,
                         &mut add,
@@ -266,14 +266,14 @@ impl Index {
                 } else {
                     for operand in stmt.operands() {
                         add_expression_references(
-                            &crate::analysis::navigation::resolve(operand, &values),
+                            &crate::lift::known_registers::resolve(operand, &values),
                             Kind::Address,
                             image,
                             &mut add,
                         );
                     }
                 }
-                crate::analysis::navigation::advance(stmt, &mut values);
+                crate::lift::known_registers::advance(stmt, &mut values);
             }
         }
         passed(deadline)?;
@@ -479,7 +479,7 @@ fn add_call_references(
             }
         }
     } else if let Some(through) = through {
-        match &crate::analysis::navigation::resolve(through, values) {
+        match &crate::lift::known_registers::resolve(through, values) {
             Expr::Const(target, _) => add(image.code_address(*target), resolved),
             Expr::Load { addr, .. } => {
                 if let Expr::Const(slot, _) = addr.as_ref()

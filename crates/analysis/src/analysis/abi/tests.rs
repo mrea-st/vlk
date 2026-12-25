@@ -99,7 +99,7 @@ fn aapcs32_places_scalars_in_core_and_vfp_registers() {
             vec![vec![register(0)], vec![register(2), register(3)]],
         ),
     ] {
-        let signature = super::declared_with(&aapcs32_types(params), abi);
+        let signature = crate::conventions::declared::declared_with(&aapcs32_types(params), abi);
         let abi = signature
             .abi
             .unwrap_or_else(|issue| panic!("{name}: {issue:?}"));

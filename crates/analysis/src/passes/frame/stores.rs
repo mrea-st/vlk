@@ -13,7 +13,7 @@ use crate::passes::memory::{private_place, spill_range};
 /// Removes the stores to the function's own part of the stack whose bytes no path reads
 /// before they are stored again or the function returns.
 pub fn drop_dead_frame_stores(ir: &mut FunctionIr) {
-    crate::passes::checked("passes::frame::drop_dead_frame_stores", ir, unchecked)
+    crate::observer::checked("passes::frame::drop_dead_frame_stores", ir, unchecked)
 }
 
 /// A set of bytes of the frame, by their numbers.

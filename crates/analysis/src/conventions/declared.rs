@@ -1,0 +1,294 @@
+//! Where a convention places what a declaration names.
+
+use vlk_loader::loader::dwarf::FunctionTypes;
+use vlk_program::program::Returned;
+use vlk_types::types::abi::{LayoutKind, TypeLayout};
+use vlk_types::types::{
+    Abi, AbiIssue, AbiLocation, AbiPiece, CType, Convention, DeclaredSignature, Passing,
+    RegisterClass, SignatureAbi, ValueAbi,
+};
+
+use super::words::{Placed, passed_as};
+
+pub(crate) fn aapcs32_words(types: &FunctionTypes, abi: vlk_base::target::FloatAbi) -> bool {
+    // A float left a float is one the VFP variant passes in a float register.
+    let word = |ty: &CType| {
+        let ty = passed_as(ty, abi);
+        ty.integer().is_some_and(|(bits, _)| bits <= 64)
+            || ty.is_pointer()
+            || ty == CType::Void
+            || ty.precision().is_some()
+    };
+    types
+        .params
+        .iter()
+        .filter_map(|(_, ty)| ty.as_ref())
+        .chain(types.ret.iter())
+        .all(word)
+        && types.ret_aggregate_size.is_none()
+        && types.param_aggregate_sizes.iter().all(Option::is_none)
+}
+
+/// Whether the ARM standard places every parameter and the result of the
+/// declaration: as words, or with composites among them.
+pub(crate) fn aapcs32_placed(types: &FunctionTypes, abi: vlk_base::target::FloatAbi) -> bool {
+    aapcs32_words(types, abi) || (has_aggregate(types) && declared_with(types, abi).abi.is_ok())
+}
+
+pub(crate) fn has_aggregate(types: &FunctionTypes) -> bool {
+    let named = |ty: &CType| {
+        matches!(ty, CType::Array(_))
+            || matches!(ty, CType::Named(name) if name.starts_with("struct ") || name.starts_with("union "))
+    };
+    types.ret_aggregate_size.is_some()
+        || types.param_aggregate_sizes.iter().any(Option::is_some)
+        || types.ret.as_ref().is_some_and(named)
+        || types
+            .params
+            .iter()
+            .any(|(_, ty)| ty.as_ref().is_some_and(named))
+        || types
+            .param_layouts
+            .iter()
+            .any(|layout| layout.as_ref().is_ok_and(TypeLayout::is_composite))
+        || types
+            .ret_layout
+            .as_ref()
+            .is_ok_and(|layout| layout.as_ref().is_some_and(TypeLayout::is_composite))
+}
+
+/// Whether a scalar of 16 bytes or a wider vector is among the parameters or the result.
+pub(crate) fn has_wide_scalar(types: &FunctionTypes) -> bool {
+    let wide = |layout: &TypeLayout| match layout.kind {
+        LayoutKind::Integer | LayoutKind::LongDouble => layout.size == 16,
+        LayoutKind::Vector => layout.size >= 16,
+        _ => false,
+    };
+    types.param_layouts.iter().flatten().any(wide)
+        || matches!(&types.ret_layout, Ok(Some(layout)) if wide(layout))
+}
+
+pub(crate) fn declaration(
+    types: &FunctionTypes,
+    float_abi: vlk_base::target::FloatAbi,
+) -> Option<DeclaredSignature> {
+    if !has_aggregate(types) && !has_wide_scalar(types) {
+        return None;
+    }
+    Some(declared_with(types, float_abi))
+}
+
+/// The declaration with where the function's convention, in the variant
+/// `float_abi` names, places each parameter and the result.
+pub(crate) fn declared_with(
+    types: &FunctionTypes,
+    float_abi: vlk_base::target::FloatAbi,
+) -> DeclaredSignature {
+    declared(
+        types,
+        types.abi.map(|abi| Abi {
+            floats: float_abi,
+            ..abi
+        }),
+    )
+}
+
+/// The places of a declaration's parameters and result: the one fact every
+/// use of the declaration starts from.
+pub(crate) fn places(types: &FunctionTypes, abi: Abi) -> Result<SignatureAbi, AbiIssue> {
+    if types.params.len() != types.param_layouts.len()
+        || types.params.iter().any(|(_, ty)| ty.is_none())
+    {
+        return Err(AbiIssue::UnknownLayout);
+    }
+    let arguments = types
+        .param_layouts
+        .iter()
+        .cloned()
+        .collect::<Result<Vec<_>, _>>()?;
+    let result = types.ret_layout.as_ref().map_err(|issue| *issue)?;
+    if result.is_some() && types.ret.is_none() {
+        return Err(AbiIssue::UnknownLayout);
+    }
+    let named = types.variadic.then_some(arguments.len());
+    abi.place(&arguments, named, result.as_ref())
+}
+
+/// Where a convention of 32-bit words places each parameter of the
+/// declaration, and the register that passes the address of a result returned
+/// in memory.
+pub(crate) fn word_arguments(
+    types: &FunctionTypes,
+    floats: vlk_base::target::FloatAbi,
+) -> Option<(Vec<Placed>, Option<u16>)> {
+    let abi = types
+        .abi
+        .ok()
+        .filter(|abi| abi.convention.splits_wide_arguments() && !types.variadic)?;
+    let signature = places(types, Abi { floats, ..abi }).ok()?;
+    let address = match signature.result.map(|result| result.passing) {
+        Some(Passing::Indirect { pointer, .. }) => match pointer {
+            AbiLocation::Register(register) => Some(register),
+            AbiLocation::Stack(_) => return None,
+        },
+        _ => None,
+    };
+    let placed = signature
+        .arguments
+        .iter()
+        .map(|value| Placed::of(abi.convention, value))
+        .collect::<Option<_>>()?;
+    Some((placed, address))
+}
+
+/// The places of a convention of 32-bit words as the function's code reads
+/// them: a structure on the stack word by word, and on ARM a float alone in its
+/// double register from that register, one sharing it as a parameter of its own.
+fn word_pieces(signature: &mut SignatureAbi) {
+    use vlk_arch::arch::arm32::D0;
+    let arm = signature.convention.platform() == Convention::Aapcs32;
+    let single = |piece: &AbiPiece| match piece.location {
+        AbiLocation::Register(register)
+            if arm && piece.class == Some(RegisterClass::Simd) && piece.bytes == 4 =>
+        {
+            Some((register - D0) * 2 + u16::from(piece.low / 4))
+        }
+        _ => None,
+    };
+    let taken: Vec<u16> = signature
+        .arguments
+        .iter()
+        .filter_map(|value| match &value.passing {
+            Passing::Direct(pieces) => Some(pieces),
+            Passing::Indirect { .. } => None,
+        })
+        .flatten()
+        .filter_map(single)
+        .collect();
+    let split = |value: &mut ValueAbi, whole: &dyn Fn(u16) -> bool| {
+        let aggregate = value.aggregate;
+        let Passing::Direct(pieces) = &mut value.passing else {
+            return;
+        };
+        let words = pieces.iter().flat_map(|piece| {
+            if let Some(number) = single(piece)
+                && !whole(number)
+            {
+                return vec![AbiPiece {
+                    location: AbiLocation::Register(vlk_ir::ir::SINGLE_PARAMETER_BASE + number),
+                    low: 0,
+                    ..piece.clone()
+                }];
+            }
+            let AbiLocation::Stack(offset) = piece.location else {
+                return vec![piece.clone()];
+            };
+            if !aggregate {
+                return vec![piece.clone()];
+            }
+            (0..piece.bytes)
+                .step_by(4)
+                .map(|at| AbiPiece {
+                    location: AbiLocation::Stack(offset + at as i64),
+                    object_offset: piece.object_offset + at,
+                    bytes: (piece.bytes - at).min(4),
+                    ..piece.clone()
+                })
+                .collect()
+        });
+        *pieces = words.collect();
+    };
+    for value in &mut signature.arguments {
+        split(value, &|number| {
+            number.is_multiple_of(2) && !taken.contains(&(number + 1))
+        });
+    }
+    if let Some(result) = &mut signature.result {
+        // A structure's float is read from its half of the double register.
+        let whole = !result.aggregate;
+        split(result, &|_| whole);
+    }
+}
+
+pub(crate) fn callee_declaration(types: &FunctionTypes) -> DeclaredSignature {
+    declared(types, types.abi)
+}
+
+/// Whether 64-bit PowerPC passes the last of a structure's narrow floats two
+/// to a word, after those its floating-point registers have room for: no
+/// reader of the pieces expects the two forms in one value.
+fn leaves_float_registers(value: &ValueAbi) -> bool {
+    let Passing::Direct(pieces) = &value.passing else {
+        return false;
+    };
+    let float = |piece: &AbiPiece| piece.class == Some(RegisterClass::Simd);
+    value.aggregate
+        && pieces.iter().any(|piece| float(piece) && piece.bytes == 4)
+        && !pieces.iter().all(float)
+}
+
+fn declared(types: &FunctionTypes, abi: Result<Abi, AbiIssue>) -> DeclaredSignature {
+    let abi = abi.and_then(|abi| {
+        if types.variadic {
+            return Err(AbiIssue::UnsupportedProfile);
+        }
+        let mut signature = places(types, abi)?;
+        if abi.convention == Convention::Elfv2
+            && signature.arguments.iter().any(leaves_float_registers)
+        {
+            return Err(AbiIssue::UnsupportedType);
+        }
+        if abi.convention.splits_wide_arguments() {
+            word_pieces(&mut signature);
+        }
+        Ok(signature)
+    });
+    DeclaredSignature {
+        params: types
+            .params
+            .iter()
+            .enumerate()
+            .map(|(position, (name, ty))| {
+                (
+                    name.clone().unwrap_or_else(|| format!("a{position}")),
+                    ty.clone().unwrap_or(CType::U64),
+                )
+            })
+            .collect(),
+        ret: types.ret.clone().unwrap_or(CType::Void),
+        variadic: types.variadic,
+        abi,
+    }
+}
+
+/// How many words of the stack the parameters take that a function of `convention` is
+/// declared with, where that is known.
+pub(crate) fn own_words(
+    image: &vlk_loader::loader::Image,
+    convention: Convention,
+    types: &vlk_loader::loader::dwarf::FunctionTypes,
+) -> Option<usize> {
+    if types.variadic || crate::conventions::declared::has_aggregate(types) {
+        return None;
+    }
+    let params = types.params.iter().map(|(_, ty)| ty.clone());
+    let params: Vec<CType> = params.collect::<Option<_>>()?;
+    let places = crate::conventions::words::locations(
+        image.isa,
+        convention,
+        image.float_abi,
+        &params,
+        None,
+    )?;
+    let word = usize::from(vlk_arch::arch::pointer_bytes(image.isa));
+    Some(usize::from(crate::conventions::words::stack_bytes(&places)) / word)
+}
+
+pub(crate) fn of_type(ty: &CType) -> Returned {
+    match ty {
+        CType::Void => Returned::Nothing,
+        CType::Int { bytes, .. } => Returned::Integer(*bytes),
+        ty if ty.is_pointer() => Returned::Pointer,
+        _ => Returned::Unknown,
+    }
+}

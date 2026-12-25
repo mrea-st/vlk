@@ -766,7 +766,7 @@ fn a_read_across_two_parameters_reads_both_where_there_is_no_array() {
             })
             .collect();
         assert!(prepare(&mut ir).is_none());
-        let joined = crate::lift::pairs32::join(word(low), word(high));
+        let joined = crate::conventions::words::join(word(low), word(high));
         let stored = Stmt::store(at(sp, -16), joined, 8);
         assert_eq!(ir.blocks[0].stmts[0].kind, stored.kind, "{big_endian}");
     }

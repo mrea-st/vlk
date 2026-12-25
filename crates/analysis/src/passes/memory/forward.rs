@@ -16,7 +16,7 @@ use crate::passes::copies::truncated;
 /// nothing between that may have written the bytes or changed the value:
 /// `*(u32 *)&local_3 = w8; x8 = *(u32 *)&local_3;` leaves `x8 = w8;`.
 pub fn forward_stored_values(ir: &mut FunctionIr) {
-    crate::passes::checked("passes::memory::forward_stored_values", ir, unchecked)
+    crate::observer::checked("passes::memory::forward_stored_values", ir, unchecked)
 }
 
 /// What bytes of the frame hold.

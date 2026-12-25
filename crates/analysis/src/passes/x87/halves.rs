@@ -17,7 +17,7 @@ pub fn join_halves(ir: &mut FunctionIr) {
     {
         return;
     }
-    crate::passes::checked("passes::x87::join_halves", ir, |ir| {
+    crate::observer::checked("passes::x87::join_halves", ir, |ir| {
         // A variable gives way to what it was computed from before, which ends.
         let mut growth = nodes(ir);
         while sweep(ir, &mut growth) {}

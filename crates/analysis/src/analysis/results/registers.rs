@@ -408,7 +408,7 @@ fn second_left_within(program: &Program, addr: u64, passes: u8) -> bool {
             }
             !super::declared(image, callee) && second_left_within(program, callee, passes)
         };
-        super::callers(program, addr).is_empty()
+        crate::lift::transfers::callers(program, addr).is_empty()
             && blocks.iter().flat_map(|block| &block.stmts).any(of_call)
             && made_to_return(
                 image,
@@ -518,7 +518,7 @@ fn floats_made(program: &Program, addr: u64, passes: u8) -> usize {
         } else {
             0
         };
-        let passed = if super::callers(program, addr).is_empty() {
+        let passed = if crate::lift::transfers::callers(program, addr).is_empty() {
             stmts().map(of_call).max().unwrap_or(0)
         } else {
             0

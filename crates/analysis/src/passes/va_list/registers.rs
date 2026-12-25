@@ -113,7 +113,7 @@ fn start_from_list(ir: &mut FunctionIr, list: &List, field: (i64, u8)) {
             let goes_on = match &stmt.kind {
                 StmtKind::Assign { .. } => true,
                 StmtKind::Store { addr, width, .. } => slot(addr, list.sp)
-                    .is_some_and(|at| crate::passes::frame_slots::apart(field, (at, *width))),
+                    .is_some_and(|at| vlk_ir::ir::frame::apart(field, (at, *width))),
                 _ => false,
             };
             let reads = statement_reads(&stmt);

@@ -256,7 +256,7 @@ fn data_reads_writes_and_string_addresses_keep_their_access_kind() {
 fn narrow_register_reads_and_writes_do_not_reuse_a_full_address() {
     let values = FxHashMap::from_iter([(0, Expr::number(0x12345678))]);
     assert_eq!(
-        crate::analysis::navigation::resolve(&Expr::reg(0, 8), &values),
+        crate::lift::known_registers::resolve(&Expr::reg(0, 8), &values),
         Expr::number(0x78)
     );
     // mov eax,0x1100; mov ah,0x12; mov byte ptr[rax],1; ret
@@ -388,10 +388,10 @@ fn address_constants_must_agree_on_all_predecessors() {
             stmts: vec![Stmt::ret(Expr::reg(0, 64))],
         },
     ];
-    let entries = crate::analysis::navigation::constants(&blocks, &image);
+    let entries = crate::lift::known_registers::constants(&blocks, &image);
     assert_eq!(entries[2].get(&0), Some(&Expr::number(0x1100)));
     blocks[1].stmts.insert(0, assign(0x1200));
-    let entries = crate::analysis::navigation::constants(&blocks, &image);
+    let entries = crate::lift::known_registers::constants(&blocks, &image);
     assert!(!entries[2].contains_key(&0));
 }
 
@@ -426,7 +426,7 @@ fn tail_calls_do_not_propagate_addresses_to_the_next_block() {
             stmts: vec![Stmt::ret(Expr::reg(3, 64))],
         },
     ];
-    assert!(crate::analysis::navigation::constants(&blocks, &image)[1].is_empty());
+    assert!(crate::lift::known_registers::constants(&blocks, &image)[1].is_empty());
 }
 
 #[test]

@@ -7,7 +7,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
 
 use super::remembered::Remembered;
-use crate::analysis::variadic::RegisterSaves;
+use crate::passes::register_saves::RegisterSaves;
 use vlk_base::target::{Format, Isa};
 use vlk_ir::ir::va_list::{Arg, Start};
 use vlk_ir::ir::{
@@ -235,7 +235,7 @@ fn address(sp: u16, offset: i64) -> Expr {
 }
 
 fn slot(expr: &Expr, sp: u16) -> Option<i64> {
-    super::frame_slots::frame_slot(expr, 0, sp)
+    vlk_ir::ir::frame::frame_slot(expr, 0, sp)
 }
 
 /// What `slots`, of which no two overlap, hold in the `width` bytes at `offset`: none
@@ -560,7 +560,7 @@ impl State {
 /// is complete and does not escape, and whose argument access paths agree
 /// for every reachable register offset, including the exhausted state.
 pub fn recover(ir: &mut FunctionIr, facts: &Facts<'_>) {
-    super::checked("passes::va_list::recover", ir, |ir| {
+    crate::observer::checked("passes::va_list::recover", ir, |ir| {
         recover_unchecked(ir, facts);
     });
 }
@@ -651,7 +651,7 @@ fn recover_reads(ir: &FunctionIr, layout: Variadic, facts: &Facts<'_>) -> Option
         join_word_pairs(&mut candidate, sp, &mut used);
     }
     let guarded =
-        crate::analysis::variadic::register_saves(&candidate).is_some_and(|saves| saves.guard);
+        crate::passes::register_saves::register_saves(&candidate).is_some_and(|saves| saves.guard);
     let init_blocks = if guarded { 3 } else { 1 };
     let cfg = vlk_ir::ir::cfg::Cfg::of(&candidate);
     if !cfg.predecessors[0].is_empty() {
@@ -689,7 +689,7 @@ fn recover_reads(ir: &FunctionIr, layout: Variadic, facts: &Facts<'_>) -> Option
         .collect();
     rests[0] = split_after_setup(&mut candidates[0], layout, setup_block, sp);
     for (candidate, rest) in candidates.iter().zip(rests) {
-        let saves = crate::analysis::variadic::register_saves(candidate);
+        let saves = crate::passes::register_saves::register_saves(candidate);
         if layout.saves.is_some() && saves.is_none() {
             continue;
         }
@@ -798,7 +798,7 @@ impl Setup<'_> {
         // What only served to read the list or to pass it on would stand
         // between the statements of an access.
         super::dce::dce(&mut ir);
-        let saves = crate::analysis::variadic::register_saves(&ir);
+        let saves = crate::passes::register_saves::register_saves(&ir);
         if self.saves.is_some() != saves.is_some()
             || !place_start(&mut ir, &list, saves.as_ref(), self.blocks, self.start)
         {
@@ -1284,8 +1284,8 @@ fn split_setups(
     let pointer = descriptor.pointer;
     let step = descriptor.stack_slots[0].0;
     let first = layout.incoming(ir.params.len() as i64);
-    let ir = crate::analysis::variadic::with_saves_first(ir)
-        .filter(|direct| crate::analysis::variadic::register_saves(direct).is_some())
+    let ir = crate::passes::register_saves::with_saves_first(ir)
+        .filter(|direct| crate::passes::register_saves::register_saves(direct).is_some())
         .unwrap_or_else(|| ir.clone());
     let ir = &ir;
     let stmts = &ir.blocks[0].stmts;
@@ -1447,7 +1447,7 @@ fn pass_stored_lists(stmts: &mut [Stmt], pointer: u8, sp: u16) {
                 addr, value, width, ..
             } if let Some(at) = slot(addr, sp) => {
                 let place = (at, *width);
-                let apart = |other| super::frame_slots::apart(other, place);
+                let apart = |other| vlk_ir::ir::frame::apart(other, place);
                 held.retain(|other, value| apart(*other) && read(value).is_none_or(apart));
                 let source = read(value);
                 if *width == pointer && (slot(value, sp).is_some() || source.is_some_and(apart)) {
@@ -2222,7 +2222,7 @@ fn initial_areas(ir: &FunctionIr, initial: &State, list: &List) -> Option<Vec<Ex
     if list.layout.saves.is_none() {
         return Some(Vec::new());
     }
-    let saves = crate::analysis::variadic::register_saves(ir)?;
+    let saves = crate::passes::register_saves::register_saves(ir)?;
     let areas = save_areas(ir, Some(&saves), list)?;
     if saves.stores.iter().any(|(block, position)| {
         let StmtKind::Store {
@@ -3087,7 +3087,7 @@ fn reads_double(ir: &FunctionIr, stmt: &Stmt, register: u16) -> bool {
     if let StmtKind::Assign { dest, value, .. } = &stmt.kind
         && argument(value, register)
     {
-        return crate::analysis::variables::types(ir)
+        return crate::types::variables::types(ir)
             .get(&dest.index)
             .is_some_and(|ty| ty.is_sse_float());
     }

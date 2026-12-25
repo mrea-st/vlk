@@ -6,8 +6,9 @@ use std::cmp::Ordering;
 use std::sync::Arc;
 
 use crate::render::expr::Ctx;
-use vlk_analysis::analysis::value_width::{sign_bits, value_width_in};
+use vlk_analysis::types::value_width::sign_bits;
 use vlk_ir::ir::Expr;
+use vlk_ir::ir::semantics::value_width_in;
 use vlk_types::types::{CType, Precision, type_of};
 
 /// The agreement of a value equal to the IR's in every bit.

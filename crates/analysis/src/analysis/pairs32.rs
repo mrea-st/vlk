@@ -1,6 +1,8 @@
 use rustc_hash::FxHashSet;
 
-use crate::lift::pairs32::{self, Declared, Location, Placed, Word};
+use crate::analysis::word_calls;
+use crate::analysis::word_calls::Declared;
+use crate::conventions::words::{Location, Placed, Word};
 use vlk_arch::arch::arm32::D0;
 use vlk_ir::ir::cfg::Cfg;
 use vlk_ir::ir::frame::{Address, Frame, Rules, State, Value};
@@ -13,14 +15,14 @@ pub(super) fn type_temporaries(ir: &mut FunctionIr) {
         return;
     }
     for (variable, register) in &ir.variable_registers {
-        if pairs32::TEMPORARIES.contains(register) {
+        if word_calls::TEMPORARIES.contains(register) {
             ir.value_types.insert(*variable, CType::U64);
         }
     }
 }
 
 pub(super) fn place_parameters(types: &FunctionTypes, ir: &mut FunctionIr) {
-    if super::abi::has_aggregate(types) {
+    if crate::conventions::declared::has_aggregate(types) {
         return;
     }
     place_named_parameters(&types.params, ir);
@@ -31,7 +33,8 @@ pub(super) fn place_parameters(types: &FunctionTypes, ir: &mut FunctionIr) {
 /// of its own, and the address of a result returned in memory comes first.
 pub(super) fn place_composites(declared: &Declared, ir: &mut FunctionIr) {
     let types = &*declared.types;
-    let Some((placed, address)) = super::abi::word_arguments(types, ir.float_abi) else {
+    let Some((placed, address)) = crate::conventions::declared::word_arguments(types, ir.float_abi)
+    else {
         return;
     };
     let Some(params) = types
@@ -58,7 +61,7 @@ pub(super) fn place_composites(declared: &Declared, ir: &mut FunctionIr) {
     let high = ir.big_endian;
     let whole = |position: usize, offset: u64, bytes: u64| {
         let ty = types.params.get(position)?.1.as_ref()?;
-        super::layouts::leaves(&declared.unit.members, ty, &[])?
+        crate::types::layouts::leaves(&declared.unit.members, ty, &[])?
             .take_while(|leaf| leaf.offset <= offset)
             .find(|leaf| leaf.offset == offset && leaf.width == bytes && !(high && bytes < 4))
             .map(|leaf| leaf.ty)
@@ -115,7 +118,8 @@ fn place_named_parameters(parameters: &[(Option<String>, Option<CType>)], ir: &m
     let params: Option<Vec<_>> = parameters.iter().map(|(_, ty)| ty.clone()).collect();
     let Some(params) = params else { return };
     let abi = named_float_abi(ir, ir.variadic);
-    let Some(locations) = pairs32::locations(ir.isa, ir.convention, abi, &params, ir.stack_removed)
+    let Some(locations) =
+        crate::conventions::words::locations(ir.isa, ir.convention, abi, &params, ir.stack_removed)
     else {
         return;
     };
@@ -196,7 +200,7 @@ fn place(
             });
             return;
         }
-        let parameter = pairs32::SINGLE_PARAMETER_BASE + u16::from(first);
+        let parameter = vlk_ir::ir::SINGLE_PARAMETER_BASE + u16::from(first);
         registers.push(Param {
             index: parameter,
             name,
@@ -259,7 +263,7 @@ fn place(
         match location {
             Location::Register(index) => {
                 let parameter = if wide {
-                    pairs32::PARAMETER_BASE + index
+                    vlk_ir::ir::PARAMETER_BASE + index
                 } else {
                     index
                 };
@@ -292,7 +296,7 @@ fn place(
                 }
             }
             Location::Split(index, offset) => {
-                let parameter = pairs32::PARAMETER_BASE + index;
+                let parameter = vlk_ir::ir::PARAMETER_BASE + index;
                 registers.push(Param {
                     index: parameter,
                     name,
@@ -382,7 +386,7 @@ fn narrow_parameter_loads(ir: &mut FunctionIr) {
         let Expr::Load { addr, width: 4, .. } = lhs.as_ref() else {
             return;
         };
-        let Some(offset) = crate::passes::frame_slots::frame_slot(addr, 0, sp) else {
+        let Some(offset) = vlk_ir::ir::frame::frame_slot(addr, 0, sp) else {
             return;
         };
         let Some(param) = params
@@ -574,7 +578,7 @@ mod tests {
         ir.convention = convention;
         place_inferred_parameters(vec![CType::U64], &mut ir);
         let setup = vlk_eval::eval::Setup {
-            registers: &[(pairs32::PARAMETER_BASE + low, 100 << 32 | 3)],
+            registers: &[(vlk_ir::ir::PARAMETER_BASE + low, 100 << 32 | 3)],
             ..Default::default()
         };
         // 3, 9 with the bit set, 27 with it set, 81 without.
@@ -606,7 +610,7 @@ mod tests {
     #[test]
     fn the_high_word_of_a_split_parameter_is_read_until_it_is_stored_over() {
         let convention = vlk_types::types::Convention::Ilp32;
-        let whole = pairs32::PARAMETER_BASE + convention.arguments()[7];
+        let whole = vlk_ir::ir::PARAMETER_BASE + convention.arguments()[7];
         let sp = vlk_arch::arch::stack_pointer(Isa::RiscV32);
         let loaded = |width| Expr::Load {
             addr: Box::new(Expr::reg(sp, 64)),

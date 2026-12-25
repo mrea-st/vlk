@@ -130,7 +130,11 @@ pub(super) fn constant_tables(ir: &FunctionIr, image: &Image) -> Vec<ConstantTab
         .filter_map(|((address, width), count)| {
             let values = (0..count)
                 .map(|index| {
-                    super::constant_data::constant(image, address + index * u64::from(width), width)
+                    crate::lift::constant_data::constant(
+                        image,
+                        address + index * u64::from(width),
+                        width,
+                    )
                 })
                 .collect::<Option<Vec<_>>>()?;
             Some(ConstantTable {

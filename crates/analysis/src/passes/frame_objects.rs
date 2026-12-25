@@ -12,11 +12,12 @@ mod kept;
 #[cfg(test)]
 mod tests;
 
-use crate::passes::frame_slots::Displacements;
+use crate::observer::{ArgumentReach, FrameObjects};
 pub use accesses::{FrameAccess, frame_accesses, frame_operands, offset_local, stack_arguments};
 use buffers::{Slots, buffer_extents, lowest_frame};
 pub use debug::candidates;
 pub use ends::{End, end_parts, write_ends};
+use vlk_ir::ir::frame::Displacements;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::stack_pointer;
@@ -32,26 +33,6 @@ pub struct Object {
     pub width: u8,
     pub size: i64,
     pub signed: bool,
-}
-
-/// The objects a frame holds as C declares them: an access that reaches an
-/// object's bytes may reach no others, nor may a callee through its address.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FrameObjects {
-    /// Each object's offset past the stack pointer's entry value and its
-    /// size, in order of offset.
-    pub objects: Vec<(i64, u64)>,
-    /// The bytes calls reach through an argument, as their callees'
-    /// declarations say.
-    pub reaches: Vec<ArgumentReach>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ArgumentReach {
-    /// The call's instruction.
-    pub at: u64,
-    pub argument: usize,
-    pub bytes: u64,
 }
 
 pub struct Layout {
@@ -106,7 +87,7 @@ impl Layout {
 /// Gives the checker the objects `layout` places in the frame of `ir`, the
 /// function it was found from.
 pub fn place(ir: &FunctionIr, layout: &Layout) {
-    super::placed("passes::frame_objects::place", ir, layout);
+    crate::observer::placed("passes::frame_objects::place", ir, || layout.placement());
 }
 
 /// The frame objects of a function, with `call_names` the name of the function a
@@ -172,7 +153,7 @@ pub fn layout(
     // An address handed out reaches no other object the debug information declares, nor into
     // or out of the registers a variadic function saves.
     let saves = if ir.variadic {
-        crate::analysis::variadic::save_areas(ir)
+        crate::passes::register_saves::save_areas(ir)
     } else {
         Vec::new()
     };

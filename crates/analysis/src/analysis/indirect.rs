@@ -606,7 +606,7 @@ fn read_only_word(image: &Image, addr: u64) -> Option<u64> {
         return None;
     };
     if !section.read_only {
-        return super::constant_data::constant(image, addr, pointer_bytes(image) as u8);
+        return crate::lift::constant_data::constant(image, addr, pointer_bytes(image) as u8);
     }
     match image.read_pointer(addr) {
         Some(vlk_loader::loader::Pointer::Address(address)) => Some(address),
@@ -773,7 +773,9 @@ fn find_installed_table(program: &Program, addr: u64) -> Option<u64> {
     else {
         return None;
     };
-    let Some(blocks) = crate::lift::lift(program, addr, size, &FxHashSet::default()).ok() else {
+    let Some(blocks) =
+        crate::analysis::lifts::lift(program, addr, size, &FxHashSet::default()).ok()
+    else {
         return None;
     };
     let Some(value) = crate::lift::convention_of(program, addr)
@@ -852,7 +854,8 @@ fn returned_by(program: &Program, addr: u64) -> Option<u64> {
         return None;
     };
     let primary = *value;
-    let Some(blocks) = crate::lift::lift_shared(program, addr, size, &|_| Default::default()).ok()
+    let Some(blocks) =
+        crate::analysis::lifts::lift_shared(program, addr, size, &|_| Default::default()).ok()
     else {
         return None;
     };
@@ -1309,7 +1312,7 @@ fn remove_call_target_assignments(stmts: &mut Vec<Stmt>, mut position: usize, th
 
 /// The type of the parameter `types` declares and its convention passes in `register`.
 fn declared_in(types: &vlk_loader::loader::dwarf::FunctionTypes, register: u16) -> Option<&CType> {
-    let places = super::abi::places(types, types.abi.ok()?).ok()?;
+    let places = crate::conventions::declared::places(types, types.abi.ok()?).ok()?;
     let position = places.arguments.iter().position(|value| {
         matches!(&value.passing, Passing::Direct(pieces)
             if matches!(pieces.as_slice(), [piece]

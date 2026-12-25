@@ -261,7 +261,7 @@ fn an_address_takes_a_whole_pointer_however_small() {
         .collect()
     );
     assert_eq!(narrow(&ir(&[0x8764, 0x879e])), FxHashMap::default());
-    let bits = crate::analysis::value_width::value_bits(&ir(&[0x8764, 0x879e]));
+    let bits = crate::types::value_width::value_bits(&ir(&[0x8764, 0x879e]));
     assert_eq!((bits[&V1], bits[&V2]), (64, 64));
 }
 
@@ -274,7 +274,7 @@ fn a_variable_holds_no_more_than_the_register_it_is_assigned_as() {
         word,
         Stmt::store(Expr::reg(1, 64), Expr::reg(V1, 64), 8),
     ]);
-    assert_eq!(crate::analysis::value_width::value_bits(&ir)[&V1], 32);
+    assert_eq!(crate::types::value_width::value_bits(&ir)[&V1], 32);
 }
 
 #[test]
@@ -295,5 +295,5 @@ fn a_variable_an_instruction_also_writes_holds_what_it_leaves() {
             },
         ],
     );
-    assert_eq!(crate::analysis::value_width::value_bits(&ir)[&V1], 64);
+    assert_eq!(crate::types::value_width::value_bits(&ir)[&V1], 64);
 }

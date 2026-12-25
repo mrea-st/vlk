@@ -4,15 +4,16 @@
 
 mod demand;
 pub(crate) mod memory;
+pub(crate) mod multiples;
 pub mod split;
 
-pub use demand::narrow_partial_writes;
 pub(crate) use demand::{
     demanded_bits, needed, needed_by, operand_demand, read_for, statement_demand,
 };
-pub use demand::{entry_demands, needed_as_words, result_demands, unobserved_on_entry};
-pub use split::split_render_variables;
-pub use split::split_variables;
+pub use demand::{
+    entry_demands, narrow_partial_writes, needed_as_words, result_demands, unobserved_on_entry,
+};
+pub use split::{split_render_variables, split_variables};
 
 pub mod ranges;
 

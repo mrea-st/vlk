@@ -175,7 +175,7 @@ fn indirect_jumps(
     let size = super::size_of(program.image(), function);
     let targets: rustc_hash::FxHashSet<u64> =
         lifted.blocks.iter().map(|block| block.start).collect();
-    let Ok(raw) = crate::lift::lift(program, function.addr, size, &targets) else {
+    let Ok(raw) = crate::analysis::lifts::lift(program, function.addr, size, &targets) else {
         return None;
     };
     let extent = function.addr..function.addr.saturating_add(size);
@@ -348,7 +348,7 @@ fn constant_reads(
     fn loads(expr: &Expr, image: &vlk_loader::loader::Image, found: &mut Vec<u64>) {
         if let Expr::Load { addr, width, .. } = expr
             && let Expr::Const(address, _) = addr.as_ref()
-            && super::constant_data::fixed_load(image, addr, *width, false).is_some()
+            && crate::lift::constant_data::fixed_load(image, addr, *width, false).is_some()
         {
             found.push(*address);
         }
@@ -379,7 +379,7 @@ fn constant_reads(
             bytes.extend((address..).zip(data.iter().copied()));
             starts.insert(address);
         }
-        super::fold_constant_data(&mut propagated, image);
+        crate::lift::constant_data::fold_constant_data(&mut propagated, image);
     }
     let word = |start: u64| {
         let byte = |at| bytes.get(&start.wrapping_add(at)).copied().unwrap_or(0);

@@ -19,7 +19,7 @@ enum CoalesceMode {
 }
 
 pub fn coalesce_copies(ir: &mut FunctionIr) {
-    crate::passes::checked(
+    crate::observer::checked(
         "passes::coalesce::coalesce_copies",
         ir,
         coalesce_copies_unchecked,
@@ -254,7 +254,7 @@ fn coalesce(
                 continue;
             }
             let extended = match &stmt.kind {
-                StmtKind::Assign { value, .. } => crate::analysis::value_width::sign_bits(value),
+                StmtKind::Assign { value, .. } => crate::types::value_width::sign_bits(value),
                 _ => None,
             };
             for dest in vlk_ir::ir::visit::statement_destinations(stmt) {

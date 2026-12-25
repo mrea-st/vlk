@@ -4,6 +4,7 @@
 //! it is in, which shows whether it is there.
 
 use rustc_hash::FxHashMap;
+use vlk_program::program::Program;
 
 use vlk_base::target::Isa;
 use vlk_loader::loader::{Image, Pointer};
@@ -127,6 +128,35 @@ fn aarch64(image: &Image, bytes: &[u8], base: u64) -> Vec<(u64, u64)> {
             Some((site, site.wrapping_add_signed(i64::from(offset) * 4)))
         })
         .collect()
+}
+
+/// The functions the calls and jumps to `addr` lie in.
+fn reached_from(program: &Program, addr: u64) -> impl Iterator<Item = u64> {
+    let image = program.image();
+    let index = program
+        .facts()
+        .branches_to
+        .get_or_init(|| crate::lift::transfers(image));
+    index
+        .get(&addr)
+        .into_iter()
+        .flatten()
+        .filter_map(|site| Some(image.function_containing(*site)?.addr))
+}
+
+/// Whether the function at `addr` calls itself or jumps to its start.
+pub(crate) fn calls_itself(program: &Program, addr: u64) -> bool {
+    reached_from(program, addr).any(|from| from == addr)
+}
+
+/// The functions that call or jump to the one at `addr`, in order.
+pub fn callers(program: &Program, addr: u64) -> std::sync::Arc<[u64]> {
+    program.facts().callers.get_or(addr, || {
+        let callers: std::collections::BTreeSet<u64> = reached_from(program, addr)
+            .filter(|caller| *caller != addr)
+            .collect();
+        callers.into_iter().collect()
+    })
 }
 
 #[cfg(test)]

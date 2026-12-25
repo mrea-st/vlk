@@ -254,7 +254,7 @@ fn a_wide_argument_of_a_later_call_is_no_load_of_the_functions_own() {
     let StmtKind::Call(Call { args, .. }) = &mut later.kind else {
         unreachable!("a call");
     };
-    *args = Some(vec![crate::lift::pairs32::join(word(0), word(4))]);
+    *args = Some(vec![crate::conventions::words::join(word(0), word(4))]);
     let double = Stmt::store(at(0), Expr::number(5), 8);
     let next = vec![store(0, Expr::number(6)), store(4, Expr::number(7)), later];
     assert_eq!(passed(with(registers(4), vec![double]), next).len(), 5);

@@ -3,12 +3,12 @@ use vlk_ir::ir::cfg::{Cfg, Place, holds_nothing, unneeded, unneeded_on};
 use vlk_ir::ir::visit::{faults, reads_memory};
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, StmtKind};
 
-use crate::passes::frame::MayBeVolatile;
+use vlk_ir::ir::frame::MayBeVolatile;
 
 /// Drops the assignments whose value no path uses. An assignment only others such read, as
 /// a counter of a loop that nothing else looks at, goes with them.
 pub fn dce(ir: &mut FunctionIr) {
-    crate::passes::checked("passes::dce::dce", ir, dce_unchecked)
+    crate::observer::checked("passes::dce::dce", ir, dce_unchecked)
 }
 
 fn dce_unchecked(ir: &mut FunctionIr) {
@@ -65,7 +65,7 @@ fn pops(ir: &FunctionIr) -> FxHashSet<u64> {
 
 /// Drops each branch whose two ways come to the same place with nothing on them.
 pub fn drop_idle_branches(ir: &mut FunctionIr) {
-    crate::passes::checked("passes::dce::drop_idle_branches", ir, |ir| {
+    crate::observer::checked("passes::dce::drop_idle_branches", ir, |ir| {
         for block in 0..ir.blocks.len() {
             let Some(Stmt {
                 kind: StmtKind::Brif {
@@ -107,7 +107,7 @@ pub fn remove(ir: &mut FunctionIr, dropped: impl Fn(Place) -> bool) {
 /// Drops the copies of a register into itself, as a restore becomes after a call that left
 /// the register alone.
 pub fn drop_self_copies(ir: &mut FunctionIr) {
-    crate::passes::checked("passes::dce::drop_self_copies", ir, |ir| {
+    crate::observer::checked("passes::dce::drop_self_copies", ir, |ir| {
         drop_self_copies_unchecked(ir);
     })
 }
@@ -140,7 +140,7 @@ pub fn drop_unread_state(ir: &mut FunctionIr) {
 /// Drops the assignments that leave a register without a value where no read is seen to
 /// follow. A case a switch does not show may lead to one, which finds nothing either way.
 pub fn drop_unset(ir: &mut FunctionIr) {
-    crate::passes::checked("passes::dce::drop_unset", ir, |ir| {
+    crate::observer::checked("passes::dce::drop_unset", ir, |ir| {
         let dropped = unneeded_on(ir, &Cfg::of(ir), holds_nothing);
         remove(ir, |place| dropped.contains(&place));
     });

@@ -4,10 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::{CType, CallKind, Structure};
 
-use super::structures::{
-    Accesses, Copies, FrameSlots, Layout, Settings, Strides, constant_of, element_name,
-    holds_pointer,
-};
+use super::structures::{Accesses, Copies, Layout, Settings, Strides, constant_of, element_name};
+use crate::types::declared_pointers::{FrameSlots, holds_pointer};
 
 #[cfg(test)]
 mod tests;
@@ -119,7 +117,7 @@ pub struct Summary {
     structures: Vec<(String, Option<u64>, Option<Layout>)>,
     /// What it shows of the fields of its structures that may hold pointers, by the
     /// tags it gave them.
-    fields: super::variables::FieldPointers,
+    fields: crate::types::variables::FieldPointers,
 }
 
 impl Summary {
@@ -952,17 +950,17 @@ impl Sharing {
 /// What `ir` shows of the fields of its structures that may hold pointers, read as
 /// it prints: with its parameters' saved copies read as the parameters, so the
 /// values unoptimized code keeps in the frame have their types.
-fn field_pointers(ir: &FunctionIr) -> super::variables::FieldPointers {
+fn field_pointers(ir: &FunctionIr) -> crate::types::variables::FieldPointers {
     let mut folded = ir.clone();
     crate::passes::dce::drop_self_copies(&mut folded);
     crate::passes::parameters::fold_saved_parameters(&mut folded);
-    let types = super::variables::variable_types(
+    let types = crate::types::variables::variable_types(
         &folded,
-        &super::widths::registers_read_narrow(&folded),
+        &crate::types::widths::registers_read_narrow(&folded),
         folded.held_result(),
-        super::variables::MixedAccess::Untyped,
+        crate::types::variables::MixedAccess::Untyped,
     );
-    super::variables::field_pointers(&folded, &types)
+    crate::types::variables::field_pointers(&folded, &types)
 }
 
 /// The tags of a shared structure and of the elements of its arrays, each with the
@@ -1024,12 +1022,14 @@ fn settle_fields(shared: &mut [Shared], summaries: &[&Summary], pointer: u8) {
             seen
         };
         let name = one.name.clone();
-        super::variables::settle_pointer_fields(&mut one.declared, pointer, |offset| {
+        crate::types::variables::settle_pointer_fields(&mut one.declared, pointer, |offset| {
             seen(&name, offset)
         });
         for element in &mut one.inner {
             let tag = element.name.clone();
-            super::variables::settle_pointer_fields(element, pointer, |offset| seen(&tag, offset));
+            crate::types::variables::settle_pointer_fields(element, pointer, |offset| {
+                seen(&tag, offset)
+            });
         }
     }
 }

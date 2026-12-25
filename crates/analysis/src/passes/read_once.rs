@@ -30,7 +30,7 @@ pub fn fold_values_read_once(ir: &mut FunctionIr) {
 /// `fold_values_read_once` for the variables outside `declared`, whose values the
 /// printed declarations give.
 pub fn fold_values_read_once_except(ir: &mut FunctionIr, declared: &FxHashSet<u16>) {
-    crate::passes::checked("passes::read_once::fold_values_read_once", ir, |ir| {
+    crate::observer::checked("passes::read_once::fold_values_read_once", ir, |ir| {
         fold(ir, FrameLoads::Ordered, declared);
     });
 }
@@ -46,7 +46,7 @@ fn allocated_frame_load(value: &Expr, ir: &FunctionIr, sp: u16) -> bool {
         if ir.debug_locals.is_empty()
             && matches!(width, 1 | 2 | 4 | 8)
             && super::memory::private_address(addr, *width, sp)
-            && crate::passes::frame_slots::frame_slot(addr, 0, sp)
+            && vlk_ir::ir::frame::frame_slot(addr, 0, sp)
                 .is_some_and(|offset| ir.frame_bottom < 0 && offset >= ir.frame_bottom))
 }
 
@@ -61,7 +61,7 @@ pub fn frame_load_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
     }
     let statements: usize = ir.blocks.iter().map(|block| block.stmts.len()).sum();
     let mut candidate = ir.clone();
-    super::checked(
+    crate::observer::checked(
         "passes::read_once::frame_load_candidate",
         &mut candidate,
         |candidate| fold(candidate, FrameLoads::Disjoint, &FxHashSet::default()),
@@ -116,7 +116,7 @@ fn fold(ir: &mut FunctionIr, frame_loads: FrameLoads, declared: &FxHashSet<u16>)
             ) else {
                 continue;
             };
-            let types = types.get_or_init(|| crate::analysis::variables::types(ir));
+            let types = types.get_or_init(|| crate::types::variables::types(ir));
             if types.get(&dest.index).is_none_or(|ty| kept(ty, assigned)) {
                 continue;
             }

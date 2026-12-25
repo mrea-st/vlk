@@ -1,14 +1,16 @@
 //! Whether callers read what a function returns: its own body cannot tell a `void`
 //! function from one that returns the register's value.
 
-use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
 
+use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::RETURN;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{Block, Call, Expr, Operation, Stmt, StmtKind, is_temp};
 use vlk_loader::loader::Image;
 use vlk_program::program::{Memo, Program, ResultUse, ResultsShown};
+
+use crate::lift::transfers::{callers, calls_itself};
 
 pub(crate) fn ignored_by_callers(program: &Program, addr: u64) -> bool {
     let Some(shown) = shown(program, addr) else {
@@ -186,7 +188,7 @@ fn declared(image: &Image, addr: u64) -> bool {
         return true;
     };
     function.is_import_stub()
-        || crate::lift::pairs32::wide_float_function(image, addr).is_some()
+        || crate::conventions::undescribed::wide_float_function(image, addr).is_some()
         || vlk_loader::loader::dwarf::function_types(image, addr)
             .is_some_and(|types| types.ret.is_some())
         || function
@@ -780,35 +782,6 @@ fn observed_of_results(
     })
 }
 
-/// The functions the calls and jumps to `addr` lie in.
-fn reached_from(program: &Program, addr: u64) -> impl Iterator<Item = u64> {
-    let image = program.image();
-    let index = program
-        .facts()
-        .branches_to
-        .get_or_init(|| crate::lift::transfers(image));
-    index
-        .get(&addr)
-        .into_iter()
-        .flatten()
-        .filter_map(|site| Some(image.function_containing(*site)?.addr))
-}
-
-/// Whether the function at `addr` calls itself or jumps to its start.
-fn calls_itself(program: &Program, addr: u64) -> bool {
-    reached_from(program, addr).any(|from| from == addr)
-}
-
-/// The functions that call or jump to the one at `addr`, in order.
-pub fn callers(program: &Program, addr: u64) -> std::sync::Arc<[u64]> {
-    program.facts().callers.get_or(addr, || {
-        let callers: std::collections::BTreeSet<u64> = reached_from(program, addr)
-            .filter(|caller| *caller != addr)
-            .collect();
-        callers.into_iter().collect()
-    })
-}
-
 fn writes_result(blocks: &[Block]) -> bool {
     blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
         matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == RETURN)
@@ -936,8 +909,10 @@ pub(super) fn read_after(blocks: &[Block], calls: Vec<(usize, usize)>, register:
 /// What the name of the function at `target` tells of it.
 fn named_callee(image: &Image, target: u64) -> vlk_program::program::Summary {
     match image.imports.get(&target) {
-        Some(name) if !image.functions.contains_key(&target) => super::summary::import(image, name),
-        _ => super::summary::by_name(image, target),
+        Some(name) if !image.functions.contains_key(&target) => {
+            crate::conventions::named::import(image, name)
+        }
+        _ => crate::conventions::named::by_name(image, target),
     }
 }
 

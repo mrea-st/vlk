@@ -20,7 +20,7 @@ pub(super) use values::fold as fold_values;
 pub(crate) use vlk_analysis::passes::frame_objects::offset_local;
 use vlk_analysis::passes::frame_objects::{FrameAccess, frame_accesses, stack_arguments};
 pub(super) use vlk_analysis::passes::frame_objects::{Layout, scalar_storage_size};
-use vlk_analysis::passes::frame_slots::displacements;
+use vlk_ir::ir::frame::displacements;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::stack_pointer;
@@ -31,8 +31,7 @@ use crate::render::places::{self, Key, Places, Variable};
 use vlk_analysis::analysis::slot_types::{SlotTypes, byte_pointer, char_pointer};
 use vlk_ir::ir::frame::Frame;
 use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind};
-use vlk_types::types::CType;
-use vlk_types::types::type_of;
+use vlk_types::types::{CType, type_of};
 
 #[derive(Clone)]
 pub(super) struct Local {
@@ -173,7 +172,7 @@ impl Locals {
 #[cfg(test)]
 pub(crate) fn stack_locals(
     ir: &FunctionIr,
-    frames: &vlk_analysis::passes::frame_slots::Displacements,
+    frames: &vlk_ir::ir::frame::Displacements,
     variables: &std::collections::BTreeMap<u16, CType>,
     symbols: &super::Symbols,
 ) -> Locals {
@@ -232,7 +231,7 @@ pub(super) fn stored_types(ir: &FunctionIr, symbols: &super::Symbols) -> FxHashM
             stores.push((key, state.stack(addr)));
         }
     });
-    let variables = vlk_analysis::analysis::variables::types(ir);
+    let variables = vlk_analysis::types::variables::types(ir);
     let types = slot_types(ir, &frame, &variables, symbols).types;
     places::slots_meant(stores)
         .into_iter()

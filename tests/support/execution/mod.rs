@@ -9,8 +9,7 @@ use std::io::{BufRead as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use vlk::eval::trials;
-use vlk::eval::{self, Outcome};
+use vlk::eval::{self, Outcome, trials};
 use vlk::ir::{BinOp, Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
 use vlk::loader::Image;
 use vlk::render::{EntryRead, EntryState, Global, Rendered, SegmentBase, SegmentBaseRead};
@@ -1032,7 +1031,8 @@ fn float_input(precision: Precision, trial: u64, position: u64) -> u64 {
 /// Go's call to grow the stack is not counted, as analysis drops it.
 pub fn calls(program: &vlk::program::Program, function: &vlk::loader::Function) -> bool {
     let size = vlk::analysis::size_of(program.image(), function);
-    let Ok(blocks) = vlk::lift::lift(program, function.addr, size, &Default::default()) else {
+    let Ok(blocks) = vlk::analysis::lifts::lift(program, function.addr, size, &Default::default())
+    else {
         return false;
     };
     blocks

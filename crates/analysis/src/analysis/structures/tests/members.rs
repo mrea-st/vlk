@@ -385,7 +385,7 @@ fn variables_split_off_typed_ones_take_their_types_again() {
     ir.value_types.insert(recovered, named("S1"));
     ir.members = vec![member_of("stream", 0x38, "state", "state")];
     ir.definitions = ["stream", "state"].map(definition).to_vec();
-    crate::analysis::structures::declare_split_variables(&mut ir);
+    crate::types::declared_pointers::declare_split_variables(&mut ir);
     assert_eq!(ir.value_types.get(&split), Some(&named("state")));
     assert_eq!(ir.value_types.get(&recovered), Some(&named("S1")));
 }
@@ -460,7 +460,7 @@ fn members_that_point_at_scalars_give_their_types() {
     ir.definitions = vec![definition("stream")];
     let words = CType::pointer_to(CType::int(8, false));
     let types = [(known, words)].into();
-    assert!(crate::analysis::structures::declare_scalar_pointers(
+    assert!(crate::types::declared_pointers::declare_scalar_pointers(
         &mut ir, &types
     ));
     let expected = [

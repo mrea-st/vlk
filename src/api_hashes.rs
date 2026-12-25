@@ -105,7 +105,7 @@ impl<'a> Flow<'a> {
     }
 
     fn frame_slot(&self, addr: &Expr) -> Option<i64> {
-        crate::passes::frame_slots::frame_slot(addr, 0, self.stack_pointer)
+        vlk_ir::ir::frame::frame_slot(addr, 0, self.stack_pointer)
     }
 
     fn root<'e>(&'e self, mut value: &'e Expr) -> &'e Expr {
@@ -602,14 +602,13 @@ fn repeats(program: &Program, addr: u64) -> bool {
     };
     program.facts().loops.get_or(addr, || {
         let summaries = |called| crate::analysis::summary(program, called);
-        crate::lift::lift_with(program, addr, size, &FxHashSet::default(), &summaries).is_ok_and(
-            |blocks| {
+        crate::analysis::lifts::lift_with(program, addr, size, &FxHashSet::default(), &summaries)
+            .is_ok_and(|blocks| {
                 crate::ir::cfg::Cfg::normal(&blocks)
                     .loops()
                     .iter()
                     .any(Option::is_some)
-            },
-        )
+            })
     })
 }
 
@@ -692,7 +691,7 @@ fn raw_call_arguments(
             crate::analysis::summary(program, called)
         }
     };
-    let blocks = crate::lift::lift_with(
+    let blocks = crate::analysis::lifts::lift_with(
         program,
         caller.addr,
         function.size.unwrap_or(caller.size),
@@ -728,7 +727,7 @@ fn raw_call_arguments(
                     StmtKind::Store {
                         addr, value, width, ..
                     } => {
-                        if let Some(offset) = crate::passes::frame_slots::frame_slot(addr, 0, sp) {
+                        if let Some(offset) = vlk_ir::ir::frame::frame_slot(addr, 0, sp) {
                             let flow = Flow {
                                 assignments: assignments.clone(),
                                 calls: FxHashMap::default(),
@@ -752,7 +751,7 @@ fn raw_call_arguments(
             for (argument_index, argument) in arguments.iter().enumerate() {
                 let value = match argument {
                     Expr::Load { addr, .. } => {
-                        let offset = crate::passes::frame_slots::frame_slot(addr, 0, sp);
+                        let offset = vlk_ir::ir::frame::frame_slot(addr, 0, sp);
                         offset.and_then(|offset| {
                             constant_stack_argument(offset, argument_index, callee, &stores)
                         })

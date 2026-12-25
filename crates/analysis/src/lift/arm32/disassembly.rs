@@ -40,9 +40,9 @@ fn unsupported_declaration(image: &Image, address: u64) -> bool {
     let Some(types) = vlk_loader::loader::dwarf::function_types(image, address) else {
         return false;
     };
-    !crate::analysis::abi::aapcs32_placed(
+    !crate::conventions::declared::aapcs32_placed(
         &types,
-        crate::lift::soft_float::declared_float_abi(image, address, types.variadic),
+        crate::conventions::runtime::declared_float_abi(image, address, types.variadic),
     )
 }
 

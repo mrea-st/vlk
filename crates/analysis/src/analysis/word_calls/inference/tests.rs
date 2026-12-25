@@ -873,7 +873,7 @@ fn a_call_of_an_o32_function_with_leading_floats_lists_them_first() {
         0x4c40_6021,
     ];
     let program = program_of(Isa::Mips32, FloatAbi::Double, &words, &[(0, "f")]);
-    assert!(crate::lift::pairs32::listed_as_declared(&program, 0));
+    assert!(crate::analysis::word_calls::listed_as_declared(&program, 0));
 }
 
 #[test]

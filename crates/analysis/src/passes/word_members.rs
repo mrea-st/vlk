@@ -33,7 +33,7 @@ pub fn split(
     word: u8,
     places: &[(u64, u8)],
 ) -> Option<Vec<u16>> {
-    super::checked("passes::word_members::split", ir, |ir| {
+    crate::observer::checked("passes::word_members::split", ir, |ir| {
         let big_endian = ir.big_endian;
         let members: Vec<Member> = places
             .iter()
@@ -127,8 +127,8 @@ fn shift(word: u8, offset: u64, width: u8, big_endian: bool) -> u64 {
 /// a time where it is loaded whole from the frame. `places` are the offsets and widths of
 /// the members, which cover it. Whether any return changed.
 pub fn split_returned(ir: &mut FunctionIr, number: usize, word: u8, places: &[(u64, u8)]) -> bool {
-    super::checked("passes::word_members::split_returned", ir, |ir| {
-        let volatile = super::frame::MayBeVolatile::of(ir);
+    crate::observer::checked("passes::word_members::split_returned", ir, |ir| {
+        let volatile = vlk_ir::ir::frame::MayBeVolatile::of(ir);
         let big_endian = ir.big_endian;
         let mut changed = false;
         for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {

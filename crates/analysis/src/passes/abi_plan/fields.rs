@@ -55,7 +55,7 @@ fn integer_members(ir: &FunctionIr, ty: &str, piece: &AbiPiece) -> Vec<vlk_types
         .filter(|definition| definition.name == ty)
         .count()
         != 1
-        || !crate::analysis::layouts::usable(ir, definition, structure)
+        || !crate::types::layouts::usable(ir, definition, structure)
     {
         return Vec::new();
     }

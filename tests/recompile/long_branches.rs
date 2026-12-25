@@ -42,7 +42,7 @@ fn printed_branches_reach_code_after_many_instructions() {
             .values()
             .find(|function| function.name.as_deref() == Some(name))
             .expect("function symbol");
-        let blocks = vlk::lift::lift(
+        let blocks = vlk::analysis::lifts::lift(
             &program,
             function.addr,
             function.size.expect("function size"),

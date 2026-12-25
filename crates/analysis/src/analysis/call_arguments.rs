@@ -1,128 +1,18 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::lift::pairs32::Declared;
+use crate::analysis::word_calls::Declared;
+use crate::lift::system_calls::system_call;
+use vlk_ir::ir::visit::collect_used;
 use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
 use vlk_types::types::abi::LayoutKind;
 use vlk_types::types::{CType, CallKind, Convention, Registers};
 
-use super::abi;
 use super::import_arguments::{AtPointerCall, at_pointer_calls, count_of};
 
 mod closure;
 mod stacked;
 
-pub(crate) use stacked::{own_words, pass_on_stack, place_stacked};
-
-/// Whether how many arguments the call of `number` takes depends on the second.
-fn asks_operation(isa: vlk_base::target::Isa, convention: Convention, number: u64) -> bool {
-    vlk_prototypes::prototypes::syscalls::called(isa, convention, number)
-        .is_some_and(|call| call.name == "futex")
-}
-
-/// How many arguments, in registers or on the stack, the call of `number` takes.
-/// `operation` is the second when it is a known constant: some calls take fewer
-/// arguments for some operations.
-fn system_call_arity(
-    isa: vlk_base::target::Isa,
-    convention: Convention,
-    number: u64,
-    operation: Option<u64>,
-) -> Option<usize> {
-    let call = vlk_prototypes::prototypes::syscalls::called(isa, convention, number);
-    Some(match call {
-        // futex(address, operation, value): waking takes no more, and
-        // waiting takes a timeout. The operation's low bits say which.
-        Some(call) if call.name == "futex" && operation.map(|op| op & 0x7f) == Some(1) => 3,
-        Some(call) if call.name == "futex" && operation.map(|op| op & 0x7f) == Some(0) => 4,
-        Some(call) => call.arguments,
-        // A MIPS system call that is not known is given every register,
-        // so that a function that only makes the call keeps its parameters.
-        None if matches!(
-            convention,
-            Convention::SyscallMips | Convention::SyscallMips64
-        ) =>
-        {
-            convention.arguments().len() - 1
-        }
-        None => return None,
-    })
-}
-
-/// The registers with the arguments of the call of `number`.
-pub(crate) fn system_call_arguments(
-    isa: vlk_base::target::Isa,
-    convention: Convention,
-    number: u64,
-    operation: Option<u64>,
-) -> Option<&'static [u16]> {
-    let registers = convention.arguments();
-    let arity = system_call_arity(isa, convention, number, operation)?;
-    registers.get(1..(arity + 1).min(registers.len()))
-}
-
-/// As [`system_call`], where the constants `known` before it tell the number and how
-/// many arguments the call takes.
-pub(crate) fn system_call_with(
-    isa: vlk_base::target::Isa,
-    convention: Convention,
-    known: impl Fn(u16) -> Option<u64>,
-) -> Option<Vec<Expr>> {
-    let registers = convention.arguments();
-    let number = known(*registers.first()?)?;
-    let operation = registers.get(2).and_then(|second| known(*second));
-    if operation.is_none() && asks_operation(isa, convention, number) {
-        return None;
-    }
-    system_call(isa, convention, number, operation)
-}
-
-/// The number of a system call and its arguments, as it reads them.
-pub(crate) fn system_call(
-    isa: vlk_base::target::Isa,
-    convention: Convention,
-    number: u64,
-    operation: Option<u64>,
-) -> Option<Vec<Expr>> {
-    let registers = convention.arguments();
-    let arity = system_call_arity(isa, convention, number, operation)?;
-    let named = &registers[..(arity + 1).min(registers.len())];
-    let words = (registers.len()..=arity).filter_map(|place| {
-        let at = i64::try_from(place - registers.len()).ok()? * convention.stack_slot_bytes();
-        crate::lift::stack_argument(CallKind::Syscall, convention, isa, at)
-    });
-    Some(
-        named
-            .iter()
-            .map(|register| Expr::reg(*register, vlk_arch::arch::register_bits(isa, *register)))
-            .chain(words)
-            .collect(),
-    )
-}
-
-/// The registers `expr` uses other than as the address of a load.
-pub(crate) fn collect_used(expr: &Expr, out: &mut FxHashSet<u16>) {
-    match expr {
-        Expr::Load { addr, .. } => match addr.as_ref() {
-            Expr::Reg { .. } => {}
-            Expr::Bin {
-                op: BinOp::Add,
-                lhs,
-                rhs,
-                ..
-            } if matches!(lhs.as_ref(), Expr::Reg { .. })
-                && matches!(rhs.as_ref(), Expr::Const(..)) => {}
-            other => collect_used(other, out),
-        },
-        Expr::Reg { index, .. } => {
-            out.insert(*index);
-        }
-        other => {
-            for child in vlk_ir::ir::visit::children(other) {
-                collect_used(child, out);
-            }
-        }
-    }
-}
+pub(crate) use stacked::{pass_on_stack, place_stacked};
 
 /// The registers the target of a call uses. The one it is loaded from holds a table and
 /// is used, while the one the table is loaded from holds the object the call is given.
@@ -142,7 +32,8 @@ fn incoming_arguments(
 ) -> FxHashSet<u16> {
     let mut incoming: FxHashSet<u16> = ir.params.iter().map(|param| param.index).collect();
     if ir.convention == Convention::Win64
-        && let Some(types) = types.filter(|types| !abi::has_aggregate(types))
+        && let Some(types) =
+            types.filter(|types| !crate::conventions::declared::has_aggregate(types))
     {
         for (register, layout) in ir.convention.arguments().iter().zip(&types.param_layouts) {
             if layout.as_ref().is_ok_and(|layout| {

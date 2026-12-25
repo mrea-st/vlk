@@ -666,10 +666,13 @@ impl Evidence {
         }
         let in_words = self.isa == Isa::I386 || {
             let params = word_params(self, 64 - self.used.leading_zeros(), 0);
-            let places = super::locations(self.isa, self.convention, abi, &params, None);
+            let places =
+                crate::conventions::words::locations(self.isa, self.convention, abi, &params, None);
             let floats = found.keys().map(|word| {
-                (*word < u32::from(super::register_words(self.convention)))
-                    .then(|| super::argument_register(self.convention, *word as u16))
+                (*word < u32::from(crate::conventions::words::register_words(self.convention)))
+                    .then(|| {
+                        crate::conventions::words::argument_register(self.convention, *word as u16)
+                    })
             });
             places.is_some_and(|places| {
                 let placed = params
@@ -680,8 +683,10 @@ impl Evidence {
                     .map(|(_, place)| place.0)
                     .zip(floats)
                     .all(|place| match place {
-                        (super::Location::Register(register), Some(word)) => register == word,
-                        (super::Location::Stack(_), None) => true,
+                        (crate::conventions::words::Location::Register(register), Some(word)) => {
+                            register == word
+                        }
+                        (crate::conventions::words::Location::Stack(_), None) => true,
                         _ => false,
                     })
             })
@@ -740,7 +745,8 @@ impl Evidence {
             } else {
                 low.inputs & (high.inputs >> 1) & !(low.inputs >> 1)
             };
-            let proven = pairs & super::pair_starts(self.isa, self.convention, self.float_abi);
+            let proven = pairs
+                & crate::conventions::words::pair_starts(self.isa, self.convention, self.float_abi);
             self.pairs |= proven;
             return proven;
         }
@@ -751,11 +757,11 @@ impl Evidence {
     /// of its arguments, past the return address. A store that may have changed it leaves
     /// it an argument.
     fn unwritten(&self, offset: i64, state: &State) -> Value {
-        let first = super::stack_first(self.isa);
+        let first = crate::conventions::words::stack_first(self.isa);
         if offset < first || offset - first >= 128 {
             return Value::default();
         }
-        let registers = i64::from(super::register_words(self.convention));
+        let registers = i64::from(crate::conventions::words::register_words(self.convention));
         let mut value = Value::input(((offset - first) / 4 + registers) as u32);
         if state.unknown_stack {
             return Value {
@@ -1116,8 +1122,11 @@ impl Evidence {
                         .get(&dest.index)
                         .and_then(|value| value.word);
                     if word.is_some_and(|word| {
-                        word < u32::from(super::register_words(self.convention))
-                            && super::argument_register(self.convention, word as u16) == dest.index
+                        word < u32::from(crate::conventions::words::register_words(self.convention))
+                            && crate::conventions::words::argument_register(
+                                self.convention,
+                                word as u16,
+                            ) == dest.index
                     }) {
                         state.arrived |= 1 << dest.index;
                     }
@@ -1130,7 +1139,8 @@ impl Evidence {
                 state.expressions.clear();
                 let address = self.eval(addr, state);
                 let value = self.eval(value, state);
-                let last = u32::from(super::register_words(self.convention)).checked_sub(1);
+                let last = u32::from(crate::conventions::words::register_words(self.convention))
+                    .checked_sub(1);
                 observed.list |= value
                     .frame
                     .is_some_and(|start| last.is_some_and(|last| state.saves_to(start, last)));
@@ -1165,7 +1175,7 @@ impl Evidence {
                 if state.results.written & 1 == 0 || state.results.core {
                     self.used |= state.registers.get(&0).copied().unwrap_or_default().inputs;
                 }
-                let (low, high) = super::result_registers(program.image());
+                let (low, high) = crate::conventions::words::result_registers(program.image());
                 let (low_value, high_value) = (
                     state.registers.get(&low).copied().unwrap_or_default(),
                     state.registers.get(&high).copied().unwrap_or_default(),
@@ -1186,7 +1196,7 @@ impl Evidence {
                 // value loaded from the stack; words that arrived in
                 // registers may only have been left where they came.
                 let loaded = first.word.is_some_and(|word| {
-                    word >= u32::from(super::register_words(self.convention))
+                    word >= u32::from(crate::conventions::words::register_words(self.convention))
                         && second.word == Some(word + 1)
                 }) || first
                     .place
@@ -1450,7 +1460,8 @@ impl Evidence {
         } else {
             (low, high)
         };
-        let starts = super::pair_starts(self.isa, self.convention, self.float_abi);
+        let starts =
+            crate::conventions::words::pair_starts(self.isa, self.convention, self.float_abi);
         low.low_of.is_some() && low.low_of == high.high_of
             || low
                 .call
@@ -1520,7 +1531,7 @@ impl Evidence {
             state.invalidate_call_registers(*convention);
             // Either result register may hold what the callee returned.
             if target.is_none_or(|target| super::undeclared(image, target)) {
-                let (low, high) = super::result_registers(image);
+                let (low, high) = crate::conventions::words::result_registers(image);
                 // Both do where a caller reads the second word.
                 let wide = target.is_some_and(|target| {
                     super::callers::reads_high_result(program, self.function, target)
@@ -1542,7 +1553,7 @@ impl Evidence {
             return Some((true, false));
         };
         let abi = target.map_or(image.float_abi, |target| {
-            crate::lift::soft_float::float_abi_at(image, target)
+            crate::conventions::runtime::float_abi_at(image, target)
         });
         let Some(locations) = super::call_locations(program, target, *convention, abi, &params)
         else {
@@ -1550,12 +1561,12 @@ impl Evidence {
         };
         let narrow = ret
             .as_ref()
-            .is_some_and(|ret| ret.integer().is_some() && !super::wide(ret))
+            .is_some_and(|ret| ret.integer().is_some() && !crate::conventions::words::wide(ret))
             && params.iter().all(|ty| ty.integer().is_some());
         let mut inputs = 0;
         for ((location, pair), ty) in locations.into_iter().zip(&params) {
             let (low, high) = match location {
-                super::Location::Register(register) => (
+                crate::conventions::words::Location::Register(register) => (
                     state.registers.get(&register).copied().unwrap_or_default(),
                     state
                         .registers
@@ -1563,15 +1574,15 @@ impl Evidence {
                         .copied()
                         .unwrap_or_default(),
                 ),
-                super::Location::Float(first) => {
+                crate::conventions::words::Location::Float(first) => {
                     if let Some(floats) = &mut self.floats {
                         let halves = if pair { 3u16 } else { 1 } << first;
                         floats.read(if pair { (0, halves) } else { (halves, 0) }, state);
                     }
                     continue;
                 }
-                super::Location::Whole(_) => continue,
-                super::Location::Split(register, offset) => {
+                crate::conventions::words::Location::Whole(_) => continue,
+                crate::conventions::words::Location::Split(register, offset) => {
                     let Some(offset) = kind.stack_offset(image.isa, *convention, offset) else {
                         return None;
                     };
@@ -1580,7 +1591,7 @@ impl Evidence {
                         self.eval(&super::stack_word(image.isa, offset), state),
                     )
                 }
-                super::Location::Stack(offset) => {
+                crate::conventions::words::Location::Stack(offset) => {
                     let Some(offset) = kind.stack_offset(image.isa, *convention, offset) else {
                         return None;
                     };
@@ -1617,14 +1628,18 @@ impl Evidence {
         state.results = match homogeneous {
             Some((precision, count)) => Results::returned(Some(precision), count),
             None => Results::returned(
-                ret.as_ref()
-                    .and_then(|ret| super::float_register(image.isa, &super::passed_as(ret, abi))),
+                ret.as_ref().and_then(|ret| {
+                    crate::conventions::words::float_register(
+                        image.isa,
+                        &crate::conventions::words::passed_as(ret, abi),
+                    )
+                }),
                 1,
             ),
         };
-        let ret = ret.map(|ret| super::passed_as(&ret, abi));
-        let (low_result, high_result) = super::result_registers(image);
-        let wide_result = ret.as_ref().is_some_and(super::wide);
+        let ret = ret.map(|ret| crate::conventions::words::passed_as(&ret, abi));
+        let (low_result, high_result) = crate::conventions::words::result_registers(image);
+        let wide_result = ret.as_ref().is_some_and(crate::conventions::words::wide);
         self.values += 1;
         let word = |high| wide_result.then_some((self.values, high));
         state.registers.insert(
@@ -1653,7 +1668,9 @@ impl Evidence {
                 },
             );
         }
-        if ret.as_ref().is_some_and(|ret| !super::wide(ret))
+        if ret
+            .as_ref()
+            .is_some_and(|ret| !crate::conventions::words::wide(ret))
             && let Some(value) = state.registers.get_mut(&0)
         {
             value.narrow = true;
@@ -1721,7 +1738,7 @@ impl Evidence {
                     for (address, precision) in super::vfp::loads(read) {
                         let address = self.eval(address, state);
                         if let Some(offset) = address.frame.filter(|offset| {
-                            *offset >= super::stack_first(self.isa)
+                            *offset >= crate::conventions::words::stack_first(self.isa)
                                 && !state.stack.contains_key(offset)
                         }) && let Some(floats) = &mut self.floats
                         {
@@ -2141,7 +2158,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
         isa: image.isa,
         convention,
         float_abi: image.float_abi,
-        high_first: super::high_first(image),
+        high_first: crate::conventions::words::high_first(image),
         used: 0,
         reads: 0,
         computed: 0,
@@ -2155,7 +2172,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
         numbered: FxHashMap::default(),
         bitwise: FxHashMap::default(),
         floats: (image.isa == Isa::Arm32
-            && crate::lift::soft_float::float_abi_at(image, address).in_registers(8))
+            && crate::conventions::runtime::float_abi_at(image, address).in_registers(8))
         .then(Floats::default),
         stack_floats: std::collections::BTreeMap::new(),
     };
@@ -2171,12 +2188,12 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
             ..Value::default()
         },
     );
-    for index in 0..super::register_words(convention) {
+    for index in 0..crate::conventions::words::register_words(convention) {
         entry.registers.insert(
-            super::argument_register(convention, index),
+            crate::conventions::words::argument_register(convention, index),
             Value::input(u32::from(index)),
         );
-        entry.arrived |= 1 << super::argument_register(convention, index);
+        entry.arrived |= 1 << crate::conventions::words::argument_register(convention, index);
     }
     let first_statements: Vec<usize> = blocks
         .iter()
@@ -2245,7 +2262,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
         list,
     } = observed;
     if list {
-        evidence.used |= (1 << super::register_words(convention)) - 1;
+        evidence.used |= (1 << crate::conventions::words::register_words(convention)) - 1;
     }
     if evidence.reads >> 16 != 0 || evidence.pairs & (evidence.pairs << 1) != 0 {
         return None;
@@ -2265,8 +2282,8 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
     if evidence.pairs & (evidence.pairs << 1) != 0 {
         return None;
     }
-    let first = super::stack_first(image.isa);
-    let registers = u32::from(super::register_words(convention));
+    let first = crate::conventions::words::stack_first(image.isa);
+    let registers = u32::from(crate::conventions::words::register_words(convention));
     let handed: Vec<(i64, Precision)> = handed
         .into_iter()
         .map(|(word, precision)| {
@@ -2286,7 +2303,10 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
             })
             .filter(|(word, _)| *word < 16)
             .collect();
-        evidence.take_floats(found, crate::lift::soft_float::float_abi_at(image, address));
+        evidence.take_floats(
+            found,
+            crate::conventions::runtime::float_abi_at(image, address),
+        );
     }
     // A parameter of two words still in the result registers is returned whole where
     // another return shows a value of two words.
@@ -2306,7 +2326,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
                     })
         })
         .collect();
-    let (low, high) = super::result_registers(image);
+    let (low, high) = crate::conventions::words::result_registers(image);
     let second = low.max(high);
     // The same word in both registers is a copy that was left, not a wide value.
     let copied = |low: &Value, high: &Value| {
@@ -2397,7 +2417,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
         let words = 64 - evidence.reads.leading_zeros();
         let after_floats = || {
             convention == Convention::O32
-                && words > u32::from(super::register_words(convention))
+                && words > u32::from(crate::conventions::words::register_words(convention))
                 && float_params(program, &blocks, &evidence, words, address).is_some()
         };
         if ret.is_none()
@@ -2409,9 +2429,9 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
         }
         // A call of a function nothing declares takes what the calls of it show.
         if partial {
-            use crate::analysis::{import_arguments, summary};
+            use crate::analysis::import_arguments;
             let shown = |target| {
-                let named = summary::by_name(image, target);
+                let named = crate::conventions::named::by_name(image, target);
                 import_arguments::shown(program, target, named)
             };
             blocks = lift_unpaired(program, address, size, FxHashSet::default(), &shown).ok()?;
@@ -2434,7 +2454,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
         });
         // The words of the stack follow those of every register.
         let count = if stack > 0 {
-            usize::from(super::register_words(convention)) + stack
+            usize::from(crate::conventions::words::register_words(convention)) + stack
         } else {
             let floats = convention.float_arguments();
             let words = signature.params.iter();
@@ -2456,7 +2476,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
     if evidence.reads >> registers != 0 {
         let named = crate::analysis::variadic::further_arguments(
             image.isa,
-            super::high_first(image),
+            crate::conventions::words::high_first(image),
             None,
             convention,
             &blocks,
@@ -2476,8 +2496,9 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
         && let Some(removed) =
             crate::lift::callee_cleanup(program, address).filter(|bytes| *bytes > 0)
     {
-        let taken = u32::from(super::register_words(convention)) + u32::from(removed).div_ceil(4);
-        let result_address = super::removes_result_address(convention, removed)
+        let taken = u32::from(crate::conventions::words::register_words(convention))
+            + u32::from(removed).div_ceil(4);
+        let result_address = crate::conventions::words::removes_result_address(convention, removed)
             && returns.iter().all(|(low, _)| low.word == Some(0));
         if words > taken && !result_address || taken > 16 {
             return None;
@@ -2525,8 +2546,8 @@ fn made_result(
         return None;
     }
     let as_bits = |address: u64, ty: &CType| {
-        let abi = crate::lift::soft_float::float_abi_at(image, address);
-        super::passed_as(ty, abi) != *ty
+        let abi = crate::conventions::runtime::float_abi_at(image, address);
+        crate::conventions::words::passed_as(ty, abi) != *ty
     };
     let returned = |stmt: &Stmt| {
         let target = crate::lift::called(image, stmt)?;
@@ -2537,13 +2558,13 @@ fn made_result(
         ret.precision().filter(|_| as_bits(target, &ret))
     };
     let convention = crate::lift::convention_of(program, address);
-    let (low, high) = super::result_registers(image);
+    let (low, high) = crate::conventions::words::result_registers(image);
     let precision = super::stack_floats::result(
         image.isa,
         convention,
         blocks,
         [low, high],
-        super::high_first(image),
+        crate::conventions::words::high_first(image),
         &returned,
     )?;
     let float = super::vfp::float(precision);
@@ -2632,7 +2653,7 @@ fn float_params(
     address: u64,
 ) -> Option<Vec<CType>> {
     let image = program.image();
-    let abi = crate::lift::soft_float::float_abi_at(image, address);
+    let abi = crate::conventions::runtime::float_abi_at(image, address);
     if image.isa == Isa::Arm32 || !abi.in_registers(4) {
         return None;
     }
@@ -2686,7 +2707,12 @@ fn word_params(evidence: &Evidence, words: u32, first: u32) -> Vec<CType> {
             index += u32::from(precision.bits()) / 32;
             continue;
         }
-        if super::pair_starts(evidence.isa, evidence.convention, evidence.float_abi) >> index & 1
+        if crate::conventions::words::pair_starts(
+            evidence.isa,
+            evidence.convention,
+            evidence.float_abi,
+        ) >> index
+            & 1
             == 0
             && evidence.reads & (1 << index) == 0
             && (evidence.pairs & (1 << (index + 1)) != 0
@@ -2791,14 +2817,14 @@ fn float_declaration(
         false,
         &|stmt| vlk_prototypes::prototypes::called(image, stmt),
     );
-    let registers = super::register_words(evidence.convention);
+    let registers = crate::conventions::words::register_words(evidence.convention);
     let read = signature.params.len().min(usize::from(registers));
     let used = evidence.used | evidence.reads | evidence.pairs | ((1 << read) - 1);
     // A word on the stack loaded into a float register is a float where the
     // code reads every float register it could otherwise have taken and not
     // r3, which an integer there would follow; it is a float too once one
     // before it is.
-    let first = super::stack_first(image.isa);
+    let first = crate::conventions::words::stack_first(image.isa);
     let taken = floats.singles | floats.doubles;
     let core_taken = used >> (registers - 1) & 1 != 0;
     let mut float_words = 0u64;

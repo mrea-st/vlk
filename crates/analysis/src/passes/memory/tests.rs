@@ -491,7 +491,7 @@ fn a_slot_is_not_forwarded_past_a_call_that_may_write_it_as_a_stack_argument() {
         width: 4,
         signed: false,
     };
-    let pair = |high, low| crate::lift::pairs32::join(low, high);
+    let pair = |high, low| crate::conventions::words::join(low, high);
     let mut args: Vec<Expr> = (0..4)
         .map(|pair_index| {
             pair(
@@ -1313,9 +1313,7 @@ fn a_slot_becomes_a_variable_unless_code_after_an_exception_reads_it() {
         .stmts
         .iter()
         .filter_map(|stmt| match &stmt.kind {
-            StmtKind::Store { addr, .. } => {
-                Some(crate::passes::frame_slots::frame_slot(addr, 0, sp))
-            }
+            StmtKind::Store { addr, .. } => Some(vlk_ir::ir::frame::frame_slot(addr, 0, sp)),
             _ => None,
         })
         .collect();

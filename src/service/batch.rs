@@ -292,7 +292,7 @@ impl Binary {
                     addresses
                         .iter()
                         .map(|&addr| self.program.image().code_address(addr)),
-                    |addr| analysis::results::callers(&self.program, addr),
+                    |addr| crate::lift::transfers::callers(&self.program, addr),
                 )
             }),
         });

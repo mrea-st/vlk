@@ -8,14 +8,14 @@ use vlk_types::types::CType;
 
 use super::float_result::float_result_of;
 use super::x87_result::{X87Result, x87_result};
-use crate::lift::pairs32;
+use crate::analysis::word_calls;
 
 /// The type the function at `addr` returns by its debug information, its
 /// WebAssembly type, what a 32-bit function's code and callers show, or, for
 /// a runtime function, its known declaration.
 pub(crate) fn declared_result(program: &Program, addr: u64) -> Option<CType> {
     let image = program.image();
-    let types = pairs32::function_types(program, addr);
+    let types = word_calls::function_types(program, addr);
     let debugged = types.is_some();
     let typed = || {
         let module = image.wasm.as_ref()?;
@@ -28,7 +28,7 @@ pub(crate) fn declared_result(program: &Program, addr: u64) -> Option<CType> {
             if debugged {
                 return None;
             }
-            pairs32::definition_types(program, addr).map(|(_, ret)| ret)
+            word_calls::definition_types(program, addr).map(|(_, ret)| ret)
         })
         .or_else(|| super::runtime::declaration(program, addr).map(|known| known.ret.clone()))
 }
@@ -60,7 +60,7 @@ pub(super) fn float_result(
         Some(ty) if ty.is_long_double() => {
             returns_on_x87(program.image()).then_some(X87Result::Extended)
         }
-        Some(ty) => pairs32::passed_as(ty, abi)
+        Some(ty) => crate::conventions::words::passed_as(ty, abi)
             .precision()
             .map(X87Result::Float),
         None => x87_result(program, addr, blocks)

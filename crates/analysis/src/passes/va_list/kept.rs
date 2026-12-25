@@ -9,7 +9,7 @@ use vlk_ir::ir::frame::{Address, Base, Frame, Rules, State, Value};
 use vlk_ir::ir::visit::statement_loads;
 use vlk_ir::ir::{Expr, FunctionIr, MachineInstruction, Stmt, StmtKind};
 
-use crate::passes::frame_slots::frame_address;
+use vlk_ir::ir::frame::frame_address;
 
 /// Bytes of the frame: where they start from the stack pointer on entry, and how many.
 type Range = (i64, u8);
@@ -17,7 +17,7 @@ type Range = (i64, u8);
 /// Puts [`MachineInstruction::Kept`] after what may save the argument registers and after
 /// what may set a list up, and for a list also before each way out of the function.
 pub(crate) fn keep(ir: &mut FunctionIr) {
-    crate::passes::checked("passes::va_list::keep", ir, |ir| {
+    crate::observer::checked("passes::va_list::keep", ir, |ir| {
         let found = places(ir);
         insert(ir, found.unwrap_or_default());
     });
@@ -27,7 +27,7 @@ pub(crate) fn keep(ir: &mut FunctionIr) {
 pub(crate) fn release(ir: &mut FunctionIr) -> bool {
     let kept = ir.blocks.iter().flat_map(|block| &block.stmts).any(is_kept);
     if kept {
-        crate::passes::checked("passes::va_list::release", ir, |ir| {
+        crate::observer::checked("passes::va_list::release", ir, |ir| {
             for block in &mut ir.blocks {
                 block.stmts.retain(|stmt| !is_kept(stmt));
             }

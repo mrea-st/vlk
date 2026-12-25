@@ -10,7 +10,7 @@ use vlk_base::target::{FloatAbi, Isa};
 use vlk_ir::ir::{BinOp, Expr};
 use vlk_types::types::{CType, Precision};
 
-use super::Location;
+use crate::conventions::words::Location;
 
 /// The double register d0 to d7 that `index` names, by number.
 fn argument_double(index: u16) -> Option<u16> {
@@ -162,7 +162,7 @@ pub(super) fn parameters(
     };
     let mut next = 0;
     for (offset, ty) in stack {
-        let pair = ty.precision() == Some(Precision::Double) || super::wide(ty);
+        let pair = ty.precision() == Some(Precision::Double) || crate::conventions::words::wide(ty);
         if *offset < next || (pair && offset % 8 != 0) {
             return None;
         }
@@ -177,7 +177,7 @@ pub(super) fn parameters(
         params.push(ty.clone());
         next = offset + if pair { 8 } else { 4 };
     }
-    let placed = super::locations(
+    let placed = crate::conventions::words::locations(
         Isa::Arm32,
         vlk_types::types::Convention::Aapcs32,
         FloatAbi::Double,
@@ -264,7 +264,7 @@ mod tests {
             .map(|ty| match ty.precision() {
                 Some(Precision::Single) => 'f',
                 Some(Precision::Double) => 'd',
-                None if super::super::wide(ty) => 'l',
+                None if crate::conventions::words::wide(ty) => 'l',
                 None => 'i',
             })
             .collect()

@@ -4,8 +4,8 @@
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 
-use crate::analysis::navigation::resolve;
 use crate::ir::{Expr, Stmt, StmtKind};
+use crate::lift::known_registers::resolve;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Constant {

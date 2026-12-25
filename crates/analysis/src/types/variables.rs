@@ -1,9 +1,8 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
 
-use crate::analysis::signature::unwrapped;
-use crate::analysis::typing::SignEvidence;
-use crate::analysis::widths::Narrow;
+use crate::types::signs::SignEvidence;
+use crate::types::widths::Narrow;
 use vlk_ir::ir::visit::{low_word, scaled, sum_terms};
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
 use vlk_types::types::{CType, Precision};
@@ -18,7 +17,7 @@ pub enum MixedAccess {
 pub fn types(ir: &FunctionIr) -> BTreeMap<u16, CType> {
     variable_types(
         ir,
-        &super::widths::registers_read_narrow(ir),
+        &crate::types::widths::registers_read_narrow(ir),
         ir.held_result(),
         MixedAccess::Untyped,
     )
@@ -354,7 +353,7 @@ pub fn variable_types(
         )
         .chain([vlk_arch::arch::stack_pointer(ir.isa)])
         .collect();
-    let narrowed = crate::analysis::widths::narrow_variables(ir, &ints, narrow, &pointers);
+    let narrowed = crate::types::widths::narrow_variables(ir, &ints, narrow, &pointers);
     for index in ints {
         let wrapping_unsigned = uses.wrapping.contains(&index)
             && !signed_values.contains(&index)
@@ -394,7 +393,7 @@ pub fn variable_types(
         types.insert(index, ty);
     }
     if !ir.members.is_empty() {
-        for index in super::scales::register_scales(ir).keys() {
+        for index in crate::types::scales::register_scales(ir).keys() {
             types.insert(*index, CType::I64);
         }
     }
@@ -596,7 +595,7 @@ fn derived_structure(ir: &FunctionIr, index: u16) -> Option<CType> {
         .filter(|other| other.name == definition.name)
         .count()
         != 1
-        || !super::layouts::usable(ir, definition, name)
+        || !crate::types::layouts::usable(ir, definition, name)
     {
         return None;
     }
@@ -655,9 +654,8 @@ pub fn literal_offsets(ir: &FunctionIr) -> FxHashSet<u16> {
     {
         return known;
     }
-    let frame = |addr: &Expr| {
-        crate::passes::frame_slots::frame_slot(addr, 0, sp).is_some_and(|offset| offset < 0)
-    };
+    let frame =
+        |addr: &Expr| vlk_ir::ir::frame::frame_slot(addr, 0, sp).is_some_and(|offset| offset < 0);
     let mut slots = FxHashSet::default();
     loop {
         let before = known.len() + slots.len();
@@ -864,7 +862,7 @@ fn field_of<'a>(
     let pointer = vlk_arch::arch::pointer_bytes(ir.isa);
     let type_of = type_of(ir, types);
     // The pointers to recovered structures frame slots hold, by slot address.
-    let slots = super::structures::slot_pointers(ir);
+    let slots = crate::types::declared_pointers::slot_pointers(ir);
     move |addr| {
         let addr = unwrapped(addr, pointer);
         let (base, offset) = match addr {
@@ -1426,7 +1424,7 @@ impl Uses {
 }
 
 /// The register `expr` copies, all of it or its low word.
-pub(super) fn copied(expr: &Expr) -> Option<u16> {
+pub(crate) fn copied(expr: &Expr) -> Option<u16> {
     match low_word(expr) {
         Expr::Reg { index, .. } => Some(*index),
         _ => None,
@@ -1460,6 +1458,16 @@ pub fn base(addr: &Expr) -> Option<u16> {
         _ => false,
     });
     (registers.next().is_none() && rest_are_offsets).then_some(register)
+}
+
+/// `expr` without the mask that wraps an address to 32 bits where a pointer
+/// has `pointer` bytes, four of them.
+pub(crate) fn unwrapped(expr: &Expr, pointer: u8) -> &Expr {
+    if pointer == 4 {
+        vlk_ir::ir::visit::low_word(expr)
+    } else {
+        expr
+    }
 }
 
 #[cfg(test)]

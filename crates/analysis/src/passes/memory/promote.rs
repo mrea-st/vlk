@@ -16,7 +16,7 @@ use super::writes::Writes;
 /// it is loaded, on every path, into variables, but for those read after an exception.
 /// Settles the frame first.
 pub fn promote_frame_slots(ir: &mut FunctionIr) {
-    crate::passes::checked("passes::memory::promote_frame_slots", ir, |ir| {
+    crate::observer::checked("passes::memory::promote_frame_slots", ir, |ir| {
         let ends_here =
             |stmt: &Stmt| matches!(&stmt.kind, StmtKind::Trap(_) | StmtKind::ExceptionReturn);
         if ir.blocks.iter().any(opaque)

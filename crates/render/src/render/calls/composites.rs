@@ -7,7 +7,7 @@ use crate::render::expr::Ctx;
 use crate::render::int::{ALL, Int, Printed};
 use crate::render::lines::Body;
 use crate::render::stmt::Assignment;
-use vlk_analysis::analysis::layouts::Leaf;
+use vlk_analysis::types::layouts::Leaf;
 use vlk_ir::ir::{Call, CallOutput, Expr, Operation, Stmt, StmtKind};
 use vlk_types::types::{
     Abi, AbiLocation, AbiPiece, CType, Convention, DeclaredSignature, Passing, Precision,
@@ -34,7 +34,7 @@ pub(super) fn pointed_vector(call: &Stmt, ctx: &Ctx<'_>) -> Option<DeclaredSigna
     };
     let (_, ret) = super::pointer_function(call, ctx)?;
     ret.vector_bytes()?;
-    let layout = vlk_analysis::lift::pairs32::value_layout(ret, ctx.isa)?;
+    let layout = vlk_analysis::conventions::undescribed::value_layout(ret, ctx.isa)?;
     // Every format has the vectors of a convention in the same registers.
     let abi = Abi {
         floats: ctx.ir.float_abi,
@@ -188,7 +188,7 @@ fn aggregate(
 ) -> String {
     let word = word_bytes(pieces, convention, ctx.ir.big_endian);
     if let Some(mut leaves) =
-        vlk_analysis::analysis::layouts::leaves(&ctx.ir.members, ty, &value.defined_bits)
+        vlk_analysis::types::layouts::leaves(&ctx.ir.members, ty, &value.defined_bits)
     {
         let mut members = Vec::new();
         let complete = leaves.all(|leaf| {
@@ -470,7 +470,7 @@ fn named<'a>(
         .iter()
         .map(|piece| piece.object_offset + piece.bytes)
         .max()?;
-    let leaves: Vec<Leaf> = vlk_analysis::analysis::layouts::leaves(
+    let leaves: Vec<Leaf> = vlk_analysis::types::layouts::leaves(
         &ctx.ir.members,
         &signature.ret,
         &result.defined_bits,
@@ -545,7 +545,7 @@ fn lowest(leaf: &Leaf, piece: &AbiPiece, word: u64, big_endian: bool) -> bool {
 /// half of it: a single float is a half of its double register.
 fn register_half(register: u16) -> (u16, bool) {
     let d0 = vlk_arch::arch::arm32::D0;
-    match register.checked_sub(vlk_analysis::lift::pairs32::SINGLE_PARAMETER_BASE) {
+    match register.checked_sub(vlk_ir::ir::SINGLE_PARAMETER_BASE) {
         Some(single) if single < 32 => (d0 + single / 2, single % 2 == 1),
         _ => (register, false),
     }

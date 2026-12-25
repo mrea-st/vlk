@@ -1,12 +1,12 @@
 //! The arguments of calls through pointers whose type the debug information
 //! declares, on the targets that pass a 64-bit value as two words.
 
-use crate::lift::pairs32::Declared;
+use crate::analysis::word_calls;
+use crate::analysis::word_calls::Declared;
 use std::collections::BTreeSet;
 
 use rustc_hash::FxHashMap;
 
-use crate::lift::pairs32;
 use vlk_base::target::Isa;
 use vlk_ir::ir::frame::{Address, Rules};
 use vlk_ir::ir::visit::low_word;
@@ -87,18 +87,19 @@ impl Pointers<'_> {
             stack: FxHashMap::default(),
             stored: BTreeSet::new(),
         };
-        let params: Option<Vec<CType>> = (!super::abi::has_aggregate(&self.declared.types))
-            .then(|| {
-                self.declared
-                    .types
-                    .params
-                    .iter()
-                    .map(|(_, ty)| ty.clone())
-                    .collect()
-            })
-            .flatten();
+        let params: Option<Vec<CType>> =
+            (!crate::conventions::declared::has_aggregate(&self.declared.types))
+                .then(|| {
+                    self.declared
+                        .types
+                        .params
+                        .iter()
+                        .map(|(_, ty)| ty.clone())
+                        .collect()
+                })
+                .flatten();
         let places = params.and_then(|params| {
-            let places = pairs32::locations(
+            let places = crate::conventions::words::locations(
                 self.ir.isa,
                 self.ir.convention,
                 super::pairs32::named_float_abi(self.ir, self.declared.types.variadic),
@@ -109,15 +110,15 @@ impl Pointers<'_> {
         });
         for (ty, (location, _)) in places.into_iter().flatten() {
             match location {
-                pairs32::Location::Register(register) => {
+                crate::conventions::words::Location::Register(register) => {
                     state.registers.insert(register, Held::Typed(ty));
                 }
-                pairs32::Location::Stack(offset) => {
+                crate::conventions::words::Location::Stack(offset) => {
                     state.stack.insert(offset, Held::Typed(ty));
                 }
-                pairs32::Location::Split(..)
-                | pairs32::Location::Float(_)
-                | pairs32::Location::Whole(_) => {}
+                crate::conventions::words::Location::Split(..)
+                | crate::conventions::words::Location::Float(_)
+                | crate::conventions::words::Location::Whole(_) => {}
             }
         }
         state
@@ -271,7 +272,7 @@ impl Pointers<'_> {
     /// parameters end at.
     fn own_words(&self) -> Option<i64> {
         let types = &self.declared.types;
-        let words = super::call_arguments::own_words(self.image, self.ir.convention, types)?;
+        let words = crate::conventions::declared::own_words(self.image, self.ir.convention, types)?;
         Some(words as i64 + 1)
     }
 
@@ -301,8 +302,13 @@ impl Pointers<'_> {
             return None;
         };
         if *convention != Convention::Cdecl {
-            let (_, removed) =
-                pairs32::declared_places(self.ir.isa, *convention, self.abi, params, ret)?;
+            let (_, removed) = crate::conventions::words::declared_places(
+                self.ir.isa,
+                *convention,
+                self.abi,
+                params,
+                ret,
+            )?;
             return Some((*function.clone(), *convention, removed));
         }
         // The caller stores every argument the call takes on the stack. One it ends in may
@@ -312,8 +318,13 @@ impl Pointers<'_> {
             CallKind::Tail if state.frame == Some(0) => self.own_words()?,
             _ => return None,
         };
-        let (places, removed) =
-            pairs32::declared_places(self.ir.isa, self.unnamed, self.abi, params, ret)?;
+        let (places, removed) = crate::conventions::words::declared_places(
+            self.ir.isa,
+            self.unnamed,
+            self.abi,
+            params,
+            ret,
+        )?;
         let stored = |offset: i64, pair: bool| {
             let Some(frame) = state.frame else {
                 return false;
@@ -330,11 +341,11 @@ impl Pointers<'_> {
         places
             .iter()
             .all(|(location, pair)| match location {
-                pairs32::Location::Stack(offset) => stored(*offset, *pair),
-                pairs32::Location::Split(_, offset) => stored(*offset, false),
-                pairs32::Location::Register(_)
-                | pairs32::Location::Float(_)
-                | pairs32::Location::Whole(_) => true,
+                crate::conventions::words::Location::Stack(offset) => stored(*offset, *pair),
+                crate::conventions::words::Location::Split(_, offset) => stored(*offset, false),
+                crate::conventions::words::Location::Register(_)
+                | crate::conventions::words::Location::Float(_)
+                | crate::conventions::words::Location::Whole(_) => true,
             })
             .then(|| (*function.clone(), self.unnamed, removed))
     }
@@ -494,7 +505,7 @@ pub(super) fn place_arguments(ir: &mut FunctionIr, image: &Image, declared: Opti
             continue;
         };
         let stmt = &mut ir.blocks[site.block].stmts[site.position];
-        let Some(after) = pairs32::declared_call(image, stmt, site.convention, abi, params, ret)
+        let Some(after) = word_calls::declared_call(image, stmt, site.convention, abi, params, ret)
         else {
             continue;
         };

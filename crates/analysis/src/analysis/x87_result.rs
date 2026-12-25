@@ -3,7 +3,7 @@
 //! finds the float it was widened from, or that its callers make of it.
 
 use rustc_hash::FxHashSet;
-use vlk_arch::arch::x86::{X87_RESULT, st};
+use vlk_arch::arch::x86::{EXTENDED_BYTES, X87_RESULT, st};
 use vlk_base::target::Isa;
 use vlk_ir::ir::{Block, Call, Expr, Operation, Stmt, StmtKind};
 use vlk_program::program::Program;
@@ -17,10 +17,6 @@ pub(super) enum X87Result {
     /// A `long double`, which holds every value there exactly.
     Extended,
 }
-
-/// The bytes of a `long double` that hold its value, as a summary counts the
-/// float a function returns.
-pub(crate) const EXTENDED_BYTES: u8 = 10;
 
 impl X87Result {
     pub(super) fn bytes(self) -> u8 {
@@ -184,7 +180,7 @@ impl Uses {
         let mut seen = FxHashSet::from_iter([addr]);
         let mut pending = vec![addr];
         while let Some(callee) = pending.pop() {
-            for &caller in super::results::callers(program, callee).iter() {
+            for &caller in crate::lift::transfers::callers(program, callee).iter() {
                 for block in super::results::body(program, caller)?.iter() {
                     for (position, stmt) in block.stmts.iter().enumerate() {
                         if lift::called(program.image(), stmt) != Some(callee) {

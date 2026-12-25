@@ -6,13 +6,13 @@ use std::collections::BTreeSet;
 
 use rustc_hash::FxHashMap;
 use vlk_ir::ir::cfg::Cfg;
+use vlk_ir::ir::frame::apart;
 use vlk_ir::ir::memory::{MayWrite, may_write};
 use vlk_ir::ir::semantics::{constant, holds, mask, sign_extend};
 use vlk_ir::ir::va_list::{Arg, expansion, is_list_access};
 use vlk_ir::ir::{Expr, FunctionIr, MachineInstruction, Origin, Stmt, StmtKind};
 
 use super::{List, slot, takes_address};
-use crate::passes::frame_slots::apart;
 
 pub(super) struct Counts<'a> {
     ir: &'a FunctionIr,

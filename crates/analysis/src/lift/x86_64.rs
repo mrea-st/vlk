@@ -18,7 +18,7 @@ use operands::{
     operand_width, write_destination, write_operand,
 };
 use string::{lift_string, string_size};
-pub(super) use wide_registers::clobber_wide_registers;
+pub(crate) use wide_registers::clobber_wide_registers;
 pub(super) use x87::returned_float;
 use x87::{call_leaving_results, lift_x87};
 pub(crate) use x87::{
@@ -35,6 +35,7 @@ use vlk_base::target::{Format, Isa};
 use super::calls::{bare, syscall};
 use super::flags::{Flags, Test};
 use super::{Decoded, Machine, Write, call_through_as, flags, reverse_bytes, rotate};
+use crate::lift::WholeProgram;
 use vlk_ir::ir::semantics::mask;
 use vlk_ir::ir::{
     BinOp, Block, Cond, Expr, LaneOp, MachineInstruction, Operation, Ordering, RegRef,
@@ -891,7 +892,7 @@ pub(crate) fn place_stack_arguments(
     let types = vlk_loader::loader::dwarf::function_types(image, start);
     let words = types
         .as_deref()
-        .and_then(|types| crate::analysis::call_arguments::own_words(image, own, types));
+        .and_then(|types| crate::conventions::declared::own_words(image, own, types));
     // What a pointer's type says of a call is not known here.
     let named = |target: Option<u64>| {
         let target = target?;
@@ -902,5 +903,5 @@ pub(crate) fn place_stack_arguments(
     let function = image.functions.get(&start);
     let size = function.and_then(|function| function.size).unwrap_or(0);
     let pads = image.landing_pads_of(start..start.saturating_add(size));
-    crate::analysis::call_arguments::place_stacked(Isa::I386, own, &pads, named, words, blocks);
+    program.place_stacked(own, &pads, &named, words, blocks);
 }

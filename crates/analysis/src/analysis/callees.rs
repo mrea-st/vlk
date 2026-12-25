@@ -10,8 +10,8 @@ use vlk_program::program::Program;
 use vlk_types::types::{CType, Convention};
 
 use super::summary::summary;
-use super::{abi, calls, import_arguments, x87_result};
-use crate::lift::{pairs32, soft_float};
+use super::{abi, calls, import_arguments};
+use crate::analysis::{soft_float, word_calls};
 
 pub(super) fn record(ir: &mut FunctionIr, program: &Program) {
     let image = program.image();
@@ -131,7 +131,7 @@ fn float_return(program: &Program, called: u64) -> Option<CType> {
     let name = match summary(program, called).float_return {
         4 => "float",
         8 => "double",
-        x87_result::EXTENDED_BYTES => "long double",
+        vlk_arch::arch::x86::EXTENDED_BYTES => "long double",
         _ => return None,
     };
     Some(CType::Named(name.to_owned()))
@@ -151,7 +151,7 @@ fn define_composites(ir: &mut FunctionIr, program: &Program) {
         {
             continue;
         }
-        let Some(declared) = pairs32::declared(program, *target)
+        let Some(declared) = word_calls::declared(program, *target)
             .or_else(|| super::wide_values::declaration(program, *target))
         else {
             continue;

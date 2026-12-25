@@ -372,7 +372,7 @@ pub(in crate::render) fn infer_with_nodes(
         if integer_or_unknown(
             ir,
             symbols,
-            types.get_or_insert_with(|| vlk_analysis::analysis::variables::types(ir)),
+            types.get_or_insert_with(|| vlk_analysis::types::variables::types(ir)),
             &mut slot_types,
             &counter,
         ) {

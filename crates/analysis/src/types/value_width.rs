@@ -1,7 +1,8 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use vlk_ir::ir::semantics::value_width_in;
 use vlk_ir::ir::visit::{for_each_write, statement_destinations};
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, Operation, StmtKind};
+use vlk_ir::ir::{BinOp, Expr, FunctionIr, StmtKind};
 
 /// How many low bits can be set in what each variable holds. An address
 /// takes a whole pointer however small its value: in a position-independent
@@ -149,69 +150,6 @@ fn range_bits(expr: &Expr, known: &FxHashMap<u16, u32>) -> u32 {
     };
     crate::ssa::ranges::expression(expr, &read)
         .map_or(64, |fact| 64 - fact.anywhere().hi.leading_zeros())
-}
-
-pub fn value_width_in(expr: &Expr, known: &FxHashMap<u16, u32>) -> u32 {
-    let bits = |expr| value_width_in(expr, known);
-    match expr {
-        Expr::Reg { index, width } => {
-            u32::from(*width).min(known.get(index).copied().unwrap_or(64))
-        }
-        Expr::Const(..) => 64 - crate::ssa::ranges::of(expr).hi.leading_zeros(),
-        Expr::Load { width, signed, .. } => {
-            if *signed {
-                64
-            } else {
-                u32::from(*width) * 8
-            }
-        }
-        Expr::SignExtend { value, width } => {
-            let zero = bits(value);
-            if zero < u32::from(*width) * 8 {
-                zero
-            } else {
-                64
-            }
-        }
-        Expr::Bin {
-            op,
-            width,
-            lhs,
-            rhs,
-        } => match op {
-            BinOp::And => bits(lhs).min(bits(rhs)),
-            BinOp::Or | BinOp::Xor => bits(lhs).max(bits(rhs)),
-            BinOp::Add => (bits(lhs).max(bits(rhs)) + 1).min(64),
-            BinOp::Mul => (bits(lhs) + bits(rhs)).min(64),
-            BinOp::Shl => match rhs.as_ref() {
-                Expr::Const(amount, _) => (bits(lhs) + (amount & 63) as u32).min(64),
-                _ => 64,
-            },
-            BinOp::Shr => match rhs.as_ref() {
-                Expr::Const(amount, _) => bits(lhs).saturating_sub((amount & 63) as u32),
-                _ => bits(lhs),
-            },
-            BinOp::DivU => bits(lhs),
-            BinOp::ModU => bits(lhs).min(bits(rhs)),
-            // Without a sign to read, a signed operation is the unsigned one.
-            BinOp::Sar | BinOp::DivS | BinOp::ModS
-                if bits(lhs) < u32::from(*width)
-                    && (*op == BinOp::Sar || bits(rhs) < u32::from(*width)) =>
-            {
-                bits(lhs)
-            }
-            BinOp::Sar | BinOp::DivS | BinOp::ModS => 64,
-            BinOp::Sub | BinOp::MulHigh | BinOp::MulHighS => 64,
-        }
-        .min(u32::from(*width)),
-        Expr::Select { then, els, .. } => bits(then).max(bits(els)),
-        // A comparison of strings is a signed `int`.
-        Expr::Apply {
-            op: Operation::String(_),
-            ..
-        } => 64,
-        Expr::Apply { .. } => vlk_ir::ir::semantics::width(expr),
-    }
 }
 
 pub fn sign_bits(expr: &Expr) -> Option<u32> {

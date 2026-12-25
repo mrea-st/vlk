@@ -8,7 +8,7 @@ use vlk_prototypes::prototypes::{self, Prototype};
 use vlk_types::types::{Abi, AbiLocation, CType, Param, Passing};
 
 use super::{signature, summary, typing};
-use crate::lift::{self, pairs32, soft_float};
+use crate::lift;
 
 /// The known declaration of the runtime function defined at `address`, which
 /// debug information of the function goes before. It holds for the parameters
@@ -18,7 +18,7 @@ use crate::lift::{self, pairs32, soft_float};
 pub fn declaration(program: &Program, address: u64) -> Option<&'static Prototype> {
     let image = program.image();
     let function = image.functions.get(&address)?;
-    let (name, outside) = pairs32::callee_name(image, address)?;
+    let (name, outside) = crate::conventions::runtime::callee_name(image, address)?;
     let prototype = prototypes::runtime(name).filter(|_| !outside)?;
     if dwarf::function_types(image, address).is_some() {
         return None;
@@ -33,14 +33,14 @@ pub fn declaration(program: &Program, address: u64) -> Option<&'static Prototype
 /// The known declaration of the runtime function another module defines and the code calls
 /// at `address`.
 pub fn imported(image: &Image, address: u64) -> Option<&'static Prototype> {
-    let (name, outside) = pairs32::callee_name(image, address)?;
+    let (name, outside) = crate::conventions::runtime::callee_name(image, address)?;
     prototypes::runtime(name).filter(|_| outside)
 }
 
 fn abi_of(program: &Program, address: u64) -> Abi {
     let image = program.image();
     Abi {
-        floats: soft_float::float_abi_at(image, address),
+        floats: crate::conventions::runtime::float_abi_at(image, address),
         ..image.abi(lift::convention_of(program, address))
     }
 }
@@ -115,7 +115,7 @@ pub(super) fn apply(ir: &mut FunctionIr, program: &Program) {
     let Some(prototype) = declaration(program, ir.addr) else {
         return;
     };
-    ir.ret_type = pairs32::passed_as(&prototype.ret, ir.float_abi);
+    ir.ret_type = crate::conventions::words::passed_as(&prototype.ret, ir.float_abi);
     let Some((params, stack)) =
         typing::place_each(&named(prototype), false, ir.isa, abi_of(program, ir.addr))
     else {
@@ -124,7 +124,7 @@ pub(super) fn apply(ir: &mut FunctionIr, program: &Program) {
     ir.params = params
         .into_iter()
         .map(|(_, declared)| {
-            let ty = pairs32::passed_as(&declared.ty, ir.float_abi);
+            let ty = crate::conventions::words::passed_as(&declared.ty, ir.float_abi);
             match ir.params.iter().find(|param| param.index == declared.index) {
                 Some(param) if param.ty.is_pointer() && prototypes::void_pointer(&ty) => {
                     param.clone()

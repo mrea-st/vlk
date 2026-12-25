@@ -47,7 +47,7 @@ fn condition_joins() {
                     .unwrap()
                     .clone();
                 let mut ir = binary.analysis(function.addr, None).unwrap().ir.clone();
-                ir.blocks = vlk::lift::lift(
+                ir.blocks = vlk::analysis::lifts::lift(
                     binary.program(),
                     function.addr,
                     function.size.unwrap(),
@@ -194,7 +194,7 @@ fn internal_pc_targets() {
             8
         };
         let expected = function.addr + function.size.unwrap() - target_bytes - 4;
-        let raw = vlk::lift::lift(
+        let raw = vlk::analysis::lifts::lift(
             binary.program(),
             function.addr,
             function.size.unwrap(),
@@ -280,7 +280,7 @@ fn pc_load_modes() {
     let arm = binary.find("pc_load_arm").unwrap().clone();
     let thumb_target = binary.find("pc_load_thumb").unwrap().addr + 4;
     let mut exchange = binary.analysis(arm.addr, None).unwrap().ir.clone();
-    exchange.blocks = vlk::lift::lift(
+    exchange.blocks = vlk::analysis::lifts::lift(
         binary.program(),
         arm.addr,
         thumb_target + 4 - arm.addr,
@@ -308,7 +308,7 @@ fn pc_load_modes() {
         let target = function.addr + 4;
         let mut ir = binary.analysis(function.addr, None).unwrap().ir.clone();
         let size = if mode == "arm" { 12 } else { 8 };
-        ir.blocks = vlk::lift::lift(
+        ir.blocks = vlk::analysis::lifts::lift(
             binary.program(),
             function.addr,
             size,

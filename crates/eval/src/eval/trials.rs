@@ -127,7 +127,7 @@ pub fn entry_state(image: &Image) -> Vec<(u16, u64)> {
 /// one of a0 to a7, on PowerPC one of r3 to r10, on i386 eax or edx.
 #[must_use]
 pub fn register_pair(ir: &vlk_ir::ir::FunctionIr, param: &vlk_types::types::Param) -> Option<u16> {
-    let first = vlk_analysis::lift::pairs32::PARAMETER_BASE;
+    let first = vlk_ir::ir::PARAMETER_BASE;
     let registers = match ir.isa {
         Isa::Arm32 => first..first + 4,
         Isa::Mips32 => first + 2..first + 6,
@@ -135,10 +135,11 @@ pub fn register_pair(ir: &vlk_ir::ir::FunctionIr, param: &vlk_types::types::Para
         Isa::I386 => first..first + 3,
         _ => return None,
     };
-    let bits = vlk_analysis::lift::pairs32::passed_as(&param.ty, ir.float_abi);
+    let bits = vlk_analysis::conventions::words::passed_as(&param.ty, ir.float_abi);
     let double =
         ir.isa == Isa::Mips32 && bits.precision() == Some(vlk_types::types::Precision::Double);
-    if registers.contains(&param.index) && (double || vlk_analysis::lift::pairs32::wide(&bits)) {
+    if registers.contains(&param.index) && (double || vlk_analysis::conventions::words::wide(&bits))
+    {
         Some(param.index - first)
     } else {
         None
@@ -153,7 +154,7 @@ pub fn shared_float_register(
     param: &vlk_types::types::Param,
 ) -> Option<(u16, u32)> {
     use vlk_arch::arch::arm32::D0;
-    let first = vlk_analysis::lift::pairs32::SINGLE_PARAMETER_BASE;
+    let first = vlk_ir::ir::SINGLE_PARAMETER_BASE;
     let single = param
         .index
         .checked_sub(first)

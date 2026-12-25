@@ -8,7 +8,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::{CType, Param, Precision};
 
-use crate::analysis::value_width;
+use crate::types::value_width;
 
 /// The parameter and result types the program's symbols give the functions
 /// a function calls, by address.
@@ -29,7 +29,7 @@ pub fn standard_main(ir: &mut FunctionIr, name: Option<&str>, apple: bool) {
     if !matches!(name, Some("main" | "_main")) {
         return;
     }
-    super::checked("passes::signature::standard_main", ir, |ir| {
+    crate::observer::checked("passes::signature::standard_main", ir, |ir| {
         name_main_parameters(ir, apple);
     });
 }
@@ -131,7 +131,7 @@ pub(super) fn keep_whole_values(ir: &mut FunctionIr) {
         let Some(variable) = ir.unused_variable() else {
             return;
         };
-        super::checked("passes::signature::keep_whole_values", ir, |ir| {
+        crate::observer::checked("passes::signature::keep_whole_values", ir, |ir| {
             let renamed = FxHashMap::from_iter([(register, variable)]);
             for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
                 super::coalesce::rename(stmt, &renamed);
@@ -169,7 +169,7 @@ fn fits(expr: &Expr, register: u16, bits: u32, signed: bool) -> bool {
             fits(then, register, bits, signed) && fits(els, register, bits, signed)
         }
         _ => {
-            let width = value_width::value_width_in(expr, &FxHashMap::default());
+            let width = vlk_ir::ir::semantics::value_width_in(expr, &FxHashMap::default());
             if signed {
                 width < bits || value_width::sign_bits(expr).is_some_and(|held| held <= bits)
             } else {
@@ -190,11 +190,11 @@ fn reads_past(expr: &Expr, register: u16, bits: u32) -> bool {
 /// the function reads past their float bits, and gives the ones it reads
 /// only as floats.
 pub fn physical_float_parameters(ir: &mut FunctionIr, prototypes: &Prototypes) -> FxHashSet<u16> {
-    let callees = super::Callees {
+    let callees = crate::observer::Callees {
         single_arguments: single_arguments(ir, prototypes),
         ..Default::default()
     };
-    super::checked_assuming(
+    crate::observer::checked_assuming(
         "passes::signature::physical_float_parameters",
         ir,
         |_| callees.clone(),
@@ -347,7 +347,7 @@ fn float_parameters(ir: &mut FunctionIr, singles: &BTreeMap<u64, Vec<usize>>) ->
 
 /// Types values used exclusively as matching pointer arguments.
 pub fn call_pointer_types(ir: &mut FunctionIr, prototypes: &Prototypes) {
-    super::checked("passes::signature::call_pointer_types", ir, |ir| {
+    crate::observer::checked("passes::signature::call_pointer_types", ir, |ir| {
         pointer_types(ir, prototypes);
     });
 }
@@ -454,8 +454,7 @@ fn pointer_types(ir: &mut FunctionIr, prototypes: &Prototypes) {
             rejected.insert(dest.index);
         }
         if let StmtKind::Assign { dest, value, .. } = &stmt.kind
-            && crate::analysis::variables::base(value)
-                == Some(vlk_arch::arch::stack_pointer(ir.isa))
+            && crate::types::variables::base(value) == Some(vlk_arch::arch::stack_pointer(ir.isa))
         {
             rejected.insert(dest.index);
         }

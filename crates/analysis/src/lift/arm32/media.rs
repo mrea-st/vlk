@@ -811,7 +811,7 @@ impl Instruction {
                 let product = Expr::bin(BinOp::Mul, halfword(n, n_top), halfword(m, m_top));
                 let value = Expr::bin(
                     BinOp::Add,
-                    super::super::pairs32::join(read(low), read(high)),
+                    crate::conventions::words::join(read(low), read(high)),
                     product,
                 );
                 lifter.assign_pair(low, high, value);
@@ -849,7 +849,7 @@ impl Instruction {
             } => {
                 let value = Expr::bin(
                     BinOp::Add,
-                    super::super::pairs32::join(read(low), read(high)),
+                    crate::conventions::words::join(read(low), read(high)),
                     dual_product(
                         n,
                         m,
