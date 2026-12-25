@@ -274,23 +274,20 @@ fn explicit_return_assignment_is_not_an_incidental_result() {
     ));
     stmts.extend([reads, ret.clone()]);
     assert!(!super::returns_value(AArch64, &block(stmts)));
-    let call = Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            target: Some(0x1000),
-            args: Some(Vec::new()),
-            floats_named: true,
-            outputs: vlk_ir::ir::fallback_call_outputs(
-                vlk_types::types::Convention::Aapcs64,
-                vlk_base::target::Isa::AArch64,
-                None,
-            ),
-            ..Call::new(
-                vlk_types::types::CallKind::Invoke,
-                vlk_types::types::Convention::Aapcs64,
-            )
-        }),
-    };
+    let call = Stmt::from(Call {
+        target: Some(0x1000),
+        args: Some(Vec::new()),
+        floats_named: true,
+        outputs: vlk_ir::ir::fallback_call_outputs(
+            vlk_types::types::Convention::Aapcs64,
+            vlk_base::target::Isa::AArch64,
+            None,
+        ),
+        ..Call::new(
+            vlk_types::types::CallKind::Invoke,
+            vlk_types::types::Convention::Aapcs64,
+        )
+    });
     assert!(!super::returns_value(
         AArch64,
         &block(vec![result.clone(), call.clone(), ret.clone()])
@@ -317,24 +314,21 @@ fn a_result_is_read_only_before_the_register_is_written() {
 
 #[test]
 fn result_liveness_distinguishes_preserving_calls_and_named_destinations() {
-    let mut call = Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            target: Some(0x1000),
-            args: Some(Vec::new()),
-            floats_named: true,
-            outputs: vlk_ir::ir::fallback_call_outputs(
-                vlk_types::types::Convention::SysV,
-                vlk_base::target::Isa::X86_64,
-                Some(Default::default()),
-            ),
-            clobbers: Some(Default::default()),
-            ..Call::new(
-                vlk_types::types::CallKind::Invoke,
-                vlk_types::types::Convention::SysV,
-            )
-        }),
-    };
+    let mut call = Stmt::from(Call {
+        target: Some(0x1000),
+        args: Some(Vec::new()),
+        floats_named: true,
+        outputs: vlk_ir::ir::fallback_call_outputs(
+            vlk_types::types::Convention::SysV,
+            vlk_base::target::Isa::X86_64,
+            Some(Default::default()),
+        ),
+        clobbers: Some(Default::default()),
+        ..Call::new(
+            vlk_types::types::CallKind::Invoke,
+            vlk_types::types::Convention::SysV,
+        )
+    });
     assert_eq!(super::event(&call, 0, &mut |_| Fate::Read), None);
     let StmtKind::Call(Call {
         outputs, clobbers, ..
@@ -345,10 +339,7 @@ fn result_liveness_distinguishes_preserving_calls_and_named_destinations() {
     *clobbers = Some([2].into_iter().collect());
     *outputs = vec![vlk_ir::ir::CallOutput {
         register: 2,
-        dest: RegRef {
-            index: 0,
-            width: 64,
-        },
+        dest: RegRef::new(0, 64),
     }];
     assert_eq!(
         super::event(&call, 0, &mut |_| Fate::Read),
@@ -363,10 +354,7 @@ fn result_liveness_distinguishes_preserving_calls_and_named_destinations() {
     *clobbers = Some(Default::default());
     *outputs = vec![vlk_ir::ir::CallOutput {
         register: 0,
-        dest: RegRef {
-            index: vlk_ir::ir::VARIABLE_BASE,
-            width: 64,
-        },
+        dest: RegRef::new(vlk_ir::ir::VARIABLE_BASE, 64),
     }];
     assert_eq!(
         super::event(&call, 0, &mut |_| Fate::Read),
@@ -379,19 +367,16 @@ fn a_path_that_returns_without_setting_the_return_register_returns_nothing() {
     use vlk_types::types::Convention;
     let returns = || Stmt::ret(Expr::reg(vlk_arch::arch::RETURN, 64));
     let sets = || assign(vlk_arch::arch::RETURN, Expr::number(1));
-    let call = |target| Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            target: Some(target),
-            args: Some(Vec::new()),
+    let call = |target| {
+        Stmt::from(Call {
             floats_named: true,
             outputs: vlk_ir::ir::fallback_call_outputs(
                 Convention::SysV,
                 vlk_base::target::Isa::X86_64,
                 None,
             ),
-            ..Call::new(vlk_types::types::CallKind::Invoke, Convention::SysV)
-        }),
+            ..Call::to(target, Convention::SysV).with_args(Vec::new())
+        })
     };
     let undefined = || {
         assign(
@@ -447,11 +432,7 @@ fn a_path_that_returns_without_setting_the_return_register_returns_nothing() {
         ),
         (
             "a return of a value of its own",
-            block(vec![Stmt::ret(Expr::Load {
-                addr: Box::new(Expr::reg(7, 64)),
-                width: 4,
-                signed: false,
-            })]),
+            block(vec![Stmt::ret(Expr::load(Expr::reg(7, 64), 4))]),
             Convention::SysV,
             false,
         ),
@@ -574,9 +555,8 @@ fn a_go_result_holds_only_what_a_callee_returns_there() {
     // Go passes results in the argument registers: two arguments are two
     // registers set on entry, and a call leaves its callee's results.
     let registers = [0, 3, 1];
-    let call = |target| Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
+    let call = |target| {
+        Stmt::from(Call {
             target: Some(target),
             args: Some(Vec::new()),
             floats_named: true,
@@ -589,7 +569,7 @@ fn a_go_result_holds_only_what_a_callee_returns_there() {
                 vlk_types::types::CallKind::Invoke,
                 vlk_types::types::Convention::GoAmd64,
             )
-        }),
+        })
     };
     let returns = Stmt::ret(Expr::reg(0, 64));
     let mut callee = |call: &Stmt| match target_of(call) {
@@ -790,16 +770,13 @@ fn a_register_a_table_jump_went_through_holds_no_result() {
         ("a case reads it", vec![reads, returns()], index, false),
         ("the switch reads it", vec![returns()], rax, false),
     ] {
-        let switch = Stmt {
-            at: None,
-            kind: StmtKind::Switch {
-                width: 64,
-                index: Expr::reg(index, 64),
-                cases: vec![(0, 0x10), (1, 0x20)],
-                default: None,
-                open: false,
-            },
-        };
+        let switch = Stmt::from(StmtKind::Switch {
+            width: 64,
+            index: Expr::reg(index, 64),
+            cases: vec![(0, 0x10), (1, 0x20)],
+            default: None,
+            open: false,
+        });
         let second = vec![assign(rax, Expr::number(1)), returns()];
         let mut blocks = crate::testing::function(
             Isa::X86_64,

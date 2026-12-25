@@ -180,11 +180,7 @@ mod tests {
     }
 
     fn load(addr: Expr, width: u8) -> Expr {
-        Expr::Load {
-            addr: Box::new(addr),
-            width,
-            signed: false,
-        }
+        Expr::load(addr, width)
     }
 
     /// `if (index > last) return 0; return value;`

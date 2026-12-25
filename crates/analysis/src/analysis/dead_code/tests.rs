@@ -122,19 +122,15 @@ fn an_unused_read_of_a_constant_table_goes_through_a_32_bit_address_too() {
     let read = |base: Expr| {
         let index = Expr::bin(BinOp::Shl, Expr::reg(4, 64), Expr::number(2));
         Stmt::assign(
-            vlk_ir::ir::RegRef {
-                index: VARIABLE_BASE,
-                width: 64,
-            },
-            Expr::Load {
-                addr: Box::new(Expr::unfolded(
+            vlk_ir::ir::RegRef::new(VARIABLE_BASE, 64),
+            Expr::load(
+                Expr::unfolded(
                     BinOp::And,
                     Expr::bin(BinOp::Add, base, index),
                     Expr::number(0xffff_ffff),
-                )),
-                width: 4,
-                signed: false,
-            },
+                ),
+                4,
+            ),
         )
     };
     let used = Stmt::ret(Expr::reg(VARIABLE_BASE, 64));
@@ -242,7 +238,7 @@ fn an_unused_read_goes_where_the_index_a_check_bounds_stays_in_the_table() {
         loaded: true,
         read_only: true,
     });
-    let set = |index: u16, value: Expr| Stmt::assign(RegRef { index, width: 64 }, value);
+    let set = |index: u16, value: Expr| Stmt::assign(RegRef::new(index, 64), value);
     let wrapped = |value: Expr| Expr::bin(BinOp::And, value, Expr::number(0xffff_ffff));
     for (last, kept) in [(3, 3), (4, 4)] {
         let mut ir = FunctionIr::single_block(Isa::RiscV32, Vec::new());
@@ -271,14 +267,7 @@ fn an_unused_read_goes_where_the_index_a_check_bounds_stays_in_the_table() {
                             Expr::number(0x2000),
                         )),
                     ),
-                    set(
-                        VARIABLE_BASE,
-                        Expr::Load {
-                            addr: Box::new(Expr::reg(6, 64)),
-                            width: 4,
-                            signed: false,
-                        },
-                    ),
+                    set(VARIABLE_BASE, Expr::load(Expr::reg(6, 64), 4)),
                     ret(),
                 ],
             ),
@@ -300,15 +289,7 @@ fn a_constant_a_landing_pad_reads_stays() {
     use vlk_base::target::Isa;
     use vlk_ir::ir::{FunctionIr, RegRef, VARIABLE_BASE};
     let image = vlk_loader::loader::Image::from_code(Isa::X86_64, 0x1000, vec![0; 0x20]);
-    let set = |value| {
-        Stmt::assign(
-            RegRef {
-                index: VARIABLE_BASE,
-                width: 64,
-            },
-            value,
-        )
-    };
+    let set = |value| Stmt::assign(RegRef::new(VARIABLE_BASE, 64), value);
     let read = || Stmt::ret(Expr::reg(VARIABLE_BASE, 64));
     let slot = Expr::bin(
         vlk_ir::ir::BinOp::Add,
@@ -318,11 +299,7 @@ fn a_constant_a_landing_pad_reads_stays() {
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,
         vec![
-            set(Expr::Load {
-                addr: Box::new(slot),
-                width: 8,
-                signed: false,
-            }),
+            set(Expr::load(slot, 8)),
             call(),
             set(Expr::number(0)),
             read(),

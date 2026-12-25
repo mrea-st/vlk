@@ -3,10 +3,7 @@ use crate::ir::{Block, Expr, RegRef, Stmt};
 
 fn double(dest: u16, source: u16) -> Stmt {
     Stmt::assign(
-        RegRef {
-            index: dest,
-            width: 64,
-        },
+        RegRef::new(dest, 64),
         Expr::unfolded(
             crate::ir::BinOp::Add,
             Expr::reg(source, 64),

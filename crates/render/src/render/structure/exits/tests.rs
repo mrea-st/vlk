@@ -19,15 +19,7 @@ fn guard(then: Vec<Node>, els: Vec<Node>) -> Node {
 fn increment() -> Node {
     Node::Stmt(Stmt::store(
         Expr::reg(1, 64),
-        Expr::bin(
-            BinOp::Add,
-            Expr::Load {
-                addr: Box::new(Expr::reg(1, 64)),
-                width: 8,
-                signed: false,
-            },
-            Expr::number(1),
-        ),
+        Expr::bin(BinOp::Add, Expr::load(Expr::reg(1, 64), 8), Expr::number(1)),
         8,
     ))
 }
@@ -47,11 +39,7 @@ fn return_continuations_preserve_values_and_memory() {
             let mut before = vec![guard(vec![Node::Stmt(Stmt::branch(10))], Vec::new())];
             before.extend(body);
             before.push(increment());
-            before.push(Node::Stmt(Stmt::ret(Expr::Load {
-                addr: Box::new(Expr::reg(1, 64)),
-                width: 8,
-                signed: false,
-            })));
+            before.push(Node::Stmt(Stmt::ret(Expr::load(Expr::reg(1, 64), 8))));
             let mut after = before.clone();
             inline_tails(&mut after);
             assert!(matches!(&after[0], Node::If { then, .. }
@@ -137,11 +125,7 @@ fn cleanup_chains_preserve_values_and_memory() {
             guard(vec![Node::Stmt(Stmt::branch(10))], Vec::new()),
             Node::Label(20),
             increment(),
-            Node::Stmt(Stmt::ret(Expr::Load {
-                addr: Box::new(Expr::reg(1, 64)),
-                width: 8,
-                signed: false,
-            })),
+            Node::Stmt(Stmt::ret(Expr::load(Expr::reg(1, 64), 8))),
             Node::Label(10),
             increment(),
         ];
@@ -202,10 +186,7 @@ fn cleanup_chains_keep_cycles_and_oversized_expansions() {
         Node::Stmt(Stmt::ret(Expr::number(0))),
         Node::Label(10),
         Node::Stmt(Stmt::assign(
-            vlk_ir::ir::RegRef {
-                index: 0,
-                width: 64,
-            },
+            vlk_ir::ir::RegRef::new(0, 64),
             Expr::number(0),
         )),
         branch(20),
@@ -255,11 +236,7 @@ fn partial_forward_exits_preserve_values_and_memory() {
                 increment(),
                 Node::Label(40),
                 increment(),
-                Node::Stmt(Stmt::ret(Expr::Load {
-                    addr: Box::new(Expr::reg(1, 64)),
-                    width: 8,
-                    signed: false,
-                })),
+                Node::Stmt(Stmt::ret(Expr::load(Expr::reg(1, 64), 8))),
             ]);
             let mut after = before.clone();
             crate::render::structure::cleanup::fold_forward_exits(&mut after, &Default::default());
@@ -339,26 +316,14 @@ fn printed_return_continuations_execute_the_shared_stores_once() {
         let mut ir = FunctionIr::single_block(isa, Vec::new());
         ir.name = Some(format!("continuation_{index}"));
         ir.declaration.params = vec![
-            Param {
-                index: 0,
-                name: "flag".to_owned(),
-                ty: CType::U64,
-            },
-            Param {
-                index: 1,
-                name: "cell".to_owned(),
-                ty: CType::pointer_to(CType::U64),
-            },
+            Param::new(0, "flag", CType::U64),
+            Param::new(1, "cell", CType::pointer_to(CType::U64)),
         ];
         let mut nodes = vec![
             guard(vec![Node::Stmt(Stmt::branch(10))], Vec::new()),
             guard(vec![Node::Label(10), increment()], vec![increment()]),
             increment(),
-            Node::Stmt(Stmt::ret(Expr::Load {
-                addr: Box::new(Expr::reg(1, 64)),
-                width: 8,
-                signed: false,
-            })),
+            Node::Stmt(Stmt::ret(Expr::load(Expr::reg(1, 64), 8))),
         ];
         inline_tails(&mut nodes);
         let code = crate::render::render(&lower::lower(&ir, &nodes), &[], &Default::default(), &[]);
@@ -367,16 +332,11 @@ fn printed_return_continuations_execute_the_shared_stores_once() {
         ir.name = Some(format!("unwind_cleanup_{index}"));
         let convention = ir.declaration.convention;
         let call = |target, args| {
-            Node::Stmt(Stmt {
-                at: None,
-                kind: StmtKind::Call(Call {
-                    target: Some(target),
-                    args: Some(args),
-                    floats_named: true,
-                    clobbers: Some(Default::default()),
-                    ..Call::new(vlk_types::types::CallKind::Invoke, convention)
-                }),
-            })
+            Node::Stmt(Stmt::from(Call {
+                floats_named: true,
+                clobbers: Some(Default::default()),
+                ..Call::to(target, convention).with_args(args)
+            }))
         };
         let mut unwind = vec![
             guard(vec![Node::Stmt(Stmt::branch(10))], Vec::new()),
@@ -412,11 +372,7 @@ fn printed_return_continuations_execute_the_shared_stores_once() {
             guard(vec![Node::Stmt(Stmt::branch(10))], Vec::new()),
             Node::Label(20),
             increment(),
-            Node::Stmt(Stmt::ret(Expr::Load {
-                addr: Box::new(Expr::reg(1, 64)),
-                width: 8,
-                signed: false,
-            })),
+            Node::Stmt(Stmt::ret(Expr::load(Expr::reg(1, 64), 8))),
             Node::Label(10),
             increment(),
             Node::Stmt(Stmt::branch(20)),
@@ -440,11 +396,7 @@ fn printed_return_continuations_execute_the_shared_stores_once() {
         layout.extend([
             Node::Stmt(Stmt::branch(60)),
             Node::Label(60),
-            Node::Stmt(Stmt::ret(Expr::Load {
-                addr: Box::new(Expr::reg(1, 64)),
-                width: 8,
-                signed: false,
-            })),
+            Node::Stmt(Stmt::ret(Expr::load(Expr::reg(1, 64), 8))),
         ]);
         let code =
             crate::render::render(&lower::lower(&ir, &layout), &[], &Default::default(), &[]);
@@ -469,11 +421,7 @@ fn printed_return_continuations_execute_the_shared_stores_once() {
             ),
             Node::Label(10),
             increment(),
-            Node::Stmt(Stmt::ret(Expr::Load {
-                addr: Box::new(Expr::reg(1, 64)),
-                width: 8,
-                signed: false,
-            })),
+            Node::Stmt(Stmt::ret(Expr::load(Expr::reg(1, 64), 8))),
         ];
         crate::render::structure::cleanup::fold_forward_exits(&mut forward, &Default::default());
         let code =
@@ -495,11 +443,7 @@ fn printed_return_continuations_execute_the_shared_stores_once() {
             call(0x1000, vec![Expr::reg(1, 64), Expr::number(2)]),
             Node::Label(40),
             call(0x1000, vec![Expr::reg(1, 64), Expr::number(3)]),
-            Node::Stmt(Stmt::ret(Expr::Load {
-                addr: Box::new(Expr::reg(1, 64)),
-                width: 8,
-                signed: false,
-            })),
+            Node::Stmt(Stmt::ret(Expr::load(Expr::reg(1, 64), 8))),
         ];
         crate::render::structure::cleanup::fold_forward_exits(&mut partial, &Default::default());
         let code = crate::render::render(&lower::lower(&ir, &partial), &[], &symbols, &[]);
@@ -641,11 +585,7 @@ fn a_tail_that_goes_on_where_the_code_around_the_jump_does_is_copied() {
         Node::Label(20),
     ];
     before.extend(std::iter::repeat_with(increment).take(node::REPEATED_LINES + 1));
-    before.push(Node::Stmt(Stmt::ret(Expr::Load {
-        addr: Box::new(Expr::reg(1, 64)),
-        width: 8,
-        signed: false,
-    })));
+    before.push(Node::Stmt(Stmt::ret(Expr::load(Expr::reg(1, 64), 8))));
     let mut after = before.clone();
     inline_tails(&mut after);
     assert!(node::jumps(&after).is_empty(), "{after:#?}");

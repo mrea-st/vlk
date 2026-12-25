@@ -23,11 +23,7 @@ fn store(addr: Expr, value: Expr) -> Stmt {
 }
 
 fn load(addr: Expr) -> Expr {
-    Expr::Load {
-        addr: Box::new(addr),
-        width: 4,
-        signed: false,
-    }
+    Expr::load(addr, 4)
 }
 
 /// Whether an alignment is chosen for `push ebp; mov ebp, esp; and esp, -8;
@@ -123,11 +119,7 @@ fn what_either_of_two_locals_holds_is_no_address_kept_elsewhere() {
             at(ESP, 8),
             at(ESP, 16),
         );
-        let double = Expr::Load {
-            addr: Box::new(either),
-            width: 8,
-            signed: false,
-        };
+        let double = Expr::load(either, 8);
         let widened = Expr::apply(
             vlk_ir::ir::Operation::RoundExtended(vlk_types::types::Precision::Double),
             vec![double, Expr::number(0)],

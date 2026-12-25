@@ -53,11 +53,9 @@ fn function(addr: u64, fields: &[(u64, u8)]) -> FunctionIr {
     ir.addr = addr;
     ir.name = Some(format!("f{addr}"));
     ir.declaration.ret_type = CType::Void;
-    ir.declaration.params.push(Param {
-        index: 7,
-        name: "a0".into(),
-        ty: CType::pointer_to(CType::U32),
-    });
+    ir.declaration
+        .params
+        .push(Param::new(7, "a0", CType::pointer_to(CType::U32)));
     recover(&mut ir);
     ir
 }
@@ -193,10 +191,7 @@ fn a_function_declared_to_return_any_pointer_takes_no_type_from_its_callers() {
         if let StmtKind::Call(Call { outputs, .. }) = &mut stmt.kind {
             outputs.push(CallOutput {
                 register: 0,
-                dest: RegRef {
-                    index: VARIABLE_BASE,
-                    width: 64,
-                },
+                dest: RegRef::new(VARIABLE_BASE, 64),
             });
         }
         second.code.blocks[0].stmts.extend([
@@ -227,15 +222,8 @@ fn returned_pointers_and_same_global_connect_types() {
             second.code.blocks[0].stmts.insert(
                 0,
                 Stmt::assign(
-                    RegRef {
-                        index: variable,
-                        width: 64,
-                    },
-                    Expr::Load {
-                        addr: Box::new(Expr::number(0x1000)),
-                        width: 8,
-                        signed: false,
-                    },
+                    RegRef::new(variable, 64),
+                    Expr::load(Expr::number(0x1000), 8),
                 ),
             );
         } else {
@@ -245,10 +233,7 @@ fn returned_pointers_and_same_global_connect_types() {
             if let StmtKind::Call(Call { outputs, .. }) = &mut stmt.kind {
                 outputs.push(CallOutput {
                     register: 0,
-                    dest: RegRef {
-                        index: variable,
-                        width: 64,
-                    },
+                    dest: RegRef::new(variable, 64),
                 });
             }
             second.code.blocks[0].stmts.insert(0, stmt);
@@ -301,10 +286,7 @@ fn pointer_tail_returns_reach_the_callers_layout() {
     if let StmtKind::Call(Call { outputs, .. }) = &mut invoke.kind {
         outputs.push(CallOutput {
             register: 0,
-            dest: RegRef {
-                index: variable,
-                width: 64,
-            },
+            dest: RegRef::new(variable, 64),
         });
     }
     caller.code.blocks[0]
@@ -325,13 +307,7 @@ fn redefined_parameters_do_not_connect_other_functions() {
     let mut first = function(1, &[(0, 4), (8, 4)]);
     let mut second = function(2, &[(16, 8), (24, 4)]);
     first.code.blocks[0].stmts.extend([
-        Stmt::assign(
-            RegRef {
-                index: 7,
-                width: 64,
-            },
-            Expr::number(0),
-        ),
+        Stmt::assign(RegRef::new(7, 64), Expr::number(0)),
         call(2, Expr::reg(7, 64)),
     ]);
     share(&mut [&mut first, &mut second], &[]);
@@ -406,11 +382,7 @@ fn an_unshared_scalar_pointer_keeps_its_type() {
 
 fn indexed_function(addr: u64, fields: &[(u64, u8)], scale: u64) -> FunctionIr {
     let mut ir = function(addr, &[]);
-    ir.declaration.params.push(Param {
-        index: 6,
-        name: "i".into(),
-        ty: CType::I64,
-    });
+    ir.declaration.params.push(Param::new(6, "i", CType::I64));
     for (offset, width) in fields {
         let mut stmt = put(7, *offset, *width);
         if let StmtKind::Store { addr, .. } = &mut stmt.kind {
@@ -563,11 +535,9 @@ fn partial_array_layouts_follow_x86_64_and_aarch64_argument_registers() {
 #[test]
 fn equal_layouts_share_one_declaration_within_a_function() {
     let mut ir = function(1, &[(0, 4), (8, 4)]);
-    ir.declaration.params.push(Param {
-        index: 6,
-        name: "a1".into(),
-        ty: CType::pointer_to(CType::U32),
-    });
+    ir.declaration
+        .params
+        .push(Param::new(6, "a1", CType::pointer_to(CType::U32)));
     ir.code.blocks[0].stmts.extend([put(6, 0, 4), put(6, 8, 4)]);
     recover(&mut ir);
     share(&mut [&mut ir], &[]);
@@ -670,15 +640,11 @@ fn repeated_field_loads_merge_only_observed_compatible_fields() {
             [(first, 0, 8), (second, if conflicting { 4 } else { 16 }, 4)]
         {
             ir.code.blocks[0].stmts.push(Stmt::assign(
-                RegRef {
-                    index: register,
-                    width: 64,
-                },
-                Expr::Load {
-                    addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::number(8))),
-                    width: 8,
-                    signed: false,
-                },
+                RegRef::new(register, 64),
+                Expr::load(
+                    Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::number(8)),
+                    8,
+                ),
             ));
             ir.code.blocks[0].stmts.push(put(register, offset, width));
             ir.types.pointer_values.push(register);
@@ -707,27 +673,16 @@ fn changing_field_bases_and_narrow_loads_do_not_connect_layouts() {
         let mut ir = function(1, &[]);
         for (register, offset) in [(VARIABLE_BASE, 0), (VARIABLE_BASE + 1, 16)] {
             ir.code.blocks[0].stmts.push(Stmt::assign(
-                RegRef {
-                    index: register,
-                    width: 64,
-                },
-                Expr::Load {
-                    addr: Box::new(Expr::reg(7, 64)),
-                    width: if narrow { 4 } else { 8 },
-                    signed: false,
-                },
+                RegRef::new(register, 64),
+                Expr::load(Expr::reg(7, 64), if narrow { 4 } else { 8 }),
             ));
             ir.code.blocks[0].stmts.push(put(register, offset, 4));
             ir.types.pointer_values.push(register);
         }
         if !narrow {
-            ir.code.blocks[0].stmts.push(Stmt::assign(
-                RegRef {
-                    index: 7,
-                    width: 32,
-                },
-                Expr::number(0),
-            ));
+            ir.code.blocks[0]
+                .stmts
+                .push(Stmt::assign(RegRef::new(7, 32), Expr::number(0)));
         }
         let before = render(&ir);
         share(&mut [&mut ir], &[]);
@@ -738,23 +693,14 @@ fn changing_field_bases_and_narrow_loads_do_not_connect_layouts() {
 #[test]
 fn a_stored_pointer_carries_its_layout_to_a_field_load() {
     let mut ir = function(1, &[(0, 4), (8, 4)]);
-    ir.declaration.params.push(Param {
-        index: 6,
-        name: "a1".into(),
-        ty: CType::pointer_to(CType::U64),
-    });
+    ir.declaration
+        .params
+        .push(Param::new(6, "a1", CType::pointer_to(CType::U64)));
     ir.code.blocks[0].stmts.extend([
         Stmt::store(Expr::reg(6, 64), Expr::reg(7, 64), 8),
         Stmt::assign(
-            RegRef {
-                index: VARIABLE_BASE,
-                width: 64,
-            },
-            Expr::Load {
-                addr: Box::new(Expr::reg(6, 64)),
-                width: 8,
-                signed: false,
-            },
+            RegRef::new(VARIABLE_BASE, 64),
+            Expr::load(Expr::reg(6, 64), 8),
         ),
         put(VARIABLE_BASE, 16, 8),
     ]);
@@ -777,24 +723,13 @@ fn a_stored_pointer_carries_its_layout_to_a_field_load() {
 fn field_loads_through_a_whole_pointer_copy_share_their_layout() {
     let mut ir = function(1, &[]);
     let copy = VARIABLE_BASE;
-    ir.code.blocks[0].stmts.push(Stmt::assign(
-        RegRef {
-            index: copy,
-            width: 64,
-        },
-        Expr::reg(7, 64),
-    ));
+    ir.code.blocks[0]
+        .stmts
+        .push(Stmt::assign(RegRef::new(copy, 64), Expr::reg(7, 64)));
     for (register, base, offset) in [(copy + 1, 7, 0), (copy + 2, copy, 16)] {
         ir.code.blocks[0].stmts.push(Stmt::assign(
-            RegRef {
-                index: register,
-                width: 64,
-            },
-            Expr::Load {
-                addr: Box::new(Expr::reg(base, 64)),
-                width: 8,
-                signed: false,
-            },
+            RegRef::new(register, 64),
+            Expr::load(Expr::reg(base, 64), 8),
         ));
         ir.code.blocks[0].stmts.push(put(register, offset, 4));
         ir.types.pointer_values.push(register);
@@ -818,11 +753,7 @@ fn frame_slot(offset: u64) -> Expr {
 }
 
 fn kept(offset: u64) -> Expr {
-    Expr::Load {
-        addr: Box::new(frame_slot(offset)),
-        width: 8,
-        signed: false,
-    }
+    Expr::load(frame_slot(offset), 8)
 }
 
 fn spill(offset: u64, value: Expr) -> Stmt {
@@ -835,11 +766,7 @@ fn spilled_function(addr: u64, fields: &[(u64, u8)], signed: bool) -> FunctionIr
     let mut stmts = vec![spill(8, Expr::reg(7, 64))];
     for (offset, width) in fields {
         let field = Expr::bin(BinOp::Add, kept(8), Expr::number(*offset));
-        let value = Expr::Load {
-            addr: Box::new(field.clone()),
-            width: *width,
-            signed: false,
-        };
+        let value = Expr::load(field.clone(), *width);
         let value = if signed {
             Expr::SignExtend {
                 value: Box::new(value),
@@ -854,11 +781,9 @@ fn spilled_function(addr: u64, fields: &[(u64, u8)], signed: bool) -> FunctionIr
     ir.addr = addr;
     ir.name = Some(format!("f{addr}"));
     ir.declaration.ret_type = CType::Void;
-    ir.declaration.params.push(Param {
-        index: 7,
-        name: "a0".into(),
-        ty: CType::pointer_to(CType::U32),
-    });
+    ir.declaration
+        .params
+        .push(Param::new(7, "a0", CType::pointer_to(CType::U32)));
     recover(&mut ir);
     ir
 }
@@ -919,11 +844,10 @@ fn a_different_width_through_frame_slots_prevents_the_merge() {
 #[test]
 fn a_loaded_pointer_kept_in_a_slot_joins_the_callees_layout() {
     // s = strm->state; f(s): the slot holds no register, yet passes the pointer on.
-    let state = Expr::Load {
-        addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(0x38))),
-        width: 8,
-        signed: false,
-    };
+    let state = Expr::load(
+        Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(0x38)),
+        8,
+    );
     let field = |offset: u64| {
         Stmt::store(
             Expr::bin(BinOp::Add, kept(0x10), Expr::number(offset)),
@@ -937,11 +861,10 @@ fn a_loaded_pointer_kept_in_a_slot_joins_the_callees_layout() {
     );
     first.addr = 1;
     first.declaration.ret_type = CType::Void;
-    first.declaration.params.push(Param {
-        index: 7,
-        name: "a0".into(),
-        ty: CType::pointer_to(CType::U32),
-    });
+    first
+        .declaration
+        .params
+        .push(Param::new(7, "a0", CType::pointer_to(CType::U32)));
     recover(&mut first);
     assert!(first.types.slot_types.contains_key(&-0x10));
     let mut second = spilled_function(2, &[(0x10, 8), (0x18, 4)], false);
@@ -960,13 +883,7 @@ fn a_copy_read_only_at_an_index_takes_its_sources_fields() {
     let mut second = FunctionIr::single_block(
         Isa::X86_64,
         vec![
-            Stmt::assign(
-                RegRef {
-                    index: copy,
-                    width: 64,
-                },
-                Expr::reg(7, 64),
-            ),
+            Stmt::assign(RegRef::new(copy, 64), Expr::reg(7, 64)),
             Stmt::store(
                 Expr::bin(
                     BinOp::Add,
@@ -985,11 +902,10 @@ fn a_copy_read_only_at_an_index_takes_its_sources_fields() {
     );
     second.addr = 2;
     second.declaration.ret_type = CType::Void;
-    second.declaration.params.push(Param {
-        index: 7,
-        name: "a0".into(),
-        ty: CType::pointer_to(CType::int(2, false)),
-    });
+    second
+        .declaration
+        .params
+        .push(Param::new(7, "a0", CType::pointer_to(CType::int(2, false))));
     recover(&mut second);
     let mut first = function(1, &[(0, 8), (8, 8)]);
     first.code.blocks[0].stmts.push(call(2, Expr::reg(7, 64)));
@@ -1106,10 +1022,7 @@ fn a_result_or_parameter_whose_callers_conflict_takes_no_structure() {
                 if let StmtKind::Call(Call { outputs, .. }) = &mut invoke.kind {
                     outputs.push(CallOutput {
                         register: 0,
-                        dest: RegRef {
-                            index: variable,
-                            width: 64,
-                        },
+                        dest: RegRef::new(variable, 64),
                     });
                 }
                 caller.code.blocks[0].stmts.push(invoke);
@@ -1165,11 +1078,9 @@ fn functions_share_a_structure_where_pointers_have_32_bits() {
         ir.addr = addr;
         ir.name = Some(format!("f{addr}"));
         ir.declaration.ret_type = CType::Void;
-        ir.declaration.params.push(Param {
-            index: 0,
-            name: "a0".into(),
-            ty: CType::pointer_to(CType::U32),
-        });
+        ir.declaration
+            .params
+            .push(Param::new(0, "a0", CType::pointer_to(CType::U32)));
         recover(&mut ir);
         ir
     };

@@ -20,13 +20,7 @@ fn redundant_copy_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
 }
 
 fn copy(dest: u16, source: u16) -> Stmt {
-    Stmt::assign(
-        RegRef {
-            index: dest,
-            width: 64,
-        },
-        Expr::reg(source, 64),
-    )
+    Stmt::assign(RegRef::new(dest, 64), Expr::reg(source, 64))
 }
 
 fn diamond() -> FunctionIr {
@@ -35,26 +29,15 @@ fn diamond() -> FunctionIr {
         Isa::X86_64,
         vec![
             Stmt::assign(
-                RegRef {
-                    index: source,
-                    width: 64,
-                },
+                RegRef::new(source, 64),
                 Expr::bin(BinOp::Xor, Expr::reg(7, 64), Expr::number(123)),
             ),
             Stmt::brif(vlk_ir::ir::Cond::Eq, Expr::reg(6, 64), Expr::number(0), 2),
         ],
     );
     ir.declaration.params = vec![
-        Param {
-            index: 7,
-            name: "input".into(),
-            ty: CType::U64,
-        },
-        Param {
-            index: 6,
-            name: "flag".into(),
-            ty: CType::U64,
-        },
+        Param::new(7, "input", CType::U64),
+        Param::new(6, "flag", CType::U64),
     ];
     ir.declaration.ret_type = CType::U64;
     ir.types.value_types = [(source, CType::U64), (dest, CType::U64)].into();
@@ -121,10 +104,7 @@ fn loops_must_reestablish_copies_after_source_updates() {
     let mut ir = diamond();
     ir.code.blocks[3].stmts = vec![
         Stmt::assign(
-            RegRef {
-                index: VARIABLE_BASE,
-                width: 64,
-            },
+            RegRef::new(VARIABLE_BASE, 64),
             Expr::bin(BinOp::Add, Expr::reg(VARIABLE_BASE, 64), Expr::number(1)),
         ),
         Stmt::brif(
@@ -147,10 +127,7 @@ fn copy_chains_do_not_extend_source_lifetimes() {
         copy(first, source),
         copy(second, first),
         Stmt::assign(
-            RegRef {
-                index: source,
-                width: 64,
-            },
+            RegRef::new(source, 64),
             Expr::bin(BinOp::Add, Expr::reg(source, 64), Expr::number(1)),
         ),
         Stmt::ret(Expr::bin(

@@ -11,7 +11,7 @@ fn candidates(application: &Application) -> Vec<Candidate> {
 }
 
 fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::assign(RegRef { index, width: 64 }, value)
+    Stmt::assign(RegRef::new(index, 64), value)
 }
 
 fn r(index: u16) -> Expr {
@@ -50,14 +50,10 @@ fn call() -> Stmt {
 }
 
 fn call_of(convention: Convention, args: Option<Vec<Expr>>) -> Stmt {
-    Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            target: Some(0x2000),
-            args,
-            ..Call::new(vlk_types::types::CallKind::Invoke, convention)
-        }),
-    }
+    Stmt::from(Call {
+        args,
+        ..Call::to(0x2000, convention)
+    })
 }
 
 fn application(before: Vec<Block>, after: Vec<Block>) -> Application {
@@ -342,10 +338,7 @@ fn a_register_keeps_its_value_where_an_output_takes_what_the_call_changes() {
     assert_eq!(
         routed(vec![vlk_ir::ir::CallOutput {
             register: 0,
-            dest: RegRef {
-                index: 11,
-                width: 64
-            },
+            dest: RegRef::new(11, 64),
         }]),
         Verdict::Proved
     );
@@ -411,10 +404,7 @@ fn an_undefined_value_both_sides_assign_is_one_value() {
         let unknown = |at: u64| Stmt {
             at: Some(at),
             kind: StmtKind::Assign {
-                dest: RegRef {
-                    index: 3,
-                    width: 64,
-                },
+                dest: RegRef::new(3, 64),
                 value: Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new()),
             },
         };
@@ -443,10 +433,7 @@ fn an_undefined_value_both_sides_assign_is_one_value() {
                     Stmt {
                         at: Some(0x10),
                         kind: StmtKind::Assign {
-                            dest: RegRef {
-                                index: 3,
-                                width: 64,
-                            },
+                            dest: RegRef::new(3, 64),
                             value: r(9),
                         },
                     },
@@ -465,10 +452,7 @@ fn an_undefined_value_both_sides_assign_is_one_value() {
                     Stmt {
                         at: Some(0x14),
                         kind: StmtKind::Assign {
-                            dest: RegRef {
-                                index: 3,
-                                width: 64,
-                            },
+                            dest: RegRef::new(3, 64),
                             value: Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new()),
                         },
                     },
@@ -565,14 +549,7 @@ fn a_frame_slot_is_kept_past_a_call_but_for_its_arguments() {
                 vec![
                     store.clone(),
                     calling.clone(),
-                    assign(
-                        2,
-                        Expr::Load {
-                            addr: Box::new(slot),
-                            width: 8,
-                            signed: false,
-                        },
-                    ),
+                    assign(2, Expr::load(slot, 8)),
                     ret(r(2)),
                 ],
             )],
@@ -602,11 +579,7 @@ fn a_settled_frame_keeps_its_slot_past_a_call() {
     // its slot lies among the call's arguments by that side's count.
     let settled = {
         let slot = |offset| Expr::unfolded(BinOp::Add, r(4), Expr::number(offset));
-        let load = |offset| Expr::Load {
-            addr: Box::new(slot(offset)),
-            width: 8,
-            signed: false,
-        };
+        let load = |offset| Expr::load(slot(offset), 8);
         let store = |offset| Stmt::store(slot(offset), Expr::number(7), 8);
         let mut calling = call();
         if let StmtKind::Call(Call { args, .. }) = &mut calling.kind {
@@ -650,11 +623,7 @@ fn a_settled_call_records_how_far_down_it_was_made() {
     // else the callee, entered at the entry, may write the slot.
     let below = |depth: u64, forwarded: bool| {
         let slot = |offset: i64| Expr::unfolded(BinOp::Add, r(4), Expr::number(offset as u64));
-        let load = |offset| Expr::Load {
-            addr: Box::new(slot(offset)),
-            width: 8,
-            signed: false,
-        };
+        let load = |offset| Expr::load(slot(offset), 8);
         let store = |offset| Stmt::store(slot(offset), Expr::number(7), 8);
         let mut settled = call();
         if let StmtKind::Call(Call { stack_depth, .. }) = &mut settled.kind {
@@ -767,11 +736,7 @@ fn a_slot_among_the_arguments_of_a_register_convention_is_the_callees() {
             *convention = callee;
         }
         let store = Stmt::store(address.clone(), Expr::number(7), 8);
-        let load = Expr::Load {
-            addr: Box::new(address),
-            width: 8,
-            signed: false,
-        };
+        let load = Expr::load(address, 8);
         let mut application = application(
             vec![block(
                 0,
@@ -827,21 +792,14 @@ fn an_atomic_leaves_the_frame_below_the_entry_alone() {
                 ordering: vlk_ir::ir::Ordering::SeqCst,
             },
             vec![r(1), r(3)],
-            vec![RegRef {
-                index: 6,
-                width: 64,
-            }],
+            vec![RegRef::new(6, 64)],
         );
         let first: Vec<Stmt> = moved
             .into_iter()
             .map(|value| assign(4, value))
             .chain([store, exchange, br(1)])
             .collect();
-        let load = Expr::Load {
-            addr: Box::new(slot),
-            width: 8,
-            signed: false,
-        };
+        let load = Expr::load(slot, 8);
         let mut application = application(
             vec![
                 block(0, first.clone()),
@@ -900,11 +858,7 @@ fn a_call_of_unknown_arguments_leaves_what_the_standard_puts_past_them() {
             stmts.splice(2..2, given);
             vec![block(0, stmts)]
         };
-        let load = Expr::Load {
-            addr: Box::new(address.clone()),
-            width: 8,
-            signed: false,
-        };
+        let load = Expr::load(address.clone(), 8);
         let mut application = application(body(load), body(r(19)));
         application.private_frame = Some(sp);
         application.convention = caller;
@@ -1123,10 +1077,7 @@ fn a_callee_that_returns_a_narrow_value_clears_the_rest() {
         if let StmtKind::Call(Call { outputs, .. }) = &mut calling.kind {
             *outputs = vec![vlk_ir::ir::CallOutput {
                 register: 0,
-                dest: RegRef {
-                    index: 10,
-                    width: 64,
-                },
+                dest: RegRef::new(10, 64),
             }];
         }
         assuming(
@@ -1352,11 +1303,7 @@ fn a_mask_wider_than_a_loaded_byte_may_go_in_a_later_block() {
     // A mask a later block drops from a sum of a register a byte load assigned: the
     // blocks agree only knowing the register keeps within a byte, which no
     // differing expression says.
-    let byte = Expr::Load {
-        addr: Box::new(Expr::number(0x4000)),
-        width: 1,
-        signed: false,
-    };
+    let byte = Expr::load(Expr::number(0x4000), 1);
     let within = |load: Expr| {
         let sum = || assign(2, plus(1, 1));
         let application = application(
@@ -1441,14 +1388,7 @@ fn what_a_call_leaves_is_undefined_through_a_temporary_too() {
         let stored = |first: Expr, second: Expr| {
             vec![
                 call(),
-                assign(
-                    20,
-                    Expr::Load {
-                        addr: Box::new(Expr::number(0x5000)),
-                        width: 8,
-                        signed: false,
-                    },
-                ),
+                assign(20, Expr::load(Expr::number(0x5000), 8)),
                 assign(3, r(20)),
                 assign(20, Expr::unfolded(BinOp::And, r(3), first)),
                 assign(1, r(20)),
@@ -1514,10 +1454,7 @@ fn reads_of_other_processor_state_give_other_values() {
         return;
     }
     let read = |status: bool| {
-        let dest = RegRef {
-            index: 0,
-            width: 64,
-        };
+        let dest = RegRef::new(0, 64);
         let word = Stmt::machine(X87Word { status }, Vec::new(), vec![dest]);
         vec![block(0, vec![word.with_origin(Some(0x10)), ret(r(0))])]
     };
@@ -1860,11 +1797,7 @@ fn a_loaded_word_masked_again_is_the_loaded_word() {
     // the rewrite keeps the load alone in another register: the blocks
     // agree only joining the masked registers to the loaded one.
     let extended = |mask: u64| {
-        let load = Expr::Load {
-            addr: Box::new(Expr::number(0x4000)),
-            width: 4,
-            signed: false,
-        };
+        let load = Expr::load(Expr::number(0x4000), 4);
         let before = vec![
             block(
                 0,
@@ -1975,14 +1908,7 @@ fn a_word_found_not_negative_needs_no_sign_extension() {
                 block(
                     0,
                     vec![
-                        assign(
-                            1,
-                            Expr::Load {
-                                addr: Box::new(Expr::number(0x4000)),
-                                width: 4,
-                                signed: false,
-                            },
-                        ),
+                        assign(1, Expr::load(Expr::number(0x4000), 4)),
                         Stmt::brif(
                             Cond::Lt,
                             Expr::unfolded(BinOp::And, r(1), Expr::number(0xffff_ffff)),
@@ -2032,14 +1958,7 @@ fn a_loaded_word_found_not_negative_needs_no_sign_extension() {
                 block(
                     0,
                     vec![
-                        assign(
-                            1,
-                            Expr::Load {
-                                addr: Box::new(Expr::number(0x4000)),
-                                width: 4,
-                                signed: false,
-                            },
-                        ),
+                        assign(1, Expr::load(Expr::number(0x4000), 4)),
                         Stmt::brif(
                             Cond::Lt,
                             Expr::unfolded(BinOp::And, r(1), Expr::number(0xffff_ffff)),
@@ -2320,11 +2239,7 @@ fn a_copy_one_side_lacks_is_the_masked_original() {
     // A loop counts in a register that holds a byte; the rewrite drops the
     // copy that masks it and reads the counter itself.
     let byte = |value: Expr| Expr::unfolded(BinOp::And, value, Expr::number(0xff));
-    let load = Expr::Load {
-        addr: Box::new(plus(4, 0x17)),
-        width: 1,
-        signed: false,
-    };
+    let load = Expr::load(plus(4, 0x17), 1);
     let scaled = |index: u16| Expr::unfolded(BinOp::Shl, r(index), Expr::number(4));
     let blocks = |next: Expr, copied: bool| {
         let mut body = vec![Stmt::store(
@@ -2348,11 +2263,7 @@ fn a_copy_one_side_lacks_is_the_masked_original() {
         verdict(blocks(load.clone(), true), blocks(load, false)),
         Verdict::Proved
     ));
-    let wide = Expr::Load {
-        addr: Box::new(plus(4, 0x17)),
-        width: 4,
-        signed: false,
-    };
+    let wide = Expr::load(plus(4, 0x17), 4);
     assert!(not_proved(&verdict(
         blocks(wide.clone(), true),
         blocks(wide, false)
@@ -2664,11 +2575,7 @@ fn framed(before: Vec<Block>, after: Vec<Block>) -> Application {
 }
 
 fn frame_load(offset: i64) -> Expr {
-    Expr::Load {
-        addr: Box::new(plus(4, offset)),
-        width: 8,
-        signed: false,
-    }
+    Expr::load(plus(4, offset), 8)
 }
 
 fn in_frame(stmts: Vec<Stmt>) -> Vec<Block> {
@@ -2796,11 +2703,7 @@ fn a_frame_store_something_may_read_stays_unproved() {
         ),
         Verdict::Proved
     );
-    let read_through = Expr::Load {
-        addr: Box::new(plus(5, 0)),
-        width: 8,
-        signed: false,
-    };
+    let read_through = Expr::load(plus(5, 0), 8);
     assert!(refuted(&removing(
         vec![
             store(plus(4, 8), r(1)),
@@ -2879,11 +2782,7 @@ fn a_store_written_over_in_its_block_is_removed_from_any_memory() {
             store_of(plus(1, at), r(3), 4),
         ]
     };
-    let load = |addr: Expr| Expr::Load {
-        addr: Box::new(addr),
-        width: 8,
-        signed: false,
-    };
+    let load = |addr: Expr| Expr::load(addr, 8);
     for rest in [
         vec![over()],
         halves(8),
@@ -3074,11 +2973,7 @@ fn a_frame_addressed_from_a_frame_pointer_is_followed_too() {
     }
     // sp -= 32; save r3; r6 = sp; ...; sp = r6; reload r3; sp += 32; return.
     let open = || assign(4, Expr::unfolded(BinOp::Sub, r(4), Expr::number(32)));
-    let through = |offset: i64| Expr::Load {
-        addr: Box::new(plus(6, offset)),
-        width: 8,
-        signed: false,
-    };
+    let through = |offset: i64| Expr::load(plus(6, offset), 8);
     let function = |saved: bool, body: Vec<Stmt>| {
         let mut all = vec![open()];
         if saved {
@@ -3132,8 +3027,8 @@ fn a_frame_slot_lies_outside_the_loaded_sections() {
     }
     // A frame slot written, and an entry of the table at 0x3000 read at an index
     // computed from a frame address, moved above the store.
-    let entry = Expr::Load {
-        addr: Box::new(Expr::unfolded(
+    let entry = Expr::load(
+        Expr::unfolded(
             BinOp::Add,
             Expr::number(0x3000),
             Expr::unfolded(
@@ -3141,10 +3036,9 @@ fn a_frame_slot_lies_outside_the_loaded_sections() {
                 Expr::unfolded(BinOp::And, r(6), Expr::number(0xff)),
                 Expr::number(3),
             ),
-        )),
-        width: 8,
-        signed: false,
-    };
+        ),
+        8,
+    );
     let function = |read_first: bool| {
         let slot = store(plus(4, 24), r(1));
         let read = assign(0, entry.clone());
@@ -3186,11 +3080,7 @@ fn a_store_from_outside_misses_the_functions_own_stack_arguments() {
     if !vlk_smt::smt::z3_available("product validation") {
         return;
     }
-    let argument = |offset| Expr::Load {
-        addr: Box::new(plus(4, offset)),
-        width: 8,
-        signed: false,
-    };
+    let argument = |offset| Expr::load(plus(4, offset), 8);
     let function = |read_first: bool, offset: i64| {
         let given = store(r(7), r(1));
         let read = assign(0, argument(offset));
@@ -3434,11 +3324,7 @@ fn a_store_through_an_address_outside_the_frame_leaves_the_frame_slots() {
     // *p = v + 3; return *p; with p spilled to a frame slot and reloaded.
     let open = || assign(4, plus(4, -32));
     let checked = |prologue: Vec<Stmt>, base: u16, spilled: Expr| {
-        let pointer = Expr::Load {
-            addr: Box::new(plus(base, 8)),
-            width: 8,
-            signed: false,
-        };
+        let pointer = Expr::load(plus(base, 8), 8);
         let sum = Expr::unfolded(BinOp::Add, r(2), Expr::number(3));
         let function = |returned: Expr| {
             let mut stmts = prologue.clone();
@@ -3449,11 +3335,7 @@ fn a_store_through_an_address_outside_the_frame_leaves_the_frame_slots() {
             ]);
             vec![block(0x1000, stmts)]
         };
-        let reloaded = Expr::Load {
-            addr: Box::new(pointer.clone()),
-            width: 8,
-            signed: false,
-        };
+        let reloaded = Expr::load(pointer.clone(), 8);
         check(
             &followed(function(reloaded), function(sum.clone())),
             50_000_000,
@@ -3479,11 +3361,7 @@ fn a_store_through_an_address_outside_the_frame_leaves_the_frame_slots() {
         plus(5, 8)
     )));
     let handed_out = store(Expr::number(0x1000), plus(5, 8));
-    let loaded = Expr::Load {
-        addr: Box::new(Expr::number(0x1000)),
-        width: 8,
-        signed: false,
-    };
+    let loaded = Expr::load(Expr::number(0x1000), 8);
     assert!(not_proved(&checked(
         vec![open(), assign(5, r(4)), handed_out],
         5,
@@ -3505,11 +3383,7 @@ fn a_store_through_an_address_outside_the_frame_leaves_the_frame_slots() {
                 ],
             )]
         };
-        let reloaded = Expr::Load {
-            addr: Box::new(r(6)),
-            width: 8,
-            signed: false,
-        };
+        let reloaded = Expr::load(r(6), 8);
         check(
             &followed(function(reloaded), function(r(2))),
             50_000_000,
@@ -3529,11 +3403,7 @@ fn a_frame_address_computed_in_32_bits_is_a_frame_base_with_32_bit_addresses() {
     // sp -= 32; p = slot 0; *p = v; q = ((sp & mask) + 16) & mask; return *q,
     // rewritten to read the slot at sp + 16 directly.
     let mask = |value| Expr::unfolded(BinOp::And, value, Expr::number(0xffff_ffff));
-    let word = |addr| Expr::Load {
-        addr: Box::new(addr),
-        width: 4,
-        signed: false,
-    };
+    let word = |addr| Expr::load(addr, 4);
     let function = |read: Expr| {
         vec![block(
             0x1000,
@@ -3600,14 +3470,7 @@ fn a_select_on_a_frame_address_picks_an_address_outside_the_frame() {
             ),
             block(
                 0x2000,
-                vec![
-                    store(plus(4, 8), r(9)),
-                    ret(Expr::Load {
-                        addr: Box::new(r(0)),
-                        width: 8,
-                        signed: false,
-                    }),
-                ],
+                vec![store(plus(4, 8), r(9)), ret(Expr::load(r(0), 8))],
             ),
         ]
     };
@@ -3635,11 +3498,7 @@ fn a_stack_pointer_set_from_a_frame_base_places_the_frame_slots() {
     // *(sp + slot) = *p; *p; return *(sp + slot), rewritten to return the second *p, with
     // the stack pointer moved through another register.
     let checked = |slot: i64| {
-        let pointed = Expr::Load {
-            addr: Box::new(r(6)),
-            width: 8,
-            signed: false,
-        };
+        let pointed = Expr::load(r(6), 8);
         let function = |again: Expr, returned: Expr| {
             vec![block(
                 0x1000,
@@ -3730,22 +3589,14 @@ fn a_frame_handed_to_a_callee_stays_apart_from_addresses_that_cannot_hold_it() {
         } else {
             (plus(4, 16), r(13))
         };
-        let reloaded = Expr::Load {
-            addr: Box::new(reloaded),
-            width: 8,
-            signed: false,
-        };
+        let reloaded = Expr::load(reloaded, 8);
         check(
             &followed(function(reloaded), function(kept)),
             50_000_000,
             1_000_000_000,
         )
     };
-    let loaded = Expr::Load {
-        addr: Box::new(Expr::number(0x1000)),
-        width: 8,
-        signed: false,
-    };
+    let loaded = Expr::load(Expr::number(0x1000), 8);
     for slot_last in [false, true] {
         // A register the function entered with, which the callee leaves.
         assert_eq!(checked(r(3), slot_last), Verdict::Proved);
@@ -3857,11 +3708,7 @@ fn an_ilp32_callee_writes_only_the_stack_arguments_in_a_32_bit_frame() {
     let kept = |convention: Convention, count: usize, slot: i64, width: u8, narrow: bool| {
         let address = Expr::unfolded(BinOp::Add, Expr::reg(sp, width), Expr::number(slot as u64));
         let store = Stmt::store(address.clone(), Expr::number(7), 4);
-        let load = Expr::Load {
-            addr: Box::new(address),
-            width: 4,
-            signed: false,
-        };
+        let load = Expr::load(address, 4);
         let calling = call_of(convention, Some(vec![Expr::number(0); count]));
         let mut application = application(
             vec![block(
@@ -4007,11 +3854,7 @@ fn copies_are_followed_into_undefined_values_without_expanding_unread_values() {
         return;
     }
     let undefined = || Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new());
-    let load = || Expr::Load {
-        addr: Box::new(Expr::number(0x5000)),
-        width: 8,
-        signed: false,
-    };
+    let load = || Expr::load(Expr::number(0x5000), 8);
     // A register doubled again and again would expand to 2^64 nodes.
     let doubled = || {
         let mut stmts = vec![assign(20, load())];
@@ -4471,11 +4314,7 @@ fn loads_read_the_constant_data_at_computed_addresses() {
     if !vlk_smt::smt::z3_available("product validation") {
         return;
     }
-    let load = |addr| Expr::Load {
-        addr: Box::new(addr),
-        width: 2,
-        signed: false,
-    };
+    let load = |addr| Expr::load(addr, 2);
     let before = vec![block(
         0,
         vec![
@@ -4553,11 +4392,7 @@ fn concrete_runs_read_the_constant_data_the_solver_assumes() {
             block(0x20, vec![ret(r(1))]),
         ]
     };
-    let load = Expr::Load {
-        addr: Box::new(Expr::number(0x1020)),
-        width: 2,
-        signed: false,
-    };
+    let load = Expr::load(Expr::number(0x1020), 2);
     let data: BTreeMap<u64, u8> = [(0x1020, 0x12), (0x1021, 0x34)].into_iter().collect();
     let with = |value, big_endian| {
         let mut application = application(looping(load.clone()), looping(Expr::number(value)));
@@ -4614,13 +4449,7 @@ fn literals_fold_from_fixed_code_bytes_only() {
             .map(|(start, bytes)| (start, bytes.to_vec()))
             .collect(),
     );
-    let read = |address| {
-        vec![ret(Expr::Load {
-            addr: Box::new(Expr::number(address)),
-            width: 4,
-            signed: false,
-        })]
-    };
+    let read = |address| vec![ret(Expr::load(Expr::number(address), 4))];
     let with = |address, value| {
         let mut ir = vlk_ir::ir::FunctionIr::single_block(Isa::Arm32, read(address));
         vlk_analysis::lift::constant_data::fold_constant_data(&mut ir, &image);
@@ -4653,11 +4482,7 @@ fn a_loop_whose_copies_are_coalesced_is_one_loop() {
     // keeps the step, its negation and the chosen value all in r58, and
     // the masked base and its address in r60.
     let at = |stmt: Stmt, address: u64| stmt.with_origin(Some(address));
-    let total = Expr::Load {
-        addr: Box::new(Expr::number(0x5000)),
-        width: 8,
-        signed: false,
-    };
+    let total = Expr::load(Expr::number(0x5000), 8);
     let blocks = |coalesced: bool| {
         let pick = |a: u16, b: u16| if coalesced { a } else { b };
         let (step, copy, negated, base, address) = (
@@ -4762,11 +4587,7 @@ fn a_run_starts_with_the_frame_apart_from_what_the_registers_and_memory_hold() {
             block(0x20, vec![assign(4, plus(4, 0x18)), ret(r(2))]),
         ]
     };
-    let reloaded = Expr::Load {
-        addr: Box::new(slot()),
-        width: 8,
-        signed: false,
-    };
+    let reloaded = Expr::load(slot(), 8);
     let application = followed(function(reloaded), function(r(1)));
     let broken = samples::broken(&application, &[(r(2), r(2))]);
     assert!(broken.iter().all(BTreeSet::is_empty));
@@ -4781,11 +4602,7 @@ fn both_sides_read_one_memory_after_a_store_only_its_obligations_allow() {
     if !vlk_smt::smt::z3_available("product validation") {
         return;
     }
-    let load = |addr: Expr| Expr::Load {
-        addr: Box::new(addr),
-        width: 8,
-        signed: false,
-    };
+    let load = |addr: Expr| Expr::load(addr, 8);
     let stored = |addr: Expr, value: Expr, here: bool| {
         let side = |store: Stmt| {
             let (first, then) = if here {
@@ -4858,11 +4675,7 @@ fn a_register_a_memory_candidate_reads_keeps_its_equation() {
         block(1, vec![ret(r(3))]),
     ];
     let application = application(blocks.clone(), blocks);
-    let loaded = Expr::Load {
-        addr: Box::new(r(2)),
-        width: 8,
-        signed: false,
-    };
+    let loaded = Expr::load(r(2), 8);
     let without = vec![(r(2), r(2)), (r(5), r(5))];
     let with = vec![(r(2), r(2)), (r(5), r(5)), (loaded.clone(), loaded)];
     assert_eq!(
@@ -4883,11 +4696,7 @@ fn a_frame_address_written_as_nested_offsets_is_followed_on_both_sides() {
     // A slot written and *p, the slot or *p read back, with the stack pointer
     // moved on the original side and the move folded into the addresses on the
     // rewritten side.
-    let load = |addr: Expr| Expr::Load {
-        addr: Box::new(addr),
-        width: 8,
-        signed: false,
-    };
+    let load = |addr: Expr| Expr::load(addr, 8);
     let nested = Expr::unfolded(BinOp::Add, plus(4, -16), Expr::number(8));
     let checked = |slot_read: bool, stored: Expr| {
         let read = |slot: Expr| if slot_read { load(slot) } else { load(r(2)) };
@@ -5059,11 +4868,7 @@ fn horn_clauses_take_products_as_values_equal_where_their_arguments_are() {
 }
 
 fn load_of(addr: Expr, width: u8) -> Expr {
-    Expr::Load {
-        addr: Box::new(addr),
-        width,
-        signed: false,
-    }
+    Expr::load(addr, width)
 }
 
 fn store_of(addr: Expr, value: Expr, width: u8) -> Stmt {
@@ -5646,11 +5451,7 @@ fn a_pointer_and_index_in_other_registers_load_the_same() {
     }
     // The rewrite keeps a loop's pointer and index in registers of its own, as splitting
     // variables does, and the loop stores through another base before each load.
-    let load = |addr: Expr| Expr::Load {
-        addr: Box::new(addr),
-        width: 1,
-        signed: false,
-    };
+    let load = |addr: Expr| Expr::load(addr, 1);
     let blocks = |pointer: u16, index: u16, first: u64| {
         vec![
             block(
@@ -5692,11 +5493,7 @@ fn an_address_both_sides_split_differently_is_one_address() {
     // The original keeps a pointer past a table and loads at a small constant from it;
     // the rewrite loads from the table's start at the whole constant. Each loop pass
     // stores through another pointer first.
-    let load = |addr: Expr| Expr::Load {
-        addr: Box::new(addr),
-        width: 8,
-        signed: false,
-    };
+    let load = |addr: Expr| Expr::load(addr, 8);
     let table = Expr::unfolded(BinOp::Mul, r(2), Expr::number(8));
     let blocks = |entry: Vec<Stmt>, at: Expr| {
         vec![
@@ -5917,15 +5714,14 @@ fn a_dropped_32_bit_copy_of_a_value_that_fits_keeps_the_loop_equal() {
                 vec![
                     assign(
                         11,
-                        Expr::Load {
-                            addr: Box::new(Expr::unfolded(
+                        Expr::load(
+                            Expr::unfolded(
                                 BinOp::Add,
                                 Expr::number(0x5000),
                                 Expr::unfolded(BinOp::Mul, r(10), Expr::number(4)),
-                            )),
-                            width: 4,
-                            signed: false,
-                        },
+                            ),
+                            4,
+                        ),
                     ),
                     Stmt::brif(
                         Cond::Ne,
@@ -5953,14 +5749,10 @@ fn a_split_parameter_stored_and_read_back_keeps_the_equations_of_its_halves() {
     // the variable, which the original never reads. The loops' equations of the
     // halves hold on entry only through those relating each half to it.
     let w = |index| Expr::reg(index, 32);
-    let set = |index, width, value| Stmt::assign(RegRef { index, width }, value);
+    let set = |index, width, value| Stmt::assign(RegRef::new(index, width), value);
     let and = |value| Expr::unfolded(BinOp::And, value, Expr::number(0xffff_ffff));
     let add = |lhs, rhs| Expr::unfolded(BinOp::Add, lhs, rhs);
-    let word = |addr| Expr::Load {
-        addr: Box::new(addr),
-        width: 4,
-        signed: false,
-    };
+    let word = |addr| Expr::load(addr, 4);
     let put = |addr, value| Stmt::store(addr, value, 4);
     let until = |lhs, rhs, target| Stmt::brif(Cond::Ne, lhs, rhs, target);
     let step = Expr::unfolded(BinOp::Mul, w(0), Expr::number(1_664_525));
@@ -6088,11 +5880,7 @@ fn a_pointer_walk_rewritten_to_a_count_is_proved_through_its_step_relation() {
     }
     let mask = 0x0fff_ffff_ffff_ffff;
     let sum = |load: Expr| assign(12, Expr::unfolded(BinOp::Add, r(12), load));
-    let load = |addr: Expr| Expr::Load {
-        addr: Box::new(addr),
-        width: 8,
-        signed: false,
-    };
+    let load = |addr: Expr| Expr::load(addr, 8);
     let exit = |lhs: Expr, rhs: Expr| Stmt::brif(Cond::Ne, lhs, rhs, 1);
     let start = vec![
         assign(12, Expr::number(0)),
@@ -6278,21 +6066,13 @@ fn a_result_the_abi_extends_leaves_the_call_extended() {
     if !vlk_smt::smt::z3_available("product validation") {
         return;
     }
-    let call = Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            target: Some(0x2000),
-            args: Some(Vec::new()),
-            outputs: vec![vlk_ir::ir::CallOutput {
-                register: 0,
-                dest: RegRef {
-                    index: 0,
-                    width: 64,
-                },
-            }],
-            ..Call::new(vlk_types::types::CallKind::Invoke, Convention::Lp64)
-        }),
-    };
+    let call = Stmt::from(Call {
+        outputs: vec![vlk_ir::ir::CallOutput {
+            register: 0,
+            dest: RegRef::new(0, 64),
+        }],
+        ..Call::to(0x2000, Convention::Lp64).with_args(Vec::new())
+    });
     let before = vec![block(0, vec![call.clone(), ret(r(0))])];
     let after = vec![block(0, vec![call, ret(sign_extended_word(0))])];
     let checked = |callees: BTreeMap<u64, vlk_types::types::Extension>| {
@@ -6328,10 +6108,7 @@ fn a_call_through_a_declared_pointer_leaves_its_result_extended() {
             args: Some(Vec::new()),
             outputs: vec![vlk_ir::ir::CallOutput {
                 register: 0,
-                dest: RegRef {
-                    index: 0,
-                    width: 64,
-                },
+                dest: RegRef::new(0, 64),
             }],
             ..Call::new(vlk_types::types::CallKind::Invoke, Convention::Lp64)
         }),
@@ -6406,11 +6183,7 @@ fn a_loop_counted_to_an_extended_argument_walks_as_its_pointer_does() {
         return;
     }
     let sum = |load: Expr| assign(12, Expr::unfolded(BinOp::Add, r(12), load));
-    let load = |addr: Expr| Expr::Load {
-        addr: Box::new(addr),
-        width: 8,
-        signed: false,
-    };
+    let load = |addr: Expr| Expr::load(addr, 8);
     let exit = |lhs: Expr, rhs: Expr| Stmt::brif(Cond::Ne, lhs, rhs, 2);
     let guard = Stmt::brif(Cond::Ge, Expr::number(0), r(1), 3);
     let start = vec![
@@ -6471,10 +6244,7 @@ fn call_into(dest: u16, args: Option<Vec<Expr>>) -> Stmt {
     if let StmtKind::Call(Call { outputs, .. }) = &mut call.kind {
         outputs.push(vlk_ir::ir::CallOutput {
             register: 0,
-            dest: RegRef {
-                index: dest,
-                width: 64,
-            },
+            dest: RegRef::new(dest, 64),
         });
     }
     call
@@ -6544,11 +6314,7 @@ fn a_register_masked_wider_than_what_it_holds_keeps_within_what_it_holds() {
     // knowing the register holds a byte at the loop's head, which the 32-bit
     // masks alone do not say.
     let dropped = |loaded: u8| {
-        let load = |addr: u64, width: u8| Expr::Load {
-            addr: Box::new(Expr::number(addr)),
-            width,
-            signed: false,
-        };
+        let load = |addr: u64, width: u8| Expr::load(Expr::number(addr), width);
         let word = |value: Expr| Expr::unfolded(BinOp::And, value, Expr::number(0xffff_ffff));
         let blocks = |operand: Expr| {
             vec![
@@ -7455,10 +7221,7 @@ fn a_call_leaves_the_frame_until_an_address_of_it_is_handed_out() {
                 ordering: vlk_ir::ir::Ordering::Acquire,
             },
             vec![addr],
-            vec![RegRef {
-                index: 0,
-                width: 64,
-            }],
+            vec![RegRef::new(0, 64)],
         )
     };
     let elsewhere = || acquired(Expr::number(0x5000));
@@ -7568,13 +7331,7 @@ fn the_private_frame_is_slots_where_every_run_of_accesses_fits_a_register() {
     assert_eq!(
         apart.before[0].stmts[1..],
         [
-            Stmt::assign(
-                RegRef {
-                    index: register,
-                    width: 32
-                },
-                r(3)
-            ),
+            Stmt::assign(RegRef::new(register, 32), r(3)),
             ret(Expr::SignExtend {
                 value: Box::new(Expr::reg(register, 32)),
                 width: 4
@@ -8220,16 +7977,13 @@ fn a_branch_left_out_goes_the_way_the_rewritten_side_does() {
         vec![
             block(
                 0,
-                vec![Stmt {
-                    at: None,
-                    kind: StmtKind::Switch {
-                        width: 64,
-                        index,
-                        cases,
-                        default: Some(0x30),
-                        open: false,
-                    },
-                }],
+                vec![Stmt::from(StmtKind::Switch {
+                    width: 64,
+                    index,
+                    cases,
+                    default: Some(0x30),
+                    open: false,
+                })],
             ),
             never[1].clone(),
             never[2].clone(),
@@ -8270,16 +8024,13 @@ fn a_switch_loses_only_a_default_no_index_takes() {
         vec![
             block(
                 0,
-                vec![Stmt {
-                    at: None,
-                    kind: StmtKind::Switch {
-                        width: 64,
-                        index,
-                        cases: vec![(0, 0x10), (1, 0x20)],
-                        default,
-                        open: false,
-                    },
-                }],
+                vec![Stmt::from(StmtKind::Switch {
+                    width: 64,
+                    index,
+                    cases: vec![(0, 0x10), (1, 0x20)],
+                    default,
+                    open: false,
+                })],
             ),
             block(0x10, vec![ret(r(3))]),
             block(0x20, vec![ret(r(6))]),
@@ -8505,11 +8256,7 @@ fn a_go_callee_leaves_what_its_abi_keeps_of_the_caller_stack() {
             *argument_bytes = bytes;
         }
         let store = Stmt::store(slot.clone(), Expr::number(7), 8);
-        let load = Expr::Load {
-            addr: Box::new(slot),
-            width: 8,
-            signed: false,
-        };
+        let load = Expr::load(slot, 8);
         let mut application = application(
             vec![block(
                 0,
@@ -8798,10 +8545,7 @@ fn a_run_follows_a_call_whose_result_the_rewrite_takes_into_another_register() {
         if let StmtKind::Call(Call { outputs, .. }) = &mut calling.kind {
             *outputs = vec![vlk_ir::ir::CallOutput {
                 register: 0,
-                dest: RegRef {
-                    index: dest,
-                    width: 64,
-                },
+                dest: RegRef::new(dest, 64),
             }];
         }
         calling
@@ -9022,11 +8766,7 @@ fn a_save_and_its_reload_may_go_from_a_function_that_switches_its_stack() {
     }
     // rbx (3) is saved, the stack pointer (4) taken from memory, and the first one had
     // again, from r12 or from memory by the instruction at 0x1050.
-    let pointed = |register| Expr::Load {
-        addr: Box::new(r(register)),
-        width: 8,
-        signed: false,
-    };
+    let pointed = |register| Expr::load(r(register), 8);
     let function = |back: Expr, saves: bool, last: u16| {
         let mut returned = assign(4, back);
         returned.at = Some(0x1050);
@@ -9048,11 +8788,7 @@ fn a_save_and_its_reload_may_go_from_a_function_that_switches_its_stack() {
         ..followed(function(back(), true, last), function(back(), false, last))
     };
     let kept: fn() -> Expr = || r(12);
-    let loaded: fn() -> Expr = || Expr::Load {
-        addr: Box::new(r(6)),
-        width: 8,
-        signed: false,
-    };
+    let loaded: fn() -> Expr = || Expr::load(r(6), 8);
     let own = || BTreeMap::from([(0x1050, -8)]);
     let checked = |application: &Application| check(application, 50_000_000, 1_000_000_000);
     let removed = application(kept, 3, BTreeMap::new());
@@ -9092,11 +8828,7 @@ fn a_save_and_its_reload_may_go_from_a_frame_whose_addresses_escape_on_an_assump
         }
     };
     let checked = |application: &Application| check(application, 50_000_000, 1_000_000_000);
-    let through = Expr::Load {
-        addr: Box::new(r(10)),
-        width: 8,
-        signed: false,
-    };
+    let through = Expr::load(r(10), 8);
     let removed = application(
         vec![
             saved(),
@@ -9431,10 +9163,7 @@ fn a_removed_store_is_followed_past_atomic_accesses_elsewhere() {
                 ordering: vlk_ir::ir::Ordering::SeqCst,
             },
             vec![addr, Expr::number(1)],
-            vec![vlk_ir::ir::RegRef {
-                index: output,
-                width: width * 8,
-            }],
+            vec![vlk_ir::ir::RegRef::new(output, width * 8)],
         )
     };
     let atomic = |addr: Expr, output: u16| wide(addr, output, 4);
@@ -9503,16 +9232,9 @@ fn a_masked_access_is_the_same_on_both_sides_and_changes_only_what_it_reaches() 
     let loaded = Stmt::machine(
         LoadLanes { lanes: 2, bits: 32 },
         vec![r(1), r(3)],
-        vec![RegRef {
-            index: 6,
-            width: 64,
-        }],
+        vec![RegRef::new(6, 64)],
     );
-    let load = |past: i64| Expr::Load {
-        addr: Box::new(plus(1, past)),
-        width: 8,
-        signed: false,
-    };
+    let load = |past: i64| Expr::load(plus(1, past), 8);
     // The load taken before the access, or after it.
     let moved = |access: [Stmt; 2], past: i64| {
         let [old, new] = access;
@@ -9941,11 +9663,7 @@ fn a_removed_store_is_followed_into_the_landing_pads_its_calls_unwind_into() {
     let read = Verdict::Unchecked("a removed store is read");
     assert_eq!(checked(vec![], vec![assign(0, frame_load(8))]), read);
     // rbx (3) keeps the frame address the unwinding restores.
-    let through_rbx = Expr::Load {
-        addr: Box::new(plus(3, 8)),
-        width: 8,
-        signed: false,
-    };
+    let through_rbx = Expr::load(plus(3, 8), 8);
     assert_eq!(
         checked(vec![assign(3, r(4))], vec![assign(0, through_rbx)]),
         read
@@ -10078,11 +9796,7 @@ fn a_scratch_register_holding_a_frame_address_is_not_read_in_a_landing_pad() {
         *at = Some(0x10);
         *clobbers = Some(vlk_types::types::Registers::default());
     }
-    let through_rsi = Expr::Load {
-        addr: Box::new(plus(6, 8)),
-        width: 8,
-        signed: false,
-    };
+    let through_rsi = Expr::load(plus(6, 8), 8);
     let function = |stored: bool| {
         let mut entry = vec![assign(4, plus(4, -16))];
         if stored {
@@ -10172,13 +9886,7 @@ fn a_bound_computed_from_a_dead_copy_is_the_trip_count() {
     };
     let shifted = |by: u64| Expr::unfolded(BinOp::Shl, low(Expr::reg(10, 32)), Expr::number(by));
     let entry = vec![
-        Stmt::assign(
-            RegRef {
-                index: 10,
-                width: 32,
-            },
-            r(3),
-        ),
+        Stmt::assign(RegRef::new(10, 32), r(3)),
         assign(11, plus(2, 16)),
         assign(
             12,
@@ -10346,11 +10054,7 @@ fn addresses_wrap_at_the_pointer_width() {
         check(&application, 50_000_000, 1_000_000_000)
     };
     let word = |index| Expr::reg(index, 32);
-    let load = |addr: Expr, width| Expr::Load {
-        addr: Box::new(addr),
-        width,
-        signed: false,
-    };
+    let load = |addr: Expr, width| Expr::load(addr, width);
 
     let pair = [
         store_of(r(0), word(1), 4),
@@ -10478,11 +10182,7 @@ fn a_store_that_joins_narrower_ones_is_checked_as_those() {
         application.big_endian = big_endian;
         check(&application, 50_000_000, 1_000_000_000)
     };
-    let load = |addr: Expr, width| Expr::Load {
-        addr: Box::new(addr),
-        width,
-        signed: false,
-    };
+    let load = |addr: Expr, width| Expr::load(addr, width);
     let part = |value: Expr, shift| Expr::unfolded(BinOp::Shr, value, Expr::number(shift));
     for big_endian in [false, true] {
         // The shift of the part of a value `whole` bytes wide that lies at `offset`.
@@ -10633,10 +10333,7 @@ fn an_output_a_call_loses_is_read_by_nothing_after_it() {
                 .iter()
                 .map(|&register| vlk_ir::ir::CallOutput {
                     register,
-                    dest: RegRef {
-                        index: register,
-                        width: 64,
-                    },
+                    dest: RegRef::new(register, 64),
                 })
                 .collect();
         }
@@ -10730,10 +10427,7 @@ fn a_lost_output_the_callee_preserves_is_what_its_register_held() {
                     .iter()
                     .map(|&(register, dest)| vlk_ir::ir::CallOutput {
                         register,
-                        dest: RegRef {
-                            index: dest,
-                            width: 64,
-                        },
+                        dest: RegRef::new(dest, 64),
                     })
                     .collect();
             }
@@ -11538,11 +11232,7 @@ fn a_place_at_a_constant_is_the_same_however_it_is_computed() {
             ],
         )]
     };
-    let data = || Expr::Load {
-        addr: Box::new(Expr::number(0x500)),
-        width: 4,
-        signed: false,
-    };
+    let data = || Expr::load(Expr::number(0x500), 4);
     let checked = |before, after| {
         let application = Application {
             constant_reads: (0x500..).zip(0x3000_u32.to_le_bytes()).collect(),

@@ -11,27 +11,18 @@ const V1: u16 = VARIABLE_BASE;
 const V2: u16 = VARIABLE_BASE + 1;
 
 fn load(addr: Expr) -> Expr {
-    Expr::Load {
-        addr: Box::new(addr),
-        width: 8,
-        signed: false,
-    }
+    Expr::load(addr, 8)
 }
 
 fn call(args: Vec<Expr>) -> Stmt {
-    Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            target: Some(0x1000),
-            args: Some(args),
-            outputs: vlk_ir::ir::fallback_call_outputs(
-                Convention::SysV,
-                vlk_base::target::Isa::X86_64,
-                None,
-            ),
-            ..Call::new(vlk_types::types::CallKind::Invoke, Convention::SysV)
-        }),
-    }
+    Stmt::from(Call {
+        outputs: vlk_ir::ir::fallback_call_outputs(
+            Convention::SysV,
+            vlk_base::target::Isa::X86_64,
+            None,
+        ),
+        ..Call::to(0x1000, Convention::SysV).with_args(args)
+    })
 }
 
 fn field(base: u16, offset: u64) -> Expr {
@@ -102,7 +93,6 @@ fn run(ir: &FunctionIr, registers: &[(u16, u64)], memory: &[(u64, u64)]) -> Outc
     let outcome = eval::run(
         ir,
         &Setup {
-            seed: 0,
             convention: eval::Convention {
                 arguments: &[7, 6],
                 clobbered: &[],
@@ -110,6 +100,7 @@ fn run(ir: &FunctionIr, registers: &[(u16, u64)], memory: &[(u64, u64)]) -> Outc
             registers,
             memory,
             step_limit: 64,
+            ..Default::default()
         },
     );
     assert!(matches!(&outcome, Outcome::Return { .. }), "{outcome:?}");
@@ -249,25 +240,13 @@ fn branching(first: Stmt, cond: Cond, lhs: Expr, rhs: Expr) -> FunctionIr {
 #[test]
 fn a_folded_value_keeps_the_widths_its_assignment_and_readers_gave_it() {
     let address = 0x3000_0000_2000;
-    let narrow = |value: Expr| {
-        Stmt::assign(
-            RegRef {
-                index: V1,
-                width: 32,
-            },
-            value,
-        )
-    };
+    let narrow = |value: Expr| Stmt::assign(RegRef::new(V1, 32), value);
     let load = |width: u8, signed: bool| Expr::Load {
         addr: Box::new(Expr::reg(7, 64)),
         width,
         signed,
     };
-    let pointer_to = |signed| Param {
-        index: 7,
-        name: "p".to_owned(),
-        ty: CType::pointer_to(CType::int(4, signed)),
-    };
+    let pointer_to = |signed| Param::new(7, "p", CType::pointer_to(CType::int(4, signed)));
     let words = |values: &[u64]| -> Vec<Vec<(u64, u64)>> {
         values.iter().map(|word| vec![(address, *word)]).collect()
     };
@@ -393,11 +372,7 @@ fn a_folded_value_keeps_the_widths_its_assignment_and_readers_gave_it() {
 fn a_tested_byte_moves_into_its_branch_in_the_block_after() {
     // v1 = load8(rdi); then, in the only block that follows,
     // if ((v1 & 4) != 0) ...
-    let byte = Expr::Load {
-        addr: Box::new(Expr::reg(7, 64)),
-        width: 1,
-        signed: false,
-    };
+    let byte = Expr::load(Expr::reg(7, 64), 1);
     let mut ir = FunctionIr::single_block(Isa::X86_64, vec![assign(V1, byte.clone())]);
     ir.code.blocks.push(Block {
         start: 0x10,
@@ -427,10 +402,7 @@ fn a_tested_byte_moves_into_its_branch_in_the_block_after() {
 }
 #[test]
 fn a_load_moves_into_call_arguments_but_not_into_the_call_address() {
-    let register = RegRef {
-        index: 7,
-        width: 64,
-    };
+    let register = RegRef::new(7, 64);
     let mut unattached = call(vec![Expr::reg(7, 64)]);
     assert_eq!(super::count_operands(&unattached, 7), 1);
     if let StmtKind::Call(Call { through, .. }) = &mut unattached.kind {
@@ -464,14 +436,7 @@ fn a_value_that_a_declaration_gives_does_not_move() {
         Isa::X86_64,
         vec![
             assign(V1, member),
-            Stmt {
-                at: None,
-                kind: StmtKind::Store {
-                    addr: slot,
-                    value: Expr::reg(V1, 8),
-                    width: 1,
-                },
-            },
+            Stmt::store(slot, Expr::reg(V1, 8), 1),
             Stmt::ret(Expr::reg(V1, 8)),
         ],
     );

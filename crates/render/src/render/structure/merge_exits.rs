@@ -239,13 +239,7 @@ mod tests {
             .map(|start| Block {
                 start,
                 stmts: vec![
-                    Stmt::assign(
-                        RegRef {
-                            index: 0,
-                            width: 64,
-                        },
-                        Expr::number(19),
-                    ),
+                    Stmt::assign(RegRef::new(0, 64), Expr::number(19)),
                     Stmt::ret(Expr::reg(0, 64)),
                 ],
             })
@@ -300,13 +294,7 @@ mod tests {
     fn constants_and_successors_must_match() {
         let mut ir = exits();
         assert!(merged(&ir).is_some());
-        ir.code.blocks[2].stmts[0] = Stmt::assign(
-            RegRef {
-                index: 0,
-                width: 64,
-            },
-            Expr::number(20),
-        );
+        ir.code.blocks[2].stmts[0] = Stmt::assign(RegRef::new(0, 64), Expr::number(20));
         assert!(merged(&ir).is_none());
         ir.code.blocks[2].stmts[0] = ir.code.blocks[1].stmts[0].clone();
         ir.code.blocks[1].stmts[1] = Stmt::branch(100);

@@ -118,11 +118,7 @@ fn word(expr: Expr) -> Expr {
 }
 
 fn load(address: Expr) -> Expr {
-    Expr::Load {
-        addr: Box::new(address),
-        width: 4,
-        signed: false,
-    }
+    Expr::load(address, 4)
 }
 
 /// eax and edx hold the first two argument words, ecx a value of no
@@ -242,11 +238,7 @@ fn two_words_of_one_load_are_the_words_after_one_another() {
     )));
     assert!(!loaded_pair(&load(base()), &elsewhere, false));
     // A narrower load is no word of a pair.
-    let byte = Expr::Load {
-        addr: Box::new(base()),
-        width: 1,
-        signed: false,
-    };
+    let byte = Expr::load(base(), 1);
     assert!(!loaded_pair(&byte, &at(4), false));
 }
 

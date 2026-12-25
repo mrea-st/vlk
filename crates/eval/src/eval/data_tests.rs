@@ -1,5 +1,5 @@
 use super::*;
-use vlk_types::types::{CallKind, Convention as CallingConvention};
+use vlk_types::types::Convention as CallingConvention;
 
 const ISA: vlk_base::target::Isa = vlk_base::target::Isa::X86_64;
 
@@ -32,11 +32,7 @@ fn data() -> Data {
 }
 
 fn load(addr: u64, width: u8) -> Expr {
-    Expr::Load {
-        addr: Box::new(Expr::number(addr)),
-        width,
-        signed: false,
-    }
+    Expr::load(Expr::number(addr), width)
 }
 
 fn ret(value: Expr) -> Stmt {
@@ -120,15 +116,11 @@ fn the_observer_sees_each_call_as_it_is_made() {
     let call = Stmt {
         at: Some(0x10),
         kind: StmtKind::Call(vlk_ir::ir::Call {
-            target: Some(0x4000),
             outputs: vec![vlk_ir::ir::CallOutput {
                 register: 0,
-                dest: RegRef {
-                    index: 0,
-                    width: 64,
-                },
+                dest: RegRef::new(0, 64),
             }],
-            ..vlk_ir::ir::Call::new(CallKind::Invoke, CallingConvention::Lp64)
+            ..vlk_ir::ir::Call::to(0x4000, CallingConvention::Lp64)
         }),
     };
     let ir = FunctionIr::single_block(
@@ -227,11 +219,7 @@ fn the_observer_sees_the_pages_touched() {
         ISA,
         vec![
             Stmt::store(Expr::number(0x7ffe), Expr::number(0), 4),
-            Stmt::ret(Expr::Load {
-                addr: Box::new(Expr::number(0x3_0010)),
-                width: 1,
-                signed: false,
-            }),
+            Stmt::ret(Expr::load(Expr::number(0x3_0010), 1)),
         ],
     );
     let mut pages = Pages(Default::default());

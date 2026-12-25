@@ -29,7 +29,7 @@ fn constant(value: u64) -> Expr {
 }
 
 fn assign(index: u16, width: u8, value: Expr) -> Stmt {
-    Stmt::assign(RegRef { index, width }, value)
+    Stmt::assign(RegRef::new(index, width), value)
 }
 
 fn brif(cond: Cond, lhs: Expr, rhs: Expr, target: u64) -> Stmt {
@@ -83,15 +83,14 @@ fn words32() -> FunctionIr {
             assign(
                 VALUE,
                 32,
-                Expr::Load {
-                    addr: Box::new(Expr::bin(
+                Expr::load(
+                    Expr::bin(
                         BinOp::And,
                         add(reg(POINTER, 32), constant(0xffff_ffff_ffff_fffc)),
                         constant(mask32),
-                    )),
-                    width: 4,
-                    signed: false,
-                },
+                    ),
+                    4,
+                ),
             ),
             assign(POINTER, 32, add(reg(POINTER, 32), constant(4))),
             assign(SUM, 32, add(reg(VALUE, 32), reg(SUM, 32))),
@@ -126,11 +125,7 @@ fn doubles64() -> FunctionIr {
             assign(
                 VALUE,
                 64,
-                Expr::Load {
-                    addr: Box::new(add(reg(POINTER, 64), constant(0xffff_ffff_ffff_fff8))),
-                    width: 8,
-                    signed: false,
-                },
+                Expr::load(add(reg(POINTER, 64), constant(0xffff_ffff_ffff_fff8)), 8),
             ),
             assign(POINTER, 64, add(reg(POINTER, 64), constant(8))),
             assign(SUM, 64, add(reg(SUM, 64), reg(VALUE, 64))),
@@ -176,13 +171,9 @@ fn run(ir: &FunctionIr, registers: &[(u16, u64)]) -> Outcome {
         ir,
         &Setup {
             seed: 7,
-            convention: eval::Convention {
-                arguments: &[],
-                clobbered: &[],
-            },
             registers,
-            memory: &[],
             step_limit: 1 << 16,
+            ..Default::default()
         },
     )
 }
@@ -354,15 +345,7 @@ fn loops_whose_pointer_form_carries_meaning_keep_it() {
     cases.push(uneven);
     // The end is read from memory each time.
     let mut loaded = doubles64();
-    loaded.code.blocks[1].stmts[1] = assign(
-        END,
-        64,
-        Expr::Load {
-            addr: Box::new(reg(LIST, 64)),
-            width: 8,
-            signed: false,
-        },
-    );
+    loaded.code.blocks[1].stmts[1] = assign(END, 64, Expr::load(reg(LIST, 64), 8));
     cases.push(loaded);
     // A value the loop reads changes in it.
     let mut changed = doubles64();
@@ -656,18 +639,7 @@ fn guarded() -> FunctionIr {
             ),
         ],
         vec![
-            assign(
-                SUM,
-                64,
-                add(
-                    reg(SUM, 64),
-                    Expr::Load {
-                        addr: Box::new(reg(POINTER, 64)),
-                        width: 8,
-                        signed: false,
-                    },
-                ),
-            ),
+            assign(SUM, 64, add(reg(SUM, 64), Expr::load(reg(POINTER, 64), 8))),
             assign(POINTER, 64, add(reg(POINTER, 64), constant(0x18))),
             brif(Cond::Ne, reg(POINTER, 64), reg(END, 64), 2),
         ],

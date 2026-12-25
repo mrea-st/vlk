@@ -1,26 +1,18 @@
 use super::*;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{CallOutput, RegRef, Stmt, VARIABLE_BASE};
-use vlk_types::types::{CallKind, Convention};
+use vlk_types::types::Convention;
 
 fn allocation(target: u64, descriptor: u64) -> Stmt {
-    Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            target: Some(target),
-            args: Some(vec![Expr::number(descriptor)]),
-            floats_named: true,
-            outputs: vec![CallOutput {
-                register: 0,
-                dest: RegRef {
-                    index: VARIABLE_BASE,
-                    width: 64,
-                },
-            }],
-            clobbers: Some([0].into_iter().collect()),
-            ..Call::new(CallKind::Invoke, Convention::GoAmd64)
-        }),
-    }
+    Stmt::from(Call {
+        floats_named: true,
+        outputs: vec![CallOutput {
+            register: 0,
+            dest: RegRef::new(VARIABLE_BASE, 64),
+        }],
+        clobbers: Some([0].into_iter().collect()),
+        ..Call::to(target, Convention::GoAmd64).with_args(vec![Expr::number(descriptor)])
+    })
 }
 
 #[test]
@@ -183,15 +175,14 @@ fn allocated_runtime_record_fields_compile_and_preserve_bits() {
         Isa::X86_64,
         vec![
             allocation(target, descriptor),
-            Stmt::ret(Expr::Load {
-                addr: Box::new(Expr::bin(
+            Stmt::ret(Expr::load(
+                Expr::bin(
                     vlk_ir::ir::BinOp::Add,
                     Expr::reg(VARIABLE_BASE, 64),
                     Expr::number(member.offset as u64),
-                )),
-                width: 8,
-                signed: false,
-            }),
+                ),
+                8,
+            )),
         ],
     );
     ir.name = Some("read_record".into());

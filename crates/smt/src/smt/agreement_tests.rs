@@ -233,10 +233,7 @@ const LIMITS: [vlk_ir::ir::Limit; 3] = [
 fn expression(random: &mut Random, depth: u32) -> Expr {
     if depth == 0 || random.below(4) == 0 {
         return if random.below(2) == 0 {
-            Expr::Reg {
-                index: random.below(4) as u16,
-                width: random.pick(&[8, 16, 32, 64]),
-            }
+            Expr::reg(random.below(4) as u16, random.pick(&[8, 16, 32, 64]))
         } else {
             Expr::number(random.value())
         };
@@ -445,10 +442,8 @@ fn loads_agree_with_the_interpreter() {
         signed: random.below(2) == 0,
     };
     for _ in 0..2_000 {
-        let register = |random: &mut Random| Expr::Reg {
-            index: random.below(4) as u16,
-            width: random.pick(&[8, 16, 32, 64]),
-        };
+        let register =
+            |random: &mut Random| Expr::reg(random.below(4) as u16, random.pick(&[8, 16, 32, 64]));
         let address = register(&mut random);
         let first = load(&mut random, address);
         let address = Expr::unfolded(BinOp::Xor, first.clone(), register(&mut random));

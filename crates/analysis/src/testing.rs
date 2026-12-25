@@ -6,7 +6,7 @@ use vlk_base::target::Isa;
 use vlk_ir::ir::{Block, Expr, FunctionIr, RegRef, Stmt};
 
 pub(crate) fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::assign(RegRef { index, width: 64 }, value)
+    Stmt::assign(RegRef::new(index, 64), value)
 }
 
 /// A function of `blocks`, each 0x10 past the one before it.

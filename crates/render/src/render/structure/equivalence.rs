@@ -52,8 +52,8 @@ pub(super) fn assert_same_runs(
                     clobbered: &[],
                 },
                 registers: &registers,
-                memory: &[],
                 step_limit: 10_000,
+                ..Default::default()
             };
             let expected = eval::run(before, &setup);
             assert!(

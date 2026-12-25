@@ -17,10 +17,7 @@ fn extended_frame_bounds_exclude_incoming_parameter_addresses() {
     let assignments = values.into_iter().enumerate();
     for (index, value) in assignments {
         stmts.push(Stmt::assign(
-            RegRef {
-                index: VARIABLE_BASE + index as u16,
-                width: 64,
-            },
+            RegRef::new(VARIABLE_BASE + index as u16, 64),
             value,
         ));
     }
@@ -49,26 +46,10 @@ fn extended_frame_bounds_exclude_incoming_parameter_addresses() {
 }
 
 fn scalar_stack_binding(adjustment: Option<Expr>, slots: i64) -> FunctionIr {
-    let loaded = || Expr::Load {
-        addr: Box::new(Expr::reg(31, 64)),
-        width: 8,
-        signed: false,
-    };
-    let mut stmts = vec![Stmt::assign(
-        RegRef {
-            index: VARIABLE_BASE,
-            width: 64,
-        },
-        loaded(),
-    )];
+    let loaded = || Expr::load(Expr::reg(31, 64), 8);
+    let mut stmts = vec![Stmt::assign(RegRef::new(VARIABLE_BASE, 64), loaded())];
     if let Some(value) = adjustment {
-        stmts.push(Stmt::assign(
-            RegRef {
-                index: 31,
-                width: 64,
-            },
-            value,
-        ));
+        stmts.push(Stmt::assign(RegRef::new(31, 64), value));
     }
     stmts.push(Stmt::ret(Expr::bin(
         BinOp::Xor,
@@ -78,11 +59,7 @@ fn scalar_stack_binding(adjustment: Option<Expr>, slots: i64) -> FunctionIr {
     let mut ir = FunctionIr::single_block(Isa::AArch64, stmts);
     ir.declaration.convention = Convention::Aapcs64;
     ir.declaration.ret_type = CType::U64;
-    ir.declaration.params = vec![Param {
-        index: 0,
-        name: "adjustment".to_owned(),
-        ty: CType::U64,
-    }];
+    ir.declaration.params = vec![Param::new(0, "adjustment", CType::U64)];
     ir.declaration.stack_params = (0..slots)
         .map(|slot| StackParam {
             offset: slot * 8,
@@ -163,43 +140,26 @@ fn invariant_unknown_entry() -> FunctionIr {
     let mut ir = indirect_exit();
     ir.code.blocks.push(vlk_ir::ir::Block {
         start: 8,
-        stmts: vec![Stmt::ret(Expr::Load {
-            addr: Box::new(Expr::reg(31, 64)),
-            width: 8,
-            signed: false,
-        })],
+        stmts: vec![Stmt::ret(Expr::load(Expr::reg(31, 64), 8))],
     });
     ir
 }
 
 fn binding_call(clobbers: Option<vlk_types::types::Registers>) -> Stmt {
-    Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            target: Some(0x1000),
-            args: Some(Vec::new()),
-            outputs: vlk_ir::ir::fallback_call_outputs(
-                Convention::Aapcs64,
-                vlk_base::target::Isa::AArch64,
-                clobbers,
-            ),
+    Stmt::from(Call {
+        outputs: vlk_ir::ir::fallback_call_outputs(
+            Convention::Aapcs64,
+            vlk_base::target::Isa::AArch64,
             clobbers,
-            ..Call::new(vlk_types::types::CallKind::Invoke, Convention::Aapcs64)
-        }),
-    }
+        ),
+        clobbers,
+        ..Call::to(0x1000, Convention::Aapcs64).with_args(Vec::new())
+    })
 }
 
 #[test]
 fn legacy_stack_binding_requires_a_stable_frame_origin() {
-    let set_sp = |value| {
-        Stmt::assign(
-            RegRef {
-                index: 31,
-                width: 64,
-            },
-            value,
-        )
-    };
+    let set_sp = |value| Stmt::assign(RegRef::new(31, 64), value);
     let mut narrower = scalar_stack_binding(None, 1);
     narrower.declaration.stack_params[0].ty = CType::U32;
     let mut exception_entry = invariant_unknown_entry();
@@ -212,13 +172,10 @@ fn legacy_stack_binding_requires_a_stable_frame_origin() {
     let mut opaque_entry = invariant_unknown_entry();
     opaque_entry.code.blocks[1].stmts.insert(
         0,
-        Stmt {
-            at: None,
-            kind: StmtKind::Unsupported {
-                text: "opaque".to_owned(),
-                writes: Some(Vec::new()),
-            },
-        },
+        Stmt::from(StmtKind::Unsupported {
+            text: "opaque".to_owned(),
+            writes: Some(Vec::new()),
+        }),
     );
     let mut transient_entry = invariant_unknown_entry();
     transient_entry.code.blocks[1].stmts.splice(
@@ -401,11 +358,7 @@ fn a_slot_written_whole_starts_with_its_narrow_parameter() {
         let sp = vlk_arch::arch::stack_pointer(isa);
         let at =
             |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset as u64));
-        let load = |offset, width| Expr::Load {
-            addr: Box::new(at(offset)),
-            width,
-            signed: false,
-        };
+        let load = |offset, width| Expr::load(at(offset), width);
         let within = if big_endian { 16 + word - bytes } else { 16 };
         let place = |store: bool| {
             let mut stmts = vec![Stmt::ret(load(within, bytes as u8))];
@@ -461,13 +414,7 @@ fn a_slot_written_whole_starts_with_its_narrow_parameter() {
 fn a_slot_is_no_variable_where_its_undefined_bytes_are_read() {
     let sp = vlk_arch::arch::stack_pointer(Isa::X86_64);
     let slot = || Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(16));
-    let read = || {
-        Stmt::ret(Expr::Load {
-            addr: Box::new(slot()),
-            width: 8,
-            signed: false,
-        })
-    };
+    let read = || Stmt::ret(Expr::load(slot(), 8));
     for (stmts, bound) in [
         (vec![read()], false),
         (vec![Stmt::store(slot(), Expr::number(1), 4), read()], false),
@@ -499,11 +446,7 @@ fn an_import_called_through_a_slot_has_its_name_on_every_target() {
     };
     for (isa, width) in [(Isa::I386, 4), (Isa::X86_64, 8)] {
         let call = Stmt::from(StmtKind::Call(Call {
-            through: Some(Expr::Load {
-                addr: Box::new(Expr::number(0x80)),
-                width,
-                signed: false,
-            }),
+            through: Some(Expr::load(Expr::number(0x80), width)),
             ..Call::new(vlk_types::types::CallKind::Invoke, Convention::SysV)
         }));
         let name = super::call_names(isa, &symbols)(&call);
@@ -515,19 +458,8 @@ fn an_import_called_through_a_slot_has_its_name_on_every_target() {
 fn the_address_of_a_go_parameter_the_body_reads_is_that_of_the_parameter() {
     let sp = vlk_arch::arch::stack_pointer(Isa::X86_64);
     let slot = || Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(8));
-    let call = Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            target: Some(0x1000),
-            args: Some(vec![slot()]),
-            ..Call::new(vlk_types::types::CallKind::Invoke, Convention::GoAbi0)
-        }),
-    };
-    let load = Expr::Load {
-        addr: Box::new(slot()),
-        width: 8,
-        signed: false,
-    };
+    let call = Stmt::from(Call::to(0x1000, Convention::GoAbi0).with_args(vec![slot()]));
+    let load = Expr::load(slot(), 8);
     let mut ir = FunctionIr::single_block(Isa::X86_64, vec![call, Stmt::ret(load)]);
     ir.declaration.convention = Convention::GoAbi0;
     ir.declaration.stack_params = vec![StackParam {
@@ -554,26 +486,13 @@ fn a_local_after_the_saved_registers_keeps_its_own_address() {
         .collect();
     stmts.push(Stmt::store(Expr::reg(0, 64), at(-64), 8));
     stmts.push(Stmt::store(at(-64), Expr::number(5), 8));
-    stmts.push(Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            target: Some(0x1000),
-            args: Some(vec![at(-64), at(-120)]),
-            ..Call::new(vlk_types::types::CallKind::Invoke, Convention::Aapcs64)
-        }),
-    });
-    stmts.push(Stmt::ret(Expr::Load {
-        addr: Box::new(at(-64)),
-        width: 8,
-        signed: false,
-    }));
+    stmts.push(Stmt::from(
+        Call::to(0x1000, Convention::Aapcs64).with_args(vec![at(-64), at(-120)]),
+    ));
+    stmts.push(Stmt::ret(Expr::load(at(-64), 8)));
     let mut ir = FunctionIr::single_block(Isa::AArch64, stmts);
     ir.declaration.variadic = true;
-    ir.declaration.params = vec![Param {
-        index: 0,
-        name: "a0".to_owned(),
-        ty: CType::U64,
-    }];
+    ir.declaration.params = vec![Param::new(0, "a0", CType::U64)];
     let text = crate::render::render(&ir, &[], &Default::default(), &[]);
     // Only what the list keeps is the end of the saves.
     let (stored, rest) = text.split_once("+ 0x38").expect("the end of the saves");

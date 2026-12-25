@@ -35,11 +35,10 @@ fn caller_frame_parameter_spills_preserve_memory() {
                         Stmt::ret(Expr::number(0)),
                     ],
                 );
-                before.declaration.params.push(Param {
-                    index: 0,
-                    name: "value".into(),
-                    ty: CType::int(width, false),
-                });
+                before
+                    .declaration
+                    .params
+                    .push(Param::new(0, "value", CType::int(width, false)));
                 let mut after = before.clone();
                 fold_saved_parameters(&mut after);
                 proofs.function(
@@ -57,27 +56,17 @@ fn caller_frame_parameter_spills_preserve_memory() {
 fn parameter_result_bindings_stay_when_a_successor_reads_them() {
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,
-        vec![Stmt {
-            at: None,
-            kind: StmtKind::Call(Call {
-                target: Some(0x1000),
-                args: Some(Vec::new()),
-                outputs: vec![vlk_ir::ir::CallOutput {
-                    register: 3,
-                    dest: RegRef {
-                        index: 3,
-                        width: 64,
-                    },
-                }],
-                ..Call::new(vlk_types::types::CallKind::Invoke, Convention::GoAmd64)
-            }),
-        }],
+        vec![Stmt::from(Call {
+            outputs: vec![vlk_ir::ir::CallOutput {
+                register: 3,
+                dest: RegRef::new(3, 64),
+            }],
+            ..Call::to(0x1000, Convention::GoAmd64).with_args(Vec::new())
+        })],
     );
-    ir.declaration.params.push(Param {
-        index: 3,
-        name: "input".into(),
-        ty: CType::U64,
-    });
+    ir.declaration
+        .params
+        .push(Param::new(3, "input", CType::U64));
     ir.code.blocks.push(vlk_ir::ir::Block {
         start: 1,
         stmts: vec![Stmt::ret(Expr::reg(3, 64))],
@@ -94,11 +83,7 @@ fn address(offset: i64) -> Expr {
 }
 
 fn load(offset: i64) -> Expr {
-    Expr::Load {
-        addr: Box::new(address(offset)),
-        width: 8,
-        signed: false,
-    }
+    Expr::load(address(offset), 8)
 }
 
 fn function(input: i64, stmts: Vec<Stmt>) -> FunctionIr {
@@ -106,11 +91,7 @@ fn function(input: i64, stmts: Vec<Stmt>) -> FunctionIr {
     ir.declaration.convention = Convention::Aapcs64;
     ir.declaration.params = [0, 1]
         .into_iter()
-        .map(|index| Param {
-            index,
-            name: format!("a{index}"),
-            ty: CType::U64,
-        })
+        .map(|index| Param::new(index, format!("a{index}"), CType::U64))
         .collect();
     ir.declaration.stack_params = vec![StackParam {
         offset: input,
@@ -127,13 +108,10 @@ fn outcome(ir: &FunctionIr, initialized: i64) -> eval::Outcome {
         ir,
         &eval::Setup {
             seed: 29,
-            convention: eval::Convention {
-                arguments: &[],
-                clobbered: &[],
-            },
             registers: &[(0, NEW), (1, OTHER)],
             memory: &[(eval::STACK_TOP.wrapping_add_signed(initialized), OLD)],
             step_limit: 1000,
+            ..Default::default()
         },
     )
 }
@@ -144,13 +122,7 @@ fn incoming_reads_before_spills_keep_the_original_value() {
         let mut ir = function(
             input,
             vec![
-                Stmt::assign(
-                    RegRef {
-                        index: VARIABLE_BASE,
-                        width: 64,
-                    },
-                    load(slot),
-                ),
+                Stmt::assign(RegRef::new(VARIABLE_BASE, 64), load(slot)),
                 Stmt::store(address(slot), Expr::reg(0, 64), 8),
                 Stmt::store(Expr::number(0x1000), load(slot), 8),
                 Stmt::ret(Expr::reg(VARIABLE_BASE, 64)),
@@ -250,13 +222,7 @@ fn a_landing_pad_reads_no_parameter_in_a_register_the_unwinder_does_not_restore(
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,
         vec![
-            Stmt::assign(
-                RegRef {
-                    index: copy,
-                    width: 64,
-                },
-                Expr::reg(7, 64),
-            ),
+            Stmt::assign(RegRef::new(copy, 64), Expr::reg(7, 64)),
             Stmt {
                 at: Some(4),
                 kind: StmtKind::Call(call),
@@ -269,11 +235,9 @@ fn a_landing_pad_reads_no_parameter_in_a_register_the_unwinder_does_not_restore(
         stmts: vec![Stmt::ret(Expr::reg(copy, 64))],
     });
     ir.code.landing_pads = vec![(0x40, vec![(0, 0x10)])];
-    ir.declaration.params.push(Param {
-        index: 7,
-        name: "value".into(),
-        ty: CType::U64,
-    });
+    ir.declaration
+        .params
+        .push(Param::new(7, "value", CType::U64));
     ir.types.value_types.insert(copy, CType::U64);
     fold_saved_parameters(&mut ir);
     assert!(
@@ -323,35 +287,18 @@ fn a_parameter_folded_across_a_call_is_kept_by_the_call() {
     let mut ir = FunctionIr::single_block(
         isa,
         vec![
-            Stmt::assign(
-                RegRef {
-                    index: sp,
-                    width: 64,
-                },
-                above(-16),
-            ),
+            Stmt::assign(RegRef::new(sp, 64), above(-16)),
             Stmt::store(slot.clone(), Expr::reg(0, 32), 4),
-            Stmt {
-                at: None,
-                kind: StmtKind::Call(Call {
-                    target: Some(0x100),
-                    args: Some(Vec::new()),
-                    floats_named: true,
-                    ..Call::new(vlk_types::types::CallKind::Invoke, Convention::Aapcs32)
-                }),
-            },
-            Stmt::ret(Expr::Load {
-                addr: Box::new(slot),
-                width: 4,
-                signed: false,
+            Stmt::from(Call {
+                floats_named: true,
+                ..Call::to(0x100, Convention::Aapcs32).with_args(Vec::new())
             }),
+            Stmt::ret(Expr::load(slot, 4)),
         ],
     );
-    ir.declaration.params.push(Param {
-        index: 0,
-        name: "value".into(),
-        ty: CType::int(4, false),
-    });
+    ir.declaration
+        .params
+        .push(Param::new(0, "value", CType::int(4, false)));
     fold_saved_parameters(&mut ir);
     // The call may change r0, so the reload reads a variable set from r0 on
     // entry, and the call keeps the registers its convention lets it change.
@@ -393,18 +340,12 @@ fn a_parameter_no_call_changes_is_read_in_its_register() {
         isa,
         vec![
             Stmt::store(slot.clone(), Expr::reg(0, 32), 4),
-            Stmt::ret(Expr::Load {
-                addr: Box::new(slot),
-                width: 4,
-                signed: false,
-            }),
+            Stmt::ret(Expr::load(slot, 4)),
         ],
     );
-    ir.declaration.params.push(Param {
-        index: 0,
-        name: "value".into(),
-        ty: CType::int(4, false),
-    });
+    ir.declaration
+        .params
+        .push(Param::new(0, "value", CType::int(4, false)));
     fold_saved_parameters(&mut ir);
     assert_eq!(ir.code.blocks[0].stmts, [Stmt::ret(Expr::reg(0, 32),)]);
 }
@@ -416,30 +357,17 @@ fn a_copy_of_a_parameter_read_after_a_call_reads_its_entry_variable() {
     let mut ir = FunctionIr::single_block(
         isa,
         vec![
-            Stmt::assign(
-                RegRef {
-                    index: copy,
-                    width: 32,
-                },
-                Expr::reg(0, 32),
-            ),
-            Stmt {
-                at: None,
-                kind: StmtKind::Call(Call {
-                    target: Some(0x100),
-                    args: Some(Vec::new()),
-                    floats_named: true,
-                    ..Call::new(vlk_types::types::CallKind::Invoke, Convention::Aapcs32)
-                }),
-            },
+            Stmt::assign(RegRef::new(copy, 32), Expr::reg(0, 32)),
+            Stmt::from(Call {
+                floats_named: true,
+                ..Call::to(0x100, Convention::Aapcs32).with_args(Vec::new())
+            }),
             Stmt::ret(Expr::reg(copy, 32)),
         ],
     );
-    ir.declaration.params.push(Param {
-        index: 0,
-        name: "value".into(),
-        ty: CType::int(4, false),
-    });
+    ir.declaration
+        .params
+        .push(Param::new(0, "value", CType::int(4, false)));
     // A copy of another type stays a variable of its own.
     ir.types.value_types.insert(copy, CType::int(4, true));
     fold_saved_parameters(&mut ir);
@@ -484,38 +412,21 @@ fn a_second_fold_keeps_the_entry_variable_set_from_the_register() {
         isa,
         vec![
             Stmt::store(slot.clone(), Expr::reg(0, 32), 4),
-            Stmt::assign(
-                RegRef {
-                    index: copy,
-                    width: 32,
-                },
-                Expr::reg(0, 32),
-            ),
-            Stmt {
-                at: None,
-                kind: StmtKind::Call(Call {
-                    target: Some(0x100),
-                    args: Some(Vec::new()),
-                    floats_named: true,
-                    ..Call::new(vlk_types::types::CallKind::Invoke, Convention::Aapcs32)
-                }),
-            },
+            Stmt::assign(RegRef::new(copy, 32), Expr::reg(0, 32)),
+            Stmt::from(Call {
+                floats_named: true,
+                ..Call::to(0x100, Convention::Aapcs32).with_args(Vec::new())
+            }),
             Stmt::ret(Expr::bin(
                 BinOp::Add,
-                Expr::Load {
-                    addr: Box::new(slot),
-                    width: 4,
-                    signed: false,
-                },
+                Expr::load(slot, 4),
                 Expr::reg(copy, 32),
             )),
         ],
     );
-    ir.declaration.params.push(Param {
-        index: 0,
-        name: "value".into(),
-        ty: CType::int(4, false),
-    });
+    ir.declaration
+        .params
+        .push(Param::new(0, "value", CType::int(4, false)));
     ir.types.value_types.insert(copy, CType::int(4, true));
     fold_saved_parameters(&mut ir);
     let candidate = integer_copy_candidate(&ir).unwrap_or(ir);
@@ -547,30 +458,14 @@ fn a_wide_spill_of_a_narrow_parameter_copy_reads_its_32_bits() {
         isa,
         vec![
             Stmt::store(slot(-12), Expr::reg(7, 32), 4),
-            Stmt::assign(
-                RegRef {
-                    index: copy,
-                    width: 64,
-                },
-                Expr::Load {
-                    addr: Box::new(slot(-12)),
-                    width: 4,
-                    signed: false,
-                },
-            ),
+            Stmt::assign(RegRef::new(copy, 64), Expr::load(slot(-12), 4)),
             Stmt::store(slot(-24), Expr::reg(copy, 64), 8),
-            Stmt::ret(Expr::Load {
-                addr: Box::new(slot(-24)),
-                width: 8,
-                signed: false,
-            }),
+            Stmt::ret(Expr::load(slot(-24), 8)),
         ],
     );
-    ir.declaration.params.push(Param {
-        index: 7,
-        name: "value".into(),
-        ty: CType::int(4, false),
-    });
+    ir.declaration
+        .params
+        .push(Param::new(7, "value", CType::int(4, false)));
     fold_saved_parameters(&mut ir);
     assert_eq!(
         ir.code.blocks[0].stmts.last(),
@@ -588,10 +483,7 @@ fn a_narrow_parameter_copy_in_wider_arithmetic_keeps_its_width() {
         isa,
         vec![
             Stmt::assign(
-                RegRef {
-                    index: copy,
-                    width: 64,
-                },
+                RegRef::new(copy, 64),
                 Expr::bin(BinOp::And, Expr::reg(7, 64), Expr::number(0xffff_ffff)),
             ),
             Stmt::ret(Expr::bin(
@@ -602,24 +494,21 @@ fn a_narrow_parameter_copy_in_wider_arithmetic_keeps_its_width() {
         ],
     );
     let mut ir = original.clone();
-    ir.declaration.params.push(Param {
-        index: 7,
-        name: "value".into(),
-        ty: CType::int(4, false),
-    });
+    ir.declaration
+        .params
+        .push(Param::new(7, "value", CType::int(4, false)));
     fold_saved_parameters(&mut ir);
     let returned = |ir: &FunctionIr| {
         eval::run(
             ir,
             &eval::Setup {
-                seed: 0,
                 convention: eval::Convention {
                     arguments: &[7],
                     clobbered: &[],
                 },
                 registers: &[(7, 0)],
-                memory: &[],
                 step_limit: 100,
+                ..Default::default()
             },
         )
     };
@@ -633,11 +522,9 @@ fn passed_on(outputs: Vec<CallOutput>, value: Expr) -> FunctionIr {
     let call = Stmt {
         at: Some(0),
         kind: StmtKind::Call(Call {
-            target: Some(0x2000),
-            args: Some(vec![Expr::reg(PASSED, 64)]),
             floats_named: true,
             outputs,
-            ..Call::new(vlk_types::types::CallKind::Invoke, Convention::SysV)
+            ..Call::to(0x2000, Convention::SysV).with_args(vec![Expr::reg(PASSED, 64)])
         }),
     };
     FunctionIr::single_block(
@@ -663,10 +550,7 @@ fn a_register_a_call_may_change_holds_its_parameter_until_it_is_read_again() {
     };
     let output = CallOutput {
         register: PASSED,
-        dest: RegRef {
-            index: PASSED,
-            width: 64,
-        },
+        dest: RegRef::new(PASSED, 64),
     };
     assert!(!replaced(Vec::new(), Expr::number(0)));
     assert!(replaced(Vec::new(), Expr::reg(PASSED, 64)));
@@ -712,10 +596,8 @@ fn a_parameter_reloaded_in_a_loop_is_read_through_its_entry_variable_there() {
             0x10,
             vec![
                 Stmt::from(StmtKind::Call(Call {
-                    target: Some(0x100),
-                    args: Some(vec![low]),
                     floats_named: true,
-                    ..Call::new(vlk_types::types::CallKind::Invoke, Convention::SysV)
+                    ..Call::to(0x100, Convention::SysV).with_args(vec![low])
                 })),
                 Stmt::assign(RegRef::new(PASSED, 64), Expr::load(above(8), 4)),
                 Stmt::brif(
@@ -728,11 +610,9 @@ fn a_parameter_reloaded_in_a_loop_is_read_through_its_entry_variable_there() {
         ),
         block(0x20, vec![Stmt::ret(Expr::number(0))]),
     ];
-    ir.declaration.params.push(Param {
-        index: PASSED,
-        name: "value".into(),
-        ty: CType::U32,
-    });
+    ir.declaration
+        .params
+        .push(Param::new(PASSED, "value", CType::U32));
     fold_saved_parameters(&mut ir);
     let holder = parameter_variables(&ir)
         .into_iter()

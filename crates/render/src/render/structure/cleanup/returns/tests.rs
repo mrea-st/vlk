@@ -6,10 +6,7 @@ fn nested_label_invalidates_constants_after_the_branch() {
     let variable = vlk_ir::ir::VARIABLE_BASE;
     let mut nodes = vec![
         Node::Stmt(Stmt::assign(
-            vlk_ir::ir::RegRef {
-                index: variable,
-                width: 64,
-            },
+            vlk_ir::ir::RegRef::new(variable, 64),
             Expr::number(7),
         )),
         Node::If {
@@ -37,10 +34,7 @@ fn a_returned_constant_has_the_width_of_the_read() {
     let variable = vlk_ir::ir::VARIABLE_BASE;
     let mut nodes = vec![
         Node::Stmt(Stmt::assign(
-            vlk_ir::ir::RegRef {
-                index: variable,
-                width: 64,
-            },
+            vlk_ir::ir::RegRef::new(variable, 64),
             Expr::number(0x1_0000_0001),
         )),
         Node::Stmt(Stmt::ret(Expr::reg(variable, 32))),
@@ -63,10 +57,7 @@ fn a_constant_every_way_on_sets_is_returned() {
     let variable = vlk_ir::ir::VARIABLE_BASE;
     let set = |value| {
         Node::Stmt(Stmt::assign(
-            vlk_ir::ir::RegRef {
-                index: variable,
-                width: 64,
-            },
+            vlk_ir::ir::RegRef::new(variable, 64),
             Expr::number(value),
         ))
     };

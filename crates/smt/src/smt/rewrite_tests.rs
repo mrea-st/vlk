@@ -3,7 +3,7 @@ use vlk_base::target::Isa;
 use vlk_ir::ir::{Block, FunctionIr, RegRef};
 
 fn assign(index: u16, width: u8, value: Expr) -> Stmt {
-    Stmt::assign(RegRef { index, width }, value)
+    Stmt::assign(RegRef::new(index, width), value)
 }
 
 fn load(addr: Expr, width: u8, signed: bool) -> Expr {
@@ -1001,16 +1001,13 @@ fn range_branches_and_switch_pruning_preserve_results() {
                 Isa::X86_64,
                 vec![
                     assign(3, bits, value),
-                    Stmt {
-                        at: None,
-                        kind: StmtKind::Switch {
-                            width: 64,
-                            index: Expr::reg(3, 64),
-                            cases: vec![(0, 1), (1, 2), (2, 3)],
-                            default: Some(4),
-                            open: false,
-                        },
-                    },
+                    Stmt::from(StmtKind::Switch {
+                        width: 64,
+                        index: Expr::reg(3, 64),
+                        cases: vec![(0, 1), (1, 2), (2, 3)],
+                        default: Some(4),
+                        open: false,
+                    }),
                 ],
             );
             for index in 1..=4 {

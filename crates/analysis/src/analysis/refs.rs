@@ -650,7 +650,7 @@ mod tests {
     use vlk_base::target::{Format, Isa};
     use vlk_ir::ir::Origin;
     use vlk_loader::loader::{Function, NameSource, Section};
-    use vlk_types::types::{CallKind, Convention};
+    use vlk_types::types::Convention;
 
     #[test]
     fn a_pointer_to_a_string_is_as_wide_as_the_target_has_them() {
@@ -742,19 +742,14 @@ mod tests {
     }
 
     fn call(target: u64, args: Vec<Expr>) -> Stmt {
-        Stmt {
-            at: None,
-            kind: StmtKind::Call(Call {
-                target: Some(target),
-                args: Some(args),
-                outputs: vlk_ir::ir::fallback_call_outputs(
-                    Convention::SysV,
-                    vlk_base::target::Isa::X86_64,
-                    None,
-                ),
-                ..Call::new(CallKind::Invoke, Convention::SysV)
-            }),
-        }
+        Stmt::from(Call {
+            outputs: vlk_ir::ir::fallback_call_outputs(
+                Convention::SysV,
+                vlk_base::target::Isa::X86_64,
+                None,
+            ),
+            ..Call::to(target, Convention::SysV).with_args(args)
+        })
     }
 
     fn texts(program: &Program, stmts: Vec<Stmt>) -> Vec<(u64, Option<String>)> {
@@ -769,15 +764,8 @@ mod tests {
     fn a_length_chosen_with_its_pointer_names_that_many_bytes() {
         let data = 0x20000;
         let program = program(data);
-        let assign = |register: u16, value: Expr| {
-            Stmt::assign(
-                vlk_ir::ir::RegRef {
-                    index: register,
-                    width: 8,
-                },
-                value,
-            )
-        };
+        let assign =
+            |register: u16, value: Expr| Stmt::assign(vlk_ir::ir::RegRef::new(register, 8), value);
         let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
         ir.code.blocks = vec![
             vlk_ir::ir::Block {
@@ -865,13 +853,7 @@ mod tests {
     }
 
     fn assign(value: u64) -> Stmt {
-        Stmt::assign(
-            vlk_ir::ir::RegRef {
-                index: 0,
-                width: 64,
-            },
-            Expr::address(value),
-        )
+        Stmt::assign(vlk_ir::ir::RegRef::new(0, 64), Expr::address(value))
     }
 
     /// The read-only text from `RODATA` at each address.

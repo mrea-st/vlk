@@ -464,13 +464,10 @@ fn a_block_joins_the_only_one_before_it_without_losing_a_branch() {
 #[test]
 fn a_branch_keeps_the_count_of_a_list_passed_on_later() {
     let classes = classes();
-    let call = Stmt {
-        at: None,
-        kind: StmtKind::Call(vlk_ir::ir::Call {
-            args: Some(vec![field(0)]),
-            ..vlk_ir::ir::Call::to(0x1000, Convention::SysV)
-        }),
-    };
+    let call = Stmt::from(vlk_ir::ir::Call {
+        args: Some(vec![field(0)]),
+        ..vlk_ir::ir::Call::to(0x1000, Convention::SysV)
+    });
     let ir = function(
         Isa::X86_64,
         false,

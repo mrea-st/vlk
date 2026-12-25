@@ -137,11 +137,7 @@ fn a_guarded_call_goes_to_the_target_it_checks() {
         Some(16),
         NameSource::Symtab,
     );
-    let slot = |address| Expr::Load {
-        addr: Box::new(Expr::number(address)),
-        width: 8,
-        signed: false,
-    };
+    let slot = |address| Expr::load(Expr::number(address), 8);
     // Any other pointer that nothing writes leads to its function.
     assert_eq!(pointer_target(&image, &slot(0x3000)), Some(0x1020));
     image.guards = vec![
@@ -158,12 +154,7 @@ fn a_guarded_call_goes_to_the_target_it_checks() {
         through(Expr::reg(6, 64)),
         through(slot(0x3008)),
         bare(CallKind::Invoke, &program, Some(0x1030)),
-        Stmt {
-            at: None,
-            kind: StmtKind::BrIndirect {
-                target: slot(0x3008),
-            },
-        },
+        Stmt::jump(slot(0x3008)),
     ];
     settle(&program, Rules::default(), Summary::default(), &mut stmts);
     let targets: Vec<&Expr> = stmts
@@ -235,20 +226,9 @@ fn what_is_known_is_written_into_the_statements_where_the_rules_fold() {
         ),
         assign(
             2,
-            Expr::Load {
-                addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(GP, 32), Expr::number(8))),
-                width: 1,
-                signed: false,
-            },
+            Expr::load(Expr::bin(BinOp::Add, Expr::reg(GP, 32), Expr::number(8)), 1),
         ),
-        assign(
-            GP,
-            Expr::Load {
-                addr: Box::new(frame),
-                width: 4,
-                signed: false,
-            },
-        ),
+        assign(GP, Expr::load(frame, 4)),
         Stmt::jump(Expr::reg(T9, 32)),
     ];
     settle(&program, mips(), Summary::default(), &mut stmts);
@@ -411,14 +391,7 @@ fn a_call_with_no_known_callee_takes_the_words_stored_above_the_stack_pointer() 
         None
     );
     // A word read again before the call is the caller's own.
-    let read = assign(
-        0,
-        Expr::Load {
-            addr: Box::new(esp(0)),
-            width: 4,
-            signed: false,
-        },
-    );
+    let read = assign(0, Expr::load(esp(0), 4));
     assert_eq!(
         guessed(vec![moved.clone(), store(esp(0), 1), read, i386_call()]),
         None
@@ -457,15 +430,14 @@ fn register(convention: Convention, position: usize) -> Expr {
 }
 
 fn stack_word(isa: Isa, offset: u64) -> Expr {
-    Expr::Load {
-        addr: Box::new(Expr::bin(
+    Expr::load(
+        Expr::bin(
             BinOp::Add,
             Expr::reg(vlk_arch::arch::stack_pointer(isa), 64),
             Expr::number(offset),
-        )),
-        width: 8,
-        signed: false,
-    }
+        ),
+        8,
+    )
 }
 
 fn long_double(words: Vec<Expr>) -> Expr {
@@ -606,14 +578,7 @@ fn doubles_take_the_vector_registers_and_then_the_stack_beside_the_integers() {
 #[test]
 fn a_stack_call_passes_a_double_whole_and_no_value_read_back_after_it() {
     let double = |offset| Stmt::store(esp(offset), Expr::number(1), 8);
-    let reload = assign(
-        0,
-        Expr::Load {
-            addr: Box::new(esp(12)),
-            width: 8,
-            signed: false,
-        },
-    );
+    let reload = assign(0, Expr::load(esp(12), 8));
     let stmts = |last: Option<Stmt>| {
         let stored = [assign(4, esp(-20)), double(12), double(4), store(esp(0), 1)];
         stored
@@ -982,14 +947,15 @@ fn powerpc_passes_the_doubles_of_a_format_in_float_registers() {
     // The ninth is on the stack, at the first eight bytes above the back chain and the
     // word for the link register, its high word first.
     assert_eq!(placed(&"%f".repeat(8)).map(|args| args.len()), Some(9));
-    let word = |offset| Expr::Load {
-        addr: Box::new(Expr::bin(
-            BinOp::Add,
-            Expr::reg(vlk_arch::arch::stack_pointer(Isa::PowerPc), 64),
-            Expr::number(offset),
-        )),
-        width: 4,
-        signed: false,
+    let word = |offset| {
+        Expr::load(
+            Expr::bin(
+                BinOp::Add,
+                Expr::reg(vlk_arch::arch::stack_pointer(Isa::PowerPc), 64),
+                Expr::number(offset),
+            ),
+            4,
+        )
     };
     assert_eq!(
         placed(&"%f".repeat(9)).and_then(|args| args.last().cloned()),
@@ -1173,11 +1139,7 @@ fn variadic_stack_arguments_follow_the_call_kind() {
         .expect("format arguments");
         assert_eq!(args.len(), 7);
         let stack = Expr::reg(4, 64);
-        let wanted = Expr::Load {
-            addr: Box::new(Expr::bin(BinOp::Add, stack, Expr::number(expected))),
-            width: 8,
-            signed: false,
-        };
+        let wanted = Expr::load(Expr::bin(BinOp::Add, stack, Expr::number(expected)), 8);
         assert_eq!(args.last(), Some(&wanted), "{kind:?}");
     }
 }

@@ -1,6 +1,6 @@
 use super::*;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{FunctionIr, Origin, Stmt, StmtKind};
+use vlk_ir::ir::{FunctionIr, Origin, Stmt};
 use vlk_types::types::{CType, Convention, Definition, Member, Param, Structure};
 
 fn address(offset: u64) -> Expr {
@@ -12,20 +12,16 @@ fn address(offset: u64) -> Expr {
 }
 
 fn load(offset: u64, width: u8) -> Expr {
-    Expr::Load {
-        addr: Box::new(address(offset)),
-        width,
-        signed: false,
-    }
+    Expr::load(address(offset), width)
 }
 
 fn function(stmts: Vec<Stmt>) -> FunctionIr {
     let mut ir = FunctionIr::single_block(Isa::X86_64, stmts);
-    ir.declaration.params = vec![Param {
-        index: 7,
-        name: "p".to_owned(),
-        ty: CType::pointer_to(CType::Named("struct record".to_owned())),
-    }];
+    ir.declaration.params = vec![Param::new(
+        7,
+        "p",
+        CType::pointer_to(CType::Named("struct record".to_owned())),
+    )];
     ir
 }
 
@@ -139,22 +135,19 @@ fn declared_member(stmts: Vec<Stmt>, ty: CType, width: u64, declaration: &str) -
 
 #[test]
 fn a_structure_as_wide_as_its_one_member_is_read_by_the_member() {
-    let element = Expr::Load {
-        addr: Box::new(Expr::bin(
+    let element = Expr::load(
+        Expr::bin(
             BinOp::Add,
             Expr::reg(7, 64),
             Expr::bin(BinOp::Mul, Expr::reg(6, 64), Expr::number(4)),
-        )),
-        width: 4,
-        signed: false,
-    };
+        ),
+        4,
+    );
     for (value, expected) in [(load(0, 4), "p->value"), (element, "p[i].value")] {
         let mut ir = declared_member(vec![ret(value)], CType::U32, 4, "uint32_t value;");
-        ir.declaration.params.push(Param {
-            index: 6,
-            name: "i".to_owned(),
-            ty: CType::int(8, false),
-        });
+        ir.declaration
+            .params
+            .push(Param::new(6, "i", CType::int(8, false)));
         let definition = &mut ir.types.definitions[0];
         definition.size = 4;
         definition.alignment = Some(4);
@@ -297,11 +290,7 @@ fn pointer_members_keep_integer_uses_and_offsets_in_bytes() {
 
 #[test]
 fn pointer_elements_preserve_dereference_grouping() {
-    let mut ir = function(vec![Stmt::ret(Expr::Load {
-        addr: Box::new(load(0, 8)),
-        width: 4,
-        signed: false,
-    })]);
+    let mut ir = function(vec![Stmt::ret(Expr::load(load(0, 8), 4))]);
     ir.declaration.params[0].ty = CType::pointer_to(CType::pointer_to(CType::U32));
     let text = rendered(&ir);
     assert!(text.contains("return *(*p);"), "{text}");
@@ -343,11 +332,7 @@ fn integer_views_of_float_locals_keep_the_bits() {
         op: vlk_ir::ir::Operation::FloatAdd(precision),
         args: vec![Expr::number(one), Expr::number(0)],
     };
-    let slot_load = || Expr::Load {
-        addr: Box::new(slot.clone()),
-        width: 4,
-        signed: false,
-    };
+    let slot_load = || Expr::load(slot.clone(), 4);
     let store = |width, value| Stmt::store(slot.clone(), value, width);
     for (case, overwrite, expected) in [
         ("an integer read", None, "return *(uint32_t *)&local_0;"),
@@ -391,19 +376,8 @@ fn aggregate_stack_parameters_keep_access_widths_and_unknown_offsets() {
     let stack = |offset| Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number(offset));
     let mut ir = declared_member(
         vec![
-            Stmt {
-                at: None,
-                kind: StmtKind::Store {
-                    addr: stack(13),
-                    width: 1,
-                    value: Expr::number(5),
-                },
-            },
-            Stmt::ret(Expr::Load {
-                addr: Box::new(stack(8)),
-                width: 8,
-                signed: false,
-            }),
+            Stmt::store(stack(13), Expr::number(5), 1),
+            Stmt::ret(Expr::load(stack(8), 8)),
         ],
         CType::U32,
         4,
@@ -433,11 +407,7 @@ fn a_float_read_of_aggregate_stack_storage_reinterprets_the_loaded_bits() {
         vec![Stmt::ret(Expr::Apply {
             op: vlk_ir::ir::Operation::FloatAdd(Precision::Single),
             args: vec![
-                Expr::Load {
-                    addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number(8))),
-                    width: 4,
-                    signed: false,
-                },
+                Expr::load(Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number(8)), 4),
                 Expr::number(0),
             ],
         })],
@@ -471,11 +441,7 @@ fn truncated_pointer_addresses_do_not_become_whole_pointer_members() {
         Expr::bin(BinOp::Sub, Expr::reg(7, 32), Expr::number(4)),
     ] {
         let mut ir = declared_member(
-            vec![Stmt::ret(Expr::Load {
-                addr: Box::new(addr),
-                width: 4,
-                signed: false,
-            })],
+            vec![Stmt::ret(Expr::load(addr, 4))],
             CType::U32,
             4,
             "uint32_t value; uint32_t next;",

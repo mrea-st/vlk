@@ -232,11 +232,7 @@ fn constructors_and_simplification_are_equivalent() {
             });
             cases.push(Expr::unfolded(
                 BinOp::And,
-                Expr::Load {
-                    addr: Box::new(x.clone()),
-                    width: bytes,
-                    signed: false,
-                },
+                Expr::load(x.clone(), bytes),
                 c(low_mask),
             ));
         }
@@ -433,13 +429,7 @@ fn assignment_rewrites_preserve_truncation() {
                         let before = FunctionIr::single_block(
                             Isa::X86_64,
                             vec![
-                                Stmt::assign(
-                                    RegRef {
-                                        index: register,
-                                        width: bits,
-                                    },
-                                    assigned.clone(),
-                                ),
+                                Stmt::assign(RegRef::new(register, bits), assigned.clone()),
                                 Stmt::ret(value),
                             ],
                         );
@@ -485,18 +475,9 @@ fn nested_frame_offsets_and_alias_differences_are_equivalent() {
                 let before = FunctionIr::single_block(
                     isa,
                     vec![
+                        Stmt::assign(RegRef::new(0, 64), nested),
                         Stmt::assign(
-                            RegRef {
-                                index: 0,
-                                width: 64,
-                            },
-                            nested,
-                        ),
-                        Stmt::assign(
-                            RegRef {
-                                index: 1,
-                                width: 64,
-                            },
+                            RegRef::new(1, 64),
                             Expr::unfolded(BinOp::Add, Expr::reg(sp, 64), Expr::number(7)),
                         ),
                         Stmt::ret(Expr::unfolded(
@@ -632,15 +613,7 @@ fn every_kind_of_obligation_refutes_a_wrong_rewrite() {
     }
     let (x, y) = (Expr::reg(0, 64), Expr::reg(1, 64));
     let ret = |value| Stmt::ret(value);
-    let assign = |value| {
-        Stmt::assign(
-            RegRef {
-                index: 3,
-                width: 64,
-            },
-            value,
-        )
-    };
+    let assign = |value| Stmt::assign(RegRef::new(3, 64), value);
     let store = |value| Stmt::store(y.clone(), value, 8);
     let function = |stmts| FunctionIr::single_block(Isa::X86_64, stmts);
     let sum = Expr::unfolded(BinOp::Add, x.clone(), y.clone());
@@ -747,11 +720,7 @@ fn functions_read_and_write_memory_in_their_byte_order() {
     }
     let at = |offset| Expr::unfolded(BinOp::Add, Expr::reg(0, 64), Expr::number(offset));
     let word = |register| Expr::reg(register, 32);
-    let load = |offset, width| Expr::Load {
-        addr: Box::new(at(offset)),
-        width,
-        signed: false,
-    };
+    let load = |offset, width| Expr::load(at(offset), width);
     let joined = |high, low| {
         let high = Expr::unfolded(BinOp::Shl, word(high), Expr::number(32));
         Expr::unfolded(BinOp::Or, high, word(low))

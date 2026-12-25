@@ -272,20 +272,8 @@ mod tests {
         let ir = FunctionIr::single_block(
             Isa::X86_64,
             vec![
-                Stmt::assign(
-                    RegRef {
-                        index: 18,
-                        width: 64,
-                    },
-                    Expr::number(1),
-                ),
-                Stmt::assign(
-                    RegRef {
-                        index: 19,
-                        width: 64,
-                    },
-                    Expr::number(2),
-                ),
+                Stmt::assign(RegRef::new(18, 64), Expr::number(1)),
+                Stmt::assign(RegRef::new(19, 64), Expr::number(2)),
                 Stmt::ret(Expr::bin(BinOp::Add, Expr::reg(18, 64), Expr::reg(19, 64))),
             ],
         );
@@ -295,7 +283,7 @@ mod tests {
 
     #[test]
     fn a_zero_half_is_a_lane_as_wide_as_the_other() {
-        let assign = |index, value| Stmt::assign(vlk_ir::ir::RegRef { index, width: 64 }, value);
+        let assign = |index, value| Stmt::assign(vlk_ir::ir::RegRef::new(index, 64), value);
         let ir = FunctionIr::single_block(
             Isa::X86_64,
             vec![

@@ -55,14 +55,14 @@ fn fill_ir(isa: Isa, name: &str, first: u8, second: u8, offset: u64) -> Function
     );
     ir.name = Some(name.to_owned());
     ir.declaration.ret_type = CType::Void;
-    ir.declaration.params = vec![Param {
-        index: 0,
-        name: "data".to_owned(),
-        ty: CType::pointer_to(CType::Int {
+    ir.declaration.params = vec![Param::new(
+        0,
+        "data",
+        CType::pointer_to(CType::Int {
             bytes: 1,
             signed: false,
         }),
-    }];
+    )];
     ir
 }
 
@@ -248,27 +248,17 @@ fn overlapping_fills_print_compile_and_execute_for_both_architectures() {
         let name = format!("move_{index}");
         let mut ir = fill_ir(isa, &name, 8, 8, 8);
         ir.declaration.params[0].name = "__builtin_memmove".to_owned();
-        ir.declaration.params.push(Param {
-            index: 1,
-            name: "source".to_owned(),
-            ty: ir.declaration.params[0].ty.clone(),
-        });
+        ir.declaration
+            .params
+            .push(Param::new(1, "source", ir.declaration.params[0].ty.clone()));
         let mut statements = Vec::new();
         for offset in [0, 8] {
             statements.push(Stmt::assign(
-                vlk_ir::ir::RegRef {
-                    index: vlk_ir::ir::VARIABLE_BASE + offset as u16,
-                    width: 64,
-                },
-                Expr::Load {
-                    addr: Box::new(Expr::bin(
-                        BinOp::Add,
-                        Expr::reg(1, 64),
-                        Expr::number(offset),
-                    )),
-                    width: 8,
-                    signed: false,
-                },
+                vlk_ir::ir::RegRef::new(vlk_ir::ir::VARIABLE_BASE + offset as u16, 64),
+                Expr::load(
+                    Expr::bin(BinOp::Add, Expr::reg(1, 64), Expr::number(offset)),
+                    8,
+                ),
             ));
         }
         for offset in [0, 8] {

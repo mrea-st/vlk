@@ -62,11 +62,9 @@ fn a_local_structure_array_uses_the_exact_stride() {
             true,
         )),
     ]);
-    ir.declaration.params.push(Param {
-        index: 6,
-        name: "index".into(),
-        ty: CType::U64,
-    });
+    ir.declaration
+        .params
+        .push(Param::new(6, "index", CType::U64));
     ir.name = Some("local_array".into());
     ir.declaration.ret_type = CType::U64;
     recover(&mut ir);
@@ -93,10 +91,7 @@ int main(void) {
 fn partial_or_conflicting_copies_do_not_combine_fields() {
     for width in [32, 64] {
         let copy = VARIABLE_BASE;
-        let mut stmts = vec![Stmt::assign(
-            RegRef { index: copy, width },
-            Expr::reg(7, width),
-        )];
+        let mut stmts = vec![Stmt::assign(RegRef::new(copy, width), Expr::reg(7, width))];
         if width == 64 {
             stmts.push(assign(copy, Expr::number(0)));
         }
@@ -142,10 +137,7 @@ fn call_result_and_copy_use_fixed_fields() {
                 floats_named: true,
                 outputs: vec![CallOutput {
                     register: 0,
-                    dest: RegRef {
-                        index: result,
-                        width: 64,
-                    },
+                    dest: RegRef::new(result, 64),
                 }],
                 clobbers: Some([0].into_iter().collect()),
                 ..Call::to(0x1000, Convention::SysV).with_args(vec![])
@@ -191,11 +183,9 @@ fn scalar_array_types_extend_through_whole_copies() {
             false,
         )),
     ]);
-    ir.declaration.params.push(Param {
-        index: 6,
-        name: "index".into(),
-        ty: CType::U64,
-    });
+    ir.declaration
+        .params
+        .push(Param::new(6, "index", CType::U64));
     ir.name = Some("scalar_array".into());
     ir.declaration.ret_type = CType::U64;
     recover(&mut ir);
@@ -279,11 +269,9 @@ fn a_local_array_indexed_through_a_scaled_register_uses_its_elements() {
         Stmt::store(field(0), Expr::number(91), 8),
         Stmt::ret(load(field(8), 4, true)),
     ]);
-    ir.declaration.params.push(Param {
-        index: 6,
-        name: "index".into(),
-        ty: CType::U64,
-    });
+    ir.declaration
+        .params
+        .push(Param::new(6, "index", CType::U64));
     ir.name = Some("scaled_array".into());
     ir.declaration.ret_type = CType::U64;
     recover(&mut ir);
@@ -429,11 +417,7 @@ fn indirect_accesses_do_not_conflict_with_the_outer_pointer_layout() {
     use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt};
     use vlk_types::types::{CType, Param};
 
-    let load = |addr, width| Expr::Load {
-        addr: Box::new(addr),
-        width,
-        signed: false,
-    };
+    let load = |addr, width| Expr::load(addr, width);
     let address = |offset| Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(offset));
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,
@@ -449,11 +433,9 @@ fn indirect_accesses_do_not_conflict_with_the_outer_pointer_layout() {
             )),
         ],
     );
-    ir.declaration.params.push(Param {
-        index: 7,
-        name: "a0".into(),
-        ty: CType::pointer_to(CType::U64),
-    });
+    ir.declaration
+        .params
+        .push(Param::new(7, "a0", CType::pointer_to(CType::U64)));
     ir.name = Some("indirect_fields".into());
     ir.declaration.ret_type = CType::U64;
     super::recover(&mut ir);
@@ -688,10 +670,7 @@ fn an_exclusive_load_reads_a_field_of_its_width() {
                     ordered: true,
                 },
                 vec![at(copy, 8)],
-                vec![RegRef {
-                    index: copy + 1,
-                    width: 64,
-                }],
+                vec![RegRef::new(copy + 1, 64)],
             ),
             Stmt::ret(load(at(7, 0), 8, false)),
         ]);
@@ -798,11 +777,7 @@ fn arrays_inside_a_structure_are_indexed_members() {
         field(indexed(7, 6, 2, 0x98), 2, Expr::number(3)),
         Stmt::ret(load(indexed(7, 6, 2, 0x9a), 2, false)),
     ]);
-    ir.declaration.params.push(Param {
-        index: 6,
-        name: "i".into(),
-        ty: CType::U64,
-    });
+    ir.declaration.params.push(Param::new(6, "i", CType::U64));
     ir.name = Some("tree_member".into());
     ir.declaration.ret_type = CType::U64;
     recover(&mut ir);
@@ -842,13 +817,7 @@ fn a_field_read_through_is_a_pointer_and_one_read_signed_is_signed() {
     let (text, count) = (VARIABLE_BASE, VARIABLE_BASE + 1);
     let mut ir = pointer_function(vec![
         assign(text, load(at(7, 8), 8, false)),
-        Stmt::assign(
-            RegRef {
-                index: count,
-                width: 32,
-            },
-            load(at(7, 0x14), 4, false),
-        ),
+        Stmt::assign(RegRef::new(count, 32), load(at(7, 0x14), 4, false)),
         Stmt::brif(
             vlk_ir::ir::Cond::Lt,
             Expr::reg(count, 32),

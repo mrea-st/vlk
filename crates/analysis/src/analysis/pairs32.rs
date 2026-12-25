@@ -566,7 +566,7 @@ mod tests {
     fn a_loop_from_the_entry_splits_its_wide_parameter_once() {
         let convention = vlk_types::types::Convention::O32;
         let [low, high] = [0, 1].map(|at| convention.arguments()[at]);
-        let assign = |index, value| Stmt::assign(RegRef { index, width: 64 }, value);
+        let assign = |index, value| Stmt::assign(RegRef::new(index, 64), value);
         let tripled = Expr::bin(BinOp::Mul, Expr::reg(low, 64), Expr::number(3));
         let mut ir = FunctionIr::single_block(
             Isa::Mips32,
@@ -625,11 +625,7 @@ mod tests {
         let convention = vlk_types::types::Convention::Ilp32;
         let whole = vlk_ir::ir::PARAMETER_BASE + convention.arguments()[7];
         let sp = vlk_arch::arch::stack_pointer(Isa::RiscV32);
-        let loaded = |width| Expr::Load {
-            addr: Box::new(Expr::reg(sp, 64)),
-            width,
-            signed: false,
-        };
+        let loaded = |width| Expr::load(Expr::reg(sp, 64), width);
         let load = || loaded(4);
         let result = |stmts: Vec<Stmt>| {
             let mut ir = FunctionIr::single_block(Isa::RiscV32, stmts);
@@ -686,10 +682,7 @@ mod tests {
         let sp = vlk_arch::arch::stack_pointer(Isa::RiscV32);
         let moved = |by: Expr| {
             Stmt::assign(
-                vlk_ir::ir::RegRef {
-                    index: sp,
-                    width: 64,
-                },
+                vlk_ir::ir::RegRef::new(sp, 64),
                 Expr::bin(BinOp::Sub, Expr::reg(sp, 64), by),
             )
         };
@@ -718,11 +711,7 @@ mod tests {
                 for shift in [0, 7, 15, 31] {
                     let value = Expr::bin(
                         BinOp::And,
-                        Expr::Load {
-                            addr: Box::new(Expr::reg(vlk_arch::arch::stack_pointer(isa), 64)),
-                            width: 4,
-                            signed: false,
-                        },
+                        Expr::load(Expr::reg(vlk_arch::arch::stack_pointer(isa), 64), 4),
                         Expr::number((1 << bits) - 1),
                     );
                     let value = Expr::unfolded(BinOp::Sar, value, Expr::number(shift));

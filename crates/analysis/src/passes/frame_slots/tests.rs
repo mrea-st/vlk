@@ -97,23 +97,20 @@ fn a_landing_pad_reads_its_call_sites_frame_through_the_frame_pointer() {
     let at = |base: u16, offset: i64| {
         Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::number(offset as u64))
     };
-    let assign = |index, value| Stmt::assign(RegRef { index, width: 64 }, value);
-    let call = Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            target: Some(0x1000),
-            args: Some(Vec::new()),
-            outputs: vlk_ir::ir::fallback_call_outputs(
-                vlk_types::types::Convention::SysV,
-                vlk_base::target::Isa::X86_64,
-                None,
-            ),
-            ..Call::new(
-                vlk_types::types::CallKind::Invoke,
-                vlk_types::types::Convention::SysV,
-            )
-        }),
-    };
+    let assign = |index, value| Stmt::assign(RegRef::new(index, 64), value);
+    let call = Stmt::from(Call {
+        target: Some(0x1000),
+        args: Some(Vec::new()),
+        outputs: vlk_ir::ir::fallback_call_outputs(
+            vlk_types::types::Convention::SysV,
+            vlk_base::target::Isa::X86_64,
+            None,
+        ),
+        ..Call::new(
+            vlk_types::types::CallKind::Invoke,
+            vlk_types::types::Convention::SysV,
+        )
+    });
     // push rbp; mov rbp, rsp; [rbp-8] = edi; call f; ... ret, and a pad
     // at 0x40 for the call that reads [rbp-8].
     let mut ir = FunctionIr::single_block(
@@ -126,25 +123,14 @@ fn a_landing_pad_reads_its_call_sites_frame_through_the_frame_pointer() {
             Stmt::store(at(RBP, -8), Expr::reg(7, 64), 8),
             call,
             assign(RSP, at(RSP, 0x10)),
-            assign(
-                RBP,
-                Expr::Load {
-                    addr: Box::new(Expr::reg(RSP, 64)),
-                    width: 8,
-                    signed: false,
-                },
-            ),
+            assign(RBP, Expr::load(Expr::reg(RSP, 64), 8)),
             assign(RSP, at(RSP, 8)),
             Stmt::ret(Expr::number(0)),
         ],
     );
     ir.code.blocks.push(vlk_ir::ir::Block {
         start: 0x40,
-        stmts: vec![Stmt::ret(Expr::Load {
-            addr: Box::new(at(RBP, -8)),
-            width: 8,
-            signed: false,
-        })],
+        stmts: vec![Stmt::ret(Expr::load(at(RBP, -8), 8))],
     });
     ir.code.landing_pads = vec![(0x40, vec![(0x0, 0x10)])];
 
@@ -164,23 +150,20 @@ fn code_after_a_landing_pad_reads_the_frame_through_the_frame_pointer() {
     let at = |base: u16, offset: i64| {
         Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::number(offset as u64))
     };
-    let assign = |index, value| Stmt::assign(RegRef { index, width: 64 }, value);
-    let call = Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            target: Some(0x1000),
-            args: Some(Vec::new()),
-            outputs: vlk_ir::ir::fallback_call_outputs(
-                vlk_types::types::Convention::SysV,
-                vlk_base::target::Isa::X86_64,
-                None,
-            ),
-            ..Call::new(
-                vlk_types::types::CallKind::Invoke,
-                vlk_types::types::Convention::SysV,
-            )
-        }),
-    };
+    let assign = |index, value| Stmt::assign(RegRef::new(index, 64), value);
+    let call = Stmt::from(Call {
+        target: Some(0x1000),
+        args: Some(Vec::new()),
+        outputs: vlk_ir::ir::fallback_call_outputs(
+            vlk_types::types::Convention::SysV,
+            vlk_base::target::Isa::X86_64,
+            None,
+        ),
+        ..Call::new(
+            vlk_types::types::CallKind::Invoke,
+            vlk_types::types::Convention::SysV,
+        )
+    });
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,
         vec![
@@ -191,14 +174,7 @@ fn code_after_a_landing_pad_reads_the_frame_through_the_frame_pointer() {
             Stmt::store(at(RBP, -8), Expr::reg(7, 64), 8),
             call,
             assign(RSP, at(RSP, 0x10)),
-            assign(
-                RBP,
-                Expr::Load {
-                    addr: Box::new(Expr::reg(RSP, 64)),
-                    width: 8,
-                    signed: false,
-                },
-            ),
+            assign(RBP, Expr::load(Expr::reg(RSP, 64), 8)),
             assign(RSP, at(RSP, 8)),
             Stmt::ret(Expr::number(0)),
         ],
@@ -210,11 +186,7 @@ fn code_after_a_landing_pad_reads_the_frame_through_the_frame_pointer() {
     });
     ir.code.blocks.push(vlk_ir::ir::Block {
         start: 0x50,
-        stmts: vec![Stmt::ret(Expr::Load {
-            addr: Box::new(at(RBP, -8)),
-            width: 8,
-            signed: false,
-        })],
+        stmts: vec![Stmt::ret(Expr::load(at(RBP, -8), 8))],
     });
     ir.code.landing_pads = vec![(0x40, vec![(0x0, 0x10)])];
 
@@ -236,10 +208,7 @@ fn a_landing_pad_starts_in_the_frame_of_the_call_that_unwinds_into_it() {
             Stmt {
                 at: Some(0x0),
                 kind: StmtKind::Assign {
-                    dest: RegRef {
-                        index: sp,
-                        width: 64,
-                    },
+                    dest: RegRef::new(sp, 64),
                     value: Expr::bin(
                         BinOp::Add,
                         Expr::reg(sp, 64),
@@ -279,11 +248,9 @@ fn invoke(isa: Isa, at: u64, pushed_args: u64) -> Stmt {
     Stmt {
         at: Some(at),
         kind: StmtKind::Call(Call {
-            target: Some(0x1000),
-            args: Some(Vec::new()),
             outputs: vlk_ir::ir::fallback_call_outputs(convention, isa, None),
             pushed_args,
-            ..Call::new(vlk_types::types::CallKind::Invoke, convention)
+            ..Call::to(0x1000, convention).with_args(Vec::new())
         }),
     }
 }
@@ -297,10 +264,7 @@ fn a_landing_pad_takes_the_frame_of_every_call_less_the_arguments_pushed_for_it(
     let moves = |by: i64, at: u64| Stmt {
         at: Some(at),
         kind: StmtKind::Assign {
-            dest: RegRef {
-                index: sp,
-                width: 64,
-            },
+            dest: RegRef::new(sp, 64),
             value: Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(by as u64)),
         },
     };
@@ -382,10 +346,7 @@ fn a_conflict_found_in_the_last_sweep_reaches_the_blocks_after_it() {
             0x30,
             vec![
                 Stmt::assign(
-                    RegRef {
-                        index: sp,
-                        width: 64,
-                    },
+                    RegRef::new(sp, 64),
                     Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(-8_i64 as u64)),
                 ),
                 br(0x10),
@@ -417,19 +378,10 @@ fn a_stack_pointer_set_from_a_narrow_copy_moves_by_its_displacement() {
         isa,
         vec![
             Stmt::assign(
-                RegRef {
-                    index: copy,
-                    width: 32,
-                },
+                RegRef::new(copy, 32),
                 Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(-16i64 as u64)),
             ),
-            Stmt::assign(
-                RegRef {
-                    index: sp,
-                    width: 64,
-                },
-                Expr::reg(copy, 32),
-            ),
+            Stmt::assign(RegRef::new(sp, 64), Expr::reg(copy, 32)),
             Stmt::ret(Expr::number(0)),
         ],
     );
@@ -457,13 +409,9 @@ fn a_saved_frame_pointer_goes_with_its_restore_where_a_local_escapes() {
             Expr::number(offset as u64),
         ))
     };
-    let assign = |index, value| Stmt::assign(RegRef { index, width: 64 }, value);
+    let assign = |index, value| Stmt::assign(RegRef::new(index, 64), value);
     let store = |addr, value| Stmt::store(addr, value, 4);
-    let load = |addr| Expr::Load {
-        addr: Box::new(addr),
-        width: 4,
-        signed: false,
-    };
+    let load = |addr| Expr::load(addr, 4);
     let mut ir = FunctionIr::single_block(
         Isa::I386,
         vec![
@@ -500,16 +448,12 @@ fn an_i386_frame_rounded_down_keeps_its_locals() {
     const EAX: u16 = 0;
     const ESP: u16 = 4;
     const EBP: u16 = 5;
-    let assign = |index, value| Stmt::assign(RegRef { index, width: 64 }, value);
+    let assign = |index, value| Stmt::assign(RegRef::new(index, 64), value);
     let at = |base: u16, offset: i64| {
         Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::number(offset as u64))
     };
     let store = |addr, value| Stmt::store(addr, value, 4);
-    let load = |addr| Expr::Load {
-        addr: Box::new(addr),
-        width: 4,
-        signed: false,
-    };
+    let load = |addr| Expr::load(addr, 4);
     let code = vec![
         assign(ESP, at(ESP, -4)),
         store(Expr::reg(ESP, 64), Expr::reg(EBP, 64)),

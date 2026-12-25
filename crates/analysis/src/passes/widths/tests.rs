@@ -13,17 +13,12 @@ fn two_outputs() -> Stmt {
         output.dest.index = VARIABLE_BASE + index as u16;
     }
     outputs.reverse();
-    Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            target: Some(0x1000),
-            args: Some(Vec::new()),
-            floats_named: true,
-            clobbers: Some([0, 1].into_iter().collect()),
-            outputs,
-            ..Call::new(vlk_types::types::CallKind::Invoke, Convention::Aapcs64)
-        }),
-    }
+    Stmt::from(Call {
+        floats_named: true,
+        clobbers: Some([0, 1].into_iter().collect()),
+        outputs,
+        ..Call::to(0x1000, Convention::Aapcs64).with_args(Vec::new())
+    })
 }
 
 #[test]
@@ -58,7 +53,7 @@ fn specializing_a_primary_keeps_secondary_bits_and_provenance() {
     );
 }
 fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::assign(vlk_ir::ir::RegRef { index, width: 64 }, value)
+    Stmt::assign(vlk_ir::ir::RegRef::new(index, 64), value)
 }
 
 fn word(value: Expr) -> Expr {
@@ -135,14 +130,7 @@ fn a_variable_that_may_hold_more_than_a_word_is_left_alone() {
         // A copy of a register that came in, a 64-bit load, a word in
         // one place and a sum in another, and a variable a call writes.
         assign(copy, Expr::reg(0, 64)),
-        assign(
-            loaded,
-            Expr::Load {
-                addr: Box::new(Expr::reg(1, 64)),
-                width: 8,
-                signed: false,
-            },
-        ),
+        assign(loaded, Expr::load(Expr::reg(1, 64), 8)),
         assign(mixed, word(Expr::reg(0, 64))),
         assign(
             mixed,
@@ -258,19 +246,16 @@ fn a_word_a_call_extends_by_its_sign_is_returned_whole() {
         let mut ir = FunctionIr::single_block(
             isa,
             vec![
-                Stmt {
-                    at: None,
-                    kind: StmtKind::Call(Call {
-                        target: Some(0x1000),
-                        args: Some(Vec::new()),
-                        outputs: vlk_ir::ir::fallback_call_outputs(
-                            convention,
-                            isa,
-                            Some([returned].into_iter().collect()),
-                        ),
-                        ..Call::new(vlk_types::types::CallKind::Tail, convention)
-                    }),
-                },
+                Stmt::from(Call {
+                    target: Some(0x1000),
+                    args: Some(Vec::new()),
+                    outputs: vlk_ir::ir::fallback_call_outputs(
+                        convention,
+                        isa,
+                        Some([returned].into_iter().collect()),
+                    ),
+                    ..Call::new(vlk_types::types::CallKind::Tail, convention)
+                }),
                 Stmt::ret(Expr::reg(returned, 64)),
             ],
         );
@@ -290,14 +275,11 @@ fn a_word_an_instruction_leaves_is_read_without_a_mask() {
         let mut ir = FunctionIr::single_block(
             Isa::I386,
             vec![
-                Stmt {
-                    at: None,
-                    kind: StmtKind::Machine {
-                        instruction: MachineInstruction::Xgetbv,
-                        inputs: vec![Expr::number(0)],
-                        outputs: vec![RegRef::new(VARIABLE_BASE, width)],
-                    },
-                },
+                Stmt::from(StmtKind::Machine {
+                    instruction: MachineInstruction::Xgetbv,
+                    inputs: vec![Expr::number(0)],
+                    outputs: vec![RegRef::new(VARIABLE_BASE, width)],
+                }),
                 Stmt::ret(Expr::bin(
                     BinOp::And,
                     Expr::reg(VARIABLE_BASE, 64),

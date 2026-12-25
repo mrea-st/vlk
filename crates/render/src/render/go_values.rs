@@ -330,7 +330,7 @@ mod tests {
     use super::*;
     use vlk_base::target::Isa;
     use vlk_ir::ir::Stmt;
-    use vlk_types::types::{CallKind, Param};
+    use vlk_types::types::Param;
 
     #[test]
     fn go_structures_have_their_layout_in_c() {
@@ -346,23 +346,22 @@ mod tests {
             let Some(member) = layout.members.iter().find(read) else {
                 continue;
             };
-            let value = Expr::Load {
-                addr: Box::new(Expr::bin(
+            let value = Expr::load(
+                Expr::bin(
                     vlk_ir::ir::BinOp::Add,
                     Expr::reg(7, 64),
                     Expr::number(member.offset as u64),
-                )),
-                width: 8,
-                signed: false,
-            };
+                ),
+                8,
+            );
             let mut ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(value)]);
             ir.name = Some("field".into());
             ir.declaration.ret_type = CType::U64;
-            ir.declaration.params.push(Param {
-                index: 7,
-                name: "record".into(),
-                ty: CType::pointer_to(CType::Named(name.clone())),
-            });
+            ir.declaration.params.push(Param::new(
+                7,
+                "record",
+                CType::pointer_to(CType::Named(name.clone())),
+            ));
             ir.types.members.clone_from(&layout.members);
             ir.types.definitions = vlk_loader::loader::go::types::shapes();
             ir.types.definitions.extend(layout.held.iter().cloned());
@@ -440,16 +439,11 @@ mod tests {
             let mut ir = FunctionIr::single_block(
                 Isa::X86_64,
                 vec![
-                    Stmt {
-                        at: None,
-                        kind: StmtKind::Call(Call {
-                            target: Some(10),
-                            args: Some(args),
-                            floats_named: true,
-                            clobbers: Some(Default::default()),
-                            ..Call::new(CallKind::Invoke, Convention::GoAmd64)
-                        }),
-                    },
+                    Stmt::from(Call {
+                        floats_named: true,
+                        clobbers: Some(Default::default()),
+                        ..Call::to(10, Convention::GoAmd64).with_args(args)
+                    }),
                     Stmt::ret(Expr::number(0)),
                 ],
             );
@@ -458,11 +452,7 @@ mod tests {
             ir.declaration.params = [0, 3]
                 .into_iter()
                 .enumerate()
-                .map(|(i, index)| Param {
-                    index,
-                    name: format!("a{i}"),
-                    ty: CType::U64,
-                })
+                .map(|(i, index)| Param::new(index, format!("a{i}"), CType::U64))
                 .collect();
             let symbols = Symbols {
                 functions: [(10, "print_words".into())].into_iter().collect(),

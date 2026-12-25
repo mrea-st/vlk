@@ -13,11 +13,7 @@ fn absolute32_entries_are_unsigned_and_checked() {
     ));
     let block = |table| Block {
         start,
-        stmts: vec![Stmt::jump(Expr::Load {
-            addr: Box::new(Expr::number(table)),
-            width: 4,
-            signed: false,
-        })],
+        stmts: vec![Stmt::jump(Expr::load(Expr::number(table), 4))],
     };
     let recovered = recover(
         &[block(start + 16)],
@@ -41,8 +37,8 @@ fn absolute32_entries_are_unsigned_and_checked() {
     }
     // Only an index times four reads whole entries.
     for (stride, found) in [(1, 0), (2, 0), (4, 1), (8, 0)] {
-        let target = Expr::Load {
-            addr: Box::new(Expr::bin(
+        let target = Expr::load(
+            Expr::bin(
                 BinOp::And,
                 Expr::bin(
                     BinOp::Add,
@@ -50,10 +46,9 @@ fn absolute32_entries_are_unsigned_and_checked() {
                     Expr::number(0xffff_ffff_8000_0010),
                 ),
                 Expr::number(0xffff_ffff),
-            )),
-            width: 4,
-            signed: false,
-        };
+            ),
+            4,
+        );
         let mut words = vec![0; 40];
         for at in [16, 20, 24] {
             words[at..at + 4].copy_from_slice(&((start + 32) as u32).to_le_bytes());
@@ -88,10 +83,7 @@ fn an_index_of_one_value_reads_its_entry_from_data_never_written() {
         start,
         stmts: vec![
             Stmt::assign(
-                vlk_ir::ir::RegRef {
-                    index: 0,
-                    width: 64,
-                },
+                vlk_ir::ir::RegRef::new(0, 64),
                 Expr::load(Expr::number(start + 16), 4),
             ),
             Stmt::jump(Expr::reg(0, 32)),
@@ -121,15 +113,14 @@ fn offsets_table() -> (vlk_program::program::Program, Expr) {
         START,
         bytes,
     ));
-    let entry = Expr::Load {
-        addr: Box::new(low(Expr::bin(
+    let entry = Expr::load(
+        low(Expr::bin(
             BinOp::Add,
             Expr::number(table),
             Expr::bin(BinOp::Shl, Expr::reg(0, 32), Expr::number(2)),
-        ))),
-        width: 4,
-        signed: false,
-    };
+        )),
+        4,
+    );
     (
         program,
         low(Expr::bin(BinOp::Add, Expr::number(table), low(entry))),
@@ -232,15 +223,14 @@ fn a_byte_table_ends_at_its_first_case_and_at_a_case_inside_itself() {
         ));
         program.image_mut().arm_modes.insert(start, ArmMode::Thumb);
         let low = |value| Expr::bin(BinOp::And, value, Expr::number(0xffff_ffff));
-        let entry = Expr::Load {
-            addr: Box::new(low(Expr::bin(
+        let entry = Expr::load(
+            low(Expr::bin(
                 BinOp::Add,
                 Expr::number(table),
                 low(Expr::reg(0, 32)),
-            ))),
-            width: 1,
-            signed: false,
-        };
+            )),
+            1,
+        );
         let block = Block {
             start,
             stmts: vec![Stmt::jump(low(Expr::bin(
@@ -292,11 +282,7 @@ fn an_entry_that_selects_the_other_instruction_set_is_no_case() {
         program.image_mut().arm_modes.insert(start, mode);
         let block = Block {
             start,
-            stmts: vec![Stmt::jump(Expr::Load {
-                addr: Box::new(Expr::number(start + 8)),
-                width: 4,
-                signed: false,
-            })],
+            stmts: vec![Stmt::jump(Expr::load(Expr::number(start + 8), 4))],
         };
         let recovered = recover(&[block], &program, start..start + 32, &FxHashSet::default());
         let found: Vec<_> = recovered
@@ -321,11 +307,7 @@ fn a_table_is_estimated_only_where_its_end_and_not_its_index_limits_it() {
     program.image_mut().arm_modes.insert(start, ArmMode::Thumb);
     let low = |value| Expr::bin(BinOp::And, value, Expr::number(0xffff_ffff));
     let recovered = |index: Expr| {
-        let entry = Expr::Load {
-            addr: Box::new(low(Expr::bin(BinOp::Add, Expr::number(table), index))),
-            width: 1,
-            signed: false,
-        };
+        let entry = Expr::load(low(Expr::bin(BinOp::Add, Expr::number(table), index)), 1);
         let block = Block {
             start,
             stmts: vec![Stmt::jump(low(Expr::bin(
@@ -418,13 +400,10 @@ fn table_data_keeps_normal_exceptional_and_unknown_entries() {
     let mut exceptional = blocks(ret());
     exceptional[0].stmts.insert(
         0,
-        Stmt {
-            at: None,
-            kind: StmtKind::Unsupported {
-                text: "unknown call".into(),
-                writes: Some(Vec::new()),
-            },
-        },
+        Stmt::from(StmtKind::Unsupported {
+            text: "unknown call".into(),
+            writes: Some(Vec::new()),
+        }),
     );
     drop_data(&mut exceptional, &[table], &[(10, vec![(0, 1)])]);
     assert_eq!(exceptional.len(), 3);
@@ -439,10 +418,7 @@ fn registers_doubled_in_place_are_not_resolved_for_the_table() {
     let doubled = || {
         (0..64).map(|_| {
             Stmt::assign(
-                vlk_ir::ir::RegRef {
-                    index: 5,
-                    width: 64,
-                },
+                vlk_ir::ir::RegRef::new(5, 64),
                 low(Expr::bin(BinOp::Add, Expr::reg(5, 32), Expr::reg(5, 32))),
             )
         })
@@ -521,13 +497,7 @@ fn through(index: Expr) -> Stmt {
 }
 
 fn set(register: u16, value: Expr) -> Stmt {
-    Stmt::assign(
-        vlk_ir::ir::RegRef {
-            index: register,
-            width: 64,
-        },
-        value,
-    )
+    Stmt::assign(vlk_ir::ir::RegRef::new(register, 64), value)
 }
 
 fn branch(cond: Cond, lhs: Expr, rhs: Expr, target: usize) -> Stmt {
@@ -784,11 +754,7 @@ fn tables_reached_only_through_others_are_found() {
             // The table each jump goes through follows the last one's.
             vec![
                 set(1, Expr::bin(BinOp::Add, Expr::reg(1, 64), Expr::number(8))),
-                Stmt::jump(Expr::Load {
-                    addr: Box::new(Expr::reg(1, 64)),
-                    width: 8,
-                    signed: false,
-                }),
+                Stmt::jump(Expr::load(Expr::reg(1, 64), 8)),
             ]
         })
         .collect();
@@ -806,11 +772,7 @@ fn tables_reached_only_through_others_are_found() {
 
 #[test]
 fn what_a_check_read_from_memory_is_what_the_jump_reads_there() {
-    let slot = || Expr::Load {
-        addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(5, 64), Expr::number(8))),
-        width: 4,
-        signed: false,
-    };
+    let slot = || Expr::load(Expr::bin(BinOp::Add, Expr::reg(5, 64), Expr::number(8)), 4);
     let bodies = |between: Vec<Stmt>| {
         let mut jump = between;
         jump.extend([set(2, slot()), through(Expr::reg(2, 64))]);
@@ -837,14 +799,7 @@ fn what_a_check_read_from_memory_is_what_the_jump_reads_there() {
 fn an_index_overwritten_on_the_way_to_the_jump_is_read_before() {
     // r2 = [r2]; r2 = r2 & 3; r2 = the entry; jump to r2
     let mut blocks = blocks_of(vec![vec![
-        set(
-            2,
-            Expr::Load {
-                addr: Box::new(Expr::reg(2, 64)),
-                width: 8,
-                signed: false,
-            },
-        ),
+        set(2, Expr::load(Expr::reg(2, 64), 8)),
         set(2, Expr::bin(BinOp::And, Expr::reg(2, 64), Expr::number(3))),
         set(
             2,
@@ -875,11 +830,7 @@ fn a_table_address_kept_in_a_frame_slot_is_read_only_where_every_path_stores_it(
     let store = |offset: u64, value: Expr, width: u8| Stmt::store(slot(offset), value, width);
     let when_zero = |target| branch(Cond::Eq, Expr::reg(0, 32), Expr::number(0), target);
     let jump = || {
-        let table = Expr::Load {
-            addr: Box::new(slot(0x20)),
-            width: 8,
-            signed: false,
-        };
+        let table = Expr::load(slot(0x20), 8);
         let index = Expr::bin(BinOp::And, Expr::reg(1, 64), Expr::number(3));
         vec![
             set(3, table),
@@ -972,11 +923,7 @@ fn a_table_address_kept_in_a_frame_slot_is_read_only_where_every_path_stores_it(
 #[test]
 fn an_index_kept_in_a_frame_slot_is_read_from_it() {
     let sp = vlk_arch::arch::stack_pointer(vlk_base::target::Isa::X86_64);
-    let index = Expr::Load {
-        addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(8))),
-        width: 8,
-        signed: false,
-    };
+    let index = Expr::load(Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(8)), 8);
     let low = |value: Expr| Expr::bin(BinOp::And, value, Expr::number(3));
     let shifted = Expr::bin(BinOp::Shl, low(Expr::reg(0, 64)), Expr::number(2));
     // The register that held the index is written again before the jump.
@@ -1001,11 +948,7 @@ fn an_index_kept_in_a_frame_slot_is_read_from_it() {
 /// keeps the index, one less, from being negative.
 #[test]
 fn an_index_moved_down_from_a_value_not_kept_is_read() {
-    let loaded = Expr::Load {
-        addr: Box::new(Expr::reg(5, 64)),
-        width: 4,
-        signed: false,
-    };
+    let loaded = Expr::load(Expr::reg(5, 64), 4);
     let masked = Expr::bin(BinOp::And, loaded, Expr::number(3));
     let moved = Expr::bin(BinOp::Add, masked, Expr::number(u64::MAX));
     let table = only(
@@ -1032,11 +975,7 @@ fn the_index_is_what_counts_the_entries_not_their_address() {
             bytes,
         ));
         let scaled = Expr::bin(BinOp::Mul, Expr::reg(1, 64), Expr::number(size.into()));
-        let entry = Expr::Load {
-            addr: Box::new(Expr::reg(2, 64)),
-            width: size,
-            signed: false,
-        };
+        let entry = Expr::load(Expr::reg(2, 64), size);
         let table = only(
             &program,
             vec![
@@ -1142,11 +1081,7 @@ fn a_block_nothing_enters_brings_no_values() {
 
 #[test]
 fn an_index_from_other_memory_is_read_once() {
-    let index = Expr::Load {
-        addr: Box::new(Expr::reg(6, 64)),
-        width: 4,
-        signed: false,
-    };
+    let index = Expr::load(Expr::reg(6, 64), 4);
     let blocks = |jump: Vec<Stmt>| {
         vec![
             vec![
@@ -1186,11 +1121,7 @@ fn compute(program: &mut vlk_program::program::Program, address: u64) {
 }
 
 fn byte_at(register: u16) -> Expr {
-    Expr::Load {
-        addr: Box::new(Expr::reg(register, 64)),
-        width: 1,
-        signed: false,
-    }
+    Expr::load(Expr::reg(register, 64), 1)
 }
 
 #[test]

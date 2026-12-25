@@ -58,13 +58,10 @@ impl Machine for Fixed {
 fn an_unsupported_statement_keeps_the_registers_it_names() {
     let mut machine = Fixed::pending();
     machine.written = Some(vec![3]);
-    machine.out.stmts.push(Stmt {
-        at: None,
-        kind: StmtKind::Unsupported {
-            text: "frob".to_owned(),
-            writes: Some(vec![9]),
-        },
-    });
+    machine.out.stmts.push(Stmt::from(StmtKind::Unsupported {
+        text: "frob".to_owned(),
+        writes: Some(vec![9]),
+    }));
     finish_instruction(&mut machine, &(), 0);
     assert!(
         matches!(machine.out.stmts.as_slice(), [Stmt { kind: StmtKind::Unsupported { writes: Some(writes), .. }, .. }]

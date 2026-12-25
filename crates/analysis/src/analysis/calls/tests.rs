@@ -178,11 +178,7 @@ fn a_call_of_the_function_itself_needs_its_definition_to_match_the_declaration()
     );
     let mut ir = FunctionIr::single_block(Isa::AArch64, vec![call(vec![Expr::number(1)])]);
     ir.addr = 0x1000;
-    ir.declaration.params = vec![vlk_types::types::Param {
-        index: 0,
-        name: "a0".to_owned(),
-        ty: CType::U64,
-    }];
+    ir.declaration.params = vec![vlk_types::types::Param::new(0, "a0", CType::U64)];
     assert_eq!(printable_signatures(&program, &ir).len(), 1);
     for (name, change) in [
         (

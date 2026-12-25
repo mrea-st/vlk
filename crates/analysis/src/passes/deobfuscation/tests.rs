@@ -78,11 +78,7 @@ fn uncertain_or_faulting_expressions_remain() {
         assert_ne!(algebraic(bit), Expr::number(0));
     }
     for value in [
-        Expr::Load {
-            addr: Box::new(x.clone()),
-            width: 4,
-            signed: false,
-        },
+        Expr::load(x.clone(), 4),
         Expr::unfolded(BinOp::DivU, x.clone(), Expr::number(0)),
         Expr::unfolded(BinOp::ModS, x, Expr::number(0)),
     ] {
@@ -95,13 +91,7 @@ fn uncertain_or_faulting_expressions_remain() {
 }
 
 fn assign(value: Expr) -> Stmt {
-    Stmt::assign(
-        RegRef {
-            index: VARIABLE_BASE,
-            width: 32,
-        },
-        value,
-    )
+    Stmt::assign(RegRef::new(VARIABLE_BASE, 32), value)
 }
 
 fn dispatcher(value: Expr) -> FunctionIr {
@@ -181,13 +171,7 @@ fn truncated_state_and_changed_select_operands_are_handled_safely() {
     let mut ir = dispatcher(select);
     ir.code.blocks[4].stmts.insert(
         1,
-        Stmt::assign(
-            RegRef {
-                index: VARIABLE_BASE + 1,
-                width: 32,
-            },
-            Expr::number(1),
-        ),
+        Stmt::assign(RegRef::new(VARIABLE_BASE + 1, 32), Expr::number(1)),
     );
     let before = format!("{ir:?}");
     assert_eq!(dispatcher::remove(&mut ir), 0);
@@ -225,16 +209,13 @@ fn switch_dispatchers_and_fallthrough_choices_are_recovered() {
         Expr::number(29),
         Expr::number(37),
     ));
-    ir.code.blocks[1].stmts = vec![Stmt {
-        at: None,
-        kind: StmtKind::Switch {
-            width: 64,
-            index: Expr::reg(VARIABLE_BASE, 32),
-            cases: vec![(11, 40), (29, 50)],
-            default: Some(30),
-            open: false,
-        },
-    }];
+    ir.code.blocks[1].stmts = vec![Stmt::from(StmtKind::Switch {
+        width: 64,
+        index: Expr::reg(VARIABLE_BASE, 32),
+        cases: vec![(11, 40), (29, 50)],
+        default: Some(30),
+        open: false,
+    })];
     // Keep the case's conditional state assignment as a fallthrough edge.
     ir.code.blocks[4].stmts.pop();
     ir.code.blocks.insert(

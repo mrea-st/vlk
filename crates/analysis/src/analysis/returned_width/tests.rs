@@ -10,7 +10,7 @@ fn width(isa: Isa, stmts: Vec<Stmt>) -> (Width, Vec<u16>) {
 }
 
 fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::assign(vlk_ir::ir::RegRef { index, width: 64 }, value)
+    Stmt::assign(vlk_ir::ir::RegRef::new(index, 64), value)
 }
 
 fn ret(value: Expr) -> Stmt {
@@ -35,17 +35,12 @@ fn two_outputs() -> Stmt {
         output.dest.index = VARIABLE_BASE + index as u16;
     }
     outputs.reverse();
-    Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            target: Some(0x1000),
-            args: Some(Vec::new()),
-            floats_named: true,
-            clobbers: Some([0, 1].into_iter().collect()),
-            outputs,
-            ..Call::new(vlk_types::types::CallKind::Invoke, Convention::Aapcs64)
-        }),
-    }
+    Stmt::from(Call {
+        floats_named: true,
+        clobbers: Some([0, 1].into_iter().collect()),
+        outputs,
+        ..Call::to(0x1000, Convention::Aapcs64).with_args(Vec::new())
+    })
 }
 
 #[test]

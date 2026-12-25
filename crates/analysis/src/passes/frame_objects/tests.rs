@@ -123,13 +123,7 @@ fn an_index_from_a_base_beside_an_array_is_in_the_object_of_the_array() {
     let indexed = |base, index| Expr::bin(BinOp::Add, slot(base), index);
     let any = || Expr::reg(1, 64);
     let few = || Expr::bin(BinOp::And, any(), Expr::number(3));
-    let read = |address| {
-        Stmt::ret(Expr::Load {
-            addr: Box::new(address),
-            width: 1,
-            signed: false,
-        })
-    };
+    let read = |address| Stmt::ret(Expr::load(address, 1));
     for (base, last, together) in [
         (-52, call(indexed(-52, any())), true),
         (-44, call(indexed(-44, any())), true),
@@ -208,17 +202,7 @@ fn through_a_kept_address(offset: Expr) -> super::Layout {
             store(-16, 8),
             Stmt::store(slot(-48), slot(-16), 8),
             Stmt::store(slot(-40), slot(-24), 8),
-            Stmt::assign(
-                vlk_ir::ir::RegRef {
-                    index: 8,
-                    width: 64,
-                },
-                Expr::Load {
-                    addr: Box::new(slot(-40)),
-                    width: 8,
-                    signed: false,
-                },
-            ),
+            Stmt::assign(vlk_ir::ir::RegRef::new(8, 64), Expr::load(slot(-40), 8)),
             Stmt::store(Expr::bin(BinOp::Add, pointer, offset), Expr::number(7), 4),
             Stmt::ret(Expr::number(0)),
         ],
@@ -247,13 +231,7 @@ fn the_slots_reached_from_a_kept_address_are_one_object() {
 fn slots_reached_through_a_copied_address_are_one_object() {
     use vlk_types::types::{CType, DebugLocal};
     let pointer = || Expr::reg(8, 64);
-    let load = |addr, width| {
-        Stmt::ret(Expr::Load {
-            addr: Box::new(addr),
-            width,
-            signed: false,
-        })
-    };
+    let load = |addr, width| Stmt::ret(Expr::load(addr, width));
     let past = |by| Expr::bin(BinOp::Add, pointer(), by);
     let escape = || Stmt::store(Expr::reg(1, 64), pointer(), 8);
     for (name, uses, declared, object) in [
@@ -269,10 +247,7 @@ fn slots_reached_through_a_copied_address_are_one_object() {
         ("any word", load(past(Expr::reg(1, 64)), 4), false, (4, 24)),
         ("unknown code", escape(), false, (4, 8)),
     ] {
-        let copied = vlk_ir::ir::RegRef {
-            index: 8,
-            width: 64,
-        };
+        let copied = vlk_ir::ir::RegRef::new(8, 64);
         let mut ir = FunctionIr::single_block(
             Isa::AArch64,
             vec![
@@ -336,20 +311,17 @@ fn an_address_a_pointer_is_compared_with_ends_the_object_the_pointer_is_in() {
                         Expr::bin(BinOp::Add, pointer(), Expr::number(8)),
                         8,
                     ),
-                    Stmt {
-                        at: None,
-                        kind: StmtKind::Brif {
-                            cond: vlk_ir::ir::Cond::Ne,
-                            width: 64,
-                            lhs: pointer(),
-                            rhs: if named {
-                                Expr::reg(end.index, end.width)
-                            } else {
-                                slot(-16)
-                            },
-                            target: 0x10,
+                    Stmt::branch_if(
+                        vlk_ir::ir::Cond::Ne,
+                        64,
+                        pointer(),
+                        if named {
+                            Expr::reg(end.index, end.width)
+                        } else {
+                            slot(-16)
                         },
-                    },
+                        0x10,
+                    ),
                 ],
             ),
             block(0x20, vec![call(slot(-16)), Stmt::ret(Expr::number(0))]),
@@ -398,16 +370,13 @@ fn a_pointer_that_moves_down_from_the_top_of_the_frame_starts_at_the_end_of_an_o
                 vec![
                     Stmt::store(past(step.min(0)), Expr::number(1), 1),
                     Stmt::assign(pointer, past(step)),
-                    Stmt {
-                        at: None,
-                        kind: StmtKind::Brif {
-                            cond: vlk_ir::ir::Cond::Ne,
-                            width: 64,
-                            lhs: Expr::reg(0, 64),
-                            rhs: Expr::number(0),
-                            target: 0x10,
-                        },
-                    },
+                    Stmt::branch_if(
+                        vlk_ir::ir::Cond::Ne,
+                        64,
+                        Expr::reg(0, 64),
+                        Expr::number(0),
+                        0x10,
+                    ),
                 ],
             ),
             block(0x20, vec![Stmt::ret(Expr::reg(pointer.index, 64))]),
@@ -428,15 +397,7 @@ fn a_pointer_that_moves_down_from_the_top_of_the_frame_starts_at_the_end_of_an_o
 fn an_index_from_a_declared_array_stays_in_it() {
     let scaled = Expr::bin(BinOp::Shl, Expr::reg(1, 64), Expr::number(2));
     let sum = Expr::bin(BinOp::Add, Expr::reg(0, 64), scaled);
-    let assign = |value| {
-        Stmt::assign(
-            vlk_ir::ir::RegRef {
-                index: 0,
-                width: 64,
-            },
-            value,
-        )
-    };
+    let assign = |value| Stmt::assign(vlk_ir::ir::RegRef::new(0, 64), value);
     let mut ir = FunctionIr::single_block(
         Isa::AArch64,
         vec![
@@ -559,11 +520,7 @@ fn slots_above_an_address_handed_out_are_in_its_object() {
             slot(-12),
             slot(-16),
         );
-        let chosen = Expr::Load {
-            addr: Box::new(element),
-            width: 4,
-            signed: false,
-        };
+        let chosen = Expr::load(element, 4);
         let mut body = vec![store(-16, 4), store(-12, 4)];
         body.extend(stmts);
         body.push(Stmt::ret(chosen));
@@ -670,16 +627,13 @@ fn the_bytes_a_pointer_is_tested_to_be_in_are_one_object() {
             vec![
                 store(-48, 8),
                 Stmt::store(Expr::reg(1, 64), slot(-32), 8),
-                Stmt {
-                    at: None,
-                    kind: StmtKind::Brif {
-                        cond,
-                        width: 64,
-                        lhs: Expr::bin(BinOp::Sub, Expr::reg(0, 64), slot(-64)),
-                        rhs: Expr::number(last),
-                        target: 0x10,
-                    },
-                },
+                Stmt::branch_if(
+                    cond,
+                    64,
+                    Expr::bin(BinOp::Sub, Expr::reg(0, 64), slot(-64)),
+                    Expr::number(last),
+                    0x10,
+                ),
             ],
         );
         ir.code.blocks.push(vlk_ir::ir::Block {

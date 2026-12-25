@@ -70,16 +70,13 @@ fn an_invalid_switch_target_does_not_discard_other_cases() {
     state.cursor = Cursor::new(Rc::new(Code::new(vec![
         Block {
             start: 0,
-            stmts: vec![Stmt {
-                at: None,
-                kind: StmtKind::Switch {
-                    width: 64,
-                    index: Expr::reg(register, 64),
-                    cases: vec![(0, u64::MAX), (1, 1)],
-                    default: Some(2),
-                    open: false,
-                },
-            }],
+            stmts: vec![Stmt::from(StmtKind::Switch {
+                width: 64,
+                index: Expr::reg(register, 64),
+                cases: vec![(0, u64::MAX), (1, 1)],
+                default: Some(2),
+                open: false,
+            })],
         },
         Block {
             start: 1,
@@ -201,10 +198,7 @@ fn a_masked_load_gives_zero_for_the_lanes_its_mask_leaves_out() {
                     bits: shape.1,
                 },
                 vec![slot, Expr::number(0b10)],
-                vec![vlk_ir::ir::RegRef {
-                    index: vlk_arch::arch::RETURN,
-                    width: 64,
-                }],
+                vec![vlk_ir::ir::RegRef::new(vlk_arch::arch::RETURN, 64)],
             ),
             Stmt::ret(Expr::reg(vlk_arch::arch::RETURN, 64)),
         ],
@@ -311,16 +305,13 @@ fn a_search_stopped_inside_an_instruction_reports_the_time_and_not_a_result() {
     let register = state.convention.arguments()[0];
     state.cursor = Cursor::new(Rc::new(Code::new(vec![Block {
         start: 0,
-        stmts: vec![Stmt {
-            at: None,
-            kind: StmtKind::Switch {
-                width: 64,
-                index: Expr::reg(register, 64),
-                cases: vec![(0, 0)],
-                default: Some(0),
-                open: false,
-            },
-        }],
+        stmts: vec![Stmt::from(StmtKind::Switch {
+            width: 64,
+            index: Expr::reg(register, 64),
+            cases: vec![(0, 0)],
+            default: Some(0),
+            open: false,
+        })],
     }])));
     // It answers when it starts and for the state, and not for the cases of the switch.
     let solver = Solver::command("sh -c 'echo sat; echo sat; while read -r line; do :; done'");

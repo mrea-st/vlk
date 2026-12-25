@@ -9,11 +9,7 @@ const RSI: u16 = 6;
 
 fn function(blocks: Vec<Vec<Stmt>>) -> FunctionIr {
     let mut ir = testing::function(Isa::X86_64, blocks);
-    ir.declaration.params = vec![Param {
-        index: RSI,
-        name: "n".to_owned(),
-        ty: CType::U64,
-    }];
+    ir.declaration.params = vec![Param::new(RSI, "n", CType::U64)];
     ir
 }
 
@@ -57,11 +53,7 @@ fn a_named_local_splits_again_when_its_phi_is_gone() {
             variable,
             Expr::bin(BinOp::Add, Expr::reg(RSI, 64), Expr::number(8)),
         ),
-        Stmt::ret(Expr::Load {
-            addr: Box::new(Expr::reg(variable, 64)),
-            width: 1,
-            signed: false,
-        }),
+        Stmt::ret(Expr::load(Expr::reg(variable, 64), 1)),
     ]]);
     ir.code.variable_registers.insert(variable, 0);
     split_variables(&mut ir, &[variable]);
@@ -140,11 +132,7 @@ fn copy_through_xmm0(both_halves: bool) -> FunctionIr {
     const XMM0: u16 = 18;
     let at =
         |base: u16, offset: u64| Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::number(offset));
-    let load = |addr: Expr| Expr::Load {
-        addr: Box::new(addr),
-        width: 8,
-        signed: false,
-    };
+    let load = |addr: Expr| Expr::load(addr, 8);
     let store = |value: Expr, addr: Expr| Stmt::store(addr, value, 8);
     let mut stmts = vec![assign(XMM0, load(Expr::reg(7, 64)))];
     if both_halves {

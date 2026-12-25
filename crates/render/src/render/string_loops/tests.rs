@@ -3,29 +3,25 @@ use vlk_ir::ir::{BinOp, Block, Call, Cond, Expr, FunctionIr, RegRef, Stmt, StmtK
 use vlk_types::types::{CType, Param};
 
 fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::assign(RegRef { index, width: 64 }, value)
+    Stmt::assign(RegRef::new(index, 64), value)
 }
 
 fn example_ir(name: &str, offset: u64, width: u8, fill: Option<u64>, n: u64) -> FunctionIr {
     let mut ir = FunctionIr::single_block(Isa::X86_64, vec![]);
     ir.name = Some(name.to_owned());
-    ir.declaration.params = vec![Param {
-        index: 2,
-        name: "base".to_owned(),
-        ty: CType::pointer_to(CType::Int {
+    ir.declaration.params = vec![Param::new(
+        2,
+        "base",
+        CType::pointer_to(CType::Int {
             bytes: 1,
             signed: false,
         }),
-    }];
+    )];
     let mut step = vec![Stmt::store(
         Expr::reg(7, 64),
         match fill {
             Some(value) => Expr::number(value),
-            None => Expr::Load {
-                addr: Box::new(Expr::reg(6, 64)),
-                width,
-                signed: false,
-            },
+            None => Expr::load(Expr::reg(6, 64), width),
         },
         width,
     )];
@@ -119,11 +115,10 @@ fn copies_and_fills_compile_and_preserve_memory_and_final_registers() {
         source.push_str(&code);
     }
     let mut dynamic = example_ir("dynamic", 32, 1, Some(0xab), 8);
-    dynamic.declaration.params.push(Param {
-        index: 3,
-        name: "n".to_owned(),
-        ty: CType::U64,
-    });
+    dynamic
+        .declaration
+        .params
+        .push(Param::new(3, "n", CType::U64));
     dynamic.code.blocks[0].stmts[2] = assign(1, Expr::reg(3, 64));
     let rendered = crate::render::render_with_dependencies(&dynamic, &[], &Default::default(), &[]);
     assert_eq!(
@@ -141,11 +136,7 @@ fn copies_and_fills_compile_and_preserve_memory_and_final_registers() {
         ("floating_fill", CType::Named("double".to_owned())),
     ] {
         let mut ir = example_ir(name, 32, 1, Some(0), 8);
-        ir.declaration.params.push(Param {
-            index: 0,
-            name: "value".to_owned(),
-            ty,
-        });
+        ir.declaration.params.push(Param::new(0, "value", ty));
         let StmtKind::Store { value, .. } = &mut ir.code.blocks[2].stmts[0].kind else {
             unreachable!()
         };
@@ -335,25 +326,19 @@ fn object_provenance_preserves_printed_copy_behavior() {
                     .insert(vlk_ir::ir::VARIABLE_BASE, pointer.clone());
                 ir.types.pointer_values.push(vlk_ir::ir::VARIABLE_BASE);
                 ir.types.value_types.insert(7, pointer);
-                prefix.push(Stmt {
-                    at: None,
-                    kind: StmtKind::Call(Call {
-                        target: Some(0x1000),
-                        args: Some(vec![Expr::number(8)]),
-                        outputs: vec![vlk_ir::ir::CallOutput {
-                            register: 0,
-                            dest: RegRef {
-                                index: vlk_ir::ir::VARIABLE_BASE,
-                                width: 64,
-                            },
-                        }],
-                        clobbers: Some(vlk_types::types::Registers::from_low(1)),
-                        ..Call::new(
-                            vlk_types::types::CallKind::Invoke,
-                            ir.declaration.convention,
-                        )
-                    }),
-                });
+                prefix.push(Stmt::from(Call {
+                    target: Some(0x1000),
+                    args: Some(vec![Expr::number(8)]),
+                    outputs: vec![vlk_ir::ir::CallOutput {
+                        register: 0,
+                        dest: RegRef::new(vlk_ir::ir::VARIABLE_BASE, 64),
+                    }],
+                    clobbers: Some(vlk_types::types::Registers::from_low(1)),
+                    ..Call::new(
+                        vlk_types::types::CallKind::Invoke,
+                        ir.declaration.convention,
+                    )
+                }));
                 prefix.push(assign(7, Expr::reg(vlk_ir::ir::VARIABLE_BASE, 64)));
             } else {
                 prefix.push(assign(
@@ -370,21 +355,20 @@ fn object_provenance_preserves_printed_copy_behavior() {
             prefix.push(assign(6, Expr::number(0x2000)));
             prefix.push(assign(7, Expr::number(0x2100)));
         } else {
-            ir.declaration.params.push(Param {
-                index: 3,
-                name: "destination".to_owned(),
-                ty: ir.declaration.params[0].ty.clone(),
-            });
+            ir.declaration.params.push(Param::new(
+                3,
+                "destination",
+                ir.declaration.params[0].ty.clone(),
+            ));
             prefix.push(assign(6, Expr::reg(2, 64)));
             prefix.push(assign(7, Expr::reg(3, 64)));
         }
         prefix.extend(ir.code.blocks[0].stmts[2..].iter().cloned());
         ir.code.blocks[0].stmts = prefix;
-        ir.code.blocks[3].stmts = vec![Stmt::ret(Expr::Load {
-            addr: Box::new(Expr::bin(BinOp::Sub, Expr::reg(7, 64), Expr::number(1))),
-            width: 1,
-            signed: false,
-        })];
+        ir.code.blocks[3].stmts = vec![Stmt::ret(Expr::load(
+            Expr::bin(BinOp::Sub, Expr::reg(7, 64), Expr::number(1)),
+            1,
+        ))];
         let mut symbols = super::super::Symbols::default();
         symbols.functions.insert(0x1000, "malloc".to_owned());
         symbols.function_returns.insert(
@@ -459,42 +443,29 @@ fn allocation_ranges_and_pointer_age_limit_copy_folding() {
     ] {
         let mut ir = example_ir("copy", 32, 1, None, 8);
         let output = vlk_ir::ir::VARIABLE_BASE;
-        let load = assign(
-            6,
-            Expr::Load {
-                addr: Box::new(Expr::reg(2, 64)),
-                width: 8,
-                signed: false,
-            },
-        );
-        let call = Stmt {
-            at: None,
-            kind: StmtKind::Call(Call {
-                target: Some(0x1000),
-                args: Some(vec![
-                    Expr::number(size),
-                    Expr::number(if name == "calloc" && size == u64::MAX {
-                        2
-                    } else {
-                        1
-                    }),
-                    Expr::number(1),
-                    Expr::number(size),
-                ]),
-                outputs: vec![vlk_ir::ir::CallOutput {
-                    register: 0,
-                    dest: RegRef {
-                        index: output,
-                        width: 64,
-                    },
-                }],
-                clobbers: Some(vlk_types::types::Registers::from_low(1)),
-                ..Call::new(
-                    vlk_types::types::CallKind::Invoke,
-                    ir.declaration.convention,
-                )
-            }),
-        };
+        let load = assign(6, Expr::load(Expr::reg(2, 64), 8));
+        let call = Stmt::from(Call {
+            target: Some(0x1000),
+            args: Some(vec![
+                Expr::number(size),
+                Expr::number(if name == "calloc" && size == u64::MAX {
+                    2
+                } else {
+                    1
+                }),
+                Expr::number(1),
+                Expr::number(size),
+            ]),
+            outputs: vec![vlk_ir::ir::CallOutput {
+                register: 0,
+                dest: RegRef::new(output, 64),
+            }],
+            clobbers: Some(vlk_types::types::Registers::from_low(1)),
+            ..Call::new(
+                vlk_types::types::CallKind::Invoke,
+                ir.declaration.convention,
+            )
+        });
         let mut prefix = if load_after {
             vec![call, load]
         } else {
@@ -504,18 +475,15 @@ fn allocation_ranges_and_pointer_age_limit_copy_folding() {
         if interrupted {
             prefix.insert(
                 1,
-                Stmt {
-                    at: None,
-                    kind: StmtKind::Call(Call {
-                        target: Some(0x2000),
-                        args: Some(vec![]),
-                        clobbers: Some(vlk_types::types::Registers::default()),
-                        ..Call::new(
-                            vlk_types::types::CallKind::Invoke,
-                            ir.declaration.convention,
-                        )
-                    }),
-                },
+                Stmt::from(Call {
+                    target: Some(0x2000),
+                    args: Some(vec![]),
+                    clobbers: Some(vlk_types::types::Registers::default()),
+                    ..Call::new(
+                        vlk_types::types::CallKind::Invoke,
+                        ir.declaration.convention,
+                    )
+                }),
             );
         }
         prefix.push(assign(

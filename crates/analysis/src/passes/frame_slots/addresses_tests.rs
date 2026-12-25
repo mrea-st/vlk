@@ -13,11 +13,7 @@ fn frame(offset: i64) -> Expr {
 }
 
 fn load(addr: Expr) -> Expr {
-    Expr::Load {
-        addr: Box::new(addr),
-        width: 8,
-        signed: false,
-    }
+    Expr::load(addr, 8)
 }
 
 fn store(addr: Expr, value: Expr) -> Stmt {
@@ -175,10 +171,7 @@ fn overlapping_widths_and_reassigned_addresses_do_not_make_objects() {
                 ordered: true,
             },
             vec![at(V1, 4)],
-            vec![RegRef {
-                index: V2,
-                width: 64,
-            }],
+            vec![RegRef::new(V2, 64)],
         );
         for (last, ranges) in [
             (None, vec![(-32, -8)]),

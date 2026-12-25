@@ -31,11 +31,7 @@ fn member_of(structure: &str, offset: i64, name: &str, target: &str) -> Member {
 
 /// `strm`, a pointer to a `stream`, in x86-64's first argument register.
 fn stream() -> Param {
-    Param {
-        index: 7,
-        name: "strm".to_owned(),
-        ty: named("stream"),
-    }
+    Param::new(7, "strm", named("stream"))
 }
 
 fn function(isa: Isa, mut stmts: Vec<Stmt>) -> FunctionIr {
@@ -73,11 +69,7 @@ fn pointers_held_in_declared_members_take_the_members_type() {
             Stmt::ret(Expr::number(0)),
         ],
     );
-    ir.declaration.params = vec![Param {
-        index: 7,
-        name: "strm".to_owned(),
-        ty: named("stream"),
-    }];
+    ir.declaration.params = vec![Param::new(7, "strm", named("stream"))];
     ir.types.members = [(0x38, "state", "state"), (0x40, "other", "hidden")]
         .map(|(offset, name, target)| Member {
             structure: "stream".to_owned(),
@@ -113,11 +105,7 @@ fn pointers_reached_by_two_types_or_union_members_take_no_type() {
             Stmt::ret(Expr::number(0)),
         ],
     );
-    ir.declaration.params = vec![Param {
-        index: 7,
-        name: "strm".to_owned(),
-        ty: named("stream"),
-    }];
+    ir.declaration.params = vec![Param::new(7, "strm", named("stream"))];
     ir.types.members = vec![
         member_of("stream", 0x38, "state", "state"),
         member_of("stream", 0x40, "other", "other"),
@@ -273,15 +261,8 @@ fn members_of_members_give_their_types_on_32_bit_targets() {
             Expr::number(0xffff_ffff),
         )
     };
-    let narrow = |variable: u16, value: Expr| {
-        Stmt::assign(
-            vlk_ir::ir::RegRef {
-                index: variable,
-                width: 32,
-            },
-            value,
-        )
-    };
+    let narrow =
+        |variable: u16, value: Expr| Stmt::assign(vlk_ir::ir::RegRef::new(variable, 32), value);
     let mut ir = function(
         Isa::Arm32,
         vec![

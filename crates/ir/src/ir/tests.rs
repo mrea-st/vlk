@@ -2,22 +2,17 @@ use super::{BinOp, Expr};
 
 #[test]
 fn fallback_outputs_use_precise_clobbers_and_primary_provenance() {
-    use super::{Call, Convention, Registers, Stmt, StmtKind, fallback_call_outputs};
-    let mut call = Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            target: Some(0x1000),
-            args: Some(Vec::new()),
-            floats_named: true,
-            outputs: fallback_call_outputs(
-                Convention::SysV,
-                vlk_base::target::Isa::X86_64,
-                Some([2].into_iter().collect()),
-            ),
-            clobbers: Some([2].into_iter().collect()),
-            ..Call::new(vlk_types::types::CallKind::Invoke, Convention::SysV)
-        }),
-    };
+    use super::{Call, Convention, Registers, Stmt, fallback_call_outputs};
+    let mut call = Stmt::from(Call {
+        floats_named: true,
+        outputs: fallback_call_outputs(
+            Convention::SysV,
+            vlk_base::target::Isa::X86_64,
+            Some([2].into_iter().collect()),
+        ),
+        clobbers: Some([2].into_iter().collect()),
+        ..Call::to(0x1000, Convention::SysV).with_args(Vec::new())
+    });
     assert_eq!(
         call.call_outputs()
             .iter()
@@ -108,10 +103,7 @@ fn constant_folding_wraps_like_the_hardware() {
 
 #[test]
 fn a_value_combined_with_itself_is_the_value() {
-    let reg = Expr::Reg {
-        index: 1,
-        width: 64,
-    };
+    let reg = Expr::reg(1, 64);
     assert_eq!(Expr::bin(BinOp::And, reg.clone(), reg.clone()), reg);
     assert_eq!(Expr::bin(BinOp::Or, reg.clone(), reg.clone()), reg);
 }
@@ -132,11 +124,7 @@ fn a_product_with_zero_is_zero_unless_the_other_factor_may_fault() {
         Expr::bin(BinOp::Mul, divided, Expr::number(0)),
         Expr::Bin { .. }
     ));
-    let loaded = Expr::Load {
-        addr: Box::new(reg),
-        width: 4,
-        signed: false,
-    };
+    let loaded = Expr::load(reg, 4);
     assert!(matches!(
         Expr::bin(BinOp::Mul, Expr::number(0), loaded),
         Expr::Bin { .. }

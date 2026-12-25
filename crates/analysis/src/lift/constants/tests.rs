@@ -40,11 +40,7 @@ fn store(addr: Expr, value: Expr) -> Stmt {
 }
 
 fn load(addr: Expr) -> Expr {
-    Expr::Load {
-        addr: Box::new(addr),
-        width: 4,
-        signed: false,
-    }
+    Expr::load(addr, 4)
 }
 
 fn follow(stmts: &[Stmt]) -> Facts {
@@ -232,14 +228,7 @@ fn straight_line_code_keeps_the_values_it_can_prove() {
             vec![
                 store(slot(20), Expr::reg(S1, 32)),
                 assign(S1, Expr::number(0x40)),
-                assign(
-                    S1,
-                    Expr::Load {
-                        addr: Box::new(slot(20)),
-                        width: 1,
-                        signed: false,
-                    },
-                ),
+                assign(S1, Expr::load(slot(20), 1)),
             ],
             &[(S1, None)],
         ),

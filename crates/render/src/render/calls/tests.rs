@@ -45,33 +45,22 @@ fn void_call_outputs_keep_identity_values_and_define_other_destinations() {
 }
 
 fn call(target: u64, args: Vec<Expr>) -> Stmt {
-    Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            target: Some(target),
-            args: Some(args),
-            floats_named: true,
-            outputs: vlk_ir::ir::fallback_call_outputs(
-                Convention::SysV,
-                vlk_base::target::Isa::X86_64,
-                None,
-            ),
-            ..Call::new(vlk_types::types::CallKind::Invoke, Convention::SysV)
-        }),
-    }
+    Stmt::from(Call {
+        floats_named: true,
+        outputs: vlk_ir::ir::fallback_call_outputs(
+            Convention::SysV,
+            vlk_base::target::Isa::X86_64,
+            None,
+        ),
+        ..Call::to(target, Convention::SysV).with_args(args)
+    })
 }
 
 /// `v1 = f(a0);` then `reader` reading `v1` once, in a function returning `ret`.
 fn read_once_by(reader: Stmt, ret: CType) -> String {
     let mut stmts = vec![
         call(0x1000, vec![Expr::reg(7, 64)]),
-        Stmt::assign(
-            RegRef {
-                index: VARIABLE_BASE,
-                width: 64,
-            },
-            Expr::reg(0, 64),
-        ),
+        Stmt::assign(RegRef::new(VARIABLE_BASE, 64), Expr::reg(0, 64)),
         reader,
     ];
     if !matches!(&stmts[2].kind, StmtKind::Ret { .. }) {
@@ -80,16 +69,8 @@ fn read_once_by(reader: Stmt, ret: CType) -> String {
     let mut ir = FunctionIr::single_block(Isa::X86_64, stmts);
     ir.declaration.ret_type = ret;
     ir.declaration.params = vec![
-        Param {
-            index: 7,
-            name: "a0".to_owned(),
-            ty: CType::I64,
-        },
-        Param {
-            index: 6,
-            name: "a1".to_owned(),
-            ty: CType::pointer_to(CType::I64),
-        },
+        Param::new(7, "a0", CType::I64),
+        Param::new(6, "a1", CType::pointer_to(CType::I64)),
     ];
     vlk_analysis::ssa::split_variables(&mut ir, Convention::SysV.results());
     vlk_analysis::passes::call_results::take_results_directly(&mut ir);
@@ -99,11 +80,7 @@ fn read_once_by(reader: Stmt, ret: CType) -> String {
 #[test]
 fn a_result_read_once_reads_as_the_call_where_that_keeps_its_value() {
     let variable = || Expr::reg(VARIABLE_BASE, 64);
-    let load = Expr::Load {
-        addr: Box::new(Expr::reg(6, 64)),
-        width: 8,
-        signed: false,
-    };
+    let load = Expr::load(Expr::reg(6, 64), 8);
     for (name, reader, ret, expected, absent) in [
         (
             "an argument",
@@ -160,7 +137,7 @@ fn a_result_read_once_reads_as_the_call_where_that_keeps_its_value() {
 fn output(register: u16, dest: u16, width: u8) -> vlk_ir::ir::CallOutput {
     vlk_ir::ir::CallOutput {
         register,
-        dest: RegRef { index: dest, width },
+        dest: RegRef::new(dest, width),
     }
 }
 
@@ -196,13 +173,8 @@ fn reordered_outputs_keep_the_primary_and_narrow_secondary_destinations() {
     assert_eq!(body.matches("sub_1000()").count(), 1, "{text}");
     let setup = vlk_eval::eval::Setup {
         seed: 1,
-        convention: vlk_eval::eval::Convention {
-            arguments: &[],
-            clobbered: &[],
-        },
-        registers: &[],
-        memory: &[],
         step_limit: 100,
+        ..Default::default()
     };
     let state = vlk_eval::eval::registers_after(&ir, &setup).expect("call must return");
     let mut wide = ir;
@@ -238,23 +210,15 @@ fn preserved_output_swaps_snapshot_every_source_before_destination_writes() {
     );
     ir.declaration.params = [(7, "left"), (6, "right")]
         .into_iter()
-        .map(|(index, name)| Param {
-            index,
-            name: name.to_owned(),
-            ty: CType::U64,
-        })
+        .map(|(index, name)| Param::new(index, name.to_owned(), CType::U64))
         .collect();
     let outcome = vlk_eval::eval::run(
         &ir,
         &vlk_eval::eval::Setup {
             seed: 1,
-            convention: vlk_eval::eval::Convention {
-                arguments: &[],
-                clobbered: &[],
-            },
             registers: &[(7, 0x31), (6, 0x17)],
-            memory: &[],
             step_limit: 100,
+            ..Default::default()
         },
     );
     assert_eq!(
@@ -388,11 +352,7 @@ fn an_argument_nothing_declares_keeps_the_sign_the_machine_code_extends() {
             Isa::X86_64,
             vec![call(0x1000, vec![arg]), Stmt::ret(Expr::number(0))],
         );
-        ir.declaration.params = vec![Param {
-            index: 7,
-            name: "a0".to_owned(),
-            ty: CType::I32,
-        }];
+        ir.declaration.params = vec![Param::new(7, "a0", CType::I32)];
         crate::render::render(&ir, &[], &crate::render::Symbols::default(), &[])
     };
     let low = || Expr::reg(7, 32);
@@ -471,11 +431,7 @@ fn a_parameter_named_after_a_register_the_call_writes_keeps_its_own_value() {
         );
         let mut ir =
             FunctionIr::single_block(Isa::X86_64, vec![call, Stmt::ret(Expr::reg(returned, 64))]);
-        ir.declaration.params = vec![Param {
-            index: 7,
-            name: parameter.to_owned(),
-            ty: CType::U64,
-        }];
+        ir.declaration.params = vec![Param::new(7, parameter.to_owned(), CType::U64)];
         let text = crate::render::render(&ir, &[], &Default::default(), &[]);
         for expected in expected {
             assert!(text.contains(expected), "{name}: {expected}: {text}");
@@ -505,13 +461,8 @@ fn narrow_call_outputs_keep_truncation_when_returned_as_u64() {
     for seed in 0..4 {
         let setup = vlk_eval::eval::Setup {
             seed,
-            convention: vlk_eval::eval::Convention {
-                arguments: &[],
-                clobbered: &[],
-            },
-            registers: &[],
-            memory: &[],
             step_limit: 100,
+            ..Default::default()
         };
         let vlk_eval::eval::Outcome::Return {
             value: narrow_value,
@@ -541,47 +492,21 @@ fn full_width_self_copies_disappear_but_narrow_copies_keep_their_effect() {
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,
         vec![
-            Stmt::assign(
-                RegRef {
-                    index: VARIABLE_BASE,
-                    width: 64,
-                },
-                Expr::reg(7, 64),
-            ),
-            Stmt::assign(
-                RegRef {
-                    index: VARIABLE_BASE,
-                    width: 64,
-                },
-                Expr::reg(VARIABLE_BASE, 64),
-            ),
-            Stmt::assign(
-                RegRef {
-                    index: VARIABLE_BASE,
-                    width: 32,
-                },
-                Expr::reg(VARIABLE_BASE, 32),
-            ),
+            Stmt::assign(RegRef::new(VARIABLE_BASE, 64), Expr::reg(7, 64)),
+            Stmt::assign(RegRef::new(VARIABLE_BASE, 64), Expr::reg(VARIABLE_BASE, 64)),
+            Stmt::assign(RegRef::new(VARIABLE_BASE, 32), Expr::reg(VARIABLE_BASE, 32)),
             Stmt::ret(Expr::reg(VARIABLE_BASE, 64)),
         ],
     );
-    ir.declaration.params = vec![Param {
-        index: 7,
-        name: "input".to_owned(),
-        ty: CType::U64,
-    }];
+    ir.declaration.params = vec![Param::new(7, "input", CType::U64)];
     ir.declaration.ret_type = CType::U64;
     let result = vlk_eval::eval::run(
         &ir,
         &vlk_eval::eval::Setup {
             seed: 1,
-            convention: vlk_eval::eval::Convention {
-                arguments: &[],
-                clobbered: &[],
-            },
             registers: &[(7, 0x1_0000_0005)],
-            memory: &[],
             step_limit: 100,
+            ..Default::default()
         },
     );
     assert_eq!(
@@ -723,13 +648,8 @@ fn projected_call_returns_keep_low_bits_and_natural_signed_return_widths() {
         for seed in 0..64 {
             let setup = vlk_eval::eval::Setup {
                 seed,
-                convention: vlk_eval::eval::Convention {
-                    arguments: &[],
-                    clobbered: &[],
-                },
-                registers: &[],
-                memory: &[],
                 step_limit: 100,
+                ..Default::default()
             };
             let vlk_eval::eval::Outcome::Return { value, .. } = vlk_eval::eval::run(&ir, &setup)
             else {
@@ -937,11 +857,7 @@ fn a_value_a_format_reads_is_passed_as_the_type_of_its_conversion() {
                 Stmt::ret(Expr::number(0)),
             ],
         );
-        let param = |index: u16, name: &str, ty: CType| Param {
-            index,
-            name: name.to_owned(),
-            ty,
-        };
+        let param = |index: u16, name: &str, ty: CType| Param::new(index, name.to_owned(), ty);
         ir.declaration.params = vec![param(7, "a0", CType::I32), param(6, "a1", CType::I64)];
         crate::render::render(&ir, &references, &symbols, &[])
     };
@@ -973,11 +889,7 @@ fn an_unsigned_argument_a_callee_reads_whole_is_passed_whole() {
             Isa::AArch64,
             vec![call(0x1000, vec![arg]), Stmt::ret(Expr::number(0))],
         );
-        ir.declaration.params = vec![Param {
-            index: 0,
-            name: "a0".to_owned(),
-            ty,
-        }];
+        ir.declaration.params = vec![Param::new(0, "a0", ty)];
         if wide {
             ir.callee_mut(0x1000).wide.insert(0);
         }
@@ -1017,11 +929,7 @@ fn an_argument_is_computed_in_the_width_its_recovered_parameter_holds() {
             Isa::AArch64,
             vec![call(0x1000, vec![less.clone()]), Stmt::ret(Expr::number(0))],
         );
-        ir.declaration.params = vec![Param {
-            index: 0,
-            name: "a0".to_owned(),
-            ty: CType::I32,
-        }];
+        ir.declaration.params = vec![Param::new(0, "a0", CType::I32)];
         ir.callee_mut(0x1000).arguments = Some(vec![ty]);
         let text = crate::render::render(&ir, &[], &crate::render::Symbols::default(), &[]);
         assert!(text.contains(expected), "{text}");
@@ -1083,32 +991,18 @@ fn a_callee_that_returns_the_bits_of_a_float_is_declared_to_return_it() {
 #[test]
 fn a_selector_is_noted_only_where_the_register_holds_no_parameter() {
     let send = || call(0x1000, vec![Expr::reg(0, 64), Expr::reg(1, 64)]);
-    let selector = Expr::Load {
-        addr: Box::new(Expr::number(0x4000)),
-        width: 8,
-        signed: false,
-    };
+    let selector = Expr::load(Expr::number(0x4000), 8);
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,
         vec![
             send(),
-            Stmt::assign(
-                RegRef {
-                    index: 1,
-                    width: 64,
-                },
-                selector,
-            ),
+            Stmt::assign(RegRef::new(1, 64), selector),
             send(),
             Stmt::ret(Expr::number(0)),
         ],
     );
     ir.declaration.params = [0, 1]
-        .map(|index| Param {
-            index,
-            name: format!("a{index}"),
-            ty: CType::U64,
-        })
+        .map(|index| Param::new(index, format!("a{index}"), CType::U64))
         .to_vec();
     let symbols = crate::render::Symbols {
         functions: FxHashMap::from_iter([(0x1000, "objc_msgSend".to_owned())]),

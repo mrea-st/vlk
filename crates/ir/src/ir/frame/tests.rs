@@ -6,13 +6,7 @@ const SP: u16 = vlk_arch::arch::x86::RSP;
 const FP: u16 = 5;
 
 fn set(register: u16, value: Expr) -> Stmt {
-    Stmt::assign(
-        RegRef {
-            index: register,
-            width: 64,
-        },
-        value,
-    )
+    Stmt::assign(RegRef::new(register, 64), value)
 }
 
 fn past(register: u16, offset: i64) -> Expr {
@@ -24,11 +18,7 @@ fn past(register: u16, offset: i64) -> Expr {
 }
 
 fn load(addr: Expr) -> Expr {
-    Expr::Load {
-        addr: Box::new(addr),
-        width: 8,
-        signed: false,
-    }
+    Expr::load(addr, 8)
 }
 
 fn store(addr: Expr, value: Expr) -> Stmt {
@@ -233,14 +223,12 @@ fn a_callee_may_reach_a_stack_that_came_from_elsewhere() {
 
 #[test]
 fn a_call_sees_an_address_a_slot_holds_once_one_has_left_the_function() {
-    let call = |args: Option<Vec<Expr>>, convention| Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            target: Some(0x1000),
+    let call = |args: Option<Vec<Expr>>, convention| {
+        Stmt::from(Call {
             args,
             floats_named: true,
-            ..Call::new(vlk_types::types::CallKind::Invoke, convention)
-        }),
+            ..Call::to(0x1000, convention)
+        })
     };
     let sysv = |args| call(args, Convention::SysV);
     // sp -= 64; *(sp + 8) = sp + 16; ...; r9 = *(sp + 8)
@@ -285,16 +273,13 @@ fn an_unknown_case_brings_what_was_known_at_its_switch() {
         (false, Value::At(Address::stack(-16))),
         (true, Value::MayPoint),
     ] {
-        let switch = Stmt {
-            at: None,
-            kind: StmtKind::Switch {
-                width: 64,
-                index: Expr::reg(0, 64),
-                cases: vec![(0, 0x10)],
-                default: None,
-                open,
-            },
-        };
+        let switch = Stmt::from(StmtKind::Switch {
+            width: 64,
+            index: Expr::reg(0, 64),
+            cases: vec![(0, 0x10)],
+            default: None,
+            open,
+        });
         let ir = function(vec![
             vec![set(9, past(SP, -8)), switch],
             vec![set(9, past(SP, -16))],
@@ -307,20 +292,14 @@ fn an_unknown_case_brings_what_was_known_at_its_switch() {
 #[test]
 fn a_hidden_case_does_not_enter_between_a_push_and_its_pop() {
     let down = |by: i64| set(SP, past(SP, -by));
-    let switch = Stmt {
-        at: None,
-        kind: StmtKind::Switch {
-            width: 64,
-            index: Expr::reg(0, 64),
-            cases: vec![(0, 0x10), (1, 0x20)],
-            default: None,
-            open: true,
-        },
-    };
-    let jump = |target| Stmt {
-        at: None,
-        kind: StmtKind::Br { target },
-    };
+    let switch = Stmt::from(StmtKind::Switch {
+        width: 64,
+        index: Expr::reg(0, 64),
+        cases: vec![(0, 0x10), (1, 0x20)],
+        default: None,
+        open: true,
+    });
+    let jump = |target| Stmt::branch(target);
     // Both cases push a number that one pop takes.
     let ir = function(vec![
         vec![down(0x20), set(3, Expr::number(1)), switch],
@@ -342,16 +321,13 @@ fn a_hidden_case_does_not_enter_between_a_push_and_its_pop() {
 
 #[test]
 fn a_block_no_edge_leads_to_is_entered_by_a_hidden_case() {
-    let switch = Stmt {
-        at: None,
-        kind: StmtKind::Switch {
-            width: 64,
-            index: Expr::reg(0, 64),
-            cases: vec![(0, 0x10)],
-            default: None,
-            open: true,
-        },
-    };
+    let switch = Stmt::from(StmtKind::Switch {
+        width: 64,
+        index: Expr::reg(0, 64),
+        cases: vec![(0, 0x10)],
+        default: None,
+        open: true,
+    });
     let ir = function(vec![
         vec![set(SP, past(SP, -0x20)), switch],
         vec![Stmt::ret(Expr::number(0))],

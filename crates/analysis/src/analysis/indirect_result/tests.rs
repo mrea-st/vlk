@@ -2,7 +2,7 @@ use super::*;
 use crate::testing::assign;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, RegRef};
-use vlk_types::types::{CType, CallKind, Convention, Param};
+use vlk_types::types::{CType, Convention, Param};
 
 const X8: u16 = 8;
 const X19: u16 = 19;
@@ -21,14 +21,7 @@ fn store(addr: Expr, value: Expr, width: u8) -> Stmt {
 }
 
 fn call(target: u64, args: Vec<Expr>) -> Stmt {
-    Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            target: Some(target),
-            args: Some(args),
-            ..Call::new(CallKind::Invoke, Convention::Aapcs64)
-        }),
-    }
+    Stmt::from(Call::to(target, Convention::Aapcs64).with_args(args))
 }
 
 fn ret() -> Stmt {
@@ -40,16 +33,8 @@ fn function(stmts: Vec<Stmt>) -> FunctionIr {
     let mut ir = FunctionIr::single_block(Isa::AArch64, stmts);
     ir.declaration.convention = Convention::Aapcs64;
     ir.declaration.params = vec![
-        Param {
-            index: 0,
-            name: "a0".to_owned(),
-            ty: CType::U64,
-        },
-        Param {
-            index: X8,
-            name: "a1".to_owned(),
-            ty: CType::U64,
-        },
+        Param::new(0, "a0", CType::U64),
+        Param::new(X8, "a1", CType::U64),
     ];
     ir
 }
@@ -140,11 +125,7 @@ fn an_address_stored_to_memory_outlives_the_call() {
 #[test]
 fn an_address_kept_in_the_frame_does_not_outlive_the_call() {
     let slot = || at(reg(SP), 0xffff_ffff_ffff_fff0);
-    let loaded = || Expr::Load {
-        addr: Box::new(slot()),
-        width: 8,
-        signed: false,
-    };
+    let loaded = || Expr::load(slot(), 8);
     let spilled = |rest: Vec<Stmt>| {
         let mut stmts = vec![store(slot(), reg(X8), 8)];
         stmts.extend(rest);
@@ -187,10 +168,7 @@ fn a_call_result_given_the_address_may_be_it() {
     if let StmtKind::Call(Call { outputs, .. }) = &mut called.kind {
         outputs.push(vlk_ir::ir::CallOutput {
             register: 0,
-            dest: RegRef {
-                index: 0,
-                width: 64,
-            },
+            dest: RegRef::new(0, 64),
         });
     }
     let ir = function(vec![called, Stmt::ret(reg(0))]);
@@ -204,10 +182,7 @@ fn a_callee_given_the_address_for_its_own_result_does_not_return_it() {
         if let StmtKind::Call(Call { outputs, .. }) = &mut called.kind {
             outputs.push(vlk_ir::ir::CallOutput {
                 register: 0,
-                dest: RegRef {
-                    index: 0,
-                    width: 64,
-                },
+                dest: RegRef::new(0, 64),
             });
         }
         let mut ir = function(vec![called, Stmt::ret(reg(0))]);
@@ -227,10 +202,7 @@ fn returned_from_a_call_of_unknown_arguments(kept: u16) -> FunctionIr {
         *args = None;
         outputs.push(vlk_ir::ir::CallOutput {
             register: 0,
-            dest: RegRef {
-                index: 0,
-                width: 64,
-            },
+            dest: RegRef::new(0, 64),
         });
     }
     function(vec![
@@ -289,22 +261,8 @@ fn a_caller_reads_of_result_bytes_it_never_writes_count() {
         vec![
             store(at(reg(SP), (-0x10i64) as u64), Expr::number(5), 8),
             call(0x300, vec![reg(0), buffer]),
-            assign(
-                1,
-                Expr::Load {
-                    addr: Box::new(at(reg(SP), (-0x38i64) as u64)),
-                    width: 8,
-                    signed: false,
-                },
-            ),
-            assign(
-                2,
-                Expr::Load {
-                    addr: Box::new(at(reg(SP), (-0x10i64) as u64)),
-                    width: 8,
-                    signed: false,
-                },
-            ),
+            assign(1, Expr::load(at(reg(SP), (-0x38i64) as u64), 8)),
+            assign(2, Expr::load(at(reg(SP), (-0x10i64) as u64), 8)),
             ret(),
         ],
     );

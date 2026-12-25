@@ -263,14 +263,9 @@ fn run(ir: &FunctionIr, rdi: u64) -> vlk_eval::eval::Outcome {
     vlk_eval::eval::run(
         ir,
         &vlk_eval::eval::Setup {
-            seed: 0,
-            convention: vlk_eval::eval::Convention {
-                arguments: &[],
-                clobbered: &[],
-            },
             registers: &[(RDI, rdi)],
-            memory: &[],
             step_limit: 256,
+            ..Default::default()
         },
     )
 }
@@ -425,16 +420,13 @@ fn range_simplification_makes_only_the_changes_the_bounds_prove() {
                     ),
                     brif(Cond::Hi, Expr::reg(0, 32), Expr::number(2), 0x50),
                 ],
-                vec![Stmt {
-                    at: None,
-                    kind: StmtKind::Switch {
-                        width: 64,
-                        index,
-                        cases: vec![(10, 0x20), (11, 0x30), (12, 0x40), (13, 0x40)],
-                        default: Some(0x50),
-                        open: false,
-                    },
-                }],
+                vec![Stmt::from(StmtKind::Switch {
+                    width: 64,
+                    index,
+                    cases: vec![(10, 0x20), (11, 0x30), (12, 0x40), (13, 0x40)],
+                    default: Some(0x50),
+                    open: false,
+                })],
                 vec![ret(Expr::number(1))],
                 vec![ret(Expr::number(2))],
                 vec![ret(Expr::number(3))],
@@ -832,16 +824,13 @@ fn a_switch_with_unknown_cases_may_lead_to_any_block_after_it() {
         let mut ir = function(vec![
             vec![
                 assign(0, Expr::number(1)),
-                Stmt {
-                    at: None,
-                    kind: StmtKind::Switch {
-                        width: 64,
-                        index: Expr::reg(1, 64),
-                        cases: vec![(0, 0x10)],
-                        default: Some(0x20),
-                        open,
-                    },
-                },
+                Stmt::from(StmtKind::Switch {
+                    width: 64,
+                    index: Expr::reg(1, 64),
+                    cases: vec![(0, 0x10)],
+                    default: Some(0x20),
+                    open,
+                }),
             ],
             vec![assign(0, Expr::number(2)), Stmt::branch(0x30)],
             vec![ret(Expr::number(0))],
@@ -865,16 +854,13 @@ fn a_switch_with_one_way_is_a_jump() {
         (Expr::reg(RDI, 64), vec![(2, 0x20), (3, 0x20)], Some(0x20)),
     ] {
         let mut ir = function(vec![
-            vec![Stmt {
-                at: None,
-                kind: StmtKind::Switch {
-                    width: 64,
-                    index,
-                    cases,
-                    default,
-                    open: false,
-                },
-            }],
+            vec![Stmt::from(StmtKind::Switch {
+                width: 64,
+                index,
+                cases,
+                default,
+                open: false,
+            })],
             vec![ret(Expr::number(1))],
             vec![ret(Expr::number(2))],
         ]);
@@ -957,16 +943,13 @@ fn a_bound_on_a_difference_and_its_constant_bounds_the_value() {
 #[test]
 fn a_switch_whose_cases_are_all_known_leads_nowhere_else() {
     let mut ir = function(vec![
-        vec![Stmt {
-            at: None,
-            kind: StmtKind::Switch {
-                width: 64,
-                index: Expr::bin(BinOp::And, Expr::reg(1, 64), Expr::number(1)),
-                cases: vec![(0, 0x10), (1, 0x20)],
-                default: None,
-                open: true,
-            },
-        }],
+        vec![Stmt::from(StmtKind::Switch {
+            width: 64,
+            index: Expr::bin(BinOp::And, Expr::reg(1, 64), Expr::number(1)),
+            cases: vec![(0, 0x10), (1, 0x20)],
+            default: None,
+            open: true,
+        })],
         vec![ret(Expr::number(0))],
         vec![ret(Expr::number(1))],
     ]);

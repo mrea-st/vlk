@@ -42,13 +42,10 @@ fn check_atomic_result(
     let memory = [(0x1000, initial)];
     let setup = eval::Setup {
         seed: 1,
-        convention: eval::Convention {
-            arguments: &[],
-            clobbered: &[],
-        },
         registers: &inputs,
         memory: &memory,
         step_limit: 1000,
+        ..Default::default()
     };
     for optimize in [false, true] {
         if optimize {
@@ -66,11 +63,7 @@ fn check_atomic_result(
     ir.declaration.params = registers
         .iter()
         .zip(["p", "operand", "expected"])
-        .map(|(&index, name)| Param {
-            index,
-            name: name.to_owned(),
-            ty: CType::U64,
-        })
+        .map(|(&index, name)| Param::new(index, name.to_owned(), CType::U64))
         .collect();
     let printed = vlk_render::render::render(&ir, &[], &Default::default(), &[]);
     assert!(printed.contains("__atomic_"), "{printed}");
@@ -135,11 +128,7 @@ fn x86_atomic_families_print_compile_and_execute() {
         ("word_add", vec![0xf0, 0x01, 0x37], 4294967295, 3, 2),
     ] {
         let bytes = [bytes, vec![0xc3]].concat();
-        let result = Expr::Load {
-            addr: Box::new(Expr::reg(7, 64)),
-            width: 8,
-            signed: false,
-        };
+        let result = Expr::load(Expr::reg(7, 64), 8);
         let ir = lifted(Isa::X86_64, &bytes, result);
         code.push_str(&check_atomic_result(
             ir,
@@ -302,11 +291,7 @@ fn wide_compare_exchange_compiles_and_updates_both_halves() {
         } else {
             vec![0xf0, 0x0f, 0xc7, 0x0f, 0xc3]
         };
-        let result = Expr::Load {
-            addr: Box::new(Expr::reg(7, 64)),
-            width: half,
-            signed: false,
-        };
+        let result = Expr::load(Expr::reg(7, 64), half);
         let mut ir = lifted(Isa::X86_64, &bytes, result);
         for optimize in [false, true] {
             if optimize {
@@ -327,13 +312,10 @@ fn wide_compare_exchange_compiles_and_updates_both_halves() {
                 };
                 let setup = eval::Setup {
                     seed: 1,
-                    convention: eval::Convention {
-                        arguments: &[],
-                        clobbered: &[],
-                    },
                     registers: &inputs,
                     memory: &memory,
                     step_limit: 1000,
+                    ..Default::default()
                 };
                 assert!(
                     matches!(eval::run(&ir, &setup), Outcome::Return { value, .. } if value == if equal {3} else {5}),
@@ -346,11 +328,7 @@ fn wide_compare_exchange_compiles_and_updates_both_halves() {
         ir.declaration.params = [7, 0, 2, 3, 1]
             .into_iter()
             .zip(["p", "lo", "hi", "newlo", "newhi"])
-            .map(|(index, name)| Param {
-                index,
-                name: name.to_owned(),
-                ty: CType::U64,
-            })
+            .map(|(index, name)| Param::new(index, name.to_owned(), CType::U64))
             .collect();
         code.push_str(&vlk_render::render::render(
             &ir,
@@ -386,10 +364,6 @@ fn a_compared_pair_of_registers_takes_what_memory_held() {
             };
             let setup = eval::Setup {
                 seed: 1,
-                convention: eval::Convention {
-                    arguments: &[],
-                    clobbered: &[],
-                },
                 registers: &[
                     (0, 5),
                     (1, if equal { 7 } else { 6 }),
@@ -399,12 +373,9 @@ fn a_compared_pair_of_registers_takes_what_memory_held() {
                 ],
                 memory: &memory,
                 step_limit: 100,
+                ..Default::default()
             };
-            let at = |offset| Expr::Load {
-                addr: Box::new(Expr::number(0x1000 + offset)),
-                width: (bits / 8) as u8,
-                signed: false,
-            };
+            let at = |offset| Expr::load(Expr::number(0x1000 + offset), (bits / 8) as u8);
             let stored = if equal { [3, 11] } else { [5, 7] };
             for (result, expected) in [
                 (word(0, bits), 5),

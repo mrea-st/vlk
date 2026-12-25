@@ -13,11 +13,7 @@ fn nested_forward_exits_preserve_return_values_and_memory() {
         els,
         at: None,
     };
-    let load = Expr::Load {
-        addr: Box::new(Expr::reg(4, 64)),
-        width: 8,
-        signed: false,
-    };
+    let load = Expr::load(Expr::reg(4, 64), 8);
     let store = Node::Stmt(Stmt::store(
         Expr::reg(4, 64),
         Expr::bin(BinOp::Add, load.clone(), Expr::number(1)),
@@ -189,21 +185,18 @@ fn conditional_branch(then: Vec<Node>) -> Node {
 }
 
 fn call() -> Node {
-    Node::Stmt(Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            target: Some(0x1000),
-            outputs: vlk_ir::ir::fallback_call_outputs(
-                vlk_types::types::Convention::SysV,
-                vlk_base::target::Isa::X86_64,
-                None,
-            ),
-            ..Call::new(
-                vlk_types::types::CallKind::Invoke,
-                vlk_types::types::Convention::SysV,
-            )
-        }),
-    })
+    Node::Stmt(Stmt::from(Call {
+        target: Some(0x1000),
+        outputs: vlk_ir::ir::fallback_call_outputs(
+            vlk_types::types::Convention::SysV,
+            vlk_base::target::Isa::X86_64,
+            None,
+        ),
+        ..Call::new(
+            vlk_types::types::CallKind::Invoke,
+            vlk_types::types::Convention::SysV,
+        )
+    }))
 }
 
 fn return_node() -> Node {
@@ -460,23 +453,14 @@ fn tests_of_another_width_stay_apart() {
     for (tested, looped) in [(64, 32), (32, 32), (64, 64)] {
         let before = vec![
             test(tested, Cond::Lt, 1, vec![returns(10)]),
-            Node::Stmt(Stmt::assign(
-                RegRef {
-                    index: 1,
-                    width: 64,
-                },
-                Expr::number(0),
-            )),
+            Node::Stmt(Stmt::assign(RegRef::new(1, 64), Expr::number(0))),
             Node::DoWhile {
                 cond: Cond::Ne,
                 width: looped,
                 lhs: Expr::reg(1, 64),
                 rhs: Expr::reg(0, 64),
                 body: vec![Node::Stmt(Stmt::assign(
-                    RegRef {
-                        index: 1,
-                        width: 64,
-                    },
+                    RegRef::new(1, 64),
                     Expr::bin(BinOp::Add, Expr::reg(1, 64), Expr::number(1)),
                 ))],
                 at: None,
@@ -503,23 +487,20 @@ fn unreachable_exits_after_terminal_nested_switches_are_removed() {
     let leaf = |value| {
         vec![
             Stmt::store(Expr::number(0x1000), Expr::number(value), 8),
-            Stmt {
-                at: None,
-                kind: StmtKind::Call(Call {
-                    target: Some(0x5000 + value),
-                    args: Some(vec![Expr::number(value)]),
-                    outputs: vlk_ir::ir::fallback_call_outputs(
-                        vlk_types::types::Convention::Aapcs64,
-                        vlk_base::target::Isa::AArch64,
-                        Some(Registers::default()),
-                    ),
-                    clobbers: Some(Registers::default()),
-                    ..Call::new(
-                        vlk_types::types::CallKind::Invoke,
-                        vlk_types::types::Convention::Aapcs64,
-                    )
-                }),
-            },
+            Stmt::from(Call {
+                target: Some(0x5000 + value),
+                args: Some(vec![Expr::number(value)]),
+                outputs: vlk_ir::ir::fallback_call_outputs(
+                    vlk_types::types::Convention::Aapcs64,
+                    vlk_base::target::Isa::AArch64,
+                    Some(Registers::default()),
+                ),
+                clobbers: Some(Registers::default()),
+                ..Call::new(
+                    vlk_types::types::CallKind::Invoke,
+                    vlk_types::types::Convention::Aapcs64,
+                )
+            }),
             Stmt::trap(),
         ]
     };
@@ -602,8 +583,8 @@ fn unreachable_exits_after_terminal_nested_switches_are_removed() {
                         clobbered: &[],
                     },
                     registers: &registers,
-                    memory: &[],
                     step_limit: 1000,
+                    ..Default::default()
                 };
                 let value = match outer {
                     7 => 0x70_u64,
@@ -672,23 +653,20 @@ fn a_reachable_break_after_a_nonterminal_nested_switch_stays() {
     use vlk_base::target::Isa;
     use vlk_eval::eval;
     use vlk_ir::ir::FunctionIr;
-    let returning_call = Node::Stmt(Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            target: Some(0x123),
-            args: Some(Vec::new()),
-            outputs: vlk_ir::ir::fallback_call_outputs(
-                vlk_types::types::Convention::Aapcs64,
-                vlk_base::target::Isa::AArch64,
-                Some(vlk_types::types::Registers::default()),
-            ),
-            clobbers: Some(vlk_types::types::Registers::default()),
-            ..Call::new(
-                vlk_types::types::CallKind::Invoke,
-                vlk_types::types::Convention::Aapcs64,
-            )
-        }),
-    });
+    let returning_call = Node::Stmt(Stmt::from(Call {
+        target: Some(0x123),
+        args: Some(Vec::new()),
+        outputs: vlk_ir::ir::fallback_call_outputs(
+            vlk_types::types::Convention::Aapcs64,
+            vlk_base::target::Isa::AArch64,
+            Some(vlk_types::types::Registers::default()),
+        ),
+        clobbers: Some(vlk_types::types::Registers::default()),
+        ..Call::new(
+            vlk_types::types::CallKind::Invoke,
+            vlk_types::types::Convention::Aapcs64,
+        )
+    }));
     let before = vec![
         Node::Switch {
             width: 64,
@@ -740,8 +718,8 @@ fn a_reachable_break_after_a_nonterminal_nested_switch_stays() {
                     clobbered: &[],
                 },
                 registers: &registers,
-                memory: &[],
                 step_limit: 1000,
+                ..Default::default()
             };
             let expected = if outer == 7 && inner == 1 {
                 eval::Outcome::Return {
@@ -770,20 +748,11 @@ fn reachable_continues_and_label_entries_are_preserved() {
     use vlk_eval::eval;
     use vlk_ir::ir::{BinOp, FunctionIr, RegRef};
     let before = vec![
-        Node::Stmt(Stmt::assign(
-            RegRef {
-                index: 2,
-                width: 64,
-            },
-            Expr::number(0),
-        )),
+        Node::Stmt(Stmt::assign(RegRef::new(2, 64), Expr::number(0))),
         Node::Forever {
             body: vec![
                 Node::Stmt(Stmt::assign(
-                    RegRef {
-                        index: 2,
-                        width: 64,
-                    },
+                    RegRef::new(2, 64),
                     Expr::bin(BinOp::Add, Expr::reg(2, 64), Expr::number(1)),
                 )),
                 Node::If {
@@ -810,13 +779,8 @@ fn reachable_continues_and_label_entries_are_preserved() {
     let ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
     let setup = eval::Setup {
         seed: 1,
-        convention: eval::Convention {
-            arguments: &[],
-            clobbered: &[],
-        },
-        registers: &[],
-        memory: &[],
         step_limit: 1000,
+        ..Default::default()
     };
     let expected = eval::Outcome::Return {
         value: 3,
@@ -871,8 +835,8 @@ fn reachable_continues_and_label_entries_are_preserved() {
                 clobbered: &[],
             },
             registers: &registers,
-            memory: &[],
             step_limit: 1000,
+            ..Default::default()
         };
         let expected = if input == 1 {
             eval::Outcome::Return {
@@ -911,11 +875,7 @@ fn statements_moved_before_a_label_let_earlier_exits_fold_too() {
         at: None,
     };
     let jump = || Node::Stmt(Stmt::branch(10));
-    let load = Expr::Load {
-        addr: Box::new(Expr::reg(3, 64)),
-        width: 8,
-        signed: false,
-    };
+    let load = Expr::load(Expr::reg(3, 64), 8);
     let store = |offset| {
         Node::Stmt(Stmt::store(
             Expr::bin(BinOp::Add, Expr::reg(3, 64), Expr::number(offset)),
@@ -982,11 +942,7 @@ fn shared_tail_cases() -> Vec<(&'static str, Vec<Node>)> {
             at: Some(0x40),
             kind: StmtKind::Ret {
                 instruction: None,
-                value: Expr::Load {
-                    addr: Box::new(Expr::reg(3, 64)),
-                    width: 8,
-                    signed: false,
-                },
+                value: Expr::load(Expr::reg(3, 64), 8),
             },
         })
     };
@@ -1075,10 +1031,7 @@ fn shared_tails_stay_apart_where_they_differ_or_hold_a_label() {
         Node::Stmt(Stmt {
             at: Some(at),
             kind: StmtKind::Assign {
-                dest: vlk_ir::ir::RegRef {
-                    index: 1,
-                    width: 64,
-                },
+                dest: vlk_ir::ir::RegRef::new(1, 64),
                 value: Expr::number(value),
             },
         })
@@ -1121,15 +1074,7 @@ fn shared_tails_stay_apart_where_they_differ_or_hold_a_label() {
 /// `if (n < 1) return; <between> i = 0; do { *(p + i) = 1; i += 1; } while (i != n); return;`
 fn inverted_loop(guard: Expr, limit: Expr, between: Vec<Node>) -> Vec<Node> {
     use vlk_ir::ir::BinOp;
-    let counter = |value| {
-        Node::Stmt(Stmt::assign(
-            vlk_ir::ir::RegRef {
-                index: 1,
-                width: 64,
-            },
-            value,
-        ))
-    };
+    let counter = |value| Node::Stmt(Stmt::assign(vlk_ir::ir::RegRef::new(1, 64), value));
     let mut nodes = vec![Node::If {
         width: vlk_ir::ir::testing::comparison_width(&guard, &Expr::number(1)),
         cond: Cond::Lt,
@@ -1211,10 +1156,7 @@ fn a_loop_a_jump_enters_past_its_start_keeps_its_test() {
 fn a_guard_that_may_no_longer_hold_keeps_the_loop() {
     let n = || Expr::reg(0, 64);
     let clear = Node::Stmt(Stmt::assign(
-        vlk_ir::ir::RegRef {
-            index: 0,
-            width: 64,
-        },
+        vlk_ir::ir::RegRef::new(0, 64),
         Expr::number(0),
     ));
     let conditional = conditional_branch(vec![clear]);

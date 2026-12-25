@@ -24,7 +24,7 @@ fn horn_clauses_relate_unmodeled_applications_by_their_arguments() {
 }
 
 fn assign(index: u16, width: u8, value: Expr) -> Stmt {
-    Stmt::assign(RegRef { index, width }, value)
+    Stmt::assign(RegRef::new(index, width), value)
 }
 
 fn answer(prefix: &[Stmt], before: &Stmt, after: &Stmt) -> Option<Answer> {
@@ -383,13 +383,10 @@ fn rewrites_are_checked_against_the_statements_before_them() {
         Some(Answer::Proved)
     );
     // ...until something the block does not model may change it.
-    let unknown = Stmt {
-        at: None,
-        kind: StmtKind::Unsupported {
-            text: String::new(),
-            writes: None,
-        },
-    };
+    let unknown = Stmt::from(StmtKind::Unsupported {
+        text: String::new(),
+        writes: None,
+    });
     assert!(refuted(answer(
         &[five, unknown],
         &assign(4, 64, sum(3, 1)),
@@ -420,11 +417,7 @@ fn rewrites_are_checked_against_the_statements_before_them() {
         &assign(1, 64, Expr::number(0))
     )));
     let store = Stmt::store(r(0), r(1), 8);
-    let load = Expr::Load {
-        addr: Box::new(r(0)),
-        width: 8,
-        signed: false,
-    };
+    let load = Expr::load(r(0), 8);
     assert_eq!(
         answer(&[store], &assign(2, 64, load), &assign(2, 64, r(1))),
         Some(Answer::Proved)
@@ -575,11 +568,11 @@ fn a_parameter_either_side_reads_enters_as_its_registers() {
     let pair = vlk_ir::ir::PARAMETER_BASE;
     let mut before = returning(Expr::reg(pair, 64));
     before.isa = vlk_base::target::Isa::Arm32;
-    before.declaration.params.push(vlk_types::types::Param {
-        index: pair,
-        name: "a".to_owned(),
-        ty: vlk_types::types::CType::U64,
-    });
+    before.declaration.params.push(vlk_types::types::Param::new(
+        pair,
+        "a",
+        vlk_types::types::CType::U64,
+    ));
     let mut after = before.clone();
     after.declaration.params.clear();
     after.code.blocks[0].stmts[0] = Stmt::ret(Expr::unfolded(
@@ -603,11 +596,11 @@ fn a_parameter_of_two_words_enters_in_the_pair_its_convention_names() {
         let mut before = returning(Expr::reg(pair, 64));
         before.isa = vlk_base::target::Isa::I386;
         before.declaration.convention = vlk_types::types::Convention::Regparm;
-        before.declaration.params.push(vlk_types::types::Param {
-            index: pair,
-            name: "a".to_owned(),
-            ty: vlk_types::types::CType::U64,
-        });
+        before.declaration.params.push(vlk_types::types::Param::new(
+            pair,
+            "a",
+            vlk_types::types::CType::U64,
+        ));
         let mut after = before.clone();
         after.code.blocks[0].stmts[0] = Stmt::ret(Expr::unfolded(
             BinOp::Or,
@@ -900,11 +893,7 @@ fn list_field(by: u64) -> Expr {
 }
 
 fn list_load(addr: Expr, width: u8) -> Expr {
-    Expr::Load {
-        addr: Box::new(addr),
-        width,
-        signed: false,
-    }
+    Expr::load(addr, width)
 }
 
 fn list_store(addr: Expr, value: Expr, width: u8) -> Stmt {
@@ -951,10 +940,7 @@ fn a_recovered_variable_argument_lies_apart_from_its_list_on_an_assumption() {
                     signed: false,
                 }),
                 vec![slot()],
-                vec![RegRef {
-                    index: argument,
-                    width: 64,
-                }],
+                vec![RegRef::new(argument, 64)],
             ),
             ret(argument),
         ],
@@ -1041,10 +1027,7 @@ fn va_arg_proves_only_with_the_class_and_the_width_it_reads() {
                         signed: false,
                     }),
                     vec![Expr::reg(7, 64)],
-                    vec![RegRef {
-                        index: vlk_ir::ir::VARIABLE_BASE + 9,
-                        width: 32,
-                    }],
+                    vec![RegRef::new(vlk_ir::ir::VARIABLE_BASE + 9, 32)],
                 ),
                 Stmt::ret(Expr::reg(vlk_ir::ir::VARIABLE_BASE + 9, 32)),
             ],
@@ -1212,11 +1195,7 @@ fn saving() -> FunctionIr {
         Expr::unfolded(BinOp::Add, sp, Expr::number(past as u64))
     };
     let store = |addr: Expr, value: Expr| Stmt::store(addr, value, 4);
-    let load = |addr: Expr| Expr::Load {
-        addr: Box::new(addr),
-        width: 4,
-        signed: false,
-    };
+    let load = |addr: Expr| Expr::load(addr, 4);
     let low = |value: Expr| Expr::unfolded(BinOp::And, value, Expr::number(0xffff_ffff));
     FunctionIr::single_block(
         vlk_base::target::Isa::Arm32,
@@ -1313,14 +1292,15 @@ fn a_pass_that_drops_callee_saves_beside_other_changes_is_checked_in_two_halves(
         application.compared.extend(returns);
         product::check(&application, 50_000_000, 1_000_000_000)
     };
-    let slot = |past: u64| Expr::Load {
-        addr: Box::new(Expr::unfolded(
-            BinOp::And,
-            Expr::unfolded(BinOp::Add, Expr::reg(13, 32), Expr::number(past)),
-            Expr::number(0xffff_ffff),
-        )),
-        width: 4,
-        signed: false,
+    let slot = |past: u64| {
+        Expr::load(
+            Expr::unfolded(
+                BinOp::And,
+                Expr::unfolded(BinOp::Add, Expr::reg(13, 32), Expr::number(past)),
+                Expr::number(0xffff_ffff),
+            ),
+            4,
+        )
     };
     for past in [12, 9, (1 << 32) + 12] {
         let read = changed(6, assign(0, 64, slot(past)));
@@ -1612,14 +1592,7 @@ fn a_read_of_the_float_unit_is_dropped_only_where_nothing_uses_it() {
         ),
     ] {
         let word = vlk_ir::ir::VARIABLE_BASE;
-        let read = Stmt::machine(
-            instruction,
-            Vec::new(),
-            vec![RegRef {
-                index: word,
-                width: 64,
-            }],
-        );
+        let read = Stmt::machine(instruction, Vec::new(), vec![RegRef::new(word, 64)]);
         let returned = |value| Stmt::ret(value);
         let function = |stmts: Vec<Stmt>| FunctionIr::single_block(isa, stmts);
         let site = "passes::dce::dce";
@@ -1668,14 +1641,15 @@ fn a_read_of_the_float_unit_is_dropped_only_where_nothing_uses_it() {
 #[test]
 fn loads_from_loaded_addresses_are_written_by_name() {
     let chain = |last: u64| {
-        (0..12).fold(Expr::reg(2, 64), |addr, level| Expr::Load {
-            addr: Box::new(Expr::unfolded(
-                BinOp::Add,
-                addr,
-                Expr::number(if level == 11 { last } else { 8 }),
-            )),
-            width: 8,
-            signed: false,
+        (0..12).fold(Expr::reg(2, 64), |addr, level| {
+            Expr::load(
+                Expr::unfolded(
+                    BinOp::Add,
+                    addr,
+                    Expr::number(if level == 11 { last } else { 8 }),
+                ),
+                8,
+            )
         })
     };
     let written = |expr: Expr| assign(1, 64, expr);
@@ -1699,19 +1673,8 @@ fn a_store_from_outside_misses_the_frame_of_a_function_with_landing_pads() {
     let r = |index| Expr::reg(index, 64);
     let plus =
         |index, offset: i64| Expr::unfolded(BinOp::Add, r(index), Expr::number(offset as u64));
-    let store = |addr, value| Stmt {
-        at: None,
-        kind: StmtKind::Store {
-            addr,
-            value,
-            width: 8,
-        },
-    };
-    let load = |addr| Expr::Load {
-        addr: Box::new(addr),
-        width: 8,
-        signed: false,
-    };
+    let store = |addr, value| Stmt::store(addr, value, 8);
+    let load = |addr| Expr::load(addr, 8);
     let call = Stmt {
         at: Some(0x10),
         kind: StmtKind::Call(vlk_ir::ir::Call {
@@ -1880,11 +1843,9 @@ fn a_copy_of_a_narrow_parameter_is_the_parameter_as_its_type_has_it() {
     let ty = vlk_types::types::CType::Named("uint8_t".to_owned());
     let function = |passed: Expr| {
         let mut ir = returning(passed);
-        ir.declaration.params.push(vlk_types::types::Param {
-            index: 6,
-            name: "a".to_owned(),
-            ty: ty.clone(),
-        });
+        ir.declaration
+            .params
+            .push(vlk_types::types::Param::new(6, "a", ty.clone()));
         ir
     };
     let low = |bits| Expr::unfolded(BinOp::And, Expr::reg(6, 64), Expr::number(bits));

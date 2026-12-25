@@ -10,7 +10,6 @@ fn execute_return_value(code: &[u8], registers: &[(u16, u64)], memory: &[(u64, u
     let mut ir = FunctionIr::single_block(Isa::I386, vec![]);
     ir.code.blocks = blocks;
     let setup = eval::Setup {
-        seed: 0,
         convention: eval::Convention {
             arguments: &[],
             clobbered: &[0, 1, 2],
@@ -18,6 +17,7 @@ fn execute_return_value(code: &[u8], registers: &[(u16, u64)], memory: &[(u64, u
         registers,
         memory,
         step_limit: 1000,
+        ..Default::default()
     };
     match eval::run_with_machine(&ir, &setup, &|instruction, inputs| {
         if instruction == vlk_ir::ir::MachineInstruction::ReadFlags {

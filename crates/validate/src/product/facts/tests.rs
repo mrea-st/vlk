@@ -9,7 +9,7 @@ fn r(index: u16) -> Expr {
 }
 
 fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::assign(RegRef { index, width: 64 }, value)
+    Stmt::assign(RegRef::new(index, 64), value)
 }
 
 fn frame(offset: u64) -> Expr {
@@ -21,22 +21,14 @@ fn store(addr: Expr, value: Expr) -> Stmt {
 }
 
 fn call(args: Option<Vec<Expr>>) -> Stmt {
-    Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            target: Some(0x2000),
-            args,
-            ..Call::new(vlk_types::types::CallKind::Invoke, Convention::SysV)
-        }),
-    }
+    Stmt::from(Call {
+        args,
+        ..Call::to(0x2000, Convention::SysV)
+    })
 }
 
 fn load(addr: Expr) -> Expr {
-    Expr::Load {
-        addr: Box::new(addr),
-        width: 8,
-        signed: false,
-    }
+    Expr::load(addr, 8)
 }
 
 fn ret() -> Stmt {
@@ -52,14 +44,7 @@ fn frame_addresses_used_only_as_addresses_keep_the_frame_private() {
     let blocks = one(vec![
         assign(1, frame(16)),
         store(r(1), Expr::number(1)),
-        store(
-            frame(8),
-            Expr::Load {
-                addr: Box::new(r(1)),
-                width: 8,
-                signed: false,
-            },
-        ),
+        store(frame(8), Expr::load(r(1), 8)),
         call(Some(Vec::new())),
         ret(),
     ]);
@@ -236,10 +221,7 @@ fn what_a_call_leaves_in_a_float_argument_register_is_no_float_argument() {
     if let StmtKind::Call(Call { outputs, .. }) = &mut returning.kind {
         outputs.push(vlk_ir::ir::CallOutput {
             register: 18,
-            dest: vlk_ir::ir::RegRef {
-                index: 18,
-                width: 64,
-            },
+            dest: vlk_ir::ir::RegRef::new(18, 64),
         });
     }
     assert!(joined(returning).is_empty());

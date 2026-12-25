@@ -4,7 +4,7 @@ use vlk_ir::ir::{
     BinOp, Block, Call, CallOutput, EXCEPTION, Expr, FunctionIr, Operation, RegRef, SELECTOR, Stmt,
     StmtKind,
 };
-use vlk_types::types::{CallKind, Convention, Registers};
+use vlk_types::types::{Convention, Registers};
 
 const PAD: u64 = 0x100;
 /// rbx and r12, which a call keeps.
@@ -14,17 +14,12 @@ fn call(at: u64) -> Stmt {
     Stmt {
         at: Some(at),
         kind: StmtKind::Call(Call {
-            target: Some(0x9000),
-            args: Some(Vec::new()),
             clobbers: Some(Registers::from_iter([0])),
             outputs: vec![CallOutput {
                 register: 0,
-                dest: RegRef {
-                    index: 0,
-                    width: 64,
-                },
+                dest: RegRef::new(0, 64),
             }],
-            ..Call::new(CallKind::Invoke, Convention::SysV)
+            ..Call::to(0x9000, Convention::SysV).with_args(Vec::new())
         }),
     }
 }
@@ -33,10 +28,7 @@ fn add(register: u16, at: Option<u64>) -> Stmt {
     Stmt {
         at,
         kind: StmtKind::Assign {
-            dest: RegRef {
-                index: register,
-                width: 64,
-            },
+            dest: RegRef::new(register, 64),
             value: Expr::bin(BinOp::Add, Expr::reg(register, 64), Expr::number(1)),
         },
     }
@@ -116,13 +108,7 @@ fn statements_without_an_address_stay_with_the_instruction_after_them() {
 fn blocks_after_a_landing_pad_read_what_the_unwinder_left() {
     // The pad reads rax and rdx only past its first block, and rcx, which no unwinder
     // restores; rbx is restored, and rsi is read by nothing.
-    let set = |index: u16, value: Expr| Stmt {
-        at: None,
-        kind: StmtKind::Assign {
-            dest: RegRef { index, width: 64 },
-            value,
-        },
-    };
+    let set = |index: u16, value: Expr| Stmt::assign(RegRef::new(index, 64), value);
     let store = |register: u16| Stmt {
         at: Some(PAD + 8),
         kind: StmtKind::Store {

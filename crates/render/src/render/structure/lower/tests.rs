@@ -7,7 +7,7 @@ fn coalesced_copy_is_removed_from_the_rendered_statements() {
     let copy_next = source + 2;
     let copy_last = source + 3;
     let result = source + 4;
-    let assign = |index, value| Stmt::assign(RegRef { index, width: 64 }, value);
+    let assign = |index, value| Stmt::assign(RegRef::new(index, 64), value);
     let ir = FunctionIr::single_block(
         vlk_base::target::Isa::X86_64,
         vec![
@@ -61,13 +61,7 @@ mod hand_written {
     const CELL: u64 = 0x1000;
 
     fn set(value: Expr) -> Stmt {
-        Stmt::assign(
-            RegRef {
-                index: COUNTER,
-                width: 64,
-            },
-            value,
-        )
+        Stmt::assign(RegRef::new(COUNTER, 64), value)
     }
 
     fn step() -> Stmt {
@@ -80,11 +74,7 @@ mod hand_written {
 
     /// `*CELL = *CELL * 8 + value`, so the order and number of runs show in memory.
     fn record(value: Expr) -> Stmt {
-        let cell = Expr::Load {
-            addr: Box::new(Expr::number(CELL)),
-            width: 8,
-            signed: false,
-        };
+        let cell = Expr::load(Expr::number(CELL), 8);
         Stmt::store(
             Expr::number(CELL),
             Expr::bin(
@@ -245,16 +235,13 @@ mod hand_written {
         let expected = cfg(vec![
             (
                 0,
-                vec![Stmt {
-                    at: None,
-                    kind: StmtKind::Switch {
-                        width: 64,
-                        index: Expr::reg(0, 64),
-                        cases: vec![(1, 0x10), (5, 0x10), (2, 0x20), (3, 0x30)],
-                        default: Some(0x40),
-                        open: false,
-                    },
-                }],
+                vec![Stmt::from(StmtKind::Switch {
+                    width: 64,
+                    index: Expr::reg(0, 64),
+                    cases: vec![(1, 0x10), (5, 0x10), (2, 0x20), (3, 0x30)],
+                    default: Some(0x40),
+                    open: false,
+                })],
             ),
             (0x10, vec![record(Expr::number(1))]),
             (0x20, vec![record(Expr::number(2)), br(0x50)]),
@@ -323,16 +310,13 @@ mod hand_written {
                 0,
                 vec![
                     step(),
-                    Stmt {
-                        at: None,
-                        kind: StmtKind::Switch {
-                            width: 64,
-                            index: Expr::reg(COUNTER, 64),
-                            cases: vec![(1, 0), (2, 0x10)],
-                            default: Some(0x10),
-                            open: false,
-                        },
-                    },
+                    Stmt::from(StmtKind::Switch {
+                        width: 64,
+                        index: Expr::reg(COUNTER, 64),
+                        cases: vec![(1, 0), (2, 0x10)],
+                        default: Some(0x10),
+                        open: false,
+                    }),
                 ],
             ),
             (0x10, vec![brif(Cond::Eq, Expr::reg(0, 64), 0x30)]),

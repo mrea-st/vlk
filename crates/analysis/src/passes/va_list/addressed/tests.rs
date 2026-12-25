@@ -6,11 +6,7 @@ use vlk_types::types::{CType, Convention, Param};
 const AREA: i64 = -64;
 
 fn load(addr: Expr) -> Expr {
-    Expr::Load {
-        addr: Box::new(addr),
-        width: 8,
-        signed: false,
-    }
+    Expr::load(addr, 8)
 }
 
 /// A function with one named argument that saves the others and returns
@@ -33,11 +29,7 @@ fn returning(value: Expr) -> FunctionIr {
     ir.declaration.convention = Convention::Lp64;
     ir.declaration.variadic = true;
     ir.declaration.ret_type = CType::I64;
-    ir.declaration.params = vec![Param {
-        index: arguments[0],
-        name: "count".to_owned(),
-        ty: CType::I64,
-    }];
+    ir.declaration.params = vec![Param::new(arguments[0], "count", CType::I64)];
     ir
 }
 
@@ -110,13 +102,7 @@ fn a_saved_register_is_read_through_the_list() {
         after.render()
     );
 
-    let write = Stmt::assign(
-        RegRef {
-            index: arguments[1],
-            width: 64,
-        },
-        Expr::number(1),
-    );
+    let write = Stmt::assign(RegRef::new(arguments[1], 64), Expr::number(1));
     let end = ir.code.blocks[0].stmts.len() - 1;
     ir.code.blocks[0].stmts.insert(end, write);
     let after = recovered(&ir).expect("the list");

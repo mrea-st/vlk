@@ -148,13 +148,10 @@ fn a_place_written_otherwise_is_no_float_known() {
     else {
         unreachable!()
     };
-    let unmodeled = Stmt {
-        at: None,
-        kind: StmtKind::Unsupported {
-            text: String::new(),
-            writes: Some(vec![st(0, false), st(0, true)]),
-        },
-    };
+    let unmodeled = Stmt::from(StmtKind::Unsupported {
+        text: String::new(),
+        writes: Some(vec![st(0, false), st(0, true)]),
+    });
     let top = assign(st(0, true), Expr::number(0x3fff));
     for written in [unmodeled, top] {
         let stmts = widened(0, Double, &a)

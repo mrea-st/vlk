@@ -14,15 +14,11 @@ const AREA: i64 = -0xb8;
 const LIST: i64 = -0xd8;
 
 fn load(addr: Expr, width: u8) -> Expr {
-    Expr::Load {
-        addr: Box::new(addr),
-        width,
-        signed: false,
-    }
+    Expr::load(addr, width)
 }
 
 fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::assign(RegRef { index, width: 64 }, value)
+    Stmt::assign(RegRef::new(index, 64), value)
 }
 
 /// An optimized `int f(int n, ...) { va_list l; va_start(l, n); return va_arg(l, int); }`

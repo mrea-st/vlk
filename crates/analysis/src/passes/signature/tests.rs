@@ -31,11 +31,7 @@ fn passed_on_under_a_landing_pad(argument: Expr) -> FunctionIr {
         stmts: vec![returned(0x10)],
     });
     ir.code.landing_pads = vec![(0x10, vec![(0x0, 0x4)])];
-    ir.declaration.params = vec![Param {
-        index: V0,
-        name: "a0".into(),
-        ty: CType::Named("double".into()),
-    }];
+    ir.declaration.params = vec![Param::new(V0, "a0", CType::Named("double".into()))];
     ir
 }
 

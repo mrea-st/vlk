@@ -10,11 +10,7 @@ fn function(stmts: Vec<Stmt>, params: &[CType]) -> FunctionIr {
         .iter()
         .zip([7, 6, 2])
         .enumerate()
-        .map(|(position, (ty, index))| Param {
-            index,
-            name: format!("a{position}"),
-            ty: ty.clone(),
-        })
+        .map(|(position, (ty, index))| Param::new(index, format!("a{position}"), ty.clone()))
         .collect();
     ir.declaration.ret_type = CType::U64;
     ir
@@ -161,11 +157,7 @@ fn operands_only_group_when_precedence_or_readability_needs_it() {
 #[test]
 fn shift_update_uses_a_decimal_count() {
     let slot = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number((-8i64) as u64));
-    let load = Expr::Load {
-        addr: Box::new(slot.clone()),
-        width: 8,
-        signed: false,
-    };
+    let load = Expr::load(slot.clone(), 8);
     let text = rendered(
         vec![
             Stmt::store(slot.clone(), Expr::reg(7, 64), 8),
@@ -407,14 +399,7 @@ fn float_global_reads_use_float_views_for_scalar_and_indexed_addresses() {
         ] {
             let value = Expr::Apply {
                 op: Operation::FloatAdd(precision),
-                args: vec![
-                    Expr::Load {
-                        addr: Box::new(addr),
-                        width,
-                        signed: false,
-                    },
-                    Expr::number(one),
-                ],
+                args: vec![Expr::load(addr, width), Expr::number(one)],
             };
             let text = global_returned(
                 value,
@@ -482,11 +467,7 @@ fn global_indices_take_pointer_values_as_integer_addresses() {
             "counter[(uintptr_t)a0 + (uintptr_t)a1 * 2]",
         ),
     ] {
-        let value = Expr::Load {
-            addr: Box::new(addr),
-            width,
-            signed: false,
-        };
+        let value = Expr::load(addr, width);
         let text = global_returned(value, CType::U64, &[pointer(), pointer()]);
         assert!(text.contains(expected), "{expected:?} in {text}");
     }
@@ -511,11 +492,7 @@ fn flat_global_indices_keep_wide_products_and_sums_of_narrow_parameters() {
             scaled(2, 4),
         ),
     ] {
-        let value = Expr::Load {
-            addr: Box::new(addr),
-            width: 4,
-            signed: false,
-        };
+        let value = Expr::load(addr, 4);
         let text = global_returned(value, CType::U64, &[CType::U32, CType::U32, CType::U32]);
         assert!(text.contains("counter["), "{text}");
         assert!(text.contains("(uint64_t)a0"), "{text}");
@@ -527,11 +504,7 @@ fn flat_global_indices_keep_wide_products_and_sums_of_narrow_parameters() {
 /// this very access.
 #[test]
 fn a_data_address_beside_a_scalar_pointer_stays_a_table() {
-    let load = |addr: Expr, width: u8| Expr::Load {
-        addr: Box::new(addr),
-        width,
-        signed: false,
-    };
+    let load = |addr: Expr, width: u8| Expr::load(addr, width);
     let byte = load(
         Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::address(0x1000)),
         1,
@@ -712,11 +685,7 @@ fn a_narrow_pointer_register_read_stays_integer_during_arithmetic() {
 #[test]
 fn a_whole_pointer_local_load_is_an_address_but_a_partial_load_is_integer() {
     let slot = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number((-8i64) as u64));
-    let loaded = |width| Expr::Load {
-        addr: Box::new(slot.clone()),
-        width,
-        signed: false,
-    };
+    let loaded = |width| Expr::load(slot.clone(), width);
     let setup = || {
         vec![
             Stmt::store(slot.clone(), Expr::reg(7, 64), 8),
@@ -908,16 +877,9 @@ fn shifts_spell_their_counts_operands_and_masks() {
 #[test]
 fn a_32_bit_address_local_computes_in_the_width_it_is_declared_with() {
     let mask = |value| Expr::bin(BinOp::And, value, Expr::number(0xffff_ffff));
-    let load = |addr| Expr::Load {
-        addr: Box::new(addr),
-        width: 4,
-        signed: false,
-    };
+    let load = |addr| Expr::load(addr, 4);
     let address = Stmt::assign(
-        vlk_ir::ir::RegRef {
-            index: 0,
-            width: 64,
-        },
+        vlk_ir::ir::RegRef::new(0, 64),
         mask(Expr::bin(
             BinOp::Add,
             Expr::bin(BinOp::Mul, Expr::reg(7, 64), Expr::number(12)),
@@ -948,15 +910,7 @@ fn a_32_bit_address_local_computes_in_the_width_it_is_declared_with() {
 #[test]
 fn an_update_of_an_address_keeps_only_the_word_that_is_read() {
     let counter = vlk_ir::ir::VARIABLE_BASE;
-    let assign = |value| {
-        Stmt::assign(
-            vlk_ir::ir::RegRef {
-                index: counter,
-                width: 64,
-            },
-            value,
-        )
-    };
+    let assign = |value| Stmt::assign(vlk_ir::ir::RegRef::new(counter, 64), value);
     let next = Expr::bin(BinOp::Add, Expr::reg(counter, 32), Expr::number(4));
     let render = |returned| {
         let mut ir = function(vec![], &[CType::U32]);
@@ -1105,20 +1059,12 @@ fn narrow_integers_and_pointers_convert_through_uintptr_t() {
             .iter()
             .zip([4, 5])
             .enumerate()
-            .map(|(position, (ty, index))| Param {
-                index,
-                name: format!("a{position}"),
-                ty: ty.clone(),
-            })
+            .map(|(position, (ty, index))| Param::new(index, format!("a{position}"), ty.clone()))
             .collect();
         ir.declaration.ret_type = ret;
         crate::render::render(&ir, &[], &crate::render::Symbols::default(), &[])
     };
-    let load = |addr: Expr| Expr::Load {
-        addr: Box::new(addr),
-        width: 4,
-        signed: false,
-    };
+    let load = |addr: Expr| Expr::load(addr, 4);
     let text = render(
         vec![Stmt::ret(load(Expr::bin(
             BinOp::And,
@@ -1259,14 +1205,11 @@ fn two_signs_in_a_row_are_no_decrement() {
 
 #[test]
 fn a_long_double_loaded_with_a_mask_on_its_top_is_read_whole() {
-    let load = |offset, width| Expr::Load {
-        addr: Box::new(Expr::bin(
-            BinOp::Add,
-            Expr::reg(7, 64),
-            Expr::number(offset),
-        )),
-        width,
-        signed: false,
+    let load = |offset, width| {
+        Expr::load(
+            Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(offset)),
+            width,
+        )
     };
     let top = Expr::bin(BinOp::And, load(24, 2), Expr::number(0xffff));
     let value = Expr::apply(

@@ -82,7 +82,7 @@ fn function(blocks: Vec<(u64, Vec<Stmt>)>) -> FunctionIr {
 }
 
 fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::assign(RegRef { index, width: 64 }, value)
+    Stmt::assign(RegRef::new(index, 64), value)
 }
 
 fn brif(target: u64) -> Stmt {
@@ -182,16 +182,13 @@ fn switch_values_sharing_a_case_enter_it_once() {
     let ir = function(vec![
         (
             0x0,
-            vec![Stmt {
-                at: None,
-                kind: StmtKind::Switch {
-                    width: 64,
-                    index: Expr::reg(1, 64),
-                    cases: vec![(0, 0x10), (1, 0x10)],
-                    default: Some(0x20),
-                    open: false,
-                },
-            }],
+            vec![Stmt::from(StmtKind::Switch {
+                width: 64,
+                index: Expr::reg(1, 64),
+                cases: vec![(0, 0x10), (1, 0x10)],
+                default: Some(0x20),
+                open: false,
+            })],
         ),
         (0x10, vec![assign(0, Expr::number(1)), Stmt::branch(0x20)]),
         (0x20, vec![ret()]),
@@ -258,16 +255,13 @@ fn a_switch_whose_arms_all_leave_its_loop_breaks_twice() {
         ),
         (
             0x20,
-            vec![Stmt {
-                at: None,
-                kind: StmtKind::Switch {
-                    width: 64,
-                    index: Expr::reg(1, 64),
-                    cases: vec![(0, 0x30), (1, 0x40), (2, 0x10)],
-                    default: Some(0x50),
-                    open: false,
-                },
-            }],
+            vec![Stmt::from(StmtKind::Switch {
+                width: 64,
+                index: Expr::reg(1, 64),
+                cases: vec![(0, 0x30), (1, 0x40), (2, 0x10)],
+                default: Some(0x50),
+                open: false,
+            })],
         ),
         (0x30, vec![assign(0, Expr::number(1)), Stmt::branch(0x60)]),
         (0x40, vec![assign(0, Expr::number(2)), Stmt::branch(0x60)]),
@@ -448,16 +442,13 @@ fn generated(numbers: &mut Numbers) -> FunctionIr {
         match if block + 1 == count { 0 } else { target() % 11 } {
             0 | 1 => stmts.push(ret()),
             2 | 3 => stmts.push(Stmt::branch(one)),
-            4 => stmts.push(Stmt {
-                at: None,
-                kind: StmtKind::Switch {
-                    width: 64,
-                    index: bits(),
-                    cases: vec![(0, one), (1, other), (2, target())],
-                    default: Some(target()),
-                    open: false,
-                },
-            }),
+            4 => stmts.push(Stmt::from(StmtKind::Switch {
+                width: 64,
+                index: bits(),
+                cases: vec![(0, one), (1, other), (2, target())],
+                default: Some(target()),
+                open: false,
+            })),
             5 => {}
             6 | 7 => {
                 stmts.clear();
@@ -503,8 +494,8 @@ fn structured_code_runs_as_its_blocks_do() {
                     clobbered: &[],
                 },
                 registers: &registers,
-                memory: &[],
                 step_limit: 2000,
+                ..Default::default()
             };
             let expected = eval::run(&ir, &setup);
             if matches!(expected, eval::Outcome::Unknown(_)) {
@@ -829,16 +820,13 @@ fn a_test_before_a_loop_and_at_its_end_is_where_the_loop_starts() {
 
 #[test]
 fn an_exit_the_cases_of_a_switch_share_stands_behind_it_in_the_loop() {
-    let dispatch = Stmt {
-        at: None,
-        kind: StmtKind::Switch {
-            width: 64,
-            index: Expr::bin(BinOp::And, Expr::reg(1, 64), Expr::number(3)),
-            cases: vec![(0, 0x20), (1, 0x30), (2, 0x40)],
-            default: Some(0x50),
-            open: false,
-        },
-    };
+    let dispatch = Stmt::from(StmtKind::Switch {
+        width: 64,
+        index: Expr::bin(BinOp::And, Expr::reg(1, 64), Expr::number(3)),
+        cases: vec![(0, 0x20), (1, 0x30), (2, 0x40)],
+        default: Some(0x50),
+        open: false,
+    });
     let nodes = read(
         "exit of the cases",
         vec![
@@ -901,20 +889,13 @@ fn a_variable_set_on_every_way_to_its_return_is_returned_there() {
 fn a_variable_a_call_sets_on_one_way_to_its_return_is_returned_on_the_others() {
     let result = vlk_ir::ir::VARIABLE_BASE;
     let convention = vlk_types::types::Convention::SysV;
-    let call = Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            target: Some(0x1000),
-            outputs: vec![CallOutput {
-                register: 0,
-                dest: RegRef {
-                    index: result,
-                    width: 64,
-                },
-            }],
-            ..Call::new(vlk_types::types::CallKind::Invoke, convention)
-        }),
-    };
+    let call = Stmt::from(Call {
+        outputs: vec![CallOutput {
+            register: 0,
+            dest: RegRef::new(result, 64),
+        }],
+        ..Call::to(0x1000, convention)
+    });
     let nodes = read(
         "own values of calls",
         vec![
@@ -931,16 +912,13 @@ fn a_variable_a_call_sets_on_one_way_to_its_return_is_returned_on_the_others() {
 fn cases_return_their_values_where_the_default_is_shared_with_the_range_check() {
     let result = vlk_ir::ir::VARIABLE_BASE;
     let set = |value| assign(result, Expr::number(value));
-    let dispatch = Stmt {
-        at: None,
-        kind: StmtKind::Switch {
-            width: 64,
-            index: Expr::reg(1, 64),
-            cases: vec![(0, 0x10), (1, 0x20)],
-            default: Some(0x30),
-            open: false,
-        },
-    };
+    let dispatch = Stmt::from(StmtKind::Switch {
+        width: 64,
+        index: Expr::reg(1, 64),
+        cases: vec![(0, 0x10), (1, 0x20)],
+        default: Some(0x30),
+        open: false,
+    });
     let nodes = read(
         "values of cases",
         vec![
@@ -1014,16 +992,13 @@ fn a_variable_a_loop_computes_is_returned_once_behind_it() {
 
 #[test]
 fn the_exit_that_cases_share_through_a_short_tail_is_said_once() {
-    let dispatch = Stmt {
-        at: None,
-        kind: StmtKind::Switch {
-            width: 64,
-            index: Expr::reg(1, 64),
-            cases: vec![(0, 0x10), (1, 0x20)],
-            default: Some(0x40),
-            open: false,
-        },
-    };
+    let dispatch = Stmt::from(StmtKind::Switch {
+        width: 64,
+        index: Expr::reg(1, 64),
+        cases: vec![(0, 0x10), (1, 0x20)],
+        default: Some(0x40),
+        open: false,
+    });
     let set = |value| assign(0, Expr::number(value));
     for long in [4, 8] {
         let nodes = read(
@@ -1084,16 +1059,13 @@ fn a_loop_entered_twice_starts_where_it_leaves() {
 
 #[test]
 fn a_switch_breaks_to_the_rest_of_its_loop_before_the_exit_of_that() {
-    let dispatch = Stmt {
-        at: None,
-        kind: StmtKind::Switch {
-            width: 64,
-            index: Expr::bin(BinOp::And, Expr::reg(1, 64), Expr::number(3)),
-            cases: vec![(0, 0x20), (1, 0x30), (2, 0x40)],
-            default: Some(0x48),
-            open: false,
-        },
-    };
+    let dispatch = Stmt::from(StmtKind::Switch {
+        width: 64,
+        index: Expr::bin(BinOp::And, Expr::reg(1, 64), Expr::number(3)),
+        cases: vec![(0, 0x20), (1, 0x30), (2, 0x40)],
+        default: Some(0x48),
+        open: false,
+    });
     let long = |from: u64| (from..from + 20).map(mark);
     let nodes = read(
         "rest of the loop",

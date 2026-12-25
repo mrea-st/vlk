@@ -134,14 +134,10 @@ fn run(ir: &FunctionIr, arguments: &[u64], memory: &[(u64, u64)]) -> Outcome {
     eval::run(
         ir,
         &eval::Setup {
-            seed: 0,
-            convention: eval::Convention {
-                arguments: &[],
-                clobbered: &[],
-            },
             registers: &registers,
             memory,
             step_limit: 1000,
+            ..Default::default()
         },
     )
 }

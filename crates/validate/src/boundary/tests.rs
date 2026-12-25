@@ -1,7 +1,7 @@
 use super::*;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{Cond, RegRef};
-use vlk_types::types::{CallKind, Convention};
+use vlk_types::types::Convention;
 
 fn r(index: u16) -> Expr {
     Expr::reg(index, 64)
@@ -12,15 +12,11 @@ fn plus(index: u16, offset: i64) -> Expr {
 }
 
 fn load(addr: Expr) -> Expr {
-    Expr::Load {
-        addr: Box::new(addr),
-        width: 8,
-        signed: false,
-    }
+    Expr::load(addr, 8)
 }
 
 fn assign(index: u16, width: u8, value: Expr) -> Stmt {
-    Stmt::assign(RegRef { index, width }, value)
+    Stmt::assign(RegRef::new(index, width), value)
 }
 
 fn store(addr: Expr, value: Expr) -> Stmt {
@@ -34,10 +30,7 @@ fn ret() -> Stmt {
 fn call(target: u64) -> Stmt {
     Stmt {
         at: Some(0x10),
-        kind: StmtKind::Call(Call {
-            target: Some(target),
-            ..Call::new(CallKind::Invoke, Convention::SysV)
-        }),
+        kind: StmtKind::Call(Call::to(target, Convention::SysV)),
     }
 }
 
@@ -490,11 +483,7 @@ fn a_spilled_result_is_read_as_far_as_what_is_loaded_again() {
     assert_eq!(read(handed(-40), -16).get(&0), Some(&sure(8)));
     // Its low half loaded, which big-endian code finds elsewhere.
     let half = |big_endian| {
-        let low = Expr::Load {
-            addr: Box::new(sp(-16)),
-            width: 4,
-            signed: false,
-        };
+        let low = Expr::load(sp(-16), 4);
         let stmts = vec![call(0x40), store(sp(-16), r(0)), store(r(3), low), ret()];
         let mut ir = FunctionIr::single_block(Isa::X86_64, stmts);
         ir.big_endian = big_endian;

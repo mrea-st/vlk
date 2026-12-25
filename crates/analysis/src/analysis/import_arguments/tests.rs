@@ -22,26 +22,22 @@ fn at(position: u64) -> Option<u64> {
 }
 
 fn load(base: u16) -> Expr {
-    Expr::Load {
-        addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::number(8))),
-        width: 8,
-        signed: false,
-    }
+    Expr::load(
+        Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::number(8)),
+        8,
+    )
 }
 
 fn call_as(kind: CallKind, target: u64) -> Stmt {
-    Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            target: Some(target),
-            outputs: vlk_ir::ir::fallback_call_outputs(
-                Convention::Aapcs64,
-                vlk_base::target::Isa::AArch64,
-                None,
-            ),
-            ..Call::new(kind, Convention::Aapcs64)
-        }),
-    }
+    Stmt::from(Call {
+        target: Some(target),
+        outputs: vlk_ir::ir::fallback_call_outputs(
+            Convention::Aapcs64,
+            vlk_base::target::Isa::AArch64,
+            None,
+        ),
+        ..Call::new(kind, Convention::Aapcs64)
+    })
 }
 
 fn call(target: u64) -> Stmt {
@@ -164,7 +160,7 @@ fn a_write_an_instruction_makes_beside_another_shows_no_argument() {
     let beside = |index, value| Stmt {
         at: Some(0x4000),
         kind: StmtKind::Assign {
-            dest: RegRef { index, width: 64 },
+            dest: RegRef::new(index, 64),
             value,
         },
     };
@@ -184,7 +180,7 @@ fn an_instruction_that_loads_a_pair_sets_two_arguments() {
     let loaded = |index| Stmt {
         at: Some(0x4000),
         kind: StmtKind::Assign {
-            dest: RegRef { index, width: 64 },
+            dest: RegRef::new(index, 64),
             value: load(2),
         },
     };
@@ -460,7 +456,7 @@ fn a_float_write_that_clears_the_rest_of_its_register_shows_an_argument() {
     let part = |index, value| Stmt {
         at: Some(0x4000),
         kind: StmtKind::Assign {
-            dest: RegRef { index, width: 64 },
+            dest: RegRef::new(index, 64),
             value,
         },
     };
@@ -481,7 +477,7 @@ fn what_moves_an_object_through_a_vector_register_is_no_float() {
         let part = |index, value| Stmt {
             at: Some(0x4000),
             kind: StmtKind::Assign {
-                dest: RegRef { index, width: 64 },
+                dest: RegRef::new(index, 64),
                 value,
             },
         };
@@ -719,19 +715,12 @@ fn a_value_copied_to_another_argument_of_the_call_may_be_an_argument_itself() {
 
 #[test]
 fn the_register_that_holds_where_a_call_goes_is_no_argument() {
-    let slot = || Expr::Load {
-        addr: Box::new(Expr::number(IMPORT)),
-        width: 8,
-        signed: false,
-    };
-    let jump = Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            target: Some(IMPORT),
-            through: Some(slot()),
-            ..Call::new(CallKind::Tail, Convention::Aapcs64)
-        }),
-    };
+    let slot = || Expr::load(Expr::number(IMPORT), 8);
+    let jump = Stmt::from(Call {
+        target: Some(IMPORT),
+        through: Some(slot()),
+        ..Call::new(CallKind::Tail, Convention::Aapcs64)
+    });
     let shown = integers(vec![vec![
         assign(0, load(19)),
         assign(1, slot()),
@@ -1366,11 +1355,7 @@ fn a_double_stored_to_the_frame_is_loaded_to_two_registers() {
     let float = Convention::Ilp32.float_arguments()[0];
     let sp = Expr::reg(vlk_arch::arch::stack_pointer(Isa::RiscV32), 64);
     let slot = |offset| Expr::bin(BinOp::Add, sp.clone(), Expr::number(offset));
-    let word = |offset| Expr::Load {
-        addr: Box::new(slot(offset)),
-        width: 4,
-        signed: false,
-    };
+    let word = |offset| Expr::load(slot(offset), 4);
     let call = |between: Option<Stmt>| {
         let mut stmts = vec![
             Stmt::store(slot(8), Expr::reg(float, 64), 8),
@@ -1431,11 +1416,7 @@ fn a_double_returned_in_two_registers_is_copied_to_two() {
         let copy = |to: u16, from: u16| assign(to, Expr::reg(from, 32));
         let sp = Expr::reg(vlk_arch::arch::stack_pointer(isa), 32);
         let slot = |offset| Expr::bin(BinOp::Add, sp.clone(), Expr::number(offset));
-        let load = |offset| Expr::Load {
-            addr: Box::new(slot(offset)),
-            width: 4,
-            signed: false,
-        };
+        let load = |offset| Expr::load(slot(offset), 4);
         let doubles = |helper: u64, after: &[Stmt]| {
             let call = Stmt::from(Call::to(helper, convention));
             let stmts = [&[call], after].concat();

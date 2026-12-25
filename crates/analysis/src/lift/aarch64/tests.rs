@@ -37,7 +37,7 @@ fn the_undefined_word_of_go_decodes_as_a_trap_and_other_unknown_words_do_not() {
 
 use vlk_arch::arch::aarch64::V0;
 use vlk_base::target::Isa;
-use vlk_eval::eval::{self, Convention, Outcome, Setup};
+use vlk_eval::eval::{self, Outcome, Setup};
 use vlk_ir::ir::{Call, FunctionIr, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 
@@ -269,14 +269,9 @@ fn arm64_literal_loads_use_the_instruction_address_and_load_width() {
 
 fn setup(registers: &[(u16, u64)]) -> Setup<'_> {
     Setup {
-        seed: 0,
-        convention: Convention {
-            arguments: &[],
-            clobbered: &[],
-        },
         registers,
-        memory: &[],
         step_limit: 100,
+        ..Default::default()
     }
 }
 
@@ -633,7 +628,7 @@ fn a_wide_comparison_joins_its_halves_in_the_byte_order() {
                     [0x10_0000, 0x1111, 0x2222, 0x3333, 0x4444]
                         .map(Expr::number)
                         .to_vec(),
-                    [2, 3].map(|index| RegRef { index, width: 64 }).to_vec(),
+                    [2, 3].map(|index| RegRef::new(index, 64)).to_vec(),
                 ),
                 Stmt::ret(Expr::reg(2, 64)),
             ],

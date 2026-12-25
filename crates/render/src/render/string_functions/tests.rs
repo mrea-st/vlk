@@ -4,15 +4,11 @@ use vlk_ir::ir::{Block, FunctionIr, RegRef};
 use vlk_types::types::{CType, Param};
 
 fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::assign(RegRef { index, width: 64 }, value)
+    Stmt::assign(RegRef::new(index, 64), value)
 }
 
 fn load(addr: Expr) -> Expr {
-    Expr::Load {
-        addr: Box::new(addr),
-        width: 1,
-        signed: false,
-    }
+    Expr::load(addr, 1)
 }
 
 #[test]
@@ -126,14 +122,14 @@ fn scan(isa: Isa, pointer: bool) -> FunctionIr {
         }
         .to_owned(),
     );
-    ir.declaration.params = vec![Param {
-        index: 2,
-        name: "source".to_owned(),
-        ty: CType::pointer_to(CType::Int {
+    ir.declaration.params = vec![Param::new(
+        2,
+        "source",
+        CType::pointer_to(CType::Int {
             bytes: 1,
             signed: false,
         }),
-    }];
+    )];
     ir.declaration.ret_type = CType::U64;
     let address = if pointer {
         Expr::reg(3, 64)

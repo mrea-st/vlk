@@ -251,11 +251,10 @@ mod tests {
             load(DATA + 12, 8, false),
             load(DATA + 16, 4, false),
             load(0x1000, 4, false),
-            Expr::Load {
-                addr: Box::new(Expr::bin(BinOp::Add, Expr::number(DATA), Expr::reg(0, 64))),
-                width: 4,
-                signed: false,
-            },
+            Expr::load(
+                Expr::bin(BinOp::Add, Expr::number(DATA), Expr::reg(0, 64)),
+                4,
+            ),
             load(DATA, 16, false),
             load(0x9000, 4, false),
         ] {

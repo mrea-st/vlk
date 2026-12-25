@@ -143,10 +143,7 @@ mod tests {
 
     fn set(value: u64) -> Stmt {
         Stmt::assign(
-            RegRef {
-                index: Convention::O32.arguments()[0],
-                width: 64,
-            },
+            RegRef::new(Convention::O32.arguments()[0], 64),
             Expr::number(value),
         )
     }

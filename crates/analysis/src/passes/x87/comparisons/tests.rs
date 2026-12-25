@@ -38,10 +38,7 @@ fn tested(cond: Cond, test: Expr, against: u64) -> FunctionIr {
             Stmt::machine(
                 MachineInstruction::X87Word { status: true },
                 Vec::new(),
-                vec![RegRef {
-                    index: WORD,
-                    width: 64,
-                }],
+                vec![RegRef::new(WORD, 64)],
             ),
             assign(STORED, word),
             Stmt::brif(cond, test, Expr::number(against), 0),

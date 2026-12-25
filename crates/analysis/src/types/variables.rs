@@ -1562,10 +1562,7 @@ mod tests {
                             signed,
                         }),
                         vec![Expr::reg(4, 32)],
-                        vec![vlk_ir::ir::RegRef {
-                            index: value,
-                            width: 32,
-                        }],
+                        vec![vlk_ir::ir::RegRef::new(value, 32)],
                     ),
                     Stmt::ret(Expr::bin(
                         BinOp::Add,
@@ -1594,7 +1591,7 @@ mod tests {
             VARIABLE_BASE + 2,
             VARIABLE_BASE + 3,
         );
-        let assign = |index, value| Stmt::assign(vlk_ir::ir::RegRef { index, width: 32 }, value);
+        let assign = |index, value| Stmt::assign(vlk_ir::ir::RegRef::new(index, 32), value);
         let sum = [copy, second, mixed]
             .into_iter()
             .map(|index| Expr::reg(index, 32))
@@ -1614,10 +1611,7 @@ mod tests {
                         signed: true,
                     }),
                     vec![Expr::reg(4, 32)],
-                    vec![vlk_ir::ir::RegRef {
-                        index: read,
-                        width: 32,
-                    }],
+                    vec![vlk_ir::ir::RegRef::new(read, 32)],
                 ),
                 assign(copy, Expr::reg(read, 32)),
                 assign(second, Expr::reg(copy, 32)),
@@ -1640,10 +1634,7 @@ mod tests {
         let typed = |also: Vec<Stmt>| {
             let mut stmts = vec![
                 Stmt::assign(
-                    vlk_ir::ir::RegRef {
-                        index: end,
-                        width: 64,
-                    },
+                    vlk_ir::ir::RegRef::new(end, 64),
                     Expr::bin(BinOp::Add, Expr::reg(p, 64), Expr::number(16)),
                 ),
                 Stmt::brif(
@@ -1655,11 +1646,11 @@ mod tests {
             ];
             stmts.extend(also);
             let mut ir = FunctionIr::single_block(vlk_base::target::Isa::X86_64, stmts);
-            ir.declaration.params = vec![vlk_types::types::Param {
-                index: p,
-                name: "p".into(),
-                ty: CType::pointer_to(CType::I32),
-            }];
+            ir.declaration.params = vec![vlk_types::types::Param::new(
+                p,
+                "p",
+                CType::pointer_to(CType::I32),
+            )];
             variable_types(&ir, &FxHashSet::default(), None, MixedAccess::Untyped)[&end].clone()
         };
         assert_eq!(typed(Vec::new()), CType::pointer_to(CType::I32));
@@ -1700,11 +1691,11 @@ mod tests {
                     .map(|(variable, _)| Stmt::store(Expr::reg(7, 64), Expr::reg(*variable, 64), 8))
                     .collect(),
             );
-            ir.declaration.params.push(vlk_types::types::Param {
-                index: 7,
-                name: "a0".into(),
-                ty: CType::pointer_to(CType::Named("struct S".into())),
-            });
+            ir.declaration.params.push(vlk_types::types::Param::new(
+                7,
+                "a0",
+                CType::pointer_to(CType::Named("struct S".into())),
+            ));
             ir.types.structures.push(vlk_types::types::Structure {
                 name: "S".into(),
                 fields: vec![(0, CType::U64)],
@@ -1720,10 +1711,7 @@ mod tests {
     fn a_variable_given_only_addresses_is_a_pointer() {
         let variable = VARIABLE_BASE;
         let ty = |values: Vec<Expr>, read: Expr| {
-            let register = vlk_ir::ir::RegRef {
-                index: variable,
-                width: 64,
-            };
+            let register = vlk_ir::ir::RegRef::new(variable, 64);
             let mut stmts: Vec<Stmt> = values
                 .into_iter()
                 .map(|value| Stmt::assign(register, value))
@@ -1756,11 +1744,11 @@ mod tests {
                 .into_iter()
                 .map(|value| Stmt::store(Expr::reg(7, 64), value, 8));
             let mut ir = FunctionIr::single_block(vlk_base::target::Isa::X86_64, stores.collect());
-            ir.declaration.params.push(vlk_types::types::Param {
-                index: 7,
-                name: "a0".into(),
-                ty: CType::pointer_to(CType::Named("struct S".into())),
-            });
+            ir.declaration.params.push(vlk_types::types::Param::new(
+                7,
+                "a0",
+                CType::pointer_to(CType::Named("struct S".into())),
+            ));
             ir.types.structures.push(vlk_types::types::Structure {
                 name: "S".into(),
                 fields: vec![(0, CType::U64)],
@@ -1777,41 +1765,31 @@ mod tests {
     /// share no type until they are split into variables of their own.
     #[test]
     fn only_a_web_holding_a_shared_pointer_field_takes_its_type() {
-        let field = || Expr::Load {
-            addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(8))),
-            width: 8,
-            signed: false,
-        };
-        let load = |index| Stmt::assign(vlk_ir::ir::RegRef { index, width: 64 }, field());
-        let call = Stmt {
-            at: None,
-            kind: StmtKind::Call(Call {
-                target: Some(0x1000),
-                args: Some(Vec::new()),
-                floats_named: true,
-                outputs: vec![vlk_ir::ir::CallOutput {
-                    register: 0,
-                    dest: vlk_ir::ir::RegRef {
-                        index: 0,
-                        width: 64,
-                    },
-                }],
-                ..Call::new(
-                    vlk_types::types::CallKind::Invoke,
-                    vlk_types::types::Convention::SysV,
-                )
-            }),
-        };
+        let field = || Expr::load(Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(8)), 8);
+        let load = |index| Stmt::assign(vlk_ir::ir::RegRef::new(index, 64), field());
+        let call = Stmt::from(Call {
+            target: Some(0x1000),
+            args: Some(Vec::new()),
+            floats_named: true,
+            outputs: vec![vlk_ir::ir::CallOutput {
+                register: 0,
+                dest: vlk_ir::ir::RegRef::new(0, 64),
+            }],
+            ..Call::new(
+                vlk_types::types::CallKind::Invoke,
+                vlk_types::types::Convention::SysV,
+            )
+        });
         let variable = VARIABLE_BASE;
         let mut ir = FunctionIr::single_block(
             vlk_base::target::Isa::X86_64,
             vec![load(0), load(variable), call],
         );
-        ir.declaration.params.push(vlk_types::types::Param {
-            index: 7,
-            name: "a0".into(),
-            ty: CType::pointer_to(CType::Named("struct S".into())),
-        });
+        ir.declaration.params.push(vlk_types::types::Param::new(
+            7,
+            "a0",
+            CType::pointer_to(CType::Named("struct S".into())),
+        ));
         let pointer = CType::pointer_to(CType::U32);
         ir.types.structures.push(vlk_types::types::Structure {
             name: "S".into(),
@@ -1848,12 +1826,8 @@ mod tests {
 
     #[test]
     fn a_web_holding_a_pointer_field_null_and_its_copies_takes_the_field_type() {
-        let assign = |index, value| Stmt::assign(vlk_ir::ir::RegRef { index, width: 64 }, value);
-        let field = Expr::Load {
-            addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(8))),
-            width: 8,
-            signed: false,
-        };
+        let assign = |index, value| Stmt::assign(vlk_ir::ir::RegRef::new(index, 64), value);
+        let field = Expr::load(Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(8)), 8);
         let (first, second, other) = (VARIABLE_BASE, VARIABLE_BASE + 1, VARIABLE_BASE + 2);
         let mut ir = FunctionIr::single_block(
             vlk_base::target::Isa::X86_64,
@@ -1866,11 +1840,11 @@ mod tests {
                 assign(other, Expr::number(1)),
             ],
         );
-        ir.declaration.params.push(vlk_types::types::Param {
-            index: 7,
-            name: "a0".into(),
-            ty: CType::pointer_to(CType::Named("struct S".into())),
-        });
+        ir.declaration.params.push(vlk_types::types::Param::new(
+            7,
+            "a0",
+            CType::pointer_to(CType::Named("struct S".into())),
+        ));
         let pointer = CType::pointer_to(CType::U32);
         ir.types.structures.push(vlk_types::types::Structure {
             name: "S".into(),

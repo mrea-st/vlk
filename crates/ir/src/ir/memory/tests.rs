@@ -1,21 +1,17 @@
 use super::*;
 use crate::ir::fallback_call_outputs;
-use vlk_types::types::{CallKind, Convention};
+use vlk_types::types::Convention;
 
 /// The x86-64 stack pointer and rax.
 const SP: u16 = 4;
 const RAX: u16 = 0;
 
 fn call(convention: Convention, args: Option<Vec<Expr>>) -> Stmt {
-    Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            target: Some(0x9000),
-            args,
-            outputs: fallback_call_outputs(convention, vlk_base::target::Isa::X86_64, None),
-            ..Call::new(CallKind::Invoke, convention)
-        }),
-    }
+    Stmt::from(Call {
+        args,
+        outputs: fallback_call_outputs(convention, vlk_base::target::Isa::X86_64, None),
+        ..Call::to(0x9000, convention)
+    })
 }
 
 /// Arguments of unknown type, none of them read from the stack.
@@ -28,11 +24,7 @@ fn sp_plus(offset: i64) -> Expr {
 }
 
 fn load(addr: Expr, width: u8) -> Expr {
-    Expr::Load {
-        addr: Box::new(addr),
-        width,
-        signed: false,
-    }
+    Expr::load(addr, width)
 }
 
 fn ret() -> Stmt {
@@ -259,11 +251,10 @@ fn a_go_assembly_callee_writes_the_arguments_and_results_its_function_table_give
         );
     }
     // The caller passes on what it keeps 72 bytes past the stack pointer of the call.
-    let kept = Expr::Load {
-        addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(SP, 64), Expr::number(72))),
-        width: 8,
-        signed: false,
-    };
+    let kept = Expr::load(
+        Expr::bin(BinOp::Add, Expr::reg(SP, 64), Expr::number(72)),
+        8,
+    );
     let mut assembly = call(Convention::GoAbi0, Some(vec![kept]));
     if let StmtKind::Call(Call { argument_bytes, .. }) = &mut assembly.kind {
         *argument_bytes = Some(8);

@@ -261,17 +261,10 @@ fn a_variable_fits_in_the_bits_its_values_range_over() {
     let ir = FunctionIr::single_block(
         vlk_base::target::Isa::X86_64,
         vec![Stmt::assign(
-            RegRef {
-                index: VARIABLE_BASE,
-                width: 64,
-            },
+            RegRef::new(VARIABLE_BASE, 64),
             Expr::bin(
                 BinOp::DivU,
-                Expr::Load {
-                    addr: Box::new(Expr::reg(7, 64)),
-                    width: 2,
-                    signed: false,
-                },
+                Expr::load(Expr::reg(7, 64), 2),
                 Expr::number(0x100),
             ),
         )],

@@ -33,7 +33,7 @@ fn below(lhs: Expr, rhs: Expr) -> Expr {
 }
 
 fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::assign(RegRef { index, width: 32 }, value)
+    Stmt::assign(RegRef::new(index, 32), value)
 }
 
 /// `low | high << 32`, as a 32-bit target returns a 64-bit value.
@@ -190,15 +190,14 @@ fn signed_sum() -> Vec<Stmt> {
 }
 
 fn argument_word(offset: u64) -> Expr {
-    Expr::Load {
-        addr: Box::new(bin(
+    Expr::load(
+        bin(
             BinOp::Add,
             Expr::reg(vlk_arch::arch::stack_pointer(Isa::Mips32), 32),
             Expr::number(offset),
-        )),
-        width: 4,
-        signed: false,
-    }
+        ),
+        4,
+    )
 }
 
 /// `a + b` for an `a` passed on the stack.
@@ -232,22 +231,8 @@ const LOW: u16 = 11;
 /// The words of `*r8 + b`, stored to `r9` one after the other.
 fn stored_sum() -> Vec<Stmt> {
     vec![
-        assign(
-            10,
-            Expr::Load {
-                addr: Box::new(reg(8)),
-                width: 4,
-                signed: false,
-            },
-        ),
-        assign(
-            12,
-            Expr::Load {
-                addr: Box::new(offset(reg(8), 4)),
-                width: 4,
-                signed: false,
-            },
-        ),
+        assign(10, Expr::load(reg(8), 4)),
+        assign(12, Expr::load(offset(reg(8), 4), 4)),
         assign(LOW, bin(BinOp::Add, word(10), low(reg(B)))),
         store(reg(9), word(LOW)),
         store(offset(reg(9), 4), stored_high()),
@@ -284,11 +269,7 @@ fn a_loaded_word_that_stays_in_use_is_not_loaded_again() {
     assert_eq!(*value, bin(BinOp::Add, words, reg(B)), "{}", ir.render());
     let ir = run(stored_sum());
     let (_, value) = joined_store(&ir).expect("one store of the sum");
-    let whole = Expr::Load {
-        addr: Box::new(reg(8)),
-        width: 8,
-        signed: false,
-    };
+    let whole = Expr::load(reg(8), 8);
     assert_eq!(*value, bin(BinOp::Add, whole, reg(B)), "{}", ir.render());
 }
 
@@ -428,11 +409,7 @@ fn the_stored_words_of_a_sum_are_one_store_of_it() {
             _ => None,
         })
         .collect();
-    let loaded = Expr::Load {
-        addr: Box::new(reg(8)),
-        width: 8,
-        signed: false,
-    };
+    let loaded = Expr::load(reg(8), 8);
     assert_eq!(
         stores,
         [(&reg(9), &bin(BinOp::Add, loaded, reg(B)), 8)],
@@ -447,17 +424,7 @@ fn the_stored_words_of_a_sum_are_one_store_of_it() {
     assert_eq!(ir.code.blocks[0].stmts, before, "{}", ir.render());
     // What is between the stores reads memory the second may write.
     let mut read = stored_sum();
-    read.insert(
-        4,
-        assign(
-            13,
-            Expr::Load {
-                addr: Box::new(reg(7)),
-                width: 4,
-                signed: false,
-            },
-        ),
-    );
+    read.insert(4, assign(13, Expr::load(reg(7), 4)));
     let before = read.clone();
     let ir = run(read);
     assert_eq!(ir.code.blocks[0].stmts, before, "{}", ir.render());
@@ -550,11 +517,7 @@ fn joined_words_compute_what_the_words_did() {
 }
 
 fn word_at(addr: Expr) -> Expr {
-    Expr::Load {
-        addr: Box::new(addr),
-        width: 4,
-        signed: false,
-    }
+    Expr::load(addr, 4)
 }
 
 /// The stores of `r9[1] + b` to `r9[0]`, the high word first, their values
@@ -590,11 +553,7 @@ fn joined_store(ir: &FunctionIr) -> Option<(&Expr, &Expr)> {
 #[test]
 fn stores_join_only_where_nothing_between_touches_what_they_move() {
     let ir = run(stored_loads(Vec::new()));
-    let loaded = Expr::Load {
-        addr: Box::new(offset(reg(9), 8)),
-        width: 8,
-        signed: false,
-    };
+    let loaded = Expr::load(offset(reg(9), 8), 8);
     assert_eq!(
         joined_store(&ir),
         Some((&reg(9), &bin(BinOp::Add, loaded, reg(B)))),

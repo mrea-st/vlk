@@ -24,11 +24,7 @@ fn at(index: u16, offset: i64) -> Expr {
 }
 
 fn load(index: u16, offset: i64) -> Expr {
-    Expr::Load {
-        addr: Box::new(at(index, offset)),
-        width: 8,
-        signed: false,
-    }
+    Expr::load(at(index, offset), 8)
 }
 
 #[test]
@@ -129,11 +125,7 @@ fn object_accesses_require_supported_scalar_widths() {
         for width in [1, 2, 3, 4, 5, 6, 7, 8, 9, 16] {
             let supported = matches!(width, 1 | 2 | 4 | 8);
             let cases = [
-                vec![Stmt::ret(Expr::Load {
-                    addr: Box::new(address.clone()),
-                    width,
-                    signed: false,
-                })],
+                vec![Stmt::ret(Expr::load(address.clone(), width))],
                 vec![
                     Stmt::store(address.clone(), Expr::number(7), width),
                     Stmt::ret(Expr::number(0)),
@@ -201,24 +193,17 @@ fn store32(addr: Expr, value: Expr) -> Stmt {
 }
 
 fn load32(addr: Expr) -> Expr {
-    Expr::Load {
-        addr: Box::new(addr),
-        width: 4,
-        signed: false,
-    }
+    Expr::load(addr, 4)
 }
 
 fn unknown_call() -> Stmt {
-    Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            target: Some(0x100),
-            ..Call::new(
-                vlk_types::types::CallKind::Invoke,
-                vlk_types::types::Convention::Aapcs32,
-            )
-        }),
-    }
+    Stmt::from(Call {
+        target: Some(0x100),
+        ..Call::new(
+            vlk_types::types::CallKind::Invoke,
+            vlk_types::types::Convention::Aapcs32,
+        )
+    })
 }
 
 /// An address on a 32-bit target, masked to its word, spilled to the frame
@@ -459,10 +444,7 @@ fn unsupported_object_uses_are_rejected_without_changing_the_ir() {
         (
             "half the address copied",
             aarch64(vec![Stmt::assign(
-                RegRef {
-                    index: VARIABLE_BASE,
-                    width: 32,
-                },
+                RegRef::new(VARIABLE_BASE, 32),
                 Expr::reg(0, 32),
             )]),
             vec![register()],
@@ -507,11 +489,7 @@ fn unsupported_object_uses_are_rejected_without_changing_the_ir() {
             "half a spilled address read",
             arm32(vec![
                 store32(at(arm_sp, -8), Expr::reg(VARIABLE_BASE, 32)),
-                ret(Expr::Load {
-                    addr: Box::new(at(arm_sp, -8)),
-                    width: 2,
-                    signed: false,
-                }),
+                ret(Expr::load(at(arm_sp, -8), 2)),
             ]),
             vec![spilled()],
         ),

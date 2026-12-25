@@ -5,11 +5,7 @@ use vlk_base::target::Isa;
 fn a_word_returned_from_the_frame_is_read_a_member_at_a_time() {
     let sp = vlk_arch::arch::stack_pointer(Isa::X86_64);
     let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset as u64));
-    let load = |addr: Expr, width: u8| Expr::Load {
-        addr: Box::new(addr),
-        width,
-        signed: false,
-    };
+    let load = |addr: Expr, width: u8| Expr::load(addr, width);
     let part = |offset: i64, shift: u64| {
         let part = Expr::bin(BinOp::And, load(slot(offset), 4), Expr::number(0xffff_ffff));
         match shift {
@@ -140,13 +136,7 @@ fn a_copy_of_the_word_is_read_a_member_at_a_time() {
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,
         vec![
-            Stmt::assign(
-                RegRef {
-                    index: copy,
-                    width: 64,
-                },
-                Expr::reg(7, 64),
-            ),
+            Stmt::assign(RegRef::new(copy, 64), Expr::reg(7, 64)),
             Stmt::ret(Expr::bin(
                 BinOp::And,
                 Expr::reg(copy, 64),
@@ -154,11 +144,7 @@ fn a_copy_of_the_word_is_read_a_member_at_a_time() {
             )),
         ],
     );
-    ir.declaration.params = vec![Param {
-        index: 7,
-        name: "a0".to_owned(),
-        ty: CType::U64,
-    }];
+    ir.declaration.params = vec![Param::new(7, "a0", CType::U64)];
     ir.code.variable_registers.insert(copy, 7);
     let variables = split(&mut ir, 7, 8, &PLACES).expect("a whole member is read");
     let stmts = &ir.code.blocks[0].stmts;

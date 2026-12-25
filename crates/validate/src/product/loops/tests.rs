@@ -25,7 +25,7 @@ fn steps_are_constant_additions_kept_to_the_width() {
 }
 
 fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::assign(vlk_ir::ir::RegRef { index, width: 64 }, value)
+    Stmt::assign(vlk_ir::ir::RegRef::new(index, 64), value)
 }
 
 fn plus(index: u16, constant: u64) -> Expr {

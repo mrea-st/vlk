@@ -45,14 +45,9 @@ fn returns(isa: Isa, blocks: Vec<Block>, registers: &[(u16, u64)]) -> u64 {
     let mut ir = FunctionIr::single_block(isa, Vec::new());
     ir.code.blocks = blocks;
     let setup = eval::Setup {
-        seed: 0,
-        convention: eval::Convention {
-            arguments: &[],
-            clobbered: &[],
-        },
         registers,
-        memory: &[],
         step_limit: 100,
+        ..Default::default()
     };
     match eval::run(&ir, &setup) {
         eval::Outcome::Return { value, .. } => value,

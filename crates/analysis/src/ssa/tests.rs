@@ -8,13 +8,9 @@ use vlk_types::types::Precision;
 fn setup<'a>(seed: u64, registers: &'a [(u16, u64)]) -> Setup<'a> {
     Setup {
         seed,
-        convention: eval::Convention {
-            arguments: &[],
-            clobbered: &[],
-        },
         registers,
-        memory: &[],
         step_limit: 4096,
+        ..Default::default()
     }
 }
 
@@ -29,10 +25,7 @@ fn output_call(output_registers: &[u16], changed: &[u16]) -> Stmt {
             .iter()
             .map(|register| vlk_ir::ir::CallOutput {
                 register: *register,
-                dest: RegRef {
-                    index: *register,
-                    width: 64,
-                },
+                dest: RegRef::new(*register, 64),
             })
             .collect(),
         clobbers: Some(changed.iter().copied().collect()),
@@ -271,10 +264,7 @@ fn preserved_call_outputs_transfer_only_demanded_bits_to_the_prevalue() {
         assert_eq!(entry_demands(&ir, &[needed]).unwrap()[&38], u64::MAX);
     }
     let mut call = output_call(&[38], &[]);
-    call.call_outputs_mut()[0].dest = RegRef {
-        index: vlk_ir::ir::VARIABLE_BASE,
-        width: 32,
-    };
+    call.call_outputs_mut()[0].dest = RegRef::new(vlk_ir::ir::VARIABLE_BASE, 32);
     let mut ir = FunctionIr::single_block(
         Isa::AArch64,
         vec![call, Stmt::ret(Expr::reg(vlk_ir::ir::VARIABLE_BASE, 64))],
@@ -300,13 +290,8 @@ fn preserved_call_output_keeps_its_producer_and_snapshots_crossed_destinations()
     ir.declaration.convention = vlk_types::types::Convention::Aapcs64;
     let setup = Setup {
         seed: 1,
-        convention: eval::Convention {
-            arguments: &[],
-            clobbered: &[],
-        },
-        registers: &[],
-        memory: &[],
         step_limit: 100,
+        ..Default::default()
     };
     let before = eval::run(&ir, &setup);
     assert!(matches!(before, eval::Outcome::Return { value, .. } if value == 0xabcd - 0x1234));
@@ -332,11 +317,7 @@ fn stack_at(offset: i64) -> Expr {
 }
 
 fn stack_load(offset: i64, width: u8) -> Expr {
-    Expr::Load {
-        addr: Box::new(stack_at(offset)),
-        width,
-        signed: false,
-    }
+    Expr::load(stack_at(offset), width)
 }
 
 /// `*(u32 *)(rsp - 8) = edi; return value;`
@@ -440,16 +421,13 @@ fn entry_demands_cover_every_bit_the_function_reads() {
     );
     let single = |stmt: Stmt| FunctionIr::single_block(Isa::X86_64, vec![stmt]);
     let masked_switch = |mask| {
-        single(Stmt {
-            at: None,
-            kind: StmtKind::Switch {
-                width: 64,
-                index: Expr::bin(BinOp::And, Expr::reg(0, 64), Expr::number(mask)),
-                cases: vec![(0, 0), (1, 0)],
-                default: None,
-                open: false,
-            },
-        })
+        single(Stmt::from(StmtKind::Switch {
+            width: 64,
+            index: Expr::bin(BinOp::And, Expr::reg(0, 64), Expr::number(mask)),
+            cases: vec![(0, 0), (1, 0)],
+            default: None,
+            open: false,
+        }))
     };
     let held_switch = |times| {
         let held = vlk_ir::ir::TEMP_BASE;
@@ -470,11 +448,7 @@ fn entry_demands_cover_every_bit_the_function_reads() {
             vec![Expr::reg(0, 64)],
         )))
     };
-    let byte = |addr| Expr::Load {
-        addr: Box::new(addr),
-        width: 1,
-        signed: false,
-    };
+    let byte = |addr| Expr::load(addr, 1);
     let call = Stmt::from(Call {
         floats_named: true,
         ..Call::to(1, vlk_types::types::Convention::SysV)
@@ -549,13 +523,7 @@ fn entry_demands_cover_every_bit_the_function_reads() {
                 Isa::X86_64,
                 vec![
                     store(Expr::number(0x1000), Expr::reg(0, 64), 1),
-                    Stmt::assign(
-                        RegRef {
-                            index: 0,
-                            width: 32,
-                        },
-                        Expr::number(0x1_0000_0005),
-                    ),
+                    Stmt::assign(RegRef::new(0, 32), Expr::number(0x1_0000_0005)),
                     ret(Expr::reg(0, 64)),
                 ],
             ),
@@ -564,13 +532,10 @@ fn entry_demands_cover_every_bit_the_function_reads() {
         ),
         (
             "an unsupported statement".into(),
-            single(Stmt {
-                at: None,
-                kind: StmtKind::Unsupported {
-                    text: "unknown".to_owned(),
-                    writes: Some(Vec::new()),
-                },
-            }),
+            single(Stmt::from(StmtKind::Unsupported {
+                text: "unknown".to_owned(),
+                writes: Some(Vec::new()),
+            })),
             Vec::new(),
             None,
         ),
@@ -594,16 +559,13 @@ fn entry_demands_cover_every_bit_the_function_reads() {
         ),
         (
             "a switch without targets".into(),
-            single(Stmt {
-                at: None,
-                kind: StmtKind::Switch {
-                    width: 64,
-                    index: Expr::reg(0, 64),
-                    cases: Vec::new(),
-                    default: None,
-                    open: false,
-                },
-            }),
+            single(Stmt::from(StmtKind::Switch {
+                width: 64,
+                index: Expr::reg(0, 64),
+                cases: Vec::new(),
+                default: None,
+                open: false,
+            })),
             Vec::new(),
             None,
         ),
@@ -1092,11 +1054,11 @@ fn byte_in_a_second_result(taken: bool, convention: vlk_types::types::Convention
     );
     ir.declaration.convention = convention;
     if taken {
-        ir.declaration.params.push(vlk_types::types::Param {
-            index: RDX,
-            name: "a2".to_owned(),
-            ty: vlk_types::types::CType::U64,
-        });
+        ir.declaration.params.push(vlk_types::types::Param::new(
+            RDX,
+            "a2",
+            vlk_types::types::CType::U64,
+        ));
     }
     ir
 }
@@ -1192,7 +1154,7 @@ fn a_read_keeps_the_value_a_register_holds_only_where_the_abi_keeps_it() {
 fn call_results_moved_on_go_to_their_variables_unless_that_changes_a_read() {
     use vlk_types::types::Convention;
     let v = |offset| vlk_ir::ir::VARIABLE_BASE + offset;
-    let wide = |index| RegRef { index, width: 64 };
+    let wide = |index| RegRef::new(index, 64);
     let go_call = |convention| {
         Stmt::from(
             Call::to(0x1000, convention)
@@ -1201,10 +1163,7 @@ fn call_results_moved_on_go_to_their_variables_unless_that_changes_a_read() {
         )
     };
     let mut narrow = output_call(&[0], &[0]);
-    narrow.call_outputs_mut()[0].dest = RegRef {
-        index: v(0),
-        width: 32,
-    };
+    narrow.call_outputs_mut()[0].dest = RegRef::new(v(0), 32);
     /// The destination each call output register has afterwards.
     type Row<'a> = (&'a str, FunctionIr, &'a [(u16, RegRef)]);
     let rows: [Row<'_>; 4] = [
@@ -1235,13 +1194,7 @@ fn call_results_moved_on_go_to_their_variables_unless_that_changes_a_read() {
                     ret(Expr::reg(v(1), 64)),
                 ],
             ),
-            &[(
-                0,
-                RegRef {
-                    index: v(0),
-                    width: 32,
-                },
-            )],
+            &[(0, RegRef::new(v(0), 32))],
         ),
         (
             "one result moved twice",
@@ -1463,11 +1416,7 @@ fn scratch_call_reads_name_vector_data_in_a_float_argument_register() {
     // argument is vector data.
     let call =
         || Stmt::from(Call::to(0x2000, vlk_types::types::Convention::SysV).with_args(vec![]));
-    let load = |offset: u64| Expr::Load {
-        addr: Box::new(Expr::number(0x4000 + offset)),
-        width: 8,
-        signed: false,
-    };
+    let load = |offset: u64| Expr::load(Expr::number(0x4000 + offset), 8);
     let block = |value: Expr| {
         FunctionIr::single_block(
             Isa::X86_64,
@@ -1515,11 +1464,7 @@ fn vector_data_joined_with_a_returned_float_may_be_a_float_argument() {
             ..Call::to(0x2000, vlk_types::types::Convention::SysV).with_args(vec![])
         })
     };
-    let load = |offset: u64| Expr::Load {
-        addr: Box::new(Expr::number(0x4000 + offset)),
-        width: 8,
-        signed: false,
-    };
+    let load = |offset: u64| Expr::load(Expr::number(0x4000 + offset), 8);
     let joined = |other: Stmt| {
         with_blocks(
             FunctionIr::single_block(
@@ -1545,10 +1490,7 @@ fn vector_data_joined_with_a_returned_float_may_be_a_float_argument() {
         true,
         vec![vlk_ir::ir::CallOutput {
             register: 18,
-            dest: RegRef {
-                index: 18,
-                width: 64,
-            },
+            dest: RegRef::new(18, 64),
         }],
     ));
     assert!(super::split::scratch_call_reads(&returned).is_empty());
@@ -1569,10 +1511,7 @@ fn a_register_a_landing_pad_takes_from_a_throwing_call_keeps_its_name() {
             floats_named: true,
             outputs: vec![vlk_ir::ir::CallOutput {
                 register: 0,
-                dest: RegRef {
-                    index: 0,
-                    width: 64,
-                },
+                dest: RegRef::new(0, 64),
             }],
             ..Call::to(0x2000, vlk_types::types::Convention::Aapcs64).with_args(vec![])
         }),
@@ -1628,14 +1567,7 @@ fn a_call_through_rax_reads_it_as_scratch_once_a_variable_holds_the_address() {
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,
         vec![
-            assign(
-                0,
-                Expr::Load {
-                    addr: Box::new(Expr::number(0x4000)),
-                    width: 8,
-                    signed: false,
-                },
-            ),
+            assign(0, Expr::load(Expr::number(0x4000), 8)),
             Stmt::from(Call::through(
                 Expr::reg(0, 64),
                 vlk_types::types::Convention::SysV,
@@ -1671,9 +1603,8 @@ fn a_function_with_more_definitions_than_values_is_left_out() {
 fn what_a_call_returns_in_rax_stays_for_the_next_call_of_unknown_arguments() {
     // rax = f(); if (rax < 0) { call [0x4000] }: the second call may be variadic and
     // take its vector count in al, which then holds what f returned.
-    let call = |through: Option<Expr>, outputs: Vec<vlk_ir::ir::CallOutput>| Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
+    let call = |through: Option<Expr>, outputs: Vec<vlk_ir::ir::CallOutput>| {
+        Stmt::from(Call {
             target: through.is_none().then_some(0x2000),
             through,
             outputs,
@@ -1681,14 +1612,11 @@ fn what_a_call_returns_in_rax_stays_for_the_next_call_of_unknown_arguments() {
                 vlk_types::types::CallKind::Invoke,
                 vlk_types::types::Convention::SysV,
             )
-        }),
+        })
     };
     let returned = vlk_ir::ir::CallOutput {
         register: 0,
-        dest: RegRef {
-            index: 0,
-            width: 64,
-        },
+        dest: RegRef::new(0, 64),
     };
     let mut ir = with_blocks(
         FunctionIr::single_block(
@@ -1707,14 +1635,7 @@ fn what_a_call_returns_in_rax_stays_for_the_next_call_of_unknown_arguments() {
             (
                 0x20,
                 vec![
-                    call(
-                        Some(Expr::Load {
-                            addr: Box::new(Expr::number(0x4000)),
-                            width: 8,
-                            signed: false,
-                        }),
-                        Vec::new(),
-                    ),
+                    call(Some(Expr::load(Expr::number(0x4000), 8)), Vec::new()),
                     ret(Expr::number(0)),
                 ],
             ),

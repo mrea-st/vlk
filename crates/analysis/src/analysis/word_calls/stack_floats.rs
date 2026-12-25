@@ -560,19 +560,14 @@ mod tests {
     use vlk_ir::ir::{Cond, RegRef};
 
     fn load(offset: u64, width: u8) -> Expr {
-        Expr::Load {
-            addr: Box::new(Expr::bin(
-                BinOp::Add,
-                Expr::reg(RSP, 64),
-                Expr::number(offset),
-            )),
+        Expr::load(
+            Expr::bin(BinOp::Add, Expr::reg(RSP, 64), Expr::number(offset)),
             width,
-            signed: false,
-        }
+        )
     }
 
     fn assign(index: u16, value: Expr) -> Stmt {
-        Stmt::assign(RegRef { index, width: 64 }, value)
+        Stmt::assign(RegRef::new(index, 64), value)
     }
 
     /// A result the function leaves in memory.
@@ -719,11 +714,7 @@ mod tests {
             low(Expr::reg(2, 64)),
             Expr::bin(BinOp::Shl, Expr::reg(3, 64), Expr::number(32)),
         );
-        let kept = Expr::Load {
-            addr: Box::new(at(0)),
-            width: 8,
-            signed: false,
-        };
+        let kept = Expr::load(at(0), 8);
         let root = Expr::Apply {
             op: Operation::FloatSqrt(Precision::Double),
             args: vec![kept],

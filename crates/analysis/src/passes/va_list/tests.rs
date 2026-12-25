@@ -407,7 +407,7 @@ fn walked(entry: Expr, second_store: bool) -> FunctionIr {
     let start = vlk_ir::ir::VARIABLE_BASE + 1;
     let counter = start + 1;
     let field = address(sp, -4);
-    let assign = |index, value| Stmt::assign(RegRef { index, width: 32 }, value);
+    let assign = |index, value| Stmt::assign(RegRef::new(index, 32), value);
     let stored = Expr::bin(
         BinOp::Add,
         Expr::reg(start, 32),
@@ -452,11 +452,7 @@ fn a_loop_that_stores_the_list_back_seeds_its_registers_from_the_list() {
         sp: 29,
         named: 1,
     };
-    let read = Expr::Load {
-        addr: Box::new(address(29, -4)),
-        width: 4,
-        signed: false,
-    };
+    let read = Expr::load(address(29, -4), 4);
     let entry = Expr::bin(BinOp::Add, read.clone(), Expr::number(4));
     let seed = loop_seed(&walked(entry.clone(), false), &list, 1).expect("a seed");
     let start = vlk_ir::ir::VARIABLE_BASE + 1;
@@ -522,13 +518,7 @@ pub(super) fn value(n: u16, width: u8) -> Expr {
 }
 
 pub(super) fn set(n: u16, width: u8, value: Expr) -> Stmt {
-    Stmt::assign(
-        RegRef {
-            index: variable(n),
-            width: width * 8,
-        },
-        value,
-    )
+    Stmt::assign(RegRef::new(variable(n), width * 8), value)
 }
 
 pub(super) fn put(addr: Expr, value: Expr, width: u8) -> Stmt {
@@ -536,11 +526,7 @@ pub(super) fn put(addr: Expr, value: Expr, width: u8) -> Stmt {
 }
 
 pub(super) fn read(addr: Expr, width: u8) -> Expr {
-    Expr::Load {
-        addr: Box::new(addr),
-        width,
-        signed: false,
-    }
+    Expr::load(addr, width)
 }
 
 pub(super) fn field(offset: i64) -> Expr {
@@ -603,13 +589,10 @@ pub(super) fn same(original: &FunctionIr, replaced: &FunctionIr, states: &[Entry
         registers.push((LIST, LIST_AT));
         let setup = eval::Setup {
             seed: 3,
-            convention: eval::Convention {
-                arguments: &[],
-                clobbered: &[],
-            },
             registers: &registers,
             memory,
             step_limit: 1024,
+            ..Default::default()
         };
         let initial = |at: u64| {
             let word = memory
@@ -642,10 +625,7 @@ fn argument(isa: Isa, big_endian: bool, arg: Arg) -> FunctionIr {
             Stmt::machine(
                 MachineInstruction::VaArg(arg),
                 vec![Expr::reg(LIST, 64)],
-                vec![RegRef {
-                    index: variable(9),
-                    width: arg.width * 8,
-                }],
+                vec![RegRef::new(variable(9), arg.width * 8)],
             ),
             give(value(9, arg.width)),
         ]],
@@ -1207,10 +1187,7 @@ fn a_narrow_argument_is_signed_when_no_use_needs_its_upper_bits() {
             signed: false,
         }),
         vec![Expr::reg(7, 64)],
-        vec![RegRef {
-            index: 9,
-            width: 64,
-        }],
+        vec![RegRef::new(9, 64)],
     );
     let signed = |ir: &FunctionIr| {
         ir.code
@@ -1234,10 +1211,7 @@ fn a_narrow_argument_is_signed_when_no_use_needs_its_upper_bits() {
         ir
     };
     let sum = Stmt::assign(
-        RegRef {
-            index: 0,
-            width: 64,
-        },
+        RegRef::new(0, 64),
         Expr::bin(BinOp::Add, Expr::reg(9, 64), Expr::reg(6, 64)),
     );
     let ret = Stmt::ret(Expr::reg(0, 64));
@@ -1566,10 +1540,7 @@ fn bits_the_entry_alignment_leaves_clear_are_added() {
 #[test]
 fn a_register_is_read_as_what_it_holds_until_it_changes() {
     let argument = Convention::Lp64.arguments()[1];
-    let copy = |width| Expr::Reg {
-        index: variable(1),
-        width,
-    };
+    let copy = |width| Expr::reg(variable(1), width);
     let mut stmts = vec![
         set(1, 8, Expr::reg(argument, 64)),
         put(field(-8), copy(64), 8),
@@ -1633,13 +1604,10 @@ fn registers_past_the_parameters_are_read_where_a_list_would_find_them() {
         let value = |ir: &FunctionIr| {
             let setup = vlk_eval::eval::Setup {
                 seed: 3,
-                convention: vlk_eval::eval::Convention {
-                    arguments: &[],
-                    clobbered: &[],
-                },
                 registers: &[(LIST, LIST_AT), states[0].1[0], states[0].1[1]],
                 memory: &states[0].0,
                 step_limit: 1000,
+                ..Default::default()
             };
             match vlk_eval::eval::run(ir, &setup) {
                 vlk_eval::eval::Outcome::Return { value, .. } => value,
@@ -1667,13 +1635,7 @@ fn registers_past_the_parameters_are_read_where_a_list_would_find_them() {
     for stmts in [
         vec![give(argument(1, 64))],
         vec![
-            Stmt::assign(
-                RegRef {
-                    index: arguments[0],
-                    width: 64,
-                },
-                Expr::number(1),
-            ),
+            Stmt::assign(RegRef::new(arguments[0], 64), Expr::number(1)),
             give(argument(0, 64)),
         ],
         vec![put(field(24), Expr::number(1), 8), give(argument(0, 64))],
@@ -1699,11 +1661,11 @@ fn an_argument_read_where_it_arrives_is_recovered() {
         );
         ir.declaration.convention = convention;
         ir.declaration.variadic = true;
-        ir.declaration.params = vec![vlk_types::types::Param {
-            index: arguments[0],
-            ty: CType::I64,
-            name: "count".to_owned(),
-        }];
+        ir.declaration.params = vec![vlk_types::types::Param::new(
+            arguments[0],
+            "count",
+            CType::I64,
+        )];
         let facts = Facts {
             format: Some(Format::Elf),
             declared_variadic: false,

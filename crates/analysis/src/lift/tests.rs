@@ -13,16 +13,13 @@ fn normal_predecessors_keep_repeated_edges_and_entry_backedges() {
     let blocks = vec![
         Block {
             start: 0,
-            stmts: vec![Stmt {
-                at: None,
-                kind: StmtKind::Switch {
-                    width: 64,
-                    index: Expr::reg(0, 64),
-                    cases: vec![(0, 8), (1, 8), (2, 99)],
-                    default: Some(16),
-                    open: false,
-                },
-            }],
+            stmts: vec![Stmt::from(StmtKind::Switch {
+                width: 64,
+                index: Expr::reg(0, 64),
+                cases: vec![(0, 8), (1, 8), (2, 99)],
+                default: Some(16),
+                open: false,
+            })],
         },
         Block {
             start: 8,
@@ -96,14 +93,10 @@ fn returns_with(isa: Isa, code: Vec<u8>, registers: &[(u16, u64)], memory: &[(u6
     let mut ir = FunctionIr::single_block(isa, Vec::new());
     ir.code.blocks = lift(&program, 0, len, &FxHashSet::default()).expect("lifts");
     let setup = eval::Setup {
-        seed: 0,
-        convention: eval::Convention {
-            arguments: &[],
-            clobbered: &[],
-        },
         registers,
         memory,
         step_limit: 100,
+        ..Default::default()
     };
     match eval::run(&ir, &setup) {
         eval::Outcome::Return { value, .. } => value,
@@ -538,14 +531,10 @@ fn memory_after(
     let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
     ir.code.blocks = lift(&program, 0, len, &FxHashSet::default()).expect("lifts");
     let setup = eval::Setup {
-        seed: 0,
-        convention: eval::Convention {
-            arguments: &[],
-            clobbered: &[],
-        },
         registers,
         memory,
         step_limit: 1000,
+        ..Default::default()
     };
     match eval::run(&ir, &setup) {
         eval::Outcome::Return { memory, .. } => memory,
@@ -630,14 +619,9 @@ fn flags_of_different_kinds_do_not_carry_into_a_join() {
         let less = edi != 0 && (edi as u32 as i32) < (esi as u32 as i32);
         let registers = [(0, 0), (7, edi), (6, esi)];
         let setup = eval::Setup {
-            seed: 0,
-            convention: eval::Convention {
-                arguments: &[],
-                clobbered: &[],
-            },
             registers: &registers,
-            memory: &[],
             step_limit: 100,
+            ..Default::default()
         };
         // A lift that cannot tell which flags reach setl gives up on it.
         match eval::run(&ir, &setup) {
@@ -903,14 +887,9 @@ fn a_store_of_the_zero_register_is_kept() {
     ir.code.blocks = lift(&program, 0, 8, &FxHashSet::default()).expect("lifts");
     let slot = eval::stack_top(Isa::AArch64) + 8;
     let setup = eval::Setup {
-        seed: 0,
-        convention: eval::Convention {
-            arguments: &[],
-            clobbered: &[],
-        },
-        registers: &[],
         memory: &[(slot, u64::MAX)],
         step_limit: 100,
+        ..Default::default()
     };
     let (_, memory) = eval::state_after(&ir, &setup).expect("runs");
     let bytes: Vec<u8> = (slot..slot + 8).map(|addr| memory[&addr]).collect();
@@ -1185,15 +1164,14 @@ fn tail_call_stack_arguments_are_read_past_the_return_address() {
             let (_, args) = first_call(vec![opcode, 0x1b, 0, 0, 0, 0xc3], format, summary);
             let args = args.expect("known arguments");
             assert_eq!(args.len(), count + 1);
-            let wanted = Expr::Load {
-                addr: Box::new(Expr::bin(
+            let wanted = Expr::load(
+                Expr::bin(
                     vlk_ir::ir::BinOp::Add,
                     Expr::reg(4, 64),
                     Expr::number(expected),
-                )),
-                width: 8,
-                signed: false,
-            };
+                ),
+                8,
+            );
             assert_eq!(args.last(), Some(&wanted), "{opcode:#x}");
         }
     }
@@ -2098,11 +2076,7 @@ fn the_lift_for_a_run_notes_where_a_return_finds_its_target() {
             Expr::reg(13, 32),
             Expr::number(offset as u64),
         );
-        Some(Expr::Load {
-            addr: Box::new(super::arm32::low(address)),
-            width: 4,
-            signed: false,
-        })
+        Some(Expr::load(super::arm32::low(address), 4))
     };
     for (code, target) in [
         // bx lr

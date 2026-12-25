@@ -795,14 +795,10 @@ fn lifted_memory_accesses_match_the_processor() {
             })
             .collect();
         let setup = eval::Setup {
-            seed: 0,
-            convention: eval::Convention {
-                arguments: &[],
-                clobbered: &[],
-            },
             registers: &registers,
             memory: &words,
             step_limit: 100,
+            ..Default::default()
         };
         let kind = format!("{:?}", decoded.opcode);
         let describe = || format!("{decoded} ({word:#010x})\n{}", ir.render());

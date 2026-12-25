@@ -79,15 +79,7 @@ fn a_landing_pad_reads_the_variable_set_last_before_its_call() {
     use vlk_ir::ir::{RegRef, VALUE_BASE, VARIABLE_BASE};
 
     let variable = VARIABLE_BASE;
-    let set = |value| {
-        Stmt::assign(
-            RegRef {
-                index: variable,
-                width: 64,
-            },
-            Expr::number(value),
-        )
-    };
+    let set = |value| Stmt::assign(RegRef::new(variable, 64), Expr::number(value));
     let show = || Stmt::store(Expr::number(0x5000), Expr::reg(variable, 64), 8);
     let mut original = FunctionIr::single_block(
         vlk_base::target::Isa::X86_64,
@@ -124,14 +116,15 @@ fn a_landing_pad_reads_the_variable_set_last_before_its_call() {
 #[test]
 fn unrelated_values_of_a_vector_half_are_variables_of_their_own() {
     const XMM0_HIGH: u16 = 19;
-    let load = |offset: u64| Expr::Load {
-        addr: Box::new(Expr::bin(
-            vlk_ir::ir::BinOp::Add,
-            Expr::reg(7, 64),
-            Expr::number(offset),
-        )),
-        width: 8,
-        signed: false,
+    let load = |offset: u64| {
+        Expr::load(
+            Expr::bin(
+                vlk_ir::ir::BinOp::Add,
+                Expr::reg(7, 64),
+                Expr::number(offset),
+            ),
+            8,
+        )
     };
     let copy = |offset: u64| {
         [

@@ -5,11 +5,8 @@ use vlk_types::types::Precision;
 
 #[test]
 fn asking_about_one_register_agrees_with_the_set_of_writes() {
-    let call = |convention: vlk_types::types::Convention, clobbers| Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            target: Some(0x1000),
-            args: Some(Vec::new()),
+    let call = |convention: vlk_types::types::Convention, clobbers| {
+        Stmt::from(Call {
             outputs: crate::ir::fallback_call_outputs(
                 convention,
                 if convention == vlk_types::types::Convention::Aapcs64 {
@@ -20,8 +17,8 @@ fn asking_about_one_register_agrees_with_the_set_of_writes() {
                 None,
             ),
             clobbers,
-            ..Call::new(vlk_types::types::CallKind::Invoke, convention)
-        }),
+            ..Call::to(0x1000, convention).with_args(Vec::new())
+        })
     };
     let mut few = vlk_types::types::Registers::default();
     for index in [0, 3, 19, 127] {
@@ -45,42 +42,24 @@ fn asking_about_one_register_agrees_with_the_set_of_writes() {
             Some(vlk_types::types::Registers::default()),
         ),
         renamed,
-        Stmt::assign(
-            crate::ir::RegRef {
-                index: 7,
-                width: 32,
-            },
-            Expr::number(1),
-        ),
+        Stmt::assign(crate::ir::RegRef::new(7, 32), Expr::number(1)),
         Stmt::machine(
             crate::ir::MachineInstruction::ArmBarrier { kind: 0, option: 0 },
             vec![Expr::reg(1, 64)],
             vec![
-                crate::ir::RegRef {
-                    index: 2,
-                    width: 64,
-                },
-                crate::ir::RegRef {
-                    index: crate::ir::TEMP_BASE,
-                    width: 64,
-                },
+                crate::ir::RegRef::new(2, 64),
+                crate::ir::RegRef::new(crate::ir::TEMP_BASE, 64),
             ],
         ),
         Stmt::store(Expr::reg(1, 64), Expr::reg(2, 64), 8),
-        Stmt {
-            at: None,
-            kind: StmtKind::Unsupported {
-                text: String::new(),
-                writes: None,
-            },
-        },
-        Stmt {
-            at: None,
-            kind: StmtKind::Unsupported {
-                text: String::new(),
-                writes: Some(vec![5, 200]),
-            },
-        },
+        Stmt::from(StmtKind::Unsupported {
+            text: String::new(),
+            writes: None,
+        }),
+        Stmt::from(StmtKind::Unsupported {
+            text: String::new(),
+            writes: Some(vec![5, 200]),
+        }),
         Stmt::trap(),
     ];
     let registers = (0..600).chain([
@@ -169,11 +148,7 @@ fn register_collectors_cover_every_expression_and_keep_existing_reads() {
         Cond::Eq,
         Expr::reg(1, 64),
         Expr::number(0),
-        Expr::Load {
-            addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(2, 64), Expr::reg(1, 64))),
-            width: 8,
-            signed: false,
-        },
+        Expr::load(Expr::bin(BinOp::Add, Expr::reg(2, 64), Expr::reg(1, 64)), 8),
         Expr::apply(
             Operation::FloatAbs(Precision::Single),
             vec![Expr::SignExtend {

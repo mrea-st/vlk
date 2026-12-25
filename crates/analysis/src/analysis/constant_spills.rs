@@ -519,29 +519,19 @@ mod tests {
                 Isa::X86_64,
                 vec![
                     Stmt::assign(
-                        vlk_ir::ir::RegRef {
-                            index: sp,
-                            width: 64,
-                        },
+                        vlk_ir::ir::RegRef::new(sp, 64),
                         Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::number(16)),
                     ),
                     Stmt::store(slot(), Expr::number(5), width),
-                    Stmt {
-                        at: None,
-                        kind: StmtKind::Call(Call {
-                            target: Some(0x100),
-                            args: Some(vec![slot()]),
-                            ..Call::new(
-                                vlk_types::types::CallKind::Invoke,
-                                vlk_types::types::Convention::SysV,
-                            )
-                        }),
-                    },
-                    Stmt::ret(Expr::Load {
-                        addr: Box::new(slot()),
-                        width,
-                        signed: false,
+                    Stmt::from(Call {
+                        target: Some(0x100),
+                        args: Some(vec![slot()]),
+                        ..Call::new(
+                            vlk_types::types::CallKind::Invoke,
+                            vlk_types::types::Convention::SysV,
+                        )
                     }),
+                    Stmt::ret(Expr::load(slot(), width)),
                 ],
             );
             forward(&mut ir, &program);
@@ -568,11 +558,10 @@ mod tests {
 
         let sp = vlk_arch::arch::stack_pointer(vlk_base::target::Isa::X86_64);
         for width in [1, 2, 4] {
-            let load = Expr::Load {
-                addr: Box::new(Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::number(8))),
+            let load = Expr::load(
+                Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::number(8)),
                 width,
-                signed: false,
-            };
+            );
             let mut pending = vec![StoredConstant {
                 offset: -8,
                 width,
@@ -611,11 +600,7 @@ mod tests {
         let at =
             |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset as u64));
         let store = |offset, value| Stmt::store(at(offset), value, 4);
-        let load = |offset| Expr::Load {
-            addr: Box::new(at(offset)),
-            width: 4,
-            signed: false,
-        };
+        let load = |offset| Expr::load(at(offset), 4);
         let masked = Expr::bin(BinOp::And, at(-8), Expr::number(0xffff_ffff));
         let indexed = Expr::bin(BinOp::Add, at(-8), Expr::reg(1, 64));
         let table = || Expr::address(0x2000);
@@ -678,18 +663,15 @@ mod tests {
                 true,
             ),
         ] {
-            let call = Stmt {
-                at: None,
-                kind: StmtKind::Call(Call {
-                    target: Some(0x1000),
-                    args,
-                    stack_depth: depth,
-                    ..Call::new(
-                        vlk_types::types::CallKind::Invoke,
-                        vlk_types::types::Convention::Cdecl,
-                    )
-                }),
-            };
+            let call = Stmt::from(Call {
+                target: Some(0x1000),
+                args,
+                stack_depth: depth,
+                ..Call::new(
+                    vlk_types::types::CallKind::Invoke,
+                    vlk_types::types::Convention::Cdecl,
+                )
+            });
             let mut stmts = vec![store(-16, table()), before, call];
             stmts.extend(after);
             stmts.push(Stmt::ret(load(-16)));

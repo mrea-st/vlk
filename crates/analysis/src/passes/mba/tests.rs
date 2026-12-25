@@ -205,11 +205,7 @@ fn rejects_effects_limits_and_incorrect_coefficients() {
             assert_ne!(normalize(&before, &registers), normalize(&sum, &registers));
         }
         for unsafe_value in [
-            Expr::Load {
-                addr: Box::new(x.clone()),
-                width: 8,
-                signed: false,
-            },
+            Expr::load(x.clone(), 8),
             Expr::unfolded(BinOp::DivU, x, Expr::number(0)),
             Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new()),
         ] {

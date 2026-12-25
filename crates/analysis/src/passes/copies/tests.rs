@@ -12,7 +12,6 @@ fn run(ir: &FunctionIr, address: u64, word: u64) -> Outcome {
     let outcome = eval::run(
         ir,
         &eval::Setup {
-            seed: 0,
             convention: eval::Convention {
                 arguments: &[7],
                 clobbered: &[],
@@ -20,6 +19,7 @@ fn run(ir: &FunctionIr, address: u64, word: u64) -> Outcome {
             registers: &registers,
             memory: &memory,
             step_limit: 100,
+            ..Default::default()
         },
     );
     assert!(matches!(&outcome, Outcome::Return { .. }), "{outcome:?}");
@@ -42,13 +42,7 @@ fn with_copy(value: Expr, width: u8, consumer: Stmt) -> FunctionIr {
     FunctionIr::single_block(
         Isa::X86_64,
         vec![
-            Stmt::assign(
-                RegRef {
-                    index: VARIABLE_BASE,
-                    width,
-                },
-                value,
-            ),
+            Stmt::assign(RegRef::new(VARIABLE_BASE, width), value),
             consumer,
         ],
     )
@@ -153,10 +147,7 @@ fn a_folded_copy_reads_as_the_assigned_register_did() {
                 Isa::X86_64,
                 vec![
                     Stmt::assign(
-                        RegRef {
-                            index: 0,
-                            width: 32,
-                        },
+                        RegRef::new(0, 32),
                         Expr::bin(BinOp::Add, Expr::reg(1, 32), Expr::reg(2, 32)),
                     ),
                     returns(Expr::reg(0, 32)),
@@ -274,11 +265,11 @@ fn a_folded_copy_reads_as_the_assigned_register_did() {
             Folds::Yes,
         ));
         let mut through = signed_load(Expr::reg(7, 64));
-        through.declaration.params = vec![Param {
-            index: 7,
-            name: "p".to_owned(),
-            ty: CType::pointer_to(CType::int(bytes, false)),
-        }];
+        through.declaration.params = vec![Param::new(
+            7,
+            "p",
+            CType::pointer_to(CType::int(bytes, false)),
+        )];
         rows.push((
             format!("a signed {bytes}-byte load through a parameter read at 64 bits"),
             through,
@@ -362,13 +353,7 @@ fn load_truncation_retains_bits_without_changing_full_width_values() {
                     let before = FunctionIr::single_block(
                         Isa::X86_64,
                         vec![
-                            Stmt::assign(
-                                RegRef {
-                                    index: VARIABLE_BASE,
-                                    width,
-                                },
-                                value.clone(),
-                            ),
+                            Stmt::assign(RegRef::new(VARIABLE_BASE, width), value.clone()),
                             Stmt::ret(Expr::reg(VARIABLE_BASE, 64)),
                         ],
                     );
@@ -398,13 +383,7 @@ fn shifted_signed_loads_still_need_the_assignment_mask() {
             let before = FunctionIr::single_block(
                 Isa::X86_64,
                 vec![
-                    Stmt::assign(
-                        RegRef {
-                            index: VARIABLE_BASE,
-                            width: 32,
-                        },
-                        value.clone(),
-                    ),
+                    Stmt::assign(RegRef::new(VARIABLE_BASE, 32), value.clone()),
                     Stmt::ret(Expr::reg(VARIABLE_BASE, 64)),
                 ],
             );
@@ -423,41 +402,20 @@ fn a_further_result_in_a_parameter_register_stays_in_its_variable() {
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,
         vec![
-            Stmt {
-                at: None,
-                kind: StmtKind::Call(Call {
-                    target: Some(0x1000),
-                    args: Some(vec![Expr::reg(3, 64)]),
-                    outputs: vlk_ir::ir::fallback_call_outputs(
-                        Convention::GoAmd64,
-                        vlk_base::target::Isa::X86_64,
-                        None,
-                    ),
-                    ..Call::new(vlk_types::types::CallKind::Invoke, Convention::GoAmd64)
-                }),
-            },
-            Stmt::assign(
-                RegRef {
-                    index: first,
-                    width: 64,
-                },
-                Expr::reg(0, 64),
-            ),
-            Stmt::assign(
-                RegRef {
-                    index: second,
-                    width: 64,
-                },
-                Expr::reg(3, 64),
-            ),
+            Stmt::from(Call {
+                outputs: vlk_ir::ir::fallback_call_outputs(
+                    Convention::GoAmd64,
+                    vlk_base::target::Isa::X86_64,
+                    None,
+                ),
+                ..Call::to(0x1000, Convention::GoAmd64).with_args(vec![Expr::reg(3, 64)])
+            }),
+            Stmt::assign(RegRef::new(first, 64), Expr::reg(0, 64)),
+            Stmt::assign(RegRef::new(second, 64), Expr::reg(3, 64)),
             Stmt::ret(Expr::reg(second, 64)),
         ],
     );
-    ir.declaration.params = vec![Param {
-        index: 3,
-        name: "a0".to_owned(),
-        ty: CType::I64,
-    }];
+    ir.declaration.params = vec![Param::new(3, "a0", CType::I64)];
 
     copy_propagate(&mut ir);
 
@@ -473,30 +431,16 @@ fn copies_keep_a_precise_calls_preserved_output_source() {
     let mut ir = FunctionIr::single_block(
         Isa::AArch64,
         vec![
-            Stmt::assign(
-                RegRef {
-                    index: 1,
-                    width: 64,
-                },
-                Expr::number(17),
-            ),
-            Stmt {
-                at: None,
-                kind: StmtKind::Call(Call {
-                    target: Some(0x1000),
-                    args: Some(Vec::new()),
-                    floats_named: true,
-                    clobbers: Some(Default::default()),
-                    outputs: vec![vlk_ir::ir::CallOutput {
-                        register: 1,
-                        dest: RegRef {
-                            index: VARIABLE_BASE,
-                            width: 64,
-                        },
-                    }],
-                    ..Call::new(vlk_types::types::CallKind::Invoke, Convention::Aapcs64)
-                }),
-            },
+            Stmt::assign(RegRef::new(1, 64), Expr::number(17)),
+            Stmt::from(Call {
+                floats_named: true,
+                clobbers: Some(Default::default()),
+                outputs: vec![vlk_ir::ir::CallOutput {
+                    register: 1,
+                    dest: RegRef::new(VARIABLE_BASE, 64),
+                }],
+                ..Call::to(0x1000, Convention::Aapcs64).with_args(Vec::new())
+            }),
             Stmt::ret(Expr::reg(VARIABLE_BASE, 64)),
         ],
     );
@@ -511,13 +455,8 @@ fn copies_keep_a_precise_calls_preserved_output_source() {
         );
         let setup = eval::Setup {
             seed: 5,
-            convention: eval::Convention {
-                arguments: &[],
-                clobbered: &[],
-            },
-            registers: &[],
-            memory: &[],
             step_limit: 32,
+            ..Default::default()
         };
         let expected = eval::run(&before, &setup);
         assert!(matches!(&expected, Outcome::Return { value: 17, .. }));
@@ -529,22 +468,14 @@ fn copies_keep_a_precise_calls_preserved_output_source() {
 fn a_consumer_that_redefines_the_copy_takes_it_whatever_reads_its_own_value() {
     // v = rdi + 1; v = f(v); return v: the return reads the call's result.
     let v = VARIABLE_BASE;
-    let call = Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            target: Some(0x1000),
-            args: Some(vec![Expr::reg(v, 64)]),
-            floats_named: true,
-            outputs: vec![vlk_ir::ir::CallOutput {
-                register: 0,
-                dest: RegRef {
-                    index: v,
-                    width: 64,
-                },
-            }],
-            ..Call::new(vlk_types::types::CallKind::Invoke, Convention::SysV)
-        }),
-    };
+    let call = Stmt::from(Call {
+        floats_named: true,
+        outputs: vec![vlk_ir::ir::CallOutput {
+            register: 0,
+            dest: RegRef::new(v, 64),
+        }],
+        ..Call::to(0x1000, Convention::SysV).with_args(vec![Expr::reg(v, 64)])
+    });
     let mut ir = with_copy(
         Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(1)),
         64,
@@ -569,21 +500,17 @@ fn a_stack_pointer_move_only_a_call_reads_stays() {
     let sp = vlk_arch::arch::stack_pointer(isa);
     let moved = |by: i64| {
         Stmt::assign(
-            RegRef {
-                index: sp,
-                width: 64,
-            },
+            RegRef::new(sp, 64),
             Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(by as u64)),
         )
     };
-    let call = |kind, args| Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
+    let call = |kind, args| {
+        Stmt::from(Call {
             target: Some(0x1000),
             args,
             outputs: vlk_ir::ir::fallback_call_outputs(Convention::SysV, isa, None),
             ..Call::new(kind, Convention::SysV)
-        }),
+        })
     };
     for args in [None, Some(Vec::new()), Some(vec![Expr::reg(sp, 64)])] {
         let ir = FunctionIr::single_block(
@@ -621,35 +548,17 @@ fn a_stack_pointer_move_stays_before_the_call_entered_with_it() {
         isa,
         vec![
             Stmt::assign(
-                RegRef {
-                    index: sp,
-                    width: 64,
-                },
+                RegRef::new(sp, 64),
                 Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(-32i64 as u64)),
             ),
-            Stmt::assign(
-                RegRef {
-                    index: base,
-                    width: 64,
-                },
-                Expr::reg(sp, 64),
-            ),
+            Stmt::assign(RegRef::new(base, 64), Expr::reg(sp, 64)),
             Stmt::store(slot.clone(), Expr::reg(4, 32), 4),
-            Stmt {
-                at: None,
-                kind: StmtKind::Call(Call {
-                    target: Some(0x1000),
-                    args: Some(vec![Expr::reg(4, 32)]),
-                    floats_named: true,
-                    outputs: vlk_ir::ir::fallback_call_outputs(Convention::O32, isa, None),
-                    ..Call::new(vlk_types::types::CallKind::Invoke, Convention::O32)
-                }),
-            },
-            returns(Expr::Load {
-                addr: Box::new(slot),
-                width: 4,
-                signed: false,
+            Stmt::from(Call {
+                floats_named: true,
+                outputs: vlk_ir::ir::fallback_call_outputs(Convention::O32, isa, None),
+                ..Call::to(0x1000, Convention::O32).with_args(vec![Expr::reg(4, 32)])
             }),
+            returns(Expr::load(slot, 4)),
         ],
     );
     let passes: [fn(&mut FunctionIr); 3] = [
@@ -694,7 +603,7 @@ fn a_comparison_result_moves_into_its_one_reader() {
         let mut ir = FunctionIr::single_block(
             Isa::Mips64,
             vec![
-                Stmt::assign(RegRef { index: 1, width }, flag.clone()),
+                Stmt::assign(RegRef::new(1, width), flag.clone()),
                 Stmt::brif(Cond::Eq, Expr::reg(1, width), Expr::number(0), 0x10),
             ],
         );
@@ -718,24 +627,15 @@ fn a_comparison_result_moves_into_its_one_reader() {
 fn a_switch_counts_as_a_reader_of_the_value_it_chooses_by() {
     let value = Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(3));
     let named = || Expr::reg(VARIABLE_BASE, 64);
-    let assign = |register: u16, value: Expr| {
-        Stmt::assign(
-            RegRef {
-                index: register,
-                width: 64,
-            },
-            value,
-        )
-    };
-    let switch = |index: Expr| Stmt {
-        at: None,
-        kind: StmtKind::Switch {
+    let assign = |register: u16, value: Expr| Stmt::assign(RegRef::new(register, 64), value);
+    let switch = |index: Expr| {
+        Stmt::from(StmtKind::Switch {
             width: 64,
             index,
             cases: vec![(0, 0x10)],
             default: Some(0x10),
             open: false,
-        },
+        })
     };
     let other = VARIABLE_BASE + 1;
     for reads_twice in [true, false] {
@@ -770,16 +670,10 @@ fn an_argument_computed_from_its_own_register_stays_for_the_call_that_does_not_n
     // rsi = rsi & 0xff; call f, whose arguments are not known.
     let rsi = Convention::SysV.arguments()[1];
     let argument = Stmt::assign(
-        RegRef {
-            index: rsi,
-            width: 64,
-        },
+        RegRef::new(rsi, 64),
         Expr::bin(BinOp::And, Expr::reg(rsi, 64), Expr::number(0xff)),
     );
-    let call = Stmt::from(Call {
-        target: Some(0x1000),
-        ..Call::new(vlk_types::types::CallKind::Invoke, Convention::SysV)
-    });
+    let call = Stmt::from(Call::to(0x1000, Convention::SysV));
     for pass in copy_passes() {
         let mut ir = FunctionIr::single_block(Isa::X86_64, vec![argument.clone(), call.clone()]);
         pass(&mut ir);
@@ -792,11 +686,7 @@ fn the_address_of_an_updated_object_stays_in_the_accesses() {
     let place = Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(0x18));
     let named = Expr::reg(VARIABLE_BASE, 64);
     let update = |place: &Expr, added: &Expr| {
-        let load = Expr::Load {
-            addr: Box::new(place.clone()),
-            width: 8,
-            signed: false,
-        };
+        let load = Expr::load(place.clone(), 8);
         Stmt::store(place.clone(), Expr::bin(BinOp::Add, load, added.clone()), 8)
     };
     let folded = |consumer: Stmt| {
@@ -814,15 +704,7 @@ fn the_address_of_an_updated_object_stays_in_the_accesses() {
 fn a_volatile_value_is_read_where_the_program_reads_it() {
     let (value, sum) = (6, VARIABLE_BASE);
     let read = || Expr::bin(BinOp::Add, Expr::reg(value, 64), Expr::number(1));
-    let given = |value| {
-        Stmt::assign(
-            RegRef {
-                index: sum,
-                width: 64,
-            },
-            value,
-        )
-    };
+    let given = |value| Stmt::assign(RegRef::new(sum, 64), value);
     let store = || Stmt::store(Expr::reg(7, 64), Expr::number(7), 8);
     let returned = |value| Stmt::ret(value);
     for (ty, moves) in [("volatile uint64_t", false), ("uint64_t", true)] {
@@ -831,11 +713,9 @@ fn a_volatile_value_is_read_where_the_program_reads_it() {
             stmts.extend(between.then(store));
             stmts.push(returned(Expr::reg(sum, 64)));
             let mut ir = FunctionIr::single_block(Isa::X86_64, stmts);
-            ir.declaration.params.push(Param {
-                index: value,
-                name: "value".to_owned(),
-                ty: CType::Named(ty.to_owned()),
-            });
+            ir.declaration
+                .params
+                .push(Param::new(value, "value", CType::Named(ty.to_owned())));
             for pass in [
                 super::copy_propagate,
                 super::inline_local_copies,
@@ -862,11 +742,9 @@ fn a_volatile_value_is_read_where_the_program_reads_it() {
         let named = Expr::reg(sum, 64);
         let doubled = returned(Expr::bin(BinOp::Add, named.clone(), named));
         let mut ir = FunctionIr::single_block(Isa::X86_64, vec![copy.clone(), doubled]);
-        ir.declaration.params.push(Param {
-            index: value,
-            name: "value".to_owned(),
-            ty: CType::Named(ty.to_owned()),
-        });
+        ir.declaration
+            .params
+            .push(Param::new(value, "value", CType::Named(ty.to_owned())));
         super::copy_propagate(&mut ir);
         assert_eq!(
             ir.code.blocks[0].stmts[0] != copy,
@@ -880,11 +758,8 @@ fn a_volatile_value_is_read_where_the_program_reads_it() {
 #[test]
 fn an_offset_moves_into_each_address_it_starts() {
     let register = 64;
-    let word = |base: Expr, offset| Expr::Load {
-        addr: Box::new(Expr::bin(BinOp::Add, base, Expr::number(offset))),
-        width: 8,
-        signed: false,
-    };
+    let word =
+        |base: Expr, offset| Expr::load(Expr::bin(BinOp::Add, base, Expr::number(offset)), 8);
     let offset = || Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(16));
     let base = || Expr::reg(register, 64);
     for (reader, moves) in [
@@ -897,13 +772,7 @@ fn an_offset_moves_into_each_address_it_starts() {
         let mut ir = FunctionIr::single_block(
             Isa::X86_64,
             vec![
-                Stmt::assign(
-                    RegRef {
-                        index: register,
-                        width: 64,
-                    },
-                    offset(),
-                ),
+                Stmt::assign(RegRef::new(register, 64), offset()),
                 returns(reader),
             ],
         );
@@ -921,13 +790,10 @@ fn a_division_that_may_fault_stays_before_what_is_seen_outside() {
         RegRef::new(VARIABLE_BASE + 3, 64),
         Expr::load(Expr::reg(7, 64), 8),
     );
-    let call = Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            args: Some(Vec::new()),
-            ..Call::to(0x1000, Convention::SysV)
-        }),
-    };
+    let call = Stmt::from(Call {
+        args: Some(Vec::new()),
+        ..Call::to(0x1000, Convention::SysV)
+    });
     let frame = store(vlk_ir::ir::memory::address(4, -8));
     for (isa, divisor, between, moves) in [
         (Isa::X86_64, Expr::reg(y, 64), outside(), false),

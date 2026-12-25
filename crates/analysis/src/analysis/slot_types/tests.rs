@@ -11,22 +11,18 @@ fn spilled_pointer_evidence_requires_the_native_width() {
         let sp = vlk_arch::arch::stack_pointer(isa);
         let mut ir = FunctionIr::single_block(
             isa,
-            vec![Stmt {
-                at: None,
-                kind: StmtKind::Call(Call {
-                    target: Some(0x1000),
-                    args: Some(vec![Expr::Load {
-                        addr: Box::new(Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::number(8))),
-                        width,
-                        signed: false,
-                    }]),
-                    clobbers: Some(Default::default()),
-                    ..Call::new(
-                        vlk_types::types::CallKind::Invoke,
-                        Convention::of(isa, vlk_base::target::Format::Elf, false),
-                    )
-                }),
-            }],
+            vec![Stmt::from(Call {
+                target: Some(0x1000),
+                args: Some(vec![Expr::load(
+                    Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::number(8)),
+                    width,
+                )]),
+                clobbers: Some(Default::default()),
+                ..Call::new(
+                    vlk_types::types::CallKind::Invoke,
+                    Convention::of(isa, vlk_base::target::Format::Elf, false),
+                )
+            })],
         );
         ir.callee_mut(0x1000).arguments = Some(vec![CType::pointer_to(CType::Void)]);
         let types = slot_types(&ir, &Frame::of(&ir), &Default::default(), &|_| None).types;
@@ -45,42 +41,22 @@ fn pointer_parameters_retype_spilled_words_without_integer_uses() {
         let slot = Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::number(8));
         let mut stmts = vec![
             Stmt::store(slot.clone(), Expr::reg(7, 64), 8),
-            Stmt {
-                at: None,
-                kind: StmtKind::Call(Call {
-                    target: Some(0x1000),
-                    args: Some(vec![
-                        Expr::Load {
-                            addr: Box::new(slot.clone()),
-                            width: 8,
-                            signed: false,
-                        },
-                        Expr::number(7),
-                    ]),
-                    clobbers: Some(Default::default()),
-                    ..Call::new(vlk_types::types::CallKind::Invoke, Convention::GoAmd64)
-                }),
-            },
+            Stmt::from(Call {
+                clobbers: Some(Default::default()),
+                ..Call::to(0x1000, Convention::GoAmd64)
+                    .with_args(vec![Expr::load(slot.clone(), 8), Expr::number(7)])
+            }),
         ];
         if integer_use {
             stmts.push(Stmt::assign(
-                RegRef {
-                    index: VARIABLE_BASE,
-                    width: 64,
-                },
-                Expr::Load {
-                    addr: Box::new(slot),
-                    width: 8,
-                    signed: false,
-                },
+                RegRef::new(VARIABLE_BASE, 64),
+                Expr::load(slot, 8),
             ));
         }
         let mut ir = FunctionIr::single_block(isa, stmts);
-        ir.declaration.params.push(Param {
-            index: 7,
-            name: "word".to_owned(),
-            ty: CType::U64,
-        });
+        ir.declaration
+            .params
+            .push(Param::new(7, "word", CType::U64));
         ir.callee_mut(0x1000).arguments = Some(vec![CType::pointer_to(CType::Void)]);
         let types = slot_types(&ir, &Frame::of(&ir), &Default::default(), &|_| None).types;
         assert_eq!(
@@ -101,39 +77,19 @@ fn a_slot_copied_to_a_signed_one_is_signed() {
             Expr::number(offset as u64),
         )
     };
-    let load = |offset| Expr::Load {
-        addr: Box::new(slot(offset)),
-        width: 4,
-        signed: false,
-    };
-    let store = |offset, value| Stmt {
-        at: None,
-        kind: StmtKind::Store {
-            addr: slot(offset),
-            value,
-            width: 4,
-        },
-    };
+    let load = |offset| Expr::load(slot(offset), 4);
+    let store = |offset, value| Stmt::store(slot(offset), value, 4);
     let signs = |last: Expr| {
         let stmts = vec![
             store(-8, Expr::number(0xffff_ffc8)),
             store(-12, Expr::number(0xffff_ff80)),
             store(-16, Expr::number(0x8000_0000)),
-            Stmt::assign(
-                RegRef {
-                    index: VARIABLE_BASE,
-                    width: 32,
-                },
-                load(-8),
-            ),
+            Stmt::assign(RegRef::new(VARIABLE_BASE, 32), load(-8)),
             store(-20, Expr::reg(VARIABLE_BASE, 32)),
-            Stmt {
-                at: None,
-                kind: StmtKind::Ret {
-                    instruction: None,
-                    value: last,
-                },
-            },
+            Stmt::from(StmtKind::Ret {
+                instruction: None,
+                value: last,
+            }),
         ];
         let ir = FunctionIr::single_block(Isa::AArch64, stmts);
         slot_types(&ir, &Frame::of(&ir), &Default::default(), &|_| None).signs

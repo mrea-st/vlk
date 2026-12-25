@@ -9,11 +9,7 @@ const INDEX: u16 = 0;
 
 /// `*CELL = *CELL * 8 + value`, so the order and number of runs show in memory.
 fn record(value: u64) -> Node {
-    let cell = Expr::Load {
-        addr: Box::new(Expr::number(CELL)),
-        width: 8,
-        signed: false,
-    };
+    let cell = Expr::load(Expr::number(CELL), 8);
     Node::Stmt(Stmt::store(
         Expr::number(CELL),
         Expr::bin(

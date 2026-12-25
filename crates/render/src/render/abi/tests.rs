@@ -43,11 +43,7 @@ fn value(size: u64, register: u16, aggregate: bool) -> ValueAbi {
 
 fn function(size: u64, returned: Expr) -> FunctionIr {
     let mut ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(returned)]);
-    ir.declaration.params = vec![Param {
-        index: 7,
-        name: "a0".to_owned(),
-        ty: CType::U64,
-    }];
+    ir.declaration.params = vec![Param::new(7, "a0", CType::U64)];
     ir.types.definitions = vec![Definition {
         name: "struct bytes".to_owned(),
         members: vec![format!("unsigned char bytes[{size}];")],
@@ -135,10 +131,7 @@ fn a_partial_float_register_read_reinterprets_only_the_read_bits() {
         ir.code.blocks[0].stmts.insert(
             0,
             Stmt::assign(
-                RegRef {
-                    index: first,
-                    width: 64,
-                },
+                RegRef::new(first, 64),
                 Expr::Apply {
                     op: Operation::FloatAdd(Precision::Double),
                     args: vec![Expr::number(pattern), Expr::number(0)],
@@ -149,10 +142,7 @@ fn a_partial_float_register_read_reinterprets_only_the_read_bits() {
             ir.code.blocks[0].stmts.insert(
                 1,
                 Stmt::assign(
-                    RegRef {
-                        index: second,
-                        width: 64,
-                    },
+                    RegRef::new(second, 64),
                     Expr::Apply {
                         op: Operation::FloatAdd(Precision::Double),
                         args: vec![read, Expr::number(0)],
@@ -207,11 +197,7 @@ fn logical_parameter_names_avoid_keywords_locals_and_each_other() {
     ] {
         let mut ir = function(8, Expr::reg(7, 64));
         if declared.len() == 2 {
-            ir.declaration.params.push(Param {
-                index: 6,
-                name: "a1".to_owned(),
-                ty: CType::U64,
-            });
+            ir.declaration.params.push(Param::new(6, "a1", CType::U64));
             ir.code.blocks[0].stmts[0] = Stmt::ret(Expr::bin(
                 vlk_ir::ir::BinOp::Add,
                 Expr::reg(7, 64),
@@ -341,11 +327,7 @@ fn halves(big_endian: bool, op: vlk_ir::ir::BinOp) -> FunctionIr {
         vec![Stmt::ret(Expr::bin(op, Expr::reg(0, 32), Expr::number(16)))],
     );
     ir.big_endian = big_endian;
-    ir.declaration.params = vec![Param {
-        index: 0,
-        name: "h_bits".to_owned(),
-        ty: CType::U32,
-    }];
+    ir.declaration.params = vec![Param::new(0, "h_bits", CType::U32)];
     ir.types.definitions = vec![Definition {
         name: "struct half".to_owned(),
         members: vec!["int16_t lo;".to_owned(), "int16_t hi;".to_owned()],

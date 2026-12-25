@@ -14,14 +14,7 @@ fn shifting_loop() -> FunctionIr {
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,
         vec![
-            assign(
-                v1,
-                Expr::Load {
-                    addr: Box::new(Expr::reg(7, 64)),
-                    width: 4,
-                    signed: false,
-                },
-            ),
+            assign(v1, Expr::load(Expr::reg(7, 64), 4)),
             assign(v4, Expr::reg(v1, 64)),
         ],
     );
@@ -74,14 +67,10 @@ fn a_loop_value_and_its_next_one_become_one_variable() {
             vlk_eval::eval::run(
                 ir,
                 &vlk_eval::eval::Setup {
-                    seed: 0,
-                    convention: vlk_eval::eval::Convention {
-                        arguments: &[],
-                        clobbered: &[],
-                    },
                     registers: &[(7, 0x3000_0000_2000)],
                     memory: &[(0x3000_0000_2000, word)],
                     step_limit: 256,
+                    ..Default::default()
                 },
             )
         };
@@ -214,11 +203,7 @@ fn values_a_register_held_one_after_another_become_one_variable() {
         })
         .collect();
     assert_eq!(written, [v1, v2, v1], "{}", ir.render());
-    addressed.code.blocks[0].stmts[3] = Stmt::ret(Expr::Load {
-        addr: Box::new(Expr::reg(v3, 64)),
-        width: 8,
-        signed: false,
-    });
+    addressed.code.blocks[0].stmts[3] = Stmt::ret(Expr::load(Expr::reg(v3, 64), 8));
     coalesce_copies(&mut addressed);
     assert!(
         matches!(&addressed.code.blocks[0].stmts[2].kind, StmtKind::Assign { dest, .. } if dest.index == v3),
@@ -234,10 +219,7 @@ fn a_joined_variable_keeps_only_a_type_that_holds_the_values_of_all() {
     let masked =
         |register, mask| Expr::bin(BinOp::And, Expr::reg(register, 64), Expr::number(mask));
     let (short, word) = (CType::int(2, false), CType::int(4, false));
-    let jump = Stmt {
-        at: None,
-        kind: StmtKind::Br { target: 0x30 },
-    };
+    let jump = Stmt::branch(0x30);
     for (high, given, kept) in [
         (0xffff_ffff, vec![(v1, short.clone())], None),
         (
@@ -301,11 +283,7 @@ fn a_register_reused_for_a_pointer_copy_keeps_the_values_apart() {
             assign(v4, Expr::reg(v3, 64)),
             Stmt::ret(Expr::bin(
                 BinOp::Add,
-                Expr::Load {
-                    addr: Box::new(Expr::reg(v4, 64)),
-                    width: 8,
-                    signed: false,
-                },
+                Expr::load(Expr::reg(v4, 64), 8),
                 Expr::reg(v2, 64),
             )),
         ],
@@ -333,33 +311,24 @@ fn coalesces_every_call_output_without_renaming_physical_sources() {
     outputs.retain(|output| matches!(output.register, 32 | 34));
     outputs.extend([36, 38].into_iter().map(|register| vlk_ir::ir::CallOutput {
         register,
-        dest: RegRef {
-            index: register,
-            width: 64,
-        },
+        dest: RegRef::new(register, 64),
     }));
     for (index, output) in outputs.iter_mut().enumerate() {
         output.dest.index = VARIABLE_BASE + 4 + index as u16;
     }
-    let mut stmts = vec![Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            target: Some(0x1000),
-            args: Some(Vec::new()),
-            floats_named: true,
-            outputs,
-            ..Call::new(
-                vlk_types::types::CallKind::Invoke,
-                vlk_types::types::Convention::Aapcs64,
-            )
-        }),
-    }];
+    let mut stmts = vec![Stmt::from(Call {
+        target: Some(0x1000),
+        args: Some(Vec::new()),
+        floats_named: true,
+        outputs,
+        ..Call::new(
+            vlk_types::types::CallKind::Invoke,
+            vlk_types::types::Convention::Aapcs64,
+        )
+    })];
     for index in 0..4u16 {
         stmts.push(Stmt::assign(
-            RegRef {
-                index: VARIABLE_BASE + index,
-                width: 64,
-            },
+            RegRef::new(VARIABLE_BASE + index, 64),
             Expr::reg(VARIABLE_BASE + 4 + index, 64),
         ));
     }
@@ -399,13 +368,8 @@ fn coalesces_every_call_output_without_renaming_physical_sources() {
     for seed in [0, 1, 0x1234_5678] {
         let setup = vlk_eval::eval::Setup {
             seed,
-            convention: vlk_eval::eval::Convention {
-                arguments: &[],
-                clobbered: &[],
-            },
-            registers: &[],
-            memory: &[],
             step_limit: 64,
+            ..Default::default()
         };
         let expected = vlk_eval::eval::run(&before, &setup);
         assert!(
@@ -418,11 +382,7 @@ fn coalesces_every_call_output_without_renaming_physical_sources() {
 #[test]
 fn a_loaded_definition_stays_before_what_may_write_memory() {
     let (v1, v4) = (VARIABLE_BASE, VARIABLE_BASE + 3);
-    let load = Expr::Load {
-        addr: Box::new(Expr::reg(7, 64)),
-        width: 8,
-        signed: false,
-    };
+    let load = Expr::load(Expr::reg(7, 64), 8);
     let same_value = |stmt: &Stmt| match &stmt.kind {
         StmtKind::Assign {
             dest,
@@ -438,13 +398,10 @@ fn a_loaded_definition_stays_before_what_may_write_memory() {
             vec![Expr::reg(7, 64)],
             vec![],
         ),
-        Stmt {
-            at: None,
-            kind: StmtKind::Unsupported {
-                text: "unknown".into(),
-                writes: Some(Vec::new()),
-            },
-        },
+        Stmt::from(StmtKind::Unsupported {
+            text: "unknown".into(),
+            writes: Some(Vec::new()),
+        }),
     ];
     for writer in writers.clone() {
         let mut stmts = vec![
@@ -489,10 +446,7 @@ fn a_mask_of_a_wide_machine_result_is_no_copy() {
             stmts: vec![Stmt::machine(
                 vlk_ir::ir::MachineInstruction::Rdtsc,
                 Vec::new(),
-                vec![RegRef {
-                    index: v0,
-                    width: 64,
-                }],
+                vec![RegRef::new(v0, 64)],
             )],
         },
         Block {
@@ -524,13 +478,10 @@ fn a_variable_a_landing_pad_reads_is_not_joined_with_a_changed_copy() {
                 v2,
                 Expr::bin(BinOp::Add, Expr::reg(v2, 64), Expr::number(1)),
             ),
-            Stmt {
-                at: None,
-                kind: StmtKind::Call(Call {
-                    args: Some(vec![Expr::reg(v2, 64)]),
-                    ..Call::to(0x1000, vlk_types::types::Convention::SysV)
-                }),
-            },
+            Stmt::from(Call {
+                args: Some(vec![Expr::reg(v2, 64)]),
+                ..Call::to(0x1000, vlk_types::types::Convention::SysV)
+            }),
             assign(v1, Expr::number(0)),
             Stmt::ret(Expr::reg(v1, 64)),
         ],
@@ -559,13 +510,10 @@ fn a_definition_a_landing_pad_reads_stays_before_the_call() {
                 v2,
                 Expr::bin(BinOp::Add, Expr::reg(v1, 64), Expr::number(1)),
             ),
-            Stmt {
-                at: None,
-                kind: StmtKind::Call(Call {
-                    args: Some(vec![Expr::reg(v1, 64)]),
-                    ..Call::to(0x1000, vlk_types::types::Convention::SysV)
-                }),
-            },
+            Stmt::from(Call {
+                args: Some(vec![Expr::reg(v1, 64)]),
+                ..Call::to(0x1000, vlk_types::types::Convention::SysV)
+            }),
             assign(v1, Expr::reg(v2, 64)),
             Stmt::ret(Expr::reg(v1, 64)),
         ],

@@ -66,11 +66,7 @@ fn variadic(isa: Isa, convention: Convention, body: Vec<Stmt>) -> FunctionIr {
     ir.declaration.convention = convention;
     ir.declaration.variadic = true;
     ir.declaration.ret_type = CType::I32;
-    ir.declaration.params = vec![Param {
-        index: arguments[0],
-        name: "format".to_owned(),
-        ty: CType::I64,
-    }];
+    ir.declaration.params = vec![Param::new(arguments[0], "format", CType::I64)];
     ir
 }
 
@@ -104,24 +100,12 @@ fn after_recovery(ir: &FunctionIr) -> (bool, FunctionIr) {
 fn a_pointer_list_is_handed_on_when_nothing_else_sees_it() {
     let isa = Isa::RiscV64;
     let format = Expr::reg(Convention::Lp64.arguments()[0], 64);
-    let load = |offset| Expr::Load {
-        addr: Box::new(at(isa, offset)),
-        width: 8,
-        signed: false,
-    };
+    let load = |offset| Expr::load(at(isa, offset), 8);
     let first = -56;
     let set = put(isa, LIST, at(isa, first));
     let print = |list: Expr| call(isa, PRINT, vec![format.clone(), list]);
     let other = |value: Expr| call(isa, OTHER, vec![value]);
-    let keep = |value: Expr| {
-        Stmt::assign(
-            RegRef {
-                index: vlk_ir::ir::VARIABLE_BASE,
-                width: 64,
-            },
-            value,
-        )
-    };
+    let keep = |value: Expr| Stmt::assign(RegRef::new(vlk_ir::ir::VARIABLE_BASE, 64), value);
     for (name, body, expected) in [
         ("directly", vec![set.clone(), print(at(isa, first))], true),
         ("from its slot", vec![set.clone(), print(load(LIST))], true),
@@ -238,15 +222,7 @@ fn a_list_passed_as_a_copy_needs_every_field_copied() {
                 .filter(|index| Some(*index) != left_out)
                 .map(|index| {
                     let offset = 8 * index as i64;
-                    put(
-                        isa,
-                        COPY + offset,
-                        Expr::Load {
-                            addr: Box::new(at(isa, LIST + offset)),
-                            width: 8,
-                            signed: false,
-                        },
-                    )
+                    put(isa, COPY + offset, Expr::load(at(isa, LIST + offset), 8))
                 }),
         );
         body.push(call(isa, PRINT, vec![format.clone(), at(isa, COPY)]));
@@ -272,11 +248,7 @@ fn a_list_passed_as_a_copy_needs_every_field_copied() {
         if called {
             kept.push(call(isa, OTHER, vec![at(isa, BUFFER - 8)]));
         }
-        let list = Expr::Load {
-            addr: Box::new(at(isa, BUFFER)),
-            width: 8,
-            signed: false,
-        };
+        let list = Expr::load(at(isa, BUFFER), 8);
         kept.push(call(isa, PRINT, vec![format.clone(), list]));
         let ir = variadic(isa, Convention::Aapcs64, kept);
         assert_eq!(recovered(&ir), expected, "{}", ir.render());
@@ -298,11 +270,7 @@ fn a_list_on_the_stack_starts_past_the_named_parameters() {
         ("past an argument with no name", (4, 4), (8, 4), 16, false),
         ("past parameters with a gap", (4, 4), (12, 4), 16, false),
     ] {
-        let format = Expr::Load {
-            addr: Box::new(at(isa, 4)),
-            width: 4,
-            signed: false,
-        };
+        let format = Expr::load(at(isa, 4), 4);
         let mut ir = FunctionIr::single_block(
             isa,
             vec![
@@ -340,13 +308,7 @@ fn a_list_reached_through_a_register_is_handed_on_once_its_address_is_named() {
         at(isa, -208),
         Expr::number(0xffff_ff80_ffff_ffc8),
     ];
-    let mut body = vec![Stmt::assign(
-        RegRef {
-            index: list,
-            width: 64,
-        },
-        at(isa, LIST),
-    )];
+    let mut body = vec![Stmt::assign(RegRef::new(list, 64), at(isa, LIST))];
     body.extend(
         fields
             .into_iter()
@@ -373,11 +335,7 @@ fn a_list_reached_through_a_register_is_handed_on_once_its_address_is_named() {
 #[test]
 fn a_list_starts_before_the_loop_a_function_starts_with() {
     let isa = Isa::I386;
-    let format = Expr::Load {
-        addr: Box::new(at(isa, 4)),
-        width: 4,
-        signed: false,
-    };
+    let format = Expr::load(at(isa, 4), 4);
     let mut ir = FunctionIr::single_block(
         isa,
         vec![
@@ -426,10 +384,7 @@ fn a_word_copied_through_a_register_keeps_the_parts_that_are_known() {
         any_callee: false,
         sp: vlk_arch::arch::stack_pointer(isa),
     };
-    let register = RegRef {
-        index: 40,
-        width: 32,
-    };
+    let register = RegRef::new(40, 32);
     let copied = |between: Option<Stmt>| {
         let mut held = Held::default();
         let stmts = [

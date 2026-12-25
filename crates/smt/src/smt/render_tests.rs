@@ -28,11 +28,7 @@ fn wrapping_arithmetic_avoids_c_overflow() {
     ir.declaration.params = [7, 6]
         .into_iter()
         .enumerate()
-        .map(|(position, index)| Param {
-            index,
-            name: format!("a{position}"),
-            ty: CType::I32,
-        })
+        .map(|(position, index)| Param::new(index, format!("a{position}"), CType::I32))
         .collect();
     let code = vlk_render::render::render(&ir, &[], &vlk_render::render::Symbols::default(), &[]);
     let index = Expr::unfolded(BinOp::Add, Expr::reg(6, 64), Expr::number(2));
@@ -41,26 +37,12 @@ fn wrapping_arithmetic_avoids_c_overflow() {
         Expr::reg(7, 64),
         Expr::unfolded(BinOp::Mul, index, Expr::number(8)),
     );
-    let mut indexed = FunctionIr::single_block(
-        Isa::X86_64,
-        vec![Stmt::ret(Expr::Load {
-            addr: Box::new(address),
-            width: 8,
-            signed: false,
-        })],
-    );
+    let mut indexed =
+        FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(Expr::load(address, 8))]);
     indexed.name = Some("indexed_value".to_owned());
     indexed.declaration.params = vec![
-        Param {
-            index: 7,
-            name: "base".to_owned(),
-            ty: CType::pointer_to(CType::I64),
-        },
-        Param {
-            index: 6,
-            name: "offset".to_owned(),
-            ty: CType::I64,
-        },
+        Param::new(7, "base", CType::pointer_to(CType::I64)),
+        Param::new(6, "offset", CType::I64),
     ];
     let pointer_code =
         vlk_render::render::render(&indexed, &[], &vlk_render::render::Symbols::default(), &[]);
@@ -73,11 +55,7 @@ fn wrapping_arithmetic_avoids_c_overflow() {
         ))],
     );
     negated.name = Some("negated_value".to_owned());
-    negated.declaration.params = vec![Param {
-        index: 7,
-        name: "input".to_owned(),
-        ty: CType::I64,
-    }];
+    negated.declaration.params = vec![Param::new(7, "input", CType::I64)];
     let negative_code =
         vlk_render::render::render(&negated, &[], &vlk_render::render::Symbols::default(), &[]);
     let mut arithmetic_code = String::new();
@@ -95,10 +73,8 @@ fn wrapping_arithmetic_avoids_c_overflow() {
             divided.declaration.params = [7, 6]
                 .into_iter()
                 .enumerate()
-                .map(|(position, index)| Param {
-                    index,
-                    name: format!("a{position}"),
-                    ty: CType::int(bits / 8, true),
+                .map(|(position, index)| {
+                    Param::new(index, format!("a{position}"), CType::int(bits / 8, true))
                 })
                 .collect();
             arithmetic_code.push_str(&vlk_render::render::render(
@@ -119,11 +95,7 @@ fn wrapping_arithmetic_avoids_c_overflow() {
                 vec![Stmt::ret(Expr::apply(op, vec![Expr::reg(7, 64)]))],
             );
             counted.name = Some(format!("{name}_{bits}"));
-            counted.declaration.params = vec![Param {
-                index: 7,
-                name: "input".to_owned(),
-                ty: CType::U64,
-            }];
+            counted.declaration.params = vec![Param::new(7, "input", CType::U64)];
             arithmetic_code.push_str(&vlk_render::render::render(
                 &counted,
                 &[],
@@ -293,10 +265,8 @@ fn compiled_scalar_c_is_equivalent_to_ir() {
                     ir.declaration.params = [7, 6]
                         .into_iter()
                         .enumerate()
-                        .map(|(position, index)| Param {
-                            index,
-                            name: format!("a{position}"),
-                            ty: ty.clone(),
+                        .map(|(position, index)| {
+                            Param::new(index, format!("a{position}"), ty.clone())
                         })
                         .collect();
                     source.push_str(&vlk_render::render::render(
@@ -433,20 +403,8 @@ fn compiled_assignments_and_return_conversions_are_equivalent() {
                     let name = format!("smt_assignment_{bits}_{signed}_{case}_{local}");
                     let statements = if local {
                         vec![
-                            Stmt::assign(
-                                vlk_ir::ir::RegRef {
-                                    index: 3,
-                                    width: bits,
-                                },
-                                y.clone(),
-                            ),
-                            Stmt::assign(
-                                vlk_ir::ir::RegRef {
-                                    index: 3,
-                                    width: bits,
-                                },
-                                expression.clone(),
-                            ),
+                            Stmt::assign(vlk_ir::ir::RegRef::new(3, bits), y.clone()),
+                            Stmt::assign(vlk_ir::ir::RegRef::new(3, bits), expression.clone()),
                             Stmt::ret(Expr::unfolded(
                                 BinOp::Add,
                                 Expr::reg(3, bits),
@@ -456,13 +414,7 @@ fn compiled_assignments_and_return_conversions_are_equivalent() {
                     } else {
                         // Give the update-shaped expressions a reaching definition too.
                         vec![
-                            Stmt::assign(
-                                vlk_ir::ir::RegRef {
-                                    index: 3,
-                                    width: bits,
-                                },
-                                y.clone(),
-                            ),
+                            Stmt::assign(vlk_ir::ir::RegRef::new(3, bits), y.clone()),
                             Stmt::ret(expression.clone()),
                         ]
                     };
@@ -478,10 +430,8 @@ fn compiled_assignments_and_return_conversions_are_equivalent() {
                     ir.declaration.params = [7, 6]
                         .into_iter()
                         .enumerate()
-                        .map(|(position, index)| Param {
-                            index,
-                            name: format!("a{position}"),
-                            ty: CType::U64,
+                        .map(|(position, index)| {
+                            Param::new(index, format!("a{position}"), CType::U64)
                         })
                         .collect();
                     source.push_str(&vlk_render::render::render(
@@ -528,21 +478,15 @@ fn integer_addresses_read_memory_without_casts_to_their_sign() {
             for (index, address) in addresses.into_iter().enumerate() {
                 for width in [1, 2, 4, 8] {
                     let name = format!("smt_address_{bits}_{signed}_{index}_{width}");
-                    let value = Expr::Load {
-                        addr: Box::new(address.clone()),
-                        width,
-                        signed: false,
-                    };
+                    let value = Expr::load(address.clone(), width);
                     let mut ir =
                         FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(value.clone())]);
                     ir.name = Some(name.clone());
                     ir.declaration.params = [7, 6]
                         .into_iter()
                         .enumerate()
-                        .map(|(position, index)| Param {
-                            index,
-                            name: format!("a{position}"),
-                            ty: ty.clone(),
+                        .map(|(position, index)| {
+                            Param::new(index, format!("a{position}"), ty.clone())
                         })
                         .collect();
                     let code = vlk_render::render::render(

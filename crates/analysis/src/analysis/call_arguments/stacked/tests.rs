@@ -19,7 +19,7 @@ fn store(offset: i64, value: Expr) -> Stmt {
 }
 
 fn set(index: u16, value: Expr) -> Stmt {
-    Stmt::assign(RegRef { index, width: 64 }, value)
+    Stmt::assign(RegRef::new(index, 64), value)
 }
 
 /// The arguments the first call gets after `before`, with `after` past it.
@@ -82,11 +82,7 @@ fn with(mut stmts: Vec<Stmt>, more: Vec<Stmt>) -> Vec<Stmt> {
 
 #[test]
 fn stored_words_follow_the_registers() {
-    let load = |offset, width| Expr::Load {
-        addr: Box::new(at(offset)),
-        width,
-        signed: false,
-    };
+    let load = |offset, width| Expr::load(at(offset), width);
     let word = |offset| load(offset, 4);
     let stores = |offsets: &[i64]| {
         offsets
@@ -176,14 +172,7 @@ fn stored_words_follow_the_registers() {
 fn a_variable_nothing_reads_leaves_the_count_open() {
     let register = Convention::Aapcs32.arguments()[0];
     let home = store(8, Expr::reg(register, 32));
-    let reload = set(
-        5,
-        Expr::Load {
-            addr: Box::new(at(8)),
-            width: 4,
-            signed: false,
-        },
-    );
+    let reload = set(5, Expr::load(at(8), 4));
     let word = store(0, Expr::reg(5, 32));
     let before = |rest: Vec<Stmt>| with(vec![home.clone(), reload.clone()], rest);
     // Stored before any argument register is set, it may be a variable: the
@@ -235,11 +224,7 @@ fn a_word_stored_through_a_copy_of_the_stack_pointer_is_passed() {
 
 #[test]
 fn a_wide_argument_of_a_later_call_is_no_load_of_the_functions_own() {
-    let word = |offset| Expr::Load {
-        addr: Box::new(at(offset)),
-        width: 4,
-        signed: false,
-    };
+    let word = |offset| Expr::load(at(offset), 4);
     let mut later = crate::lift::call(
         CallKind::Invoke,
         &vlk_program::program::Program::new(vlk_loader::loader::Image::from_code(

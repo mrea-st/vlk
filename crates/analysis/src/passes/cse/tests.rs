@@ -31,14 +31,9 @@ fn run(ir: &FunctionIr, registers: &[(u16, u64)]) -> Outcome {
     eval::run(
         ir,
         &Setup {
-            seed: 0,
-            convention: eval::Convention {
-                arguments: &[],
-                clobbered: &[],
-            },
             registers,
-            memory: &[],
             step_limit: 4096,
+            ..Default::default()
         },
     )
 }
@@ -149,11 +144,7 @@ fn cse_binds_a_repeated_subtree_once_rather_than_its_parts() {
         Expr::reg(7, 64),
         Expr::bin(BinOp::Mul, Expr::reg(6, 64), Expr::number(8)),
     );
-    let load = Expr::Load {
-        addr: Box::new(address.clone()),
-        width: 8,
-        signed: false,
-    };
+    let load = Expr::load(address.clone(), 8);
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,
         vec![
@@ -226,11 +217,7 @@ fn cse_retains_defined_expressions_when_temporary_slots_run_out() {
         );
         ir.declaration.params = (TEMP_BASE..VARIABLE_BASE)
             .filter(|index| Some(*index) != available)
-            .map(|index| Param {
-                index,
-                name: format!("p{index}"),
-                ty: CType::U64,
-            })
+            .map(|index| Param::new(index, format!("p{index}"), CType::U64))
             .collect();
         let original = ir.clone();
         cse(&mut ir);
@@ -261,13 +248,10 @@ fn temporary_slots_exclude_all_fixed_roles_and_actual_register_uses() {
         Isa::X86_64,
         vec![
             assign(TEMP_BASE, Expr::reg(TEMP_BASE + 1, 64)),
-            Stmt {
-                at: None,
-                kind: StmtKind::Unsupported {
-                    text: String::new(),
-                    writes: Some(vec![TEMP_BASE + 2]),
-                },
-            },
+            Stmt::from(StmtKind::Unsupported {
+                text: String::new(),
+                writes: Some(vec![TEMP_BASE + 2]),
+            }),
             Stmt::ret(Expr::reg(TEMP_BASE + 3, 64)),
         ],
     );
@@ -405,11 +389,7 @@ fn cse_binds_out_of_an_arm_only_what_cannot_fault() {
         Vec::new(),
         vec![unselected, selected],
     ));
-    let load = Expr::Load {
-        addr: Box::new(Expr::reg(6, 64)),
-        width: 8,
-        signed: false,
-    };
+    let load = Expr::load(Expr::reg(6, 64), 8);
     rows.push((
         "a load in an arm".into(),
         function(choose(Expr::number(ANSWER), twice(load))),
@@ -608,11 +588,9 @@ fn temporary_slots_exclude_function_annotations_and_call_registers() {
     use vlk_types::types::{Access, CallKind, Convention, Structure};
     let temporary_register = |offset| TEMP_BASE + offset;
     let mut ir = FunctionIr::single_block(Isa::X86_64, vec![]);
-    ir.declaration.params.push(Param {
-        index: temporary_register(0),
-        name: "p".into(),
-        ty: CType::U64,
-    });
+    ir.declaration
+        .params
+        .push(Param::new(temporary_register(0), "p", CType::U64));
     ir.types.signed_params.insert(temporary_register(1));
     ir.types.pointer_values.push(temporary_register(2));
     ir.types
@@ -631,23 +609,17 @@ fn temporary_slots_exclude_function_annotations_and_call_registers() {
         size: None,
         elements: vec![temporary_register(7)],
     });
-    ir.code.blocks[0].stmts.push(Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            through: Some(Expr::reg(temporary_register(8), 64)),
-            args: Some(vec![Expr::reg(temporary_register(9), 64)]),
-            floats_named: true,
-            outputs: vec![CallOutput {
-                register: temporary_register(10),
-                dest: RegRef {
-                    index: temporary_register(11),
-                    width: 64,
-                },
-            }],
-            clobbers: Some(Default::default()),
-            ..Call::new(CallKind::Invoke, Convention::SysV)
-        }),
-    });
+    ir.code.blocks[0].stmts.push(Stmt::from(Call {
+        through: Some(Expr::reg(temporary_register(8), 64)),
+        args: Some(vec![Expr::reg(temporary_register(9), 64)]),
+        floats_named: true,
+        outputs: vec![CallOutput {
+            register: temporary_register(10),
+            dest: RegRef::new(temporary_register(11), 64),
+        }],
+        clobbers: Some(Default::default()),
+        ..Call::new(CallKind::Invoke, Convention::SysV)
+    }));
     let pool = vlk_ir::ir::visit::unused_temporaries(&ir);
     for register in TEMP_BASE..temporary_register(12) {
         assert!(!pool.contains(&register), "named index: {register}");

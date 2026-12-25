@@ -43,21 +43,11 @@ fn return_address_calls_preserve_registers_memory_and_flags() {
             let before = vec![
                 Stmt::store(address.clone(), Expr::number(0x1005), 4),
                 Stmt::assign(
-                    vlk_ir::ir::RegRef {
-                        index: register,
-                        width: 64,
-                    },
-                    Expr::Load {
-                        addr: Box::new(address),
-                        width: 4,
-                        signed: false,
-                    },
+                    vlk_ir::ir::RegRef::new(register, 64),
+                    Expr::load(address, 4),
                 ),
                 Stmt::assign(
-                    vlk_ir::ir::RegRef {
-                        index: 4,
-                        width: 64,
-                    },
+                    vlk_ir::ir::RegRef::new(4, 64),
                     Expr::bin(BinOp::And, Expr::reg(4, 64), Expr::number(0xffff_ffff)),
                 ),
                 Stmt::ret(Expr::reg(observed, 64)),
@@ -122,10 +112,7 @@ fn word_result_splitting_and_joining_preserve_all_bits() {
         };
         let before = [Stmt::ret(Expr::reg(0, 64))];
         let mut after = vec![Stmt::assign(
-            vlk_ir::ir::RegRef {
-                index: word_calls::TEMPORARIES[3],
-                width: 64,
-            },
+            vlk_ir::ir::RegRef::new(word_calls::TEMPORARIES[3], 64),
             Expr::reg(0, 64),
         )];
         after.extend(word_calls::split_result(isa, high_first));
@@ -140,10 +127,7 @@ fn word_result_splitting_and_joining_preserve_all_bits() {
     for (high_first, (low, high)) in [(false, (2, 3)), (true, (3, 2))] {
         let before = [Stmt::ret(Expr::reg(0, 64))];
         let mut after = vec![Stmt::assign(
-            vlk_ir::ir::RegRef {
-                index: word_calls::TEMPORARIES[2],
-                width: 64,
-            },
+            vlk_ir::ir::RegRef::new(word_calls::TEMPORARIES[2], 64),
             Expr::reg(0, 64),
         )];
         after.extend(word_calls::split_remainder((low, high)));
@@ -276,13 +260,7 @@ fn recovered_operands_and_partial_register_writes_are_equivalent() {
             let after = FunctionIr::single_block(
                 Isa::X86_64,
                 vec![
-                    Stmt::assign(
-                        RegRef {
-                            index: 0,
-                            width: bits,
-                        },
-                        written,
-                    ),
+                    Stmt::assign(RegRef::new(0, bits), written),
                     Stmt::ret(Expr::bin(BinOp::And, recovered, kept.clone())),
                 ],
             );

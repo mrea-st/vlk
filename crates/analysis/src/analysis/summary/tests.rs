@@ -364,11 +364,10 @@ fn raw_stack_summary_agrees_with_callee_and_caller_inputs() {
             .expect("call arguments");
         assert_eq!(
             arguments,
-            &vec![Expr::Load {
-                addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number(0))),
-                width: 8,
-                signed: false,
-            }]
+            &vec![Expr::load(
+                Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number(0)),
+                8
+            )]
         );
     }
     let full = binary.analysis(callee, None).expect("callee analysis");

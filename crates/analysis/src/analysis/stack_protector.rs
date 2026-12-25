@@ -151,14 +151,10 @@ mod tests {
     use vlk_base::target::Isa;
     use vlk_ir::ir::{BinOp, Cond, Expr};
     use vlk_loader::loader::Function;
-    use vlk_types::types::{CallKind, Convention};
+    use vlk_types::types::Convention;
 
     fn load(addr: Expr, width: u8) -> Expr {
-        Expr::Load {
-            addr: Box::new(addr),
-            width,
-            signed: false,
-        }
+        Expr::load(addr, width)
     }
 
     #[test]
@@ -182,10 +178,7 @@ mod tests {
         let sp = vlk_arch::arch::stack_pointer(isa);
         let slot = || Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::number(16));
         let guard = || load(Expr::address(0x3000), 8);
-        let held = vlk_ir::ir::RegRef {
-            index: vlk_ir::ir::VARIABLE_BASE,
-            width: 64,
-        };
+        let held = vlk_ir::ir::RegRef::new(vlk_ir::ir::VARIABLE_BASE, 64);
         let copy = || Expr::reg(held.index, 64);
         let read = vlk_ir::ir::RegRef {
             index: held.index + 1,
@@ -221,10 +214,7 @@ mod tests {
         let sp = vlk_arch::arch::stack_pointer(isa);
         let slot = || Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::number(16));
         let guard = || load(Expr::address(0x3000), 8);
-        let difference = vlk_ir::ir::RegRef {
-            index: vlk_ir::ir::VARIABLE_BASE,
-            width: 64,
-        };
+        let difference = vlk_ir::ir::RegRef::new(vlk_ir::ir::VARIABLE_BASE, 64);
         assert_dropped(
             isa,
             vec![
@@ -246,20 +236,11 @@ mod tests {
     /// That neither what stores and reads the guard nor the call for a changed one is left
     /// of a function that begins with `entry`.
     fn assert_dropped(isa: Isa, entry: Vec<Stmt>) {
-        let failure = Stmt {
-            at: None,
-            kind: StmtKind::Call(Call {
-                target: Some(0x1000),
-                ..Call::new(CallKind::Invoke, Convention::Cdecl)
-            }),
-        };
-        let returned = Stmt {
-            at: None,
-            kind: StmtKind::Ret {
-                value: Expr::number(0),
-                instruction: None,
-            },
-        };
+        let failure = Stmt::from(Call::to(0x1000, Convention::Cdecl));
+        let returned = Stmt::from(StmtKind::Ret {
+            value: Expr::number(0),
+            instruction: None,
+        });
         let mut ir = crate::testing::function(isa, vec![entry, vec![returned], vec![failure]]);
         let mut image = Image::from_code(isa, 0, Vec::new());
         image.functions.insert(

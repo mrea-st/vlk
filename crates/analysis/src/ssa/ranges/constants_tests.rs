@@ -49,14 +49,8 @@ fn a_faulting_later_result_remains_observable() {
         vlk_eval::eval::run(
             ir,
             &vlk_eval::eval::Setup {
-                seed: 0,
-                convention: vlk_eval::eval::Convention {
-                    arguments: &[],
-                    clobbered: &[],
-                },
-                registers: &[],
-                memory: &[],
                 step_limit: 100,
+                ..Default::default()
             },
         )
     };
@@ -150,14 +144,9 @@ fn a_constant_under_a_comparison_keeps_the_comparison_width() {
     ]]);
     simplify(&mut ir);
     let setup = eval::Setup {
-        seed: 0,
-        convention: eval::Convention {
-            arguments: &[],
-            clobbered: &[],
-        },
         registers: &[(7, 42)],
-        memory: &[],
         step_limit: 10,
+        ..Default::default()
     };
     let outcome = eval::run(&ir, &setup);
     assert!(
@@ -169,12 +158,12 @@ fn a_constant_under_a_comparison_keeps_the_comparison_width() {
 
 #[test]
 fn assignment_width_is_kept_by_wide_consumers_and_constant_branches() {
-    use vlk_eval::eval::{self, Convention, Outcome, Setup};
+    use vlk_eval::eval::{self, Outcome, Setup};
     for width in [8, 16, 32, 64] {
         for raw in [0, 1, 0x100, 0x1_0000, 0x1_0000_0000, 1 << 63, u64::MAX] {
             let ir = function(vec![
                 vec![
-                    Stmt::assign(RegRef { index: 0, width }, Expr::number(raw)),
+                    Stmt::assign(RegRef::new(0, width), Expr::number(raw)),
                     Stmt::store(Expr::number(0x4000), Expr::reg(0, 64), 8),
                     assign(
                         1,
@@ -206,14 +195,8 @@ fn assignment_width_is_kept_by_wide_consumers_and_constant_branches() {
                 memory,
             };
             let setup = Setup {
-                seed: 0,
-                convention: Convention {
-                    arguments: &[],
-                    clobbered: &[],
-                },
-                registers: &[],
-                memory: &[],
                 step_limit: 40,
+                ..Default::default()
             };
             let ssa = crate::ssa::build(&ir).unwrap();
             let ranges = Ranges::solve(&ssa);

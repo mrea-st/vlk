@@ -3,7 +3,7 @@ use vlk_base::target::Isa;
 use vlk_ir::ir::{Block, Cond, RegRef};
 
 fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::assign(RegRef { index, width: 64 }, value)
+    Stmt::assign(RegRef::new(index, 64), value)
 }
 
 fn diamond() -> FunctionIr {
@@ -54,14 +54,7 @@ fn sinks_interleaved_constants_but_preserves_observers() {
             2,
             Expr::unfolded(vlk_ir::ir::BinOp::DivU, Expr::number(1), Expr::reg(3, 64)),
         ),
-        assign(
-            2,
-            Expr::Load {
-                addr: Box::new(Expr::reg(3, 64)),
-                width: 8,
-                signed: false,
-            },
-        ),
+        assign(2, Expr::load(Expr::reg(3, 64), 8)),
         assign(1, Expr::number(20)),
     ] {
         let mut ir = diamond();
@@ -126,16 +119,13 @@ fn switch_requires_every_target_and_counts_repeated_targets_once() {
     let mut ir = diamond();
     ir.code.blocks[2].stmts.pop();
     ir.code.blocks[2].stmts.push(Stmt::ret(Expr::reg(1, 64)));
-    ir.code.blocks[0].stmts = vec![Stmt {
-        at: None,
-        kind: StmtKind::Switch {
-            width: 64,
-            index: Expr::reg(0, 64),
-            cases: vec![(0, 10), (1, 10), (2, 20)],
-            default: Some(20),
-            open: false,
-        },
-    }];
+    ir.code.blocks[0].stmts = vec![Stmt::from(StmtKind::Switch {
+        width: 64,
+        index: Expr::reg(0, 64),
+        cases: vec![(0, 10), (1, 10), (2, 20)],
+        default: Some(20),
+        open: false,
+    })];
     let result = share_assignments(&ir).unwrap();
     assert!(same_assignment(
         &result.code.blocks[0].stmts[0],
@@ -152,7 +142,7 @@ fn partial_writes_and_source_changes_block_sinking() {
     for width in [8, 16, 32, 64] {
         let mut ir = diamond();
         ir.code.blocks[0].stmts = vec![Stmt::brif(Cond::Eq, Expr::reg(1, 64), Expr::number(0), 20)];
-        ir.code.blocks[1].stmts[1] = Stmt::assign(RegRef { index: 1, width }, Expr::number(20));
+        ir.code.blocks[1].stmts[1] = Stmt::assign(RegRef::new(1, width), Expr::number(20));
         assert!(share_assignments(&ir).is_none());
     }
     let mut ir = diamond();

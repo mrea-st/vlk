@@ -10,11 +10,7 @@ fn at(register: u16, offset: i64) -> Expr {
 }
 
 fn load(offset: i64, width: u8) -> Expr {
-    Expr::Load {
-        addr: Box::new(at(31, offset)),
-        width,
-        signed: false,
-    }
+    Expr::load(at(31, offset), width)
 }
 
 fn function(stmts: Vec<Stmt>) -> FunctionIr {
@@ -37,10 +33,6 @@ fn outcome(ir: &FunctionIr, root: u16) -> eval::Outcome {
         ir,
         &eval::Setup {
             seed: 13,
-            convention: eval::Convention {
-                arguments: &[],
-                clobbered: &[],
-            },
             registers: &[(root, eval::STACK_TOP)],
             memory: &[
                 (eval::STACK_TOP, 0x7766_5544_3322_1100),
@@ -48,6 +40,7 @@ fn outcome(ir: &FunctionIr, root: u16) -> eval::Outcome {
                 (eval::STACK_TOP + 16, 0x0123_4567_89ab_cdef),
             ],
             step_limit: 1000,
+            ..Default::default()
         },
     )
 }
@@ -56,11 +49,7 @@ fn outcome(ir: &FunctionIr, root: u16) -> eval::Outcome {
 fn held_parameter_addresses_keep_reads_before_writes_without_an_array() {
     let held = vlk_ir::ir::VARIABLE_BASE;
     let saved = held + 1;
-    let indirect = || Expr::Load {
-        addr: Box::new(Expr::reg(held, 64)),
-        width: 8,
-        signed: false,
-    };
+    let indirect = || Expr::load(Expr::reg(held, 64), 8);
     let written = 0x0123_4567_89ab_cdef;
     let original = function(vec![
         assign(held, at(31, 8)),
@@ -131,11 +120,7 @@ fn held_and_current_frame_addresses_keep_distinct_offsets_without_an_array() {
         assign(31, at(31, 8)),
         Stmt::ret(Expr::bin(
             BinOp::Xor,
-            Expr::Load {
-                addr: Box::new(Expr::reg(held, 64)),
-                width: 8,
-                signed: false,
-            },
+            Expr::load(Expr::reg(held, 64), 8),
             load(8, 8),
         )),
     ]);
@@ -154,11 +139,7 @@ fn held_and_current_frame_addresses_keep_distinct_offsets_without_an_array() {
 #[test]
 fn unbound_wide_or_escaping_held_accesses_do_not_commit() {
     let held = vlk_ir::ir::VARIABLE_BASE;
-    let indirect = |width| Expr::Load {
-        addr: Box::new(Expr::reg(held, 64)),
-        width,
-        signed: false,
-    };
+    let indirect = |width| Expr::load(Expr::reg(held, 64), width);
     for stmts in [
         vec![assign(held, at(31, 24)), Stmt::ret(indirect(8))],
         vec![
@@ -211,11 +192,7 @@ fn frame_and_held_addresses_are_normalized_at_their_uses() {
         assign(29, Expr::reg(31, 64)),
         assign(held, at(29, 36)),
         assign(31, at(31, 16)),
-        Stmt::ret(Expr::Load {
-            addr: Box::new(Expr::reg(held, 64)),
-            width: 8,
-            signed: false,
-        }),
+        Stmt::ret(Expr::load(Expr::reg(held, 64), 8)),
     ]);
     let mut rewritten = original.clone();
     let plan = prepare(&mut rewritten).unwrap();
@@ -331,11 +308,7 @@ fn held_origins_merge_only_when_their_offsets_agree() {
             },
             Block {
                 start: 30,
-                stmts: vec![Stmt::ret(Expr::Load {
-                    addr: Box::new(Expr::reg(held, 64)),
-                    width: 8,
-                    signed: false,
-                })],
+                stmts: vec![Stmt::ret(Expr::load(Expr::reg(held, 64), 8))],
             },
         ];
         assert_eq!(prepare(&mut ir).is_some(), right == 4);
@@ -379,18 +352,15 @@ fn invalid_storage_bounds_and_address_uses_leave_the_ir_unchanged() {
 
 #[test]
 fn calls_take_values_and_addresses_of_the_arguments() {
-    let call = |argument| Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            target: Some(0x4000),
-            args: Some(vec![argument]),
+    let call = |argument| {
+        Stmt::from(Call {
             outputs: vlk_ir::ir::fallback_call_outputs(
                 Convention::Aapcs64,
                 vlk_base::target::Isa::AArch64,
                 None,
             ),
-            ..Call::new(vlk_types::types::CallKind::Invoke, Convention::Aapcs64)
-        }),
+            ..Call::to(0x4000, Convention::Aapcs64).with_args(vec![argument])
+        })
     };
     let original = function(vec![call(load(4, 8)), Stmt::ret(load(8, 8))]);
     let mut rewritten = original.clone();
@@ -418,11 +388,7 @@ fn calls_take_values_and_addresses_of_the_arguments() {
         [
             Stmt::store(at(31, -16), at(plan.register, 4), 8),
             call(at(plan.register, 4)),
-            Stmt::ret(Expr::Load {
-                addr: Box::new(at(plan.register, 4)),
-                width: 8,
-                signed: false,
-            }),
+            Stmt::ret(Expr::load(at(plan.register, 4), 8)),
         ]
     );
     // A pointer is wider in the printed code than in the bytes of a 32-bit target, and an
@@ -440,13 +406,7 @@ fn calls_take_values_and_addresses_of_the_arguments() {
             call.clobbers = Some(vlk_types::types::Registers::default());
             call.outputs.clear();
         }
-        let through = |addr| {
-            Stmt::ret(Expr::Load {
-                addr: Box::new(addr),
-                width: 8,
-                signed: false,
-            })
-        };
+        let through = |addr| Stmt::ret(Expr::load(addr, 8));
         let mut ir = function(vec![
             assign(10, at(31, 4)),
             callee,
@@ -474,11 +434,7 @@ fn calls_take_values_and_addresses_of_the_arguments() {
             told,
             call(Expr::number(7)),
             assign(vlk_ir::ir::VARIABLE_BASE, load(4, 8)),
-            Stmt::ret(Expr::Load {
-                addr: Box::new(Expr::reg(10, 64)),
-                width: 8,
-                signed: false,
-            }),
+            Stmt::ret(Expr::load(Expr::reg(10, 64), 8)),
         ]);
         assert!(prepare(&mut ir).is_none());
     }
@@ -486,19 +442,16 @@ fn calls_take_values_and_addresses_of_the_arguments() {
 
 #[test]
 fn hidden_call_reads_reject_frame_addresses_and_unknown_origins() {
-    let call = |floats_named| Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            target: Some(0x4000),
-            args: Some(vec![]),
+    let call = |floats_named| {
+        Stmt::from(Call {
             outputs: vlk_ir::ir::fallback_call_outputs(
                 Convention::Aapcs64,
                 vlk_base::target::Isa::AArch64,
                 None,
             ),
             floats_named,
-            ..Call::new(vlk_types::types::CallKind::Invoke, Convention::Aapcs64)
-        }),
+            ..Call::to(0x4000, Convention::Aapcs64).with_args(vec![])
+        })
     };
     let variable = vlk_ir::ir::VARIABLE_BASE;
     for mapped in [false, true] {
@@ -566,21 +519,16 @@ fn hidden_call_reads_reject_frame_addresses_and_unknown_origins() {
 
 #[test]
 fn an_access_across_two_words_of_a_32_bit_stack_reads_the_array() {
-    let load = |offset: i64, width| Expr::Load {
-        addr: Box::new(at(vlk_arch::arch::stack_pointer(Isa::I386), offset)),
-        width,
-        signed: false,
+    let load = |offset: i64, width| {
+        Expr::load(at(vlk_arch::arch::stack_pointer(Isa::I386), offset), width)
     };
     let prepared = |sizes: &[u8], read: Expr| {
         let mut ir = FunctionIr::single_block(
             Isa::I386,
-            vec![Stmt {
-                at: None,
-                kind: StmtKind::Ret {
-                    instruction: None,
-                    value: read,
-                },
-            }],
+            vec![Stmt::from(StmtKind::Ret {
+                instruction: None,
+                value: read,
+            })],
         );
         ir.declaration.convention = Convention::Cdecl;
         let mut offset = 4;
@@ -737,11 +685,7 @@ fn a_read_across_two_of_many_parameters_makes_an_array_of_all() {
 #[test]
 fn a_read_across_two_parameters_reads_both_where_there_is_no_array() {
     let sp = vlk_arch::arch::stack_pointer(Isa::I386);
-    let word = |offset| Expr::Load {
-        addr: Box::new(at(sp, offset)),
-        width: 4,
-        signed: false,
-    };
+    let word = |offset| Expr::load(at(sp, offset), 4);
     let pointer = Expr::choice(
         vlk_ir::ir::Cond::Eq,
         Expr::reg(0, 32),
@@ -750,11 +694,7 @@ fn a_read_across_two_parameters_reads_both_where_there_is_no_array() {
         at(sp, -8),
     );
     let held = vlk_ir::ir::VARIABLE_BASE;
-    let double = Expr::Load {
-        addr: Box::new(at(sp, 4)),
-        width: 8,
-        signed: false,
-    };
+    let double = Expr::load(at(sp, 4), 8);
     for (big_endian, [low, high]) in [(false, [4, 8]), (true, [8, 4])] {
         let mut ir = FunctionIr::single_block(
             Isa::I386,

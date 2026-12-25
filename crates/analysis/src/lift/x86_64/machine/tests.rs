@@ -29,13 +29,9 @@ fn lift(code: &[u8], result: Expr) -> FunctionIr {
 fn setup(registers: &[(u16, u64)]) -> eval::Setup<'_> {
     eval::Setup {
         seed: 1,
-        convention: eval::Convention {
-            arguments: &[],
-            clobbered: &[],
-        },
         registers,
-        memory: &[],
         step_limit: 1000,
+        ..Default::default()
     }
 }
 
@@ -291,16 +287,18 @@ fn printed_intrinsics_compile_and_cpuid_matches_hardware() {
         ir.name = Some(name.to_owned());
         ir.declaration.params = [0, 1, 7, 6]
             .into_iter()
-            .map(|index| Param {
-                index,
-                name: match index {
-                    0 => "a",
-                    1 => "b",
-                    7 => "aux",
-                    _ => "d",
-                }
-                .to_owned(),
-                ty: CType::U64,
+            .map(|index| {
+                Param::new(
+                    index,
+                    match index {
+                        0 => "a",
+                        1 => "b",
+                        7 => "aux",
+                        _ => "d",
+                    }
+                    .to_owned(),
+                    CType::U64,
+                )
             })
             .collect();
         crate::passes::optimize(&mut ir);

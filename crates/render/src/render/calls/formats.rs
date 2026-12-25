@@ -90,32 +90,24 @@ mod tests {
     use crate::render::structure::Node;
     use vlk_base::target::Isa;
     use vlk_ir::ir::{Call, Cond, Expr, FunctionIr, RegRef, Stmt, StmtKind};
-    use vlk_types::types::{CallKind, Convention};
+    use vlk_types::types::Convention;
 
     const CALLEE: u64 = 0x2000;
 
     fn call(args: Vec<Expr>) -> Stmt {
-        Stmt {
-            at: None,
-            kind: StmtKind::Call(Call {
-                target: Some(CALLEE),
-                args: Some(args),
-                floats_named: true,
-                outputs: vlk_ir::ir::fallback_call_outputs(
-                    Convention::O32,
-                    vlk_base::target::Isa::Mips32,
-                    None,
-                ),
-                ..Call::new(CallKind::Invoke, Convention::O32)
-            }),
-        }
+        Stmt::from(Call {
+            floats_named: true,
+            outputs: vlk_ir::ir::fallback_call_outputs(
+                Convention::O32,
+                vlk_base::target::Isa::Mips32,
+                None,
+            ),
+            ..Call::to(CALLEE, Convention::O32).with_args(args)
+        })
     }
 
     fn set(index: u16, value: u64) -> Node {
-        Node::Stmt(Stmt::assign(
-            RegRef { index, width: 64 },
-            Expr::number(value),
-        ))
+        Node::Stmt(Stmt::assign(RegRef::new(index, 64), Expr::number(value)))
     }
 
     fn arguments(node: &Node) -> usize {

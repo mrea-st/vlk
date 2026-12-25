@@ -784,13 +784,7 @@ fn slot(offset: u64) -> Expr {
 }
 
 fn set(register: u16, value: Expr) -> Stmt {
-    Stmt::assign(
-        RegRef {
-            index: register,
-            width: 64,
-        },
-        value,
-    )
+    Stmt::assign(RegRef::new(register, 64), value)
 }
 
 /// sp moved down by 0x40 (`Sub`) or back up (`Add`).
@@ -804,11 +798,7 @@ fn store(offset: u64, value: Expr, width: u8) -> Stmt {
 
 /// The word in the slot at sp + 0x20.
 fn kept() -> Expr {
-    Expr::Load {
-        addr: Box::new(slot(0x20)),
-        width: 4,
-        signed: false,
-    }
+    Expr::load(slot(0x20), 4)
 }
 
 /// Every expression in `blocks`, subexpressions included.
@@ -859,14 +849,11 @@ fn a_system_call_reads_its_further_arguments_on_the_stack() {
             _ => None,
         })
         .expect("arguments");
-    let word = |offset: u64| Expr::Load {
-        addr: Box::new(Expr::bin(
-            BinOp::Add,
-            Expr::reg(SP, 64),
-            Expr::number(offset),
-        )),
-        width: 4,
-        signed: false,
+    let word = |offset: u64| {
+        Expr::load(
+            Expr::bin(BinOp::Add, Expr::reg(SP, 64), Expr::number(offset)),
+            4,
+        )
     };
     let registers = [0, 2, 3, 4, 5].map(|register| Expr::reg(register, 32));
     assert_eq!(args[..5], registers);

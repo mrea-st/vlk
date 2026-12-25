@@ -206,19 +206,16 @@ fn indirect_jumps(
             return None;
         };
         let mut stmts = original.stmts.clone();
-        *stmts.last_mut().expect("a jump") = Stmt {
-            at: None,
-            kind: StmtKind::Switch {
-                width: 64,
-                index: target.clone(),
-                cases: targets
-                    .iter()
-                    .map(|start| (*start as i64, *start))
-                    .collect(),
-                default: None,
-                open: false,
-            },
-        };
+        *stmts.last_mut().expect("a jump") = Stmt::from(StmtKind::Switch {
+            width: 64,
+            index: target.clone(),
+            cases: targets
+                .iter()
+                .map(|start| (*start as i64, *start))
+                .collect(),
+            default: None,
+            open: false,
+        });
         block.stmts = stmts;
     }
     Some((indirect, tables))

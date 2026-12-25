@@ -7,35 +7,23 @@ fn a_table_pointer_dead_after_its_call_moves_into_the_target() {
 
     let slot = VARIABLE_BASE;
     let object = Expr::reg(VARIABLE_BASE + 1, 64);
-    let table_entry = |offset| Expr::Load {
-        addr: Box::new(Expr::bin(
-            BinOp::Add,
-            Expr::Load {
-                addr: Box::new(object.clone()),
-                width: 8,
-                signed: false,
-            },
-            Expr::number(offset),
-        )),
-        width: 8,
-        signed: false,
-    };
-    let load = |offset| {
-        Stmt::assign(
-            RegRef {
-                index: slot,
-                width: 64,
-            },
-            table_entry(offset),
+    let table_entry = |offset| {
+        Expr::load(
+            Expr::bin(
+                BinOp::Add,
+                Expr::load(object.clone(), 8),
+                Expr::number(offset),
+            ),
+            8,
         )
     };
-    let call = |args: Option<Vec<Expr>>| Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
+    let load = |offset| Stmt::assign(RegRef::new(slot, 64), table_entry(offset));
+    let call = |args: Option<Vec<Expr>>| {
+        Stmt::from(Call {
             through: Some(Expr::reg(slot, 64)),
             args,
             ..Call::new(CallKind::Invoke, Convention::Aapcs64)
-        }),
+        })
     };
     let ret = |value| Stmt::ret(value);
     // The slot register is loaded again for a second call, and the last
@@ -69,31 +57,18 @@ fn a_table_pointer_of_32_bits_moves_into_the_target() {
     use vlk_ir::ir::{RegRef, VARIABLE_BASE};
     use vlk_types::types::{CallKind, Convention};
 
-    let load = |addr| Expr::Load {
-        addr: Box::new(addr),
-        width: 4,
-        signed: false,
-    };
+    let load = |addr| Expr::load(addr, 4);
     let object = || Expr::reg(VARIABLE_BASE + 1, 32);
     let method = |table| load(Expr::bin(BinOp::Add, table, Expr::number(8)));
     let mut ir = FunctionIr::single_block(
         vlk_base::target::Isa::I386,
         vec![
-            Stmt::assign(
-                RegRef {
-                    index: VARIABLE_BASE,
-                    width: 32,
-                },
-                load(object()),
-            ),
-            Stmt {
-                at: None,
-                kind: StmtKind::Call(Call {
-                    through: Some(method(Expr::reg(VARIABLE_BASE, 32))),
-                    args: Some(vec![object()]),
-                    ..Call::new(CallKind::Invoke, Convention::Cdecl)
-                }),
-            },
+            Stmt::assign(RegRef::new(VARIABLE_BASE, 32), load(object())),
+            Stmt::from(Call {
+                through: Some(method(Expr::reg(VARIABLE_BASE, 32))),
+                args: Some(vec![object()]),
+                ..Call::new(CallKind::Invoke, Convention::Cdecl)
+            }),
             Stmt::ret(Expr::number(0)),
         ],
     );
@@ -112,27 +87,12 @@ fn a_loaded_target_a_landing_pad_reads_stays() {
     use vlk_types::types::Convention;
 
     let target = || Expr::reg(VARIABLE_BASE, 64);
-    let assign = |value| {
-        Stmt::assign(
-            RegRef {
-                index: VARIABLE_BASE,
-                width: 64,
-            },
-            value,
-        )
-    };
+    let assign = |value| Stmt::assign(RegRef::new(VARIABLE_BASE, 64), value);
     let mut ir = FunctionIr::single_block(
         vlk_base::target::Isa::AArch64,
         vec![
-            assign(Expr::Load {
-                addr: Box::new(Expr::reg(0, 64)),
-                width: 8,
-                signed: false,
-            }),
-            Stmt {
-                at: None,
-                kind: StmtKind::Call(Call::through(target(), Convention::Aapcs64)),
-            },
+            assign(Expr::load(Expr::reg(0, 64), 8)),
+            Stmt::from(Call::through(target(), Convention::Aapcs64)),
             assign(Expr::number(0)),
             Stmt::ret(target()),
         ],

@@ -30,7 +30,6 @@ fn lifted_in(code: Vec<u8>, modes: impl IntoIterator<Item = (u64, ArmMode)>) -> 
 fn run(code: Vec<u8>, thumb: bool, registers: &[(u16, u64)], memory: &[(u64, u64)]) -> u64 {
     let ir = lifted(code, thumb);
     let setup = eval::Setup {
-        seed: 0,
         convention: eval::Convention {
             arguments: &[0, 1, 2, 3],
             clobbered: &[0, 1, 2, 3, 12, 14],
@@ -38,6 +37,7 @@ fn run(code: Vec<u8>, thumb: bool, registers: &[(u16, u64)], memory: &[(u64, u64
         registers,
         memory,
         step_limit: 200,
+        ..Default::default()
     };
     match eval::run(&ir, &setup) {
         eval::Outcome::Return { value, .. } => value,
@@ -120,10 +120,8 @@ fn carry_arithmetic_sets_all_condition_flags() {
             ir.name = Some(name.clone());
             ir.declaration.params = [(0, "a"), (1, "b"), (3, "carry")]
                 .iter()
-                .map(|(index, name)| vlk_types::types::Param {
-                    index: *index,
-                    name: (*name).into(),
-                    ty: vlk_types::types::CType::U32,
+                .map(|(index, name)| {
+                    vlk_types::types::Param::new(*index, *name, vlk_types::types::CType::U32)
                 })
                 .collect();
             crate::passes::simplify::simplify(&mut ir);
@@ -562,14 +560,10 @@ fn calls_pass_the_old_link_target_and_the_stack_words_and_set_the_link() {
             });
         assert!(sets_link, "{name}\n{}", ir.render());
         let setup = eval::Setup {
-            seed: 0,
-            convention: eval::Convention {
-                arguments: &[],
-                clobbered: &[],
-            },
             registers: &[(14, 0x2001)],
             memory: &[(eval::stack_top(Isa::Arm32), 0x0000_0007_0000_0005)],
             step_limit: 20,
+            ..Default::default()
         };
         let outcome = eval::run(&ir, &setup);
         let (eval::Outcome::Return { calls, .. } | eval::Outcome::Trap { calls, .. }) = &outcome
@@ -606,14 +600,8 @@ fn register_exchange_reaches_thumb_code_in_the_same_function() {
     let mut ir = FunctionIr::single_block(Isa::Arm32, Vec::new());
     ir.code.blocks = lift_all(&program, 12);
     let setup = eval::Setup {
-        seed: 0,
-        convention: eval::Convention {
-            arguments: &[],
-            clobbered: &[],
-        },
-        registers: &[],
-        memory: &[],
         step_limit: 20,
+        ..Default::default()
     };
     assert!(matches!(
         eval::run(&ir, &setup),
@@ -692,14 +680,8 @@ fn a_literal_load_into_the_pc_changes_mode_by_bit_zero() {
             ir.render()
         );
         let setup = eval::Setup {
-            seed: 0,
-            convention: eval::Convention {
-                arguments: &[],
-                clobbered: &[],
-            },
-            registers: &[],
-            memory: &[],
             step_limit: 20,
+            ..Default::default()
         };
         assert!(
             matches!(
@@ -898,13 +880,9 @@ fn conditional_compares_and_unknown_conditions_branch_past_the_instruction() {
         .map(|seed| {
             let setup = eval::Setup {
                 seed,
-                convention: eval::Convention {
-                    arguments: &[],
-                    clobbered: &[],
-                },
                 registers: &[(0, 0)],
-                memory: &[],
                 step_limit: 20,
+                ..Default::default()
             };
             match eval::run(&ir, &setup) {
                 eval::Outcome::Return { value, .. } => value,
@@ -955,7 +933,6 @@ fn a_halfword_table_branch_jumps_twice_its_entry_past_the_table() {
     .unwrap();
     for (index, expected) in [(0, 7), (1, 9)] {
         let setup = eval::Setup {
-            seed: 0,
             convention: eval::Convention {
                 arguments: &[0],
                 clobbered: &[0],
@@ -963,6 +940,7 @@ fn a_halfword_table_branch_jumps_twice_its_entry_past_the_table() {
             registers: &[(0, index)],
             memory: &[(4, 0xbf00_bf00_0006_0004)],
             step_limit: 20,
+            ..Default::default()
         };
         assert!(
             matches!(eval::run(&ir, &setup), eval::Outcome::Return { value, .. } if value == expected),
@@ -1135,14 +1113,9 @@ fn a_call_of_the_host_goes_on_with_its_result() {
         Ok(vec![7, 0x2000])
     };
     let setup = eval::Setup {
-        seed: 0,
-        convention: eval::Convention {
-            arguments: &[],
-            clobbered: &[],
-        },
         registers: &[(1, 0x1000)],
-        memory: &[],
         step_limit: 20,
+        ..Default::default()
     };
     match eval::run_with_machine(&ir, &setup, &source) {
         eval::Outcome::Return { value, .. } => assert_eq!(value, 0x2007),

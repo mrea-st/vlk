@@ -101,11 +101,7 @@ fn stored_code_addresses_use_the_target_pointer_width() {
                 stmts.push(crate::lift::call_through(
                     vlk_types::types::CallKind::Invoke,
                     program.image(),
-                    Expr::Load {
-                        addr: Box::new(slot),
-                        width,
-                        signed: false,
-                    },
+                    Expr::load(slot, width),
                 ));
                 stmts.push(Stmt::ret(Expr::reg(0, 64)));
                 let mut blocks = [Block { start: 0, stmts }];
@@ -681,13 +677,7 @@ fn a_factory_returns_a_constant_only_where_every_path_agrees_on_immutable_data()
 fn constant_return_cfg_checks_every_exit_and_return() {
     use vlk_ir::ir::Cond;
     let (program, _) = pointer_factory(Isa::X86_64, false, constant_factory(Isa::X86_64, 0x80));
-    let assign = Stmt::assign(
-        RegRef {
-            index: 0,
-            width: 64,
-        },
-        Expr::number(0x80),
-    );
+    let assign = Stmt::assign(RegRef::new(0, 64), Expr::number(0x80));
     let ret = Stmt::ret(Expr::reg(0, 64));
     let branch = Stmt::brif(Cond::Ne, Expr::reg(7, 64), Expr::number(0), 0x48);
     let valid = vec![
@@ -712,36 +702,27 @@ fn constant_return_cfg_checks_every_exit_and_return() {
         Stmt::jump(Expr::reg(7, 64)),
         Stmt::brif(Cond::Ne, Expr::reg(7, 64), Expr::number(0), 0x46),
         Stmt::branch_on_flags(Cond::Ne, 0x46),
-        Stmt {
-            at: None,
-            kind: StmtKind::Switch {
-                width: 64,
-                index: Expr::reg(7, 64),
-                cases: vec![(0, 0x44)],
-                default: None,
-                open: false,
-            },
-        },
-        Stmt {
-            at: None,
-            kind: StmtKind::Switch {
-                width: 64,
-                index: Expr::reg(7, 64),
-                cases: vec![(0, 0x46)],
-                default: Some(0x48),
-                open: false,
-            },
-        },
-        Stmt {
-            at: None,
-            kind: StmtKind::Switch {
-                width: 64,
-                index: Expr::reg(7, 64),
-                cases: vec![(0, 0x44)],
-                default: Some(0x46),
-                open: false,
-            },
-        },
+        Stmt::from(StmtKind::Switch {
+            width: 64,
+            index: Expr::reg(7, 64),
+            cases: vec![(0, 0x44)],
+            default: None,
+            open: false,
+        }),
+        Stmt::from(StmtKind::Switch {
+            width: 64,
+            index: Expr::reg(7, 64),
+            cases: vec![(0, 0x46)],
+            default: Some(0x48),
+            open: false,
+        }),
+        Stmt::from(StmtKind::Switch {
+            width: 64,
+            index: Expr::reg(7, 64),
+            cases: vec![(0, 0x44)],
+            default: Some(0x46),
+            open: false,
+        }),
     ] {
         let mut blocks = valid.clone();
         blocks[0].stmts[1] = last;
@@ -755,16 +736,9 @@ fn constant_return_cfg_checks_every_exit_and_return() {
     trap[2].stmts = vec![Stmt::trap()];
     assert_eq!(returned_from(&program, 0x40, 0x50, 0, &trap), Some(0x80));
     let mut conflict = valid.clone();
-    conflict[2].stmts.insert(
-        0,
-        Stmt::assign(
-            RegRef {
-                index: 0,
-                width: 64,
-            },
-            Expr::number(0x1000),
-        ),
-    );
+    conflict[2]
+        .stmts
+        .insert(0, Stmt::assign(RegRef::new(0, 64), Expr::number(0x1000)));
     assert_eq!(returned_from(&program, 0x40, 0x50, 0, &conflict), None);
     let mut unreached = valid;
     unreached.push(Block {
@@ -796,39 +770,25 @@ fn constant_return_outputs_use_provenance_and_simultaneous_sources() {
         returns: Some(Default::default()),
     };
     let changed = Some([0, 2].into_iter().collect());
-    let mut call = Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            target: Some(0x40),
-            args: Some(vec![Expr::reg(7, 64)]),
-            floats_named: true,
-            outputs: vec![
-                CallOutput {
-                    register: 2,
-                    dest: RegRef {
-                        index: VARIABLE_BASE,
-                        width: 64,
-                    },
-                },
-                CallOutput {
-                    register: 0,
-                    dest: RegRef {
-                        index: 3,
-                        width: 64,
-                    },
-                },
-                CallOutput {
-                    register: 3,
-                    dest: RegRef {
-                        index: 0,
-                        width: 64,
-                    },
-                },
-            ],
-            clobbers: changed,
-            ..Call::new(vlk_types::types::CallKind::Invoke, Convention::SysV)
-        }),
-    };
+    let mut call = Stmt::from(Call {
+        floats_named: true,
+        outputs: vec![
+            CallOutput {
+                register: 2,
+                dest: RegRef::new(VARIABLE_BASE, 64),
+            },
+            CallOutput {
+                register: 0,
+                dest: RegRef::new(3, 64),
+            },
+            CallOutput {
+                register: 3,
+                dest: RegRef::new(0, 64),
+            },
+        ],
+        clobbers: changed,
+        ..Call::to(0x40, Convention::SysV).with_args(vec![Expr::reg(7, 64)])
+    });
     for _ in 0..2 {
         let mut state = State::entry();
         state.regs.insert(3, Value::Const(0x1234, None));
@@ -906,11 +866,7 @@ fn returned_pointer_facts_do_not_cross_register_clobbers() {
     );
     let mut state = State::entry();
     tracker.step(&mut state, &factory, (0, 0));
-    let load = |register| Expr::Load {
-        addr: Box::new(Expr::reg(register, 64)),
-        width: 8,
-        signed: false,
-    };
+    let load = |register| Expr::load(Expr::reg(register, 64), 8);
     assert!(matches!(
         decide(&tracker, &state, &load(0), (0, 1), None),
         Some(Decision::Direct(0x80, _))
@@ -918,25 +874,13 @@ fn returned_pointer_facts_do_not_cross_register_clobbers() {
     let mut assigned = state.clone();
     tracker.step(
         &mut assigned,
-        &Stmt::assign(
-            RegRef {
-                index: 0,
-                width: 64,
-            },
-            Expr::reg(7, 64),
-        ),
+        &Stmt::assign(RegRef::new(0, 64), Expr::reg(7, 64)),
         (0, 1),
     );
     assert!(decide(&tracker, &assigned, &load(0), (0, 2), None).is_none());
     tracker.step(
         &mut state,
-        &Stmt::assign(
-            RegRef {
-                index: 3,
-                width: 64,
-            },
-            Expr::reg(0, 64),
-        ),
+        &Stmt::assign(RegRef::new(3, 64), Expr::reg(0, 64)),
         (0, 1),
     );
     let unknown = crate::lift::call(
@@ -983,13 +927,7 @@ fn returned_pointer_facts_require_a_closed_caller_cfg() {
         Block {
             start: 16,
             stmts: vec![
-                Stmt::assign(
-                    RegRef {
-                        index: 0,
-                        width: 64,
-                    },
-                    Expr::number(0x1234),
-                ),
+                Stmt::assign(RegRef::new(0, 64), Expr::number(0x1234)),
                 Stmt::jump(Expr::reg(6, 64)),
             ],
         },
@@ -1002,16 +940,13 @@ fn returned_pointer_facts_require_a_closed_caller_cfg() {
         Stmt::jump(Expr::reg(6, 64)),
         Stmt::branch(0x80),
         Stmt::brif(Cond::Ne, Expr::reg(7, 64), Expr::number(0), 0x80),
-        Stmt {
-            at: None,
-            kind: StmtKind::Switch {
-                width: 64,
-                index: Expr::reg(7, 64),
-                cases: vec![(0, 24)],
-                default: None,
-                open: false,
-            },
-        },
+        Stmt::from(StmtKind::Switch {
+            width: 64,
+            index: Expr::reg(7, 64),
+            cases: vec![(0, 24)],
+            default: None,
+            open: false,
+        }),
     ] {
         let mut caller = blocks.clone();
         caller[2].stmts[1] = exit;
@@ -1066,13 +1001,9 @@ fn returned_pointer_facts_require_a_closed_caller_cfg() {
     missing_return[2].stmts.pop();
     assert!(!closed_normal_flow(&missing_return, Edges::Any));
     let mut early_terminator = looped;
-    early_terminator[1].stmts.push(Stmt::assign(
-        RegRef {
-            index: 0,
-            width: 64,
-        },
-        Expr::number(0x80),
-    ));
+    early_terminator[1]
+        .stmts
+        .push(Stmt::assign(RegRef::new(0, 64), Expr::number(0x80)));
     assert!(!closed_normal_flow(&early_terminator, Edges::Any));
 }
 
@@ -1166,21 +1097,16 @@ fn indirect_tracking_uses_output_provenance_and_preserved_snapshots() {
         returns: None,
     };
     let changed = Some([2].into_iter().collect());
-    let mut call = Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            target: Some(0x1000),
-            args: Some(Vec::new()),
-            floats_named: true,
-            outputs: vlk_ir::ir::fallback_call_outputs(
-                Convention::SysV,
-                vlk_base::target::Isa::X86_64,
-                changed,
-            ),
-            clobbers: changed,
-            ..Call::new(vlk_types::types::CallKind::Invoke, Convention::SysV)
-        }),
-    };
+    let mut call = Stmt::from(Call {
+        floats_named: true,
+        outputs: vlk_ir::ir::fallback_call_outputs(
+            Convention::SysV,
+            vlk_base::target::Isa::X86_64,
+            changed,
+        ),
+        clobbers: changed,
+        ..Call::to(0x1000, Convention::SysV).with_args(Vec::new())
+    });
     call.call_outputs_mut()[0].dest.index = VARIABLE_BASE;
     let mut state = State::entry();
     state.regs.insert(0, Value::Const(0x1111, None));
@@ -1199,17 +1125,11 @@ fn indirect_tracking_uses_output_provenance_and_preserved_snapshots() {
     *outputs = vec![
         CallOutput {
             register: 2,
-            dest: RegRef {
-                index: 0,
-                width: 64,
-            },
+            dest: RegRef::new(0, 64),
         },
         CallOutput {
             register: 0,
-            dest: RegRef {
-                index: VARIABLE_BASE,
-                width: 64,
-            },
+            dest: RegRef::new(VARIABLE_BASE, 64),
         },
     ];
     let mut state = State::entry();
@@ -1298,13 +1218,7 @@ fn every_call_block_of_a_protected_range_flows_into_its_landing_pad() {
         Block {
             start: 8,
             stmts: vec![
-                Stmt::assign(
-                    RegRef {
-                        index: 3,
-                        width: 64,
-                    },
-                    Expr::number(0x80),
-                ),
+                Stmt::assign(RegRef::new(3, 64), Expr::number(0x80)),
                 call(),
                 Stmt::branch(24),
             ],
@@ -1467,26 +1381,20 @@ fn virtual_call_candidates_follow_the_functions_added_and_removed() {
 #[test]
 fn the_register_that_held_the_target_of_a_call_is_no_argument_of_it() {
     use vlk_types::types::CallKind;
-    let assign = |index, value| Stmt::assign(RegRef { index, width: 64 }, value);
-    let load = |base, offset| Expr::Load {
-        addr: Box::new(Expr::bin(
-            BinOp::Add,
-            Expr::reg(base, 64),
-            Expr::number(offset),
-        )),
-        width: 8,
-        signed: false,
+    let assign = |index, value| Stmt::assign(RegRef::new(index, 64), value);
+    let load = |base, offset| {
+        Expr::load(
+            Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::number(offset)),
+            8,
+        )
     };
     let kept = |code: Vec<Stmt>, through| {
         let position = code.len();
         let mut stmts = code;
-        stmts.push(Stmt {
-            at: None,
-            kind: StmtKind::Call(Call {
-                target: Some(0x9000),
-                ..Call::new(CallKind::Tail, Convention::Aapcs64)
-            }),
-        });
+        stmts.push(Stmt::from(Call {
+            target: Some(0x9000),
+            ..Call::new(CallKind::Tail, Convention::Aapcs64)
+        }));
         stmts.push(Stmt::ret(Expr::reg(0, 64)));
         remove_call_target_assignments(&mut stmts, position, &Expr::reg(through, 64));
         stmts.truncate(stmts.len() - 2);

@@ -15,11 +15,7 @@ fn reg(position: usize) -> Expr {
 }
 
 fn load(address: u64) -> Expr {
-    Expr::Load {
-        addr: Box::new(Expr::number(address)),
-        width: 8,
-        signed: false,
-    }
+    Expr::load(Expr::number(address), 8)
 }
 
 fn condition(cond: Cond, lhs: Expr, rhs: Expr, then: Vec<Node>, els: Vec<Node>) -> Node {
@@ -55,24 +51,21 @@ fn increment(amount: u64) -> Node {
 }
 
 fn call(target: u64) -> Node {
-    Node::Stmt(Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            target: Some(target),
-            args: Some(vec![reg(0), reg(1)]),
-            floats_named: true,
-            outputs: vlk_ir::ir::fallback_call_outputs(
-                vlk_types::types::Convention::SysV,
-                vlk_base::target::Isa::X86_64,
-                Some(Registers::default()),
-            ),
-            clobbers: Some(Registers::default()),
-            ..Call::new(
-                vlk_types::types::CallKind::Invoke,
-                vlk_types::types::Convention::SysV,
-            )
-        }),
-    })
+    Node::Stmt(Stmt::from(Call {
+        target: Some(target),
+        args: Some(vec![reg(0), reg(1)]),
+        floats_named: true,
+        outputs: vlk_ir::ir::fallback_call_outputs(
+            vlk_types::types::Convention::SysV,
+            vlk_base::target::Isa::X86_64,
+            Some(Registers::default()),
+        ),
+        clobbers: Some(Registers::default()),
+        ..Call::new(
+            vlk_types::types::CallKind::Invoke,
+            vlk_types::types::Convention::SysV,
+        )
+    }))
 }
 
 fn template() -> FunctionIr {
@@ -82,11 +75,7 @@ fn template() -> FunctionIr {
     ir.declaration.params = REGISTERS
         .iter()
         .enumerate()
-        .map(|(position, index)| Param {
-            index: *index,
-            name: format!("argument_{position}"),
-            ty: CType::U64,
-        })
+        .map(|(position, index)| Param::new(*index, format!("argument_{position}"), CType::U64))
         .collect();
     ir
 }
@@ -491,13 +480,7 @@ fn comparison_chains_preserve_order_and_the_existing_limit() {
 #[test]
 fn intervening_statements_and_entry_labels_block_the_local_fold() {
     let barriers = [
-        Node::Stmt(Stmt::assign(
-            RegRef {
-                index: REGISTERS[2],
-                width: 64,
-            },
-            Expr::number(9),
-        )),
+        Node::Stmt(Stmt::assign(RegRef::new(REGISTERS[2], 64), Expr::number(9))),
         Node::Stmt(Stmt::store(Expr::number(DATA), reg(0), 8)),
         call(0x6000),
         Node::Label(0x7000),
@@ -610,13 +593,7 @@ fn composed_and_or_shapes_keep_their_distinct_truth_tables() {
 #[test]
 fn loop_continue_and_switch_break_keep_their_enclosing_targets() {
     let loop_nodes = vec![
-        Node::Stmt(Stmt::assign(
-            RegRef {
-                index: REGISTERS[3],
-                width: 64,
-            },
-            Expr::number(0),
-        )),
+        Node::Stmt(Stmt::assign(RegRef::new(REGISTERS[3], 64), Expr::number(0))),
         Node::While {
             width: vlk_ir::ir::testing::comparison_width(&reg(3), &Expr::number(3)),
             prefix: Vec::new(),
@@ -625,10 +602,7 @@ fn loop_continue_and_switch_break_keep_their_enclosing_targets() {
             rhs: Expr::number(3),
             body: vec![
                 Node::Stmt(Stmt::assign(
-                    RegRef {
-                        index: REGISTERS[3],
-                        width: 64,
-                    },
+                    RegRef::new(REGISTERS[3], 64),
                     Expr::bin(BinOp::Add, reg(3), Expr::number(1)),
                 )),
                 guard(0, true, vec![Node::Continue { at: None }]),

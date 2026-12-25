@@ -64,11 +64,7 @@ fn stores_discard_preserved_register_bits_outside_the_access() {
                     Isa::X86_64,
                     vec![
                         Stmt::store(Expr::number(0x1000), value, width),
-                        Stmt::ret(Expr::Load {
-                            addr: Box::new(Expr::number(0x1000)),
-                            width,
-                            signed: false,
-                        }),
+                        Stmt::ret(Expr::load(Expr::number(0x1000), width)),
                     ],
                 );
                 let mut simplified = original.clone();
@@ -87,13 +83,8 @@ fn stores_discard_preserved_register_bits_outside_the_access() {
                 for seed in 0..16 {
                     let setup = vlk_eval::eval::Setup {
                         seed,
-                        convention: vlk_eval::eval::Convention {
-                            arguments: &[],
-                            clobbered: &[],
-                        },
-                        registers: &[],
-                        memory: &[],
                         step_limit: 16,
+                        ..Default::default()
                     };
                     assert_eq!(
                         vlk_eval::eval::run(&original, &setup),
@@ -110,26 +101,19 @@ fn stores_discard_preserved_register_bits_outside_the_access() {
 fn a_store_does_not_discard_a_real_wide_load_of_preserved_bits() {
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,
-        vec![Stmt {
-            at: None,
-            kind: StmtKind::Store {
-                addr: Expr::number(0x1000),
-                width: 1,
-                value: Expr::bin(
-                    BinOp::Or,
-                    Expr::bin(
-                        BinOp::And,
-                        Expr::Load {
-                            addr: Box::new(Expr::number(0x2000)),
-                            width: 8,
-                            signed: false,
-                        },
-                        Expr::number(!0xff),
-                    ),
-                    Expr::reg(7, 64),
+        vec![Stmt::store(
+            Expr::number(0x1000),
+            Expr::bin(
+                BinOp::Or,
+                Expr::bin(
+                    BinOp::And,
+                    Expr::load(Expr::number(0x2000), 8),
+                    Expr::number(!0xff),
                 ),
-            },
-        }],
+                Expr::reg(7, 64),
+            ),
+            1,
+        )],
     );
     simplify(&mut ir);
     let StmtKind::Store { value, .. } = &ir.code.blocks[0].stmts[0].kind else {
@@ -301,11 +285,7 @@ fn subtracting_a_negative_constant_adds_its_magnitude() {
 /// A write of the low byte keeps the rest of the register, which no caller reads.
 #[test]
 fn a_byte_is_returned_without_what_its_register_held() {
-    let byte = Expr::Load {
-        addr: Box::new(Expr::reg(6, 64)),
-        width: 1,
-        signed: false,
-    };
+    let byte = Expr::load(Expr::reg(6, 64), 1);
     let above = Expr::bin(BinOp::And, Expr::reg(0, 64), Expr::number(!0xff));
     let mut ir = FunctionIr::single_block(
         Isa::I386,
@@ -321,13 +301,7 @@ fn a_narrow_read_of_a_constant_keeps_its_low_bits() {
     let mut ir = FunctionIr::single_block(
         Isa::AArch64,
         vec![
-            Stmt::assign(
-                RegRef {
-                    index: 8,
-                    width: 64,
-                },
-                Expr::number(0x1_0000_0001),
-            ),
+            Stmt::assign(RegRef::new(8, 64), Expr::number(0x1_0000_0001)),
             Stmt::ret(Expr::reg(8, 32)),
         ],
     );
@@ -349,10 +323,7 @@ fn a_narrow_read_of_a_constant_keeps_its_low_bits() {
 
 #[test]
 fn folds_constant_register_uses() {
-    let x10 = RegRef {
-        index: 10,
-        width: 64,
-    };
+    let x10 = RegRef::new(10, 64);
     let mut ir = FunctionIr::single_block(
         Isa::AArch64,
         vec![
@@ -376,15 +347,10 @@ fn folds_constant_register_uses() {
 }
 
 fn word_load_from(base: u16, offset: u64) -> Expr {
-    Expr::Load {
-        addr: Box::new(Expr::bin(
-            BinOp::Add,
-            Expr::reg(base, 64),
-            Expr::number(offset),
-        )),
-        width: 4,
-        signed: false,
-    }
+    Expr::load(
+        Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::number(offset)),
+        4,
+    )
 }
 
 fn joined_words(low: Expr, high: Expr) -> Expr {
@@ -418,11 +384,10 @@ fn loads_of_adjacent_words_become_one_load_in_the_target_byte_order() {
         ir.big_endian = big_endian;
         super::join_words(&mut ir);
         let expected = if joined {
-            Expr::Load {
-                addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::number(8))),
-                width: 8,
-                signed: false,
-            }
+            Expr::load(
+                Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::number(8)),
+                8,
+            )
         } else {
             joined_words(word_load_from(base, low), word_load_from(base, high))
         };
@@ -439,7 +404,7 @@ fn the_words_of_a_result_returned_in_memory_join_on_a_big_endian_target() {
     use vlk_types::types::{
         AbiLocation, CType, Convention, DeclaredSignature, Passing, SignatureAbi, ValueAbi,
     };
-    let assign = |index, value| Stmt::assign(RegRef { index, width: 64 }, value);
+    let assign = |index, value| Stmt::assign(RegRef::new(index, 64), value);
     let store = |base, offset, value| {
         Stmt::store(
             Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::number(offset)),
@@ -494,10 +459,7 @@ fn adjacent_stores_of_the_words_of_one_value_become_one_store() {
     let address = |offset| Expr::bin(BinOp::Add, Expr::reg(13, 64), Expr::number(offset));
     let store = |offset, value| Stmt::store(address(offset), value, 4);
     let high = Stmt::assign(
-        RegRef {
-            index: 1,
-            width: 32,
-        },
+        RegRef::new(1, 32),
         Expr::bin(BinOp::Shr, Expr::reg(4, 64), Expr::number(32)),
     );
     for (stores, big_endian, joined) in [
@@ -571,7 +533,7 @@ fn a_word_of_a_register_holding_two_joined_words_reads_as_that_word() {
             Expr::bin(BinOp::Shl, high, Expr::number(32)),
         )
     };
-    let assign = |index, value| Stmt::assign(RegRef { index, width: 64 }, value);
+    let assign = |index, value| Stmt::assign(RegRef::new(index, 64), value);
     let reads = Expr::bin(
         BinOp::Add,
         Expr::bin(
@@ -638,17 +600,7 @@ fn a_word_of_a_register_holding_two_joined_words_reads_as_that_word() {
         // A loaded word would be read again.
         (
             vec![
-                assign(
-                    64,
-                    joined(
-                        Expr::Load {
-                            addr: Box::new(Expr::reg(13, 64)),
-                            width: 4,
-                            signed: false,
-                        },
-                        word(2),
-                    ),
-                ),
+                assign(64, joined(Expr::load(Expr::reg(13, 64), 4), word(2))),
                 ret(reads.clone()),
             ],
             None,
@@ -833,16 +785,7 @@ fn a_difference_compared_with_zero_compares_its_sides() {
         )
     };
     let truth = Expr::holds(Cond::Eq, 32, less(), Expr::number(0));
-    let branch = Stmt {
-        at: None,
-        kind: StmtKind::Brif {
-            cond: Cond::Ne,
-            width: 32,
-            lhs: less(),
-            rhs: Expr::number(0),
-            target: 0x100,
-        },
-    };
+    let branch = Stmt::branch_if(Cond::Ne, 32, less(), Expr::number(0), 0x100);
     let mut ir = FunctionIr::single_block(Isa::AArch64, vec![branch]);
     ir.code.blocks.push(vlk_ir::ir::Block {
         start: 4,
@@ -943,11 +886,7 @@ fn a_byte_written_into_an_undefined_register_keeps_its_value() {
 fn a_store_of_what_its_stack_bytes_hold_goes() {
     let sp = vlk_arch::arch::stack_pointer(Isa::Arm32);
     let at = |offset| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset));
-    let load = |addr: Expr, width| Expr::Load {
-        addr: Box::new(addr),
-        width,
-        signed: false,
-    };
+    let load = |addr: Expr, width| Expr::load(addr, width);
     let store = |addr: Expr, value, width| Stmt::store(addr, value, width);
     let kept = vec![
         // Other bytes, a narrower read, or memory not on the stack.
@@ -1030,13 +969,9 @@ fn a_double_made_of_an_integer_word_is_the_integer_converted() {
                     ir,
                     &vlk_eval::eval::Setup {
                         seed: 1,
-                        convention: vlk_eval::eval::Convention {
-                            arguments: &[],
-                            clobbered: &[],
-                        },
                         registers: &registers,
-                        memory: &[],
                         step_limit: 8,
+                        ..Default::default()
                     },
                 )
             };
@@ -1081,11 +1016,7 @@ fn sums_of_multiples_of_one_term_are_its_multiple() {
     let times = |expr, by| Expr::bin(BinOp::Mul, expr, Expr::number(by));
     let add = |a, b| Expr::bin(BinOp::Add, a, b);
     let sub = |a, b| Expr::bin(BinOp::Sub, a, b);
-    let load = |width| Expr::Load {
-        addr: Box::new(Expr::reg(29, 64)),
-        width,
-        signed: false,
-    };
+    let load = |width| Expr::load(Expr::reg(29, 64), width);
     let simplified = |value: Expr| {
         let mut ir =
             FunctionIr::single_block(vlk_base::target::Isa::Mips32, vec![Stmt::ret(value)]);
@@ -1323,11 +1254,7 @@ fn a_power_of_two_shifted_back_out_is_one_shift() {
 fn an_address_in_the_frame_of_a_32_bit_target_needs_no_mask() {
     let bin = |op, value, by| Expr::bin(op, value, Expr::number(by));
     let word = |value| bin(BinOp::And, value, 0xffff_ffff);
-    let load = |addr| Expr::Load {
-        addr: Box::new(addr),
-        width: 4,
-        signed: false,
-    };
+    let load = |addr| Expr::load(addr, 4);
     for (isa, narrow) in [(Isa::Arm32, true), (Isa::I386, true), (Isa::X86_64, false)] {
         let local = bin(
             BinOp::Add,
@@ -1337,15 +1264,7 @@ fn an_address_in_the_frame_of_a_32_bit_target_needs_no_mask() {
         let element = |index| Expr::bin(BinOp::Add, local.clone(), bin(BinOp::Shl, index, 2));
         let any = element(Expr::reg(1, 32));
         let few = element(bin(BinOp::And, Expr::reg(1, 32), 7));
-        let given = |value| {
-            Stmt::assign(
-                RegRef {
-                    index: 2,
-                    width: 64,
-                },
-                value,
-            )
-        };
+        let given = |value| Stmt::assign(RegRef::new(2, 64), value);
         let after_eight = |value| bin(BinOp::Add, value, 8);
         let other = after_eight(Expr::reg(3, 64));
         let kept = [Stmt::store(word(other.clone()), Expr::reg(1, 32), 4)];
@@ -1401,11 +1320,7 @@ fn the_distance_between_two_places_counted_from_one_is_a_number() {
 
 #[test]
 fn a_masked_word_shifted_up_stays_a_shift() {
-    let load = Expr::Load {
-        addr: Box::new(Expr::reg(1, 64)),
-        width: 4,
-        signed: false,
-    };
+    let load = Expr::load(Expr::reg(1, 64), 4);
     let masked = Expr::bin(BinOp::And, load, Expr::number(0xffff_ffff));
     let shifted = Expr::bin(BinOp::Shl, masked, Expr::number(32));
     let simplified = super::algebraic(shifted);
@@ -1417,12 +1332,8 @@ fn a_masked_word_shifted_up_stays_a_shift() {
 
 #[test]
 fn words_read_on_both_sides_of_a_store_do_not_join() {
-    let whole = || Expr::Load {
-        addr: Box::new(Expr::reg(1, 64)),
-        width: 8,
-        signed: false,
-    };
-    let assign = |index, value| Stmt::assign(RegRef { index, width: 32 }, value);
+    let whole = || Expr::load(Expr::reg(1, 64), 8);
+    let assign = |index, value| Stmt::assign(RegRef::new(index, 32), value);
     let joined = Expr::bin(
         BinOp::Or,
         Expr::reg(64, 32),
@@ -1478,13 +1389,7 @@ fn a_constant_keeps_where_it_comes_from() {
     for (stmts, expected) in [
         (
             vec![
-                Stmt::assign(
-                    RegRef {
-                        index: 1,
-                        width: 64,
-                    },
-                    address(),
-                ),
+                Stmt::assign(RegRef::new(1, 64), address()),
                 Stmt::ret(Expr::unfolded(
                     BinOp::Add,
                     Expr::reg(1, 64),

@@ -22,20 +22,8 @@ fn smt_normalized_pointers_preserve_assignments_and_addresses() {
             ir.code.blocks = vec![vlk_ir::ir::Block {
                 start: 0,
                 stmts: vec![
-                    Stmt::assign(
-                        RegRef {
-                            index: register,
-                            width: 64,
-                        },
-                        Expr::reg(7, 64),
-                    ),
-                    Stmt::assign(
-                        RegRef {
-                            index: register,
-                            width: 64,
-                        },
-                        before.clone(),
-                    ),
+                    Stmt::assign(RegRef::new(register, 64), Expr::reg(7, 64)),
+                    Stmt::assign(RegRef::new(register, 64), before.clone()),
                     Stmt::store(before, Expr::number(0), 1),
                 ],
             }];
@@ -86,18 +74,9 @@ fn partial_reads_and_writes_keep_the_original_pointer() {
             ir.code.blocks = vec![vlk_ir::ir::Block {
                 start: 0,
                 stmts: vec![
+                    Stmt::assign(RegRef::new(register, 64), Expr::number(0)),
                     Stmt::assign(
-                        RegRef {
-                            index: register,
-                            width: 64,
-                        },
-                        Expr::number(0),
-                    ),
-                    Stmt::assign(
-                        RegRef {
-                            index: register,
-                            width: if partial_write { width } else { 64 },
-                        },
+                        RegRef::new(register, if partial_write { width } else { 64 }),
                         Expr::reg(register, if partial_write { 64 } else { width }),
                     ),
                 ],
@@ -116,10 +95,7 @@ fn an_incoming_local_value_is_not_represented_as_an_element_pointer() {
         Isa::X86_64,
         vec![
             Stmt::assign(
-                RegRef {
-                    index: register,
-                    width: 64,
-                },
+                RegRef::new(register, 64),
                 Expr::bin(BinOp::Add, Expr::reg(register, 64), Expr::number(16)),
             ),
             Stmt::store(Expr::reg(register, 64), Expr::number(0), 1),

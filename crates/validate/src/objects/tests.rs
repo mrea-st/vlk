@@ -17,11 +17,7 @@ fn store(offset: i64, width: u8) -> Stmt {
 fn call(args: Vec<Expr>) -> Stmt {
     Stmt {
         at: Some(0x1004),
-        kind: StmtKind::Call(Call {
-            target: Some(0x2000),
-            args: Some(args),
-            ..Call::new(vlk_types::types::CallKind::Invoke, Convention::SysV)
-        }),
+        kind: StmtKind::Call(Call::to(0x2000, Convention::SysV).with_args(args)),
     }
 }
 
@@ -106,17 +102,7 @@ fn through_a_slot(addresses: &[i64]) -> Vec<Stmt> {
         .iter()
         .map(|address| Stmt::store(frame(-40), frame(*address), 8))
         .collect();
-    stmts.push(Stmt::assign(
-        RegRef {
-            index: 1,
-            width: 64,
-        },
-        Expr::Load {
-            addr: Box::new(frame(-40)),
-            width: 8,
-            signed: false,
-        },
-    ));
+    stmts.push(Stmt::assign(RegRef::new(1, 64), Expr::load(frame(-40), 8)));
     stmts.push(Stmt::store(
         Expr::unfolded(BinOp::Add, Expr::reg(1, 64), Expr::number(8)),
         Expr::number(0),
@@ -145,11 +131,7 @@ fn what_the_check_cannot_place_does_not_hold() {
     let checked = |stmts| checked(stmts, vec![(-32, 32)], Vec::new());
     let through = |addr| Stmt::store(addr, Expr::number(0), 8);
     let kept_outside = Stmt::store(Expr::reg(2, 64), frame(-32), 8);
-    let loaded = Expr::Load {
-        addr: Box::new(Expr::reg(2, 64)),
-        width: 8,
-        signed: false,
-    };
+    let loaded = Expr::load(Expr::reg(2, 64), 8);
     assert_eq!(checked(vec![through(loaded.clone())]), Outcome::Holds);
     for stmts in [
         vec![through(Expr::unfolded(
@@ -167,7 +149,7 @@ fn what_the_check_cannot_place_does_not_hold() {
 
 #[test]
 fn an_address_a_callee_may_find_otherwise_than_by_an_argument_does_not_hold() {
-    let assign = |index: u16, value: Expr| Stmt::assign(RegRef { index, width: 64 }, value);
+    let assign = |index: u16, value: Expr| Stmt::assign(RegRef::new(index, 64), value);
     let unknown = || {
         let mut unknown = call(Vec::new());
         if let StmtKind::Call(Call { args, .. }) = &mut unknown.kind {
@@ -206,11 +188,7 @@ fn an_address_a_callee_may_find_otherwise_than_by_an_argument_does_not_hold() {
     assert!(matches!(bare, Outcome::Unchecked(_)));
 
     // Half of a slot that holds an address.
-    let half = Expr::Load {
-        addr: Box::new(frame(-44)),
-        width: 4,
-        signed: false,
-    };
+    let half = Expr::load(frame(-44), 4);
     let keep = Stmt::store(frame(-48), frame(-32), 8);
     let read = checked(vec![keep, assign(1, half)], Vec::new());
     assert!(matches!(read, Outcome::Unchecked(_)));

@@ -95,7 +95,7 @@ fn a_pointer_stays_whole_and_an_index_keeps_its_sign() {
 
 #[test]
 fn what_is_computed_from_a_pointer_is_one() {
-    let assign = |index, value| Stmt::assign(RegRef { index, width: 64 }, value);
+    let assign = |index, value| Stmt::assign(RegRef::new(index, 64), value);
     let step = word(add(Expr::reg(5, 64), Expr::number(4)));
     let stmts = vec![
         assign(5, Expr::reg(POINTER, 64)),

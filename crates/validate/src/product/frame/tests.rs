@@ -1,6 +1,6 @@
 use super::*;
 use vlk_ir::ir::{Cond, Trap, fallback_call_outputs};
-use vlk_types::types::{CallKind, Convention};
+use vlk_types::types::Convention;
 
 /// The x86-64 stack pointer, rbx, rax and rdi.
 const SP: u16 = 4;
@@ -9,15 +9,11 @@ const RAX: u16 = 0;
 const RDI: u16 = 7;
 
 fn call(convention: Convention, args: Option<Vec<Expr>>) -> Stmt {
-    Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            target: Some(0x9000),
-            args,
-            outputs: fallback_call_outputs(convention, vlk_base::target::Isa::X86_64, None),
-            ..Call::new(CallKind::Invoke, convention)
-        }),
-    }
+    Stmt::from(Call {
+        args,
+        outputs: fallback_call_outputs(convention, vlk_base::target::Isa::X86_64, None),
+        ..Call::to(0x9000, convention)
+    })
 }
 
 /// Arguments of unknown type, none of them read from the stack.
@@ -34,15 +30,11 @@ fn sp_minus(offset: u64) -> Expr {
 }
 
 fn load(addr: Expr, width: u8) -> Expr {
-    Expr::Load {
-        addr: Box::new(addr),
-        width,
-        signed: false,
-    }
+    Expr::load(addr, width)
 }
 
 fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::assign(RegRef { index, width: 64 }, value)
+    Stmt::assign(RegRef::new(index, 64), value)
 }
 
 fn store(addr: Expr, value: Expr) -> Stmt {
@@ -459,18 +451,11 @@ fn a_frame_of_32_bit_addresses_is_kept_where_they_are_followed_at_32_bits() {
         start: 0,
         stmts: vec![
             Stmt::assign(
-                RegRef {
-                    index: SP,
-                    width: 32,
-                },
+                RegRef::new(SP, 32),
                 Expr::bin(BinOp::Sub, esp(), Expr::number(8)),
             ),
             Stmt::store(slot(), Expr::reg(0, 32), 4),
-            Stmt::ret(Expr::Load {
-                addr: Box::new(slot()),
-                width: 4,
-                signed: false,
-            }),
+            Stmt::ret(Expr::load(slot(), 4)),
         ],
     }];
     assert!(frame_kept(&blocks, SP, true));

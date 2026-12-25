@@ -74,7 +74,7 @@ fn a_remainder_is_rewritten_only_when_its_multiplier_matches_the_magic() {
 }
 
 pub(super) fn assign(index: u16, width: u8, value: Expr) -> Stmt {
-    Stmt::assign(RegRef { index, width }, value)
+    Stmt::assign(RegRef::new(index, width), value)
 }
 
 pub(super) fn returned(mut stmts: Vec<Stmt>, value: Expr) -> FunctionIr {

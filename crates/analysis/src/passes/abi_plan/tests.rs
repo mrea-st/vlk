@@ -22,11 +22,7 @@ fn value(size: u64, register: u16, aggregate: bool) -> ValueAbi {
 
 fn function(size: u64, returned: Expr) -> FunctionIr {
     let mut ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(returned)]);
-    ir.declaration.params = vec![Param {
-        index: 7,
-        name: "a0".to_owned(),
-        ty: CType::U64,
-    }];
+    ir.declaration.params = vec![Param::new(7, "a0", CType::U64)];
     ir.types.definitions = vec![Definition {
         name: "struct bytes".to_owned(),
         members: vec![format!("unsigned char bytes[{size}];")],
@@ -160,24 +156,14 @@ fn a_parameter_the_body_never_writes_is_read_itself() {
     let short = CType::int(2, true);
     let volatile = CType::Named("volatile short".to_owned());
     let low = |register| Expr::bin(BinOp::And, Expr::reg(register, 64), Expr::number(0xffff));
-    let write = Stmt::assign(
-        RegRef {
-            index: 6,
-            width: 64,
-        },
-        Expr::number(1),
-    );
+    let write = Stmt::assign(RegRef::new(6, 64), Expr::number(1));
     for (ty, written, direct) in [
         (&short, false, true),
         (&short, true, false),
         (&volatile, false, false),
     ] {
         let mut ir = function(8, Expr::bin(BinOp::Add, Expr::reg(7, 64), low(6)));
-        ir.declaration.params.push(Param {
-            index: 6,
-            name: "a1".to_owned(),
-            ty: CType::U64,
-        });
+        ir.declaration.params.push(Param::new(6, "a1", CType::U64));
         if written {
             ir.code.blocks[0].stmts.insert(0, write.clone());
         }

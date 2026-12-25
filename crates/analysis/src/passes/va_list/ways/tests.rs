@@ -1,5 +1,5 @@
 use vlk_base::target::Isa;
-use vlk_ir::ir::{Call, Cond, Expr, Stmt, StmtKind};
+use vlk_ir::ir::{Call, Cond, Expr, Stmt};
 use vlk_types::types::Convention;
 
 use super::super::List;
@@ -15,12 +15,11 @@ fn ways_that_unwind_to_different_places_stay_apart() {
         sp: LIST,
         named: 1,
     };
-    let call = || Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
+    let call = || {
+        Stmt::from(Call {
             args: Some(Vec::new()),
             ..Call::to(0x1000, Convention::SysV)
-        }),
+        })
     };
     for (pads, joined) in [
         (vec![(4, vec![(1, 3)])], true),

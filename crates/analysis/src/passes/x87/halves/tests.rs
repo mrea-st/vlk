@@ -85,11 +85,7 @@ fn a_variable_beside_the_other_half_is_its_value() {
 fn an_operand_a_loop_writes_again_is_not_the_one_read() {
     let [low, high] = doubled();
     let store = Stmt::store(Expr::number(0x2000), rounded(low, Expr::reg(HIGH, 64)), 8);
-    let load = Expr::Load {
-        addr: Box::new(Expr::number(0x3000)),
-        width: 8,
-        signed: false,
-    };
+    let load = Expr::load(Expr::number(0x3000), 8);
     // The store reads the half that the round before computed.
     let mut ir = FunctionIr::single_block(Isa::I386, vec![assign(9, Expr::number(0))]);
     ir.code.blocks.push(Block {

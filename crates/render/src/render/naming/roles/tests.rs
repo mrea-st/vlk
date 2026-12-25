@@ -1,29 +1,21 @@
 use super::*;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, CallOutput, RegRef, VARIABLE_BASE};
-use vlk_types::types::{AbiIssue, CType, CallKind, DeclaredSignature, Param};
+use vlk_types::types::{AbiIssue, CType, DeclaredSignature, Param};
 
 fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::assign(RegRef { index, width: 64 }, value)
+    Stmt::assign(RegRef::new(index, 64), value)
 }
 
 fn call(ir: &FunctionIr, target: u64, args: Vec<Expr>, dest: u16) -> Stmt {
-    Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            target: Some(target),
-            args: Some(args),
-            floats_named: true,
-            outputs: vec![CallOutput {
-                register: ir.declaration.convention.results()[0],
-                dest: RegRef {
-                    index: dest,
-                    width: 64,
-                },
-            }],
-            ..Call::new(CallKind::Invoke, ir.declaration.convention)
-        }),
-    }
+    Stmt::from(Call {
+        floats_named: true,
+        outputs: vec![CallOutput {
+            register: ir.declaration.convention.results()[0],
+            dest: RegRef::new(dest, 64),
+        }],
+        ..Call::to(target, ir.declaration.convention).with_args(args)
+    })
 }
 
 fn signature(name: &str) -> DeclaredSignature {
@@ -39,11 +31,7 @@ fn signature(name: &str) -> DeclaredSignature {
 fn known_calls_name_values_and_avoid_symbols() {
     let index = VARIABLE_BASE;
     let mut ir = FunctionIr::single_block(Isa::X86_64, vec![]);
-    ir.declaration.params = vec![Param {
-        index: 7,
-        name: "a0".into(),
-        ty: CType::pointer_to(CType::int(1, false)),
-    }];
+    ir.declaration.params = vec![Param::new(7, "a0", CType::pointer_to(CType::int(1, false)))];
     ir.code.blocks[0].stmts = vec![
         call(&ir, 42, vec![Expr::reg(7, 64)], index),
         assign(
@@ -67,11 +55,7 @@ fn known_calls_name_values_and_avoid_symbols() {
 #[test]
 fn conflicting_call_arguments_use_first_name() {
     let mut ir = FunctionIr::single_block(Isa::X86_64, vec![]);
-    ir.declaration.params = vec![Param {
-        index: 7,
-        name: "a0".into(),
-        ty: CType::pointer_to(CType::int(1, false)),
-    }];
+    ir.declaration.params = vec![Param::new(7, "a0", CType::pointer_to(CType::int(1, false)))];
     ir.code.blocks[0].stmts = vec![
         call(&ir, 42, vec![Expr::reg(7, 64)], VARIABLE_BASE),
         call(&ir, 43, vec![Expr::reg(7, 64)], VARIABLE_BASE + 1),
@@ -118,11 +102,7 @@ fn declared_and_library_prototypes_supply_parameter_names() {
 fn cpp_and_bundled_prototypes_supply_parameter_names() {
     let mut ir = FunctionIr::single_block(Isa::X86_64, vec![]);
     ir.declaration.params = (7..11)
-        .map(|index| Param {
-            index,
-            name: format!("a{}", index - 7),
-            ty: CType::U64,
-        })
+        .map(|index| Param::new(index, format!("a{}", index - 7), CType::U64))
         .collect();
     ir.code.blocks[0].stmts = vec![
         call(&ir, 42, vec![Expr::reg(7, 64)], VARIABLE_BASE),
@@ -265,11 +245,7 @@ fn a_parameter_is_named_from_a_loop_only_where_a_statement_steps_it() {
                 stmts: vec![Stmt::ret(Expr::number(0))],
             },
         ];
-        ir.declaration.params = vec![Param {
-            index,
-            name: "a0".into(),
-            ty: CType::int(8, true),
-        }];
+        ir.declaration.params = vec![Param::new(index, "a0", CType::int(8, true))];
         ir
     };
     let mut stepped = counting(Expr::bin(BinOp::Add, Expr::reg(index, 64), Expr::number(1)));
@@ -381,11 +357,11 @@ fn counter_names_follow_the_step_and_the_type() {
         let nodes = vec![Node::Stmt(init.clone()), looped];
         let mut ir = FunctionIr::single_block(Isa::X86_64, vec![init, step]);
         if pointer {
-            ir.declaration.params = vec![Param {
+            ir.declaration.params = vec![Param::new(
                 index,
-                name: "a0".into(),
-                ty: CType::pointer_to(CType::int(1, false)),
-            }];
+                "a0",
+                CType::pointer_to(CType::int(1, false)),
+            )];
         }
         assert_eq!(
             infer_with_nodes(&ir, &Symbols::default(), &nodes).register(index),
@@ -401,20 +377,13 @@ fn pointer_stack_loop_values_do_not_receive_counter_names() {
 
     let index = 7;
     let addr = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number((-8i64) as u64));
-    let load = || Expr::Load {
-        addr: Box::new(addr.clone()),
-        width: 8,
-        signed: false,
-    };
+    let load = || Expr::load(addr.clone(), 8);
     let init = Stmt::store(addr.clone(), Expr::reg(index, 64), 8);
-    let step = Stmt {
-        at: None,
-        kind: StmtKind::Store {
-            addr: addr.clone(),
-            width: 8,
-            value: Expr::bin(BinOp::Add, load(), Expr::number(1)),
-        },
-    };
+    let step = Stmt::store(
+        addr.clone(),
+        Expr::bin(BinOp::Add, load(), Expr::number(1)),
+        8,
+    );
     let looped = Node::While {
         width: vlk_ir::ir::testing::comparison_width(&load(), &Expr::number(10)),
         prefix: Vec::new(),
@@ -426,11 +395,11 @@ fn pointer_stack_loop_values_do_not_receive_counter_names() {
     };
     let nodes = vec![Node::Stmt(init.clone()), looped];
     let mut ir = FunctionIr::single_block(Isa::X86_64, vec![init, step]);
-    ir.declaration.params = vec![Param {
+    ir.declaration.params = vec![Param::new(
         index,
-        name: "a0".into(),
-        ty: CType::pointer_to(CType::int(1, false)),
-    }];
+        "a0",
+        CType::pointer_to(CType::int(1, false)),
+    )];
     assert_eq!(
         infer_with_nodes(&ir, &Symbols::default(), &nodes).slot(&addr),
         None

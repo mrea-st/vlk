@@ -6,15 +6,7 @@ use vlk_types::types::{CallKind, Convention};
 const SP: u16 = 31;
 
 fn byte_at(addr: Expr) -> Expr {
-    Expr::bin(
-        BinOp::And,
-        Expr::Load {
-            addr: Box::new(addr),
-            width: 1,
-            signed: false,
-        },
-        Expr::number(0xffff_ffff),
-    )
+    Expr::bin(BinOp::And, Expr::load(addr, 1), Expr::number(0xffff_ffff))
 }
 
 fn plus(register: u16, value: u64) -> Expr {
@@ -130,14 +122,7 @@ fn a_spill_to_a_private_frame_slot_keeps_a_string_const() {
     let mut blocks = scan(Vec::new());
     blocks[0].stmts = vec![
         store(slot(), Expr::reg(0, 64), 8),
-        assign(
-            9,
-            Expr::Load {
-                addr: Box::new(slot()),
-                width: 8,
-                signed: false,
-            },
-        ),
+        assign(9, Expr::load(slot(), 8)),
     ];
     assert_eq!(types(&blocks, None), ["const char *"]);
     // Once the slot's address is handed on, a callee may change the pointer.
@@ -267,17 +252,9 @@ fn compares(first: u64, second: u64) -> Vec<Block> {
 #[test]
 fn byte_comparisons_decide_whether_a_buffer_is_a_string() {
     let mut read_in_words = scan(Vec::new());
-    read_in_words[2].stmts.insert(
-        0,
-        assign(
-            10,
-            Expr::Load {
-                addr: Box::new(Expr::reg(0, 64)),
-                width: 4,
-                signed: false,
-            },
-        ),
-    );
+    read_in_words[2]
+        .stmts
+        .insert(0, assign(10, Expr::load(Expr::reg(0, 64), 4)));
     for (name, blocks, expected) in [
         (
             "a zero byte that does not end the loop",

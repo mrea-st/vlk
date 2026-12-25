@@ -84,15 +84,14 @@ fn each_last_statement_leads_where_it_says() {
 
 #[test]
 fn edges_keep_their_order_and_unknown_ones_are_told_apart() {
-    let table = |open| Stmt {
-        at: None,
-        kind: StmtKind::Switch {
+    let table = |open| {
+        Stmt::from(StmtKind::Switch {
             width: 64,
             index: Expr::reg(0, 64),
             cases: vec![(0, 16), (1, 8), (2, 16)],
             default: Some(8),
             open,
-        },
+        })
     };
     let outside = Stmt::brif(crate::ir::Cond::Eq, Expr::reg(0, 64), Expr::number(0), 99);
     let indirect = Stmt::jump(Expr::reg(0, 64));
@@ -134,20 +133,15 @@ fn a_branch_before_the_end_of_its_block_leads_where_no_edge_does() {
 }
 
 fn call() -> Stmt {
-    Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            target: Some(0x1000),
-            args: Some(Vec::new()),
-            floats_named: true,
-            outputs: crate::ir::fallback_call_outputs(
-                Convention::Aapcs64,
-                vlk_base::target::Isa::AArch64,
-                None,
-            ),
-            ..Call::new(vlk_types::types::CallKind::Invoke, Convention::Aapcs64)
-        }),
-    }
+    Stmt::from(Call {
+        floats_named: true,
+        outputs: crate::ir::fallback_call_outputs(
+            Convention::Aapcs64,
+            vlk_base::target::Isa::AArch64,
+            None,
+        ),
+        ..Call::to(0x1000, Convention::Aapcs64).with_args(Vec::new())
+    })
 }
 
 #[test]
@@ -212,13 +206,10 @@ fn opaque_protected_blocks_keep_the_exception_edge() {
     let blocks = [
         Block {
             start: 0,
-            stmts: vec![Stmt {
-                at: None,
-                kind: StmtKind::Unsupported {
-                    text: "opaque".to_owned(),
-                    writes: Some(Vec::new()),
-                },
-            }],
+            stmts: vec![Stmt::from(StmtKind::Unsupported {
+                text: "opaque".to_owned(),
+                writes: Some(Vec::new()),
+            })],
         },
         Block {
             start: 8,
@@ -342,15 +333,7 @@ fn closed_blocks_name_every_target() {
 fn live_registers_flow_back_through_writes_calls_and_opaque_blocks() {
     use rustc_hash::FxHashSet;
     let sp = vlk_arch::arch::stack_pointer(Isa::AArch64);
-    let assign = |dest: u16, value: Expr| {
-        Stmt::assign(
-            crate::ir::RegRef {
-                index: dest,
-                width: 64,
-            },
-            value,
-        )
-    };
+    let assign = |dest: u16, value: Expr| Stmt::assign(crate::ir::RegRef::new(dest, 64), value);
     let temp = crate::ir::TEMP_BASE + 5;
     let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
     ir.code.blocks = vec![
@@ -365,13 +348,10 @@ fn live_registers_flow_back_through_writes_calls_and_opaque_blocks() {
         Block {
             start: 8,
             stmts: vec![
-                Stmt {
-                    at: None,
-                    kind: StmtKind::Unsupported {
-                        text: "opaque".to_owned(),
-                        writes: Some(Vec::new()),
-                    },
-                },
+                Stmt::from(StmtKind::Unsupported {
+                    text: "opaque".to_owned(),
+                    writes: Some(Vec::new()),
+                }),
                 ret(),
             ],
         },
@@ -402,7 +382,7 @@ fn live_registers_flow_back_through_writes_calls_and_opaque_blocks() {
 
 #[test]
 fn an_unknown_case_reads_what_the_blocks_it_may_lead_to_and_code_outside_read() {
-    let assign = |index: u16| Stmt::assign(crate::ir::RegRef { index, width: 64 }, Expr::number(1));
+    let assign = |index: u16| Stmt::assign(crate::ir::RegRef::new(index, 64), Expr::number(1));
     let [read, unread, unentered] = [5, 6, 7].map(|at| crate::ir::VARIABLE_BASE + at);
     let [machine, valueless] = [3, 4];
     let place = |position| super::Place { block: 0, position };
@@ -421,16 +401,13 @@ fn an_unknown_case_reads_what_the_blocks_it_may_lead_to_and_code_outside_read() 
                         crate::ir::RegRef::new(valueless, 64),
                         Expr::apply(crate::ir::Operation::Undefined, Vec::new()),
                     ),
-                    Stmt {
-                        at: None,
-                        kind: StmtKind::Switch {
-                            width: 64,
-                            index: Expr::reg(1, 64),
-                            cases: vec![(0, 8)],
-                            default: None,
-                            open,
-                        },
-                    },
+                    Stmt::from(StmtKind::Switch {
+                        width: 64,
+                        index: Expr::reg(1, 64),
+                        cases: vec![(0, 8)],
+                        default: None,
+                        open,
+                    }),
                 ],
             },
             Block {
@@ -476,15 +453,7 @@ fn an_unmodeled_instruction_reads_what_the_statements_before_it_left() {
 
 #[test]
 fn a_landing_pad_reads_what_the_call_found() {
-    let assign = |value: u64| {
-        Stmt::assign(
-            crate::ir::RegRef {
-                index: 19,
-                width: 64,
-            },
-            Expr::number(value),
-        )
-    };
+    let assign = |value: u64| Stmt::assign(crate::ir::RegRef::new(19, 64), Expr::number(value));
     let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
     ir.code.blocks = vec![
         Block {

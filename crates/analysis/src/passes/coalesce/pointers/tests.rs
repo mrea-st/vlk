@@ -35,10 +35,12 @@ fn pointers() -> FunctionIr {
     ir.declaration.params = ["src", "dst"]
         .into_iter()
         .enumerate()
-        .map(|(index, name)| Param {
-            index: index as u16,
-            name: name.to_owned(),
-            ty: CType::pointer_to(CType::int(1, false)),
+        .map(|(index, name)| {
+            Param::new(
+                index as u16,
+                name.to_owned(),
+                CType::pointer_to(CType::int(1, false)),
+            )
         })
         .collect();
     ir.code.variable_registers = [(FIRST, 9), (SECOND, 9)].into_iter().collect();
@@ -46,15 +48,11 @@ fn pointers() -> FunctionIr {
 }
 
 fn call(args: Option<Vec<Expr>>) -> Stmt {
-    Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            target: Some(0x1000),
-            args,
-            floats_named: true,
-            ..Call::new(vlk_types::types::CallKind::Invoke, Convention::Aapcs64)
-        }),
-    }
+    Stmt::from(Call {
+        args,
+        floats_named: true,
+        ..Call::to(0x1000, Convention::Aapcs64)
+    })
 }
 
 fn assert_separate(mut ir: FunctionIr) {
@@ -215,10 +213,7 @@ fn call_arguments_results_and_implicit_reads_stay_separate() {
     if let StmtKind::Call(Call { outputs, .. }) = &mut result.kind {
         outputs.push(vlk_ir::ir::CallOutput {
             register: 9,
-            dest: RegRef {
-                index: SECOND,
-                width: 64,
-            },
+            dest: RegRef::new(SECOND, 64),
         });
     }
     ir.code.blocks[0].stmts[2] = result;

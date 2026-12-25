@@ -44,21 +44,13 @@ fn element(base: Expr, index: Expr, scale: u64, offset: u64) -> Expr {
 
 fn pointer_and_index() -> Vec<Param> {
     let mut params = pointer_function(Vec::new()).declaration.params;
-    params.push(Param {
-        index: 6,
-        name: "a1".to_owned(),
-        ty: CType::U64,
-    });
+    params.push(Param::new(6, "a1", CType::U64));
     params
 }
 
 fn pointer_function(stmts: Vec<Stmt>) -> FunctionIr {
     let mut ir = FunctionIr::single_block(Isa::X86_64, stmts);
-    ir.declaration.params = vec![Param {
-        index: 7,
-        name: "a0".to_owned(),
-        ty: CType::pointer_to(CType::U32),
-    }];
+    ir.declaration.params = vec![Param::new(7, "a0", CType::pointer_to(CType::U32))];
     ir
 }
 
@@ -123,10 +115,7 @@ fn atomic_fields_contribute_to_layout_without_moving_loads() {
                 ordering: Ordering::SeqCst,
             },
             vec![Expr::reg(base, 64), Expr::number(1)],
-            vec![RegRef {
-                index: VARIABLE_BASE + 1,
-                width: 64,
-            }],
+            vec![RegRef::new(VARIABLE_BASE + 1, 64)],
         ));
         stmts.push(Stmt::ret(Expr::reg(VARIABLE_BASE + 2, 64)));
         let mut ir = pointer_function(stmts);
@@ -381,17 +370,14 @@ fn an_index_scaled_before_a_call_is_put_back_after_it() {
             Expr::number(offset),
         )
     };
-    let call = Stmt {
-        at: None,
-        kind: StmtKind::Call(vlk_ir::ir::Call {
-            target: Some(0x1000),
-            args: Some(Vec::new()),
-            ..vlk_ir::ir::Call::new(
-                vlk_types::types::CallKind::Invoke,
-                vlk_types::types::Convention::SysV,
-            )
-        }),
-    };
+    let call = Stmt::from(vlk_ir::ir::Call {
+        target: Some(0x1000),
+        args: Some(Vec::new()),
+        ..vlk_ir::ir::Call::new(
+            vlk_types::types::CallKind::Invoke,
+            vlk_types::types::Convention::SysV,
+        )
+    });
     let mut ir = crate::testing::function(
         Isa::X86_64,
         vec![
@@ -843,11 +829,7 @@ fn a_constant_an_index_register_adds_moves_the_array() {
         put(at(Expr::reg(7, 64), 0x10), 8),
         put(element(Expr::reg(7, 64), Expr::reg(k, 64), 4, 0), 4),
     ]);
-    ir.declaration.params.push(Param {
-        index: 6,
-        name: "n".into(),
-        ty: CType::U64,
-    });
+    ir.declaration.params.push(Param::new(6, "n", CType::U64));
     recover(&mut ir);
     assert_eq!(
         ir.types.structures[0].fields,
@@ -925,11 +907,7 @@ fn a_32_bit_integer_read_at_fixed_offsets_wrapped_to_32_bits_points_at_a_structu
         Isa::Mips32,
         vec![put(Expr::reg(7, 32)), put(wrapped(4)), put(wrapped(16))],
     );
-    ir.declaration.params = vec![Param {
-        index: 7,
-        name: "a0".to_owned(),
-        ty: CType::U32,
-    }];
+    ir.declaration.params = vec![Param::new(7, "a0", CType::U32)];
     recover(&mut ir);
     let [structure] = ir.types.structures.as_slice() else {
         panic!("{:?}", ir.types.structures);
@@ -1003,11 +981,7 @@ fn a_pointer_kept_in_a_declared_slot_takes_the_declared_type() {
 fn a_variable_read_before_it_is_set_holds_more_than_one_value() {
     // 0: v = *a0; w = *a0, jump 1; 1: *w = u; u = w; jump 1
     let (v, w, u) = (VARIABLE_BASE, VARIABLE_BASE + 1, VARIABLE_BASE + 2);
-    let load = || Expr::Load {
-        addr: Box::new(Expr::reg(7, 64)),
-        width: 8,
-        signed: false,
-    };
+    let load = || Expr::load(Expr::reg(7, 64), 8);
     let mut ir = crate::testing::function(
         Isa::X86_64,
         vec![

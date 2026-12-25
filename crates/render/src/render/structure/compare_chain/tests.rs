@@ -259,23 +259,20 @@ fn sparse_dispatch_preserves_all_head_effects() {
         .insert(0, Stmt::store(Expr::number(0x1010), Expr::number(123), 8));
     ir.code.blocks[0].stmts.insert(
         0,
-        Stmt {
-            at: None,
-            kind: StmtKind::Call(Call {
-                target: Some(0x123),
-                args: Some(vec![Expr::reg(1, 64)]),
-                outputs: vlk_ir::ir::fallback_call_outputs(
-                    vlk_types::types::Convention::Aapcs64,
-                    vlk_base::target::Isa::AArch64,
-                    Some(vlk_types::types::Registers::default()),
-                ),
-                clobbers: Some(vlk_types::types::Registers::default()),
-                ..Call::new(
-                    vlk_types::types::CallKind::Invoke,
-                    vlk_types::types::Convention::Aapcs64,
-                )
-            }),
-        },
+        Stmt::from(Call {
+            target: Some(0x123),
+            args: Some(vec![Expr::reg(1, 64)]),
+            outputs: vlk_ir::ir::fallback_call_outputs(
+                vlk_types::types::Convention::Aapcs64,
+                vlk_base::target::Isa::AArch64,
+                Some(vlk_types::types::Registers::default()),
+            ),
+            clobbers: Some(vlk_types::types::Registers::default()),
+            ..Call::new(
+                vlk_types::types::CallKind::Invoke,
+                vlk_types::types::Convention::Aapcs64,
+            )
+        }),
     );
     compare_dispatch(&ir, &values, 64, &[0, 1, 1000, 10000, u64::MAX]);
     let after = with_switches(&ir).expect("the compares are a switch");
@@ -330,8 +327,8 @@ fn sparse_dispatch_keeps_shared_case_bodies() {
                 clobbered: &[],
             },
             registers: &registers,
-            memory: &[],
             step_limit: 1000,
+            ..Default::default()
         };
         let original = eval::run(&ir, &setup);
         let eval::Outcome::Return { value, .. } = original else {
@@ -367,29 +364,20 @@ fn sparse_dispatch_does_not_remove_effectful_or_shared_continuations() {
     let original = dispatch(&[1, 1000, 10000], 64, false);
     for effect in [
         Stmt::store(Expr::number(0x1000), Expr::number(12), 8),
-        Stmt::assign(
-            vlk_ir::ir::RegRef {
-                index: 0,
-                width: 64,
-            },
-            Expr::number(1000),
-        ),
-        Stmt {
-            at: None,
-            kind: StmtKind::Call(Call {
-                target: Some(0x123),
-                args: Some(Vec::new()),
-                outputs: vlk_ir::ir::fallback_call_outputs(
-                    vlk_types::types::Convention::Aapcs64,
-                    vlk_base::target::Isa::AArch64,
-                    None,
-                ),
-                ..Call::new(
-                    vlk_types::types::CallKind::Invoke,
-                    vlk_types::types::Convention::Aapcs64,
-                )
-            }),
-        },
+        Stmt::assign(vlk_ir::ir::RegRef::new(0, 64), Expr::number(1000)),
+        Stmt::from(Call {
+            target: Some(0x123),
+            args: Some(Vec::new()),
+            outputs: vlk_ir::ir::fallback_call_outputs(
+                vlk_types::types::Convention::Aapcs64,
+                vlk_base::target::Isa::AArch64,
+                None,
+            ),
+            ..Call::new(
+                vlk_types::types::CallKind::Invoke,
+                vlk_types::types::Convention::Aapcs64,
+            )
+        }),
     ] {
         let mut ir = original.clone();
         ir.code.blocks[1].stmts.insert(0, effect);
@@ -415,28 +403,18 @@ fn dispatch_recovery_keeps_the_implicit_entry_before_effectful_reentry() {
                 Stmt::ret(Expr::number(value)),
             ],
         };
-        let mut effect = vec![Stmt {
-            at: None,
-            kind: StmtKind::Store {
-                addr: Expr::number(0x1000),
-                width: 8,
-                value: Expr::bin(
-                    vlk_ir::ir::BinOp::Add,
-                    Expr::Load {
-                        addr: Box::new(Expr::number(0x1000)),
-                        width: 8,
-                        signed: false,
-                    },
-                    Expr::number(1),
-                ),
-            },
-        }];
+        let mut effect = vec![Stmt::store(
+            Expr::number(0x1000),
+            Expr::bin(
+                vlk_ir::ir::BinOp::Add,
+                Expr::load(Expr::number(0x1000), 8),
+                Expr::number(1),
+            ),
+            8,
+        )];
         if terminate_default {
             effect.push(Stmt::assign(
-                vlk_ir::ir::RegRef {
-                    index: 0,
-                    width: 64,
-                },
+                vlk_ir::ir::RegRef::new(0, 64),
                 Expr::number(10000),
             ));
         }
@@ -573,10 +551,7 @@ fn a_head_that_changes_the_value_forgets_the_test_before_it() {
     blocks[1].insert(
         0,
         Stmt::assign(
-            vlk_ir::ir::RegRef {
-                index: 0,
-                width: 64,
-            },
+            vlk_ir::ir::RegRef::new(0, 64),
             Expr::bin(vlk_ir::ir::BinOp::Sub, Expr::reg(0, 64), Expr::number(5)),
         ),
     );
@@ -657,10 +632,7 @@ fn compares_that_repeat_or_go_back_run_as_before() {
 fn a_switch_does_not_stand_where_its_break_would_have_to_leave_a_loop() {
     // for (;;) { x += 1; if (x == 1) long exit; if (x == 5) other; }
     let step = Stmt::assign(
-        vlk_ir::ir::RegRef {
-            index: 0,
-            width: 64,
-        },
+        vlk_ir::ir::RegRef::new(0, 64),
         Expr::bin(vlk_ir::ir::BinOp::Add, Expr::reg(0, 64), Expr::number(1)),
     );
     let mut head = branch(Cond::Eq, 64, 10, 4);
@@ -731,10 +703,7 @@ fn a_head_that_changes_the_value_is_not_bounded_by_the_test_before_it() {
         vec![test(Cond::Le, 4, 0x400)],
         vec![
             Stmt::assign(
-                vlk_ir::ir::RegRef {
-                    index: 0,
-                    width: 64,
-                },
+                vlk_ir::ir::RegRef::new(0, 64),
                 Expr::bin(vlk_ir::ir::BinOp::Sub, Expr::reg(0, 64), Expr::number(5)),
             ),
             test(Cond::Gt, 9, 0x300),

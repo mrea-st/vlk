@@ -20,11 +20,7 @@ fn narrow(ir: &FunctionIr) -> FxHashMap<u16, Narrow> {
 /// The widths variables take, in a function returning an `int`.
 #[test]
 fn variables_take_the_bits_their_readers_need() {
-    let load32 = || Expr::Load {
-        addr: Box::new(Expr::reg(7, 64)),
-        width: 4,
-        signed: false,
-    };
+    let load32 = || Expr::load(Expr::reg(7, 64), 4);
     let store = |value, width| Stmt::store(Expr::reg(7, 64), value, width);
     let compared = |value| Stmt::brif(vlk_ir::ir::Cond::Eq, value, Expr::reg(6, 64), 0x1000);
     let read = |bits, extended| Some(Narrow::Read { bits, extended });
@@ -285,14 +281,11 @@ fn a_variable_an_instruction_also_writes_holds_what_it_leaves() {
         vlk_base::target::Isa::X86_64,
         vec![
             assign(V1, Expr::number(1)),
-            Stmt {
-                at: None,
-                kind: StmtKind::Machine {
-                    instruction: MachineInstruction::Xgetbv,
-                    inputs: vec![Expr::number(0)],
-                    outputs: vec![RegRef::new(V1, 64)],
-                },
-            },
+            Stmt::from(StmtKind::Machine {
+                instruction: MachineInstruction::Xgetbv,
+                inputs: vec![Expr::number(0)],
+                outputs: vec![RegRef::new(V1, 64)],
+            }),
         ],
     );
     assert_eq!(crate::types::value_width::value_bits(&ir)[&V1], 64);

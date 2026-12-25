@@ -3,11 +3,7 @@ use vlk_ir::ir::{Expr, FunctionIr, Stmt};
 use vlk_types::types::{CType, Convention, StackParam};
 
 fn load(offset: i64, width: u8) -> Expr {
-    Expr::Load {
-        addr: Box::new(vlk_ir::ir::memory::address(31, offset)),
-        width,
-        signed: false,
-    }
+    Expr::load(vlk_ir::ir::memory::address(31, offset), width)
 }
 
 fn function(stmts: Vec<Stmt>) -> FunctionIr {

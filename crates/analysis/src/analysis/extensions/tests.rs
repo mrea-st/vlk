@@ -44,15 +44,14 @@ fn a_read_of_a_narrow_stack_arguments_word_reads_its_value_and_extends_it() {
         masked(load(16, 2, true))
     );
     assert_eq!(read(load(16, 4, false), false, false), load(16, 2, false));
-    let last = Expr::Load {
-        addr: Box::new(bin(
+    let last = Expr::load(
+        bin(
             BinOp::Add,
             bin(BinOp::Add, r(SP), Expr::number(16)),
             Expr::number(2),
-        )),
-        width: 2,
-        signed: false,
-    };
+        ),
+        2,
+    );
     assert_eq!(read(load(16, 4, false), false, true), last);
     // The value itself, a byte of it, and the next argument.
     for expr in [load(16, 2, true), load(16, 1, false), load(20, 4, false)] {

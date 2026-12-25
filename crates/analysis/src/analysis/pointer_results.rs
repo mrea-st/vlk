@@ -256,13 +256,12 @@ mod tests {
 
     #[test]
     fn calls_without_an_address_are_told_apart_by_their_pointer() {
-        let through = |pointer: u16| Stmt {
-            at: None,
-            kind: StmtKind::Call(Call {
+        let through = |pointer: u16| {
+            Stmt::from(Call {
                 through: Some(Expr::reg(pointer, 64)),
                 outputs: vlk_ir::ir::fallback_call_outputs(Convention::GoAmd64, Isa::X86_64, None),
                 ..Call::new(CallKind::Invoke, Convention::GoAmd64)
-            }),
+            })
         };
         // rax and rbx are the first two result registers.
         let store = |register| Stmt::store(Expr::number(0x5000), Expr::reg(register, 64), 8);
@@ -289,14 +288,11 @@ mod tests {
     #[test]
     fn two_singles_in_one_register_are_returned_whole() {
         let xmm0 = Convention::SysV.float_results()[0];
-        let call = Stmt {
-            at: None,
-            kind: StmtKind::Call(Call {
-                through: Some(Expr::reg(8, 64)),
-                outputs: vlk_ir::ir::fallback_call_outputs(Convention::SysV, Isa::X86_64, None),
-                ..Call::new(CallKind::Invoke, Convention::SysV)
-            }),
-        };
+        let call = Stmt::from(Call {
+            through: Some(Expr::reg(8, 64)),
+            outputs: vlk_ir::ir::fallback_call_outputs(Convention::SysV, Isa::X86_64, None),
+            ..Call::new(CallKind::Invoke, Convention::SysV)
+        });
         let store = |value| Stmt::store(Expr::number(0x5000), value, 4);
         let second = Expr::bin(BinOp::Shr, Expr::reg(xmm0, 64), Expr::number(32));
         for (stores, ty) in [
@@ -317,18 +313,11 @@ mod tests {
     #[test]
     fn a_call_through_a_pointer_returns_the_floats_read_after_it() {
         let results_read = |registers: &[u16], width: u8| {
-            let call = Stmt {
-                at: None,
-                kind: StmtKind::Call(Call {
-                    through: Some(Expr::reg(8, 64)),
-                    outputs: vlk_ir::ir::fallback_call_outputs(
-                        Convention::Aapcs64,
-                        Isa::AArch64,
-                        None,
-                    ),
-                    ..Call::new(CallKind::Invoke, Convention::Aapcs64)
-                }),
-            };
+            let call = Stmt::from(Call {
+                through: Some(Expr::reg(8, 64)),
+                outputs: vlk_ir::ir::fallback_call_outputs(Convention::Aapcs64, Isa::AArch64, None),
+                ..Call::new(CallKind::Invoke, Convention::Aapcs64)
+            });
             let stores = registers.iter().map(|&register| {
                 Stmt::store(Expr::number(0x5000), Expr::reg(register, width * 8), width)
             });

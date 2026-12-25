@@ -143,11 +143,7 @@ fn a_handler_goes_on_through_the_jump_it_falls_to() {
 fn a_store_that_changes_what_its_value_is_read_from_leaves_the_test() {
     let byte = |value: Expr| Expr::bin(BinOp::And, value, Expr::number(0xff));
     let next = |place: u16| {
-        let read = Expr::Load {
-            addr: Box::new(Expr::reg(place, 64)),
-            width: 1,
-            signed: false,
-        };
+        let read = Expr::load(Expr::reg(place, 64), 1);
         Expr::bin(BinOp::Add, read, Expr::number(1))
     };
     let ends = |value: &Expr| {
@@ -243,11 +239,7 @@ fn a_test_of_bytes_its_block_just_stored_merges_with_a_test_that_loads_them() {
                 start: 24,
                 stmts: vec![Stmt::brif(
                     Cond::Eq,
-                    Expr::Load {
-                        addr: Box::new(slot.clone()),
-                        width: 1,
-                        signed: false,
-                    },
+                    Expr::load(slot.clone(), 1),
                     Expr::number(0xff),
                     40,
                 )],
@@ -276,13 +268,7 @@ fn a_test_of_bytes_its_block_just_stored_merges_with_a_test_that_loads_them() {
     // Once the byte or the stored value may have changed, the tests differ.
     let overwritten = Stmt::store(Expr::reg(6, 64), Expr::number(0), 1);
     assert!(super::merged_checks(&shape(vec![overwritten])).is_none());
-    let reassigned = Stmt::assign(
-        vlk_ir::ir::RegRef {
-            index: 1,
-            width: 64,
-        },
-        Expr::number(0),
-    );
+    let reassigned = Stmt::assign(vlk_ir::ir::RegRef::new(1, 64), Expr::number(0));
     assert!(super::merged_checks(&shape(vec![reassigned])).is_none());
 }
 
@@ -307,16 +293,13 @@ fn checked_switch(before: Vec<Stmt>, tested: Expr, switched: Expr) -> FunctionIr
         (0, head),
         (
             0x10,
-            vec![Stmt {
-                at: None,
-                kind: StmtKind::Switch {
-                    width: 64,
-                    index: switched,
-                    cases: vec![(10, 0x20), (11, 0x30)],
-                    default: None,
-                    open: false,
-                },
-            }],
+            vec![Stmt::from(StmtKind::Switch {
+                width: 64,
+                index: switched,
+                cases: vec![(10, 0x20), (11, 0x30)],
+                default: None,
+                open: false,
+            })],
         ),
         (0x20, returns(1)),
         (0x30, returns(2)),
@@ -332,10 +315,7 @@ fn less_ten(width: u8) -> Expr {
 fn kept_in_a_variable(mask: u64) -> FunctionIr {
     let variable = vlk_ir::ir::VARIABLE_BASE;
     let difference = Stmt::assign(
-        vlk_ir::ir::RegRef {
-            index: variable,
-            width: 64,
-        },
+        vlk_ir::ir::RegRef::new(variable, 64),
         Expr::bin(BinOp::And, less_ten(32), Expr::number(mask)),
     );
     checked_switch(vec![difference], Expr::reg(variable, 64), Expr::reg(0, 32))
@@ -346,13 +326,7 @@ fn a_switch_takes_in_the_range_check_of_its_index() {
     use crate::render::structure::equivalence::assert_same_runs;
 
     let variable = vlk_ir::ir::VARIABLE_BASE;
-    let difference = Stmt::assign(
-        vlk_ir::ir::RegRef {
-            index: variable,
-            width: 32,
-        },
-        less_ten(32),
-    );
+    let difference = Stmt::assign(vlk_ir::ir::RegRef::new(variable, 32), less_ten(32));
     for ir in [
         checked_switch(Vec::new(), less_ten(32), Expr::reg(0, 32)),
         checked_switch(vec![difference], Expr::reg(variable, 32), Expr::reg(0, 32)),

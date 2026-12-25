@@ -5,13 +5,7 @@ use crate::ir::cfg::Cfg;
 use crate::ir::{Block, Expr, Stmt, StmtKind};
 
 fn set(register: u16, value: u64) -> Stmt {
-    Stmt::assign(
-        crate::ir::RegRef {
-            index: register,
-            width: 64,
-        },
-        Expr::number(value),
-    )
+    Stmt::assign(crate::ir::RegRef::new(register, 64), Expr::number(value))
 }
 
 struct Constants;
@@ -36,16 +30,13 @@ impl Forward for Constants {
 }
 
 fn goto(targets: &[u64], open: bool) -> Stmt {
-    Stmt {
-        at: None,
-        kind: StmtKind::Switch {
-            width: 64,
-            index: Expr::reg(0, 64),
-            cases: targets.iter().map(|target| (0, *target)).collect(),
-            default: None,
-            open,
-        },
-    }
+    Stmt::from(StmtKind::Switch {
+        width: 64,
+        index: Expr::reg(0, 64),
+        cases: targets.iter().map(|target| (0, *target)).collect(),
+        default: None,
+        open,
+    })
 }
 
 fn blocks(code: Vec<Vec<Stmt>>) -> Vec<Block> {

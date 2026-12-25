@@ -12,16 +12,8 @@ fn conditional_break_keeps_the_branch_origin() {
     ir.addr = 0x1000;
     ir.name = Some("loop_effect".into());
     ir.declaration.params = vec![
-        Param {
-            index: 7,
-            name: "value".into(),
-            ty: CType::U64,
-        },
-        Param {
-            index: 6,
-            name: "pointer".into(),
-            ty: CType::pointer_to(CType::U32),
-        },
+        Param::new(7, "value", CType::U64),
+        Param::new(6, "pointer", CType::pointer_to(CType::U32)),
     ];
     let mut tail = Vec::new();
     for offset in 0..8 {
@@ -70,10 +62,7 @@ fn conditional_break_keeps_the_branch_origin() {
                 Stmt {
                     at: Some(0x1020),
                     kind: StmtKind::Assign {
-                        dest: RegRef {
-                            index: 7,
-                            width: 64,
-                        },
+                        dest: RegRef::new(7, 64),
                         value: Expr::bin(BinOp::Sub, Expr::reg(7, 64), Expr::number(1)),
                     },
                 },

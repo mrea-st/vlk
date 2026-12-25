@@ -14,13 +14,7 @@ fn bound() -> Expr {
 }
 
 fn set(value: Expr) -> Stmt {
-    Stmt::assign(
-        RegRef {
-            index: COUNTER,
-            width: 64,
-        },
-        value,
-    )
+    Stmt::assign(RegRef::new(COUNTER, 64), value)
 }
 
 fn step() -> Stmt {
@@ -99,10 +93,7 @@ fn a_counter_that_starts_below_a_constant_needs_no_branch() {
 
 #[test]
 fn a_test_of_what_the_pass_computed_says_nothing_of_the_entry() {
-    let other = RegRef {
-        index: COUNTER + 1,
-        width: 64,
-    };
+    let other = RegRef::new(COUNTER + 1, 64);
     let ir = function(vec![
         vec![Stmt::assign(other, Expr::number(0)), set(Expr::number(0))],
         vec![
@@ -117,11 +108,7 @@ fn a_test_of_what_the_pass_computed_says_nothing_of_the_entry() {
 
 #[test]
 fn a_test_of_memory_is_not_known_at_the_entry() {
-    let load = || Expr::Load {
-        addr: Box::new(Expr::reg(BOUND, 64)),
-        width: 4,
-        signed: false,
-    };
+    let load = || Expr::load(Expr::reg(BOUND, 64), 4);
     let ir = looped(
         vec![Stmt::brif(Cond::Eq, load(), Expr::number(0), 3)],
         Stmt::brif(Cond::Ne, load(), Expr::number(0), 2),

@@ -19,15 +19,7 @@ fn an_o32_function_that_saves_its_last_registers_takes_further_arguments() {
     use vlk_ir::ir::{Block, RegRef};
     use vlk_types::types::Convention;
     let slot = |offset: u64| Expr::bin(BinOp::Add, Expr::reg(SP, 64), Expr::number(offset));
-    let assign = |register: u16, value: Expr| {
-        Stmt::assign(
-            RegRef {
-                index: register,
-                width: 64,
-            },
-            value,
-        )
-    };
+    let assign = |register: u16, value: Expr| Stmt::assign(RegRef::new(register, 64), value);
     let save = |register: u16, offset: u64| Stmt::store(slot(offset), Expr::reg(register, 32), 4);
     let take = |offset: u64| Stmt::ret(slot(offset));
     let open = assign(
@@ -174,11 +166,7 @@ fn saves_from_register(from: u16) -> FunctionIr {
     stmts.push(Stmt::ret(Expr::reg(0, 64)));
     let mut ir = FunctionIr::single_block(Isa::AArch64, stmts);
     ir.declaration.params = (0..8)
-        .map(|index| Param {
-            index,
-            name: format!("a{index}"),
-            ty: CType::I64,
-        })
+        .map(|index| Param::new(index, format!("a{index}"), CType::I64))
         .collect();
     ir
 }
@@ -253,7 +241,7 @@ fn a_further_register_may_hold_another_value_later() {
         let stores: Vec<(usize, usize)> = (0..end).map(|position| (0, position)).collect();
         crate::passes::register_saves::read_elsewhere(&ir, &stores, &[1, 2, 3])
     };
-    let register = |index| RegRef { index, width: 64 };
+    let register = |index| RegRef::new(index, 64);
     let copy = Stmt::assign(register(9), Expr::reg(3, 64));
     let written = Stmt::assign(register(3), Expr::number(1));
     assert!(read_of(vec![copy.clone()]));
@@ -287,15 +275,13 @@ fn powerpc_entry(area: i64, mutate: impl FnOnce(&mut Vec<Stmt>)) -> FunctionIr {
     mutate(&mut stmts);
     let mut ir = FunctionIr::single_block(Isa::PowerPc, stmts);
     ir.declaration.params = (0..8)
-        .map(|index| Param {
-            index,
-            name: format!("a{index}"),
-            ty: CType::I32,
-        })
-        .chain((37..45).map(|index| Param {
-            index,
-            name: format!("f{index}"),
-            ty: CType::Named("double".to_owned()),
+        .map(|index| Param::new(index, format!("a{index}"), CType::I32))
+        .chain((37..45).map(|index| {
+            Param::new(
+                index,
+                format!("f{index}"),
+                CType::Named("double".to_owned()),
+            )
         }))
         .collect();
     ir
@@ -423,13 +409,7 @@ fn a_powerpc_save_area_needs_every_save_and_its_address_taken() {
     reject(powerpc_entry(-0x70, |stmts| {
         stmts.insert(
             0,
-            Stmt::assign(
-                vlk_ir::ir::RegRef {
-                    index: 7,
-                    width: 64,
-                },
-                Expr::number(0),
-            ),
+            Stmt::assign(vlk_ir::ir::RegRef::new(7, 64), Expr::number(0)),
         );
     }));
     // The last register is read: no argument is left unnamed.
@@ -475,11 +455,7 @@ fn elfv2_entry(mutate: impl FnOnce(&mut Vec<Stmt>)) -> FunctionIr {
     mutate(&mut stmts);
     let mut ir = FunctionIr::single_block(Isa::PowerPc64, stmts);
     ir.declaration.params = (0..8)
-        .map(|index| Param {
-            index,
-            name: format!("a{index}"),
-            ty: CType::I64,
-        })
+        .map(|index| Param::new(index, format!("a{index}"), CType::I64))
         .collect();
     ir
 }
@@ -592,11 +568,7 @@ fn pointer_entry((isa, format): (Isa, Format), mutate: impl FnOnce(&mut Vec<Stmt
     ir.declaration.convention = convention;
     ir.declaration.params = arguments
         .iter()
-        .map(|index| Param {
-            index: *index,
-            name: format!("a{index}"),
-            ty: CType::I64,
-        })
+        .map(|index| Param::new(*index, format!("a{index}"), CType::I64))
         .collect();
     ir
 }
@@ -684,10 +656,7 @@ fn pointer_lists_start_in_an_area_the_stack_arguments_follow() {
                 stmts.insert(
                     0,
                     Stmt::assign(
-                        vlk_ir::ir::RegRef {
-                            index: arguments[last + 1],
-                            width: 32,
-                        },
+                        vlk_ir::ir::RegRef::new(arguments[last + 1], 32),
                         Expr::number(0),
                     ),
                 );
@@ -725,8 +694,7 @@ fn a_powerpc_argument_saved_from_its_copy_is_a_saved_argument() {
                 unreachable!()
             };
             *value = Expr::reg(copy, 32);
-            let assign =
-                |value: Expr| Stmt::assign(vlk_ir::ir::RegRef { index: copy, width }, value);
+            let assign = |value: Expr| Stmt::assign(vlk_ir::ir::RegRef::new(copy, width), value);
             if changed {
                 stmts.insert(0, assign(Expr::number(1)));
             }
@@ -800,11 +768,7 @@ fn a_function_that_saves_its_registers_names_the_ones_before() {
 fn a_list_of_stack_arguments_starts_after_the_last_one_read() {
     let sp = vlk_arch::arch::stack_pointer(Isa::I386);
     let slot = |offset: u64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset));
-    let word = |offset: u64| Expr::Load {
-        addr: Box::new(slot(offset)),
-        width: 4,
-        signed: false,
-    };
+    let word = |offset: u64| Expr::load(slot(offset), 4);
     let from = |list: u64, read: u64| {
         let ir = FunctionIr::single_block(
             Isa::I386,
@@ -878,11 +842,7 @@ fn counted(isa: Isa, named: usize, count: Option<u64>) -> FunctionIr {
     stmts.push(Stmt::ret(Expr::reg(arguments[0], 64)));
     ir.declaration.params = arguments
         .iter()
-        .map(|index| Param {
-            index: *index,
-            name: format!("a{index}"),
-            ty: CType::I64,
-        })
+        .map(|index| Param::new(*index, format!("a{index}"), CType::I64))
         .collect();
     ir.code.blocks[0].stmts = stmts;
     ir
@@ -949,10 +909,7 @@ fn a_list_whose_count_of_a_kind_is_unread_takes_none_from_registers() {
                                 width,
                             },
                     } => {
-                        let dest = vlk_ir::ir::RegRef {
-                            index: 9,
-                            width: 64,
-                        };
+                        let dest = vlk_ir::ir::RegRef::new(9, 64);
                         stmts.push(Stmt::assign(dest, value));
                         stmts.push(Stmt {
                             at,
@@ -979,11 +936,7 @@ fn a_list_whose_count_of_a_kind_is_unread_takes_none_from_registers() {
         assert_eq!(found.from, 1);
         (found.skips_integers, found.skips_floats)
     };
-    let field = |offset: i64, width: u8| Expr::Load {
-        addr: Box::new(slot(offset)),
-        width,
-        signed: false,
-    };
+    let field = |offset: i64, width: u8| Expr::load(slot(offset), width);
     for held in [false, true] {
         assert_eq!(skips(field(-0xe8, 4), held), (false, true));
         assert_eq!(skips(field(-0xe4, 4), held), (true, false));
@@ -1054,18 +1007,9 @@ fn an_apple_list_starts_where_the_caller_keeps_the_stack_arguments() {
     // It may be the end of an array of a function that keeps no record,
     // unless the function goes on past it.
     assert_eq!(from(vec![list()], 1), 0);
-    let next = Expr::bin(
-        BinOp::Add,
-        Expr::Load {
-            addr: Box::new(slot(-0x18)),
-            width: 8,
-            signed: false,
-        },
-        Expr::number(8),
-    );
+    let next = Expr::bin(BinOp::Add, Expr::load(slot(-0x18), 8), Expr::number(8));
     assert_eq!(from(vec![list(), store(slot(-0x18), next.clone())], 1), 1);
-    let set =
-        |index: u16, value: Expr| Stmt::assign(vlk_ir::ir::RegRef { index, width: 64 }, value);
+    let set = |index: u16, value: Expr| Stmt::assign(vlk_ir::ir::RegRef::new(index, 64), value);
     // Each value through a register.
     let through = vec![
         set(8, slot(0)),
@@ -1085,15 +1029,7 @@ fn a_local_a_landing_pad_passes_on_is_no_apple_list() {
     let sp = vlk_arch::arch::stack_pointer(Isa::AArch64);
     let link = vlk_arch::arch::link_register(Isa::AArch64).expect("a link register");
     let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset as u64));
-    let moved = |offset: i64| {
-        Stmt::assign(
-            RegRef {
-                index: sp,
-                width: 64,
-            },
-            slot(offset),
-        )
-    };
+    let moved = |offset: i64| Stmt::assign(RegRef::new(sp, 64), slot(offset));
     let call = |at: u64| Stmt {
         at: Some(at),
         kind: StmtKind::Call(
@@ -1116,13 +1052,7 @@ fn a_local_a_landing_pad_passes_on_is_no_apple_list() {
         Block {
             start: 0x20,
             stmts: vec![
-                Stmt::assign(
-                    RegRef {
-                        index: 0,
-                        width: 64,
-                    },
-                    Expr::reg(sp, 64),
-                ),
+                Stmt::assign(RegRef::new(0, 64), Expr::reg(sp, 64)),
                 call(0x20),
                 Stmt::trap(),
             ],
@@ -1172,7 +1102,7 @@ fn an_apple_function_that_reads_its_first_further_argument_takes_a_list() {
     use vlk_types::types::Convention;
     let sp = vlk_arch::arch::stack_pointer(Isa::AArch64);
     let at = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset as u64));
-    let register = |index| RegRef { index, width: 64 };
+    let register = |index| RegRef::new(index, 64);
     let from = |moves: bool, stacked: bool| {
         let mut stmts = vec![
             Stmt::store(at(-32), Expr::reg(sp, 64), 8),

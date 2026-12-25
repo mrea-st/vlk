@@ -1354,14 +1354,10 @@ fn agree_on_cases(runner: Command, codes: &[Vec<u8>]) {
             })
             .collect();
         let setup = eval::Setup {
-            seed: 0,
-            convention: eval::Convention {
-                arguments: &[],
-                clobbered: &[],
-            },
             registers: &registers,
             memory: &words,
             step_limit: 3000,
+            ..Default::default()
         };
         let (after, memory) = eval::state_after(&ir, &setup).expect("interpreted");
         for (index, initial) in &registers {

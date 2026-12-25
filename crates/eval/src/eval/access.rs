@@ -78,10 +78,7 @@ mod tests {
             width,
             ordering: Ordering::SeqCst,
         };
-        let output = RegRef {
-            index: 0,
-            width: 64,
-        };
+        let output = RegRef::new(0, 64);
         let ir = FunctionIr::single_block(
             vlk_base::target::Isa::X86_64,
             vec![

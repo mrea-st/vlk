@@ -19,14 +19,7 @@ fn push(index: u16) -> [Stmt; 2] {
 
 fn pop(index: u16) -> [Stmt; 2] {
     [
-        assign(
-            index,
-            Expr::Load {
-                addr: Box::new(reg(RSP)),
-                width: 8,
-                signed: false,
-            },
-        ),
+        assign(index, Expr::load(reg(RSP), 8)),
         assign(RSP, Expr::bin(BinOp::Add, reg(RSP), Expr::number(8))),
     ]
 }
@@ -55,11 +48,7 @@ fn a_float_register_saved_and_restored_as_two_words_is_kept() {
     const WORD: u64 = 0xffff_ffff;
     let slot = |offset: u64| Expr::bin(BinOp::Add, reg(SP), Expr::number(offset));
     let store = |offset: u64, value: Expr| Stmt::store(slot(offset), value, 4);
-    let load = |offset: u64| Expr::Load {
-        addr: Box::new(slot(offset)),
-        width: 4,
-        signed: false,
-    };
+    let load = |offset: u64| Expr::load(slot(offset), 4);
     let call = Stmt {
         at: None,
         kind: StmtKind::Call(Call {
@@ -221,17 +210,7 @@ fn a_block_taken_page_by_page_keeps_the_saves_above_it() {
     // if (rsp != rsi) goto page; rsp = rsp - rdx;
     // [rsp + rdx - 8] = [rsp + rdx - 8]; rdi = (rsp + 15) & -16;
     // [rdi + by] = rax; f(); rbx = 7; rsp = rbp - 8; pop rbx; pop rbp; ret
-    let touch = |addr: Expr| {
-        Stmt::store(
-            addr.clone(),
-            Expr::Load {
-                addr: Box::new(addr),
-                width: 8,
-                signed: false,
-            },
-            8,
-        )
-    };
+    let touch = |addr: Expr| Stmt::store(addr.clone(), Expr::load(addr, 8), 8);
     let add = |a, b| Expr::bin(BinOp::Add, a, b);
     let body = |by: u64| {
         let mut entry: Vec<Stmt> = push(RBP).into();
@@ -425,14 +404,7 @@ fn a_lowered_stack_pointer_given_back_a_saved_value_stays_bounded() {
     stmts.extend(push(RBX));
     stmts.push(assign(RSP, Expr::bin(BinOp::Sub, reg(RSP), reg(1))));
     stmts.push(call());
-    stmts.push(assign(
-        RSP,
-        Expr::Load {
-            addr: Box::new(reg(2)),
-            width: 8,
-            signed: false,
-        },
-    ));
+    stmts.push(assign(RSP, Expr::load(reg(2), 8)));
     stmts.push(call());
     stmts.push(assign(RBX, Expr::number(7)));
     stmts.push(assign(
@@ -487,14 +459,7 @@ fn writes_that_may_reach_a_save_slot_change_the_register() {
     let seven = || assign(RBX, Expr::number(7));
     let frame = |offset: u64, op: BinOp| assign(RSP, Expr::bin(op, reg(RSP), Expr::number(offset)));
     let store = |addr: Expr, value: Expr| Stmt::store(addr, value, 8);
-    let load_rsi = assign(
-        6,
-        Expr::Load {
-            addr: Box::new(reg(7)),
-            width: 8,
-            signed: false,
-        },
-    );
+    let load_rsi = assign(6, Expr::load(reg(7), 8));
     for (name, body, changed) in [
         (
             "an atomic on other memory",
@@ -625,14 +590,7 @@ fn an_exposed_address_reaches_the_rest_of_its_object() {
         Stmt::store(at(8), reg(0), 8),
         Stmt::store(at(16), reg(RBX), 8),
         called,
-        assign(
-            RBX,
-            Expr::Load {
-                addr: Box::new(at(16)),
-                width: 8,
-                signed: false,
-            },
-        ),
+        assign(RBX, Expr::load(at(16), 8)),
         ret(),
     ];
     let changed = clobbers(&[block(0x1000, stmts)], Convention::SysV, RSP).unwrap();
@@ -783,14 +741,7 @@ fn a_frame_pointer_saved_below_the_stack_pointer_is_kept_over_calls_of_go() {
             Stmt::store(below(8), reg(frame_pointer), 8),
             assign(frame_pointer, below(8)),
             Stmt::from(called),
-            assign(
-                frame_pointer,
-                Expr::Load {
-                    addr: Box::new(below(8)),
-                    width: 8,
-                    signed: false,
-                },
-            ),
+            assign(frame_pointer, Expr::load(below(8), 8)),
             assign(sp, Expr::bin(BinOp::Add, reg(sp), Expr::number(0x20))),
             ret(),
         ];
@@ -822,10 +773,7 @@ fn named_outputs_do_not_hide_physical_callee_effects() {
     *clobbers = Some([2].into_iter().collect());
     *outputs = vec![vlk_ir::ir::CallOutput {
         register: 2,
-        dest: RegRef {
-            index: vlk_ir::ir::VARIABLE_BASE,
-            width: 64,
-        },
+        dest: RegRef::new(vlk_ir::ir::VARIABLE_BASE, 64),
     }];
     let changed =
         super::clobbers(&[block(0x1000, vec![called, ret()])], Convention::SysV, RSP).unwrap();
@@ -845,17 +793,11 @@ fn preserved_output_destinations_use_one_pre_call_snapshot() {
     *outputs = vec![
         vlk_ir::ir::CallOutput {
             register: 0,
-            dest: RegRef {
-                index: 2,
-                width: 64,
-            },
+            dest: RegRef::new(2, 64),
         },
         vlk_ir::ir::CallOutput {
             register: 2,
-            dest: RegRef {
-                index: 0,
-                width: 64,
-            },
+            dest: RegRef::new(0, 64),
         },
     ];
     let changed =
@@ -987,11 +929,7 @@ fn a_vector_register_past_the_first_ones_is_changed_where_a_way_writes_it() {
     // v20, saved in the frame, is what it was once loaded back.
     let kept = V0 + 40;
     let slot = Expr::bin(BinOp::Add, reg(SP), Expr::number((-16i64) as u64));
-    let load = Expr::Load {
-        addr: Box::new(slot.clone()),
-        width: 8,
-        signed: false,
-    };
+    let load = Expr::load(slot.clone(), 8);
     let restored = vec![
         Stmt::store(slot, reg(kept), 8),
         assign(kept, Expr::number(0)),

@@ -6,7 +6,7 @@ use vlk_ir::ir::{BinOp, Block, Cond, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 const SP: u16 = 31;
 
 fn set(index: u16, value: Expr) -> Stmt {
-    Stmt::assign(RegRef { index, width: 64 }, value)
+    Stmt::assign(RegRef::new(index, 64), value)
 }
 
 fn at(base: u16, offset: i64) -> Expr {
@@ -14,11 +14,7 @@ fn at(base: u16, offset: i64) -> Expr {
 }
 
 fn load(addr: Expr) -> Expr {
-    Expr::Load {
-        addr: Box::new(addr),
-        width: 8,
-        signed: false,
-    }
+    Expr::load(addr, 8)
 }
 
 fn store(addr: Expr, value: Expr) -> Stmt {

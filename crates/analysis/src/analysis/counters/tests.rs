@@ -24,10 +24,7 @@ fn set(value: Expr, at: Option<u64>) -> Stmt {
     Stmt {
         at,
         kind: StmtKind::Assign {
-            dest: RegRef {
-                index: COUNTER,
-                width: 64,
-            },
+            dest: RegRef::new(COUNTER, 64),
             value,
         },
     }

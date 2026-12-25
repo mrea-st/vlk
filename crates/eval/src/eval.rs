@@ -734,7 +734,7 @@ impl Interpreter<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vlk_types::types::{CallKind, Convention as CallingConvention, Extension};
+    use vlk_types::types::{Convention as CallingConvention, Extension};
 
     const WORD: Extension = Extension {
         bits: 32,
@@ -750,8 +750,8 @@ mod tests {
                 clobbered: &[0, 1],
             },
             registers,
-            memory: &[],
             step_limit: 100,
+            ..Default::default()
         };
         match run(ir, &setup) {
             Outcome::Return { value, .. } => value,
@@ -806,7 +806,7 @@ mod tests {
     #[test]
     fn a_masked_access_touches_only_the_lanes_its_mask_selects() {
         use vlk_ir::ir::MachineInstruction::{LoadLanes, StoreLanes};
-        let out = |index| RegRef { index, width: 64 };
+        let out = |index| RegRef::new(index, 64);
         let ir = FunctionIr::single_block(
             vlk_base::target::Isa::X86_64,
             vec![
@@ -931,10 +931,7 @@ mod tests {
                             Expr::number(9),
                             Expr::number(expected),
                         ],
-                        vec![RegRef {
-                            index: 0,
-                            width: 64,
-                        }],
+                        vec![RegRef::new(0, 64)],
                     ),
                     Stmt::ret(Expr::reg(0, 64)),
                 ],
@@ -942,13 +939,8 @@ mod tests {
         };
         let setup = Setup {
             seed: 3,
-            convention: Convention {
-                arguments: &[],
-                clobbered: &[],
-            },
-            registers: &[],
-            memory: &[],
             step_limit: 100,
+            ..Default::default()
         };
         let run = |expected| match run(&exchange(expected), &setup) {
             Outcome::Return { value, memory, .. } => (value, memory),
@@ -983,20 +975,14 @@ mod tests {
     /// callee's result may be anything.
     #[test]
     fn a_declared_narrow_result_arrives_extended() {
-        let call = |target| Stmt {
-            at: None,
-            kind: StmtKind::Call(ir::Call {
-                target: Some(target),
-                args: Some(Vec::new()),
+        let call = |target| {
+            Stmt::from(ir::Call {
                 outputs: vec![vlk_ir::ir::CallOutput {
                     register: 0,
-                    dest: RegRef {
-                        index: 0,
-                        width: 64,
-                    },
+                    dest: RegRef::new(0, 64),
                 }],
-                ..ir::Call::new(CallKind::Invoke, CallingConvention::Lp64)
-            }),
+                ..ir::Call::to(target, CallingConvention::Lp64).with_args(Vec::new())
+            })
         };
         let ret = Stmt::ret(Expr::reg(0, 64));
         let extended = |value: u64| value == WORD.apply(value);
@@ -1019,22 +1005,13 @@ mod tests {
                 isa,
                 vec![
                     Stmt::store(Expr::number(0xffff_fffe), Expr::number(0x1122_3344), 4),
-                    Stmt::ret(Expr::Load {
-                        addr: Box::new(Expr::number(0)),
-                        width: 2,
-                        signed: false,
-                    }),
+                    Stmt::ret(Expr::load(Expr::number(0), 2)),
                 ],
             );
             let setup = Setup {
                 seed: 3,
-                convention: Convention {
-                    arguments: &[],
-                    clobbered: &[],
-                },
-                registers: &[],
-                memory: &[],
                 step_limit: 100,
+                ..Default::default()
             };
             match run(&ir, &setup) {
                 Outcome::Return { value, memory, .. } => (value, memory),
