@@ -53,7 +53,7 @@ use build::{Request, lift_continuing};
 use calls::tail_call;
 pub(crate) use calls::{
     arguments, call, call_through, call_through_as, count_further_arguments, counts_floats_in,
-    format_call_arguments, format_string, import_called, places_taken, pointer_target,
+    first_part, format_call_arguments, format_string, import_called, places_taken, pointer_target,
     result_address, returned, stack_argument, stack_moved, take_result_address, unread_arguments,
     variadic_arguments,
 };

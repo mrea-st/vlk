@@ -32,8 +32,8 @@ impl WholeProgram for Program {
         import_arguments::passed_of(self, at)
     }
 
-    fn set_of(&self, at: Option<u64>) -> Option<usize> {
-        import_arguments::set_of(self, at)
+    fn counts_at(&self, at: Option<u64>) -> (Option<usize>, Option<usize>) {
+        import_arguments::counts_at(self, at)
     }
 
     fn passes_pairs(&self, at: Option<u64>) -> bool {

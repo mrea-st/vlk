@@ -669,6 +669,7 @@ fn reads(
         .decide((addr, result.register), active, false, |active| {
             let mut provisional = false;
             let mut read = false;
+            let mut called = false;
             let mut known = FxHashMap::default();
             for &caller in callers(program, addr).iter().chain([&addr]) {
                 let Some(blocks) = body(program, caller) else {
@@ -685,6 +686,7 @@ fn reads(
                         }) = &stmt.kind
                             && *target == addr
                         {
+                            called |= caller != addr;
                             let from = (index, position + 1);
                             match fate(&blocks, &successors, from, result, &mut |call| {
                                 handed(program, call, result, &mut known)
@@ -729,6 +731,9 @@ fn reads(
                     }
                 }
             }
+            // A function that takes the address of this one is listed as a caller too: whoever
+            // calls it through that may read the result.
+            read |= !called;
             (read, provisional && !read)
         })
 }

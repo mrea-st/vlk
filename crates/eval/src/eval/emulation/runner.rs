@@ -1332,7 +1332,16 @@ impl Runner<'_> {
         Err(Stop::Return)
     }
 
+    /// Whether memory has a value of its own for any of the `width` bytes at `slot`.
+    fn overwritten(&self, slot: u64, width: u8) -> bool {
+        (0..u64::from(width)).any(|offset| {
+            let address = self.machine.byte_address(slot, offset);
+            self.machine.memory.contains_key(&address)
+        })
+    }
+
     fn imported_target(&self, target: u64) -> std::result::Result<u64, Stop> {
+        let width = vlk_arch::arch::pointer_bytes(self.program.image().isa);
         let mut slot = self
             .program
             .image()
@@ -1343,14 +1352,17 @@ impl Runner<'_> {
         if slot.is_none()
             && let Some(name) = self.cxx.stub(self.program.image(), target)
         {
-            for (&address, imported) in &self.program.image().imports {
-                if imported != name {
-                    continue;
-                }
-                if slot.replace(address).is_some() {
-                    return Err(Stop::Error(format!("multiple import slots match {name}")));
-                }
+            // An import called and used as a value has a slot for each, which hold the
+            // same function until the program writes one of them.
+            let slots = self.program.image().imports.iter();
+            let slots: Vec<u64> = slots
+                .filter(|(_, imported)| *imported == name)
+                .map(|(&address, _)| address)
+                .collect();
+            if slots.len() > 1 && slots.iter().any(|slot| self.overwritten(*slot, width)) {
+                return Err(Stop::Error(format!("multiple import slots match {name}")));
             }
+            slot = slots.first().copied();
             if slot.is_none() {
                 return Err(Stop::Error(format!("no import slot for {name}")));
             }
@@ -1358,7 +1370,6 @@ impl Runner<'_> {
         let Some(slot) = slot else {
             return Ok(target);
         };
-        let width = vlk_arch::arch::pointer_bytes(self.program.image().isa);
         let value = if self.recovery.is_some() {
             let Some(value) = self.recovery_load(slot, width, false)?.singleton() else {
                 return Err(Stop::Error(
@@ -1370,10 +1381,7 @@ impl Runner<'_> {
             self.machine.load(slot, width)
         };
         self.memory_error()?;
-        if (0..u64::from(width)).any(|offset| {
-            let address = self.machine.byte_address(slot, offset);
-            self.machine.memory.contains_key(&address)
-        }) {
+        if self.overwritten(slot, width) {
             return Ok(value);
         }
         Ok(slot)

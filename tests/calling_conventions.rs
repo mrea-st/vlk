@@ -412,6 +412,48 @@ fn a_function_whose_result_no_caller_reads_returns_nothing() {
     );
 }
 
+/// A function that only takes the address of another reads none of its results, but
+/// whoever calls that one through the address may.
+#[test]
+fn a_function_reached_through_its_address_returns_its_result() {
+    let object = common::compiler::assembled_file(
+        "address-taken",
+        "aarch64-linux-gnu",
+        ".globl _start, next, forward, handler
+.type _start, %function
+_start:
+    adrp x0, :got:handler
+    ldr x0, [x0, :got_lo12:handler]
+    mov w1, #0
+    b run
+.type run, %function
+run:
+    adrp x8, kept
+    str x0, [x8, :lo12:kept]
+    ret
+.type next, %function
+next:
+    add w0, w0, #1
+    ret
+.type forward, %function
+forward:
+    b next
+.type handler, %function
+handler:
+    mov w0, #1
+    b forward
+.local kept
+.comm kept, 8, 8
+",
+    );
+    let image = common::compiler::link("address-taken", &["-pie", "--no-relax"], &[&object]);
+    let mut binary = Binary::open(&image).expect("the program");
+    for name in ["handler", "forward"] {
+        let code = printed(&mut binary, name);
+        assert!(code.contains("return "), "{code}");
+    }
+}
+
 const TARGETS: [(&str, &[&str]); 14] = [
     ("i386-linux-gnu", &[]),
     ("x86_64-linux-gnu", &[]),

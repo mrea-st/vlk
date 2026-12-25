@@ -1414,6 +1414,27 @@ fn floating_point_flags_read_after_a_call_are_what_it_left() {
 }
 
 #[test]
+fn a_second_comparison_leaves_the_flags_of_the_first_at_their_width() {
+    use vlk_arch::arch::arm32::D0;
+    let code = words(&[
+        0xe3a0_0000, // mov r0, #0
+        0xeeb4_1b40, // vcmp.f64 d1, d0
+        0xeef1_fa10, // vmrs APSR_nzcv, fpscr
+        0xeeb4_0b41, // vcmp.f64 d0, d1
+        0xc300_0001, // movwgt r0, #1
+        0xa380_0002, // orrge r0, r0, #2
+        0xeef1_fa10, // vmrs APSR_nzcv, fpscr
+        0xc380_0004, // orrgt r0, r0, #4
+        0xe12f_ff1e, // bx lr
+    ]);
+    // The low words of the three doubles are all zero.
+    for (left, right, expected) in [(1.5f64, 2.5f64, 3), (2.5, 1.5, 4), (1.5, 1.5, 2)] {
+        let registers = [(D0, left.to_bits()), (D0 + 1, right.to_bits())];
+        assert_eq!(run(code.clone(), false, &registers, &[]), expected);
+    }
+}
+
+#[test]
 fn a_listing_names_the_address_a_program_counter_sum_gives() {
     use vlk_loader::loader::ArmMode::{Arm, Thumb};
     for (mode, code, address) in [

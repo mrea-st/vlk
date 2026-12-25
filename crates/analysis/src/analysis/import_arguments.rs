@@ -58,8 +58,8 @@ enum Register {
     /// Written for this call and stored to the frame as well: an argument
     /// kept for later, or a variable whose value the register still holds.
     Kept,
-    /// Written for this call, though the function also reaches the local through it whose
-    /// address it is, or copies it to another argument register of the call.
+    /// Written for this call, though the function also loads through it, reaches the local
+    /// through it whose address it is, or copies it to another argument register of the call.
     Shared,
     Held,
     /// Still what the function was entered with, whether or not that is a parameter of it.
@@ -825,13 +825,7 @@ fn surplus(site: &Site, convention: Convention) -> Option<(usize, usize)> {
 pub(super) fn counts_of(program: &Program, stmt: &Stmt) -> Option<(Option<usize>, Option<usize>)> {
     crate::lift::called(program.image(), stmt)
         .filter(|target| undeclared(program.image(), *target))?;
-    let calls = program
-        .facts()
-        .import_arguments
-        .get_or_init(|| all(program));
-    let at = stmt.at?;
-    let (least, most) = (calls.set.get(&at), calls.counts.get(&at));
-    (least.is_some() || most.is_some()).then_some((least.copied(), most.copied()))
+    Some(counts_at(program, stmt.at))
 }
 
 /// Whether every one of `sites`, which show `count` arguments with floats among them, may
@@ -1093,13 +1087,14 @@ pub(crate) fn passed_of(program: &Program, at: Option<u64>) -> Option<&Arc<Argum
     calls.passed.get(&at?)
 }
 
-/// How many integer registers the call at `at` of an import sets for nothing else.
-pub(crate) fn set_of(program: &Program, at: Option<u64>) -> Option<usize> {
+/// How many integer registers the call at `at` of an import passes, as [`counts_of`] tells.
+pub(crate) fn counts_at(program: &Program, at: Option<u64>) -> (Option<usize>, Option<usize>) {
     let calls = program
         .facts()
         .import_arguments
         .get_or_init(|| all(program));
-    calls.set.get(&at?).copied()
+    let count = |counts: &BTreeMap<u64, usize>| counts.get(&at?).copied();
+    (count(&calls.set), count(&calls.counts))
 }
 
 pub(super) fn may_pass_more<'a>(program: &'a Program, stmt: &Stmt) -> Option<&'a Undecided> {
@@ -1187,6 +1182,8 @@ pub(super) fn floats(
         })
         .collect::<Vec<_>>();
     let mut counts: Vec<usize> = Vec::new();
+    // Whether each call has its own doubles recorded.
+    let recorded = doubles && !convention.float_arguments().is_empty();
     ir.code
         .blocks
         .iter()
@@ -1199,7 +1196,13 @@ pub(super) fn floats(
                 // The further ones come after where a float takes the place of an integer.
                 let further =
                     gives_floats_places(convention) && passed_of(program, stmt.at).is_some();
+                let doubles = stmt.at.and_then(|at| ir.calls.double_arguments.get(&at));
+                let agrees = params.iter().enumerate().all(|(position, float)| {
+                    let listed = doubles.is_some_and(|doubles| doubles.contains(&position));
+                    float.is_some() == listed
+                });
                 *floats_named
+                    && (agrees || !recorded)
                     && args.as_ref().is_some_and(|args| {
                         let passed = args.len() - usize::from(indirect_result).min(args.len());
                         if !counts.contains(&passed) {
@@ -1394,7 +1397,7 @@ pub(super) fn takes_further(program: &Program, addr: u64) -> bool {
 
 /// Marks the calls in `ir` of imports nothing declares that may pass more than is known,
 /// and the parameters they hand on in floating-point registers as doubles. So are the floats
-/// of a call that passes other arguments than others of its function do.
+/// that an ARM call passes otherwise than others of its function do.
 pub(super) fn mark_undecided(program: &Program, ir: &mut FunctionIr) {
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         if let Stmt {
@@ -1402,12 +1405,10 @@ pub(super) fn mark_undecided(program: &Program, ir: &mut FunctionIr) {
             kind:
                 StmtKind::Call(Call {
                     args: Some(args),
-                    convention,
-                    floats_named,
+                    convention: Convention::Aapcs32,
                     ..
                 }),
         } = stmt
-            && (*floats_named || *convention == Convention::Aapcs32)
             && let Some(passed) = passed_of(program, stmt.at)
             && args.len() >= passed.values.len()
         {
@@ -1653,11 +1654,17 @@ fn all(program: &Program) -> ImportArguments {
                 found.paired.insert(*at, paired);
             }
         }
-        // A register some call leaves changed is no argument a local's address may be left in.
+        // A register some call leaves changed is no argument an address may be left in.
         let counts: Vec<Option<usize>> = different
             .iter()
             .map(|site| {
-                let (known, _) = surplus(site, convention)?;
+                if gives_floats_places(convention) && last_set(&site.floats).is_some() {
+                    return None;
+                }
+                let known = last_set(&site.integers).unwrap_or(0);
+                if !site.integers[known..].contains(&Register::Shared) {
+                    return None;
+                }
                 let lost = |site: &Site| site.integers.get(known) == Some(&Register::Lost);
                 different.iter().any(lost).then_some(known)
             })
@@ -2008,20 +2015,28 @@ pub(super) fn pass_shown(program: &Program, blocks: &mut [Block]) {
     }
 }
 
-/// The positions of the doubles that the `calls` in `blocks` list, by the address of each.
+/// The positions of the doubles that the `calls` in `blocks` and those of imports nothing
+/// declares list, by the address of each.
 pub(super) fn listed_doubles(
+    program: &Program,
     blocks: &[Block],
     calls: &FxHashSet<u64>,
 ) -> BTreeMap<u64, Vec<usize>> {
+    let image = program.image();
+    let import = |stmt: &Stmt| {
+        image.float_abi.in_registers(8)
+            && crate::lift::called(image, stmt).is_some_and(|target| undeclared(image, target))
+    };
     let stmts = blocks.iter().flat_map(|block| &block.stmts);
     let doubles = |stmt: &Stmt| {
-        let at = stmt.at.filter(|at| calls.contains(at))?;
+        let at = stmt.at.filter(|at| calls.contains(at) || import(stmt))?;
         let call = stmt.call()?;
         let floats = call.convention.float_arguments();
         let args = call.args.iter().flatten().enumerate();
         let doubles = args
             .filter(|(_, arg)| matches!(arg, Expr::Reg { index, .. } if floats.contains(index)));
-        Some((at, doubles.map(|(position, _)| position).collect()))
+        let doubles: Vec<usize> = doubles.map(|(position, _)| position).collect();
+        (!doubles.is_empty()).then_some((at, doubles))
     };
     stmts.filter_map(doubles).collect()
 }
@@ -2896,12 +2911,20 @@ fn sites_of(
                     }));
                     continue;
                 }
-                // The access could name the local by the stack pointer itself.
+                // The access could name the local by the stack pointer itself, and a load from
+                // any other address needs a register as well.
+                let loads = !matches!(&stmt.kind, StmtKind::Store { .. });
+                let part = stmt
+                    .operands()
+                    .into_iter()
+                    .flat_map(vlk_ir::ir::visit::loads)
+                    .any(|(addr, _)| crate::lift::first_part(addr) == Some(*register));
                 if only_addressed(stmt, *register)
                     && sources.iter().all(|source| {
                         matches!(source, Source::Write(at, write)
                             if matches!(&blocks[*at].stmts[*write].kind, StmtKind::Assign { value, .. }
-                                if based_on(value, &frame)))
+                                if based_on(value, &frame)
+                                    || loads && !(part && matches!(value, Expr::Const(..)))))
                     })
                 {
                     locals.extend(sources.iter().filter_map(|source| match source {

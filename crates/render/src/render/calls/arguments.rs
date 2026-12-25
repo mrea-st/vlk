@@ -194,7 +194,18 @@ fn numbers(call: &Stmt, values: &[Expr], ctx: &Ctx<'_>) -> Vec<Option<Precision>
             *number = value_precision(value, ctx).or_else(|| precision_of_bits(value, ctx));
         }
     }
-    // A float passed as raw bits, in an integer or a float register, goes as them.
+    // The doubles in float registers and those a variadic function takes are passed as raw
+    // bits.
+    let doubles = at
+        .as_ref()
+        .and_then(|at| ctx.ir.calls.double_arguments.get(at));
+    for position in doubles.into_iter().flatten() {
+        if let Some(number) = numbers.get_mut(*position) {
+            *number = Some(Precision::Double);
+        }
+    }
+    // So are the floats of a callee, in an integer or a float register, which its name may tell
+    // to be single.
     if let Some(floats) = super::named_address(call, ctx.isa)
         .and_then(|callee| ctx.ir.callee(callee)?.float_bits.as_ref())
     {
@@ -202,16 +213,6 @@ fn numbers(call: &Stmt, values: &[Expr], ctx: &Ctx<'_>) -> Vec<Option<Precision>
             *number = precision
                 .map(|precision| precision.held(ctx.isa, ctx.ir.float_abi))
                 .or(*number);
-        }
-    }
-    // So do the parameters handed on in float registers, and the doubles a
-    // variadic function takes.
-    let doubles = at
-        .as_ref()
-        .and_then(|at| ctx.ir.calls.double_arguments.get(at));
-    for position in doubles.into_iter().flatten() {
-        if let Some(number) = numbers.get_mut(*position) {
-            *number = Some(Precision::Double);
         }
     }
     numbers

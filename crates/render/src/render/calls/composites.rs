@@ -425,6 +425,7 @@ pub(super) fn returned(
     ];
     for output in used {
         let mut parts = Vec::new();
+        let mut strength = 9;
         for piece in pieces {
             let index = piece.object_offset / word;
             let AbiLocation::Register(register) = piece.location else {
@@ -437,10 +438,23 @@ pub(super) fn returned(
             // A float is in the low bits of its register whatever the order, and so is a
             // structure of less than a word under some conventions.
             let unused = piece.start(word, ctx.ir.big_endian) * 8;
+            // The bytes of the word past the structure are not set here, but the caller may
+            // know that the callee leaves them zero.
+            let short =
+                unused == 0 && piece.bytes < word && piece.bytes * 8 < u64::from(output.dest.width);
             parts.push(if unused != 0 {
                 format!("{name}.words[{index}] >> {unused}")
             } else if high {
                 format!("(uint64_t){name}.words[{index}] << 32")
+            } else if short {
+                strength = 6;
+                let below = if ctx.ir.big_endian {
+                    word - piece.bytes
+                } else {
+                    0
+                };
+                let set = vlk_ir::ir::semantics::mask(piece.bytes as u32 * 8) << (below * 8);
+                format!("{name}.words[{index}] & {set:#x}")
             } else {
                 format!("{name}.words[{index}]")
             });
@@ -448,7 +462,9 @@ pub(super) fn returned(
         if parts.is_empty() {
             return None;
         }
-        let strength = if parts.len() > 1 { 4 } else { 9 };
+        if parts.len() > 1 {
+            strength = 4;
+        }
         let joined = Printed::new(parts.join(" | "), Int::U64, ALL, strength);
         lines.push(format!("    {}", assign(output, joined).statement()));
     }

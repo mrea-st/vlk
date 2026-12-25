@@ -943,7 +943,7 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
         }
     }
     let (stack_params, structures) = stack_parameters(&signature, function, program);
-    let double_arguments = super::import_arguments::listed_doubles(&blocks, &floats);
+    let double_arguments = super::import_arguments::listed_doubles(program, &blocks, &floats);
     let convention = lift::convention_of(program, function.addr);
     let mut ir = FunctionIr::new(image.isa, convention, blocks);
     ir.addr = function.addr;

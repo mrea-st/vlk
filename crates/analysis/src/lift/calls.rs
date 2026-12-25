@@ -830,6 +830,23 @@ fn low_byte(value: &Expr) -> Option<u8> {
     }
 }
 
+/// The register with the first part of the address `addr`, where the load adds the rest: a
+/// constant there is nothing a call could take.
+pub(crate) fn first_part(addr: &Expr) -> Option<RegisterIndex> {
+    match addr {
+        Expr::Bin {
+            op: BinOp::Add,
+            lhs,
+            rhs,
+            ..
+        } => match (lhs.as_ref(), rhs.as_ref()) {
+            (Expr::Reg { index, .. }, Expr::Const(offset, _)) if *offset != 0 => Some(*index),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 impl Held {
     fn pass(&mut self, stmt: &Stmt, counts: Option<RegisterIndex>) {
         if matches!(&stmt.kind, StmtKind::Call(Call { kind, .. }) if *kind != CallKind::Syscall) {
@@ -844,7 +861,8 @@ impl Held {
             read.extend(
                 vlk_ir::ir::visit::loads(operand)
                     .into_iter()
-                    .filter_map(|(addr, _)| self.first_part(addr)),
+                    .filter_map(|(addr, _)| first_part(addr))
+                    .filter(|register| self.constant.contains(*register)),
             );
         }
         for register in read {
@@ -870,27 +888,6 @@ impl Held {
         } = &stmt.kind
         {
             self.constant.insert(dest.index);
-        }
-    }
-
-    /// The register with the first part of the address `addr`, where the load adds the
-    /// rest: it holds nothing a call could take.
-    fn first_part(&self, addr: &Expr) -> Option<RegisterIndex> {
-        match addr {
-            Expr::Bin {
-                op: BinOp::Add,
-                lhs,
-                rhs,
-                ..
-            } => match (lhs.as_ref(), rhs.as_ref()) {
-                (Expr::Reg { index, .. }, Expr::Const(offset, _))
-                    if *offset != 0 && self.constant.contains(*index) =>
-                {
-                    Some(*index)
-                }
-                _ => None,
-            },
-            _ => None,
         }
     }
 
@@ -1308,8 +1305,9 @@ fn count_further(
                 *floats_named = true;
             }
         } else if last_set(registers) <= named || floats != 0 || paired {
-            let set = handed.program.set_of(at);
-            let count = named.max(last_set(registers)).max(set.unwrap_or(0));
+            let (least, most) = handed.program.counts_at(at);
+            let set = last_set(registers).min(most.unwrap_or(usize::MAX));
+            let count = named.max(set).max(least.unwrap_or(0));
             *args = arguments(*kind, *convention, image.isa, Some(count), 0);
             let known = taken.further.is_none_or(|further| !further.floats);
             let floats = known.then(|| floats.max(last_set(float_registers)));
@@ -1342,12 +1340,13 @@ fn count_further(
         for arg in placed.iter().flatten() {
             vlk_ir::ir::visit::collect_reads(arg, &mut passed);
         }
-        if placed.is_some()
-            && registers
-                .iter()
-                .chain(convention.float_arguments())
-                .all(|register| !held.set.contains(*register) || passed.contains(register))
-        {
+        // A register skipped to align a value of two passes nothing, whatever is left in it.
+        let within = |registers: &[RegisterIndex]| {
+            let last = (registers.iter()).rposition(|register| passed.contains(register));
+            let further = registers.get(last.map_or(0, |last| last + 1)..);
+            (further.into_iter().flatten()).all(|register| !held.set.contains(*register))
+        };
+        if placed.is_some() && within(registers) && within(convention.float_arguments()) {
             *args = placed;
             *floats_named = names_floats(*convention);
             return;

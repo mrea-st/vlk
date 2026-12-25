@@ -1041,7 +1041,6 @@ impl Lifter<'_> {
                 *operand = low(operand.clone());
             }
         }
-        flags.width = 32;
         self.out.set_flags(Some(flags));
     }
 }

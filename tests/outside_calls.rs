@@ -1125,6 +1125,29 @@ fn a_double_handed_on_in_two_registers_is_what_the_format_asks_for() {
     }
 }
 
+/// A register left out to align a value of two registers passes nothing, though the code left
+/// the address there that it made the one of the format from.
+#[test]
+fn what_is_left_in_a_register_a_format_skips_is_no_argument() {
+    let source = r#"#include <stdarg.h>
+        long long wide;
+        __attribute__((noinline)) int sink(const char *f, va_list ap) { return f[0] + va_arg(ap, int); }
+        __attribute__((noinline, used)) int say(const char *fmt, ...) {
+            va_list ap; va_start(ap, fmt); int r = sink(fmt, ap); va_end(ap); return r; }
+        asm(".globl pair\n.type pair, @function\npair:\n mflr 0\n stwu 1, -16(1)\n stw 0, 20(1)\n"
+            " lis 4, other@ha\n la 4, other@l(4)\n lis 5, wide@ha\n la 3, wide@l(5)\n"
+            " lwz 6, 4(3)\n lwz 5, 0(3)\n addi 3, 4, -8\n crclr 6\n bl say\n addi 3, 3, 1\n"
+            " lwz 0, 20(1)\n addi 1, 1, 16\n mtlr 0\n blr\n.size pair, .-pair\n"
+            ".section .rodata.str,\"a\"\n.asciz \"%lld\\n\"\n.zero 2\nother: .asciz \"%lu\"\n.text");"#;
+    let flags = ["--target=powerpc-linux-gnu", "-fno-pic", "-O1"];
+    let Some(mut binary) = common::compiler::object("skipped-register", &flags, source) else {
+        return;
+    };
+    let address = binary.find("pair").unwrap().addr;
+    let code = binary.decompile(address, None).unwrap();
+    assert!(code.contains("say(\"%lld\\n\", wide"), "{code}");
+}
+
 /// An integer result that the code reads is no float that is left for the next call, whose
 /// arguments are all listed then. One that nothing reads may be, and is noted.
 #[test]
@@ -1220,5 +1243,73 @@ fn a_call_passes_what_every_path_sets_for_it() {
         let (_, call) = code.rsplit_once(import).unwrap();
         let (passed, _) = call.split_once(';').unwrap();
         assert_eq!(passed.split(", ").count(), count, "{name}:\n{code}");
+    }
+}
+
+/// A register that holds the address a passed value is loaded from may be an argument or not:
+/// the code is the same, so the call lists it with the note, and the double beside it as one.
+#[test]
+fn an_address_an_argument_is_loaded_from_is_noted() {
+    let source = "struct node { struct node *next; long word; double level; };\n\
+         extern double level; void plot(double); void count(long, struct node *);\n\
+         void global(void) { plot(level); }\n\
+         void member(struct node *a) { plot(a->next->level); }\n\
+         void both(struct node *a) { count(a->next->word, a->next); }\n";
+    const NOTE: &str = "/* unknown call arguments */ ";
+    for (target, level) in [
+        ("x86_64-linux-gnu", "-O2"),
+        ("aarch64-linux-gnu", "-O2"),
+        ("riscv64-linux-gnu", "-O0"),
+        ("riscv64-linux-gnu", "-O2"),
+    ] {
+        let flags = [&*format!("--target={target}"), level, "-fPIC"];
+        let Some(mut binary) = common::compiler::object("loaded-through", &flags, source) else {
+            continue;
+        };
+        let mut check = |name: &str, import: &str| {
+            let address = binary.find(name).unwrap().addr;
+            let code = binary.decompile(address, None).unwrap();
+            let at = code.rfind(import).unwrap();
+            assert!(code[..at].ends_with(NOTE), "{target} {level}:\n{code}");
+            assert!(
+                !code.contains("extern uint64_t level"),
+                "{target} {level}:\n{code}"
+            );
+            code
+        };
+        let code = check("global", "plot(");
+        assert!(code.contains("level);"), "{target} {level}:\n{code}");
+        check("member", "plot(");
+        let code = check("both", "count(");
+        assert_eq!(
+            code.matches(", v1);").count(),
+            1,
+            "{target} {level}:\n{code}"
+        );
+    }
+}
+
+/// The calls of one function may each pass a double at a place of its own, after as many
+/// integers as the call sets.
+#[test]
+fn a_double_is_one_wherever_its_call_passes_it() {
+    let source = "int plot(); double level;\n\
+         int second(int a) { return plot(a + 2, 7, level) + 1; }\n\
+         int third(int a) { return plot(a + 3, 7, &level, level) + 1; }\n\
+         int fourth(int a) { return plot(a + 4, 7, 8, 9, level) + 1; }\n";
+    for target in ["x86_64-linux-gnu", "aarch64-linux-gnu", "riscv64-linux-gnu"] {
+        let flags = [&*format!("--target={target}"), "-O2"];
+        let Some(mut binary) = common::compiler::object("own-places", &flags, source) else {
+            continue;
+        };
+        for (name, passed) in [
+            ("second", ", 7, level"),
+            ("third", ", 7, ((uint8_t *)&level), level"),
+            ("fourth", ", 7, 8, 9, level"),
+        ] {
+            let address = binary.find(name).unwrap().addr;
+            let code = binary.decompile(address, None).unwrap();
+            assert!(code.contains(passed), "{target}:\n{code}");
+        }
     }
 }

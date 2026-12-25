@@ -64,6 +64,21 @@ fn result(binary: &Binary, function: &str, text: &str, input: &str) -> u32 {
     vlk::addr::parse(&report.return_value).expect("a returned value") as u32
 }
 
+/// A program that calls a function of a library and uses its address too has a slot of the
+/// linkage table for the call and one of the offset table for the address.
+#[test]
+fn an_import_with_two_slots_is_called() {
+    let source = r"
+unsigned long strlen(const char *);
+unsigned long (*volatile kept)(const char *);
+int both(const char *text) { kept = strlen; return strlen(text) + 10; }
+";
+    for (target, arguments) in TARGETS {
+        let binary = library_caller("two-slots", source, target, arguments);
+        assert_eq!(result(&binary, "both", "four", ""), 14, "{target}");
+    }
+}
+
 /// The calling conventions say how an `int` fills a 64-bit register, and
 /// compiled code compares the whole register.
 #[test]

@@ -184,6 +184,67 @@ fn aggregates_pass_and_return_as_the_source_declares() {
     }
 }
 
+/// A caller that sees how the callee makes its result knows the bytes of the register past
+/// the structure to be zero and reads the last member without masking it: the printed C
+/// does not read them from what lies beside the structure in memory.
+#[test]
+fn the_bytes_beside_a_returned_structure_are_zero() {
+    let source = "struct rgb { unsigned char r, g, b; };
+__attribute__((noinline)) struct rgb brighten(struct rgb c, int by) {
+    struct rgb out = { c.r + by, c.g + by, c.b + by };
+    return out;
+}
+int total(int x) {
+    struct rgb out = brighten((struct rgb){ x, x + 1, x + 2 }, x);
+    return out.r + out.g * 3 + out.b;
+}
+";
+    let driver = r#"
+__attribute__((noinline)) static void fill(void) {
+    volatile unsigned char bytes[4096];
+    for (int i = 0; i < 4096; i++) bytes[i] = 0xa5;
+}
+int main(void) {
+    for (int x = 0; x < 300; x += 7) { fill(); printf("%d\n", total(x)); }
+    return 0;
+}
+"#;
+    let whole = |code: &str| {
+        let program = format!("#include <stdio.h>\n{code}{driver}");
+        common::compiler::run_c("bytes_beside", &program)
+    };
+    let expected = whole(source);
+    let program = common::Program::default();
+    let targets = [
+        "armv7-unknown-linux-gnueabihf",
+        "riscv32-unknown-linux-gnu",
+        "mipsel-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-unknown-linux-gnu",
+    ];
+    for target in targets {
+        let flag = format!("--target={target}");
+        let Some(mut binary) =
+            common::compiler::object("bytes_beside", &[&flag, "-g", "-O2"], source)
+        else {
+            continue;
+        };
+        let code: String = ["brighten", "total"]
+            .map(|name| {
+                let address = binary.find(name).expect("function exists").addr;
+                program
+                    .decompile(&mut binary, address, None)
+                    .expect("decompile")
+            })
+            .concat();
+        assert_eq!(whole(&program.joined(&code)), expected, "{target}: {code}");
+        // Some compilers clear the whole union the result is read from.
+        if target.starts_with("armv7") {
+            assert!(code.contains(".words[0] & 0xffffff;"), "{code}");
+        }
+    }
+}
+
 /// On a big-endian target the words hold the bytes of a value most
 /// significant first, so a member's bits sit at the other end of its word.
 /// The printed C, which reads the members of the structures, compiles for
