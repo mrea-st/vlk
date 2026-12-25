@@ -19,7 +19,7 @@ fn smt_normalized_pointers_preserve_assignments_and_addresses() {
             let register = VARIABLE_BASE;
             let before = Expr::unfolded(BinOp::Add, Expr::reg(register, 64), Expr::number(delta));
             let mut ir = FunctionIr::single_block(isa, vec![]);
-            ir.blocks = vec![vlk_ir::ir::Block {
+            ir.code.blocks = vec![vlk_ir::ir::Block {
                 start: 0,
                 stmts: vec![
                     Stmt::assign(
@@ -39,13 +39,13 @@ fn smt_normalized_pointers_preserve_assignments_and_addresses() {
                     Stmt::store(before, Expr::number(0), 1),
                 ],
             }];
-            let original = ir.blocks[0].stmts.clone();
+            let original = ir.code.blocks[0].stmts.clone();
             assert_eq!(normalize(&mut ir, &[(register, phase)]), vec![register]);
             let substitution = [(
                 register,
                 Expr::unfolded(BinOp::Sub, Expr::reg(register, 64), Expr::number(phase)),
             )];
-            for (original, stmt) in original.iter().zip(&ir.blocks[0].stmts) {
+            for (original, stmt) in original.iter().zip(&ir.code.blocks[0].stmts) {
                 let (value, assigned) = match &stmt.kind {
                     StmtKind::Assign { value, .. } => (value, true),
                     StmtKind::Store { addr, .. } => (addr, false),
@@ -83,7 +83,7 @@ fn partial_reads_and_writes_keep_the_original_pointer() {
         for partial_write in [false, true] {
             let register = VARIABLE_BASE;
             let mut ir = FunctionIr::single_block(Isa::X86_64, vec![]);
-            ir.blocks = vec![vlk_ir::ir::Block {
+            ir.code.blocks = vec![vlk_ir::ir::Block {
                 start: 0,
                 stmts: vec![
                     Stmt::assign(
@@ -102,9 +102,9 @@ fn partial_reads_and_writes_keep_the_original_pointer() {
                     ),
                 ],
             }];
-            let before = format!("{:?}", ir.blocks);
+            let before = format!("{:?}", ir.code.blocks);
             assert!(normalize(&mut ir, &[(register, 4)]).is_empty());
-            assert_eq!(format!("{:?}", ir.blocks), before);
+            assert_eq!(format!("{:?}", ir.code.blocks), before);
         }
     }
 }
@@ -125,7 +125,7 @@ fn an_incoming_local_value_is_not_represented_as_an_element_pointer() {
             Stmt::store(Expr::reg(register, 64), Expr::number(0), 1),
         ],
     );
-    let before = format!("{:?}", ir.blocks);
+    let before = format!("{:?}", ir.code.blocks);
     assert!(normalize(&mut ir, &[(register, 8)]).is_empty());
-    assert_eq!(format!("{:?}", ir.blocks), before);
+    assert_eq!(format!("{:?}", ir.code.blocks), before);
 }

@@ -188,7 +188,7 @@ fn named_class_views_preserve_virtual_dispatch_and_base_offsets() {
     let original = binary.analysis(address, None).unwrap().ir.clone();
     for name in ["Single", "Multiple"] {
         let mut ir = original.clone();
-        ir.definitions.clear();
+        ir.types.definitions.clear();
         let symbols = vlk::render::callee_names(binary.program());
         let class = symbols
             .cpp_classes
@@ -202,8 +202,8 @@ fn named_class_views_preserve_virtual_dispatch_and_base_offsets() {
             .unwrap()
             .methods[0]
             .address;
-        let parameter = ir.params[0].index;
-        for statement in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+        let parameter = ir.declaration.params[0].index;
+        for statement in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
             if let StmtKind::Call(Call {
                 via: Some(via),
                 args,
@@ -280,6 +280,7 @@ fn msvc_virtual_base_thunks_forward_the_adjusted_object_in_printed_c() {
     let address = class.vtables[0].methods[0].address;
     let ir = &binary.analysis(address, None).unwrap().ir;
     let target = ir
+        .code
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
@@ -383,10 +384,10 @@ fn recovered_virtual_prototypes_preserve_full_register_results() {
                 .is_some_and(|callee| callee.method.is_some()),
             "{format}"
         );
-        ir.ret_type = CType::U64;
-        ir.definitions.clear();
-        ir.params[0].ty = CType::pointer_to(CType::U64);
-        for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+        ir.declaration.ret_type = CType::U64;
+        ir.types.definitions.clear();
+        ir.declaration.params[0].ty = CType::pointer_to(CType::U64);
+        for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
             if let StmtKind::Call(Call { via: Some(via), .. }) = &mut stmt.kind {
                 via.candidates = vec![target];
             }
@@ -467,7 +468,7 @@ fn virtual_call_targets_match_recovered_slots() {
         let mut raw = 0;
         for address in addresses {
             let ir = binary.analysis(address, None).unwrap().ir.clone();
-            for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+            for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
                 let StmtKind::Call(Call {
                     target,
                     via: Some(via),

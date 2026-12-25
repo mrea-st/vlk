@@ -680,7 +680,8 @@ fn stack_slot_parameter(
 /// returns the address the function returns nothing.
 fn add_indirect_result_parameter(ir: &mut FunctionIr) {
     let Some(Ok(binding)) = ir
-        .declared_signature
+        .declaration
+        .signature
         .as_ref()
         .map(|signature| &signature.abi)
     else {
@@ -699,24 +700,32 @@ fn add_indirect_result_parameter(ir: &mut FunctionIr) {
     };
     let (register, returns_pointer) = (*register, returned_pointer.is_some());
     // The declared result type describes what is written through it.
-    ir.accesses.retain(|access| access.register != register);
-    if !ir.params.iter().any(|param| param.index == register) {
-        let mut position = ir.params.len();
+    ir.types
+        .accesses
+        .retain(|access| access.register != register);
+    if !ir
+        .declaration
+        .params
+        .iter()
+        .any(|param| param.index == register)
+    {
+        let mut position = ir.declaration.params.len();
         while ir
+            .declaration
             .params
             .iter()
             .any(|param| param.name == format!("a{position}"))
         {
             position += 1;
         }
-        ir.params.push(vlk_types::types::Param {
+        ir.declaration.params.push(vlk_types::types::Param {
             index: register,
             name: format!("a{position}"),
             ty: CType::U64,
         });
     }
     if !returns_pointer {
-        ir.ret_type = CType::Void;
+        ir.declaration.ret_type = CType::Void;
     }
 }
 
@@ -724,7 +733,8 @@ fn add_indirect_result_parameter(ir: &mut FunctionIr) {
 /// in its register is a parameter, though nothing else reads it.
 fn add_returned_parameters(ir: &mut FunctionIr) {
     let Some(Ok(binding)) = ir
-        .declared_signature
+        .declaration
+        .signature
         .as_ref()
         .map(|signature| &signature.abi)
     else {
@@ -749,19 +759,30 @@ fn add_returned_parameters(ir: &mut FunctionIr) {
     let passed: Vec<u16> = binding.arguments.iter().flat_map(registers).collect();
     let order = |register: u16| passed.iter().position(|passed| *passed == register);
     for &register in returned.iter().filter(|register| passed.contains(register)) {
-        if ir.params.iter().any(|param| param.index == register) {
+        if ir
+            .declaration
+            .params
+            .iter()
+            .any(|param| param.index == register)
+        {
             continue;
         }
         let at = ir
+            .declaration
             .params
             .iter()
             .position(|param| order(param.index) > order(register))
-            .unwrap_or(ir.params.len());
+            .unwrap_or(ir.declaration.params.len());
         let name = (0..)
             .map(|position| format!("a{position}"))
-            .find(|name| ir.params.iter().all(|param| param.name != *name))
+            .find(|name| {
+                ir.declaration
+                    .params
+                    .iter()
+                    .all(|param| param.name != *name)
+            })
             .expect("a free name");
-        ir.params.insert(
+        ir.declaration.params.insert(
             at,
             vlk_types::types::Param {
                 index: register,
@@ -924,45 +945,38 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
         }
     }
     let (stack_params, structures) = stack_parameters(&signature, function, program);
-    let mut ir = FunctionIr {
-        double_arguments: super::import_arguments::listed_doubles(&blocks, &floats),
-        stack_removed: lift::callee_cleanup(program, function.addr),
-        params: signature.params,
-        declared_signature,
-        shown_places,
-        open_vector: super::wide_values::of(program, function.addr)
-            .and_then(|values| values.open.clone()),
-        second_word,
-        stack_params,
-        stack_spills: vlk_loader::loader::go::stack_spills(image, function.addr),
-        debug_globals: declaration
-            .as_ref()
-            .map(|declaration| declaration.unit.globals.clone())
-            .unwrap_or_default(),
-        debug_registers: types
-            .map(|types| types.registers.clone())
-            .unwrap_or_default(),
-        debug_locals: types.map(|types| types.locals.clone()).unwrap_or_default(),
-        ret_type: returned
-            .ty
-            .unwrap_or_else(|| inferred.map_or(signature.ret, |(_, ret)| ret)),
-        accesses: signature.accesses,
-        structures,
-        signed_params: signature.signed.into_iter().collect(),
-        landing_pads,
-        entry_alignment: entry_alignment(program, function.addr),
-        big_endian: image.byte_order() == Some(object::Endianness::Big),
-        float_abi,
-        addr: function.addr,
-        name: function.name.clone(),
-        size,
-        ..FunctionIr::new(
-            image.isa,
-            lift::convention_of(program, function.addr),
-            blocks,
-        )
-    };
+    let double_arguments = super::import_arguments::listed_doubles(&blocks, &floats);
+    let convention = lift::convention_of(program, function.addr);
+    let mut ir = FunctionIr::new(image.isa, convention, blocks);
+    ir.addr = function.addr;
+    ir.name = function.name.clone();
+    ir.size = size;
+    ir.big_endian = image.byte_order() == Some(object::Endianness::Big);
+    ir.float_abi = float_abi;
+    ir.code.landing_pads = landing_pads;
+    ir.calls.double_arguments = double_arguments;
+    ir.declaration.params = signature.params;
+    ir.declaration.stack_params = stack_params;
+    ir.declaration.ret_type = returned
+        .ty
+        .unwrap_or_else(|| inferred.map_or(signature.ret, |(_, ret)| ret));
+    ir.declaration.signature = declared_signature;
+    ir.declaration.shown_places = shown_places;
+    ir.declaration.open_vector =
+        super::wide_values::of(program, function.addr).and_then(|values| values.open.clone());
+    ir.declaration.second_word = second_word;
+    ir.declaration.stack_removed = lift::callee_cleanup(program, function.addr);
+    ir.types.accesses = signature.accesses;
+    ir.types.structures = structures;
+    ir.types.signed_params = signature.signed.into_iter().collect();
+    ir.frame.stack_spills = vlk_loader::loader::go::stack_spills(image, function.addr);
+    ir.frame.entry_alignment = entry_alignment(program, function.addr);
+    if let Some(declaration) = &declaration {
+        ir.types.debug_globals = declaration.unit.globals.clone();
+    }
     if let Some(types) = types {
+        ir.code.debug_registers = types.registers.clone();
+        ir.frame.debug_locals = types.locals.clone();
         place_locals(&mut ir, &types.locals_from_body);
     }
     clear_direction(&mut ir);
@@ -988,6 +1002,7 @@ fn place_locals(ir: &mut FunctionIr, locals: &[(u64, DebugLocal)]) {
     let displacements = vlk_ir::ir::frame::displacements(ir);
     let moved = |address: u64| {
         let (index, block) = ir
+            .code
             .blocks
             .iter()
             .enumerate()
@@ -1008,14 +1023,20 @@ fn place_locals(ir: &mut FunctionIr, locals: &[(u64, DebugLocal)]) {
             })
         })
         .collect();
-    ir.debug_locals.extend(placed);
+    ir.frame.debug_locals.extend(placed);
 }
 
 /// Enters a function that sets the x86 direction flag with it clear.
 fn clear_direction(ir: &mut FunctionIr) {
     let direction = vlk_ir::ir::temporaries::DIRECTION;
     let written = |stmt: &Stmt| matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == direction);
-    if ir.blocks.iter().flat_map(|block| &block.stmts).any(written) {
+    if ir
+        .code
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .any(written)
+    {
         let flag = vlk_ir::ir::RegRef {
             index: direction,
             width: 64,

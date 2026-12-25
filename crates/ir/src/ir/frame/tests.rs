@@ -45,7 +45,7 @@ fn branch(target: u64) -> Stmt {
 
 fn function(blocks: Vec<Vec<Stmt>>) -> FunctionIr {
     let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
-    ir.blocks = blocks
+    ir.code.blocks = blocks
         .into_iter()
         .enumerate()
         .map(|(index, stmts)| Block {
@@ -58,10 +58,10 @@ fn function(blocks: Vec<Vec<Stmt>>) -> FunctionIr {
 
 /// What is known where the last block ends, of registers that no statement reads too.
 fn end(ir: &FunctionIr) -> State {
-    let block = ir.blocks.len() - 1;
-    let frame = Frame::following(&ir.blocks, &Cfg::of(ir), Rules::of(ir), 0..16);
+    let block = ir.code.blocks.len() - 1;
+    let frame = Frame::following(&ir.code.blocks, &Cfg::of(ir), Rules::of(ir), 0..16);
     let mut state = frame.entry(block).expect("reached").clone();
-    for (position, stmt) in ir.blocks[block].stmts.iter().enumerate() {
+    for (position, stmt) in ir.code.blocks[block].stmts.iter().enumerate() {
         state.step(Place { block, position }, stmt);
     }
     state
@@ -117,7 +117,7 @@ fn the_stack_pointer_is_followed_through_what_sets_it() {
     ];
     for (name, stmts, expected) in rows {
         let mut ir = function(vec![stmts]);
-        ir.entry_alignment = Some(EntryAlignment {
+        ir.frame.entry_alignment = Some(EntryAlignment {
             residue: 8,
             modulus: 16,
         });
@@ -329,7 +329,7 @@ fn a_hidden_case_does_not_enter_between_a_push_and_its_pop() {
         vec![down(-8), jump(0x40)],
         vec![],
     ]);
-    let frame = Frame::following(&ir.blocks, &Cfg::of(&ir), Rules::of(&ir), [3]);
+    let frame = Frame::following(&ir.code.blocks, &Cfg::of(&ir), Rules::of(&ir), [3]);
     let height = |block| frame.entry(block).expect("reached").displacement();
     assert_eq!(height(3), Some(-0x28));
     assert_eq!(height(4), Some(-0x20));
@@ -369,7 +369,7 @@ fn a_cursor_knows_the_frame_wherever_it_is_asked_first() {
     ]);
     let frame = Frame::of(&ir);
     let mut cursor = frame.cursor();
-    frame.visit(&ir.blocks, |state, place, stmt| {
+    frame.visit(&ir.code.blocks, |state, place, stmt| {
         if place.position > 0 {
             assert_eq!(cursor.before(place), state);
         }

@@ -22,12 +22,16 @@ impl Locals {
         meant: &FxHashMap<Key, i64>,
         names: &mut super::super::names::Names<'_>,
     ) {
-        for param in &ir.stack_params {
+        for param in &ir.declaration.stack_params {
             let slot = slot(ir, param);
             let Some(width @ (2 | 4 | 8)) = u8::try_from(slot.end - slot.start).ok() else {
                 continue;
             };
-            let Some(extension) = ir.convention.slot_extension(&param.ty, width * 8) else {
+            let Some(extension) = ir
+                .declaration
+                .convention
+                .slot_extension(&param.ty, width * 8)
+            else {
                 continue;
             };
             let bytes = i64::from(extension.bits / 8);
@@ -56,7 +60,8 @@ impl Locals {
                 continue;
             }
             let known = i64::from(
-                ir.convention
+                ir.declaration
+                    .convention
                     .argument_extension(&param.ty)
                     .map_or(extension.bits, |extension| extension.width)
                     / 8,
@@ -129,7 +134,7 @@ fn reads_at_entry(ir: &FunctionIr, meant: &FxHashMap<Key, i64>, bytes: &Range<i6
             for next in &cfg.successors[block] {
                 live.extend(&known[*next]);
             }
-            for stmt in ir.blocks[block].stmts.iter().rev() {
+            for stmt in ir.code.blocks[block].stmts.iter().rev() {
                 if let StmtKind::Store { addr, width, .. } = &stmt.kind
                     && let Some(written) = reached(addr, *width)
                 {
@@ -150,7 +155,7 @@ fn reads_at_entry(ir: &FunctionIr, meant: &FxHashMap<Key, i64>, bytes: &Range<i6
 /// first, the parameter is the end of its slot.
 fn slot(ir: &FunctionIr, param: &StackParam) -> Range<i64> {
     let end = param.offset + param.size as i64;
-    let word = ir.convention.stack_slot_bytes();
+    let word = ir.declaration.convention.stack_slot_bytes();
     let start = if ir.big_endian {
         param.offset - param.offset.rem_euclid(word)
     } else {

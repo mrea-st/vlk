@@ -25,10 +25,15 @@ pub(crate) fn keep(ir: &mut FunctionIr) {
 
 /// Takes out what [`keep`] put in, and says whether there was any.
 pub(crate) fn release(ir: &mut FunctionIr) -> bool {
-    let kept = ir.blocks.iter().flat_map(|block| &block.stmts).any(is_kept);
+    let kept = ir
+        .code
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .any(is_kept);
     if kept {
         crate::observer::checked("passes::va_list::release", ir, |ir| {
-            for block in &mut ir.blocks {
+            for block in &mut ir.code.blocks {
                 block.stmts.retain(|stmt| !is_kept(stmt));
             }
         });
@@ -57,11 +62,11 @@ struct Stored {
 
 /// The ranges to keep, by the statement each goes before.
 fn places(ir: &FunctionIr) -> Option<BTreeMap<(usize, usize), BTreeSet<Range>>> {
-    let layout = ir.convention.variadic()?;
+    let layout = ir.declaration.convention.variadic()?;
     let descriptor = layout.list.descriptor();
     let first = layout.incoming(0);
-    let general = ir.convention.arguments();
-    let floats = ir.convention.float_arguments();
+    let general = ir.declaration.convention.arguments();
+    let floats = ir.declaration.convention.float_arguments();
     let takes_float = |register: u16| {
         let high = vector_half(ir.isa, register) == Some(true);
         floats.contains(&(register - u16::from(high)))
@@ -70,34 +75,37 @@ fn places(ir: &FunctionIr) -> Option<BTreeMap<(usize, usize), BTreeSet<Range>>> 
     let mut stores = Vec::new();
     // What reads a list ends its setup.
     let mut reads: Vec<(Place, Option<Range>)> = Vec::new();
-    Frame::new(&ir.blocks, &cfg, Rules::of(ir)).visit(&ir.blocks, |state, place, stmt| {
-        for (addr, bytes) in statement_loads(stmt) {
-            match state.value(addr) {
-                Value::At(Address {
-                    base: Base::Stack,
-                    offset,
-                }) => reads.push((place, Some((offset, bytes)))),
-                at if at.may_point() => reads.push((place, None)),
+    Frame::new(&ir.code.blocks, &cfg, Rules::of(ir)).visit(
+        &ir.code.blocks,
+        |state, place, stmt| {
+            for (addr, bytes) in statement_loads(stmt) {
+                match state.value(addr) {
+                    Value::At(Address {
+                        base: Base::Stack,
+                        offset,
+                    }) => reads.push((place, Some((offset, bytes)))),
+                    at if at.may_point() => reads.push((place, None)),
+                    _ => {}
+                }
+            }
+            match &stmt.kind {
+                StmtKind::Store {
+                    addr, value, width, ..
+                } if let Some(at) = state.stack(addr) => stores.push(Stored {
+                    place,
+                    range: (at, *width),
+                    saved: entered(state, value)
+                        .filter(|register| general.contains(register) || takes_float(*register)),
+                    starts: *width == descriptor.pointer
+                        && state
+                            .stack(value)
+                            .is_some_and(|value| value >= first && end((at, *width)) <= value),
+                }),
+                StmtKind::Call(_) => reads.push((place, None)),
                 _ => {}
             }
-        }
-        match &stmt.kind {
-            StmtKind::Store {
-                addr, value, width, ..
-            } if let Some(at) = state.stack(addr) => stores.push(Stored {
-                place,
-                range: (at, *width),
-                saved: entered(state, value)
-                    .filter(|register| general.contains(register) || takes_float(*register)),
-                starts: *width == descriptor.pointer
-                    && state
-                        .stack(value)
-                        .is_some_and(|value| value >= first && end((at, *width)) <= value),
-            }),
-            StmtKind::Call(_) => reads.push((place, None)),
-            _ => {}
-        }
-    });
+        },
+    );
     let mut found: BTreeMap<(usize, usize), BTreeSet<Range>> = BTreeMap::new();
     let mut put = |block: usize, position: usize, range: Range| {
         found.entry((block, position)).or_default().insert(range);
@@ -147,7 +155,7 @@ fn places(ir: &FunctionIr) -> Option<BTreeMap<(usize, usize), BTreeSet<Range>>> 
         put(start.place.block, set + 1, list);
         let mut reached = cfg.after([start.place.block]);
         reached[start.place.block] = true;
-        for (block, body) in ir.blocks.iter().enumerate() {
+        for (block, body) in ir.code.blocks.iter().enumerate() {
             if reached[block] && cfg.successors[block].is_empty() {
                 let last = body.stmts.len().saturating_sub(1);
                 let goes_on = matches!(
@@ -208,7 +216,7 @@ fn insert(ir: &mut FunctionIr, places: BTreeMap<(usize, usize), BTreeSet<Range>>
         let Some(mut state) = frame.entry(block).cloned() else {
             continue;
         };
-        for (position, stmt) in ir.blocks[block].stmts[..position].iter().enumerate() {
+        for (position, stmt) in ir.code.blocks[block].stmts[..position].iter().enumerate() {
             state.step(Place { block, position }, stmt);
         }
         let Some(moved) = state.displacement() else {
@@ -227,7 +235,7 @@ fn insert(ir: &mut FunctionIr, places: BTreeMap<(usize, usize), BTreeSet<Range>>
         found.push(((block, position), kept));
     }
     for ((block, position), kept) in found.into_iter().rev() {
-        ir.blocks[block].stmts.splice(position..position, kept);
+        ir.code.blocks[block].stmts.splice(position..position, kept);
     }
 }
 

@@ -118,7 +118,7 @@ fn saved_casts(ir: &FunctionIr, held: &FxHashMap<u16, u32>) -> FxHashMap<(u16, u
         }
     }
     let mut counts = FxHashMap::default();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         if let StmtKind::Assign { dest, value, .. } = &stmt.kind {
             let bits = match value {
                 Expr::Bin {
@@ -167,23 +167,25 @@ pub(crate) fn read_bits(
         pointers,
         held,
         narrow_params: ir
+            .declaration
             .params
             .iter()
             .filter(|param| param.ty.integer().is_some_and(|(bits, _)| bits <= 32))
             .map(|param| param.index)
             .collect(),
     };
-    let returned = match ir.ret_type {
+    let returned = match ir.declaration.ret_type {
         vlk_types::types::CType::Void => 0,
         ref ty => ty.integer().map_or(64, |(bits, _)| bits),
     };
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         match &stmt.kind {
             StmtKind::Assign { dest, value, .. } => {
                 let bits = if let Some(narrow) = narrow.get(&dest.index) {
                     narrow.bits()
                 } else {
-                    ir.params
+                    ir.declaration
+                        .params
                         .iter()
                         .find(|param| param.index == dest.index)
                         .and_then(|param| param.ty.integer())
@@ -428,7 +430,7 @@ impl Reads<'_> {
 pub fn registers_read_narrow(ir: &FunctionIr) -> rustc_hash::FxHashSet<u16> {
     let mut wide: rustc_hash::FxHashSet<u16> = rustc_hash::FxHashSet::default();
     let mut seen: rustc_hash::FxHashSet<u16> = rustc_hash::FxHashSet::default();
-    for block in &ir.blocks {
+    for block in &ir.code.blocks {
         for stmt in &block.stmts {
             for operand in stmt.operands() {
                 collect_register_read_widths(operand, &mut seen, &mut wide);

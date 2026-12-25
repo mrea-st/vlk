@@ -127,7 +127,7 @@ fn printed_stack_address_with_low_bits_set_reaches_the_local() {
         ],
     );
     ir.isa = Isa::AArch64;
-    ir.convention = Convention::Aapcs64;
+    ir.declaration.convention = Convention::Aapcs64;
     let candidate = optimized_candidate(
         ir,
         vec![
@@ -165,7 +165,7 @@ fn printed_tail_call_reads_only_the_callees_parameters() {
     let callee = binary.find(&format!("{prefix}next")).unwrap().addr;
     let mut ir = binary.analysis(address, None).unwrap().ir.clone();
     ir.name = Some("forward".into());
-    assert_eq!(ir.params.len(), 1, "{ir:?}");
+    assert_eq!(ir.declaration.params.len(), 1, "{ir:?}");
     let symbols = vlk::render::Symbols {
         functions: [(callee, "next".into())].into_iter().collect(),
         function_returns: [(callee, CType::U32)].into_iter().collect(),

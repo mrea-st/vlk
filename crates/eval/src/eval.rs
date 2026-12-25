@@ -50,7 +50,7 @@ pub fn entry_stack(isa: vlk_base::target::Isa) -> u64 {
 /// leaves.
 fn start_stack(ir: &FunctionIr) -> u64 {
     let called = entry_stack(ir.isa);
-    ir.entry_alignment.map_or(called, |alignment| {
+    ir.frame.entry_alignment.map_or(called, |alignment| {
         called - called.wrapping_sub(alignment.residue) % alignment.modulus
     })
 }
@@ -331,16 +331,16 @@ impl<'a> Interpreter<'a> {
         let mut machine = Machine::new(Seeded::new(setup.seed, ir.isa), ir.isa, ir.big_endian);
         machine.registers = setup.registers.iter().copied().collect();
         // The caller extended the narrow integers the declaration takes.
-        for (&register, extension) in &ir.entry_extensions {
+        for (&register, extension) in &ir.declaration.entry_extensions {
             let value = extension.apply(machine.register(register));
             machine.registers.insert(register, value);
         }
-        for param in &ir.params {
+        for param in &ir.declaration.params {
             if let Some(register) = crate::eval::trials::register_pair(ir, param)
                 && !machine.registers.contains_key(&param.index)
             {
                 let value = crate::eval::trials::pair_input(
-                    ir.convention,
+                    ir.declaration.convention,
                     register,
                     setup.registers,
                     setup.seed,
@@ -366,9 +366,9 @@ impl<'a> Interpreter<'a> {
             source,
             convention: &setup.convention,
             calls: Vec::new(),
-            blocks: &ir.blocks,
-            block_indices_by_address: vlk_ir::ir::cfg::index(&ir.blocks),
-            result_extensions: &ir.result_extensions,
+            blocks: &ir.code.blocks,
+            block_indices_by_address: vlk_ir::ir::cfg::index(&ir.code.blocks),
+            result_extensions: &ir.calls.result_extensions,
         }
     }
 }
@@ -795,7 +795,7 @@ mod tests {
         let sp = vlk_arch::arch::stack_pointer(isa);
         for residue in [0, 8] {
             let mut ir = FunctionIr::single_block(isa, vec![Stmt::ret(Expr::reg(sp, 64))]);
-            ir.entry_alignment = Some(vlk_types::types::EntryAlignment {
+            ir.frame.entry_alignment = Some(vlk_types::types::EntryAlignment {
                 residue,
                 modulus: 16,
             });
@@ -975,7 +975,7 @@ mod tests {
         );
         let raw = 0x1234_5678_8000_0000;
         assert_eq!(returned(&ir, &[(1, raw)]), raw);
-        ir.entry_extensions = [(1, WORD)].into();
+        ir.declaration.entry_extensions = [(1, WORD)].into();
         assert_eq!(returned(&ir, &[(1, raw)]), 0xffff_ffff_8000_0000);
     }
 
@@ -1004,9 +1004,9 @@ mod tests {
             vlk_base::target::Isa::RiscV64,
             vec![call(0x2000), ret.clone()],
         );
-        ir.result_extensions.callees = [(0x2000, WORD)].into();
+        ir.calls.result_extensions.callees = [(0x2000, WORD)].into();
         assert!(extended(returned(&ir, &[])));
-        ir.blocks[0].stmts = vec![call(0x3000), ret];
+        ir.code.blocks[0].stmts = vec![call(0x3000), ret];
         assert!(!extended(returned(&ir, &[])));
     }
 

@@ -546,14 +546,15 @@ impl FunctionIr {
     /// Each pointer parameter's fields, as `a0 +0x8:uint32_t, +0x10:uint64_t`.
     #[must_use]
     pub fn access_lines(&self) -> Vec<String> {
-        self.access_lines_named(&self.params)
+        self.access_lines_named(&self.declaration.params)
     }
 
     /// The fields of each pointer parameter, which is named as in `params`
     /// or else after its register.
     #[must_use]
     pub fn access_lines_named(&self, params: &[Param]) -> Vec<String> {
-        self.accesses
+        self.types
+            .accesses
             .iter()
             .map(|access| {
                 let name = params
@@ -583,7 +584,7 @@ impl FunctionIr {
             "fn {name} @ 0x{:x} (size {})\n",
             self.addr, self.size
         ));
-        for (index, block) in self.blocks.iter().enumerate() {
+        for (index, block) in self.code.blocks.iter().enumerate() {
             out.push_str(&format!("  blk{index} @ 0x{:x}:\n", block.start));
             for stmt in &block.stmts {
                 out.push_str("    ");

@@ -6,11 +6,11 @@ use vlk_types::types::CType;
 
 pub fn apply_pointer_return(ir: &mut FunctionIr) {
     let bits = 8 * vlk_arch::arch::pointer_bytes(ir.isa);
-    if ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
+    if ir.code.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
         matches!(&stmt.kind, vlk_ir::ir::StmtKind::Ret { value, .. } if !matches!(value,
             vlk_ir::ir::Expr::Reg { index, width }
             if *width == bits
-                && ir.params.iter().any(|param| param.index == *index && param.ty.is_pointer())))
+                && ir.declaration.params.iter().any(|param| param.index == *index && param.ty.is_pointer())))
     }) {
         return;
     }
@@ -44,20 +44,20 @@ pub(crate) fn apply_pointer_return_with(ir: &mut FunctionIr, callees: CalleeProt
 
     let bytes = vlk_arch::arch::pointer_bytes(ir.isa);
     let bits = 8 * bytes;
-    if ir.declared_signature.is_some()
-        || !matches!(ir.ret_type, CType::Int { bytes: size, .. } if size == bytes)
-        || ir.blocks.is_empty()
+    if ir.declaration.signature.is_some()
+        || !matches!(ir.declaration.ret_type, CType::Int { bytes: size, .. } if size == bytes)
+        || ir.code.blocks.is_empty()
     {
         return;
     }
     if !vlk_ir::ir::cfg::closed(
-        &ir.blocks,
-        &ir.landing_pads,
+        &ir.code.blocks,
+        &ir.code.landing_pads,
         vlk_ir::ir::cfg::Closure::Function,
     ) {
         return;
     }
-    if vlk_ir::ir::cfg::Cfg::normal(&ir.blocks)
+    if vlk_ir::ir::cfg::Cfg::normal(&ir.code.blocks)
         .loops()
         .iter()
         .any(Option::is_some)
@@ -68,7 +68,7 @@ pub(crate) fn apply_pointer_return_with(ir: &mut FunctionIr, callees: CalleeProt
         return;
     };
     let mut types = FxHashMap::default();
-    for param in &ir.params {
+    for param in &ir.declaration.params {
         if param.ty.is_pointer()
             && let Some(value) = ssa.entry.get(&param.index)
         {
@@ -79,7 +79,7 @@ pub(crate) fn apply_pointer_return_with(ir: &mut FunctionIr, callees: CalleeProt
             types.insert(*value, ty);
         }
     }
-    for (original, renamed) in ir.blocks.iter().zip(&ssa.ir.blocks) {
+    for (original, renamed) in ir.code.blocks.iter().zip(&ssa.ir.code.blocks) {
         for (stmt, renamed) in original.stmts.iter().zip(&renamed.stmts) {
             let Some(prototype) = callees(stmt) else {
                 continue;
@@ -95,7 +95,7 @@ pub(crate) fn apply_pointer_return_with(ir: &mut FunctionIr, callees: CalleeProt
     }
     loop {
         let before = types.len();
-        for stmt in ssa.ir.blocks.iter().flat_map(|block| &block.stmts) {
+        for stmt in ssa.ir.code.blocks.iter().flat_map(|block| &block.stmts) {
             if let StmtKind::Assign {
                 dest: vlk_ir::ir::RegRef { index, width },
                 value,
@@ -121,7 +121,7 @@ pub(crate) fn apply_pointer_return_with(ir: &mut FunctionIr, callees: CalleeProt
         }
     }
     let mut returned: Pointer = None;
-    for stmt in ssa.ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ssa.ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         let StmtKind::Ret { value, .. } = &stmt.kind else {
             continue;
         };
@@ -131,7 +131,7 @@ pub(crate) fn apply_pointer_return_with(ir: &mut FunctionIr, callees: CalleeProt
         returned = ty;
     }
     if let Some(ty) = returned {
-        ir.ret_type = ty;
+        ir.declaration.ret_type = ty;
     }
 }
 

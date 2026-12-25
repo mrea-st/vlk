@@ -29,8 +29,8 @@ fn placed(isa: Isa, convention: Convention, function: CType, code: Vec<u8>) -> V
     let size = code.len() as u64;
     let program = Program::new(Image::from_code(isa, 0x1000, code));
     let mut ir = FunctionIr::single_block(isa, Vec::new());
-    ir.convention = convention;
-    ir.blocks =
+    ir.declaration.convention = convention;
+    ir.code.blocks =
         crate::analysis::lifts::lift(&program, 0x1000, size, &Default::default()).expect("code");
     let CType::Function { params, ret, .. } = &function else {
         panic!("a function type");
@@ -64,7 +64,8 @@ fn placed(isa: Isa, convention: Convention, function: CType, code: Vec<u8>) -> V
         unit: Arc::default(),
     };
     super::place_arguments(&mut ir, program.image(), Some(&declared));
-    ir.blocks
+    ir.code
+        .blocks
         .into_iter()
         .flat_map(|block| block.stmts)
         .collect()
@@ -216,8 +217,8 @@ fn a_method_of_a_library_interface_takes_what_its_header_declares() {
         .unwrap();
     let types = vlk_loader::loader::dwarf::function_types(program.image(), function.addr).unwrap();
     let mut lifted = FunctionIr::single_block(program.image().isa, Vec::new());
-    lifted.convention = crate::lift::convention_of(&program, function.addr);
-    lifted.blocks = crate::analysis::lifts::lift(
+    lifted.declaration.convention = crate::lift::convention_of(&program, function.addr);
+    lifted.code.blocks = crate::analysis::lifts::lift(
         &program,
         function.addr,
         function.size.unwrap(),
@@ -231,7 +232,7 @@ fn a_method_of_a_library_interface_takes_what_its_header_declares() {
             unit: vlk_loader::loader::dwarf::unit_types(program.image(), types),
         };
         super::place_arguments(&mut ir, program.image(), Some(&declared));
-        ir.blocks
+        ir.code.blocks
             .iter()
             .flat_map(|block| &block.stmts)
             .filter(|stmt| {
@@ -249,7 +250,7 @@ fn a_method_of_a_library_interface_takes_what_its_header_declares() {
         Expr::number(0),
         function.addr,
     );
-    branching.blocks.insert(
+    branching.code.blocks.insert(
         0,
         vlk_ir::ir::Block {
             start: 0,

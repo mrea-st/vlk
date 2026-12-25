@@ -168,7 +168,7 @@ fn a_list_open_at_only_one_return_is_not_open_at_all() {
         ];
         let blocks = [first, second, vec![ret()]].into_iter().enumerate();
         let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
-        ir.blocks = blocks
+        ir.code.blocks = blocks
             .map(|(start, stmts)| Block {
                 start: start as u64,
                 stmts,

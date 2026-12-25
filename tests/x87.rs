@@ -71,8 +71,8 @@ fn printed(op: Operation, name: &str, ret: &str) -> String {
     let value = Expr::apply(op, args);
     let mut ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(value)]);
     ir.name = Some(name.to_owned());
-    ir.ret_type = CType::Named(ret.to_owned());
-    ir.params = registers
+    ir.declaration.ret_type = CType::Named(ret.to_owned());
+    ir.declaration.params = registers
         .iter()
         .enumerate()
         .map(|(position, index)| Param::new(*index, format!("a{position}"), CType::U64))

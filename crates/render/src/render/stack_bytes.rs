@@ -68,10 +68,16 @@ impl Plan {
 
 pub(super) fn protect_parameter_names(ir: &mut FunctionIr, names: &mut Names<'_>) {
     for name in ir
+        .declaration
         .params
         .iter_mut()
         .map(|param| &mut param.name)
-        .chain(ir.stack_params.iter_mut().map(|param| &mut param.name))
+        .chain(
+            ir.declaration
+                .stack_params
+                .iter_mut()
+                .map(|param| &mut param.name),
+        )
     {
         if vlk_types::types::reserved_identifier(name) {
             *name = super::vacant_name(name, names);

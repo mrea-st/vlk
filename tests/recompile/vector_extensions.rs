@@ -37,7 +37,12 @@ fn printed_packed_extensions_keep_every_lane_and_read_only_the_source_width() {
                     suffix
                 );
                 let address = binary.find(&name).unwrap().addr;
-                let input_type = binary.analysis(address, None).unwrap().ir.params[0]
+                let input_type = binary
+                    .analysis(address, None)
+                    .unwrap()
+                    .ir
+                    .declaration
+                    .params[0]
                     .ty
                     .to_string();
                 let code = checked

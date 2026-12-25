@@ -43,7 +43,7 @@ fn an_update_read_again_after_its_store_is_not_fused() {
 
     fuse_load_op_store(&mut ir);
 
-    assert_eq!(ir.blocks[0].stmts.len(), 5, "{}", ir.render());
+    assert_eq!(ir.code.blocks[0].stmts.len(), 5, "{}", ir.render());
 }
 
 #[test]
@@ -58,7 +58,7 @@ fn a_value_that_loads_its_own_slot_is_not_forwarded() {
     forward_stored_values(&mut ir);
 
     assert!(
-        matches!(&ir.blocks[0].stmts[1].kind, StmtKind::Ret { value, .. } if *value == load(-8, 8)),
+        matches!(&ir.code.blocks[0].stmts[1].kind, StmtKind::Ret { value, .. } if *value == load(-8, 8)),
         "{}",
         ir.render()
     );
@@ -88,7 +88,7 @@ fn a_store_through_a_pointer_that_may_overwrite_the_pointer_is_not_forwarded() {
     forward_stored_values(&mut ir);
 
     assert!(
-        matches!(&ir.blocks[0].stmts[2].kind, StmtKind::Ret { value, .. } if *value == through),
+        matches!(&ir.code.blocks[0].stmts[2].kind, StmtKind::Ret { value, .. } if *value == through),
         "{}",
         ir.render()
     );
@@ -119,7 +119,7 @@ fn a_store_through_an_address_outside_the_frame_leaves_the_frame_slots() {
         ]);
         let mut ir = FunctionIr::single_block(Isa::Mips32, stmts);
         forward_stored_values(&mut ir);
-        match ir.blocks[0].stmts.last().map(|stmt| &stmt.kind) {
+        match ir.code.blocks[0].stmts.last().map(|stmt| &stmt.kind) {
             Some(StmtKind::Ret {
                 value: Expr::Load { addr, .. },
                 ..
@@ -164,7 +164,7 @@ fn a_store_through_an_address_outside_the_frame_leaves_the_frame_slots() {
             ],
         );
         forward_stored_values(&mut ir);
-        ir.blocks[0].stmts.pop()
+        ir.code.blocks[0].stmts.pop()
     };
     let held = |index| Some(Stmt::ret(Expr::reg(index, 32)));
     assert_eq!(past(4, reg(4)), held(7));
@@ -179,7 +179,7 @@ fn a_value_read_from_memory_moves_only_into_its_slot_s_one_reader() {
         let mut ir =
             FunctionIr::single_block(Isa::AArch64, vec![store(-8, stored, 8), Stmt::ret(value)]);
         forward_stored_values(&mut ir);
-        match &ir.blocks[0].stmts[1] {
+        match &ir.code.blocks[0].stmts[1] {
             Stmt {
                 kind: StmtKind::Ret { value, .. },
                 ..
@@ -232,7 +232,7 @@ fn a_forwarded_byte_is_extended_like_the_load() {
         Expr::reg(0, 8),
     );
     assert!(
-        matches!(&ir.blocks[0].stmts[1].kind, StmtKind::Ret { value, .. } if *value == expected),
+        matches!(&ir.code.blocks[0].stmts[1].kind, StmtKind::Ret { value, .. } if *value == expected),
         "{}",
         ir.render()
     );
@@ -258,7 +258,7 @@ fn a_value_whose_register_changes_is_not_forwarded() {
     forward_stored_values(&mut ir);
 
     assert!(
-        matches!(&ir.blocks[0].stmts[2].kind, StmtKind::Ret { value, .. } if *value == load(-8, 8)),
+        matches!(&ir.code.blocks[0].stmts[2].kind, StmtKind::Ret { value, .. } if *value == load(-8, 8)),
         "{}",
         ir.render()
     );
@@ -278,7 +278,7 @@ fn a_store_over_part_of_a_slot_stops_forwarding_it() {
     forward_stored_values(&mut ir);
 
     assert!(
-        matches!(&ir.blocks[0].stmts[2].kind, StmtKind::Ret { value, .. } if *value == load(-8, 8)),
+        matches!(&ir.code.blocks[0].stmts[2].kind, StmtKind::Ret { value, .. } if *value == load(-8, 8)),
         "{}",
         ir.render()
     );
@@ -332,7 +332,7 @@ fn a_variable_kept_in_a_slot_across_blocks_reads_as_itself() {
             0x20,
         ));
         let mut ir = FunctionIr::single_block(Isa::AArch64, first);
-        ir.blocks.push(vlk_ir::ir::Block {
+        ir.code.blocks.push(vlk_ir::ir::Block {
             start: 0x10,
             stmts: vec![Stmt::ret(Expr::Load {
                 addr: Box::new(slot(-8)),
@@ -340,7 +340,7 @@ fn a_variable_kept_in_a_slot_across_blocks_reads_as_itself() {
                 signed: false,
             })],
         });
-        ir.blocks.push(vlk_ir::ir::Block {
+        ir.code.blocks.push(vlk_ir::ir::Block {
             start: 0x20,
             stmts: vec![Stmt::ret(Expr::number(0))],
         });
@@ -350,12 +350,12 @@ fn a_variable_kept_in_a_slot_across_blocks_reads_as_itself() {
     super::forward_stored_values(&mut ir);
     crate::passes::frame::drop_dead_frame_stores(&mut ir);
     assert!(
-        matches!(&ir.blocks[1].stmts[0].kind, StmtKind::Ret { value: Expr::Reg { index, .. }, .. } if *index == v1),
+        matches!(&ir.code.blocks[1].stmts[0].kind, StmtKind::Ret { value: Expr::Reg { index, .. }, .. } if *index == v1),
         "{}",
         ir.render()
     );
     assert!(
-        !ir.blocks[0]
+        !ir.code.blocks[0]
             .stmts
             .iter()
             .any(|stmt| matches!(&stmt.kind, StmtKind::Store { .. })),
@@ -372,7 +372,12 @@ fn a_variable_kept_in_a_slot_across_blocks_reads_as_itself() {
     for (second_store, stack_depth, expected) in [(true, 16, Expr::number(0)), (false, 0, left)] {
         let mut ir = build(second_store, stack_depth);
         super::forward_stored_values(&mut ir);
-        assert_eq!(ir.blocks[1].stmts, [Stmt::ret(expected)], "{}", ir.render());
+        assert_eq!(
+            ir.code.blocks[1].stmts,
+            [Stmt::ret(expected)],
+            "{}",
+            ir.render()
+        );
     }
 }
 #[test]
@@ -408,7 +413,7 @@ fn call_forwarding_uses_all_semantic_outputs_not_renamed_physical_output_registe
     );
     forward_stored_values(&mut ir);
     assert!(
-        matches!(ir.blocks[0].stmts.last(), Some(Stmt { kind: StmtKind::Ret { value, .. }, .. }) if *value == Expr::bin(vlk_ir::ir::BinOp::Xor, load(16, 8), Expr::reg(1, 64))),
+        matches!(ir.code.blocks[0].stmts.last(), Some(Stmt { kind: StmtKind::Ret { value, .. }, .. }) if *value == Expr::bin(vlk_ir::ir::BinOp::Xor, load(16, 8), Expr::reg(1, 64))),
         "{}",
         ir.render()
     );
@@ -446,7 +451,7 @@ fn a_stored_load_is_not_forwarded_past_a_call_that_may_change_what_it_loads() {
     );
     forward_stored_values(&mut ir);
     assert!(
-        matches!(ir.blocks[0].stmts.last(), Some(Stmt { kind: StmtKind::Ret { value, .. }, .. }) if *value == load(32, 8)),
+        matches!(ir.code.blocks[0].stmts.last(), Some(Stmt { kind: StmtKind::Ret { value, .. }, .. }) if *value == load(32, 8)),
         "{}",
         ir.render()
     );
@@ -471,10 +476,10 @@ fn a_slot_is_not_forwarded_past_a_call_that_may_write_its_results_there() {
         Isa::AArch64,
         vec![store(32, Expr::number(13), 8), call, Stmt::ret(load(32, 8))],
     );
-    ir.convention = vlk_types::types::Convention::GoAmd64;
+    ir.declaration.convention = vlk_types::types::Convention::GoAmd64;
     forward_stored_values(&mut ir);
     assert!(
-        matches!(ir.blocks[0].stmts.last(), Some(Stmt { kind: StmtKind::Ret { value, .. }, .. }) if *value == load(32, 8)),
+        matches!(ir.code.blocks[0].stmts.last(), Some(Stmt { kind: StmtKind::Ret { value, .. }, .. }) if *value == load(32, 8)),
         "{}",
         ir.render()
     );
@@ -521,7 +526,7 @@ fn a_slot_is_not_forwarded_past_a_call_that_may_write_it_as_a_stack_argument() {
             vec![stored(offset), call, Stmt::ret(word(offset))],
         );
         forward_stored_values(&mut ir);
-        !matches!(ir.blocks[0].stmts.last(), Some(Stmt { kind: StmtKind::Ret { value, .. }, .. }) if *value == word(offset))
+        !matches!(ir.code.blocks[0].stmts.last(), Some(Stmt { kind: StmtKind::Ret { value, .. }, .. }) if *value == word(offset))
     };
     // The callee owns its stack arguments and saves its return address at
     // sp+4; the caller keeps what lies past them.
@@ -563,7 +568,7 @@ fn a_slot_is_forwarded_past_a_call_beyond_its_stack_arguments() {
             ],
         );
         forward_stored_values(&mut ir);
-        !matches!(ir.blocks[0].stmts.last(), Some(Stmt { kind: StmtKind::Ret { value, .. }, .. }) if *value == slot(offset))
+        !matches!(ir.code.blocks[0].stmts.last(), Some(Stmt { kind: StmtKind::Ret { value, .. }, .. }) if *value == slot(offset))
     };
     // Arguments in registers leave the caller's frame alone; a seventh
     // travels at sp, which the callee owns.
@@ -620,7 +625,7 @@ fn a_big_endian_load_inside_a_wider_store_reads_those_bytes_of_its_value() {
         let Some(Stmt {
             kind: StmtKind::Ret { value, .. },
             ..
-        }) = ir.blocks[0].stmts.last()
+        }) = ir.code.blocks[0].stmts.last()
         else {
             panic!("return");
         };
@@ -689,7 +694,7 @@ fn a_big_endian_load_over_narrower_stores_joins_their_values() {
         let Some(Stmt {
             kind: StmtKind::Ret { value, .. },
             ..
-        }) = ir.blocks[0].stmts.last()
+        }) = ir.code.blocks[0].stmts.last()
         else {
             panic!("return");
         };
@@ -759,7 +764,7 @@ fn a_stored_value_is_forwarded_only_in_the_frame_and_past_an_atomic_only_in_the_
     ] {
         let mut ir = FunctionIr::single_block(Isa::AArch64, stmts);
         forward_stored_values(&mut ir);
-        let returned = match ir.blocks[0].stmts.last() {
+        let returned = match ir.code.blocks[0].stmts.last() {
             Some(Stmt {
                 kind: StmtKind::Ret { value, .. },
                 ..
@@ -835,7 +840,7 @@ fn a_load_update_store_fuses_across_an_atomic_only_in_the_private_frame() {
     ] {
         let mut ir = FunctionIr::single_block(Isa::AArch64, stmts);
         fuse_load_op_store(&mut ir);
-        let left = ir.blocks[0]
+        let left = ir.code.blocks[0]
             .stmts
             .iter()
             .any(|stmt| matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == 0));
@@ -864,7 +869,7 @@ fn a_load_outside_the_frame_reads_memory_again_after_a_store() {
 
     let expected = Expr::bin(BinOp::Add, global(), Expr::reg(1, 64));
     assert!(
-        matches!(&ir.blocks[0].stmts[2].kind, StmtKind::Ret { value, .. } if *value == expected),
+        matches!(&ir.code.blocks[0].stmts[2].kind, StmtKind::Ret { value, .. } if *value == expected),
         "{}",
         ir.render()
     );
@@ -896,7 +901,7 @@ fn a_store_through_a_register_holding_a_stack_address_is_forwarded() {
     forward_stored_values(&mut ir);
 
     assert!(
-        matches!(&ir.blocks[0].stmts[2].kind, StmtKind::Ret { value, .. } if *value == Expr::reg(0, 64)),
+        matches!(&ir.code.blocks[0].stmts[2].kind, StmtKind::Ret { value, .. } if *value == Expr::reg(0, 64)),
         "{}",
         ir.render()
     );
@@ -918,7 +923,7 @@ fn a_store_reads_a_forwarded_slot_before_it_writes() {
 
     forward_stored_values(&mut ir);
 
-    let stmts = &ir.blocks[0].stmts;
+    let stmts = &ir.code.blocks[0].stmts;
     let sum = Expr::bin(BinOp::Add, Expr::reg(0, 64), Expr::number(1));
     assert!(
         matches!(&stmts[1].kind, StmtKind::Store { value, .. } if *value == sum),
@@ -948,7 +953,7 @@ fn a_signed_shift_of_a_stored_word_keeps_its_width() {
     forward_stored_values(&mut ir);
 
     assert!(
-        matches!(&ir.blocks[0].stmts[1].kind, StmtKind::Store { value, .. }
+        matches!(&ir.code.blocks[0].stmts[1].kind, StmtKind::Store { value, .. }
             if vlk_ir::ir::semantics::evaluate(value, &|_| None) == Some(0xc000_0000)),
         "{}",
         ir.render()
@@ -970,7 +975,7 @@ fn a_load_of_copied_bytes_reads_them_where_they_came_from() {
     let mut ir = FunctionIr::single_block(Isa::AArch64, stmts);
     forward_stored_values(&mut ir);
     assert!(
-        matches!(&ir.blocks[0].stmts[2].kind, StmtKind::Ret { value, .. }
+        matches!(&ir.code.blocks[0].stmts[2].kind, StmtKind::Ret { value, .. }
             if *value == sum(load(4, 4), load(8, 8), load(16, 4))),
         "{}",
         ir.render()
@@ -983,7 +988,7 @@ fn a_load_of_copied_bytes_reads_them_where_they_came_from() {
     let mut ir = FunctionIr::single_block(Isa::AArch64, stmts);
     forward_stored_values(&mut ir);
     assert!(
-        matches!(&ir.blocks[0].stmts[3].kind, StmtKind::Ret { value, .. }
+        matches!(&ir.code.blocks[0].stmts[3].kind, StmtKind::Ret { value, .. }
             if *value == sum(load(4, 4), load(-20, 8), load(-12, 4))),
         "{}",
         ir.render()
@@ -1000,7 +1005,7 @@ fn a_load_of_copied_bytes_reads_them_where_they_came_from() {
     );
     forward_stored_values(&mut ir);
     assert!(
-        matches!(&ir.blocks[0].stmts[2].kind, StmtKind::Ret { value, .. } if *value == load(-20, 8)),
+        matches!(&ir.code.blocks[0].stmts[2].kind, StmtKind::Ret { value, .. } if *value == load(-20, 8)),
         "{}",
         ir.render()
     );
@@ -1036,7 +1041,7 @@ fn a_load_inside_a_wider_constant_store_reads_those_bytes_of_the_constant() {
         let Some(Stmt {
             kind: StmtKind::Ret { value, .. },
             ..
-        }) = ir.blocks[0].stmts.last()
+        }) = ir.code.blocks[0].stmts.last()
         else {
             panic!("return");
         };
@@ -1078,7 +1083,7 @@ fn a_fused_update_keeps_the_mask_of_the_stored_temporary() {
             let mut ir = FunctionIr::single_block(Isa::AArch64, stmts);
             fuse_load_op_store(&mut ir);
             assert!(
-                matches!(&ir.blocks[0].stmts[..], [Stmt { kind: StmtKind::Store { value, .. }, .. }, _] if *value == stored),
+                matches!(&ir.code.blocks[0].stmts[..], [Stmt { kind: StmtKind::Store { value, .. }, .. }, _] if *value == stored),
                 "{}",
                 ir.render()
             );
@@ -1112,7 +1117,7 @@ fn a_float_operation_is_not_forwarded_past_a_change_of_the_rounding_mode() {
         forward_stored_values(&mut ir);
         let expected = if forwarded { value } else { load(-8, 8) };
         assert!(
-            matches!(&ir.blocks[0].stmts[2].kind, StmtKind::Ret { value, .. } if *value == expected),
+            matches!(&ir.code.blocks[0].stmts[2].kind, StmtKind::Ret { value, .. } if *value == expected),
             "{}",
             ir.render()
         );
@@ -1138,7 +1143,7 @@ fn a_stored_value_is_not_forwarded_where_an_unknown_case_may_skip_the_store() {
             vec![store(-8, Expr::number(2), 8)],
             vec![Stmt::ret(load(-8, 8))],
         ];
-        ir.blocks = (0..)
+        ir.code.blocks = (0..)
             .zip(blocks)
             .map(|(index, stmts)| vlk_ir::ir::Block {
                 start: 0x10 * index,
@@ -1147,7 +1152,12 @@ fn a_stored_value_is_not_forwarded_where_an_unknown_case_may_skip_the_store() {
             .collect();
         forward_stored_values(&mut ir);
         let returned = if open { load(-8, 8) } else { Expr::number(2) };
-        assert_eq!(ir.blocks[2].stmts, [Stmt::ret(returned)], "{}", ir.render());
+        assert_eq!(
+            ir.code.blocks[2].stmts,
+            [Stmt::ret(returned)],
+            "{}",
+            ir.render()
+        );
     }
 }
 
@@ -1175,7 +1185,7 @@ fn a_slot_is_forwarded_past_a_masked_store_that_does_not_reach_it() {
         let Some(Stmt {
             kind: StmtKind::Ret { value, .. },
             ..
-        }) = ir.blocks[0].stmts.last()
+        }) = ir.code.blocks[0].stmts.last()
         else {
             panic!("return");
         };
@@ -1216,15 +1226,15 @@ fn an_update_a_landing_pad_reads_is_not_fused() {
             Stmt::ret(read()),
         ],
     );
-    ir.blocks.push(vlk_ir::ir::Block {
+    ir.code.blocks.push(vlk_ir::ir::Block {
         start: 0x40,
         stmts: vec![Stmt::ret(read())],
     });
-    ir.landing_pads = vec![(0x40, vec![(0, 0x10)])];
+    ir.code.landing_pads = vec![(0x40, vec![(0, 0x10)])];
 
     fuse_load_op_store(&mut ir);
 
-    assert_eq!(ir.blocks[0].stmts.len(), 6, "{}", ir.render());
+    assert_eq!(ir.code.blocks[0].stmts.len(), 6, "{}", ir.render());
 }
 
 #[test]
@@ -1256,13 +1266,13 @@ fn a_landing_pad_loads_what_a_register_held_that_the_unwinder_does_not_restore()
                 Stmt::ret(load(8, 8)),
             ],
         );
-        ir.blocks.push(Block {
+        ir.code.blocks.push(Block {
             start: 0x40,
             stmts: vec![Stmt::ret(load(8, 8))],
         });
-        ir.landing_pads = vec![(0x40, vec![(0, 0x10)])];
+        ir.code.landing_pads = vec![(0x40, vec![(0, 0x10)])];
         forward_stored_values(&mut ir);
-        let returned = |block: usize| ir.blocks[block].stmts.last().cloned();
+        let returned = |block: usize| ir.code.blocks[block].stmts.last().cloned();
         let held = Some(Stmt::ret(Expr::reg(register, 64)));
         [returned(0) == held, returned(1) == held]
     };
@@ -1301,15 +1311,15 @@ fn a_slot_becomes_a_variable_unless_code_after_an_exception_reads_it() {
             Stmt::ret(Expr::bin(BinOp::Add, load(24), load(16))),
         ],
     );
-    ir.blocks.push(vlk_ir::ir::Block {
+    ir.code.blocks.push(vlk_ir::ir::Block {
         start: 0x40,
         stmts: vec![Stmt::ret(load(16))],
     });
-    ir.landing_pads = vec![(0x40, vec![(0, 0x10)])];
+    ir.code.landing_pads = vec![(0x40, vec![(0, 0x10)])];
 
     super::promote_frame_slots(&mut ir);
 
-    let stored: Vec<Option<i64>> = ir.blocks[0]
+    let stored: Vec<Option<i64>> = ir.code.blocks[0]
         .stmts
         .iter()
         .filter_map(|stmt| match &stmt.kind {
@@ -1344,7 +1354,7 @@ fn a_slot_stored_whole_becomes_a_variable_where_a_part_of_it_is_read() {
                 ),
             ],
         );
-        ir.blocks.extend([
+        ir.code.blocks.extend([
             vlk_ir::ir::Block {
                 start: 0x10,
                 stmts: vec![second],
@@ -1367,7 +1377,7 @@ fn a_slot_stored_whole_becomes_a_variable_where_a_part_of_it_is_read() {
     ] {
         for signed in [false, true] {
             let ir = built(byte(within, signed), whole(), big_endian);
-            let StmtKind::Ret { value, .. } = &ir.blocks[2].stmts[0].kind else {
+            let StmtKind::Ret { value, .. } = &ir.code.blocks[2].stmts[0].kind else {
                 panic!("{}", ir.render());
             };
             let read = vlk_ir::ir::semantics::evaluate(value, &|_| Some(0x8182_8384))
@@ -1387,14 +1397,14 @@ fn a_slot_stored_whole_becomes_a_variable_where_a_part_of_it_is_read() {
         Stmt::store(slot(-5), Expr::number(5), 1),
         true,
     );
-    assert_eq!(ir.blocks[2].stmts, [Stmt::ret(byte(3, false))]);
+    assert_eq!(ir.code.blocks[2].stmts, [Stmt::ret(byte(3, false))]);
 }
 
 #[test]
 fn a_constant_stored_from_two_places_has_no_known_origin_where_they_meet() {
     let ends_at = |start, stmts| Block { start, stmts };
     let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
-    ir.blocks = vec![
+    ir.code.blocks = vec![
         ends_at(
             0,
             vec![Stmt::brif(Cond::Eq, Expr::reg(0, 64), Expr::number(0), 8)],
@@ -1409,7 +1419,7 @@ fn a_constant_stored_from_two_places_has_no_known_origin_where_they_meet() {
 
     forward_stored_values(&mut ir);
 
-    let StmtKind::Ret { value, .. } = &ir.blocks[3].stmts[0].kind else {
+    let StmtKind::Ret { value, .. } = &ir.code.blocks[3].stmts[0].kind else {
         panic!("{}", ir.render());
     };
     assert!(
@@ -1433,7 +1443,7 @@ fn a_store_through_a_stack_pointer_taken_from_an_argument_stays() {
             ],
         );
         super::promote_frame_slots(&mut ir);
-        let left = ir.blocks[0].stmts.iter();
+        let left = ir.code.blocks[0].stmts.iter();
         let left = left.filter(|stmt| matches!(&stmt.kind, StmtKind::Store { .. }));
         assert_eq!(left.count(), stores, "{}", ir.render());
     }
@@ -1450,7 +1460,7 @@ fn every_slot_becomes_a_variable_however_many_there_are() {
     stmts.push(Stmt::ret(Expr::number(0)));
     let mut ir = FunctionIr::single_block(Isa::AArch64, stmts);
     super::promote_frame_slots(&mut ir);
-    let stores = ir.blocks[0]
+    let stores = ir.code.blocks[0]
         .stmts
         .iter()
         .filter(|stmt| matches!(&stmt.kind, StmtKind::Store { .. }))

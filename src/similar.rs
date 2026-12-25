@@ -232,7 +232,7 @@ impl Features {
         if !headers.is_empty() {
             bags[0].insert("loop".into(), headers.len() as u64);
         }
-        for (at, block) in ir.blocks.iter().enumerate() {
+        for (at, block) in ir.code.blocks.iter().enumerate() {
             increment(&mut bags[0], "block");
             increment(
                 &mut bags[0],
@@ -267,9 +267,13 @@ impl Features {
         bags[5].insert(
             format!(
                 "{}({}){}",
-                ir.ret_type,
+                ir.declaration.ret_type,
                 types.join(", "),
-                if ir.variadic { " variadic" } else { "" }
+                if ir.declaration.variadic {
+                    " variadic"
+                } else {
+                    ""
+                }
             )
             .into(),
             1,
@@ -280,7 +284,7 @@ impl Features {
 
 /// The constants of a function, each with whether it may be an address.
 pub(crate) fn constants(ir: &FunctionIr) -> BTreeSet<(u64, bool)> {
-    let statements = ir.blocks.iter().flat_map(|block| &block.stmts);
+    let statements = ir.code.blocks.iter().flat_map(|block| &block.stmts);
     let mut pending: Vec<&Expr> = statements.flat_map(Stmt::operands).collect();
     let mut constants = BTreeSet::new();
     while let Some(expression) = pending.pop() {
@@ -382,7 +386,7 @@ mod tests {
     #[test]
     fn cfg_ignores_addresses_and_counts_loop_headers() {
         let mut ir = FunctionIr::single_block(Isa::X86_64, vec![]);
-        ir.blocks = vec![
+        ir.code.blocks = vec![
             Block {
                 start: 100,
                 stmts: vec![Stmt::branch(200)],
@@ -394,7 +398,7 @@ mod tests {
         ];
         let original = Features::from_ir(&ir);
         assert_eq!(original.bags[0]["loop"], 1);
-        ir.blocks = vec![
+        ir.code.blocks = vec![
             Block {
                 start: 300,
                 stmts: vec![Stmt::branch(400)],

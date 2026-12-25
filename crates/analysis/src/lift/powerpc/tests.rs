@@ -253,6 +253,7 @@ fn the_frame_link_and_the_saved_return_address_are_not_stores() {
         RETURN,
     ]);
     let stores = ir
+        .code
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
@@ -426,7 +427,12 @@ fn code_goes_on_past_a_word_that_does_not_decode() {
     // addi 3, 3, 1; a word of no instruction; li 3, 6; blr
     let words = [0x3863_0001, 0x1400_0000, 0x3860_0006, RETURN];
     let ir = lifted(&words);
-    let stmts: Vec<&Stmt> = ir.blocks.iter().flat_map(|block| &block.stmts).collect();
+    let stmts: Vec<&Stmt> = ir
+        .code
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .collect();
     assert!(
         stmts.iter().any(
             |stmt| matches!(&stmt.kind, StmtKind::Unsupported { text, .. } if text.starts_with("undecodable"))

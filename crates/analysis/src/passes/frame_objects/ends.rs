@@ -226,9 +226,13 @@ fn written(ir: &mut FunctionIr, layout: &Layout, saves: &[(i64, i64)]) -> Vec<En
     );
     // A variable that is read only as the end of one object holds that end.
     let mut reads: FxHashMap<u16, usize> = FxHashMap::default();
-    let mut writes: FxHashMap<u16, usize> =
-        ir.params.iter().map(|param| (param.index, 1)).collect();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    let mut writes: FxHashMap<u16, usize> = ir
+        .declaration
+        .params
+        .iter()
+        .map(|param| (param.index, 1))
+        .collect();
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         visit::for_each_read(stmt, |register| *reads.entry(register).or_default() += 1);
         visit::for_each_write(stmt, |register| {
             *writes.entry(register).or_default() += 1;
@@ -246,7 +250,7 @@ fn written(ir: &mut FunctionIr, layout: &Layout, saves: &[(i64, i64)]) -> Vec<En
             continue;
         }
         for (at, _, height) in assigned {
-            let mut stmt = ir.blocks[at.block].stmts[at.position].clone();
+            let mut stmt = ir.code.blocks[at.block].stmts[at.position].clone();
             if let StmtKind::Assign { value, .. } = &mut stmt.kind
                 && write(value, held.object, *height, &mut ends)
             {
@@ -259,7 +263,7 @@ fn written(ir: &mut FunctionIr, layout: &Layout, saves: &[(i64, i64)]) -> Vec<En
             continue;
         };
         for (at, _, height) in assigned.get(&register).into_iter().flatten() {
-            let mut stmt = ir.blocks[at.block].stmts[at.position].clone();
+            let mut stmt = ir.code.blocks[at.block].stmts[at.position].clone();
             if let StmtKind::Assign { value, .. } = &mut stmt.kind
                 && write(value, *object, *height, &mut ends)
             {
@@ -268,7 +272,7 @@ fn written(ir: &mut FunctionIr, layout: &Layout, saves: &[(i64, i64)]) -> Vec<En
         }
     }
     for (at, stmt) in edits {
-        ir.blocks[at.block].stmts[at.position] = stmt;
+        ir.code.blocks[at.block].stmts[at.position] = stmt;
     }
     ends
 }

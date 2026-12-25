@@ -30,7 +30,8 @@ fn dce_unchecked(ir: &mut FunctionIr) {
 fn pops(ir: &FunctionIr) -> FxHashSet<u64> {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let is_sp = |expr: &Expr| matches!(expr, Expr::Reg { index, .. } if *index == sp);
-    ir.blocks
+    ir.code
+        .blocks
         .iter()
         .flat_map(|block| block.stmts.windows(2))
         .filter_map(|pair| {
@@ -66,17 +67,17 @@ fn pops(ir: &FunctionIr) -> FxHashSet<u64> {
 /// Drops each branch whose two ways come to the same place with nothing on them.
 pub fn drop_idle_branches(ir: &mut FunctionIr) {
     crate::observer::checked("passes::dce::drop_idle_branches", ir, |ir| {
-        for block in 0..ir.blocks.len() {
+        for block in 0..ir.code.blocks.len() {
             let Some(Stmt {
                 kind: StmtKind::Brif {
                     lhs, rhs, target, ..
                 },
                 ..
-            }) = ir.blocks[block].stmts.last()
+            }) = ir.code.blocks[block].stmts.last()
             else {
                 continue;
             };
-            let next = ir.blocks[block + 1..]
+            let next = ir.code.blocks[block + 1..]
                 .iter()
                 .find(|next| next.start == *target || !next.stmts.is_empty());
             if next.is_some_and(|next| next.start == *target)
@@ -84,7 +85,7 @@ pub fn drop_idle_branches(ir: &mut FunctionIr) {
                     .into_iter()
                     .any(|side| reads_memory(side) || faults(side))
             {
-                ir.blocks[block].stmts.pop();
+                ir.code.blocks[block].stmts.pop();
             }
         }
     });
@@ -92,7 +93,7 @@ pub fn drop_idle_branches(ir: &mut FunctionIr) {
 
 /// Drops the statements at the places `dropped` takes.
 pub fn remove(ir: &mut FunctionIr, dropped: impl Fn(Place) -> bool) {
-    for (block, body) in ir.blocks.iter_mut().enumerate() {
+    for (block, body) in ir.code.blocks.iter_mut().enumerate() {
         let mut position = 0;
         body.stmts.retain(|_| {
             position += 1;
@@ -113,7 +114,7 @@ pub fn drop_self_copies(ir: &mut FunctionIr) {
 }
 
 fn drop_self_copies_unchecked(ir: &mut FunctionIr) {
-    for block in &mut ir.blocks {
+    for block in &mut ir.code.blocks {
         block.stmts.retain(|stmt| {
             !matches!(&stmt.kind, StmtKind::Assign {
                 dest,
@@ -128,6 +129,7 @@ fn drop_self_copies_unchecked(ir: &mut FunctionIr) {
 /// before left unread.
 pub fn drop_unread_state(ir: &mut FunctionIr) {
     if ir
+        .code
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)

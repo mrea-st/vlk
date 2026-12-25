@@ -248,7 +248,7 @@ fn computed_from(expr: &Expr, register: u16) -> bool {
 pub(super) fn frame_origins(ir: &vlk_ir::ir::FunctionIr) -> FxHashMap<u16, i64> {
     use vlk_ir::ir::visit::{statement_reads_register, statement_writes_register};
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
-    let mut stmts = ir.blocks.iter().flat_map(|block| &block.stmts);
+    let mut stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
     let alone = !stmts.clone().any(|stmt| {
         statement_writes_register(stmt, sp)
             || matches!(&stmt.kind, StmtKind::Assign { value, .. } | StmtKind::Store { value, .. }
@@ -260,7 +260,7 @@ pub(super) fn frame_origins(ir: &vlk_ir::ir::FunctionIr) -> FxHashMap<u16, i64> 
         return read.then_some((sp, 0)).into_iter().collect();
     }
     let mut found = FxHashMap::<u16, Option<i64>>::default();
-    vlk_ir::ir::frame::Frame::of(ir).visit(&ir.blocks, |state, _, stmt| {
+    vlk_ir::ir::frame::Frame::of(ir).visit(&ir.code.blocks, |state, _, stmt| {
         for index in vlk_ir::ir::visit::statement_reads(stmt) {
             let offset = state.register(index).stack();
             found
@@ -320,7 +320,7 @@ pub(super) fn address_locals(
                 _ => None,
             }
         }
-        for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+        for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
             if let vlk_ir::ir::StmtKind::Store { addr, .. } = &stmt.kind {
                 addresses.extend(base(addr));
             }

@@ -21,7 +21,7 @@ fn load(offset: u64, width: u8) -> Expr {
 
 fn function(stmts: Vec<Stmt>) -> FunctionIr {
     let mut ir = FunctionIr::single_block(Isa::X86_64, stmts);
-    ir.params = vec![Param {
+    ir.declaration.params = vec![Param {
         index: 7,
         name: "p".to_owned(),
         ty: CType::pointer_to(CType::Named("struct record".to_owned())),
@@ -44,7 +44,7 @@ fn ret(value: Expr) -> Stmt {
 #[test]
 fn only_named_fields_are_spelled_as_members() {
     let mut raw = function(vec![store(0, 1, 5), ret(load(0, 1))]);
-    raw.definitions = vec![Definition {
+    raw.types.definitions = vec![Definition {
         name: "struct record".to_owned(),
         members: vec!["uint8_t gap_0x0[0x4];".to_owned()],
         fields: Vec::new(),
@@ -54,7 +54,7 @@ fn only_named_fields_are_spelled_as_members() {
         compatible_with: Vec::new(),
     }];
     let mut debug = function(vec![store(4, 1, 5), ret(load(0, 4))]);
-    debug.definitions = vec![Definition {
+    debug.types.definitions = vec![Definition {
         name: "struct record".to_owned(),
         members: vec![
             "uint32_t value;".to_owned(),
@@ -66,7 +66,7 @@ fn only_named_fields_are_spelled_as_members() {
         alignment: None,
         compatible_with: Vec::new(),
     }];
-    debug.members = vec![Member {
+    debug.types.members = vec![Member {
         structure: "record".to_owned(),
         offset: 0,
         name: "value".to_owned(),
@@ -74,7 +74,7 @@ fn only_named_fields_are_spelled_as_members() {
         width: 4,
     }];
     let mut recovered = function(vec![store(8, 8, 5), store(4, 1, 6), ret(load(0, 4))]);
-    recovered.structures = vec![Structure {
+    recovered.types.structures = vec![Structure {
         name: "record".to_owned(),
         fields: vec![(0, CType::U32), (8, CType::U64)],
         size: None,
@@ -118,14 +118,14 @@ fn only_named_fields_are_spelled_as_members() {
 
 fn declared_member(stmts: Vec<Stmt>, ty: CType, width: u64, declaration: &str) -> FunctionIr {
     let mut ir = function(stmts);
-    ir.members = vec![Member {
+    ir.types.members = vec![Member {
         structure: "record".to_owned(),
         offset: 0,
         name: "value".to_owned(),
         ty,
         width,
     }];
-    ir.definitions = vec![Definition {
+    ir.types.definitions = vec![Definition {
         name: "struct record".to_owned(),
         members: vec![declaration.to_owned()],
         fields: vec!["value".to_owned()],
@@ -150,12 +150,12 @@ fn a_structure_as_wide_as_its_one_member_is_read_by_the_member() {
     };
     for (value, expected) in [(load(0, 4), "p->value"), (element, "p[i].value")] {
         let mut ir = declared_member(vec![ret(value)], CType::U32, 4, "uint32_t value;");
-        ir.params.push(Param {
+        ir.declaration.params.push(Param {
             index: 6,
             name: "i".to_owned(),
             ty: CType::int(8, false),
         });
-        let definition = &mut ir.definitions[0];
+        let definition = &mut ir.types.definitions[0];
         definition.size = 4;
         definition.alignment = Some(4);
         definition.compatible_with = vec![Convention::SysV];
@@ -302,7 +302,7 @@ fn pointer_elements_preserve_dereference_grouping() {
         width: 4,
         signed: false,
     })]);
-    ir.params[0].ty = CType::pointer_to(CType::pointer_to(CType::U32));
+    ir.declaration.params[0].ty = CType::pointer_to(CType::pointer_to(CType::U32));
     let text = rendered(&ir);
     assert!(text.contains("return *(*p);"), "{text}");
 }
@@ -317,7 +317,7 @@ fn float_fields_are_named_only_when_read_as_their_declared_precision() {
     );
     let integer = rendered(&ir);
     assert!(integer.contains("return *(uint32_t *)p;"), "{integer}");
-    ir.ret_type = CType::Named("float".to_owned());
+    ir.declaration.ret_type = CType::Named("float".to_owned());
     let floating = rendered(&ir);
     assert!(floating.contains("return p->value;"), "{floating}");
 }
@@ -330,7 +330,7 @@ fn a_float_is_stored_as_one_where_nothing_is_declared() {
         args: vec![load(4, 4), load(8, 4)],
     };
     let mut ir = function(vec![Stmt::store(address(12), sum, 4), ret(Expr::number(0))]);
-    ir.params[0].ty = CType::pointer_to(CType::int(1, false));
+    ir.declaration.params[0].ty = CType::pointer_to(CType::int(1, false));
     let text = rendered(&ir);
     assert!(text.contains("*(float *)(p + 0xc) ="), "{text}");
     assert!(!text.contains("union"), "{text}");
@@ -373,13 +373,13 @@ fn integer_views_of_float_locals_keep_the_bits() {
                 args: vec![slot_load(), Expr::number(0)],
             }));
             let mut ir = function(stmts);
-            ir.ret_type = CType::Named("float".to_owned());
+            ir.declaration.ret_type = CType::Named("float".to_owned());
             ir
         } else {
             stmts.push(ret(slot_load()));
             function(stmts)
         };
-        ir.params.clear();
+        ir.declaration.params.clear();
         let text = rendered(&ir);
         assert!(text.contains("float local_0;"), "{case}: {text}");
         assert!(text.contains(expected), "{case}: {expected:?} in {text}");
@@ -409,8 +409,8 @@ fn aggregate_stack_parameters_keep_access_widths_and_unknown_offsets() {
         4,
         "uint32_t value; uint32_t next;",
     );
-    ir.params.clear();
-    ir.stack_params = vec![vlk_types::types::StackParam {
+    ir.declaration.params.clear();
+    ir.declaration.stack_params = vec![vlk_types::types::StackParam {
         offset: 8,
         size: 8,
         name: "arg".to_owned(),
@@ -445,9 +445,9 @@ fn a_float_read_of_aggregate_stack_storage_reinterprets_the_loaded_bits() {
         4,
         "uint32_t value;",
     );
-    ir.params.clear();
-    ir.ret_type = CType::Named("float".to_owned());
-    ir.stack_params = vec![vlk_types::types::StackParam {
+    ir.declaration.params.clear();
+    ir.declaration.ret_type = CType::Named("float".to_owned());
+    ir.declaration.stack_params = vec![vlk_types::types::StackParam {
         offset: 8,
         size: 4,
         name: "arg".to_owned(),
@@ -480,7 +480,7 @@ fn truncated_pointer_addresses_do_not_become_whole_pointer_members() {
             4,
             "uint32_t value; uint32_t next;",
         );
-        ir.members.extend([
+        ir.types.members.extend([
             Member {
                 structure: "record".to_owned(),
                 offset: 4,
@@ -507,15 +507,15 @@ fn truncated_pointer_addresses_do_not_become_whole_pointer_members() {
 #[test]
 fn a_member_offset_inside_the_data_is_no_table() {
     let mut ir = function(vec![ret(load(0x1008, 8))]);
-    ir.ret_type = CType::U64;
-    ir.members = vec![Member {
+    ir.declaration.ret_type = CType::U64;
+    ir.types.members = vec![Member {
         structure: "record".to_owned(),
         offset: 0x1008,
         name: "total".to_owned(),
         ty: CType::U64,
         width: 8,
     }];
-    ir.definitions = vec![Definition {
+    ir.types.definitions = vec![Definition {
         name: "struct record".to_owned(),
         members: vec![
             "uint8_t gap_0x0[0x1008];".to_owned(),
@@ -544,9 +544,9 @@ fn a_recovered_structure_shows_a_member_by_a_field_outside_the_data() {
     let text = |constant: Expr, fields: Vec<(u64, CType)>| {
         let place = Expr::bin(BinOp::Add, Expr::reg(7, 64), constant);
         let mut ir = function(vec![ret(Expr::load(place, 8))]);
-        ir.ret_type = CType::U64;
-        ir.params[0].ty = CType::pointer_to(CType::Named("struct S1".to_owned()));
-        ir.structures = vec![Structure {
+        ir.declaration.ret_type = CType::U64;
+        ir.declaration.params[0].ty = CType::pointer_to(CType::Named("struct S1".to_owned()));
+        ir.types.structures = vec![Structure {
             name: "S1".to_owned(),
             fields,
             size: None,
@@ -593,7 +593,7 @@ fn member_addresses_name_the_members_they_reach() {
         width,
     };
     let inner = || CType::Named("struct inner".to_owned());
-    ir.members = vec![
+    ir.types.members = vec![
         member(0, "link", CType::pointer_to(inner()), 8),
         member(8, "next", CType::pointer_to(CType::U32), 8),
         member(0x10, "in.value", CType::U64, 8),
@@ -602,8 +602,8 @@ fn member_addresses_name_the_members_they_reach() {
         member(0x30, "bytes", CType::pointer_to(CType::int(1, false)), 8),
         member(0x38, "counter", CType::pointer_to(CType::U32), 8),
     ];
-    ir.embedded_members = vec![member(0x10, "in", inner(), 16)];
-    ir.definitions = vec![Definition {
+    ir.types.embedded_members = vec![member(0x10, "in", inner(), 16)];
+    ir.types.definitions = vec![Definition {
         name: "struct record".to_owned(),
         members: vec![
             "struct inner *link;".to_owned(),

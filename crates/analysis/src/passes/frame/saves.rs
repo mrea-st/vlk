@@ -52,12 +52,17 @@ fn elide(ir: &mut FunctionIr) {
         return;
     }
     // A call whose arguments are not known may read what was pushed for it.
-    let passed = ir.blocks.iter().flat_map(|block| &block.stmts).all(|stmt| {
-        !matches!(
-            &stmt.kind,
-            StmtKind::Call(Call { args: None, .. }) | StmtKind::Unsupported { .. }
-        )
-    });
+    let passed = ir
+        .code
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .all(|stmt| {
+            !matches!(
+                &stmt.kind,
+                StmtKind::Call(Call { args: None, .. }) | StmtKind::Unsupported { .. }
+            )
+        });
     let mut dropped: FxHashSet<Place> = FxHashSet::default();
     let mut saved = Vec::new();
     let popped = popped_elsewhere(ir, &frame);
@@ -93,10 +98,14 @@ fn elide(ir: &mut FunctionIr) {
         // change holds on entry is nothing a callee could be passed. Go's goroutine is one
         // the function has a use for, such as a closure on its frame.
         let idle = restores.is_empty()
-            && (passed || ir.convention.clobbers_register(None, register))
-            && !ir.convention.arguments().contains(&register)
-            && ir.convention.goroutine() != Some(register)
-            && !ir.params.iter().any(|param| param.index == register);
+            && (passed || ir.declaration.convention.clobbers_register(None, register))
+            && !ir.declaration.convention.arguments().contains(&register)
+            && ir.declaration.convention.goroutine() != Some(register)
+            && !ir
+                .declaration
+                .params
+                .iter()
+                .any(|param| param.index == register);
         let last = |place: &Place| unread.contains(place) || returns_through(ir, *place, register);
         if !idle && !(!restores.is_empty() && restores.iter().all(last)) {
             let Some(overwritten) = kept_but_for_restores(ir, register, bytes, &restores, &unread)
@@ -113,14 +122,14 @@ fn elide(ir: &mut FunctionIr) {
     }
     saved.sort_unstable();
     for slot in saved {
-        if !ir.saved_slots.contains(&slot) {
-            ir.saved_slots.push(slot);
+        if !ir.frame.saved_slots.contains(&slot) {
+            ir.frame.saved_slots.push(slot);
         }
     }
     if dropped.is_empty() {
         return;
     }
-    for (block, body) in ir.blocks.iter_mut().enumerate() {
+    for (block, body) in ir.code.blocks.iter_mut().enumerate() {
         let mut position = 0;
         body.stmts.retain(|_| {
             let place = Place { block, position };
@@ -138,7 +147,7 @@ fn popped_elsewhere(ir: &FunctionIr, frame: &Frame) -> Vec<(Place, u16)> {
     let sp = stack_pointer(ir.isa);
     let mut popped = Vec::new();
     let mut switches = FxHashSet::default();
-    frame.visit(&ir.blocks, |state, place, stmt| match &stmt.kind {
+    frame.visit(&ir.code.blocks, |state, place, stmt| match &stmt.kind {
         StmtKind::Assign { dest, value, .. } if dest.index == sp => {
             let mut framed = false;
             named(value, state, &mut |_| framed = true);
@@ -170,7 +179,7 @@ fn popped_elsewhere(ir: &FunctionIr, frame: &Frame) -> Vec<(Place, u16)> {
 fn unread_assignments(ir: &FunctionIr) -> FxHashSet<Place> {
     let liveness = Liveness::of(ir);
     let mut unread = FxHashSet::default();
-    for (block, body) in ir.blocks.iter().enumerate() {
+    for (block, body) in ir.code.blocks.iter().enumerate() {
         let mut live = liveness.at_end(block);
         for (position, stmt) in body.stmts.iter().enumerate().rev() {
             if matches!(&stmt.kind, StmtKind::Assign { dest, .. } if !live.contains(dest.index)) {
@@ -186,7 +195,7 @@ fn unread_assignments(ir: &FunctionIr) -> FxHashSet<Place> {
 fn touches(ir: &FunctionIr, frame: &Frame, unread: &FxHashSet<Place>) -> Vec<Touch> {
     let sp = stack_pointer(ir.isa);
     let mut touches = Vec::new();
-    frame.visit(&ir.blocks, |state, place, stmt| {
+    frame.visit(&ir.code.blocks, |state, place, stmt| {
         let mut reach = |address: Address, bytes: u8, used: Use| {
             touches.push(Touch {
                 address,
@@ -350,7 +359,7 @@ impl<'a> Sum<'a> {
 /// Whether after `restore` only tail calls read `register`, the link register, as the
 /// function's own return would.
 fn returns_through(ir: &FunctionIr, restore: Place, register: u16) -> bool {
-    let rest = &ir.blocks[restore.block].stmts[restore.position + 1..];
+    let rest = &ir.code.blocks[restore.block].stmts[restore.position + 1..];
     link_register(ir.isa) == Some(register)
         && matches!(
             rest.last(),
@@ -385,7 +394,7 @@ fn kept_but_for_restores(
         return None;
     }
     let mut overwritten = Vec::new();
-    for (block, body) in ir.blocks.iter().enumerate() {
+    for (block, body) in ir.code.blocks.iter().enumerate() {
         for (position, stmt) in body.stmts.iter().enumerate() {
             let place = Place { block, position };
             if !statement_writes_register(stmt, register) || restores.contains(&place) {

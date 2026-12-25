@@ -52,7 +52,7 @@ impl Forward for Held<'_> {
 
 fn unchecked(ir: &mut FunctionIr, declared: &FxHashSet<u16>) -> bool {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
-    if !crate::passes::memory::fixed_private_frame(ir, sp) || ir.blocks.iter().any(opaque) {
+    if !crate::passes::memory::fixed_private_frame(ir, sp) || ir.code.blocks.iter().any(opaque) {
         return false;
     }
     let moves = Moves::of(ir);
@@ -71,7 +71,7 @@ fn unchecked(ir: &mut FunctionIr, declared: &FxHashSet<u16>) -> bool {
     };
     let entries = forward(
         &mut held,
-        &ir.blocks,
+        &ir.code.blocks,
         &Cfg::of(ir),
         [(0, FxHashSet::default())],
     );
@@ -88,7 +88,7 @@ fn unchecked(ir: &mut FunctionIr, declared: &FxHashSet<u16>) -> bool {
             .filter_map(|register| of.get(register).copied())
             .collect()
     };
-    visit(&mut held, &ir.blocks, &entries, |held, place, stmt| {
+    visit(&mut held, &ir.code.blocks, &entries, |held, place, stmt| {
         for local in read(stmt) {
             if locals[local].store == place {
                 continue;
@@ -100,7 +100,7 @@ fn unchecked(ir: &mut FunctionIr, declared: &FxHashSet<u16>) -> bool {
         }
     });
     // Code no path reaches has no known variables.
-    for (block, entry) in ir.blocks.iter().zip(&entries) {
+    for (block, entry) in ir.code.blocks.iter().zip(&entries) {
         if entry.is_none() {
             differs.extend(block.stmts.iter().flat_map(&read));
         }
@@ -124,7 +124,7 @@ fn unchecked(ir: &mut FunctionIr, declared: &FxHashSet<u16>) -> bool {
 }
 
 fn at(ir: &FunctionIr, place: Place) -> &Stmt {
-    &ir.blocks[place.block].stmts[place.position]
+    &ir.code.blocks[place.block].stmts[place.position]
 }
 
 /// Stores the value of `local` where its register was stored, and loads it in `readers`.
@@ -136,7 +136,8 @@ fn fold(ir: &mut FunctionIr, local: &Local, readers: &[Place], moves: &Moves) ->
     let value = super::truncated(value, local.dest.width);
     let mut sources = FxHashSet::default();
     collect_reads(&value, &mut sources);
-    let between = &ir.blocks[local.set.block].stmts[local.set.position + 1..local.store.position];
+    let between =
+        &ir.code.blocks[local.set.block].stmts[local.set.position + 1..local.store.position];
     if between.iter().any(|stmt| {
         !moves.past(&value, stmt)
             || sources
@@ -154,10 +155,10 @@ fn fold(ir: &mut FunctionIr, local: &Local, readers: &[Place], moves: &Moves) ->
         replaced.push((reader, stmt));
     }
     for (Place { block, position }, stmt) in replaced {
-        ir.blocks[block].stmts[position] = stmt;
+        ir.code.blocks[block].stmts[position] = stmt;
     }
     let Place { block, position } = local.store;
-    if let StmtKind::Store { value: stored, .. } = &mut ir.blocks[block].stmts[position].kind {
+    if let StmtKind::Store { value: stored, .. } = &mut ir.code.blocks[block].stmts[position].kind {
         *stored = value;
     }
     true
@@ -165,9 +166,9 @@ fn fold(ir: &mut FunctionIr, local: &Local, readers: &[Place], moves: &Moves) ->
 
 fn locals(ir: &FunctionIr, sp: u16, declared: &FxHashSet<u16>) -> Vec<Local> {
     let types = crate::types::variables::types(ir);
-    let definitions = Definitions::new(&ir.blocks);
+    let definitions = Definitions::new(&ir.code.blocks);
     let mut locals = Vec::new();
-    for (block, body) in ir.blocks.iter().enumerate() {
+    for (block, body) in ir.code.blocks.iter().enumerate() {
         for (position, stmt) in body.stmts.iter().enumerate() {
             let StmtKind::Assign { dest, value } = &stmt.kind else {
                 continue;
@@ -200,7 +201,7 @@ fn locals(ir: &FunctionIr, sp: u16, declared: &FxHashSet<u16>) -> Vec<Local> {
                 && bits <= u32::from(dest.width)
                 && crate::ssa::ranges::of(&super::truncated(value, dest.width)).hi
                     <= vlk_ir::ir::semantics::mask(bits);
-            let integer = if ir.debug_locals.is_empty() {
+            let integer = if ir.frame.debug_locals.is_empty() {
                 matches!(types.get(&dest.index), Some(CType::Int { .. }))
                     && !crate::passes::read_once::floats(value)
             } else {
@@ -232,7 +233,7 @@ fn declared_integer(ir: &FunctionIr, addr: &Expr, width: u8, sp: u16) -> bool {
     let slot = vlk_ir::ir::frame::frame_slot(addr, 0, sp);
     let volatile = VolatileSlots::of(ir);
     let end = |slot: i64, size: u64| i128::from(slot) + i128::from(size);
-    ir.debug_locals.iter().any(|local| {
+    ir.frame.debug_locals.iter().any(|local| {
         Some(local.slot) == slot
             && local.size == u64::from(width)
             && local
@@ -241,7 +242,7 @@ fn declared_integer(ir: &FunctionIr, addr: &Expr, width: u8, sp: u16) -> bool {
                 .is_some_and(|(bits, _)| bits == u32::from(width) * 8)
             && !volatile.hold(Address::stack(local.slot), width)
             && !local.ty.is_bool()
-            && !ir.debug_locals.iter().any(|other| {
+            && !ir.frame.debug_locals.iter().any(|other| {
                 !std::ptr::eq(local, other)
                     && i128::from(other.slot) < end(local.slot, local.size)
                     && i128::from(local.slot) < end(other.slot, other.size)

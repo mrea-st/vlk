@@ -51,15 +51,15 @@ pub fn copy_propagate(ir: &mut FunctionIr) {
 /// no pass gathers the terms of a variable. A pointer keeps its variable, by which what
 /// functions share of the structure it points to is found.
 pub fn read_stack_parameters(ir: &mut FunctionIr) {
-    if ir.stack_params.is_empty() {
+    if ir.declaration.stack_params.is_empty() {
         return;
     }
     crate::observer::checked("passes::copies::read_stack_parameters", ir, |ir| {
-        let mut pointers: FxHashSet<u16> = (ir.value_types.iter())
+        let mut pointers: FxHashSet<u16> = (ir.types.value_types.iter())
             .filter(|(_, ty)| ty.is_pointer())
             .map(|(index, _)| *index)
             .collect();
-        for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+        for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
             for (addr, _) in statement_loads(stmt) {
                 collect_reads(addr, &mut pointers);
             }
@@ -87,6 +87,7 @@ pub fn integer_expression_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
     let volatile = MayBeVolatile::of(ir);
     // A parameter whose register is read above its type's bits is no value of its type.
     let narrow: Vec<(u16, u32)> = ir
+        .declaration
         .params
         .iter()
         .filter_map(|param| Some((param.index, param.ty.integer()?.0)))
@@ -121,9 +122,10 @@ pub fn integer_expression_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
             wider.contains(source) || vlk_arch::arch::vector_half(ir.isa, *source).is_some()
         })
     };
-    let statements: usize = ir.blocks.iter().map(|block| block.stmts.len()).sum();
+    let statements: usize = ir.code.blocks.iter().map(|block| block.stmts.len()).sum();
     let mut folded = ir.clone();
-    if folded.debug_locals.is_empty() && fold_stack_locals(&mut folded, &FxHashSet::default()) {
+    if folded.frame.debug_locals.is_empty() && fold_stack_locals(&mut folded, &FxHashSet::default())
+    {
         super::read_once::fold_values_read_once(&mut folded);
     }
     crate::observer::checked(
@@ -131,17 +133,23 @@ pub fn integer_expression_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
         &mut folded,
         |folded| fold(folded, Moved::Small, eligible),
     );
-    let remaining: usize = folded.blocks.iter().map(|block| block.stmts.len()).sum();
+    let remaining: usize = folded
+        .code
+        .blocks
+        .iter()
+        .map(|block| block.stmts.len())
+        .sum();
     (remaining < statements).then_some(folded)
 }
 
 /// The registers and variables declared volatile: each is read and written where the
 /// program does it.
 pub(crate) fn volatile_registers(ir: &FunctionIr) -> FxHashSet<u16> {
-    ir.params
+    ir.declaration
+        .params
         .iter()
         .map(|param| (&param.index, &param.ty))
-        .chain(&ir.value_types)
+        .chain(&ir.types.value_types)
         .filter(|(_, ty)| ty.is_volatile())
         .map(|(index, _)| *index)
         .collect()
@@ -174,6 +182,7 @@ fn fold(ir: &mut FunctionIr, moved: Moved, eligible: impl Fn(u16, &Expr) -> bool
         _ => false,
     };
     if !ir
+        .code
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
@@ -183,8 +192,13 @@ fn fold(ir: &mut FunctionIr, moved: Moved, eligible: impl Fn(u16, &Expr) -> bool
     }
     let liveness = Liveness::of(ir);
     let volatile = volatile_registers(ir);
-    let params: FxHashSet<u16> = ir.params.iter().map(|param| param.index).collect();
-    for (position, block) in ir.blocks.iter_mut().enumerate() {
+    let params: FxHashSet<u16> = ir
+        .declaration
+        .params
+        .iter()
+        .map(|param| param.index)
+        .collect();
+    for (position, block) in ir.code.blocks.iter_mut().enumerate() {
         let mut uses = Uses::new(&block.stmts, &moves);
         let mut gone = vec![false; block.stmts.len()];
         for (index, gone) in gone.iter_mut().enumerate() {
@@ -499,7 +513,8 @@ pub fn left_by_call(stmts: &[Stmt], register: u16) -> bool {
 
 /// The nodes of all expressions of the function.
 pub(crate) fn nodes(ir: &FunctionIr) -> usize {
-    ir.blocks
+    ir.code
+        .blocks
         .iter()
         .flat_map(|block| &block.stmts)
         .flat_map(Stmt::operands)

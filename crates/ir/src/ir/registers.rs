@@ -10,12 +10,13 @@ impl FunctionIr {
     /// first, or a new one before it where another block leads back there.
     pub fn entry_statements(&mut self) -> &mut Vec<Stmt> {
         let entered_again = self
+            .code
             .blocks
             .first()
             .is_some_and(|first| Cfg::of(self).entries(first.start) != 0);
-        if entered_again || self.blocks.is_empty() {
+        if entered_again || self.code.blocks.is_empty() {
             let start = UnusedStarts::of(self).take();
-            self.blocks.insert(
+            self.code.blocks.insert(
                 0,
                 Block {
                     start,
@@ -23,7 +24,7 @@ impl FunctionIr {
                 },
             );
         }
-        &mut self.blocks[0].stmts
+        &mut self.code.blocks[0].stmts
     }
 
     /// The first of [`Self::unused_variables`].
@@ -41,14 +42,22 @@ impl FunctionIr {
                 next = next.max(register + 1);
             }
         };
-        self.params.iter().for_each(|param| used(param.index));
-        self.variable_registers.keys().copied().for_each(&mut used);
-        self.variable_registers
+        self.declaration
+            .params
+            .iter()
+            .for_each(|param| used(param.index));
+        self.code
+            .variable_registers
+            .keys()
+            .copied()
+            .for_each(&mut used);
+        self.code
+            .variable_registers
             .values()
             .copied()
             .for_each(&mut used);
-        self.value_types.keys().copied().for_each(&mut used);
-        for stmt in self.blocks.iter().flat_map(|block| &block.stmts) {
+        self.types.value_types.keys().copied().for_each(&mut used);
+        for stmt in self.code.blocks.iter().flat_map(|block| &block.stmts) {
             super::visit::for_each_write(stmt, &mut used);
             super::visit::for_each_read(stmt, &mut used);
         }

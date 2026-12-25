@@ -197,7 +197,7 @@ fn refuted(application: &Application) -> bool {
     let [old, new] = [&application.before, &application.after].map(|blocks| {
         let mut ir =
             vlk_ir::ir::FunctionIr::single_block(vlk_base::target::Isa::X86_64, Vec::new());
-        ir.blocks.clone_from(blocks);
+        ir.code.blocks.clone_from(blocks);
         ir.addr = blocks[0].start;
         let vlk_eval::eval::Outcome::Return { value, .. } = vlk_eval::eval::run(&ir, &setup) else {
             panic!("the function returns");
@@ -4624,7 +4624,7 @@ fn literals_fold_from_fixed_code_bytes_only() {
     let with = |address, value| {
         let mut ir = vlk_ir::ir::FunctionIr::single_block(Isa::Arm32, read(address));
         vlk_analysis::lift::constant_data::fold_constant_data(&mut ir, &image);
-        let folded = ir.blocks[0].stmts != read(address);
+        let folded = ir.code.blocks[0].stmts != read(address);
         let before = vec![block(0, read(address))];
         let after = vec![block(0, vec![ret(Expr::number(value))])];
         let mut application = application(before.clone(), after.clone());
@@ -5405,7 +5405,7 @@ fn a_big_endian_load_over_narrower_stores_is_their_values_joined() {
     stmts.push(ret(load_of(slot(0x10), 8)));
     let mut ir = vlk_ir::ir::FunctionIr::single_block(isa, stmts);
     ir.big_endian = true;
-    let before = ir.blocks.clone();
+    let before = ir.code.blocks.clone();
     vlk_analysis::passes::memory::forward_stored_values(&mut ir);
     assert!(!ir.render().contains("load"), "{}", ir.render());
     let against = |after: Vec<Block>| {
@@ -5413,7 +5413,7 @@ fn a_big_endian_load_over_narrower_stores_is_their_values_joined() {
         application.big_endian = true;
         check(&application, 50_000_000, 1_000_000_000)
     };
-    assert_eq!(against(ir.blocks.clone()), Verdict::Proved);
+    assert_eq!(against(ir.code.blocks.clone()), Verdict::Proved);
     // The words in the other order.
     let low = |register| Expr::unfolded(BinOp::And, r(register), Expr::number(0xffff_ffff));
     let mut swapped = stores;

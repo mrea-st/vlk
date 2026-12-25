@@ -100,7 +100,7 @@ only_third:
     );
     let address = binary.find("compare_wide").unwrap().addr;
     let ir = &binary.analysis(address, None).unwrap().ir;
-    assert_eq!(ir.params[0].ty.integer().unwrap().0, 64);
+    assert_eq!(ir.declaration.params[0].ty.integer().unwrap().0, 64);
     let code = binary.decompile(address, None).unwrap();
     syntax::run_printed(
         &code,

@@ -31,7 +31,7 @@ impl Implicit {
     fn of(ir: &FunctionIr) -> Self {
         Self {
             sp: vlk_arch::arch::stack_pointer(ir.isa),
-            goroutine: ir.convention.goroutine(),
+            goroutine: ir.declaration.convention.goroutine(),
         }
     }
 
@@ -72,7 +72,7 @@ impl Registers {
             named[usize::from(register) / 64] |= 1 << (register % 64);
         };
         name(vlk_arch::arch::stack_pointer(ir.isa));
-        let every = ir.blocks.iter().any(opaque);
+        let every = ir.code.blocks.iter().any(opaque);
         if every {
             vlk_arch::arch::machine_registers()
                 .filter(|register| !vlk_arch::arch::rarely_named_slot(ir.isa, *register))
@@ -80,10 +80,10 @@ impl Registers {
                 .chain([crate::ir::EXCHANGE])
                 .for_each(&mut name);
         }
-        for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+        for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
             if every {
                 for_each_write(stmt, &mut name);
-            } else if let Some(goroutine) = ir.convention.goroutine()
+            } else if let Some(goroutine) = ir.declaration.convention.goroutine()
                 && statement_writes_register(stmt, goroutine)
             {
                 name(goroutine);
@@ -231,11 +231,13 @@ impl Ends {
         };
         Self {
             opaque: ir
+                .code
                 .blocks
                 .iter()
                 .map(|block| !has_unknown_cases(block) && opaque(block))
                 .collect(),
             outside: ir
+                .code
                 .blocks
                 .iter()
                 .map(|block| has_unknown_cases(block).then(|| held(block)))
@@ -269,6 +271,7 @@ impl Liveness {
         // write it, and what they write: one pair for each such stretch, the
         // last of the block first.
         let stretches: Vec<Vec<(Vec<u64>, Vec<u64>)>> = ir
+            .code
             .blocks
             .iter()
             .zip(&cfg.unwinds)
@@ -431,6 +434,7 @@ pub fn unneeded_on(
     let words = registers.ascending.len().div_ceil(64);
     let implicit = Implicit::of(ir);
     let droppable: Vec<Vec<bool>> = ir
+        .code
         .blocks
         .iter()
         .map(|block| block.stmts.iter().map(&droppable).collect())
@@ -444,7 +448,7 @@ pub fn unneeded_on(
                 return;
             }
             let mut unwinds = cfg.unwinds[block].iter().rev().peekable();
-            for (position, stmt) in ir.blocks[block].stmts.iter().enumerate().rev() {
+            for (position, stmt) in ir.code.blocks[block].stmts.iter().enumerate().rev() {
                 let mut needed = !droppable[block][position];
                 if !needed {
                     for_each_write(stmt, |written| {

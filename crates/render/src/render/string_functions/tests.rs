@@ -126,7 +126,7 @@ fn scan(isa: Isa, pointer: bool) -> FunctionIr {
         }
         .to_owned(),
     );
-    ir.params = vec![Param {
+    ir.declaration.params = vec![Param {
         index: 2,
         name: "source".to_owned(),
         ty: CType::pointer_to(CType::Int {
@@ -134,7 +134,7 @@ fn scan(isa: Isa, pointer: bool) -> FunctionIr {
             signed: false,
         }),
     }];
-    ir.ret_type = CType::U64;
+    ir.declaration.ret_type = CType::U64;
     let address = if pointer {
         Expr::reg(3, 64)
     } else {
@@ -145,7 +145,7 @@ fn scan(isa: Isa, pointer: bool) -> FunctionIr {
     } else {
         Expr::reg(3, 64)
     };
-    ir.blocks = vec![
+    ir.code.blocks = vec![
         Block {
             start: 0,
             stmts: vec![
@@ -235,7 +235,7 @@ fn rendered(ir: &FunctionIr) -> crate::render::Rendered {
 #[test]
 fn a_search_that_code_follows_is_a_call_and_an_offset_from_it() {
     let mut ir = scan(Isa::X86_64, false);
-    ir.blocks[2].stmts.insert(
+    ir.code.blocks[2].stmts.insert(
         0,
         Stmt::store(
             Expr::bin(BinOp::Add, Expr::reg(2, 64), Expr::number(64)),
@@ -254,16 +254,16 @@ fn a_search_whose_first_byte_is_tested_before_the_loop_is_one_call() {
     let mut ir = scan(Isa::X86_64, false);
     let test = |cond, addr, target| Stmt::brif(cond, load(addr), Expr::number(0), target);
     let next = Expr::bin(BinOp::Add, Expr::reg(2, 64), Expr::reg(3, 64));
-    ir.blocks[0].stmts = vec![
+    ir.code.blocks[0].stmts = vec![
         assign(3, Expr::number(0)),
         test(Cond::Eq, Expr::reg(2, 64), 30),
     ];
-    ir.blocks[1].stmts = vec![
+    ir.code.blocks[1].stmts = vec![
         assign(3, Expr::bin(BinOp::Add, Expr::reg(3, 64), Expr::number(1))),
         test(Cond::Ne, next, 10),
     ];
-    ir.blocks[2].stmts = vec![Stmt::ret(Expr::reg(3, 64))];
-    ir.blocks.push(Block {
+    ir.code.blocks[2].stmts = vec![Stmt::ret(Expr::reg(3, 64))];
+    ir.code.blocks.push(Block {
         start: 30,
         stmts: vec![Stmt::ret(Expr::number(0))],
     });
@@ -282,43 +282,43 @@ fn different_steps_reads_and_writes_keep_the_loop() {
         let mut ir = scan(Isa::X86_64, false);
         match kind {
             1 => {
-                ir.blocks[1].stmts[1] =
+                ir.code.blocks[1].stmts[1] =
                     assign(3, Expr::bin(BinOp::Add, Expr::reg(3, 64), Expr::number(2)))
             }
             2 => {
-                ir.blocks[1].stmts[1] =
+                ir.code.blocks[1].stmts[1] =
                     assign(3, Expr::bin(BinOp::Sub, Expr::reg(3, 64), Expr::number(1)))
             }
-            3 => ir.blocks[1]
+            3 => ir.code.blocks[1]
                 .stmts
                 .insert(0, Stmt::store(Expr::reg(2, 64), Expr::number(0), 1)),
-            4 => ir.blocks[1]
+            4 => ir.code.blocks[1]
                 .stmts
                 .insert(0, assign(5, load(Expr::reg(2, 64)))),
             5 => {
                 let StmtKind::Assign {
                     value: Expr::Load { width, .. },
                     ..
-                } = &mut ir.blocks[1].stmts[0].kind
+                } = &mut ir.code.blocks[1].stmts[0].kind
                 else {
                     unreachable!()
                 };
                 *width = 2;
             }
             6 => {
-                let StmtKind::Assign { dest, .. } = &mut ir.blocks[1].stmts[1].kind else {
+                let StmtKind::Assign { dest, .. } = &mut ir.code.blocks[1].stmts[1].kind else {
                     unreachable!()
                 };
                 dest.width = 32;
             }
             7 => {
-                let StmtKind::Brif { cond, .. } = &mut ir.blocks[1].stmts[2].kind else {
+                let StmtKind::Brif { cond, .. } = &mut ir.code.blocks[1].stmts[2].kind else {
                     unreachable!()
                 };
                 *cond = Cond::Eq;
             }
             _ => {
-                let StmtKind::Assign { dest, .. } = &mut ir.blocks[1].stmts[0].kind else {
+                let StmtKind::Assign { dest, .. } = &mut ir.code.blocks[1].stmts[0].kind else {
                     unreachable!()
                 };
                 dest.width = 8;
@@ -347,11 +347,11 @@ fn a_comparison_decides_the_branch_after_it() {
     let next = |register| assign(register, add(Expr::reg(register, 64), Expr::number(1)));
     let block = |start, stmts| Block { start, stmts };
     let mut ir = scan(Isa::X86_64, false);
-    let mut other = ir.params[0].clone();
+    let mut other = ir.declaration.params[0].clone();
     other.index = 3;
     other.name = "other".to_owned();
-    ir.params.push(other);
-    ir.blocks = vec![
+    ir.declaration.params.push(other);
+    ir.code.blocks = vec![
         block(
             0,
             vec![
@@ -389,11 +389,11 @@ fn a_comparison_whose_first_bytes_are_tested_before_the_loop_is_one_call() {
     let jump = |cond, rhs, target| Stmt::brif(cond, Expr::reg(4, 64), rhs, target);
     let block = |start, stmts| Block { start, stmts };
     let mut ir = scan(Isa::X86_64, false);
-    let mut other = ir.params[0].clone();
+    let mut other = ir.declaration.params[0].clone();
     other.index = 3;
     other.name = "other".to_owned();
-    ir.params.push(other);
-    ir.blocks = vec![
+    ir.declaration.params.push(other);
+    ir.code.blocks = vec![
         block(
             0,
             vec![
@@ -427,13 +427,13 @@ fn a_comparison_whose_first_bytes_are_tested_before_the_loop_is_one_call() {
 fn comparing(blocks: Vec<(u64, Vec<Stmt>)>) -> FunctionIr {
     let mut ir = scan(Isa::X86_64, false);
     for (index, name) in [(3, "other"), (7, "count")] {
-        let mut param = ir.params[0].clone();
+        let mut param = ir.declaration.params[0].clone();
         param.index = index;
         param.name = name.to_owned();
-        ir.params.push(param);
+        ir.declaration.params.push(param);
     }
-    ir.params[2].ty = CType::U64;
-    ir.blocks = blocks
+    ir.declaration.params[2].ty = CType::U64;
+    ir.code.blocks = blocks
         .into_iter()
         .map(|(start, stmts)| Block { start, stmts })
         .collect();

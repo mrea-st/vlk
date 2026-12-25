@@ -148,9 +148,10 @@ pub fn build(
         section: image.section_at(function.addr).map(|s| s.name.clone()),
         hard_reasons,
         lift_error,
-        blocks: analysis.map(|a| a.ir.blocks.len()),
+        blocks: analysis.map(|a| a.ir.code.blocks.len()),
         unsupported: analysis.map(|a| {
-            a.ir.blocks
+            a.ir.code
+                .blocks
                 .iter()
                 .flat_map(|block| &block.stmts)
                 .filter(|stmt| matches!(&stmt.kind, StmtKind::Unsupported { .. }))
@@ -161,12 +162,13 @@ pub fn build(
         accesses: analysis.map(|a| a.ir.access_lines()).unwrap_or_default(),
         structures: analysis
             .map(|a| {
-                a.ir.structures
+                a.ir.types
+                    .structures
                     .iter()
                     .map(|layout| {
                         crate::render::structure_definition(
                             layout,
-                            &a.ir.structures,
+                            &a.ir.types.structures,
                             crate::arch::pointer_bytes(a.ir.isa),
                         )
                         .trim_end()
@@ -178,7 +180,7 @@ pub fn build(
         simplification: analysis.map(|a| a.simplification).unwrap_or_default(),
         structure_layouts: analysis
             .map(|a| {
-                let known = &a.ir.structures;
+                let known = &a.ir.types.structures;
                 let pointer = crate::arch::pointer_bytes(a.ir.isa);
                 known
                     .iter()

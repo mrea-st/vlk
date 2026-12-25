@@ -66,7 +66,12 @@ fn byte_loop(name: &str, effect: &str) {
     assert!(!code.contains("(int8_t)("), "{code}");
     let code = code.replace("extern uint8_t state_ptr;", "");
     let code = replace_c_identifier(&code, "state_ptr", "state");
-    let registers: Vec<(u16, u64)> = ir.params.iter().map(|param| (param.index, 3)).collect();
+    let registers: Vec<(u16, u64)> = ir
+        .declaration
+        .params
+        .iter()
+        .map(|param| (param.index, 3))
+        .collect();
     let count = if registers.is_empty() { "" } else { "3" };
     let mut source = String::from(HEADER);
     source.push_str(
@@ -80,8 +85,8 @@ fn byte_loop(name: &str, effect: &str) {
             &eval::Setup {
                 seed: value,
                 convention: eval::Convention {
-                    arguments: ir.convention.arguments(),
-                    clobbered: ir.convention.clobbered(),
+                    arguments: ir.declaration.convention.arguments(),
+                    clobbered: ir.declaration.convention.clobbered(),
                 },
                 registers: &registers,
                 memory: &[(global, value)],

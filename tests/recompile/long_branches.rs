@@ -67,8 +67,8 @@ fn printed_branches_reach_code_after_many_instructions() {
         );
         ir.addr = function.addr;
         ir.isa = program.image().isa;
-        ir.convention = vlk::lift::convention_of(&program, function.addr);
-        ir.blocks = blocks;
+        ir.declaration.convention = vlk::lift::convention_of(&program, function.addr);
+        ir.code.blocks = blocks;
         candidates.push(printed_candidate(
             ir,
             vec![vec![0], vec![1], vec![9], vec![u64::MAX]],

@@ -82,7 +82,7 @@ fn library_format_and_distant_integer_parameters_compile() {
         }
     }
     let mut ir = binary.analysis(address, None).unwrap().ir.clone();
-    ir.params[1].ty = CType::pointer_to(CType::U64);
+    ir.declaration.params[1].ty = CType::pointer_to(CType::U64);
     let symbols = vlk::render::callee_names(binary.program());
     let format = program.render(&ir, &[], &symbols, &[]);
     assert!(format.contains("(void *)"), "{format}");
@@ -289,7 +289,7 @@ fn matching_pointer_arguments_type_the_local_and_convert_void_pointers_implicitl
         );
         ir.isa = isa;
         ir.name = Some("forward_pointer".into());
-        ir.params.push(vlk::types::Param::new(
+        ir.declaration.params.push(vlk::types::Param::new(
             0,
             "input",
             CType::pointer_to(pointer.clone()),
@@ -408,7 +408,7 @@ fn pointer_register_arguments_preserve_whole_addresses_and_partial_bits() {
                 ],
             );
             ir.isa = isa;
-            ir.convention = convention;
+            ir.declaration.convention = convention;
             let mut symbols = vlk::render::Symbols::default();
             symbols.functions.insert(0x1000, "observe_pointer".into());
             ir.callee_mut(0x1000).signature = Some(DeclaredSignature {

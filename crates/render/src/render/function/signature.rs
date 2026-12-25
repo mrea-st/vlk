@@ -29,7 +29,7 @@ pub(super) fn unread<'a>(ir: &'a FunctionIr, interface: &Interface) -> Option<&'
     let unread = ir.callee(ir.addr)?.unread.as_ref()?;
     (interface.params.is_empty()
         && interface.stack_params.is_empty()
-        && ir.declared_signature.is_none())
+        && ir.declaration.signature.is_none())
     .then_some(&unread.params)
 }
 
@@ -91,7 +91,7 @@ pub(super) fn signature(ir: &FunctionIr, interface: &Interface) -> String {
         .parameters()
         .map(|(name, ty)| declaration(ty, name))
         .collect();
-    if ir.variadic {
+    if ir.declaration.variadic {
         parts.push("...".to_owned());
     }
     if parts.is_empty() {

@@ -78,8 +78,8 @@ fn read_once_by(reader: Stmt, ret: CType) -> String {
         stmts.push(Stmt::ret(Expr::number(0)));
     }
     let mut ir = FunctionIr::single_block(Isa::X86_64, stmts);
-    ir.ret_type = ret;
-    ir.params = vec![
+    ir.declaration.ret_type = ret;
+    ir.declaration.params = vec![
         Param {
             index: 7,
             name: "a0".to_owned(),
@@ -206,7 +206,9 @@ fn reordered_outputs_keep_the_primary_and_narrow_secondary_destinations() {
     };
     let state = vlk_eval::eval::registers_after(&ir, &setup).expect("call must return");
     let mut wide = ir;
-    wide.blocks[0].stmts[0].call_outputs_mut()[0].dest.width = 64;
+    wide.code.blocks[0].stmts[0].call_outputs_mut()[0]
+        .dest
+        .width = 64;
     let wide_state = vlk_eval::eval::registers_after(&wide, &setup).expect("wide call must return");
     assert!(wide_state[&second] > u64::from(u32::MAX));
     assert_eq!(state[&second], wide_state[&second] & u64::from(u32::MAX));
@@ -234,7 +236,7 @@ fn preserved_output_swaps_snapshot_every_source_before_destination_writes() {
             )),
         ],
     );
-    ir.params = [(7, "left"), (6, "right")]
+    ir.declaration.params = [(7, "left"), (6, "right")]
         .into_iter()
         .map(|(index, name)| Param {
             index,
@@ -338,7 +340,7 @@ fn a_float_register_holds_the_call_value_only_when_the_callee_is_known_to_return
         }
         let mut ir =
             FunctionIr::single_block(Isa::X86_64, vec![call, Stmt::ret(Expr::reg(float, 64))]);
-        ir.ret_type = double();
+        ir.declaration.ret_type = double();
         if analysed {
             ir.callee_mut(0x1000).float_return = Some(double());
         }
@@ -386,7 +388,7 @@ fn an_argument_nothing_declares_keeps_the_sign_the_machine_code_extends() {
             Isa::X86_64,
             vec![call(0x1000, vec![arg]), Stmt::ret(Expr::number(0))],
         );
-        ir.params = vec![Param {
+        ir.declaration.params = vec![Param {
             index: 7,
             name: "a0".to_owned(),
             ty: CType::I32,
@@ -469,7 +471,7 @@ fn a_parameter_named_after_a_register_the_call_writes_keeps_its_own_value() {
         );
         let mut ir =
             FunctionIr::single_block(Isa::X86_64, vec![call, Stmt::ret(Expr::reg(returned, 64))]);
-        ir.params = vec![Param {
+        ir.declaration.params = vec![Param {
             index: 7,
             name: parameter.to_owned(),
             ty: CType::U64,
@@ -495,7 +497,7 @@ fn narrow_call_outputs_keep_truncation_when_returned_as_u64() {
             Isa::X86_64,
             vec![call, Stmt::ret(Expr::reg(VARIABLE_BASE, width))],
         );
-        ir.ret_type = CType::U64;
+        ir.declaration.ret_type = CType::U64;
         ir
     };
     let (narrow, wide) = (make(32), make(64));
@@ -563,12 +565,12 @@ fn full_width_self_copies_disappear_but_narrow_copies_keep_their_effect() {
             Stmt::ret(Expr::reg(VARIABLE_BASE, 64)),
         ],
     );
-    ir.params = vec![Param {
+    ir.declaration.params = vec![Param {
         index: 7,
         name: "input".to_owned(),
         ty: CType::U64,
     }];
-    ir.ret_type = CType::U64;
+    ir.declaration.ret_type = CType::U64;
     let result = vlk_eval::eval::run(
         &ir,
         &vlk_eval::eval::Setup {
@@ -618,8 +620,8 @@ fn copies_of_one_call_share_the_results_that_are_read() {
         );
         let outputs =
             super::Outputs::new(&ir, &[], None, &mut crate::render::names::Names::default());
-        let first = &ir.blocks[0].stmts[0];
-        let second = &ir.blocks[0].stmts[2];
+        let first = &ir.code.blocks[0].stmts[0];
+        let second = &ir.code.blocks[0].stmts[2];
         assert!(outputs.used(first, &first.call_outputs()[0]));
         assert_eq!(outputs.used(second, &second.call_outputs()[0]), shared);
         assert_eq!(first.call_outputs().len(), 1);
@@ -655,11 +657,11 @@ fn a_call_that_stands_for_two_gives_only_the_results_that_are_read() {
     );
     let mut taken = vec![call(0x3000, vec![]).with_origin(Some(0x10))];
     taken.extend(ends(0x11));
-    ir.blocks.push(vlk_ir::ir::Block {
+    ir.code.blocks.push(vlk_ir::ir::Block {
         start: 0x10,
         stmts: taken,
     });
-    ir.blocks.push(vlk_ir::ir::Block {
+    ir.code.blocks.push(vlk_ir::ir::Block {
         start: 0x20,
         stmts: ends(0x20).to_vec(),
     });
@@ -683,7 +685,10 @@ fn canonical_physical_outputs_keep_definitions_without_identity_moves() {
         if width == 32 {
             assert!(text.contains("v1 = (uint32_t)call_values[0];"), "{text}");
         }
-        assert_eq!(ir.blocks[0].stmts[0].call_outputs(), &[output(2, 2, width)]);
+        assert_eq!(
+            ir.code.blocks[0].stmts[0].call_outputs(),
+            &[output(2, 2, width)]
+        );
     }
 }
 
@@ -698,7 +703,7 @@ fn projected_call_returns_keep_low_bits_and_natural_signed_return_widths() {
             Isa::X86_64,
             vec![call, Stmt::ret(Expr::reg(VARIABLE_BASE, 32))],
         );
-        ir.ret_type = ty.clone();
+        ir.declaration.ret_type = ty.clone();
         let text = crate::render::render(&ir, &[], &Default::default(), &[]);
         let narrow_return = ty.integer().unwrap().0 == 32;
         assert!(
@@ -710,8 +715,10 @@ fn projected_call_returns_keep_low_bits_and_natural_signed_return_widths() {
             "{text}"
         );
         let mut wide = ir.clone();
-        wide.blocks[0].stmts[0].call_outputs_mut()[0].dest.width = 64;
-        wide.blocks[0].stmts[1] = Stmt::ret(Expr::reg(VARIABLE_BASE, 64));
+        wide.code.blocks[0].stmts[0].call_outputs_mut()[0]
+            .dest
+            .width = 64;
+        wide.code.blocks[0].stmts[1] = Stmt::ret(Expr::reg(VARIABLE_BASE, 64));
         let mut signs = [false; 2];
         for seed in 0..64 {
             let setup = vlk_eval::eval::Setup {
@@ -737,8 +744,8 @@ fn projected_call_returns_keep_low_bits_and_natural_signed_return_widths() {
             assert_eq!(value, u64::from(raw as u32));
         }
         assert_eq!(signs, [true, true]);
-        ir.blocks[0].stmts[1] = Stmt::ret(Expr::reg(VARIABLE_BASE, 64));
-        ir.ret_type = CType::U64;
+        ir.code.blocks[0].stmts[1] = Stmt::ret(Expr::reg(VARIABLE_BASE, 64));
+        ir.declaration.ret_type = CType::U64;
         let text = crate::render::render(&ir, &[], &Default::default(), &[]);
         assert!(text.contains("return (uint32_t)sub_1000();"), "{text}");
         assert!(!text.contains("return sub_1000();"), "{text}");
@@ -785,15 +792,15 @@ fn a_narrow_call_result_returned_from_several_sites_is_returned_directly() {
                 0x20,
             )],
         );
-        ir.blocks.push(vlk_ir::ir::Block {
+        ir.code.blocks.push(vlk_ir::ir::Block {
             start: 0x10,
             stmts: vec![first, ret()],
         });
-        ir.blocks.push(vlk_ir::ir::Block {
+        ir.code.blocks.push(vlk_ir::ir::Block {
             start: 0x20,
             stmts: vec![second, ret()],
         });
-        ir.ret_type = CType::int(bytes, false);
+        ir.declaration.ret_type = CType::int(bytes, false);
         let text = crate::render::render(&ir, &[], &Default::default(), &[]);
         assert!(text.contains("return sub_1000();"), "{text}");
         assert!(text.contains("return sub_2000();"), "{text}");
@@ -824,15 +831,15 @@ fn byte_result_tested_against_zero(symbols: &crate::render::Symbols) -> String {
         ],
     );
     let ret = |value| Stmt::ret(Expr::number(value));
-    ir.blocks.push(vlk_ir::ir::Block {
+    ir.code.blocks.push(vlk_ir::ir::Block {
         start: 0x10,
         stmts: vec![ret(0)],
     });
-    ir.blocks.push(vlk_ir::ir::Block {
+    ir.code.blocks.push(vlk_ir::ir::Block {
         start: 0x20,
         stmts: vec![ret(1)],
     });
-    ir.ret_type = CType::I32;
+    ir.declaration.ret_type = CType::I32;
     crate::render::render(&ir, &[], symbols, &[])
 }
 
@@ -880,7 +887,7 @@ fn a_value_a_format_reads_is_passed_as_the_type_of_its_conversion() {
             name: name.to_owned(),
             ty,
         };
-        ir.params = vec![param(7, "a0", CType::I32), param(6, "a1", CType::I64)];
+        ir.declaration.params = vec![param(7, "a0", CType::I32), param(6, "a1", CType::I64)];
         crate::render::render(&ir, &references, &symbols, &[])
     };
     let extended = || Expr::SignExtend {
@@ -911,7 +918,7 @@ fn an_unsigned_argument_a_callee_reads_whole_is_passed_whole() {
             Isa::AArch64,
             vec![call(0x1000, vec![arg]), Stmt::ret(Expr::number(0))],
         );
-        ir.params = vec![Param {
+        ir.declaration.params = vec![Param {
             index: 0,
             name: "a0".to_owned(),
             ty,
@@ -955,7 +962,7 @@ fn an_argument_is_computed_in_the_width_its_recovered_parameter_holds() {
             Isa::AArch64,
             vec![call(0x1000, vec![less.clone()]), Stmt::ret(Expr::number(0))],
         );
-        ir.params = vec![Param {
+        ir.declaration.params = vec![Param {
             index: 0,
             name: "a0".to_owned(),
             ty: CType::I32,
@@ -988,7 +995,7 @@ fn an_undeclared_callee_returns_one_register_unless_a_call_takes_two_as_one_valu
         }
         let result = Stmt::ret(Expr::reg(VARIABLE_BASE, width));
         let mut ir = FunctionIr::single_block(isa, vec![call, result]);
-        ir.convention = convention;
+        ir.declaration.convention = convention;
         let text = crate::render::render(&ir, &[], &Default::default(), &[]);
         assert!(text.contains(expected), "{isa} {width}: {text}");
     }
@@ -1008,7 +1015,7 @@ fn a_callee_that_returns_the_bits_of_a_float_is_declared_to_return_it() {
     }
     let result = Stmt::ret(Expr::reg(VARIABLE_BASE, 64));
     let mut ir = FunctionIr::single_block(Isa::Arm32, vec![call, result]);
-    ir.convention = Convention::Aapcs32;
+    ir.declaration.convention = Convention::Aapcs32;
     ir.callee_mut(0x1000).float_bits = Some(vlk_ir::ir::FloatBits {
         arguments: Vec::new(),
         result: Some(vlk_types::types::Precision::Double),
@@ -1041,7 +1048,7 @@ fn a_selector_is_noted_only_where_the_register_holds_no_parameter() {
             Stmt::ret(Expr::number(0)),
         ],
     );
-    ir.params = [0, 1]
+    ir.declaration.params = [0, 1]
         .map(|index| Param {
             index,
             name: format!("a{index}"),
@@ -1067,7 +1074,7 @@ fn a_call_of_a_function_that_returns_a_word_has_zeros_above_it() {
         Isa::X86_64,
         vec![call(0x1000, vec![]), Stmt::ret(Expr::reg(0, 64))],
     );
-    ir.ret_type = CType::U64;
+    ir.declaration.ret_type = CType::U64;
     for (word, returned) in [
         (false, "return sub_1000();"),
         (true, "return (uint32_t)sub_1000();"),

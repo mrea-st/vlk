@@ -987,14 +987,14 @@ fn shift_flags_read_the_shifted_bits_and_keep_the_overflow() {
                 let Some(Stmt {
                     kind: StmtKind::Ret { value, .. },
                     ..
-                }) = ir.blocks[0].stmts.last()
+                }) = ir.code.blocks[0].stmts.last()
                 else {
                     panic!("{}", ir.render());
                 };
                 proofs.predicate(
                     format!("{name} #{amount}/{cond:?}/simplified"),
                     &truth,
-                    &smt::returned(&ir.blocks[0].stmts).term,
+                    &smt::returned(&ir.code.blocks[0].stmts).term,
                 );
                 if name == "lsl" && matches!(cond, Cond::Eq | Cond::Ne | Cond::Mi | Cond::Pl) {
                     fn shifts(expr: &Expr) -> bool {

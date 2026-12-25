@@ -303,12 +303,12 @@ impl Graph {
             .collect();
         let (sliced, kept) = slice(&blocks, &jumps);
         let mut ir = FunctionIr::single_block(image.isa, Vec::new());
-        ir.blocks = sliced;
+        ir.code.blocks = sliced;
         let mut ssa = crate::ssa::build(&ir)?;
         let big_endian = image.byte_order() == Some(object::Endianness::Big);
         let memory = Memory::name(&mut ssa, bits, big_endian)?;
         let mut definitions = FxHashMap::default();
-        for (block, contents) in ssa.ir.blocks.iter().enumerate() {
+        for (block, contents) in ssa.ir.code.blocks.iter().enumerate() {
             for phi in &ssa.phis[block] {
                 let site = Site::Phi(block);
                 definitions.insert(phi.value, Definition { site, value: None });
@@ -363,7 +363,7 @@ impl Graph {
             })
             .filter_map(|(own, _)| {
                 let block = own + OWN;
-                match self.ssa.ir.blocks[block].stmts.last() {
+                match self.ssa.ir.code.blocks[block].stmts.last() {
                     Some(Stmt {
                         kind: StmtKind::Switch { index, .. },
                         ..

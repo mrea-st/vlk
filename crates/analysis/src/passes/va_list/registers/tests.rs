@@ -89,7 +89,8 @@ fn recovered(original: &FunctionIr) -> FunctionIr {
 }
 
 fn arguments(ir: &FunctionIr) -> usize {
-    ir.blocks
+    ir.code
+        .blocks
         .iter()
         .flat_map(|block| &block.stmts)
         .filter(|stmt| {
@@ -111,7 +112,7 @@ fn a_list_kept_in_registers_is_read_in_one_loop() {
         let original = split(more);
         let mut found = recovered(&original);
         assert_eq!(arguments(&found), reads, "{}", found.render());
-        vlk_ir::ir::va_list::expand(&mut found.blocks, false);
+        vlk_ir::ir::va_list::expand(&mut found.code.blocks, false);
         let states: Vec<_> = (1..=9)
             .map(|turns| (memory(&[]), vec![(variable(COUNTED), turns)]))
             .collect();

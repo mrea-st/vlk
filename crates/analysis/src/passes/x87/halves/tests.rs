@@ -37,7 +37,7 @@ fn returned(value: Expr) -> Stmt {
 fn after(stmts: Vec<Stmt>) -> Stmt {
     let mut ir = FunctionIr::single_block(Isa::I386, stmts);
     join_halves(&mut ir);
-    ir.blocks[0].stmts.last().expect("a return").clone()
+    ir.code.blocks[0].stmts.last().expect("a return").clone()
 }
 
 #[test]
@@ -92,16 +92,16 @@ fn an_operand_a_loop_writes_again_is_not_the_one_read() {
     };
     // The store reads the half that the round before computed.
     let mut ir = FunctionIr::single_block(Isa::I386, vec![assign(9, Expr::number(0))]);
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 0x10,
         stmts: vec![assign(X, load), store.clone()],
     });
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 0x20,
         stmts: vec![assign(HIGH, high), Stmt::branch(0x10)],
     });
     join_halves(&mut ir);
-    assert_eq!(ir.blocks[1].stmts[1], store);
+    assert_eq!(ir.code.blocks[1].stmts[1], store);
 }
 
 #[test]
@@ -211,5 +211,5 @@ fn halves_whose_first_writes_what_the_second_reads_are_joined_together_or_not_at
     .concat();
     let mut ir = FunctionIr::single_block(Isa::I386, stmts.clone());
     join_halves(&mut ir);
-    assert_eq!(ir.blocks[0].stmts, stmts);
+    assert_eq!(ir.code.blocks[0].stmts, stmts);
 }

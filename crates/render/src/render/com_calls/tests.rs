@@ -17,12 +17,12 @@ fn com_vtable_target_substitution_smt() {
             super::super::callee_names(&program).target_format,
         );
         assert_eq!(
-            after.blocks[0].stmts.len() + 1,
-            before.blocks[0].stmts.len()
+            after.code.blocks[0].stmts.len() + 1,
+            before.code.blocks[0].stmts.len()
         );
         let observe = |ir: &FunctionIr| {
             let mut statements = Vec::new();
-            for stmt in &ir.blocks[0].stmts {
+            for stmt in &ir.code.blocks[0].stmts {
                 match stmt {
                     Stmt {
                         kind:

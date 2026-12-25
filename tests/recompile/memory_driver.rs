@@ -42,7 +42,7 @@ fn an_index_is_followed_through_a_register_set_once() {
     let scale = |stmts| {
         let mut ir = FunctionIr::single_block(vlk::target::Isa::Arm32, stmts);
         let int = CType::int(4, true);
-        ir.params = vec![
+        ir.declaration.params = vec![
             Param::new(pointer, "p", CType::pointer_to(int.clone())),
             Param::new(index, "i", int),
         ];

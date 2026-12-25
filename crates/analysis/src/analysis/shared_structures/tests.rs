@@ -52,8 +52,8 @@ fn function(addr: u64, fields: &[(u64, u8)]) -> FunctionIr {
     );
     ir.addr = addr;
     ir.name = Some(format!("f{addr}"));
-    ir.ret_type = CType::Void;
-    ir.params.push(Param {
+    ir.declaration.ret_type = CType::Void;
+    ir.declaration.params.push(Param {
         index: 7,
         name: "a0".into(),
         ty: CType::pointer_to(CType::U32),
@@ -84,18 +84,18 @@ fn direct_recursive_calls_union_partial_fields_and_keep_padding() {
     let mut first = function(1, &[(0, 4), (8, 4)]);
     let mut middle = function(2, &[(16, 8)]);
     let mut last = function(3, &[(24, 4), (32, 8)]);
-    first.blocks[0].stmts.push(call(2, Expr::reg(7, 64)));
-    middle.blocks[0].stmts.push(call(3, Expr::reg(7, 64)));
-    last.blocks[0].stmts.push(call(1, Expr::reg(7, 64)));
+    first.code.blocks[0].stmts.push(call(2, Expr::reg(7, 64)));
+    middle.code.blocks[0].stmts.push(call(3, Expr::reg(7, 64)));
+    last.code.blocks[0].stmts.push(call(1, Expr::reg(7, 64)));
     share(&mut [&mut last, &mut middle, &mut first], &[]);
     for ir in [&first, &middle, &last] {
         let code = render(ir);
         assert!(
-            code.contains(&format!("struct {} *a0", ir.structures[0].name)),
+            code.contains(&format!("struct {} *a0", ir.types.structures[0].name)),
             "{code}"
         );
         assert_eq!(
-            code.matches(&format!("struct {} {{", ir.structures[0].name))
+            code.matches(&format!("struct {} {{", ir.types.structures[0].name))
                 .count(),
             1,
             "{code}"
@@ -103,7 +103,7 @@ fn direct_recursive_calls_union_partial_fields_and_keep_padding() {
         assert!(code.contains("gap_0xc[0x4]"), "{code}");
         assert!(code.contains("int64_t f_20;"), "{code}");
     }
-    assert_eq!(first.structures[0].fields.len(), 5);
+    assert_eq!(first.types.structures[0].fields.len(), 5);
 }
 
 #[test]
@@ -115,14 +115,20 @@ fn conflicting_widths_overlaps_and_array_strides_stay_separate() {
     ] {
         let mut first = function(1, &[(0, 4), (8, 4)]);
         let mut second = function(2, &fields);
-        second.structures[0].size = size;
-        first.blocks[0].stmts.push(call(2, Expr::reg(7, 64)));
-        let before = (first.structures.clone(), second.structures.clone());
+        second.types.structures[0].size = size;
+        first.code.blocks[0].stmts.push(call(2, Expr::reg(7, 64)));
+        let before = (
+            first.types.structures.clone(),
+            second.types.structures.clone(),
+        );
         share(&mut [&mut first, &mut second], &[]);
-        assert_ne!(first.params[0].ty, second.params[0].ty);
+        assert_ne!(
+            first.declaration.params[0].ty,
+            second.declaration.params[0].ty
+        );
         for (after, before) in [
-            (&first.structures, &before.0),
-            (&second.structures, &before.1),
+            (&first.types.structures, &before.0),
+            (&second.types.structures, &before.1),
         ] {
             assert_eq!(after[0].fields, before[0].fields);
             assert_eq!(after[0].size, before[0].size);
@@ -134,12 +140,15 @@ fn conflicting_widths_overlaps_and_array_strides_stay_separate() {
 fn a_conflicting_single_field_prevents_the_whole_merge() {
     let mut first = function(1, &[(0, 8), (8, 4)]);
     let mut second = function(2, &[(4, 4)]);
-    first.blocks[0].stmts.push(call(2, Expr::reg(7, 64)));
-    let before = first.structures[0].fields.clone();
+    first.code.blocks[0].stmts.push(call(2, Expr::reg(7, 64)));
+    let before = first.types.structures[0].fields.clone();
     share(&mut [&mut first, &mut second], &[]);
-    assert_eq!(first.structures[0].fields, before);
-    assert!(second.structures.is_empty());
-    assert_eq!(second.params[0].ty, CType::pointer_to(CType::U32));
+    assert_eq!(first.types.structures[0].fields, before);
+    assert!(second.types.structures.is_empty());
+    assert_eq!(
+        second.declaration.params[0].ty,
+        CType::pointer_to(CType::U32)
+    );
 }
 
 #[test]
@@ -163,10 +172,13 @@ fn unknown_indirect_calls_and_offset_arguments_do_not_connect_types() {
             *target = None;
             *through = Some(Expr::reg(3, 64));
         }
-        first.blocks[0].stmts.push(stmt);
+        first.code.blocks[0].stmts.push(stmt);
         share(&mut [&mut first, &mut second], &[]);
-        assert_ne!(first.params[0].ty, second.params[0].ty);
-        assert_eq!(first.structures[0].fields.len(), 2);
+        assert_ne!(
+            first.declaration.params[0].ty,
+            second.declaration.params[0].ty
+        );
+        assert_eq!(first.types.structures[0].fields.len(), 2);
     }
 }
 
@@ -174,8 +186,8 @@ fn unknown_indirect_calls_and_offset_arguments_do_not_connect_types() {
 fn a_function_declared_to_return_any_pointer_takes_no_type_from_its_callers() {
     for returns_any in [true, false] {
         let mut first = function(1, &[(0, 4), (8, 4)]);
-        first.ret_type = CType::pointer_to(CType::Void);
-        first.blocks[0].stmts.push(Stmt::ret(Expr::reg(7, 64)));
+        first.declaration.ret_type = CType::pointer_to(CType::Void);
+        first.code.blocks[0].stmts.push(Stmt::ret(Expr::reg(7, 64)));
         let mut second = function(2, &[]);
         let mut stmt = call(1, Expr::reg(7, 64));
         if let StmtKind::Call(Call { outputs, .. }) = &mut stmt.kind {
@@ -187,13 +199,15 @@ fn a_function_declared_to_return_any_pointer_takes_no_type_from_its_callers() {
                 },
             });
         }
-        second.blocks[0]
-            .stmts
-            .extend([stmt, put(VARIABLE_BASE, 16, 8), put(VARIABLE_BASE, 24, 4)]);
+        second.code.blocks[0].stmts.extend([
+            stmt,
+            put(VARIABLE_BASE, 16, 8),
+            put(VARIABLE_BASE, 24, 4),
+        ]);
         recover(&mut second);
         share_returning(&mut [&mut first, &mut second], &[], returns_any);
-        let void = prototypes::void_pointer(&first.ret_type);
-        assert_eq!(void, returns_any, "{}", first.ret_type);
+        let void = prototypes::void_pointer(&first.declaration.ret_type);
+        assert_eq!(void, returns_any, "{}", first.declaration.ret_type);
     }
 }
 
@@ -203,14 +217,14 @@ fn returned_pointers_and_same_global_connect_types() {
         let mut first = function(1, &[(0, 4), (8, 4)]);
         let mut second = function(2, &[]);
         let variable = VARIABLE_BASE;
-        second.blocks[0]
+        second.code.blocks[0]
             .stmts
             .extend([put(variable, 16, 8), put(variable, 24, 4)]);
         if global {
-            first.blocks[0]
+            first.code.blocks[0]
                 .stmts
                 .push(Stmt::store(Expr::number(0x1000), Expr::reg(7, 64), 8));
-            second.blocks[0].stmts.insert(
+            second.code.blocks[0].stmts.insert(
                 0,
                 Stmt::assign(
                     RegRef {
@@ -225,8 +239,8 @@ fn returned_pointers_and_same_global_connect_types() {
                 ),
             );
         } else {
-            first.ret_type = first.params[0].ty.clone();
-            first.blocks[0].stmts.push(Stmt::ret(Expr::reg(7, 64)));
+            first.declaration.ret_type = first.declaration.params[0].ty.clone();
+            first.code.blocks[0].stmts.push(Stmt::ret(Expr::reg(7, 64)));
             let mut stmt = call(1, Expr::reg(7, 64));
             if let StmtKind::Call(Call { outputs, .. }) = &mut stmt.kind {
                 outputs.push(CallOutput {
@@ -237,11 +251,14 @@ fn returned_pointers_and_same_global_connect_types() {
                     },
                 });
             }
-            second.blocks[0].stmts.insert(0, stmt);
+            second.code.blocks[0].stmts.insert(0, stmt);
         }
         recover(&mut second);
         share(&mut [&mut first, &mut second], &[(0x1000, 8)]);
-        assert_eq!(first.structures[0].name, second.structures[0].name);
+        assert_eq!(
+            first.types.structures[0].name,
+            second.types.structures[0].name
+        );
         let code = render(&second);
         assert!(code.contains("int64_t f_10;"), "{code}");
         assert!(code.contains("int32_t f_0;"), "{code}");
@@ -254,27 +271,30 @@ fn same_static_address_connects_but_null_does_not() {
         let mut first = function(1, &[(0, 4), (8, 4)]);
         let mut second = function(2, &[(16, 8), (24, 4)]);
         let mut caller = function(3, &[]);
-        caller.blocks[0].stmts.extend([
+        caller.code.blocks[0].stmts.extend([
             call(1, Expr::number(address)),
             call(2, Expr::number(address)),
         ]);
         share(&mut [&mut first, &mut second, &mut caller], &[(0x1000, 32)]);
-        assert_eq!(first.params[0].ty == second.params[0].ty, address != 0);
+        assert_eq!(
+            first.declaration.params[0].ty == second.declaration.params[0].ty,
+            address != 0
+        );
     }
 }
 
 #[test]
 fn pointer_tail_returns_reach_the_callers_layout() {
     let mut first = function(1, &[(0, 4), (8, 4)]);
-    first.ret_type = first.params[0].ty.clone();
-    first.blocks[0].stmts.push(Stmt::ret(Expr::reg(7, 64)));
+    first.declaration.ret_type = first.declaration.params[0].ty.clone();
+    first.code.blocks[0].stmts.push(Stmt::ret(Expr::reg(7, 64)));
     let mut wrapper = function(2, &[]);
-    wrapper.ret_type = CType::pointer_to(CType::Void);
+    wrapper.declaration.ret_type = CType::pointer_to(CType::Void);
     let mut tail = call(1, Expr::reg(7, 64));
     if let StmtKind::Call(Call { kind, .. }) = &mut tail.kind {
         *kind = CallKind::Tail;
     }
-    wrapper.blocks[0].stmts.push(tail);
+    wrapper.code.blocks[0].stmts.push(tail);
     let mut caller = function(3, &[]);
     let variable = VARIABLE_BASE;
     let mut invoke = call(2, Expr::reg(7, 64));
@@ -287,21 +307,24 @@ fn pointer_tail_returns_reach_the_callers_layout() {
             },
         });
     }
-    caller.blocks[0]
+    caller.code.blocks[0]
         .stmts
         .extend([invoke, put(variable, 16, 8), put(variable, 24, 4)]);
     recover(&mut caller);
     share(&mut [&mut first, &mut wrapper, &mut caller], &[]);
-    assert_eq!(first.structures[0].name, caller.structures[0].name);
-    assert_eq!(wrapper.ret_type, first.ret_type);
-    assert!(render(&wrapper).contains(&format!("struct {} *f2", wrapper.structures[0].name)));
+    assert_eq!(
+        first.types.structures[0].name,
+        caller.types.structures[0].name
+    );
+    assert_eq!(wrapper.declaration.ret_type, first.declaration.ret_type);
+    assert!(render(&wrapper).contains(&format!("struct {} *f2", wrapper.types.structures[0].name)));
 }
 
 #[test]
 fn redefined_parameters_do_not_connect_other_functions() {
     let mut first = function(1, &[(0, 4), (8, 4)]);
     let mut second = function(2, &[(16, 8), (24, 4)]);
-    first.blocks[0].stmts.extend([
+    first.code.blocks[0].stmts.extend([
         Stmt::assign(
             RegRef {
                 index: 7,
@@ -312,19 +335,22 @@ fn redefined_parameters_do_not_connect_other_functions() {
         call(2, Expr::reg(7, 64)),
     ]);
     share(&mut [&mut first, &mut second], &[]);
-    assert_ne!(first.params[0].ty, second.params[0].ty);
+    assert_ne!(
+        first.declaration.params[0].ty,
+        second.declaration.params[0].ty
+    );
 }
 
 #[test]
 fn two_single_field_functions_recover_their_combined_structure() {
     let mut first = function(1, &[(0, 4)]);
     let mut second = function(2, &[(8, 8)]);
-    first.blocks[0].stmts.push(call(2, Expr::reg(7, 64)));
+    first.code.blocks[0].stmts.push(call(2, Expr::reg(7, 64)));
     share(&mut [&mut first, &mut second], &[]);
     for ir in [&first, &second] {
         let code = render(ir);
         assert!(
-            code.contains(&format!("struct {} *a0", ir.structures[0].name)),
+            code.contains(&format!("struct {} *a0", ir.types.structures[0].name)),
             "{code}"
         );
         assert!(code.contains("int32_t f_0;"), "{code}");
@@ -338,35 +364,41 @@ fn repeated_computed_pointer_arguments_share_the_pointed_to_type() {
     let mut second = function(2, &[(16, 8), (24, 4)]);
     let mut caller = function(3, &[]);
     let address = Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(16));
-    caller.blocks[0]
+    caller.code.blocks[0]
         .stmts
         .extend([call(1, address.clone()), call(2, address)]);
     share(&mut [&mut first, &mut second, &mut caller], &[]);
-    assert_eq!(first.params[0].ty, second.params[0].ty);
-    assert_eq!(first.structures[0].fields.len(), 4);
+    assert_eq!(
+        first.declaration.params[0].ty,
+        second.declaration.params[0].ty
+    );
+    assert_eq!(first.types.structures[0].fields.len(), 4);
     // The original pointer can still denote a different layout.
-    assert_eq!(caller.params[0].ty, CType::pointer_to(CType::U32));
+    assert_eq!(
+        caller.declaration.params[0].ty,
+        CType::pointer_to(CType::U32)
+    );
 }
 
 #[test]
 fn declared_named_pointer_targets_are_preserved() {
     let mut first = function(1, &[(0, 4), (8, 4)]);
     let mut second = function(2, &[(16, 8), (24, 4)]);
-    second.params[0].ty = CType::pointer_to(CType::Named("union choice".into()));
-    first.blocks[0].stmts.push(call(2, Expr::reg(7, 64)));
-    let (fields, before) = (first.structures[0].fields.clone(), render(&second));
+    second.declaration.params[0].ty = CType::pointer_to(CType::Named("union choice".into()));
+    first.code.blocks[0].stmts.push(call(2, Expr::reg(7, 64)));
+    let (fields, before) = (first.types.structures[0].fields.clone(), render(&second));
     share(&mut [&mut first, &mut second], &[]);
-    assert_eq!(first.structures[0].fields, fields);
+    assert_eq!(first.types.structures[0].fields, fields);
     assert_eq!(render(&second), before);
 }
 
 #[test]
 fn an_unshared_scalar_pointer_keeps_its_type() {
     let mut ir = function(1, &[]);
-    ir.blocks[0]
+    ir.code.blocks[0]
         .stmts
         .extend([put(7, 0, 4), put(7, 8, 4), Stmt::ret(Expr::reg(7, 64))]);
-    ir.ret_type = ir.params[0].ty.clone();
+    ir.declaration.ret_type = ir.declaration.params[0].ty.clone();
     let before = render(&ir);
     share(&mut [&mut ir], &[]);
     assert_eq!(render(&ir), before);
@@ -374,7 +406,7 @@ fn an_unshared_scalar_pointer_keeps_its_type() {
 
 fn indexed_function(addr: u64, fields: &[(u64, u8)], scale: u64) -> FunctionIr {
     let mut ir = function(addr, &[]);
-    ir.params.push(Param {
+    ir.declaration.params.push(Param {
         index: 6,
         name: "i".into(),
         ty: CType::I64,
@@ -388,7 +420,7 @@ fn indexed_function(addr: u64, fields: &[(u64, u8)], scale: u64) -> FunctionIr {
                 Expr::bin(BinOp::Mul, Expr::reg(6, 64), Expr::number(scale)),
             );
         }
-        ir.blocks[0].stmts.push(stmt);
+        ir.code.blocks[0].stmts.push(stmt);
     }
     recover(&mut ir);
     ir
@@ -398,12 +430,15 @@ fn indexed_function(addr: u64, fields: &[(u64, u8)], scale: u64) -> FunctionIr {
 fn a_single_indexed_field_uses_the_connected_functions_stride() {
     let mut first = indexed_function(1, &[(0, 4), (8, 4)], 16);
     let mut second = indexed_function(2, &[(12, 4)], 16);
-    assert!(second.structures.is_empty());
-    first.blocks[0].stmts.push(call(2, Expr::reg(7, 64)));
+    assert!(second.types.structures.is_empty());
+    first.code.blocks[0].stmts.push(call(2, Expr::reg(7, 64)));
     share(&mut [&mut first, &mut second], &[]);
-    assert_eq!(first.params[0].ty, second.params[0].ty);
-    assert_eq!(second.structures[0].size, Some(16));
-    assert_eq!(second.structures[0].fields.len(), 3);
+    assert_eq!(
+        first.declaration.params[0].ty,
+        second.declaration.params[0].ty
+    );
+    assert_eq!(second.types.structures[0].size, Some(16));
+    assert_eq!(second.types.structures[0].fields.len(), 3);
     let code = render(&second);
     assert!(code.contains("a0[i].f_c = 13;"), "{code}");
 }
@@ -413,10 +448,10 @@ fn partial_indexed_accesses_refuse_conflicting_scales_widths_and_alignment() {
     for (scale, offset, width) in [(12, 12, 4), (16, 0, 8), (16, 2, 4), (16, 14, 4)] {
         let mut first = indexed_function(1, &[(0, 4), (8, 4)], 16);
         let mut second = indexed_function(2, &[(offset, width)], scale);
-        first.blocks[0].stmts.push(call(2, Expr::reg(7, 64)));
-        let (fields, before) = (first.structures[0].fields.clone(), render(&second));
+        first.code.blocks[0].stmts.push(call(2, Expr::reg(7, 64)));
+        let (fields, before) = (first.types.structures[0].fields.clone(), render(&second));
         share(&mut [&mut first, &mut second], &[]);
-        assert_eq!(first.structures[0].fields, fields);
+        assert_eq!(first.types.structures[0].fields, fields);
         assert_eq!(render(&second), before);
     }
 }
@@ -425,22 +460,22 @@ fn partial_indexed_accesses_refuse_conflicting_scales_widths_and_alignment() {
 fn shared_array_fields_compile_and_match_byte_stores_on_many_elements() {
     let mut first = indexed_function(1, &[(0, 4), (8, 4)], 16);
     let mut second = indexed_function(2, &[(12, 4)], 16);
-    first.blocks[0].stmts.push(call(2, Expr::reg(7, 64)));
+    first.code.blocks[0].stmts.push(call(2, Expr::reg(7, 64)));
     share(&mut [&mut first, &mut second], &[]);
-    first.blocks[0].stmts.pop();
+    first.code.blocks[0].stmts.pop();
     let mut source =
         String::from("#include <stdint.h>\n#include <stddef.h>\n#include <string.h>\n");
     source.push_str(&vlk_render::render::join(&[unit(&first), unit(&second)]));
     assert_eq!(
         source
-            .matches(&format!("struct {} {{", first.structures[0].name))
+            .matches(&format!("struct {} {{", first.types.structures[0].name))
             .count(),
         1
     );
     source.push_str("\n_Static_assert(sizeof(struct S1_7) == 16, \"stride\");\n_Static_assert(offsetof(struct S1_7, f_c) == 12, \"offset\");\nint main(void) {\nstruct S1_7 values[257]; uint8_t expected[sizeof(values)];\nfor (unsigned seed=0; seed<256; seed++) {\nmemset(values, seed, sizeof(values)); memset(expected, seed, sizeof(expected));\nfor (int i=256; i>=0; i--) {\nf1(values, i); f2(values, i);\nuint32_t a=1,b=9,c=13; memcpy(expected+i*16,&a,4); memcpy(expected+i*16+8,&b,4); memcpy(expected+i*16+12,&c,4);\nif (memcmp(values, expected, sizeof(values))) return 1;\n}} return 0; }\n");
     let source = source.replace(
         "struct S1_7",
-        &format!("struct {}", first.structures[0].name),
+        &format!("struct {}", first.types.structures[0].name),
     );
     compile_and_run("shared-arrays", &source);
 }
@@ -450,11 +485,14 @@ fn two_single_indexed_fields_establish_a_shared_array() {
     for scale in [8, 24, 65536] {
         let mut first = indexed_function(1, &[(0, 4)], scale);
         let mut second = indexed_function(2, &[(4, 4)], scale);
-        first.blocks[0].stmts.push(call(2, Expr::reg(7, 64)));
-        assert!(first.structures.is_empty() && second.structures.is_empty());
+        first.code.blocks[0].stmts.push(call(2, Expr::reg(7, 64)));
+        assert!(first.types.structures.is_empty() && second.types.structures.is_empty());
         share(&mut [&mut first, &mut second], &[]);
-        assert_eq!(first.params[0].ty, second.params[0].ty);
-        assert_eq!(first.structures[0].size, Some(scale));
+        assert_eq!(
+            first.declaration.params[0].ty,
+            second.declaration.params[0].ty
+        );
+        assert_eq!(first.types.structures[0].size, Some(scale));
         assert!(render(&second).contains("a0[i].f_4"));
     }
 }
@@ -465,9 +503,9 @@ fn a_stride_a_multiple_of_the_connected_element_indexes_whole_elements() {
     for (size, factor) in [(8, 1), (16, 2), (24, 3), (65536, 17)] {
         let mut first = indexed_function(1, &[(0, 4), (4, 4)], size);
         let mut second = indexed_function(2, &[(size - 4, 4)], size * factor);
-        first.blocks[0].stmts.push(call(2, Expr::reg(7, 64)));
+        first.code.blocks[0].stmts.push(call(2, Expr::reg(7, 64)));
         share(&mut [&mut first, &mut second], &[]);
-        let layout = &second.structures[0];
+        let layout = &second.types.structures[0];
         assert_eq!(layout.size, Some(size), "{size} {factor}");
         assert_eq!(
             layout.fields.last().map(|(offset, _)| *offset),
@@ -488,17 +526,17 @@ fn partial_array_layouts_follow_x86_64_and_aarch64_argument_registers() {
     ] {
         let mut first = indexed_function(1, &[(0, 4), (8, 4)], 16);
         let mut second = indexed_function(2, &[(12, 4)], 16);
-        first.blocks[0].stmts.push(call(2, Expr::reg(7, 64)));
+        first.code.blocks[0].stmts.push(call(2, Expr::reg(7, 64)));
         let renamed = FxHashMap::from_iter([
             (7, convention.arguments()[0]),
             (6, convention.arguments()[1]),
         ]);
         for ir in [&mut first, &mut second] {
             ir.isa = isa;
-            for param in &mut ir.params {
+            for param in &mut ir.declaration.params {
                 param.index = renamed[&param.index];
             }
-            for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+            for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
                 for value in stmt.operands_mut() {
                     vlk_ir::ir::visit::rename_registers(value, &renamed);
                 }
@@ -511,29 +549,32 @@ fn partial_array_layouts_follow_x86_64_and_aarch64_argument_registers() {
                 }
             }
         }
-        let before = format!("{:?}", second.blocks);
+        let before = format!("{:?}", second.code.blocks);
         share(&mut [&mut first, &mut second], &[]);
-        assert_eq!(first.params[0].ty, second.params[0].ty);
+        assert_eq!(
+            first.declaration.params[0].ty,
+            second.declaration.params[0].ty
+        );
         assert!(render(&second).contains("a0[i].f_c"));
-        assert_eq!(format!("{:?}", second.blocks), before);
+        assert_eq!(format!("{:?}", second.code.blocks), before);
     }
 }
 
 #[test]
 fn equal_layouts_share_one_declaration_within_a_function() {
     let mut ir = function(1, &[(0, 4), (8, 4)]);
-    ir.params.push(Param {
+    ir.declaration.params.push(Param {
         index: 6,
         name: "a1".into(),
         ty: CType::pointer_to(CType::U32),
     });
-    ir.blocks[0].stmts.extend([put(6, 0, 4), put(6, 8, 4)]);
+    ir.code.blocks[0].stmts.extend([put(6, 0, 4), put(6, 8, 4)]);
     recover(&mut ir);
     share(&mut [&mut ir], &[]);
     let code = render(&ir);
-    assert_eq!(ir.structures.len(), 1, "{code}");
+    assert_eq!(ir.types.structures.len(), 1, "{code}");
     assert_eq!(
-        code.matches(&format!("struct {} {{", ir.structures[0].name))
+        code.matches(&format!("struct {} {{", ir.types.structures[0].name))
             .count(),
         1,
         "{code}"
@@ -547,17 +588,17 @@ fn equal_layouts_whose_fields_point_to_other_types_have_names_of_their_own() {
     let reader = |addr, width| {
         let mut ir = function(addr, &[(8, 8)]);
         let pointer = RegRef::new(VARIABLE_BASE, 64);
-        ir.blocks[0].stmts.extend([
+        ir.code.blocks[0].stmts.extend([
             Stmt::assign(pointer, Expr::load(Expr::reg(7, 64), 8)),
             Stmt::ret(Expr::load(Expr::reg(VARIABLE_BASE, 64), width)),
         ]);
-        ir.ret_type = CType::U64;
+        ir.declaration.ret_type = CType::U64;
         recover(&mut ir);
         ir
     };
     let (mut bytes, mut words, mut others) = (reader(1, 1), reader(2, 4), reader(3, 1));
     share(&mut [&mut bytes, &mut words, &mut others], &[]);
-    let [bytes, words, others] = [bytes, words, others].map(|ir| ir.structures[0].clone());
+    let [bytes, words, others] = [bytes, words, others].map(|ir| ir.types.structures[0].clone());
     assert_ne!(bytes.name, words.name);
     assert_eq!(bytes.name, others.name);
     assert_eq!(bytes.fields, others.fields);
@@ -568,15 +609,21 @@ fn adding_fields_keeps_the_tag() {
     let mut first = function(1, &[(0, 4), (8, 4)]);
     let mut middle = function(2, &[(16, 4)]);
     let mut last = function(3, &[(24, 4)]);
-    first.blocks[0].stmts.push(call(2, Expr::reg(7, 64)));
-    middle.blocks[0].stmts.push(call(3, Expr::reg(7, 64)));
+    first.code.blocks[0].stmts.push(call(2, Expr::reg(7, 64)));
+    middle.code.blocks[0].stmts.push(call(3, Expr::reg(7, 64)));
     let mut partial = first.clone();
     let mut adjacent = middle.clone();
     share(&mut [&mut partial, &mut adjacent], &[]);
     share(&mut [&mut first, &mut middle, &mut last], &[]);
-    assert_eq!(partial.structures[0].name, "S1");
-    assert_eq!(partial.structures[0].name, first.structures[0].name);
-    assert_eq!(first.structures[0].name, last.structures[0].name);
+    assert_eq!(partial.types.structures[0].name, "S1");
+    assert_eq!(
+        partial.types.structures[0].name,
+        first.types.structures[0].name
+    );
+    assert_eq!(
+        first.types.structures[0].name,
+        last.types.structures[0].name
+    );
     let code = render(&last);
     assert!(code.contains("f3(struct S1 *a0)"), "{code}");
 }
@@ -589,23 +636,26 @@ fn numbering_follows_addresses_and_skips_declared_tags() {
     let mut reversed_second = second.clone();
     share(&mut [&mut first, &mut second], &[]);
     share(&mut [&mut reversed_second, &mut reversed_first], &[]);
-    assert_eq!(first.structures[0].name, "S1");
-    assert_eq!(second.structures[0].name, "S2");
+    assert_eq!(first.types.structures[0].name, "S1");
+    assert_eq!(second.types.structures[0].name, "S2");
     assert_eq!(render(&first), render(&reversed_first));
     assert_eq!(render(&second), render(&reversed_second));
     for name in ["struct S1", "union S1"] {
         let mut declared = function(3, &[(0, 4), (8, 4)]);
-        declared.definitions.push(vlk_types::types::Definition {
-            name: name.into(),
-            members: vec!["int value;".into()],
-            fields: vec!["value".into()],
-            contains: Vec::new(),
-            size: 4,
-            alignment: None,
-            compatible_with: Vec::new(),
-        });
+        declared
+            .types
+            .definitions
+            .push(vlk_types::types::Definition {
+                name: name.into(),
+                members: vec!["int value;".into()],
+                fields: vec!["value".into()],
+                contains: Vec::new(),
+                size: 4,
+                alignment: None,
+                compatible_with: Vec::new(),
+            });
         share(&mut [&mut declared], &[]);
-        assert_eq!(declared.structures[0].name, "S2");
+        assert_eq!(declared.types.structures[0].name, "S2");
     }
 }
 
@@ -619,7 +669,7 @@ fn repeated_field_loads_merge_only_observed_compatible_fields() {
         for (register, offset, width) in
             [(first, 0, 8), (second, if conflicting { 4 } else { 16 }, 4)]
         {
-            ir.blocks[0].stmts.push(Stmt::assign(
+            ir.code.blocks[0].stmts.push(Stmt::assign(
                 RegRef {
                     index: register,
                     width: 64,
@@ -630,18 +680,18 @@ fn repeated_field_loads_merge_only_observed_compatible_fields() {
                     signed: false,
                 },
             ));
-            ir.blocks[0].stmts.push(put(register, offset, width));
-            ir.pointer_values.push(register);
+            ir.code.blocks[0].stmts.push(put(register, offset, width));
+            ir.types.pointer_values.push(register);
         }
-        let before = format!("{:?}", ir.blocks);
+        let before = format!("{:?}", ir.code.blocks);
         share(&mut [&mut ir], &[]);
         let code = render(&ir);
-        assert_eq!(format!("{:?}", ir.blocks), before);
+        assert_eq!(format!("{:?}", ir.code.blocks), before);
         if conflicting {
-            assert!(ir.structures.is_empty(), "{code}");
+            assert!(ir.types.structures.is_empty(), "{code}");
         } else {
             assert_eq!(
-                ir.structures[0].fields,
+                ir.types.structures[0].fields,
                 vec![(0, CType::U64), (16, CType::U32)]
             );
             assert!(code.contains("->f_0 = 1;"), "{code}");
@@ -656,7 +706,7 @@ fn changing_field_bases_and_narrow_loads_do_not_connect_layouts() {
     for narrow in [false, true] {
         let mut ir = function(1, &[]);
         for (register, offset) in [(VARIABLE_BASE, 0), (VARIABLE_BASE + 1, 16)] {
-            ir.blocks[0].stmts.push(Stmt::assign(
+            ir.code.blocks[0].stmts.push(Stmt::assign(
                 RegRef {
                     index: register,
                     width: 64,
@@ -667,11 +717,11 @@ fn changing_field_bases_and_narrow_loads_do_not_connect_layouts() {
                     signed: false,
                 },
             ));
-            ir.blocks[0].stmts.push(put(register, offset, 4));
-            ir.pointer_values.push(register);
+            ir.code.blocks[0].stmts.push(put(register, offset, 4));
+            ir.types.pointer_values.push(register);
         }
         if !narrow {
-            ir.blocks[0].stmts.push(Stmt::assign(
+            ir.code.blocks[0].stmts.push(Stmt::assign(
                 RegRef {
                     index: 7,
                     width: 32,
@@ -688,12 +738,12 @@ fn changing_field_bases_and_narrow_loads_do_not_connect_layouts() {
 #[test]
 fn a_stored_pointer_carries_its_layout_to_a_field_load() {
     let mut ir = function(1, &[(0, 4), (8, 4)]);
-    ir.params.push(Param {
+    ir.declaration.params.push(Param {
         index: 6,
         name: "a1".into(),
         ty: CType::pointer_to(CType::U64),
     });
-    ir.blocks[0].stmts.extend([
+    ir.code.blocks[0].stmts.extend([
         Stmt::store(Expr::reg(6, 64), Expr::reg(7, 64), 8),
         Stmt::assign(
             RegRef {
@@ -708,11 +758,14 @@ fn a_stored_pointer_carries_its_layout_to_a_field_load() {
         ),
         put(VARIABLE_BASE, 16, 8),
     ]);
-    ir.pointer_values.push(VARIABLE_BASE);
+    ir.types.pointer_values.push(VARIABLE_BASE);
     share(&mut [&mut ir], &[]);
     let code = render(&ir);
-    assert_eq!(ir.structures[0].fields.len(), 3, "{code}");
-    assert_eq!(ir.value_types[&VARIABLE_BASE], ir.params[0].ty);
+    assert_eq!(ir.types.structures[0].fields.len(), 3, "{code}");
+    assert_eq!(
+        ir.types.value_types[&VARIABLE_BASE],
+        ir.declaration.params[0].ty
+    );
     assert!(code.contains("->f_10 = 17;"), "{code}");
     let source = format!(
         "#include <stdint.h>\n#include <string.h>\n{code}\nint main(void) {{\n_Alignas(8) unsigned char actual[32], expected[32];\nuintptr_t pointer = 0;\nfor (unsigned seed=0; seed<256; seed++) {{\nmemset(actual,seed,sizeof(actual)); memset(expected,seed,sizeof(expected));\nf1((void *)actual,(void *)&pointer);\nuint32_t a=1,b=9; uint64_t c=17; memcpy(expected,&a,4); memcpy(expected+8,&b,4); memcpy(expected+16,&c,8);\nif (pointer != (uintptr_t)actual || memcmp(actual,expected,sizeof(actual))) return 1;\n}} return 0; }}\n"
@@ -724,7 +777,7 @@ fn a_stored_pointer_carries_its_layout_to_a_field_load() {
 fn field_loads_through_a_whole_pointer_copy_share_their_layout() {
     let mut ir = function(1, &[]);
     let copy = VARIABLE_BASE;
-    ir.blocks[0].stmts.push(Stmt::assign(
+    ir.code.blocks[0].stmts.push(Stmt::assign(
         RegRef {
             index: copy,
             width: 64,
@@ -732,7 +785,7 @@ fn field_loads_through_a_whole_pointer_copy_share_their_layout() {
         Expr::reg(7, 64),
     ));
     for (register, base, offset) in [(copy + 1, 7, 0), (copy + 2, copy, 16)] {
-        ir.blocks[0].stmts.push(Stmt::assign(
+        ir.code.blocks[0].stmts.push(Stmt::assign(
             RegRef {
                 index: register,
                 width: 64,
@@ -743,13 +796,13 @@ fn field_loads_through_a_whole_pointer_copy_share_their_layout() {
                 signed: false,
             },
         ));
-        ir.blocks[0].stmts.push(put(register, offset, 4));
-        ir.pointer_values.push(register);
+        ir.code.blocks[0].stmts.push(put(register, offset, 4));
+        ir.types.pointer_values.push(register);
     }
     share(&mut [&mut ir], &[]);
     let code = render(&ir);
     assert_eq!(
-        ir.structures[0].fields,
+        ir.types.structures[0].fields,
         vec![(0, CType::U32), (16, CType::U32)],
         "{code}"
     );
@@ -800,8 +853,8 @@ fn spilled_function(addr: u64, fields: &[(u64, u8)], signed: bool) -> FunctionIr
     let mut ir = FunctionIr::single_block(Isa::X86_64, stmts);
     ir.addr = addr;
     ir.name = Some(format!("f{addr}"));
-    ir.ret_type = CType::Void;
-    ir.params.push(Param {
+    ir.declaration.ret_type = CType::Void;
+    ir.declaration.params.push(Param {
         index: 7,
         name: "a0".into(),
         ty: CType::pointer_to(CType::U32),
@@ -814,11 +867,14 @@ fn spilled_function(addr: u64, fields: &[(u64, u8)], signed: bool) -> FunctionIr
 fn a_pointer_passed_from_its_frame_slot_unifies_the_callees_fields() {
     let mut first = spilled_function(1, &[(0, 8), (0xb4, 4)], false);
     let mut second = spilled_function(2, &[(0x10, 8), (0x1730, 2)], false);
-    first.blocks[0].stmts.push(call(2, kept(8)));
+    first.code.blocks[0].stmts.push(call(2, kept(8)));
     share(&mut [&mut first, &mut second], &[]);
-    assert_eq!(first.params[0].ty, second.params[0].ty);
     assert_eq!(
-        first.structures[0].fields,
+        first.declaration.params[0].ty,
+        second.declaration.params[0].ty
+    );
+    assert_eq!(
+        first.types.structures[0].fields,
         vec![
             (0, CType::U64),
             (0x10, CType::U64),
@@ -836,10 +892,10 @@ fn a_pointer_passed_from_its_frame_slot_unifies_the_callees_fields() {
 fn a_sign_one_function_extends_makes_the_shared_field_signed() {
     let mut first = spilled_function(1, &[(0, 4), (8, 4)], true);
     let mut second = spilled_function(2, &[(0, 4), (16, 8)], false);
-    first.blocks[0].stmts.push(call(2, kept(8)));
+    first.code.blocks[0].stmts.push(call(2, kept(8)));
     share(&mut [&mut first, &mut second], &[]);
     assert_eq!(
-        second.structures[0].fields,
+        second.types.structures[0].fields,
         vec![(0, CType::I32), (8, CType::I32), (16, CType::U64)]
     );
 }
@@ -848,11 +904,14 @@ fn a_sign_one_function_extends_makes_the_shared_field_signed() {
 fn a_different_width_through_frame_slots_prevents_the_merge() {
     let mut first = spilled_function(1, &[(0, 4), (8, 4)], false);
     let mut second = spilled_function(2, &[(0, 8), (16, 8)], false);
-    first.blocks[0].stmts.push(call(2, kept(8)));
+    first.code.blocks[0].stmts.push(call(2, kept(8)));
     share(&mut [&mut first, &mut second], &[]);
-    assert_ne!(first.params[0].ty, second.params[0].ty);
+    assert_ne!(
+        first.declaration.params[0].ty,
+        second.declaration.params[0].ty
+    );
     assert_eq!(
-        first.structures[0].fields,
+        first.types.structures[0].fields,
         vec![(0, CType::U32), (8, CType::U32)]
     );
 }
@@ -877,18 +936,21 @@ fn a_loaded_pointer_kept_in_a_slot_joins_the_callees_layout() {
         vec![spill(0x10, state), field(0), field(8), call(2, kept(0x10))],
     );
     first.addr = 1;
-    first.ret_type = CType::Void;
-    first.params.push(Param {
+    first.declaration.ret_type = CType::Void;
+    first.declaration.params.push(Param {
         index: 7,
         name: "a0".into(),
         ty: CType::pointer_to(CType::U32),
     });
     recover(&mut first);
-    assert!(first.slot_types.contains_key(&-0x10));
+    assert!(first.types.slot_types.contains_key(&-0x10));
     let mut second = spilled_function(2, &[(0x10, 8), (0x18, 4)], false);
     share(&mut [&mut first, &mut second], &[]);
-    assert_eq!(first.slot_types[&-0x10], second.params[0].ty);
-    assert_eq!(second.structures[0].fields.len(), 4);
+    assert_eq!(
+        first.types.slot_types[&-0x10],
+        second.declaration.params[0].ty
+    );
+    assert_eq!(second.types.structures[0].fields.len(), 4);
 }
 
 #[test]
@@ -922,19 +984,28 @@ fn a_copy_read_only_at_an_index_takes_its_sources_fields() {
         ],
     );
     second.addr = 2;
-    second.ret_type = CType::Void;
-    second.params.push(Param {
+    second.declaration.ret_type = CType::Void;
+    second.declaration.params.push(Param {
         index: 7,
         name: "a0".into(),
         ty: CType::pointer_to(CType::int(2, false)),
     });
     recover(&mut second);
     let mut first = function(1, &[(0, 8), (8, 8)]);
-    first.blocks[0].stmts.push(call(2, Expr::reg(7, 64)));
+    first.code.blocks[0].stmts.push(call(2, Expr::reg(7, 64)));
     share(&mut [&mut first, &mut second], &[]);
-    assert_eq!(first.params[0].ty, second.params[0].ty);
-    let name = &first.structures.last().expect("the shared structure").name;
+    assert_eq!(
+        first.declaration.params[0].ty,
+        second.declaration.params[0].ty
+    );
+    let name = &first
+        .types
+        .structures
+        .last()
+        .expect("the shared structure")
+        .name;
     let shared = second
+        .types
         .structures
         .iter()
         .find(|known| known.name == *name)
@@ -959,12 +1030,18 @@ fn a_conflict_keeps_one_pointer_apart_and_joins_the_rest() {
     let mut first = function(1, &[(0, 8), (8, 4)]);
     let mut second = function(2, &[(16, 4), (20, 4)]);
     let mut third = function(3, &[(16, 8), (24, 8)]);
-    first.blocks[0].stmts.push(call(2, Expr::reg(7, 64)));
-    first.blocks[0].stmts.push(call(3, Expr::reg(7, 64)));
+    first.code.blocks[0].stmts.push(call(2, Expr::reg(7, 64)));
+    first.code.blocks[0].stmts.push(call(3, Expr::reg(7, 64)));
     share(&mut [&mut first, &mut second, &mut third], &[]);
-    assert_eq!(first.params[0].ty, second.params[0].ty);
-    assert_ne!(first.params[0].ty, third.params[0].ty);
-    let shared = first.structures.last().expect("the shared structure");
+    assert_eq!(
+        first.declaration.params[0].ty,
+        second.declaration.params[0].ty
+    );
+    assert_ne!(
+        first.declaration.params[0].ty,
+        third.declaration.params[0].ty
+    );
+    let shared = first.types.structures.last().expect("the shared structure");
     assert_eq!(
         shared.fields,
         vec![
@@ -975,7 +1052,7 @@ fn a_conflict_keeps_one_pointer_apart_and_joins_the_rest() {
         ]
     );
     assert_eq!(
-        third.structures[0].fields,
+        third.types.structures[0].fields,
         vec![(16, CType::U64), (24, CType::U64)]
     );
 }
@@ -986,12 +1063,15 @@ fn a_parameter_read_only_at_its_start_may_point_at_the_first_member() {
     // take &s->first, a structure of its own.
     let mut first = function(1, &[(0, 4), (8, 8), (16, 8)]);
     let mut second = function(2, &[(0, 4)]);
-    first.blocks[0].stmts.push(call(2, Expr::reg(7, 64)));
-    let fields = first.structures[0].fields.clone();
+    first.code.blocks[0].stmts.push(call(2, Expr::reg(7, 64)));
+    let fields = first.types.structures[0].fields.clone();
     share(&mut [&mut first, &mut second], &[]);
-    assert_ne!(first.params[0].ty, second.params[0].ty);
+    assert_ne!(
+        first.declaration.params[0].ty,
+        second.declaration.params[0].ty
+    );
     assert_eq!(
-        first.structures.last().expect("its structure").fields,
+        first.types.structures.last().expect("its structure").fields,
         fields
     );
 }
@@ -1005,8 +1085,10 @@ fn a_result_or_parameter_whose_callers_conflict_takes_no_structure() {
     for result in [true, false] {
         let mut callee = function(1, &[]);
         if result {
-            callee.ret_type = callee.params[0].ty.clone();
-            callee.blocks[0].stmts.push(Stmt::ret(Expr::reg(7, 64)));
+            callee.declaration.ret_type = callee.declaration.params[0].ty.clone();
+            callee.code.blocks[0]
+                .stmts
+                .push(Stmt::ret(Expr::reg(7, 64)));
         }
         let mut callers: Vec<FunctionIr> = layouts
             .iter()
@@ -1015,7 +1097,7 @@ fn a_result_or_parameter_whose_callers_conflict_takes_no_structure() {
                 let addr = 2 + at as u64;
                 if !result {
                     let mut caller = function(addr, fields);
-                    caller.blocks[0].stmts.push(call(1, Expr::reg(7, 64)));
+                    caller.code.blocks[0].stmts.push(call(1, Expr::reg(7, 64)));
                     return caller;
                 }
                 let mut caller = function(addr, &[]);
@@ -1030,8 +1112,8 @@ fn a_result_or_parameter_whose_callers_conflict_takes_no_structure() {
                         },
                     });
                 }
-                caller.blocks[0].stmts.push(invoke);
-                caller.blocks[0].stmts.extend(
+                caller.code.blocks[0].stmts.push(invoke);
+                caller.code.blocks[0].stmts.extend(
                     fields
                         .iter()
                         .map(|(offset, width)| put(variable, *offset, *width)),
@@ -1042,19 +1124,29 @@ fn a_result_or_parameter_whose_callers_conflict_takes_no_structure() {
             .collect();
         let before: Vec<_> = callers
             .iter()
-            .map(|caller| caller.structures.clone())
+            .map(|caller| caller.types.structures.clone())
             .collect();
         let [first, second] = callers.as_mut_slice() else {
             unreachable!();
         };
         share(&mut [&mut callee, first, second], &[]);
-        assert!(callee.structures.is_empty(), "{:?}", callee.structures);
-        assert_eq!(callee.params[0].ty, CType::pointer_to(CType::U32));
+        assert!(
+            callee.types.structures.is_empty(),
+            "{:?}",
+            callee.types.structures
+        );
+        assert_eq!(
+            callee.declaration.params[0].ty,
+            CType::pointer_to(CType::U32)
+        );
         for (caller, before) in callers.iter().zip(&before) {
-            assert_eq!(caller.structures.len(), 1);
-            assert_eq!(caller.structures[0].fields, before[0].fields);
+            assert_eq!(caller.types.structures.len(), 1);
+            assert_eq!(caller.types.structures[0].fields, before[0].fields);
         }
-        assert_ne!(callers[0].structures[0].name, callers[1].structures[0].name);
+        assert_ne!(
+            callers[0].types.structures[0].name,
+            callers[1].types.structures[0].name
+        );
     }
 }
 
@@ -1072,8 +1164,8 @@ fn functions_share_a_structure_where_pointers_have_32_bits() {
         let mut ir = FunctionIr::single_block(Isa::Arm32, stores.to_vec());
         ir.addr = addr;
         ir.name = Some(format!("f{addr}"));
-        ir.ret_type = CType::Void;
-        ir.params.push(Param {
+        ir.declaration.ret_type = CType::Void;
+        ir.declaration.params.push(Param {
             index: 0,
             name: "a0".into(),
             ty: CType::pointer_to(CType::U32),
@@ -1085,12 +1177,15 @@ fn functions_share_a_structure_where_pointers_have_32_bits() {
     let mut callee = function(2, [8, 16]);
     let mut handed_on = call(2, Expr::reg(0, 32));
     if let StmtKind::Call(Call { convention, .. }) = &mut handed_on.kind {
-        *convention = caller.convention;
+        *convention = caller.declaration.convention;
     }
-    caller.blocks[0].stmts.push(handed_on);
+    caller.code.blocks[0].stmts.push(handed_on);
     share(&mut [&mut caller, &mut callee], &[]);
-    assert_eq!(caller.params[0].ty, callee.params[0].ty);
-    let offsets: Vec<u64> = caller.structures[0]
+    assert_eq!(
+        caller.declaration.params[0].ty,
+        callee.declaration.params[0].ty
+    );
+    let offsets: Vec<u64> = caller.types.structures[0]
         .fields
         .iter()
         .map(|(offset, _)| *offset)

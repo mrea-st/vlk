@@ -70,7 +70,7 @@ fn returns(value: Expr) -> Stmt {
 /// `return cond ? 1 : 2` as a branch.
 fn branch_on(cond: Cond, lhs: Expr, rhs: Expr) -> FunctionIr {
     let mut ir = with_copy(stack_load(1, true), 32, Stmt::brif(cond, lhs, rhs, 0x20));
-    ir.blocks.extend([
+    ir.code.blocks.extend([
         Block {
             start: 0x10,
             stmts: vec![returns(Expr::number(2))],
@@ -274,7 +274,7 @@ fn a_folded_copy_reads_as_the_assigned_register_did() {
             Folds::Yes,
         ));
         let mut through = signed_load(Expr::reg(7, 64));
-        through.params = vec![Param {
+        through.declaration.params = vec![Param {
             index: 7,
             name: "p".to_owned(),
             ty: CType::pointer_to(CType::int(bytes, false)),
@@ -293,7 +293,7 @@ fn a_folded_copy_reads_as_the_assigned_register_did() {
         vec![Expr::number(0x3f80_0000), Expr::number(0x3f00_0000)],
     );
     let mut float = with_copy(sum.clone(), 32, returns(v(32)));
-    float.ret_type = CType::Named("float".to_owned());
+    float.declaration.ret_type = CType::Named("float".to_owned());
     rows.push((
         "a single-precision sum".into(),
         float,
@@ -306,7 +306,7 @@ fn a_folded_copy_reads_as_the_assigned_register_did() {
         for pass in passes {
             let mut after = before.clone();
             pass(&mut after);
-            let stmts = after.blocks[0].stmts.as_slice();
+            let stmts = after.code.blocks[0].stmts.as_slice();
             match &folds {
                 Folds::Yes => assert!(
                     matches!(
@@ -453,7 +453,7 @@ fn a_further_result_in_a_parameter_register_stays_in_its_variable() {
             Stmt::ret(Expr::reg(second, 64)),
         ],
     );
-    ir.params = vec![Param {
+    ir.declaration.params = vec![Param {
         index: 3,
         name: "a0".to_owned(),
         ty: CType::I64,
@@ -462,7 +462,7 @@ fn a_further_result_in_a_parameter_register_stays_in_its_variable() {
     copy_propagate(&mut ir);
 
     assert!(
-        matches!(ir.blocks[0].stmts.as_slice(), [Stmt { kind: StmtKind::Call(_), .. }, Stmt { kind: StmtKind::Assign { dest, value: copied, .. }, .. }, Stmt { kind: StmtKind::Assign { .. }, .. }, Stmt { kind: StmtKind::Ret { value, .. }, .. }] if dest.index == first && *copied == Expr::reg(0, 64) && *value == Expr::reg(second, 64)),
+        matches!(ir.code.blocks[0].stmts.as_slice(), [Stmt { kind: StmtKind::Call(_), .. }, Stmt { kind: StmtKind::Assign { dest, value: copied, .. }, .. }, Stmt { kind: StmtKind::Assign { .. }, .. }, Stmt { kind: StmtKind::Ret { value, .. }, .. }] if dest.index == first && *copied == Expr::reg(0, 64) && *value == Expr::reg(second, 64)),
         "{}",
         ir.render()
     );
@@ -505,7 +505,7 @@ fn copies_keep_a_precise_calls_preserved_output_source() {
         ir = before.clone();
         pass(&mut ir);
         assert!(
-            matches!(ir.blocks[0].stmts.first(), Some(Stmt { kind: StmtKind::Assign { dest, value: Expr::Const(17, _), .. }, .. }) if dest.index == 1),
+            matches!(ir.code.blocks[0].stmts.first(), Some(Stmt { kind: StmtKind::Assign { dest, value: Expr::Const(17, _), .. }, .. }) if dest.index == 1),
             "{}",
             ir.render()
         );
@@ -550,11 +550,11 @@ fn a_consumer_that_redefines_the_copy_takes_it_whatever_reads_its_own_value() {
         64,
         call,
     );
-    ir.blocks[0].stmts.push(Stmt::ret(Expr::reg(v, 64)));
+    ir.code.blocks[0].stmts.push(Stmt::ret(Expr::reg(v, 64)));
     copy_propagate(&mut ir);
     assert!(
         matches!(
-            ir.blocks[0].stmts.as_slice(),
+            ir.code.blocks[0].stmts.as_slice(),
             [Stmt { kind: StmtKind::Call(Call { args: Some(args), .. }), .. }, Stmt { kind: StmtKind::Ret { .. }, .. }]
                 if args[0] == Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(1))
         ),
@@ -599,7 +599,7 @@ fn a_stack_pointer_move_only_a_call_reads_stays() {
         for pass in [copy_propagate, inline_local_copies] {
             let mut rewritten = ir.clone();
             pass(&mut rewritten);
-            let moves = rewritten.blocks[0]
+            let moves = rewritten.code.blocks[0]
                 .stmts
                 .iter()
                 .filter(
@@ -660,7 +660,7 @@ fn a_stack_pointer_move_stays_before_the_call_entered_with_it() {
     for pass in passes {
         let mut rewritten = ir.clone();
         pass(&mut rewritten);
-        let stmts = &rewritten.blocks[0].stmts;
+        let stmts = &rewritten.code.blocks[0].stmts;
         let call = stmts
             .iter()
             .position(|stmt| matches!(&stmt.kind, StmtKind::Call(_)))
@@ -698,14 +698,14 @@ fn a_comparison_result_moves_into_its_one_reader() {
                 Stmt::brif(Cond::Eq, Expr::reg(1, width), Expr::number(0), 0x10),
             ],
         );
-        ir.blocks.push(Block {
+        ir.code.blocks.push(Block {
             start: 0x10,
             stmts: vec![Stmt::ret(Expr::number(0))],
         });
         inline_local_copies(&mut ir);
         assert!(
             matches!(
-                ir.blocks[0].stmts.as_slice(),
+                ir.code.blocks[0].stmts.as_slice(),
                 [Stmt { kind: StmtKind::Brif { lhs, .. }, .. }] if *lhs == flag
             ),
             "{}",
@@ -748,7 +748,7 @@ fn a_switch_counts_as_a_reader_of_the_value_it_chooses_by() {
         }
         stmts.push(switch(named()));
         let mut ir = FunctionIr::single_block(Isa::X86_64, stmts.clone());
-        ir.blocks.push(Block {
+        ir.code.blocks.push(Block {
             start: 0x10,
             stmts: vec![returns(if reads_twice {
                 Expr::reg(other, 64)
@@ -758,9 +758,9 @@ fn a_switch_counts_as_a_reader_of_the_value_it_chooses_by() {
         });
         inline_local_copies(&mut ir);
         if reads_twice {
-            assert_eq!(ir.blocks[0].stmts, stmts);
+            assert_eq!(ir.code.blocks[0].stmts, stmts);
         } else {
-            assert_eq!(ir.blocks[0].stmts, [switch(value.clone())]);
+            assert_eq!(ir.code.blocks[0].stmts, [switch(value.clone())]);
         }
     }
 }
@@ -783,7 +783,7 @@ fn an_argument_computed_from_its_own_register_stays_for_the_call_that_does_not_n
     for pass in copy_passes() {
         let mut ir = FunctionIr::single_block(Isa::X86_64, vec![argument.clone(), call.clone()]);
         pass(&mut ir);
-        assert_eq!(ir.blocks[0].stmts[0], argument, "{}", ir.render());
+        assert_eq!(ir.code.blocks[0].stmts[0], argument, "{}", ir.render());
     }
 }
 
@@ -802,7 +802,7 @@ fn the_address_of_an_updated_object_stays_in_the_accesses() {
     let folded = |consumer: Stmt| {
         let mut ir = with_copy(place.clone(), 64, consumer);
         copy_propagate(&mut ir);
-        ir.blocks.remove(0).stmts
+        ir.code.blocks.remove(0).stmts
     };
     let one = Expr::number(1);
     assert_eq!(folded(update(&named, &one)), [update(&place, &one)]);
@@ -831,7 +831,7 @@ fn a_volatile_value_is_read_where_the_program_reads_it() {
             stmts.extend(between.then(store));
             stmts.push(returned(Expr::reg(sum, 64)));
             let mut ir = FunctionIr::single_block(Isa::X86_64, stmts);
-            ir.params.push(Param {
+            ir.declaration.params.push(Param {
                 index: value,
                 name: "value".to_owned(),
                 ty: CType::Named(ty.to_owned()),
@@ -844,14 +844,14 @@ fn a_volatile_value_is_read_where_the_program_reads_it() {
                 let mut folded = ir.clone();
                 pass(&mut folded);
                 assert!(
-                    moves || !between || folded.blocks[0].stmts == ir.blocks[0].stmts,
+                    moves || !between || folded.code.blocks[0].stmts == ir.code.blocks[0].stmts,
                     "{ty}: {}",
                     folded.render()
                 );
             }
             super::copy_propagate(&mut ir);
             assert_eq!(
-                ir.blocks[0].stmts.last() == Some(&returned(read())),
+                ir.code.blocks[0].stmts.last() == Some(&returned(read())),
                 moves || !between,
                 "{ty}: {}",
                 ir.render()
@@ -862,14 +862,14 @@ fn a_volatile_value_is_read_where_the_program_reads_it() {
         let named = Expr::reg(sum, 64);
         let doubled = returned(Expr::bin(BinOp::Add, named.clone(), named));
         let mut ir = FunctionIr::single_block(Isa::X86_64, vec![copy.clone(), doubled]);
-        ir.params.push(Param {
+        ir.declaration.params.push(Param {
             index: value,
             name: "value".to_owned(),
             ty: CType::Named(ty.to_owned()),
         });
         super::copy_propagate(&mut ir);
         assert_eq!(
-            ir.blocks[0].stmts[0] != copy,
+            ir.code.blocks[0].stmts[0] != copy,
             moves,
             "{ty}: {}",
             ir.render()
@@ -908,7 +908,7 @@ fn an_offset_moves_into_each_address_it_starts() {
             ],
         );
         copy_propagate(&mut ir);
-        assert_eq!(ir.blocks[0].stmts.len() == 1, moves, "{}", ir.render());
+        assert_eq!(ir.code.blocks[0].stmts.len() == 1, moves, "{}", ir.render());
     }
 }
 
@@ -950,7 +950,7 @@ fn a_division_that_may_fault_stays_before_what_is_seen_outside() {
             ],
         );
         inline_local_copies(&mut ir);
-        let first = &ir.blocks[0].stmts[0];
+        let first = &ir.code.blocks[0].stmts[0];
         assert_eq!(*first == between, moves, "{}", ir.render());
     }
 }
@@ -962,7 +962,7 @@ fn a_parameter_on_the_stack_is_read_at_each_use_like_one_in_a_register() {
     let folds = |param: bool, before: Option<Stmt>| {
         let mut ir = with_copy(stack_load(4, false), 32, returns(twice(v())));
         if param {
-            ir.stack_params = vec![vlk_types::types::StackParam {
+            ir.declaration.stack_params = vec![vlk_types::types::StackParam {
                 offset: 8,
                 size: 4,
                 name: "x".into(),
@@ -970,9 +970,9 @@ fn a_parameter_on_the_stack_is_read_at_each_use_like_one_in_a_register() {
                 position: 0,
             }];
         }
-        ir.blocks[0].stmts.splice(0..0, before);
+        ir.code.blocks[0].stmts.splice(0..0, before);
         read_stack_parameters(&mut ir);
-        ir.blocks[0].stmts.last() == Some(&returns(twice(stack_load(4, false))))
+        ir.code.blocks[0].stmts.last() == Some(&returns(twice(stack_load(4, false))))
     };
     assert!(folds(true, None));
     // A word of other memory would be read twice.

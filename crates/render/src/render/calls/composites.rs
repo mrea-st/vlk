@@ -69,7 +69,7 @@ pub(in crate::render) fn recovered(
     signature
         .ret
         .structure()
-        .is_some_and(|name| (ir.structures.iter()).any(|structure| structure.name == name))
+        .is_some_and(|name| (ir.types.structures.iter()).any(|structure| structure.name == name))
 }
 
 /// The output a call of such a function returns a scalar in: the register
@@ -188,7 +188,7 @@ fn aggregate(
 ) -> String {
     let word = word_bytes(pieces, convention, ctx.ir.big_endian);
     if let Some(mut leaves) =
-        vlk_analysis::types::layouts::leaves(&ctx.ir.members, ty, &value.defined_bits)
+        vlk_analysis::types::layouts::leaves(&ctx.ir.types.members, ty, &value.defined_bits)
     {
         let mut members = Vec::new();
         let complete = leaves.all(|leaf| {
@@ -299,7 +299,7 @@ pub(super) fn gathered(ty: &CType, words: &[Expr], ctx: &Ctx<'_>) -> String {
     let whole = |field: &CType| {
         !field.is_pointer() && field.integer().is_some_and(|(width, _)| width == bits)
     };
-    let one_by_one = ctx.ir.structures.iter().any(|structure| {
+    let one_by_one = ctx.ir.types.structures.iter().any(|structure| {
         ty.structure() == Some(structure.name.as_str())
             && structure.fields.len() == words.len()
             && structure.fields.iter().all(|(_, field)| whole(field))
@@ -471,7 +471,7 @@ fn named<'a>(
         .map(|piece| piece.object_offset + piece.bytes)
         .max()?;
     let leaves: Vec<Leaf> = vlk_analysis::types::layouts::leaves(
-        &ctx.ir.members,
+        &ctx.ir.types.members,
         &signature.ret,
         &result.defined_bits,
     )?

@@ -230,7 +230,7 @@ fn an_argument_saved_and_loaded_anew_within_a_loop_stays_a_pointer() {
             ],
         );
         let signature = recover(
-            &ir.blocks,
+            &ir.code.blocks,
             Isa::AArch64,
             Convention::of(Isa::AArch64, Format::Elf, false),
             false,

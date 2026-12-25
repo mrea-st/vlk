@@ -16,7 +16,8 @@ mod tests;
 /// names where it goes.
 #[must_use]
 pub fn splits(ir: &FunctionIr) -> bool {
-    !ir.blocks
+    !ir.code
+        .blocks
         .iter()
         .flat_map(|block| &block.stmts)
         .any(|stmt| matches!(&stmt.kind, StmtKind::BrIndirect { .. }))
@@ -33,6 +34,7 @@ pub fn split(
     exception_edges(original, lowered);
     drop_empty_paths(lowered, locations);
     let fixed: FxHashSet<u16> = lowered
+        .code
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
@@ -41,13 +43,14 @@ pub fn split(
         .collect();
     let general: Vec<u16> = vlk_arch::arch::machine_registers()
         .filter(|register| {
-            original.declared_signature.is_none()
+            original.declaration.signature.is_none()
                 && *register != vlk_arch::arch::stack_pointer(original.isa)
                 && *register != vlk_arch::arch::frame_pointer(original.isa)
                 && !fixed.contains(register)
         })
         .collect();
     let registers: Vec<u16> = lowered
+        .code
         .variable_registers
         .keys()
         .copied()
@@ -93,7 +96,7 @@ pub fn coalesce(
 ) -> Option<Vec<(Stmt, bool)>> {
     let removable = super::coalesce::coalesce_render_copies(lowered, types)?;
     let statements = located(lowered, locations, Some(&removable));
-    for (block, remove) in lowered.blocks.iter_mut().zip(removable) {
+    for (block, remove) in lowered.code.blocks.iter_mut().zip(removable) {
         let mut at = 0;
         block.stmts.retain(|_| {
             let keep = !remove[at];
@@ -113,7 +116,7 @@ fn located(
         .iter()
         .map(|(block, position)| {
             (
-                ir.blocks[*block].stmts[*position].clone(),
+                ir.code.blocks[*block].stmts[*position].clone(),
                 removable.is_some_and(|removable| removable[*block][*position]),
             )
         })
@@ -121,11 +124,16 @@ fn located(
 }
 
 fn drop_empty_paths(ir: &mut FunctionIr, locations: &mut [(usize, usize)]) {
-    let mut kept = vec![false; ir.blocks.len()];
+    let mut kept = vec![false; ir.code.blocks.len()];
     let mut pending: Vec<usize> = locations.iter().map(|(block, _)| *block).collect();
     pending.push(0);
-    for (address, _) in &ir.landing_pads {
-        if let Some(block) = ir.blocks.iter().position(|block| block.start == *address) {
+    for (address, _) in &ir.code.landing_pads {
+        if let Some(block) = ir
+            .code
+            .blocks
+            .iter()
+            .position(|block| block.start == *address)
+        {
             pending.push(block);
         }
     }
@@ -149,7 +157,7 @@ fn drop_empty_paths(ir: &mut FunctionIr, locations: &mut [(usize, usize)]) {
         *block = positions[*block];
     }
     let mut position = 0;
-    ir.blocks.retain(|_| {
+    ir.code.blocks.retain(|_| {
         let keep = kept[position];
         position += 1;
         keep
@@ -160,33 +168,44 @@ fn drop_empty_paths(ir: &mut FunctionIr, locations: &mut [(usize, usize)]) {
 /// A call is found by its address; one that stands for several has none and is found by
 /// what it calls.
 pub fn exception_edges(original: &FunctionIr, lowered: &mut FunctionIr) {
-    if original.landing_pads.is_empty() {
+    if original.code.landing_pads.is_empty() {
         return;
     }
     let throws =
         |stmt: &Stmt| matches!(&stmt.kind, StmtKind::Call(_) | StmtKind::Unsupported { .. });
     // Structured order is not address order, and a call without an address unwinds by the
     // place of its block, so the blocks are ordered past every address the code names.
-    let starts: FxHashSet<u64> = lowered.blocks.iter().map(|block| block.start).collect();
+    let starts: FxHashSet<u64> = lowered
+        .code
+        .blocks
+        .iter()
+        .map(|block| block.start)
+        .collect();
     let named = lowered
+        .code
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
         .flat_map(|stmt| stmt.at.into_iter().chain(stmt.targets().copied()))
         .filter(|address| !starts.contains(address));
-    let protected = original.landing_pads.iter().flat_map(|(_, sites)| sites);
+    let protected = original
+        .code
+        .landing_pads
+        .iter()
+        .flat_map(|(_, sites)| sites);
     let first = named
         .chain(protected.map(|(_, end)| *end))
         .max()
         .map_or(0, |last| last + 1);
     let addresses: rustc_hash::FxHashMap<u64, u64> = lowered
+        .code
         .blocks
         .iter()
         .zip(first..)
         .map(|(block, address)| (block.start, address))
         .collect();
     let mut shared: rustc_hash::FxHashMap<String, Vec<u64>> = rustc_hash::FxHashMap::default();
-    for block in &lowered.blocks {
+    for block in &lowered.code.blocks {
         for stmt in block.stmts.iter().filter(|stmt| throws(stmt)) {
             if stmt.at.is_none() {
                 shared
@@ -198,14 +217,14 @@ pub fn exception_edges(original: &FunctionIr, lowered: &mut FunctionIr) {
     }
     let cfg = cfg::Cfg::of(original);
     let mut landing_pads = Vec::new();
-    for (pad, sites) in &original.landing_pads {
+    for (pad, sites) in &original.code.landing_pads {
         let Some(address) = addresses.get(pad) else {
             continue;
         };
         let mut from: std::collections::BTreeSet<(u64, u64)> = sites.iter().copied().collect();
-        for (index, block) in original.blocks.iter().enumerate() {
+        for (index, block) in original.code.blocks.iter().enumerate() {
             for unwind in &cfg.unwinds[index] {
-                if original.blocks[unwind.pad].start == *pad
+                if original.code.blocks[unwind.pad].start == *pad
                     && let Some(blocks) =
                         shared.get(&format!("{:?}", block.stmts[unwind.position].kind))
                 {
@@ -216,7 +235,7 @@ pub fn exception_edges(original: &FunctionIr, lowered: &mut FunctionIr) {
         landing_pads.push((*address, from.into_iter().collect()));
     }
     landing_pads.sort_unstable();
-    for block in &mut lowered.blocks {
+    for block in &mut lowered.code.blocks {
         block.start = addresses[&block.start];
         for stmt in &mut block.stmts {
             match &mut stmt.kind {
@@ -243,5 +262,5 @@ pub fn exception_edges(original: &FunctionIr, lowered: &mut FunctionIr) {
             }
         }
     }
-    lowered.landing_pads = landing_pads;
+    lowered.code.landing_pads = landing_pads;
 }

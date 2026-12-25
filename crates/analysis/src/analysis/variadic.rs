@@ -63,10 +63,10 @@ pub(crate) fn further_arguments(
     }
     let mut ir = FunctionIr::new(isa, convention, blocks.to_vec());
     ir.big_endian = big_endian;
-    ir.landing_pads = landing_pads.to_vec();
+    ir.code.landing_pads = landing_pads.to_vec();
     // Where the stack is in code that no path reaches is not known.
-    let cfg = vlk_ir::ir::cfg::Cfg::new(&ir.blocks, &ir.landing_pads);
-    for (block, reached) in ir.blocks.iter_mut().zip(cfg.reached()) {
+    let cfg = vlk_ir::ir::cfg::Cfg::new(&ir.code.blocks, &ir.code.landing_pads);
+    for (block, reached) in ir.code.blocks.iter_mut().zip(cfg.reached()) {
         if !reached {
             block.stmts.clear();
         }
@@ -142,10 +142,10 @@ fn skipped(ir: &FunctionIr, saves: &RegisterSaves) -> (bool, bool) {
         }
     }
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
-    let floats = ir.convention.float_arguments();
+    let floats = ir.declaration.convention.float_arguments();
     let place = |register: u16| {
         saves.stores.iter().find_map(|(block, position)| {
-            match &ir.blocks[*block].stmts[*position].kind {
+            match &ir.code.blocks[*block].stmts[*position].kind {
                 StmtKind::Store {
                     addr,
                     value: Expr::Reg { index, .. },
@@ -156,12 +156,12 @@ fn skipped(ir: &FunctionIr, saves: &RegisterSaves) -> (bool, bool) {
         })
     };
     let integers = |word: u64| {
-        let first = ir.convention.arguments().len() - saves.unnamed.len();
+        let first = ir.declaration.convention.arguments().len() - saves.unnamed.len();
         Some(place(*saves.unnamed.first()?)?.wrapping_sub(word * first as u64))
     };
     // An address the list keeps, where it keeps it, where it counts each
     // kind, and its size.
-    let (kept, at, counts, size) = match ir.convention {
+    let (kept, at, counts, size) = match ir.declaration.convention {
         Convention::SysV => (integers(8), 16, [(0, 4), (4, 8)], 24),
         Convention::PowerPc => (integers(4), 8, [(0, 1), (1, 2)], 12),
         Convention::Aapcs64 => (
@@ -174,7 +174,7 @@ fn skipped(ir: &FunctionIr, saves: &RegisterSaves) -> (bool, bool) {
     };
     // What is not saved cannot be taken from the list.
     let unsaved = !saves.floats;
-    let stmts = || ir.blocks.iter().flat_map(|block| &block.stmts);
+    let stmts = || ir.code.blocks.iter().flat_map(|block| &block.stmts);
     let mut lists = stmts().filter_map(|stmt| match &stmt.kind {
         StmtKind::Store { addr, value, .. } if kept.is_some() && slot(value, sp) == kept => {
             Some(slot(addr, sp).map(|slot| (slot as i64).wrapping_sub(at)))
@@ -233,7 +233,7 @@ fn skipped(ir: &FunctionIr, saves: &RegisterSaves) -> (bool, bool) {
         counts.map(|(start, end)| !found.iter().any(|(from, to)| *from < end && *to > start));
     // Code that knows the count of the arguments taken reads their place without it.
     let uncounted = skipped == [true, true];
-    if ir.convention == Convention::Aapcs64 {
+    if ir.declaration.convention == Convention::Aapcs64 {
         for (skipped, top) in skipped.iter_mut().zip([8, 16]) {
             *skipped &= !found.iter().any(|(from, _)| *from == top);
         }
@@ -243,7 +243,7 @@ fn skipped(ir: &FunctionIr, saves: &RegisterSaves) -> (bool, bool) {
         for operand in stmts().flat_map(Stmt::operands) {
             places_past(operand, area, sp, &mut places);
         }
-        let floats_from = match ir.convention {
+        let floats_from = match ir.declaration.convention {
             Convention::PowerPc => 32,
             _ => 48,
         };
@@ -293,14 +293,14 @@ fn places_past(expr: &Expr, area: u64, sp: u16, places: &mut Vec<Option<u64>>) {
 /// Where every argument is on the stack, the list is the address of the word
 /// after the last named one, which the function does not read itself.
 fn stack_arguments_from(ir: &FunctionIr) -> u8 {
-    let registers = ir.convention.arguments().len();
-    let Some(first) = ir.convention.stack_arguments() else {
+    let registers = ir.declaration.convention.arguments().len();
+    let Some(first) = ir.declaration.convention.stack_arguments() else {
         return 0;
     };
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let word = i64::from(vlk_arch::arch::pointer_bytes(ir.isa));
     let mut read = FxHashSet::default();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         for operand in stmt.operands() {
             loaded_slots(operand, sp, &mut read);
         }
@@ -323,10 +323,10 @@ fn stack_arguments_from(ir: &FunctionIr) -> u8 {
 fn apple_arguments_from(ir: &FunctionIr, (read, stacked): (usize, bool), record: bool) -> u8 {
     let named = read.max(1);
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
-    if named >= ir.convention.arguments().len() {
+    if named >= ir.declaration.convention.arguments().len() {
         return 0;
     }
-    let stmts = || ir.blocks.iter().flat_map(|block| &block.stmts);
+    let stmts = || ir.code.blocks.iter().flat_map(|block| &block.stmts);
     let kept = |value: &Expr| slot(value, sp).filter(|at| (*at as i64) >= 0);
     let taken = stmts().any(|stmt| match &stmt.kind {
         StmtKind::Store { value, .. } => kept(value).is_some_and(|at| record || at > 0),
@@ -389,7 +389,7 @@ fn may_address_arguments(ir: &FunctionIr) -> bool {
     }
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let mut found = false;
-    frame.visit(&ir.blocks, |state, _, stmt| {
+    frame.visit(&ir.code.blocks, |state, _, stmt| {
         let addresses = |value: &Expr| match state.value(value) {
             Value::At(Address {
                 base: Base::Stack,
@@ -489,17 +489,23 @@ pub(crate) fn defined(program: &super::Program, addr: u64) -> bool {
 /// Marks a function that finds every further argument on the stack, and so
 /// saves no register for them, by the address of the first one it keeps.
 pub(crate) fn mark_stack_variadic(ir: &mut FunctionIr, program: &super::Program) {
-    if !ir.variadic && matches!(ir.convention, Convention::AppleArm64 | Convention::Cdecl) {
+    if !ir.declaration.variadic
+        && matches!(
+            ir.declaration.convention,
+            Convention::AppleArm64 | Convention::Cdecl
+        )
+    {
         let from = super::summary::counted(program, ir.addr);
-        if ir.convention == Convention::AppleArm64 {
+        if ir.declaration.convention == Convention::AppleArm64 {
             name_unread(ir, from);
         }
         // An argument the function takes from the list before it hands the list on is read
         // from its place on the stack, as one named there is, and gives the function the
         // registers before that place.
-        let arguments = ir.convention.arguments();
+        let arguments = ir.declaration.convention.arguments();
         let named = &arguments[..from.min(arguments.len())];
         let read: FxHashSet<u16> = ir
+            .code
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)
@@ -510,19 +516,28 @@ pub(crate) fn mark_stack_variadic(ir: &mut FunctionIr, program: &super::Program)
             !arguments.contains(&register) || named.contains(&register) || read.contains(&register)
         };
         // A named argument may fill more than one place.
-        let place = ir.convention.stack_slot_bytes();
-        let end = ir.convention.pushed_by_call() + (from - named.len()) as i64 * place;
-        let stacked = ir.stack_params.partition_point(|param| param.offset < end);
-        let filled = ir.stack_params[..stacked]
+        let place = ir.declaration.convention.stack_slot_bytes();
+        let end = ir.declaration.convention.pushed_by_call() + (from - named.len()) as i64 * place;
+        let stacked = ir
+            .declaration
+            .stack_params
+            .partition_point(|param| param.offset < end);
+        let filled = ir.declaration.stack_params[..stacked]
             .last()
             .is_some_and(|param| param.offset + param.size as i64 > end - place);
         if from != 0
-            && ir.params.iter().filter(|param| kept(param)).count() == named.len()
+            && ir
+                .declaration
+                .params
+                .iter()
+                .filter(|param| kept(param))
+                .count()
+                == named.len()
             && (from == named.len() || filled)
         {
-            ir.params.retain(kept);
-            ir.stack_params.truncate(stacked);
-            ir.variadic = true;
+            ir.declaration.params.retain(kept);
+            ir.declaration.stack_params.truncate(stacked);
+            ir.declaration.variadic = true;
         }
     }
 }
@@ -530,18 +545,20 @@ pub(crate) fn mark_stack_variadic(ir: &mut FunctionIr, program: &super::Program)
 /// Adds the parameters up to the `named` ones that the code never reads: the
 /// further arguments start after them all the same.
 fn name_unread(ir: &mut FunctionIr, named: usize) {
-    let arguments = ir.convention.arguments();
-    let read = ir.params.iter().map(|param| &param.index);
-    if !ir.stack_params.is_empty() || !read.eq(arguments.iter().take(ir.params.len())) {
+    let arguments = ir.declaration.convention.arguments();
+    let read = ir.declaration.params.iter().map(|param| &param.index);
+    if !ir.declaration.stack_params.is_empty()
+        || !read.eq(arguments.iter().take(ir.declaration.params.len()))
+    {
         return;
     }
     for (position, register) in arguments
         .iter()
         .enumerate()
         .take(named)
-        .skip(ir.params.len())
+        .skip(ir.declaration.params.len())
     {
-        ir.params.push(vlk_types::types::Param {
+        ir.declaration.params.push(vlk_types::types::Param {
             index: *register,
             name: format!("a{position}"),
             ty: vlk_types::types::CType::U64,
@@ -552,7 +569,7 @@ fn name_unread(ir: &mut FunctionIr, named: usize) {
 pub(crate) fn mark_variadic(ir: &mut FunctionIr) {
     // A function stores an aggregate it takes in registers to its argument
     // save area the same way: only its declaration tells them apart.
-    let layout = ir.convention.variadic();
+    let layout = ir.declaration.convention.variadic();
     if layout.is_some_and(|layout| layout.joined_saves().is_some()) {
         return;
     }
@@ -562,9 +579,11 @@ pub(crate) fn mark_variadic(ir: &mut FunctionIr) {
     let unnamed = |register: &u16| {
         saves.unnamed.contains(register) || saves.unnamed_floats.contains(register)
     };
-    ir.params.retain(|param| !unnamed(&param.index));
-    ir.accesses.retain(|access| !unnamed(&access.register));
-    ir.variadic = true;
+    ir.declaration.params.retain(|param| !unnamed(&param.index));
+    ir.types
+        .accesses
+        .retain(|access| !unnamed(&access.register));
+    ir.declaration.variadic = true;
 }
 
 #[cfg(test)]

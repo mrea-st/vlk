@@ -242,11 +242,12 @@ impl Copies {
         let bits = pointer_bits(ir.isa);
         // A parameter holds what the caller passed before any copy.
         let mut sources: BTreeMap<u16, Vec<Option<u16>>> = ir
+            .declaration
             .params
             .iter()
             .map(|param| (param.index, vec![None]))
             .collect();
-        for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+        for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
             let source = match &stmt.kind {
                 StmtKind::Assign { dest, value, .. } if holds_pointer(dest.width, bits) => {
                     match value {
@@ -330,7 +331,7 @@ struct Writes {
 }
 
 fn positions(ir: &FunctionIr) -> impl Iterator<Item = (Position, &Stmt)> {
-    ir.blocks.iter().enumerate().flat_map(|(at, block)| {
+    ir.code.blocks.iter().enumerate().flat_map(|(at, block)| {
         block
             .stmts
             .iter()
@@ -340,7 +341,7 @@ fn positions(ir: &FunctionIr) -> impl Iterator<Item = (Position, &Stmt)> {
 }
 
 fn stmt_at(ir: &FunctionIr, (block, position): Position) -> &Stmt {
-    &ir.blocks[block].stmts[position]
+    &ir.code.blocks[block].stmts[position]
 }
 
 impl Writes {
@@ -438,7 +439,7 @@ pub(crate) struct Settings {
 impl Settings {
     pub(crate) fn of(ir: &FunctionIr) -> Self {
         let mut counts: FxHashMap<u16, usize> = FxHashMap::default();
-        for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+        for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
             let mut count = |register| *counts.entry(register).or_insert(0) += 1;
             match &stmt.kind {
                 // What a call clobbers is the machine's: a parameter read after it is
@@ -456,7 +457,12 @@ impl Settings {
                     .for_each(&mut count),
             }
         }
-        let params: FxHashSet<u16> = ir.params.iter().map(|param| param.index).collect();
+        let params: FxHashSet<u16> = ir
+            .declaration
+            .params
+            .iter()
+            .map(|param| param.index)
+            .collect();
         // A variable some way reads before it is set may hold its last value there.
         for register in vlk_ir::ir::cfg::live_in(ir).into_iter().take(1).flatten() {
             if !params.contains(&register) {
@@ -512,16 +518,18 @@ impl Indexes {
         visit::collect_reads(index, &mut reads);
         let memory = visit::reads_memory(index);
         let same = if used.0 == *block && used.1 > *set {
-            ir.blocks[*block].stmts[set + 1..used.1].iter().all(|stmt| {
-                visit::statement_writes(stmt)
-                    .iter()
-                    .all(|register| !reads.contains(register))
-                    && !(memory
-                        && !matches!(
-                            vlk_ir::ir::memory::may_write(stmt),
-                            vlk_ir::ir::memory::MayWrite::Nothing
-                        ))
-            })
+            ir.code.blocks[*block].stmts[set + 1..used.1]
+                .iter()
+                .all(|stmt| {
+                    visit::statement_writes(stmt)
+                        .iter()
+                        .all(|register| !reads.contains(register))
+                        && !(memory
+                            && !matches!(
+                                vlk_ir::ir::memory::may_write(stmt),
+                                vlk_ir::ir::memory::MayWrite::Nothing
+                            ))
+                })
         } else {
             !memory && reads.iter().all(|register| self.settings.single(*register))
         };
@@ -555,15 +563,16 @@ impl Indexes {
     /// assignments of the registers that nothing reads any more.
     fn write_back(&self, ir: &mut FunctionIr, changed: Vec<(Position, Stmt)>) {
         for ((block, position), stmt) in changed {
-            ir.blocks[block].stmts[position] = stmt;
+            ir.code.blocks[block].stmts[position] = stmt;
         }
         let read: FxHashSet<u16> = ir
+            .code
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)
             .flat_map(visit::statement_reads)
             .collect();
-        for block in &mut ir.blocks {
+        for block in &mut ir.code.blocks {
             block.stmts.retain(|stmt| {
                 !matches!(&stmt.kind, StmtKind::Assign { dest, .. }
                     if self.scaled.contains_key(&dest.index) && !read.contains(&dest.index))
@@ -1052,6 +1061,7 @@ impl Accesses {
             .collect();
         // Nothing tells which bytes these reach.
         let unknown = ir
+            .code
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)

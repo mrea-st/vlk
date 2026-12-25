@@ -71,7 +71,7 @@ fn single_use_frame_loads_keep_overlapping_writes_in_order() {
                 Stmt::ret(Expr::reg(VARIABLE_BASE, 64)),
             ],
         );
-        ir.frame_bottom = -64;
+        ir.frame.bottom = -64;
         let candidate = printed_candidate(
             ir,
             [0, 1, 0x8000_0000_0000_0000, u64::MAX]
@@ -179,10 +179,10 @@ fn printed_stack_arrays_preserve_call_and_indexed_writes() {
         )));
         let mut ir = synthetic_ir(name, vec![], CType::U32, statements);
         if copy {
-            let call_index = ir.blocks[0].stmts.len() - 2;
-            let rest = ir.blocks[0].stmts.split_off(call_index);
-            ir.blocks[0].stmts.push(Stmt::branch(16));
-            ir.blocks.push(Block {
+            let call_index = ir.code.blocks[0].stmts.len() - 2;
+            let rest = ir.code.blocks[0].stmts.split_off(call_index);
+            ir.code.blocks[0].stmts.push(Stmt::branch(16));
+            ir.code.blocks.push(Block {
                 start: 16,
                 stmts: rest,
             });
@@ -196,7 +196,7 @@ fn printed_stack_arrays_preserve_call_and_indexed_writes() {
             symbols.functions.clear();
         }
         let code = vlk::render::render(&ir, &[], &symbols, &[]);
-        let return_statement = ir.blocks.last().unwrap().stmts.last().unwrap().clone();
+        let return_statement = ir.code.blocks.last().unwrap().stmts.last().unwrap().clone();
         let extent = if unknown {
             256
         } else {
@@ -210,19 +210,19 @@ fn printed_stack_arrays_preserve_call_and_indexed_writes() {
         if !unknown {
             assert!(code.contains("uint32_t local_0;"), "{code}");
         }
-        ir.blocks.truncate(1);
-        ir.blocks[0].stmts = prefix;
+        ir.code.blocks.truncate(1);
+        ir.code.blocks[0].stmts = prefix;
         for offset in 0..size {
             let byte = if copy {
                 (0x13579bdfu64 >> ((offset % 4) * 8)) & 0xff
             } else {
                 0x5a
             };
-            ir.blocks[0]
+            ir.code.blocks[0]
                 .stmts
                 .push(store(destination + offset, byte, 1));
         }
-        ir.blocks[0].stmts.push(return_statement);
+        ir.code.blocks[0].stmts.push(return_statement);
         let mut candidate = printed_candidate(ir, vec![vec![]]);
         candidate.code = format!(
             "#include <string.h>\n{}\n{code}",
@@ -300,9 +300,11 @@ fn printed_stack_struct_shares_overlapping_accesses_in_a_union() {
     let code = vlk::render::render(&ir, &[], &symbols, &[]);
     assert!(code.contains("union {"), "{code}");
     assert!(!code.contains("(uint8_t *)&local_0"), "{code}");
-    ir.blocks[0].stmts.remove(0);
+    ir.code.blocks[0].stmts.remove(0);
     for offset in (0..32).rev() {
-        ir.blocks[0].stmts.insert(0, store(-64 + offset, 0x5a, 1));
+        ir.code.blocks[0]
+            .stmts
+            .insert(0, store(-64 + offset, 0x5a, 1));
     }
     let mut candidate = printed_candidate(ir, vec![vec![]]);
     candidate.code = format!("#include <string.h>\n{code}");
@@ -362,8 +364,8 @@ fn register_save_top(name: &str, read: Expr, argument: u64) {
         saves,
     );
     ir.isa = Isa::AArch64;
-    ir.convention = Convention::Aapcs64;
-    ir.variadic = true;
+    ir.declaration.convention = Convention::Aapcs64;
+    ir.declaration.variadic = true;
     let mut symbols = vlk::render::Symbols::default();
     symbols.functions.insert(0x1000, "memset".into());
     let code = vlk::render::render(&ir, &[], &symbols, &[]);
@@ -374,9 +376,9 @@ fn register_save_top(name: &str, read: Expr, argument: u64) {
             .starts_with(['.', '['])
     });
     assert!(!alone, "{code}");
-    ir.blocks[0].stmts.drain(..prefix + 1);
+    ir.code.blocks[0].stmts.drain(..prefix + 1);
     for offset in (0..64).rev() {
-        ir.blocks[0].stmts.insert(
+        ir.code.blocks[0].stmts.insert(
             0,
             Stmt::store(address(-128 + offset), Expr::number(0x5a), 1),
         );
@@ -436,9 +438,11 @@ fn printed_stack_unions_read_each_width_as_the_machine_does() {
     let code = vlk::render::render(&ir, &[], &symbols, &[]);
     assert!(code.contains("union {"), "{code}");
     assert!(!code.contains("*(int16_t *)"), "{code}");
-    ir.blocks[0].stmts.remove(0);
+    ir.code.blocks[0].stmts.remove(0);
     for offset in (0..32).rev() {
-        ir.blocks[0].stmts.insert(0, store(-64 + offset, 0x5a, 1));
+        ir.code.blocks[0]
+            .stmts
+            .insert(0, store(-64 + offset, 0x5a, 1));
     }
     let inputs = [
         0,
@@ -502,15 +506,15 @@ fn printed_stack_records_indexed_through_each_field_are_one_array() {
             Stmt::ret(Expr::load(at(-56, Expr::reg(6, 64)), 8)),
         ],
     );
-    let body = std::mem::take(&mut ir.blocks[0].stmts);
-    ir.blocks[0]
+    let body = std::mem::take(&mut ir.code.blocks[0].stmts);
+    ir.code.blocks[0]
         .stmts
         .push(Stmt::brif(Cond::Hi, Expr::reg(7, 64), Expr::number(3), 2));
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 1,
         stmts: body,
     });
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 2,
         stmts: vec![Stmt::ret(Expr::number(0))],
     });
@@ -569,9 +573,9 @@ fn printed_stack_fields_of_a_region_read_at_an_index_see_its_writes() {
     let code = vlk::render::render(&ir, &[], &symbols, &[]);
     assert!(code.contains("local_0.f_10"), "{code}");
     assert!(code.contains("(uintptr_t)((uint8_t *)&local_0)"), "{code}");
-    ir.blocks[0].stmts.remove(0);
+    ir.code.blocks[0].stmts.remove(0);
     for offset in (0..32).rev().step_by(8) {
-        ir.blocks[0].stmts.insert(0, store(-64 + offset, 0, 8));
+        ir.code.blocks[0].stmts.insert(0, store(-64 + offset, 0, 8));
     }
     let mut candidate = printed_candidate(ir, (0..4).map(|value| vec![value]).collect());
     candidate.code = format!("#include <string.h>\n{code}");
@@ -626,7 +630,7 @@ fn printed_frame_indices_keep_local_storage_when_also_used_in_global_addresses()
             Stmt::branch(16),
         ],
     );
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 16,
         stmts: vec![
             Stmt::store(
@@ -641,7 +645,7 @@ fn printed_frame_indices_keep_local_storage_when_also_used_in_global_addresses()
             Stmt::brif(Cond::Ne, Expr::reg(index, 64), Expr::number(u64::MAX), 16),
         ],
     });
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 32,
         stmts: vec![Stmt::ret(Expr::number(7))],
     });
@@ -789,12 +793,12 @@ fn printed_stack_pointer_loops_share_backward_indexed_storage() {
         ),
         Stmt::brif(Cond::Ne, Expr::reg(count, 64), Expr::number(3), 16),
     ]);
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 16,
         stmts: body,
     });
     let reads = [-56i64, -40, -24].map(|at| Expr::load(slot(at), 2));
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 32,
         stmts: vec![Stmt::ret(
             reads
@@ -921,7 +925,8 @@ fn frame_address_comparisons_include_the_end_but_exclude_caller_storage() {
                 )),
             ],
         );
-        ir.value_types
+        ir.types
+            .value_types
             .insert(VARIABLE_BASE, CType::pointer_to(CType::U64));
         let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
         assert_eq!(code.contains("vlk_entry_stack_pointer"), end > 0, "{code}");

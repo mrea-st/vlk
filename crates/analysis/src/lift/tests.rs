@@ -94,7 +94,7 @@ fn returns_with(isa: Isa, code: Vec<u8>, registers: &[(u16, u64)], memory: &[(u6
     let len = code.len() as u64;
     let program = vlk_program::program::Program::new(Image::from_code(isa, 0, code));
     let mut ir = FunctionIr::single_block(isa, Vec::new());
-    ir.blocks = lift(&program, 0, len, &FxHashSet::default()).expect("lifts");
+    ir.code.blocks = lift(&program, 0, len, &FxHashSet::default()).expect("lifts");
     let setup = eval::Setup {
         seed: 0,
         convention: eval::Convention {
@@ -536,7 +536,7 @@ fn memory_after(
     let len = code.len() as u64;
     let program = vlk_program::program::Program::new(Image::from_code(Isa::X86_64, 0, code));
     let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
-    ir.blocks = lift(&program, 0, len, &FxHashSet::default()).expect("lifts");
+    ir.code.blocks = lift(&program, 0, len, &FxHashSet::default()).expect("lifts");
     let setup = eval::Setup {
         seed: 0,
         convention: eval::Convention {
@@ -619,7 +619,7 @@ fn flags_of_different_kinds_do_not_carry_into_a_join() {
     let len = code.len() as u64;
     let program = vlk_program::program::Program::new(Image::from_code(Isa::X86_64, 0, code));
     let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
-    ir.blocks = lift(&program, 0, len, &FxHashSet::default()).expect("lifts");
+    ir.code.blocks = lift(&program, 0, len, &FxHashSet::default()).expect("lifts");
     for (edi, esi) in [
         (0u64, 5u64),
         (0, 0xffff_fffb),
@@ -900,7 +900,7 @@ fn a_store_of_the_zero_register_is_kept() {
     let code = words(&[0xb900_0bff, 0xd65f_03c0]);
     let program = vlk_program::program::Program::new(Image::from_code(Isa::AArch64, 0, code));
     let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
-    ir.blocks = lift(&program, 0, 8, &FxHashSet::default()).expect("lifts");
+    ir.code.blocks = lift(&program, 0, 8, &FxHashSet::default()).expect("lifts");
     let slot = eval::stack_top(Isa::AArch64) + 8;
     let setup = eval::Setup {
         seed: 0,

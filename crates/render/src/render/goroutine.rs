@@ -19,9 +19,10 @@ pub(super) struct Goroutine {
 
 impl Goroutine {
     pub(super) fn of(ir: &FunctionIr, reserved: &mut Names<'_>) -> Option<Self> {
-        let register = ir.convention.goroutine()?;
+        let register = ir.declaration.convention.goroutine()?;
         let mut read = rustc_hash::FxHashSet::default();
         for value in ir
+            .code
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)

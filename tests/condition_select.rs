@@ -47,7 +47,7 @@ fn condition_joins() {
                     .unwrap()
                     .clone();
                 let mut ir = binary.analysis(function.addr, None).unwrap().ir.clone();
-                ir.blocks = vlk::analysis::lifts::lift(
+                ir.code.blocks = vlk::analysis::lifts::lift(
                     binary.program(),
                     function.addr,
                     function.size.unwrap(),
@@ -55,10 +55,14 @@ fn condition_joins() {
                 )
                 .unwrap();
                 assert!(
-                    !ir.blocks.iter().flat_map(|b| &b.stmts).any(|s| matches!(
-                        &s.kind,
-                        StmtKind::Unsupported { .. } | StmtKind::BrifFlags { .. }
-                    )),
+                    !ir.code
+                        .blocks
+                        .iter()
+                        .flat_map(|b| &b.stmts)
+                        .any(|s| matches!(
+                            &s.kind,
+                            StmtKind::Unsupported { .. } | StmtKind::BrifFlags { .. }
+                        )),
                     "{}",
                     ir.render()
                 );
@@ -68,7 +72,7 @@ fn condition_joins() {
                 } else {
                     [7, 6, 2]
                 };
-                ir.params = ["a", "b", "choose"]
+                ir.declaration.params = ["a", "b", "choose"]
                     .iter()
                     .zip(indices)
                     .map(|(name, index)| Param::new(index, *name, CType::U64))
@@ -212,7 +216,8 @@ fn internal_pc_targets() {
         );
         let ir = binary.analysis(function.addr, None).unwrap().ir.clone();
         assert!(
-            !ir.blocks
+            !ir.code
+                .blocks
                 .iter()
                 .flat_map(|block| &block.stmts)
                 .any(|stmt| matches!(
@@ -266,7 +271,11 @@ fn a_jump_to_no_instruction_of_the_function_leaves_it() {
             _ => false,
         };
         assert!(
-            ir.blocks.iter().flat_map(|block| &block.stmts).any(leaves),
+            ir.code
+                .blocks
+                .iter()
+                .flat_map(|block| &block.stmts)
+                .any(leaves),
             "{}",
             ir.render()
         );
@@ -280,7 +289,7 @@ fn pc_load_modes() {
     let arm = binary.find("pc_load_arm").unwrap().clone();
     let thumb_target = binary.find("pc_load_thumb").unwrap().addr + 4;
     let mut exchange = binary.analysis(arm.addr, None).unwrap().ir.clone();
-    exchange.blocks = vlk::analysis::lifts::lift(
+    exchange.code.blocks = vlk::analysis::lifts::lift(
         binary.program(),
         arm.addr,
         thumb_target + 4 - arm.addr,
@@ -308,7 +317,7 @@ fn pc_load_modes() {
         let target = function.addr + 4;
         let mut ir = binary.analysis(function.addr, None).unwrap().ir.clone();
         let size = if mode == "arm" { 12 } else { 8 };
-        ir.blocks = vlk::analysis::lifts::lift(
+        ir.code.blocks = vlk::analysis::lifts::lift(
             binary.program(),
             function.addr,
             size,
@@ -316,7 +325,8 @@ fn pc_load_modes() {
         )
         .unwrap();
         assert!(
-            !ir.blocks
+            !ir.code
+                .blocks
                 .iter()
                 .flat_map(|b| &b.stmts)
                 .any(|s| matches!(&s.kind, StmtKind::Unsupported { .. })),

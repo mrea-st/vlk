@@ -245,7 +245,7 @@ impl Slots {
 pub(super) fn keep_spills(ir: &mut FunctionIr) {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let mut slots = Slots::default();
-    Frame::of(ir).visit(&ir.blocks, |state, place, stmt| {
+    Frame::of(ir).visit(&ir.code.blocks, |state, place, stmt| {
         slots.statement(state, (place.block, place.position), stmt, sp);
     });
     let below = |address: Address| Address {
@@ -281,7 +281,7 @@ pub(super) fn keep_spills(ir: &mut FunctionIr) {
     }
     for (address, register) in &registers {
         for &(block, position) in slots.kept.get(address).into_iter().flatten() {
-            let stmt = &mut ir.blocks[block].stmts[position];
+            let stmt = &mut ir.code.blocks[block].stmts[position];
             if let StmtKind::Store { value, .. } = &stmt.kind {
                 let dest = RegRef {
                     index: *register,
@@ -293,7 +293,7 @@ pub(super) fn keep_spills(ir: &mut FunctionIr) {
     }
     for ((block, position), from, address) in slots.loads {
         if let Some(register) = registers.get(&address) {
-            for operand in ir.blocks[block].stmts[position].operands_mut() {
+            for operand in ir.code.blocks[block].stmts[position].operands_mut() {
                 load_register(operand, &from, *register);
             }
         }
@@ -328,7 +328,7 @@ pub(crate) fn uses(program: &Program, addr: u64, blocks: &[Block], returns: bool
     let mut ir = super::super::summary::whole(program.image(), addr, blocks);
     let mut calls = FxHashMap::default();
     let mut places = Vec::new();
-    for (block, body) in ir.blocks.iter_mut().enumerate() {
+    for (block, body) in ir.code.blocks.iter_mut().enumerate() {
         let mut position = 0;
         while position < body.stmts.len() {
             if let Some(values) = super::called(program, &mut body.stmts[position], 1) {
@@ -349,7 +349,7 @@ pub(crate) fn uses(program: &Program, addr: u64, blocks: &[Block], returns: bool
     values.unsure = values.left_over(program, 0..0);
     let used = values.observed(if returns { 0..2 } else { 0..0 });
     let found = places.into_iter().filter_map(|(block, position)| {
-        let stmt = &ssa.ir.blocks[block].stmts[position];
+        let stmt = &ssa.ir.code.blocks[block].stmts[position];
         let uses = |register| {
             let mut outputs = stmt.call_outputs().iter();
             outputs.any(|output| output.register == register && used.contains(&output.dest.index))
@@ -428,7 +428,7 @@ pub(crate) fn pass(program: &Program, address: u64, blocks: &mut [Block], passes
     let mut ir = super::super::summary::whole(image, address, blocks);
     let mut calls = FxHashMap::default();
     let mut asked = Vec::new();
-    for (block, body) in ir.blocks.iter_mut().enumerate() {
+    for (block, body) in ir.code.blocks.iter_mut().enumerate() {
         let mut position = 0;
         while position < body.stmts.len() {
             let stmt = &mut body.stmts[position];
@@ -464,7 +464,7 @@ pub(crate) fn pass(program: &Program, address: u64, blocks: &mut [Block], passes
     };
     let mut shown = Vec::new();
     for ((block, position), registers) in &asked {
-        let call = ssa.ir.blocks[*block].stmts[*position].call();
+        let call = ssa.ir.code.blocks[*block].stmts[*position].call();
         let args = call.and_then(|call| call.args.as_ref());
         let held: Vec<u16> = args
             .into_iter()
@@ -787,7 +787,14 @@ impl Values<'_> {
                 from.insert(*value, From::Caller(*register));
             }
         }
-        for stmt in self.ssa.ir.blocks.iter().flat_map(|block| &block.stmts) {
+        for stmt in self
+            .ssa
+            .ir
+            .code
+            .blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+        {
             let callee = From::Callee(crate::lift::called(program.image(), stmt));
             from.extend(
                 stmt.call_outputs()
@@ -848,7 +855,14 @@ impl Values<'_> {
     /// lists, has the bits of.
     fn worked_on(&self, returned: std::ops::Range<usize>) -> FxHashSet<u16> {
         let mut pending: Vec<u16> = self.returned(returned).collect();
-        for stmt in self.ssa.ir.blocks.iter().flat_map(|block| &block.stmts) {
+        for stmt in self
+            .ssa
+            .ir
+            .code
+            .blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+        {
             if matches!(stmt.kind, StmtKind::Ret { .. } | StmtKind::Call(_)) {
                 continue;
             }
@@ -983,7 +997,7 @@ impl Values<'_> {
         let otherwise = self.observed(0..scalars.start);
         // What a register the convention gives no meaning held, or a slot of the frame.
         let popped = |value: &u16| {
-            let arguments = self.ssa.ir.convention.arguments();
+            let arguments = self.ssa.ir.declaration.convention.arguments();
             let scratch =
                 |register: &u16| part(*register).is_none() && !arguments.contains(register);
             self.ssa.register_of(*value) >= VARIABLE_BASE

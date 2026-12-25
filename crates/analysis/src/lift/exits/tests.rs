@@ -43,7 +43,7 @@ fn calls(blocks: &[Block]) -> Vec<Option<u64>> {
 
 fn returns(isa: Isa, blocks: Vec<Block>, registers: &[(u16, u64)]) -> u64 {
     let mut ir = FunctionIr::single_block(isa, Vec::new());
-    ir.blocks = blocks;
+    ir.code.blocks = blocks;
     let setup = eval::Setup {
         seed: 0,
         convention: eval::Convention {

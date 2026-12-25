@@ -88,13 +88,15 @@ impl Entry {
         self.hash = Some(crate::shape::shape_hash(ir));
         self.blocks = ir.render();
         self.layout = Some(StorageLayout {
-            convention: ir.convention,
+            convention: ir.declaration.convention,
             parameters: ir
+                .declaration
                 .params
                 .iter()
                 .map(|parameter| (parameter.index, parameter.ty.clone()))
                 .collect(),
             stack_parameters: ir
+                .declaration
                 .stack_params
                 .iter()
                 .map(|parameter| {
@@ -106,8 +108,8 @@ impl Entry {
                     )
                 })
                 .collect(),
-            result: ir.ret_type.clone(),
-            variadic: ir.variadic,
+            result: ir.declaration.ret_type.clone(),
+            variadic: ir.declaration.variadic,
         });
         for origin in crate::project::origins(ir) {
             if let Ok(target) = serde_json::from_value(origin["target"].clone()) {
@@ -115,7 +117,7 @@ impl Entry {
             }
         }
         self.block_starts
-            .extend(ir.blocks.iter().map(|block| block.start));
+            .extend(ir.code.blocks.iter().map(|block| block.start));
     }
 }
 

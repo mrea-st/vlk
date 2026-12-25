@@ -305,7 +305,7 @@ fn recovered_operands_and_partial_register_writes_are_equivalent() {
         let program =
             vlk_program::program::Program::new(Image::from_code(Isa::X86_64, 0, code.clone()));
         let mut actual = FunctionIr::single_block(Isa::X86_64, Vec::new());
-        actual.blocks =
+        actual.code.blocks =
             lift(&program, 0, size, &FxHashSet::default()).expect("register move lifts");
         // BH is the second byte of RBX; the REX and wider encodings read RDI.
         let source = if code[0] == 0x88 {

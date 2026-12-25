@@ -40,6 +40,7 @@ impl<'a> Counts<'a> {
             classes,
             list,
             reached: ir
+                .code
                 .blocks
                 .iter()
                 .flat_map(|block| &block.stmts)
@@ -54,7 +55,7 @@ impl<'a> Counts<'a> {
                         .into_iter()
                         .any(|expr| takes_address(expr, list)),
                 }),
-            entering: vec![BTreeSet::new(); ir.blocks.len()],
+            entering: vec![BTreeSet::new(); ir.code.blocks.len()],
         };
         if list.offset().is_none() {
             return counts;
@@ -66,7 +67,7 @@ impl<'a> Counts<'a> {
             if !counts.entering[block].insert(count) {
                 continue;
             }
-            let known = counts.run(block, ir.blocks[block].stmts.len(), count);
+            let known = counts.run(block, ir.code.blocks[block].stmts.len(), count);
             let left = counts.possible(known.count);
             for next in counts.successors(&cfg, block, &known) {
                 pending.extend(left.iter().map(|count| (next, *count)));
@@ -100,13 +101,13 @@ impl<'a> Counts<'a> {
                     target,
                 },
             ..
-        }) = self.ir.blocks[block].stmts.last()
+        }) = self.ir.code.blocks[block].stmts.last()
             && let (Some(lhs), Some(rhs)) = (self.value(lhs, known), self.value(rhs, known))
         {
             let next = if holds(*cond, lhs, rhs, u32::from(*width)) {
                 cfg.index.get(target).copied()
             } else {
-                Some(block + 1).filter(|next| *next < self.ir.blocks.len())
+                Some(block + 1).filter(|next| *next < self.ir.code.blocks.len())
             };
             return next.into_iter().collect();
         }
@@ -118,7 +119,7 @@ impl<'a> Counts<'a> {
             count: Some(count),
             registers: FxHashMap::default(),
         };
-        for stmt in &self.ir.blocks[block].stmts[..until] {
+        for stmt in &self.ir.code.blocks[block].stmts[..until] {
             self.step(stmt, &mut known);
         }
         known

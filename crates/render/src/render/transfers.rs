@@ -17,7 +17,7 @@ fn memory_function(function: &str, bytes: u64) -> super::InlineFunction {
 }
 
 pub(super) fn single_use_loads(ir: &vlk_ir::ir::FunctionIr) -> FxHashSet<(u16, Expr)> {
-    if !ir.blocks.iter().any(|block| {
+    if !ir.code.blocks.iter().any(|block| {
         block.stmts.windows(2).any(|pair| {
             pair.iter().all(|stmt| {
                 matches!(&stmt.kind, StmtKind::Assign {
@@ -31,7 +31,7 @@ pub(super) fn single_use_loads(ir: &vlk_ir::ir::FunctionIr) -> FxHashSet<(u16, E
     }
     let mut eligible = FxHashMap::default();
     let liveness = vlk_ir::ir::cfg::Liveness::of(ir);
-    for (index, block) in ir.blocks.iter().enumerate() {
+    for (index, block) in ir.code.blocks.iter().enumerate() {
         let mut counts: FxHashMap<_, usize> = liveness
             .at_end(index)
             .registers()

@@ -27,11 +27,11 @@ pub fn recover(program: &Program, functions: &mut [Arc<Analysis>], root: u64) {
         .filter_map(|analysis| {
             let ir = &analysis.ir;
             (mentioned.contains(&ir.addr)
-                && ir.params.is_empty()
+                && ir.declaration.params.is_empty()
                 && !image.go_code(ir.addr)
-                && ir.stack_params.is_empty()
-                && !ir.variadic
-                && ir.declared_signature.is_none()
+                && ir.declaration.stack_params.is_empty()
+                && !ir.declaration.variadic
+                && ir.declaration.signature.is_none()
                 && crate::lift::transfers::callers(program, ir.addr)
                     .iter()
                     .all(|address| available.contains(address))
@@ -44,7 +44,13 @@ pub fn recover(program: &Program, functions: &mut [Arc<Analysis>], root: u64) {
         .collect();
     let mut parameters: BTreeMap<u64, Vec<CType>> = BTreeMap::new();
     for analysis in functions.iter() {
-        for stmt in analysis.ir.blocks.iter().flat_map(|block| &block.stmts) {
+        for stmt in analysis
+            .ir
+            .code
+            .blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+        {
             let StmtKind::Call(Call {
                 target: Some(target),
                 through: None,
@@ -70,7 +76,7 @@ pub fn recover(program: &Program, functions: &mut [Arc<Analysis>], root: u64) {
     }
     let returns: BTreeMap<_, _> = functions
         .iter()
-        .map(|analysis| (analysis.ir.addr, analysis.ir.ret_type.clone()))
+        .map(|analysis| (analysis.ir.addr, analysis.ir.declaration.ret_type.clone()))
         .collect();
     let unread: BTreeMap<u64, Unread> = parameters
         .into_iter()
@@ -114,7 +120,13 @@ fn import_arguments(
     for analysis in functions {
         // How many statements write each parameter, counted where a call of an import asks.
         let writes = std::cell::OnceCell::new();
-        for stmt in analysis.ir.blocks.iter().flat_map(|block| &block.stmts) {
+        for stmt in analysis
+            .ir
+            .code
+            .blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+        {
             let Stmt {
                 kind:
                     StmtKind::Call(Call {
@@ -176,12 +188,13 @@ fn import_arguments(
 /// How many statements of the function write the register of each parameter.
 pub fn parameter_writes(ir: &vlk_ir::ir::FunctionIr) -> FxHashMap<u16, usize> {
     let writes = |register| {
-        let stmts = ir.blocks.iter().flat_map(|block| &block.stmts);
+        let stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
         stmts
             .filter(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, register))
             .count()
     };
-    ir.params
+    ir.declaration
+        .params
         .iter()
         .map(|param| (param.index, writes(param.index)))
         .collect()
@@ -237,6 +250,7 @@ pub fn import_argument_type(
         }
         Expr::Reg { index, width: 64 } if !set(*index) => analysis
             .ir
+            .declaration
             .params
             .iter()
             .find(|param| param.index == *index)
@@ -289,13 +303,18 @@ fn unused_argument_type(image: &Image, analysis: &Analysis, value: &Expr) -> CTy
         if *index == vlk_arch::arch::stack_pointer(ir.isa) {
             return CType::Named("_Bool".into());
         }
-        if let Some(ty) = ir.value_types.get(index) {
+        if let Some(ty) = ir.types.value_types.get(index) {
             return ty.clone();
         }
-        if let Some(param) = ir.params.iter().find(|param| param.index == *index) {
+        if let Some(param) = ir
+            .declaration
+            .params
+            .iter()
+            .find(|param| param.index == *index)
+        {
             return param.ty.clone();
         }
-        if ir.pointer_values.contains(index) {
+        if ir.types.pointer_values.contains(index) {
             return CType::pointer_to(CType::Named("const void".into()));
         }
     }

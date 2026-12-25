@@ -31,7 +31,7 @@ fn main_parameters_use_standard_types_and_preserve_byte_addresses() {
             ))],
         );
         ir.isa = isa;
-        ir.convention = convention;
+        ir.declaration.convention = convention;
         let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
         assert!(
             code.contains("int main(int argc, char **argv, char **envp)"),

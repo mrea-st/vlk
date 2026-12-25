@@ -115,7 +115,7 @@ pub fn collect(ir: &FunctionIr, program: &Program) -> Vec<Reference> {
         measured: Vec::new(),
     };
     found.constants();
-    for (block, contents) in ir.blocks.iter().enumerate() {
+    for (block, contents) in ir.code.blocks.iter().enumerate() {
         for (index, stmt) in contents.stmts.iter().enumerate() {
             match &stmt.kind {
                 StmtKind::Call(Call {
@@ -188,7 +188,7 @@ impl Found<'_> {
     fn constants(&mut self) {
         let image = self.image;
         let mut candidates = Vec::new();
-        for stmt in self.ir.blocks.iter().flat_map(|block| &block.stmts) {
+        for stmt in self.ir.code.blocks.iter().flat_map(|block| &block.stmts) {
             for value in stmt.operands() {
                 places(value, &mut candidates);
             }
@@ -433,6 +433,7 @@ pub fn functions(ir: &FunctionIr, image: &Image) -> BTreeSet<u64> {
     }
     let mut values = Vec::new();
     for value in ir
+        .code
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
@@ -557,7 +558,7 @@ fn reaching_pairs(
     // Where each path is and what it has seen of the registers so far.
     let mut paths: Vec<(_, [Option<Option<u64>>; 2])> = vec![(at, [None, None])];
     while let Some(((block, end), found)) = paths.pop() {
-        let before = &ir.blocks[block].stmts[..end];
+        let before = &ir.code.blocks[block].stmts[..end];
         let found = [0, 1].map(|slot| {
             found[slot]
                 .or_else(|| last_write(before, registers[slot]).map(|value| read[slot](value?)))
@@ -568,7 +569,7 @@ fn reaching_pairs(
             _ => {
                 for &predecessor in &predecessors[block] {
                     if visited.insert((predecessor, found)) {
-                        let end = ir.blocks[predecessor].stmts.len();
+                        let end = ir.code.blocks[predecessor].stmts.len();
                         paths.push(((predecessor, end), found));
                     }
                 }
@@ -778,7 +779,7 @@ mod tests {
             )
         };
         let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
-        ir.blocks = vec![
+        ir.code.blocks = vec![
             vlk_ir::ir::Block {
                 start: 0,
                 stmts: vec![Stmt::brif(

@@ -85,7 +85,13 @@ fn printed_functions_match_native_source_and_formulas() {
                 }
                 source.push_str(&printed);
                 // Constant/identity simplification can remove an unused parameter.
-                let params = binary.analysis(address, None).unwrap().ir.params.len();
+                let params = binary
+                    .analysis(address, None)
+                    .unwrap()
+                    .ir
+                    .declaration
+                    .params
+                    .len();
                 let args = match params {
                     0 => "",
                     1 if name == "mba_scaled" => "y",

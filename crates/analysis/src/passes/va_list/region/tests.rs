@@ -106,13 +106,14 @@ fn two_reads_whose_ways_share_blocks_are_replaced_together() {
         &mut (0..16).map(variable).collect()
     ));
     let reads = recovered
+        .code
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
         .filter(|stmt| matches!(&stmt.kind, StmtKind::Machine { .. }))
         .count();
     assert_eq!(reads, 2, "{}", recovered.render());
-    vlk_ir::ir::va_list::expand(&mut recovered.blocks, false);
+    vlk_ir::ir::va_list::expand(&mut recovered.code.blocks, false);
     let states: Vec<_> = (8..=48)
         .step_by(8)
         .flat_map(|taken| (1..=4).map(move |turns| (taken, turns)))
@@ -174,6 +175,7 @@ fn a_loop_entered_with_a_known_count_is_replaced_whole() {
     assert!(recover(&mut recovered, &classes(), &mut fresh));
     let cfg = Cfg::of(&recovered);
     let reads: Vec<bool> = recovered
+        .code
         .blocks
         .iter()
         .zip(cfg.loops())
@@ -182,7 +184,7 @@ fn a_loop_entered_with_a_known_count_is_replaced_whole() {
         .map(|(_, within)| within.is_some())
         .collect();
     assert_eq!(reads, [true], "{}", recovered.render());
-    vlk_ir::ir::va_list::expand(&mut recovered.blocks, false);
+    vlk_ir::ir::va_list::expand(&mut recovered.code.blocks, false);
     let words = [
         (LIST_AT, 48 << 32),
         (LIST_AT + 8, AREA_AT + 0x80),
@@ -272,7 +274,7 @@ fn an_argument_added_to_a_slot_as_it_is_read_is_taken() {
         &classes(),
         &mut (0..16).map(variable).collect()
     ));
-    vlk_ir::ir::va_list::expand(&mut recovered.blocks, false);
+    vlk_ir::ir::va_list::expand(&mut recovered.code.blocks, false);
     let states: Vec<_> = (8..=48)
         .step_by(8)
         .map(|taken| {
@@ -307,7 +309,7 @@ fn an_argument_is_taken_before_a_value_too_large_to_write_out() {
     let mut recovered = original.clone();
     let mut fresh = (0..16).map(variable).collect();
     assert!(recover(&mut recovered, &classes(), &mut fresh));
-    vlk_ir::ir::va_list::expand(&mut recovered.blocks, false);
+    vlk_ir::ir::va_list::expand(&mut recovered.code.blocks, false);
     let words = [
         (LIST_AT, 48 << 32),
         (LIST_AT + 8, AREA_AT + 0x80),
@@ -343,7 +345,7 @@ fn arguments_on_the_stack_are_tried_as_one_class() {
     let mut recovered = original.clone();
     let mut fresh = (0..16).map(variable).collect();
     assert!(recover(&mut recovered, &classes(), &mut fresh));
-    vlk_ir::ir::va_list::expand(&mut recovered.blocks, false);
+    vlk_ir::ir::va_list::expand(&mut recovered.code.blocks, false);
     let words = [(LIST_AT + 8, AREA_AT + 0x40), (LIST_AT + 16, AREA_AT)];
     same(&original, &recovered, &[(memory(&words), Vec::new())]);
 }
@@ -423,7 +425,7 @@ fn a_slot_is_constant_where_every_way_leaves_the_same_in_it() {
 fn a_block_joins_the_only_one_before_it_without_losing_a_branch() {
     let joined = |blocks: Vec<Vec<Stmt>>, block: usize| {
         let mut ir = function(Isa::X86_64, false, blocks);
-        let start = ir.blocks[block].start;
+        let start = ir.code.blocks[block].start;
         join_only_successor(&mut ir, start);
         ir
     };
@@ -437,10 +439,10 @@ fn a_block_joins_the_only_one_before_it_without_losing_a_branch() {
         ],
         1,
     );
-    assert_eq!(ir.blocks.len(), 2);
-    assert_eq!(ir.blocks[1].stmts.len(), 3);
+    assert_eq!(ir.code.blocks.len(), 2);
+    assert_eq!(ir.code.blocks[1].stmts.len(), 3);
     assert!(matches!(
-        ir.blocks[1].stmts.last(),
+        ir.code.blocks[1].stmts.last(),
         Some(Stmt {
             kind: StmtKind::Ret { .. },
             ..
@@ -456,7 +458,7 @@ fn a_block_joins_the_only_one_before_it_without_losing_a_branch() {
         ],
         1,
     );
-    assert_eq!(ir.blocks.len(), 4);
+    assert_eq!(ir.code.blocks.len(), 4);
 }
 
 #[test]

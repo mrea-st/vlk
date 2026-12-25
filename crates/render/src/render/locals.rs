@@ -145,7 +145,7 @@ impl Locals {
         if !types.any(char_pointer) {
             return;
         }
-        Frame::of(ir).visit(&ir.blocks, |state, _, stmt| {
+        Frame::of(ir).visit(&ir.code.blocks, |state, _, stmt| {
             if let StmtKind::Assign {
                 dest,
                 value: Expr::Load { addr, width: 8, .. },
@@ -219,12 +219,18 @@ fn slot_types(
 pub(super) fn stored_types(ir: &FunctionIr, symbols: &super::Symbols) -> FxHashMap<Key, CType> {
     let sp = stack_pointer(ir.isa);
     let named = |stmt: &Stmt| matches!(&stmt.kind, StmtKind::Store { addr, .. } if places::key(addr, sp).is_some());
-    if !ir.blocks.iter().flat_map(|block| &block.stmts).any(named) {
+    if !ir
+        .code
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .any(named)
+    {
         return FxHashMap::default();
     }
     let frame = Frame::of(ir);
     let mut stores = Vec::new();
-    frame.visit(&ir.blocks, |state, _, stmt| {
+    frame.visit(&ir.code.blocks, |state, _, stmt| {
         if let StmtKind::Store { addr, .. } = &stmt.kind
             && let Some(key) = places::key(addr, sp)
         {
@@ -311,8 +317,8 @@ pub(super) fn stack_locals_with_roles(
 pub(super) fn bind_return_slot(ir: &FunctionIr, provider: &str, ctx: &mut Ctx<'_>) {
     let sp = stack_pointer(ir.isa);
     let frames = displacements(ir);
-    let home = ir.convention == vlk_types::types::Convention::Win64
-        && ir.stack_params.is_empty()
+    let home = ir.declaration.convention == vlk_types::types::Convention::Win64
+        && ir.declaration.stack_params.is_empty()
         && frame_accesses(ir, sp, &frames)
             .0
             .iter()
@@ -349,7 +355,7 @@ pub(super) fn bind_return_slot(ir: &FunctionIr, provider: &str, ctx: &mut Ctx<'_
                     .get_or_insert_with(|| Variable::new(name, 8, CType::U64));
                 place.address.get_or_insert_with(|| format!("{provider}()"));
             }
-            (0, 0) if ir.convention == vlk_types::types::Convention::Win64 => {
+            (0, 0) if ir.declaration.convention == vlk_types::types::Convention::Win64 => {
                 ctx.frame_addresses.insert(key.1, format!("{provider}()"));
             }
             (8, 0) if ctx.places.at(key).address.is_none() => {

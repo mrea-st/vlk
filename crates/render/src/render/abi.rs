@@ -66,7 +66,8 @@ fn bits_of(access: String, precision: vlk_types::types::Precision) -> String {
 }
 
 fn physical(ir: &FunctionIr, register: u16) -> Param {
-    ir.params
+    ir.declaration
+        .params
         .iter()
         .find(|param| param.index == register)
         .expect("a physical parameter the plan keeps")
@@ -80,6 +81,7 @@ pub(super) fn name_parameters(plan: &mut abi_plan::Plan, ir: &FunctionIr, taken:
         plan.params[position].0 = match register {
             Some(register) => physical(ir, register).name,
             None => ir
+                .declaration
                 .stack_params
                 .iter()
                 .find(|param| param.position == position)
@@ -179,6 +181,7 @@ impl Plan {
         let result_address = result_address.map(|register| {
             let address = physical(ir, register);
             let written = ir
+                .code
                 .blocks
                 .iter()
                 .flat_map(|block| &block.stmts)

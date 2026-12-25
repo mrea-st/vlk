@@ -68,7 +68,7 @@ pub(super) fn role_names(
 pub(super) fn return_slot_provider(ir: &FunctionIr, reserved: &mut Names<'_>) -> Option<String> {
     if ir.isa != vlk_base::target::Isa::X86_64
         || !matches!(
-            ir.convention,
+            ir.declaration.convention,
             vlk_types::types::Convention::GoAmd64
                 | vlk_types::types::Convention::GoAbi0
                 | vlk_types::types::Convention::Win64
@@ -166,7 +166,7 @@ pub(super) fn debug_register_names(
     reserved: &mut Names<'_>,
 ) -> Vec<(u16, String)> {
     let mut debug_names = Vec::new();
-    for (register, source_name) in &ir.debug_registers {
+    for (register, source_name) in &ir.code.debug_registers {
         if interface
             .params
             .iter()
@@ -175,6 +175,7 @@ pub(super) fn debug_register_names(
             continue;
         }
         if ir
+            .code
             .debug_registers
             .iter()
             .filter(|(other, _)| other == register)
@@ -184,7 +185,7 @@ pub(super) fn debug_register_names(
             continue;
         }
         let mut candidates = variable_types.keys().copied().filter(|index| {
-            ir.variable_registers.get(index) == Some(register) && !names.contains_key(index)
+            ir.code.variable_registers.get(index) == Some(register) && !names.contains_key(index)
         });
         let Some(index) = candidates.next() else {
             continue;
@@ -216,7 +217,7 @@ pub(super) fn machine_names(
         .map(|index| {
             let name = if let Some(name) = symbols.variable_names.get(&(ir.addr, index)) {
                 vacant_name(name, reserved)
-            } else if ir.convention.goroutine() == Some(index) {
+            } else if ir.declaration.convention.goroutine() == Some(index) {
                 vacant_name("g", reserved)
             } else if let Some(role) = roles.register(index) {
                 vacant_name(role, reserved)
@@ -249,7 +250,7 @@ pub(super) fn name_segment_bases(
         ir.isa,
         vlk_base::target::Isa::X86_64 | vlk_base::target::Isa::I386
     ) {
-        for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+        for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
             for value in stmt.operands() {
                 vlk_ir::ir::visit::collect_reads(value, &mut reads);
             }

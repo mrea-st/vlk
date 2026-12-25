@@ -413,10 +413,11 @@ pub(super) fn decide(ir: &mut FunctionIr, program: Option<&Program>) -> FxHashMa
     let mut shown_calls = FxHashMap::default();
     let mut open = false;
     let stores_extended = ir
+        .code
         .blocks
         .iter()
         .any(|block| block.stmts.windows(2).any(|pair| halves(pair).is_some()));
-    for (block, body) in ir.blocks.iter().enumerate() {
+    for (block, body) in ir.code.blocks.iter().enumerate() {
         for (position, stmt) in body.stmts.iter().enumerate() {
             let (StmtKind::Call(call), Some(at)) = (&stmt.kind, stmt.at) else {
                 continue;
@@ -427,7 +428,7 @@ pub(super) fn decide(ir: &mut FunctionIr, program: Option<&Program>) -> FxHashMa
             };
             let doubles = doubles_in_registers(program, stmt);
             if !doubles.is_empty() {
-                ir.double_arguments.insert(at, doubles);
+                ir.calls.double_arguments.insert(at, doubles);
             }
             if let Some(shown) = shown(program, stmt, stores_extended) {
                 shown_calls.insert(Place { block, position }, shown);
@@ -441,19 +442,19 @@ pub(super) fn decide(ir: &mut FunctionIr, program: Option<&Program>) -> FxHashMa
     let code = Code {
         isa: ir.isa,
         big_endian: ir.big_endian,
-        convention: ir.convention,
+        convention: ir.declaration.convention,
         table: program
             .map(Program::image)
             .filter(|image| image.isa.mips())
             .and_then(|image| image.global_pointer),
-        blocks: &ir.blocks,
-        frame: Frame::new(&ir.blocks, &cfg, Rules::of(ir)),
+        blocks: &ir.code.blocks,
+        frame: Frame::new(&ir.code.blocks, &cfg, Rules::of(ir)),
         cfg,
     };
     let found = stored(&code, program, &shown_calls);
     let mut left = FxHashMap::default();
     for (place, passed) in found {
-        let stmt = &mut ir.blocks[place.block].stmts[place.position];
+        let stmt = &mut ir.code.blocks[place.block].stmts[place.position];
         let (Some(at), StmtKind::Call(call)) = (stmt.at, &mut stmt.kind) else {
             continue;
         };
@@ -479,7 +480,8 @@ pub(super) fn decide(ir: &mut FunctionIr, program: Option<&Program>) -> FxHashMa
         let address = crate::lift::take_result_address(call.convention, &mut shown.registers);
         if shown.doubles_follow {
             let first = shown.registers.len();
-            ir.double_arguments
+            ir.calls
+                .double_arguments
                 .entry(at)
                 .or_default()
                 .extend(first..first + stacked.len());

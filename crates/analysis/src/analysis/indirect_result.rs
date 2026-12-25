@@ -13,13 +13,20 @@ use super::summary;
 pub(super) fn name_indirect_result(ir: &mut FunctionIr) -> Option<u16> {
     use vlk_ir::ir::Expr;
     use vlk_types::types::Convention;
-    if ir.declared_signature.is_some()
-        || !matches!(ir.convention, Convention::SysV | Convention::Win64)
+    if ir.declaration.signature.is_some()
+        || !matches!(
+            ir.declaration.convention,
+            Convention::SysV | Convention::Win64
+        )
     {
         return None;
     }
-    let first = ir.convention.arguments()[0];
-    let param = ir.params.iter().position(|param| param.index == first)?;
+    let first = ir.declaration.convention.arguments()[0];
+    let param = ir
+        .declaration
+        .params
+        .iter()
+        .position(|param| param.index == first)?;
     let based = |addr: &Expr| match addr {
         Expr::Reg { index, .. } => *index == first,
         Expr::Bin { lhs, rhs, .. } => {
@@ -28,7 +35,7 @@ pub(super) fn name_indirect_result(ir: &mut FunctionIr) -> Option<u16> {
         }
         _ => false,
     };
-    let stmts = || ir.blocks.iter().flat_map(|block| &block.stmts);
+    let stmts = || ir.code.blocks.iter().flat_map(|block| &block.stmts);
     let returns_it = stmts()
         .filter_map(|stmt| match &stmt.kind {
             StmtKind::Ret { value, .. } => Some(value),
@@ -39,7 +46,7 @@ pub(super) fn name_indirect_result(ir: &mut FunctionIr) -> Option<u16> {
         stmts().any(|stmt| matches!(&stmt.kind, StmtKind::Store { addr, .. } if based(addr)));
     let returns = stmts().any(|stmt| matches!(&stmt.kind, StmtKind::Ret { .. }));
     (returns && returns_it && writes_through).then(|| {
-        ir.params[param].name = "result".to_owned();
+        ir.declaration.params[param].name = "result".to_owned();
         first
     })
 }
@@ -84,11 +91,11 @@ pub(super) fn drop_unread_indirect_result(ir: &mut FunctionIr, program: &Program
     let cfg = vlk_ir::ir::cfg::Cfg::of(ir);
     let out = |index: usize, live: &[bool]| {
         cfg.successors[index].iter().any(|next| live[*next])
-            || vlk_ir::ir::cfg::opaque(&ir.blocks[index])
+            || vlk_ir::ir::cfg::opaque(&ir.code.blocks[index])
     };
     let live = vlk_ir::ir::cfg::backward(&cfg, &false, |index, entries, live| {
         let unwound = cfg.landing_pads(index).iter().any(|pad| entries[*pad]);
-        *live = ir.blocks[index]
+        *live = ir.code.blocks[index]
             .stmts
             .iter()
             .rev()
@@ -96,10 +103,10 @@ pub(super) fn drop_unread_indirect_result(ir: &mut FunctionIr, program: &Program
                 before(stmt, after) || unwound && matches!(&stmt.kind, StmtKind::Call(_))
             });
     });
-    let outs: Vec<bool> = (0..ir.blocks.len())
+    let outs: Vec<bool> = (0..ir.code.blocks.len())
         .map(|index| out(index, &live))
         .collect();
-    for (block, mut after) in ir.blocks.iter_mut().zip(outs) {
+    for (block, mut after) in ir.code.blocks.iter_mut().zip(outs) {
         let mut dead = Vec::new();
         for (position, stmt) in block.stmts.iter().enumerate().rev() {
             if matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == INDIRECT)
@@ -177,7 +184,7 @@ pub fn result_memory(
     ir: &FunctionIr,
     written: &dyn Fn(&Stmt, usize) -> Option<u64>,
 ) -> Option<ResultMemory> {
-    memory_through(ir, ir.convention.indirect_result()?, written)
+    memory_through(ir, ir.declaration.convention.indirect_result()?, written)
 }
 
 /// The same for the memory whose address `ir` is given in `register`.
@@ -188,13 +195,18 @@ fn memory_through(
 ) -> Option<ResultMemory> {
     use vlk_ir::ir::cfg;
     if ir.isa != vlk_base::target::Isa::AArch64
-        || !ir.stack_params.is_empty()
-        || ir.variadic
-        || ir.blocks.is_empty()
+        || !ir.declaration.stack_params.is_empty()
+        || ir.declaration.variadic
+        || ir.code.blocks.is_empty()
     {
         return None;
     }
-    if !ir.params.iter().any(|param| param.index == register) {
+    if !ir
+        .declaration
+        .params
+        .iter()
+        .any(|param| param.index == register)
+    {
         return None;
     }
     let reloaded = read_from_register(ir, register);
@@ -218,7 +230,7 @@ fn memory_through(
     );
     let entries = cfg::forward(
         &mut analysis,
-        &ir.blocks,
+        &ir.code.blocks,
         &cfg::Cfg::of(ir),
         [(0, Derived::from([(register, Some(0))]))],
     );
@@ -230,7 +242,7 @@ fn memory_through(
         extent = extent.max(end);
         Some(())
     };
-    for (block, entry) in ir.blocks.iter().zip(&entries) {
+    for (block, entry) in ir.code.blocks.iter().zip(&entries) {
         let Some(mut state) = entry.clone() else {
             continue;
         };
@@ -307,7 +319,7 @@ fn read_from_register(ir: &FunctionIr, register: u16) -> Option<FunctionIr> {
             reload(child, slots, register);
         }
     }
-    let mut stmts = ir.blocks.iter().flat_map(|block| &block.stmts);
+    let mut stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
     let saved = stmts.clone().any(|stmt| {
         matches!(&stmt.kind, StmtKind::Store { value: Expr::Reg { index, .. }, .. }
             if *index == register)
@@ -320,7 +332,7 @@ fn read_from_register(ir: &FunctionIr, register: u16) -> Option<FunctionIr> {
         return None;
     }
     let mut ir = ir.clone();
-    for block in &mut ir.blocks {
+    for block in &mut ir.code.blocks {
         block.stmts.retain(|stmt| {
             !matches!(&stmt.kind, StmtKind::Store { addr, .. }
                 if slots
@@ -403,13 +415,19 @@ fn derive(ir: &FunctionIr, stmt: &Stmt, state: &mut Derived) {
 /// callee's. The address is the last argument, a place in the caller's
 /// frame; reads stop at the first byte the caller writes past `from`.
 pub fn result_reads(ir: &FunctionIr, calls: &dyn Fn(&Stmt) -> bool, from: u64) -> u64 {
-    if !ir.blocks.iter().flat_map(|block| &block.stmts).any(calls) {
+    if !ir
+        .code
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .any(calls)
+    {
         return 0;
     }
     let mut buffers = Vec::new();
     let mut stored: Vec<(i64, i64)> = Vec::new();
     let mut read: Vec<(i64, i64)> = Vec::new();
-    Frame::of(ir).visit(&ir.blocks, |state, _, stmt| {
+    Frame::of(ir).visit(&ir.code.blocks, |state, _, stmt| {
         if let StmtKind::Call(Call {
             args: Some(args), ..
         }) = &stmt.kind
@@ -482,7 +500,7 @@ fn result_room(ir: &FunctionIr, calls: &dyn Fn(&Stmt) -> bool) -> Option<u64> {
     let mut results = Vec::new();
     let mut others = Vec::new();
     let mut unknown = false;
-    Frame::of(ir).visit(&ir.blocks, |state, _, stmt| {
+    Frame::of(ir).visit(&ir.code.blocks, |state, _, stmt| {
         let known = |expr: &Expr| state.stack(expr).is_some();
         unknown |= stmt
             .operands()
@@ -516,7 +534,12 @@ fn result_room(ir: &FunctionIr, calls: &dyn Fn(&Stmt) -> bool) -> Option<u64> {
         return None;
     }
     let rooms = results.iter().map(|start| {
-        let saved = ir.saved_slots.iter().filter(|slot| *slot > start).min();
+        let saved = ir
+            .frame
+            .saved_slots
+            .iter()
+            .filter(|slot| *slot > start)
+            .min();
         let end = saved.copied().unwrap_or(0);
         let free = !others.iter().any(|other| (start + 1..end).contains(other));
         free.then(|| u64::try_from(end.checked_sub(*start)?).ok())
@@ -571,18 +594,18 @@ fn result_memories(
     use std::collections::BTreeMap;
     // The size a declaration gives the result it returns in memory.
     let declared = |ir: &FunctionIr| {
-        let signature = ir.declared_signature.as_ref()?;
+        let signature = ir.declaration.signature.as_ref()?;
         let result = signature.abi.as_ref().ok()?.result.as_ref();
         Some(result.map_or(0, |result| result.size))
     };
     let handed = |&(target, position, _): &(u64, usize, i64)| {
-        let param = bodies.get(&target)?.params.get(position)?;
+        let param = bodies.get(&target)?.declaration.params.get(position)?;
         Some((target, param.index))
     };
     let own: Vec<(u64, u16)> = bodies
         .iter()
         .filter(|(_, ir)| declared(ir).is_none())
-        .filter_map(|(addr, ir)| Some((*addr, ir.convention.indirect_result()?)))
+        .filter_map(|(addr, ir)| Some((*addr, ir.declaration.convention.indirect_result()?)))
         .collect();
     let mut found: BTreeMap<(u64, u16), Option<ResultMemory>> = BTreeMap::new();
     let mut pending = own.clone();
@@ -591,7 +614,8 @@ fn result_memories(
             continue;
         }
         let memory = bodies.get(&addr).and_then(|ir| {
-            let size = declared(ir).filter(|_| ir.convention.indirect_result() == Some(register));
+            let size = declared(ir)
+                .filter(|_| ir.declaration.convention.indirect_result() == Some(register));
             match size {
                 Some(extent) => Some(ResultMemory {
                     register,
@@ -686,7 +710,8 @@ fn lend_structures(
                             .find(|analysis| analysis.ir.addr == target)?
                             .ir;
                         let register = memories.get(&target)?.register;
-                        let whole = offset == 0 && callee.params.get(position)?.index == register;
+                        let whole = offset == 0
+                            && callee.declaration.params.get(position)?.index == register;
                         let name = known(callee, register).filter(|_| whole)?;
                         Some((at, target, memory.register, name))
                     })
@@ -701,22 +726,28 @@ fn lend_structures(
                 .find(|analysis| analysis.ir.addr == target)
                 .expect("a callee with a structure")
                 .ir;
-            let structures = carried(&callee.structures, &name);
+            let structures = carried(&callee.types.structures, &name);
             let shared: Vec<String> = structures
                 .iter()
                 .map(|structure| structure.name.clone())
-                .filter(|name| callee.shared_structures.contains(name))
+                .filter(|name| callee.types.shared_structures.contains(name))
                 .collect();
             let ir = &mut Arc::make_mut(&mut functions[at]).ir;
             for structure in structures {
-                ir.structures.retain(|other| other.name != structure.name);
-                ir.structures.push(vlk_types::types::Structure {
+                ir.types
+                    .structures
+                    .retain(|other| other.name != structure.name);
+                ir.types.structures.push(vlk_types::types::Structure {
                     elements: Vec::new(),
                     ..structure
                 });
             }
-            ir.shared_structures.extend(shared);
-            let result = ir.params.iter_mut().find(|param| param.index == register);
+            ir.types.shared_structures.extend(shared);
+            let result = ir
+                .declaration
+                .params
+                .iter_mut()
+                .find(|param| param.index == register);
             result.expect("the result address").ty =
                 CType::pointer_to(CType::Named(format!("struct {name}")));
         }
@@ -745,7 +776,7 @@ pub fn settle(program: &Program, functions: &mut [Arc<crate::analysis::Analysis>
     lend_structures(functions, &memories);
     let parameters: std::collections::BTreeMap<u64, usize> = functions
         .iter()
-        .map(|analysis| (analysis.ir.addr, analysis.ir.params.len()))
+        .map(|analysis| (analysis.ir.addr, analysis.ir.declaration.params.len()))
         .collect();
     let mut sizes = std::collections::BTreeMap::new();
     for (&addr, memory) in &memories {
@@ -808,10 +839,15 @@ pub fn settle(program: &Program, functions: &mut [Arc<crate::analysis::Analysis>
             && result_memory(&analysis.ir, &written).is_some()
         {
             let ir = &mut Arc::make_mut(analysis).ir;
-            if let Some(param) = ir.params.iter_mut().find(|param| param.index == register) {
+            if let Some(param) = ir
+                .declaration
+                .params
+                .iter_mut()
+                .find(|param| param.index == register)
+            {
                 param.ty = vlk_types::types::CType::pointer_to(ty.clone());
             }
-            ir.ret_type = ty;
+            ir.declaration.ret_type = ty;
         }
     }
     let Some(at) = functions
@@ -823,6 +859,7 @@ pub fn settle(program: &Program, functions: &mut [Arc<crate::analysis::Analysis>
     let mut declarations = Vec::new();
     for stmt in functions[at]
         .ir
+        .code
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
@@ -854,18 +891,19 @@ pub fn settle(program: &Program, functions: &mut [Arc<crate::analysis::Analysis>
         declarations.push((
             *target,
             declaration(callee, register, sizes[target]),
-            carried(&callee.structures, &name),
+            carried(&callee.types.structures, &name),
         ));
     }
     let ir = &mut Arc::make_mut(&mut functions[at]).ir;
     for (target, signature, structures) in declarations {
         for structure in structures {
             if !ir
+                .types
                 .structures
                 .iter()
                 .any(|known| known.name == structure.name)
             {
-                ir.structures.push(structure);
+                ir.types.structures.push(structure);
             }
         }
         ir.callee_mut(target).composite = Some(signature);
@@ -875,7 +913,7 @@ pub fn settle(program: &Program, functions: &mut [Arc<crate::analysis::Analysis>
 /// The register and type of the structure a declaration returns in memory
 /// its caller passes, where the declaration's own plan does not print it.
 fn declared_memory_result(ir: &FunctionIr) -> Option<(u16, vlk_types::types::CType)> {
-    let signature = ir.declared_signature.as_ref()?;
+    let signature = ir.declaration.signature.as_ref()?;
     let result = signature.abi.as_ref().ok()?.result.as_ref()?;
     let vlk_types::types::Passing::Indirect {
         pointer: vlk_types::types::AbiLocation::Register(register),
@@ -885,7 +923,7 @@ fn declared_memory_result(ir: &FunctionIr) -> Option<(u16, vlk_types::types::CTy
         return None;
     };
     (result.aggregate
-        && ir.convention.indirect_result() == Some(register)
+        && ir.declaration.convention.indirect_result() == Some(register)
         && !crate::passes::abi_plan::prints_declaration(ir))
     .then(|| (register, signature.ret.clone()))
 }
@@ -904,12 +942,14 @@ fn calls_with_result(stmt: &Stmt, target: u64, count: usize) -> bool {
 /// The structure the result address points at.
 fn result_structure(ir: &FunctionIr, register: u16) -> Option<&vlk_types::types::Structure> {
     let name = ir
+        .declaration
         .params
         .iter()
         .find(|param| param.index == register)?
         .ty
         .pointee_struct()?;
-    ir.structures
+    ir.types
+        .structures
         .iter()
         .find(|structure| structure.name == name)
 }
@@ -993,16 +1033,16 @@ fn return_by_value(ir: &mut FunctionIr, register: u16, size: u64) {
     if size > structure_end(&structure).next_multiple_of(structure_alignment(&structure)) {
         structure.size = Some(size);
         // Other functions share the structure without the padding.
-        if ir.shared_structures.contains(&known) {
+        if ir.types.shared_structures.contains(&known) {
             structure.name = format!("{known}_{size:x}");
             let ty = CType::pointer_to(CType::Named(format!("struct {}", structure.name)));
             super::shared_structures::point_to(ir, |name| name == known, &ty);
         } else {
-            ir.structures.retain(|other| other.name != known);
+            ir.types.structures.retain(|other| other.name != known);
         }
-        ir.structures.push(structure.clone());
+        ir.types.structures.push(structure.clone());
     }
-    ir.ret_type = CType::Named(format!("struct {}", structure.name));
+    ir.declaration.ret_type = CType::Named(format!("struct {}", structure.name));
 }
 
 /// The declaration a caller gives `callee`: its parameters but the result
@@ -1016,8 +1056,9 @@ fn declaration(
         AbiLocation, AbiPiece, CType, Convention, DeclaredSignature, Passing, RegisterClass,
         SignatureAbi, ValueAbi,
     };
-    let floats = callee.convention.float_arguments();
+    let floats = callee.declaration.convention.float_arguments();
     let params: Vec<_> = callee
+        .declaration
         .params
         .iter()
         .filter(|param| param.index != register)
@@ -1037,7 +1078,7 @@ fn declaration(
                 (param.name.clone(), ty)
             })
             .collect(),
-        ret: callee.ret_type.clone(),
+        ret: callee.declaration.ret_type.clone(),
         variadic: false,
         abi: Ok(SignatureAbi {
             convention: Convention::Aapcs64,

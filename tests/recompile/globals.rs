@@ -227,7 +227,7 @@ fn printed_global_views_preserve_addresses_and_memory() {
             let rendered =
                 vlk::render::render_with_dependencies(&ir, &[], &symbols, &[(REGION, REGION_SIZE)]);
             let inputs = (0..trials::TRIALS)
-                .map(|trial| ir.params.iter().map(|_| trial).collect())
+                .map(|trial| ir.declaration.params.iter().map(|_| trial).collect())
                 .collect();
             Candidate::new(ir, rendered, inputs)
         })

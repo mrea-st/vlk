@@ -148,6 +148,7 @@ pub struct VolatileSlots(Vec<Range<i128>>);
 impl VolatileSlots {
     pub fn of(ir: &FunctionIr) -> Self {
         let volatile = ir
+            .frame
             .debug_locals
             .iter()
             .filter(|local| local.ty.is_volatile());
@@ -280,7 +281,7 @@ impl Rules {
     }
 
     pub fn of(ir: &FunctionIr) -> Self {
-        Self::new(ir.isa, ir.convention, ir.entry_alignment)
+        Self::new(ir.isa, ir.declaration.convention, ir.frame.entry_alignment)
     }
 
     fn pointer_bytes(self) -> u8 {
@@ -939,7 +940,7 @@ pub struct Frame {
 
 impl Frame {
     pub fn of(ir: &FunctionIr) -> Self {
-        Self::new(&ir.blocks, &Cfg::of(ir), Rules::of(ir))
+        Self::new(&ir.code.blocks, &Cfg::of(ir), Rules::of(ir))
     }
 
     pub fn new(blocks: &[Block], cfg: &Cfg, rules: Rules) -> Self {

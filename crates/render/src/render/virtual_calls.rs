@@ -124,12 +124,14 @@ impl Tables {
         reserved: &mut super::names::Names<'_>,
     ) -> Self {
         reserved.extend(
-            ir.structures
+            ir.types
+                .structures
                 .iter()
                 .map(|structure| vlk_types::types::sanitize(&structure.name)),
         );
         reserved.extend(
-            ir.definitions
+            ir.types
+                .definitions
                 .iter()
                 .map(|definition| vlk_types::types::sanitize(&definition.name)),
         );
@@ -139,7 +141,7 @@ impl Tables {
             word,
             ..Self::default()
         };
-        for call in ir.blocks.iter().flat_map(|block| &block.stmts) {
+        for call in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
             let Some(key) = method(call, symbols) else {
                 continue;
             };

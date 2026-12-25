@@ -345,7 +345,7 @@ fn segment_state_checks_ignore_void_returns_but_preserve_effects() {
     assert_eq!(am, bm);
     assert!(same_outcome(&first, &second, &defined_store));
     defined_store.void = false;
-    defined_store.ir.ret_type = CType::U64;
+    defined_store.ir.declaration.ret_type = CType::U64;
     assert!(!same_outcome(&first, &second, &defined_store));
 
     let undefined_store = candidate(Expr::reg(3, 64), Expr::number(0));

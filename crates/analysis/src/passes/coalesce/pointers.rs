@@ -12,13 +12,13 @@ use super::{Groups, interference, rename};
 /// are known. No definition or memory access moves.
 pub(crate) fn reuse_pointers(ir: &mut FunctionIr) {
     // A protected call can leave before later definitions in its block.
-    if !ir.landing_pads.is_empty() || ir.blocks.iter().any(opaque) {
+    if !ir.code.landing_pads.is_empty() || ir.code.blocks.iter().any(opaque) {
         return;
     }
     let types = crate::types::variables::types(ir);
     let mut excluded = FxHashSet::default();
     let mut defined = FxHashSet::default();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         match &stmt.kind {
             StmtKind::Assign { dest, value, .. } => {
                 defined.insert(dest.index);
@@ -41,7 +41,8 @@ pub(crate) fn reuse_pointers(ir: &mut FunctionIr) {
                 excluded.extend(writes.iter().chain(&reads).copied());
                 // Implicit machine-register arguments are not renamed.
                 excluded.extend(
-                    ir.variable_registers
+                    ir.code
+                        .variable_registers
                         .iter()
                         .filter_map(|(variable, origin)| {
                             reads.contains(origin).then_some(*variable)
@@ -55,7 +56,7 @@ pub(crate) fn reuse_pointers(ir: &mut FunctionIr) {
         }
     }
     let mut origins: BTreeMap<u16, Vec<u16>> = BTreeMap::new();
-    for (&variable, &origin) in &ir.variable_registers {
+    for (&variable, &origin) in &ir.code.variable_registers {
         if variable >= VARIABLE_BASE
             && defined.contains(&variable)
             && !excluded.contains(&variable)
@@ -91,6 +92,7 @@ pub(crate) fn reuse_pointers(ir: &mut FunctionIr) {
     let class = |variable: u16| renamed.get(&variable).copied().unwrap_or(variable);
     let mut candidate = ir.clone();
     for stmt in candidate
+        .code
         .blocks
         .iter_mut()
         .flat_map(|block| &mut block.stmts)
@@ -98,25 +100,28 @@ pub(crate) fn reuse_pointers(ir: &mut FunctionIr) {
         rename(stmt, &renamed);
     }
     candidate
+        .code
         .variable_registers
         .retain(|variable, _| !renamed.contains_key(variable));
     candidate
+        .types
         .value_types
         .retain(|variable, _| !renamed.contains_key(variable));
     for variable in renamed.values() {
         candidate
+            .types
             .value_types
             .insert(*variable, types[variable].clone());
     }
-    for variable in &mut candidate.pointer_values {
+    for variable in &mut candidate.types.pointer_values {
         *variable = class(*variable);
     }
-    candidate.pointer_values.sort_unstable();
-    candidate.pointer_values.dedup();
-    for access in &mut candidate.accesses {
+    candidate.types.pointer_values.sort_unstable();
+    candidate.types.pointer_values.dedup();
+    for access in &mut candidate.types.accesses {
         access.register = class(access.register);
     }
-    for structure in &mut candidate.structures {
+    for structure in &mut candidate.types.structures {
         for variable in &mut structure.elements {
             *variable = class(*variable);
         }
@@ -152,8 +157,12 @@ fn known_layout(ir: &FunctionIr, ty: &CType) -> bool {
     let Some(name) = ty.pointee_struct() else {
         return false;
     };
-    ir.structures.iter().any(|structure| structure.name == name)
+    ir.types
+        .structures
+        .iter()
+        .any(|structure| structure.name == name)
         || ir
+            .types
             .definitions
             .iter()
             .any(|definition| definition.name == format!("struct {name}"))

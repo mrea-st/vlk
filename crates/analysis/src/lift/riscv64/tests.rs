@@ -213,12 +213,12 @@ fn a_far_jump_goes_to_a_block_of_the_function() {
         RET,
     ]));
     assert!(
-        ir.blocks.iter().any(|block| block.start == 0x100c),
+        ir.code.blocks.iter().any(|block| block.start == 0x100c),
         "{}",
         ir.render()
     );
     assert!(matches!(
-        ir.blocks[0].stmts.last(),
+        ir.code.blocks[0].stmts.last(),
         Some(Stmt {
             kind: StmtKind::Br { target: 0x100c, .. },
             ..
@@ -235,7 +235,7 @@ fn a_far_call_names_its_target() {
     // auipc ra, 0; jalr ra, 16(ra); ret
     let ir = lifted(code(&[0x0000_0097, 0x0100_80e7, RET]));
     assert!(
-        ir.blocks[0].stmts.iter().any(|stmt| matches!(
+        ir.code.blocks[0].stmts.iter().any(|stmt| matches!(
             &stmt.kind,
             StmtKind::Call(Call {
                 target: Some(0x1010),
@@ -259,7 +259,7 @@ fn the_global_pointer_is_read_from_the_startup_code() {
     let mut later = Image::from_code(Isa::RiscV64, 0x1000, code(&[0x0101_8513, RET]));
     later.global_pointer = Some(0x2800);
     let mut ir = FunctionIr::single_block(Isa::RiscV64, Vec::new());
-    ir.blocks = crate::analysis::lifts::lift(
+    ir.code.blocks = crate::analysis::lifts::lift(
         &vlk_program::program::Program::new(later),
         0x1000,
         8,
@@ -294,7 +294,7 @@ fn control_register_accesses_are_machine_statements() {
     use vlk_ir::ir::MachineInstruction;
     // frcsr a0; fsrm a0, a1; csrci fflags, 1; ret
     let ir = lifted(code(&[0x0030_2573, 0x0025_9573, 0x0010_f073, RET]));
-    let machine: Vec<_> = ir.blocks[0]
+    let machine: Vec<_> = ir.code.blocks[0]
         .stmts
         .iter()
         .filter_map(|stmt| match &stmt.kind {
@@ -339,7 +339,7 @@ fn control_register_accesses_are_machine_statements() {
         ir.render()
     );
     assert!(
-        !ir.blocks[0]
+        !ir.code.blocks[0]
             .stmts
             .iter()
             .any(|stmt| matches!(&stmt.kind, StmtKind::Unsupported { .. }))
@@ -363,7 +363,7 @@ fn only_a_write_to_a_read_only_status_register_traps() {
     ] {
         let ir = lifted(code(&[word, RET]));
         let ends = matches!(
-            ir.blocks[0].stmts.last().map(|stmt| &stmt.kind),
+            ir.code.blocks[0].stmts.last().map(|stmt| &stmt.kind),
             Some(StmtKind::Trap(_))
         );
         assert_eq!(ends, traps, "{word:#x}: {}", ir.render());
@@ -393,7 +393,7 @@ fn a_static_rounding_mode_rounds_the_operation() {
         RET,
     ]));
     let mut operations = Vec::new();
-    for stmt in &ir.blocks[0].stmts {
+    for stmt in &ir.code.blocks[0].stmts {
         assert!(!matches!(stmt.kind, StmtKind::Unsupported { .. }));
         for operand in stmt.operands() {
             applied(operand, &mut operations);
@@ -486,7 +486,12 @@ fn code_goes_on_past_bits_that_do_not_decode() {
         bytes.extend(code(&[addi(10, 0, 6), RET]));
         assert_eq!(function_starts(&bytes, 0x1000, Xlen::Rv64), [0u64; 0]);
         let ir = lifted(bytes);
-        let stmts: Vec<&Stmt> = ir.blocks.iter().flat_map(|block| &block.stmts).collect();
+        let stmts: Vec<&Stmt> = ir
+            .code
+            .blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .collect();
         assert!(
             stmts.iter().any(
                 |stmt| matches!(&stmt.kind, StmtKind::Unsupported { text, .. } if text.starts_with("undecodable"))

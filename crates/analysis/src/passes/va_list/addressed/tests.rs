@@ -30,10 +30,10 @@ fn returning(value: Expr) -> FunctionIr {
         .collect();
     stmts.push(Stmt::ret(value));
     let mut ir = FunctionIr::single_block(isa, stmts);
-    ir.convention = Convention::Lp64;
-    ir.variadic = true;
-    ir.ret_type = CType::I64;
-    ir.params = vec![Param {
+    ir.declaration.convention = Convention::Lp64;
+    ir.declaration.variadic = true;
+    ir.declaration.ret_type = CType::I64;
+    ir.declaration.params = vec![Param {
         index: arguments[0],
         name: "count".to_owned(),
         ty: CType::I64,
@@ -53,7 +53,7 @@ fn an_indexed_argument_counts_from_the_list() {
     let indexed = |base: Expr| load(Expr::bin(BinOp::Add, base, count.clone()));
     let ir = returning(indexed(address(sp, AREA + 8)));
     let after = recovered(&ir).expect("the list");
-    let stmts = &after.blocks[0].stmts;
+    let stmts = &after.code.blocks[0].stmts;
     assert!(vlk_ir::ir::va_list::is_list_access(&stmts[0]));
     let StmtKind::Assign { dest, value, .. } = &stmts[1].kind else {
         panic!("{}", after.render());
@@ -92,7 +92,7 @@ fn a_saved_register_is_read_through_the_list() {
     let indexed = |base: Expr| load(sum(base, Expr::reg(arguments[0], 64)));
     let mut ir = returning(sum(indexed(address(sp, AREA + 8)), first));
     let after = recovered(&ir).expect("the list");
-    let stmts = &after.blocks[0].stmts;
+    let stmts = &after.code.blocks[0].stmts;
     let StmtKind::Assign { dest, value, .. } = &stmts[1].kind else {
         panic!("{}", after.render());
     };
@@ -117,10 +117,10 @@ fn a_saved_register_is_read_through_the_list() {
         },
         Expr::number(1),
     );
-    let end = ir.blocks[0].stmts.len() - 1;
-    ir.blocks[0].stmts.insert(end, write);
+    let end = ir.code.blocks[0].stmts.len() - 1;
+    ir.code.blocks[0].stmts.insert(end, write);
     let after = recovered(&ir).expect("the list");
-    let [.., write, ret] = after.blocks[0].stmts.as_slice() else {
+    let [.., write, ret] = after.code.blocks[0].stmts.as_slice() else {
         panic!("{}", after.render());
     };
     assert!(

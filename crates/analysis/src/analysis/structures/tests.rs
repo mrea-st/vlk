@@ -43,7 +43,7 @@ fn element(base: Expr, index: Expr, scale: u64, offset: u64) -> Expr {
 }
 
 fn pointer_and_index() -> Vec<Param> {
-    let mut params = pointer_function(Vec::new()).params;
+    let mut params = pointer_function(Vec::new()).declaration.params;
     params.push(Param {
         index: 6,
         name: "a1".to_owned(),
@@ -54,7 +54,7 @@ fn pointer_and_index() -> Vec<Param> {
 
 fn pointer_function(stmts: Vec<Stmt>) -> FunctionIr {
     let mut ir = FunctionIr::single_block(Isa::X86_64, stmts);
-    ir.params = vec![Param {
+    ir.declaration.params = vec![Param {
         index: 7,
         name: "a0".to_owned(),
         ty: CType::pointer_to(CType::U32),
@@ -89,14 +89,14 @@ fn a_pointer_variable_accessed_at_fixed_offsets_points_at_a_structure() {
         put(v2, 8),
     ]);
     recover(&mut ir);
-    let given = |variable| ir.value_types.get(&variable).map(ToString::to_string);
+    let given = |variable| ir.types.value_types.get(&variable).map(ToString::to_string);
     assert_eq!(given(v1), given(v2));
     assert!(
         given(v1).is_some_and(|ty| ty.starts_with("struct ")),
         "{:?}",
         given(v1)
     );
-    assert_eq!(ir.structures.len(), 1);
+    assert_eq!(ir.types.structures.len(), 1);
 }
 
 #[test]
@@ -130,11 +130,12 @@ fn atomic_fields_contribute_to_layout_without_moving_loads() {
         ));
         stmts.push(Stmt::ret(Expr::reg(VARIABLE_BASE + 2, 64)));
         let mut ir = pointer_function(stmts);
-        let original = ir.blocks.clone();
+        let original = ir.code.blocks.clone();
         recover(&mut ir);
-        assert_eq!(format!("{:?}", ir.blocks), format!("{original:?}"));
+        assert_eq!(format!("{:?}", ir.code.blocks), format!("{original:?}"));
         assert!(
-            ir.structures
+            ir.types
+                .structures
                 .iter()
                 .any(|s| s.fields == vec![(0, CType::U64), (8, CType::U64)])
         );
@@ -162,27 +163,27 @@ fn overlapping_atomic_fields_refuse_structure_layout() {
         ),
     ]);
     recover(&mut ir);
-    assert!(ir.structures.is_empty());
+    assert!(ir.types.structures.is_empty());
 }
 
 #[test]
 fn fields_at_fixed_offsets_make_a_structure() {
     let mut ir = pointer_function(vec![store(0, 4), store(8, 8)]);
     recover(&mut ir);
-    assert_eq!(ir.params[0].ty.to_string(), "struct sub_0_a0 *");
+    assert_eq!(ir.declaration.params[0].ty.to_string(), "struct sub_0_a0 *");
     assert_eq!(
-        ir.structures[0].fields,
+        ir.types.structures[0].fields,
         vec![(0, CType::U32), (8, CType::U64)]
     );
-    assert_eq!(ir.structures[0].size, None);
+    assert_eq!(ir.types.structures[0].size, None);
 }
 
 #[test]
 fn overlapping_fields_make_no_structure() {
     let mut ir = pointer_function(vec![store(0, 8), store(4, 4)]);
     recover(&mut ir);
-    assert!(ir.structures.is_empty());
-    assert_eq!(ir.params[0].ty, CType::pointer_to(CType::U32));
+    assert!(ir.types.structures.is_empty());
+    assert_eq!(ir.declaration.params[0].ty, CType::pointer_to(CType::U32));
 }
 
 #[test]
@@ -200,8 +201,8 @@ fn fields_at_a_scaled_index_make_an_array_of_structures() {
         )),
     ]);
     recover(&mut ir);
-    assert_eq!(ir.params[0].ty.to_string(), "struct sub_0_a0 *");
-    let structure = &ir.structures[0];
+    assert_eq!(ir.declaration.params[0].ty.to_string(), "struct sub_0_a0 *");
+    let structure = &ir.types.structures[0];
     assert_eq!(structure.size, Some(0x10));
     assert_eq!(
         structure.fields,
@@ -253,7 +254,7 @@ fn pointers_stepping_through_the_array_place_their_fields() {
         Stmt::ret(Expr::reg(0, 64)),
     ]);
     recover(&mut ir);
-    let structure = &ir.structures[0];
+    let structure = &ir.types.structures[0];
     assert_eq!(structure.size, Some(0x18));
     assert_eq!(
         structure.fields,
@@ -293,9 +294,9 @@ fn a_parameter_kept_on_the_stack_is_indexed_through_its_slot() {
         ),
     ]);
     recover(&mut ir);
-    assert_eq!(ir.structures[0].size, Some(0xc));
+    assert_eq!(ir.types.structures[0].size, Some(0xc));
     assert_eq!(
-        ir.structures[0].fields,
+        ir.types.structures[0].fields,
         vec![(0, CType::U32), (8, CType::U32)]
     );
 }
@@ -333,7 +334,7 @@ fn a_pointer_stepped_in_a_loop_takes_the_size_of_one_element() {
         let mut ir = stepping(widths, step);
         recover(&mut ir);
         assert_eq!(
-            ir.structures.first().map(|layout| layout.size),
+            ir.types.structures.first().map(|layout| layout.size),
             size.map(Some),
             "{name}"
         );
@@ -359,8 +360,8 @@ fn an_index_scaled_in_a_register_of_its_own_is_put_back() {
         Stmt::ret(load(at(8), 4, false)),
     ]);
     recover(&mut ir);
-    assert_eq!(ir.structures[0].size, Some(0x10));
-    let stmts = &ir.blocks[0].stmts;
+    assert_eq!(ir.types.structures[0].size, Some(0x10));
+    let stmts = &ir.code.blocks[0].stmts;
     assert_eq!(stmts.len(), 2, "{stmts:?}");
     assert!(matches!(
         &stmts[0].kind,
@@ -408,9 +409,9 @@ fn an_index_scaled_before_a_call_is_put_back_after_it() {
             ],
         ],
     );
-    ir.params = pointer_and_index();
+    ir.declaration.params = pointer_and_index();
     recover(&mut ir);
-    let StmtKind::Store { addr, .. } = &ir.blocks[1].stmts[0].kind else {
+    let StmtKind::Store { addr, .. } = &ir.code.blocks[1].stmts[0].kind else {
         panic!("a store");
     };
     assert_eq!(*addr, element(Expr::reg(7, 64), Expr::reg(6, 64), 0x10, 0));
@@ -429,7 +430,7 @@ fn a_parameter_that_takes_another_pointer_later_is_no_copy_of_it() {
             .copied_from(6, |_| true)
     };
     assert_eq!(source(&ir), 7);
-    ir.params = pointer_and_index();
+    ir.declaration.params = pointer_and_index();
     assert_eq!(source(&ir), 6);
 }
 
@@ -461,10 +462,10 @@ fn an_index_scaled_before_its_register_takes_the_next_one_stays() {
             ],
         ],
     );
-    ir.params = pointer_and_index();
+    ir.declaration.params = pointer_and_index();
     recover(&mut ir);
-    assert_eq!(ir.blocks[0].stmts.len(), 2);
-    let StmtKind::Store { addr, .. } = &ir.blocks[1].stmts[0].kind else {
+    assert_eq!(ir.code.blocks[0].stmts.len(), 2);
+    let StmtKind::Store { addr, .. } = &ir.code.blocks[1].stmts[0].kind else {
         panic!("a store");
     };
     assert!(vlk_ir::ir::visit::reads_register(addr, scaled), "{addr:?}");
@@ -490,11 +491,11 @@ fn an_integer_only_offset_points_into_an_array() {
         ),
         Stmt::ret(Expr::reg(7, 64)),
     ]);
-    ir.params[0].ty = CType::I64;
+    ir.declaration.params[0].ty = CType::I64;
     recover(&mut ir);
-    assert_eq!(ir.params[0].ty.to_string(), "struct sub_0_a0 *");
-    assert_eq!(ir.structures[0].size, Some(0xc));
-    assert_eq!(ir.structures[0].elements, vec![element]);
+    assert_eq!(ir.declaration.params[0].ty.to_string(), "struct sub_0_a0 *");
+    assert_eq!(ir.types.structures[0].size, Some(0xc));
+    assert_eq!(ir.types.structures[0].elements, vec![element]);
 }
 
 #[test]
@@ -512,10 +513,10 @@ fn an_integer_computed_with_is_no_pointer() {
         ),
         Stmt::ret(Expr::bin(BinOp::Mul, Expr::reg(7, 64), Expr::number(3))),
     ]);
-    ir.params[0].ty = CType::I64;
+    ir.declaration.params[0].ty = CType::I64;
     recover(&mut ir);
-    assert!(ir.structures.is_empty());
-    assert_eq!(ir.params[0].ty, CType::I64);
+    assert!(ir.types.structures.is_empty());
+    assert_eq!(ir.declaration.params[0].ty, CType::I64);
 }
 
 #[test]
@@ -534,7 +535,7 @@ fn fields_c_would_place_elsewhere_make_no_array() {
         ),
     ]);
     recover(&mut ir);
-    assert!(ir.structures.is_empty());
+    assert!(ir.types.structures.is_empty());
 }
 
 #[test]
@@ -553,8 +554,8 @@ fn a_scalar_array_stays_one() {
         ),
     ]);
     recover(&mut ir);
-    assert!(ir.structures.is_empty());
-    assert_eq!(ir.params[0].ty, CType::pointer_to(CType::U32));
+    assert!(ir.types.structures.is_empty());
+    assert_eq!(ir.declaration.params[0].ty, CType::pointer_to(CType::U32));
 }
 
 fn frame_slot(offset: u64) -> Expr {
@@ -588,9 +589,9 @@ fn a_parameter_kept_on_the_stack_points_at_a_structure_through_its_slot() {
         put(at(kept(), 0x1730), 2),
     ]);
     recover(&mut ir);
-    assert_eq!(ir.params[0].ty.to_string(), "struct sub_0_a0 *");
+    assert_eq!(ir.declaration.params[0].ty.to_string(), "struct sub_0_a0 *");
     assert_eq!(
-        ir.structures[0].fields,
+        ir.types.structures[0].fields,
         vec![
             (0x10, CType::U64),
             (0xb4, CType::U32),
@@ -609,8 +610,8 @@ fn a_slot_copy_of_the_parameter_is_the_same_pointer() {
         put(at(load(frame_slot(0x10), 8, false), 8), 8),
     ]);
     recover(&mut ir);
-    assert_eq!(ir.params[0].ty.to_string(), "struct sub_0_a0 *");
-    assert_eq!(ir.structures[0].fields.len(), 2);
+    assert_eq!(ir.declaration.params[0].ty.to_string(), "struct sub_0_a0 *");
+    assert_eq!(ir.types.structures[0].fields.len(), 2);
 }
 
 #[test]
@@ -624,8 +625,8 @@ fn a_slot_another_value_reaches_holds_no_parameter() {
         put(at(kept(), 8), 8),
     ]);
     recover(&mut ir);
-    assert_eq!(ir.params[0].ty, CType::pointer_to(CType::U32));
-    assert!(ir.slot_types.contains_key(&-8));
+    assert_eq!(ir.declaration.params[0].ty, CType::pointer_to(CType::U32));
+    assert!(ir.types.slot_types.contains_key(&-8));
 }
 
 #[test]
@@ -639,7 +640,7 @@ fn a_slot_a_narrower_store_reaches_holds_no_pointer() {
         put(at(kept(), 8), 8),
     ]);
     recover(&mut ir);
-    assert!(ir.structures.is_empty(), "{:?}", ir.structures);
+    assert!(ir.types.structures.is_empty(), "{:?}", ir.types.structures);
 }
 
 #[test]
@@ -655,7 +656,7 @@ fn a_slot_whose_address_escapes_holds_no_parameter() {
         put(at(kept(), 8), 8),
     ]);
     recover(&mut ir);
-    assert!(ir.structures.is_empty(), "{:?}", ir.structures);
+    assert!(ir.types.structures.is_empty(), "{:?}", ir.types.structures);
 }
 
 #[test]
@@ -668,8 +669,8 @@ fn indexed_accesses_inside_a_structure_make_an_array_member() {
         put(element(Expr::reg(7, 64), Expr::reg(6, 64), 4, 0xd4), 2),
     ]);
     recover(&mut ir);
-    let [element, outer] = ir.structures.as_slice() else {
-        panic!("{:?}", ir.structures);
+    let [element, outer] = ir.types.structures.as_slice() else {
+        panic!("{:?}", ir.types.structures);
     };
     assert_eq!(element.name, format!("{}_ed4", outer.name));
     assert_eq!(element.fields, vec![(0, CType::int(2, false))]);
@@ -697,8 +698,8 @@ fn indexed_and_fixed_accesses_of_one_width_stay_an_array_of_scalars() {
         put(element(Expr::reg(7, 64), Expr::reg(6, 64), 4, 0), 4),
     ]);
     recover(&mut ir);
-    assert!(ir.structures.is_empty(), "{:?}", ir.structures);
-    assert_eq!(ir.params[0].ty, CType::pointer_to(CType::U32));
+    assert!(ir.types.structures.is_empty(), "{:?}", ir.types.structures);
+    assert_eq!(ir.declaration.params[0].ty, CType::pointer_to(CType::U32));
 }
 
 #[test]
@@ -711,8 +712,9 @@ fn a_slot_holding_a_loaded_pointer_points_at_a_structure() {
         put(at(state(), 8), 4),
     ]);
     recover(&mut ir);
-    let ty = &ir.slot_types[&-0x10];
+    let ty = &ir.types.slot_types[&-0x10];
     let name = &ir
+        .types
         .structures
         .iter()
         .find(|known| CType::pointer_to(CType::Named(format!("struct {}", known.name))) == *ty)
@@ -732,7 +734,7 @@ fn a_stepped_slot_pointer_gets_no_structure() {
         spill(0x10, at(p(), 16)),
     ]);
     recover(&mut ir);
-    assert!(ir.slot_types.is_empty());
+    assert!(ir.types.slot_types.is_empty());
 }
 
 #[test]
@@ -744,7 +746,7 @@ fn an_index_scaled_elsewhere_keeps_an_array_of_scalars() {
         put(Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::reg(6, 64)), 8),
     ]);
     recover(&mut ir);
-    assert!(ir.structures.is_empty(), "{:?}", ir.structures);
+    assert!(ir.types.structures.is_empty(), "{:?}", ir.types.structures);
 }
 
 #[test]
@@ -768,7 +770,7 @@ fn a_constant_inside_a_scaled_index_moves_the_array() {
     ]);
     recover(&mut ir);
     assert_eq!(
-        ir.structures[0].fields,
+        ir.types.structures[0].fields,
         vec![
             (0x10, CType::U64),
             (0xbc0, CType::Array(Box::new(CType::U32)))
@@ -788,10 +790,10 @@ fn a_fixed_access_past_the_first_element_is_a_member_of_its_own() {
         put(at(Expr::reg(7, 64), 0x40), 4),
         Stmt::ret(Expr::reg(VARIABLE_BASE, 64)),
     ]);
-    ir.ret_type = CType::U64;
+    ir.declaration.ret_type = CType::U64;
     recover(&mut ir);
-    let [element, outer] = ir.structures.as_slice() else {
-        panic!("{:?}", ir.structures);
+    let [element, outer] = ir.types.structures.as_slice() else {
+        panic!("{:?}", ir.types.structures);
     };
     assert_eq!(
         element.fields,
@@ -820,12 +822,12 @@ fn an_access_reaching_past_the_next_member_makes_no_array() {
     ]);
     recover(&mut ir);
     assert!(
-        ir.structures.iter().all(|structure| structure
+        ir.types.structures.iter().all(|structure| structure
             .fields
             .iter()
             .all(|(_, ty)| !matches!(ty, CType::Array(_)))),
         "{:?}",
-        ir.structures
+        ir.types.structures
     );
 }
 
@@ -841,14 +843,14 @@ fn a_constant_an_index_register_adds_moves_the_array() {
         put(at(Expr::reg(7, 64), 0x10), 8),
         put(element(Expr::reg(7, 64), Expr::reg(k, 64), 4, 0), 4),
     ]);
-    ir.params.push(Param {
+    ir.declaration.params.push(Param {
         index: 6,
         name: "n".into(),
         ty: CType::U64,
     });
     recover(&mut ir);
     assert_eq!(
-        ir.structures[0].fields,
+        ir.types.structures[0].fields,
         vec![
             (0x10, CType::U64),
             (0xbc0, CType::Array(Box::new(CType::U32)))
@@ -875,7 +877,7 @@ fn a_field_compared_as_a_signed_number_is_signed() {
     ]);
     recover(&mut ir);
     assert_eq!(
-        ir.structures[0].fields,
+        ir.types.structures[0].fields,
         vec![(0x8, CType::int(4, true)), (0xc, CType::U32)]
     );
 }
@@ -923,14 +925,14 @@ fn a_32_bit_integer_read_at_fixed_offsets_wrapped_to_32_bits_points_at_a_structu
         Isa::Mips32,
         vec![put(Expr::reg(7, 32)), put(wrapped(4)), put(wrapped(16))],
     );
-    ir.params = vec![Param {
+    ir.declaration.params = vec![Param {
         index: 7,
         name: "a0".to_owned(),
         ty: CType::U32,
     }];
     recover(&mut ir);
-    let [structure] = ir.structures.as_slice() else {
-        panic!("{:?}", ir.structures);
+    let [structure] = ir.types.structures.as_slice() else {
+        panic!("{:?}", ir.types.structures);
     };
     assert_eq!(
         structure
@@ -941,11 +943,11 @@ fn a_32_bit_integer_read_at_fixed_offsets_wrapped_to_32_bits_points_at_a_structu
         [0, 4, 16]
     );
     assert_eq!(
-        ir.params[0].ty,
+        ir.declaration.params[0].ty,
         CType::pointer_to(CType::Named(format!("struct {}", structure.name)))
     );
     // The code keeps the wrap, which the target computes.
-    let StmtKind::Store { addr, .. } = &ir.blocks[0].stmts[2].kind else {
+    let StmtKind::Store { addr, .. } = &ir.code.blocks[0].stmts[2].kind else {
         unreachable!();
     };
     assert_eq!(*addr, wrapped(16));
@@ -975,13 +977,13 @@ fn a_pointer_kept_in_a_declared_slot_takes_the_declared_type() {
         Stmt::ret(Expr::reg(v3, 64)),
     ]);
     let declared = CType::pointer_to(CType::Named("struct state".into()));
-    ir.debug_locals = vec![vlk_types::types::DebugLocal {
+    ir.frame.debug_locals = vec![vlk_types::types::DebugLocal {
         name: "s".to_owned(),
         ty: declared.clone(),
         slot: -16,
         size: 8,
     }];
-    ir.definitions = vec![vlk_types::types::Definition {
+    ir.types.definitions = vec![vlk_types::types::Definition {
         name: "struct state".to_owned(),
         members: vec!["int a;".to_owned(), "int b;".to_owned()],
         fields: vec!["a".to_owned(), "b".to_owned()],
@@ -991,10 +993,10 @@ fn a_pointer_kept_in_a_declared_slot_takes_the_declared_type() {
         compatible_with: Vec::new(),
     }];
     recover(&mut ir);
-    assert_eq!(ir.value_types.get(&v1), Some(&declared));
-    assert_eq!(ir.value_types.get(&v2), Some(&declared));
-    assert!(ir.structures.is_empty());
-    assert_eq!(ir.slot_types.get(&-16), Some(&declared));
+    assert_eq!(ir.types.value_types.get(&v1), Some(&declared));
+    assert_eq!(ir.types.value_types.get(&v2), Some(&declared));
+    assert!(ir.types.structures.is_empty());
+    assert_eq!(ir.types.slot_types.get(&-16), Some(&declared));
 }
 
 #[test]
@@ -1016,9 +1018,9 @@ fn a_variable_read_before_it_is_set_holds_more_than_one_value() {
             ],
         ],
     );
-    ir.params = pointer_function(Vec::new()).params;
-    let start = ir.blocks[1].start;
-    ir.blocks[1].stmts.push(Stmt::branch(start));
+    ir.declaration.params = pointer_function(Vec::new()).declaration.params;
+    let start = ir.code.blocks[1].start;
+    ir.code.blocks[1].stmts.push(Stmt::branch(start));
     let settings = super::Settings::of(&ir);
     assert!(settings.single(7) && settings.single(v) && settings.single(w));
     assert!(!settings.single(u));

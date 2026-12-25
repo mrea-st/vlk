@@ -20,12 +20,12 @@ fn callee(name: &str, param: Param, value: Expr, caller: &FunctionIr) -> Functio
     let mut ir = synthetic_ir(
         name,
         vec![param],
-        caller.ret_type.clone(),
+        caller.declaration.ret_type.clone(),
         vec![Stmt::ret(value)],
     );
     ir.isa = caller.isa;
-    ir.convention = caller.convention;
-    ir.structures.clone_from(&caller.structures);
+    ir.declaration.convention = caller.declaration.convention;
+    ir.types.structures.clone_from(&caller.types.structures);
     ir
 }
 
@@ -47,8 +47,9 @@ fn word_pointer_assignments_to_byte_pointers_preserve_offsets() {
             ],
         );
         ir.isa = isa;
-        ir.convention = convention;
-        ir.value_types
+        ir.declaration.convention = convention;
+        ir.types
+            .value_types
             .insert(VARIABLE_BASE, CType::pointer_to(CType::int(1, false)));
         let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
         assert!(code.contains("(uint8_t *)words"), "{code}");
@@ -83,7 +84,7 @@ fn word_buffer_arguments_compile_with_separately_printed_byte_parameters() {
                 ],
             );
             ir.isa = isa;
-            ir.convention = convention;
+            ir.declaration.convention = convention;
             if known == 1 {
                 ir.callee_mut(0x1000).signature = Some(DeclaredSignature {
                     params: vec![("bytes".into(), CType::pointer_to(CType::int(1, false)))],
@@ -167,9 +168,9 @@ fn compatible_pointer_arguments_keep_their_types() {
                 ],
             );
             ir.isa = isa;
-            ir.convention = convention;
+            ir.declaration.convention = convention;
             if let Some(name) = name {
-                ir.structures.push(vlk::types::Structure {
+                ir.types.structures.push(vlk::types::Structure {
                     name: name.into(),
                     fields: vec![(0, CType::int(1, false))],
                     size: Some(1),
@@ -221,7 +222,7 @@ fn integer_addresses_passed_to_recovered_structures_keep_their_values() {
             ],
         );
         ir.isa = isa;
-        ir.convention = convention;
+        ir.declaration.convention = convention;
         let word = common::result_register(isa);
         let record = CType::pointer_to(CType::Named("struct record".into()));
         let value = Expr::load(Expr::reg(argument, 64), 1);
@@ -231,7 +232,7 @@ fn integer_addresses_passed_to_recovered_structures_keep_their_values() {
             value,
             &ir,
         );
-        callee.structures.push(vlk::types::Structure {
+        callee.types.structures.push(vlk::types::Structure {
             name: "record".into(),
             fields: vec![(0, CType::int(1, false))],
             size: Some(1),
@@ -277,7 +278,7 @@ fn pointer_arguments_to_recovered_integer_parameters_keep_their_values() {
             ],
         );
         ir.isa = isa;
-        ir.convention = convention;
+        ir.declaration.convention = convention;
         let word = common::result_register(isa);
         let param = Param::new(argument, "value", CType::U64);
         let callee = callee("read_address_value", param, Expr::reg(argument, 64), &ir);
@@ -496,7 +497,7 @@ fn negative_literal_offsets_wrap_as_integers() {
     let sum = || Expr::reg(VARIABLE_BASE + 1, 64);
     let assign = |index, value| Stmt::assign(RegRef::new(index, 64), value);
     let mut ir = synthetic_ir("negative_offset", Vec::new(), CType::U64, Vec::new());
-    ir.blocks = vec![
+    ir.code.blocks = vec![
         Block {
             start: 0,
             stmts: vec![

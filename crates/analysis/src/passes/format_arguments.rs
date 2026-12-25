@@ -24,9 +24,15 @@ pub fn count_variadic_arguments(ir: &mut FunctionIr, image: &Image) {
         }
         Some(prototype)
     };
-    let pending = ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
-        matches!(&stmt.kind, StmtKind::Call(Call { args: None, .. })) && variadic(stmt).is_some()
-    });
+    let pending = ir
+        .code
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .any(|stmt| {
+            matches!(&stmt.kind, StmtKind::Call(Call { args: None, .. }))
+                && variadic(stmt).is_some()
+        });
     if !pending {
         return;
     }
@@ -34,7 +40,7 @@ pub fn count_variadic_arguments(ir: &mut FunctionIr, image: &Image) {
         return;
     };
     let ranges = Ranges::solve(&ssa);
-    for (block, contents) in ir.blocks.iter_mut().enumerate() {
+    for (block, contents) in ir.code.blocks.iter_mut().enumerate() {
         for (position, stmt) in contents.stmts.iter_mut().enumerate() {
             let Some(prototype) = variadic(stmt) else {
                 continue;
@@ -86,7 +92,7 @@ pub fn count_variadic_arguments(ir: &mut FunctionIr, image: &Image) {
 
 fn recover_i386_arguments(ir: &mut FunctionIr, image: &Image) {
     let mut pending = Vec::new();
-    for (block, contents) in ir.blocks.iter().enumerate() {
+    for (block, contents) in ir.code.blocks.iter().enumerate() {
         for (position, stmt) in contents.stmts.iter().enumerate() {
             let prototype = vlk_prototypes::prototypes::called(image, stmt);
             if let Some(prototype) = prototype
@@ -107,7 +113,7 @@ fn recover_i386_arguments(ir: &mut FunctionIr, image: &Image) {
             convention,
             args,
             ..
-        }) = &mut named.blocks[*block].stmts[*position].kind
+        }) = &mut named.code.blocks[*block].stmts[*position].kind
         {
             *args = crate::lift::arguments(*kind, *convention, ir.isa, Some(prototype.fixed()), 0);
         }
@@ -122,7 +128,7 @@ fn recover_i386_arguments(ir: &mut FunctionIr, image: &Image) {
     for (block, position, format, prototype) in pending {
         let StmtKind::Call(Call {
             args: Some(args), ..
-        }) = &ssa.ir.blocks[block].stmts[position].kind
+        }) = &ssa.ir.code.blocks[block].stmts[position].kind
         else {
             continue;
         };
@@ -140,7 +146,7 @@ fn recover_i386_arguments(ir: &mut FunctionIr, image: &Image) {
             convention,
             args,
             ..
-        }) = &mut ir.blocks[block].stmts[position].kind
+        }) = &mut ir.code.blocks[block].stmts[position].kind
         else {
             continue;
         };
@@ -206,6 +212,7 @@ mod tests {
     fn call_arguments(analysis: &crate::analysis::Analysis) -> Option<usize> {
         analysis
             .ir
+            .code
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)

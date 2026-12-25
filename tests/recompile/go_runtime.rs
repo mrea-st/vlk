@@ -80,15 +80,15 @@ fn runtime_pointer_return_variables_keep_their_pointer_type() {
             )],
         );
         ir.isa = isa;
-        ir.convention = convention;
-        ir.blocks[0].stmts.push(Stmt::brif(
+        ir.declaration.convention = convention;
+        ir.code.blocks[0].stmts.push(Stmt::brif(
             Cond::Eq,
             Expr::reg(result, 64),
             Expr::number(0),
             8,
         ));
         for (start, value) in [(4, Expr::reg(result, 64)), (8, Expr::number(0))] {
-            ir.blocks.push(Block {
+            ir.code.blocks.push(Block {
                 start,
                 stmts: vec![Stmt::ret(value)],
             });
@@ -150,7 +150,7 @@ fn go_spilled_pointer_arguments_preserve_full_and_partial_writes() {
                 stmts,
             );
             ir.isa = isa;
-            ir.convention = if isa == Isa::X86_64 {
+            ir.declaration.convention = if isa == Isa::X86_64 {
                 Convention::GoAmd64
             } else {
                 Convention::Aapcs64
@@ -246,8 +246,15 @@ fn go_runtime_function_signatures_preserve_pointer_results_and_arguments() {
         ] {
             let address = binary.find(name).unwrap().addr;
             let analysis = binary.analysis(address, None).unwrap();
-            assert!(analysis.ir.ret_type.is_pointer(), "{fixture}: {name}");
-            assert_eq!(analysis.ir.params.len(), parameters, "{fixture}: {name}");
+            assert!(
+                analysis.ir.declaration.ret_type.is_pointer(),
+                "{fixture}: {name}"
+            );
+            assert_eq!(
+                analysis.ir.declaration.params.len(),
+                parameters,
+                "{fixture}: {name}"
+            );
         }
         let address = binary.find("runtime.readGOMEMLIMIT").unwrap().addr;
         let code = binary.decompile(address, None).unwrap();

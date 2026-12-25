@@ -238,7 +238,7 @@ pub(super) fn buffer_extents(
     // slot's value, loaded directly or through a register, as far as one
     // passed directly does.
     let mut kept: FxHashMap<i64, Vec<i64>> = FxHashMap::default();
-    frame.visit(&ir.blocks, |state, _, stmt| {
+    frame.visit(&ir.code.blocks, |state, _, stmt| {
         if let StmtKind::Store { addr, value, .. } = &stmt.kind
             && let Some(slot) = state.stack(addr)
             && let Some(address) = state.stack(value)
@@ -246,7 +246,7 @@ pub(super) fn buffer_extents(
             kept.entry(slot).or_default().push(address);
         }
     });
-    for (block, code) in ir.blocks.iter().enumerate() {
+    for (block, code) in ir.code.blocks.iter().enumerate() {
         let Some(mut state) = frame.entry(block).cloned() else {
             continue;
         };

@@ -175,6 +175,7 @@ fn raw_assembly_discovers_call_only_helper_and_explores_stdin() {
         .analysis(framed, None)
         .expect("framed helper analyzes")
         .ir
+        .declaration
         .params;
     assert_eq!(
         params.len(),
@@ -188,6 +189,7 @@ fn raw_assembly_discovers_call_only_helper_and_explores_stdin() {
     let analysis = binary.analysis(main, None).expect("main analyzes");
     let system_calls: Vec<_> = analysis
         .ir
+        .code
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
@@ -282,8 +284,8 @@ fn printed_string_instructions_match_assembly_memory_flags_and_counts() {
             .expect("string operation renders");
         assert!(!code.contains("unsupported"), "{code}");
         let ir = &binary.analysis(address, None).expect("string analysis").ir;
-        let first = ir.params[0].ty.to_string();
-        let second = ir.params[1].ty.to_string();
+        let first = ir.declaration.params[0].ty.to_string();
+        let second = ir.declaration.params[1].ty.to_string();
         let renamed = code.replace(&format!("{name}("), &format!("{name}_c("));
         source.push_str(&renamed);
         writeln!(source, "extern uint64_t {name}(void *, void *, uint64_t);")

@@ -247,7 +247,7 @@ fn prepare<'a>(
     };
     let mut names = naming::roles::reserved(&folded, symbols);
     naming::roles::name_parameters(&mut folded, symbols, &nodes, &mut names);
-    for param in &mut folded.params {
+    for param in &mut folded.declaration.params {
         if let Some(name) = symbols.variable_names.get(&(folded.addr, param.index)) {
             param.name = name.clone();
             names.insert(name.clone());
@@ -255,8 +255,14 @@ fn prepare<'a>(
     }
     stack_bytes::protect_parameter_names(&mut folded, &mut names);
     if let Some(structured) = &mut structured {
-        structured.params.clone_from(&folded.params);
-        structured.stack_params.clone_from(&folded.stack_params);
+        structured
+            .declaration
+            .params
+            .clone_from(&folded.declaration.params);
+        structured
+            .declaration
+            .stack_params
+            .clone_from(&folded.declaration.stack_params);
     }
     let ir = &folded;
     let structured_ir = structured.as_ref().unwrap_or(ir);
@@ -267,6 +273,7 @@ fn prepare<'a>(
     super::calls::formats::trim(&mut nodes, ir, &strings);
     super::locals::fold_returns(ir, &mut nodes);
     let block_addresses = structured_ir
+        .code
         .blocks
         .iter()
         .map(|block| block.start)
@@ -275,7 +282,7 @@ fn prepare<'a>(
         ir,
         &registers_read_narrow(ir),
         plan.as_ref()
-            .map_or(&ir.ret_type, |plan| &plan.ret)
+            .map_or(&ir.declaration.ret_type, |plan| &plan.ret)
             .held(ir.isa, ir.float_abi)
             .precision(),
         vlk_analysis::types::variables::MixedAccess::Untyped,
@@ -286,8 +293,8 @@ fn prepare<'a>(
         taken.add_types(
             variable_types
                 .values()
-                .chain(ir.debug_locals.iter().map(|local| &local.ty))
-                .chain(ir.members.iter().map(|member| &member.ty))
+                .chain(ir.frame.debug_locals.iter().map(|local| &local.ty))
+                .chain(ir.types.members.iter().map(|member| &member.ty))
                 .chain(plan.params.iter().map(|(_, ty)| ty))
                 .chain(plan.result.iter().map(|result| &result.ty))
                 .chain(std::iter::once(&plan.ret)),
@@ -344,7 +351,7 @@ impl Prepared<'_> {
             };
         let prototypes = variables::prototypes(&split, symbols);
         let returned = logical
-            .map_or(&split.ret_type, abi::Plan::ret_type)
+            .map_or(&split.declaration.ret_type, abi::Plan::ret_type)
             .held(split.isa, split.float_abi)
             .precision();
         let mut variable_types =
@@ -395,7 +402,7 @@ impl Prepared<'_> {
                 roles,
                 names: self.names.clone(),
                 block_addresses: self.block_addresses.clone(),
-                landing_pads: self.folded.landing_pads.clone(),
+                landing_pads: self.folded.code.landing_pads.clone(),
             },
         )
     }
@@ -794,12 +801,13 @@ fn render_with(
     output.comments = leading_comments(ir, references, &name, &ctx);
     let name = symbols.functions.get(&ir.addr).cloned().unwrap_or(name);
     output.structures = ir
+        .types
         .structures
         .iter()
         .map(|structure| {
             let definition = structure_definition(
                 structure,
-                &ir.structures,
+                &ir.types.structures,
                 vlk_arch::arch::pointer_bytes(ir.isa),
             );
             let record = format!("struct {}", structure.name);
@@ -982,6 +990,7 @@ fn render_with(
         ));
     }
     if ir
+        .code
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
@@ -999,6 +1008,7 @@ fn render_with(
         ));
     }
     let masked: std::collections::BTreeMap<String, String> = ir
+        .code
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
@@ -1108,8 +1118,8 @@ fn leading_comments(
             vlk_base::text::in_comment(&reference.describe())
         ));
     }
-    if let Some(arguments) = &ir.open_vector
-        && (ir.ret_type.precision().is_some() || ir.ret_type == CType::Void)
+    if let Some(arguments) = &ir.declaration.open_vector
+        && (ir.declaration.ret_type.precision().is_some() || ir.declaration.ret_type == CType::Void)
     {
         let name = |register: &u16| vlk_ir::ir::reg_name(ir.isa, *register, 64);
         let taken = arguments.iter().map(name).collect::<Vec<_>>().join(", ");
@@ -1121,7 +1131,7 @@ fn leading_comments(
             "/* vector: may return all 16 bytes of xmm0{taken}, not the low 8 alone */\n"
         ));
     }
-    if let Some(register) = ir.second_word {
+    if let Some(register) = ir.declaration.second_word {
         let name = vlk_ir::ir::reg_name(ir.isa, register, 32);
         out.push_str(&format!(
             "/* leaves a word in {name} too, which may be the high one of a 64-bit result */\n"
@@ -1131,6 +1141,7 @@ fn leading_comments(
     // the debug info names, or the result address to the object the body
     // returns, needs no note of its fields.
     for (access, line) in ir
+        .types
         .accesses
         .iter()
         .zip(ir.access_lines_named(&ctx.interface.params))
@@ -1141,7 +1152,7 @@ fn leading_comments(
             && !(ctx
                 .abi
                 .is_some_and(|abi| abi.result.as_ref().is_some_and(|result| result.indirect))
-                && ir.convention.indirect_result() == Some(access.register))
+                && ir.declaration.convention.indirect_result() == Some(access.register))
         {
             out.push_str(&format!("/* struct: {line} */\n"));
         }
@@ -1153,7 +1164,7 @@ fn uses_machine_instruction(
     ir: &FunctionIr,
     wanted: impl Fn(&vlk_ir::ir::MachineInstruction) -> bool,
 ) -> bool {
-    ir.blocks.iter().flat_map(|block| &block.stmts).any(
+    ir.code.blocks.iter().flat_map(|block| &block.stmts).any(
         |stmt| matches!(&stmt.kind, StmtKind::Machine { instruction, .. } if wanted(instruction)),
     )
 }

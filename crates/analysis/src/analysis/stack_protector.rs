@@ -16,6 +16,7 @@ pub(super) fn drop_stack_protector(ir: &mut FunctionIr, image: &Image) {
         })
     };
     let failing: FxHashSet<u64> = ir
+        .code
         .blocks
         .iter()
         .filter(|block| fails(block))
@@ -39,6 +40,7 @@ pub(super) fn drop_stack_protector(ir: &mut FunctionIr, image: &Image) {
             return None;
         };
         let mut definitions = ir
+            .code
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)
@@ -53,8 +55,8 @@ pub(super) fn drop_stack_protector(ir: &mut FunctionIr, image: &Image) {
     };
     let before = vlk_ir::ir::cfg::Cfg::of(ir);
     let mut guarded: Vec<(Expr, Expr)> = Vec::new();
-    for index in 0..ir.blocks.len() {
-        let next = ir.blocks.get(index + 1).map(|block| block.start);
+    for index in 0..ir.code.blocks.len() {
+        let next = ir.code.blocks.get(index + 1).map(|block| block.start);
         let Some(Stmt {
             kind:
                 StmtKind::Brif {
@@ -65,7 +67,7 @@ pub(super) fn drop_stack_protector(ir: &mut FunctionIr, image: &Image) {
                     width,
                 },
             ..
-        }) = ir.blocks[index].stmts.last()
+        }) = ir.code.blocks[index].stmts.last()
         else {
             continue;
         };
@@ -115,13 +117,13 @@ pub(super) fn drop_stack_protector(ir: &mut FunctionIr, image: &Image) {
         let Some(continues) = continues else {
             continue;
         };
-        *ir.blocks[index].stmts.last_mut().expect("a branch") = Stmt::branch(continues);
+        *ir.code.blocks[index].stmts.last_mut().expect("a branch") = Stmt::branch(continues);
         guarded.push((copy, guard));
     }
     if guarded.is_empty() {
         return;
     }
-    for block in &mut ir.blocks {
+    for block in &mut ir.code.blocks {
         block.stmts.retain(|stmt| {
             !matches!(&stmt.kind, StmtKind::Store { addr, value, .. }
             if guarded.iter().any(|(copy, guard)| {
@@ -274,6 +276,7 @@ mod tests {
         );
         drop_stack_protector(&mut ir, &image);
         let left: Vec<&StmtKind> = ir
+            .code
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)

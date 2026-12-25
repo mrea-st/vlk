@@ -118,11 +118,16 @@ pub(super) fn type_machine_integers(
         .filter(|index| {
             written_registers.contains(index)
                 && vlk_arch::arch::vector_half(ir.isa, *index).is_none()
-                && !ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
-                    stmt.call_outputs()
-                        .iter()
-                        .any(|output| output.register == *index)
-                })
+                && !ir
+                    .code
+                    .blocks
+                    .iter()
+                    .flat_map(|block| &block.stmts)
+                    .any(|stmt| {
+                        stmt.call_outputs()
+                            .iter()
+                            .any(|output| output.register == *index)
+                    })
         })
         .collect();
     let machine_widths = vlk_analysis::types::widths::narrow_variables(
@@ -138,6 +143,7 @@ pub(super) fn type_machine_integers(
 
 pub(super) fn structure_layouts(ir: &FunctionIr) -> FxHashMap<String, naming::Layout> {
     let mut arrays: FxHashMap<String, naming::Layout> = ir
+        .types
         .structures
         .iter()
         .filter_map(|structure| {
@@ -162,13 +168,14 @@ pub(super) fn structure_members(ir: &FunctionIr) -> StructureMembers {
     let mut member_views: FxHashMap<(String, i64), Vec<vlk_types::types::Member>> =
         FxHashMap::default();
     let mut members: FxHashMap<(String, i64), vlk_types::types::Member> = ir
+        .types
         .members
         .iter()
         .cloned()
         .map(|member| ((member.structure.clone(), member.offset), member))
         .collect();
     let mut array_members: FxHashMap<String, Vec<(i64, CType)>> = FxHashMap::default();
-    for structure in &ir.structures {
+    for structure in &ir.types.structures {
         for (start, size, fields) in vlk_types::types::unions::cells(
             &structure.fields,
             vlk_arch::arch::pointer_bytes(ir.isa),
@@ -231,7 +238,7 @@ pub(super) fn structure_members(ir: &FunctionIr) -> StructureMembers {
     }
     let pointer = vlk_arch::arch::pointer_bytes(ir.isa);
     for member in members.values_mut() {
-        if !super::layouts::called_by_name(ir.members.iter(), &member.structure) {
+        if !super::layouts::called_by_name(ir.types.members.iter(), &member.structure) {
             member.ty = super::layouts::held(&member.ty, pointer);
         }
     }
@@ -251,7 +258,7 @@ pub(super) fn machine_registers(
     let general = vlk_arch::arch::integer_registers(ir.isa);
     let mut used = rustc_hash::FxHashSet::default();
     let mut written = rustc_hash::FxHashSet::default();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         written.extend(vlk_ir::ir::visit::statement_writes(stmt));
         for value in stmt.operands() {
             vlk_ir::ir::visit::collect_reads(value, &mut used);

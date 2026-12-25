@@ -51,21 +51,24 @@ fn stack_parameters_require_the_same_object_at_every_caller() {
             let ir = &binary.analysis(address, None).unwrap().ir;
             if scalar_caller {
                 assert!(
-                    ir.stack_params.iter().all(|param| param.size == 4),
+                    ir.declaration
+                        .stack_params
+                        .iter()
+                        .all(|param| param.size == 4),
                     "{code}"
                 );
                 syntax::run_printed(
                     &code,
                     "",
-                    if ir.stack_params.len() == 3 {
+                    if ir.declaration.stack_params.len() == 3 {
                         "return stack_object(7, 17, 0xabcdef01) != 24;"
                     } else {
                         "return stack_object(7, 17) != 24;"
                     },
                 );
             } else {
-                assert_eq!(ir.stack_params.len(), 2, "{level}: {code}");
-                assert_eq!(ir.stack_params[1].size, 8, "{code}");
+                assert_eq!(ir.declaration.stack_params.len(), 2, "{level}: {code}");
+                assert_eq!(ir.declaration.stack_params[1].size, 8, "{code}");
                 syntax::run_printed(
                     &code,
                     "",
@@ -208,6 +211,7 @@ fn stack_words_and_call_results_match_original_c() {
                                 .analysis(address, None)
                                 .unwrap()
                                 .ir
+                                .declaration
                                 .ret_type
                                 .integer()
                                 .is_some_and(|(bits, _)| bits == 64),
@@ -218,6 +222,7 @@ fn stack_words_and_call_results_match_original_c() {
                         .analysis(address, None)
                         .unwrap()
                         .ir
+                        .declaration
                         .ret_type
                         .integer();
                     let bits = bits.map(|(bits, _)| bits);

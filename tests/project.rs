@@ -255,7 +255,7 @@ fn names_comments_and_parameters_preserve_computation() {
     let address = binary.find("triple").unwrap().addr;
     let ir = &binary.analysis(address, None).unwrap().ir;
     assert_eq!(
-        ir.params[0].ty.integer(),
+        ir.declaration.params[0].ty.integer(),
         Some((32, cfg!(target_os = "linux")))
     );
     let origins = project::origins(ir);
@@ -567,8 +567,11 @@ fn stack_parameter_types_and_signatures_propagate_to_callers() {
     let address = binary.find("ninth").unwrap().addr;
     let caller = binary.find("invoke_ninth").unwrap().addr;
     let ir = &binary.analysis(address, None).unwrap().ir;
-    assert_eq!(ir.ret_type.integer(), Some((32, true)));
-    assert_eq!(ir.params.len() + ir.stack_params.len(), 9);
+    assert_eq!(ir.declaration.ret_type.integer(), Some((32, true)));
+    assert_eq!(
+        ir.declaration.params.len() + ir.declaration.stack_params.len(),
+        9
+    );
     let origins = project::origins(ir);
     let target = origins
         .iter()

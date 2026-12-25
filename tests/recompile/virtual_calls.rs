@@ -112,9 +112,9 @@ fn saved_virtual_target_is_not_reloaded_after_a_store() {
     let address = binary.find("any_area").unwrap().addr;
     let mut ir = binary.analysis(address, None).unwrap().ir.clone();
     let symbols = vlk::render::callee_names(binary.program());
-    let arg = Expr::reg(ir.params[0].index, 64);
+    let arg = Expr::reg(ir.declaration.params[0].index, 64);
     let saved = ir.unused_variable().expect("a variable to save it in");
-    let block = &mut ir.blocks[0];
+    let block = &mut ir.code.blocks[0];
     let position = block
         .stmts
         .iter()
@@ -181,7 +181,7 @@ fn constructor_vtable_stores_resolve_calls_without_symbols() {
             let target = named.find(method).unwrap().addr;
             for binary in [&mut named, &mut stripped] {
                 let ir = &binary.analysis(address, None).unwrap().ir;
-                assert!(ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
+                assert!(ir.code.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
                     matches!(&stmt.kind, StmtKind::Call(Call { target: Some(found), via: Some(via), .. })
                         if *found == target && via.table == vlk::ir::Table::Vtable && via.slot == slot)
                 }), "{arch}: {caller}");

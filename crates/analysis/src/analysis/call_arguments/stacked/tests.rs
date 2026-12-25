@@ -53,10 +53,10 @@ fn decided(before: Vec<Stmt>, after: Vec<Stmt>) -> (Vec<Expr>, bool) {
     stmts.push(call);
     stmts.extend(after);
     let mut ir = FunctionIr::single_block(ISA, stmts);
-    ir.convention = Convention::Aapcs32;
+    ir.declaration.convention = Convention::Aapcs32;
     let lifted = super::super::consumed_writes(&mut ir, None);
     set_up_arguments(&mut ir, None, None, &lifted);
-    ir.blocks[0]
+    ir.code.blocks[0]
         .stmts
         .iter()
         .find_map(|stmt| match &stmt.kind {
@@ -312,9 +312,9 @@ fn doubles_past_the_registers_are_read_whole() {
     let code = Code {
         isa: ir.isa,
         big_endian: true,
-        convention: ir.convention,
+        convention: ir.declaration.convention,
         table: None,
-        blocks: &ir.blocks,
+        blocks: &ir.code.blocks,
         cfg: Cfg::of(&ir),
         frame: Frame::of(&ir),
     };

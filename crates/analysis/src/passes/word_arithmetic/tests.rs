@@ -293,7 +293,7 @@ fn a_loaded_word_that_stays_in_use_is_not_loaded_again() {
 }
 
 fn returned(ir: &FunctionIr) -> &Expr {
-    ir.blocks[0]
+    ir.code.blocks[0]
         .stmts
         .iter()
         .find_map(|stmt| match &stmt.kind {
@@ -371,7 +371,7 @@ fn the_words_of_a_stack_argument_are_one_load_where_nothing_writes_them() {
     );
     let before = stored.clone();
     let ir = run(stored);
-    assert_eq!(ir.blocks[0].stmts, before, "{}", ir.render());
+    assert_eq!(ir.code.blocks[0].stmts, before, "{}", ir.render());
 }
 
 #[test]
@@ -411,14 +411,14 @@ fn words_that_are_not_one_operation_stay_as_they_are() {
     for (name, stmts) in cases {
         let before = stmts.clone();
         let ir = run(stmts);
-        assert_eq!(ir.blocks[0].stmts, before, "{name}: {}", ir.render());
+        assert_eq!(ir.code.blocks[0].stmts, before, "{name}: {}", ir.render());
     }
 }
 
 #[test]
 fn the_stored_words_of_a_sum_are_one_store_of_it() {
     let ir = run(stored_sum());
-    let stores: Vec<_> = ir.blocks[0]
+    let stores: Vec<_> = ir.code.blocks[0]
         .stmts
         .iter()
         .filter_map(|stmt| match &stmt.kind {
@@ -444,7 +444,7 @@ fn the_stored_words_of_a_sum_are_one_store_of_it() {
     written.insert(2, store(reg(7), Expr::number(0)));
     let before = written.clone();
     let ir = run(written);
-    assert_eq!(ir.blocks[0].stmts, before, "{}", ir.render());
+    assert_eq!(ir.code.blocks[0].stmts, before, "{}", ir.render());
     // What is between the stores reads memory the second may write.
     let mut read = stored_sum();
     read.insert(
@@ -460,7 +460,7 @@ fn the_stored_words_of_a_sum_are_one_store_of_it() {
     );
     let before = read.clone();
     let ir = run(read);
-    assert_eq!(ir.blocks[0].stmts, before, "{}", ir.render());
+    assert_eq!(ir.code.blocks[0].stmts, before, "{}", ir.render());
 }
 
 /// `a + b` for an `a` passed on the stack, stored after a store through
@@ -490,7 +490,7 @@ fn stored_stack_sum() -> Vec<Stmt> {
 #[test]
 fn stores_through_other_pointers_leave_the_stack_arguments_as_they_are() {
     let ir = run(stored_stack_sum());
-    let joined = ir.blocks[0].stmts.iter().any(|stmt| {
+    let joined = ir.code.blocks[0].stmts.iter().any(|stmt| {
         matches!(&stmt.kind, StmtKind::Store { width: 8, value: Expr::Bin { lhs, .. }, .. }
             if matches!(lhs.as_ref(), Expr::Load { width: 8, .. }))
     });
@@ -506,7 +506,7 @@ fn stores_through_other_pointers_leave_the_stack_arguments_as_they_are() {
     );
     let before = escaped.clone();
     let ir = run(escaped);
-    assert_eq!(ir.blocks[0].stmts, before, "{}", ir.render());
+    assert_eq!(ir.code.blocks[0].stmts, before, "{}", ir.render());
 }
 
 #[test]
@@ -526,7 +526,7 @@ fn joined_words_compute_what_the_words_did() {
         ("stack sum", stack_sum()),
     ] {
         let before = smt::returned(&stmts);
-        let after = smt::returned(&run(stmts).blocks[0].stmts);
+        let after = smt::returned(&run(stmts).code.blocks[0].stmts);
         proofs.predicate(format!("word arithmetic/{name}"), &before.term, &after.term);
     }
     // The stored value against the words the stores wrote.
@@ -534,7 +534,7 @@ fn joined_words_compute_what_the_words_did() {
     words.truncate(3);
     words.push(joined(word(LOW), stored_high()));
     let before = smt::returned(&words);
-    let mut joined_store: Vec<Stmt> = run(stored_sum()).blocks[0].stmts.clone();
+    let mut joined_store: Vec<Stmt> = run(stored_sum()).code.blocks[0].stmts.clone();
     joined_store.retain(|stmt| !matches!(&stmt.kind, StmtKind::Ret { .. }));
     let Some(Stmt {
         kind: StmtKind::Store { value, .. },
@@ -573,15 +573,18 @@ fn stored_loads(between: Vec<Stmt>) -> Vec<Stmt> {
 }
 
 fn joined_store(ir: &FunctionIr) -> Option<(&Expr, &Expr)> {
-    ir.blocks[0].stmts.iter().find_map(|stmt| match &stmt.kind {
-        StmtKind::Store {
-            addr,
-            value,
-            width: 8,
-            ..
-        } => Some((addr, value)),
-        _ => None,
-    })
+    ir.code.blocks[0]
+        .stmts
+        .iter()
+        .find_map(|stmt| match &stmt.kind {
+            StmtKind::Store {
+                addr,
+                value,
+                width: 8,
+                ..
+            } => Some((addr, value)),
+            _ => None,
+        })
 }
 
 #[test]
@@ -612,7 +615,7 @@ fn stores_join_only_where_nothing_between_touches_what_they_move() {
         let stmts = stored_loads(between);
         let before = stmts.clone();
         let ir = run(stmts);
-        assert_eq!(ir.blocks[0].stmts, before, "{name}: {}", ir.render());
+        assert_eq!(ir.code.blocks[0].stmts, before, "{name}: {}", ir.render());
     }
 }
 
@@ -634,7 +637,7 @@ fn stack_words_of_two_arguments_stay_two() {
         (vec![param(16, 4), param(20, 4)], false),
     ] {
         let mut ir = FunctionIr::single_block(Isa::Mips32, stack_sum());
-        ir.stack_params = params;
+        ir.declaration.stack_params = params;
         super::join(&mut ir);
         assert_eq!(
             matches!(returned(&ir), Expr::Bin { op: BinOp::Add, .. }),
@@ -659,7 +662,7 @@ fn stores_through_a_loaded_pointer_join_only_where_the_first_leaves_the_pointer(
     }
     let before = stmts.clone();
     let ir = run(stmts);
-    assert_eq!(ir.blocks[0].stmts, before, "{}", ir.render());
+    assert_eq!(ir.code.blocks[0].stmts, before, "{}", ir.render());
 }
 
 #[test]
@@ -683,5 +686,5 @@ fn long_chains_of_equal_shape_are_told_apart_at_once() {
         bin(BinOp::Add, high(reg(A)), below(word(11), other)),
     ));
     let before = stmts.clone();
-    assert_eq!(run(stmts).blocks[0].stmts, before);
+    assert_eq!(run(stmts).code.blocks[0].stmts, before);
 }

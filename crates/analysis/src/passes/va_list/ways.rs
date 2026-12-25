@@ -20,13 +20,13 @@ pub(super) fn join(ir: &mut FunctionIr, list: &List) {
 fn drop_branch(ir: &mut FunctionIr, sp: u16, fields: &[(i64, u8)]) -> bool {
     let cfg = Cfg::of(ir);
     let mut reached = cfg.reached().iter();
-    ir.blocks.retain(|_| reached.next() == Some(&true));
-    if (0..ir.blocks.len()).all(|block| on_field(ir, block, sp, fields).is_none()) {
+    ir.code.blocks.retain(|_| reached.next() == Some(&true));
+    if (0..ir.code.blocks.len()).all(|block| on_field(ir, block, sp, fields).is_none()) {
         return false;
     }
     join_chains(ir);
     let (cfg, liveness) = (Cfg::of(ir), Liveness::of(ir));
-    let found = (0..ir.blocks.len()).find(|block| {
+    let found = (0..ir.code.blocks.len()).find(|block| {
         let mut ways = Ways {
             ir,
             cfg: &cfg,
@@ -39,7 +39,7 @@ fn drop_branch(ir: &mut FunctionIr, sp: u16, fields: &[(i64, u8)]) -> bool {
             .is_some_and(|(taken, next)| ways.same(taken, next))
     });
     if let Some(block) = found {
-        ir.blocks[block].stmts.pop();
+        ir.code.blocks[block].stmts.pop();
     }
     found.is_some()
 }
@@ -52,9 +52,9 @@ fn join_chains(ir: &mut FunctionIr) {
         [before] => cfg.successors[*before] == [*block],
         _ => false,
     };
-    let starts: Vec<u64> = (0..ir.blocks.len())
+    let starts: Vec<u64> = (0..ir.code.blocks.len())
         .filter(follows)
-        .map(|block| ir.blocks[block].start)
+        .map(|block| ir.code.blocks[block].start)
         .collect();
     for start in starts {
         super::region::join_only_successor(ir, start);
@@ -63,7 +63,7 @@ fn join_chains(ir: &mut FunctionIr) {
 
 /// Where the branch on one of `fields` leads that ends `block`.
 fn on_field(ir: &FunctionIr, block: usize, sp: u16, fields: &[(i64, u8)]) -> Option<u64> {
-    let stmt = ir.blocks[block].stmts.last()?;
+    let stmt = ir.code.blocks[block].stmts.last()?;
     let StmtKind::Brif { target, .. } = &stmt.kind else {
         return None;
     };
@@ -101,12 +101,12 @@ impl Ways<'_> {
     fn branch(&self, block: usize) -> Option<(usize, usize)> {
         let target = on_field(self.ir, block, self.sp, self.fields)?;
         let taken = *self.cfg.index.get(&target)?;
-        (block + 1 < self.ir.blocks.len()).then_some((taken, block + 1))
+        (block + 1 < self.ir.code.blocks.len()).then_some((taken, block + 1))
     }
 
     /// The first block on the way from `block` that does more than go on.
     fn past_empty(&self, mut block: usize) -> usize {
-        for _ in 0..self.ir.blocks.len() {
+        for _ in 0..self.ir.code.blocks.len() {
             match self.parts(block) {
                 Some(([], End::To(next))) => block = next,
                 _ => break,
@@ -121,7 +121,7 @@ impl Ways<'_> {
         let block = self.past_empty(block);
         let only = |block: usize| {
             self.branch(block)
-                .filter(|_| self.ir.blocks[block].stmts.len() == 1)
+                .filter(|_| self.ir.code.blocks[block].stmts.len() == 1)
         };
         let Some((taken, next)) = only(block) else {
             return Some(vec![block]);
@@ -230,7 +230,7 @@ impl Ways<'_> {
     }
 
     fn mentions(&self, block: usize, register: u16) -> bool {
-        self.ir.blocks[block].stmts.iter().any(|stmt| {
+        self.ir.code.blocks[block].stmts.iter().any(|stmt| {
             let (writes, reads) = vlk_ir::ir::visit::statement_registers(stmt);
             writes.contains(&register) || reads.contains(&register)
         })
@@ -238,8 +238,8 @@ impl Ways<'_> {
 
     /// The statements of a block before the branch that ends it, and its end.
     fn parts(&self, block: usize) -> Option<(&[Stmt], End)> {
-        let stmts = self.ir.blocks[block].stmts.as_slice();
-        let next = || Some(block + 1).filter(|next| *next < self.ir.blocks.len());
+        let stmts = self.ir.code.blocks[block].stmts.as_slice();
+        let next = || Some(block + 1).filter(|next| *next < self.ir.code.blocks.len());
         let index = |target: &u64| self.cfg.index.get(target).copied();
         match stmts.last().map(|last| &last.kind) {
             Some(StmtKind::Br { target }) => {

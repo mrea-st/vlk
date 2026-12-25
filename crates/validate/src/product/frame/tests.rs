@@ -587,7 +587,7 @@ fn a_run_finds_the_frame_where_the_analysis_places_it() {
                     .stmts
                     .extend([assign(REACHED, Expr::number(1)), ret()]);
                 let mut ir = vlk_ir::ir::FunctionIr::single_block(isa, Vec::new());
-                ir.blocks = cut;
+                ir.code.blocks = cut;
                 let (held, memory) =
                     vlk_eval::eval::state_after(&ir, &setup).expect("the statements run");
                 if held.get(&REACHED) == Some(&1) {

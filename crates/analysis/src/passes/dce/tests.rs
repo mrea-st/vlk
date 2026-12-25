@@ -45,16 +45,16 @@ fn a_switch_keeps_what_one_of_its_cases_reads_and_drops_what_none_does() {
             },
         ],
     );
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 0x10,
         stmts: vec![ret(Expr::reg(9, 64))],
     });
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 0x20,
         stmts: vec![assign(10, 1), ret(Expr::reg(10, 64))],
     });
     dce(&mut ir);
-    let first = &ir.blocks[0].stmts;
+    let first = &ir.code.blocks[0].stmts;
     assert!(
         matches!(first.as_slice(), [Stmt { kind: StmtKind::Assign { dest, .. }, .. }, Stmt { kind: StmtKind::Switch { .. }, .. }] if dest.index == 9),
         "{}",
@@ -74,9 +74,9 @@ fn a_goroutine_set_for_a_callee_stays() {
             Isa::AArch64,
             vec![copy(register, 6), call, ret(Expr::reg(0, 64))],
         );
-        ir.convention = Convention::GoArm64;
+        ir.declaration.convention = Convention::GoArm64;
         dce(&mut ir);
-        ir.blocks[0].stmts.len()
+        ir.code.blocks[0].stmts.len()
     };
     for callee in [Convention::GoArm64, Convention::GoAbi0Arm64] {
         assert_eq!(left(callee, 28), 3);
@@ -114,12 +114,17 @@ fn a_register_without_a_value_is_named_only_where_a_read_is_seen() {
             ],
         );
         let block = |start, stmts| Block { start, stmts };
-        ir.blocks.extend([
+        ir.code.blocks.extend([
             block(0x10, vec![assign(VARIABLE_BASE, 1), Stmt::branch(0x20)]),
             block(0x18, vec![assign(VARIABLE_BASE, 2)]),
             block(0x20, vec![ret(Expr::reg(VARIABLE_BASE, 64))]),
         ]);
         drop_unset(&mut ir);
-        assert_eq!(ir.blocks[0].stmts.contains(&unset), kept, "{}", ir.render());
+        assert_eq!(
+            ir.code.blocks[0].stmts.contains(&unset),
+            kept,
+            "{}",
+            ir.render()
+        );
     }
 }

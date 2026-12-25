@@ -46,6 +46,7 @@ pub(crate) fn array_access(addr: &Expr, view: View, ctx: &Ctx<'_>) -> Option<Pri
             .is_ok_and(|offset| ctx.members.contains_key(&(structure.clone(), offset)))
             && ctx
                 .ir
+                .types
                 .structures
                 .iter()
                 .find(|recovered| recovered.name == structure)
@@ -592,6 +593,7 @@ pub(crate) fn member_pointer(addr: &Expr, ctx: &Ctx<'_>) -> Option<(Place, u64)>
     }
     if let Some(member) = ctx
         .ir
+        .types
         .embedded_members
         .iter()
         .find(|member| member.structure == structure && member.offset == offset)

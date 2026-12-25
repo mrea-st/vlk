@@ -11,14 +11,15 @@ const MOVED: usize = 8;
 const READER: usize = 16;
 
 pub(in crate::render) fn fold(ir: &FunctionIr, nodes: &mut Vec<Node>, ctx: &Ctx<'_>) -> bool {
-    if ir.blocks.iter().any(vlk_ir::ir::cfg::opaque)
+    if ir.code.blocks.iter().any(vlk_ir::ir::cfg::opaque)
         || ir
+            .declaration
             .params
             .iter()
             .map(|param| &param.ty)
-            .chain(ir.value_types.values())
-            .chain(ir.members.iter().map(|member| &member.ty))
-            .chain(ir.debug_locals.iter().map(|local| &local.ty))
+            .chain(ir.types.value_types.values())
+            .chain(ir.types.members.iter().map(|member| &member.ty))
+            .chain(ir.frame.debug_locals.iter().map(|local| &local.ty))
             .chain(ctx.symbols.variable_types.values())
             .any(|ty| ty.is_volatile())
     {

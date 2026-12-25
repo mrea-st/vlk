@@ -11,20 +11,26 @@ pub(in crate::render) fn fold(ir: &FunctionIr, nodes: &mut Vec<Node>) {
     if !vlk_analysis::passes::memory::fixed_private_frame(ir, sp) {
         return;
     }
-    let bits = ir.ret_type.integer().map(|(bits, _)| bits).or_else(|| {
-        ir.ret_type
-            .precision()
-            .map(|precision| u32::from(precision.bits()))
-    });
+    let bits = ir
+        .declaration
+        .ret_type
+        .integer()
+        .map(|(bits, _)| bits)
+        .or_else(|| {
+            ir.declaration
+                .ret_type
+                .precision()
+                .map(|precision| u32::from(precision.bits()))
+        });
     let Some(bits) = bits else { return };
     walk(nodes, sp, bits, &MayBeVolatile::of(ir));
 }
 
 fn fold_register_returns(ir: &FunctionIr, nodes: &mut Vec<Node>) {
-    let Some((bits, _)) = ir.ret_type.integer() else {
+    let Some((bits, _)) = ir.declaration.ret_type.integer() else {
         return;
     };
-    if ir.ret_type.is_bool() {
+    if ir.declaration.ret_type.is_bool() {
         return;
     }
     let types = vlk_analysis::types::variables::types(ir);
@@ -62,6 +68,7 @@ fn fold_copies(ir: &FunctionIr, nodes: &mut Vec<Node>, bits: u32, types: &BTreeM
         }
         if let Expr::Reg { index: source, .. } = value {
             let ty = ir
+                .declaration
                 .params
                 .iter()
                 .find(|param| param.index == *source)

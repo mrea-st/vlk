@@ -44,8 +44,8 @@ fn explicit_scalar_return_types_take_precedence_over_pointer_producer_inference(
             ],
         );
         ir.name = Some("copy_and_note".to_owned());
-        ir.ret_type = CType::I64;
-        ir.params = vec![
+        ir.declaration.ret_type = CType::I64;
+        ir.declaration.params = vec![
             Param {
                 index: 0,
                 name: "dst".to_owned(),
@@ -109,7 +109,7 @@ fn explicit_scalar_return_types_take_precedence_over_pointer_producer_inference(
         )
         .unwrap();
         let expected = ret.unwrap_or_else(|| CType::pointer_to(CType::Void));
-        assert_eq!(analyzed.ir.ret_type, expected);
+        assert_eq!(analyzed.ir.declaration.ret_type, expected);
     }
 }
 
@@ -207,7 +207,7 @@ fn a_system_call_takes_its_operation_from_the_blocks_before() {
     // third: v0 = futex; a2 = 1; syscall
     let arguments = |other: u64| {
         let mut ir = FunctionIr::single_block(Isa::Mips32, Vec::new());
-        ir.blocks = vec![
+        ir.code.blocks = vec![
             Block {
                 start: 0x1000,
                 stmts: vec![
@@ -243,7 +243,7 @@ fn a_system_call_takes_its_operation_from_the_blocks_before() {
         super::call_arguments::set_up_arguments(&mut ir, None, None, &Default::default());
         let StmtKind::Call(Call {
             args: Some(args), ..
-        }) = &ir.blocks[2].stmts[2].kind
+        }) = &ir.code.blocks[2].stmts[2].kind
         else {
             panic!("arguments");
         };
@@ -294,7 +294,7 @@ fn a_virtual_call_is_given_the_object_its_table_is_loaded_from() {
             ],
         );
         super::call_arguments::set_up_arguments(&mut ir, None, None, &Default::default());
-        let StmtKind::Call(Call { args, .. }) = &ir.blocks[0].stmts[1].kind else {
+        let StmtKind::Call(Call { args, .. }) = &ir.code.blocks[0].stmts[1].kind else {
             panic!("a call");
         };
         assert_eq!(args.as_ref().map(Vec::len), given, "{through:?}");
@@ -339,7 +339,7 @@ fn system_call_arguments_are_as_wide_as_the_registers_of_the_instruction_set() {
             args: Some(args),
             outputs,
             ..
-        }) = &ir.blocks[0].stmts[1].kind
+        }) = &ir.code.blocks[0].stmts[1].kind
         else {
             panic!("{isa:?}: arguments");
         };
@@ -724,12 +724,15 @@ fn scalar_void_return_preserves_output_register_definitions() {
             Stmt::ret(Expr::reg(0, 64)),
         ],
     );
-    ir.ret_type = CType::U64;
+    ir.declaration.ret_type = CType::U64;
     super::call_return::apply_call_return(&mut ir, &program);
-    assert_eq!(ir.ret_type, CType::Void);
-    assert_eq!(ir.blocks[0].stmts[0].call_outputs(), expected.as_slice());
+    assert_eq!(ir.declaration.ret_type, CType::Void);
+    assert_eq!(
+        ir.code.blocks[0].stmts[0].call_outputs(),
+        expected.as_slice()
+    );
     assert!(matches!(
-        &ir.blocks[0].stmts[1].kind,
+        &ir.code.blocks[0].stmts[1].kind,
         StmtKind::Ret {
             value: Expr::Const(0, _),
             ..
@@ -894,10 +897,10 @@ fn known_float_forwarding_requires_the_fp_output_register() {
                 Stmt::ret(Expr::reg(returned, 64)),
             ],
         );
-        ir.ret_type = CType::U64;
+        ir.declaration.ret_type = CType::U64;
         super::call_return::apply_call_return(&mut ir, &program);
         assert_eq!(
-            ir.ret_type,
+            ir.declaration.ret_type,
             if present {
                 CType::Named("double".to_owned())
             } else {
@@ -938,19 +941,19 @@ fn a_register_written_for_a_statement_simplification_dropped_is_no_argument() {
     // writes as the machine made them still tell.
     let arguments = |stmts: Vec<Stmt>, dropped: &[usize]| {
         let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
-        ir.blocks = vec![Block {
+        ir.code.blocks = vec![Block {
             start: 0x1000,
             stmts,
         }];
         let consumed = super::call_arguments::consumed_writes(&mut ir, None);
         for index in dropped.iter().rev() {
-            ir.blocks[0].stmts.remove(*index);
+            ir.code.blocks[0].stmts.remove(*index);
         }
         super::call_arguments::set_up_arguments(&mut ir, None, None, &consumed);
         let Some(Stmt {
             kind: StmtKind::Call(Call { args, .. }),
             ..
-        }) = ir.blocks[0]
+        }) = ir.code.blocks[0]
             .stmts
             .iter()
             .find(|stmt| matches!(&stmt.kind, StmtKind::Call(_)))
@@ -1041,7 +1044,7 @@ fn a_variadic_library_call_without_a_format_takes_its_fixed_arguments_and_more()
             }),
         });
         let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
-        ir.blocks = vec![Block {
+        ir.code.blocks = vec![Block {
             start: 0x1000,
             stmts,
         }];
@@ -1049,7 +1052,7 @@ fn a_variadic_library_call_without_a_format_takes_its_fixed_arguments_and_more()
         let Some(Stmt {
             kind: StmtKind::Call(Call { args, .. }),
             ..
-        }) = ir.blocks[0].stmts.last()
+        }) = ir.code.blocks[0].stmts.last()
         else {
             panic!("a call");
         };
@@ -1108,23 +1111,23 @@ fn a_callee_result_returned_from_another_block_gives_its_width() {
             Stmt::branch(0x10),
         ],
     );
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 0x10,
         stmts: vec![Stmt::ret(Expr::reg(VARIABLE_BASE, 64))],
     });
-    ir.ret_type = CType::I64;
+    ir.declaration.ret_type = CType::I64;
     let mut used = ir.clone();
     super::call_return::apply_call_return(&mut ir, &program);
-    assert_eq!(ir.ret_type.to_string(), "int");
+    assert_eq!(ir.declaration.ret_type.to_string(), "int");
 
     // A result the function also writes through is wider than the callee
     // is declared to return, so its own type stays.
-    used.blocks[1].stmts.insert(
+    used.code.blocks[1].stmts.insert(
         0,
         Stmt::store(Expr::reg(VARIABLE_BASE, 64), Expr::number(0), 8),
     );
     super::call_return::apply_call_return(&mut used, &program);
-    assert_eq!(used.ret_type, CType::I64);
+    assert_eq!(used.declaration.ret_type, CType::I64);
 }
 
 /// `(long)atoi(s) + 1` differs from the `int` where that is the largest.
@@ -1156,9 +1159,9 @@ fn a_sum_wider_than_the_result_of_its_callee_keeps_its_width() {
     let sum = Expr::op(BinOp::Add, 64, Expr::reg(result, 64), Expr::number(1));
     let mut ir = FunctionIr::single_block(isa, vec![call, Stmt::ret(sum)]);
     for (own, expected) in [(CType::I64, "int64_t"), (CType::I32, "int")] {
-        ir.ret_type = own;
+        ir.declaration.ret_type = own;
         super::call_return::apply_call_return(&mut ir, &program);
-        assert_eq!(ir.ret_type.to_string(), expected);
+        assert_eq!(ir.declaration.ret_type.to_string(), expected);
     }
 }
 
@@ -1207,6 +1210,7 @@ fn a_pointer_a_callee_returns_is_passed_on_whole() {
         super::analyze(&program, &program.image().functions[&addr], None)
             .expect("the code lifts")
             .ir
+            .declaration
             .ret_type
     };
     assert!(returned(0).is_pointer());
@@ -1241,7 +1245,10 @@ fn a_word_a_callee_returns_is_passed_on_as_wide_as_callers_read_it() {
         assert_eq!(super::summary(&program, addr).narrow_return, narrow);
         let function = &program.image().functions[&addr];
         let ir = super::analyze(&program, function, None).unwrap().ir;
-        assert_eq!(ir.ret_type.integer().map(|(bits, _)| bits), Some(bits));
+        assert_eq!(
+            ir.declaration.ret_type.integer().map(|(bits, _)| bits),
+            Some(bits)
+        );
     }
 }
 
@@ -1311,7 +1318,7 @@ fn a_returned_bool_is_the_low_byte_of_its_register() {
     let ir = super::analyze(&program, function, None)
         .expect("the code lifts")
         .ir;
-    assert_eq!(ir.ret_type.to_string().trim_end(), "_Bool");
+    assert_eq!(ir.declaration.ret_type.to_string().trim_end(), "_Bool");
     let text = ir.render();
     assert!(!text.contains("rax"), "{text}");
     assert!(!text.contains("0xffffffffffffff00"), "{text}");
@@ -1525,8 +1532,12 @@ fn a_jump_to_a_function_returns_the_float_it_left() {
         let ir = super::lift_function(&program, &jumping)
             .expect("the code lifts")
             .ir;
-        assert_eq!(ir.ret_type, CType::Named("double".into()), "{isa:?}");
-        let [before @ .., last] = ir.blocks[0].stmts.as_slice() else {
+        assert_eq!(
+            ir.declaration.ret_type,
+            CType::Named("double".into()),
+            "{isa:?}"
+        );
+        let [before @ .., last] = ir.code.blocks[0].stmts.as_slice() else {
             panic!("{isa:?}: an empty block");
         };
         let StmtKind::Ret { value, .. } = &last.kind else {
@@ -1567,10 +1578,10 @@ fn a_go_closure_is_the_last_argument_and_parameter_in_registers() {
                 Stmt::ret(Expr::number(0)),
             ],
         );
-        ir.convention = convention;
+        ir.declaration.convention = convention;
         let consumed = super::call_arguments::consumed_writes(&mut ir, None);
         super::call_arguments::set_up_arguments(&mut ir, None, None, &consumed);
-        let StmtKind::Call(call) = &ir.blocks[0].stmts[3].kind else {
+        let StmtKind::Call(call) = &ir.code.blocks[0].stmts[3].kind else {
             unreachable!();
         };
         assert_eq!(call.args, Some(vec![reg(first), reg(closure)]));

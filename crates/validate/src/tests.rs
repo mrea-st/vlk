@@ -473,9 +473,9 @@ fn reordered_blocks_go_to_the_whole_check() {
         stmts: vec![assign(0, 64, Expr::number(start))],
     };
     let mut before = FunctionIr::single_block(vlk_base::target::Isa::X86_64, Vec::new());
-    before.blocks = vec![block(0x10), block(0x20), block(0x30)];
+    before.code.blocks = vec![block(0x10), block(0x20), block(0x30)];
     let mut ir = before.clone();
-    ir.blocks = vec![block(0x10), block(0x30), block(0x20)];
+    ir.code.blocks = vec![block(0x10), block(0x30), block(0x20)];
     begin("test");
     applied(
         "test",
@@ -538,8 +538,8 @@ fn returning(value: Expr) -> FunctionIr {
 fn the_original_side_keeps_the_function_it_was_given() {
     let before = returning(Expr::reg(0, 64));
     let mut after = returning(Expr::reg(0, 32));
-    after.ret_type = vlk_types::types::CType::U32;
-    after.entry_extensions.insert(
+    after.declaration.ret_type = vlk_types::types::CType::U32;
+    after.declaration.entry_extensions.insert(
         0,
         vlk_types::types::Extension {
             bits: 32,
@@ -561,7 +561,7 @@ fn the_original_side_keeps_the_function_it_was_given() {
     ));
 
     let mut win64 = before.clone();
-    win64.convention = vlk_types::types::Convention::Win64;
+    win64.declaration.convention = vlk_types::types::Convention::Win64;
     let application = whole_application(before, &win64);
     assert_eq!(
         application.unmodeled,
@@ -575,14 +575,14 @@ fn a_parameter_either_side_reads_enters_as_its_registers() {
     let pair = vlk_ir::ir::PARAMETER_BASE;
     let mut before = returning(Expr::reg(pair, 64));
     before.isa = vlk_base::target::Isa::Arm32;
-    before.params.push(vlk_types::types::Param {
+    before.declaration.params.push(vlk_types::types::Param {
         index: pair,
         name: "a".to_owned(),
         ty: vlk_types::types::CType::U64,
     });
     let mut after = before.clone();
-    after.params.clear();
-    after.blocks[0].stmts[0] = Stmt::ret(Expr::unfolded(
+    after.declaration.params.clear();
+    after.code.blocks[0].stmts[0] = Stmt::ret(Expr::unfolded(
         BinOp::Or,
         Expr::unfolded(BinOp::Shl, Expr::reg(1, 64), Expr::number(32)),
         Expr::unfolded(BinOp::And, Expr::reg(0, 64), Expr::number(0xffff_ffff)),
@@ -602,14 +602,14 @@ fn a_parameter_of_two_words_enters_in_the_pair_its_convention_names() {
         let pair = vlk_ir::ir::PARAMETER_BASE + first;
         let mut before = returning(Expr::reg(pair, 64));
         before.isa = vlk_base::target::Isa::I386;
-        before.convention = vlk_types::types::Convention::Regparm;
-        before.params.push(vlk_types::types::Param {
+        before.declaration.convention = vlk_types::types::Convention::Regparm;
+        before.declaration.params.push(vlk_types::types::Param {
             index: pair,
             name: "a".to_owned(),
             ty: vlk_types::types::CType::U64,
         });
         let mut after = before.clone();
-        after.blocks[0].stmts[0] = Stmt::ret(Expr::unfolded(
+        after.code.blocks[0].stmts[0] = Stmt::ret(Expr::unfolded(
             BinOp::Or,
             Expr::unfolded(BinOp::Shl, Expr::reg(high, 64), Expr::number(32)),
             Expr::unfolded(BinOp::And, Expr::reg(low, 64), Expr::number(0xffff_ffff)),
@@ -736,9 +736,9 @@ fn what_a_function_leaves_in_the_frame_pointer_of_go_is_assumed_unread() {
                 Stmt::ret(Expr::reg(0, 64)),
             ],
         );
-        before.convention = convention;
+        before.declaration.convention = convention;
         let mut after = before.clone();
-        after.blocks[0].stmts.remove(0);
+        after.code.blocks[0].stmts.remove(0);
         let boundary = Boundary {
             returns: boundary::changed(&before),
             ..Boundary::default()
@@ -768,10 +768,10 @@ fn a_wider_result_is_compared_whole() {
     let low = || Expr::bin(BinOp::And, Expr::reg(0, 64), Expr::number(0xffff_ffff));
     for narrow in [CType::U32, CType::Void] {
         let mut before = returning(Expr::reg(0, 64));
-        before.ret_type = narrow;
+        before.declaration.ret_type = narrow;
         let widened = |value: Expr| {
             let mut after = returning(value);
-            after.ret_type = CType::U64;
+            after.declaration.ret_type = CType::U64;
             let application = whole_application(before.clone(), &after);
             assert_eq!(application.returned, Some(64));
             assert!(application.narrowed.is_none());
@@ -789,7 +789,7 @@ fn a_changed_result_alone_goes_to_the_whole_check() {
     let _serial = SERIAL.lock().expect("serial validation tests");
     let before = returning(Expr::reg(0, 64));
     let mut after = before.clone();
-    after.ret_type = vlk_types::types::CType::Void;
+    after.declaration.ret_type = vlk_types::types::CType::Void;
     begin("test");
     applied(
         "test",
@@ -887,7 +887,7 @@ fn va_list_verdict(original: Vec<Stmt>, replaced: Vec<Stmt>) -> product::Verdict
     let isa = vlk_base::target::Isa::X86_64;
     let [before, after] =
         [&original, &replaced].map(|stmts| FunctionIr::single_block(isa, stmts.clone()));
-    let mut blocks = after.blocks.clone();
+    let mut blocks = after.code.blocks.clone();
     vlk_ir::ir::va_list::expand(&mut blocks, false);
     let expanded = blocks.pop().expect("one block").stmts;
     let mut application = application_of_blocks(isa, false, [original, expanded]);
@@ -1165,7 +1165,7 @@ fn printed_rewrites_follow_the_pipeline_and_what_is_not_checked_shows() {
     };
     begin("test");
     let mut analyzed = function(0);
-    analyzed.blocks[0]
+    analyzed.code.blocks[0]
         .stmts
         .insert(0, assign(2, 64, Expr::reg(2, 64)));
     vlk_analysis::observer::pipeline(0x40, || {
@@ -1252,14 +1252,14 @@ fn a_pass_that_drops_callee_saves_beside_other_changes_is_checked_in_two_halves(
     let mut settled = before.clone();
     vlk_analysis::passes::frame_slots::settle(&mut settled);
     let saves = |ir: &FunctionIr| {
-        let stmts = &ir.blocks[0].stmts;
+        let stmts = &ir.code.blocks[0].stmts;
         let stores = stmts
             .iter()
             .filter(|stmt| matches!(&stmt.kind, StmtKind::Store { .. }));
         stores.count()
     };
     assert_eq!(saves(&before), 4);
-    assert_eq!(saves(&settled), 3, "{:?}", settled.blocks);
+    assert_eq!(saves(&settled), 3, "{:?}", settled.code.blocks);
     let verdict = |before: &FunctionIr, after: &FunctionIr| {
         let application = whole_application(before.clone(), after);
         let verdict = product::check(&application, 50_000_000, 1_000_000_000);
@@ -1280,9 +1280,9 @@ fn a_pass_that_drops_callee_saves_beside_other_changes_is_checked_in_two_halves(
     assert_ne!(application.key(), whole.key());
 
     // The other changes are held to the original's meaning.
-    for (index, stmt) in settled.blocks[0].stmts.iter().enumerate() {
+    for (index, stmt) in settled.code.blocks[0].stmts.iter().enumerate() {
         let mut wrong = settled.clone();
-        match &mut wrong.blocks[0].stmts[index].kind {
+        match &mut wrong.code.blocks[0].stmts[index].kind {
             StmtKind::Store { value, .. } | StmtKind::Ret { value, .. } => {
                 *value = Expr::unfolded(BinOp::Add, value.clone(), Expr::number(4));
             }
@@ -1295,7 +1295,7 @@ fn a_pass_that_drops_callee_saves_beside_other_changes_is_checked_in_two_halves(
         );
         if matches!(&stmt.kind, StmtKind::Store { .. }) {
             let mut dropped = settled.clone();
-            dropped.blocks[0].stmts.remove(index);
+            dropped.code.blocks[0].stmts.remove(index);
             let (_, found) = verdict(&before, &dropped);
             assert_ne!(found, product::Verdict::Proved, "without {stmt:?}");
         }
@@ -1304,7 +1304,7 @@ fn a_pass_that_drops_callee_saves_beside_other_changes_is_checked_in_two_halves(
     // What is no save, or is read before the reload, may not go with them.
     let changed = |index: usize, stmt: Stmt| {
         let mut before = before.clone();
-        before.blocks[0].stmts[index] = stmt;
+        before.code.blocks[0].stmts[index] = stmt;
         let mut application = whole_application(before.clone(), &settled);
         let returns = boundary::changed(&before).left;
         let returns = returns
@@ -1398,7 +1398,7 @@ fn a_pass_may_drop_overwritten_stores_beside_other_changes() {
     let cleared = with(vec![list_store(sp(8), zero(), 8)]);
     assert_eq!(checked(&cleared, &settled), product::Verdict::Proved);
     let mut wrong = settled.clone();
-    let StmtKind::Store { value, .. } = &mut wrong.blocks[0].stmts[0].kind else {
+    let StmtKind::Store { value, .. } = &mut wrong.code.blocks[0].stmts[0].kind else {
         panic!("the slot is written first");
     };
     *value = zero();
@@ -1464,17 +1464,17 @@ fn a_pass_that_drops_unread_stores_from_a_kept_frame_is_checked_in_two_halves() 
     assert!(halves && matches!(verdict, product::Verdict::NotProved { .. }));
     // A slot that is read, and one of the caller's.
     let mut read = before(-16);
-    read.blocks[0]
+    read.code.blocks[0]
         .stmts
         .insert(3, assign(0, 64, list_load(sp(-16), 8)));
     let mut undefined = after.clone();
-    undefined.blocks[0]
+    undefined.code.blocks[0]
         .stmts
         .insert(1, assign(0, 64, list_load(sp(-16), 8)));
     let Some(Stmt {
         kind: StmtKind::Ret { value, .. },
         ..
-    }) = undefined.blocks[0].stmts.last_mut()
+    }) = undefined.code.blocks[0].stmts.last_mut()
     else {
         panic!("the function returns");
     };
@@ -1505,9 +1505,10 @@ fn main_with_the_parameters_the_standard_names_keeps_its_body() {
         return;
     }
     let site = "passes::signature::standard_main";
-    let main = |value: Expr| FunctionIr {
-        ret_type: vlk_types::types::CType::U64,
-        ..returning(value)
+    let main = |value: Expr| {
+        let mut ir = returning(value);
+        ir.declaration.ret_type = vlk_types::types::CType::U64;
+        ir
     };
     let before = main(Expr::unfolded(
         BinOp::Add,
@@ -1516,21 +1517,20 @@ fn main_with_the_parameters_the_standard_names_keeps_its_body() {
     ));
     let mut after = before.clone();
     vlk_analysis::passes::signature::standard_main(&mut after, Some("main"), false);
-    assert_ne!(before.ret_type, after.ret_type);
+    assert_ne!(before.declaration.ret_type, after.declaration.ret_type);
     let application = application_of(site, before.clone(), &after);
     assert_eq!(application.returned, Some(32));
     let check = product::check_measured(&application, 50_000_000, 1_000_000_000, None, None);
     assert_eq!(check.verdict, product::Verdict::Proved);
     assert!(check.assumed.contains(&product::Assumption::UnseenCallers));
-    let wrong = FunctionIr {
-        blocks: main(Expr::unfolded(
-            BinOp::Add,
-            Expr::reg(7, 64),
-            Expr::number(2),
-        ))
-        .blocks,
-        ..after
-    };
+    let mut wrong = after;
+    wrong.code.blocks = main(Expr::unfolded(
+        BinOp::Add,
+        Expr::reg(7, 64),
+        Expr::number(2),
+    ))
+    .code
+    .blocks;
     assert!(matches!(
         product::check(
             &application_of(site, before, &wrong),
@@ -1581,11 +1581,11 @@ fn objects_passed_in_memory_are_read_where_the_original_reads_them() {
         let application = application_of("passes::abi_objects::prepare", before.clone(), after);
         product::check(&application, 50_000_000, 1_000_000_000)
     };
-    assert_eq!(after.blocks[0].stmts.len(), 5);
+    assert_eq!(after.code.blocks[0].stmts.len(), 5);
     assert_eq!(checked(&after), product::Verdict::Proved);
     for index in 0..2 {
         let mut wrong = after.clone();
-        let StmtKind::Assign { value, .. } = &mut wrong.blocks[0].stmts[index].kind else {
+        let StmtKind::Assign { value, .. } = &mut wrong.code.blocks[0].stmts[index].kind else {
             panic!("an object's address is set first");
         };
         *value = Expr::unfolded(BinOp::Add, value.clone(), Expr::number(8));
@@ -1626,7 +1626,7 @@ fn a_read_of_the_float_unit_is_dropped_only_where_nothing_uses_it() {
         let unused = function(vec![read.clone(), returned(Expr::reg(0, 32))]);
         let mut dropped = unused.clone();
         vlk_analysis::passes::dce::dce(&mut dropped);
-        assert_eq!(dropped.blocks[0].stmts, [returned(Expr::reg(0, 32))]);
+        assert_eq!(dropped.code.blocks[0].stmts, [returned(Expr::reg(0, 32))]);
         let verdict = product::check(
             &application_of(site, unused, &dropped),
             50_000_000,
@@ -1636,7 +1636,7 @@ fn a_read_of_the_float_unit_is_dropped_only_where_nothing_uses_it() {
         let used = function(vec![read, returned(Expr::reg(word, 32))]);
         let mut kept = used.clone();
         vlk_analysis::passes::dce::dce(&mut kept);
-        assert_eq!(kept.blocks[0].stmts, used.blocks[0].stmts);
+        assert_eq!(kept.code.blocks[0].stmts, used.code.blocks[0].stmts);
         let wrong = function(vec![returned(Expr::reg(word, 32))]);
         let verdict = product::check(
             &application_of(site, used.clone(), &wrong),
@@ -1646,14 +1646,14 @@ fn a_read_of_the_float_unit_is_dropped_only_where_nothing_uses_it() {
         assert_ne!(verdict, product::Verdict::Proved, "{instruction:?}");
         // The next block reads it.
         let split = |mut ir: FunctionIr| {
-            let stmts = vec![ir.blocks[0].stmts.pop().expect("a return")];
-            let start = ir.blocks[0].start + 0x10;
-            ir.blocks.push(vlk_ir::ir::Block { start, stmts });
+            let stmts = vec![ir.code.blocks[0].stmts.pop().expect("a return")];
+            let start = ir.code.blocks[0].start + 0x10;
+            ir.code.blocks.push(vlk_ir::ir::Block { start, stmts });
             ir
         };
         let mut kept = split(used.clone());
         vlk_analysis::passes::dce::dce(&mut kept);
-        assert_eq!(kept.blocks[0].stmts.len(), 1);
+        assert_eq!(kept.code.blocks[0].stmts.len(), 1);
         let verdict = product::check(
             &application_of(site, split(used), &split(wrong)),
             50_000_000,
@@ -1733,7 +1733,7 @@ fn a_store_from_outside_misses_the_frame_of_a_function_with_landing_pads() {
             call.clone(),
         ];
         let mut function = returning(Expr::number(0));
-        function.blocks = vec![
+        function.code.blocks = vec![
             vlk_ir::ir::Block {
                 start: 0,
                 stmts: entry.into_iter().chain(leave()).collect(),
@@ -1743,7 +1743,7 @@ fn a_store_from_outside_misses_the_frame_of_a_function_with_landing_pads() {
                 stmts: leave().into(),
             },
         ];
-        function.landing_pads = vec![(0x40, vec![(0, 0x20)])];
+        function.code.landing_pads = vec![(0x40, vec![(0, 0x20)])];
         function
     };
     let checked = |slot: Expr| {
@@ -1820,9 +1820,9 @@ fn a_word_is_returned_with_what_its_calls_print_above_it() {
         Expr::reg(6, 64),
         Expr::number(0xffff_ffff),
     ));
-    before.ret_type = vlk_types::types::CType::U64;
+    before.declaration.ret_type = vlk_types::types::CType::U64;
     let mut after = before.clone();
-    after.ret_type = vlk_types::types::CType::I32;
+    after.declaration.ret_type = vlk_types::types::CType::I32;
     let whole = boundary::Read {
         bits: 64,
         sure: true,
@@ -1880,7 +1880,7 @@ fn a_copy_of_a_narrow_parameter_is_the_parameter_as_its_type_has_it() {
     let ty = vlk_types::types::CType::Named("uint8_t".to_owned());
     let function = |passed: Expr| {
         let mut ir = returning(passed);
-        ir.params.push(vlk_types::types::Param {
+        ir.declaration.params.push(vlk_types::types::Param {
             index: 6,
             name: "a".to_owned(),
             ty: ty.clone(),
@@ -1913,7 +1913,7 @@ fn a_factor_set_before_a_loop_is_known_in_it() {
             0x20,
         );
         let mut ir = FunctionIr::single_block(vlk_base::target::Isa::X86_64, Vec::new());
-        ir.blocks = vec![
+        ir.code.blocks = vec![
             block(0x10, vec![assign(9, 64, Expr::number(factor))]),
             block(0x20, [quotient, vec![next]].concat()),
             block(0x30, vec![Stmt::ret(Expr::reg(0, 64))]),

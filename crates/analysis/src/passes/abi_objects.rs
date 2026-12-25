@@ -143,7 +143,7 @@ pub fn prepare(ir: &mut FunctionIr, objects: &[Object]) -> Option<Vec<Binding>> 
 
 /// The bindings, and whether an address is kept in the frame.
 fn prepare_inner(ir: &mut FunctionIr, objects: &[Object]) -> Option<(Vec<Binding>, bool)> {
-    if ir.blocks.is_empty() || !ir.landing_pads.is_empty() {
+    if ir.code.blocks.is_empty() || !ir.code.landing_pads.is_empty() {
         return None;
     }
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
@@ -196,7 +196,7 @@ fn prepare_inner(ir: &mut FunctionIr, objects: &[Object]) -> Option<(Vec<Binding
             }
         }
     }
-    for (variable, register) in &ir.variable_registers {
+    for (variable, register) in &ir.code.variable_registers {
         if entry.contains_key(register) && !entry.contains_key(variable) {
             entry.insert(*variable, Origin::Unknown);
         }
@@ -220,7 +220,7 @@ fn prepare_inner(ir: &mut FunctionIr, objects: &[Object]) -> Option<(Vec<Binding
         .collect::<Option<_>>()?;
     let mut rewritten = Vec::new();
     let mut spilled = false;
-    for (index, block) in ir.blocks.iter().enumerate() {
+    for (index, block) in ir.code.blocks.iter().enumerate() {
         let mut state = entries[index].clone().unwrap_or_else(|| entry.clone());
         let mut stmts = Vec::new();
         for original in &block.stmts {
@@ -237,7 +237,7 @@ fn prepare_inner(ir: &mut FunctionIr, objects: &[Object]) -> Option<(Vec<Binding
         }
         rewritten.push(stmts);
     }
-    for (block, stmts) in ir.blocks.iter_mut().zip(rewritten) {
+    for (block, stmts) in ir.code.blocks.iter_mut().zip(rewritten) {
         block.stmts = stmts;
     }
     let pointer = vlk_arch::arch::pointer_bits(ir.isa);
@@ -258,7 +258,7 @@ fn prepare_inner(ir: &mut FunctionIr, objects: &[Object]) -> Option<(Vec<Binding
             },
         )
     });
-    ir.blocks[0].stmts.splice(0..0, entry_stmts);
+    ir.code.blocks[0].stmts.splice(0..0, entry_stmts);
     Some((bindings, spilled))
 }
 
@@ -303,7 +303,7 @@ fn narrow_loads(ir: &mut FunctionIr, objects: &[Object], entries: &[Option<State
     if words.is_empty() {
         return;
     }
-    for (index, block) in ir.blocks.iter_mut().enumerate() {
+    for (index, block) in ir.code.blocks.iter_mut().enumerate() {
         let mut state = entries[index].clone().unwrap_or_else(|| entry.clone());
         for stmt in &mut block.stmts {
             for value in stmt.operands_mut() {
@@ -316,14 +316,14 @@ fn narrow_loads(ir: &mut FunctionIr, objects: &[Object], entries: &[Option<State
 
 fn block_entries(ir: &FunctionIr, entry: &State) -> Option<Vec<Option<State>>> {
     let successors = vlk_ir::ir::cfg::Cfg::of(ir).successors;
-    let mut entries = vec![None; ir.blocks.len()];
+    let mut entries = vec![None; ir.code.blocks.len()];
     entries[0] = Some(entry.clone());
     let mut pending = VecDeque::from([0]);
     while let Some(index) = pending.pop_front() {
         let Some(mut state) = entries[index].clone() else {
             return None;
         };
-        for stmt in &ir.blocks[index].stmts {
+        for stmt in &ir.code.blocks[index].stmts {
             if matches!(
                 &stmt.kind,
                 StmtKind::Unsupported { .. } | StmtKind::BrIndirect { .. }
@@ -738,7 +738,7 @@ fn validate_object_initialization(
     }
     let empty = vec![Vec::new(); objects.len()];
     let successors = vlk_ir::ir::cfg::Cfg::of(ir).successors;
-    let mut entries: Vec<Option<WrittenBitRanges>> = vec![None; ir.blocks.len()];
+    let mut entries: Vec<Option<WrittenBitRanges>> = vec![None; ir.code.blocks.len()];
     entries[0] = Some(empty.clone());
     let mut pending = VecDeque::from([0]);
     while let Some(index) = pending.pop_front() {
@@ -748,7 +748,7 @@ fn validate_object_initialization(
         let Some(mut state) = origins[index].clone() else {
             return None;
         };
-        for stmt in &ir.blocks[index].stmts {
+        for stmt in &ir.code.blocks[index].stmts {
             let Some(_) = record_store(stmt, &state, objects, &mut written) else {
                 return None;
             };
@@ -771,7 +771,7 @@ fn validate_object_initialization(
             }
         }
     }
-    for (index, block) in ir.blocks.iter().enumerate() {
+    for (index, block) in ir.code.blocks.iter().enumerate() {
         let mut state = origins[index].clone().unwrap_or_else(|| entry.clone());
         let mut written = entries[index].clone().unwrap_or_else(|| empty.clone());
         for stmt in &block.stmts {

@@ -53,12 +53,12 @@ fn diamond(name: &str, width: u8, signed: bool) -> FunctionIr {
         )],
     );
     for start in [0x10, 0x20] {
-        ir.blocks.push(Block {
+        ir.code.blocks.push(Block {
             start,
             stmts: vec![store(-8, value.clone(), width), Stmt::branch(0x30)],
         });
     }
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 0x30,
         stmts: vec![Stmt::ret(load(-8, width, signed))],
     });
@@ -118,15 +118,15 @@ fn printed_frame_join_values_keep_uncertain_reads() {
     let base = diamond("frame_join", 8, false);
     assert_forwarded(&base);
     let mut constant = diamond("frame_boolean", 1, false);
-    for block in &mut constant.blocks[1..3] {
+    for block in &mut constant.code.blocks[1..3] {
         block.stmts[0] = store(-8, Expr::number(1), 1);
     }
-    constant.blocks[3].stmts[0] =
+    constant.code.blocks[3].stmts[0] =
         Stmt::ret(Expr::bin(BinOp::And, load(-8, 1, false), Expr::number(1)));
     let text = printed(&forward(&constant));
     assert!(text.contains("return 1;"), "{text}");
     let mut unreachable = base.clone();
-    unreachable.blocks.push(Block {
+    unreachable.code.blocks.push(Block {
         start: 0x40,
         stmts: vec![store(-8, Expr::number(7), 8), Stmt::branch(0x30)],
     });
@@ -160,21 +160,21 @@ fn printed_frame_join_values_keep_uncertain_reads() {
     ] {
         let mut ir = base.clone();
         ir.name = Some(format!("frame_{case}"));
-        let before_jump = ir.blocks[1].stmts.len() - 1;
+        let before_jump = ir.code.blocks[1].stmts.len() - 1;
         match case {
-            "different" => ir.blocks[1].stmts[0] = store(-8, Expr::number(7), 8),
+            "different" => ir.code.blocks[1].stmts[0] = store(-8, Expr::number(7), 8),
             "uninitialized" => {
-                ir.blocks[1].stmts.remove(0);
+                ir.code.blocks[1].stmts.remove(0);
             }
             "uninitialized_loop" => {
-                ir.blocks[1].stmts[1] = Stmt::branch(0);
-                ir.blocks[2].stmts.remove(0);
+                ir.code.blocks[1].stmts[1] = Stmt::branch(0);
+                ir.code.blocks[2].stmts.remove(0);
             }
-            "partial" => ir.blocks[1].stmts[0] = store(-8, Expr::reg(a, 64), 4),
-            "overlap" => ir.blocks[1]
+            "partial" => ir.code.blocks[1].stmts[0] = store(-8, Expr::reg(a, 64), 4),
+            "overlap" => ir.code.blocks[1]
                 .stmts
                 .insert(before_jump, store(-4, Expr::number(7), 4)),
-            "redefined" | "narrow_write" => ir.blocks[1].stmts.insert(
+            "redefined" | "narrow_write" => ir.code.blocks[1].stmts.insert(
                 before_jump,
                 assign(
                     a,
@@ -182,15 +182,15 @@ fn printed_frame_join_values_keep_uncertain_reads() {
                     Expr::number(3),
                 ),
             ),
-            "escape" => ir.blocks[1]
+            "escape" => ir.code.blocks[1]
                 .stmts
                 .insert(before_jump, assign(vlk::ir::VARIABLE_BASE, 64, slot(-8))),
-            "call" => ir.blocks[1].stmts.insert(before_jump, unknown_call()),
-            "unknown_store" => ir.blocks[1].stmts.insert(
+            "call" => ir.code.blocks[1].stmts.insert(before_jump, unknown_call()),
+            "unknown_store" => ir.code.blocks[1].stmts.insert(
                 before_jump,
                 Stmt::store(Expr::reg(a, 64), Expr::number(3), 8),
             ),
-            "unsupported" => ir.blocks[1].stmts.insert(
+            "unsupported" => ir.code.blocks[1].stmts.insert(
                 before_jump,
                 Stmt::from(StmtKind::Unsupported {
                     text: "opaque".into(),
@@ -198,15 +198,15 @@ fn printed_frame_join_values_keep_uncertain_reads() {
                 }),
             ),
             "exception" | "unknown_exception" => {
-                ir.blocks[1].stmts.insert(before_jump, unknown_call());
-                ir.landing_pads.push((
+                ir.code.blocks[1].stmts.insert(before_jump, unknown_call());
+                ir.code.landing_pads.push((
                     if case == "exception" { 0x30 } else { 0x80 },
                     vec![(0x10, 0x20)],
                 ));
             }
-            "unknown_edge" => ir.blocks[1].stmts[before_jump] = Stmt::jump(Expr::reg(0, 64)),
-            "missing_target" => ir.blocks[1].stmts[before_jump] = Stmt::branch(0x80),
-            "moving_frame" => ir.blocks[1].stmts.insert(
+            "unknown_edge" => ir.code.blocks[1].stmts[before_jump] = Stmt::jump(Expr::reg(0, 64)),
+            "missing_target" => ir.code.blocks[1].stmts[before_jump] = Stmt::branch(0x80),
+            "moving_frame" => ir.code.blocks[1].stmts.insert(
                 before_jump,
                 assign(
                     sp,
@@ -214,21 +214,21 @@ fn printed_frame_join_values_keep_uncertain_reads() {
                     Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::number(16)),
                 ),
             ),
-            "dynamic_frame" => ir.blocks[1]
+            "dynamic_frame" => ir.code.blocks[1]
                 .stmts
                 .insert(before_jump, assign(sp, 64, Expr::reg(a, 64))),
             "moving_frame_pointer" => {
-                ir.blocks[0]
+                ir.code.blocks[0]
                     .stmts
                     .insert(0, assign(fp, 64, Expr::reg(sp, 64)));
                 let address = Expr::bin(BinOp::Sub, Expr::reg(fp, 64), Expr::number(8));
-                for block in &mut ir.blocks[1..3] {
+                for block in &mut ir.code.blocks[1..3] {
                     let StmtKind::Store { addr, .. } = &mut block.stmts[0].kind else {
                         unreachable!()
                     };
                     *addr = address.clone();
                 }
-                ir.blocks[1].stmts.insert(
+                ir.code.blocks[1].stmts.insert(
                     before_jump,
                     assign(
                         fp,
@@ -236,10 +236,10 @@ fn printed_frame_join_values_keep_uncertain_reads() {
                         Expr::bin(BinOp::Add, Expr::reg(fp, 64), Expr::number(16)),
                     ),
                 );
-                ir.blocks[3].stmts[0] = Stmt::ret(Expr::load(address, 8));
+                ir.code.blocks[3].stmts[0] = Stmt::ret(Expr::load(address, 8));
             }
             "memory_value" => {
-                for block in &mut ir.blocks[1..3] {
+                for block in &mut ir.code.blocks[1..3] {
                     block.stmts[0] = store(-8, Expr::load(Expr::reg(a, 64), 8), 8);
                 }
             }
@@ -278,7 +278,7 @@ fn printed_frame_join_values_keep_uncertain_reads() {
             );
             continue;
         }
-        let reads = optimized.blocks.get(3).is_some_and(|block| {
+        let reads = optimized.code.blocks.get(3).is_some_and(|block| {
             matches!(
                 block.stmts.as_slice(),
                 [Stmt {
@@ -311,7 +311,7 @@ fn printed_frame_join_values_recompile_with_exact_widths_and_loops() {
             assert_forwarded(&ir);
             let mut register = ir.clone();
             register.name = Some(format!("frame_register_{width}_{signed}"));
-            for block in &mut register.blocks[1..3] {
+            for block in &mut register.code.blocks[1..3] {
                 block.stmts[0] = store(-8, Expr::reg(a, 64), width);
             }
             assert!(!printed(&forward(&register)).contains("/* [sp"));
@@ -320,10 +320,10 @@ fn printed_frame_join_values_recompile_with_exact_widths_and_loops() {
         }
     }
     let mut different = diamond("frame_different", 8, false);
-    different.blocks[1].stmts[0] = store(-8, Expr::reg(b, 64), 8);
+    different.code.blocks[1].stmts[0] = store(-8, Expr::reg(b, 64), 8);
     cases.push(different);
     let mut moved = diamond("frame_adjusted", 8, false);
-    moved.blocks[0].stmts.insert(
+    moved.code.blocks[0].stmts.insert(
         0,
         assign(
             sp,
@@ -335,22 +335,24 @@ fn printed_frame_join_values_recompile_with_exact_widths_and_loops() {
     cases.push(moved);
     for changes_value in [false, true] {
         let mut ir = diamond(&format!("frame_loop_{changes_value}"), 8, false);
-        let initial = ir.blocks[1].stmts[0].clone();
-        ir.blocks[0].stmts.insert(0, initial);
-        ir.blocks[1].stmts = vec![assign(b, 64, Expr::number(0)), Stmt::branch(0)];
+        let initial = ir.code.blocks[1].stmts[0].clone();
+        ir.code.blocks[0].stmts.insert(0, initial);
+        ir.code.blocks[1].stmts = vec![assign(b, 64, Expr::number(0)), Stmt::branch(0)];
         // Reenter the condition without rerunning the initializing store.
-        let condition = ir.blocks[0].stmts.pop().unwrap();
-        ir.blocks.insert(
+        let condition = ir.code.blocks[0].stmts.pop().unwrap();
+        ir.code.blocks.insert(
             1,
             Block {
                 start: 8,
                 stmts: vec![condition],
             },
         );
-        ir.blocks[2].stmts[1] = Stmt::branch(8);
-        ir.blocks[3].stmts = vec![Stmt::branch(0x30)];
+        ir.code.blocks[2].stmts[1] = Stmt::branch(8);
+        ir.code.blocks[3].stmts = vec![Stmt::branch(0x30)];
         if changes_value {
-            ir.blocks[2].stmts.insert(0, store(-8, Expr::number(7), 8));
+            ir.code.blocks[2]
+                .stmts
+                .insert(0, store(-8, Expr::number(7), 8));
         }
         if !changes_value {
             assert_forwarded(&ir);
@@ -358,12 +360,12 @@ fn printed_frame_join_values_recompile_with_exact_widths_and_loops() {
         cases.push(ir);
     }
     let mut partial = diamond("frame_partial", 8, false);
-    partial.blocks[1]
+    partial.code.blocks[1]
         .stmts
         .insert(1, store(-4, Expr::number(7), 4));
     cases.push(partial);
     let mut changed = diamond("frame_changed", 8, false);
-    changed.blocks[1]
+    changed.code.blocks[1]
         .stmts
         .insert(1, assign(a, 64, Expr::number(3)));
     cases.push(changed);
@@ -371,24 +373,24 @@ fn printed_frame_join_values_recompile_with_exact_widths_and_loops() {
         let bits = u32::from(width) * 8;
         for condition in [false, true] {
             let mut ir = diamond(&format!("frame_constant_{width}_{condition}"), width, false);
-            for block in &mut ir.blocks[1..3] {
+            for block in &mut ir.code.blocks[1..3] {
                 block.stmts[0] = store(-8, Expr::number(1u64 << (bits - 1)), width);
             }
             if condition {
-                ir.blocks[3].stmts = vec![Stmt::brif(
+                ir.code.blocks[3].stmts = vec![Stmt::brif(
                     Cond::Lt,
                     load(-8, width, false),
                     Expr::number(0),
                     0x50,
                 )];
                 for (start, value) in [(0x40, 0), (0x50, 1)] {
-                    ir.blocks.push(Block {
+                    ir.code.blocks.push(Block {
                         start,
                         stmts: vec![Stmt::ret(Expr::number(value))],
                     });
                 }
             } else {
-                ir.blocks[3].stmts = vec![Stmt::ret(Expr::bin(
+                ir.code.blocks[3].stmts = vec![Stmt::ret(Expr::bin(
                     BinOp::And,
                     Expr::inferred(BinOp::Sar, load(-8, width, false), Expr::number(1)),
                     Expr::number(u64::MAX >> (64 - bits)),
@@ -398,10 +400,10 @@ fn printed_frame_join_values_recompile_with_exact_widths_and_loops() {
         }
     }
     let mut narrow = diamond("frame_narrow_source", 8, false);
-    for block in &mut narrow.blocks[1..3] {
+    for block in &mut narrow.code.blocks[1..3] {
         block.stmts[0] = store(-8, Expr::reg(a, 8), 8);
     }
-    narrow.blocks[3].stmts[0] = Stmt::ret(Expr::choice(
+    narrow.code.blocks[3].stmts[0] = Stmt::ret(Expr::choice(
         Cond::Lt,
         load(-8, 8, false),
         Expr::number(0),
@@ -548,9 +550,9 @@ fn printed_promoted_slots_execute_joins_loops_and_alias_fallbacks() {
         let mut ir = diamond("promotion_fallback", 8, false);
         match case {
             "uninitialized" => {
-                ir.blocks[1].stmts.remove(0);
+                ir.code.blocks[1].stmts.remove(0);
             }
-            _ => ir.blocks[3].stmts.insert(0, unknown_call()),
+            _ => ir.code.blocks[3].stmts.insert(0, unknown_call()),
         }
         ir = common::optimized(ir);
         assert!(printed(&ir).contains("/* [sp"), "{case}: {}", printed(&ir));
@@ -559,23 +561,23 @@ fn printed_promoted_slots_execute_joins_loops_and_alias_fallbacks() {
     for width in [1, 2, 4, 8] {
         for signed in [false, true] {
             let mut ir = diamond(&format!("promoted_join_{width}_{signed}"), width, signed);
-            ir.blocks[1].stmts[0] = store(-8, Expr::reg(b, 64), width);
+            ir.code.blocks[1].stmts[0] = store(-8, Expr::reg(b, 64), width);
             cases.push((ir, true));
         }
     }
     let mut looping = diamond("promoted_loop", 8, false);
-    looping.blocks[0]
+    looping.code.blocks[0]
         .stmts
         .insert(0, store(-8, Expr::reg(a, 64), 8));
-    let condition = looping.blocks[0].stmts.pop().unwrap();
-    looping.blocks.insert(
+    let condition = looping.code.blocks[0].stmts.pop().unwrap();
+    looping.code.blocks.insert(
         1,
         Block {
             start: 8,
             stmts: vec![condition],
         },
     );
-    looping.blocks[2].stmts = vec![
+    looping.code.blocks[2].stmts = vec![
         store(
             -8,
             Expr::bin(BinOp::Add, load(-8, 8, false), Expr::number(7)),
@@ -584,11 +586,11 @@ fn printed_promoted_slots_execute_joins_loops_and_alias_fallbacks() {
         assign(b, 64, Expr::number(0)),
         Stmt::branch(8),
     ];
-    looping.blocks[3].stmts = vec![Stmt::branch(0x30)];
+    looping.code.blocks[3].stmts = vec![Stmt::branch(0x30)];
     cases.push((looping, true));
     let mut snapshot = diamond("promoted_frame_snapshot", 8, false);
     let saved = vlk::ir::TEMP_BASE + 51;
-    snapshot.blocks[0].stmts.splice(
+    snapshot.code.blocks[0].stmts.splice(
         0..0,
         [
             store(0, Expr::number(11), 8),
@@ -596,20 +598,20 @@ fn printed_promoted_slots_execute_joins_loops_and_alias_fallbacks() {
             store(0, Expr::number(22), 8),
         ],
     );
-    snapshot.blocks[3].stmts[0] = Stmt::ret(Expr::bin(
+    snapshot.code.blocks[3].stmts[0] = Stmt::ret(Expr::bin(
         BinOp::Add,
         Expr::reg(saved, 64),
         load(-8, 8, false),
     ));
     cases.push((snapshot, false));
     let mut narrow = diamond("promoted_narrow_fallback", 8, false);
-    narrow.blocks[3].stmts[0] = Stmt::ret(load(-8, 1, true));
+    narrow.code.blocks[3].stmts[0] = Stmt::ret(load(-8, 1, true));
     cases.push((narrow, false));
     let mut escaped = diamond("promoted_escape_fallback", 8, false);
-    escaped.blocks[0]
+    escaped.code.blocks[0]
         .stmts
         .insert(0, assign(vlk::ir::TEMP_BASE + 50, 64, slot(-8)));
-    escaped.blocks[3].stmts.insert(
+    escaped.code.blocks[3].stmts.insert(
         0,
         Stmt::store(Expr::reg(vlk::ir::TEMP_BASE + 50, 64), Expr::reg(b, 64), 8),
     );

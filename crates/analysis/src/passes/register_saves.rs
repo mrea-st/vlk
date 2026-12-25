@@ -26,7 +26,7 @@ pub fn save_areas(ir: &FunctionIr) -> Vec<(i64, i64)> {
         return Vec::new();
     };
     let mut slots = Vec::new();
-    vlk_ir::ir::frame::Frame::of(ir).visit(&ir.blocks, |state, at, stmt| {
+    vlk_ir::ir::frame::Frame::of(ir).visit(&ir.code.blocks, |state, at, stmt| {
         if saves.stores.contains(&(at.block, at.position))
             && let StmtKind::Store { addr, width, .. } = &stmt.kind
             && let Some(start) = state.stack(addr)
@@ -47,10 +47,10 @@ pub fn save_areas(ir: &FunctionIr) -> Vec<(i64, i64)> {
 }
 
 pub fn register_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
-    if ir.blocks.is_empty() {
+    if ir.code.blocks.is_empty() {
         return None;
     }
-    match ir.convention {
+    match ir.declaration.convention {
         Convention::SysV | Convention::Aapcs64 | Convention::AppleArm64 => sysv_saves(ir),
         Convention::PowerPc => powerpc_saves(ir),
         convention => pointer_saves(ir, convention.variadic()?.joined_saves()?),
@@ -59,9 +59,9 @@ pub fn register_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
 
 fn sysv_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
-    let index = |start: u64| ir.blocks.iter().position(|block| block.start == start);
+    let index = |start: u64| ir.code.blocks.iter().position(|block| block.start == start);
     // SysV skips the floating-point saves, which come next, when al is zero.
-    let guard = match ir.blocks[0].stmts.last() {
+    let guard = match ir.code.blocks[0].stmts.last() {
         Some(Stmt {
             kind:
                 StmtKind::Brif {
@@ -78,9 +78,9 @@ fn sysv_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
                     ..
                 },
             ..
-        }) if ir.convention == Convention::SysV
+        }) if ir.declaration.convention == Convention::SysV
             && matches!(rhs.as_ref(), Expr::Const(0xff, _))
-            && low_byte_on_entry(&ir.blocks[0].stmts, lhs) == Some(vlk_arch::arch::RETURN) =>
+            && low_byte_on_entry(&ir.code.blocks[0].stmts, lhs) == Some(vlk_arch::arch::RETURN) =>
         {
             let Some(slot) = index(*target) else {
                 return None;
@@ -99,7 +99,7 @@ fn sysv_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
     let mut saved: Vec<(u16, u64)> = Vec::new();
     let mut written: FxHashSet<u16> = FxHashSet::default();
     for &block in &blocks {
-        for (position, stmt) in ir.blocks[block].stmts.iter().enumerate() {
+        for (position, stmt) in ir.code.blocks[block].stmts.iter().enumerate() {
             if let StmtKind::Store {
                 addr,
                 value: Expr::Reg { index, width: 64 },
@@ -121,13 +121,13 @@ fn sysv_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
             .find(|(saved, _)| *saved == register)
             .map(|(_, offset)| *offset)
     };
-    let arguments = ir.convention.arguments();
-    let floats = ir.convention.float_arguments();
+    let arguments = ir.declaration.convention.arguments();
+    let floats = ir.declaration.convention.float_arguments();
     let saves_floats = floats
         .iter()
         .any(|register| offset_of(*register).is_some() || offset_of(register + 1).is_some());
     let first = if saves_floats {
-        if ir.convention == Convention::SysV && guard.is_none() {
+        if ir.declaration.convention == Convention::SysV && guard.is_none() {
             return None;
         }
         // The integer registers past the named ones, each 8 bytes past the one
@@ -160,11 +160,13 @@ fn sysv_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
                 || {
                     // The parameters of a function known to be variadic are named.
                     let named = ir
+                        .declaration
                         .params
                         .iter()
                         .filter(|param| arguments.contains(&param.index))
                         .count();
-                    let first = offset_of(*arguments.get(named).filter(|_| ir.variadic)?)?;
+                    let first =
+                        offset_of(*arguments.get(named).filter(|_| ir.declaration.variadic)?)?;
                     Some((named, first.wrapping_sub(8 * named as u64)))
                 },
             )?;
@@ -175,7 +177,7 @@ fn sysv_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
             Some(area.wrapping_add(8 * position as u64))
         };
         stores.retain(|(block, position)| {
-            matches!(&ir.blocks[*block].stmts[*position].kind,
+            matches!(&ir.code.blocks[*block].stmts[*position].kind,
                 StmtKind::Store { addr, value: Expr::Reg { index, .. }, .. }
                     if slot(addr, sp) == place(*index))
         });
@@ -193,7 +195,7 @@ fn sysv_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
         keep.insert(register + 1);
     }
     stores.retain(|(block, position)| {
-        matches!(&ir.blocks[*block].stmts[*position].kind,
+        matches!(&ir.code.blocks[*block].stmts[*position].kind,
             StmtKind::Store { value: Expr::Reg { index, .. }, .. } if keep.contains(index))
     });
     // SysV's floating-point block holds nothing but their saves.
@@ -202,7 +204,7 @@ fn sysv_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
             .iter()
             .filter(|(block, _)| *block == float_saves_block)
             .count()
-            != ir.blocks[float_saves_block]
+            != ir.code.blocks[float_saves_block]
                 .stmts
                 .iter()
                 .filter(|stmt| !crate::passes::va_list::is_kept(stmt))
@@ -256,14 +258,15 @@ fn low_byte_on_entry(stmts: &[Stmt], expr: &Expr) -> Option<u16> {
 /// every register up to the last must be saved.
 fn counted_list(ir: &FunctionIr, saved: &dyn Fn(u16, u64) -> bool) -> Option<(usize, u64)> {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
-    let arguments = ir.convention.arguments();
+    let arguments = ir.declaration.convention.arguments();
     let bytes = 8 * arguments.len() as u64;
-    let (top, count) = match ir.convention {
+    let (top, count) = match ir.declaration.convention {
         Convention::SysV => (16, 0),
         _ => (8, 24),
     };
     let stores = || {
-        ir.blocks
+        ir.code
+            .blocks
             .iter()
             .flat_map(|block| &block.stmts)
             .filter_map(|stmt| match &stmt.kind {
@@ -288,7 +291,7 @@ fn counted_list(ir: &FunctionIr, saved: &dyn Fn(u16, u64) -> bool) -> Option<(us
             } else {
                 *counts
             } as u32;
-            let (taken, area) = match ir.convention {
+            let (taken, area) = match ir.declaration.convention {
                 Convention::SysV => (u64::from(counts), end),
                 _ => (
                     bytes.checked_add_signed(i64::from(counts as i32))?,
@@ -301,7 +304,7 @@ fn counted_list(ir: &FunctionIr, saved: &dyn Fn(u16, u64) -> bool) -> Option<(us
             };
             let confirmed = taken % 8 == 0
                 && named < arguments.len()
-                && match ir.convention {
+                && match ir.declaration.convention {
                     Convention::SysV => kept(named),
                     _ => (named..arguments.len()).all(kept),
                 };
@@ -330,19 +333,24 @@ pub(crate) fn read_elsewhere(
     );
     let entries = cfg::forward(
         &mut unwritten,
-        &ir.blocks,
+        &ir.code.blocks,
         &cfg::Cfg::of(ir),
         [(0, registers.iter().copied().collect())],
     );
     let mut found = false;
-    cfg::visit(&mut unwritten, &ir.blocks, &entries, |held, at, stmt| {
-        found |= !stores.contains(&(at.block, at.position))
-            && stmt.operands().into_iter().any(|operand| {
-                let mut read = FxHashSet::default();
-                vlk_ir::ir::visit::collect_reads(operand, &mut read);
-                held.iter().any(|register| read.contains(register))
-            });
-    });
+    cfg::visit(
+        &mut unwritten,
+        &ir.code.blocks,
+        &entries,
+        |held, at, stmt| {
+            found |= !stores.contains(&(at.block, at.position))
+                && stmt.operands().into_iter().any(|operand| {
+                    let mut read = FxHashSet::default();
+                    vlk_ir::ir::visit::collect_reads(operand, &mut read);
+                    held.iter().any(|register| read.contains(register))
+                });
+        },
+    );
     found
 }
 
@@ -362,7 +370,8 @@ pub(crate) fn address_taken(ir: &FunctionIr, offset: u64) -> bool {
         }
     }
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
-    ir.blocks
+    ir.code
+        .blocks
         .iter()
         .flat_map(|block| &block.stmts)
         .any(|stmt| match stmt {
@@ -384,7 +393,7 @@ fn entry_saves(ir: &FunctionIr, width: u8) -> Vec<(u16, u64, usize)> {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let mut saves = Vec::new();
     let mut written: FxHashSet<u16> = FxHashSet::default();
-    for (position, stmt) in ir.blocks[0].stmts.iter().enumerate() {
+    for (position, stmt) in ir.code.blocks[0].stmts.iter().enumerate() {
         if let StmtKind::Store {
             addr,
             value: Expr::Reg {
@@ -412,8 +421,8 @@ fn entry_saves(ir: &FunctionIr, width: u8) -> Vec<(u16, u64, usize)> {
 /// as well, so the unnamed ones are those past the last one read elsewhere.
 fn powerpc_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
-    let arguments = ir.convention.arguments();
-    let floats = ir.convention.float_arguments();
+    let arguments = ir.declaration.convention.arguments();
+    let floats = ir.declaration.convention.float_arguments();
     let words = entry_saves(ir, 4);
     let doubles = entry_saves(ir, 8);
     let at = |saves: &[(u16, u64, usize)], register: u16, offset: u64| {
@@ -456,12 +465,17 @@ fn powerpc_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
     let named = unnamed
         .iter()
         .take_while(|register| {
-            ir.variadic && ir.params.iter().any(|param| param.index == **register)
+            ir.declaration.variadic
+                && ir
+                    .declaration
+                    .params
+                    .iter()
+                    .any(|param| param.index == **register)
         })
         .count();
     // The list starts past the named registers, read or not.
     let counted = stores.iter().find_map(|(block, position)| {
-        match &ir.blocks[*block].stmts[*position].kind {
+        match &ir.code.blocks[*block].stmts[*position].kind {
             StmtKind::Store {
                 addr,
                 value: Expr::Reg { index, .. },
@@ -494,7 +508,7 @@ fn powerpc_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
 /// keeps the address of that area 8 bytes on.
 fn powerpc_count(ir: &FunctionIr, area: u64) -> Option<usize> {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
-    ir.blocks.iter().find_map(|block| {
+    ir.code.blocks.iter().find_map(|block| {
         let list = block.stmts.iter().find_map(|stmt| match &stmt.kind {
             StmtKind::Store { addr, value, .. } if slot(value, sp) == Some(area) => {
                 Some(slot(addr, sp)?.wrapping_sub(8))
@@ -519,7 +533,7 @@ fn powerpc_count(ir: &FunctionIr, area: u64) -> Option<usize> {
 /// the registers past its named ones to their places there, and keeps the
 /// address of the first. The named ones may be stored there too.
 fn pointer_saves(ir: &FunctionIr, (area, word): (i64, u8)) -> Option<RegisterSaves> {
-    let arguments = ir.convention.arguments();
+    let arguments = ir.declaration.convention.arguments();
     let saves = entry_saves(ir, word);
     let place = |position: usize| area.wrapping_add(i64::from(word) * position as i64) as u64;
     let at = |position: usize| {
@@ -573,6 +587,7 @@ pub(crate) fn with_saves_first(ir: &FunctionIr) -> Option<FunctionIr> {
     let mut direct = ir.clone();
     // The registers that hold an argument as it came in: which, and how many of its bits.
     let mut held: FxHashMap<u16, (u16, u8)> = ir
+        .declaration
         .convention
         .arguments()
         .iter()
@@ -583,7 +598,7 @@ pub(crate) fn with_saves_first(ir: &FunctionIr) -> Option<FunctionIr> {
     let mut touched = Some(Vec::new());
     let (mut saves, mut rest) = (Vec::new(), Vec::new());
     let mut found = false;
-    for mut stmt in std::mem::take(&mut direct.blocks.first_mut()?.stmts) {
+    for mut stmt in std::mem::take(&mut direct.code.blocks.first_mut()?.stmts) {
         if let StmtKind::Store {
             addr, value, width, ..
         } = &mut stmt.kind
@@ -631,6 +646,6 @@ pub(crate) fn with_saves_first(ir: &FunctionIr) -> Option<FunctionIr> {
         rest.push(stmt);
     }
     saves.extend(rest);
-    direct.blocks[0].stmts = saves;
+    direct.code.blocks[0].stmts = saves;
     found.then_some(direct)
 }

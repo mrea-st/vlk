@@ -38,7 +38,7 @@ fn a_wrong_result_and_a_missing_store_are_reported() {
         assert_eq!((wrong.runs, wrong.differing), (2, 1));
         if mode == Mode::Memory {
             candidates[0].code = right;
-            candidates[0].ir.blocks[0]
+            candidates[0].ir.code.blocks[0]
                 .stmts
                 .insert(0, sc_store(REGION, Expr::number(99)));
             let wrong = check(&candidates, mode);

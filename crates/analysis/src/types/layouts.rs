@@ -2,7 +2,11 @@ use vlk_ir::ir::FunctionIr;
 use vlk_types::types::{CType, Definition, Member};
 
 pub fn usable(ir: &FunctionIr, definition: &Definition, name: &str) -> bool {
-    let members = ir.members.iter().filter(|field| field.structure == name);
+    let members = ir
+        .types
+        .members
+        .iter()
+        .filter(|field| field.structure == name);
     holds(ir.isa, definition, members.collect())
 }
 

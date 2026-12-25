@@ -45,7 +45,7 @@ fn stripped_functions_compute_the_weighted_sum_of_registers_and_stack() {
                 let mut candidate = found
                     .remove(&debug.find(name).unwrap().addr)
                     .unwrap_or_else(|| panic!("{isa} {optimization} {name} was excluded"));
-                assert!(candidate.ir.declared_signature.is_none());
+                assert!(candidate.ir.declaration.signature.is_none());
                 candidate.inputs.push(vec![0; weights.len()]);
                 candidate.inputs.push(vec![u64::MAX; weights.len()]);
                 for position in 0..weights.len() {
@@ -77,8 +77,8 @@ fn recovered_stack_test_ir(name: &str, stmts: Vec<Stmt>) -> FunctionIr {
         stmts,
     );
     ir.isa = Isa::AArch64;
-    ir.convention = Convention::Aapcs64;
-    ir.stack_params = (0..3)
+    ir.declaration.convention = Convention::Aapcs64;
+    ir.declaration.stack_params = (0..3)
         .map(|slot| vlk::types::StackParam {
             offset: slot as i64 * 8,
             size: 8,
@@ -137,8 +137,8 @@ fn printed_stack_bytes_preserve_read_write_order_and_slot_boundaries() {
             stmts.push(Stmt::ret(Expr::reg(result, 64)));
             let mut ir = recovered_stack_test_ir(&format!("stack_bytes_{kind}_{width}"), stmts);
             if kind == "cross_read" {
-                ir.params[0].name = "constexpr".to_owned();
-                ir.stack_params[0].name = "nullptr".to_owned();
+                ir.declaration.params[0].name = "constexpr".to_owned();
+                ir.declaration.stack_params[0].name = "nullptr".to_owned();
             }
             let mut inputs = Vec::new();
             for trial in 0..12u32 {

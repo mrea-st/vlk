@@ -80,7 +80,11 @@ fn a_method_on_a_pointer_takes_one() {
         let ir = crate::analysis::analyze(&program, function, None)
             .unwrap()
             .ir;
-        assert!(ir.params[0].ty.is_pointer(), "{name}: {}", ir.params[0].ty);
+        assert!(
+            ir.declaration.params[0].ty.is_pointer(),
+            "{name}: {}",
+            ir.declaration.params[0].ty
+        );
     }
 }
 
@@ -97,8 +101,13 @@ fn a_runtime_function_that_never_returns_has_no_return() {
         .find(|function| function.name.as_deref() == Some("runtime.fatalthrow"))
         .unwrap();
     let analysis = crate::analysis::analyze(&program, function, None).unwrap();
-    assert_eq!(analysis.ir.ret_type, CType::Void);
-    let mut stmts = analysis.ir.blocks.iter().flat_map(|block| &block.stmts);
+    assert_eq!(analysis.ir.declaration.ret_type, CType::Void);
+    let mut stmts = analysis
+        .ir
+        .code
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts);
     assert!(stmts.all(|stmt| !matches!(stmt.kind, StmtKind::Ret { .. })));
 }
 
@@ -137,10 +146,10 @@ fn an_allocated_slice_keeps_its_type_whatever_the_code_does_with_it() {
         .copied()
         .find(|addr| image.go_code(*addr))
         .unwrap();
-    ir.convention = Convention::GoAmd64;
+    ir.declaration.convention = Convention::GoAmd64;
     apply(&mut ir, &image);
     assert_eq!(
-        ir.value_types[&VARIABLE_BASE],
+        ir.types.value_types[&VARIABLE_BASE],
         CType::pointer_to(CType::Named("struct go_slice".into()))
     );
 }
@@ -192,11 +201,11 @@ fn allocated_runtime_record_fields_compile_and_preserve_bits() {
         .copied()
         .find(|addr| image.go_code(*addr))
         .unwrap();
-    ir.ret_type = CType::U64;
-    ir.convention = Convention::GoAmd64;
+    ir.declaration.ret_type = CType::U64;
+    ir.declaration.convention = Convention::GoAmd64;
     apply(&mut ir, &image);
     assert_eq!(
-        ir.value_types[&VARIABLE_BASE],
+        ir.types.value_types[&VARIABLE_BASE],
         CType::pointer_to(CType::Named(layout.definition.name.clone()))
     );
     let symbols = vlk_render::render::Symbols {
@@ -235,16 +244,20 @@ fn an_allocation_brings_the_structures_its_type_holds() {
     let mut ir = FunctionIr::single_block(Isa::X86_64, vec![allocation(target, *descriptor)]);
     let mut code = image.functions.keys().copied();
     ir.addr = code.find(|addr| image.go_code(*addr)).unwrap();
-    ir.convention = Convention::GoAmd64;
+    ir.declaration.convention = Convention::GoAmd64;
     apply(&mut ir, &image);
     // Every structure a definition holds is defined too.
-    for definition in &ir.definitions {
+    for definition in &ir.types.definitions {
         for held in &definition.contains {
-            let defined = ir.definitions.iter().any(|other| other.name == *held);
+            let defined = ir.types.definitions.iter().any(|other| other.name == *held);
             assert!(defined, "{held} in {}", definition.name);
         }
     }
-    let names = ir.definitions.iter().map(|definition| &definition.name);
+    let names = ir
+        .types
+        .definitions
+        .iter()
+        .map(|definition| &definition.name);
     let names: Vec<_> = names.collect();
     assert!(layout.held.iter().all(|held| names.contains(&&held.name)));
 }

@@ -26,7 +26,7 @@ fn cleanup_joins() -> FunctionIr {
         (40, cleanup(100)),
         (60, vec![ret()]),
     ]);
-    ir.landing_pads = vec![(20, vec![(0, 10)]), (30, vec![(10, 20)])];
+    ir.code.landing_pads = vec![(20, vec![(0, 10)]), (30, vec![(10, 20)])];
     ir
 }
 
@@ -60,9 +60,9 @@ fn cleanup_layout_preserves_each_entry_and_memory() {
             stmts: vec![Stmt::branch(entry)],
         };
         let mut before = ir.clone();
-        before.blocks.insert(0, start.clone());
+        before.code.blocks.insert(0, start.clone());
         let mut after = lowered.clone();
-        after.blocks.insert(0, start);
+        after.code.blocks.insert(0, start);
         assert_same_runs(
             &format!("entry {entry}"),
             &before,
@@ -74,7 +74,7 @@ fn cleanup_layout_preserves_each_entry_and_memory() {
 
 fn function(blocks: Vec<(u64, Vec<Stmt>)>) -> FunctionIr {
     let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
-    ir.blocks = blocks
+    ir.code.blocks = blocks
         .into_iter()
         .map(|(start, stmts)| Block { start, stmts })
         .collect();
@@ -389,7 +389,7 @@ fn a_loop_exit_breaks_to_a_join_the_code_before_the_loop_dominates() {
     // The latch's exit is the one block the loop leaves to that it dominates; the other
     // place it leaves to still makes two, so that exit's code sits at its branch.
     let graph = super::Graph::new(&ir);
-    let exit = ir.blocks.iter().position(|block| block.start == 0x20);
+    let exit = ir.code.blocks.iter().position(|block| block.start == 0x20);
     assert_eq!(graph.placed, exit.into_iter().collect(),);
     let nodes = crate::render::structure::structure_best(&ir);
     assert_eq!(gotos(&nodes), 0, "{nodes:#?}");
@@ -399,13 +399,13 @@ fn a_loop_exit_breaks_to_a_join_the_code_before_the_loop_dominates() {
 fn a_loop_leaving_to_one_place_keeps_its_exit_after_it() {
     // Without the jump out of the body, the latch's exit is the only place left to.
     let mut ir = loop_leaving_to_its_dominator_join(vec![assign(8, Expr::reg(4, 64))]);
-    ir.blocks[1].stmts.pop();
+    ir.code.blocks[1].stmts.pop();
     let graph = super::Graph::new(&ir);
     assert!(graph.placed.is_empty());
     // An exit that is itself a join stays where its paths meet.
     let mut joined =
         loop_leaving_to_its_dominator_join(vec![assign(8, Expr::reg(4, 64)), Stmt::branch(0x50)]);
-    joined.blocks[0].stmts[0] = Stmt::brif(Cond::Eq, Expr::reg(5, 64), Expr::reg(6, 64), 0x20);
+    joined.code.blocks[0].stmts[0] = Stmt::brif(Cond::Eq, Expr::reg(5, 64), Expr::reg(6, 64), 0x20);
     let graph = super::Graph::new(&joined);
     assert!(graph.placed.is_empty());
 }

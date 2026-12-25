@@ -6,10 +6,10 @@ fn drop_register_saves(ir: &mut FunctionIr) {
     let saves = crate::passes::register_saves::register_saves(ir)
         .expect("a function that saves its registers");
     for (block, position) in saves.stores.iter().rev() {
-        ir.blocks[*block].stmts.remove(*position);
+        ir.code.blocks[*block].stmts.remove(*position);
     }
     if saves.guard {
-        ir.blocks[0].stmts.pop();
+        ir.code.blocks[0].stmts.pop();
     }
 }
 
@@ -173,7 +173,7 @@ fn saves_from_register(from: u16) -> FunctionIr {
     }
     stmts.push(Stmt::ret(Expr::reg(0, 64)));
     let mut ir = FunctionIr::single_block(Isa::AArch64, stmts);
-    ir.params = (0..8)
+    ir.declaration.params = (0..8)
         .map(|index| Param {
             index,
             name: format!("a{index}"),
@@ -187,31 +187,31 @@ fn saves_from_register(from: u16) -> FunctionIr {
 fn the_saved_registers_past_the_named_ones_are_the_further_arguments() {
     let mut ir = saves_from_register(1);
     super::mark_variadic(&mut ir);
-    assert!(ir.variadic);
-    assert_eq!(ir.params.len(), 1);
+    assert!(ir.declaration.variadic);
+    assert_eq!(ir.declaration.params.len(), 1);
     drop_register_saves(&mut ir);
-    assert_eq!(ir.blocks[0].stmts.len(), 1);
+    assert_eq!(ir.code.blocks[0].stmts.len(), 1);
     // A named register kept elsewhere is no part of the area.
     let mut ir = saves_from_register(2);
-    let mut kept = ir.blocks[0].stmts[0].clone();
+    let mut kept = ir.code.blocks[0].stmts[0].clone();
     let StmtKind::Store { addr, value, .. } = &mut kept.kind else {
         unreachable!()
     };
     let sp = vlk_arch::arch::stack_pointer(Isa::AArch64);
     *addr = Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(-0xd0i64 as u64));
     *value = Expr::reg(1, 64);
-    ir.blocks[0].stmts.insert(0, kept);
+    ir.code.blocks[0].stmts.insert(0, kept);
     super::mark_variadic(&mut ir);
-    assert!(ir.variadic);
-    assert_eq!(ir.params.len(), 2);
+    assert!(ir.declaration.variadic);
+    assert_eq!(ir.declaration.params.len(), 2);
     drop_register_saves(&mut ir);
-    assert_eq!(ir.blocks[0].stmts.len(), 2);
+    assert_eq!(ir.code.blocks[0].stmts.len(), 2);
     // Saving every argument register is an unoptimized function's spill
     // of its parameters.
     let mut ir = saves_from_register(0);
     super::mark_variadic(&mut ir);
-    assert!(!ir.variadic);
-    assert_eq!(ir.params.len(), 8);
+    assert!(!ir.declaration.variadic);
+    assert_eq!(ir.declaration.params.len(), 8);
 }
 #[test]
 fn a_call_that_reads_only_the_named_argument_keeps_the_saves_variadic() {
@@ -236,11 +236,11 @@ fn a_call_that_reads_only_the_named_argument_keeps_the_saves_variadic() {
     };
     *args = Some(vec![Expr::reg(0, 64)]);
     *floats_named = true;
-    let position = ir.blocks[0].stmts.len() - 1;
-    ir.blocks[0].stmts.insert(position, call);
+    let position = ir.code.blocks[0].stmts.len() - 1;
+    ir.code.blocks[0].stmts.insert(position, call);
     super::mark_variadic(&mut ir);
-    assert!(ir.variadic);
-    assert_eq!(ir.params.len(), 1);
+    assert!(ir.declaration.variadic);
+    assert_eq!(ir.declaration.params.len(), 1);
 }
 
 /// A register that held a further argument is used for another value once that is saved.
@@ -248,8 +248,8 @@ fn a_call_that_reads_only_the_named_argument_keeps_the_saves_variadic() {
 fn a_further_register_may_hold_another_value_later() {
     let read_of = |stmts: Vec<Stmt>| {
         let mut ir = saves_from_register(1);
-        let end = ir.blocks[0].stmts.len() - 1;
-        ir.blocks[0].stmts.splice(end..end, stmts);
+        let end = ir.code.blocks[0].stmts.len() - 1;
+        ir.code.blocks[0].stmts.splice(end..end, stmts);
         let stores: Vec<(usize, usize)> = (0..end).map(|position| (0, position)).collect();
         crate::passes::register_saves::read_elsewhere(&ir, &stores, &[1, 2, 3])
     };
@@ -286,7 +286,7 @@ fn powerpc_entry(area: i64, mutate: impl FnOnce(&mut Vec<Stmt>)) -> FunctionIr {
     stmts.push(Stmt::ret(Expr::reg(0, 64)));
     mutate(&mut stmts);
     let mut ir = FunctionIr::single_block(Isa::PowerPc, stmts);
-    ir.params = (0..8)
+    ir.declaration.params = (0..8)
         .map(|index| Param {
             index,
             name: format!("a{index}"),
@@ -304,21 +304,25 @@ fn powerpc_entry(area: i64, mutate: impl FnOnce(&mut Vec<Stmt>)) -> FunctionIr {
 #[test]
 fn a_powerpc_register_save_area_holds_the_further_arguments() {
     let mut ir = powerpc_entry(-0x70, |_| {});
-    assert_eq!(ir.convention, vlk_types::types::Convention::PowerPc);
+    assert_eq!(
+        ir.declaration.convention,
+        vlk_types::types::Convention::PowerPc
+    );
     let saves = crate::passes::register_saves::register_saves(&ir).unwrap();
     assert_eq!(saves.unnamed, (1..8).collect::<Vec<u16>>());
     assert_eq!(saves.unnamed_floats, (37..45).collect::<Vec<u16>>());
     super::mark_variadic(&mut ir);
-    assert!(ir.variadic);
+    assert!(ir.declaration.variadic);
     assert_eq!(
-        ir.params
+        ir.declaration
+            .params
             .iter()
             .map(|param| param.index)
             .collect::<Vec<_>>(),
         vec![0]
     );
     drop_register_saves(&mut ir);
-    assert_eq!(ir.blocks[0].stmts.len(), 2);
+    assert_eq!(ir.code.blocks[0].stmts.len(), 2);
 
     // The saves in another order, with r3 also kept elsewhere, are the
     // same area.
@@ -340,7 +344,7 @@ fn a_powerpc_register_save_area_holds_the_further_arguments() {
     let mut ir = ir;
     super::mark_variadic(&mut ir);
     drop_register_saves(&mut ir);
-    assert_eq!(ir.blocks[0].stmts.len(), 3);
+    assert_eq!(ir.code.blocks[0].stmts.len(), 3);
 }
 
 #[test]
@@ -386,8 +390,8 @@ fn a_declared_powerpc_parameter_is_named_unread() {
         *value = Expr::number(0);
     });
     assert!(crate::passes::register_saves::register_saves(&ir).is_none());
-    ir.variadic = true;
-    ir.params.truncate(1);
+    ir.declaration.variadic = true;
+    ir.declaration.params.truncate(1);
     let saves = crate::passes::register_saves::register_saves(&ir).unwrap();
     assert_eq!(saves.unnamed, (1..8).collect::<Vec<u16>>());
 }
@@ -398,8 +402,8 @@ fn a_powerpc_save_area_needs_every_save_and_its_address_taken() {
         assert!(crate::passes::register_saves::register_saves(&ir).is_none());
         let mut ir = ir;
         super::mark_variadic(&mut ir);
-        assert!(!ir.variadic);
-        assert_eq!(ir.params.len(), 16);
+        assert!(!ir.declaration.variadic);
+        assert_eq!(ir.declaration.params.len(), 16);
     };
     // No va_start keeps the address of the area.
     reject(powerpc_entry(-0x70, |stmts| {
@@ -470,7 +474,7 @@ fn elfv2_entry(mutate: impl FnOnce(&mut Vec<Stmt>)) -> FunctionIr {
     )));
     mutate(&mut stmts);
     let mut ir = FunctionIr::single_block(Isa::PowerPc64, stmts);
-    ir.params = (0..8)
+    ir.declaration.params = (0..8)
         .map(|index| Param {
             index,
             name: format!("a{index}"),
@@ -483,7 +487,10 @@ fn elfv2_entry(mutate: impl FnOnce(&mut Vec<Stmt>)) -> FunctionIr {
 #[test]
 fn elfv2_saves_go_to_the_parameter_save_area() {
     let ir = elfv2_entry(|_| {});
-    assert_eq!(ir.convention, vlk_types::types::Convention::Elfv2);
+    assert_eq!(
+        ir.declaration.convention,
+        vlk_types::types::Convention::Elfv2
+    );
     let saves = crate::passes::register_saves::register_saves(&ir).unwrap();
     assert_eq!(saves.unnamed, (2..8).collect::<Vec<u16>>());
     assert!(saves.unnamed_floats.is_empty());
@@ -491,12 +498,12 @@ fn elfv2_saves_go_to_the_parameter_save_area() {
     // only a declaration makes the function variadic.
     let mut marked = ir.clone();
     super::mark_variadic(&mut marked);
-    assert!(!marked.variadic);
-    assert_eq!(marked.params.len(), 8);
+    assert!(!marked.declaration.variadic);
+    assert_eq!(marked.declaration.params.len(), 8);
     let mut declared = ir;
-    declared.variadic = true;
+    declared.declaration.variadic = true;
     drop_register_saves(&mut declared);
-    assert_eq!(declared.blocks[0].stmts.len(), 2);
+    assert_eq!(declared.code.blocks[0].stmts.len(), 2);
 
     // Without the list taking the first address, or not at their own places.
     assert!(
@@ -540,7 +547,7 @@ fn elfv2_saves_go_to_the_parameter_save_area() {
         (2..8).collect::<Vec<u16>>()
     );
     let mut from_first = all;
-    let StmtKind::Store { value, .. } = &mut from_first.blocks[0].stmts[8].kind else {
+    let StmtKind::Store { value, .. } = &mut from_first.code.blocks[0].stmts[8].kind else {
         unreachable!()
     };
     **addr_offset(value) = Expr::number(32);
@@ -582,8 +589,8 @@ fn pointer_entry((isa, format): (Isa, Format), mutate: impl FnOnce(&mut Vec<Stmt
     stmts.push(Stmt::ret(Expr::reg(arguments[0], bits)));
     mutate(&mut stmts);
     let mut ir = FunctionIr::single_block(isa, stmts);
-    ir.convention = convention;
-    ir.params = arguments
+    ir.declaration.convention = convention;
+    ir.declaration.params = arguments
         .iter()
         .map(|index| Param {
             index: *index,
@@ -611,7 +618,7 @@ fn pointer_lists_start_in_an_area_the_stack_arguments_follow() {
             _ => (isa, Format::Elf),
         };
         let ir = pointer_entry(target, |_| {});
-        assert_eq!(ir.convention, convention);
+        assert_eq!(ir.declaration.convention, convention);
         assert_eq!(convention.variadic().unwrap().joined_saves(), Some(area));
         let arguments = convention.arguments();
         let saves = crate::passes::register_saves::register_saves(&ir).unwrap();
@@ -619,11 +626,11 @@ fn pointer_lists_start_in_an_area_the_stack_arguments_follow() {
         // An aggregate passed in those registers is stored the same way.
         let mut marked = ir.clone();
         super::mark_variadic(&mut marked);
-        assert!(!marked.variadic);
+        assert!(!marked.declaration.variadic);
         let mut declared = ir;
-        declared.variadic = true;
+        declared.declaration.variadic = true;
         drop_register_saves(&mut declared);
-        assert_eq!(declared.blocks[0].stmts.len(), 2);
+        assert_eq!(declared.code.blocks[0].stmts.len(), 2);
 
         let last = arguments.len() - 2;
         // A save missing, one byte off its place, or of the wrong width.
@@ -727,7 +734,7 @@ fn a_powerpc_argument_saved_from_its_copy_is_a_saved_argument() {
         });
         super::mark_variadic(&mut ir);
         assert_eq!(
-            ir.variadic,
+            ir.declaration.variadic,
             expected,
             "{width} {read} {changed}: {}",
             ir.render()
@@ -743,16 +750,16 @@ fn a_function_that_saves_its_registers_names_the_ones_before() {
             ir.isa,
             ir.big_endian,
             None,
-            ir.convention,
-            &ir.blocks,
-            &ir.landing_pads,
+            ir.declaration.convention,
+            &ir.code.blocks,
+            &ir.code.landing_pads,
         )
         .from
     };
     let mut ir = saves_from_register(3);
     let sp = vlk_arch::arch::stack_pointer(Isa::AArch64);
     // The list keeps the end of the saved registers.
-    ir.blocks[0]
+    ir.code.blocks[0]
         .stmts
         .insert(0, Stmt::store(Expr::number(0x4000), Expr::reg(sp, 64), 8));
     assert_eq!(from(&ir), 3);
@@ -785,7 +792,7 @@ fn a_function_that_saves_its_registers_names_the_ones_before() {
     home.push(store(slot(-8), slot(16)));
     home.push(Stmt::ret(Expr::reg(arguments[0], 64)));
     let mut ir = FunctionIr::single_block(Isa::X86_64, home);
-    ir.convention = Convention::Win64;
+    ir.declaration.convention = Convention::Win64;
     assert_eq!(from(&ir), 1);
 }
 
@@ -810,9 +817,9 @@ fn a_list_of_stack_arguments_starts_after_the_last_one_read() {
             ir.isa,
             ir.big_endian,
             None,
-            ir.convention,
-            &ir.blocks,
-            &ir.landing_pads,
+            ir.declaration.convention,
+            &ir.code.blocks,
+            &ir.code.landing_pads,
         )
         .from
     };
@@ -835,9 +842,9 @@ fn a_list_of_stack_arguments_starts_after_the_last_one_read() {
         ir.isa,
         ir.big_endian,
         None,
-        ir.convention,
-        &ir.blocks,
-        &ir.landing_pads,
+        ir.declaration.convention,
+        &ir.code.blocks,
+        &ir.code.landing_pads,
     );
     assert_eq!(further.from, 1);
 }
@@ -849,7 +856,7 @@ fn counted(isa: Isa, named: usize, count: Option<u64>) -> FunctionIr {
     let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset as u64));
     let store = |addr: Expr, value: Expr, width: u8| Stmt::store(addr, value, width);
     let mut ir = FunctionIr::single_block(isa, Vec::new());
-    let arguments = ir.convention.arguments();
+    let arguments = ir.declaration.convention.arguments();
     let area = -0x40;
     let mut stmts: Vec<Stmt> = (named as i64..)
         .zip(&arguments[named..])
@@ -869,7 +876,7 @@ fn counted(isa: Isa, named: usize, count: Option<u64>) -> FunctionIr {
         stmts.push(store(slot(list + 24), Expr::number(count), 4));
     }
     stmts.push(Stmt::ret(Expr::reg(arguments[0], 64)));
-    ir.params = arguments
+    ir.declaration.params = arguments
         .iter()
         .map(|index| Param {
             index: *index,
@@ -877,7 +884,7 @@ fn counted(isa: Isa, named: usize, count: Option<u64>) -> FunctionIr {
             ty: CType::I64,
         })
         .collect();
-    ir.blocks[0].stmts = stmts;
+    ir.code.blocks[0].stmts = stmts;
     ir
 }
 
@@ -892,17 +899,17 @@ fn the_count_of_a_list_names_the_arguments_where_no_float_is_saved() {
             };
             let mut ir = counted(isa, named, Some(u64::from(count as u32)));
             super::mark_variadic(&mut ir);
-            assert!(ir.variadic, "{isa:?}: {}", ir.render());
-            assert_eq!(ir.params.len(), named, "{isa:?}");
+            assert!(ir.declaration.variadic, "{isa:?}: {}", ir.render());
+            assert_eq!(ir.declaration.params.len(), named, "{isa:?}");
             drop_register_saves(&mut ir);
-            assert_eq!(ir.blocks[0].stmts.len(), 4, "{isa:?}: {}", ir.render());
+            assert_eq!(ir.code.blocks[0].stmts.len(), 4, "{isa:?}: {}", ir.render());
         }
         // A count that names none of the registers saved is no list, and code
         // that is not optimized saves its parameters without one.
         for count in [Some(3), None] {
             let mut other = counted(isa, 1, count);
             super::mark_variadic(&mut other);
-            assert!(!other.variadic, "{isa:?}: {count:?}");
+            assert!(!other.declaration.variadic, "{isa:?}: {count:?}");
         }
     }
 }
@@ -916,8 +923,8 @@ fn a_list_whose_count_of_a_kind_is_unread_takes_none_from_registers() {
     // and the two counts.
     let skips = |read: Expr, held: bool| {
         let mut ir = saves_from_register(1);
-        let end = ir.blocks[0].stmts.len() - 1;
-        ir.blocks[0].stmts.splice(
+        let end = ir.code.blocks[0].stmts.len() - 1;
+        ir.code.blocks[0].stmts.splice(
             end..,
             [
                 store(slot(-0x100), slot(0), 8),
@@ -931,7 +938,7 @@ fn a_list_whose_count_of_a_kind_is_unread_takes_none_from_registers() {
         // The addresses come from registers, which the code uses again.
         if held {
             let mut stmts = Vec::new();
-            for stmt in ir.blocks[0].stmts.drain(..) {
+            for stmt in ir.code.blocks[0].stmts.drain(..) {
                 match stmt {
                     Stmt {
                         at,
@@ -959,15 +966,15 @@ fn a_list_whose_count_of_a_kind_is_unread_takes_none_from_registers() {
                     stmt => stmts.push(stmt),
                 }
             }
-            ir.blocks[0].stmts = stmts;
+            ir.code.blocks[0].stmts = stmts;
         }
         let found = super::further_arguments(
             ir.isa,
             ir.big_endian,
             None,
-            ir.convention,
-            &ir.blocks,
-            &ir.landing_pads,
+            ir.declaration.convention,
+            &ir.code.blocks,
+            &ir.code.landing_pads,
         );
         assert_eq!(found.from, 1);
         (found.skips_integers, found.skips_floats)
@@ -1009,9 +1016,9 @@ fn a_function_that_saves_no_floats_takes_none_among_its_further_arguments() {
         ir.isa,
         ir.big_endian,
         None,
-        ir.convention,
-        &ir.blocks,
-        &ir.landing_pads,
+        ir.declaration.convention,
+        &ir.code.blocks,
+        &ir.code.landing_pads,
     );
     assert_eq!(found.from, 1);
     assert!(found.skips_floats && !found.skips_integers);
@@ -1029,9 +1036,9 @@ fn an_apple_list_starts_where_the_caller_keeps_the_stack_arguments() {
             ir.isa,
             ir.big_endian,
             Some((named, false)),
-            ir.convention,
-            &ir.blocks,
-            &ir.landing_pads,
+            ir.declaration.convention,
+            &ir.code.blocks,
+            &ir.code.landing_pads,
         )
         .from
     };
@@ -1139,17 +1146,22 @@ fn a_local_a_landing_pad_passes_on_is_no_apple_list() {
 fn a_named_parameter_nothing_reads_comes_before_the_further_arguments() {
     use vlk_types::types::Convention;
     let mut ir = FunctionIr::single_block(Isa::AArch64, vec![Stmt::ret(Expr::number(0))]);
-    ir.convention = Convention::AppleArm64;
-    let registers =
-        |ir: &FunctionIr| -> Vec<u16> { ir.params.iter().map(|param| param.index).collect() };
+    ir.declaration.convention = Convention::AppleArm64;
+    let registers = |ir: &FunctionIr| -> Vec<u16> {
+        ir.declaration
+            .params
+            .iter()
+            .map(|param| param.index)
+            .collect()
+    };
     let arguments = Convention::AppleArm64.arguments();
     super::name_unread(&mut ir, 1);
     assert_eq!(registers(&ir), arguments[..1]);
     super::name_unread(&mut ir, 3);
     assert_eq!(registers(&ir), arguments[..3]);
-    assert_eq!(ir.params[2].name, "a2");
+    assert_eq!(ir.declaration.params[2].name, "a2");
     // A register read past one that is not leaves it open which are named.
-    ir.params.remove(0);
+    ir.declaration.params.remove(0);
     super::name_unread(&mut ir, 4);
     assert_eq!(registers(&ir), arguments[1..3]);
 }

@@ -191,7 +191,7 @@ fn integer_instructions_match_arm_linux() {
                 .find(|function| function.name.as_deref() == Some(&name))
                 .unwrap();
             let mut ir = FunctionIr::single_block(program.image().isa, Vec::new());
-            ir.blocks = match super::lift(
+            ir.code.blocks = match super::lift(
                 &program,
                 function.addr,
                 function.size.unwrap(),
@@ -292,7 +292,7 @@ fn vector_loads_match_arm_linux() {
                 .find(|f| f.name.as_deref() == Some(&name))
                 .unwrap();
             let mut ir = FunctionIr::single_block(program.image().isa, Vec::new());
-            ir.blocks = super::lift(
+            ir.code.blocks = super::lift(
                 &program,
                 function.addr,
                 function.size.unwrap(),

@@ -60,23 +60,23 @@ fn check_result(debug: bool) {
         ..Default::default()
     };
     let code = vlk::render::render(&ir, &[], &symbols, &[]);
-    assert_ne!(ir.ret_type, CType::Void, "{code}");
+    assert_ne!(ir.declaration.ret_type, CType::Void, "{code}");
     assert!(code.contains("return (int8_t)"), "{code}");
-    assert_eq!(ir.params.len(), 1, "{code}");
+    assert_eq!(ir.declaration.params.len(), 1, "{code}");
     let mut source = String::from(HEADER);
     source.push_str("static unsigned effects;\n");
     source.push_str("static void effect(void) { ++effects; }\n");
     source.push_str(&code);
     source.push_str("int main(void) {\n");
     for value in 0..256u64 {
-        let registers = [(ir.params[0].index, value)];
+        let registers = [(ir.declaration.params[0].index, value)];
         let outcome = eval::run(
             &ir,
             &eval::Setup {
                 seed: value,
                 convention: eval::Convention {
-                    arguments: ir.convention.arguments(),
-                    clobbered: ir.convention.clobbered(),
+                    arguments: ir.declaration.convention.arguments(),
+                    clobbered: ir.declaration.convention.clobbered(),
                 },
                 registers: &registers,
                 step_limit: trials::STEP_LIMIT,

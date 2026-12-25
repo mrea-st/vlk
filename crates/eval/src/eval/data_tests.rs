@@ -200,11 +200,11 @@ fn the_observer_sees_each_block_entered() {
         }
     }
     let mut ir = FunctionIr::single_block(ISA, vec![Stmt::branch(0x20)]);
-    ir.blocks.push(vlk_ir::ir::Block {
+    ir.code.blocks.push(vlk_ir::ir::Block {
         start: 0x10,
         stmts: vec![Stmt::trap()],
     });
-    ir.blocks.push(vlk_ir::ir::Block {
+    ir.code.blocks.push(vlk_ir::ir::Block {
         start: 0x20,
         stmts: vec![Stmt::ret(Expr::number(1))],
     });

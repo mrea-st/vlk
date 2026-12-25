@@ -1178,7 +1178,8 @@ pub(super) fn floats(
         })
         .collect::<Vec<_>>();
     let mut counts: Vec<usize> = Vec::new();
-    ir.blocks
+    ir.code
+        .blocks
         .iter()
         .flat_map(|block| &block.stmts)
         .all(|stmt| match &stmt.kind {
@@ -1266,7 +1267,7 @@ pub(super) fn parameter_types(
 /// bits: the PowerPC ELF v2 ABI passes a float that no prototype names in a general register
 /// too, which has its place. A zero may be both.
 fn drop_doubled_floats(program: &Program, ir: &mut FunctionIr) {
-    for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+    for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
         let target = crate::lift::called(program.image(), stmt);
         let own = passed_of_elfv2(program, stmt, target);
         let (
@@ -1293,7 +1294,7 @@ fn drop_doubled_floats(program: &Program, ir: &mut FunctionIr) {
                 break;
             };
             args.truncate(position);
-            ir.double_arguments.entry(at).or_default().push(place);
+            ir.calls.double_arguments.entry(at).or_default().push(place);
         }
     }
 }
@@ -1387,7 +1388,7 @@ pub(super) fn takes_further(program: &Program, addr: u64) -> bool {
 /// and the parameters they hand on in floating-point registers as doubles. So are the floats
 /// of a call that passes other arguments than others of its function do.
 pub(super) fn mark_undecided(program: &Program, ir: &mut FunctionIr) {
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         if let Stmt {
             at: Some(at),
             kind:
@@ -1405,10 +1406,14 @@ pub(super) fn mark_undecided(program: &Program, ir: &mut FunctionIr) {
             let doubles = (passed.pieces().enumerate())
                 .filter(|(_, piece)| is_float(piece) && piece.bytes == 8)
                 .map(|(position, _)| position);
-            ir.double_arguments.entry(*at).or_default().extend(doubles);
+            ir.calls
+                .double_arguments
+                .entry(*at)
+                .or_default()
+                .extend(doubles);
         }
     }
-    for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+    for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
         let Some(call) = may_pass_more(program, stmt) else {
             continue;
         };
@@ -1437,13 +1442,17 @@ pub(super) fn mark_undecided(program: &Program, ir: &mut FunctionIr) {
                 .map(|(position, _)| position)
                 .collect();
             if !doubles.is_empty() {
-                ir.double_arguments.entry(at).or_default().extend(doubles);
+                ir.calls
+                    .double_arguments
+                    .entry(at)
+                    .or_default()
+                    .extend(doubles);
             }
         }
     }
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         if let (Some(at), Some(paired)) = (stmt.at, paired_of(program, stmt)) {
-            let doubles = ir.double_arguments.entry(at).or_default();
+            let doubles = ir.calls.double_arguments.entry(at).or_default();
             doubles.extend(paired.positions());
         }
     }
@@ -2698,6 +2707,7 @@ pub(super) fn at_pointer_calls(image: &Image, ir: &FunctionIr) -> FxHashMap<u64,
     };
     let mut found = FxHashMap::default();
     if !ir
+        .code
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
@@ -2705,8 +2715,13 @@ pub(super) fn at_pointer_calls(image: &Image, ir: &FunctionIr) -> FxHashMap<u64,
     {
         return found;
     }
-    let registers = ir.convention.arguments();
-    for (block, entry) in ir.blocks.iter().zip(entries(image, &ir.blocks, registers)) {
+    let registers = ir.declaration.convention.arguments();
+    for (block, entry) in ir
+        .code
+        .blocks
+        .iter()
+        .zip(entries(image, &ir.code.blocks, registers))
+    {
         let Some(mut sources) = entry else { continue };
         for stmt in &block.stmts {
             let only = |sources: &BTreeSet<Source>, source| sources.iter().eq([&source]);

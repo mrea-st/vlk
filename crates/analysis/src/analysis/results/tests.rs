@@ -559,7 +559,7 @@ fn the_distance_to_the_table_is_no_result() {
         };
         for (name, void) in [("fill_bytes", true), ("string_length", false)] {
             let analysis = crate::analysis::analyze(&program, function(name), None).unwrap();
-            let returned = analysis.ir.ret_type;
+            let returned = analysis.ir.declaration.ret_type;
             assert_eq!(
                 returned == vlk_types::types::CType::Void,
                 void,
@@ -805,6 +805,7 @@ fn a_register_a_table_jump_went_through_holds_no_result() {
             Isa::X86_64,
             vec![vec![assign(rax, Expr::number(0x10)), switch], first, second],
         )
+        .code
         .blocks;
         super::forget_jump_targets(
             &vlk_loader::loader::Image::from_code(Isa::X86_64, 0, vec![0xc3]),
@@ -1027,7 +1028,7 @@ fn a_value_left_unread_is_a_result_where_nothing_else_needs_its_instruction() {
         let second = second.into_iter().chain([returns()]).collect();
         let function = crate::testing::function(Isa::X86_64, vec![first, second, vec![returns()]]);
         assert_eq!(
-            super::returned::leaves_unread(&program, &function.blocks, rdx, true),
+            super::returned::leaves_unread(&program, &function.code.blocks, rdx, true),
             expected,
             "{name}"
         );

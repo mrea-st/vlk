@@ -76,15 +76,17 @@ pub fn receiver_type<'ir>(
             if *width == 64 || *width == vlk_arch::arch::pointer_bits(ir.isa) =>
         {
             if let Some(ty) = ir
+                .declaration
                 .params
                 .iter()
                 .find(|param| param.index == *index)
                 .map(|param| &param.ty)
-                .or_else(|| ir.value_types.get(index))
+                .or_else(|| ir.types.value_types.get(index))
             {
                 return Some(ty);
             }
             let mut assignments = ir
+                .code
                 .blocks
                 .iter()
                 .flat_map(|block| &block.stmts)
@@ -107,7 +109,8 @@ pub fn receiver_type<'ir>(
             else {
                 return None;
             };
-            ir.stack_params
+            ir.declaration
+                .stack_params
                 .iter()
                 .find(|param| param.offset == offset)
                 .map(|param| &param.ty)
@@ -125,7 +128,7 @@ pub fn com_method<'ir>(
     let Some(interface) = ty.and_then(CType::pointee_struct) else {
         return None;
     };
-    let mut tables = ir.members.iter().filter(|member| {
+    let mut tables = ir.types.members.iter().filter(|member| {
         member.structure == interface && member.offset == 0 && member.name == "lpVtbl"
     });
     let Some(table) = tables.next() else {
@@ -146,6 +149,7 @@ pub fn com_method<'ir>(
         return None;
     };
     let mut methods = ir
+        .types
         .members
         .iter()
         .filter(|member| member.structure == table_name && member.offset == offset);
@@ -209,7 +213,7 @@ fn inline_loads(ir: &mut FunctionIr, joins: impl Fn(&FunctionIr, &Stmt, &Expr) -
     let width = vlk_arch::arch::pointer_bytes(ir.isa);
     let mut pairs = Vec::new();
     let mut liveness = None;
-    for (block_index, block) in ir.blocks.iter().enumerate() {
+    for (block_index, block) in ir.code.blocks.iter().enumerate() {
         for (position, pair) in block.stmts.windows(2).enumerate() {
             let [
                 Stmt {
@@ -267,7 +271,7 @@ fn inline_loads(ir: &mut FunctionIr, joins: impl Fn(&FunctionIr, &Stmt, &Expr) -
         }
     }
     for (block, position, replacement) in pairs.into_iter().rev() {
-        let stmts = &mut ir.blocks[block].stmts;
+        let stmts = &mut ir.code.blocks[block].stmts;
         if let StmtKind::Call(Call { through, .. }) = &mut stmts[position + 1].kind
             && let Some(target) = through.take()
         {

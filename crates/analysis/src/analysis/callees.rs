@@ -22,7 +22,7 @@ pub(super) fn record(ir: &mut FunctionIr, program: &Program) {
     let mut seen = FxHashSet::default();
     let mut asked = FxHashSet::default();
     let mut methods = FxHashSet::default();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         let StmtKind::Call(Call {
             target,
             through,
@@ -115,7 +115,7 @@ pub(super) fn record(ir: &mut FunctionIr, program: &Program) {
         }
     }
     callees.retain(|_, callee| *callee != Callee::default());
-    ir.callees = callees;
+    ir.calls.callees = callees;
     define_composites(ir, program);
 }
 
@@ -142,6 +142,7 @@ fn float_return(program: &Program, called: u64) -> Option<CType> {
 fn define_composites(ir: &mut FunctionIr, program: &Program) {
     let image = program.image();
     let composites = ir
+        .calls
         .callees
         .iter()
         .filter(|(_, callee)| callee.composite.is_some());
@@ -158,12 +159,13 @@ fn define_composites(ir: &mut FunctionIr, program: &Program) {
         };
         for definition in &declared.unit.definitions {
             if !ir
+                .types
                 .definitions
                 .iter()
                 .any(|known| known.name == definition.name)
             {
                 let structure = definition.name.trim_start_matches("struct ");
-                ir.members.extend(
+                ir.types.members.extend(
                     declared
                         .unit
                         .members
@@ -171,7 +173,7 @@ fn define_composites(ir: &mut FunctionIr, program: &Program) {
                         .filter(|member| member.structure == structure)
                         .cloned(),
                 );
-                ir.definitions.push(definition.clone());
+                ir.types.definitions.push(definition.clone());
             }
         }
     }

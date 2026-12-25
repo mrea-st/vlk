@@ -23,7 +23,7 @@ pub(super) fn insert(ir: &mut FunctionIr, layout: Layout) {
             continue;
         };
         let mut stmts = Vec::new();
-        for stmt in std::mem::take(&mut ir.blocks[block].stmts) {
+        for stmt in std::mem::take(&mut ir.code.blocks[block].stmts) {
             if let Some(list) = started(&stmt).filter(|list| open.contains(*list)) {
                 stmts.extend(end(vec![list.clone()]));
             }
@@ -50,7 +50,7 @@ pub(super) fn insert(ir: &mut FunctionIr, layout: Layout) {
             // Only this way ends them.
             let start = fresh.take();
             let mut way: Vec<Stmt> = end(left).collect();
-            let target = ir.blocks[next].start;
+            let target = ir.code.blocks[next].start;
             if let Some(last) = stmts.last_mut()
                 && last.targets().any(|to| *to == target)
             {
@@ -58,20 +58,20 @@ pub(super) fn insert(ir: &mut FunctionIr, layout: Layout) {
                     *to = start;
                 }
                 way.push(Stmt::branch(target));
-                between.push((ir.blocks.len(), Block { start, stmts: way }));
+                between.push((ir.code.blocks.len(), Block { start, stmts: way }));
             } else {
                 between.push((block + 1, Block { start, stmts: way }));
             }
         }
-        ir.blocks[block].stmts = stmts;
+        ir.code.blocks[block].stmts = stmts;
     }
     between.sort_by_key(|(at, _)| *at);
     for (at, block) in between.into_iter().rev() {
-        ir.blocks.insert(at, block);
+        ir.code.blocks.insert(at, block);
     }
     let everywhere = open_at_returns(ir);
     let entries = open(ir, &Cfg::of(ir));
-    for (block, entry) in ir.blocks.iter_mut().zip(entries) {
+    for (block, entry) in ir.code.blocks.iter_mut().zip(entries) {
         let Some(mut open) = entry else { continue };
         for stmt in &block.stmts {
             step(&mut open, stmt);

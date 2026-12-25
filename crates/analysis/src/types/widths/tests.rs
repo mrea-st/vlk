@@ -8,7 +8,7 @@ const V2: u16 = VARIABLE_BASE + 2;
 
 fn function(stmts: Vec<Stmt>) -> FunctionIr {
     let mut ir = FunctionIr::single_block(vlk_base::target::Isa::X86_64, stmts);
-    ir.ret_type = CType::I32;
+    ir.declaration.ret_type = CType::I32;
     ir
 }
 
@@ -236,7 +236,7 @@ fn an_address_takes_a_whole_pointer_however_small() {
             Stmt::store(Expr::reg(0, 64), Expr::reg(V1, 64), 8),
             Stmt::store(Expr::reg(1, 64), Expr::reg(V2, 64), 8),
         ]);
-        ir.addresses = addresses.iter().copied().collect();
+        ir.code.addresses = addresses.iter().copied().collect();
         ir
     };
     assert_eq!(

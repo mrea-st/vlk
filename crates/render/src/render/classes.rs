@@ -30,7 +30,7 @@ pub(super) fn name_tables(image: &Image, symbols: &mut Symbols) {
 pub fn comments(ir: &FunctionIr, image: &Image) -> String {
     let mut output = String::new();
     let mut seen = FxHashSet::default();
-    for statement in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for statement in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         let StmtKind::Store {
             value: Expr::Const(address, _),
             width,

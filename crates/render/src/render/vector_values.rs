@@ -24,7 +24,13 @@ pub(super) fn groups(
     types: &mut BTreeMap<u16, CType>,
     reserved: &mut super::names::Names<'_>,
 ) -> Vec<Group> {
-    let origin = |index| ir.variable_registers.get(&index).copied().unwrap_or(index);
+    let origin = |index| {
+        ir.code
+            .variable_registers
+            .get(&index)
+            .copied()
+            .unwrap_or(index)
+    };
     if !types
         .keys()
         .any(|index| vlk_arch::arch::vector_half(ir.isa, origin(*index)) == Some(true))
@@ -32,7 +38,7 @@ pub(super) fn groups(
         return Vec::new();
     }
     let mut separate = FxHashSet::default();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         match &stmt.kind {
             StmtKind::Assign { value, .. } | StmtKind::Ret { value, .. } => {
                 separate_uses(value, Use::Value, &mut separate);
@@ -54,7 +60,7 @@ pub(super) fn groups(
     }
     let mut used = FxHashSet::default();
     let mut groups = Vec::new();
-    for block in &ir.blocks {
+    for block in &ir.code.blocks {
         for pair in block.stmts.windows(2) {
             let [
                 Stmt {
@@ -81,7 +87,11 @@ pub(super) fn groups(
                 used.contains(index)
                     || separate.contains(index)
                     || !types.get(index).is_some_and(|ty| member(ty).is_some())
-                    || ir.params.iter().any(|param| param.index == *index)
+                    || ir
+                        .declaration
+                        .params
+                        .iter()
+                        .any(|param| param.index == *index)
             }) {
                 continue;
             }

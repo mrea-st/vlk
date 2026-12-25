@@ -100,7 +100,7 @@ fn extended(value: Expr, bits: u8) -> Expr {
 /// What a function of assignments returns for the value in register 0.
 fn run(ir: &FunctionIr, x: u64) -> u64 {
     let mut registers = std::collections::HashMap::from([(0u16, x)]);
-    for stmt in &ir.blocks[0].stmts {
+    for stmt in &ir.code.blocks[0].stmts {
         let read = |register: u16| registers.get(&register).copied();
         match &stmt.kind {
             StmtKind::Assign { dest, value, .. } => {
@@ -150,7 +150,7 @@ fn divisors(ir: &FunctionIr) -> Vec<(BinOp, u64)> {
         }
     }
     let mut found = Vec::new();
-    for stmt in &ir.blocks[0].stmts {
+    for stmt in &ir.code.blocks[0].stmts {
         for operand in stmt.operands() {
             collect(operand, &mut found);
         }
@@ -736,8 +736,8 @@ fn a_dividend_is_taken_from_what_is_set_on_every_way_to_the_division() {
         assign(1, 64, by(BinOp::Add, low(), 1)),
     ] {
         let mut ir = returned(Vec::new(), Expr::reg(1, 64));
-        let exit = std::mem::take(&mut ir.blocks[0].stmts);
-        ir.blocks = vec![
+        let exit = std::mem::take(&mut ir.code.blocks[0].stmts);
+        ir.code.blocks = vec![
             block(
                 0,
                 vec![Stmt::brif(Cond::Eq, Expr::reg(2, 64), Expr::number(0), 8)],
@@ -751,7 +751,9 @@ fn a_dividend_is_taken_from_what_is_set_on_every_way_to_the_division() {
         assert!(ir.render().contains("/ #0x3"), "{}", ir.render());
         // What runs on the way through the division.
         let way = |ir: &FunctionIr| {
-            let stmts = [0, 1, 3].iter().flat_map(|block| &ir.blocks[*block].stmts);
+            let stmts = [0, 1, 3]
+                .iter()
+                .flat_map(|block| &ir.code.blocks[*block].stmts);
             let kept =
                 |stmt: &&Stmt| matches!(stmt.kind, StmtKind::Assign { .. } | StmtKind::Ret { .. });
             FunctionIr::single_block(Isa::AArch64, stmts.filter(kept).cloned().collect())
@@ -767,8 +769,8 @@ fn a_dividend_is_taken_from_what_is_set_on_every_way_to_the_division() {
 fn a_multiplier_set_before_a_loop_is_known_in_it() {
     let block = |start, stmts| vlk_ir::ir::Block { start, stmts };
     let mut ir = returned(Vec::new(), Expr::reg(1, 64));
-    let exit = std::mem::take(&mut ir.blocks[0].stmts);
-    ir.blocks = vec![
+    let exit = std::mem::take(&mut ir.code.blocks[0].stmts);
+    ir.code.blocks = vec![
         block(0, vec![assign(5, 64, Expr::number(0xcccc_cccc_cccc_cccd))]),
         block(
             4,
@@ -899,7 +901,7 @@ fn a_loaded_dividend_is_kept_from_a_store_over_it() {
         matches!(expr, Expr::Load { .. })
             || vlk_ir::ir::visit::children(expr).into_iter().any(reads)
     }
-    let stmts = &after.blocks[0].stmts;
+    let stmts = &after.code.blocks[0].stmts;
     let stored = stmts
         .iter()
         .position(|stmt| matches!(&stmt.kind, StmtKind::Store { .. }))
@@ -966,7 +968,7 @@ fn products(ir: &FunctionIr) -> usize {
             .map(count)
             .sum::<usize>()
     }
-    ir.blocks[0]
+    ir.code.blocks[0]
         .stmts
         .iter()
         .flat_map(Stmt::operands)
@@ -1059,7 +1061,7 @@ fn a_dividend_its_register_holds_extended_is_found() {
             by(BinOp::Shr, product(), 63),
         ),
     );
-    ir.entry_extensions.insert(
+    ir.declaration.entry_extensions.insert(
         0,
         vlk_types::types::Extension {
             bits: 16,
@@ -1148,7 +1150,7 @@ fn an_extension_of_part_of_a_register_and_a_narrow_result_are_known() {
         vec![assign(8, 32, quotient)],
         op(BinOp::Sub, Expr::reg(0, 32), tripled),
     );
-    ir.entry_extensions.insert(
+    ir.declaration.entry_extensions.insert(
         0,
         vlk_types::types::Extension {
             bits: 8,
@@ -1178,7 +1180,7 @@ fn an_extension_of_part_of_a_register_and_a_narrow_result_are_known() {
     let mut wide = ir.clone();
     recover_divisions(&mut wide);
     assert!(!wide.render().contains('%'), "{}", wide.render());
-    ir.ret_type = vlk_types::types::CType::int(1, false);
+    ir.declaration.ret_type = vlk_types::types::CType::int(1, false);
     let mut after = ir.clone();
     recover_divisions(&mut after);
     crate::passes::dce::dce(&mut after);
@@ -1208,7 +1210,7 @@ fn a_part_of_a_register_set_over_another_value_is_joined() {
 fn an_extended_argument_read_whole_and_cut_is_its_extension() {
     let low = by(BinOp::And, Expr::reg(0, 64), 0xffff_ffff);
     let mut ir = returned(Vec::new(), by(BinOp::Shr, by(BinOp::Mul, low, 0xaaab), 17));
-    ir.entry_extensions.insert(
+    ir.declaration.entry_extensions.insert(
         0,
         vlk_types::types::Extension {
             bits: 16,
@@ -1270,7 +1272,7 @@ fn a_dividend_less_its_multiple_rounded_by_a_field_of_its_sign_is_a_remainder() 
         ],
         Expr::reg(1, 32),
     );
-    ir.entry_extensions.insert(
+    ir.declaration.entry_extensions.insert(
         0,
         vlk_types::types::Extension {
             bits: 16,
@@ -1323,7 +1325,7 @@ fn a_byte_shifted_to_the_top_of_a_register_is_divided() {
         ],
         Expr::reg(1, 8),
     );
-    ir.entry_extensions.insert(
+    ir.declaration.entry_extensions.insert(
         0,
         vlk_types::types::Extension {
             bits: 8,
@@ -1511,7 +1513,7 @@ fn a_long_chain_of_values_read_twice_is_read_once() {
 fn a_long_chain_of_joins_is_read_once() {
     let block = |start, stmts| vlk_ir::ir::Block { start, stmts };
     let mut ir = returned(Vec::new(), Expr::reg(1, 64));
-    let exit = std::mem::take(&mut ir.blocks[0].stmts);
+    let exit = std::mem::take(&mut ir.code.blocks[0].stmts);
     let mut blocks = Vec::new();
     for join in 0..300 {
         let start = join * 8;
@@ -1531,7 +1533,7 @@ fn a_long_chain_of_joins_is_read_once() {
         ));
     }
     blocks.push(block(2400, exit));
-    ir.blocks = blocks;
+    ir.code.blocks = blocks;
     recover_divisions(&mut ir);
     assert_eq!(ir.render().matches("/ #0x3").count(), 300);
 }
@@ -1551,7 +1553,7 @@ fn a_quotient_is_returned_extended_where_the_convention_extends_results() {
     ];
     for isa in [Isa::Mips64, Isa::RiscV64, Isa::PowerPc64] {
         let mut ir = FunctionIr::single_block(isa, stmts.clone());
-        ir.ret_type = vlk_types::types::CType::int(4, true);
+        ir.declaration.ret_type = vlk_types::types::CType::int(4, true);
         let after = recovered(&ir, dividends(32, 3));
         assert_eq!(divisors(&after), [(BinOp::DivS, 3)], "{}", after.render());
     }
@@ -1576,7 +1578,7 @@ fn a_part_of_a_quotient_that_is_returned_stays_a_part() {
     for isa in [Isa::Mips32, Isa::Arm32, Isa::RiscV64, Isa::X86_64] {
         for bits in [8, 16] {
             let mut ir = FunctionIr::single_block(isa, vec![Stmt::ret(part(bits))]);
-            ir.ret_type = vlk_types::types::CType::int(4, false);
+            ir.declaration.ret_type = vlk_types::types::CType::int(4, false);
             let after = recovered(&ir, dividends(32, 5));
             assert_eq!(divisors(&after), [(BinOp::DivU, 5)], "{}", after.render());
         }

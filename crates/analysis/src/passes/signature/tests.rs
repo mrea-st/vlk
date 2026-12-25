@@ -26,12 +26,12 @@ fn passed_on_under_a_landing_pad(argument: Expr) -> FunctionIr {
         },
     };
     let mut ir = FunctionIr::single_block(Isa::AArch64, vec![call, returned(0x4)]);
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 0x10,
         stmts: vec![returned(0x10)],
     });
-    ir.landing_pads = vec![(0x10, vec![(0x0, 0x4)])];
-    ir.params = vec![Param {
+    ir.code.landing_pads = vec![(0x10, vec![(0x0, 0x4)])];
+    ir.declaration.params = vec![Param {
         index: V0,
         name: "a0".into(),
         ty: CType::Named("double".into()),
@@ -43,19 +43,19 @@ fn passed_on_under_a_landing_pad(argument: Expr) -> FunctionIr {
 fn a_float_parameter_read_as_a_float_stays_one_under_a_landing_pad() {
     let mut ir = passed_on_under_a_landing_pad(Expr::reg(V0, 64));
     let captured = super::physical_float_parameters(&mut ir, &super::Prototypes::default());
-    assert_eq!(ir.params[0].ty, CType::Named("double".into()));
+    assert_eq!(ir.declaration.params[0].ty, CType::Named("double".into()));
     assert!(captured.contains(&V0));
 }
 
 #[test]
 fn a_float_parameter_no_call_names_stays_one() {
     let mut ir = passed_on_under_a_landing_pad(Expr::number(1));
-    let StmtKind::Call(Call { floats_named, .. }) = &mut ir.blocks[0].stmts[0].kind else {
+    let StmtKind::Call(Call { floats_named, .. }) = &mut ir.code.blocks[0].stmts[0].kind else {
         unreachable!("the function begins with its call");
     };
     *floats_named = false;
     super::physical_float_parameters(&mut ir, &super::Prototypes::default());
-    assert_eq!(ir.params[0].ty, CType::Named("double".into()));
+    assert_eq!(ir.declaration.params[0].ty, CType::Named("double".into()));
 }
 
 #[test]
@@ -65,9 +65,9 @@ fn a_single_read_past_its_bits_under_a_landing_pad_is_a_whole_register() {
         Expr::reg(V0, 64),
         Expr::number(1),
     ));
-    ir.params[0].ty = CType::Named("float".into());
+    ir.declaration.params[0].ty = CType::Named("float".into());
     super::physical_float_parameters(&mut ir, &super::Prototypes::default());
-    assert_eq!(ir.params[0].ty, CType::U64);
+    assert_eq!(ir.declaration.params[0].ty, CType::U64);
 }
 
 #[test]
@@ -76,8 +76,8 @@ fn a_float_passed_on_whole_to_a_callee_taking_a_float_stays_one() {
     let double = || CType::Named("double".into());
     let kept = |parameters: Vec<CType>, position: usize| {
         let mut ir = passed_on_under_a_landing_pad(Expr::reg(V0, 64));
-        ir.params[0].ty = float();
-        let StmtKind::Call(Call { args, .. }) = &mut ir.blocks[0].stmts[0].kind else {
+        ir.declaration.params[0].ty = float();
+        let StmtKind::Call(Call { args, .. }) = &mut ir.code.blocks[0].stmts[0].kind else {
             unreachable!("the function begins with its call");
         };
         *args = Some(
@@ -94,7 +94,7 @@ fn a_float_passed_on_whole_to_a_callee_taking_a_float_stays_one() {
         let mut prototypes = super::Prototypes::default();
         prototypes.parameters.insert(0x2000, parameters);
         super::physical_float_parameters(&mut ir, &prototypes);
-        ir.params[0].ty == float()
+        ir.declaration.params[0].ty == float()
     };
     assert!(kept(vec![float()], 0));
     assert!(kept(vec![float(), CType::I32], 1));
@@ -124,12 +124,12 @@ fn a_float_written_into_the_register_of_a_parameter_is_passed_alone() {
     );
     let mut ir =
         passed_on_under_a_landing_pad(Expr::bin(vlk_ir::ir::BinOp::Or, upper, converted.clone()));
-    ir.params[0].ty = float();
+    ir.declaration.params[0].ty = float();
     let mut prototypes = super::Prototypes::default();
     prototypes.parameters.insert(0x2000, vec![float()]);
     super::physical_float_parameters(&mut ir, &prototypes);
-    assert_eq!(ir.params[0].ty, float());
-    let StmtKind::Call(Call { args, .. }) = &ir.blocks[0].stmts[0].kind else {
+    assert_eq!(ir.declaration.params[0].ty, float());
+    let StmtKind::Call(Call { args, .. }) = &ir.code.blocks[0].stmts[0].kind else {
         unreachable!("the function begins with its call");
     };
     assert_eq!(*args, Some(vec![converted.low(32)]));
@@ -139,9 +139,9 @@ fn a_float_written_into_the_register_of_a_parameter_is_passed_alone() {
 fn a_float_parameter_beside_a_switch_without_a_default_keeps_its_type() {
     let typed = |returned: Expr| {
         let mut ir = passed_on_under_a_landing_pad(Expr::number(1));
-        ir.landing_pads.clear();
-        ir.blocks[0].stmts.truncate(1);
-        ir.blocks[0].stmts.push(Stmt {
+        ir.code.landing_pads.clear();
+        ir.code.blocks[0].stmts.truncate(1);
+        ir.code.blocks[0].stmts.push(Stmt {
             at: Some(0x4),
             kind: StmtKind::Switch {
                 width: 64,
@@ -151,10 +151,10 @@ fn a_float_parameter_beside_a_switch_without_a_default_keeps_its_type() {
                 open: false,
             },
         });
-        ir.blocks[1].stmts = vec![Stmt::ret(returned)];
-        ir.params[0].ty = CType::Named("float".into());
+        ir.code.blocks[1].stmts = vec![Stmt::ret(returned)];
+        ir.declaration.params[0].ty = CType::Named("float".into());
         super::physical_float_parameters(&mut ir, &super::Prototypes::default());
-        ir.params[0].ty.clone()
+        ir.declaration.params[0].ty.clone()
     };
     let float = CType::Named("float".into());
     assert_eq!(typed(Expr::number(0)), float);

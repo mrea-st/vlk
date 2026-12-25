@@ -176,7 +176,7 @@ fn terminal_guards(first: &Node, second: &Node) -> Option<Node> {
 /// The function with each block that only tests, entered from one test
 /// alone and going where that test goes on one side, joined into it.
 pub(super) fn short_circuited(ir: &FunctionIr) -> Option<FunctionIr> {
-    if ir.blocks.iter().any(|block| {
+    if ir.code.blocks.iter().any(|block| {
         matches!(
             block.stmts.last(),
             Some(Stmt {
@@ -189,13 +189,13 @@ pub(super) fn short_circuited(ir: &FunctionIr) -> Option<FunctionIr> {
     }
     let graph = Cfg::of(ir);
     let index = &graph.index;
-    let ends = JumpEnds::new(&ir.blocks, index);
+    let ends = JumpEnds::new(&ir.code.blocks, index);
     let mut entries: Vec<usize> = graph.predecessors.iter().map(Vec::len).collect();
     let mut joined: Option<FunctionIr> = None;
-    let mut following: Vec<usize> = (1..=ir.blocks.len()).collect();
-    let mut taken_in = vec![false; ir.blocks.len()];
+    let mut following: Vec<usize> = (1..=ir.code.blocks.len()).collect();
+    let mut taken_in = vec![false; ir.code.blocks.len()];
     let mut block = 0;
-    while block < ir.blocks.len() {
+    while block < ir.code.blocks.len() {
         let current = joined.as_ref().unwrap_or(ir);
         let found = if taken_in[block] {
             None
@@ -207,13 +207,13 @@ pub(super) fn short_circuited(ir: &FunctionIr) -> Option<FunctionIr> {
             continue;
         };
         let leads = |ir: &FunctionIr, following: &[usize], block: usize| {
-            let last = ir.blocks[block].stmts.last();
+            let last = ir.code.blocks[block].stmts.last();
             let mut next: Vec<usize> = last
                 .into_iter()
                 .flat_map(Stmt::targets)
                 .filter_map(|target| index.get(target).copied())
                 .collect();
-            next.extend((following[block] < ir.blocks.len()).then_some(following[block]));
+            next.extend((following[block] < ir.code.blocks.len()).then_some(following[block]));
             next
         };
         for left in [block, second] {
@@ -222,7 +222,7 @@ pub(super) fn short_circuited(ir: &FunctionIr) -> Option<FunctionIr> {
             }
         }
         let current = joined.get_or_insert_with(|| ir.clone());
-        *current.blocks[block].stmts.last_mut().expect("a test") = stmt;
+        *current.code.blocks[block].stmts.last_mut().expect("a test") = stmt;
         taken_in[second] = true;
         // What fell to the block taken in falls to the one after it.
         if following[block] == second {
@@ -239,7 +239,10 @@ pub(super) fn short_circuited(ir: &FunctionIr) -> Option<FunctionIr> {
     }
     let mut joined = joined?;
     let mut taken_in = taken_in.into_iter();
-    joined.blocks.retain(|_| taken_in.next() == Some(false));
+    joined
+        .code
+        .blocks
+        .retain(|_| taken_in.next() == Some(false));
     Some(joined)
 }
 
@@ -277,15 +280,15 @@ fn join(
     following: &[usize],
     block: usize,
 ) -> Option<(Stmt, usize)> {
-    let (first, width, lhs, rhs, taken) = test(ir.blocks[block].stmts.last())?;
-    let starts = |position: usize| ir.blocks.get(position).map(|block| block.start);
+    let (first, width, lhs, rhs, taken) = test(ir.code.blocks[block].stmts.last())?;
+    let starts = |position: usize| ir.code.blocks.get(position).map(|block| block.start);
     let next = following[block];
     let fallthrough = starts(next)?;
     let position = |start: u64| index.get(&start).copied();
     let same = |one: u64, other: u64| same_place(ir, index, ends, one, other);
     let first_test = || (first, lhs.clone(), rhs.clone());
     for second in [Some(next), position(taken)].into_iter().flatten() {
-        let candidate = &ir.blocks[second];
+        let candidate = &ir.code.blocks[second];
         if second == 0 || second == block || entries[second] != 1 || candidate.stmts.len() != 1 {
             continue;
         }
@@ -352,7 +355,7 @@ fn same_place(
     let stmts = |start: u64| {
         index
             .get(&start)
-            .map(|position| ir.blocks[*position].stmts.as_slice())
+            .map(|position| ir.code.blocks[*position].stmts.as_slice())
     };
     match (stmts(one), stmts(other)) {
         (

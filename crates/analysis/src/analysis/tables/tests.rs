@@ -20,7 +20,7 @@ fn is_marked(mut stmts: Vec<Stmt>, last: Stmt) -> bool {
     image.data_symbols.insert(TABLE, "table".to_owned());
     super::mark(&mut ir, &image);
     let mut found = Vec::new();
-    for operand in ir.blocks[0].stmts.last().unwrap().operands() {
+    for operand in ir.code.blocks[0].stmts.last().unwrap().operands() {
         constants(operand, &mut found);
     }
     let [marked] = found[..] else {

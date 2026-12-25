@@ -50,7 +50,7 @@ fn chosen(code: Vec<Stmt>) -> bool {
     ]);
     let mut ir = FunctionIr::single_block(Isa::I386, stmts);
     choose_alignment(&mut ir);
-    ir.entry_alignment.is_some()
+    ir.frame.entry_alignment.is_some()
 }
 
 #[test]
@@ -149,7 +149,7 @@ fn the_stack_pointer_may_be_rounded_by_what_a_register_holds() {
         stmts.extend([assign(sp, reg(30)), Stmt::ret(result)]);
         let mut ir = FunctionIr::single_block(Isa::PowerPc64, stmts);
         choose_alignment(&mut ir);
-        ir.entry_alignment.map(|entry| entry.modulus)
+        ir.frame.entry_alignment.map(|entry| entry.modulus)
     };
     let sp = vlk_arch::arch::stack_pointer(Isa::PowerPc64);
     let masked = vec![

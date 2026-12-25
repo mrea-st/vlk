@@ -133,9 +133,10 @@ fn the_halves_of_an_unaligned_word_are_one_access_unless_something_comes_between
         ),
     ] {
         let ir = lifted(code(words));
-        let exprs = expressions(&ir.blocks);
+        let exprs = expressions(&ir.code.blocks);
         assert!(
-            !ir.blocks
+            !ir.code
+                .blocks
                 .iter()
                 .flat_map(|block| &block.stmts)
                 .any(|stmt| matches!(&stmt.kind, StmtKind::Unsupported { .. })),
@@ -164,7 +165,7 @@ fn the_halves_of_an_unaligned_word_are_one_access_unless_something_comes_between
         );
         use vlk_ir::ir::visit::{statement_reads_register, statement_writes_register};
         let result = vlk_arch::arch::RETURN;
-        let mut first = ir.blocks[0].stmts.iter().filter(|stmt| {
+        let mut first = ir.code.blocks[0].stmts.iter().filter(|stmt| {
             statement_reads_register(stmt, result) || statement_writes_register(stmt, result)
         });
         assert!(
@@ -181,6 +182,7 @@ const T9: u16 = 15;
 /// The constant the last assignment to `register` in `ir` writes.
 fn constant_assigned(ir: &FunctionIr, register: u16) -> Option<u64> {
     let last = ir
+        .code
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
@@ -267,7 +269,7 @@ fn a_jump_through_t9_is_a_jump_as_through_any_register() {
         let ir = lifted(code(&words));
         assert!(
             matches!(
-                ir.blocks[0].stmts.last(),
+                ir.code.blocks[0].stmts.last(),
                 Some(Stmt {
                     kind: StmtKind::BrIndirect { .. },
                     ..
@@ -281,7 +283,7 @@ fn a_jump_through_t9_is_a_jump_as_through_any_register() {
     let ir = lifted(code(&[0x3c19_0040, 0x2739_46a4, 0x0320_0008, NOP]));
     assert!(
         matches!(
-            ir.blocks[0].stmts.last(),
+            ir.code.blocks[0].stmts.last(),
             Some(Stmt {
                 kind: StmtKind::Br {
                     target: 0x40_46a4,
@@ -834,7 +836,7 @@ fn expressions(blocks: &[Block]) -> Vec<&Expr> {
 fn a_system_call_gives_its_error_flag_and_second_value() {
     // addiu $v0, $zero, 4004; syscall; jr $ra; nop
     let ir = lifted(code(&[0x2402_0fa4, 0x0000_000c, RETURN, NOP]));
-    let outputs: Vec<u16> = ir.blocks[0]
+    let outputs: Vec<u16> = ir.code.blocks[0]
         .stmts
         .iter()
         .flat_map(Stmt::call_outputs)
@@ -849,7 +851,7 @@ fn a_system_call_gives_its_error_flag_and_second_value() {
 fn a_system_call_reads_its_further_arguments_on_the_stack() {
     // addiu $v0, $zero, 4210 (mmap2); syscall; jr $ra; nop
     let ir = lifted(code(&[0x2402_1072, 0x0000_000c, RETURN, NOP]));
-    let args = ir.blocks[0]
+    let args = ir.code.blocks[0]
         .stmts
         .iter()
         .find_map(|stmt| match &stmt.kind {
@@ -1231,6 +1233,7 @@ fn a_copy_of_the_stack_pointer_addresses_the_stack_as_it_does() {
         NOP,
     ]));
     let addresses: Vec<&Expr> = ir
+        .code
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
@@ -1300,9 +1303,13 @@ fn a_global_pointer_kept_in_the_frame_goes_only_where_nothing_else_names_the_slo
             vec![store(0x20, Expr::number(stored), 4), last],
         );
         drop_global_pointer_saves(&mut ir, &image);
-        assert_eq!(ir.blocks[0].stmts.len(), if gone { 1 } else { 2 }, "{name}");
         assert_eq!(
-            ir.saved_slots,
+            ir.code.blocks[0].stmts.len(),
+            if gone { 1 } else { 2 },
+            "{name}"
+        );
+        assert_eq!(
+            ir.frame.saved_slots,
             if gone { vec![0x20] } else { vec![] },
             "{name}"
         );
@@ -1500,6 +1507,7 @@ fn a_trap_on_a_zero_divisor_beside_its_division_is_the_division() {
     ] {
         let ir = lifted(code(&words));
         let found = ir
+            .code
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)
@@ -1514,7 +1522,12 @@ fn code_goes_on_past_a_word_that_does_not_decode() {
     // addiu $v0, $v0, 1; a word of no base instruction; li $v0, 6; jr $ra; nop
     let words = [0x2442_0001, 0x7800_0006, 0x2402_0006, RETURN, NOP];
     let ir = lifted(code(&words));
-    let stmts: Vec<&Stmt> = ir.blocks.iter().flat_map(|block| &block.stmts).collect();
+    let stmts: Vec<&Stmt> = ir
+        .code
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .collect();
     assert!(
         stmts.iter().any(
             |stmt| matches!(&stmt.kind, StmtKind::Unsupported { text, .. } if text.starts_with("undecodable"))
@@ -1564,7 +1577,12 @@ fn code_goes_on_past_a_transfer_with_another_in_its_delay_slot() {
         RETURN,
         NOP,
     ]));
-    let stmts: Vec<&Stmt> = ir.blocks.iter().flat_map(|block| &block.stmts).collect();
+    let stmts: Vec<&Stmt> = ir
+        .code
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .collect();
     assert!(
         matches!(
             stmts.first(),
@@ -1589,7 +1607,7 @@ fn a_break_in_a_delay_slot_is_shown() {
     let ir = lifted(code(&[RETURN, 0x0000_000d]));
     assert!(
         matches!(
-            ir.blocks[0].stmts.as_slice(),
+            ir.code.blocks[0].stmts.as_slice(),
             [
                 Stmt {
                     kind: StmtKind::Unsupported { text, .. },

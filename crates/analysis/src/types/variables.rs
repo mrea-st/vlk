@@ -29,10 +29,12 @@ pub fn types(ir: &FunctionIr) -> BTreeMap<u16, CType> {
 fn recovered_pointer(ir: &FunctionIr, index: u16) -> bool {
     vlk_arch::arch::pointer_bytes(ir.isa) == 4
         && (ir
+            .types
             .value_types
             .get(&index)
             .is_some_and(|ty| ty.pointee_struct().is_some())
             || ir
+                .types
                 .structures
                 .iter()
                 .any(|structure| structure.elements.contains(&index)))
@@ -50,7 +52,7 @@ pub fn variable_types(
     let mut pointer_copies = Vec::new();
     let mut integer_copies = FxHashSet::default();
     let literal_offsets = literal_offsets(ir);
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         match &stmt.kind {
             StmtKind::Assign {
                 dest,
@@ -64,7 +66,11 @@ pub fn variable_types(
                 uses.wrapping.insert(dest.index);
             }
             StmtKind::Ret { value, .. }
-                if ir.ret_type.integer().is_some_and(|(_, signed)| signed) =>
+                if ir
+                    .declaration
+                    .ret_type
+                    .integer()
+                    .is_some_and(|(_, signed)| signed) =>
             {
                 if let Some(index) = copied(value) {
                     uses.signed_context.insert(index);
@@ -111,7 +117,7 @@ pub fn variable_types(
             Stmt {
                 kind: StmtKind::Ret { .. },
                 ..
-            } if ir.ret_type.is_pointer() => {}
+            } if ir.declaration.ret_type.is_pointer() => {}
             Stmt {
                 kind:
                     StmtKind::Ret {
@@ -119,7 +125,11 @@ pub fn variable_types(
                         ..
                     },
                 ..
-            } if ir.ret_type.integer().is_some_and(|(bits, _)| bits == 64) => {}
+            } if ir
+                .declaration
+                .ret_type
+                .integer()
+                .is_some_and(|(bits, _)| bits == 64) => {}
             other => {
                 for value in other.operands() {
                     integer_reads(value, &mut integer_copies);
@@ -249,7 +259,7 @@ pub fn variable_types(
     let signs = SignEvidence::of_variables(ir);
     let mut signed_values = uses.signed_context.clone();
     signed_values.extend(signs.signed.iter().copied());
-    for (&index, ty) in &ir.value_types {
+    for (&index, ty) in &ir.types.value_types {
         if ty.integer().is_some_and(|(_, signed)| signed) {
             signed_values.insert(index);
         }
@@ -279,6 +289,7 @@ pub fn variable_types(
             && (!narrow.contains(&index) || recovered_pointer(ir, index))
         {
             match ir
+                .types
                 .structures
                 .iter()
                 .find(|structure| structure.elements.contains(&index))
@@ -286,7 +297,7 @@ pub fn variable_types(
                 Some(structure) => {
                     CType::pointer_to(CType::Named(format!("struct {}", structure.name)))
                 }
-                None => match ir.value_types.get(&index) {
+                None => match ir.types.value_types.get(&index) {
                     Some(given)
                         if given.pointee_struct().is_some()
                             || points_to_reads(
@@ -301,11 +312,11 @@ pub fn variable_types(
                     _ => CType::Pointer(Box::new(element(ir, &uses, index, widths, mixed))),
                 },
             }
-        } else if ir.pointer_values.contains(&index)
+        } else if ir.types.pointer_values.contains(&index)
             && !uses.arithmetic.contains(&index)
             && !narrow.contains(&index)
         {
-            match ir.value_types.get(&index) {
+            match ir.types.value_types.get(&index) {
                 Some(given)
                     if given.is_pointer()
                         && (given.pointee_struct().is_some()
@@ -321,7 +332,7 @@ pub fn variable_types(
             ints.insert(index);
             continue;
         };
-        let ty = if ty.is_pointer() && !ir.definitions.is_empty() {
+        let ty = if ty.is_pointer() && !ir.types.definitions.is_empty() {
             derived_structure(ir, index).unwrap_or(ty)
         } else {
             ty
@@ -346,7 +357,8 @@ pub fn variable_types(
         .filter(|(_, ty)| ty.is_pointer())
         .map(|(index, _)| *index)
         .chain(
-            ir.params
+            ir.declaration
+                .params
                 .iter()
                 .filter(|param| param.ty.is_pointer())
                 .map(|param| param.index),
@@ -377,7 +389,7 @@ pub fn variable_types(
             (CType::Int { bytes, .. }, Some(&signed)) => CType::Int { bytes, signed },
             (ty, _) => ty,
         };
-        let ty = match ir.value_types.get(&index) {
+        let ty = match ir.types.value_types.get(&index) {
             Some(given) => compatible_type(
                 ty,
                 given,
@@ -392,7 +404,7 @@ pub fn variable_types(
         };
         types.insert(index, ty);
     }
-    if !ir.members.is_empty() {
+    if !ir.types.members.is_empty() {
         for index in crate::types::scales::register_scales(ir).keys() {
             types.insert(*index, CType::I64);
         }
@@ -407,7 +419,7 @@ fn named_signs(ir: &FunctionIr, mut named: FxHashMap<u16, bool>) -> FxHashMap<u1
         return named;
     }
     let mut sources: FxHashMap<u16, Vec<Option<u16>>> = FxHashMap::default();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         let source = match &stmt.kind {
             StmtKind::Assign { value, .. } => copied(value),
             _ => None,
@@ -458,7 +470,8 @@ fn compared_pointers(
         types
             .get(&index)
             .or_else(|| {
-                ir.params
+                ir.declaration
+                    .params
                     .iter()
                     .find(|param| param.index == index)
                     .map(|param| &param.ty)
@@ -515,7 +528,7 @@ fn compared_pointers(
             }
         }
     }
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         match stmt {
             Stmt {
                 kind: StmtKind::Assign { dest, value, .. },
@@ -558,6 +571,7 @@ fn compared_pointers(
 
 fn derived_structure(ir: &FunctionIr, index: u16) -> Option<CType> {
     let mut assignments = ir
+        .code
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
@@ -576,13 +590,19 @@ fn derived_structure(ir: &FunctionIr, index: u16) -> Option<CType> {
     let Some(source) = base(value) else {
         return None;
     };
-    let Some(param) = ir.params.iter().find(|param| param.index == source) else {
+    let Some(param) = ir
+        .declaration
+        .params
+        .iter()
+        .find(|param| param.index == source)
+    else {
         return None;
     };
     let Some(name) = param.ty.pointee_struct() else {
         return None;
     };
     let Some(definition) = ir
+        .types
         .definitions
         .iter()
         .find(|definition| definition.name.strip_prefix("struct ") == Some(name))
@@ -590,6 +610,7 @@ fn derived_structure(ir: &FunctionIr, index: u16) -> Option<CType> {
         return None;
     };
     if ir
+        .types
         .definitions
         .iter()
         .filter(|other| other.name == definition.name)
@@ -637,7 +658,7 @@ fn is_multiple_of_size(expr: &Expr, size: u64) -> bool {
 pub fn literal_offsets(ir: &FunctionIr) -> FxHashSet<u16> {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let pointer = vlk_arch::arch::pointer_bytes(ir.isa);
-    let statements = || ir.blocks.iter().flat_map(|block| &block.stmts);
+    let statements = || ir.code.blocks.iter().flat_map(|block| &block.stmts);
     let mut known: FxHashSet<u16> = statements()
         .filter_map(|stmt| match &stmt.kind {
             StmtKind::Assign {
@@ -700,9 +721,9 @@ pub fn literal_offsets(ir: &FunctionIr) -> FxHashSet<u16> {
 pub fn pointer_fields(ir: &mut FunctionIr, types: &BTreeMap<u16, CType>) {
     let held = field_pointers(ir, types);
     let pointer = vlk_arch::arch::pointer_bytes(ir.isa);
-    for structure in &mut ir.structures {
+    for structure in &mut ir.types.structures {
         // A structure shared over several functions has the members they all show.
-        if ir.shared_structures.contains(&structure.name) {
+        if ir.types.shared_structures.contains(&structure.name) {
             continue;
         }
         let name = structure.name.clone();
@@ -722,7 +743,7 @@ pub fn field_value_types(ir: &mut FunctionIr, types: &BTreeMap<u16, CType>) -> b
         .into_iter()
         .filter_map(|(index, key)| {
             let (name, offset) = key?;
-            if !ir.shared_structures.contains(&name)
+            if !ir.types.shared_structures.contains(&name)
                 || types.get(&index).is_some_and(|ty| {
                     ty.is_pointer() && !vlk_prototypes::prototypes::void_pointer(ty)
                 })
@@ -730,6 +751,7 @@ pub fn field_value_types(ir: &mut FunctionIr, types: &BTreeMap<u16, CType>) -> b
                 return None;
             }
             let structure = ir
+                .types
                 .structures
                 .iter()
                 .find(|structure| structure.name == name)?;
@@ -739,10 +761,10 @@ pub fn field_value_types(ir: &mut FunctionIr, types: &BTreeMap<u16, CType>) -> b
         .collect();
     let mut changed = false;
     for (index, ty) in held_values {
-        if !ir.pointer_values.contains(&index) {
-            ir.pointer_values.push(index);
+        if !ir.types.pointer_values.contains(&index) {
+            ir.types.pointer_values.push(index);
         }
-        changed |= ir.value_types.insert(index, ty.clone()) != Some(ty);
+        changed |= ir.types.value_types.insert(index, ty.clone()) != Some(ty);
     }
     changed
 }
@@ -771,7 +793,7 @@ pub fn field_pointers(ir: &FunctionIr, types: &BTreeMap<u16, CType>) -> FieldPoi
             _ => *entry = None,
         }
     };
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         for value in stmt.operands() {
             field_reads(value, &field_value, &mut note);
         }
@@ -846,7 +868,8 @@ fn type_of<'a>(
 ) -> impl Fn(u16) -> Option<CType> + 'a {
     move |index| {
         types.get(&index).cloned().or_else(|| {
-            ir.params
+            ir.declaration
+                .params
                 .iter()
                 .find(|param| param.index == index)
                 .map(|param| param.ty.clone())
@@ -894,9 +917,13 @@ fn loaded_fields(
 ) -> FxHashMap<u16, Option<(String, u64)>> {
     let pointer = vlk_arch::arch::pointer_bytes(ir.isa);
     // A parameter holds its entry value too.
-    let mut loaded: FxHashMap<u16, Option<(String, u64)>> =
-        ir.params.iter().map(|param| (param.index, None)).collect();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    let mut loaded: FxHashMap<u16, Option<(String, u64)>> = ir
+        .declaration
+        .params
+        .iter()
+        .map(|param| (param.index, None))
+        .collect();
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         let key = match &stmt.kind {
             StmtKind::Assign { dest, value, .. } if dest.width >= 8 * pointer => {
                 pointer_load(value, pointer).and_then(field)
@@ -928,11 +955,12 @@ fn held_fields(
     let pointer = vlk_arch::arch::pointer_bytes(ir.isa);
     // A parameter holds its entry value too.
     let mut values: FxHashMap<u16, Vec<Value>> = ir
+        .declaration
         .params
         .iter()
         .map(|param| (param.index, vec![Value::Other]))
         .collect();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         for register in vlk_ir::ir::visit::statement_writes(stmt) {
             let value = match &stmt.kind {
                 StmtKind::Assign { dest, value, .. }
@@ -1175,7 +1203,7 @@ fn compatible_type(used: CType, given: &CType, narrow: bool, arithmetic: Pointer
 /// The variables that are only given addresses of what the image holds, or null.
 fn given_addresses(ir: &FunctionIr) -> Vec<u16> {
     let mut given: BTreeMap<u16, (bool, bool)> = BTreeMap::new();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         let (address, null) = match &stmt.kind {
             StmtKind::Assign { value, .. } => {
                 (value.is_address(), matches!(value, Expr::Const(0, _)))
@@ -1220,7 +1248,7 @@ fn element(ir: &FunctionIr, uses: &Uses, index: u16, widths: &[u8], mixed: Mixed
         .iter()
         .filter(|source| **source != index)
         .map(|source| {
-            ir.params.iter().find(|param| {
+            ir.declaration.params.iter().find(|param| {
                 param.index == *source
                     && param.ty.pointee_size(vlk_arch::arch::pointer_bytes(ir.isa)) == Some(width)
             })
@@ -1627,7 +1655,7 @@ mod tests {
             ];
             stmts.extend(also);
             let mut ir = FunctionIr::single_block(vlk_base::target::Isa::X86_64, stmts);
-            ir.params = vec![vlk_types::types::Param {
+            ir.declaration.params = vec![vlk_types::types::Param {
                 index: p,
                 name: "p".into(),
                 ty: CType::pointer_to(CType::I32),
@@ -1672,19 +1700,19 @@ mod tests {
                     .map(|(variable, _)| Stmt::store(Expr::reg(7, 64), Expr::reg(*variable, 64), 8))
                     .collect(),
             );
-            ir.params.push(vlk_types::types::Param {
+            ir.declaration.params.push(vlk_types::types::Param {
                 index: 7,
                 name: "a0".into(),
                 ty: CType::pointer_to(CType::Named("struct S".into())),
             });
-            ir.structures.push(vlk_types::types::Structure {
+            ir.types.structures.push(vlk_types::types::Structure {
                 name: "S".into(),
                 fields: vec![(0, CType::U64)],
                 size: None,
                 elements: Vec::new(),
             });
             pointer_fields(&mut ir, &stored.into_iter().collect());
-            assert_eq!(ir.structures[0].fields, [(0, expected)], "{name}");
+            assert_eq!(ir.types.structures[0].fields, [(0, expected)], "{name}");
         }
     }
 
@@ -1728,19 +1756,19 @@ mod tests {
                 .into_iter()
                 .map(|value| Stmt::store(Expr::reg(7, 64), value, 8));
             let mut ir = FunctionIr::single_block(vlk_base::target::Isa::X86_64, stores.collect());
-            ir.params.push(vlk_types::types::Param {
+            ir.declaration.params.push(vlk_types::types::Param {
                 index: 7,
                 name: "a0".into(),
                 ty: CType::pointer_to(CType::Named("struct S".into())),
             });
-            ir.structures.push(vlk_types::types::Structure {
+            ir.types.structures.push(vlk_types::types::Structure {
                 name: "S".into(),
                 fields: vec![(0, CType::U64)],
                 size: None,
                 elements: Vec::new(),
             });
             pointer_fields(&mut ir, &BTreeMap::new());
-            assert_eq!(ir.structures[0].fields, [(0, expected)]);
+            assert_eq!(ir.types.structures[0].fields, [(0, expected)]);
         }
     }
 
@@ -1779,22 +1807,22 @@ mod tests {
             vlk_base::target::Isa::X86_64,
             vec![load(0), load(variable), call],
         );
-        ir.params.push(vlk_types::types::Param {
+        ir.declaration.params.push(vlk_types::types::Param {
             index: 7,
             name: "a0".into(),
             ty: CType::pointer_to(CType::Named("struct S".into())),
         });
         let pointer = CType::pointer_to(CType::U32);
-        ir.structures.push(vlk_types::types::Structure {
+        ir.types.structures.push(vlk_types::types::Structure {
             name: "S".into(),
             fields: vec![(8, pointer.clone())],
             size: None,
             elements: Vec::new(),
         });
-        ir.shared_structures.insert("S".into());
+        ir.types.shared_structures.insert("S".into());
         assert!(field_value_types(&mut ir, &BTreeMap::new()));
-        assert_eq!(ir.value_types.get(&variable), Some(&pointer));
-        assert_eq!(ir.value_types.get(&0), None);
+        assert_eq!(ir.types.value_types.get(&variable), Some(&pointer));
+        assert_eq!(ir.types.value_types.get(&0), None);
         assert!(!field_value_types(&mut ir, &BTreeMap::new()));
     }
 
@@ -1806,7 +1834,9 @@ mod tests {
                 vlk_base::target::Isa::X86_64,
                 vec![Stmt::ret(Expr::load(Expr::reg(variable, 64), width))],
             );
-            ir.value_types.insert(variable, CType::pointer_to(given));
+            ir.types
+                .value_types
+                .insert(variable, CType::pointer_to(given));
             variable_types(&ir, &FxHashSet::default(), None, MixedAccess::Bytes).remove(&variable)
         };
         let int = CType::Named("int".into());
@@ -1836,22 +1866,22 @@ mod tests {
                 assign(other, Expr::number(1)),
             ],
         );
-        ir.params.push(vlk_types::types::Param {
+        ir.declaration.params.push(vlk_types::types::Param {
             index: 7,
             name: "a0".into(),
             ty: CType::pointer_to(CType::Named("struct S".into())),
         });
         let pointer = CType::pointer_to(CType::U32);
-        ir.structures.push(vlk_types::types::Structure {
+        ir.types.structures.push(vlk_types::types::Structure {
             name: "S".into(),
             fields: vec![(8, pointer.clone())],
             size: None,
             elements: Vec::new(),
         });
-        ir.shared_structures.insert("S".into());
+        ir.types.shared_structures.insert("S".into());
         assert!(field_value_types(&mut ir, &BTreeMap::new()));
-        assert_eq!(ir.value_types.get(&first), Some(&pointer));
-        assert_eq!(ir.value_types.get(&second), Some(&pointer));
-        assert_eq!(ir.value_types.get(&other), None);
+        assert_eq!(ir.types.value_types.get(&first), Some(&pointer));
+        assert_eq!(ir.types.value_types.get(&second), Some(&pointer));
+        assert_eq!(ir.types.value_types.get(&other), None);
     }
 }

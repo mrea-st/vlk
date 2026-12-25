@@ -19,8 +19,8 @@ fn load(offset: i64, width: u8) -> Expr {
 
 fn function(stmts: Vec<Stmt>) -> FunctionIr {
     let mut ir = FunctionIr::single_block(Isa::AArch64, stmts);
-    ir.convention = Convention::Aapcs64;
-    ir.stack_params = (0..3)
+    ir.declaration.convention = Convention::Aapcs64;
+    ir.declaration.stack_params = (0..3)
         .map(|slot| StackParam {
             offset: slot * 8,
             size: 8,
@@ -83,9 +83,12 @@ fn held_parameter_addresses_keep_reads_before_writes_without_an_array() {
     let mut normalized = original.clone();
     assert!(prepare(&mut normalized).is_none());
     assert_eq!(outcome(&normalized, u16::MAX), expected);
-    assert_eq!(normalized.stack_params, original.stack_params);
+    assert_eq!(
+        normalized.declaration.stack_params,
+        original.declaration.stack_params
+    );
     assert!(
-        !normalized.blocks[0]
+        !normalized.code.blocks[0]
             .stmts
             .iter()
             .any(|stmt| matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == held))
@@ -145,7 +148,7 @@ fn held_and_current_frame_addresses_keep_distinct_offsets_without_an_array() {
     let mut normalized = original;
     assert!(prepare(&mut normalized).is_none());
     assert_eq!(outcome(&normalized, u16::MAX), expected);
-    assert_eq!(normalized.blocks[0].stmts.len(), 1);
+    assert_eq!(normalized.code.blocks[0].stmts.len(), 1);
 }
 
 #[test]
@@ -189,8 +192,11 @@ fn crossing_reads_and_overlapping_writes_preserve_all_words() {
             outcome(&original, plan.register),
             outcome(&rewritten, plan.register)
         );
-        assert_eq!(rewritten.stack_params, original.stack_params);
-        assert!(rewritten.declared_signature.is_none());
+        assert_eq!(
+            rewritten.declaration.stack_params,
+            original.declaration.stack_params
+        );
+        assert!(rewritten.declaration.signature.is_none());
     }
 }
 
@@ -218,9 +224,9 @@ fn frame_and_held_addresses_are_normalized_at_their_uses() {
         outcome(&rewritten, plan.register)
     );
     // The area's start is set first, then only the return is left.
-    assert_eq!(rewritten.blocks[0].stmts.len(), 2);
+    assert_eq!(rewritten.code.blocks[0].stmts.len(), 2);
     assert!(
-        matches!(&rewritten.blocks[0].stmts[0].kind, StmtKind::Assign { dest, .. } if dest.index == plan.register)
+        matches!(&rewritten.code.blocks[0].stmts[0].kind, StmtKind::Assign { dest, .. } if dest.index == plan.register)
     );
 }
 
@@ -248,8 +254,8 @@ fn the_same_address_text_at_different_frame_heights_is_not_conflated() {
 fn diamond(write_right: bool) -> FunctionIr {
     let store = || Stmt::store(at(31, 8), Expr::number(17), 8);
     let mut ir = function(Vec::new());
-    ir.stack_params.truncate(1);
-    ir.blocks = vec![
+    ir.declaration.stack_params.truncate(1);
+    ir.code.blocks = vec![
         Block {
             start: 0,
             stmts: vec![Stmt::brif(
@@ -290,7 +296,7 @@ fn unseeded_bytes_require_initialization_on_every_path() {
         Stmt::store(at(31, 4), Expr::number(0x8877_6655_4433_2211), 8),
         Stmt::ret(load(4, 8)),
     ]);
-    stored.stack_params.clear();
+    stored.declaration.stack_params.clear();
     let original = stored.clone();
     let plan = prepare(&mut stored).unwrap();
     assert!(plan.parameters.is_empty());
@@ -305,7 +311,7 @@ fn held_origins_merge_only_when_their_offsets_agree() {
     let held = vlk_ir::ir::VARIABLE_BASE;
     for right in [4, 12] {
         let mut ir = function(Vec::new());
-        ir.blocks = vec![
+        ir.code.blocks = vec![
             Block {
                 start: 0,
                 stmts: vec![Stmt::brif(
@@ -366,7 +372,7 @@ fn invalid_storage_bounds_and_address_uses_leave_the_ir_unchanged() {
     }
     for ty in [CType::U32, CType::Named("unknown".to_owned())] {
         let mut ir = function(vec![Stmt::ret(load(4, 8))]);
-        ir.stack_params[1].ty = ty;
+        ir.declaration.stack_params[1].ty = ty;
         assert!(prepare(&mut ir).is_none());
     }
 }
@@ -394,7 +400,7 @@ fn calls_take_values_and_addresses_of_the_arguments() {
         outcome(&rewritten, plan.register)
     );
     assert!(matches!(
-        &rewritten.blocks[0].stmts[1].kind,
+        &rewritten.code.blocks[0].stmts[1].kind,
         StmtKind::Call(_)
     ));
     // The callee reads and writes the arguments in the array.
@@ -408,7 +414,7 @@ fn calls_take_values_and_addresses_of_the_arguments() {
     let held: Vec<usize> = plan.parameters.iter().map(|held| held.offset).collect();
     assert_eq!(held, [0, 8, 16]);
     assert_eq!(
-        rewritten.blocks[0].stmts[1..],
+        rewritten.code.blocks[0].stmts[1..],
         [
             Stmt::store(at(31, -16), at(plan.register, 4), 8),
             call(at(plan.register, 4)),
@@ -422,7 +428,7 @@ fn calls_take_values_and_addresses_of_the_arguments() {
     // A pointer is wider in the printed code than in the bytes of a 32-bit target, and an
     // address alone asks for no array.
     let mut pointer = handed_on;
-    pointer.stack_params[2].ty = CType::pointer_to(CType::U64);
+    pointer.declaration.stack_params[2].ty = CType::pointer_to(CType::U64);
     assert!(prepare(&mut pointer).is_none());
     let mut alone = function(vec![call(at(31, 8)), Stmt::ret(load(8, 8))]);
     assert!(prepare(&mut alone).is_none());
@@ -453,7 +459,11 @@ fn calls_take_values_and_addresses_of_the_arguments() {
         } else {
             Expr::reg(10, 64)
         };
-        assert_eq!(ir.blocks[0].stmts.last(), Some(&through(read)), "{kept}");
+        assert_eq!(
+            ir.code.blocks[0].stmts.last(),
+            Some(&through(read)),
+            "{kept}"
+        );
     }
     // One that may have been told the address may leave it there.
     for told in [
@@ -496,7 +506,7 @@ fn hidden_call_reads_reject_frame_addresses_and_unknown_origins() {
         let build = |stmts, physical| {
             let mut ir = function(stmts);
             if mapped {
-                ir.variable_registers.insert(variable, physical);
+                ir.code.variable_registers.insert(variable, physical);
             }
             ir
         };
@@ -517,7 +527,7 @@ fn hidden_call_reads_reject_frame_addresses_and_unknown_origins() {
             }
         }
         let mut ir = build(Vec::new(), 8);
-        ir.blocks = vec![
+        ir.code.blocks = vec![
             Block {
                 start: 0,
                 stmts: vec![Stmt::brif(
@@ -550,7 +560,7 @@ fn hidden_call_reads_reject_frame_addresses_and_unknown_origins() {
         call(true),
         Stmt::ret(load(4, 8)),
     ]);
-    old_alias.variable_registers.insert(variable, 8);
+    old_alias.code.variable_registers.insert(variable, 8);
     assert!(prepare(&mut old_alias).is_none());
 }
 
@@ -572,10 +582,10 @@ fn an_access_across_two_words_of_a_32_bit_stack_reads_the_array() {
                 },
             }],
         );
-        ir.convention = Convention::Cdecl;
+        ir.declaration.convention = Convention::Cdecl;
         let mut offset = 4;
         for (position, &bytes) in sizes.iter().enumerate() {
-            ir.stack_params.push(StackParam {
+            ir.declaration.stack_params.push(StackParam {
                 offset,
                 size: bytes.into(),
                 name: format!("a{position}"),
@@ -598,12 +608,12 @@ fn an_access_across_two_words_of_a_32_bit_stack_reads_the_array() {
             .collect::<Vec<_>>(),
         [(0, 4), (4, 4)]
     );
-    assert_eq!(ir.blocks[0].stmts.len(), 2);
+    assert_eq!(ir.code.blocks[0].stmts.len(), 2);
     for (sizes, read) in [(&[4, 4][..], load(8, 4)), (&[4, 8], load(8, 8))] {
         let (plan, ir) = prepared(sizes, read.clone());
         assert!(plan.is_none(), "inside one parameter");
         assert_eq!(
-            ir.blocks[0].stmts[0].kind,
+            ir.code.blocks[0].stmts[0].kind,
             StmtKind::Ret {
                 instruction: None,
                 value: read
@@ -625,8 +635,8 @@ fn a_store_past_the_parameters_that_nothing_reads_stays_in_the_callers_memory() 
                 Stmt::ret(Expr::number(0)),
             ],
         );
-        ir.convention = Convention::Cdecl;
-        ir.stack_params = (0..parameters)
+        ir.declaration.convention = Convention::Cdecl;
+        ir.declaration.stack_params = (0..parameters)
             .map(|_| StackParam {
                 offset: 4,
                 size: 4,
@@ -660,14 +670,14 @@ fn a_pointer_or_float_read_alone_stays_outside_the_array() {
             .collect();
         stmts.push(Stmt::ret(Expr::number(0)));
         let mut ir = FunctionIr::single_block(Isa::I386, stmts);
-        ir.convention = Convention::Cdecl;
+        ir.declaration.convention = Convention::Cdecl;
         let types = [
             CType::pointer_to(CType::U32),
             CType::U32,
             CType::U32,
             double(),
         ];
-        ir.stack_params = types
+        ir.declaration.stack_params = types
             .into_iter()
             .zip([(4, 4), (8, 4), (12, 4), (16, 8)])
             .enumerate()
@@ -688,7 +698,7 @@ fn a_pointer_or_float_read_alone_stays_outside_the_array() {
     let (plan, ir) = prepared(&[(4, 4), (8, 8), (16, 8)]).unwrap();
     assert_eq!(positions(&plan), [1, 2]);
     assert_eq!(plan.accesses, BTreeSet::from([(4, 8)]));
-    let read = |statement: usize| match &ir.blocks[0].stmts[statement].kind {
+    let read = |statement: usize| match &ir.code.blocks[0].stmts[statement].kind {
         StmtKind::Store { value, .. } => value.clone(),
         other => panic!("{other:?}"),
     };
@@ -707,8 +717,8 @@ fn a_read_across_two_of_many_parameters_makes_an_array_of_all() {
         Isa::I386,
         vec![Stmt::ret(Expr::load(at(sp, 4 + 4 * 190 + 2), 4))],
     );
-    ir.convention = Convention::Cdecl;
-    ir.stack_params = (0..200)
+    ir.declaration.convention = Convention::Cdecl;
+    ir.declaration.stack_params = (0..200)
         .map(|position| StackParam {
             offset: 4 + 4 * position as i64,
             size: 4,
@@ -754,9 +764,9 @@ fn a_read_across_two_parameters_reads_both_where_there_is_no_array() {
                 Stmt::ret(Expr::number(0)),
             ],
         );
-        ir.convention = Convention::Cdecl;
+        ir.declaration.convention = Convention::Cdecl;
         ir.big_endian = big_endian;
-        ir.stack_params = (0..2)
+        ir.declaration.stack_params = (0..2)
             .map(|position| StackParam {
                 offset: 4 + 4 * position,
                 size: 4,
@@ -768,6 +778,6 @@ fn a_read_across_two_parameters_reads_both_where_there_is_no_array() {
         assert!(prepare(&mut ir).is_none());
         let joined = crate::conventions::words::join(word(low), word(high));
         let stored = Stmt::store(at(sp, -16), joined, 8);
-        assert_eq!(ir.blocks[0].stmts[0].kind, stored.kind, "{big_endian}");
+        assert_eq!(ir.code.blocks[0].stmts[0].kind, stored.kind, "{big_endian}");
     }
 }

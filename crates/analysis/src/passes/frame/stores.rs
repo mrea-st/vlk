@@ -35,12 +35,12 @@ struct Effect {
 }
 
 fn unchecked(ir: &mut FunctionIr) {
-    let mut stmts = ir.blocks.iter().flat_map(|block| &block.stmts);
+    let mut stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
     if !stmts.any(|stmt| matches!(&stmt.kind, StmtKind::Store { .. })) {
         return;
     }
     let cfg = Cfg::of(ir);
-    let frame = Frame::new(&ir.blocks, &cfg, Rules::of(ir));
+    let frame = Frame::new(&ir.code.blocks, &cfg, Rules::of(ir));
     let spills = spill_range(ir);
     let volatile = VolatileSlots::of(ir);
     let pushed = pushes_of_nothing(ir, &cfg);
@@ -48,7 +48,7 @@ fn unchecked(ir: &mut FunctionIr) {
         !volatile.accessed(at, bytes) || place.block == 0 && pushed.contains(&place.position)
     };
     let mut numbers: FxHashMap<Address, usize> = FxHashMap::default();
-    frame.visit(&ir.blocks, |state, place, stmt| {
+    frame.visit(&ir.code.blocks, |state, place, stmt| {
         if let StmtKind::Store { addr, width, .. } = &stmt.kind
             && let Some(at) = state.value(addr).in_frame()
             && private_place(at, *width, spills)
@@ -66,8 +66,8 @@ fn unchecked(ir: &mut FunctionIr) {
     // Addresses counted from different places may name the same bytes.
     let mixed = numbers.keys().any(|byte| byte.base != Base::Stack);
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
-    let mut effects: Vec<Vec<Effect>> = ir.blocks.iter().map(|_| Vec::new()).collect();
-    frame.visit(&ir.blocks, |state, place, stmt| {
+    let mut effects: Vec<Vec<Effect>> = ir.code.blocks.iter().map(|_| Vec::new()).collect();
+    frame.visit(&ir.code.blocks, |state, place, stmt| {
         let mut effect = Effect::of(state, place, stmt, &numbers, mixed, sp);
         if let StmtKind::Store { addr, width, .. } = &stmt.kind
             && let Some(at) = state.value(addr).in_frame()
@@ -116,12 +116,17 @@ fn unchecked(ir: &mut FunctionIr) {
 /// The stores of the first block, by position, of registers that hold nothing of the
 /// function's: a compiler makes room for a local by pushing one.
 fn pushes_of_nothing(ir: &FunctionIr, cfg: &Cfg) -> Vec<usize> {
-    let mut written: FxHashSet<u16> = ir.params.iter().map(|param| param.index).collect();
+    let mut written: FxHashSet<u16> = ir
+        .declaration
+        .params
+        .iter()
+        .map(|param| param.index)
+        .collect();
     let mut found = Vec::new();
-    if ir.blocks.is_empty() || !cfg.predecessors[0].is_empty() {
+    if ir.code.blocks.is_empty() || !cfg.predecessors[0].is_empty() {
         return found;
     }
-    for (position, stmt) in ir.blocks[0].stmts.iter().enumerate() {
+    for (position, stmt) in ir.code.blocks[0].stmts.iter().enumerate() {
         if let StmtKind::Store {
             value: Expr::Reg { index, .. },
             ..

@@ -25,7 +25,7 @@ fn coalesced_copy_is_removed_from_the_rendered_statements() {
     let mut nodes = crate::render::structure::structure_best(&ir);
     let lowered = super::split_variables(&ir, &mut nodes);
 
-    for stmt in lowered.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in lowered.code.blocks.iter().flat_map(|block| &block.stmts) {
         let (writes, reads) = vlk_ir::ir::visit::statement_registers(stmt);
         assert!(
             ![copy, copy_next, copy_last]
@@ -118,7 +118,7 @@ mod hand_written {
 
     fn cfg(blocks: Vec<(u64, Vec<Stmt>)>) -> FunctionIr {
         let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
-        ir.blocks = blocks
+        ir.code.blocks = blocks
             .into_iter()
             .map(|(start, stmts)| Block { start, stmts })
             .collect();
@@ -270,11 +270,11 @@ mod hand_written {
         };
         *default = None;
         let mut expected = expected;
-        let StmtKind::Switch { default, .. } = &mut expected.blocks[0].stmts[0].kind else {
+        let StmtKind::Switch { default, .. } = &mut expected.code.blocks[0].stmts[0].kind else {
             unreachable!()
         };
         *default = Some(0x50);
-        expected.blocks.remove(4);
+        expected.code.blocks.remove(4);
         agree(
             "switch without a default",
             &expected,

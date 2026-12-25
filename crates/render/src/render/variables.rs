@@ -10,7 +10,7 @@ pub(super) fn prototypes(
     // Not what the analysis of the function adds: a value typed as a pointer
     // by that prints the address of a string and not the string.
     let mut prototypes = vlk_analysis::passes::signature::Prototypes::default();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         let StmtKind::Call(Call {
             target: Some(target),
             through: None,

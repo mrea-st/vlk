@@ -152,7 +152,7 @@ pub fn multiple_results(
     program: &Program,
     ir: &vlk_ir::ir::FunctionIr,
 ) -> BTreeMap<u64, Vec<vlk_ir::ir::ResultRegister>> {
-    let stmts = ir.blocks.iter().flat_map(|block| &block.stmts);
+    let stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
     let called = stmts.filter_map(|stmt| crate::lift::called(program.image(), stmt));
     let functions: std::collections::BTreeSet<u64> = called.chain([ir.addr]).collect();
     functions

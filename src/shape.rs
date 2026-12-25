@@ -8,7 +8,7 @@ pub(crate) fn shape_hash(ir: &FunctionIr) -> String {
 
 fn tokens(ir: &FunctionIr) -> Vec<String> {
     let mut out = Vec::new();
-    for block in &ir.blocks {
+    for block in &ir.code.blocks {
         for stmt in &block.stmts {
             match &stmt.kind {
                 StmtKind::Assign { value, .. } => expr_tokens(value, &mut out),

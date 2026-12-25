@@ -78,8 +78,8 @@ fn call(target: u64) -> Node {
 fn template() -> FunctionIr {
     let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
     ir.name = Some("short_circuit_test".to_owned());
-    ir.ret_type = CType::U64;
-    ir.params = REGISTERS
+    ir.declaration.ret_type = CType::U64;
+    ir.declaration.params = REGISTERS
         .iter()
         .enumerate()
         .map(|(position, index)| Param {
@@ -193,7 +193,7 @@ fn exception_entries_prevent_absorbing_a_landing_pad() {
         unreachable!()
     };
     let mut ir = template();
-    ir.blocks = vec![
+    ir.code.blocks = vec![
         Block {
             start: 0,
             stmts: vec![call, branch(0)],
@@ -212,14 +212,14 @@ fn exception_entries_prevent_absorbing_a_landing_pad() {
         },
     ];
     assert!(super::short_circuited(&ir).is_some());
-    ir.landing_pads = vec![(0x10, vec![(0, 0x10)])];
+    ir.code.landing_pads = vec![(0x10, vec![(0, 0x10)])];
     assert!(super::short_circuited(&ir).is_none());
 }
 
 #[test]
 fn an_external_target_does_not_hide_a_joinable_fallthrough() {
     let mut ir = template();
-    ir.blocks = vec![
+    ir.code.blocks = vec![
         Block {
             start: 0,
             stmts: vec![Stmt::brif(Cond::Eq, reg(0), Expr::number(0), 0x1000)],
@@ -234,9 +234,9 @@ fn an_external_target_does_not_hide_a_joinable_fallthrough() {
         },
     ];
     let after = super::short_circuited(&ir).unwrap();
-    assert_eq!(after.blocks.len(), 2);
+    assert_eq!(after.code.blocks.len(), 2);
     assert!(matches!(
-        after.blocks[0].stmts.last(),
+        after.code.blocks[0].stmts.last(),
         Some(Stmt {
             kind: StmtKind::Brif { target: 0x1000, .. },
             ..
@@ -294,7 +294,7 @@ fn hand_written_cfg_and_both_lowered_node_versions_agree() {
             stmt
         })
         .collect();
-    original.blocks = vec![
+    original.code.blocks = vec![
         Block {
             start: 0,
             stmts: vec![branch(0)],

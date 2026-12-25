@@ -21,7 +21,7 @@ fn copies_combine_fields_and_preserve_mixed_signed_loads() {
         )),
     ]);
     ir.name = Some("copied_fields".into());
-    ir.ret_type = CType::U64;
+    ir.declaration.ret_type = CType::U64;
     recover(&mut ir);
     let text = vlk_render::render::render(&ir, &[], &Default::default(), &[]);
     assert!(text.contains("a0->f_4"), "{text}");
@@ -62,13 +62,13 @@ fn a_local_structure_array_uses_the_exact_stride() {
             true,
         )),
     ]);
-    ir.params.push(Param {
+    ir.declaration.params.push(Param {
         index: 6,
         name: "index".into(),
         ty: CType::U64,
     });
     ir.name = Some("local_array".into());
-    ir.ret_type = CType::U64;
+    ir.declaration.ret_type = CType::U64;
     recover(&mut ir);
     let text = vlk_render::render::render(&ir, &[], &Default::default(), &[]);
     assert!(text.contains("v1[index].f_0 = 91;"), "{text}");
@@ -107,7 +107,7 @@ fn partial_or_conflicting_copies_do_not_combine_fields() {
         )));
         let mut ir = pointer_function(stmts);
         recover(&mut ir);
-        assert!(ir.structures.is_empty());
+        assert!(ir.types.structures.is_empty());
     }
 }
 
@@ -124,7 +124,7 @@ fn inconsistent_copy_accesses_and_unaligned_fields_keep_casts() {
             )),
         ]);
         recover(&mut ir);
-        assert!(ir.params[0].ty.pointee_struct().is_none());
+        assert!(ir.declaration.params[0].ty.pointee_struct().is_none());
         let text = vlk_render::render::render(&ir, &[], &Default::default(), &[]);
         assert!(text.contains("*(uint"), "{text}");
     }
@@ -159,7 +159,7 @@ fn call_result_and_copy_use_fixed_fields() {
         ],
     );
     ir.name = Some("returned_fields".into());
-    ir.ret_type = CType::U64;
+    ir.declaration.ret_type = CType::U64;
     recover(&mut ir);
     let mut symbols = vlk_render::render::Symbols::default();
     symbols.functions.insert(0x1000, "make_pointer".into());
@@ -167,7 +167,7 @@ fn call_result_and_copy_use_fixed_fields() {
     let text = vlk_render::render::render(&ir, &[], &symbols, &[]);
     assert!(text.contains("->f_4"), "{text}");
     assert!(text.contains("->f_8"), "{text}");
-    assert!(ir.value_types[&result].pointee_struct().is_some());
+    assert!(ir.types.value_types[&result].pointee_struct().is_some());
     compile_and_run(
         "returned_fields",
         &format!("uint64_t make_pointer(void);\n{text}"),
@@ -191,13 +191,13 @@ fn scalar_array_types_extend_through_whole_copies() {
             false,
         )),
     ]);
-    ir.params.push(Param {
+    ir.declaration.params.push(Param {
         index: 6,
         name: "index".into(),
         ty: CType::U64,
     });
     ir.name = Some("scalar_array".into());
-    ir.ret_type = CType::U64;
+    ir.declaration.ret_type = CType::U64;
     recover(&mut ir);
     let text = vlk_render::render::render(&ir, &[], &Default::default(), &[]);
     assert!(text.contains("uint64_t *v1 ="), "{text}");
@@ -235,7 +235,7 @@ fn a_pointer_followed_through_its_own_field_points_at_a_structure() {
         )),
     ]);
     ir.name = Some("list_walk".into());
-    ir.ret_type = CType::U64;
+    ir.declaration.ret_type = CType::U64;
     recover(&mut ir);
     let text = vlk_render::render::render(&ir, &[], &Default::default(), &[]);
     assert!(text.contains("->f_8"), "{text}");
@@ -279,13 +279,13 @@ fn a_local_array_indexed_through_a_scaled_register_uses_its_elements() {
         Stmt::store(field(0), Expr::number(91), 8),
         Stmt::ret(load(field(8), 4, true)),
     ]);
-    ir.params.push(Param {
+    ir.declaration.params.push(Param {
         index: 6,
         name: "index".into(),
         ty: CType::U64,
     });
     ir.name = Some("scaled_array".into());
-    ir.ret_type = CType::U64;
+    ir.declaration.ret_type = CType::U64;
     recover(&mut ir);
     let text = vlk_render::render::render(&ir, &[], &Default::default(), &[]);
     assert!(text.contains("[index].f_0 = 91;"), "{text}");
@@ -319,7 +319,7 @@ fn a_field_read_at_two_widths_is_a_union_member() {
         )),
     ]);
     ir.name = Some("cell_fields".into());
-    ir.ret_type = CType::U64;
+    ir.declaration.ret_type = CType::U64;
     recover(&mut ir);
     let text = vlk_render::render::render(&ir, &[], &Default::default(), &[]);
     assert!(text.contains("union {"), "{text}");
@@ -353,8 +353,8 @@ fn interior_loop_pointers_print_fields_and_preserve_signed_values() {
         Stmt::branch(1),
     ]);
     ir.name = Some("sum_fields".into());
-    ir.ret_type = CType::U64;
-    ir.blocks.push(vlk_ir::ir::Block {
+    ir.declaration.ret_type = CType::U64;
+    ir.code.blocks.push(vlk_ir::ir::Block {
         start: 1,
         stmts: vec![
             assign(
@@ -392,7 +392,7 @@ fn interior_loop_pointers_print_fields_and_preserve_signed_values() {
             ),
         ],
     });
-    ir.blocks.push(vlk_ir::ir::Block {
+    ir.code.blocks.push(vlk_ir::ir::Block {
         start: 2,
         stmts: vec![Stmt::ret(Expr::reg(total, 64))],
     });
@@ -449,17 +449,17 @@ fn indirect_accesses_do_not_conflict_with_the_outer_pointer_layout() {
             )),
         ],
     );
-    ir.params.push(Param {
+    ir.declaration.params.push(Param {
         index: 7,
         name: "a0".into(),
         ty: CType::pointer_to(CType::U64),
     });
     ir.name = Some("indirect_fields".into());
-    ir.ret_type = CType::U64;
+    ir.declaration.ret_type = CType::U64;
     super::recover(&mut ir);
     let code = vlk_render::render::render(&ir, &[], &Default::default(), &[]);
     assert_eq!(
-        ir.structures[0].fields,
+        ir.types.structures[0].fields,
         vec![(0, CType::U64), (16, CType::U32)]
     );
     assert!(code.contains("a0->f_0"), "{code}");
@@ -501,7 +501,7 @@ fn a_pointer_read_through_a_field_leaves_the_outer_layout_alone() {
     recover(&mut ir);
     let code = vlk_render::render::render(&ir, &[], &Default::default(), &[]);
     assert_eq!(
-        ir.structures[0].fields,
+        ir.types.structures[0].fields,
         vec![(0, CType::U64), (16, CType::U32), (16, CType::U64)],
         "{code}"
     );
@@ -524,7 +524,7 @@ fn adjusted_copies_use_the_original_structure_offsets() {
         )),
     ]);
     ir.name = Some("adjusted_fields".into());
-    ir.ret_type = CType::U64;
+    ir.declaration.ret_type = CType::U64;
     recover(&mut ir);
     let text = vlk_render::render::render(&ir, &[], &Default::default(), &[]);
     assert!(text.contains("->f_14"), "{text}");
@@ -557,10 +557,10 @@ fn adjusted_copies_with_conflicting_widths_keep_casts() {
             load(at(copy, 0), 4, false),
         )),
     ]);
-    let before = ir.blocks.clone();
+    let before = ir.code.blocks.clone();
     recover(&mut ir);
-    assert!(ir.structures.is_empty());
-    assert_eq!(format!("{:?}", ir.blocks), format!("{before:?}"));
+    assert!(ir.types.structures.is_empty());
+    assert_eq!(format!("{:?}", ir.code.blocks), format!("{before:?}"));
     let text = vlk_render::render::render(&ir, &[], &Default::default(), &[]);
     assert!(text.contains("*(uint64_t *)"), "{text}");
 }
@@ -582,14 +582,14 @@ fn addresses_of_stack_objects_keep_their_fixed_fields() {
             )),
         ]);
         ir.isa = isa;
-        ir.convention = if isa == Isa::AArch64 {
+        ir.declaration.convention = if isa == Isa::AArch64 {
             vlk_types::types::Convention::Aapcs64
         } else {
             vlk_types::types::Convention::SysV
         };
-        ir.params[0].ty = CType::U64;
-        ir.ret_type = CType::U64;
-        ir.frame_bottom = -32;
+        ir.declaration.params[0].ty = CType::U64;
+        ir.declaration.ret_type = CType::U64;
+        ir.frame.bottom = -32;
         ir.name = Some("stack_fields".into());
         crate::passes::frame_slots::name_addresses(&mut ir);
         let text = vlk_render::render::render(&ir, &[], &Default::default(), &[]);
@@ -627,7 +627,7 @@ fn adjusted_loaded_pointers_and_negative_offsets_keep_their_fields() {
         )),
     ]);
     ir.name = Some("loaded_fields".into());
-    ir.ret_type = CType::U64;
+    ir.declaration.ret_type = CType::U64;
     recover(&mut ir);
     let text = vlk_render::render::render(&ir, &[], &Default::default(), &[]);
     assert!(text.contains("->f_4"), "{text}");
@@ -667,10 +667,10 @@ fn adjusted_pointers_an_instruction_reaches_unknown_bytes_through_keep_casts() {
         )),
     ]);
     ir.isa = Isa::AArch64;
-    let before = ir.blocks.clone();
+    let before = ir.code.blocks.clone();
     recover(&mut ir);
-    assert!(ir.structures.is_empty());
-    assert_eq!(format!("{:?}", ir.blocks), format!("{before:?}"));
+    assert!(ir.types.structures.is_empty());
+    assert_eq!(format!("{:?}", ir.code.blocks), format!("{before:?}"));
 }
 
 #[test]
@@ -697,7 +697,11 @@ fn an_exclusive_load_reads_a_field_of_its_width() {
         ]);
         ir.isa = Isa::AArch64;
         recover(&mut ir);
-        let fields = ir.structures.first().map(|found| found.fields.clone());
+        let fields = ir
+            .types
+            .structures
+            .first()
+            .map(|found| found.fields.clone());
         let expected = vec![(0, CType::U64), (24, CType::U64)];
         assert_eq!(fields, (!pair).then_some(expected));
     }
@@ -707,10 +711,14 @@ fn an_exclusive_load_reads_a_field_of_its_width() {
 fn an_integer_parameter_the_code_reaches_memory_through_is_a_pointer() {
     let typed = |stmts: Vec<Stmt>| {
         let mut ir = pointer_function(stmts);
-        ir.params[0].ty = CType::I64;
+        ir.declaration.params[0].ty = CType::I64;
         recover(&mut ir);
-        let fields = ir.structures.first().map(|found| found.fields.clone());
-        (ir.params[0].ty.clone(), fields)
+        let fields = ir
+            .types
+            .structures
+            .first()
+            .map(|found| found.fields.clone());
+        (ir.declaration.params[0].ty.clone(), fields)
     };
     let filled = |offset: u64| Stmt::store(at(7, offset), Expr::number(1), 8);
     let two = Some(vec![(0, CType::U64), (16, CType::U64)]);
@@ -790,13 +798,13 @@ fn arrays_inside_a_structure_are_indexed_members() {
         field(indexed(7, 6, 2, 0x98), 2, Expr::number(3)),
         Stmt::ret(load(indexed(7, 6, 2, 0x9a), 2, false)),
     ]);
-    ir.params.push(Param {
+    ir.declaration.params.push(Param {
         index: 6,
         name: "i".into(),
         ty: CType::U64,
     });
     ir.name = Some("tree_member".into());
-    ir.ret_type = CType::U64;
+    ir.declaration.ret_type = CType::U64;
     recover(&mut ir);
     let text = vlk_render::render::render(&ir, &[], &Default::default(), &[]);
     assert!(text.contains("++a0->f_10;"), "{text}");
@@ -861,13 +869,13 @@ fn a_field_read_through_is_a_pointer_and_one_read_signed_is_signed() {
         false,
     );
     for (start, value) in [(1, read), (2, Expr::number(0))] {
-        ir.blocks.push(vlk_ir::ir::Block {
+        ir.code.blocks.push(vlk_ir::ir::Block {
             start,
             stmts: vec![Stmt::ret(value)],
         });
     }
     ir.name = Some("read_through".into());
-    ir.ret_type = CType::U64;
+    ir.declaration.ret_type = CType::U64;
     recover(&mut ir);
     let code = vlk_render::render::render(&ir, &[], &Default::default(), &[]);
     assert!(code.contains("uint8_t *f_8;"), "{code}");

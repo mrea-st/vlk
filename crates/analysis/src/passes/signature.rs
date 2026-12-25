@@ -35,8 +35,9 @@ pub fn standard_main(ir: &mut FunctionIr, name: Option<&str>, apple: bool) {
 }
 
 fn name_main_parameters(ir: &mut FunctionIr, apple: bool) {
-    let arguments = ir.convention.arguments();
+    let arguments = ir.declaration.convention.arguments();
     let register_count = ir
+        .declaration
         .params
         .iter()
         .filter_map(|param| {
@@ -48,6 +49,7 @@ fn name_main_parameters(ir: &mut FunctionIr, apple: bool) {
         .max()
         .unwrap_or(0);
     let stack_count = ir
+        .declaration
         .stack_params
         .iter()
         .map(|param| param.position.saturating_add(1))
@@ -72,6 +74,7 @@ fn name_main_parameters(ir: &mut FunctionIr, apple: bool) {
             ))
         };
         if let Some(param) = ir
+            .declaration
             .stack_params
             .iter_mut()
             .find(|param| param.position == position)
@@ -79,36 +82,46 @@ fn name_main_parameters(ir: &mut FunctionIr, apple: bool) {
             param.name = name.into();
             param.ty = ty;
         } else if let Some(index) = arguments.get(position) {
-            if let Some(param) = ir.params.iter_mut().find(|param| param.index == *index) {
+            if let Some(param) = ir
+                .declaration
+                .params
+                .iter_mut()
+                .find(|param| param.index == *index)
+            {
                 param.name = name.into();
                 param.ty = ty;
             } else {
-                ir.params.push(vlk_types::types::Param {
+                ir.declaration.params.push(vlk_types::types::Param {
                     index: *index,
                     name: name.into(),
                     ty,
                 });
             }
-        } else if let Some(base) = ir.convention.stack_arguments() {
+        } else if let Some(base) = ir.declaration.convention.stack_arguments() {
             let size = u64::from(vlk_arch::arch::pointer_bytes(ir.isa));
             let offset = base.saturating_add(
                 (position.saturating_sub(arguments.len()) as i64).saturating_mul(size as i64),
             );
-            ir.stack_params.push(vlk_types::types::StackParam {
-                offset,
-                size,
-                name: name.into(),
-                ty,
-                position,
-            });
+            ir.declaration
+                .stack_params
+                .push(vlk_types::types::StackParam {
+                    offset,
+                    size,
+                    name: name.into(),
+                    ty,
+                    position,
+                });
         }
     }
-    ir.params
+    ir.declaration
+        .params
         .sort_by_key(|param| arguments.iter().position(|index| *index == param.index));
-    ir.stack_params.sort_by_key(|param| param.position);
-    ir.ret_type = vlk_types::types::CType::Named("int".into());
-    ir.declared_signature = None;
-    ir.variadic = false;
+    ir.declaration
+        .stack_params
+        .sort_by_key(|param| param.position);
+    ir.declaration.ret_type = vlk_types::types::CType::Named("int".into());
+    ir.declaration.signature = None;
+    ir.declaration.variadic = false;
 }
 
 /// Reads a parameter through a variable of its own where the body assigns its register
@@ -116,6 +129,7 @@ fn name_main_parameters(ir: &mut FunctionIr, apple: bool) {
 /// a type narrower than `int`.
 pub(super) fn keep_whole_values(ir: &mut FunctionIr) {
     let widened: Vec<_> = ir
+        .declaration
         .params
         .iter()
         .filter_map(|param| {
@@ -133,13 +147,13 @@ pub(super) fn keep_whole_values(ir: &mut FunctionIr) {
         };
         crate::observer::checked("passes::signature::keep_whole_values", ir, |ir| {
             let renamed = FxHashMap::from_iter([(register, variable)]);
-            for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+            for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
                 super::coalesce::rename(stmt, &renamed);
             }
             let whole = |index| vlk_ir::ir::RegRef { index, width: 64 };
             let entry = vlk_ir::ir::Stmt::assign(whole(variable), Expr::reg(register, 64));
             ir.entry_statements().insert(0, entry);
-            ir.value_types.extend(ty.map(|ty| (variable, ty)));
+            ir.types.value_types.extend(ty.map(|ty| (variable, ty)));
         });
     }
 }
@@ -150,7 +164,7 @@ fn outgrown(ir: &FunctionIr, param: &Param) -> bool {
     let Some((bits, signed)) = param.ty.integer().filter(|(bits, _)| *bits < 32) else {
         return false;
     };
-    let stmts = || ir.blocks.iter().flat_map(|block| &block.stmts);
+    let stmts = || ir.code.blocks.iter().flat_map(|block| &block.stmts);
     let assigned = stmts().any(|stmt| {
         matches!(&stmt.kind, StmtKind::Assign { dest, value }
             if dest.index == param.index && !fits(value, param.index, bits, signed))
@@ -206,7 +220,7 @@ pub fn physical_float_parameters(ir: &mut FunctionIr, prototypes: &Prototypes) -
 /// has parameters is left out.
 fn single_arguments(ir: &FunctionIr, prototypes: &Prototypes) -> BTreeMap<u64, Vec<usize>> {
     let mut found: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         let StmtKind::Call(Call {
             target: Some(target),
             through: None,
@@ -259,13 +273,14 @@ fn single_argument(parameters: &[CType], position: usize) -> bool {
 fn narrow_single_arguments(ir: &mut FunctionIr, singles: &BTreeMap<u64, Vec<usize>>) {
     let isa = ir.isa;
     let floats: FxHashSet<u16> = ir
+        .declaration
         .params
         .iter()
         .filter(|param| param.ty.precision() == Some(Precision::Single) && !ir.widened(param))
         .map(|param| param.index)
         .filter(|index| vlk_arch::arch::vector_half(isa, *index).is_some())
         .collect();
-    for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+    for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
         let StmtKind::Call(Call {
             target: Some(target),
             through: None,
@@ -301,7 +316,7 @@ fn narrow_single_arguments(ir: &mut FunctionIr, singles: &BTreeMap<u64, Vec<usiz
 
 fn float_parameters(ir: &mut FunctionIr, singles: &BTreeMap<u64, Vec<usize>>) -> FxHashSet<u16> {
     let mut captured = FxHashSet::default();
-    if !ir.params.iter().any(|param| {
+    if !ir.declaration.params.iter().any(|param| {
         param.ty.is_sse_float() && vlk_arch::arch::vector_half(ir.isa, param.index).is_some()
     }) {
         return captured;
@@ -310,7 +325,12 @@ fn float_parameters(ir: &mut FunctionIr, singles: &BTreeMap<u64, Vec<usize>>) ->
     // A float register the convention may pass to a call that names no float
     // argument is not printed, so the body does not read it.
     let mut printed = ir.clone();
-    for stmt in printed.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+    for stmt in printed
+        .code
+        .blocks
+        .iter_mut()
+        .flat_map(|block| &mut block.stmts)
+    {
         if let StmtKind::Call(Call {
             args: Some(_),
             floats_named,
@@ -323,11 +343,11 @@ fn float_parameters(ir: &mut FunctionIr, singles: &BTreeMap<u64, Vec<usize>>) ->
     let reads = crate::ssa::entry_demands(&printed, &[]);
     // Where the ways through the code are not all known, its statements still name what
     // they read.
-    let stmts = || printed.blocks.iter().flat_map(|block| &block.stmts);
+    let stmts = || printed.code.blocks.iter().flat_map(|block| &block.stmts);
     let unknown = |stmt: &Stmt| matches!(&stmt.kind, StmtKind::Unsupported { .. });
     let named = (reads.is_none() && !stmts().any(unknown)).then(|| crate::ssa::needed(stmts()));
     let (isa, abi) = (ir.isa, ir.float_abi);
-    for param in &mut ir.params {
+    for param in &mut ir.declaration.params {
         if vlk_arch::arch::vector_half(ir.isa, param.index).is_none() {
             continue;
         }
@@ -356,7 +376,7 @@ fn pointer_types(ir: &mut FunctionIr, prototypes: &Prototypes) {
     let mut types = std::collections::BTreeMap::<u16, CType>::new();
     let mut rejected = FxHashSet::default();
     let mut copies = Vec::new();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         let mut accepted = FxHashSet::default();
         if let StmtKind::Assign {
             dest,
@@ -419,10 +439,10 @@ fn pointer_types(ir: &mut FunctionIr, prototypes: &Prototypes) {
             value: Expr::Reg { index, width: 64 },
             ..
         } = &stmt.kind
-            && ir.ret_type.is_pointer()
+            && ir.declaration.ret_type.is_pointer()
         {
             accepted.insert(*index);
-            pointer_constraint(&mut types, &mut rejected, *index, &ir.ret_type);
+            pointer_constraint(&mut types, &mut rejected, *index, &ir.declaration.ret_type);
         }
         if let StmtKind::Brif {
             cond: vlk_ir::ir::Cond::Eq | vlk_ir::ir::Cond::Ne,
@@ -486,16 +506,17 @@ fn pointer_types(ir: &mut FunctionIr, prototypes: &Prototypes) {
     for (index, ty) in types {
         if rejected.contains(&index)
             || ir
+                .types
                 .value_types
                 .get(&index)
                 .is_some_and(|given| !matches!(given, CType::Int { bytes: 8, .. }))
         {
             continue;
         }
-        if !ir.pointer_values.contains(&index) {
-            ir.pointer_values.push(index);
+        if !ir.types.pointer_values.contains(&index) {
+            ir.types.pointer_values.push(index);
         }
-        ir.value_types.insert(index, ty);
+        ir.types.value_types.insert(index, ty);
     }
 }
 

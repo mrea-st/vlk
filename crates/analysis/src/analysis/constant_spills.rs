@@ -18,6 +18,7 @@ struct StoredConstant {
 
 pub(super) fn forward(ir: &mut FunctionIr, program: &Program) {
     if !ir
+        .code
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
@@ -25,7 +26,7 @@ pub(super) fn forward(ir: &mut FunctionIr, program: &Program) {
     {
         return;
     }
-    if !ir.blocks.iter().any(|block| {
+    if !ir.code.blocks.iter().any(|block| {
         block.stmts.iter().any(|stmt| {
             matches!(
                 &stmt.kind,
@@ -42,6 +43,7 @@ pub(super) fn forward(ir: &mut FunctionIr, program: &Program) {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let frames = vlk_ir::ir::frame::displacements(ir);
     let call_frames: Vec<Vec<Option<i64>>> = ir
+        .code
         .blocks
         .iter()
         .zip(&frames)
@@ -60,6 +62,7 @@ pub(super) fn forward(ir: &mut FunctionIr, program: &Program) {
     // Settling must have removed every stack adjustment. Otherwise a remembered
     // address could mean different storage at its later read.
     if normalized
+        .code
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
@@ -71,7 +74,7 @@ pub(super) fn forward(ir: &mut FunctionIr, program: &Program) {
     let page = |stmt: &Stmt| keeps_page(image, stmt);
     let mut changed = forward_unshared(&mut normalized, crate::lift::offset_table(image), &page);
     let volatile = VolatileSlots::of(ir);
-    for (block, frames) in normalized.blocks.iter_mut().zip(call_frames) {
+    for (block, frames) in normalized.code.blocks.iter_mut().zip(call_frames) {
         let mut frames = frames.into_iter();
         let mut pending: Vec<StoredConstant> = Vec::new();
         let mut calls = Vec::new();
@@ -149,7 +152,7 @@ pub(super) fn forward(ir: &mut FunctionIr, program: &Program) {
 fn reads_back(ir: &FunctionIr) -> bool {
     let mut stored = FxHashSet::default();
     let mut loaded = FxHashSet::default();
-    Frame::of(ir).visit(&ir.blocks, |state, _, stmt| {
+    Frame::of(ir).visit(&ir.code.blocks, |state, _, stmt| {
         if let StmtKind::Store { addr, width, .. } = &stmt.kind {
             stored.extend(state.value(addr).in_frame().map(|at| (at, *width)));
         }
@@ -218,7 +221,7 @@ fn forward_unshared(
     let mut stores: Vec<(i64, u8)> = Vec::new();
     let mut constants: Vec<Kept> = Vec::new();
     let mut calls = Vec::new();
-    for (index, block) in ir.blocks.iter().enumerate() {
+    for (index, block) in ir.code.blocks.iter().enumerate() {
         for stmt in &block.stmts {
             if vlk_ir::ir::visit::statement_writes_register(stmt, sp)
                 || matches!(
@@ -260,7 +263,9 @@ fn forward_unshared(
             if let StmtKind::Call(call) = &stmt.kind {
                 calls.push((
                     call,
-                    call_reach(stmt, ir.convention, |addr| frame_slot(addr, 0, sp)),
+                    call_reach(stmt, ir.declaration.convention, |addr| {
+                        frame_slot(addr, 0, sp)
+                    }),
                 ));
             }
         }
@@ -285,7 +290,7 @@ fn forward_unshared(
         return false;
     }
     let mut changed = false;
-    for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+    for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
         for operand in stmt.operands_mut() {
             changed |= read_constants(operand, bytes, &constants, sp);
         }
@@ -446,13 +451,13 @@ pub(super) fn writes_only_frame(program: &Program, address: u64, blocks: &[Block
     let convention = crate::lift::convention_of(program, address);
     let mut ir = FunctionIr::new(image.isa, convention, blocks.to_vec());
     ir.big_endian = crate::conventions::words::high_first(image);
-    ir.entry_alignment = super::lifted::entry_alignment(program, address);
+    ir.frame.entry_alignment = super::lifted::entry_alignment(program, address);
     let sp = vlk_arch::arch::stack_pointer(image.isa);
     crate::passes::frame_slots::settle(&mut ir);
-    if !closed_normal_flow(&ir.blocks, Edges::Any) {
+    if !closed_normal_flow(&ir.code.blocks, Edges::Any) {
         return false;
     }
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         match &stmt.kind {
             StmtKind::Store { addr, width, .. } => {
                 if frame_slot(addr, 0, sp).is_none_or(|offset| {
@@ -541,6 +546,7 @@ mod tests {
             );
             forward(&mut ir, &program);
             let returned = ir
+                .code
                 .blocks
                 .iter()
                 .flat_map(|block| &block.stmts)
@@ -704,7 +710,7 @@ mod tests {
             let Some(Stmt {
                 kind: StmtKind::Ret { value, .. },
                 ..
-            }) = ir.blocks[0].stmts.last()
+            }) = ir.code.blocks[0].stmts.last()
             else {
                 panic!("{name}");
             };
@@ -782,7 +788,7 @@ mod tests {
             );
             forward(&mut ir, &Program::new(image));
             let Some(StmtKind::Ret { value, .. }) =
-                ir.blocks[1].stmts.last().map(|stmt| &stmt.kind)
+                ir.code.blocks[1].stmts.last().map(|stmt| &stmt.kind)
             else {
                 panic!("{name}");
             };

@@ -24,7 +24,7 @@ pub fn simplify(ir: &mut FunctionIr) {
 }
 
 fn simplify_unchecked(ir: &mut FunctionIr) {
-    let jumps = ir.blocks.iter().any(|block| {
+    let jumps = ir.code.blocks.iter().any(|block| {
         matches!(
             block.stmts.last(),
             Some(Stmt {
@@ -34,7 +34,7 @@ fn simplify_unchecked(ir: &mut FunctionIr) {
         )
     });
     let starts: FxHashSet<u64> = if jumps {
-        ir.blocks.iter().map(|block| block.start).collect()
+        ir.code.blocks.iter().map(|block| block.start).collect()
     } else {
         FxHashSet::default()
     };
@@ -42,13 +42,13 @@ fn simplify_unchecked(ir: &mut FunctionIr) {
     let volatile = MayBeVolatile::of(ir);
     let narrow = vlk_arch::arch::pointer_bytes(ir.isa) == 4;
     // The conversion to the type of the result reads no more.
-    let returned = match ir.ret_type.integer() {
-        Some((bits @ (8 | 16), _)) if !ir.ret_type.is_bool() => {
+    let returned = match ir.declaration.ret_type.integer() {
+        Some((bits @ (8 | 16), _)) if !ir.declaration.ret_type.is_bool() => {
             Some(vlk_ir::ir::semantics::mask(bits))
         }
         _ => None,
     };
-    for block in &mut ir.blocks {
+    for block in &mut ir.code.blocks {
         let mut constants: FxHashMap<u16, Expr> = FxHashMap::default();
         let mut signs = Signs::default();
         let mut words = Words::default();

@@ -39,7 +39,7 @@ fn printed_atomic_layouts_preserve_adjacent_and_overlapping_fields() {
         let code = program.render(&ir, &[], &Default::default(), &[]);
         assert!(code.contains("__atomic_fetch_add"), "{code}");
         if name == "atomic_overlap" {
-            assert!(ir.structures.is_empty(), "{code}");
+            assert!(ir.types.structures.is_empty(), "{code}");
         } else {
             assert!(code.contains("f_8"), "{code}");
             assert!(
@@ -54,7 +54,7 @@ fn printed_atomic_layouts_preserve_adjacent_and_overlapping_fields() {
     let caller = binary.find("atomic_caller").unwrap().addr;
     let mut ir = binary.analysis(caller, None).unwrap().ir.clone();
     ir.name = Some("atomic_caller".into());
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         if matches!(&stmt.kind, StmtKind::Call(Call { target: Some(target), .. }) if *target == callee)
         {
             assert!(!stmt.call_clobbers().contains(&5), "{}", ir.render());

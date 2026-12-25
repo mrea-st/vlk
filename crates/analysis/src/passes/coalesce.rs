@@ -36,7 +36,7 @@ pub fn coalesce_render_copies(
     ir: &mut FunctionIr,
     types: &std::collections::BTreeMap<u16, vlk_types::types::CType>,
 ) -> Option<Vec<Vec<bool>>> {
-    if ir.blocks.iter().any(opaque) || !has_compatible_copy_candidate(ir, types) {
+    if ir.code.blocks.iter().any(opaque) || !has_compatible_copy_candidate(ir, types) {
         return None;
     }
     let removable = coalesce(ir, CoalesceMode::Rendering, Some(types));
@@ -50,7 +50,7 @@ fn has_compatible_copy_candidate(
     ir: &FunctionIr,
     types: &std::collections::BTreeMap<u16, vlk_types::types::CType>,
 ) -> bool {
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
             continue;
         };
@@ -92,7 +92,7 @@ fn coalesce(
     mode: CoalesceMode,
     types: Option<&std::collections::BTreeMap<u16, vlk_types::types::CType>>,
 ) -> Vec<Vec<bool>> {
-    if ir.blocks.iter().any(opaque) {
+    if ir.code.blocks.iter().any(opaque) {
         return no_copies(ir);
     }
     // How many low bits each variable's values can have: a read of fewer
@@ -105,7 +105,7 @@ fn coalesce(
         _ => u32::from(width),
     };
     let mut bits: FxHashMap<u16, u32> = FxHashMap::default();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         for dest in vlk_ir::ir::visit::statement_destinations(stmt) {
             let most = bits.entry(dest.index).or_default();
             *most = (*most).max(held(stmt, dest.width));
@@ -141,8 +141,8 @@ fn coalesce(
 
     if matches!(mode, CoalesceMode::Analysis) {
         let moves = Moves::of(ir);
-        let liveness = (!ir.landing_pads.is_empty()).then(|| Liveness::of(ir));
-        for (index, block) in ir.blocks.iter_mut().enumerate() {
+        let liveness = (!ir.code.landing_pads.is_empty()).then(|| Liveness::of(ir));
+        for (index, block) in ir.code.blocks.iter_mut().enumerate() {
             let calls = 0..block.stmts.len();
             let unwound = |register| {
                 liveness
@@ -169,7 +169,7 @@ fn coalesce(
     // variable too where their lives do not overlap, as the register is
     // in the machine code: a counter reused for a second loop.
     let mut addresses = FxHashSet::default();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         if let StmtKind::Store { addr, .. } = &stmt.kind {
             vlk_ir::ir::visit::collect_reads(addr, &mut addresses);
         }
@@ -181,7 +181,7 @@ fn coalesce(
     // an index, would give its pointer type to the other's values.
     if matches!(mode, CoalesceMode::Analysis) {
         let mut kinds: FxHashMap<(u16, bool), Vec<u16>> = FxHashMap::default();
-        for (variable, register) in &ir.variable_registers {
+        for (variable, register) in &ir.code.variable_registers {
             if !bits.contains_key(variable) || addresses.contains(variable) {
                 continue;
             }
@@ -228,6 +228,7 @@ fn coalesce(
         .collect();
     let class = |variable: u16| renamed.get(&variable).copied().unwrap_or(variable);
     let removable: Vec<Vec<bool>> = ir
+        .code
         .blocks
         .iter()
         .map(|block| {
@@ -245,6 +246,7 @@ fn coalesce(
         // the others are set to.
         let mut widest: FxHashMap<u16, u32> = FxHashMap::default();
         for (stmt, removed) in ir
+            .code
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)
@@ -258,7 +260,11 @@ fn coalesce(
                 _ => None,
             };
             for dest in vlk_ir::ir::visit::statement_destinations(stmt) {
-                let given = ir.value_types.get(&dest.index).and_then(|ty| ty.integer());
+                let given = ir
+                    .types
+                    .value_types
+                    .get(&dest.index)
+                    .and_then(|ty| ty.integer());
                 let needed = given
                     .map(|(bits, _)| bits)
                     .or(extended)
@@ -267,7 +273,7 @@ fn coalesce(
                 *most = (*most).max(needed);
             }
         }
-        ir.value_types.retain(|variable, ty| {
+        ir.types.value_types.retain(|variable, ty| {
             ty.integer().is_none_or(|(bits, _)| {
                 widest
                     .get(&class(*variable))
@@ -275,7 +281,7 @@ fn coalesce(
             })
         });
     }
-    for (index, block) in ir.blocks.iter_mut().enumerate() {
+    for (index, block) in ir.code.blocks.iter_mut().enumerate() {
         if matches!(mode, CoalesceMode::Analysis) {
             let mut at = 0;
             block.stmts.retain(|_| {
@@ -292,7 +298,8 @@ fn coalesce(
 }
 
 fn no_copies(ir: &FunctionIr) -> Vec<Vec<bool>> {
-    ir.blocks
+    ir.code
+        .blocks
         .iter()
         .map(|block| vec![false; block.stmts.len()])
         .collect()
@@ -307,7 +314,7 @@ fn interference(
     let liveness = Liveness::of(ir);
     let mut interferes: Interference = FxHashMap::default();
     let mut copies = Vec::new();
-    for (index, block) in ir.blocks.iter().enumerate() {
+    for (index, block) in ir.code.blocks.iter().enumerate() {
         let mut live = liveness.at_end(index);
         for (position, stmt) in block.stmts.iter().enumerate().rev() {
             let writes = statement_writes(stmt);

@@ -14,7 +14,7 @@ fn com_method_printing_refuses_unsupported_uses_and_preserves_saved_tables() {
     let address = binary.find("com_release").unwrap().addr;
     let original = binary.analysis(address, None).unwrap().ir.clone();
     let symbols = vlk::render::callee_names(binary.program());
-    let position = original.blocks[0]
+    let position = original.code.blocks[0]
         .stmts
         .iter()
         .position(|stmt| matches!(&stmt.kind, StmtKind::Call(_)))
@@ -22,10 +22,10 @@ fn com_method_printing_refuses_unsupported_uses_and_preserves_saved_tables() {
     for variant in 0..5 {
         let mut ir = original.clone();
         match variant {
-            0 => ir.params[0].ty = CType::pointer_to(CType::Void),
+            0 => ir.declaration.params[0].ty = CType::pointer_to(CType::Void),
             1 => {
                 if let StmtKind::Call(Call { convention, .. }) =
-                    &mut ir.blocks[0].stmts[position].kind
+                    &mut ir.code.blocks[0].stmts[position].kind
                 {
                     *convention = Convention::SysV;
                 }
@@ -33,23 +33,25 @@ fn com_method_printing_refuses_unsupported_uses_and_preserves_saved_tables() {
             2 => {
                 if let StmtKind::Call(Call {
                     args: Some(args), ..
-                }) = &mut ir.blocks[0].stmts[position].kind
+                }) = &mut ir.code.blocks[0].stmts[position].kind
                 {
                     args.clear();
                 }
             }
             3 => {
-                let output = ir.blocks[0].stmts[position].call_outputs()[0].dest.index;
-                ir.ret_type = CType::U64;
-                *ir.blocks[0].stmts.last_mut().unwrap() = Stmt::ret(Expr::reg(output, 64));
+                let output = ir.code.blocks[0].stmts[position].call_outputs()[0]
+                    .dest
+                    .index;
+                ir.declaration.ret_type = CType::U64;
+                *ir.code.blocks[0].stmts.last_mut().unwrap() = Stmt::ret(Expr::reg(output, 64));
             }
             _ => {
-                let object = Expr::reg(ir.params[0].index, 64);
+                let object = Expr::reg(ir.declaration.params[0].index, 64);
                 let table = vlk::ir::RegRef::new(vlk::ir::VARIABLE_BASE + 100, 64);
                 let StmtKind::Call(Call {
                     through: Some(Expr::Load { addr, .. }),
                     ..
-                }) = &mut ir.blocks[0].stmts[position].kind
+                }) = &mut ir.code.blocks[0].stmts[position].kind
                 else {
                     panic!("the method is called through its table");
                 };
@@ -57,7 +59,7 @@ fn com_method_printing_refuses_unsupported_uses_and_preserves_saved_tables() {
                     panic!("the method is not the first of its table");
                 };
                 let loaded = std::mem::replace(lhs.as_mut(), Expr::reg(table.index, table.width));
-                ir.blocks[0].stmts.splice(
+                ir.code.blocks[0].stmts.splice(
                     position..position,
                     [
                         Stmt::assign(table, loaded),

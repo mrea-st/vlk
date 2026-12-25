@@ -38,15 +38,15 @@ fn read_floats_unchecked(ir: &mut FunctionIr) {
     if vlk_arch::arch::x87_registers(ir.isa).is_empty() {
         return;
     }
-    let statements = || ir.blocks.iter().flat_map(|block| &block.stmts);
+    let statements = || ir.code.blocks.iter().flat_map(|block| &block.stmts);
     if !statements().any(
         |stmt| matches!(&stmt.kind, StmtKind::Assign { dest, .. } if place(dest.index).is_some()),
     ) || statements().any(|stmt| matches!(&stmt.kind, StmtKind::BrIndirect { .. }))
     {
         return;
     }
-    let entries = entries(&ir.blocks, &ir.landing_pads);
-    for (block, entry) in ir.blocks.iter_mut().zip(entries) {
+    let entries = entries(&ir.code.blocks, &ir.code.landing_pads);
+    for (block, entry) in ir.code.blocks.iter_mut().zip(entries) {
         let Some(mut state) = entry else {
             continue;
         };

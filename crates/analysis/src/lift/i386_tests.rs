@@ -8,7 +8,7 @@ fn execute_return_value(code: &[u8], registers: &[(u16, u64)], memory: &[(u64, u
     let blocks =
         crate::analysis::lifts::lift(&program, 0, code.len() as u64, &Default::default()).unwrap();
     let mut ir = FunctionIr::single_block(Isa::I386, vec![]);
-    ir.blocks = blocks;
+    ir.code.blocks = blocks;
     let setup = eval::Setup {
         seed: 0,
         convention: eval::Convention {

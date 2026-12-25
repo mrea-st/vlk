@@ -210,6 +210,7 @@ fn whole_address<'a>(significand: &'a Expr, top: &'a Expr) -> Option<&'a Expr> {
 pub(super) fn extended_parameter(significand: &Expr, top: &Expr, ctx: &Ctx<'_>) -> Option<String> {
     let read = ctx.named_at(whole_address(significand, top)?)?;
     ctx.ir
+        .declaration
         .stack_params
         .iter()
         .find(|param| param.ty.is_long_double() && *read == part_of(&param.name, 8, 0))

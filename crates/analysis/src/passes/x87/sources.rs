@@ -39,11 +39,16 @@ pub(super) struct Sources {
 
 impl Sources {
     pub(super) fn of(ir: &FunctionIr) -> Self {
-        let writes = Definitions::new(&ir.blocks);
-        let given: FxHashSet<u16> = ir.params.iter().map(|param| param.index).collect();
+        let writes = Definitions::new(&ir.code.blocks);
+        let given: FxHashSet<u16> = ir
+            .declaration
+            .params
+            .iter()
+            .map(|param| param.index)
+            .collect();
         let mut single = FxHashMap::default();
         let mut words = FxHashSet::default();
-        for (block, stmts) in ir.blocks.iter().map(|block| &block.stmts).enumerate() {
+        for (block, stmts) in ir.code.blocks.iter().map(|block| &block.stmts).enumerate() {
             for (position, stmt) in stmts.iter().enumerate() {
                 match &stmt.kind {
                     StmtKind::Assign { dest, value, .. }
@@ -70,13 +75,13 @@ impl Sources {
                 && writes
                     .of(*register)
                     .iter()
-                    .all(|&(block, position)| own_word(&ir.blocks[block].stmts[position]))
+                    .all(|&(block, position)| own_word(&ir.code.blocks[block].stmts[position]))
         });
         Self {
             single,
             words,
             moves: Moves::of(ir),
-            predecessors: vlk_ir::ir::cfg::Cfg::normal(&ir.blocks).predecessors,
+            predecessors: vlk_ir::ir::cfg::Cfg::normal(&ir.code.blocks).predecessors,
         }
     }
 
@@ -101,7 +106,7 @@ impl Sources {
                         .any(|register| statement_writes_register(stmt, *register))
             })
         };
-        let stmts = |block: usize| ir.blocks[block].stmts.as_slice();
+        let stmts = |block: usize| ir.code.blocks[block].stmts.as_slice();
         if from.0 == to.0 && from.1 < to.1 {
             return kept(&stmts(from.0)[from.1 + 1..to.1]);
         }

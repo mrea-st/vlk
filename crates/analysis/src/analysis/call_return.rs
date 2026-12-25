@@ -11,12 +11,12 @@ pub(super) fn apply_call_return(ir: &mut FunctionIr, program: &Program) {
     use vlk_ir::ir::{BinOp, Expr};
     use vlk_types::types::CType;
     // Each return must give a call's result, as the loop checks.
-    if ir.ret_type == CType::Void {
+    if ir.declaration.ret_type == CType::Void {
         return;
     }
     let model = vlk_arch::arch::DataModel::of(image.isa, image.format);
     let mut width = None;
-    for block in &ir.blocks {
+    for block in &ir.code.blocks {
         let Some(Stmt {
             kind: StmtKind::Ret { value, .. },
             ..
@@ -52,7 +52,7 @@ pub(super) fn apply_call_return(ir: &mut FunctionIr, program: &Program) {
         };
         let prototype = prototypes::called(image, call);
         // A sum computed in more bits than the callee returns is no value of its type.
-        let bits = if ir.ret_type.is_32_bit_int() {
+        let bits = if ir.declaration.ret_type.is_32_bit_int() {
             32
         } else {
             u32::from(vlk_arch::arch::pointer_bits(ir.isa))
@@ -102,10 +102,10 @@ pub(super) fn apply_call_return(ir: &mut FunctionIr, program: &Program) {
             Some(_) => return,
         };
     }
-    match (width, &ir.ret_type) {
+    match (width, &ir.declaration.ret_type) {
         (Some(CType::Void), _) => {
-            ir.ret_type = CType::Void;
-            for block in &mut ir.blocks {
+            ir.declaration.ret_type = CType::Void;
+            for block in &mut ir.code.blocks {
                 if let Some(Stmt {
                     kind: StmtKind::Ret { value, .. },
                     ..
@@ -120,10 +120,10 @@ pub(super) fn apply_call_return(ir: &mut FunctionIr, program: &Program) {
         (Some(CType::Int { bytes: 4, .. }), CType::Int { bytes: 8, .. })
             if !summary::summary(program, ir.addr).narrow_return => {}
         (Some(CType::Int { bytes, .. }), CType::Int { signed, .. }) => {
-            ir.ret_type = CType::int(bytes, *signed);
+            ir.declaration.ret_type = CType::int(bytes, *signed);
         }
         (Some(CType::Int { .. }) | None, _) => {}
-        (Some(given), _) => ir.ret_type = given,
+        (Some(given), _) => ir.declaration.ret_type = given,
     }
 }
 
@@ -153,7 +153,7 @@ fn returning_call<'a>(
     if register < vlk_ir::ir::VARIABLE_BASE {
         return None;
     }
-    let stmts = || ir.blocks.iter().flat_map(|block| &block.stmts);
+    let stmts = || ir.code.blocks.iter().flat_map(|block| &block.stmts);
     let mut definitions =
         stmts().filter(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, register));
     let only = definitions.next()?;

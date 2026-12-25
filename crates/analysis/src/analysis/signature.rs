@@ -315,7 +315,7 @@ fn outside_inputs(
     convention: Convention,
 ) -> Vec<u16> {
     let mut ir = vlk_ir::ir::FunctionIr::new(isa, convention, blocks.to_vec());
-    ir.landing_pads = landing_pads.to_vec();
+    ir.code.landing_pads = landing_pads.to_vec();
     crate::passes::frame_slots::settle(&mut ir);
     let demands = crate::ssa::entry_demands(&ir, &[]).unwrap_or_default();
     let used = |register: &u16| {
@@ -768,10 +768,10 @@ fn add_register_parameters(
     typing: Typing,
 ) {
     let mut ir = vlk_ir::ir::FunctionIr::new(isa, convention, blocks.to_vec());
-    ir.landing_pads = landing_pads.to_vec();
+    ir.code.landing_pads = landing_pads.to_vec();
     crate::passes::frame_slots::settle(&mut ir);
     let mut recovered = register_inputs(
-        &ir.blocks,
+        &ir.code.blocks,
         landing_pads,
         isa,
         convention,
@@ -784,13 +784,13 @@ fn add_register_parameters(
     if !recovered.known_inputs {
         return;
     }
-    drop_stored(&mut recovered, &ir.blocks, stored);
+    drop_stored(&mut recovered, &ir.code.blocks, stored);
     // A result register returned as it came, and read nowhere else, tells
     // of no argument: the function may as well return nothing.
     let passed_through = |register: u16| {
         convention.results().contains(&register)
             && !convention.arguments().contains(&register)
-            && !ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
+            && !ir.code.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
                 !matches!(&stmt.kind, StmtKind::Ret { value: Expr::Reg { index, .. }, .. } if *index == register)
                     && vlk_ir::ir::visit::statement_reads_register(stmt, register)
             })
@@ -821,7 +821,8 @@ fn add_register_parameters(
         .difference(registers.iter().copied().collect());
     signature.inputs = Some(others.union(recovered.incoming));
     if typing == Typing::Typed {
-        let (signed, accesses) = parameter_types(&ir.blocks, isa, &|_| None, &mut signature.params);
+        let (signed, accesses) =
+            parameter_types(&ir.code.blocks, isa, &|_| None, &mut signature.params);
         signature.signed.extend(signed);
         signature.accesses = accesses;
     }

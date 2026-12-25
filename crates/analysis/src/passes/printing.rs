@@ -120,10 +120,12 @@ fn prepared(mut ir: FunctionIr, inputs: &Inputs<'_>, saves: &[(i64, i64)]) -> Va
         .flat_map(Plan::declared)
         .chain(incoming.iter().map(|incoming| incoming.register))
         .collect();
-    if !ir.debug_locals.is_empty() && super::copies::fold_stack_locals(&mut ir, &declared) {
+    if !ir.frame.debug_locals.is_empty() && super::copies::fold_stack_locals(&mut ir, &declared) {
         super::read_once::fold_values_read_once_except(&mut ir, &declared);
     }
-    let ret = plan.as_ref().map_or(&ir.ret_type, |plan| &plan.ret);
+    let ret = plan
+        .as_ref()
+        .map_or(&ir.declaration.ret_type, |plan| &plan.ret);
     let mut types: BTreeMap<u16, CType> = crate::types::variables::variable_types(
         &ir,
         &crate::types::widths::registers_read_narrow(&ir),

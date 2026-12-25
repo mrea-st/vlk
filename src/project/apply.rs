@@ -136,7 +136,11 @@ impl Project {
         let types = &prepared.types;
         for definition in &types.definitions {
             if let Some(tag) = definition.name.strip_prefix("struct ")
-                && ir.structures.iter().any(|structure| structure.name == tag)
+                && ir
+                    .types
+                    .structures
+                    .iter()
+                    .any(|structure| structure.name == tag)
             {
                 return Err(error(
                     "name_collision",
@@ -146,16 +150,18 @@ impl Project {
                     ),
                 ));
             }
-            ir.definitions.retain(|old| old.name != definition.name);
-            ir.members.retain(|old| {
+            ir.types
+                .definitions
+                .retain(|old| old.name != definition.name);
+            ir.types.members.retain(|old| {
                 Some(old.structure.as_str()) != definition.name.strip_prefix("struct ")
             });
-            ir.definitions.push(definition.clone());
+            ir.types.definitions.push(definition.clone());
         }
-        ir.members.extend(types.members.clone());
+        ir.types.members.extend(types.members.clone());
         for (address, ty, size) in &prepared.globals {
-            ir.debug_globals.retain(|(old, _, _)| old != address);
-            ir.debug_globals.push((*address, ty.clone(), *size));
+            ir.types.debug_globals.retain(|(old, _, _)| old != address);
+            ir.types.debug_globals.push((*address, ty.clone(), *size));
         }
         if self
             .get(&Target::Function { address: ir.addr })
@@ -288,6 +294,7 @@ fn resolve_local_storage(ir: &FunctionIr, storage: &Storage) -> Result<u16> {
         Storage::Stack { .. } => unreachable!(),
     };
     let used: FxHashSet<_> = ir
+        .code
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
@@ -299,13 +306,19 @@ fn resolve_local_storage(ir: &FunctionIr, storage: &Storage) -> Result<u16> {
     let mut candidates = used
         .into_iter()
         .filter(|index| {
-            ir.variable_registers.get(index).copied().unwrap_or(*index) == register
-                && !ir.params.iter().any(|p| p.index == *index)
+            ir.code
+                .variable_registers
+                .get(index)
+                .copied()
+                .unwrap_or(*index)
+                == register
+                && !ir.declaration.params.iter().any(|p| p.index == *index)
         })
         .filter(|index| match storage {
             Storage::Definition {
                 block, statement, ..
             } => ir
+                .code
                 .blocks
                 .iter()
                 .flat_map(|block| {
@@ -336,20 +349,25 @@ fn resolve_local_storage(ir: &FunctionIr, storage: &Storage) -> Result<u16> {
 pub fn origins(ir: &FunctionIr) -> Vec<serde_json::Value> {
     use serde_json::json;
     let mut result = Vec::new();
-    for param in &ir.params {
+    for param in &ir.declaration.params {
         result.push(json!({"target": Target::Parameter { function: ir.addr, storage: Storage::Register { register: param.index } }, "name": param.name, "c_type": param.ty.to_string()}));
     }
-    for param in &ir.stack_params {
+    for param in &ir.declaration.stack_params {
         result.push(json!({"target": Target::Parameter { function: ir.addr, storage: Storage::Stack { offset: param.offset } }, "name": param.name, "c_type": param.ty.to_string()}));
     }
     let mut seen = FxHashSet::default();
-    for block in &ir.blocks {
+    for block in &ir.code.blocks {
         for (statement, stmt) in block.stmts.iter().enumerate() {
             for index in crate::ir::visit::statement_writes(stmt) {
-                if !seen.insert(index) || ir.params.iter().any(|p| p.index == index) {
+                if !seen.insert(index) || ir.declaration.params.iter().any(|p| p.index == index) {
                     continue;
                 }
-                let register = ir.variable_registers.get(&index).copied().unwrap_or(index);
+                let register = ir
+                    .code
+                    .variable_registers
+                    .get(&index)
+                    .copied()
+                    .unwrap_or(index);
                 if register == crate::arch::stack_pointer(ir.isa) {
                     continue;
                 }
@@ -364,17 +382,22 @@ pub fn origins(ir: &FunctionIr) -> Vec<serde_json::Value> {
 }
 
 pub(crate) fn scalar_parameters(ir: &FunctionIr) -> Result<Vec<(String, CType)>> {
-    if ir.variadic || !scalar_convention(ir.convention) {
+    if ir.declaration.variadic || !scalar_convention(ir.declaration.convention) {
         return Err(error(
             "unsupported_signature",
             "override requires a nonvariadic scalar ABI",
         ));
     }
-    let count = ir.params.len().saturating_add(ir.stack_params.len());
-    let mut registers = ir.params.iter();
+    let count = ir
+        .declaration
+        .params
+        .len()
+        .saturating_add(ir.declaration.stack_params.len());
+    let mut registers = ir.declaration.params.iter();
     let mut parameters = Vec::new();
     for position in 0..count {
         let mut stack = ir
+            .declaration
             .stack_params
             .iter()
             .filter(|param| param.position == position);
@@ -404,7 +427,13 @@ pub(crate) fn scalar_parameters(ir: &FunctionIr) -> Result<Vec<(String, CType)>>
         }
         parameters.push((name.clone(), ty.clone()));
     }
-    if registers.next().is_some() || ir.stack_params.iter().any(|param| param.position >= count) {
+    if registers.next().is_some()
+        || ir
+            .declaration
+            .stack_params
+            .iter()
+            .any(|param| param.position >= count)
+    {
         return Err(error(
             "unsupported_signature",
             "incomplete parameter storage mapping",
@@ -508,10 +537,12 @@ fn name_parameters_apart(ir: &mut FunctionIr, symbols: &mut Cow<'_, Symbols>) {
             .any(|symbol| symbol == name)
     };
     let registers = ir
+        .declaration
         .params
         .iter_mut()
         .map(|param| (&mut param.name, Some(param.index)));
     let stack = ir
+        .declaration
         .stack_params
         .iter_mut()
         .map(|param| (&mut param.name, None));
@@ -542,7 +573,8 @@ fn annotate_parameter(
     symbols: &mut Cow<'_, Symbols>,
 ) -> Result<()> {
     if ir
-        .declared_signature
+        .declaration
+        .signature
         .as_ref()
         .is_some_and(|signature| match &signature.abi {
             Ok(abi) => abi
@@ -561,11 +593,13 @@ fn annotate_parameter(
     let function = ir.addr;
     let param = match storage {
         Storage::Register { register } => ir
+            .declaration
             .params
             .iter_mut()
             .find(|p| p.index == *register)
             .map(|p| (&mut p.name, &mut p.ty)),
         Storage::Stack { offset } => ir
+            .declaration
             .stack_params
             .iter_mut()
             .find(|p| p.offset == *offset)
@@ -646,14 +680,15 @@ fn annotate_stack_local(
         .name
         .clone()
         .or_else(|| {
-            ir.debug_locals
+            ir.frame
+                .debug_locals
                 .iter()
                 .find(|local| local.slot == offset)
                 .map(|local| local.name.clone())
         })
         .unwrap_or_else(|| format!("stack_{:x}", offset.unsigned_abs()));
-    ir.debug_locals.retain(|local| local.slot != offset);
-    ir.debug_locals.push(DebugLocal {
+    ir.frame.debug_locals.retain(|local| local.slot != offset);
+    ir.frame.debug_locals.push(DebugLocal {
         name,
         ty,
         slot: offset,

@@ -15,11 +15,21 @@ pub fn fold_saved_parameters(ir: &mut FunctionIr) {
         ir,
         drop_unused_parameter_outputs,
     );
-    let params = ir.params.iter().map(|param| param.index).collect();
+    let params = ir
+        .declaration
+        .params
+        .iter()
+        .map(|param| param.index)
+        .collect();
     fold_parameter_copies(ir, &params, IntegerTypes::Exact);
     let held = parameter_variables(ir).len();
     crate::observer::checked("passes::parameters::keep_entry_values", ir, |ir| {
-        let params: Vec<u16> = ir.params.iter().map(|param| param.index).collect();
+        let params: Vec<u16> = ir
+            .declaration
+            .params
+            .iter()
+            .map(|param| param.index)
+            .collect();
         let mut values = None;
         for param in params {
             if keep_entry_value(ir, param, &mut values) {
@@ -36,6 +46,7 @@ pub fn fold_saved_parameters(ir: &mut FunctionIr) {
 
 fn drop_unused_parameter_outputs(ir: &mut FunctionIr) {
     let params: FxHashSet<u16> = ir
+        .declaration
         .params
         .iter()
         .filter(|param| {
@@ -43,11 +54,11 @@ fn drop_unused_parameter_outputs(ir: &mut FunctionIr) {
         })
         .map(|param| param.index)
         .collect();
-    if !ir.landing_pads.is_empty() || ir.blocks.iter().any(vlk_ir::ir::cfg::opaque) {
+    if !ir.code.landing_pads.is_empty() || ir.code.blocks.iter().any(vlk_ir::ir::cfg::opaque) {
         return;
     }
     let liveness = vlk_ir::ir::cfg::Liveness::of(ir);
-    for (index, block) in ir.blocks.iter_mut().enumerate() {
+    for (index, block) in ir.code.blocks.iter_mut().enumerate() {
         let mut live = liveness.at_end(index);
         for (position, stmt) in block.stmts.iter_mut().enumerate().rev() {
             // An unused result in an argument register does not overwrite the
@@ -73,17 +84,24 @@ enum IntegerTypes {
 
 /// Try copies with a different integer sign; the renderer checks conversion costs.
 pub fn integer_copy_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
-    if ir.params.iter().any(|param| param.ty.is_volatile()) {
+    if ir
+        .declaration
+        .params
+        .iter()
+        .any(|param| param.ty.is_volatile())
+    {
         return None;
     }
     let params: FxHashSet<u16> = ir
+        .declaration
         .params
         .iter()
         .filter_map(|param| {
             let Some((bits, signed)) = param.ty.integer() else {
                 return None;
             };
-            ir.value_types
+            ir.types
+                .value_types
                 .values()
                 .any(|ty| ty.integer() == Some((bits, !signed)))
                 .then_some(param.index)
@@ -93,19 +111,25 @@ pub fn integer_copy_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
         return None;
     }
     let mut candidate = ir.clone();
-    let before: usize = ir.blocks.iter().map(|block| block.stmts.len()).sum();
+    let before: usize = ir.code.blocks.iter().map(|block| block.stmts.len()).sum();
     if !fold_parameter_copies(&mut candidate, &params, IntegerTypes::SameWidth) {
         return None;
     }
-    let after: usize = candidate.blocks.iter().map(|block| block.stmts.len()).sum();
+    let after: usize = candidate
+        .code
+        .blocks
+        .iter()
+        .map(|block| block.stmts.len())
+        .sum();
     (after < before).then_some(candidate)
 }
 
 /// Reuse an integer parameter after its only read initializes a mutable copy.
 pub fn mutable_copy_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
-    if !ir.landing_pads.is_empty()
-        || ir.blocks.iter().any(vlk_ir::ir::cfg::opaque)
+    if !ir.code.landing_pads.is_empty()
+        || ir.code.blocks.iter().any(vlk_ir::ir::cfg::opaque)
         || ir
+            .code
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)
@@ -113,7 +137,7 @@ pub fn mutable_copy_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
     {
         return None;
     }
-    let Some(entry) = ir.blocks.first() else {
+    let Some(entry) = ir.code.blocks.first() else {
         return None;
     };
     if vlk_ir::ir::cfg::Cfg::of(ir)
@@ -136,7 +160,12 @@ pub fn mutable_copy_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
         else {
             continue;
         };
-        let Some(param) = ir.params.iter().find(|param| param.index == *source) else {
+        let Some(param) = ir
+            .declaration
+            .params
+            .iter()
+            .find(|param| param.index == *source)
+        else {
             continue;
         };
         let Some((bits, _)) = param.ty.integer() else {
@@ -161,7 +190,7 @@ pub fn mutable_copy_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
         }
         let mut valid = true;
         let mut modified = false;
-        for (block, body) in ir.blocks.iter().enumerate() {
+        for (block, body) in ir.code.blocks.iter().enumerate() {
             for (at, stmt) in body.stmts.iter().enumerate() {
                 if block == 0 && at == position {
                     continue;
@@ -189,8 +218,9 @@ pub fn mutable_copy_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
             "passes::parameters::mutable_copy_candidate",
             &mut candidate,
             |candidate| {
-                candidate.blocks[0].stmts.remove(position);
+                candidate.code.blocks[0].stmts.remove(position);
                 for stmt in candidate
+                    .code
                     .blocks
                     .iter_mut()
                     .flat_map(|block| &mut block.stmts)
@@ -254,7 +284,7 @@ fn fold_copies(ir: &mut FunctionIr, params: &FxHashSet<u16>, integer_types: Inte
     }
     let folded: FxHashSet<u16> = copies.held.values().map(|copied| copied.param).collect();
     holders.retain(|param, _| folded.contains(param));
-    values.edit(&mut ir.blocks, |state, stmt| {
+    values.edit(&mut ir.code.blocks, |state, stmt| {
         // The entry variable's own assignment keeps reading the register.
         let defines_holder = matches!(&stmt.kind, StmtKind::Assign { dest, .. }
             if holders.values().any(|holder| *holder == dest.index));
@@ -264,7 +294,7 @@ fn fold_copies(ir: &mut FunctionIr, params: &FxHashSet<u16>, integer_types: Inte
             }
         }
     });
-    for block in &mut ir.blocks {
+    for block in &mut ir.code.blocks {
         block.stmts.retain(|stmt| match &stmt.kind {
             // The parameter's register only gets a copy back.
             StmtKind::Assign { dest, .. } => !folded.contains(&dest.index),
@@ -280,7 +310,7 @@ fn fold_copies(ir: &mut FunctionIr, params: &FxHashSet<u16>, integer_types: Inte
 /// Whether a register or memory is given what the register of a parameter in `params`
 /// holds, as every copy of one starts.
 fn copied(ir: &FunctionIr, params: &FxHashSet<u16>) -> bool {
-    let mut stmts = ir.blocks.iter().flat_map(|block| &block.stmts);
+    let mut stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
     stmts.any(|stmt| match &stmt.kind {
         StmtKind::Assign { value, .. } | StmtKind::Store { value, .. } => {
             let mut value = value;
@@ -318,6 +348,7 @@ impl Copies {
         let mut copies = Self {
             held: FxHashMap::default(),
             bits: ir
+                .declaration
                 .params
                 .iter()
                 .map(|param| {
@@ -332,9 +363,10 @@ impl Copies {
         let renamable = |index: u16, param: u16| {
             index >= VARIABLE_BASE
                 && !entry_held.contains_key(&index)
-                && ir.value_types.get(&index).is_none_or(|ty| {
+                && ir.types.value_types.get(&index).is_none_or(|ty| {
                     let integer = ty.integer();
                     let parameter = ir
+                        .declaration
                         .params
                         .iter()
                         .find(|held| held.index == param)
@@ -349,7 +381,7 @@ impl Copies {
         };
         let mut other: FxHashSet<Copy> = FxHashSet::default();
         let mut reassigned: FxHashSet<u16> = FxHashSet::default();
-        values.visit(&ir.blocks, |state, stmt| {
+        values.visit(&ir.code.blocks, |state, stmt| {
             for register in given(stmt) {
                 let restored = matches!(&stmt.kind, StmtKind::Assign { value, .. }
                     if copies.whole(state, value).is_some_and(|param| param == register));
@@ -498,6 +530,7 @@ fn each_mut(expr: &mut Expr, edit: &mut impl FnMut(&mut Expr)) {
 /// `values` are those of `ir`, where they are known.
 fn keep_entry_value(ir: &mut FunctionIr, param: u16, values: &mut Option<EntryValues>) -> bool {
     if !ir
+        .code
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
@@ -510,7 +543,7 @@ fn keep_entry_value(ir: &mut FunctionIr, param: u16, values: &mut Option<EntryVa
     let values = values.get_or_insert_with(|| EntryValues::of(ir));
     let changed = |state: &State| state.register(param).is_none();
     let mut copies: FxHashSet<u16> = FxHashSet::default();
-    values.visit(&ir.blocks, |state, stmt| {
+    values.visit(&ir.code.blocks, |state, stmt| {
         if let StmtKind::Assign { dest, value } = &stmt.kind
             && !changed(state)
             && dest.index >= VARIABLE_BASE
@@ -523,7 +556,7 @@ fn keep_entry_value(ir: &mut FunctionIr, param: u16, values: &mut Option<EntryVa
         return false;
     }
     let mut copy_read_after_change = false;
-    values.visit(&ir.blocks, |state, stmt| {
+    values.visit(&ir.code.blocks, |state, stmt| {
         copy_read_after_change |= changed(state)
             && vlk_ir::ir::visit::statement_reads(stmt)
                 .iter()
@@ -539,7 +572,7 @@ fn keep_entry_value(ir: &mut FunctionIr, param: u16, values: &mut Option<EntryVa
         return false;
     };
     let entry_value = FxHashMap::from_iter([(param, holder)]);
-    values.edit(&mut ir.blocks, |state, stmt| {
+    values.edit(&mut ir.code.blocks, |state, stmt| {
         if !changed(state) {
             for expr in stmt.operands_mut() {
                 vlk_ir::ir::visit::rename_registers(expr, &entry_value);
@@ -551,16 +584,17 @@ fn keep_entry_value(ir: &mut FunctionIr, param: u16, values: &mut Option<EntryVa
 }
 
 fn set_on_entry(ir: &mut FunctionIr, holder: u16, param: u16) {
-    ir.variable_registers.insert(holder, param);
+    ir.code.variable_registers.insert(holder, param);
     if let Some(ty) = ir
+        .declaration
         .params
         .iter()
         .find(|held| held.index == param)
         .map(|held| held.ty.held(ir.isa, ir.float_abi))
     {
-        ir.value_types.insert(holder, ty);
+        ir.types.value_types.insert(holder, ty);
     }
-    ir.blocks[0].stmts.insert(
+    ir.code.blocks[0].stmts.insert(
         0,
         Stmt::assign(
             vlk_ir::ir::RegRef {
@@ -579,7 +613,7 @@ fn set_on_entry(ir: &mut FunctionIr, holder: u16, param: u16) {
 /// The C parameter is that variable.
 pub fn parameter_variables(ir: &FunctionIr) -> FxHashMap<u16, u16> {
     let mut variables = FxHashMap::default();
-    let Some(entry) = ir.blocks.first() else {
+    let Some(entry) = ir.code.blocks.first() else {
         return variables;
     };
     // A register read before the variable is set is read as itself there.
@@ -592,10 +626,15 @@ pub fn parameter_variables(ir: &FunctionIr) -> FxHashMap<u16, u16> {
         } = &stmt.kind
             && dest.width == 64
             && !read.contains(index)
-            && ir.variable_registers.get(&dest.index) == Some(index)
-            && ir.params.iter().any(|param| param.index == *index)
+            && ir.code.variable_registers.get(&dest.index) == Some(index)
+            && ir
+                .declaration
+                .params
+                .iter()
+                .any(|param| param.index == *index)
             && !assigned(ir, *index)
             && ir
+                .code
                 .blocks
                 .iter()
                 .flat_map(|block| &block.stmts)
@@ -606,6 +645,7 @@ pub fn parameter_variables(ir: &FunctionIr) -> FxHashMap<u16, u16> {
             variables.insert(dest.index, *index);
         } else if matches!(&stmt.kind, StmtKind::Call(_))
             || ir
+                .declaration
                 .params
                 .iter()
                 .any(|param| vlk_ir::ir::visit::statement_writes_register(stmt, param.index))
@@ -626,7 +666,7 @@ pub fn replaced(ir: &FunctionIr, parameters: &FxHashSet<u16>) -> FxHashSet<u16> 
         return found;
     }
     let liveness = vlk_ir::ir::cfg::Liveness::of(ir);
-    for (index, block) in ir.blocks.iter().enumerate() {
+    for (index, block) in ir.code.blocks.iter().enumerate() {
         let mut live = liveness.at_end(index);
         for (position, stmt) in block.stmts.iter().enumerate().rev() {
             for register in vlk_ir::ir::visit::statement_writes(stmt) {
@@ -645,7 +685,8 @@ pub fn replaced(ir: &FunctionIr, parameters: &FxHashSet<u16>) -> FxHashSet<u16> 
 /// Whether a statement gives `register` a value, as the C would show it: a
 /// call that only may change it does not.
 pub(super) fn assigned(ir: &FunctionIr, register: u16) -> bool {
-    ir.blocks
+    ir.code
+        .blocks
         .iter()
         .flat_map(|block| &block.stmts)
         .any(|stmt| given(stmt).contains(&register))
@@ -666,12 +707,14 @@ fn given(stmt: &Stmt) -> Vec<u16> {
 /// function whose entry block runs once.
 fn has_entry_variable(ir: &FunctionIr, param: u16) -> bool {
     let scalar = ir
+        .declaration
         .params
         .iter()
         .find(|held| held.index == param)
         .is_some_and(|held| held.ty.is_pointer() || held.ty.integer().is_some());
     scalar
         && ir
+            .code
             .blocks
             .first()
             .is_some_and(|entry| vlk_ir::ir::cfg::Cfg::of(ir).entries(entry.start) == 0)

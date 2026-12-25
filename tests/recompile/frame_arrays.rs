@@ -64,10 +64,11 @@ fn check_against_original_on(
         text.push_str(&code);
         printed_code.push(code.clone());
         for input in inputs {
-            let values: Vec<_> = (0..ir.params.len())
+            let values: Vec<_> = (0..ir.declaration.params.len())
                 .map(|position| input.wrapping_add(position as u32))
                 .collect();
             let registers: Vec<(u16, u64)> = ir
+                .declaration
                 .params
                 .iter()
                 .zip(&values)
@@ -78,8 +79,8 @@ fn check_against_original_on(
                 &eval::Setup {
                     seed: u64::from(*input),
                     convention: eval::Convention {
-                        arguments: ir.convention.arguments(),
-                        clobbered: ir.convention.clobbered(),
+                        arguments: ir.declaration.convention.arguments(),
+                        clobbered: ir.declaration.convention.clobbered(),
                     },
                     registers: &registers,
                     step_limit: trials::STEP_LIMIT,

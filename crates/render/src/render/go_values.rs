@@ -110,7 +110,7 @@ pub(super) fn groups(
     reserved: &mut super::names::Names<'_>,
 ) -> Vec<Group> {
     if !matches!(
-        ir.convention,
+        ir.declaration.convention,
         Convention::GoAmd64 | Convention::GoArm64 | Convention::GoAbi0 | Convention::GoAbi0Arm64
     ) {
         return Vec::new();
@@ -119,13 +119,14 @@ pub(super) fn groups(
     if let Some(ty) = ir.name.as_deref().and_then(shape) {
         candidates.push((
             ty,
-            ir.params
+            ir.declaration
+                .params
                 .iter()
                 .map(|param| Expr::reg(param.index, 64))
                 .collect::<Vec<_>>(),
         ));
     }
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         if let StmtKind::Call(Call {
             target: Some(target),
             args: Some(args),
@@ -138,15 +139,16 @@ pub(super) fn groups(
         }
     }
     let mut stack_group = None;
-    if ir.params.is_empty()
+    if ir.declaration.params.is_empty()
         && let Some(ty) = ir.name.as_deref().and_then(shape)
     {
         let fields = vlk_loader::loader::go::types::shape_fields(ty);
-        if ir.stack_params.len() == fields.len()
-            && ir.stack_params.iter().all(|param| {
+        if ir.declaration.stack_params.len() == fields.len()
+            && ir.declaration.stack_params.iter().all(|param| {
                 param.size == 8 && param.ty.integer().is_some_and(|(bits, _)| bits == 64)
             })
             && ir
+                .declaration
                 .stack_params
                 .windows(2)
                 .all(|pair| pair[0].offset.checked_add(8) == Some(pair[1].offset))
@@ -159,7 +161,7 @@ pub(super) fn groups(
                 initial: Vec::new(),
                 stack_fields: Vec::new(),
             };
-            for (param, (field, field_ty, _)) in ir.stack_params.iter().zip(fields) {
+            for (param, (field, field_ty, _)) in ir.declaration.stack_params.iter().zip(fields) {
                 group
                     .initial
                     .push(initializer(field, &field_ty, &param.name, &param.ty));
@@ -186,7 +188,8 @@ pub(super) fn groups(
                 break;
             };
             let known = types.get(index).or_else(|| {
-                ir.params
+                ir.declaration
+                    .params
                     .iter()
                     .find(|param| param.index == *index)
                     .map(|param| &param.ty)
@@ -214,7 +217,12 @@ pub(super) fn groups(
         };
         for (index, (field, field_ty, _)) in indices.into_iter().zip(fields) {
             let parameter = parameter_variables.get(&index).copied().unwrap_or(index);
-            if let Some(param) = ir.params.iter().find(|param| param.index == parameter) {
+            if let Some(param) = ir
+                .declaration
+                .params
+                .iter()
+                .find(|param| param.index == parameter)
+            {
                 group
                     .initial
                     .push(initializer(field, &field_ty, &param.name, &param.ty));
@@ -349,16 +357,16 @@ mod tests {
             };
             let mut ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(value)]);
             ir.name = Some("field".into());
-            ir.ret_type = CType::U64;
-            ir.params.push(Param {
+            ir.declaration.ret_type = CType::U64;
+            ir.declaration.params.push(Param {
                 index: 7,
                 name: "record".into(),
                 ty: CType::pointer_to(CType::Named(name.clone())),
             });
-            ir.members.clone_from(&layout.members);
-            ir.definitions = vlk_loader::loader::go::types::shapes();
-            ir.definitions.extend(layout.held.iter().cloned());
-            ir.definitions.push(layout.definition.clone());
+            ir.types.members.clone_from(&layout.members);
+            ir.types.definitions = vlk_loader::loader::go::types::shapes();
+            ir.types.definitions.extend(layout.held.iter().cloned());
+            ir.types.definitions.push(layout.definition.clone());
             let symbols = Symbols::default();
             let symbols = crate::render::FunctionSymbols::new(&symbols);
             let unit = crate::render::render_with_symbols(&ir, &[], &symbols, &[], None).unwrap();
@@ -445,9 +453,9 @@ mod tests {
                     Stmt::ret(Expr::number(0)),
                 ],
             );
-            ir.convention = Convention::GoAmd64;
-            ir.ret_type = CType::U64;
-            ir.params = [0, 3]
+            ir.declaration.convention = Convention::GoAmd64;
+            ir.declaration.ret_type = CType::U64;
+            ir.declaration.params = [0, 3]
                 .into_iter()
                 .enumerate()
                 .map(|(i, index)| Param {

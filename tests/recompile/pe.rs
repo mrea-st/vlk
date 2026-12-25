@@ -10,7 +10,7 @@ fn windows_aggregate_results_preserve_every_field() {
         .unwrap();
         let address = binary.find("make_triple").unwrap().addr;
         let ir = binary.analysis(address, None).unwrap().ir.clone();
-        let signature = ir.declared_signature.as_ref().unwrap();
+        let signature = ir.declaration.signature.as_ref().unwrap();
         let abi = signature.abi.as_ref().unwrap();
         assert_eq!(abi.convention, Convention::Win64);
         assert!(matches!(
@@ -106,7 +106,8 @@ fn windows_stack_arguments_and_probes_preserve_results() {
             for &(name, address) in &addresses {
                 let ir = &binary.analysis(address, None).unwrap().ir;
                 assert!(
-                    !ir.blocks
+                    !ir.code
+                        .blocks
                         .iter()
                         .flat_map(|block| &block.stmts)
                         .any(|stmt| matches!(&stmt.kind, StmtKind::Call(_)))
@@ -166,9 +167,19 @@ fn windows_long_types_keep_their_recorded_widths() {
             .unwrap();
             let address = binary.find(name).unwrap().addr;
             let ir = &binary.analysis(address, None).unwrap().ir;
-            assert_eq!(ir.ret_type, CType::I32);
-            assert!(ir.params.iter().all(|param| param.ty == CType::I32));
-            assert!(ir.stack_params.iter().all(|param| param.ty == CType::I32));
+            assert_eq!(ir.declaration.ret_type, CType::I32);
+            assert!(
+                ir.declaration
+                    .params
+                    .iter()
+                    .all(|param| param.ty == CType::I32)
+            );
+            assert!(
+                ir.declaration
+                    .stack_params
+                    .iter()
+                    .all(|param| param.ty == CType::I32)
+            );
             let code = renamed(&binary.decompile(address, None).unwrap(), 0);
             let driver = if name == "sum9" {
                 r#"
@@ -227,7 +238,7 @@ fn windows_argument_register_saves_share_the_target_frame() {
         .unwrap();
         let mut ir = binary.analysis(address, None).unwrap().ir.clone();
         ir.name = Some("windows_saved_arguments".into());
-        assert_eq!(ir.params.len(), 4);
+        assert_eq!(ir.declaration.params.len(), 4);
         let mut inputs = Vec::new();
         for count in 0..=3 {
             for value in [0, u64::MAX, 0x8000_0000, 0x1234_5678_9abc_def0] {
@@ -268,7 +279,8 @@ fn windows_integer_and_float_arguments_share_positions() {
         .unwrap();
         let ir = &binary.analysis(address, None).unwrap().ir;
         assert_eq!(
-            ir.params
+            ir.declaration
+                .params
                 .iter()
                 .map(|param| param.index)
                 .collect::<Vec<_>>(),

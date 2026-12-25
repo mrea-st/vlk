@@ -528,18 +528,18 @@ fn record_dependencies(ty: &CType, pending: &mut Vec<String>) {
 
 /// Add only records reached by typed values, without replacing debug types.
 pub fn apply_records(ir: &mut FunctionIr, image: &Image) {
-    let params = ir.params.iter().map(|param| &param.ty);
-    let stack_params = ir.stack_params.iter().map(|param| &param.ty);
+    let params = ir.declaration.params.iter().map(|param| &param.ty);
+    let stack_params = ir.declaration.stack_params.iter().map(|param| &param.ty);
     let types = params
         .chain(stack_params)
-        .chain(ir.value_types.values())
-        .chain([&ir.ret_type]);
+        .chain(ir.types.value_types.values())
+        .chain([&ir.declaration.ret_type]);
     let mut pending = Vec::new();
     for ty in types {
         record_dependencies(ty, &mut pending);
     }
     // The renderer also checks existing definitions against header records.
-    if pending.is_empty() && ir.definitions.is_empty() {
+    if pending.is_empty() && ir.types.definitions.is_empty() {
         return;
     }
     let Some(library) = image_library(image) else {
@@ -551,15 +551,17 @@ pub fn apply_records(ir: &mut FunctionIr, image: &Image) {
             continue;
         }
         if ir
+            .types
             .definitions
             .iter()
             .any(|definition| definition.name == name)
             || ir
+                .types
                 .members
                 .iter()
                 .any(|member| format!("struct {}", member.structure) == name)
         {
-            for member in &ir.members {
+            for member in &ir.types.members {
                 if name.strip_prefix("struct ") == Some(member.structure.as_str()) {
                     record_dependencies(&member.ty, &mut pending);
                 }
@@ -589,7 +591,7 @@ pub fn apply_records(ir: &mut FunctionIr, image: &Image) {
             record_dependencies(&ty, &mut pending);
             members.push(format!("{};", ty.declaration(field_name)));
             fields.push(field_name.to_owned());
-            ir.members.push(Member {
+            ir.types.members.push(Member {
                 structure: name[7..].to_owned(),
                 offset: at as i64,
                 name: field_name.to_owned(),
@@ -604,7 +606,7 @@ pub fn apply_records(ir: &mut FunctionIr, image: &Image) {
                 record.size - offset
             ));
         }
-        ir.definitions.push(Definition {
+        ir.types.definitions.push(Definition {
             name,
             members,
             fields,

@@ -65,7 +65,7 @@ fn all_call_outputs_keep_provenance_through_ssa_and_splitting() {
                 Stmt::ret(sum),
             ],
         );
-        ir.convention = vlk_types::types::Convention::Aapcs64;
+        ir.declaration.convention = vlk_types::types::Convention::Aapcs64;
         let setup = setup(1, &[]);
         let before = eval::run(&ir, &setup);
         assert!(matches!(before, Outcome::Return { .. }), "{before:?}");
@@ -75,7 +75,7 @@ fn all_call_outputs_keep_provenance_through_ssa_and_splitting() {
         let ssa = build(&ir).unwrap();
         verify(&ssa).unwrap();
         let ranges = super::ranges::Ranges::solve(&ssa);
-        for (output, register) in ssa.ir.blocks[0].stmts[0]
+        for (output, register) in ssa.ir.code.blocks[0].stmts[0]
             .call_outputs()
             .iter()
             .zip(output_registers)
@@ -102,7 +102,7 @@ fn all_call_outputs_keep_provenance_through_ssa_and_splitting() {
         assert_eq!(eval::run(&renamed, &setup), before);
         let rebuilt = build(&renamed).unwrap();
         verify(&rebuilt).unwrap();
-        for (output, register) in renamed.blocks[0].stmts[0]
+        for (output, register) in renamed.code.blocks[0].stmts[0]
             .call_outputs()
             .iter()
             .zip(output_registers)
@@ -142,7 +142,7 @@ fn canonical_call_aliases_preserve_both_readers_and_unnamed_inputs() {
                     assign(named, Expr::reg(0, 64)),
                 ],
             );
-            ir.convention = vlk_types::types::Convention::Aapcs64;
+            ir.declaration.convention = vlk_types::types::Convention::Aapcs64;
             if unnamed {
                 let mut call = output_call(&[], &[]);
                 let StmtKind::Call(Call {
@@ -157,9 +157,9 @@ fn canonical_call_aliases_preserve_both_readers_and_unnamed_inputs() {
                 *args = None;
                 *floats_named = false;
                 *target = Some(0x2000);
-                ir.blocks[0].stmts.push(call);
+                ir.code.blocks[0].stmts.push(call);
             }
-            ir.blocks[0].stmts.extend([
+            ir.code.blocks[0].stmts.extend([
                 Stmt::store(Expr::number(observe), Expr::reg(0, 64), 8),
                 Stmt::store(Expr::number(observe + 8), Expr::reg(named, 64), 8),
                 Stmt::ret(Expr::bin(
@@ -173,17 +173,17 @@ fn canonical_call_aliases_preserve_both_readers_and_unnamed_inputs() {
             assert!(matches!(before, Outcome::Return { .. }), "{before:?}");
             let ssa = build(&ir).unwrap();
             verify(&ssa).unwrap();
-            let StmtKind::Assign { dest: input, .. } = &ssa.ir.blocks[0].stmts[0].kind else {
+            let StmtKind::Assign { dest: input, .. } = &ssa.ir.code.blocks[0].stmts[0].kind else {
                 unreachable!()
             };
             let source = if changed {
-                ssa.ir.blocks[0].stmts[1].call_outputs()[0].dest.index
+                ssa.ir.code.blocks[0].stmts[1].call_outputs()[0].dest.index
             } else {
                 input.index
             };
             let StmtKind::Assign {
                 dest: alias, value, ..
-            } = &ssa.ir.blocks[0].stmts[2].kind
+            } = &ssa.ir.code.blocks[0].stmts[2].kind
             else {
                 unreachable!()
             };
@@ -195,7 +195,7 @@ fn canonical_call_aliases_preserve_both_readers_and_unnamed_inputs() {
             assert_eq!(eval::run(&ir, &setup), before);
             let rebuilt = build(&ir).unwrap();
             verify(&rebuilt).unwrap();
-            let first = ir.blocks[0]
+            let first = ir.code.blocks[0]
                 .stmts
                 .iter()
                 .position(|stmt| {
@@ -209,11 +209,14 @@ fn canonical_call_aliases_preserve_both_readers_and_unnamed_inputs() {
                 })
                 .unwrap();
             if changed && unnamed {
-                assert_eq!(ir.blocks[0].stmts[first].call_outputs()[0].dest.index, 0);
-                let physical = rebuilt.ir.blocks[0].stmts[first].call_outputs()[0]
+                assert_eq!(
+                    ir.code.blocks[0].stmts[first].call_outputs()[0].dest.index,
+                    0
+                );
+                let physical = rebuilt.ir.code.blocks[0].stmts[first].call_outputs()[0]
                     .dest
                     .index;
-                let next = ir.blocks[0]
+                let next = ir.code.blocks[0]
                     .stmts
                     .iter()
                     .position(|stmt| {
@@ -250,7 +253,7 @@ fn preserved_call_outputs_transfer_only_demanded_bits_to_the_prevalue() {
                 Stmt::ret(Expr::reg(vlk_ir::ir::VARIABLE_BASE + 38, width)),
             ],
         );
-        ir.convention = vlk_types::types::Convention::Aapcs64;
+        ir.declaration.convention = vlk_types::types::Convention::Aapcs64;
         let demand = entry_demands(&ir, &[u64::MAX]).unwrap();
         assert_eq!(demand[&38], needed);
         assert_eq!(demand[&32], 0);
@@ -259,7 +262,7 @@ fn preserved_call_outputs_transfer_only_demanded_bits_to_the_prevalue() {
         assert!(ssa.implicit_reads[&(0, 0)].contains(&(38, ssa.entry[&38])));
         let StmtKind::Call(Call {
             args, floats_named, ..
-        }) = &mut ir.blocks[0].stmts[0].kind
+        }) = &mut ir.code.blocks[0].stmts[0].kind
         else {
             unreachable!()
         };
@@ -276,7 +279,7 @@ fn preserved_call_outputs_transfer_only_demanded_bits_to_the_prevalue() {
         Isa::AArch64,
         vec![call, Stmt::ret(Expr::reg(vlk_ir::ir::VARIABLE_BASE, 64))],
     );
-    ir.convention = vlk_types::types::Convention::Aapcs64;
+    ir.declaration.convention = vlk_types::types::Convention::Aapcs64;
     assert_eq!(entry_demands(&ir, &[u64::MAX]).unwrap()[&38], 0xffff_ffff);
 }
 
@@ -294,7 +297,7 @@ fn preserved_call_output_keeps_its_producer_and_snapshots_crossed_destinations()
             Stmt::ret(Expr::bin(BinOp::Sub, Expr::reg(0, 64), Expr::reg(1, 64))),
         ],
     );
-    ir.convention = vlk_types::types::Convention::Aapcs64;
+    ir.declaration.convention = vlk_types::types::Convention::Aapcs64;
     let setup = Setup {
         seed: 1,
         convention: eval::Convention {
@@ -345,12 +348,12 @@ fn spill_then(value: Expr) -> FunctionIr {
 }
 
 fn with_inserted(mut ir: FunctionIr, at: usize, stmt: Stmt) -> FunctionIr {
-    ir.blocks[0].stmts.insert(at, stmt);
+    ir.code.blocks[0].stmts.insert(at, stmt);
     ir
 }
 
 fn with_blocks(mut ir: FunctionIr, blocks: Vec<(u64, Vec<Stmt>)>) -> FunctionIr {
-    ir.blocks.extend(
+    ir.code.blocks.extend(
         blocks
             .into_iter()
             .map(|(start, stmts)| Block { start, stmts }),
@@ -451,7 +454,7 @@ fn entry_demands_cover_every_bit_the_function_reads() {
     let held_switch = |times| {
         let held = vlk_ir::ir::TEMP_BASE;
         let mut ir = masked_switch(1);
-        let stmts = &mut ir.blocks[0].stmts;
+        let stmts = &mut ir.code.blocks[0].stmts;
         let StmtKind::Switch { index, .. } = &mut stmts[0].kind else {
             unreachable!("the function is its switch");
         };
@@ -780,7 +783,7 @@ fn entry_demands_cover_every_bit_the_function_reads() {
             "a spill read where one path moved the frame".into(),
             {
                 let mut ir = spill_then(stack_load(-8, 1));
-                ir.blocks[0].stmts[1] =
+                ir.code.blocks[0].stmts[1] =
                     Stmt::brif(Cond::Eq, Expr::reg(8, 64), Expr::number(0), 0x20);
                 with_blocks(
                     ir,
@@ -994,7 +997,7 @@ fn a_partial_write_reads_only_the_kept_bits_something_reads() {
     for (name, before, expected) in rows {
         let mut after = before.clone();
         super::narrow_partial_writes(&mut after);
-        let read = reads(&after.blocks[0].stmts[0]);
+        let read = reads(&after.code.blocks[0].stmts[0]);
         for (register, kept) in expected {
             assert_eq!(read.contains(register), *kept, "{name}: {}", after.render());
         }
@@ -1027,7 +1030,7 @@ fn a_stack_pointer_rounded_for_a_callee_stays() {
         ],
     );
     super::narrow_partial_writes(&mut ir);
-    assert_eq!(ir.blocks[0].stmts[1], rounded, "{}", ir.render());
+    assert_eq!(ir.code.blocks[0].stmts[1], rounded, "{}", ir.render());
 }
 
 /// `call; mov cl, 1; mov eax, ecx; ret` with the callee changing what
@@ -1062,7 +1065,7 @@ fn byte_after_call(clobbers: Option<vlk_types::types::Registers>) -> FunctionIr 
 fn byte_after_a_jump() -> FunctionIr {
     let mut ir = byte_after_call(None);
     let unset = Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new());
-    ir.blocks[0].stmts[0] = assign(1, unset);
+    ir.code.blocks[0].stmts[0] = assign(1, unset);
     ir
 }
 
@@ -1087,9 +1090,9 @@ fn byte_in_a_second_result(taken: bool, convention: vlk_types::types::Convention
             )),
         ],
     );
-    ir.convention = convention;
+    ir.declaration.convention = convention;
     if taken {
-        ir.params.push(vlk_types::types::Param {
+        ir.declaration.params.push(vlk_types::types::Param {
             index: RDX,
             name: "a2".to_owned(),
             ty: vlk_types::types::CType::U64,
@@ -1115,7 +1118,7 @@ fn vfp_results() -> FunctionIr {
             )),
         ],
     );
-    ir.convention = vlk_types::types::Convention::Aapcs32;
+    ir.declaration.convention = vlk_types::types::Convention::Aapcs32;
     ir
 }
 
@@ -1177,7 +1180,7 @@ fn a_read_keeps_the_value_a_register_holds_only_where_the_abi_keeps_it() {
         crate::passes::call_results::undefine_unset_reads(&mut ir);
         crate::passes::simplify::simplify(&mut ir);
         assert_eq!(
-            reads(&ir.blocks[0].stmts[position]).contains(&register),
+            reads(&ir.code.blocks[0].stmts[position]).contains(&register),
             kept,
             "{name}: {}",
             ir.render()
@@ -1276,7 +1279,7 @@ fn call_results_moved_on_go_to_their_variables_unless_that_changes_a_read() {
     for (name, before, expected) in rows {
         let mut after = before.clone();
         crate::passes::call_results::take_results_directly(&mut after);
-        let outputs = after.blocks[0].stmts[0].call_outputs();
+        let outputs = after.code.blocks[0].stmts[0].call_outputs();
         for (register, dest) in expected {
             let output = outputs
                 .iter()
@@ -1299,14 +1302,14 @@ fn call_results_moved_on_go_to_their_variables_unless_that_changes_a_read() {
 fn counting_loop() -> FunctionIr {
     let x = Expr::reg(0, 64);
     let mut ir = FunctionIr::single_block(Isa::X86_64, vec![assign(0, Expr::number(0))]);
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 0x10,
         stmts: vec![
             assign(0, Expr::bin(BinOp::Add, x.clone(), Expr::number(1))),
             Stmt::brif(Cond::Ne, x.clone(), Expr::reg(7, 64), 0x10),
         ],
     });
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 0x20,
         stmts: vec![ret(x)],
     });
@@ -1325,14 +1328,14 @@ fn loop_back_to_the_entry() -> FunctionIr {
             0x20,
         )],
     );
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 0x10,
         stmts: vec![
             assign(0, Expr::bin(BinOp::Add, rax.clone(), Expr::number(1))),
             Stmt::branch(0),
         ],
     });
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 0x20,
         stmts: vec![ret(rax)],
     });
@@ -1352,7 +1355,7 @@ fn a_loop_back_to_the_entry_joins_the_entry_value() {
 
 /// The value the assignment at `stmt` of `block` defines.
 fn defined(ssa: &super::Ssa, block: usize, stmt: usize) -> u16 {
-    match &ssa.ir.blocks[block].stmts[stmt] {
+    match &ssa.ir.code.blocks[block].stmts[stmt] {
         Stmt {
             kind: StmtKind::Assign { dest, .. },
             ..
@@ -1376,7 +1379,7 @@ fn verify_rejects_malformed_ssa() {
             counting_loop,
             |ssa| {
                 let value = defined(ssa, 0, 0);
-                let StmtKind::Assign { dest, .. } = &mut ssa.ir.blocks[1].stmts[0].kind else {
+                let StmtKind::Assign { dest, .. } = &mut ssa.ir.code.blocks[1].stmts[0].kind else {
                     unreachable!()
                 };
                 dest.index = value;
@@ -1396,7 +1399,7 @@ fn verify_rejects_malformed_ssa() {
             "an assignment to a register",
             counting_loop,
             |ssa| {
-                let StmtKind::Assign { dest, .. } = &mut ssa.ir.blocks[1].stmts[0].kind else {
+                let StmtKind::Assign { dest, .. } = &mut ssa.ir.code.blocks[1].stmts[0].kind else {
                     unreachable!()
                 };
                 dest.index = 0;
@@ -1406,13 +1409,13 @@ fn verify_rejects_malformed_ssa() {
         (
             "a read of a register",
             counting_loop,
-            |ssa| ssa.ir.blocks[2].stmts[0] = ret(Expr::reg(0, 64)),
+            |ssa| ssa.ir.code.blocks[2].stmts[0] = ret(Expr::reg(0, 64)),
             "reads a register",
         ),
         (
             "a read of a value nothing defines",
             counting_loop,
-            |ssa| ssa.ir.blocks[2].stmts[0] = ret(Expr::reg(u16::MAX, 64)),
+            |ssa| ssa.ir.code.blocks[2].stmts[0] = ret(Expr::reg(u16::MAX, 64)),
             "never defined",
         ),
         (
@@ -1420,7 +1423,7 @@ fn verify_rejects_malformed_ssa() {
             counting_loop,
             |ssa| {
                 let later = defined(ssa, 1, 0);
-                ssa.ir.blocks[0].stmts[0] = assign(defined(ssa, 0, 0), Expr::reg(later, 64));
+                ssa.ir.code.blocks[0].stmts[0] = assign(defined(ssa, 0, 0), Expr::reg(later, 64));
             },
             "does not reach",
         ),
@@ -1486,7 +1489,7 @@ fn scratch_call_reads_name_vector_data_in_a_float_argument_register() {
     ] {
         let lanes = block(Expr::apply(op, (0..args).map(|at| load(8 * at)).collect()));
         assert_eq!(
-            super::split::scratch_call_reads(&lanes).get(&(lanes.blocks[0].start, 1)),
+            super::split::scratch_call_reads(&lanes).get(&(lanes.code.blocks[0].start, 1)),
             Some(&[18].into_iter().collect()),
             "{op:?}"
         );
@@ -1594,10 +1597,11 @@ fn a_register_a_landing_pad_takes_from_a_throwing_call_keeps_its_name() {
         ),
         vec![(0x10, vec![returned(0x10)]), (0x20, vec![returned(0x20)])],
     );
-    ir.landing_pads = vec![(0x10, vec![(0x0, 0xc)])];
+    ir.code.landing_pads = vec![(0x10, vec![(0x0, 0xc)])];
     super::split::split_variables(&mut ir, &[0]);
     assert!(
-        ir.blocks
+        ir.code
+            .blocks
             .iter()
             .flat_map(|block| &block.stmts)
             .all(|stmt| matches!(&stmt.kind, StmtKind::Br { .. })
@@ -1613,7 +1617,7 @@ fn a_register_a_landing_pad_takes_from_a_throwing_call_keeps_its_name() {
                     .iter()
                     .all(|output| output.dest.index == 0)),
         "{:#?}",
-        ir.blocks
+        ir.code.blocks
     );
 }
 
@@ -1640,12 +1644,12 @@ fn a_call_through_rax_reads_it_as_scratch_once_a_variable_holds_the_address() {
         ],
     );
     assert_eq!(
-        super::split::scratch_call_reads(&ir).get(&(ir.blocks[0].start, 1)),
+        super::split::scratch_call_reads(&ir).get(&(ir.code.blocks[0].start, 1)),
         Some(&[0].into_iter().collect())
     );
     super::split::split_variables(&mut ir, &[0]);
     assert!(matches!(
-        &ir.blocks[0].stmts[1].kind,
+        &ir.code.blocks[0].stmts[1].kind,
         StmtKind::Call(Call { through: Some(Expr::Reg { index, .. }), .. }) if *index != 0
     ));
 }
@@ -1722,18 +1726,18 @@ fn what_a_call_returns_in_rax_stays_for_the_next_call_of_unknown_arguments() {
         |ir: &FunctionIr| super::result_demands(ir, [u64::MAX, 0xffff_ffff]).unwrap()[&0x2000];
     // The branch compares the whole; the call reads al alone.
     assert_eq!(observed(&ir), [u64::MAX; 2]);
-    let StmtKind::Brif { lhs, .. } = &mut ir.blocks[0].stmts[1].kind else {
+    let StmtKind::Brif { lhs, .. } = &mut ir.code.blocks[0].stmts[1].kind else {
         unreachable!()
     };
     *lhs = Expr::bin(BinOp::And, Expr::reg(0, 64), Expr::number(1));
     assert_eq!(observed(&ir), [0xff; 2]);
     // Where that call leaves rax as it was, what reads it later counts too.
-    let Some(second) = ir.blocks[1].stmts[0].call_mut() else {
+    let Some(second) = ir.code.blocks[1].stmts[0].call_mut() else {
         unreachable!()
     };
     second.outputs = vec![returned];
     second.clobbers = Some(std::iter::empty().collect());
-    ir.blocks[1].stmts[1] = ret(Expr::reg(0, 64));
+    ir.code.blocks[1].stmts[1] = ret(Expr::reg(0, 64));
     assert_eq!(observed(&ir), [u64::MAX, 0xffff_ffff]);
 }
 
@@ -1777,18 +1781,18 @@ fn entry_demands_count_the_reads_of_landing_pads() {
             ),
         ],
     );
-    ir.landing_pads = vec![(0x10, vec![(0x0, 0xc)])];
+    ir.code.landing_pads = vec![(0x10, vec![(0x0, 0xc)])];
     let demands = entry_demands(&ir, &[u64::MAX]).expect("demands");
     assert_eq!(demands.get(&19), Some(&u64::MAX));
     assert_unobserved_matches_demands("a landing pad", &ir, &[u64::MAX]);
     // Without the edge to it, the pad's block starts from the entry values too.
-    ir.landing_pads = Vec::new();
+    ir.code.landing_pads = Vec::new();
     assert_eq!(
         entry_demands(&ir, &[u64::MAX]).expect("demands").get(&19),
         Some(&u64::MAX)
     );
     assert_unobserved_matches_demands("an unreached block", &ir, &[u64::MAX]);
-    ir.landing_pads = vec![(0x30, vec![(0x0, 0xc)])];
+    ir.code.landing_pads = vec![(0x30, vec![(0x0, 0xc)])];
     assert_eq!(entry_demands(&ir, &[u64::MAX]), None);
     assert_unobserved_matches_demands("a pad outside the blocks", &ir, &[u64::MAX]);
 }
@@ -1852,7 +1856,7 @@ fn a_result_cut_to_a_word_is_not_taken_for_its_extension() {
         }];
         let mut ir =
             FunctionIr::single_block(Isa::RiscV64, vec![call.into(), ret(Expr::reg(0, 64))]);
-        ir.result_extensions.callees.insert(
+        ir.calls.result_extensions.callees.insert(
             0x2000,
             vlk_types::types::Extension {
                 bits: 32,

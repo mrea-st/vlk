@@ -156,7 +156,7 @@ impl<'a> Kept<'a> {
         mut visit: impl FnMut(Place, &Stmt, &State, &BTreeMap<u16, Held>),
         mut leave: impl FnMut(usize, BTreeMap<u16, Held>),
     ) {
-        for (block, code) in self.ir.blocks.iter().enumerate() {
+        for (block, code) in self.ir.code.blocks.iter().enumerate() {
             let Some(mut state) = self.frame.entry(block).cloned() else {
                 continue;
             };
@@ -188,7 +188,7 @@ impl<'a> Kept<'a> {
     /// is stored back.
     pub fn solve(&mut self) -> Vec<BTreeMap<u16, Held>> {
         let successors = vlk_ir::ir::cfg::Cfg::of(self.ir).successors;
-        let mut entries = vec![BTreeMap::new(); self.ir.blocks.len()];
+        let mut entries = vec![BTreeMap::new(); self.ir.code.blocks.len()];
         loop {
             let mut stored: Vec<(i64, Held)> = Vec::new();
             let mut left = Vec::new();

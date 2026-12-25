@@ -14,7 +14,7 @@ fn branch_local_initializers_preserve_loads_and_stores() {
         vec![Stmt::brif(Cond::Eq, Expr::reg(6, 64), Expr::number(0), 20)],
     );
     for (start, register, increment) in [(10, VARIABLE_BASE, 1), (20, VARIABLE_BASE + 1, 2)] {
-        ir.blocks.push(Block {
+        ir.code.blocks.push(Block {
             start,
             stmts: vec![
                 Stmt::assign(RegRef::new(register, 64), Expr::load(pointer.clone(), 4)),
@@ -48,7 +48,7 @@ fn initializers_after_guards_preserve_control_and_memory_order() {
         CType::U64,
         Vec::new(),
     );
-    ir.blocks = vec![
+    ir.code.blocks = vec![
         Block {
             start: 0,
             stmts: vec![Stmt::brif(Cond::Eq, Expr::reg(7, 64), Expr::number(0), 20)],
@@ -173,7 +173,7 @@ fn a_reused_parameter_keeps_its_debug_name_on_the_incoming_value() {
             Stmt::ret(Expr::reg(6, 64)),
         ],
     );
-    ir.debug_registers.push((6, "dst".into()));
+    ir.code.debug_registers.push((6, "dst".into()));
     let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
     assert!(!code.contains("dst_2") && !code.contains("dst ="), "{code}");
     syntax::run_printed(

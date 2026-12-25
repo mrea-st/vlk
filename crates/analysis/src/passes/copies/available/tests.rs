@@ -8,7 +8,7 @@ fn redundant_copy_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
         return None;
     };
     let mut candidate = ir.clone();
-    for block in &mut candidate.blocks {
+    for block in &mut candidate.code.blocks {
         block.stmts.retain(
             |stmt| !matches!(&stmt.kind, StmtKind::Assign { dest, .. } if renamed.contains_key(&dest.index)),
         );
@@ -44,7 +44,7 @@ fn diamond() -> FunctionIr {
             Stmt::brif(vlk_ir::ir::Cond::Eq, Expr::reg(6, 64), Expr::number(0), 2),
         ],
     );
-    ir.params = vec![
+    ir.declaration.params = vec![
         Param {
             index: 7,
             name: "input".into(),
@@ -56,15 +56,15 @@ fn diamond() -> FunctionIr {
             ty: CType::U64,
         },
     ];
-    ir.ret_type = CType::U64;
-    ir.value_types = [(source, CType::U64), (dest, CType::U64)].into();
+    ir.declaration.ret_type = CType::U64;
+    ir.types.value_types = [(source, CType::U64), (dest, CType::U64)].into();
     for start in [1, 2] {
-        ir.blocks.push(Block {
+        ir.code.blocks.push(Block {
             start,
             stmts: vec![copy(dest, source), Stmt::branch(3)],
         });
     }
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 3,
         stmts: vec![Stmt::ret(Expr::bin(
             BinOp::Add,
@@ -78,7 +78,7 @@ fn diamond() -> FunctionIr {
 #[test]
 fn copies_agree_at_joins_and_keep_narrow_reads() {
     let mut ir = diamond();
-    ir.blocks[3].stmts[0] = Stmt::ret(Expr::bin(
+    ir.code.blocks[3].stmts[0] = Stmt::ret(Expr::bin(
         BinOp::Add,
         Expr::reg(VARIABLE_BASE + 1, 8),
         Expr::bin(
@@ -89,11 +89,11 @@ fn copies_agree_at_joins_and_keep_narrow_reads() {
     ));
     let folded = redundant_copy_candidate(&ir).expect("both paths copy the same stable value");
     assert!(
-        matches!(&folded.blocks[3].stmts[0].kind, StmtKind::Ret { value: Expr::Bin { lhs, .. }, .. }
+        matches!(&folded.code.blocks[3].stmts[0].kind, StmtKind::Ret { value: Expr::Bin { lhs, .. }, .. }
         if **lhs == Expr::reg(VARIABLE_BASE, 8))
     );
     assert!(
-        folded.blocks[1]
+        folded.code.blocks[1]
             .stmts
             .iter()
             .all(|stmt| !matches!(&stmt.kind, StmtKind::Assign { .. }))
@@ -106,11 +106,11 @@ fn missing_definitions_and_source_overwrites_keep_snapshots() {
         let mut ir = diamond();
         match case {
             0 => {
-                ir.blocks[2].stmts.remove(0);
+                ir.code.blocks[2].stmts.remove(0);
             }
-            1 => ir.blocks[2].stmts.insert(1, copy(VARIABLE_BASE, 7)),
-            2 => ir.blocks[3].stmts.insert(0, copy(VARIABLE_BASE, 7)),
-            _ => ir.blocks[2].stmts[0] = copy(VARIABLE_BASE + 1, 7),
+            1 => ir.code.blocks[2].stmts.insert(1, copy(VARIABLE_BASE, 7)),
+            2 => ir.code.blocks[3].stmts.insert(0, copy(VARIABLE_BASE, 7)),
+            _ => ir.code.blocks[2].stmts[0] = copy(VARIABLE_BASE + 1, 7),
         }
         assert!(redundant_copy_candidate(&ir).is_none(), "case {case}");
     }
@@ -119,7 +119,7 @@ fn missing_definitions_and_source_overwrites_keep_snapshots() {
 #[test]
 fn loops_must_reestablish_copies_after_source_updates() {
     let mut ir = diamond();
-    ir.blocks[3].stmts = vec![
+    ir.code.blocks[3].stmts = vec![
         Stmt::assign(
             RegRef {
                 index: VARIABLE_BASE,
@@ -141,9 +141,9 @@ fn loops_must_reestablish_copies_after_source_updates() {
 fn copy_chains_do_not_extend_source_lifetimes() {
     let (source, first, second) = (VARIABLE_BASE, VARIABLE_BASE + 1, VARIABLE_BASE + 2);
     let mut ir = diamond();
-    ir.blocks.truncate(1);
-    ir.blocks[0].stmts.truncate(1);
-    ir.blocks[0].stmts.extend([
+    ir.code.blocks.truncate(1);
+    ir.code.blocks[0].stmts.truncate(1);
+    ir.code.blocks[0].stmts.extend([
         copy(first, source),
         copy(second, first),
         Stmt::assign(
@@ -159,7 +159,7 @@ fn copy_chains_do_not_extend_source_lifetimes() {
             Expr::reg(source, 64),
         )),
     ]);
-    ir.value_types.insert(second, CType::U64);
+    ir.types.value_types.insert(second, CType::U64);
     let renamed = redundant_copy_renames(&ir).expect("the first copy is redundant");
     assert_eq!(renamed, FxHashMap::from_iter([(first, source)]));
 }

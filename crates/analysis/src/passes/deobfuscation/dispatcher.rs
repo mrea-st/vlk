@@ -12,6 +12,7 @@ pub(super) fn remove(ir: &mut FunctionIr) -> usize {
 fn remove_unchecked(ir: &mut FunctionIr) -> usize {
     vlk_base::timing::scope!("deobfuscation::dispatcher");
     if !ir
+        .code
         .blocks
         .iter()
         .skip(1)
@@ -20,7 +21,7 @@ fn remove_unchecked(ir: &mut FunctionIr) -> usize {
         return 0;
     }
     // A call unwinds from within its block, where the state may differ from that at the end.
-    if !ir.landing_pads.is_empty() || !closed(&ir.blocks, &[], Closure::Branches) {
+    if !ir.code.landing_pads.is_empty() || !closed(&ir.code.blocks, &[], Closure::Branches) {
         return 0;
     }
     let mut removed = 0;
@@ -28,6 +29,7 @@ fn remove_unchecked(ir: &mut FunctionIr) -> usize {
     loop {
         let before = removed;
         let headers: Vec<u64> = ir
+            .code
             .blocks
             .iter()
             .skip(1)
@@ -35,8 +37,8 @@ fn remove_unchecked(ir: &mut FunctionIr) -> usize {
             .map(|block| block.start)
             .collect();
         for start in headers {
-            if let Some(header) = ir.blocks.iter().position(|block| block.start == start)
-                && let Some(state) = state_register(&ir.blocks[header])
+            if let Some(header) = ir.code.blocks.iter().position(|block| block.start == start)
+                && let Some(state) = state_register(&ir.code.blocks[header])
                 && let Some(count) = rewrite(ir, header, state)
             {
                 removed += count;
@@ -102,8 +104,8 @@ fn resolve(
         if !seen.insert(at) {
             return None;
         }
-        let fallthrough = ir.blocks.get(at + 1).map(|block| block.start);
-        let next = match ir.blocks[at].stmts.last() {
+        let fallthrough = ir.code.blocks.get(at + 1).map(|block| block.start);
+        let next = match ir.code.blocks[at].stmts.last() {
             Some(Stmt {
                 kind:
                     StmtKind::Brif {
@@ -147,7 +149,7 @@ fn resolve(
         };
         at = *starts.get(&next?)?;
     }
-    Some(ir.blocks[at].start)
+    Some(ir.code.blocks[at].start)
 }
 
 fn constants(expr: &Expr) -> Option<Vec<u64>> {
@@ -186,14 +188,14 @@ fn region(
     let mut region = FxHashSet::default();
     let mut pending = vec![header];
     while let Some(at) = pending.pop() {
-        if dispatcher_block(&ir.blocks[at], state) && region.insert(at) {
+        if dispatcher_block(&ir.code.blocks[at], state) && region.insert(at) {
             pending.extend(&successors[at]);
         }
     }
     // Empty return-to-dispatcher blocks are shared by the case bodies.
     loop {
         let mut added = false;
-        for (at, (block, next)) in ir.blocks.iter().zip(successors).enumerate().skip(1) {
+        for (at, (block, next)) in ir.code.blocks.iter().zip(successors).enumerate().skip(1) {
             if region.contains(&at)
                 || !matches!(
                     block.stmts.as_slice(),
@@ -226,7 +228,7 @@ fn prove_transitions(
     state: u16,
 ) -> Option<Transitions> {
     // Unknown state definitions anywhere in the function require the original CFG.
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         let written = vlk_ir::ir::visit::statement_writes(stmt);
         if !written.contains(&state) {
             continue;
@@ -241,7 +243,7 @@ fn prove_transitions(
         }
     }
     let predecessors = vlk_ir::ir::cfg::predecessors(successors);
-    let starts = vlk_ir::ir::cfg::index(&ir.blocks);
+    let starts = vlk_ir::ir::cfg::index(&ir.code.blocks);
     let mut edits = FxHashMap::default();
     let mut states = FxHashSet::default();
     for (at, next) in successors.iter().enumerate() {
@@ -263,7 +265,7 @@ fn prove_transitions(
             if !seen.insert(from) {
                 return None;
             }
-            if let Some((position, dest, value)) = ir.blocks[from]
+            if let Some((position, dest, value)) = ir.code.blocks[from]
                 .stmts
                 .iter()
                 .enumerate()
@@ -294,7 +296,7 @@ fn prove_transitions(
                         if reads.contains(&state)
                             || from != at
                             || !matches!(
-                                ir.blocks[from].stmts.get(position + 1..),
+                                ir.code.blocks[from].stmts.get(position + 1..),
                                 Some(
                                     [] | [Stmt {
                                         kind: StmtKind::Br { .. },
@@ -335,7 +337,7 @@ fn prove_transitions(
             for value in &values {
                 resolved.push(resolve(ir, &starts, region, entry, state, *value)?);
             }
-            targets.insert(ir.blocks[entry].start, resolved);
+            targets.insert(ir.code.blocks[entry].start, resolved);
         }
         if values.len() == 2 && next.len() != 1 {
             return None;
@@ -354,7 +356,7 @@ fn prove_transitions(
 fn edit_blocks(ir: &FunctionIr, edits: &FxHashMap<usize, Transition>) -> Option<Vec<Block>> {
     let mut blocks = Vec::new();
     let mut starts = UnusedStarts::of(ir);
-    for (at, original) in ir.blocks.iter().enumerate() {
+    for (at, original) in ir.code.blocks.iter().enumerate() {
         let mut block = original.clone();
         if let Some(Transition { value, targets }) = edits.get(&at) {
             if let Expr::Select {
@@ -409,6 +411,7 @@ fn edit_blocks(ir: &FunctionIr, edits: &FxHashMap<usize, Transition>) -> Option<
                 _ => {}
             }
             let fallthrough = ir
+                .code
                 .blocks
                 .get(at + 1)
                 .and_then(|next| targets.get(&next.start));
@@ -451,11 +454,11 @@ fn rewrite(ir: &mut FunctionIr, header: usize, state: u16) -> Option<usize> {
     }
     let decisions = region
         .iter()
-        .filter(|at| state_register(&ir.blocks[**at]) == Some(state))
+        .filter(|at| state_register(&ir.code.blocks[**at]) == Some(state))
         .count();
     if decisions < 2
         && !matches!(
-            ir.blocks[header].stmts.last(),
+            ir.code.blocks[header].stmts.last(),
             Some(Stmt {
                 kind: StmtKind::Switch { .. },
                 ..
@@ -466,12 +469,12 @@ fn rewrite(ir: &mut FunctionIr, header: usize, state: u16) -> Option<usize> {
     }
     let transitions = prove_transitions(ir, &successors, &region, state)?;
     let blocks = edit_blocks(ir, &transitions.edits)?;
-    let original = std::mem::replace(&mut ir.blocks, blocks);
+    let original = std::mem::replace(&mut ir.code.blocks, blocks);
     let reached = vlk_ir::ir::cfg::Cfg::of(ir);
     if region.iter().any(|at| reached.reaches(original[*at].start)) {
-        ir.blocks = original;
+        ir.code.blocks = original;
         return None;
     }
-    ir.blocks.retain(|block| reached.reaches(block.start));
+    ir.code.blocks.retain(|block| reached.reaches(block.start));
     Some(transitions.state_count)
 }

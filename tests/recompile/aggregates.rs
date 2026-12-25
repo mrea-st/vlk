@@ -25,7 +25,7 @@ fn generic_comparisons_keep_declared_objects_on_the_focused_path() {
         CType::Named("long double".into()),
     ] {
         let mut unsupported = ir.clone();
-        let signature = unsupported.declared_signature.as_mut().unwrap();
+        let signature = unsupported.declaration.signature.as_mut().unwrap();
         signature.params[0].1 = ty.clone();
         signature.abi = Err(vlk::types::AbiIssue::UnsupportedType);
         for mode in [Mode::Registers, Mode::Memory] {
@@ -34,7 +34,7 @@ fn generic_comparisons_keep_declared_objects_on_the_focused_path() {
                 Err("takes an argument that is neither an integer nor a float")
             );
         }
-        unsupported.declared_signature.as_mut().unwrap().ret = ty;
+        unsupported.declaration.signature.as_mut().unwrap().ret = ty;
         for mode in [Mode::Registers, Mode::Memory] {
             assert_eq!(
                 qualifies(&unsupported, true, mode),
@@ -44,7 +44,7 @@ fn generic_comparisons_keep_declared_objects_on_the_focused_path() {
     }
 
     let mut scalar = ir;
-    let signature = scalar.declared_signature.as_mut().unwrap();
+    let signature = scalar.declaration.signature.as_mut().unwrap();
     signature.params[0].1 = CType::U64;
     signature.abi = Err(vlk::types::AbiIssue::UnsupportedType);
     assert_eq!(qualifies(&scalar, true, Mode::Registers), Ok(()));
@@ -59,7 +59,7 @@ fn generic_comparisons_keep_declared_objects_on_the_focused_path() {
             Stmt::ret(Expr::number(0)),
         ],
     );
-    memory.declared_signature = Some(DeclaredSignature {
+    memory.declaration.signature = Some(DeclaredSignature {
         params: vec![("output".into(), pointer)],
         ret: CType::Void,
         variadic: false,
@@ -77,7 +77,7 @@ fn generic_comparisons_keep_declared_objects_on_the_focused_path() {
 #[test]
 fn aggregate_object_view_leaves_non_object_bits_undefined() {
     let mut ir = integer_object_ir(4, false);
-    ir.blocks[0].stmts = vec![Stmt::ret(Expr::reg(7, 64))];
+    ir.code.blocks[0].stmts = vec![Stmt::ret(Expr::reg(7, 64))];
     let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
     let signature = code
         .lines()
@@ -137,7 +137,7 @@ fn printed_aggregate_capture_tracks_narrow_register_writes() {
     for written in [0x1_0000_0001, 0x1_8000_0000, 0x1_ffff_ffff] {
         let mut ir = integer_object_ir(8, false);
         ir.name = Some(format!("aggregate_narrow_write_{written:x}"));
-        ir.blocks[0].stmts = vec![
+        ir.code.blocks[0].stmts = vec![
             Stmt::assign(
                 vlk::ir::RegRef::new(vlk::ir::VARIABLE_BASE, 64),
                 Expr::reg(7, 64),
@@ -157,7 +157,7 @@ fn printed_aggregate_capture_tracks_narrow_register_writes() {
     let mut ir = integer_object_ir(4, false);
     ir.name = Some("aggregate_capture_wide_write".into());
     let written = 0xfedc_ba98_8123_4567;
-    ir.blocks[0].stmts = vec![
+    ir.code.blocks[0].stmts = vec![
         Stmt::assign(
             vlk::ir::RegRef::new(vlk::ir::VARIABLE_BASE, 64),
             Expr::reg(7, 32),
@@ -332,7 +332,7 @@ pub(super) fn scalar_stack_ir(name: &str, count: usize, stmts: Vec<Stmt>) -> Fun
         CType::U64,
         stmts,
     );
-    ir.stack_params = (0..count)
+    ir.declaration.stack_params = (0..count)
         .map(|slot| vlk::types::StackParam {
             offset: (slot as i64 + 1) * 8,
             size: 8,
@@ -359,7 +359,7 @@ pub(super) fn scalar_stack_ir(name: &str, count: usize, stmts: Vec<Stmt>) -> Fun
             },
         }]),
     };
-    ir.declared_signature = Some(DeclaredSignature {
+    ir.declaration.signature = Some(DeclaredSignature {
         params: (0..6 + count)
             .map(|position| (format!("logical{position}"), CType::U64))
             .collect(),
@@ -381,7 +381,8 @@ pub(super) fn scalar_stack_ir(name: &str, count: usize, stmts: Vec<Stmt>) -> Fun
 
 fn assert_scalar_stack_render_control(ir: &FunctionIr) {
     let abi = ir
-        .declared_signature
+        .declaration
+        .signature
         .as_ref()
         .expect("the scalar stack test requires a declared signature")
         .abi
@@ -395,7 +396,7 @@ fn assert_scalar_stack_render_control(ir: &FunctionIr) {
     );
     let actual = vlk::render::render_with_dependencies(ir, &[], &Default::default(), &[]);
     let mut physical = ir.clone();
-    physical.declared_signature = None;
+    physical.declaration.signature = None;
     let expected = vlk::render::render_with_dependencies(&physical, &[], &Default::default(), &[]);
     assert_eq!(actual, expected);
 }
@@ -504,8 +505,8 @@ fn indirect_byte_object_ir(name: &str, stmts: Vec<Stmt>) -> FunctionIr {
         stmts,
     );
     ir.isa = Isa::AArch64;
-    ir.convention = Convention::Aapcs64;
-    ir.definitions.push(Definition {
+    ir.declaration.convention = Convention::Aapcs64;
+    ir.types.definitions.push(Definition {
         name: "struct byte_object".into(),
         members: vec!["unsigned char bytes[24];".into()],
         fields: vec!["bytes".into()],
@@ -528,7 +529,7 @@ fn indirect_byte_object_ir(name: &str, stmts: Vec<Stmt>) -> FunctionIr {
             class: Some(RegisterClass::Integer),
         }]),
     };
-    ir.declared_signature = Some(DeclaredSignature {
+    ir.declaration.signature = Some(DeclaredSignature {
         params: vec![
             ("value".into(), CType::Named("struct byte_object".into())),
             ("tail".into(), CType::U64),
@@ -569,13 +570,13 @@ fn printed_aggregate_arguments_preserve_scalar_128_bit_results() {
             }
             .into(),
         );
-        ir.ret_type = CType::Named(ty.into());
-        let signature = ir.declared_signature.as_mut().unwrap();
-        signature.ret = ir.ret_type.clone();
+        ir.declaration.ret_type = CType::Named(ty.into());
+        let signature = ir.declaration.signature.as_mut().unwrap();
+        signature.ret = ir.declaration.ret_type.clone();
         let result = signature.abi.as_mut().unwrap().result.as_mut().unwrap();
         result.aggregate = false;
         result.alignment = 16;
-        ir.blocks[0].stmts = vec![Stmt::ret(Expr::Apply {
+        ir.code.blocks[0].stmts = vec![Stmt::ret(Expr::Apply {
             op: Operation::Results,
             args: vec![
                 Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::reg(2, 64)),
@@ -630,7 +631,7 @@ fn printed_aggregate_parameter_names_preserve_execution() {
     ] {
         let mut ir = integer_object_ir(8, false);
         ir.name = Some(format!("aggregate_name_{case}"));
-        let signature = ir.declared_signature.as_mut().unwrap();
+        let signature = ir.declaration.signature.as_mut().unwrap();
         signature.params[0].0 = match case {
             "stack" => "local_0",
             "typedef" => "uint64_t",
@@ -646,7 +647,7 @@ fn printed_aggregate_parameter_names_preserve_execution() {
         match case {
             "stack" => {
                 let address = slot(-8);
-                ir.blocks[0].stmts = vec![
+                ir.code.blocks[0].stmts = vec![
                     Stmt::store(
                         address.clone(),
                         Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(1)),
@@ -660,7 +661,7 @@ fn printed_aggregate_parameter_names_preserve_execution() {
                 ];
             }
             "typedef" => {
-                ir.blocks[0].stmts = vec![
+                ir.code.blocks[0].stmts = vec![
                     Stmt::assign(
                         vlk::ir::RegRef::new(7, 32),
                         Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(1)),
@@ -733,8 +734,8 @@ fn printed_indirect_aggregate_copy_keeps_external_stores_observable() {
         ],
     );
     ir.isa = Isa::AArch64;
-    ir.convention = Convention::Aapcs64;
-    ir.definitions.push(Definition {
+    ir.declaration.convention = Convention::Aapcs64;
+    ir.types.definitions.push(Definition {
         name: "struct private_bytes".into(),
         members: vec!["unsigned char bytes[24];".into()],
         fields: vec!["bytes".into()],
@@ -757,7 +758,7 @@ fn printed_indirect_aggregate_copy_keeps_external_stores_observable() {
             class: Some(RegisterClass::Integer),
         }]),
     };
-    ir.declared_signature = Some(DeclaredSignature {
+    ir.declaration.signature = Some(DeclaredSignature {
         params: vec![
             ("value".into(), CType::Named("struct private_bytes".into())),
             ("output".into(), pointer),
@@ -790,7 +791,7 @@ fn printed_indirect_aggregate_copy_keeps_external_stores_observable() {
     for name in ["value", "uint64_t"] {
         let mut variant = ir.clone();
         variant.name = Some(format!("aggregate_private_copy_{name}"));
-        variant.declared_signature.as_mut().unwrap().params[0].0 = name.into();
+        variant.declaration.signature.as_mut().unwrap().params[0].0 = name.into();
         candidates.push(aggregate_candidate(variant, inputs.clone(), upper.clone()));
     }
     let fixture = Fixture {
@@ -837,7 +838,8 @@ fn printed_aggregate_struct_fixtures_match_independent_oracles() {
                 let address = binary.find(name).unwrap().addr;
                 let mut ir = binary.analysis(address, None).unwrap().ir.clone();
                 let signature = ir
-                    .declared_signature
+                    .declaration
+                    .signature
                     .as_ref()
                     .expect("the source signature");
                 let abi = signature.abi.as_ref().expect("the source ABI layout");
@@ -1001,13 +1003,14 @@ fn sysv_unresolved_alignment_uses_whole_function_fallback() {
         let mut binary = Binary::open(&path).unwrap();
         let address = binary.find(name).unwrap().addr;
         let mut ir = binary.analysis(address, None).unwrap().ir.clone();
-        ir.declared_signature
+        ir.declaration
+            .signature
             .as_mut()
             .expect("the source signature")
             .abi = Err(vlk::types::AbiIssue::UnknownLayout);
         let actual = vlk::render::render_with_dependencies(&ir, &[], &Default::default(), &[]);
         let mut physical = ir;
-        physical.declared_signature = None;
+        physical.declaration.signature = None;
         let expected =
             vlk::render::render_with_dependencies(&physical, &[], &Default::default(), &[]);
         assert_eq!(actual, expected, "{isa} {optimization} {name}");
@@ -1043,7 +1046,8 @@ fn printed_aggregate_abi_fixtures_observe_every_result_piece() {
                 let address = binary.find(name).unwrap().addr;
                 let mut ir = binary.analysis(address, None).unwrap().ir.clone();
                 let signature = ir
-                    .declared_signature
+                    .declaration
+                    .signature
                     .as_ref()
                     .expect("the source signature");
                 let abi = signature.abi.as_ref().expect("the source ABI layout");
@@ -1406,7 +1410,7 @@ pub(super) fn integer_object_ir(size: u64, aggregate_return: bool) -> FunctionIr
         return_type.clone(),
         vec![Stmt::ret(expression)],
     );
-    ir.definitions.push(Definition {
+    ir.types.definitions.push(Definition {
         name: ty.to_string(),
         members: vec![format!("unsigned char bytes[{size}];")],
         fields: vec!["bytes".into()],
@@ -1453,7 +1457,7 @@ pub(super) fn integer_object_ir(size: u64, aggregate_return: bool) -> FunctionIr
     } else {
         scalar(0)
     };
-    ir.declared_signature = Some(DeclaredSignature {
+    ir.declaration.signature = Some(DeclaredSignature {
         params: vec![("value".into(), ty), ("tail".into(), CType::U64)],
         ret: return_type,
         variadic: false,
@@ -1492,6 +1496,7 @@ fn a_wrong_part_of_a_returned_object_is_reported() {
     for part in 0..2 {
         let mut ir = integer_object_ir(16, true);
         let parts = ir
+            .code
             .blocks
             .iter_mut()
             .flat_map(|block| &mut block.stmts)
@@ -1515,18 +1520,22 @@ fn a_wrong_part_of_a_returned_object_is_reported() {
 }
 
 fn point(ir: &mut FunctionIr) -> &mut Definition {
-    let mut definitions = ir.definitions.iter_mut();
+    let mut definitions = ir.types.definitions.iter_mut();
     definitions
         .find(|d| d.name == "struct point")
         .expect("the structure is defined")
 }
 
 fn point_members(ir: &mut FunctionIr) -> impl Iterator<Item = &mut Member> {
-    ir.members.iter_mut().filter(|m| m.structure == "point")
+    ir.types
+        .members
+        .iter_mut()
+        .filter(|m| m.structure == "point")
 }
 
 fn signature(ir: &mut FunctionIr) -> &mut DeclaredSignature {
-    ir.declared_signature
+    ir.declaration
+        .signature
         .as_mut()
         .expect("the function is declared")
 }
@@ -1539,7 +1548,7 @@ fn abi(ir: &mut FunctionIr) -> &mut SignatureAbi {
 }
 
 fn store(ir: &mut FunctionIr, index: usize) -> (&mut Expr, &mut Expr, &mut u8) {
-    let StmtKind::Store { addr, value, width } = &mut ir.blocks[0].stmts[index].kind else {
+    let StmtKind::Store { addr, value, width } = &mut ir.code.blocks[0].stmts[index].kind else {
         panic!("expected a copy of an aggregate");
     };
     (addr, value, width)
@@ -1617,7 +1626,7 @@ fn aggregate_field_projection_rejects_unverified_objects() {
         ("parameters of two types", |ir| {
             let mut other = point(ir).clone();
             other.name = "struct other".into();
-            ir.definitions.push(other);
+            ir.types.definitions.push(other);
             signature(ir).params[0].1 = CType::Named("struct other".into());
         }),
         ("union", |ir| {
@@ -1658,8 +1667,8 @@ fn aggregate_field_projection_rejects_unverified_objects() {
             *store_value(ir, 2) = store_address(ir, 0).clone();
         }),
         ("copy overwritten with another argument", |ir| {
-            let first = ir.blocks[0].stmts[0].clone();
-            ir.blocks[0].stmts.insert(2, first);
+            let first = ir.code.blocks[0].stmts[0].clone();
+            ir.code.blocks[0].stmts.insert(2, first);
             *store_value(ir, 2) = store_value(ir, 1).clone();
         }),
         ("value read through a parameter", |ir| {
@@ -1683,13 +1692,14 @@ fn aggregate_field_names_preserve_c_type_names() {
     let mut binary = Binary::open(&path).unwrap();
     let address = binary.find("point_add").unwrap().addr;
     let mut ir = binary.analysis(address, None).unwrap().ir.clone();
-    ir.declared_signature.as_mut().unwrap().params[0].0 = "uint64".into();
-    for member in &mut ir.members {
+    ir.declaration.signature.as_mut().unwrap().params[0].0 = "uint64".into();
+    for member in &mut ir.types.members {
         if member.structure == "point" && member.name == "x" {
             member.name = "t".into();
         }
     }
     let definition = ir
+        .types
         .definitions
         .iter_mut()
         .find(|d| d.name == "struct point")

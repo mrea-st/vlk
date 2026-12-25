@@ -72,7 +72,7 @@ impl Forward for Pointers<'_> {
 /// one pointer make one object: from where the pointer starts to the end of the last
 /// access. The accesses to one, by whatever address, are several and share no byte.
 pub(super) fn ranges(ir: &FunctionIr, frame: &Frame) -> Vec<(i64, i64)> {
-    let definitions = Definitions::new(&ir.blocks);
+    let definitions = Definitions::new(&ir.code.blocks);
     let mut pointers = Pointers {
         frame: frame.cursor(),
         definitions: &definitions,
@@ -80,7 +80,7 @@ pub(super) fn ranges(ir: &FunctionIr, frame: &Frame) -> Vec<(i64, i64)> {
     };
     let entries = forward(
         &mut pointers,
-        &ir.blocks,
+        &ir.code.blocks,
         &Cfg::of(ir),
         [(0, Held::default())],
     );
@@ -90,7 +90,7 @@ pub(super) fn ranges(ir: &FunctionIr, frame: &Frame) -> Vec<(i64, i64)> {
         let Some(mut held) = entry else {
             continue;
         };
-        for (position, stmt) in ir.blocks[block].stmts.iter().enumerate() {
+        for (position, stmt) in ir.code.blocks[block].stmts.iter().enumerate() {
             let at = Place { block, position };
             if stmt.machine_access() == MachineAccess::Unknown {
                 return Vec::new();

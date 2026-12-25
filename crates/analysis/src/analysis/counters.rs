@@ -53,7 +53,7 @@ fn low(expr: &Expr, bits: u32) -> &Expr {
 
 pub(super) fn exact_steps(ir: &FunctionIr, values: &Values<'_>) -> ExactSteps {
     let mut verdicts: FxHashMap<(u64, u16, u32), Option<i64>> = FxHashMap::default();
-    for (block, contents) in ir.blocks.iter().enumerate() {
+    for (block, contents) in ir.code.blocks.iter().enumerate() {
         for (position, stmt) in contents.stmts.iter().enumerate() {
             let Some(at) = stmt.at else {
                 continue;
@@ -92,7 +92,8 @@ struct Step<'a> {
 
 impl<'a> Step<'a> {
     fn of(values: &'a Values<'a>, at: (usize, usize), by: i64, bits: u32) -> Option<Self> {
-        let StmtKind::Assign { dest, value, .. } = &values.ssa.ir.blocks[at.0].stmts[at.1].kind
+        let StmtKind::Assign { dest, value, .. } =
+            &values.ssa.ir.code.blocks[at.0].stmts[at.1].kind
         else {
             return None;
         };

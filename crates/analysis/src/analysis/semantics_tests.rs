@@ -161,7 +161,7 @@ fn indirect_jumps(
     lifted: &vlk_ir::ir::FunctionIr,
 ) -> Option<(vlk_ir::ir::FunctionIr, Vec<(u64, u64)>)> {
     use vlk_ir::ir::{Stmt, StmtKind};
-    if !lifted.blocks.iter().any(|block| {
+    if !lifted.code.blocks.iter().any(|block| {
         matches!(
             block.stmts.last(),
             Some(Stmt {
@@ -174,7 +174,7 @@ fn indirect_jumps(
     }
     let size = super::size_of(program.image(), function);
     let targets: rustc_hash::FxHashSet<u64> =
-        lifted.blocks.iter().map(|block| block.start).collect();
+        lifted.code.blocks.iter().map(|block| block.start).collect();
     let Ok(raw) = crate::analysis::lifts::lift(program, function.addr, size, &targets) else {
         return None;
     };
@@ -185,7 +185,7 @@ fn indirect_jumps(
             .map(|table| table.table)
             .collect();
     let mut indirect = lifted.clone();
-    for block in &mut indirect.blocks {
+    for block in &mut indirect.code.blocks {
         if !matches!(
             block.stmts.last(),
             Some(Stmt {
@@ -278,14 +278,14 @@ fn check(fixture: &Path, program: &vlk_program::program::Program, function: &Fun
             let switched = eval::run(&before, &setup);
             if !matches!(jumped, Outcome::Unknown(_))
                 && !matches!(switched, Outcome::Unknown(_))
-                && !same(&jumped, &switched, &before.ret_type)
+                && !same(&jumped, &switched, &before.declaration.ret_type)
             {
                 result.mismatch = Some(format!(
                     "{} {} {}: trial {trial}: jump table: {}",
                     fixture.display(),
                     vlk_base::addr::format(function.addr),
                     function.name.as_deref().unwrap_or("-"),
-                    describe(&jumped, &switched, &before.ret_type)
+                    describe(&jumped, &switched, &before.declaration.ret_type)
                 ));
                 return result;
             }
@@ -305,14 +305,14 @@ fn check(fixture: &Path, program: &vlk_program::program::Program, function: &Fun
         let shaped = eval::run(&structured, &setup);
         if !matches!(new, Outcome::Unknown(_))
             && !matches!(shaped, Outcome::Unknown(_))
-            && !same(&new, &shaped, &after.ret_type)
+            && !same(&new, &shaped, &after.declaration.ret_type)
         {
             result.mismatch = Some(format!(
                 "{} {} {}: trial {trial}: structuring: {}",
                 fixture.display(),
                 vlk_base::addr::format(function.addr),
                 function.name.as_deref().unwrap_or("-"),
-                describe(&new, &shaped, &after.ret_type)
+                describe(&new, &shaped, &after.declaration.ret_type)
             ));
             break;
         }
@@ -323,13 +323,13 @@ fn check(fixture: &Path, program: &vlk_program::program::Program, function: &Fun
             continue;
         }
         result.runs += 1;
-        if !same(&old, &new, &after.ret_type) {
+        if !same(&old, &new, &after.declaration.ret_type) {
             result.mismatch = Some(format!(
                 "{} {} {}: trial {trial}: {}",
                 fixture.display(),
                 vlk_base::addr::format(function.addr),
                 function.name.as_deref().unwrap_or("-"),
-                describe(&old, &new, &after.ret_type)
+                describe(&old, &new, &after.declaration.ret_type)
             ));
             break;
         }
@@ -365,7 +365,7 @@ fn constant_reads(
         crate::passes::memory::forward_stored_values(&mut propagated);
         crate::ssa::ranges::simplify(&mut propagated);
         let mut found = Vec::new();
-        for stmt in propagated.blocks.iter().flat_map(|block| &block.stmts) {
+        for stmt in propagated.code.blocks.iter().flat_map(|block| &block.stmts) {
             for operand in stmt.operands() {
                 loads(operand, image, &mut found);
             }
@@ -455,7 +455,7 @@ fn explain_function() {
         println!("  structured {:x?}", eval::run(&structured, &setup));
         let verdict = if matches!(old, Outcome::Unknown(_)) || matches!(new, Outcome::Unknown(_)) {
             "skipped"
-        } else if same(&old, &new, &after.ret_type) {
+        } else if same(&old, &new, &after.declaration.ret_type) {
             "same"
         } else {
             "DIFFERENT"

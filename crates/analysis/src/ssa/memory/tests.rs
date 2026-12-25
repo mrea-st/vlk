@@ -28,7 +28,7 @@ fn store(addr: Expr, value: Expr) -> Stmt {
 fn named(blocks: Vec<Vec<Stmt>>) -> (Ssa, Memory) {
     let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
     assert_eq!(vlk_arch::arch::stack_pointer(ir.isa), SP);
-    ir.blocks = (0u64..)
+    ir.code.blocks = (0u64..)
         .zip(blocks)
         .map(|(start, stmts)| Block { start, stmts })
         .collect();
@@ -38,7 +38,7 @@ fn named(blocks: Vec<Vec<Stmt>>) -> (Ssa, Memory) {
 }
 
 fn assigned(ssa: &Ssa, block: usize, position: usize) -> Expr {
-    match &ssa.ir.blocks[block].stmts[position] {
+    match &ssa.ir.code.blocks[block].stmts[position] {
         Stmt {
             kind: StmtKind::Assign { value, .. },
             ..

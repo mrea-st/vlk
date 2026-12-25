@@ -39,9 +39,9 @@ fn variadic() -> FunctionIr {
     let flag = Expr::bin(BinOp::And, Expr::reg(RAX, 64), Expr::number(0xff));
     stmts.push(Stmt::brif(Cond::Eq, flag, Expr::number(0), 0x20));
     let mut ir = FunctionIr::single_block(Isa::X86_64, stmts);
-    ir.convention = convention;
+    ir.declaration.convention = convention;
     let floats = (0..).zip(convention.float_arguments());
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 0x10,
         stmts: floats
             .flat_map(|(position, register)| {
@@ -53,7 +53,7 @@ fn variadic() -> FunctionIr {
             .collect(),
     });
     let count = Expr::reg(1, 64);
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 0x20,
         stmts: vec![
             Stmt::store(at(LIST + 16), at(AREA), 8),
@@ -73,7 +73,8 @@ fn variadic() -> FunctionIr {
 }
 
 fn stores(ir: &FunctionIr) -> usize {
-    ir.blocks
+    ir.code
+        .blocks
         .iter()
         .flat_map(|block| &block.stmts)
         .filter(|stmt| matches!(&stmt.kind, StmtKind::Store { .. }))
@@ -87,6 +88,7 @@ fn what_a_list_needs_stays_until_it_is_released() {
     keep(&mut ir);
     // After the saves in either block, after the setup and before the return.
     let kept: Vec<usize> = ir
+        .code
         .blocks
         .iter()
         .map(|block| block.stmts.iter().filter(|stmt| is_kept(stmt)).count())
@@ -113,7 +115,7 @@ fn a_function_without_a_list_has_nothing_to_keep() {
             Stmt::ret(load(slot, 8)),
         ],
     );
-    ir.convention = Convention::SysV;
+    ir.declaration.convention = Convention::SysV;
     keep(&mut ir);
     assert!(!release(&mut ir), "{}", ir.render());
 }

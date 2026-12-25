@@ -48,7 +48,7 @@ fn wrapping_locals_keep_unsigned_bits_for_every_architecture() {
         ir.isa = isa;
         let value = VARIABLE_BASE;
         let counter = VARIABLE_BASE + 1;
-        ir.blocks = vec![
+        ir.code.blocks = vec![
             Block {
                 start: 0,
                 stmts: vec![
@@ -130,7 +130,7 @@ fn a_wider_value_in_the_register_of_a_narrow_parameter_is_whole() {
                 Vec::new(),
             );
             ir.isa = isa;
-            ir.blocks = vec![
+            ir.code.blocks = vec![
                 Block {
                     start: 0,
                     stmts: vec![Stmt::brif(Cond::Eq, Expr::reg(6, 32), Expr::number(0), 2)],
@@ -402,7 +402,7 @@ fn selected_global_addresses_keep_the_requested_access_width() {
             8,
         ))],
     );
-    ir.debug_globals = vec![
+    ir.types.debug_globals = vec![
         (0x3000_0000_0000, CType::U64, 8),
         (0x3000_0000_0008, CType::U64, 8),
     ];
@@ -716,7 +716,7 @@ fn address_integer_spills_keep_pointer_offsets_and_integer_reads() {
                 Vec::new(),
             );
             let next = Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(16));
-            ir.blocks = [
+            ir.code.blocks = [
                 vec![Stmt::brif(Cond::Ne, Expr::reg(6, 64), Expr::number(0), 2)],
                 vec![spill(Expr::reg(7, 64)), Stmt::branch(3)],
                 vec![spill(next)],
@@ -982,7 +982,7 @@ fn updates_of_signed_members_overflow_as_the_machine_code_does() {
                 Stmt::ret(total),
             ],
         );
-        ir.definitions.push(Definition {
+        ir.types.definitions.push(Definition {
             name: "struct sums".into(),
             members: vec!["int32_t total;".into()],
             fields: vec!["total".into()],
@@ -991,7 +991,7 @@ fn updates_of_signed_members_overflow_as_the_machine_code_does() {
             alignment: Some(4),
             compatible_with: vec![Convention::SysV],
         });
-        ir.members.push(Member {
+        ir.types.members.push(Member {
             structure: "sums".into(),
             offset: 0,
             name: "total".into(),
@@ -1225,13 +1225,13 @@ fn printed_byte_buffer_accesses_keep_signedness_and_wider_accesses() {
         // The bytes read and written at more than one width share a union.
         assert!(code.contains("local_0.f_0."), "{code}");
         assert!(!code.contains("*(uint16_t *)"), "{code}");
-        ir.blocks[0].stmts = (0..16)
+        ir.code.blocks[0].stmts = (0..16)
             .map(|offset| Stmt::store(slot(offset), Expr::number(0), 1))
             .collect();
-        ir.blocks[0]
+        ir.code.blocks[0]
             .stmts
             .push(Stmt::store(slot(0), Expr::reg(7, 64), 1));
-        ir.blocks[0].stmts.push(return_statement);
+        ir.code.blocks[0].stmts.push(return_statement);
         let mut candidate = printed_candidate(ir, BYTES.map(|value| vec![value]).to_vec());
         candidate.code = format!("#include <string.h>\n{code}");
         candidates.push(candidate);
@@ -1310,7 +1310,7 @@ fn plain_char_zero_tests_preserve_both_char_signs() {
                 if let StmtKind::Ret {
                     value: Expr::Select { cond, lhs, .. },
                     ..
-                } = &mut ir.blocks[0].stmts[1].kind
+                } = &mut ir.code.blocks[0].stmts[1].kind
                 {
                     *cond = comparison;
                     if let Some(mask) = mask {
@@ -1388,7 +1388,9 @@ fn printed_bitstream_ranges_preserve_bytes_shifts_and_wrapping() {
                 )),
             ],
         );
-        ir.value_types.insert(VARIABLE_BASE, CType::int(8, true));
+        ir.types
+            .value_types
+            .insert(VARIABLE_BASE, CType::int(8, true));
         let candidate = printed_candidate(ir, inputs.clone());
         assert!(
             common::unnumbered(&candidate.code).contains("\n    int64_t v ="),
@@ -1433,8 +1435,8 @@ fn printed_integer_argument_parts_preserve_every_byte_and_sign() {
                     })],
                 );
                 if argument_signed {
-                    ir.stack_params[2].ty = CType::int(8, true);
-                    ir.declared_signature.as_mut().unwrap().params[8].1 = CType::int(8, true);
+                    ir.declaration.stack_params[2].ty = CType::int(8, true);
+                    ir.declaration.signature.as_mut().unwrap().params[8].1 = CType::int(8, true);
                 }
                 let inputs: Vec<Vec<u64>> = BYTES
                     .into_iter()
@@ -1564,7 +1566,7 @@ fn simplified_branches_keep_zero_extended_bytes_positive() {
             ],
         );
         for (start, value) in [(0x10, 1), (0x20, 2)] {
-            ir.blocks.push(Block {
+            ir.code.blocks.push(Block {
                 start,
                 stmts: vec![Stmt::ret(Expr::number(value))],
             });
@@ -1719,7 +1721,7 @@ fn unsigned_entry_copies_use_parameters_only_when_unchanged() {
         for (name, printed) in [("tail", "tail"), ("uint64_t", "uint64_t_2")] {
             let mut ir = original.clone();
             ir.name = Some(format!("unsigned_entry_{written}_{name}"));
-            let signature = ir.declared_signature.as_mut().unwrap();
+            let signature = ir.declaration.signature.as_mut().unwrap();
             signature.params[1].0 = name.into();
             let abi = signature.abi.as_ref().unwrap();
             let Passing::Direct(pieces) = &abi.arguments[1].passing else {
@@ -1729,7 +1731,7 @@ fn unsigned_entry_copies_use_parameters_only_when_unchanged() {
                 panic!()
             };
             if written {
-                ir.blocks[0].stmts.insert(
+                ir.code.blocks[0].stmts.insert(
                     0,
                     Stmt::assign(
                         vlk::ir::RegRef::new(register, 64),
@@ -2011,7 +2013,7 @@ fn derived_structure_pointers_keep_validated_field_types() {
                     )),
                 ],
             );
-            ir.definitions.push(Definition {
+            ir.types.definitions.push(Definition {
                 name: "struct item".into(),
                 members: vec![
                     "uint32_t count;".into(),
@@ -2024,7 +2026,7 @@ fn derived_structure_pointers_keep_validated_field_types() {
                 alignment: Some(4),
                 compatible_with: vec![Convention::SysV],
             });
-            ir.members.extend([
+            ir.types.members.extend([
                 Member {
                     structure: "item".into(),
                     offset: 0,
@@ -2041,7 +2043,7 @@ fn derived_structure_pointers_keep_validated_field_types() {
                 },
             ]);
             if duplicate {
-                ir.definitions.push(ir.definitions[0].clone());
+                ir.types.definitions.push(ir.types.definitions[0].clone());
             }
             let candidate = printed_candidate(ir, [0, 1, 2].map(|i| vec![REGION + 16, i]).to_vec());
             if offset == 0 && !duplicate {
@@ -2095,7 +2097,7 @@ fn aligned_byte_offsets_use_typed_pointers_only_for_proven_multiples() {
                     Stmt::branch(1),
                 ],
             );
-            ir.blocks.extend([
+            ir.code.blocks.extend([
                 Block {
                     start: 1,
                     stmts: vec![Stmt::brif(
@@ -2136,7 +2138,7 @@ fn aligned_byte_offsets_use_typed_pointers_only_for_proven_multiples() {
                 },
             ]);
             ir.name = Some(ir.name.as_ref().unwrap().replace(['(', ')', ':'], "_"));
-            ir.value_types.insert(offset, CType::I64);
+            ir.types.value_types.insert(offset, CType::I64);
             let candidate =
                 printed_candidate(ir, [0, 2, 4].map(|start| vec![REGION + 16, start]).to_vec());
             assert_eq!(

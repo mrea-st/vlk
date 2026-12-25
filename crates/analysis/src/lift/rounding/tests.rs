@@ -37,7 +37,7 @@ fn additions(isa: Isa, words: &[u32]) -> (Vec<Option<Rounding>>, FunctionIr) {
         .collect();
     let ir = testing::lifted(isa, bytes);
     let mut found = Vec::new();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         if matches!(&stmt.kind, StmtKind::Unsupported { text, .. } if text.to_lowercase().contains("add"))
         {
             found.push(None);
@@ -182,7 +182,8 @@ fn rounding_to_an_integral_float_takes_the_mode_where_the_instruction_names_none
         let expected = Operation::FloatRound(Precision::Double, rounding);
         let rounds = |operand: &Expr| matches!(operand, Expr::Apply { op, .. } if *op == expected);
         assert!(
-            ir.blocks
+            ir.code
+                .blocks
                 .iter()
                 .flat_map(|block| &block.stmts)
                 .flat_map(vlk_ir::ir::Stmt::operands)

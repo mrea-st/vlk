@@ -49,7 +49,7 @@ impl FrameSlots {
         let mut places: FxHashMap<Expr, Option<i64>> = FxHashMap::default();
         let mut writes: Vec<(i64, i64, Option<Expr>)> = Vec::new();
         let mut escapes = false;
-        Frame::of(ir).visit(&ir.blocks, |state, _, stmt| {
+        Frame::of(ir).visit(&ir.code.blocks, |state, _, stmt| {
             escapes |= state.escaped();
             let mut addresses: Vec<&Expr> = vlk_ir::ir::visit::statement_loads(stmt)
                 .into_iter()
@@ -105,7 +105,7 @@ impl FrameSlots {
             })
             .collect();
         let mut written = FxHashSet::default();
-        for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+        for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
             vlk_ir::ir::visit::for_each_write(stmt, |register| {
                 written.insert(register);
             });
@@ -190,7 +190,8 @@ pub(crate) fn declared_slots(ir: &FunctionIr) -> BTreeMap<i64, CType> {
         .into_iter()
         .filter(|(_, ty)| {
             ty.pointee_struct().is_some_and(|name| {
-                ir.definitions
+                ir.types
+                    .definitions
                     .iter()
                     .any(|definition| definition.name == format!("struct {name}"))
             })
@@ -202,7 +203,7 @@ pub(crate) fn declared_slots(ir: &FunctionIr) -> BTreeMap<i64, CType> {
 pub(crate) fn declared_pointer_slots(ir: &FunctionIr) -> BTreeMap<i64, CType> {
     let pointer = u64::from(pointer_bytes(ir.isa));
     let mut slots: BTreeMap<i64, Option<CType>> = BTreeMap::new();
-    for local in &ir.debug_locals {
+    for local in &ir.frame.debug_locals {
         if local.size == pointer && local.ty.pointee_struct().is_some() {
             let slot = slots
                 .entry(local.slot)
@@ -221,14 +222,14 @@ pub(crate) fn declared_pointer_slots(ir: &FunctionIr) -> BTreeMap<i64, CType> {
 /// The loads of a whole stack parameter that the function never writes, each with the
 /// place of the parameter.
 pub(crate) fn parameter_loads(ir: &FunctionIr) -> FxHashMap<&Expr, usize> {
-    if ir.stack_params.is_empty() {
+    if ir.declaration.stack_params.is_empty() {
         return FxHashMap::default();
     }
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let offset = |addr| vlk_ir::ir::memory::sp_offset(addr, sp);
     let mut loads = Vec::new();
     let mut writes = Vec::new();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         loads.extend(vlk_ir::ir::visit::statement_loads(stmt));
         if let StmtKind::Store { addr, width, .. } = &stmt.kind
             && let Some(start) = offset(addr)
@@ -242,6 +243,7 @@ pub(crate) fn parameter_loads(ir: &FunctionIr) -> FxHashMap<&Expr, usize> {
             let start = offset(addr)?;
             let end = start.saturating_add(i64::from(width));
             let at = ir
+                .declaration
                 .stack_params
                 .iter()
                 .position(|param| param.offset == start && param.size == u64::from(width))?;
@@ -258,9 +260,9 @@ pub(crate) fn parameter_loads(ir: &FunctionIr) -> FxHashMap<&Expr, usize> {
 /// a type.
 pub(crate) fn declare_split_variables(ir: &mut FunctionIr) {
     for (variable, ty) in declared_variables(ir, &declared_slots(ir)) {
-        let typed = ir.value_types.get(&variable);
+        let typed = ir.types.value_types.get(&variable);
         if typed.is_none_or(|ty| ty.pointee_struct().is_none()) {
-            ir.value_types.insert(variable, ty);
+            ir.types.value_types.insert(variable, ty);
         }
     }
 }
@@ -292,7 +294,7 @@ fn moved_by(value: &Expr, variable: u16, bits: u8) -> Option<Vec<&Expr>> {
 /// sets it to null, unless `types` already gives it a more specific pointer type; whether
 /// any variable took one.
 pub(crate) fn declare_scalar_pointers(ir: &mut FunctionIr, types: &BTreeMap<u16, CType>) -> bool {
-    if ir.members.is_empty() {
+    if ir.types.members.is_empty() {
         return false;
     }
     let bits = pointer_bits(ir.isa);
@@ -301,7 +303,7 @@ pub(crate) fn declare_scalar_pointers(ir: &mut FunctionIr, types: &BTreeMap<u16,
     let mut moves: Vec<(u16, Vec<&Expr>)> = Vec::new();
     // None for a variable whose definitions differ.
     let mut held: BTreeMap<u16, Option<CType>> = BTreeMap::new();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         match &stmt.kind {
             StmtKind::Assign {
                 value: Expr::Const(0, _),
@@ -353,10 +355,10 @@ pub(crate) fn declare_scalar_pointers(ir: &mut FunctionIr, types: &BTreeMap<u16,
         let Some(ty) = ty else {
             continue;
         };
-        if !ir.pointer_values.contains(&variable) {
-            ir.pointer_values.push(variable);
+        if !ir.types.pointer_values.contains(&variable) {
+            ir.types.pointer_values.push(variable);
         }
-        changed |= ir.value_types.insert(variable, ty.clone()) != Some(ty);
+        changed |= ir.types.value_types.insert(variable, ty.clone()) != Some(ty);
     }
     changed
 }
@@ -385,6 +387,7 @@ impl<'ir> DeclaredPointers<'ir> {
             frame: FrameSlots::of(ir),
             parameters: parameter_loads(ir),
             variables: ir
+                .types
                 .value_types
                 .iter()
                 .filter(|(_, ty)| members.defines(ty))
@@ -429,6 +432,7 @@ impl<'ir> DeclaredPointers<'ir> {
     fn register(&self, register: u16) -> Option<PointerType> {
         self.variables.get(&register).cloned().or_else(|| {
             self.ir
+                .declaration
                 .params
                 .iter()
                 .find(|param| param.index == register && self.members.defines(&param.ty))
@@ -439,7 +443,7 @@ impl<'ir> DeclaredPointers<'ir> {
     /// The pointer held at `addr`, a declared slot, a stack parameter or a member.
     fn memory(&self, addr: &Expr) -> Option<PointerType> {
         if let Some(at) = self.parameters.get(addr) {
-            let ty = &self.ir.stack_params[*at].ty;
+            let ty = &self.ir.declaration.stack_params[*at].ty;
             return self.members.defines(ty).then(|| Some(ty.clone()));
         }
         match self.frame.places.get(addr) {
@@ -492,7 +496,7 @@ struct DeclaredMembers<'ir> {
 impl<'ir> DeclaredMembers<'ir> {
     fn of(ir: &'ir FunctionIr) -> Self {
         let mut structures: FxHashMap<&str, Vec<&Member>> = FxHashMap::default();
-        for member in ir.members.iter().chain(&ir.union_members) {
+        for member in ir.types.members.iter().chain(&ir.types.union_members) {
             structures
                 .entry(&member.structure)
                 .or_default()
@@ -500,8 +504,9 @@ impl<'ir> DeclaredMembers<'ir> {
         }
         DeclaredMembers {
             structures,
-            embedded: &ir.embedded_members,
+            embedded: &ir.types.embedded_members,
             defined: ir
+                .types
                 .definitions
                 .iter()
                 .filter_map(|definition| definition.name.strip_prefix("struct "))
@@ -613,15 +618,16 @@ pub(crate) fn declared_variables(
     ir: &FunctionIr,
     slots: &BTreeMap<i64, CType>,
 ) -> FxHashMap<u16, CType> {
-    if slots.is_empty() && ir.members.is_empty() {
+    if slots.is_empty() && ir.types.members.is_empty() {
         return FxHashMap::default();
     }
     let bits = pointer_bits(ir.isa);
     let mut pointers = DeclaredPointers::of(ir, slots);
     let typed = pointers.variables.clone();
-    let definitions = vlk_ir::ir::def_use::Definitions::new(&ir.blocks);
+    let definitions = vlk_ir::ir::def_use::Definitions::new(&ir.code.blocks);
     let source = |(block, position): (usize, usize)| {
-        let StmtKind::Assign { dest, value, .. } = &ir.blocks[block].stmts[position].kind else {
+        let StmtKind::Assign { dest, value, .. } = &ir.code.blocks[block].stmts[position].kind
+        else {
             return None;
         };
         holds_pointer(dest.width, bits)
@@ -630,7 +636,7 @@ pub(crate) fn declared_variables(
     };
     let null = |(block, position): (usize, usize)| {
         matches!(
-            &ir.blocks[block].stmts[position].kind,
+            &ir.code.blocks[block].stmts[position].kind,
             StmtKind::Assign {
                 value: Expr::Const(0, _),
                 ..
@@ -647,7 +653,7 @@ pub(crate) fn declared_variables(
                     .all(|at| null(*at) || source(*at).is_some()))
     };
     let mut links: Vec<(u16, HeldAt<'_>)> = Vec::new();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         match &stmt.kind {
             StmtKind::Assign { dest, value, .. } if holds_pointer(dest.width, bits) => {
                 if let Some(place) = HeldAt::by(value, bits) {
@@ -706,13 +712,13 @@ pub(crate) fn declared_variables(
 /// The type of each frame slot that holds a pointer to a recovered structure, by the
 /// address naming the slot.
 pub(crate) fn slot_pointers(ir: &FunctionIr) -> FxHashMap<Expr, CType> {
-    if ir.slot_types.is_empty() {
+    if ir.types.slot_types.is_empty() {
         return FxHashMap::default();
     }
     let frame = FrameSlots::of(ir);
     frame
         .places
         .iter()
-        .filter_map(|(addr, slot)| Some((addr.clone(), ir.slot_types.get(slot)?.clone())))
+        .filter_map(|(addr, slot)| Some((addr.clone(), ir.types.slot_types.get(slot)?.clone())))
         .collect()
 }

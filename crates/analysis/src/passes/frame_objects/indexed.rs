@@ -74,7 +74,7 @@ pub(super) fn offsets_frame_pointer(
         },
     );
     let start = [(0, Pointers::default())];
-    let entries = cfg::forward(&mut analysis, &ir.blocks, &cfg, start);
+    let entries = cfg::forward(&mut analysis, &ir.code.blocks, &cfg, start);
     let ssa = if declared.is_empty() {
         None
     } else {
@@ -84,60 +84,65 @@ pub(super) fn offsets_frame_pointer(
     let compared = Compared::of(ir, sp, frames);
     let mut unbounded = false;
     let mut objects = FxHashSet::default();
-    cfg::visit(&mut analysis, &ir.blocks, &entries, |pointers, at, stmt| {
-        unbounded |= cfg.leaves(at.block) && pointers.values().any(Option::is_none);
-        unbounded |= pointers.iter().any(|(register, object)| {
-            object.is_some_and(|object| {
-                let end = object.saturating_add(declared[&object]);
-                compared.slots.get(register).is_some_and(|slot| *slot > end)
-            })
-        });
-        let mut pending = super::frame_operands(stmt);
-        while let Some(value) = pending.pop() {
-            pending.extend(vlk_ir::ir::visit::children(value));
-            match based(value, pointers).filter(|_| is_sum(value)) {
-                Some(Some(object)) => {
-                    objects.insert(object);
-                    let mut terms = Vec::new();
-                    vlk_ir::ir::visit::address_terms(value, false, 4, &mut terms);
-                    unbounded |= terms
-                        .iter()
-                        .filter_map(|(term, _)| compared.reach(term))
-                        .any(|reach| reach > declared[&object]);
+    cfg::visit(
+        &mut analysis,
+        &ir.code.blocks,
+        &entries,
+        |pointers, at, stmt| {
+            unbounded |= cfg.leaves(at.block) && pointers.values().any(Option::is_none);
+            unbounded |= pointers.iter().any(|(register, object)| {
+                object.is_some_and(|object| {
+                    let end = object.saturating_add(declared[&object]);
+                    compared.slots.get(register).is_some_and(|slot| *slot > end)
+                })
+            });
+            let mut pending = super::frame_operands(stmt);
+            while let Some(value) = pending.pop() {
+                pending.extend(vlk_ir::ir::visit::children(value));
+                match based(value, pointers).filter(|_| is_sum(value)) {
+                    Some(Some(object)) => {
+                        objects.insert(object);
+                        let mut terms = Vec::new();
+                        vlk_ir::ir::visit::address_terms(value, false, 4, &mut terms);
+                        unbounded |= terms
+                            .iter()
+                            .filter_map(|(term, _)| compared.reach(term))
+                            .any(|reach| reach > declared[&object]);
+                    }
+                    Some(None) => unbounded = true,
+                    None => {}
                 }
-                Some(None) => unbounded = true,
-                None => {}
             }
-        }
-        let (Some(ssa), Some(ranges)) = (&ssa, &ranges) else {
-            return;
-        };
-        let range = |term: &Expr| {
-            let fact = ranges.eval(term, at.block, 32)?;
-            Some((
-                i64::from(i32::try_from(fact.lo).ok()?),
-                i64::from(i32::try_from(fact.hi).ok()?),
-            ))
-        };
-        let renamed = &ssa.ir.blocks[at.block].stmts[at.position];
-        let mut pending: Vec<_> = stmt
-            .operands()
-            .into_iter()
-            .zip(renamed.operands())
-            .collect();
-        while let Some((value, renamed)) = pending.pop() {
-            if let Some(Some(object)) = based(value, pointers).filter(|_| is_sum(value))
-                && let Some((least, most)) = added(value, renamed, pointers, &range)
-            {
-                unbounded |= least >= declared[&object] || most < 0;
+            let (Some(ssa), Some(ranges)) = (&ssa, &ranges) else {
+                return;
+            };
+            let range = |term: &Expr| {
+                let fact = ranges.eval(term, at.block, 32)?;
+                Some((
+                    i64::from(i32::try_from(fact.lo).ok()?),
+                    i64::from(i32::try_from(fact.hi).ok()?),
+                ))
+            };
+            let renamed = &ssa.ir.code.blocks[at.block].stmts[at.position];
+            let mut pending: Vec<_> = stmt
+                .operands()
+                .into_iter()
+                .zip(renamed.operands())
+                .collect();
+            while let Some((value, renamed)) = pending.pop() {
+                if let Some(Some(object)) = based(value, pointers).filter(|_| is_sum(value))
+                    && let Some((least, most)) = added(value, renamed, pointers, &range)
+                {
+                    unbounded |= least >= declared[&object] || most < 0;
+                }
+                pending.extend(
+                    vlk_ir::ir::visit::children(value)
+                        .into_iter()
+                        .zip(vlk_ir::ir::visit::children(renamed)),
+                );
             }
-            pending.extend(
-                vlk_ir::ir::visit::children(value)
-                    .into_iter()
-                    .zip(vlk_ir::ir::visit::children(renamed)),
-            );
-        }
-    });
+        },
+    );
     (unbounded, objects)
 }
 
@@ -197,7 +202,7 @@ impl Compared {
             slots: FxHashMap::default(),
         };
         let mut related = Vec::new();
-        let positions = ir.blocks.iter().zip(frames);
+        let positions = ir.code.blocks.iter().zip(frames);
         for (stmt, frame) in positions.flat_map(|(block, frames)| block.stmts.iter().zip(frames)) {
             match &stmt.kind {
                 StmtKind::Brif {
@@ -302,7 +307,7 @@ pub(super) fn outgrown(
 ) -> BTreeSet<(i64, i64)> {
     let compared = Compared::of(ir, sp, frames);
     let mut found = BTreeSet::new();
-    for (block, frames) in ir.blocks.iter().zip(frames) {
+    for (block, frames) in ir.code.blocks.iter().zip(frames) {
         for (stmt, frame) in block.stmts.iter().zip(frames) {
             let Some(frame) = *frame else {
                 continue;
@@ -355,7 +360,7 @@ pub(super) fn tested(ir: &FunctionIr, sp: u16, frames: &Displacements) -> BTreeS
             found.insert((start, end.min(0)));
         }
     };
-    for (block, frames) in ir.blocks.iter().zip(frames) {
+    for (block, frames) in ir.code.blocks.iter().zip(frames) {
         for (stmt, frame) in block.stmts.iter().zip(frames) {
             let Some(frame) = *frame else {
                 continue;
@@ -419,7 +424,7 @@ pub(super) fn anchors(ir: &FunctionIr, sp: u16, frames: &Displacements) -> BTree
     if matches!(ir.isa, Isa::I386 | Isa::X86_64) {
         return found;
     }
-    for (block, frames) in ir.blocks.iter().zip(frames) {
+    for (block, frames) in ir.code.blocks.iter().zip(frames) {
         for (stmt, frame) in block.stmts.iter().zip(frames) {
             if let Some(frame) = *frame {
                 for value in super::frame_operands(stmt) {
@@ -446,7 +451,7 @@ fn walks(ir: &FunctionIr, sp: u16, frames: &Displacements) -> BTreeMap<u16, Walk
     let mut walks = BTreeMap::new();
     let mut moved = FxHashSet::default();
     let mut invalid = FxHashSet::default();
-    for (block, frame) in ir.blocks.iter().zip(frames) {
+    for (block, frame) in ir.code.blocks.iter().zip(frames) {
         for (stmt, frame) in block.stmts.iter().zip(frame) {
             let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
                 invalid.extend(vlk_ir::ir::visit::statement_writes(stmt));
@@ -495,7 +500,7 @@ fn walks(ir: &FunctionIr, sp: u16, frames: &Displacements) -> BTreeMap<u16, Walk
             }
         });
     };
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         if let StmtKind::Store { addr, width, .. } = &stmt.kind {
             inspect(addr, *width);
         }
@@ -556,7 +561,7 @@ pub(super) fn extents(ir: &FunctionIr, sp: u16) -> (FxHashMap<i64, i64>, FxHashS
     let mut extents = FxHashMap::default();
     let mut unproved = FxHashSet::default();
     let mut indexed = false;
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         if let StmtKind::Store { addr, .. } = &stmt.kind {
             indexed |= super::offset_local(addr, sp).is_some();
         }
@@ -570,6 +575,7 @@ pub(super) fn extents(ir: &FunctionIr, sp: u16) -> (FxHashMap<i64, i64>, FxHashS
     }
     if !indexed
         || ir
+            .code
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)
@@ -585,7 +591,7 @@ pub(super) fn extents(ir: &FunctionIr, sp: u16) -> (FxHashMap<i64, i64>, FxHashS
     };
     let ranges = crate::ssa::ranges::Ranges::solve(&ssa);
     let frames = displacements(ir);
-    let block_pairs = ir.blocks.iter().zip(&ssa.ir.blocks).enumerate();
+    let block_pairs = ir.code.blocks.iter().zip(&ssa.ir.code.blocks).enumerate();
     for (index, (block, renamed)) in block_pairs {
         for ((stmt, renamed), frame) in block.stmts.iter().zip(&renamed.stmts).zip(&frames[index]) {
             let Some(frame) = *frame else {

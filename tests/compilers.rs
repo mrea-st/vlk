@@ -84,7 +84,11 @@ fn a_runtime_function_has_the_parameters_its_release_reads() {
         let mut binary = Binary::open(&path).unwrap();
         let address = binary.find(function).unwrap().addr;
         let ir = &binary.analysis(address, None).unwrap().ir;
-        assert_eq!(ir.params.len(), parameters, "{release} {function}");
+        assert_eq!(
+            ir.declaration.params.len(),
+            parameters,
+            "{release} {function}"
+        );
     }
 }
 

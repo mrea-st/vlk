@@ -151,6 +151,7 @@ fn summary_body_splits_exception_boundaries_and_agrees_with_main_stack_recovery(
         super::super::lift_function(&program, &program.image().functions[&0]).expect("main lift");
     assert_eq!(
         main.ir
+            .declaration
             .stack_params
             .iter()
             .map(|param| param.offset)
@@ -293,6 +294,7 @@ fn main_and_summary_keep_metadata_for_an_outside_landing_pad() {
         .expect("main with missing pad");
     assert_eq!(
         main.ir
+            .declaration
             .stack_params
             .iter()
             .map(|param| param.offset)
@@ -370,15 +372,16 @@ fn raw_stack_summary_agrees_with_callee_and_caller_inputs() {
         );
     }
     let full = binary.analysis(callee, None).expect("callee analysis");
-    assert_eq!(full.ir.stack_params.len(), 1);
-    assert_eq!(full.ir.stack_params[0].offset, 8);
-    assert_eq!(full.ir.stack_params[0].size, 8);
+    assert_eq!(full.ir.declaration.stack_params.len(), 1);
+    assert_eq!(full.ir.declaration.stack_params[0].offset, 8);
+    assert_eq!(full.ir.declaration.stack_params[0].size, 8);
     let arguments = super::summary(binary.program(), callee).arguments;
     let arguments = arguments.expect("known arguments");
     assert_eq!(arguments.stack(Convention::GoAbi0).count(), 1);
     let caller = binary.analysis(caller, None).expect("caller analysis");
     let arguments = caller
         .ir
+        .code
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
@@ -585,8 +588,8 @@ fn summaries_that_a_deadline_interrupts_are_not_kept() {
     let bounded = super::super::analyze(&program, &function, Some(later)).unwrap();
     let unbounded = super::super::analyze(&cycle_of_twelve(), &function, None).unwrap();
     assert_eq!(
-        format!("{:?}", bounded.ir.blocks),
-        format!("{:?}", unbounded.ir.blocks)
+        format!("{:?}", bounded.ir.code.blocks),
+        format!("{:?}", unbounded.ir.code.blocks)
     );
 }
 

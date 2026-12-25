@@ -46,7 +46,7 @@ fn marked(stmts: Vec<Stmt>) -> (Vec<Stmt>, Vec<i64>) {
         .chain([give(value(1, 8))]);
     let mut ir = function(Isa::X86_64, false, vec![stmts.collect()]);
     mark(&mut ir, &mut lists, &start(), &[(AREA + 8, 40)]);
-    let left = &ir.blocks[0].stmts;
+    let left = &ir.code.blocks[0].stmts;
     (
         left[1..left.len() - 1].to_vec(),
         lists.iter().map(|list| list.base).collect(),

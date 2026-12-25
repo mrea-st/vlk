@@ -63,10 +63,10 @@ fn variadic(isa: Isa, convention: Convention, body: Vec<Stmt>) -> FunctionIr {
     stmts.extend(body);
     stmts.push(Stmt::ret(Expr::number(0)));
     let mut ir = FunctionIr::single_block(isa, stmts);
-    ir.convention = convention;
-    ir.variadic = true;
-    ir.ret_type = CType::I32;
-    ir.params = vec![Param {
+    ir.declaration.convention = convention;
+    ir.declaration.variadic = true;
+    ir.declaration.ret_type = CType::I32;
+    ir.declaration.params = vec![Param {
         index: arguments[0],
         name: "format".to_owned(),
         ty: CType::I64,
@@ -89,7 +89,7 @@ fn after_recovery(ir: &FunctionIr) -> (bool, FunctionIr) {
     };
     let mut after = ir.clone();
     super::super::recover(&mut after, &facts);
-    let stmts = || after.blocks.iter().flat_map(|block| &block.stmts);
+    let stmts = || after.code.blocks.iter().flat_map(|block| &block.stmts);
     let started = stmts().any(vlk_ir::ir::va_list::is_list_access);
     let passed = stmts()
         .filter(|stmt| matches!(&stmt.kind, StmtKind::Call(_)))
@@ -182,7 +182,7 @@ fn a_pointer_list_is_handed_on_when_nothing_else_sees_it() {
     // A callee that gets the address of the list may move it, and what it leaves is handed on.
     let body = vec![set.clone(), other(at(isa, LIST)), print(load(LIST))];
     let (_, after) = after_recovery(&variadic(isa, Convention::Lp64, body));
-    let calls = after.blocks[0]
+    let calls = after.code.blocks[0]
         .stmts
         .iter()
         .filter_map(|stmt| match &stmt.kind {
@@ -194,23 +194,23 @@ fn a_pointer_list_is_handed_on_when_nothing_else_sees_it() {
         Expr::apply(Operation::VaList, vec![load(LIST)]),
     ];
     assert_eq!(calls.collect::<Vec<Expr>>(), expected, "{}", after.render());
-    let starts = after.blocks[0]
+    let starts = after.code.blocks[0]
         .stmts
         .iter()
         .filter_map(vlk_ir::ir::va_list::started);
     assert_eq!(starts.count(), 1, "{}", after.render());
     // In a loop every turn passes the list as it starts.
     let mut looping = variadic(isa, Convention::Lp64, vec![set]);
-    let ret = looping.blocks[0].stmts.pop().unwrap();
-    let start = looping.blocks[0].start + 0x100;
-    looping.blocks.push(vlk_ir::ir::Block {
+    let ret = looping.code.blocks[0].stmts.pop().unwrap();
+    let start = looping.code.blocks[0].start + 0x100;
+    looping.code.blocks.push(vlk_ir::ir::Block {
         start,
         stmts: vec![
             print(load(LIST)),
             Stmt::brif(vlk_ir::ir::Cond::Ne, format.clone(), Expr::number(0), start),
         ],
     });
-    looping.blocks.push(vlk_ir::ir::Block {
+    looping.code.blocks.push(vlk_ir::ir::Block {
         start: start + 0x100,
         stmts: vec![ret],
     });
@@ -311,10 +311,10 @@ fn a_list_on_the_stack_starts_past_the_named_parameters() {
                 Stmt::ret(Expr::number(0)),
             ],
         );
-        ir.convention = Convention::Cdecl;
-        ir.variadic = true;
-        ir.ret_type = CType::I32;
-        ir.stack_params = [first, second]
+        ir.declaration.convention = Convention::Cdecl;
+        ir.declaration.variadic = true;
+        ir.declaration.ret_type = CType::I32;
+        ir.declaration.stack_params = [first, second]
             .into_iter()
             .enumerate()
             .map(|(position, (offset, size))| vlk_types::types::StackParam {
@@ -356,7 +356,7 @@ fn a_list_reached_through_a_register_is_handed_on_once_its_address_is_named() {
     body.push(call(isa, PRINT, vec![format, Expr::reg(list, 64)]));
     let mut ir = variadic(isa, Convention::Aapcs64, body);
     let stores = |ir: &FunctionIr| {
-        let stmts = ir.blocks[0].stmts.iter();
+        let stmts = ir.code.blocks[0].stmts.iter();
         stmts
             .filter(|stmt| matches!(&stmt.kind, StmtKind::Store { .. }))
             .count()
@@ -366,7 +366,7 @@ fn a_list_reached_through_a_register_is_handed_on_once_its_address_is_named() {
     crate::passes::dce::dce(&mut ir);
     crate::passes::frame::drop_dead_frame_stores(&mut ir);
     assert_eq!(stores(&ir), before, "{}", ir.render());
-    assert!(ir.pointed_ranges.is_empty());
+    assert!(ir.frame.pointed_ranges.is_empty());
     assert!(recovered(&ir), "{}", ir.render());
 }
 
@@ -386,14 +386,14 @@ fn a_list_starts_before_the_loop_a_function_starts_with() {
             Stmt::brif(vlk_ir::ir::Cond::Ne, Expr::reg(3, 32), Expr::number(0), 0),
         ],
     );
-    ir.blocks.push(vlk_ir::ir::Block {
+    ir.code.blocks.push(vlk_ir::ir::Block {
         start: 1,
         stmts: vec![Stmt::ret(Expr::number(0))],
     });
-    ir.convention = Convention::Cdecl;
-    ir.variadic = true;
-    ir.ret_type = CType::I32;
-    ir.stack_params = vec![vlk_types::types::StackParam {
+    ir.declaration.convention = Convention::Cdecl;
+    ir.declaration.variadic = true;
+    ir.declaration.ret_type = CType::I32;
+    ir.declaration.stack_params = vec![vlk_types::types::StackParam {
         offset: 4,
         size: 4,
         name: "format".into(),
@@ -402,7 +402,7 @@ fn a_list_starts_before_the_loop_a_function_starts_with() {
     }];
     let (passed, after) = after_recovery(&ir);
     assert!(passed, "{}", after.render());
-    let entry = &after.blocks[0];
+    let entry = &after.code.blocks[0];
     assert!(entry.stmts.iter().any(vlk_ir::ir::va_list::is_list_access));
     assert_eq!(vlk_ir::ir::cfg::Cfg::of(&after).entries(entry.start), 0);
 }
@@ -482,7 +482,7 @@ fn a_list_used_after_a_call_is_given_by_its_address() {
     let settled = |stmts: Vec<Stmt>| {
         let mut ir = FunctionIr::single_block(isa, stmts);
         settle(&mut ir, &facts)?;
-        let calls = ir.blocks[0]
+        let calls = ir.code.blocks[0]
             .stmts
             .iter()
             .filter_map(|stmt| match &stmt.kind {
@@ -510,7 +510,7 @@ fn a_list_nothing_uses_is_not_set_up() {
     let left = |copies: Vec<Stmt>| {
         let mut ir = FunctionIr::single_block(Isa::X86_64, copies);
         drop_unused(&mut ir, &at(Isa::X86_64, LIST));
-        ir.blocks.remove(0).stmts
+        ir.code.blocks.remove(0).stmts
     };
     // One that is only copied to another unused one goes with it; the first stays.
     assert_eq!(left(vec![copy(COPY, LIST), copy(LAST, COPY)]), []);

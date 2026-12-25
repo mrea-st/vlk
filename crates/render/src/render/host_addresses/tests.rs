@@ -117,8 +117,8 @@ fn what_is_computed_from_a_pointer_is_one() {
     }
     let widened = addresses.widened(&ir, &mut []);
     let next = add(Expr::reg(5, 64), Expr::number(4));
-    assert_eq!(widened.blocks[0].stmts[1], assign(5, next));
-    assert_eq!(widened.blocks[0].stmts[3], stmts[3]);
+    assert_eq!(widened.code.blocks[0].stmts[1], assign(5, next));
+    assert_eq!(widened.code.blocks[0].stmts[3], stmts[3]);
 
     let wide = FunctionIr::single_block(Isa::X86_64, stmts);
     assert!(Addresses::of(&wide, [POINTER], &nowhere, &none).is_none());

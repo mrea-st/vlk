@@ -68,10 +68,9 @@ pub(super) fn arguments(
     {
         return BTreeMap::new();
     }
-    let mut ir = kept_in_variables(FunctionIr {
-        big_endian: high_first,
-        ..FunctionIr::new(isa, convention, with_float_returned(convention, blocks))
-    });
+    let mut ir = FunctionIr::new(isa, convention, with_float_returned(convention, blocks));
+    ir.big_endian = high_first;
+    let mut ir = kept_in_variables(ir);
     let mut uses = Uses {
         high_first,
         ..Uses::default()
@@ -88,12 +87,12 @@ pub(super) fn arguments(
         (*register, [word, Half::Zero])
     }));
     let mut copies = analysis(|held: &mut Copies, _, stmt| copy(held, stmt), common);
-    let entries = forward(&mut copies, &ir.blocks, &Cfg::of(&ir), [(0, loaded)]);
+    let entries = forward(&mut copies, &ir.code.blocks, &Cfg::of(&ir), [(0, loaded)]);
     for (block, entry) in entries.into_iter().enumerate() {
         let Some(mut held) = entry else {
             continue;
         };
-        for (position, stmt) in ir.blocks[block].stmts.iter().enumerate() {
+        for (position, stmt) in ir.code.blocks[block].stmts.iter().enumerate() {
             match &stmt.kind {
                 StmtKind::Ret {
                     value:
@@ -159,7 +158,7 @@ fn kept_in_variables(mut ir: FunctionIr) -> FunctionIr {
     // A call whose arguments are not known would count as reading and writing the frame,
     // where a function may keep a double it was given. As values of two words, of which the
     // conventions pass that many in registers.
-    for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+    for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
         if let StmtKind::Call(Call {
             args, convention, ..
         }) = &mut stmt.kind
@@ -190,11 +189,9 @@ pub(super) fn result(
     high_first: bool,
     returned: &dyn Fn(&Stmt) -> Option<Precision>,
 ) -> Option<Precision> {
-    let mut ir = FunctionIr {
-        big_endian: high_first,
-        ..FunctionIr::new(isa, convention, blocks.to_vec())
-    };
-    for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+    let mut ir = FunctionIr::new(isa, convention, blocks.to_vec());
+    ir.big_endian = high_first;
+    for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
         if let StmtKind::Ret { value, .. } = &mut stmt.kind {
             *value = crate::conventions::words::join(Expr::reg(low, 64), Expr::reg(high, 64));
         }
@@ -220,8 +217,8 @@ pub(super) fn result(
         .collect();
     let entries = forward(
         &mut copies,
-        &ir.blocks,
-        &Cfg::normal(&ir.blocks),
+        &ir.code.blocks,
+        &Cfg::normal(&ir.code.blocks),
         [(0, taken)],
     );
     let mut left: Option<Halves> = None;
@@ -229,7 +226,7 @@ pub(super) fn result(
         let Some(mut held) = entry else {
             continue;
         };
-        for (position, stmt) in ir.blocks[block].stmts.iter().enumerate() {
+        for (position, stmt) in ir.code.blocks[block].stmts.iter().enumerate() {
             if let StmtKind::Ret { value, .. } = &stmt.kind {
                 let halves = moved(value, &held)?;
                 left = Some(left.map_or(halves, |left| one_of(left, halves)));
@@ -307,7 +304,7 @@ fn name_loads(
     let overwritten = overwritten(ir, &frame);
     let mut variables = ir.unused_variables();
     let mut named: BTreeMap<Slot, u16> = BTreeMap::new();
-    for (block, body) in ir.blocks.iter_mut().enumerate() {
+    for (block, body) in ir.code.blocks.iter_mut().enumerate() {
         let (Some(mut state), Some(mut gone)) =
             (frame.entry(block).cloned(), overwritten[block].clone())
         else {
@@ -354,7 +351,7 @@ fn name_loads(
 /// The words of the stack that every way to each block writes.
 fn overwritten(ir: &FunctionIr, frame: &Frame) -> Vec<Option<BTreeSet<i64>>> {
     let mut written: BTreeMap<(usize, usize), Vec<i64>> = BTreeMap::new();
-    for (block, body) in ir.blocks.iter().enumerate() {
+    for (block, body) in ir.code.blocks.iter().enumerate() {
         let Some(mut state) = frame.entry(block).cloned() else {
             continue;
         };
@@ -382,7 +379,7 @@ fn overwritten(ir: &FunctionIr, frame: &Frame) -> Vec<Option<BTreeSet<i64>>> {
         },
     );
     let entry = [(0, BTreeSet::new())];
-    forward(&mut writes, &ir.blocks, &Cfg::of(ir), entry)
+    forward(&mut writes, &ir.code.blocks, &Cfg::of(ir), entry)
 }
 
 /// The words of the stack `stmt` writes.

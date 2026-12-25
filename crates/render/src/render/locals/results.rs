@@ -14,7 +14,7 @@ pub(super) fn apply(
 ) {
     let mut results: FxHashMap<i64, Option<&Structure>> = FxHashMap::default();
     let mut written = Vec::new();
-    frame.visit(&ir.blocks, |state, _, stmt| match &stmt.kind {
+    frame.visit(&ir.code.blocks, |state, _, stmt| match &stmt.kind {
         StmtKind::Call(Call {
             args: Some(args), ..
         }) => {
@@ -134,7 +134,8 @@ fn returned<'a>(ir: &'a FunctionIr, stmt: &Stmt) -> Option<&'a Structure> {
         return None;
     }
     let name = signature.ret.structure()?;
-    ir.structures
+    ir.types
+        .structures
         .iter()
         .find(|structure| structure.name == name)
 }

@@ -371,8 +371,8 @@ impl<'shared> Globals<'shared> {
         ir: &vlk_ir::ir::FunctionIr,
         layouts: &FxHashMap<String, super::naming::Layout>,
     ) {
-        self.tables.clone_from(&ir.constant_tables);
-        for (address, ty, size) in &ir.debug_globals {
+        self.tables.clone_from(&ir.code.constant_tables);
+        for (address, ty, size) in &ir.types.debug_globals {
             if self.base.headers.contains_key(address) {
                 continue;
             }
@@ -383,10 +383,12 @@ impl<'shared> Globals<'shared> {
                 || self.base.repeated.contains(name)
                 || self.used.borrow().names.contains(name)
                 || !ir
+                    .types
                     .definitions
                     .iter()
                     .all(|definition| !definition.fields.contains(name))
                 || ir
+                    .types
                     .debug_globals
                     .iter()
                     .any(|(other, other_ty, other_size)| {

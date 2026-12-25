@@ -264,13 +264,13 @@ fn read(program: &Program, address: u64, passes: u8) -> Option<WideValues> {
     let blocks = super::results::body(program, address)?;
     let convention = crate::lift::convention_of(program, address);
     let mut ir = super::summary::whole(image, address, &blocks);
-    super::import_arguments::pass_floats(program, address, &mut ir.blocks);
-    super::import_arguments::pass_shown(program, &mut ir.blocks);
-    halves::pass(program, address, &mut ir.blocks, passes);
+    super::import_arguments::pass_floats(program, address, &mut ir.code.blocks);
+    super::import_arguments::pass_shown(program, &mut ir.code.blocks);
+    halves::pass(program, address, &mut ir.code.blocks, passes);
     // The registers of Go have only what its assembly puts there.
     let halves = isa == Isa::X86_64 && !image.go_code(address);
     let mut calls = FxHashMap::default();
-    for (block, body) in ir.blocks.iter_mut().enumerate() {
+    for (block, body) in ir.code.blocks.iter_mut().enumerate() {
         let mut position = 0;
         while position < body.stmts.len() {
             if let Some(values) = called(program, &mut body.stmts[position], passes) {
@@ -281,7 +281,7 @@ fn read(program: &Program, address: u64, passes: u8) -> Option<WideValues> {
         }
     }
     let alone = |register| vector_alone(isa, register);
-    let stmts = || ir.blocks.iter().flat_map(|block| &block.stmts);
+    let stmts = || ir.code.blocks.iter().flat_map(|block| &block.stmts);
     let touched = |stmt: &Stmt| {
         matches!(&stmt.kind, StmtKind::Assign { dest, value, .. }
             if alone(dest.index) && (isa.powerpc() || !matches!(value, Expr::Const(..) | Expr::Apply { op: Operation::Undefined, .. })))
@@ -325,7 +325,7 @@ fn read(program: &Program, address: u64, passes: u8) -> Option<WideValues> {
     // An upper half may cross the bounds of the function only as one that it reads before it
     // sets it, or that it leaves in the result register.
     let crosses = || {
-        let crossings = halves::Crossings::of(&ir.blocks, &lows);
+        let crossings = halves::Crossings::of(&ir.code.blocks, &lows);
         let halves::Crossing { constant, made, .. } = crossings.returned;
         crossings.takes()
             || (constant || made)
@@ -343,7 +343,7 @@ fn read(program: &Program, address: u64, passes: u8) -> Option<WideValues> {
     }
     if halves {
         let mut kept = FxHashMap::default();
-        for (block, body) in ir.blocks.iter_mut().enumerate() {
+        for (block, body) in ir.code.blocks.iter_mut().enumerate() {
             let count = body.stmts.len();
             let mut position = 0;
             while position < body.stmts.len() {
@@ -378,8 +378,8 @@ fn read(program: &Program, address: u64, passes: u8) -> Option<WideValues> {
     returned.extend(&further);
     let returned = returned.into_iter().map(|register| Expr::reg(register, 64));
     let returned = Expr::apply(Operation::Results, returned.collect());
-    super::lifted::set_returns(&mut ir.blocks, &returned);
-    super::wide_calls::hand_on(program, &mut ir.blocks);
+    super::lifted::set_returns(&mut ir.code.blocks, &returned);
+    super::wide_calls::hand_on(program, &mut ir.code.blocks);
     let ssa = crate::ssa::build(&ir)?;
     let mut values = Values::of(&ssa, &calls, &lows);
     let mut open = None;
@@ -458,7 +458,7 @@ fn read(program: &Program, address: u64, passes: u8) -> Option<WideValues> {
         let entered = ssa.entry.get(register);
         entered.is_none_or(|value| !observed.contains(value))
     });
-    for (block, body) in ssa.ir.blocks.iter().enumerate() {
+    for (block, body) in ssa.ir.code.blocks.iter().enumerate() {
         for (position, stmt) in body.stmts.iter().enumerate() {
             match &stmt.kind {
                 StmtKind::Ret { .. } => {}
@@ -473,7 +473,7 @@ fn read(program: &Program, address: u64, passes: u8) -> Option<WideValues> {
                     let StmtKind::Call(Call {
                         args: Some(registers),
                         ..
-                    }) = &ir.blocks[block].stmts[position].kind
+                    }) = &ir.code.blocks[block].stmts[position].kind
                     else {
                         continue;
                     };
@@ -676,7 +676,7 @@ impl<'a> Values<'a> {
         for phi in ssa.phis.iter().flatten() {
             made.insert(phi.value, Made::Joined(&phi.args));
         }
-        for (block, body) in ssa.ir.blocks.iter().enumerate() {
+        for (block, body) in ssa.ir.code.blocks.iter().enumerate() {
             for (position, stmt) in body.stmts.iter().enumerate() {
                 if let StmtKind::Assign { dest, value, .. } = &stmt.kind {
                     made.insert(dest.index, Made::Computed(value));
@@ -817,7 +817,7 @@ impl<'a> Values<'a> {
             let at = at.clone();
             move |listed| listed.get(at.clone()).unwrap_or_default()
         });
-        let blocks = self.ssa.ir.blocks.iter();
+        let blocks = self.ssa.ir.code.blocks.iter();
         let stmts = blocks.flat_map(|block| &block.stmts);
         let stmts = stmts.filter(|_| self.listed.is_none());
         let returned = stmts.flat_map(move |stmt| {
@@ -993,7 +993,14 @@ impl<'a> Values<'a> {
     /// where an instruction reads it, so that one shows no use: it is a result only of a
     /// function that does nothing else.
     fn returns_vector(&self, slots: &[u16], scalars: Range<usize>) -> bool {
-        let stmts = || self.ssa.ir.blocks.iter().flat_map(|block| &block.stmts);
+        let stmts = || {
+            self.ssa
+                .ir
+                .code
+                .blocks
+                .iter()
+                .flat_map(|block| &block.stmts)
+        };
         if stmts().any(|stmt| {
             matches!(
                 stmt.kind,
@@ -1067,7 +1074,7 @@ impl<'a> Values<'a> {
             .map(|at| if returned.contains(&at) { bits } else { 0 })
             .collect();
         let mut pending: Vec<u16> = self.returned(returned).collect();
-        for (block, body) in self.ssa.ir.blocks.iter().enumerate() {
+        for (block, body) in self.ssa.ir.code.blocks.iter().enumerate() {
             for (position, stmt) in body.stmts.iter().enumerate() {
                 if matches!(stmt.kind, StmtKind::Ret { .. } | StmtKind::Assign { .. }) {
                     continue;

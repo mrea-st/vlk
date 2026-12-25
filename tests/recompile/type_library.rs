@@ -416,8 +416,8 @@ fn header_variables_keep_declared_names_and_types() {
             );
             syntax::run_printed(&code, "", assertions);
             if name == "optind" {
-                ir.ret_type = CType::int(1, false);
-                ir.blocks[0].stmts = vec![Stmt::ret(Expr::load(Expr::number(0x9000), 1))];
+                ir.declaration.ret_type = CType::int(1, false);
+                ir.code.blocks[0].stmts = vec![Stmt::ret(Expr::load(Expr::number(0x9000), 1))];
                 let partial = vlk::render::render(&ir, &[], &symbols, &[(0x9000, 8)]);
                 assert!(!partial.contains("extern "), "{partial}");
                 syntax::run_printed(
@@ -425,11 +425,11 @@ fn header_variables_keep_declared_names_and_types() {
                     "",
                     "optind = 0x123456ab; return read_object() != 0xab;",
                 );
-                ir.ret_type = CType::I32;
-                ir.blocks[0]
+                ir.declaration.ret_type = CType::I32;
+                ir.code.blocks[0]
                     .stmts
                     .insert(0, Stmt::store(Expr::number(0x9000), Expr::number(0xcd), 1));
-                ir.blocks[0].stmts[1] = Stmt::ret(Expr::Load {
+                ir.code.blocks[0].stmts[1] = Stmt::ret(Expr::Load {
                     addr: Box::new(Expr::number(0x9000)),
                     width: 4,
                     signed: true,

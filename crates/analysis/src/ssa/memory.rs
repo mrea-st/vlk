@@ -58,7 +58,7 @@ impl Sums {
                 .collect(),
             bits,
         };
-        let assigned = ssa.ir.blocks.iter().flat_map(|block| &block.stmts);
+        let assigned = ssa.ir.code.blocks.iter().flat_map(|block| &block.stmts);
         for value in assigned
             .filter_map(|stmt| match &stmt.kind {
                 StmtKind::Assign { dest, .. } => Some(dest.index),
@@ -71,7 +71,7 @@ impl Sums {
         // A φ of values not all alike is a value of its own from then on, so this ends.
         loop {
             let mut changed = false;
-            for (phis, block) in ssa.phis.iter().zip(&ssa.ir.blocks) {
+            for (phis, block) in ssa.phis.iter().zip(&ssa.ir.code.blocks) {
                 for phi in phis {
                     let mut known = phi.args.iter().filter_map(|arg| sums.get(*arg));
                     let Some(first) = known.next() else {
@@ -220,7 +220,7 @@ impl Memory {
     /// `bits` is the width of an address. None when the values run out.
     pub fn name(ssa: &mut Ssa, bits: u32, big_endian: bool) -> Option<Self> {
         let stack = vlk_arch::arch::stack_pointer(ssa.ir.isa);
-        let original = ssa.ir.blocks.clone();
+        let original = ssa.ir.code.blocks.clone();
         let mut memory = Self {
             bits,
             big_endian,
@@ -273,7 +273,7 @@ impl Memory {
                 let mut stmt = stmt.clone();
                 let written = self.step(&mut stmt, block, position, &mut held);
                 self.writes.extend(written);
-                ssa.ir.blocks[block].stmts[position] = stmt;
+                ssa.ir.code.blocks[block].stmts[position] = stmt;
             }
         }
     }

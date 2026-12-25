@@ -52,6 +52,7 @@ pub(super) fn places(
         .collect();
     let sp = stack_pointer(ir.isa);
     let handed: FxHashSet<Key> = ir
+        .code
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
@@ -104,7 +105,7 @@ pub(super) fn places(
 }
 
 fn in_parameter(ir: &FunctionIr, slot: i64) -> bool {
-    ir.stack_params.iter().any(|param| {
+    ir.declaration.stack_params.iter().any(|param| {
         slot.checked_sub(param.offset)
             .is_some_and(|within| within >= 0 && (within as u64) < param.size)
     })
@@ -143,7 +144,7 @@ fn slots(
             if taken && !parameter && place.address.is_none() {
                 place.bound = bound(slot, !widths.is_empty(), layout, objects);
                 // Incoming variadic storage does not belong to the callee's frame object.
-                if !ir.variadic || slot < 0 {
+                if !ir.declaration.variadic || slot < 0 {
                     place.address.clone_from(&place.bound);
                 }
             }
@@ -153,7 +154,11 @@ fn slots(
                 .collect();
             // Only the address of the parameter is taken.
             if widths.is_empty() {
-                let param = ir.stack_params.iter().find(|param| param.offset == slot);
+                let param = ir
+                    .declaration
+                    .stack_params
+                    .iter()
+                    .find(|param| param.offset == slot);
                 widths.extend(param.and_then(|param| scalar_storage_size(&param.ty, ir.isa)));
             }
             if let Some(variable) = parameter_variable(ir, slot, &widths, &place.parts) {
@@ -259,7 +264,7 @@ fn parameter_variable(
     if !matches!(width, 1 | 2 | 4 | 8) {
         return None;
     }
-    let mut parameters = ir.stack_params.iter().filter(|param| {
+    let mut parameters = ir.declaration.stack_params.iter().filter(|param| {
         slot.checked_sub(param.offset).is_some_and(|within| {
             within >= 0
                 && (within as u64)
@@ -274,6 +279,7 @@ fn parameter_variable(
     let within = slot - param.offset;
     // A field of the structure the analysis made for the argument, as wide as the access.
     let field = ir
+        .types
         .structures
         .iter()
         .find(|structure| param.ty.structure() == Some(structure.name.as_str()))
@@ -319,7 +325,7 @@ fn parameter_part(ir: &FunctionIr, slot: i64, width: u8) -> Option<Part> {
     if !matches!(width, 1 | 2 | 4 | 8) {
         return None;
     }
-    let mut found = ir.stack_params.iter().filter_map(|param| {
+    let mut found = ir.declaration.stack_params.iter().filter_map(|param| {
         let size = scalar_storage_size(&param.ty, ir.isa)?;
         let extent = param.size.min(u64::from(size));
         let within = slot.checked_sub(param.offset)?;

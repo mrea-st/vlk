@@ -34,7 +34,7 @@ fn step() -> Stmt {
 /// Blocks at addresses 0, 1, ... in order.
 fn function(blocks: Vec<Vec<Stmt>>) -> FunctionIr {
     let mut ir = FunctionIr::single_block(Isa::Mips32, Vec::new());
-    ir.blocks = (0..)
+    ir.code.blocks = (0..)
         .zip(blocks)
         .map(|(start, stmts)| Block { start, stmts })
         .collect();

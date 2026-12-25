@@ -26,7 +26,7 @@ pub(super) fn join(
     let mut pairs = Pairs::default();
     shown(nodes, &returned, &mut pairs.tops);
     pairs.collect(nodes, &returned);
-    let parameters = ir.params.iter().map(|param| param.index);
+    let parameters = ir.declaration.params.iter().map(|param| param.index);
     pairs.separate.extend(parameters);
     let mut joined = std::mem::take(&mut pairs.found);
     let wrong = mismatched(ir, &joined, &returned);
@@ -340,10 +340,10 @@ fn mismatched(
             at += length;
         }
     };
-    let successors = vlk_ir::ir::cfg::Cfg::normal(&ir.blocks).successors;
-    let mut entries: Vec<Option<Last>> = vec![None; ir.blocks.len()];
+    let successors = vlk_ir::ir::cfg::Cfg::normal(&ir.code.blocks).successors;
+    let mut entries: Vec<Option<Last>> = vec![None; ir.code.blocks.len()];
     let mut work = Vec::new();
-    if !ir.blocks.is_empty() {
+    if !ir.code.blocks.is_empty() {
         entries[0] = Some(Last::default());
         work.push(0);
     }
@@ -351,7 +351,7 @@ fn mismatched(
         let mut last = entries[index].clone().expect("a block reached");
         after(
             &mut last,
-            &ir.blocks[index].stmts,
+            &ir.code.blocks[index].stmts,
             &mut FxHashSet::default(),
         );
         for &next in &successors[index] {
@@ -374,7 +374,7 @@ fn mismatched(
             }
         }
     }
-    for (block, entry) in ir.blocks.iter().zip(entries) {
+    for (block, entry) in ir.code.blocks.iter().zip(entries) {
         if let Some(mut last) = entry {
             after(&mut last, &block.stmts, &mut wrong);
         }

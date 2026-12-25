@@ -76,7 +76,7 @@ fn pointer_parameters_retype_spilled_words_without_integer_uses() {
             ));
         }
         let mut ir = FunctionIr::single_block(isa, stmts);
-        ir.params.push(Param {
+        ir.declaration.params.push(Param {
             index: 7,
             name: "word".to_owned(),
             ty: CType::U64,

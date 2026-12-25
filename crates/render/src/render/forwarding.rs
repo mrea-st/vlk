@@ -8,7 +8,7 @@ use super::{Symbols, declaration};
 use vlk_types::types::sanitize;
 
 pub(super) fn render(ir: &FunctionIr, symbols: &Symbols) -> Option<(Definitions, String)> {
-    let [block] = ir.blocks.as_slice() else {
+    let [block] = ir.code.blocks.as_slice() else {
         return None;
     };
     let [

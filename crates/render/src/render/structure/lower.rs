@@ -230,7 +230,8 @@ pub(crate) fn printed(ir: &FunctionIr, nodes: &[Node]) -> FunctionIr {
 }
 
 fn lowered(ir: &FunctionIr, nodes: &[Node]) -> (FunctionIr, Vec<(usize, usize)>) {
-    let mut used: rustc_hash::FxHashSet<u64> = ir.blocks.iter().map(|block| block.start).collect();
+    let mut used: rustc_hash::FxHashSet<u64> =
+        ir.code.blocks.iter().map(|block| block.start).collect();
     super::node::for_each(nodes, &mut |node| {
         if let Node::Label(label) = node {
             used.insert(*label);
@@ -251,7 +252,7 @@ fn lowered(ir: &FunctionIr, nodes: &[Node]) -> (FunctionIr, Vec<(usize, usize)>)
     lowering.nodes(nodes, None, None);
     lowering.push(Stmt::trap());
     let mut lowered = ir.clone();
-    lowered.blocks = lowering.blocks;
+    lowered.code.blocks = lowering.blocks;
     (lowered, lowering.locations)
 }
 

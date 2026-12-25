@@ -32,7 +32,7 @@ fn pointers() -> FunctionIr {
             Stmt::ret(Expr::number(0)),
         ],
     );
-    ir.params = ["src", "dst"]
+    ir.declaration.params = ["src", "dst"]
         .into_iter()
         .enumerate()
         .map(|(index, name)| Param {
@@ -41,7 +41,7 @@ fn pointers() -> FunctionIr {
             ty: CType::pointer_to(CType::int(1, false)),
         })
         .collect();
-    ir.variable_registers = [(FIRST, 9), (SECOND, 9)].into_iter().collect();
+    ir.code.variable_registers = [(FIRST, 9), (SECOND, 9)].into_iter().collect();
     ir
 }
 
@@ -59,7 +59,7 @@ fn call(args: Option<Vec<Expr>>) -> Stmt {
 
 fn assert_separate(mut ir: FunctionIr) {
     let before = vlk_render::render::render(&ir, &[], &Default::default(), &[]);
-    let origins = ir.variable_registers.clone();
+    let origins = ir.code.variable_registers.clone();
     reuse_pointers(&mut ir);
     assert_eq!(
         vlk_render::render::render(&ir, &[], &Default::default(), &[]),
@@ -69,34 +69,36 @@ fn assert_separate(mut ir: FunctionIr) {
         before.contains("v2") || before.contains("result"),
         "{before}"
     );
-    assert_eq!(ir.variable_registers, origins);
+    assert_eq!(ir.code.variable_registers, origins);
 }
 
 #[test]
 fn disjoint_pointers_share_structuring_names_and_print_separately() {
     let mut ir = pointers();
-    ir.pointer_values = vec![FIRST, SECOND];
-    ir.value_types.insert(SECOND, CType::pointer_to(CType::U64));
-    ir.accesses.push(Access {
+    ir.types.pointer_values = vec![FIRST, SECOND];
+    ir.types
+        .value_types
+        .insert(SECOND, CType::pointer_to(CType::U64));
+    ir.types.accesses.push(Access {
         register: SECOND,
         fields: vec![(0, CType::U64)],
     });
-    ir.structures.push(Structure {
+    ir.types.structures.push(Structure {
         name: "unused".to_owned(),
         fields: vec![(0, CType::U64)],
         size: Some(8),
         elements: vec![SECOND],
     });
     // A recovered array type applies equally to both lifetimes.
-    ir.structures[0].elements.push(FIRST);
+    ir.types.structures[0].elements.push(FIRST);
     reuse_pointers(&mut ir);
     let text = vlk_render::render::render(&ir, &[], &Default::default(), &[]);
     assert!(text.contains("uint64_t *v2 ="), "{text}");
-    assert_eq!(ir.variable_registers.len(), 1);
-    assert!(!ir.value_types.contains_key(&SECOND));
-    assert_eq!(ir.pointer_values, [FIRST]);
-    assert_eq!(ir.accesses[0].register, FIRST);
-    assert_eq!(ir.structures[0].elements, [FIRST]);
+    assert_eq!(ir.code.variable_registers.len(), 1);
+    assert!(!ir.types.value_types.contains_key(&SECOND));
+    assert_eq!(ir.types.pointer_values, [FIRST]);
+    assert_eq!(ir.types.accesses[0].register, FIRST);
+    assert_eq!(ir.types.structures[0].elements, [FIRST]);
 
     let mut scalar = pointers();
     reuse_pointers(&mut scalar);
@@ -109,17 +111,17 @@ fn disjoint_pointers_share_structuring_names_and_print_separately() {
 #[test]
 fn simultaneous_pointer_values_stay_separate() {
     let mut ir = pointers();
-    ir.blocks[0].stmts.insert(5, store(FIRST, 8));
+    ir.code.blocks[0].stmts.insert(5, store(FIRST, 8));
     assert_separate(ir);
 }
 
 #[test]
 fn different_element_widths_and_integer_values_stay_separate() {
     let mut ir = pointers();
-    ir.blocks[0].stmts[4] = store(SECOND, 1);
+    ir.code.blocks[0].stmts[4] = store(SECOND, 1);
     assert_separate(ir);
     let mut ir = pointers();
-    ir.blocks[0].stmts[5] = Stmt::ret(Expr::bin(
+    ir.code.blocks[0].stmts[5] = Stmt::ret(Expr::bin(
         BinOp::Mul,
         Expr::reg(SECOND, 64),
         Expr::number(2),
@@ -131,7 +133,7 @@ fn different_element_widths_and_integer_values_stay_separate() {
 fn different_structure_layouts_stay_separate() {
     let mut ir = pointers();
     for (variable, name, size) in [(FIRST, "small", 8), (SECOND, "large", 16)] {
-        ir.structures.push(Structure {
+        ir.types.structures.push(Structure {
             name: name.to_owned(),
             fields: vec![(0, CType::U64)],
             size: Some(size),
@@ -144,12 +146,12 @@ fn different_structure_layouts_stay_separate() {
 #[test]
 fn different_origins_and_unknown_layouts_stay_separate() {
     let mut ir = pointers();
-    ir.variable_registers.insert(FIRST, 10);
+    ir.code.variable_registers.insert(FIRST, 10);
     assert_separate(ir);
     let mut ir = pointers();
-    ir.blocks[0].stmts[1] = assign(FIRST, Expr::reg(0, 64));
-    ir.blocks[0].stmts[4] = assign(SECOND, Expr::reg(1, 64));
-    ir.pointer_values = vec![FIRST, SECOND];
+    ir.code.blocks[0].stmts[1] = assign(FIRST, Expr::reg(0, 64));
+    ir.code.blocks[0].stmts[4] = assign(SECOND, Expr::reg(1, 64));
+    ir.types.pointer_values = vec![FIRST, SECOND];
     assert_separate(ir);
 }
 
@@ -157,12 +159,12 @@ fn different_origins_and_unknown_layouts_stay_separate() {
 fn partial_writes_and_reads_stay_separate() {
     for width in [8, 16, 32] {
         let mut ir = pointers();
-        if let StmtKind::Assign { dest, .. } = &mut ir.blocks[0].stmts[2].kind {
+        if let StmtKind::Assign { dest, .. } = &mut ir.code.blocks[0].stmts[2].kind {
             dest.width = width;
         }
         assert_separate(ir);
         let mut ir = pointers();
-        ir.blocks[0].stmts[5] = Stmt::ret(Expr::reg(SECOND, width));
+        ir.code.blocks[0].stmts[5] = Stmt::ret(Expr::reg(SECOND, width));
         assert_separate(ir);
     }
 }
@@ -173,13 +175,13 @@ fn full_width_masks_and_merges_cannot_reuse_declared_structure_pointers() {
         let mut ir = pointers();
         ir.isa = Isa::X86_64;
         let ty = CType::pointer_to(CType::Named("struct item".to_owned()));
-        ir.structures.push(Structure {
+        ir.types.structures.push(Structure {
             name: "item".to_owned(),
             fields: vec![(0, CType::U64)],
             size: Some(8),
             elements: Vec::new(),
         });
-        ir.value_types = [(FIRST, ty.clone()), (SECOND, ty)].into_iter().collect();
+        ir.types.value_types = [(FIRST, ty.clone()), (SECOND, ty)].into_iter().collect();
         let value = if mask == 0xffff_ffff {
             Expr::bin(BinOp::And, Expr::reg(SECOND, 64), Expr::number(mask))
         } else {
@@ -189,7 +191,7 @@ fn full_width_masks_and_merges_cannot_reuse_declared_structure_pointers() {
                 Expr::number(mask),
             )
         };
-        ir.blocks[0].stmts[3] = assign(SECOND, value);
+        ir.code.blocks[0].stmts[3] = assign(SECOND, value);
         let types = crate::types::variables::types(&ir);
         assert_eq!(types[&FIRST], types[&SECOND]);
         assert!(types[&SECOND].is_pointer());
@@ -200,13 +202,13 @@ fn full_width_masks_and_merges_cannot_reuse_declared_structure_pointers() {
 #[test]
 fn call_arguments_results_and_implicit_reads_stay_separate() {
     let mut ir = pointers();
-    ir.blocks[0]
+    ir.code.blocks[0]
         .stmts
         .insert(2, call(Some(vec![Expr::reg(FIRST, 64)])));
     assert_separate(ir);
     let mut ir = pointers();
-    ir.variable_registers = [(FIRST, 0), (SECOND, 0)].into_iter().collect();
-    ir.blocks[0].stmts.insert(2, call(None));
+    ir.code.variable_registers = [(FIRST, 0), (SECOND, 0)].into_iter().collect();
+    ir.code.blocks[0].stmts.insert(2, call(None));
     assert_separate(ir);
     let mut ir = pointers();
     let mut result = call(Some(Vec::new()));
@@ -219,7 +221,7 @@ fn call_arguments_results_and_implicit_reads_stay_separate() {
             },
         });
     }
-    ir.blocks[0].stmts[2] = result;
+    ir.code.blocks[0].stmts[2] = result;
     assert_separate(ir);
 }
 
@@ -227,23 +229,23 @@ fn call_arguments_results_and_implicit_reads_stay_separate() {
 fn exception_edges_and_unknown_control_flow_prevent_reuse() {
     for pad in [0x20, 0x100] {
         let mut ir = pointers();
-        ir.blocks[0].stmts.insert(2, call(Some(Vec::new())));
-        ir.blocks.push(vlk_ir::ir::Block {
+        ir.code.blocks[0].stmts.insert(2, call(Some(Vec::new())));
+        ir.code.blocks.push(vlk_ir::ir::Block {
             start: 0x20,
             stmts: vec![store(FIRST, 8), Stmt::ret(Expr::number(0))],
         });
-        ir.landing_pads.push((pad, vec![(0, 0x10)]));
+        ir.code.landing_pads.push((pad, vec![(0, 0x10)]));
         assert_separate(ir);
     }
     let mut ir = pointers();
-    ir.blocks[0].stmts[5] = Stmt::jump(Expr::reg(1, 64));
+    ir.code.blocks[0].stmts[5] = Stmt::jump(Expr::reg(1, 64));
     assert_separate(ir);
 }
 
 #[test]
 fn entry_values_cannot_be_joined_even_through_a_non_entry_leader() {
     let mut ir = pointers();
-    ir.blocks[0]
+    ir.code.blocks[0]
         .stmts
         .splice(0..0, [store(FIRST, 8), store(SECOND, 8)]);
     assert_separate(ir);

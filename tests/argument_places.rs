@@ -920,7 +920,7 @@ fn check(
         .ok_or("no such function")?;
     let mut ir = vlk::ir::FunctionIr::single_block(isa(target), Vec::new());
     ir.big_endian = target.abi.big_endian;
-    ir.blocks = vlk::lift::lift_for_execution(
+    ir.code.blocks = vlk::lift::lift_for_execution(
         program,
         function.addr,
         function.size.ok_or("no size")?,

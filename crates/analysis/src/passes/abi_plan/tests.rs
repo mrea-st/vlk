@@ -22,12 +22,12 @@ fn value(size: u64, register: u16, aggregate: bool) -> ValueAbi {
 
 fn function(size: u64, returned: Expr) -> FunctionIr {
     let mut ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(returned)]);
-    ir.params = vec![Param {
+    ir.declaration.params = vec![Param {
         index: 7,
         name: "a0".to_owned(),
         ty: CType::U64,
     }];
-    ir.definitions = vec![Definition {
+    ir.types.definitions = vec![Definition {
         name: "struct bytes".to_owned(),
         members: vec![format!("unsigned char bytes[{size}];")],
         fields: vec!["bytes".to_owned()],
@@ -36,7 +36,7 @@ fn function(size: u64, returned: Expr) -> FunctionIr {
         alignment: Some(1),
         compatible_with: vec![Convention::SysV],
     }];
-    ir.declared_signature = Some(DeclaredSignature {
+    ir.declaration.signature = Some(DeclaredSignature {
         params: vec![("object".to_owned(), CType::Named("struct bytes".to_owned()))],
         ret: CType::U64,
         variadic: false,
@@ -95,12 +95,12 @@ fn wide_scalar_types_require_a_known_spelling_and_matching_layout() {
                 args: vec![Expr::number(1), Expr::number(2)],
             },
         );
-        let signature = ir.declared_signature.as_mut().unwrap();
+        let signature = ir.declaration.signature.as_mut().unwrap();
         signature.ret = CType::Named(name.to_owned());
         signature.abi.as_mut().unwrap().result = Some(value.clone());
         assert!(prepare(&mut ir).is_none());
-        assert_eq!(ir.params[0].name, "a0");
-        assert_eq!(ir.ret_type, CType::U64);
+        assert_eq!(ir.declaration.params[0].name, "a0");
+        assert_eq!(ir.declaration.ret_type, CType::U64);
     }
     for name in ["__int128", "signed __int128", "__int128 signed"] {
         assert_eq!(
@@ -173,15 +173,15 @@ fn a_parameter_the_body_never_writes_is_read_itself() {
         (&volatile, false, false),
     ] {
         let mut ir = function(8, Expr::bin(BinOp::Add, Expr::reg(7, 64), low(6)));
-        ir.params.push(Param {
+        ir.declaration.params.push(Param {
             index: 6,
             name: "a1".to_owned(),
             ty: CType::U64,
         });
         if written {
-            ir.blocks[0].stmts.insert(0, write.clone());
+            ir.code.blocks[0].stmts.insert(0, write.clone());
         }
-        let signature = ir.declared_signature.as_mut().unwrap();
+        let signature = ir.declaration.signature.as_mut().unwrap();
         signature.params.push(("by".to_owned(), ty.clone()));
         let abi = signature.abi.as_mut().unwrap();
         abi.arguments.push(value(2, 6, false));

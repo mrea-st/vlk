@@ -73,12 +73,12 @@ fn pointers_held_in_declared_members_take_the_members_type() {
             Stmt::ret(Expr::number(0)),
         ],
     );
-    ir.params = vec![Param {
+    ir.declaration.params = vec![Param {
         index: 7,
         name: "strm".to_owned(),
         ty: named("stream"),
     }];
-    ir.members = [(0x38, "state", "state"), (0x40, "other", "hidden")]
+    ir.types.members = [(0x38, "state", "state"), (0x40, "other", "hidden")]
         .map(|(offset, name, target)| Member {
             structure: "stream".to_owned(),
             offset,
@@ -87,11 +87,11 @@ fn pointers_held_in_declared_members_take_the_members_type() {
             width: 8,
         })
         .to_vec();
-    ir.definitions = vec![definition("stream"), definition("state")];
+    ir.types.definitions = vec![definition("stream"), definition("state")];
     recover(&mut ir);
-    assert_eq!(ir.value_types.get(&loaded), Some(&named("state")));
-    assert_eq!(ir.value_types.get(&stored), Some(&named("state")));
-    assert_eq!(ir.value_types.get(&opaque), None);
+    assert_eq!(ir.types.value_types.get(&loaded), Some(&named("state")));
+    assert_eq!(ir.types.value_types.get(&stored), Some(&named("state")));
+    assert_eq!(ir.types.value_types.get(&opaque), None);
 }
 
 /// A variable that the members of two pointer types reach, through a copy
@@ -113,25 +113,25 @@ fn pointers_reached_by_two_types_or_union_members_take_no_type() {
             Stmt::ret(Expr::number(0)),
         ],
     );
-    ir.params = vec![Param {
+    ir.declaration.params = vec![Param {
         index: 7,
         name: "strm".to_owned(),
         ty: named("stream"),
     }];
-    ir.members = vec![
+    ir.types.members = vec![
         member_of("stream", 0x38, "state", "state"),
         member_of("stream", 0x40, "other", "other"),
         member_of("stream", 0x48, "u.state", "state"),
     ];
-    ir.union_members = vec![member_of("stream", 0x48, "u.other", "other")];
-    ir.definitions = vec![
+    ir.types.union_members = vec![member_of("stream", 0x48, "u.other", "other")];
+    ir.types.definitions = vec![
         definition("stream"),
         definition("state"),
         definition("other"),
     ];
     recover(&mut ir);
     for variable in [loaded, copied, shared] {
-        assert_eq!(ir.value_types.get(&variable), None, "{variable}");
+        assert_eq!(ir.types.value_types.get(&variable), None, "{variable}");
     }
 }
 
@@ -164,13 +164,13 @@ fn members_of_members_give_their_types() {
             assign(copy, Expr::reg(tree, 64)),
         ],
     );
-    ir.params = vec![stream()];
-    ir.members = vec![
+    ir.declaration.params = vec![stream()];
+    ir.types.members = vec![
         member_of("stream", 0x38, "state", "state"),
         member_of("state", 0x10, "l_desc.tree", "tree"),
         member_of("tree", 0x8, "owner", "stream"),
     ];
-    ir.definitions = ["stream", "state", "tree"].map(definition).to_vec();
+    ir.types.definitions = ["stream", "state", "tree"].map(definition).to_vec();
     recover(&mut ir);
     for (variable, structure) in [
         (state, "state"),
@@ -179,7 +179,7 @@ fn members_of_members_give_their_types() {
         (copy, "tree"),
         (inner, "stream"),
     ] {
-        assert_eq!(ir.value_types.get(&variable), Some(&named(structure)));
+        assert_eq!(ir.types.value_types.get(&variable), Some(&named(structure)));
     }
 }
 
@@ -197,18 +197,18 @@ fn a_base_two_types_reach_gives_its_members_no_type() {
             Stmt::store(at(Expr::reg(7, 64), 0x40), Expr::reg(base, 64), 8),
         ],
     );
-    ir.params = vec![stream()];
-    ir.members = vec![
+    ir.declaration.params = vec![stream()];
+    ir.types.members = vec![
         member_of("stream", 0x38, "state", "state"),
         member_of("stream", 0x40, "other", "other"),
         member_of("state", 0x10, "tree", "tree"),
     ];
-    ir.definitions = ["stream", "state", "other", "tree"]
+    ir.types.definitions = ["stream", "state", "other", "tree"]
         .map(definition)
         .to_vec();
     recover(&mut ir);
-    assert_eq!(ir.value_types.get(&base), None);
-    assert_eq!(ir.value_types.get(&read), None);
+    assert_eq!(ir.types.value_types.get(&base), None);
+    assert_eq!(ir.types.value_types.get(&read), None);
 }
 
 /// A variable a declaration types keeps that type, and the members read through it have
@@ -224,18 +224,18 @@ fn a_typed_local_gives_its_members_types() {
             assign(read, load(at(Expr::reg(local, 64), 0x10), 8, false)),
         ],
     );
-    ir.params = vec![stream()];
-    ir.value_types.insert(local, named("state"));
-    ir.members = vec![
+    ir.declaration.params = vec![stream()];
+    ir.types.value_types.insert(local, named("state"));
+    ir.types.members = vec![
         member_of("stream", 0x40, "other", "other"),
         member_of("state", 0x10, "tree", "tree"),
     ];
-    ir.definitions = ["stream", "state", "other", "tree"]
+    ir.types.definitions = ["stream", "state", "other", "tree"]
         .map(definition)
         .to_vec();
     recover(&mut ir);
-    assert_eq!(ir.value_types.get(&local), Some(&named("state")));
-    assert_eq!(ir.value_types.get(&read), Some(&named("tree")));
+    assert_eq!(ir.types.value_types.get(&local), Some(&named("state")));
+    assert_eq!(ir.types.value_types.get(&read), Some(&named("tree")));
 }
 
 /// A pointer that shares bytes with an array of a union, which starts at another
@@ -247,8 +247,8 @@ fn a_member_another_overlaps_gives_no_type() {
         Isa::X86_64,
         vec![assign(read, load(at(Expr::reg(7, 64), 0x18), 8, false))],
     );
-    ir.params = vec![stream()];
-    ir.members = vec![
+    ir.declaration.params = vec![stream()];
+    ir.types.members = vec![
         Member {
             width: 0x10,
             ty: CType::Array(Box::new(CType::int(1, false))),
@@ -256,9 +256,9 @@ fn a_member_another_overlaps_gives_no_type() {
         },
         member_of("stream", 0x18, "u.s.state", "state"),
     ];
-    ir.definitions = ["stream", "state"].map(definition).to_vec();
+    ir.types.definitions = ["stream", "state"].map(definition).to_vec();
     recover(&mut ir);
-    assert_eq!(ir.value_types.get(&read), None);
+    assert_eq!(ir.types.value_types.get(&read), None);
 }
 
 /// On a 32-bit target the address of a member wraps at 32 bits, which it never does.
@@ -289,20 +289,20 @@ fn members_of_members_give_their_types_on_32_bit_targets() {
             narrow(tree, load(wrapped(state, 8), 4, false)),
         ],
     );
-    ir.params = vec![Param {
+    ir.declaration.params = vec![Param {
         index: 0,
         ..stream()
     }];
-    ir.members = [
+    ir.types.members = [
         member_of("stream", 0x1c, "state", "state"),
         member_of("state", 8, "tree", "tree"),
     ]
     .map(|member| Member { width: 4, ..member })
     .to_vec();
-    ir.definitions = ["stream", "state", "tree"].map(definition).to_vec();
+    ir.types.definitions = ["stream", "state", "tree"].map(definition).to_vec();
     recover(&mut ir);
-    assert_eq!(ir.value_types.get(&state), Some(&named("state")));
-    assert_eq!(ir.value_types.get(&tree), Some(&named("tree")));
+    assert_eq!(ir.types.value_types.get(&state), Some(&named("state")));
+    assert_eq!(ir.types.value_types.get(&tree), Some(&named("tree")));
 }
 
 /// The address of a structure that another holds by value is a pointer to it, unless a
@@ -320,26 +320,26 @@ fn addresses_of_held_structures_take_their_types() {
             assign(shared, at(Expr::reg(7, 64), 0x40)),
         ],
     );
-    ir.params = vec![stream()];
+    ir.declaration.params = vec![stream()];
     let held = |offset: i64, name: &str| Member {
         ty: CType::Named("struct tree".to_owned()),
         width: 0x10,
         ..member_of("stream", offset, name, "tree")
     };
-    ir.members = vec![
+    ir.types.members = vec![
         member_of("stream", 0x20, "l_desc.first", "state"),
         member_of("stream", 0x28, "l_desc.owner", "stream"),
         member_of("stream", 0x40, "u.tree.first", "state"),
         member_of("tree", 0x0, "first", "state"),
         member_of("tree", 0x8, "owner", "stream"),
     ];
-    ir.union_members = vec![member_of("stream", 0x40, "u.state", "state")];
-    ir.embedded_members = vec![held(0x20, "l_desc"), held(0x40, "u.tree")];
-    ir.definitions = ["stream", "state", "tree"].map(definition).to_vec();
+    ir.types.union_members = vec![member_of("stream", 0x40, "u.state", "state")];
+    ir.types.embedded_members = vec![held(0x20, "l_desc"), held(0x40, "u.tree")];
+    ir.types.definitions = ["stream", "state", "tree"].map(definition).to_vec();
     recover(&mut ir);
-    assert_eq!(ir.value_types.get(&tree), Some(&named("tree")));
-    assert_eq!(ir.value_types.get(&owner), Some(&named("stream")));
-    assert_eq!(ir.value_types.get(&shared), None);
+    assert_eq!(ir.types.value_types.get(&tree), Some(&named("tree")));
+    assert_eq!(ir.types.value_types.get(&owner), Some(&named("stream")));
+    assert_eq!(ir.types.value_types.get(&shared), None);
 }
 
 /// A variable that walks a list holds a member of the list's structure after each
@@ -359,16 +359,16 @@ fn a_variable_of_several_definitions_takes_the_type_they_all_give() {
             assign(other, load(at(Expr::reg(7, 64), 0x50), 8, false)),
         ],
     );
-    ir.params = vec![stream()];
-    ir.members = vec![
+    ir.declaration.params = vec![stream()];
+    ir.types.members = vec![
         member_of("stream", 0x38, "head", "node"),
         member_of("node", 0x10, "next", "node"),
     ];
-    ir.definitions = ["stream", "node"].map(definition).to_vec();
+    ir.types.definitions = ["stream", "node"].map(definition).to_vec();
     recover(&mut ir);
-    assert_eq!(ir.value_types.get(&walked), Some(&named("node")));
-    assert_eq!(ir.value_types.get(&other), None);
-    assert_eq!(ir.value_types.get(&read), None);
+    assert_eq!(ir.types.value_types.get(&walked), Some(&named("node")));
+    assert_eq!(ir.types.value_types.get(&other), None);
+    assert_eq!(ir.types.value_types.get(&read), None);
 }
 
 /// Splitting a typed variable leaves the new variable without a type, which its
@@ -381,13 +381,13 @@ fn variables_split_off_typed_ones_take_their_types_again() {
         Isa::X86_64,
         vec![state(split), state(split), state(recovered)],
     );
-    ir.params = vec![stream()];
-    ir.value_types.insert(recovered, named("S1"));
-    ir.members = vec![member_of("stream", 0x38, "state", "state")];
-    ir.definitions = ["stream", "state"].map(definition).to_vec();
+    ir.declaration.params = vec![stream()];
+    ir.types.value_types.insert(recovered, named("S1"));
+    ir.types.members = vec![member_of("stream", 0x38, "state", "state")];
+    ir.types.definitions = ["stream", "state"].map(definition).to_vec();
     crate::types::declared_pointers::declare_split_variables(&mut ir);
-    assert_eq!(ir.value_types.get(&split), Some(&named("state")));
-    assert_eq!(ir.value_types.get(&recovered), Some(&named("S1")));
+    assert_eq!(ir.types.value_types.get(&split), Some(&named("state")));
+    assert_eq!(ir.types.value_types.get(&recovered), Some(&named("S1")));
 }
 
 /// Code for a 32-bit target may keep an address in all 64 bits of a register.
@@ -412,18 +412,18 @@ fn widened_registers_hold_the_pointers_of_32_bit_targets() {
             ),
         ],
     );
-    ir.params = vec![Param {
+    ir.declaration.params = vec![Param {
         index: 0,
         ..stream()
     }];
-    ir.members = vec![Member {
+    ir.types.members = vec![Member {
         width: 4,
         ..member_of("stream", 0x1c, "state", "state")
     }];
-    ir.definitions = ["stream", "state"].map(definition).to_vec();
+    ir.types.definitions = ["stream", "state"].map(definition).to_vec();
     recover(&mut ir);
-    assert_eq!(ir.value_types.get(&copy), Some(&named("stream")));
-    assert_eq!(ir.value_types.get(&state), Some(&named("state")));
+    assert_eq!(ir.types.value_types.get(&copy), Some(&named("stream")));
+    assert_eq!(ir.types.value_types.get(&state), Some(&named("state")));
 }
 
 /// A variable takes the type of a member that points at a scalar only where nothing else
@@ -452,12 +452,12 @@ fn members_that_point_at_scalars_give_their_types() {
         ty,
         ..member_of("stream", offset, name, "state")
     };
-    ir.params = vec![stream()];
-    ir.members = vec![
+    ir.declaration.params = vec![stream()];
+    ir.types.members = vec![
         member(0x18, "buffer", pointer("unsigned char")),
         member(0x20, "codes", pointer("uint16_t")),
     ];
-    ir.definitions = vec![definition("stream")];
+    ir.types.definitions = vec![definition("stream")];
     let words = CType::pointer_to(CType::int(8, false));
     let types = [(known, words)].into();
     assert!(crate::types::declared_pointers::declare_scalar_pointers(
@@ -467,5 +467,5 @@ fn members_that_point_at_scalars_give_their_types() {
         (bytes, pointer("unsigned char")),
         (moved, pointer("uint16_t")),
     ];
-    assert_eq!(ir.value_types, expected.into());
+    assert_eq!(ir.types.value_types, expected.into());
 }

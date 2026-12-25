@@ -65,7 +65,7 @@ pub fn stack_arguments(
     let still = frames.iter().flatten().all(|frame| *frame == Some(0));
     let mut consistent = true;
     let cfg = vlk_ir::ir::cfg::Cfg::of(ir);
-    for (index, (block, frames)) in ir.blocks.iter().zip(frames).enumerate() {
+    for (index, (block, frames)) in ir.code.blocks.iter().zip(frames).enumerate() {
         consistent &= still || !cfg.leaves(index);
         for (stmt, frame) in block.stmts.iter().zip(frames) {
             if let Some((addr, width)) = accessed(stmt) {
@@ -141,13 +141,13 @@ pub fn frame_accesses(
     let mut accesses = Vec::new();
     let mut elements: FxHashMap<i64, Option<u8>> = FxHashMap::default();
     // The bytes above the return address the callee may use as its own.
-    let home = match ir.convention {
+    let home = match ir.declaration.convention {
         vlk_types::types::Convention::Win64 | vlk_types::types::Convention::O32 => {
             crate::passes::memory::spill_range(ir)
         }
         _ => None,
     };
-    for (block, frames) in ir.blocks.iter().zip(frames) {
+    for (block, frames) in ir.code.blocks.iter().zip(frames) {
         for (stmt, frame) in block.stmts.iter().zip(frames) {
             let Some(frame) = *frame else {
                 continue;

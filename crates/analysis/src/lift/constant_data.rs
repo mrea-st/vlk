@@ -19,7 +19,7 @@ pub fn fold_constant_data(ir: &mut FunctionIr, image: &Image) {
             *expr = value;
         }
     }
-    for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+    for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
         for operand in stmt.operands_mut() {
             fold(operand, image);
         }
@@ -167,7 +167,7 @@ mod tests {
         let Some(Stmt {
             kind: StmtKind::Ret { value, .. },
             ..
-        }) = ir.blocks[0].stmts.pop()
+        }) = ir.code.blocks[0].stmts.pop()
         else {
             panic!("the return stays");
         };

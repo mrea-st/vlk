@@ -16,7 +16,7 @@ fn rounding_the_stack_pointer_moves_it_by_what_the_entry_alignment_fixes() {
     use vlk_types::types::EntryAlignment;
     let rules = |isa, alignment: Option<(u64, u64)>| {
         let mut ir = FunctionIr::single_block(isa, Vec::new());
-        ir.entry_alignment =
+        ir.frame.entry_alignment =
             alignment.map(|(residue, modulus)| EntryAlignment { residue, modulus });
         Rules::of(&ir)
     };
@@ -138,7 +138,7 @@ fn a_landing_pad_reads_its_call_sites_frame_through_the_frame_pointer() {
             Stmt::ret(Expr::number(0)),
         ],
     );
-    ir.blocks.push(vlk_ir::ir::Block {
+    ir.code.blocks.push(vlk_ir::ir::Block {
         start: 0x40,
         stmts: vec![Stmt::ret(Expr::Load {
             addr: Box::new(at(RBP, -8)),
@@ -146,11 +146,11 @@ fn a_landing_pad_reads_its_call_sites_frame_through_the_frame_pointer() {
             signed: false,
         })],
     });
-    ir.landing_pads = vec![(0x40, vec![(0x0, 0x10)])];
+    ir.code.landing_pads = vec![(0x40, vec![(0x0, 0x10)])];
 
     settle(&mut ir);
 
-    let reads_rbp = ir.blocks[1]
+    let reads_rbp = ir.code.blocks[1]
         .stmts
         .iter()
         .any(|stmt| vlk_ir::ir::visit::statement_reads(stmt).contains(&RBP));
@@ -204,11 +204,11 @@ fn code_after_a_landing_pad_reads_the_frame_through_the_frame_pointer() {
         ],
     );
     // The pad at 0x40 goes on to 0x50, which only the pad reaches.
-    ir.blocks.push(vlk_ir::ir::Block {
+    ir.code.blocks.push(vlk_ir::ir::Block {
         start: 0x40,
         stmts: vec![Stmt::branch(0x50)],
     });
-    ir.blocks.push(vlk_ir::ir::Block {
+    ir.code.blocks.push(vlk_ir::ir::Block {
         start: 0x50,
         stmts: vec![Stmt::ret(Expr::Load {
             addr: Box::new(at(RBP, -8)),
@@ -216,11 +216,11 @@ fn code_after_a_landing_pad_reads_the_frame_through_the_frame_pointer() {
             signed: false,
         })],
     });
-    ir.landing_pads = vec![(0x40, vec![(0x0, 0x10)])];
+    ir.code.landing_pads = vec![(0x40, vec![(0x0, 0x10)])];
 
     settle(&mut ir);
 
-    let reads_rbp = ir.blocks[2]
+    let reads_rbp = ir.code.blocks[2]
         .stmts
         .iter()
         .any(|stmt| vlk_ir::ir::visit::statement_reads(stmt).contains(&RBP));
@@ -257,7 +257,7 @@ fn a_landing_pad_starts_in_the_frame_of_the_call_that_unwinds_into_it() {
             },
         ],
     );
-    ir.blocks.push(vlk_ir::ir::Block {
+    ir.code.blocks.push(vlk_ir::ir::Block {
         start: 0x40,
         stmts: vec![Stmt {
             at: Some(0x40),
@@ -267,7 +267,7 @@ fn a_landing_pad_starts_in_the_frame_of_the_call_that_unwinds_into_it() {
             },
         }],
     });
-    ir.landing_pads = vec![(0x40, vec![(0x8, 0xc)])];
+    ir.code.landing_pads = vec![(0x40, vec![(0x8, 0xc)])];
     assert_eq!(entries(&ir), vec![Some(0), Some(-0x60)]);
 }
 
@@ -323,7 +323,7 @@ fn a_landing_pad_takes_the_frame_of_every_call_less_the_arguments_pushed_for_it(
                 },
             ],
         );
-        ir.blocks.push(vlk_ir::ir::Block {
+        ir.code.blocks.push(vlk_ir::ir::Block {
             start: 0x40,
             stmts: vec![Stmt {
                 at: Some(0x40),
@@ -333,7 +333,7 @@ fn a_landing_pad_takes_the_frame_of_every_call_less_the_arguments_pushed_for_it(
                 },
             }],
         });
-        ir.landing_pads = vec![(0x40, vec![(0x4, 0x18)])];
+        ir.code.landing_pads = vec![(0x40, vec![(0x4, 0x18)])];
         ir
     };
     assert_eq!(entries(&function(0x10)), vec![Some(0), Some(-0x20)]);
@@ -345,15 +345,15 @@ fn a_landing_pad_takes_the_frame_of_every_call_less_the_arguments_pushed_for_it(
     if let StmtKind::Call(Call { kind, .. }) = &mut jump.kind {
         *kind = vlk_types::types::CallKind::Tail;
     }
-    tail.blocks[0].stmts.insert(6, moves(0x20, 0x11));
-    tail.blocks[0].stmts.insert(7, jump);
+    tail.code.blocks[0].stmts.insert(6, moves(0x20, 0x11));
+    tail.code.blocks[0].stmts.insert(7, jump);
     assert_eq!(entries(&tail), vec![Some(0), Some(-0x20)]);
     // Settling the frame keeps the stack pointer still, so nothing is pushed, and
     // each call keeps how far below the entry the stack pointer was when it was made.
     let mut settled = function(0x10);
     settle(&mut settled);
     let mut depths = Vec::new();
-    for stmt in settled.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in settled.code.blocks.iter().flat_map(|block| &block.stmts) {
         if let StmtKind::Call(Call {
             pushed_args,
             stack_depth,
@@ -374,7 +374,7 @@ fn a_conflict_found_in_the_last_sweep_reaches_the_blocks_after_it() {
     let sp = vlk_arch::arch::stack_pointer(Isa::AArch64);
     let br = |target| Stmt::branch(target);
     let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
-    ir.blocks = [
+    ir.code.blocks = [
         (0x00, vec![]),
         (0x10, vec![]),
         (0x20, vec![br(0x40)]),
@@ -435,12 +435,12 @@ fn a_stack_pointer_set_from_a_narrow_copy_moves_by_its_displacement() {
     );
     settle(&mut ir);
     assert_eq!(
-        ir.blocks[0].stmts,
+        ir.code.blocks[0].stmts,
         [Stmt::ret(Expr::number(0),)],
         "{}",
         ir.render()
     );
-    assert_eq!(ir.frame_bottom, -16);
+    assert_eq!(ir.frame.bottom, -16);
 }
 
 /// `push ebp; mov ebp, esp`, a local whose address leaves the function,
@@ -483,7 +483,7 @@ fn a_saved_frame_pointer_goes_with_its_restore_where_a_local_escapes() {
     );
     settle(&mut ir);
     assert!(
-        !ir.blocks[0]
+        !ir.code.blocks[0]
             .stmts
             .iter()
             .any(|stmt| vlk_ir::ir::visit::statement_reads_register(stmt, EBP)),
@@ -528,9 +528,9 @@ fn an_i386_frame_rounded_down_keeps_its_locals() {
     ];
     let settled = |alignment| {
         let mut ir = FunctionIr::single_block(Isa::I386, code.clone());
-        ir.entry_alignment = alignment;
+        ir.frame.entry_alignment = alignment;
         settle(&mut ir);
-        ir.blocks[0]
+        ir.code.blocks[0]
             .stmts
             .iter()
             .all(|stmt| !matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == ESP))

@@ -53,7 +53,7 @@ fn a_block_cut_off_goes_unless_an_unknown_case_may_lead_there() {
             open,
         });
         let mut ir = FunctionIr::single_block(vlk_base::target::Isa::AArch64, Vec::new());
-        ir.blocks = vec![
+        ir.code.blocks = vec![
             block(0, vec![branch(0x20)]),
             block(0x10, vec![ret()]),
             block(0x20, vec![switch]),
@@ -62,10 +62,10 @@ fn a_block_cut_off_goes_unless_an_unknown_case_may_lead_there() {
             block(0x50, vec![ret()]),
         ];
         let before = Cfg::of(&ir);
-        ir.blocks[0].stmts = vec![Stmt::branch(0x20)];
-        ir.blocks[4].stmts = vec![Stmt::branch(0x30)];
+        ir.code.blocks[0].stmts = vec![Stmt::branch(0x20)];
+        ir.code.blocks[4].stmts = vec![Stmt::branch(0x30)];
         assert!(drop_folded_away(&mut ir, &image, &before));
-        let starts: Vec<u64> = ir.blocks.iter().map(|block| block.start).collect();
+        let starts: Vec<u64> = ir.code.blocks.iter().map(|block| block.start).collect();
         assert_eq!(starts, left, "open: {open}");
     }
 }
@@ -83,18 +83,18 @@ fn a_block_only_an_unknown_jump_led_to_goes_with_the_jump() {
     ] {
         let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
         // The landing pad at 0x30 goes on to 0x40.
-        ir.blocks = vec![
+        ir.code.blocks = vec![
             block(0, vec![jump]),
             block(0x10, vec![ret()]),
             block(0x20, vec![Stmt::branch(0x10)]),
             block(0x30, vec![Stmt::branch(0x40)]),
             block(0x40, vec![ret()]),
         ];
-        ir.landing_pads = vec![(0x30, vec![(0x100, 0x110)])];
+        ir.code.landing_pads = vec![(0x30, vec![(0x100, 0x110)])];
         let before = Cfg::of(&ir);
-        ir.blocks[0].stmts = vec![Stmt::branch(0x10)];
+        ir.code.blocks[0].stmts = vec![Stmt::branch(0x10)];
         drop_folded_away(&mut ir, &image, &before);
-        let starts: Vec<u64> = ir.blocks.iter().map(|block| block.start).collect();
+        let starts: Vec<u64> = ir.code.blocks.iter().map(|block| block.start).collect();
         assert_eq!(starts, left);
     }
 }
@@ -167,7 +167,7 @@ fn an_unused_read_of_a_constant_table_goes_through_a_32_bit_address_too() {
     ] {
         let mut ir = FunctionIr::single_block(Isa::Mips32, vec![read(base), last]);
         drop_dead_constant_reads(&mut ir, &image);
-        assert_eq!(ir.blocks[0].stmts.len(), kept, "{name}");
+        assert_eq!(ir.code.blocks[0].stmts.len(), kept, "{name}");
     }
 }
 
@@ -209,7 +209,7 @@ fn an_unused_read_goes_where_a_register_holds_the_scaled_index() {
             Expr::literal(0x2000, Origin::Unknown),
         );
         let mut ir = FunctionIr::single_block(Isa::Mips32, Vec::new());
-        ir.blocks = vec![
+        ir.code.blocks = vec![
             block(0, vec![set]),
             block(
                 4,
@@ -220,7 +220,7 @@ fn an_unused_read_goes_where_a_register_holds_the_scaled_index() {
             ),
         ];
         drop_dead_constant_reads(&mut ir, &image);
-        assert_eq!(ir.blocks[1].stmts.len(), kept, "{}", ir.render());
+        assert_eq!(ir.code.blocks[1].stmts.len(), kept, "{}", ir.render());
     }
 }
 
@@ -246,7 +246,7 @@ fn an_unused_read_goes_where_the_index_a_check_bounds_stays_in_the_table() {
     let wrapped = |value: Expr| Expr::bin(BinOp::And, value, Expr::number(0xffff_ffff));
     for (last, kept) in [(3, 3), (4, 4)] {
         let mut ir = FunctionIr::single_block(Isa::RiscV32, Vec::new());
-        ir.blocks = vec![
+        ir.code.blocks = vec![
             block(
                 0,
                 vec![Stmt::brif(
@@ -285,7 +285,12 @@ fn an_unused_read_goes_where_the_index_a_check_bounds_stays_in_the_table() {
             block(8, vec![ret()]),
         ];
         drop_dead_constant_reads(&mut ir, &image);
-        assert_eq!(ir.blocks[1].stmts.len(), kept, "{last}: {}", ir.render());
+        assert_eq!(
+            ir.code.blocks[1].stmts.len(),
+            kept,
+            "{last}: {}",
+            ir.render()
+        );
     }
 }
 
@@ -323,12 +328,12 @@ fn a_constant_a_landing_pad_reads_stays() {
             read(),
         ],
     );
-    ir.blocks.push(block(0x40, vec![read()]));
-    ir.landing_pads = vec![(0x40, vec![(0, 0x10)])];
+    ir.code.blocks.push(block(0x40, vec![read()]));
+    ir.code.landing_pads = vec![(0x40, vec![(0, 0x10)])];
 
     drop_dead_constant_reads(&mut ir, &image);
 
-    assert_eq!(ir.blocks[0].stmts.len(), 4, "{}", ir.render());
+    assert_eq!(ir.code.blocks[0].stmts.len(), 4, "{}", ir.render());
 }
 
 #[test]
@@ -347,14 +352,14 @@ fn an_unused_read_of_a_volatile_variable_stays() {
                 ret(),
             ],
         );
-        ir.debug_locals = vec![DebugLocal {
+        ir.frame.debug_locals = vec![DebugLocal {
             name: "polled".to_owned(),
             ty: CType::Named(ty.into()),
             slot: -8,
             size: 4,
         }];
         drop_dead_constant_reads(&mut ir, &image);
-        assert_eq!(ir.blocks[0].stmts.len(), kept, "{ty}");
+        assert_eq!(ir.code.blocks[0].stmts.len(), kept, "{ty}");
     }
 }
 

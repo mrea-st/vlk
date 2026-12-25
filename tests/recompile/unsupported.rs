@@ -39,8 +39,8 @@ fn printed_fixture_simd_and_flag_joins_preserve_results() {
                 .map(|index| Param::new(*index, format!("arg{index}"), CType::U64))
                 .collect();
             let mut ir = synthetic_ir(&format!("{name}_{output}"), params, CType::U64, vec![]);
-            ir.blocks = blocks.clone();
-            for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+            ir.code.blocks = blocks.clone();
+            for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
                 if let StmtKind::Ret { value, .. } = &mut stmt.kind {
                     *value = Expr::reg(output, 64);
                 }
@@ -95,8 +95,9 @@ fn printed_reverse_string_copies_preserve_memory() {
             })
             .collect();
         let mut ir = synthetic_ir(name, params, CType::U64, vec![]);
-        ir.blocks = vlk::analysis::lifts::lift(&program, 0, size, &Default::default()).unwrap();
-        for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+        ir.code.blocks =
+            vlk::analysis::lifts::lift(&program, 0, size, &Default::default()).unwrap();
+        for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
             if let StmtKind::Ret { value, .. } = &mut stmt.kind {
                 *value = Expr::number(0);
             }
@@ -156,7 +157,7 @@ fn printed_flag_joins_do_not_reuse_flags_across_calls() {
     ];
     let program = vlk::program::Program::new(code_image(&code));
     let mut ir = synthetic_ir("flags_after_call", Vec::new(), CType::U64, Vec::new());
-    ir.blocks =
+    ir.code.blocks =
         vlk::analysis::lifts::lift(&program, 0, code.len() as u64, &Default::default()).unwrap();
     let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
     assert!(
@@ -197,8 +198,8 @@ fn printed_arm64_table_shift_and_aes_preserve_results() {
                 .collect();
             let mut ir = synthetic_ir(&format!("{name}_{output}"), params, CType::U64, vec![]);
             ir.isa = vlk::target::Isa::AArch64;
-            ir.blocks = blocks.clone();
-            for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+            ir.code.blocks = blocks.clone();
+            for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
                 if let StmtKind::Ret { value, .. } = &mut stmt.kind {
                     *value = Expr::reg(output, 64);
                 }
@@ -357,8 +358,9 @@ fn printed_arm64_exclusive_and_system_operations_preserve_memory() {
             vec![],
         );
         ir.isa = vlk::target::Isa::AArch64;
-        ir.blocks = vlk::analysis::lifts::lift(&program, 0, size, &Default::default()).unwrap();
-        for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+        ir.code.blocks =
+            vlk::analysis::lifts::lift(&program, 0, size, &Default::default()).unwrap();
+        for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
             if let StmtKind::Ret { value, .. } = &mut stmt.kind {
                 *value = Expr::reg(result, 64);
             }
@@ -446,13 +448,13 @@ fn printed_arm64_structure_accesses_preserve_lanes_and_writeback() {
                 .collect();
             let mut ir = synthetic_ir(&name, params, CType::U64, vec![]);
             ir.isa = vlk::target::Isa::AArch64;
-            ir.blocks = blocks.clone();
+            ir.code.blocks = blocks.clone();
             let value = if output == 4 {
                 Expr::bin(BinOp::Sub, Expr::reg(10, 64), Expr::reg(0, 64))
             } else {
                 Expr::reg(base + output as u16, 64)
             };
-            for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+            for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
                 if let StmtKind::Ret {
                     value: return_value,
                     ..

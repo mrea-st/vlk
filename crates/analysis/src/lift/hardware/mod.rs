@@ -131,7 +131,7 @@ fn lifted(isa: Isa, code: Vec<u8>) -> Option<FunctionIr> {
     let len = code.len() as u64;
     let program = vlk_program::program::Program::new(Image::from_code(isa, 0, code));
     let mut ir = FunctionIr::single_block(isa, Vec::new());
-    ir.blocks = match lift(&program, 0, len, &FxHashSet::default()) {
+    ir.code.blocks = match lift(&program, 0, len, &FxHashSet::default()) {
         Ok(blocks) => blocks,
         Err(_) => return None,
     };
@@ -139,7 +139,8 @@ fn lifted(isa: Isa, code: Vec<u8>) -> Option<FunctionIr> {
 }
 
 fn unsupported(ir: &FunctionIr) -> Option<String> {
-    ir.blocks
+    ir.code
+        .blocks
         .iter()
         .flat_map(|block| &block.stmts)
         .find_map(|stmt| match &stmt.kind {
@@ -151,7 +152,8 @@ fn unsupported(ir: &FunctionIr) -> Option<String> {
 }
 
 fn branches_on_unknown_flags(ir: &FunctionIr) -> bool {
-    ir.blocks
+    ir.code
+        .blocks
         .iter()
         .flat_map(|block| &block.stmts)
         .any(|stmt| matches!(&stmt.kind, StmtKind::BrifFlags { .. }))

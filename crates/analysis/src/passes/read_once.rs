@@ -43,30 +43,35 @@ enum FrameLoads {
 
 fn allocated_frame_load(value: &Expr, ir: &FunctionIr, sp: u16) -> bool {
     matches!(value, Expr::Load { addr, width, .. }
-        if ir.debug_locals.is_empty()
+        if ir.frame.debug_locals.is_empty()
             && matches!(width, 1 | 2 | 4 | 8)
             && super::memory::private_address(addr, *width, sp)
             && vlk_ir::ir::frame::frame_slot(addr, 0, sp)
-                .is_some_and(|offset| ir.frame_bottom < 0 && offset >= ir.frame_bottom))
+                .is_some_and(|offset| ir.frame.bottom < 0 && offset >= ir.frame.bottom))
 }
 
 /// Move single-use frame loads past independent memory accesses for the renderer
 /// to compare with its existing block transfers and aggregate assignments.
 pub fn frame_load_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
-    if !ir.blocks.iter().flat_map(|block| &block.stmts).any(
+    if !ir.code.blocks.iter().flat_map(|block| &block.stmts).any(
         |stmt| matches!(&stmt.kind, StmtKind::Assign { value, .. } if allocated_frame_load(value, ir, sp)),
     ) {
         return None;
     }
-    let statements: usize = ir.blocks.iter().map(|block| block.stmts.len()).sum();
+    let statements: usize = ir.code.blocks.iter().map(|block| block.stmts.len()).sum();
     let mut candidate = ir.clone();
     crate::observer::checked(
         "passes::read_once::frame_load_candidate",
         &mut candidate,
         |candidate| fold(candidate, FrameLoads::Disjoint, &FxHashSet::default()),
     );
-    let remaining: usize = candidate.blocks.iter().map(|block| block.stmts.len()).sum();
+    let remaining: usize = candidate
+        .code
+        .blocks
+        .iter()
+        .map(|block| block.stmts.len())
+        .sum();
     (remaining < statements).then_some(candidate)
 }
 
@@ -84,14 +89,15 @@ fn fold(ir: &mut FunctionIr, frame_loads: FrameLoads, declared: &FxHashSet<u16>)
         }
         _ => ty.integer().is_none(),
     };
-    for block in 0..ir.blocks.len() {
-        if opaque(&ir.blocks[block]) {
+    for block in 0..ir.code.blocks.len() {
+        if opaque(&ir.code.blocks[block]) {
             continue;
         }
-        let mut index = ir.blocks[block].stmts.len();
+        let mut index = ir.code.blocks[block].stmts.len();
         while index > 0 {
             index -= 1;
-            let StmtKind::Assign { dest, value, .. } = &ir.blocks[block].stmts[index].kind else {
+            let StmtKind::Assign { dest, value, .. } = &ir.code.blocks[block].stmts[index].kind
+            else {
                 continue;
             };
             if declared.contains(&dest.index)
@@ -127,7 +133,7 @@ fn fold(ir: &mut FunctionIr, frame_loads: FrameLoads, declared: &FxHashSet<u16>)
                     continue;
                 }
             }
-            let mut folded = ir.blocks[at].stmts[reader].clone();
+            let mut folded = ir.code.blocks[at].stmts[reader].clone();
             if !substitute(&mut folded, dest, &value) {
                 continue;
             }
@@ -137,8 +143,8 @@ fn fold(ir: &mut FunctionIr, frame_loads: FrameLoads, declared: &FxHashSet<u16>)
             if longer && !readable(&folded, sp) {
                 continue;
             }
-            ir.blocks[at].stmts[reader] = folded;
-            ir.blocks[block].stmts.remove(index);
+            ir.code.blocks[at].stmts[reader] = folded;
+            ir.code.blocks[block].stmts.remove(index);
             // What the value reads is now read in the later block.
             let mut sources = FxHashSet::default();
             collect_reads(&value, &mut sources);
@@ -169,7 +175,7 @@ impl Paths<'_> {
             && next != block
             && next != 0
             && self.cfg.predecessors[next].len() == 1
-            && !opaque(&ir.blocks[next]))
+            && !opaque(&ir.code.blocks[next]))
         .then_some(next)
     }
 }
@@ -195,7 +201,7 @@ fn reader(
     // the variable it was copied to.
     if sources.contains(&dest)
         || sources.iter().any(|source| {
-            *source < TEMP_BASE && left_by_call(&ir.blocks[block].stmts[..index], *source)
+            *source < TEMP_BASE && left_by_call(&ir.code.blocks[block].stmts[..index], *source)
         })
     {
         return None;
@@ -206,7 +212,7 @@ fn reader(
     let mut found = None;
     let mut start = index + 1;
     loop {
-        let later_statements = ir.blocks[block].stmts.iter().enumerate().skip(start);
+        let later_statements = ir.code.blocks[block].stmts.iter().enumerate().skip(start);
         for (position, stmt) in later_statements {
             if statement_reads_register(stmt, dest) {
                 if found.is_some() || count_operands(stmt, dest) != 1 {

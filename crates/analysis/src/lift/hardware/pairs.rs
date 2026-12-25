@@ -276,7 +276,7 @@ pub(super) fn check(
         let function = &program.image().functions[&addresses[format!("case_{index}").as_str()]];
         let mut ir = FunctionIr::single_block(program.image().isa, Vec::new());
         ir.big_endian = target.big_endian;
-        ir.blocks = super::lift(
+        ir.code.blocks = super::lift(
             &program,
             function.addr,
             function.size.unwrap(),

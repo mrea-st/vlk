@@ -19,12 +19,13 @@ fn execute(ir: &FunctionIr, block: usize, mut state: State, mut path: Vec<usize>
     path.push(block);
     let pointer_bits = u32::from(vlk_arch::arch::pointer_bits(ir.isa));
     let target = |address| {
-        ir.blocks
+        ir.code
+            .blocks
             .iter()
             .position(|block| block.start == address)
             .expect("branch target exists")
     };
-    for statement in &ir.blocks[block].stmts {
+    for statement in &ir.code.blocks[block].stmts {
         let read = |expr| {
             let target = (pointer_bits, ir.big_endian);
             memory_value_resolved(

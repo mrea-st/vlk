@@ -175,13 +175,15 @@ fn one_sequence(convention: Convention) -> bool {
 /// System V x86-64 returns in registers.
 fn result_addresses(ir: &FunctionIr) -> BTreeSet<u64> {
     let Some(register) = ir
+        .declaration
         .convention
         .indirect_result()
         .filter(|_| host_convention(ir.isa).indirect_result().is_none())
     else {
         return BTreeSet::new();
     };
-    ir.callees
+    ir.calls
+        .callees
         .iter()
         .flat_map(|(address, callee)| {
             [&callee.composite, &callee.signature]
@@ -991,6 +993,7 @@ pub fn prepare(path: &Path, label_path: &Path, only: Option<&BTreeSet<String>>) 
         let lifted = all_lifted.remove(&function.addr);
         if let Some(lifted) = &lifted {
             let count = lifted
+                .code
                 .blocks
                 .iter()
                 .flat_map(|block| &block.stmts)
@@ -1076,7 +1079,8 @@ fn case(
     let mut printed = definition_parameters(&code).unwrap_or_default();
     let variadic = printed.pop_if(|ty| ty == "...").is_some();
     let signature = optimized
-        .declared_signature
+        .declaration
+        .signature
         .as_ref()
         .filter(|signature| {
             signature.abi.as_ref().is_ok_and(|abi| {
@@ -1109,7 +1113,7 @@ fn case(
         Some(signature) => declared_result(signature),
         None => several_results(&rendered.code, &optimized, &own_results(&lifted)),
     };
-    let ret = match signature.map_or(&optimized.ret_type, |signature| &signature.ret) {
+    let ret = match signature.map_or(&optimized.declaration.ret_type, |signature| &signature.ret) {
         _ if result.is_some() => None,
         CType::Void => None,
         // The C standard has `main` return an `int`, whatever the machine
@@ -1204,7 +1208,7 @@ fn case(
             });
         }
         let convention = if lifted.isa == Isa::I386 {
-            lifted.convention
+            lifted.declaration.convention
         } else {
             Convention::of(lifted.isa, binary.image().format, false)
         };
@@ -1239,15 +1243,16 @@ fn case(
             }
         }
     } else {
-        for param in &optimized.params {
+        for param in &optimized.declaration.params {
             let kind = Kind::of(&param.ty, model).ok_or_else(|| UNPASSABLE.to_owned())?;
             params.push((param.index, kind));
             param_types.push(param.ty.to_string());
         }
         // Those on the stack have their places among the register ones.
         let mut registers = 0;
-        for position in 0..params.len() + optimized.stack_params.len() {
+        for position in 0..params.len() + optimized.declaration.stack_params.len() {
             let stacked = optimized
+                .declaration
                 .stack_params
                 .iter()
                 .find(|param| param.position == position);
@@ -1378,7 +1383,7 @@ fn case(
         BTreeMap::new()
     };
     let mut sites = BTreeMap::new();
-    for stmt in optimized.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in optimized.code.blocks.iter().flat_map(|block| &block.stmts) {
         if let Stmt {
             at: Some(at),
             kind:
@@ -1534,7 +1539,12 @@ fn case(
                 })
             }
         };
-        for stmt in lifted.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+        for stmt in lifted
+            .code
+            .blocks
+            .iter_mut()
+            .flat_map(|block| &mut block.stmts)
+        {
             if let StmtKind::Ret { value, .. } = &mut stmt.kind {
                 match &returned {
                     Some(returned) => value.clone_from(returned),
@@ -1575,6 +1585,7 @@ fn case(
         .collect();
     // The lifter ends a call that does not return with a trap.
     let ends = lifted
+        .code
         .blocks
         .iter()
         .flat_map(|block| block.stmts.windows(2))
@@ -1630,7 +1641,7 @@ fn case(
         callees: used,
         objects,
         param_types,
-        ret_type: optimized.ret_type.to_string(),
+        ret_type: optimized.declaration.ret_type.to_string(),
     })
 }
 
@@ -1640,7 +1651,7 @@ fn x87_results(lifted: &FunctionIr, optimized: &FunctionIr) -> Result<BTreeMap<u
     let mut results = BTreeMap::new();
     let calls = [lifted, optimized]
         .into_iter()
-        .flat_map(|ir| &ir.blocks)
+        .flat_map(|ir| &ir.code.blocks)
         .flat_map(|block| &block.stmts)
         .filter_map(|stmt| match &stmt.kind {
             StmtKind::Call(call) => Some(call),
@@ -1823,7 +1834,7 @@ fn declared_result(signature: &vlk::types::DeclaredSignature) -> Option<Object> 
 /// convention returns in: a sequence that runs as a piece of its callers leaves them values
 /// in any register.
 fn own_results(lifted: &FunctionIr) -> Vec<u16> {
-    let returned = lifted.blocks.iter().find_map(|block| {
+    let returned = lifted.code.blocks.iter().find_map(|block| {
         let StmtKind::Ret { value, .. } = &block.stmts.last()?.kind else {
             return None;
         };
@@ -1843,7 +1854,7 @@ fn own_results(lifted: &FunctionIr) -> Vec<u16> {
             _ => None,
         })
         .collect();
-    let convention = lifted.convention.results();
+    let convention = lifted.declaration.convention.results();
     registers
         .filter(|registers| registers.iter().any(|index| !convention.contains(index)))
         .unwrap_or_default()
@@ -1854,12 +1865,12 @@ fn own_results(lifted: &FunctionIr) -> Vec<u16> {
 fn several_results(code: &str, ir: &FunctionIr, own: &[u16]) -> Option<Object> {
     let members = crate::support::execution::returned_members(code);
     let mut integers = if own.is_empty() {
-        ir.convention.integer_results()
+        ir.declaration.convention.integer_results()
     } else {
         own
     }
     .iter();
-    let mut floats = ir.convention.float_results().iter();
+    let mut floats = ir.declaration.convention.float_results().iter();
     let mut pieces = Vec::new();
     let (mut size, mut alignment) = (0u64, 1);
     for ty in &members {
@@ -1932,7 +1943,7 @@ fn store_result(lifted: &mut FunctionIr, pieces: &[AbiPiece]) -> Result<(), Stri
             ));
         }
     }
-    for block in &mut lifted.blocks {
+    for block in &mut lifted.code.blocks {
         if let Some(Stmt {
             kind: StmtKind::Ret { value, .. },
             ..
@@ -2276,7 +2287,7 @@ pub fn translation_unit(case: &Case, index: usize) -> String {
     // Where the host's own `va_list` is no pointer into the arguments, the
     // function takes them as Windows passes them.
     let windows_list = cfg!(all(target_arch = "x86_64", not(windows)))
-        && case.lifted.convention == Convention::Win64
+        && case.lifted.declaration.convention == Convention::Win64
         && !case.further.is_empty();
     if windows_list {
         for name in ["va_list", "va_start", "va_end", "va_copy"] {
@@ -2743,7 +2754,7 @@ pub fn trials(case: &Case, rows: &[Vec<(u16, u64)>], entry: &[(u16, u64)]) -> Ve
             }
             // System V has the caller say in `al` how many vector registers
             // it passes arguments in.
-            if !case.further.is_empty() && case.lifted.convention == Convention::SysV {
+            if !case.further.is_empty() && case.lifted.declaration.convention == Convention::SysV {
                 trial.registers.push((0, 8));
             }
             trial.registers.extend_from_slice(entry);
@@ -2839,6 +2850,7 @@ pub fn interpret(
     // A callee jumped to finds the stack as this function does, with no address pushed.
     let returning: BTreeSet<u64> = case
         .lifted
+        .code
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
@@ -4444,7 +4456,7 @@ fn check_batch(
             trials: 0,
             canonical: BTreeMap::new(),
             skipped: BTreeMap::new(),
-            coverage: (0, case.lifted.blocks.len()),
+            coverage: (0, case.lifted.code.blocks.len()),
         };
         if let Some(message) = failures.get(index) {
             result.verdict = Verdict::NotComparable(message.clone());

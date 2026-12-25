@@ -100,7 +100,7 @@ pub fn layout(
     let sp = stack_pointer(ir.isa);
     let frames_ref = &frames;
     let (accesses, elements) = frame_accesses(ir, sp, frames_ref);
-    let slots = Slots::of(&accesses, &ir.saved_slots);
+    let slots = Slots::of(&accesses, &ir.frame.saved_slots);
     let spills = crate::passes::memory::spill_range(ir);
     let mut slot_names: FxHashMap<i64, Object> = FxHashMap::default();
     // The slots some load extends with zeros below 32 bits, or takes as a
@@ -152,7 +152,7 @@ pub fn layout(
     let handed = kept.as_ref().map(kept::Solved::handed).unwrap_or_default();
     // An address handed out reaches no other object the debug information declares, nor into
     // or out of the registers a variadic function saves.
-    let saves = if ir.variadic {
+    let saves = if ir.declaration.variadic {
         crate::passes::register_saves::save_areas(ir)
     } else {
         Vec::new()
@@ -196,9 +196,10 @@ pub fn layout(
     });
     // A leaf function may use the bytes below the stack pointer, too.
     let bottom = lowest_frame(frames_ref)
-        .min(ir.frame_bottom)
+        .min(ir.frame.bottom)
         .min(slots.lowest().unwrap_or(0));
     let mut merged_ranges: Vec<(i64, i64)> = ir
+        .frame
         .pointed_ranges
         .iter()
         .copied()
@@ -223,13 +224,13 @@ pub fn layout(
     merged_ranges.extend(indexed::tested(ir, sp, frames_ref));
     let argument_accesses = stack_arguments(ir, sp, frames_ref);
     let in_parameter = |slot: i64| {
-        ir.stack_params.iter().any(|param| {
+        ir.declaration.stack_params.iter().any(|param| {
             slot.checked_sub(param.offset)
                 .is_some_and(|within| within >= 0 && (within as u64) < param.size)
         })
     };
     let aggregates = debug::aggregates(ir);
-    let (frame_pointer_indexed, offset) = if ir.variadic || buffers.is_empty() {
+    let (frame_pointer_indexed, offset) = if ir.declaration.variadic || buffers.is_empty() {
         Default::default()
     } else {
         indexed::offsets_frame_pointer(ir, &aggregates, sp, frames_ref)
@@ -276,7 +277,7 @@ pub fn layout(
             Some(false) if !aggregates.contains_key(slot) => {
                 slots.end(*slot, elements.get(slot).copied().flatten(), true)
             }
-            _ if !ir.variadic => end_of(*slot),
+            _ if !ir.declaration.variadic => end_of(*slot),
             _ => slot_names
                 .keys()
                 .copied()

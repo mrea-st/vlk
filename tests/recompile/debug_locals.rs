@@ -15,7 +15,7 @@ fn branch_folding_preserves_unsigned_arithmetic_from_signed_parameters() {
             Stmt::brif(Cond::Eq, Expr::reg(6, 64), Expr::number(0), 2),
         ],
     );
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 1,
         stmts: vec![Stmt::ret(Expr::bin(
             BinOp::And,
@@ -23,11 +23,11 @@ fn branch_folding_preserves_unsigned_arithmetic_from_signed_parameters() {
             Expr::number(0xffff_ffff),
         ))],
     });
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 2,
         stmts: vec![Stmt::ret(Expr::number(0))],
     });
-    ir.value_types.insert(temp, CType::U32);
+    ir.types.value_types.insert(temp, CType::U32);
     ir = common::optimized(ir);
     let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
     assert!(code.contains("return (uint32_t)input - 1;"), "{code}");
@@ -79,11 +79,11 @@ fn pure_parameter_values_fold_into_one_branch_without_losing_snapshots() {
                     Expr::bin(BinOp::Mul, Expr::reg(temp, width), Expr::number(3)),
                     Expr::number(if width == 32 { 0xffff_ffff } else { u64::MAX }),
                 )));
-                ir.blocks.push(Block {
+                ir.code.blocks.push(Block {
                     start: 1,
                     stmts: body,
                 });
-                ir.blocks.push(Block {
+                ir.code.blocks.push(Block {
                     start: 2,
                     stmts: vec![Stmt::ret(if shared {
                         Expr::reg(temp, width)
@@ -91,7 +91,9 @@ fn pure_parameter_values_fold_into_one_branch_without_losing_snapshots() {
                         Expr::number(0)
                     })],
                 });
-                ir.value_types.insert(temp, CType::int(width / 8, false));
+                ir.types
+                    .value_types
+                    .insert(temp, CType::int(width / 8, false));
                 ir = common::optimized(ir);
                 let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
                 assert!(shared || common::temporaries(&code) == 0, "{code}");
@@ -124,7 +126,8 @@ fn named_integer_temporary_folds_into_its_only_use() {
             Stmt::ret(Expr::bin(BinOp::Mul, Expr::reg(temp, 64), Expr::number(3))),
         ],
     );
-    ir.value_types
+    ir.types
+        .value_types
         .insert(temp, CType::Named("unsigned long".into()));
     let candidate = optimized_candidate(
         ir,
@@ -174,7 +177,7 @@ fn stack_local_copies_use_the_slot_only_while_values_agree() {
                         ],
                     );
                     if named {
-                        ir.debug_locals.push(vlk::types::DebugLocal {
+                        ir.frame.debug_locals.push(vlk::types::DebugLocal {
                             name: "sample".into(),
                             ty: CType::int(width / 8, false),
                             slot: -16,
@@ -194,11 +197,11 @@ fn stack_local_copies_use_the_slot_only_while_values_agree() {
                         Expr::reg(temp, width),
                         Expr::load(slot(-16), width / 8),
                     )));
-                    ir.blocks.push(Block {
+                    ir.code.blocks.push(Block {
                         start: 1,
                         stmts: body,
                     });
-                    ir.blocks.push(Block {
+                    ir.code.blocks.push(Block {
                         start: 2,
                         stmts: vec![Stmt::ret(Expr::reg(temp, width))],
                     });
@@ -243,7 +246,7 @@ fn debug_local_types_preserve_signed_and_partial_loads() {
                         }),
                     ],
                 );
-                ir.debug_locals.push(vlk::types::DebugLocal {
+                ir.frame.debug_locals.push(vlk::types::DebugLocal {
                     name: "value".into(),
                     ty: if width == 4 && declared_signed {
                         CType::Named("int".into())
@@ -286,7 +289,7 @@ fn debug_local_types_preserve_signed_and_partial_loads() {
                 if width == 4 && declared_signed {
                     let mut rust = ir.clone();
                     rust.name = Some(format!("debug_rust_integer_{signed_load}"));
-                    rust.debug_locals[0].ty = CType::Named("i32".into());
+                    rust.frame.debug_locals[0].ty = CType::Named("i32".into());
                     let code = vlk::render::render(&rust, &[], &Default::default(), &[]);
                     assert!(!code.contains("i32 value;"), "{code}");
                     candidates.push(printed_candidate(rust, inputs.clone()));
@@ -294,7 +297,7 @@ fn debug_local_types_preserve_signed_and_partial_loads() {
                 if width == 4 {
                     let mut named = ir.clone();
                     named.name = Some(format!("debug_parameter_{declared_signed}_{signed_load}"));
-                    named.params[0].ty = CType::Named(
+                    named.declaration.params[0].ty = CType::Named(
                         if declared_signed {
                             "int"
                         } else {
@@ -312,7 +315,7 @@ fn debug_local_types_preserve_signed_and_partial_loads() {
                         Expr::bin(BinOp::Add, load.clone(), Expr::number(1)),
                         Expr::number(0xffff_ffff),
                     );
-                    overflow.blocks[0].stmts[1] = Stmt::ret(Expr::choice(
+                    overflow.code.blocks[0].stmts[1] = Stmt::ret(Expr::choice(
                         Cond::Lt,
                         Expr::SignExtend {
                             value: Box::new(increment),
@@ -333,7 +336,7 @@ fn debug_local_types_preserve_signed_and_partial_loads() {
                     partial.name = Some(format!(
                         "debug_partial_{width}_{declared_signed}_{signed_load}"
                     ));
-                    partial.blocks[0].stmts[1] = Stmt::ret(Expr::Load {
+                    partial.code.blocks[0].stmts[1] = Stmt::ret(Expr::Load {
                         addr: Box::new(slot(-16)),
                         width: 1,
                         signed: signed_load,
@@ -364,7 +367,7 @@ fn debug_array_slots_share_typed_storage() {
             )),
         ],
     );
-    ir.debug_locals.push(vlk::types::DebugLocal {
+    ir.frame.debug_locals.push(vlk::types::DebugLocal {
         name: "values".into(),
         ty: CType::Array(Box::new(CType::U32)),
         slot: -16,
@@ -410,7 +413,7 @@ fn debug_structure_fields_preserve_signed_values() {
             )),
         ],
     );
-    ir.definitions.push(vlk::types::Definition {
+    ir.types.definitions.push(vlk::types::Definition {
         name: "struct pair".into(),
         members: vec!["int left;".into(), "int right;".into()],
         fields: vec!["left".into(), "right".into()],
@@ -420,7 +423,7 @@ fn debug_structure_fields_preserve_signed_values() {
         compatible_with: vec![vlk::types::Convention::SysV],
     });
     for (offset, name) in [(0, "left"), (4, "right")] {
-        ir.members.push(vlk::types::Member {
+        ir.types.members.push(vlk::types::Member {
             structure: "pair".into(),
             offset,
             name: name.into(),
@@ -428,7 +431,7 @@ fn debug_structure_fields_preserve_signed_values() {
             width: 4,
         });
     }
-    ir.debug_locals.push(vlk::types::DebugLocal {
+    ir.frame.debug_locals.push(vlk::types::DebugLocal {
         name: "pair".into(),
         ty: CType::Named("struct pair".into()),
         slot: -16,
@@ -474,7 +477,9 @@ fn bounded_narrow_copies_fold_without_changing_extended_values() {
                     Stmt::ret(Expr::reg(temp, 64)),
                 ],
             );
-            ir.value_types.insert(temp, CType::int(width / 8, false));
+            ir.types
+                .value_types
+                .insert(temp, CType::int(width / 8, false));
             let candidate = optimized_candidate(
                 ir,
                 [0, 1, 255, 256, 65535, 65536, 0x8000_0000, u64::MAX]
@@ -629,7 +634,9 @@ fn narrow_loads_keep_their_existing_single_use_substitutions() {
                     Stmt::ret(Expr::reg(temp, width)),
                 ],
             );
-            ir.value_types.insert(temp, CType::int(width / 8, false));
+            ir.types
+                .value_types
+                .insert(temp, CType::int(width / 8, false));
             let mut candidate = printed_candidate(ir.clone(), vec![vec![REGION]]);
             ir = common::optimized(ir);
             candidate.print(vlk::render::render_with_dependencies(
@@ -677,7 +684,7 @@ fn narrow_values_with_multiple_definitions_keep_their_snapshots() {
             Stmt::ret(Expr::reg(temp, 64)),
         ],
     );
-    ir.value_types.insert(temp, CType::int(1, false));
+    ir.types.value_types.insert(temp, CType::int(1, false));
     let candidate = optimized_candidate(ir, vec![vec![REGION]]);
     check_candidates("repeated-narrow-value", vec![candidate], Mode::Memory, &[]);
 }
@@ -712,18 +719,20 @@ fn structured_return_copies_preserve_truncation_and_parameter_changes() {
                 Expr::reg(temp, width),
                 Expr::number(if width == 32 { 0xffff_ffff } else { u64::MAX }),
             )));
-            ir.blocks.push(Block {
+            ir.code.blocks.push(Block {
                 start: 1,
                 stmts: body,
             });
-            ir.blocks.push(Block {
+            ir.code.blocks.push(Block {
                 start: 2,
                 stmts: vec![
                     Stmt::assign(vlk::ir::RegRef::new(temp, width), Expr::number(0)),
                     Stmt::ret(Expr::reg(temp, width)),
                 ],
             });
-            ir.value_types.insert(temp, CType::int(width / 8, true));
+            ir.types
+                .value_types
+                .insert(temp, CType::int(width / 8, true));
             let candidate = printed_candidate(
                 ir,
                 [0, 1, 0x7fff_ffff, 0x8000_0000, 1 << 63, u64::MAX]
@@ -761,7 +770,7 @@ fn mutable_parameter_copies_preserve_original_uses_and_full_width_writes() {
                     Stmt::branch(1),
                 ],
             );
-            ir.blocks.extend([
+            ir.code.blocks.extend([
                 Block {
                     start: 1,
                     stmts: vec![Stmt::brif(
@@ -794,7 +803,9 @@ fn mutable_parameter_copies_preserve_original_uses_and_full_width_writes() {
                     })],
                 },
             ]);
-            ir.value_types.insert(temp, CType::int(width / 8, false));
+            ir.types
+                .value_types
+                .insert(temp, CType::int(width / 8, false));
             let candidate = printed_candidate(
                 ir,
                 [0, 1, 3, 0x8000_0000, 1 << 63, u64::MAX]
@@ -829,7 +840,7 @@ fn mutable_parameter_copies_keep_partial_writes_and_entry_reinitialization() {
             Stmt::ret(Expr::reg(temp, 64)),
         ],
     );
-    partial.value_types.insert(temp, CType::U32);
+    partial.types.value_types.insert(temp, CType::U32);
     let candidate = printed_candidate(
         partial,
         [0, 1, 0x1234_abcd, u64::MAX]
@@ -854,7 +865,7 @@ fn mutable_parameter_copies_keep_partial_writes_and_entry_reinitialization() {
             Stmt::brif(Cond::Eq, Expr::reg(6, 64), Expr::number(0), 2),
         ],
     );
-    reset.blocks.extend([
+    reset.code.blocks.extend([
         Block {
             start: 1,
             stmts: vec![
@@ -870,7 +881,7 @@ fn mutable_parameter_copies_keep_partial_writes_and_entry_reinitialization() {
             stmts: vec![Stmt::ret(Expr::reg(temp, 64))],
         },
     ]);
-    reset.value_types.insert(temp, CType::U64);
+    reset.types.value_types.insert(temp, CType::U64);
     candidates.push(printed_candidate(
         reset,
         [0, 1, 0x8000_0000, u64::MAX]

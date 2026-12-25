@@ -12,7 +12,7 @@ pub fn value_bits(ir: &FunctionIr) -> FxHashMap<u16, u32> {
     let variable = |index: u16| (vlk_ir::ir::TEMP_BASE..vlk_ir::ir::VALUE_BASE).contains(&index);
     let mut known: FxHashMap<u16, u32> = FxHashMap::default();
     let mut assigned = Vec::new();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         let mut write = |index: u16, width: u32| {
             if variable(index) {
                 let bits = known.entry(index).or_insert(0);
@@ -41,7 +41,7 @@ pub fn value_bits(ir: &FunctionIr) -> FxHashMap<u16, u32> {
     for _ in 0..=64 {
         let mut changed = false;
         for (index, width, value) in &assigned {
-            let mut bits = if address(value, &ir.addresses) {
+            let mut bits = if address(value, &ir.code.addresses) {
                 pointer
             } else {
                 let bits = value_width_in(value, &known).min(range_bits(value, &known));
@@ -84,7 +84,7 @@ pub fn sign_extended(ir: &FunctionIr) -> FxHashMap<u16, SignExtended> {
     let variable = |index: u16| (vlk_ir::ir::TEMP_BASE..vlk_ir::ir::VALUE_BASE).contains(&index);
     let mut held: FxHashMap<u16, Option<SignExtended>> = FxHashMap::default();
     let mut extends: FxHashSet<u16> = FxHashSet::default();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
             for_each_write(stmt, |index| {
                 held.insert(index, None);

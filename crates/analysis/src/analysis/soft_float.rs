@@ -38,7 +38,7 @@ pub(crate) fn lower_calls(ir: &mut vlk_ir::ir::FunctionIr, program: &Program) {
     if vlk_arch::arch::register_pairs(image.isa) || image.float_abi == FloatAbi::Double {
         return;
     }
-    for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+    for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
         let target = crate::lift::called(image, stmt);
         if target.is_some_and(|target| bits(program, target).is_some()) {
             lower(image, target, stmt);

@@ -48,9 +48,9 @@ fn block(start: u64, stmts: impl IntoIterator<Item = Stmt>) -> Block {
 /// What the last block of `blocks` returns after the pass.
 fn returned(blocks: Vec<Block>) -> Expr {
     let mut ir = FunctionIr::single_block(Isa::I386, Vec::new());
-    ir.blocks = blocks;
+    ir.code.blocks = blocks;
     read_floats(&mut ir);
-    match ir.blocks.last().and_then(|block| block.stmts.last()) {
+    match ir.code.blocks.last().and_then(|block| block.stmts.last()) {
         Some(Stmt {
             kind: StmtKind::Ret { value, .. },
             ..

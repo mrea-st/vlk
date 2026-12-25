@@ -128,7 +128,7 @@ impl<'a> Search<'a> {
         };
         let mut before = held.clone();
         let mut entries = Vec::new();
-        for (position, stmt) in ir.blocks[block].stmts.iter().enumerate() {
+        for (position, stmt) in ir.code.blocks[block].stmts.iter().enumerate() {
             let alike = alike(&before);
             let same: Vec<(i64, u8)> = alike.iter().map(|(other, _)| *other).collect();
             // A compiler that knows the count may move it before the read.
@@ -154,7 +154,7 @@ impl<'a> Search<'a> {
         }
         for mut entry in loop_entries(ir, list, block, &self.slots) {
             let mut before = held.clone();
-            for stmt in &ir.blocks[block].stmts[..entry.at.1] {
+            for stmt in &ir.code.blocks[block].stmts[..entry.at.1] {
                 frame.step(&mut before, stmt);
             }
             entry.alike = alike(&before);
@@ -217,7 +217,7 @@ fn loop_entries(ir: &FunctionIr, list: &List, block: usize, slots: &[Option<Slot
                     .into_iter()
                     .any(|expr| mentions_list(expr, list))
         };
-        let stmts = &ir.blocks[block].stmts;
+        let stmts = &ir.code.blocks[block].stmts;
         let from = stmts.iter().position(uses).unwrap_or(0);
         let mut slots = known.clone();
         for stmt in &stmts[..from] {
@@ -257,7 +257,7 @@ pub(super) fn constant_slots(ir: &FunctionIr, list: &List) -> Vec<Option<Slots>>
             |known: &mut Slots, _, stmt| step_slots(known, stmt, list, ir.big_endian),
             cfg::agree,
         ),
-        &ir.blocks,
+        &ir.code.blocks,
         &Cfg::of(ir),
         [(0, Slots::default())],
     )
@@ -339,8 +339,13 @@ fn held_at(ir: &FunctionIr, list: &List, start: usize) -> Option<Vec<(u16, (i64,
         |known: &mut Known, _, stmt| step_held(stmt, list, reached, known),
         cfg::agree,
     );
-    let entry = cfg::forward(&mut analysis, &ir.blocks, &cfg, [(0, Known::default())]);
-    let leaving = cfg::leaving(&mut analysis, &ir.blocks, entry);
+    let entry = cfg::forward(
+        &mut analysis,
+        &ir.code.blocks,
+        &cfg,
+        [(0, Known::default())],
+    );
+    let leaving = cfg::leaving(&mut analysis, &ir.code.blocks, entry);
     let live = &cfg::live_in(ir)[start];
     let mut held: Option<Vec<(u16, (i64, u8))>> = None;
     for &before in cfg.predecessors[start]
@@ -449,7 +454,7 @@ fn find(ir: &FunctionIr, classes: &[List], entry: &Entry) -> Option<Region> {
                     run.reach(ir, &classes[0], end)?;
                 }
                 let mut live = liveness.at_end(end.0);
-                let after = ir.blocks[end.0].stmts.iter().enumerate().skip(end.1);
+                let after = ir.code.blocks[end.0].stmts.iter().enumerate().skip(end.1);
                 for (position, stmt) in after.rev() {
                     live.before(position, stmt);
                 }
@@ -514,7 +519,7 @@ fn depends_on_count(
     let own = (offset, list.layout.list.descriptor().counter);
     let alike = entry.alike.iter().filter(|(_, field)| *field == own);
     let field: Vec<(i64, u8)> = alike.map(|(other, _)| *other).chain([own]).collect();
-    let stmt = &ir.blocks[block].stmts[position];
+    let stmt = &ir.code.blocks[block].stmts[position];
     stmt.operands()
         .into_iter()
         .any(|expr| reads_slots(expr, list.sp, &field))
@@ -549,11 +554,11 @@ fn run(
 
 /// The first statement from `(block, position)` on, where control runs on past empty blocks.
 fn statement_from(ir: &FunctionIr, (block, position): (usize, usize)) -> Option<(usize, usize)> {
-    if position < ir.blocks.get(block)?.stmts.len() {
+    if position < ir.code.blocks.get(block)?.stmts.len() {
         return Some((block, position));
     }
-    (block + 1..ir.blocks.len())
-        .find(|block| !ir.blocks[*block].stmts.is_empty())
+    (block + 1..ir.code.blocks.len())
+        .find(|block| !ir.code.blocks[*block].stmts.is_empty())
         .map(|block| (block, 0))
 }
 
@@ -569,7 +574,7 @@ impl Point {
     /// Runs the statement it stands before; none where the effect of that is not known.
     fn advance(&mut self, ir: &FunctionIr, list: &List) -> Option<Next> {
         let (block, position) = self.at;
-        let stmt = &ir.blocks[block].stmts[position];
+        let stmt = &ir.code.blocks[block].stmts[position];
         let flow = step(ir, list, &mut self.state, stmt)?;
         if let StmtKind::Assign { dest, .. } = &stmt.kind {
             self.origins.insert(dest.index, (stmt.at, dest.width));
@@ -614,7 +619,7 @@ fn step(ir: &FunctionIr, list: &List, state: &mut State, stmt: &Stmt) -> Option<
     for operand in known.operands_mut() {
         *operand = state.eval(operand, list)?;
     }
-    let block = |start: u64| ir.blocks.iter().position(|block| block.start == start);
+    let block = |start: u64| ir.code.blocks.iter().position(|block| block.start == start);
     match known.kind {
         StmtKind::Assign { dest, value, .. } if matches!(dest.width, 32 | 64) => {
             let value = if dest.width == 32 {
@@ -1025,7 +1030,7 @@ fn agreed(
     // Each turn of a loop starts with the registers as the last one left them.
     if !entry.fields.is_empty() {
         let reached = list_reached(ir, list);
-        for stmt in &ir.blocks[end.0].stmts[end.1..] {
+        for stmt in &ir.code.blocks[end.0].stmts[end.1..] {
             step_held(stmt, list, reached, &mut known);
         }
         let cfg = Cfg::of(ir);
@@ -1049,7 +1054,7 @@ fn agreed(
         );
         let on = cfg.successors[end.0].iter();
         let on = on.map(|next| (*next, Some(known.clone())));
-        let next = cfg::forward(&mut turn, &ir.blocks, &cfg, on).swap_remove(entry.at.0)??;
+        let next = cfg::forward(&mut turn, &ir.code.blocks, &cfg, on).swap_remove(entry.at.0)??;
         let kept = entry.fields.iter().all(|(register, field)| {
             next.get(&(*register, true))
                 == Some(&Held {
@@ -1126,6 +1131,7 @@ pub(super) fn read_past(
 ) -> bool {
     let sp = list.sp;
     if ir
+        .code
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
@@ -1138,7 +1144,7 @@ pub(super) fn read_past(
     let mut pending = vec![end];
     while let Some((block, from)) = pending.pop() {
         let (mut replaced, mut called) = (false, false);
-        for stmt in &ir.blocks[block].stmts[from..] {
+        for stmt in &ir.code.blocks[block].stmts[from..] {
             if stmt
                 .operands()
                 .into_iter()
@@ -1156,9 +1162,10 @@ pub(super) fn read_past(
             // A call before the store may still unwind.
             let unwinds = called
                 && ir
+                    .code
                     .landing_pads
                     .iter()
-                    .any(|(pad, _)| *pad == ir.blocks[next].start);
+                    .any(|(pad, _)| *pad == ir.code.blocks[next].start);
             if (!replaced || unwinds) && entered.insert(next) {
                 pending.push((next, 0));
             }
@@ -1277,12 +1284,12 @@ fn replace(
     let mut replaced = ir.clone();
     // The rest becomes a block of its own, as other ways may lead to where
     // the region ends, or on from a statement before it.
-    let rest = replaced.blocks[end].stmts.split_off(to);
+    let rest = replaced.code.blocks[end].stmts.split_off(to);
     let target = UnusedStarts::of(ir).take();
-    replaced.blocks[start].stmts.truncate(from);
+    replaced.code.blocks[start].stmts.truncate(from);
     stmts.push(Stmt::branch(target));
-    replaced.blocks[start].stmts.extend(stmts);
-    replaced.blocks.insert(
+    replaced.code.blocks[start].stmts.extend(stmts);
+    replaced.code.blocks.insert(
         end + 1,
         Block {
             start: target,
@@ -1291,17 +1298,19 @@ fn replace(
     );
     let graph = Cfg::of(&replaced);
     let mut kept = graph.reached().iter();
-    replaced.blocks.retain(|_| kept.next() == Some(&true));
+    replaced.code.blocks.retain(|_| kept.next() == Some(&true));
     join_only_successor(&mut replaced, target);
     let held = |register: &u16| {
         entry.fields.iter().any(|(held, _)| held == register)
             || entry.registers.iter().any(|(held, _)| held == register)
     };
     let last = Cfg::of(&replaced).after([replaced
+        .code
         .blocks
         .iter()
-        .position(|block| block.start == ir.blocks[start].start)?]);
+        .position(|block| block.start == ir.code.blocks[start].start)?]);
     let read = replaced
+        .code
         .blocks
         .iter()
         .zip(last)
@@ -1327,21 +1336,21 @@ pub(super) fn join_only_successor(ir: &mut FunctionIr, start: u64) {
     }
     // A block that runs on into the next one can only move with a branch,
     // which cannot follow a conditional one in the same block.
-    let last = ir.blocks[block].stmts.last();
+    let last = ir.code.blocks[block].stmts.last();
     let onward = if cfg::runs_on(last) && before + 1 != block {
         if last.is_some_and(|last| last.targets().next().is_some()) {
             return;
         }
-        let Some(next) = ir.blocks.get(block + 1) else {
+        let Some(next) = ir.code.blocks.get(block + 1) else {
             return;
         };
         Some(Stmt::branch(next.start))
     } else {
         None
     };
-    let mut rest = std::mem::take(&mut ir.blocks[block].stmts);
+    let mut rest = std::mem::take(&mut ir.code.blocks[block].stmts);
     rest.extend(onward);
-    let stmts = &mut ir.blocks[before].stmts;
+    let stmts = &mut ir.code.blocks[before].stmts;
     if matches!(
         stmts.last(),
         Some(Stmt {
@@ -1352,7 +1361,7 @@ pub(super) fn join_only_successor(ir: &mut FunctionIr, start: u64) {
         stmts.pop();
     }
     stmts.extend(rest);
-    ir.blocks.remove(block);
+    ir.code.blocks.remove(block);
 }
 
 #[cfg(test)]

@@ -34,7 +34,7 @@ fn renderer_coalesces_copy_values() {
             ],
         );
         ir.isa = isa;
-        ir.convention = convention;
+        ir.declaration.convention = convention;
         let candidate = printed_candidate(ir, inputs.clone());
         assert!(
             common::temporaries(&candidate.code) == 0,
@@ -61,7 +61,7 @@ fn adjacent_call_arguments_keep_output_dependencies() {
         vec![Stmt::brif(Cond::Eq, Expr::reg(6, 64), Expr::number(0), 2)],
     );
     for start in [1, 2] {
-        ir.blocks.push(Block {
+        ir.code.blocks.push(Block {
             start,
             stmts: vec![
                 Stmt::assign(
@@ -88,8 +88,8 @@ fn adjacent_call_arguments_keep_output_dependencies() {
             ],
         });
     }
-    ir.variable_registers = [(temporary, 1), (result, 0), (unused_result, 2)].into();
-    ir.value_types = [
+    ir.code.variable_registers = [(temporary, 1), (result, 0), (unused_result, 2)].into();
+    ir.types.value_types = [
         (temporary, CType::U64),
         (result, CType::U64),
         (unused_result, CType::U64),
@@ -161,7 +161,8 @@ fn adjacent_loads_fold_into_stores_without_crossing_memory_effects() {
                     stmts,
                 );
                 if bits < 64 {
-                    ir.value_types
+                    ir.types
+                        .value_types
                         .insert(VARIABLE_BASE, CType::int(bits / 8, /* signed */ false));
                 }
                 let candidate =
@@ -204,7 +205,7 @@ fn adjacent_unsigned_values_fold_after_branch_variables_split() {
             vec![Stmt::brif(Cond::Eq, Expr::reg(2, 64), Expr::number(0), 2)],
         );
         for start in [1, 2] {
-            ir.blocks.push(Block {
+            ir.code.blocks.push(Block {
                 start,
                 stmts: vec![
                     Stmt::assign(
@@ -238,9 +239,9 @@ fn adjacent_unsigned_values_fold_after_branch_variables_split() {
                 ],
             });
         }
-        ir.variable_registers = [(first, 0), (second, 1)].into();
+        ir.code.variable_registers = [(first, 0), (second, 1)].into();
         let ty = if copy { CType::I64 } else { CType::U64 };
-        ir.value_types = [(first, ty.clone()), (second, ty)].into();
+        ir.types.value_types = [(first, ty.clone()), (second, ty)].into();
         let inputs: Vec<Vec<u64>> = [0, 1, 0x7fff_ffff_ffff_ffff, 0x8000_0000_0000_0000, u64::MAX]
             .into_iter()
             .flat_map(|x| [vec![x, x.rotate_left(3), 0], vec![x, x.rotate_left(3), 1]])
@@ -301,12 +302,12 @@ fn printed_volatile_fields_are_captured_once() {
     let mut binary = Binary::open(&path).unwrap();
     let address = binary.find("point_add").unwrap().addr;
     let mut ir = binary.analysis(address, None).unwrap().ir.clone();
-    for member in &mut ir.members {
+    for member in &mut ir.types.members {
         if member.structure == "point" {
             member.ty = CType::Named("volatile int".into());
         }
     }
-    for definition in &mut ir.definitions {
+    for definition in &mut ir.types.definitions {
         for member in &mut definition.members {
             *member = member.replace("int ", "volatile int ");
         }
@@ -314,7 +315,7 @@ fn printed_volatile_fields_are_captured_once() {
     let StmtKind::Store {
         value: Expr::Bin { lhs, rhs, .. },
         ..
-    } = &mut ir.blocks[0].stmts[2].kind
+    } = &mut ir.code.blocks[0].stmts[2].kind
     else {
         panic!("the first point field is the sum of two input fields");
     };
@@ -480,17 +481,17 @@ fn printed_immutable_integer_arguments_use_their_original_objects() {
             let ty = CType::int(bytes, signed);
             let mut ir = integer_object_ir(u64::from(bytes), false);
             ir.name = Some(format!("integer_argument_{bytes}_{signed}"));
-            ir.definitions[0].members = vec![format!("{ty} value;")];
-            ir.definitions[0].fields = vec!["value".into()];
-            ir.definitions[0].alignment = Some(u64::from(bytes));
-            ir.members = vec![Member {
+            ir.types.definitions[0].members = vec![format!("{ty} value;")];
+            ir.types.definitions[0].fields = vec!["value".into()];
+            ir.types.definitions[0].alignment = Some(u64::from(bytes));
+            ir.types.members = vec![Member {
                 structure: "bytes".into(),
                 name: "value".into(),
                 offset: 0,
                 width: u64::from(bytes),
                 ty: ty.clone(),
             }];
-            let signature = ir.declared_signature.as_mut().unwrap();
+            let signature = ir.declaration.signature.as_mut().unwrap();
             signature.params[1].1 = ty;
             let abi = signature.abi.as_mut().unwrap();
             abi.arguments[0].alignment = u64::from(bytes);
@@ -502,7 +503,7 @@ fn printed_immutable_integer_arguments_use_their_original_objects() {
             };
             pieces[0].bytes = u64::from(bytes);
             let mask = Expr::number(byte_mask(bytes));
-            ir.blocks[0].stmts = vec![Stmt::ret(Expr::bin(
+            ir.code.blocks[0].stmts = vec![Stmt::ret(Expr::bin(
                 BinOp::Xor,
                 Expr::bin(
                     BinOp::Shl,
@@ -654,8 +655,8 @@ fn parameter_copies_of_another_sign_fold_only_without_extra_conversions() {
                 if wide { CType::U64 } else { CType::I32 },
                 stmts,
             );
-            ir.value_types.insert(temp, CType::U32);
-            ir.blocks.push(Block {
+            ir.types.value_types.insert(temp, CType::U32);
+            ir.code.blocks.push(Block {
                 start: 1,
                 stmts: vec![Stmt::ret(Expr::bin(
                     BinOp::Add,
@@ -663,7 +664,7 @@ fn parameter_copies_of_another_sign_fold_only_without_extra_conversions() {
                     Expr::reg(temp, 32),
                 ))],
             });
-            ir.blocks.push(Block {
+            ir.code.blocks.push(Block {
                 start: 2,
                 stmts: vec![Stmt::ret(Expr::number(3))],
             });

@@ -72,6 +72,7 @@ impl Outputs {
     ) -> Self {
         let mut outputs = Self::default();
         if !ir
+            .code
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)
@@ -80,7 +81,7 @@ impl Outputs {
             return outputs;
         }
         outputs.temporary = super::vacant_name("call_values", reserved);
-        for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+        for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
             if let Some(address) = named_address(stmt, ir.isa)
                 && let Some(results) = ir
                     .callee(address)
@@ -89,22 +90,28 @@ impl Outputs {
                 outputs.hold(results, reserved);
             }
         }
-        if ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
-            matches!(
-                &stmt.kind,
-                StmtKind::Call(Call {
-                    target: None,
-                    through: None,
-                    ..
-                })
-            )
-        }) {
+        if ir
+            .code
+            .blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .any(|stmt| {
+                matches!(
+                    &stmt.kind,
+                    StmtKind::Call(Call {
+                        target: None,
+                        through: None,
+                        ..
+                    })
+                )
+            })
+        {
             outputs.dynamic_target = super::vacant_name("vlk_dynamic_call_target", reserved);
         }
         let mut read = FxHashSet::default();
         let cfg = vlk_ir::ir::cfg::Cfg::with_unknown_cases(ir);
         let liveness = vlk_ir::ir::cfg::Liveness::of(ir);
-        for (index, block) in ir.blocks.iter().enumerate() {
+        for (index, block) in ir.code.blocks.iter().enumerate() {
             let mut live = liveness.at_end(index);
             for (position, stmt) in block.stmts.iter().enumerate().rev() {
                 for output in stmt.call_outputs() {
@@ -115,7 +122,7 @@ impl Outputs {
                                 block: index,
                                 position,
                             };
-                            goroutine.read_after(&ir.blocks, &cfg, at)
+                            goroutine.read_after(&ir.code.blocks, &cfg, at)
                         }
                         None => live.contains(output.dest.index),
                     };
@@ -131,6 +138,7 @@ impl Outputs {
         outputs.unread.retain(|result| !read.contains(result));
         outputs.sites = pointer_results::read(ir);
         outputs.flagged = ir
+            .code
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)
@@ -146,7 +154,7 @@ impl Outputs {
         for results in further {
             outputs.hold(&results, reserved);
         }
-        for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+        for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
             for output in stmt.call_outputs() {
                 if !outputs.used(stmt, output)
                     || goroutine.is_some_and(|goroutine| goroutine.is(output.dest.index))
@@ -178,9 +186,13 @@ impl Outputs {
 
     pub(super) fn find_selector_slots(&mut self, ir: &FunctionIr) {
         // A parameter is set once by the caller.
-        let mut writes: FxHashMap<u16, usize> =
-            ir.params.iter().map(|param| (param.index, 1)).collect();
-        for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+        let mut writes: FxHashMap<u16, usize> = ir
+            .declaration
+            .params
+            .iter()
+            .map(|param| (param.index, 1))
+            .collect();
+        for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
             for register in vlk_ir::ir::visit::statement_writes(stmt) {
                 *writes.entry(register).or_default() += 1;
             }
@@ -251,7 +263,7 @@ fn pointer_type<'a>(call: &Stmt, ctx: &'a Ctx<'_>) -> Option<&'a vlk_types::type
     else {
         return None;
     };
-    at.and_then(|at| ctx.ir.pointer_calls.get(&at))
+    at.and_then(|at| ctx.ir.calls.pointer_calls.get(&at))
         .or_else(|| declared_pointer(through, args.as_ref()?.len(), ctx))
         // Where a structure is returned takes its layout, which the type does not give.
         .filter(|ty| !matches!(ty, CType::Function { ret, .. } if ret.structure().is_some()))
@@ -315,11 +327,17 @@ pub(super) fn named_address(call: &Stmt, isa: vlk_base::target::Isa) -> Option<u
 /// What a function at one of `addresses` is declared to return where nothing tells: one
 /// result register, or two where a call in `ir` takes them as one value.
 pub(super) fn undeclared_result(ir: &FunctionIr, addresses: &[u64]) -> vlk_types::types::CType {
-    let wide = ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
-        named_address(stmt, ir.isa).is_some_and(|address| addresses.contains(&address))
-            && joins_registers(stmt, ir.isa)
-    });
+    let wide = ir
+        .code
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .any(|stmt| {
+            named_address(stmt, ir.isa).is_some_and(|address| addresses.contains(&address))
+                && joins_registers(stmt, ir.isa)
+        });
     let one = ir
+        .declaration
         .convention
         .results()
         .first()

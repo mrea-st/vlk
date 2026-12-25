@@ -139,7 +139,7 @@ impl Forward for Stores<'_> {
 }
 
 fn unchecked(ir: &mut FunctionIr) {
-    let mut stmts = ir.blocks.iter().flat_map(|block| &block.stmts);
+    let mut stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
     let reads_memory = |stmt: &Stmt| {
         !statement_loads(stmt).is_empty()
             || stmt
@@ -154,10 +154,10 @@ fn unchecked(ir: &mut FunctionIr) {
         return;
     }
     let cfg = Cfg::of(ir);
-    let frame = Frame::new(&ir.blocks, &cfg, Rules::of(ir));
+    let frame = Frame::new(&ir.code.blocks, &cfg, Rules::of(ir));
     let volatile = VolatileSlots::of(ir);
     let mut slots: FxHashMap<Base, Vec<(Address, u8)>> = FxHashMap::default();
-    frame.visit(&ir.blocks, |state, _, stmt| {
+    frame.visit(&ir.code.blocks, |state, _, stmt| {
         let read = stmt
             .machine_memory()
             .filter(|(_, accessed)| accessed.reads)
@@ -174,10 +174,10 @@ fn unchecked(ir: &mut FunctionIr) {
     let mut stores = Stores {
         frame: frame.cursor(),
         volatile: &volatile,
-        convention: ir.convention,
+        convention: ir.declaration.convention,
         sp: vlk_arch::arch::stack_pointer(ir.isa),
     };
-    let entries = forward(&mut stores, &ir.blocks, &cfg, [(0, Vec::new())]);
+    let entries = forward(&mut stores, &ir.code.blocks, &cfg, [(0, Vec::new())]);
     let readers = |at: Address, bytes: u8| {
         slots.get(&at.base).map_or(0, |reads| {
             reads
@@ -191,7 +191,7 @@ fn unchecked(ir: &mut FunctionIr) {
         let Some(mut known) = entry else {
             continue;
         };
-        for (position, stmt) in ir.blocks[block].stmts.iter_mut().enumerate() {
+        for (position, stmt) in ir.code.blocks[block].stmts.iter_mut().enumerate() {
             let at = Place { block, position };
             let original = stmt.clone();
             let from = Known {

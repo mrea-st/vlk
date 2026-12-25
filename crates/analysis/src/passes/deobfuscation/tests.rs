@@ -106,7 +106,7 @@ fn assign(value: Expr) -> Stmt {
 
 fn dispatcher(value: Expr) -> FunctionIr {
     let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
-    ir.blocks = vec![
+    ir.code.blocks = vec![
         Block {
             start: 0,
             stmts: vec![assign(Expr::number(11))],
@@ -158,7 +158,8 @@ fn constant_transition_removes_dispatcher_tests() {
     let mut ir = dispatcher(Expr::number(29));
     assert_eq!(dispatcher::remove(&mut ir), 2);
     assert!(
-        !ir.blocks
+        !ir.code
+            .blocks
             .iter()
             .flat_map(|block| &block.stmts)
             .any(|stmt| matches!(&stmt.kind, StmtKind::Brif { .. }))
@@ -169,7 +170,7 @@ fn constant_transition_removes_dispatcher_tests() {
 fn truncated_state_and_changed_select_operands_are_handled_safely() {
     let mut ir = dispatcher(Expr::number(0x1_0000_001d));
     assert_eq!(dispatcher::remove(&mut ir), 2);
-    assert!(ir.blocks.iter().any(|block| block.start == 50));
+    assert!(ir.code.blocks.iter().any(|block| block.start == 50));
     let select = Expr::choice(
         Cond::Eq,
         Expr::reg(VARIABLE_BASE + 1, 32),
@@ -178,7 +179,7 @@ fn truncated_state_and_changed_select_operands_are_handled_safely() {
         Expr::number(11),
     );
     let mut ir = dispatcher(select);
-    ir.blocks[4].stmts.insert(
+    ir.code.blocks[4].stmts.insert(
         1,
         Stmt::assign(
             RegRef {
@@ -196,10 +197,10 @@ fn truncated_state_and_changed_select_operands_are_handled_safely() {
 #[test]
 fn unresolved_edges_and_exception_handlers_keep_the_dispatcher() {
     let mut ir = dispatcher(Expr::number(29));
-    ir.blocks[4].stmts[1] = Stmt::branch(999);
+    ir.code.blocks[4].stmts[1] = Stmt::branch(999);
     assert_eq!(dispatcher::remove(&mut ir), 0);
     let mut ir = dispatcher(Expr::number(29));
-    ir.landing_pads.push((40, vec![(0, 10)]));
+    ir.code.landing_pads.push((40, vec![(0, 10)]));
     assert_eq!(dispatcher::remove(&mut ir), 0);
 }
 
@@ -224,7 +225,7 @@ fn switch_dispatchers_and_fallthrough_choices_are_recovered() {
         Expr::number(29),
         Expr::number(37),
     ));
-    ir.blocks[1].stmts = vec![Stmt {
+    ir.code.blocks[1].stmts = vec![Stmt {
         at: None,
         kind: StmtKind::Switch {
             width: 64,
@@ -235,8 +236,8 @@ fn switch_dispatchers_and_fallthrough_choices_are_recovered() {
         },
     }];
     // Keep the case's conditional state assignment as a fallthrough edge.
-    ir.blocks[4].stmts.pop();
-    ir.blocks.insert(
+    ir.code.blocks[4].stmts.pop();
+    ir.code.blocks.insert(
         5,
         Block {
             start: 45,
@@ -245,7 +246,8 @@ fn switch_dispatchers_and_fallthrough_choices_are_recovered() {
     );
     assert_eq!(dispatcher::remove(&mut ir), 3);
     assert!(
-        !ir.blocks
+        !ir.code
+            .blocks
             .iter()
             .flat_map(|block| &block.stmts)
             .any(|stmt| matches!(&stmt.kind, StmtKind::Switch { .. }))
@@ -257,7 +259,7 @@ fn constants_stay_known_where_no_branch_goes() {
     // v = 5; if (x7 == 0) goto 20; 10: return v; 20: return x7;
     let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
     let ret = |value| Stmt::ret(value);
-    ir.blocks = vec![
+    ir.code.blocks = vec![
         Block {
             start: 0,
             stmts: vec![

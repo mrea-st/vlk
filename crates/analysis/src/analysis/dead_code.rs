@@ -27,7 +27,7 @@ pub(super) fn drop_folded_away(ir: &mut FunctionIr, image: &Image, before: &Cfg)
     let now = Cfg::of(ir);
     let open = |block: usize| {
         matches!(
-            ir.blocks[block].stmts.last(),
+            ir.code.blocks[block].stmts.last(),
             Some(Stmt {
                 kind: StmtKind::Switch { open: true, .. },
                 ..
@@ -40,20 +40,20 @@ pub(super) fn drop_folded_away(ir: &mut FunctionIr, image: &Image, before: &Cfg)
     }
     let place = |start: u64| before.index.get(&start).copied();
     let switches = reached.iter().filter(|at| open(**at));
-    let cases = before.after(switches.filter_map(|at| place(ir.blocks[*at].start)));
+    let cases = before.after(switches.filter_map(|at| place(ir.code.blocks[*at].start)));
     let left =
         image.exception_handlers.is_empty() && before.order().iter().any(|at| before.leaves(*at));
-    let pads: Vec<usize> = (ir.landing_pads.iter())
+    let pads: Vec<usize> = (ir.code.landing_pads.iter())
         .filter_map(|(pad, _)| place(*pad))
         .collect();
     let from_pads = before.after(pads.iter().copied());
     let unreached =
         |at: usize| !before.reached()[at] && (!left || pads.contains(&at) || from_pads[at]);
-    let blocks = ir.blocks.len();
-    ir.blocks.retain(|block| {
+    let blocks = ir.code.blocks.len();
+    ir.code.blocks.retain(|block| {
         now.reaches(block.start) || place(block.start).is_none_or(|at| cases[at] || unreached(at))
     });
-    ir.blocks.len() != blocks
+    ir.code.blocks.len() != blocks
 }
 
 /// Removes assignments nothing reads whose loads only read memory the program does not
@@ -97,8 +97,8 @@ pub(super) fn drop_dead_constant_reads(ir: &mut FunctionIr, image: &Image) {
                 ..
             },
         ) = (
-            &ir.blocks[*block].stmts[*position],
-            &ssa.ir.blocks[*block].stmts[*position],
+            &ir.code.blocks[*block].stmts[*position],
+            &ssa.ir.code.blocks[*block].stmts[*position],
         )
         else {
             return false;
@@ -130,7 +130,7 @@ pub(super) fn drop_dead(
     may_go: &mut dyn FnMut((usize, usize), &Expr) -> bool,
 ) {
     let liveness = Liveness::of(ir);
-    for (index, block) in ir.blocks.iter_mut().enumerate() {
+    for (index, block) in ir.code.blocks.iter_mut().enumerate() {
         let mut live = liveness.at_end(index);
         let mut keep = vec![true; block.stmts.len()];
         for (position, stmt) in block.stmts.iter().enumerate().rev() {

@@ -157,6 +157,7 @@ impl Summary {
         };
         let mut computed: FxHashMap<&Expr, usize> = FxHashMap::default();
         for value in ir
+            .code
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)
@@ -186,7 +187,12 @@ impl Summary {
         let mut seeds = BTreeMap::new();
         let mut named = FxHashMap::default();
         let mut seed = |own: Node, name: &str, edges: &mut Vec<Edge>| {
-            let Some(layout) = ir.structures.iter().find(|layout| layout.name == name) else {
+            let Some(layout) = ir
+                .types
+                .structures
+                .iter()
+                .find(|layout| layout.name == name)
+            else {
                 return;
             };
             if let Some(previous) = named.insert(name.to_owned(), own) {
@@ -197,15 +203,21 @@ impl Summary {
                 Seed {
                     name: layout.name.clone(),
                     size: layout.size,
-                    layout: Layout::of(layout, &ir.structures),
+                    layout: Layout::of(layout, &ir.types.structures),
                 },
             );
         };
         for (register, ty) in ir
+            .declaration
             .params
             .iter()
             .map(|param| (param.index, &param.ty))
-            .chain(ir.value_types.iter().map(|(register, ty)| (*register, ty)))
+            .chain(
+                ir.types
+                    .value_types
+                    .iter()
+                    .map(|(register, ty)| (*register, ty)),
+            )
         {
             if stable(register)
                 && let Some(name) = ty.pointee_struct()
@@ -213,7 +225,7 @@ impl Summary {
                 seed(Node::Register(0, register), name, &mut edges);
             }
         }
-        for (slot, ty) in &ir.slot_types {
+        for (slot, ty) in &ir.types.slot_types {
             if frame.stored.contains_key(slot)
                 && !frame.held.contains_key(slot)
                 && let Some(name) = ty.pointee_struct()
@@ -221,12 +233,12 @@ impl Summary {
                 seed(Node::Slot(0, *slot), name, &mut edges);
             }
         }
-        let returns_pointer = ir.ret_type.is_pointer() && !returns_any;
+        let returns_pointer = ir.declaration.ret_type.is_pointer() && !returns_any;
         let returns_node = returns_pointer
-            && ir.blocks.iter().flat_map(|block| &block.stmts).all(
+            && ir.code.blocks.iter().flat_map(|block| &block.stmts).all(
                 |stmt| !matches!(&stmt.kind, StmtKind::Ret { value, .. } if node(value).is_none()),
             );
-        for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+        for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
             match &stmt.kind {
                 StmtKind::Store { addr, value, .. }
                     if frame
@@ -299,6 +311,7 @@ impl Summary {
             }
         }
         let pointer_params: BTreeSet<u16> = ir
+            .declaration
             .params
             .iter()
             .filter(|param| stable(param.index) && param.ty.is_pointer())
@@ -341,6 +354,7 @@ impl Summary {
             pointer_params,
             returns_pointer,
             definitions: ir
+                .types
                 .definitions
                 .iter()
                 .filter_map(|definition| definition.name.split_whitespace().next_back())
@@ -348,13 +362,14 @@ impl Summary {
                 .collect(),
             fields: field_pointers(ir),
             structures: ir
+                .types
                 .structures
                 .iter()
                 .map(|known| {
                     (
                         known.name.clone(),
                         known.size,
-                        Layout::of(known, &ir.structures),
+                        Layout::of(known, &ir.types.structures),
                     )
                 })
                 .collect(),
@@ -375,11 +390,12 @@ fn node_facts(ir: &FunctionIr, accesses: &Accesses, node: Node) -> Facts {
             let strides = accesses.strides_of(ir, register);
             let size = strides.as_ref().and_then(Strides::size);
             let given = ir
+                .declaration
                 .params
                 .iter()
                 .find(|param| param.index == register)
                 .map(|param| &param.ty)
-                .or_else(|| ir.value_types.get(&register));
+                .or_else(|| ir.types.value_types.get(&register));
             if given.is_some_and(|ty| matches!(ty, CType::Pointer(target) if matches!(target.as_ref(), CType::Named(_))))
             {
                 return Facts {
@@ -396,7 +412,7 @@ fn node_facts(ir: &FunctionIr, accesses: &Accesses, node: Node) -> Facts {
         }
         Node::Slot(_, slot) => Facts {
             size: None,
-            anywhere: if ir.slot_types.contains_key(&slot) {
+            anywhere: if ir.types.slot_types.contains_key(&slot) {
                 Evidence::Fixed
             } else {
                 found(accesses.slot_layout(slot, 0))
@@ -1037,13 +1053,19 @@ fn settle_fields(shared: &mut [Shared], summaries: &[&Summary], pointer: u8) {
 /// Gives everything in `ir` typed as a pointer to a structure `of` accepts the type `ty`.
 pub(super) fn point_to(ir: &mut FunctionIr, of: impl Fn(&str) -> bool, ty: &CType) {
     for current in ir
+        .declaration
         .params
         .iter_mut()
         .map(|param| &mut param.ty)
-        .chain(ir.stack_params.iter_mut().map(|param| &mut param.ty))
-        .chain(ir.value_types.values_mut())
-        .chain(ir.slot_types.values_mut())
-        .chain(std::iter::once(&mut ir.ret_type))
+        .chain(
+            ir.declaration
+                .stack_params
+                .iter_mut()
+                .map(|param| &mut param.ty),
+        )
+        .chain(ir.types.value_types.values_mut())
+        .chain(ir.types.slot_types.values_mut())
+        .chain(std::iter::once(&mut ir.declaration.ret_type))
     {
         if current.pointee_struct().is_some_and(&of) {
             *current = ty.clone();
@@ -1070,30 +1092,42 @@ fn share_one<'n>(
         match *node {
             Node::Register(_, register) => {
                 old.extend(seed.clone());
-                if let Some(param) = ir.params.iter_mut().find(|param| param.index == register) {
+                if let Some(param) = ir
+                    .declaration
+                    .params
+                    .iter_mut()
+                    .find(|param| param.index == register)
+                {
                     if param.ty.is_pointer() {
                         param.ty = ty.clone();
                     }
-                } else if ir.value_types.get(&register).is_some_and(CType::is_pointer)
-                    || ir.pointer_values.contains(&register)
+                } else if ir
+                    .types
+                    .value_types
+                    .get(&register)
+                    .is_some_and(CType::is_pointer)
+                    || ir.types.pointer_values.contains(&register)
                 {
-                    ir.value_types.insert(register, ty.clone());
+                    ir.types.value_types.insert(register, ty.clone());
                 }
             }
-            Node::Return(_) if ir.ret_type.is_pointer() => ir.ret_type = ty.clone(),
+            Node::Return(_) if ir.declaration.ret_type.is_pointer() => {
+                ir.declaration.ret_type = ty.clone()
+            }
             Node::Slot(_, slot) => {
                 old.extend(seed.clone());
-                ir.slot_types.insert(slot, ty.clone());
+                ir.types.slot_types.insert(slot, ty.clone());
             }
             _ => {}
         }
     }
-    ir.shared_structures.insert(name.clone());
-    ir.shared_structures
+    ir.types.shared_structures.insert(name.clone());
+    ir.types
+        .shared_structures
         .extend(inner.iter().map(|element| element.name.clone()));
     let declare = |ir: &mut FunctionIr, elements: Vec<u16>| {
-        ir.structures.extend(inner.iter().cloned());
-        ir.structures.push(Structure {
+        ir.types.structures.extend(inner.iter().cloned());
+        ir.types.structures.push(Structure {
             elements,
             ..declared.clone()
         });
@@ -1102,7 +1136,7 @@ fn share_one<'n>(
         let mut elements = Vec::new();
         // The elements of the arrays of a replaced layout go with it.
         let inner_old: BTreeSet<String> = ir
-            .structures
+            .types.structures
             .iter()
             .filter(|layout| old.contains(&layout.name))
             .flat_map(|layout| {
@@ -1115,7 +1149,7 @@ fn share_one<'n>(
                     .map(|(offset, _)| element_name(&layout.name, *offset))
             })
             .collect();
-        ir.structures.retain(|layout| {
+        ir.types.structures.retain(|layout| {
             if old.contains(&layout.name) {
                 elements.extend(&layout.elements);
                 false
@@ -1127,7 +1161,12 @@ fn share_one<'n>(
         point_to(ir, |name| old.contains(name), ty);
         elements.sort_unstable();
         elements.dedup();
-        if let Some(known) = ir.structures.iter_mut().find(|layout| layout.name == *name) {
+        if let Some(known) = ir
+            .types
+            .structures
+            .iter_mut()
+            .find(|layout| layout.name == *name)
+        {
             known.fields.clone_from(&declared.fields);
             known.elements.extend(elements);
             known.elements.sort_unstable();
@@ -1138,12 +1177,20 @@ fn share_one<'n>(
     }
     // Functions with only a partial access still need the shared declaration.
     if nodes.any(|(node, _)| matches!(node, Node::Register(..) | Node::Return(..) | Node::Slot(..)))
-        && (ir.params.iter().any(|param| param.ty == *ty)
-            || ir.stack_params.iter().any(|param| param.ty == *ty)
-            || ir.ret_type == *ty
-            || ir.value_types.values().any(|current| current == ty)
-            || ir.slot_types.values().any(|current| current == ty))
-        && !ir.structures.iter().any(|layout| layout.name == *name)
+        && (ir.declaration.params.iter().any(|param| param.ty == *ty)
+            || ir
+                .declaration
+                .stack_params
+                .iter()
+                .any(|param| param.ty == *ty)
+            || ir.declaration.ret_type == *ty
+            || ir.types.value_types.values().any(|current| current == ty)
+            || ir.types.slot_types.values().any(|current| current == ty))
+        && !ir
+            .types
+            .structures
+            .iter()
+            .any(|layout| layout.name == *name)
     {
         declare(ir, Vec::new());
     }

@@ -163,7 +163,7 @@ fn printed_members_preserve_declared_types_and_access_widths() {
                 CType::U64,
                 stmts,
             );
-            ir.members = fields
+            ir.types.members = fields
                 .iter()
                 .map(|(offset, name, ty, width)| Member {
                     structure: "record".to_owned(),
@@ -173,7 +173,7 @@ fn printed_members_preserve_declared_types_and_access_widths() {
                     width: *width,
                 })
                 .collect();
-            ir.accesses = vec![Access {
+            ir.types.accesses = vec![Access {
                 register: 7,
                 fields: fields
                     .iter()
@@ -183,7 +183,7 @@ fn printed_members_preserve_declared_types_and_access_widths() {
                     })
                     .collect(),
             }];
-            ir.definitions = vec![
+            ir.types.definitions = vec![
                 Definition {
                     name: "struct pair".to_owned(),
                     members: vec!["uint32_t lo;".to_owned(), "uint32_t hi;".to_owned()],
@@ -334,7 +334,7 @@ fn printed_debug_structure_arrays_preserve_indices_and_widths() {
                 signed: true,
             })],
         );
-        ir.definitions = vec![Definition {
+        ir.types.definitions = vec![Definition {
             name: "struct item".into(),
             members: vec![
                 "int32_t count;".into(),
@@ -347,7 +347,7 @@ fn printed_debug_structure_arrays_preserve_indices_and_widths() {
             alignment: Some(4),
             compatible_with: vec![Convention::SysV],
         }];
-        ir.members = vec![
+        ir.types.members = vec![
             Member {
                 structure: "item".into(),
                 offset: 0,
@@ -364,20 +364,21 @@ fn printed_debug_structure_arrays_preserve_indices_and_widths() {
             },
         ];
         match case {
-            "unknown_size" => ir.definitions[0].size = 0,
-            "low_alignment" => ir.definitions[0].alignment = Some(1),
-            "other_convention" => ir.definitions[0].compatible_with.clear(),
-            "moved_member" => ir.members[1].offset = 3,
-            "narrow_member" => ir.members[1].width = 1,
-            "two_definitions" => ir.definitions.push(ir.definitions[0].clone()),
+            "unknown_size" => ir.types.definitions[0].size = 0,
+            "low_alignment" => ir.types.definitions[0].alignment = Some(1),
+            "other_convention" => ir.types.definitions[0].compatible_with.clear(),
+            "moved_member" => ir.types.members[1].offset = 3,
+            "narrow_member" => ir.types.members[1].width = 1,
+            "two_definitions" => ir.types.definitions.push(ir.types.definitions[0].clone()),
             // A bit-field, which the loader declares as bytes without a name.
             "bit_field" => {
-                ir.definitions[0].members[1] = "uint8_t gap_0x4[0x2];".into();
-                ir.definitions[0].fields.pop();
+                ir.types.definitions[0].members[1] = "uint8_t gap_0x4[0x2];".into();
+                ir.types.definitions[0].fields.pop();
             }
             "union" => {
-                ir.definitions[0].name = "union choice".into();
-                ir.params[0].ty = CType::pointer_to(CType::Named("union choice".into()));
+                ir.types.definitions[0].name = "union choice".into();
+                ir.declaration.params[0].ty =
+                    CType::pointer_to(CType::Named("union choice".into()));
             }
             _ => {}
         }
@@ -386,32 +387,36 @@ fn printed_debug_structure_arrays_preserve_indices_and_widths() {
             assert!(code.contains("struct item {"), "{code}");
         }
         assert_eq!(code.contains("].kind"), by_member, "{name}: {code}");
-        ir.params.push(Param::new(2, "value", CType::U64));
+        ir.declaration
+            .params
+            .push(Param::new(2, "value", CType::U64));
         let StmtKind::Ret {
             value: Expr::Load { addr, .. },
             ..
-        } = &ir.blocks[0].stmts[0].kind
+        } = &ir.code.blocks[0].stmts[0].kind
         else {
             unreachable!()
         };
         let addr = *addr.clone();
-        ir.blocks[0]
+        ir.code.blocks[0]
             .stmts
             .insert(0, Stmt::store(addr, Expr::reg(2, 64), 2));
         if case == "two_members" {
-            ir.params.push(Param::new(1, "count", CType::I32));
+            ir.declaration
+                .params
+                .push(Param::new(1, "count", CType::I32));
             let count_addr = Expr::bin(
                 BinOp::Add,
                 Expr::reg(7, 64),
                 Expr::bin(BinOp::Mul, Expr::reg(6, 64), Expr::number(8)),
             );
-            ir.blocks[0]
+            ir.code.blocks[0]
                 .stmts
                 .insert(0, Stmt::store(count_addr.clone(), Expr::reg(1, 32), 4));
             let Some(Stmt {
                 kind: StmtKind::Ret { value, .. },
                 ..
-            }) = ir.blocks[0].stmts.last_mut()
+            }) = ir.code.blocks[0].stmts.last_mut()
             else {
                 unreachable!()
             };
@@ -453,7 +458,7 @@ fn printed_debug_structure_arrays_preserve_indices_and_widths() {
         if case == "plain" {
             let mut address_ir = ir.clone();
             address_ir.name = Some("debug_array_address".into());
-            address_ir.blocks[0].stmts = vec![Stmt::ret(Expr::bin(
+            address_ir.code.blocks[0].stmts = vec![Stmt::ret(Expr::bin(
                 BinOp::Add,
                 Expr::reg(7, 64),
                 Expr::bin(BinOp::Mul, Expr::reg(6, 64), Expr::number(8)),
@@ -524,25 +529,25 @@ fn single_use_structure_addresses_preserve_printed_memory_reads() {
             CType::U64,
             stmts,
         );
-        ir.structures.push(vlk::types::Structure {
+        ir.types.structures.push(vlk::types::Structure {
             name: "record".into(),
             fields: vec![(0, CType::U64), (8, CType::U64), (16, CType::U64)],
             size: Some(24),
             elements: vec![variable],
         });
-        ir.value_types.insert(
+        ir.types.value_types.insert(
             variable,
             CType::pointer_to(CType::Named("struct record".into())),
         );
         if case == "read_in_other_block" {
-            let reader = ir.blocks[0].stmts.pop().expect("the return");
-            ir.blocks[0].stmts.push(Stmt::brif(
+            let reader = ir.code.blocks[0].stmts.pop().expect("the return");
+            ir.code.blocks[0].stmts.push(Stmt::brif(
                 Cond::Eq,
                 Expr::reg(6, 64),
                 Expr::number(0),
                 0x20,
             ));
-            ir.blocks.extend([
+            ir.code.blocks.extend([
                 Block {
                     start: 0x10,
                     stmts: vec![reader],

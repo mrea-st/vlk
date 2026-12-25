@@ -271,7 +271,7 @@ mod tests {
             text: None,
         });
         apply(&project, &mut ir).unwrap();
-        assert_eq!(ir.debug_globals[0].2, 4);
+        assert_eq!(ir.types.debug_globals[0].2, 4);
     }
 
     #[test]
@@ -303,7 +303,7 @@ mod tests {
     #[test]
     fn declared_layouts_cannot_be_hidden_by_inferred_layouts() {
         let mut ir = crate::ir::FunctionIr::single_block(crate::target::Isa::X86_64, Vec::new());
-        ir.structures.push(crate::types::Structure {
+        ir.types.structures.push(crate::types::Structure {
             name: "record".to_owned(),
             fields: vec![(0, crate::types::CType::I32)],
             size: Some(4),

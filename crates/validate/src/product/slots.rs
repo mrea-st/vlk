@@ -378,12 +378,12 @@ fn in_registers(
 pub fn spilled(ir: &FunctionIr) -> Option<Vec<Block>> {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let narrow = vlk_arch::arch::pointer_bits(ir.isa) == 32;
-    let entries = unwound_frame_addresses(&ir.blocks, sp, narrow, &ir.landing_pads)?;
+    let entries = unwound_frame_addresses(&ir.code.blocks, sp, narrow, &ir.code.landing_pads)?;
     let mut found = Found::new();
     // Bytes that others may read.
     let mut shared: Vec<(i64, i64)> = Vec::new();
     let mut highest = 0;
-    for (block, entry) in ir.blocks.iter().zip(&entries) {
+    for (block, entry) in ir.code.blocks.iter().zip(&entries) {
         let mut state = entry.clone();
         for stmt in &block.stmts {
             // One at a distance not known is taken to go elsewhere.
@@ -434,7 +434,7 @@ pub fn spilled(ir: &FunctionIr) -> Option<Vec<Block>> {
         return None;
     }
     Some(in_registers(
-        &ir.blocks,
+        &ir.code.blocks,
         &entries,
         (None, sp),
         &slots,

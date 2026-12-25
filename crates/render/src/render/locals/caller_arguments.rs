@@ -17,7 +17,7 @@ impl Locals {
         names: &mut super::super::names::Names<'_>,
     ) -> Option<CallerArgument> {
         let mut stored = rustc_hash::FxHashSet::default();
-        for block in &ir.blocks {
+        for block in &ir.code.blocks {
             for stmt in &block.stmts {
                 if let StmtKind::Store { addr, .. } = &stmt.kind {
                     stored.extend(places::key(addr, stack_pointer(ir.isa)));

@@ -37,7 +37,7 @@ fn changes_ir(ty: &syn::Type) -> bool {
     struct Named(bool);
     impl<'ast> Visit<'ast> for Named {
         fn visit_ident(&mut self, ident: &'ast syn::Ident) {
-            self.0 |= ident == "FunctionIr" || ident == "Block";
+            self.0 |= ident == "FunctionIr" || ident == "Code" || ident == "Block";
         }
     }
     let syn::Type::Reference(reference) = ty else {
@@ -247,13 +247,21 @@ const CHANGING: [&str; 19] = [
     "dedup",
 ];
 
+/// Whether `expr` is the field `name` of what `base` tells.
+fn field(expr: &syn::Expr, name: &str, base: impl Fn(&syn::Expr) -> bool) -> bool {
+    matches!(expr, syn::Expr::Field(field)
+        if matches!(&field.member, syn::Member::Named(member) if member == name)
+            && base(&field.base))
+}
+
+fn code(expr: &syn::Expr) -> bool {
+    let ir = |expr: &syn::Expr| matches!(expr, syn::Expr::Path(path) if path.path.is_ident("ir"));
+    field(expr, "code", ir)
+}
+
 fn blocks(expr: &syn::Expr) -> bool {
     match expr {
-        syn::Expr::Field(field) => {
-            matches!(&field.member, syn::Member::Named(name) if name == "blocks")
-                && matches!(field.base.as_ref(), syn::Expr::Path(path) if path.path.is_ident("ir"))
-                || blocks(&field.base)
-        }
+        syn::Expr::Field(inner) => field(expr, "blocks", code) || blocks(&inner.base),
         syn::Expr::Index(index) => blocks(&index.expr),
         syn::Expr::MethodCall(call) => blocks(&call.receiver),
         _ => false,
@@ -316,7 +324,7 @@ impl<'ast> Visit<'ast> for Pipeline<'_> {
             && blocks(&call.receiver)
         {
             self.unchecked
-                .push(format!("ir.blocks...{}()", call.method));
+                .push(format!("ir.code.blocks...{}()", call.method));
         }
         syn::visit::visit_expr_method_call(self, call);
     }
@@ -339,14 +347,18 @@ impl<'ast> Visit<'ast> for Pipeline<'_> {
             expr,
             ..
         }) if hands_over(expr));
-        if self.inside && (whole || blocks(&assign.left)) {
+        if self.inside && (whole || code(&assign.left) || blocks(&assign.left)) {
             self.unchecked.push("an assignment to the IR".to_owned());
         }
         syn::visit::visit_expr_assign(self, assign);
     }
     fn visit_expr_reference(&mut self, reference: &'ast syn::ExprReference) {
-        if self.inside && reference.mutability.is_some() && blocks(&reference.expr) {
-            self.unchecked.push("&mut ir.blocks".to_owned());
+        if self.inside && reference.mutability.is_some() {
+            if code(&reference.expr) {
+                self.unchecked.push("&mut ir.code".to_owned());
+            } else if blocks(&reference.expr) {
+                self.unchecked.push("&mut ir.code.blocks".to_owned());
+            }
         }
         syn::visit::visit_expr_reference(self, reference);
     }
@@ -391,17 +403,17 @@ fn unchecked_steps_are_found() {
     };
     add(
         "pipeline",
-        "fn tidy(ir: &mut FunctionIr) { ir.blocks.clear(); }",
+        "fn tidy(ir: &mut FunctionIr) { ir.code.blocks.clear(); }",
     );
     add("passes", "fn checked_pass(ir: &mut FunctionIr) {}");
     add("passes", "fn reads(ir: &FunctionIr) -> bool { true }");
     add(
         "passes",
         "fn both(ir: &mut FunctionIr) {
-            let count = |ir: &FunctionIr| ir.blocks.len();
+            let count = |ir: &FunctionIr| ir.code.blocks.len();
             count(ir);
             checked_pass(ir);
-            ir.addresses = addresses(&ir.blocks);
+            ir.code.addresses = addresses(&ir.code.blocks);
         }",
     );
     add(
@@ -417,8 +429,10 @@ fn unchecked_steps_are_found() {
             tidy(ir);
             vlk_analysis::observer::checked(\"tidy\", ir, |ir| tidy(ir));
             passes::checked_pass(ir);
-            ir.blocks.retain(|_| true);
-            for block in &mut ir.blocks {}
+            ir.code.blocks.retain(|_| true);
+            for block in &mut ir.code.blocks {}
+            ir.code = other();
+            replace(&mut ir.code);
             let _ = passes::reads(&ir);
             let _ = passes::reads(ir);
             passes::both(ir);
@@ -432,8 +446,10 @@ fn unchecked_steps_are_found() {
         unchecked_steps(&syntax, "pipeline", None, &functions, &BTreeSet::new()),
         [
             "pipeline::tidy",
-            "ir.blocks...retain()",
-            "&mut ir.blocks",
+            "ir.code.blocks...retain()",
+            "&mut ir.code.blocks",
+            "an assignment to the IR",
+            "&mut ir.code",
             "passes::hides",
             "passes::replaces",
             "pipeline::unknown",

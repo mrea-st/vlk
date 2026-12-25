@@ -90,7 +90,7 @@ impl Search<'_> {
         let mut left = self.set.clone();
         let mut stores = Vec::new();
         let mut set: Vec<(i64, u8)> = Vec::new();
-        for (position, stmt) in self.ir.blocks[block].stmts[..=last]
+        for (position, stmt) in self.ir.code.blocks[block].stmts[..=last]
             .iter()
             .enumerate()
             .rev()
@@ -150,7 +150,7 @@ impl Search<'_> {
     fn find_in(&self, block: usize, mut known: Contents) -> Option<Setup> {
         let mut lists: Vec<i64> = self.lists.iter().map(|list| list.base).collect();
         let mut found: Option<Setup> = None;
-        for (position, stmt) in self.ir.blocks[block].stmts.iter().enumerate() {
+        for (position, stmt) in self.ir.code.blocks[block].stmts.iter().enumerate() {
             let StmtKind::Store { addr, value, width } = &stmt.kind else {
                 if found.is_some() && !matches!(stmt.kind, StmtKind::Assign { .. }) {
                     break;
@@ -239,7 +239,7 @@ pub(super) fn mark(
         else {
             break;
         };
-        let stmts = &mut ir.blocks[setup.block].stmts;
+        let stmts = &mut ir.code.blocks[setup.block].stmts;
         stmts[*first] = instruction.with_origin(stmts[*first].at);
         for store in &setup.stores[..setup.stores.len() - 1] {
             stmts.remove(*store);
@@ -302,7 +302,7 @@ fn load_again(
 ) {
     let liveness = Liveness::of(ir);
     let mut live = liveness.at_end(block);
-    for (at, stmt) in ir.blocks[block]
+    for (at, stmt) in ir.code.blocks[block]
         .stmts
         .iter()
         .enumerate()
@@ -326,7 +326,9 @@ fn load_again(
             }
         }
     }
-    ir.blocks[block].stmts.splice(position..position, loads);
+    ir.code.blocks[block]
+        .stmts
+        .splice(position..position, loads);
 }
 
 #[cfg(test)]

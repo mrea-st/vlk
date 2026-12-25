@@ -48,7 +48,7 @@ fn specializing_a_primary_keeps_secondary_bits_and_provenance() {
     let registers_used_only_at_32_bits = specialize_widths(&mut ir, &|_| true);
     assert!(registers_used_only_at_32_bits.contains(&VARIABLE_BASE));
     assert!(!registers_used_only_at_32_bits.contains(&(VARIABLE_BASE + 1)));
-    let outputs = ir.blocks[0].stmts[0].call_outputs();
+    let outputs = ir.code.blocks[0].stmts[0].call_outputs();
     assert_eq!(
         outputs
             .iter()
@@ -79,7 +79,7 @@ fn a_variable_of_extended_words_becomes_a_32_bit_variable() {
             assign(limit, word(Expr::reg(0, 64))),
         ],
     );
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 1,
         stmts: vec![
             assign(
@@ -90,14 +90,19 @@ fn a_variable_of_extended_words_becomes_a_32_bit_variable() {
             Stmt::brif(Cond::Lt, Expr::reg(count, 64), Expr::reg(limit, 64), 1),
         ],
     });
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 2,
         stmts: vec![Stmt::ret(Expr::reg(count, 64))],
     });
     let words = super::narrow_extended_words(&mut ir);
     assert_eq!(words, [count, limit].into_iter().collect());
     let narrow = |index| Expr::reg(index, 32);
-    let stmts: Vec<&Stmt> = ir.blocks.iter().flat_map(|block| &block.stmts).collect();
+    let stmts: Vec<&Stmt> = ir
+        .code
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .collect();
     assert!(
         matches!(&stmts[0].kind, StmtKind::Assign { dest, value: Expr::Const(0xffff_ffff, _), .. }
         if dest.width == 32)
@@ -155,7 +160,10 @@ fn a_variable_that_may_hold_more_than_a_word_is_left_alone() {
     ];
     let mut ir = FunctionIr::single_block(Isa::RiscV64, stmts.clone());
     assert!(super::narrow_extended_words(&mut ir).is_empty());
-    assert_eq!(format!("{:?}", ir.blocks[0].stmts), format!("{stmts:?}"));
+    assert_eq!(
+        format!("{:?}", ir.code.blocks[0].stmts),
+        format!("{stmts:?}")
+    );
 }
 
 #[test]
@@ -186,7 +194,7 @@ fn a_comparison_with_a_value_no_word_holds_stays_wide() {
     );
     super::narrow_extended_words(&mut ir);
     assert!(
-        matches!(&ir.blocks[0].stmts[1].kind, StmtKind::Brif { lhs, rhs, .. }
+        matches!(&ir.code.blocks[0].stmts[1].kind, StmtKind::Brif { lhs, rhs, .. }
         if *lhs == word(Expr::reg(variable, 32)) && *rhs == Expr::number(0x8000_0000))
     );
 }
@@ -206,7 +214,7 @@ fn the_bits_in_which_two_words_differ_are_compared_as_a_word() {
     );
     super::narrow_extended_words(&mut ir);
     assert!(
-        matches!(&ir.blocks[0].stmts[0].kind, StmtKind::Brif { width: 32, lhs, .. }
+        matches!(&ir.code.blocks[0].stmts[0].kind, StmtKind::Brif { width: 32, lhs, .. }
         if *lhs == differ(Expr::reg(0, 32), Expr::reg(1, 32)))
     );
 }
@@ -226,16 +234,16 @@ fn a_register_some_path_returns_as_it_came_in_is_returned_whole() {
             entry.insert(0, assign(0, low(Expr::reg(2, 64))));
         }
         let mut ir = FunctionIr::single_block(Isa::X86_64, entry);
-        ir.blocks.push(Block {
+        ir.code.blocks.push(Block {
             start: 1,
             stmts: vec![assign(0, low(Expr::reg(3, 64)))],
         });
-        ir.blocks.push(Block {
+        ir.code.blocks.push(Block {
             start: 2,
             stmts: vec![Stmt::ret(Expr::reg(0, 64))],
         });
         specialize_widths(&mut ir, &|_| false);
-        assert_eq!(ir.blocks[2].stmts[0], Stmt::ret(Expr::reg(0, width)));
+        assert_eq!(ir.code.blocks[2].stmts[0], Stmt::ret(Expr::reg(0, width)));
     }
 }
 
@@ -268,7 +276,7 @@ fn a_word_a_call_extends_by_its_sign_is_returned_whole() {
         );
         specialize_widths(&mut ir, &|_| true);
         assert_eq!(
-            ir.blocks[0].stmts[1],
+            ir.code.blocks[0].stmts[1],
             Stmt::ret(Expr::reg(returned, width)),
             "{isa:?}"
         );
@@ -298,7 +306,7 @@ fn a_word_an_instruction_leaves_is_read_without_a_mask() {
             ],
         );
         super::read_words(&mut ir);
-        let StmtKind::Ret { value, .. } = &ir.blocks[0].stmts[1].kind else {
+        let StmtKind::Ret { value, .. } = &ir.code.blocks[0].stmts[1].kind else {
             panic!("a return");
         };
         !matches!(value, Expr::Bin { .. })
@@ -345,7 +353,7 @@ fn a_byte_of_a_word_stays_a_byte_without_its_mask() {
     );
     assert!(specialize_widths(&mut ir, &|_| false).contains(&3));
     assert_eq!(
-        ir.blocks[0].stmts[1],
+        ir.code.blocks[0].stmts[1],
         Stmt::store(Expr::reg(2, 64), high_bits(byte), 4)
     );
 }

@@ -92,8 +92,16 @@ pub(super) fn facts<'a>(
     symbols: &Symbols,
     takes_list: &'a dyn Fn(&Stmt) -> Option<usize>,
 ) -> Option<vlk_analysis::passes::va_list::Facts<'a>> {
-    let clashes = ir.params.iter().any(|param| param.name == "va_list")
-        || ir.stack_params.iter().any(|param| param.name == "va_list")
+    let clashes = ir
+        .declaration
+        .params
+        .iter()
+        .any(|param| param.name == "va_list")
+        || ir
+            .declaration
+            .stack_params
+            .iter()
+            .any(|param| param.name == "va_list")
         || ["va_list", "va_start", "va_arg", "va_end", "va_copy"]
             .iter()
             .any(|name| {
@@ -106,7 +114,7 @@ pub(super) fn facts<'a>(
     (!clashes).then(|| vlk_analysis::passes::va_list::Facts {
         format: symbols.target_format,
         declared_variadic: symbols.variadic_functions.get(&ir.addr)
-            == Some(&(ir.params.len() + ir.stack_params.len())),
+            == Some(&(ir.declaration.params.len() + ir.declaration.stack_params.len())),
         takes_list,
     })
 }
@@ -141,7 +149,10 @@ pub(super) fn takes_list(
 /// or a pointer.
 pub(super) fn is_structure(ir: &FunctionIr) -> bool {
     use vlk_types::types::Convention;
-    matches!(ir.convention, Convention::Aapcs32 | Convention::Aapcs64)
+    matches!(
+        ir.declaration.convention,
+        Convention::Aapcs32 | Convention::Aapcs64
+    )
 }
 
 /// The list `given` hands on, or its address, as a call takes it.
@@ -175,7 +186,7 @@ pub(super) fn address(given: &Expr, ctx: &Ctx<'_>) -> String {
 
 /// The names of the lists `ir` sets up, when it has `va_start`.
 pub(super) fn plan(ir: &FunctionIr, names: &mut Names<'_>) -> Option<Plan> {
-    let stmts = || ir.blocks.iter().flat_map(|block| &block.stmts);
+    let stmts = || ir.code.blocks.iter().flat_map(|block| &block.stmts);
     let saves = |stmt: &&Stmt| {
         matches!(&stmt.kind, StmtKind::Machine { instruction: MachineInstruction::VaStart(start), .. }
             if !start.again)
@@ -194,9 +205,9 @@ pub(super) fn plan(ir: &FunctionIr, names: &mut Names<'_>) -> Option<Plan> {
         lists,
         left: open_at_returns(ir).iter().map(place).collect(),
         result: super::vacant_name("variadic_result", names),
-        last: match ir.stack_params.last() {
+        last: match ir.declaration.stack_params.last() {
             Some(param) => param.name.clone(),
-            None => ir.params.last()?.name.clone(),
+            None => ir.declaration.params.last()?.name.clone(),
         },
     })
 }

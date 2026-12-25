@@ -14,12 +14,12 @@ fn a_returned_variable_keeps_its_width() {
             Stmt::ret(Expr::reg(VARIABLE_BASE, 32)),
         ],
     );
-    ir.params = vec![Param {
+    ir.declaration.params = vec![Param {
         index: 7,
         name: "x".to_owned(),
         ty: CType::U32,
     }];
-    ir.ret_type = CType::U64;
+    ir.declaration.ret_type = CType::U64;
     let code = crate::render::render(&ir, &[], &Default::default(), &[]);
     assert!(code.contains("return x + 1;"), "{code}");
 }

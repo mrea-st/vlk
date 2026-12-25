@@ -235,7 +235,8 @@ impl FunctionIr {
             }
             visit::children(expr).into_iter().find_map(within)
         }
-        self.blocks
+        self.code
+            .blocks
             .iter()
             .flat_map(|block| &block.stmts)
             .flat_map(Stmt::operands)

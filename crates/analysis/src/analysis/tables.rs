@@ -18,7 +18,7 @@ pub(super) fn mark(ir: &mut FunctionIr, image: &Image) {
     let pointer = vlk_arch::arch::pointer_bytes(ir.isa);
     let mut assigned: FxHashMap<u16, Expr> = FxHashMap::default();
     let mut several = FxHashSet::default();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         for register in vlk_ir::ir::visit::statement_writes(stmt) {
             if assigned.contains_key(&register) {
                 several.insert(register);
@@ -39,7 +39,7 @@ pub(super) fn mark(ir: &mut FunctionIr, image: &Image) {
         assigned,
         pointer,
     };
-    for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+    for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
         if let Stmt {
             kind: StmtKind::Store { addr, value, .. },
             ..

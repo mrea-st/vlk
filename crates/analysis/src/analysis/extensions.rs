@@ -36,13 +36,13 @@ pub(super) fn apply(image: &Image, ir: &mut FunctionIr) {
     let (unlike, entry): (BTreeMap<_, _>, BTreeMap<_, _>) = entry(image, ir)
         .into_iter()
         .partition(|(_, extended)| !extended.as_declared);
-    ir.entry_extensions = entry
+    ir.declaration.entry_extensions = entry
         .into_iter()
         .map(|(register, extended)| (register, extended.extension))
         .collect();
     let (results, unlike_results) = results(image, ir);
-    ir.result_extensions = results;
-    for block in &mut ir.blocks {
+    ir.calls.result_extensions = results;
+    for block in &mut ir.code.blocks {
         let extended = |stmt: &Stmt| {
             let extension = unlike_results.of(stmt)?;
             // The caller gets what the callee of a tail call leaves.
@@ -119,7 +119,7 @@ impl Extended {
 /// The argument registers the debug information's declaration of the
 /// function in `ir` gives integer types it takes extended.
 fn entry(image: &Image, ir: &FunctionIr) -> BTreeMap<u16, Extended> {
-    if taken(ir.convention, &SHORT).is_none() {
+    if taken(ir.declaration.convention, &SHORT).is_none() {
         return BTreeMap::new();
     }
     let Some(types) = vlk_loader::loader::dwarf::function_types(image, ir.addr) else {
@@ -127,9 +127,9 @@ fn entry(image: &Image, ir: &FunctionIr) -> BTreeMap<u16, Extended> {
     };
     super::typing::declared_parameters(&types, ir)
         .into_iter()
-        .filter(|(_, param)| ir.convention.arguments().contains(&param.index))
+        .filter(|(_, param)| ir.declaration.convention.arguments().contains(&param.index))
         .filter_map(|(_, param)| {
-            let extension = taken(ir.convention, &param.ty)?;
+            let extension = taken(ir.declaration.convention, &param.ty)?;
             Some((param.index, Extended::of(extension, &param.ty)))
         })
         .collect()
@@ -160,7 +160,7 @@ pub(super) fn narrow_stack_reads(image: &Image, ir: &mut FunctionIr) {
         .into_iter()
         .filter_map(|(offset, size, ty)| {
             let width = u8::try_from(size.checked_mul(8)?).ok()?;
-            let extension = ir.convention.slot_extension(&ty, width)?;
+            let extension = ir.declaration.convention.slot_extension(&ty, width)?;
             Some(Slot {
                 offset,
                 size: size as u8,
@@ -173,7 +173,7 @@ pub(super) fn narrow_stack_reads(image: &Image, ir: &mut FunctionIr) {
     }
     let frame = Frame::of(ir);
     let mut kept = vec![true; slots.len()];
-    frame.visit(&ir.blocks, |state, _, stmt| {
+    frame.visit(&ir.code.blocks, |state, _, stmt| {
         // The slots it writes, and those it hands an address of to other code.
         let mut reached: Vec<(Value, u8)> = Vec::new();
         match &stmt.kind {
@@ -202,7 +202,7 @@ pub(super) fn narrow_stack_reads(image: &Image, ir: &mut FunctionIr) {
         .filter_map(|(slot, kept)| kept.then_some(slot))
         .collect();
     let big_endian = ir.big_endian;
-    frame.edit(&mut ir.blocks, |state, stmt| {
+    frame.edit(&mut ir.code.blocks, |state, stmt| {
         for operand in stmt.operands_mut() {
             narrow_reads(operand, state, &slots, big_endian);
         }
@@ -290,7 +290,7 @@ fn results(image: &Image, ir: &FunctionIr) -> (ResultExtensions, ResultExtension
     let mut unlike = ResultExtensions::default();
     let mut seen = rustc_hash::FxHashSet::default();
     let mut through_registers = Vec::new();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         let Stmt {
             at,
             kind:
@@ -372,6 +372,7 @@ fn through_parameters(image: &Image, ir: &FunctionIr, sites: &[u64]) -> BTreeMap
         .collect();
     let copies: FxHashMap<u16, u16> = ssa
         .ir
+        .code
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
@@ -387,7 +388,7 @@ fn through_parameters(image: &Image, ir: &FunctionIr, sites: &[u64]) -> BTreeMap
         })
         .collect();
     let mut found = BTreeMap::new();
-    for stmt in ssa.ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ssa.ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         let Stmt {
             at: Some(at),
             kind:

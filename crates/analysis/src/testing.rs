@@ -12,7 +12,7 @@ pub(crate) fn assign(index: u16, value: Expr) -> Stmt {
 /// A function of `blocks`, each 0x10 past the one before it.
 pub(crate) fn function(isa: Isa, blocks: Vec<Vec<Stmt>>) -> FunctionIr {
     let mut ir = FunctionIr::single_block(isa, Vec::new());
-    ir.blocks = (0u64..)
+    ir.code.blocks = (0u64..)
         .step_by(0x10)
         .zip(blocks)
         .map(|(start, stmts)| Block { start, stmts })

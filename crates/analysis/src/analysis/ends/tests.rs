@@ -25,7 +25,7 @@ fn the_end_of_an_object_counts_from_the_object() {
         FunctionIr::single_block(Isa::RiscV64, vec![Stmt::ret(Expr::address(TABLE + SIZE))]);
     assert!(super::name(&mut ir, &image));
     let mut constants = Vec::new();
-    for operand in ir.blocks[0].stmts[0].operands() {
+    for operand in ir.code.blocks[0].stmts[0].operands() {
         for part in vlk_ir::ir::visit::children(operand) {
             constants.push((part.clone(), part.is_address()));
         }

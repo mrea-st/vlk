@@ -25,7 +25,7 @@ fn extended_frame_bounds_exclude_incoming_parameter_addresses() {
         ));
     }
     let mut ir = FunctionIr::single_block(Isa::X86_64, stmts);
-    ir.stack_params.push(StackParam {
+    ir.declaration.stack_params.push(StackParam {
         offset: 8,
         size: 8,
         name: "incoming".to_owned(),
@@ -76,14 +76,14 @@ fn scalar_stack_binding(adjustment: Option<Expr>, slots: i64) -> FunctionIr {
         loaded(),
     )));
     let mut ir = FunctionIr::single_block(Isa::AArch64, stmts);
-    ir.convention = Convention::Aapcs64;
-    ir.ret_type = CType::U64;
-    ir.params = vec![Param {
+    ir.declaration.convention = Convention::Aapcs64;
+    ir.declaration.ret_type = CType::U64;
+    ir.declaration.params = vec![Param {
         index: 0,
         name: "adjustment".to_owned(),
         ty: CType::U64,
     }];
-    ir.stack_params = (0..slots)
+    ir.declaration.stack_params = (0..slots)
         .map(|slot| StackParam {
             offset: slot * 8,
             size: 8,
@@ -99,7 +99,7 @@ fn set_access_widths(mut ir: FunctionIr, first: u8, second: u8) -> FunctionIr {
     let StmtKind::Assign {
         value: Expr::Load { width, .. },
         ..
-    } = &mut ir.blocks[0].stmts[0].kind
+    } = &mut ir.code.blocks[0].stmts[0].kind
     else {
         panic!("expected initial load");
     };
@@ -107,7 +107,7 @@ fn set_access_widths(mut ir: FunctionIr, first: u8, second: u8) -> FunctionIr {
     let StmtKind::Ret {
         value: Expr::Bin { rhs, .. },
         ..
-    } = &mut ir.blocks[0].stmts.last_mut().unwrap().kind
+    } = &mut ir.code.blocks[0].stmts.last_mut().unwrap().kind
     else {
         panic!("expected return expression");
     };
@@ -134,7 +134,7 @@ fn address_value_binding(base: FrameBase, indexed: bool) -> FunctionIr {
     let StmtKind::Assign {
         value: Expr::Load { addr, .. },
         ..
-    } = &mut ir.blocks[0].stmts[0].kind
+    } = &mut ir.code.blocks[0].stmts[0].kind
     else {
         panic!("expected initial load");
     };
@@ -148,20 +148,20 @@ fn address_value_binding(base: FrameBase, indexed: bool) -> FunctionIr {
     } else {
         Expr::bin(BinOp::Add, Expr::reg(31, 64), Expr::number(16))
     };
-    *ir.blocks[0].stmts.last_mut().unwrap() = Stmt::ret(address);
+    *ir.code.blocks[0].stmts.last_mut().unwrap() = Stmt::ret(address);
     ir
 }
 
 fn indirect_exit() -> FunctionIr {
     let mut ir = scalar_stack_binding(None, 1);
-    *ir.blocks[0].stmts.last_mut().unwrap() = Stmt::jump(Expr::reg(0, 64));
+    *ir.code.blocks[0].stmts.last_mut().unwrap() = Stmt::jump(Expr::reg(0, 64));
     ir
 }
 
 /// The indirect exit can reach a second block whose frame height is unknown.
 fn invariant_unknown_entry() -> FunctionIr {
     let mut ir = indirect_exit();
-    ir.blocks.push(vlk_ir::ir::Block {
+    ir.code.blocks.push(vlk_ir::ir::Block {
         start: 8,
         stmts: vec![Stmt::ret(Expr::Load {
             addr: Box::new(Expr::reg(31, 64)),
@@ -201,15 +201,16 @@ fn legacy_stack_binding_requires_a_stable_frame_origin() {
         )
     };
     let mut narrower = scalar_stack_binding(None, 1);
-    narrower.stack_params[0].ty = CType::U32;
+    narrower.declaration.stack_params[0].ty = CType::U32;
     let mut exception_entry = invariant_unknown_entry();
-    exception_entry.blocks[0]
+    exception_entry.code.blocks[0]
         .stmts
         .insert(1, binding_call(None));
-    *exception_entry.blocks[0].stmts.last_mut().unwrap() = Stmt::ret(Expr::reg(VARIABLE_BASE, 64));
-    exception_entry.landing_pads = vec![(8, vec![(0, 4)])];
+    *exception_entry.code.blocks[0].stmts.last_mut().unwrap() =
+        Stmt::ret(Expr::reg(VARIABLE_BASE, 64));
+    exception_entry.code.landing_pads = vec![(8, vec![(0, 4)])];
     let mut opaque_entry = invariant_unknown_entry();
-    opaque_entry.blocks[1].stmts.insert(
+    opaque_entry.code.blocks[1].stmts.insert(
         0,
         Stmt {
             at: None,
@@ -220,7 +221,7 @@ fn legacy_stack_binding_requires_a_stable_frame_origin() {
         },
     );
     let mut transient_entry = invariant_unknown_entry();
-    transient_entry.blocks[1].stmts.splice(
+    transient_entry.code.blocks[1].stmts.splice(
         0..0,
         [
             set_sp(Expr::bin(BinOp::Sub, Expr::reg(31, 64), Expr::number(16))),
@@ -228,7 +229,7 @@ fn legacy_stack_binding_requires_a_stable_frame_origin() {
         ],
     );
     let mut clobbering_entry = invariant_unknown_entry();
-    clobbering_entry.blocks[1]
+    clobbering_entry.code.blocks[1]
         .stmts
         .insert(0, binding_call(Some([31].into_iter().collect())));
     // The slot kept, and the widths its parameter addresses are read at.
@@ -418,9 +419,9 @@ fn a_slot_written_whole_starts_with_its_narrow_parameter() {
                 stmts.insert(0, Stmt::store(at(16), next, width));
             }
             let mut ir = FunctionIr::single_block(isa, stmts);
-            ir.convention = convention;
+            ir.declaration.convention = convention;
             ir.big_endian = big_endian;
-            ir.stack_params.push(StackParam {
+            ir.declaration.stack_params.push(StackParam {
                 offset: within,
                 size: if big_endian { bytes } else { word } as u64,
                 name: "last".to_owned(),
@@ -473,7 +474,7 @@ fn a_slot_is_no_variable_where_its_undefined_bytes_are_read() {
         (vec![Stmt::store(slot(), Expr::number(1), 8), read()], true),
     ] {
         let mut ir = FunctionIr::single_block(Isa::X86_64, stmts);
-        ir.stack_params.push(StackParam {
+        ir.declaration.stack_params.push(StackParam {
             offset: 16,
             size: 8,
             name: "last".to_owned(),
@@ -528,8 +529,8 @@ fn the_address_of_a_go_parameter_the_body_reads_is_that_of_the_parameter() {
         signed: false,
     };
     let mut ir = FunctionIr::single_block(Isa::X86_64, vec![call, Stmt::ret(load)]);
-    ir.convention = Convention::GoAbi0;
-    ir.stack_params = vec![StackParam {
+    ir.declaration.convention = Convention::GoAbi0;
+    ir.declaration.stack_params = vec![StackParam {
         offset: 8,
         size: 8,
         name: "a0".to_owned(),
@@ -567,8 +568,8 @@ fn a_local_after_the_saved_registers_keeps_its_own_address() {
         signed: false,
     }));
     let mut ir = FunctionIr::single_block(Isa::AArch64, stmts);
-    ir.variadic = true;
-    ir.params = vec![Param {
+    ir.declaration.variadic = true;
+    ir.declaration.params = vec![Param {
         index: 0,
         name: "a0".to_owned(),
         ty: CType::U64,

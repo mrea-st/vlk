@@ -17,7 +17,7 @@ pub(crate) fn checked<R>(
 fn control_within(ir: &FunctionIr) -> Option<(u64, &Stmt)> {
     let control =
         |stmt: &&Stmt| stmt.targets().next().is_some() || !vlk_ir::ir::cfg::runs_on(Some(stmt));
-    ir.blocks.iter().find_map(|block| {
+    ir.code.blocks.iter().find_map(|block| {
         let (_, within) = block.stmts.split_last()?;
         Some((block.start, within.iter().find(control)?))
     })

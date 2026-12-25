@@ -56,14 +56,20 @@ fn result_key(register: u16) -> u64 {
 
 /// `ir` with each change of the running goroutine noted as a call, where it has any.
 pub fn noting_goroutine(ir: &FunctionIr) -> Option<FunctionIr> {
-    let register = ir.convention.goroutine()?;
+    let register = ir.declaration.convention.goroutine()?;
     let sets =
         |stmt: &Stmt| matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == register);
-    if !ir.blocks.iter().flat_map(|block| &block.stmts).any(sets) {
+    if !ir
+        .code
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .any(sets)
+    {
         return None;
     }
     let mut noting = ir.clone();
-    for block in &mut noting.blocks {
+    for block in &mut noting.code.blocks {
         block.stmts = std::mem::take(&mut block.stmts)
             .into_iter()
             .flat_map(|stmt| {
@@ -73,7 +79,7 @@ pub fn noting_goroutine(ir: &FunctionIr) -> Option<FunctionIr> {
                         target: Some(GOROUTINE_SET),
                         args: Some(vec![Expr::reg(register, 64)]),
                         clobbers: Some(Registers::default()),
-                        ..Call::new(CallKind::Invoke, ir.convention)
+                        ..Call::new(CallKind::Invoke, ir.declaration.convention)
                     }),
                 });
                 std::iter::once(stmt).chain(note)
@@ -146,7 +152,7 @@ impl Answer {
     fn of(ir: &FunctionIr, address: u64, ty: &str) -> Self {
         let float = CType::Named(ty.to_owned()).precision();
         let mut registers = Vec::new();
-        for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+        for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
             if let StmtKind::Call(Call {
                 outputs,
                 convention,
@@ -228,6 +234,7 @@ fn target(ir: &FunctionIr, stmt: &Stmt) -> Option<u64> {
 /// lifter ends a call that does not return.
 fn never_returns(ir: &FunctionIr, address: u64) -> bool {
     let mut calls = ir
+        .code
         .blocks
         .iter()
         .flat_map(|block| {
@@ -249,7 +256,7 @@ pub fn callees(
 ) -> Result<BTreeMap<String, u64>, &'static str> {
     let mut callees = BTreeMap::new();
     let names = identifiers(code);
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         let StmtKind::Call(Call { args, .. }) = &stmt.kind else {
             continue;
         };
@@ -362,7 +369,7 @@ pub struct Noted<'a> {
 impl<'a> Noted<'a> {
     pub fn new(candidate: &'a Candidate, ir: &'a FunctionIr, seed: u64) -> Self {
         let mut widths: BTreeMap<Option<u64>, Vec<u32>> = BTreeMap::new();
-        for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+        for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
             let Stmt {
                 at,
                 kind:

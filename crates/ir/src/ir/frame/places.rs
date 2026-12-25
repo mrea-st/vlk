@@ -24,15 +24,23 @@ pub fn displacements(ir: &FunctionIr) -> Displacements {
         StmtKind::Call(Call { pushed_args, .. }) if *pushed_args != 0 => true,
         _ => statement_writes_register(stmt, sp),
     };
-    if !ir.blocks.iter().flat_map(|block| &block.stmts).any(moves) {
+    if !ir
+        .code
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .any(moves)
+    {
         return ir
+            .code
             .blocks
             .iter()
             .map(|block| vec![Some(0); block.stmts.len() + 1])
             .collect();
     }
     let frame = Frame::of(ir);
-    ir.blocks
+    ir.code
+        .blocks
         .iter()
         .enumerate()
         .map(|(block, body)| {
@@ -114,7 +122,7 @@ impl MayBeVolatile {
     pub fn of(ir: &FunctionIr) -> Self {
         let sp = stack_pointer(ir.isa);
         let slots = VolatileSlots::of(ir);
-        let mut stmts = ir.blocks.iter().flat_map(|block| &block.stmts);
+        let mut stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
         let settled = slots.is_empty() || !stmts.any(|stmt| statement_writes_register(stmt, sp));
         Self { sp, slots, settled }
     }

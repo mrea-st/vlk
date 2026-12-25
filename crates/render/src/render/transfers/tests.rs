@@ -54,8 +54,8 @@ fn fill_ir(isa: Isa, name: &str, first: u8, second: u8, offset: u64) -> Function
         ],
     );
     ir.name = Some(name.to_owned());
-    ir.ret_type = CType::Void;
-    ir.params = vec![Param {
+    ir.declaration.ret_type = CType::Void;
+    ir.declaration.params = vec![Param {
         index: 0,
         name: "data".to_owned(),
         ty: CType::pointer_to(CType::Int {
@@ -73,16 +73,17 @@ fn terminated_literal_stores_compile_and_preserve_all_bytes() {
         for reverse in [false, true] {
             let name = format!("literal_{index}_{}", u8::from(reverse));
             let mut ir = fill_ir(isa, &name, 4, 2, 4);
-            ir.params[0].name = "__builtin_strcpy".to_owned();
+            ir.declaration.params[0].name = "__builtin_strcpy".to_owned();
             for (position, value) in [(0, 0x39225c3f), (1, 0x0061)] {
-                let StmtKind::Store { value: stored, .. } = &mut ir.blocks[0].stmts[position].kind
+                let StmtKind::Store { value: stored, .. } =
+                    &mut ir.code.blocks[0].stmts[position].kind
                 else {
                     unreachable!()
                 };
                 *stored = Expr::number(value);
             }
             if reverse {
-                ir.blocks[0].stmts.swap(0, 1)
+                ir.code.blocks[0].stmts.swap(0, 1)
             }
             let rendered = render_with_dependencies(&ir, &[], &Symbols::default(), &[]);
             assert_eq!(
@@ -105,7 +106,8 @@ fn terminated_literal_stores_compile_and_preserve_all_bytes() {
             let name = format!("byte_{index}_{byte}");
             let mut ir = fill_ir(isa, &name, 2, 2, 2);
             for (position, value) in [(0, 0x6261), (1, byte)] {
-                let StmtKind::Store { value: stored, .. } = &mut ir.blocks[0].stmts[position].kind
+                let StmtKind::Store { value: stored, .. } =
+                    &mut ir.code.blocks[0].stmts[position].kind
                 else {
                     unreachable!()
                 };
@@ -187,7 +189,7 @@ fn stores_that_are_no_fill_or_string_stay_separate() {
         for isa in [Isa::X86_64, Isa::AArch64] {
             let mut ir = fill_ir(isa, "bytes", 1, 1, 0);
             for (position, (offset, value, width)) in stores.into_iter().enumerate() {
-                ir.blocks[0].stmts[position] =
+                ir.code.blocks[0].stmts[position] =
                     Stmt::store(address(offset), Expr::number(value), width);
             }
             let rendered = render_with_dependencies(&ir, &[], &Symbols::default(), &[]);
@@ -213,10 +215,10 @@ fn overlapping_fills_print_compile_and_execute_for_both_architectures() {
                         let name = format!("fill_{count}");
                         let mut ir = fill_ir(isa, &name, first, second, offset);
                         if count == 0 {
-                            ir.params[0].name = "__builtin_memset".to_owned();
+                            ir.declaration.params[0].name = "__builtin_memset".to_owned();
                         }
                         if reverse {
-                            ir.blocks[0].stmts.swap(0, 1);
+                            ir.code.blocks[0].stmts.swap(0, 1);
                         }
                         let rendered = render_with_dependencies(&ir, &[], &Symbols::default(), &[]);
                         let bytes = u64::from(first).max(offset + u64::from(second));
@@ -245,11 +247,11 @@ fn overlapping_fills_print_compile_and_execute_for_both_architectures() {
     for (index, isa) in [Isa::X86_64, Isa::AArch64].into_iter().enumerate() {
         let name = format!("move_{index}");
         let mut ir = fill_ir(isa, &name, 8, 8, 8);
-        ir.params[0].name = "__builtin_memmove".to_owned();
-        ir.params.push(Param {
+        ir.declaration.params[0].name = "__builtin_memmove".to_owned();
+        ir.declaration.params.push(Param {
             index: 1,
             name: "source".to_owned(),
-            ty: ir.params[0].ty.clone(),
+            ty: ir.declaration.params[0].ty.clone(),
         });
         let mut statements = Vec::new();
         for offset in [0, 8] {
@@ -277,7 +279,7 @@ fn overlapping_fills_print_compile_and_execute_for_both_architectures() {
             ));
         }
         statements.push(Stmt::ret(Expr::number(0)));
-        ir.blocks[0].stmts = statements;
+        ir.code.blocks[0].stmts = statements;
         let rendered = render_with_dependencies(&ir, &[], &Symbols::default(), &[]);
         assert!(
             rendered.code.contains("__builtin_memmove("),

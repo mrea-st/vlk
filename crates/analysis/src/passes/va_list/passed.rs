@@ -288,14 +288,14 @@ impl Search<'_> {
                 |held: &mut Held, _, stmt| self.step(held, stmt, protected),
                 vlk_ir::ir::cfg::agree,
             ),
-            &self.ir.blocks,
+            &self.ir.code.blocks,
             &vlk_ir::ir::cfg::Cfg::of(self.ir),
             [(0, Held::default())],
         );
         let mut calls = Vec::new();
         let mut arguments = Vec::new();
         let mut lists = Vec::new();
-        for (block, (contents, held)) in self.ir.blocks.iter().zip(entry).enumerate() {
+        for (block, (contents, held)) in self.ir.code.blocks.iter().zip(entry).enumerate() {
             let Some(mut held) = held else {
                 continue;
             };
@@ -338,8 +338,8 @@ pub(crate) fn with_frame_addresses(ir: &FunctionIr, sp: u16) -> FunctionIr {
     let mut ir = ir.clone();
     let address = vlk_arch::arch::pointer_bits(ir.isa);
     normalize_addresses(&mut ir, sp);
-    let mut arguments = ir.convention.arguments();
-    for block in &mut ir.blocks {
+    let mut arguments = ir.declaration.convention.arguments();
+    for block in &mut ir.code.blocks {
         // Only the first block has the arguments where they arrive.
         super::forward(
             &mut block.stmts,
@@ -348,7 +348,7 @@ pub(crate) fn with_frame_addresses(ir: &FunctionIr, sp: u16) -> FunctionIr {
         );
     }
     let mut set: BTreeMap<u16, Option<Expr>> = BTreeMap::new();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         let frame = match &stmt.kind {
             StmtKind::Assign { dest, value, .. }
                 if dest.width >= address && slot(value, sp).is_some() =>
@@ -369,7 +369,7 @@ pub(crate) fn with_frame_addresses(ir: &FunctionIr, sp: u16) -> FunctionIr {
         .filter(|(register, _)| !live[0].contains(register))
         .filter_map(|(register, value)| Some((register, value?)))
         .collect();
-    for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+    for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
         vlk_ir::ir::visit::replace_reads(stmt, &known);
     }
     normalize_addresses(&mut ir, sp);
@@ -507,7 +507,7 @@ pub(super) fn hand_on(
     facts: &Facts<'_>,
 ) -> Option<Vec<(i64, u8)>> {
     let descriptor = list.layout.list.descriptor();
-    let any_callee = any_callee(ir.convention, list.layout);
+    let any_callee = any_callee(ir.declaration.convention, list.layout);
     let whole = Expr::Load {
         addr: Box::new(address(list.sp, list.base)),
         width: descriptor.pointer,
@@ -516,10 +516,10 @@ pub(super) fn hand_on(
     // A structure is passed as the address of a copy.
     let by_reference = matches!(list.layout.list, ListLayout::Aapcs64);
     let mut copies = Vec::new();
-    for block in 0..ir.blocks.len() {
+    for block in 0..ir.code.blocks.len() {
         let mut position = 0;
-        while position < ir.blocks[block].stmts.len() {
-            let stmts = &ir.blocks[block].stmts;
+        while position < ir.code.blocks[block].stmts.len() {
+            let stmts = &ir.code.blocks[block].stmts;
             let StmtKind::Call(Call {
                 args: Some(args), ..
             }) = &stmts[position].kind
@@ -563,7 +563,7 @@ pub(super) fn hand_on(
                     named.push((argument, Operation::VaList, address(list.sp, list.base)));
                 }
             }
-            let stmts = &mut ir.blocks[block].stmts;
+            let stmts = &mut ir.code.blocks[block].stmts;
             if let StmtKind::Call(Call {
                 args: Some(args), ..
             }) = &mut stmts[position].kind
@@ -631,7 +631,7 @@ fn uses(stmt: &Stmt) -> Vec<Expr> {
 /// sets up only to copy what it knows to be in it.
 pub(super) fn drop_unused(ir: &mut FunctionIr, first: &Expr) {
     loop {
-        let stmts = || ir.blocks.iter().flat_map(|block| &block.stmts);
+        let stmts = || ir.code.blocks.iter().flat_map(|block| &block.stmts);
         let mut used: FxHashSet<Expr> = stmts().flat_map(uses).collect();
         used.insert(first.clone());
         let unused = |stmt: &Stmt| {
@@ -640,7 +640,7 @@ pub(super) fn drop_unused(ir: &mut FunctionIr, first: &Expr) {
         if !stmts().any(unused) {
             return;
         }
-        for block in &mut ir.blocks {
+        for block in &mut ir.code.blocks {
             block.stmts.retain(|stmt| !unused(stmt));
         }
     }
@@ -672,11 +672,12 @@ pub(super) fn settle(ir: &mut FunctionIr, facts: &Facts<'_>) -> Option<()> {
         },
     );
     let cfg = vlk_ir::ir::cfg::Cfg::of(ir);
-    let entries = vlk_ir::ir::cfg::forward(&mut calls, &ir.blocks, &cfg, [(0, Spent::default())]);
+    let entries =
+        vlk_ir::ir::cfg::forward(&mut calls, &ir.code.blocks, &cfg, [(0, Spent::default())]);
     let mut used: BTreeSet<((usize, usize), i64)> = BTreeSet::new();
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let mut taken = true;
-    vlk_ir::ir::cfg::visit(&mut calls, &ir.blocks, &entries, |spent, _, stmt| {
+    vlk_ir::ir::cfg::visit(&mut calls, &ir.code.blocks, &entries, |spent, _, stmt| {
         for list in uses(stmt) {
             let calls = spent.get(&list).into_iter().flatten();
             used.extend(calls.filter_map(|call| Some((*call, slot(&list, sp)?))));
@@ -690,7 +691,7 @@ pub(super) fn settle(ir: &mut FunctionIr, facts: &Facts<'_>) -> Option<()> {
         return None;
     }
     for ((block, position), list) in used {
-        let stmt = &mut ir.blocks[block].stmts[position];
+        let stmt = &mut ir.code.blocks[block].stmts[position];
         if (facts.takes_list)(stmt).is_some() {
             return None;
         }
@@ -738,15 +739,22 @@ pub(super) fn start_again(setup: &Stmt, list: &List) -> Option<Stmt> {
 /// own, which a callee cannot reach from the address of another local.
 pub(super) fn recover(ir: &FunctionIr, layout: Variadic, facts: &Facts<'_>) -> Option<FunctionIr> {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
-    let any_callee = any_callee(ir.convention, layout);
-    if !ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
-        any_callee && matches!(&stmt.kind, StmtKind::Call(_)) || (facts.takes_list)(stmt).is_some()
-    }) || leaves_frame_open(ir, sp)
+    let any_callee = any_callee(ir.declaration.convention, layout);
+    if !ir
+        .code
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .any(|stmt| {
+            any_callee && matches!(&stmt.kind, StmtKind::Call(_))
+                || (facts.takes_list)(stmt).is_some()
+        })
+        || leaves_frame_open(ir, sp)
     {
         return None;
     }
     let mut found = with_frame_addresses(ir, sp);
-    found.variadic = true;
+    found.declaration.variadic = true;
     let saves = crate::passes::register_saves::register_saves(&found);
     if saves.is_none() && layout.saves.is_some() {
         return None;
@@ -757,7 +765,7 @@ pub(super) fn recover(ir: &FunctionIr, layout: Variadic, facts: &Facts<'_>) -> O
         layout,
         base: 0,
         sp,
-        named: ir.params.len() as i64,
+        named: ir.declaration.params.len() as i64,
     };
     let areas = save_areas(&found, saves.as_ref(), &list)?;
     let incoming = layout.incoming(list.named);
@@ -833,7 +841,7 @@ pub(super) fn recover(ir: &FunctionIr, layout: Variadic, facts: &Facts<'_>) -> O
     for ((block, position), argument) in passed.calls.iter().zip(&passed.arguments) {
         if let StmtKind::Call(Call {
             args: Some(args), ..
-        }) = &mut found.blocks[*block].stmts[*position].kind
+        }) = &mut found.code.blocks[*block].stmts[*position].kind
         {
             args[*argument] = Expr::apply(Operation::VaList, vec![taken.clone()]);
         }
@@ -842,11 +850,11 @@ pub(super) fn recover(ir: &FunctionIr, layout: Variadic, facts: &Facts<'_>) -> O
     for (&(block, position), again) in passed.calls.iter().zip(again).rev() {
         if again {
             let restart = start_again(&setup, &list)?;
-            found.blocks[block].stmts.insert(position, restart);
+            found.code.blocks[block].stmts.insert(position, restart);
         }
     }
     place(&mut found, saves.as_ref(), setup)?;
-    for block in &mut found.blocks {
+    for block in &mut found.code.blocks {
         block.stmts.retain(|stmt| {
             !matches!(&stmt.kind, StmtKind::Store { addr, width, .. }
                 if slot(addr, sp).is_some_and(|at| own.iter().any(|(base, size)|
@@ -881,7 +889,7 @@ pub(super) fn place(
     for operand in setup.operands() {
         vlk_ir::ir::visit::collect_reads(operand, &mut read);
     }
-    let changed = ir.blocks[..=last.0]
+    let changed = ir.code.blocks[..=last.0]
         .iter()
         .enumerate()
         .flat_map(|(block, contents)| {
@@ -899,13 +907,13 @@ pub(super) fn place(
     if changed {
         return None;
     }
-    let at = ir.blocks[last.0].stmts[last.1].at;
-    ir.blocks[last.0].stmts[last.1] = setup.with_origin(at);
+    let at = ir.code.blocks[last.0].stmts[last.1].at;
+    ir.code.blocks[last.0].stmts[last.1] = setup.with_origin(at);
     for (block, position) in stores[..stores.len() - 1].iter().rev() {
-        ir.blocks[*block].stmts.remove(*position);
+        ir.code.blocks[*block].stmts.remove(*position);
     }
     if saves.guard {
-        ir.blocks[0].stmts.pop();
+        ir.code.blocks[0].stmts.pop();
     }
     Some(())
 }

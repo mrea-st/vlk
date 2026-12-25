@@ -36,7 +36,8 @@ fn passed_main(program: &Program) -> Option<u64> {
     let image = program.image();
     let entry = image.functions.get(&image.entry?)?;
     let ir = super::analyze(program, entry, None).ok()?.ir;
-    ir.blocks
+    ir.code
+        .blocks
         .iter()
         .flat_map(|block| &block.stmts)
         .find_map(|stmt| {

@@ -16,9 +16,9 @@ pub(super) fn apply(
 ) -> Result<()> {
     let signature = types.signature(text)?;
     if *function == ir.addr {
-        if ir.ret_type.is_sse_float()
-            || ir.params.iter().any(|p| p.ty.is_sse_float())
-            || !scalar_convention(ir.convention)
+        if ir.declaration.ret_type.is_sse_float()
+            || ir.declaration.params.iter().any(|p| p.ty.is_sse_float())
+            || !scalar_convention(ir.declaration.convention)
         {
             return Err(error(
                 "unsupported_signature",
@@ -27,9 +27,10 @@ pub(super) fn apply(
         }
         let parameters = scalar_parameters(ir)?;
         if signature.params.len() != parameters.len()
-            || ir.variadic
+            || ir.declaration.variadic
             || ir
-                .declared_signature
+                .declaration
+                .signature
                 .as_ref()
                 .is_some_and(|sig| match &sig.abi {
                     Ok(abi) => abi
@@ -45,9 +46,10 @@ pub(super) fn apply(
                 "override requires the existing nonvariadic parameter count and scalar ABI",
             ));
         }
-        let mut registers = ir.params.iter_mut();
+        let mut registers = ir.declaration.params.iter_mut();
         for (position, (name, ty)) in signature.params.iter().enumerate() {
             if let Some(param) = ir
+                .declaration
                 .stack_params
                 .iter_mut()
                 .find(|param| param.position == position)
@@ -63,10 +65,10 @@ pub(super) fn apply(
                     .insert((ir.addr, param.index), name.clone());
             }
         }
-        ir.ret_type = signature.ret.clone();
-        ir.declared_signature = None;
+        ir.declaration.ret_type = signature.ret.clone();
+        ir.declaration.signature = None;
     }
-    let statements = ir.blocks.iter().flat_map(|block| &block.stmts);
+    let statements = ir.code.blocks.iter().flat_map(|block| &block.stmts);
     for stmt in statements {
         if let StmtKind::Call(Call {
             target: Some(target),
@@ -79,7 +81,7 @@ pub(super) fn apply(
             && (args
                 .as_ref()
                 .is_none_or(|args| args.len() != signature.params.len())
-                || *convention != ir.convention)
+                || *convention != ir.declaration.convention)
         {
             return Err(error(
                 "unsupported_signature",

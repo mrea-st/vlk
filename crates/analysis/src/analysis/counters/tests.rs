@@ -62,7 +62,7 @@ fn function(blocks: Vec<Vec<Stmt>>) -> FunctionIr {
     let mut blocks = blocks.into_iter();
     let mut ir = FunctionIr::single_block(Isa::Mips32, blocks.next().expect("an entry block"));
     for (start, stmts) in (1..).zip(blocks) {
-        ir.blocks.push(Block { start, stmts });
+        ir.code.blocks.push(Block { start, stmts });
     }
     ir
 }
@@ -226,7 +226,7 @@ fn a_counter_that_goes_down_stops_above_the_least_value() {
 fn a_bound_that_the_loop_changes_bounds_nothing() {
     let changed = |stmt: Option<Stmt>| {
         let mut ir = counted_to(positive());
-        ir.blocks[2].stmts.splice(0..0, stmt);
+        ir.code.blocks[2].stmts.splice(0..0, stmt);
         exact(&ir)
     };
     let write = |value| Stmt::assign(RegRef::new(BOUND, 64), value);
@@ -296,13 +296,13 @@ fn a_sum_extended_with_its_sign_is_a_step() {
         width: 4,
     };
     let mut ir = counted_to(positive());
-    ir.blocks[2].stmts[0] = set(
+    ir.code.blocks[2].stmts[0] = set(
         extended(Expr::bin(BinOp::Add, counter(), Expr::number(1))),
         Some(STEP_AT),
     );
-    ir.blocks[2].stmts[1] = branch(Cond::Lt, word(), bound(), 2);
+    ir.code.blocks[2].stmts[1] = branch(Cond::Lt, word(), bound(), 2);
     assert!(exact(&ir));
-    ir.blocks[2].stmts[1] = branch(Cond::Le, word(), bound(), 2);
+    ir.code.blocks[2].stmts[1] = branch(Cond::Le, word(), bound(), 2);
     assert!(!exact(&ir));
 }
 
@@ -310,8 +310,10 @@ fn a_sum_extended_with_its_sign_is_a_step() {
 fn every_copy_of_an_instruction_has_to_be_exact() {
     let mut ir = counted_to(positive());
     assert!(exact(&ir));
-    ir.blocks[3].stmts.insert(0, stepped());
-    ir.blocks[3].stmts.insert(0, set(Expr::reg(6, 32), None));
+    ir.code.blocks[3].stmts.insert(0, stepped());
+    ir.code.blocks[3]
+        .stmts
+        .insert(0, set(Expr::reg(6, 32), None));
     assert!(!exact(&ir));
 }
 

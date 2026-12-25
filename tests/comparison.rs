@@ -53,6 +53,7 @@ impl Fixture {
             .analysis(read, None)
             .expect("comparison fixture must be valid")
             .ir
+            .types
             .debug_globals
             .iter()
             .find(|(_, _, size)| *size == 4)

@@ -42,11 +42,11 @@ impl SignEvidence {
 
     fn collect(mut self, ir: &FunctionIr) -> Self {
         use vlk_ir::ir::StmtKind;
-        self.stack_pointer =
-            (!ir.stack_params.is_empty()).then(|| vlk_arch::arch::stack_pointer(ir.isa));
-        self.words_extended = extends_unsigned_words(ir.convention);
+        self.stack_pointer = (!ir.declaration.stack_params.is_empty())
+            .then(|| vlk_arch::arch::stack_pointer(ir.isa));
+        self.words_extended = extends_unsigned_words(ir.declaration.convention);
         let mut offsets = Vec::new();
-        for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+        for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
             match &stmt.kind {
                 StmtKind::Assign { dest, value, .. } if constant_offset(value).is_some() => {
                     offsets.push((dest.index, value));
@@ -73,6 +73,7 @@ impl SignEvidence {
         for (dest, value) in offsets {
             let checked = self.range_checked.contains(&dest)
                 && ir
+                    .code
                     .blocks
                     .iter()
                     .flat_map(|block| &block.stmts)
@@ -91,7 +92,7 @@ impl SignEvidence {
     /// copy, a sum, a difference or a product of: the name alone hides them.
     pub(crate) fn follow_names(&mut self, ir: &FunctionIr) {
         let mut values = rustc_hash::FxHashMap::default();
-        for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+        for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
             vlk_ir::ir::visit::for_each_write(stmt, |register| {
                 values
                     .entry(register)
@@ -433,7 +434,8 @@ fn narrow_addresses(ir: &FunctionIr) -> rustc_hash::FxHashSet<u16> {
     if vlk_arch::arch::pointer_bytes(ir.isa) != 4 {
         return rustc_hash::FxHashSet::default();
     }
-    ir.blocks
+    ir.code
+        .blocks
         .iter()
         .flat_map(|block| &block.stmts)
         .flat_map(|stmt| {
@@ -471,7 +473,12 @@ pub(crate) fn sums_signed(
     let mut terms = Vec::new();
     computed_from(value, &mut terms);
     registers(&terms).any(|register| {
-        evidence.signed.contains(&register) && ir.params.iter().any(|param| param.index == register)
+        evidence.signed.contains(&register)
+            && ir
+                .declaration
+                .params
+                .iter()
+                .any(|param| param.index == register)
     })
 }
 

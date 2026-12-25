@@ -308,7 +308,7 @@ pub(super) fn simplify(ir: &mut FunctionIr) -> usize {
 
 fn simplify_unchecked(ir: &mut FunctionIr) -> usize {
     let mut changed = 0;
-    for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+    for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
         for operand in stmt.operands_mut() {
             changed += rewrite(operand);
         }

@@ -10,10 +10,10 @@ use vlk_types::types::{CType, Param};
 fn lifted(isa: Isa, bytes: &[u8], result: Expr) -> FunctionIr {
     let program = vlk_program::program::Program::new(Image::from_code(isa, 0, bytes.to_vec()));
     let mut ir = FunctionIr::single_block(isa, vec![]);
-    ir.blocks =
+    ir.code.blocks =
         crate::analysis::lifts::lift(&program, 0, bytes.len() as u64, &FxHashSet::default())
             .unwrap();
-    for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+    for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
         assert!(
             !matches!(&mut stmt.kind, StmtKind::Unsupported { .. }),
             "{stmt:?}"
@@ -63,7 +63,7 @@ fn check_atomic_result(
         );
     }
     ir.name = Some(name.to_owned());
-    ir.params = registers
+    ir.declaration.params = registers
         .iter()
         .zip(["p", "operand", "expected"])
         .map(|(&index, name)| Param {
@@ -343,7 +343,7 @@ fn wide_compare_exchange_compiles_and_updates_both_halves() {
             }
         }
         ir.name = Some(name.to_owned());
-        ir.params = [7, 0, 2, 3, 1]
+        ir.declaration.params = [7, 0, 2, 3, 1]
             .into_iter()
             .zip(["p", "lo", "hi", "newlo", "newhi"])
             .map(|(index, name)| Param {
@@ -542,6 +542,7 @@ fn an_ordered_access_has_the_order_of_its_instruction() {
             .collect();
         let ir = lifted(Isa::AArch64, &bytes, Expr::reg(0, 64));
         let found: Vec<_> = ir
+            .code
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)

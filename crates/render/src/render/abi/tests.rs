@@ -43,12 +43,12 @@ fn value(size: u64, register: u16, aggregate: bool) -> ValueAbi {
 
 fn function(size: u64, returned: Expr) -> FunctionIr {
     let mut ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(returned)]);
-    ir.params = vec![Param {
+    ir.declaration.params = vec![Param {
         index: 7,
         name: "a0".to_owned(),
         ty: CType::U64,
     }];
-    ir.definitions = vec![Definition {
+    ir.types.definitions = vec![Definition {
         name: "struct bytes".to_owned(),
         members: vec![format!("unsigned char bytes[{size}];")],
         fields: vec!["bytes".to_owned()],
@@ -57,7 +57,7 @@ fn function(size: u64, returned: Expr) -> FunctionIr {
         alignment: Some(1),
         compatible_with: vec![Convention::SysV],
     }];
-    ir.declared_signature = Some(DeclaredSignature {
+    ir.declaration.signature = Some(DeclaredSignature {
         params: vec![("object".to_owned(), CType::Named("struct bytes".to_owned()))],
         ret: CType::U64,
         variadic: false,
@@ -77,7 +77,7 @@ fn an_entry_capture_copies_only_the_bytes_of_its_object() {
         Expr::bin(vlk_ir::ir::BinOp::And, Expr::reg(7, 64), Expr::number(0xff)),
     );
     let plan = prepare(&mut ir).unwrap();
-    assert_eq!(ir.params[0].ty, CType::U64);
+    assert_eq!(ir.declaration.params[0].ty, CType::U64);
     assert_eq!(plan.declarations()[0], "uint64_t object_bits = 0;");
     assert!(plan.declarations()[1].contains("__builtin_memcpy(&object_bits, &object, 1)"));
     assert_eq!(
@@ -93,7 +93,8 @@ fn an_entry_capture_copies_only_the_bytes_of_its_object() {
 #[test]
 fn a_word_read_with_the_padding_of_its_object_is_copied_whole() {
     let mut ir = function(8, Expr::reg(7, 64));
-    ir.declared_signature
+    ir.declaration
+        .signature
         .as_mut()
         .unwrap()
         .abi
@@ -108,9 +109,9 @@ fn a_word_read_with_the_padding_of_its_object_is_copied_whole() {
 #[test]
 fn incompatible_definition_keeps_the_physical_signature() {
     let mut ir = function(8, Expr::reg(7, 64));
-    ir.definitions[0].compatible_with.clear();
+    ir.types.definitions[0].compatible_with.clear();
     assert!(prepare(&mut ir).is_none());
-    assert_eq!(ir.params[0].ty, CType::U64);
+    assert_eq!(ir.declaration.params[0].ty, CType::U64);
 }
 
 #[test]
@@ -131,7 +132,7 @@ fn a_partial_float_register_read_reinterprets_only_the_read_bits() {
             Expr::reg(first, 32)
         };
         let mut ir = function(8, read.clone());
-        ir.blocks[0].stmts.insert(
+        ir.code.blocks[0].stmts.insert(
             0,
             Stmt::assign(
                 RegRef {
@@ -145,7 +146,7 @@ fn a_partial_float_register_read_reinterprets_only_the_read_bits() {
             ),
         );
         if floating_consumer {
-            ir.blocks[0].stmts.insert(
+            ir.code.blocks[0].stmts.insert(
                 1,
                 Stmt::assign(
                     RegRef {
@@ -158,7 +159,7 @@ fn a_partial_float_register_read_reinterprets_only_the_read_bits() {
                     },
                 ),
             );
-            *ir.blocks[0].stmts.last_mut().unwrap() = Stmt::ret(Expr::reg(second, 64));
+            *ir.code.blocks[0].stmts.last_mut().unwrap() = Stmt::ret(Expr::reg(second, 64));
         }
         let output = super::super::render(&ir, &[], &Symbols::default(), &[]);
         assert!(output.contains("double v1 ="), "{output}");
@@ -206,18 +207,18 @@ fn logical_parameter_names_avoid_keywords_locals_and_each_other() {
     ] {
         let mut ir = function(8, Expr::reg(7, 64));
         if declared.len() == 2 {
-            ir.params.push(Param {
+            ir.declaration.params.push(Param {
                 index: 6,
                 name: "a1".to_owned(),
                 ty: CType::U64,
             });
-            ir.blocks[0].stmts[0] = Stmt::ret(Expr::bin(
+            ir.code.blocks[0].stmts[0] = Stmt::ret(Expr::bin(
                 vlk_ir::ir::BinOp::Add,
                 Expr::reg(7, 64),
                 Expr::reg(6, 64),
             ));
         }
-        let signature = ir.declared_signature.as_mut().unwrap();
+        let signature = ir.declaration.signature.as_mut().unwrap();
         let abi = signature.abi.as_mut().unwrap();
         signature.params.clear();
         abi.arguments.clear();
@@ -298,15 +299,15 @@ fn two_word_results_keep_both_words_in_a_valid_c_type() {
                 args: vec![Expr::number(1), Expr::number(2)],
             },
         );
-        let signature = ir.declared_signature.as_mut().unwrap();
+        let signature = ir.declaration.signature.as_mut().unwrap();
         signature.ret = ty;
         let abi = signature.abi.as_mut().unwrap();
         let mut result = wide_result();
         if aggregate {
             // The result is the 16-byte struct itself, so it takes no argument.
-            ir.definitions[0].size = 16;
-            ir.definitions[0].members = vec!["unsigned char bytes[16];".to_owned()];
-            ir.params.clear();
+            ir.types.definitions[0].size = 16;
+            ir.types.definitions[0].members = vec!["unsigned char bytes[16];".to_owned()];
+            ir.declaration.params.clear();
             signature.params.clear();
             abi.arguments.clear();
             result.aggregate = true;
@@ -340,12 +341,12 @@ fn halves(big_endian: bool, op: vlk_ir::ir::BinOp) -> FunctionIr {
         vec![Stmt::ret(Expr::bin(op, Expr::reg(0, 32), Expr::number(16)))],
     );
     ir.big_endian = big_endian;
-    ir.params = vec![Param {
+    ir.declaration.params = vec![Param {
         index: 0,
         name: "h_bits".to_owned(),
         ty: CType::U32,
     }];
-    ir.definitions = vec![Definition {
+    ir.types.definitions = vec![Definition {
         name: "struct half".to_owned(),
         members: vec!["int16_t lo;".to_owned(), "int16_t hi;".to_owned()],
         fields: vec!["lo".to_owned(), "hi".to_owned()],
@@ -354,7 +355,7 @@ fn halves(big_endian: bool, op: vlk_ir::ir::BinOp) -> FunctionIr {
         alignment: Some(2),
         compatible_with: vec![Convention::Aapcs32],
     }];
-    ir.members = ["lo", "hi"]
+    ir.types.members = ["lo", "hi"]
         .into_iter()
         .enumerate()
         .map(|(index, name)| vlk_types::types::Member {
@@ -369,7 +370,7 @@ fn halves(big_endian: bool, op: vlk_ir::ir::BinOp) -> FunctionIr {
     argument.alignment = 2;
     let mut result = value(4, 0, false);
     result.alignment = 4;
-    ir.declared_signature = Some(DeclaredSignature {
+    ir.declaration.signature = Some(DeclaredSignature {
         params: vec![("h".to_owned(), CType::Named("struct half".to_owned()))],
         ret: CType::int(4, true),
         variadic: false,
@@ -394,8 +395,8 @@ fn only_a_returned_structure_that_names_a_word_opens_a_block() {
         (Expr::bin(Add, argument(), Expr::number(1)), true),
     ] {
         let mut ir = halves(false, Add);
-        ir.blocks[0].stmts = vec![Stmt::ret(value)];
-        let signature = ir.declared_signature.as_mut().unwrap();
+        ir.code.blocks[0].stmts = vec![Stmt::ret(value)];
+        let signature = ir.declaration.signature.as_mut().unwrap();
         signature.ret = CType::Named("struct half".to_owned());
         let mut result = self::value(4, 0, true);
         result.alignment = 2;
@@ -428,7 +429,7 @@ fn a_word_holds_the_first_member_low_on_little_endian_and_high_on_big_endian() {
             .captures
             .iter()
             .find(|capture| {
-                ir.blocks[0].stmts.iter().any(|stmt| {
+                ir.code.blocks[0].stmts.iter().any(|stmt| {
                     matches!(stmt.kind, StmtKind::Ret { .. })
                         && vlk_ir::ir::visit::statement_reads_register(stmt, capture.register)
                 })
@@ -446,7 +447,7 @@ fn a_word_holds_the_first_member_low_on_little_endian_and_high_on_big_endian() {
     }
     // A word named as a parameter would hide it, so the parameter is renamed.
     let mut ir = halves(false, Add);
-    ir.params[0].name = "h".to_owned();
+    ir.declaration.params[0].name = "h".to_owned();
     let plan = prepare(&mut ir).unwrap();
     assert_eq!(plan.captures[0].name, "h");
     assert_eq!(plan.params[0].0, "h_2");

@@ -10,6 +10,7 @@ use vlk_ir::ir::{BinOp, Expr, ExtendedOp, FunctionIr, Operation, Stmt, StmtKind}
 pub fn join_halves(ir: &mut FunctionIr) {
     if vlk_arch::arch::x87_registers(ir.isa).is_empty()
         || !ir
+            .code
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)
@@ -87,13 +88,13 @@ fn sweep(ir: &mut FunctionIr, growth: &mut usize) -> bool {
     let mut swept = false;
     let mut sources = Sources::of(ir);
     let mut totals = FxHashMap::default();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         count(stmt, &mut totals);
     }
-    for block in 0..ir.blocks.len() {
+    for block in 0..ir.code.blocks.len() {
         let mut position = 0;
-        while position < ir.blocks[block].stmts.len() {
-            let stmts = &ir.blocks[block].stmts;
+        while position < ir.code.blocks[block].stmts.len() {
+            let stmts = &ir.code.blocks[block].stmts;
             // The halves of one value read their operands together.
             let length = match (&stmts[position], stmts.get(position + 1)) {
                 (
@@ -150,7 +151,7 @@ fn sweep(ir: &mut FunctionIr, growth: &mut usize) -> bool {
                         definition.value = value.clone();
                     }
                 }
-                ir.blocks[block]
+                ir.code.blocks[block]
                     .stmts
                     .splice(position..position + length, changed);
                 swept = true;

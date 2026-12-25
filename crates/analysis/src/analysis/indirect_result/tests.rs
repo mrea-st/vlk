@@ -38,8 +38,8 @@ fn ret() -> Stmt {
 /// A function taking a pointer in x0 and the result address in x8.
 fn function(stmts: Vec<Stmt>) -> FunctionIr {
     let mut ir = FunctionIr::single_block(Isa::AArch64, stmts);
-    ir.convention = Convention::Aapcs64;
-    ir.params = vec![
+    ir.declaration.convention = Convention::Aapcs64;
+    ir.declaration.params = vec![
         Param {
             index: 0,
             name: "a0".to_owned(),
@@ -328,8 +328,8 @@ fn a_result_has_the_room_its_caller_leaves_below_the_saved_registers() {
         stmts.extend(rest);
         stmts.push(ret());
         let mut ir = FunctionIr::single_block(Isa::AArch64, stmts);
-        ir.convention = Convention::Aapcs64;
-        ir.saved_slots = vec![-0x8, -0x10];
+        ir.declaration.convention = Convention::Aapcs64;
+        ir.frame.saved_slots = vec![-0x8, -0x10];
         let calls = |stmt: &Stmt| {
             matches!(
                 &stmt.kind,

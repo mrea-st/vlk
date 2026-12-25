@@ -166,8 +166,8 @@ fn protected_ranges_cover_each_call_block_and_have_half_open_ends() {
         assert!(!cfg.leaves(index));
     }
     let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
-    ir.blocks = blocks;
-    ir.landing_pads = pads.to_vec();
+    ir.code.blocks = blocks;
+    ir.code.landing_pads = pads.to_vec();
     assert_eq!(Cfg::of(&ir).successors[1], vec![2, 4]);
 }
 
@@ -353,7 +353,7 @@ fn live_registers_flow_back_through_writes_calls_and_opaque_blocks() {
     };
     let temp = crate::ir::TEMP_BASE + 5;
     let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
-    ir.blocks = vec![
+    ir.code.blocks = vec![
         Block {
             start: 0,
             stmts: vec![
@@ -382,7 +382,7 @@ fn live_registers_flow_back_through_writes_calls_and_opaque_blocks() {
     ];
     let live = super::live_in(&ir);
     let liveness = super::Liveness::of(&ir);
-    let leaving: Vec<FxHashSet<u16>> = (0..ir.blocks.len())
+    let leaving: Vec<FxHashSet<u16>> = (0..ir.code.blocks.len())
         .map(|block| liveness.at_end(block).registers().collect())
         .collect();
     let everything: FxHashSet<u16> = super::liveness::Registers::of(&ir)
@@ -409,7 +409,7 @@ fn an_unknown_case_reads_what_the_blocks_it_may_lead_to_and_code_outside_read() 
     for (open, dropped) in [(false, vec![1, 2, 3, 4]), (true, vec![1, 4])] {
         // 0 -> 8 -> 16; nothing known leads to 24.
         let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
-        ir.blocks = vec![
+        ir.code.blocks = vec![
             Block {
                 start: 0,
                 stmts: vec![
@@ -465,7 +465,7 @@ fn an_unmodeled_instruction_reads_what_the_statements_before_it_left() {
         vec![set(1), Stmt::unsupported("opaque"), set(2), ret()],
     );
     let liveness = super::Liveness::of(&ir);
-    let stmts = &ir.blocks[0].stmts;
+    let stmts = &ir.code.blocks[0].stmts;
     let mut live = liveness.at_end(0);
     for (position, stmt) in stmts.iter().enumerate().skip(1).rev() {
         live.before(position, stmt);
@@ -486,7 +486,7 @@ fn a_landing_pad_reads_what_the_call_found() {
         )
     };
     let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
-    ir.blocks = vec![
+    ir.code.blocks = vec![
         Block {
             start: 0,
             stmts: vec![assign(1), call(), assign(2), ret()],
@@ -496,18 +496,18 @@ fn a_landing_pad_reads_what_the_call_found() {
             stmts: vec![Stmt::ret(Expr::reg(19, 64))],
         },
     ];
-    ir.landing_pads = vec![(8, vec![(0, 8)])];
+    ir.code.landing_pads = vec![(8, vec![(0, 8)])];
     let liveness = super::Liveness::of(&ir);
     assert!(liveness.enters(1, 19));
     assert!(!liveness.enters(0, 19) && !liveness.leaves(0, 19));
     let mut live = liveness.at_end(0);
     let mut before = Vec::new();
-    for (position, stmt) in ir.blocks[0].stmts.iter().enumerate().rev() {
+    for (position, stmt) in ir.code.blocks[0].stmts.iter().enumerate().rev() {
         live.before(position, stmt);
         before.push(live.contains(19));
     }
     assert_eq!(before, [false, false, true, false]);
-    let read = |from| liveness.read_after(0, &ir.blocks[0].stmts, from, 19);
+    let read = |from| liveness.read_after(0, &ir.code.blocks[0].stmts, from, 19);
     assert_eq!([0, 1, 2, 3].map(read), [false, true, false, false]);
 }
 

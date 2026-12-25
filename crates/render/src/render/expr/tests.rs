@@ -6,7 +6,7 @@ use vlk_types::types::{CType, Param, Precision};
 
 fn function(stmts: Vec<Stmt>, params: &[CType]) -> FunctionIr {
     let mut ir = FunctionIr::single_block(Isa::X86_64, stmts);
-    ir.params = params
+    ir.declaration.params = params
         .iter()
         .zip([7, 6, 2])
         .enumerate()
@@ -16,7 +16,7 @@ fn function(stmts: Vec<Stmt>, params: &[CType]) -> FunctionIr {
             ty: ty.clone(),
         })
         .collect();
-    ir.ret_type = CType::U64;
+    ir.declaration.ret_type = CType::U64;
     ir
 }
 
@@ -31,7 +31,7 @@ fn rendered(stmts: Vec<Stmt>, params: &[CType]) -> String {
 
 fn global_returned(value: Expr, ty: CType, params: &[CType]) -> String {
     let mut ir = function(vec![Stmt::ret(value)], params);
-    ir.ret_type = ty;
+    ir.declaration.ret_type = ty;
     let symbols = crate::render::Symbols {
         data: FxHashMap::from_iter([(0x1000, "counter".to_owned())]),
         ..Default::default()
@@ -753,7 +753,7 @@ struct Spelled {
 fn assert_spelled(rows: impl IntoIterator<Item = Spelled>) {
     for row in rows {
         let mut ir = function(vec![Stmt::ret(row.value)], &row.params);
-        ir.ret_type = row.ret;
+        ir.declaration.ret_type = row.ret;
         let text = crate::render::render(&ir, &[], &crate::render::Symbols::default(), &[]);
         for part in row.present {
             assert!(text.contains(part), "{}: {text}", row.name);
@@ -939,7 +939,7 @@ fn a_32_bit_address_local_computes_in_the_width_it_is_declared_with() {
     ));
     let mut ir = function(vec![address, read], &[CType::U32]);
     ir.isa = Isa::I386;
-    ir.ret_type = CType::U32;
+    ir.declaration.ret_type = CType::U32;
     let text = crate::render::render(&ir, &[], &crate::render::Symbols::default(), &[]);
     assert!(text.contains("uintptr_t v"), "{text}");
     assert!(text.contains(" - 4) & 0xffffffff)"), "{text}");
@@ -961,7 +961,7 @@ fn an_update_of_an_address_keeps_only_the_word_that_is_read() {
     let render = |returned| {
         let mut ir = function(vec![], &[CType::U32]);
         let block = |start, stmts| vlk_ir::ir::Block { start, stmts };
-        ir.blocks = vec![
+        ir.code.blocks = vec![
             block(0, vec![assign(Expr::reg(7, 32))]),
             block(
                 10,
@@ -979,7 +979,7 @@ fn an_update_of_an_address_keeps_only_the_word_that_is_read() {
             block(20, vec![Stmt::ret(returned)]),
         ];
         ir.isa = Isa::Arm32;
-        ir.ret_type = CType::U64;
+        ir.declaration.ret_type = CType::U64;
         crate::render::render(&ir, &[], &crate::render::Symbols::default(), &[])
     };
     let word = render(Expr::number(0));
@@ -992,7 +992,7 @@ fn an_update_of_an_address_keeps_only_the_word_that_is_read() {
 fn a_32_bit_addition_of_a_word_with_its_sign_bit_set_is_a_subtraction() {
     let value = Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(0xffff_fff0));
     let mut ir = function(vec![Stmt::ret(value)], &[CType::U32]);
-    ir.ret_type = CType::U32;
+    ir.declaration.ret_type = CType::U32;
     let text = crate::render::render(&ir, &[], &crate::render::Symbols::default(), &[]);
     assert!(text.contains("return a0 - 16;"), "{text}");
 }
@@ -1010,7 +1010,7 @@ fn a_sign_bit_test_of_a_signed_variable_is_a_comparison_with_zero() {
             &[param],
         );
         for (start, value) in [(0x10, 0), (0x20, 1)] {
-            ir.blocks.push(vlk_ir::ir::Block {
+            ir.code.blocks.push(vlk_ir::ir::Block {
                 start,
                 stmts: vec![Stmt::ret(Expr::number(value))],
             });
@@ -1035,7 +1035,7 @@ fn a_byte_pointer_less_a_variable_offset_needs_no_cast_to_its_own_type() {
             ))],
             params,
         );
-        ir.ret_type = bytes.clone();
+        ir.declaration.ret_type = bytes.clone();
         crate::render::render(&ir, &[], &crate::render::Symbols::default(), &[])
     };
     let byte = text(&[bytes.clone(), CType::U64]);
@@ -1062,7 +1062,7 @@ fn a_pointer_on_a_32_bit_target_compares_with_an_integer_at_its_width() {
         &[pointer(), CType::U32],
     );
     ir.isa = Isa::RiscV32;
-    ir.ret_type = CType::U32;
+    ir.declaration.ret_type = CType::U32;
     let code = crate::render::render(&ir, &[], &crate::render::Symbols::default(), &[]);
     assert!(code.contains("(uint32_t)(uintptr_t)a0 != a1"), "{code}");
 }
@@ -1087,7 +1087,7 @@ fn an_address_in_the_frame_of_a_32_bit_target_is_compared_by_its_name() {
         &[pointer(), CType::U32],
     );
     ir.isa = Isa::RiscV32;
-    ir.ret_type = CType::U32;
+    ir.declaration.ret_type = CType::U32;
     let code = crate::render::render(&ir, &[], &crate::render::Symbols::default(), &[]);
     assert!(code.contains("&local_0 < a1"), "{code}");
 }
@@ -1101,7 +1101,7 @@ fn narrow_integers_and_pointers_convert_through_uintptr_t() {
     let render = |stmts: Vec<Stmt>, params: &[CType], ret: CType| {
         let mut ir = function(stmts, params);
         ir.isa = Isa::Mips32;
-        ir.params = params
+        ir.declaration.params = params
             .iter()
             .zip([4, 5])
             .enumerate()
@@ -1111,7 +1111,7 @@ fn narrow_integers_and_pointers_convert_through_uintptr_t() {
                 ty: ty.clone(),
             })
             .collect();
-        ir.ret_type = ret;
+        ir.declaration.ret_type = ret;
         crate::render::render(&ir, &[], &crate::render::Symbols::default(), &[])
     };
     let load = |addr: Expr| Expr::Load {

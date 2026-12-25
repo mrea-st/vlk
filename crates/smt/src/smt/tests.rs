@@ -21,7 +21,7 @@ pub(super) fn check_rewrite(proofs: &mut Proofs, name: &str, before: &Expr, afte
         );
         let mut ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(original.clone())]);
         vlk_analysis::passes::simplify::simplify(&mut ir);
-        let StmtKind::Ret { value: actual, .. } = &ir.blocks[0].stmts[0].kind else {
+        let StmtKind::Ret { value: actual, .. } = &ir.code.blocks[0].stmts[0].kind else {
             panic!("return remains");
         };
         proofs.expression(format!("{name}/context/{cond:?}"), &original, actual, 64);
@@ -30,7 +30,7 @@ pub(super) fn check_rewrite(proofs: &mut Proofs, name: &str, before: &Expr, afte
         let original = Expr::unfolded(BinOp::Sar, before.clone(), Expr::number(amount));
         let mut ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(original.clone())]);
         vlk_analysis::passes::simplify::simplify(&mut ir);
-        let StmtKind::Ret { value: actual, .. } = &ir.blocks[0].stmts[0].kind else {
+        let StmtKind::Ret { value: actual, .. } = &ir.code.blocks[0].stmts[0].kind else {
             panic!("return remains");
         };
         proofs.expression(format!("{name}/sar/{amount}"), &original, actual, 64);
@@ -256,7 +256,7 @@ fn constructors_and_simplification_are_equivalent() {
         for (index, before) in cases.into_iter().enumerate() {
             let mut ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(before.clone())]);
             vlk_analysis::passes::simplify::simplify(&mut ir);
-            let StmtKind::Ret { value: after, .. } = &ir.blocks[0].stmts[0].kind else {
+            let StmtKind::Ret { value: after, .. } = &ir.code.blocks[0].stmts[0].kind else {
                 panic!("return remains");
             };
             check_rewrite(
@@ -292,7 +292,7 @@ fn lane_identities_and_bit_counts_are_equivalent() {
             };
             let mut ir = FunctionIr::single_block(Isa::AArch64, vec![Stmt::ret(before.clone())]);
             vlk_analysis::passes::simplify::simplify(&mut ir);
-            let StmtKind::Ret { value: after, .. } = &ir.blocks[0].stmts[0].kind else {
+            let StmtKind::Ret { value: after, .. } = &ir.code.blocks[0].stmts[0].kind else {
                 panic!("return remains");
             };
             proofs.expression(format!("lanes/{bits}/{lane:?}"), &before, after, 64);
@@ -303,7 +303,7 @@ fn lane_identities_and_bit_counts_are_equivalent() {
         let before = Expr::apply(Operation::Lanes(lane, 8), vec![divided.clone(), divided]);
         let mut ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(before.clone())]);
         vlk_analysis::passes::simplify::simplify(&mut ir);
-        let StmtKind::Ret { value: after, .. } = &ir.blocks[0].stmts[0].kind else {
+        let StmtKind::Ret { value: after, .. } = &ir.code.blocks[0].stmts[0].kind else {
             panic!("return remains");
         };
         Proofs::kept(
@@ -338,7 +338,7 @@ fn lane_identities_and_bit_counts_are_equivalent() {
         );
         let mut ir = FunctionIr::single_block(Isa::AArch64, vec![Stmt::ret(before.clone())]);
         vlk_analysis::passes::simplify::simplify(&mut ir);
-        let StmtKind::Ret { value: after, .. } = &ir.blocks[0].stmts[0].kind else {
+        let StmtKind::Ret { value: after, .. } = &ir.code.blocks[0].stmts[0].kind else {
             panic!("return remains");
         };
         if !two_halves {
@@ -447,8 +447,8 @@ fn assignment_rewrites_preserve_truncation() {
                         pass(&mut after);
                         proofs.program(
                             format!("{name}/{bits}/{read}/{index}/{use_index}"),
-                            &before.blocks[0].stmts,
-                            &after.blocks[0].stmts,
+                            &before.code.blocks[0].stmts,
+                            &after.code.blocks[0].stmts,
                         );
                     }
                 }
@@ -510,8 +510,8 @@ fn nested_frame_offsets_and_alias_differences_are_equivalent() {
                 vlk_analysis::passes::frame_slots::settle(&mut after);
                 proofs.program(
                     format!("frame aliases/{isa:?}/{first}/{second}"),
-                    &before.blocks[0].stmts,
-                    &after.blocks[0].stmts,
+                    &before.code.blocks[0].stmts,
+                    &after.code.blocks[0].stmts,
                 );
             }
         }

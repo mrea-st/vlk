@@ -211,10 +211,11 @@ fn join<K: Eq + std::hash::Hash, V: PartialEq>(
 impl EntryValues {
     pub fn of(ir: &FunctionIr) -> Self {
         let cfg = Cfg::of(ir);
-        let frame = Frame::new(&ir.blocks, &cfg, Rules::of(ir));
+        let frame = Frame::new(&ir.code.blocks, &cfg, Rules::of(ir));
         let volatile = VolatileSlots::of(ir);
         let known = Known {
             registers: ir
+                .declaration
                 .params
                 .iter()
                 .map(|param| {
@@ -227,13 +228,13 @@ impl EntryValues {
         let mut follow = Follow {
             frame: frame.cursor(),
             volatile: &volatile,
-            convention: ir.convention,
+            convention: ir.declaration.convention,
         };
-        let entries = forward(&mut follow, &ir.blocks, &cfg, [(0, known)]);
+        let entries = forward(&mut follow, &ir.code.blocks, &cfg, [(0, known)]);
         Self {
             frame,
             volatile,
-            convention: ir.convention,
+            convention: ir.declaration.convention,
             entries,
         }
     }

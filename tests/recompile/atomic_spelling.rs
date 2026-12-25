@@ -68,15 +68,15 @@ fn printed_atomic_tests_preserve_width_order_and_old_values() {
                         )],
                     );
                     if op == AtomicOp::Store {
-                        ir.blocks[0].stmts.push(Stmt::ret(Expr::number(0)));
+                        ir.code.blocks[0].stmts.push(Stmt::ret(Expr::number(0)));
                     } else {
-                        ir.blocks[0].stmts.push(Stmt::brif(
+                        ir.code.blocks[0].stmts.push(Stmt::brif(
                             Cond::Eq,
                             result.clone(),
                             Expr::number(1),
                             0x20,
                         ));
-                        ir.blocks.extend([
+                        ir.code.blocks.extend([
                             Block {
                                 start: 0x10,
                                 stmts: vec![Stmt::ret(if keep_old {
@@ -206,7 +206,7 @@ fn printed_compare_exchange_keeps_a_wider_expected_test() {
                 ),
             ],
         );
-        ir.blocks.extend([
+        ir.code.blocks.extend([
             Block {
                 start: 0x10,
                 stmts: vec![Stmt::ret(Expr::number(0))],
@@ -264,7 +264,7 @@ fn printed_compare_exchange_keeps_a_wider_expected_test() {
                 ),
             ],
         );
-        ir.blocks.extend([
+        ir.code.blocks.extend([
             Block {
                 start: 0x10,
                 stmts: vec![Stmt::ret(Expr::number(0))],

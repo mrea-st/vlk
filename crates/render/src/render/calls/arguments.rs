@@ -206,7 +206,9 @@ fn numbers(call: &Stmt, values: &[Expr], ctx: &Ctx<'_>) -> Vec<Option<Precision>
     }
     // So do the parameters handed on in float registers, and the doubles a
     // variadic function takes.
-    let doubles = at.as_ref().and_then(|at| ctx.ir.double_arguments.get(at));
+    let doubles = at
+        .as_ref()
+        .and_then(|at| ctx.ir.calls.double_arguments.get(at));
     for position in doubles.into_iter().flatten() {
         if let Some(number) = numbers.get_mut(*position) {
             *number = Some(Precision::Double);
@@ -439,6 +441,7 @@ pub(super) fn declared_argument(
     let printed = print_value_at(value, ctx, 64, false);
     let recovered_structure = ty.pointee_struct().is_some_and(|name| {
         ctx.ir
+            .types
             .structures
             .iter()
             .any(|structure| structure.name == name)
@@ -511,7 +514,7 @@ fn extended_argument(
     }
     // A parameter handed on whole brings what its caller left above it.
     let handed_on = matches!(value, Expr::Reg { .. }
-        if ctx.ir.params.iter().any(|param| param.name == printed.text));
+        if ctx.ir.declaration.params.iter().any(|param| param.name == printed.text));
     let signed = printed.ty == Int::INT
         && printed.exact == 64
         && printed.unsigned_bits() == ALL

@@ -324,18 +324,23 @@ pub fn revisit(
 /// stub of a call to another module saves.
 fn spills(ir: &FunctionIr) -> Option<(i64, i64)> {
     use vlk_types::types::Convention;
-    match ir.convention {
+    match ir.declaration.convention {
         Convention::Win64 => Some((8, 40)),
         Convention::Elfv2 => Some((8, 32)),
-        Convention::O32 if ir.stack_params.is_empty() => Some((0, 16)),
-        _ => ir.stack_spills,
+        Convention::O32 if ir.declaration.stack_params.is_empty() => Some((0, 16)),
+        _ => ir.frame.stack_spills,
     }
 }
 
 /// The bytes past the stack pointer on entry that hold the function's stack arguments.
 fn own_arguments(ir: &FunctionIr) -> Option<(i64, i64)> {
-    let start = ir.stack_params.iter().map(|param| param.offset).min()?;
-    let end = ir.stack_params.iter().map(|param| {
+    let start = ir
+        .declaration
+        .stack_params
+        .iter()
+        .map(|param| param.offset)
+        .min()?;
+    let end = ir.declaration.stack_params.iter().map(|param| {
         param
             .offset
             .saturating_add(i64::try_from(param.size).unwrap_or(i64::MAX))
@@ -346,7 +351,7 @@ fn own_arguments(ir: &FunctionIr) -> Option<(i64, i64)> {
 /// The low bits of the returned value the return type keeps, and whether it is a signed
 /// integer; none for `void`.
 fn returned(ir: &FunctionIr) -> Option<(u32, bool)> {
-    match &ir.ret_type {
+    match &ir.declaration.ret_type {
         vlk_types::types::CType::Void => None,
         other => Some(
             other
@@ -427,13 +432,18 @@ impl<'f> Meaning<'f> {
         Self {
             isa: ir.isa,
             big_endian: ir.big_endian,
-            convention: ir.convention,
-            landing_pads: &ir.landing_pads,
-            entry_alignment: ir.entry_alignment,
-            entry_extensions: &ir.entry_extensions,
-            result_extensions: &ir.result_extensions,
-            parameters: ir.params.iter().map(|param| param.index).collect(),
-            variadic: ir.variadic,
+            convention: ir.declaration.convention,
+            landing_pads: &ir.code.landing_pads,
+            entry_alignment: ir.frame.entry_alignment,
+            entry_extensions: &ir.declaration.entry_extensions,
+            result_extensions: &ir.calls.result_extensions,
+            parameters: ir
+                .declaration
+                .params
+                .iter()
+                .map(|param| param.index)
+                .collect(),
+            variadic: ir.declaration.variadic,
             spills: spills(ir),
             own_arguments: own_arguments(ir),
             returned: returned(ir),
@@ -469,7 +479,7 @@ impl<'f> Meaning<'f> {
 fn fingerprint(before: &FunctionIr, after: &FunctionIr) -> u64 {
     let mut hasher = std::hash::DefaultHasher::new();
     for ir in [before, after] {
-        for block in &ir.blocks {
+        for block in &ir.code.blocks {
             (block.start, &block.stmts).hash(&mut hasher);
         }
         Meaning::of(ir).hash(&mut hasher);
@@ -488,12 +498,12 @@ fn same_blocks(before: &[vlk_ir::ir::Block], after: &[vlk_ir::ir::Block]) -> boo
 /// `ir` with each operation on an argument list in the statements it stands for, when it
 /// has one.
 fn plain(ir: &FunctionIr) -> Option<FunctionIr> {
-    let mut stmts = ir.blocks.iter().flat_map(|block| &block.stmts);
+    let mut stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
     if !stmts.any(|stmt| vlk_ir::ir::va_list::expansion(stmt, ir.big_endian).is_some()) {
         return None;
     }
     let mut plain = ir.clone();
-    vlk_ir::ir::va_list::expand(&mut plain.blocks, ir.big_endian);
+    vlk_ir::ir::va_list::expand(&mut plain.code.blocks, ir.big_endian);
     Some(plain)
 }
 
@@ -506,7 +516,8 @@ fn changed(before: &FunctionIr, after: &FunctionIr) -> bool {
 }
 
 fn differ(before: &FunctionIr, after: &FunctionIr) -> bool {
-    !same_blocks(&before.blocks, &after.blocks) || Meaning::of(before) != Meaning::of(after)
+    !same_blocks(&before.code.blocks, &after.code.blocks)
+        || Meaning::of(before) != Meaning::of(after)
 }
 
 /// Of the arguments `positions` gives for each callee, those that calls in `ir` read from a
@@ -516,7 +527,7 @@ fn single_arguments(
     positions: &BTreeMap<u64, Vec<usize>>,
 ) -> BTreeMap<u64, BTreeSet<(usize, u16)>> {
     let mut found: BTreeMap<u64, BTreeSet<(usize, u16)>> = BTreeMap::new();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         let StmtKind::Call(vlk_ir::ir::Call {
             target: Some(target),
             args: Some(args),
@@ -550,7 +561,7 @@ impl VariableArguments {
         let mut list_fields = Vec::new();
         for stmt in [before, after]
             .into_iter()
-            .flat_map(|ir| &ir.blocks)
+            .flat_map(|ir| &ir.code.blocks)
             .flat_map(|block| &block.stmts)
         {
             if let StmtKind::Machine {
@@ -576,6 +587,7 @@ impl VariableArguments {
 
 fn argument_registers(before: &FunctionIr, after: &FunctionIr) -> BTreeSet<u16> {
     let mut taken: BTreeSet<u16> = after
+        .code
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
@@ -590,7 +602,7 @@ fn argument_registers(before: &FunctionIr, after: &FunctionIr) -> BTreeSet<u16> 
         .flatten()
         .map(|output| output.index)
         .collect();
-    for stmt in before.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in before.code.blocks.iter().flat_map(|block| &block.stmts) {
         for written in vlk_ir::ir::visit::statement_writes(stmt) {
             taken.remove(&written);
         }
@@ -611,7 +623,7 @@ fn applied(
     let before = plain(&before).unwrap_or(before);
     let expanded = plain(ir);
     let ir = expanded.as_ref().unwrap_or(ir);
-    let reads = constant_reads(before.blocks.iter().chain(&ir.blocks));
+    let reads = constant_reads(before.code.blocks.iter().chain(&ir.code.blocks));
     constants::with(&reads, || {
         let application = ApplicationKey {
             function: before.addr,
@@ -647,6 +659,7 @@ struct Boundary {
 /// place in it: a pass may name them anew.
 fn result_registers(ir: &FunctionIr, places: &[Option<u16>]) -> BTreeSet<u16> {
     let returned = ir
+        .code
         .blocks
         .iter()
         .filter_map(|block| match &block.stmts.last()?.kind {
@@ -660,7 +673,7 @@ fn result_registers(ir: &FunctionIr, places: &[Option<u16>]) -> BTreeSet<u16> {
         .take(returned)
         .flatten()
         .copied()
-        .chain(ir.convention.results().first().copied())
+        .chain(ir.declaration.convention.results().first().copied())
         .collect()
 }
 
@@ -671,7 +684,7 @@ fn compared(original: &FunctionIr, boundary: &Boundary) -> BTreeMap<u16, (u32, p
     let unnamed = left.filter(|(register, _)| !results.contains(register));
     let returns = unnamed.map(|(&register, left)| {
         let compared = match left {
-            _ if original.convention.go_frame_pointer() == Some(register) => {
+            _ if original.declaration.convention.go_frame_pointer() == Some(register) => {
                 product::Compared::FramePointer
             }
             boundary::Return::Changed => product::Compared::Changed,
@@ -704,6 +717,7 @@ fn kept(site: &str, ir: &FunctionIr) -> Option<(u32, bool)> {
         return Some(whole);
     }
     let returns = ir
+        .code
         .blocks
         .iter()
         .filter_map(|block| match &block.stmts.last()?.kind {
@@ -738,8 +752,12 @@ fn typed_parameters(
         return BTreeMap::new();
     }
     let width = vlk_arch::arch::pointer_bits(original.isa);
-    let params = original.params.iter().filter(|param| {
-        param.index < vlk_ir::ir::TEMP_BASE && !original.entry_extensions.contains_key(&param.index)
+    let params = original.declaration.params.iter().filter(|param| {
+        param.index < vlk_ir::ir::TEMP_BASE
+            && !original
+                .declaration
+                .entry_extensions
+                .contains_key(&param.index)
     });
     params
         .filter_map(|param| {
@@ -768,13 +786,14 @@ fn narrowed(
     }
     let declared = [original, ir]
         .into_iter()
-        .filter_map(|function| function.declared_signature.as_ref())
-        .any(|declared| declared.ret == ir.ret_type);
-    let primary = original.convention.results().first();
+        .filter_map(|function| function.declaration.signature.as_ref())
+        .any(|declared| declared.ret == ir.declaration.ret_type);
+    let primary = original.declaration.convention.results().first();
     // Where the convention has the function extend its result, a caller may read past it.
     let extended = original
+        .declaration
         .convention
-        .result_extension(&ir.ret_type)
+        .result_extension(&ir.declaration.ret_type)
         .map_or(0, |extension| u32::from(extension.width));
     Some(product::Narrowed {
         bits,
@@ -813,14 +832,14 @@ fn whole(
     let (meaning, after_meaning) = (Meaning::of(original), Meaning::of(ir));
     let kept = kept(site, ir);
     let typed = typed_parameters(site, original);
-    let entry_extensions = original.entry_extensions.iter().chain(&typed);
+    let entry_extensions = original.declaration.entry_extensions.iter().chain(&typed);
     let entry_extensions = entry_extensions
         .map(|(&register, &extension)| (register, extension))
         .collect();
-    let before = &original.blocks;
+    let before = &original.code.blocks;
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
-    let named = product::frame::with_named_calls(before, &ir.blocks);
-    let private_frame = product::private_frame(&named, &original.landing_pads, sp);
+    let named = product::frame::with_named_calls(before, &ir.code.blocks);
+    let private_frame = product::private_frame(&named, &original.code.landing_pads, sp);
     let exclusive = before.iter().flat_map(|block| &block.stmts).any(|stmt| {
         matches!(
             &stmt.kind,
@@ -836,7 +855,7 @@ fn whole(
     // along its edges, on an architecture with 64-bit addresses and
     // without unwinding.
     let offsets = |function: &FunctionIr| {
-        let blocks = &function.blocks;
+        let blocks = &function.code.blocks;
         let moved = blocks
             .iter()
             .flat_map(|block| &block.stmts)
@@ -849,7 +868,7 @@ fn whole(
                     .collect(),
             )
         } else if vlk_arch::arch::pointer_bytes(function.isa) == 8
-            && function.landing_pads.is_empty()
+            && function.code.landing_pads.is_empty()
         {
             product::frame::stack_offsets(blocks, sp, &[])
         } else {
@@ -865,14 +884,14 @@ fn whole(
         })
         .flatten();
     let stack_entries = [
-        (before, &original.landing_pads),
-        (&ir.blocks, &ir.landing_pads),
+        (before, &original.code.landing_pads),
+        (&ir.code.blocks, &ir.code.landing_pads),
     ]
     .map(|(blocks, landing_pads)| product::frame::stack_entries(blocks, sp, landing_pads));
     let narrow = vlk_arch::arch::pointer_bytes(ir.isa) == 4;
     let frame_addresses = [
-        (&*named, &original.landing_pads),
-        (&ir.blocks, &ir.landing_pads),
+        (&*named, &original.code.landing_pads),
+        (&ir.code.blocks, &ir.code.landing_pads),
     ]
     .map(|(blocks, landing_pads)| {
         product::frame::partly_followed(blocks, sp, narrow, landing_pads)
@@ -881,7 +900,7 @@ fn whole(
         && frame_addresses[0]
             .as_ref()
             .is_some_and(|entries| product::frame::private_first(&named, entries, sp));
-    let scratch_reads = product::scratch_reads(before, &original.landing_pads, original.isa);
+    let scratch_reads = product::scratch_reads(before, &original.code.landing_pads, original.isa);
     let frame_disputed = private_frame.is_none()
         && (!vlk_ir::ir::memory::frame_addresses_escape(before, sp)
             || product::frame::frame_kept(before, sp, narrow));
@@ -900,7 +919,7 @@ fn whole(
                 .filter(|first| *first < 16)?;
             // The first register holds the high word where
             // memory holds a value's high bytes first.
-            let after = original.convention.register_after(first);
+            let after = original.declaration.convention.register_after(first);
             Some((
                 index,
                 if original.big_endian {
@@ -931,10 +950,12 @@ fn whole(
         .chain(entry_pairs.values().flat_map(|&(low, high)| [low, high]))
         .chain(entry_halves.values().map(|&(register, _)| register))
         .collect();
-    let unset_on_entry: BTreeSet<u16> = if original.variadic || ir.variadic {
+    let unset_on_entry: BTreeSet<u16> = if original.declaration.variadic || ir.declaration.variadic
+    {
         BTreeSet::new()
     } else {
         original
+            .declaration
             .convention
             .arguments()
             .iter()
@@ -947,10 +968,10 @@ fn whole(
         tag: tag.clone(),
         index: application,
         before: before.clone(),
-        after: ir.blocks.clone(),
+        after: ir.code.blocks.clone(),
         unmodeled,
         frame_disputed,
-        landing_pads: original.landing_pads.clone(),
+        landing_pads: original.code.landing_pads.clone(),
         spills: spills(original),
         own_arguments: private_frame.and_then(|_| own_arguments(original)),
         unreached: BTreeSet::new(),
@@ -961,13 +982,21 @@ fn whole(
         stack_entries: (sp, stack_entries),
         private_frame,
         unseen_frame: (private_frame.is_none()
-            && product::frame_unseen(&named, &original.landing_pads, sp, original.convention))
+            && product::frame_unseen(
+                &named,
+                &original.code.landing_pads,
+                sp,
+                original.declaration.convention,
+            ))
         .then_some(sp),
         private_first,
         frame_addresses,
         frames,
-        convention: original.convention,
-        entry_alignment: original.entry_alignment.map(|alignment| (sp, alignment)),
+        convention: original.declaration.convention,
+        entry_alignment: original
+            .frame
+            .entry_alignment
+            .map(|alignment| (sp, alignment)),
         narrow_results: callees.narrow_results.iter().copied().collect(),
         without_result_address: callees.without_result_address.iter().copied().collect(),
         single_arguments: single_arguments(original, &callees.single_arguments),
@@ -980,7 +1009,7 @@ fn whole(
         entry_halves,
         entry_extensions,
         typed_parameters: typed.into_keys().collect(),
-        result_extensions: original.result_extensions.clone(),
+        result_extensions: original.calls.result_extensions.clone(),
         returned: kept.map(|(bits, _)| bits),
         narrowed: narrowed(original, ir, kept, boundary),
         compared: compared(original, boundary),
@@ -989,7 +1018,7 @@ fn whole(
         faulting_division: ZeroDivisor::of(original.isa) == ZeroDivisor::Faults
             && before
                 .iter()
-                .chain(&ir.blocks)
+                .chain(&ir.code.blocks)
                 .flat_map(|block| &block.stmts)
                 .any(|stmt| stmt.operands().into_iter().any(may_divide_by_zero)),
         constant_reads: constant_reads.clone(),
@@ -1014,12 +1043,12 @@ fn record(
     // open.
     let checked;
     let (original, ir) = if changed && ZeroDivisor::of(ir.isa) != ZeroDivisor::Faults {
-        checked = FunctionIr {
-            blocks: zero_divisors(ir.blocks.clone(), ir.isa),
-            ..ir.clone()
+        let divided = |mut ir: FunctionIr| {
+            ir.code.blocks = zero_divisors(ir.code.blocks, ir.isa);
+            ir
         };
-        let blocks = zero_divisors(before.blocks, before.isa);
-        (FunctionIr { blocks, ..before }, &checked)
+        checked = divided(ir.clone());
+        (divided(before), &checked)
     } else {
         (before, ir)
     };
@@ -1027,7 +1056,7 @@ fn record(
     let unmodeled = (site == observer::UNREPORTED)
         .then_some("rewritten to print outside a reported pass")
         .or_else(|| meaning.unmodeled(&after_meaning));
-    let before = &original.blocks;
+    let before = &original.code.blocks;
     let revisiting = {
         let mut state = STATE.lock().expect("validation state");
         if changed {
@@ -1039,7 +1068,11 @@ fn record(
         let function = application.function;
         boundary::result_places(&original, state.result_places.entry(function).or_default());
         if !revisiting {
-            let words = original.callees.iter().filter(|(_, callee)| callee.word);
+            let words = original
+                .calls
+                .callees
+                .iter()
+                .filter(|(_, callee)| callee.word);
             state.words.extend(words.map(|(callee, _)| *callee));
         }
         if application.index == 0 && !revisiting {
@@ -1068,11 +1101,12 @@ fn record(
                     .cloned()
                     .unwrap_or_default(),
             };
-            let paired = product::paired(before, &ir.blocks, &original.landing_pads);
+            let paired = product::paired(before, &ir.code.blocks, &original.code.landing_pads);
             let sides = paired.map(|paired| {
-                let with = |function: &FunctionIr, blocks| FunctionIr {
-                    blocks,
-                    ..function.clone()
+                let with = |function: &FunctionIr, blocks| {
+                    let mut function = function.clone();
+                    function.code.blocks = blocks;
+                    function
                 };
                 let sides = (with(&original, paired.before), with(ir, paired.after));
                 (sides, paired.unreached)
@@ -1099,12 +1133,10 @@ fn record(
                 .then(|| product::thinned(&whole))
                 .flatten();
             if let Some(blocks) = thinned {
-                let middle = FunctionIr {
-                    blocks,
-                    ..original.clone()
-                };
+                let mut middle = original.clone();
+                middle.code.blocks = blocks;
                 let first = of(original, &middle);
-                if product::separable(&first, &ir.blocks) {
+                if product::separable(&first, &ir.code.blocks) {
                     whole = product::Application {
                         first: Some(Box::new(first)),
                         ..of(&middle, ir)
@@ -1128,7 +1160,7 @@ fn record(
         skip(site, application, reason.to_owned());
         return;
     }
-    if meaning.returned != after_meaning.returned || same_blocks(before, &ir.blocks) {
+    if meaning.returned != after_meaning.returned || same_blocks(before, &ir.code.blocks) {
         skip(
             site,
             application,
@@ -1139,7 +1171,7 @@ fn record(
     let originals: BTreeMap<u64, &vlk_ir::ir::Block> =
         before.iter().map(|block| (block.start, block)).collect();
     let mut kept = BTreeSet::new();
-    for block in &ir.blocks {
+    for block in &ir.code.blocks {
         let Some(original) = originals.get(&block.start) else {
             skip(site, application, "a block was added".to_owned());
             continue;
@@ -1193,7 +1225,7 @@ fn record(
             .collect()
     };
     let starts: BTreeSet<u64> = originals.keys().copied().collect();
-    if order(before, &kept) != order(&ir.blocks, &starts) {
+    if order(before, &kept) != order(&ir.code.blocks, &starts) {
         skip(site, application, "blocks were reordered".to_owned());
     }
 }

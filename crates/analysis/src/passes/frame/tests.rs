@@ -31,8 +31,8 @@ fn stores_crossing_abi_spill_bounds_remain() {
                     Stmt::ret(Expr::number(0)),
                 ],
             );
-            ir.convention = convention;
-            ir.stack_spills = spills;
+            ir.declaration.convention = convention;
+            ir.frame.stack_spills = spills;
             assert!(!crate::passes::memory::private_slot(
                 end,
                 0,
@@ -42,12 +42,12 @@ fn stores_crossing_abi_spill_bounds_remain() {
             drop_dead_frame_stores(&mut ir);
             crate::passes::memory::forward_stored_values(&mut ir);
             assert_eq!(
-                ir.blocks[0].stmts.len(),
+                ir.code.blocks[0].stmts.len(),
                 2,
                 "{convention:?}/{offset}/{bits}: {}",
                 ir.render()
             );
-            ir.blocks[0].stmts.insert(
+            ir.code.blocks[0].stmts.insert(
                 0,
                 assign(
                     sp,
@@ -56,7 +56,7 @@ fn stores_crossing_abi_spill_bounds_remain() {
             );
             drop_dead_frame_stores(&mut ir);
             crate::passes::memory::forward_stored_values(&mut ir);
-            assert_eq!(ir.blocks[0].stmts.len(), 3, "{}", ir.render());
+            assert_eq!(ir.code.blocks[0].stmts.len(), 3, "{}", ir.render());
         }
     }
 }
@@ -95,16 +95,16 @@ fn abi_spills_are_private_but_stack_outputs_remain() {
                         }),
                     ],
                 );
-                ir.convention = convention;
-                ir.stack_spills = spills;
+                ir.declaration.convention = convention;
+                ir.frame.stack_spills = spills;
                 drop_dead_frame_stores(&mut ir);
                 assert_eq!(
-                    ir.blocks[0].stmts.len(),
+                    ir.code.blocks[0].stmts.len(),
                     if read { 3 } else { 2 },
                     "{convention:?}/{width}: {}",
                     ir.render()
                 );
-                assert!(ir.blocks[0].stmts.iter().any(
+                assert!(ir.code.blocks[0].stmts.iter().any(
                     |stmt| matches!(&stmt.kind, StmtKind::Store { addr, .. } if *addr == address(output))
                 ));
             }
@@ -137,7 +137,7 @@ fn unread_stores_outside_the_private_frame_remain() {
                     .checked_add(i64::from(width))
                     .is_some_and(|end| end <= 0);
                 assert_eq!(
-                    ir.blocks[0].stmts.len(),
+                    ir.code.blocks[0].stmts.len(),
                     if private { 1 } else { 2 },
                     "{isa:?}/{width}/{offset}: {}",
                     ir.render()
@@ -181,11 +181,11 @@ fn frame_pointer_function(other: Vec<Stmt>) -> FunctionIr {
             Stmt::brif(Cond::Eq, Expr::reg(7, 64), Expr::number(0), 0x20),
         ],
     );
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 0x10,
         stmts: restore(),
     });
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 0x20,
         stmts: other,
     });
@@ -216,7 +216,7 @@ fn a_frame_pointer_save_goes_unless_the_body_reads_it_back() {
         let before = ir.render();
         if elided {
             settle(&mut ir);
-            let left = ir.blocks.iter().flat_map(|block| &block.stmts).count();
+            let left = ir.code.blocks.iter().flat_map(|block| &block.stmts).count();
             assert_eq!(
                 left,
                 3,
@@ -252,6 +252,7 @@ fn an_index_counted_from_the_frame_pointer_does_not_read_its_save() {
         name_addresses(&mut ir);
         elide_callee_saves(&mut ir);
         let left = ir
+            .code
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)
@@ -285,7 +286,7 @@ fn an_argument_read_back_after_its_register_was_set_is_the_argument() {
     );
     elide_callee_saves(&mut ir);
     dce(&mut ir);
-    let stmts = &ir.blocks[0].stmts;
+    let stmts = &ir.code.blocks[0].stmts;
     assert_eq!(stmts, &[Stmt::ret(Expr::reg(RCX, 64))], "{}", ir.render());
 }
 
@@ -297,6 +298,7 @@ fn only_one_frame_pointer_setup_goes_with_its_save() {
     let mut ir = frame_pointer_function(again);
     elide_callee_saves(&mut ir);
     let setups = ir
+        .code
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
@@ -338,7 +340,7 @@ fn keeps_the_goroutine_stored_for_a_callee() {
             };
             let mut ir = FunctionIr::new(isa, convention, vec![block]);
             elide_callee_saves(&mut ir);
-            ir.blocks[0].stmts.len() == 6
+            ir.code.blocks[0].stmts.len() == 6
         };
         assert!(stored(goroutine));
         // The caller's frame pointer means nothing to a callee.
@@ -356,7 +358,7 @@ fn keeps_a_spill_a_later_path_clobbers() {
             Stmt::branch(0x10),
         ],
     );
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 0x10,
         stmts: vec![
             assign(
@@ -370,7 +372,7 @@ fn keeps_a_spill_a_later_path_clobbers() {
             Stmt::brif(Cond::Eq, Expr::reg(7, 64), Expr::number(0), 0x30),
         ],
     });
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 0x18,
         stmts: vec![
             Stmt {
@@ -388,7 +390,7 @@ fn keeps_a_spill_a_later_path_clobbers() {
             Stmt::branch(0x10),
         ],
     });
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 0x30,
         stmts: vec![Stmt::ret(Expr::reg(0, 64))],
     });
@@ -396,7 +398,7 @@ fn keeps_a_spill_a_later_path_clobbers() {
     elide_callee_saves(&mut ir);
 
     assert!(
-        matches!(ir.blocks[1].stmts.first(), Some(Stmt { kind: StmtKind::Assign { dest, .. }, .. }) if dest.index == 0),
+        matches!(ir.code.blocks[1].stmts.first(), Some(Stmt { kind: StmtKind::Assign { dest, .. }, .. }) if dest.index == 0),
         "the reload after the call stays:\n{}",
         ir.render()
     );
@@ -423,7 +425,7 @@ fn keeps_a_frame_pointer_another_path_reads() {
     ]);
     elide_callee_saves(&mut ir);
     assert!(
-        ir.blocks[0]
+        ir.code.blocks[0]
             .stmts
             .iter()
             .any(|stmt| matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == RBP)),
@@ -460,11 +462,11 @@ fn keeps_a_spill_the_body_reads_other_than_into_its_register() {
         ),
     ] {
         let mut ir = FunctionIr::single_block(Isa::X86_64, body);
-        ir.blocks.push(Block {
+        ir.code.blocks.push(Block {
             start: 0x8,
             stmts: returns(),
         });
-        ir.blocks.push(Block {
+        ir.code.blocks.push(Block {
             start: 0x10,
             stmts: returns(),
         });
@@ -488,12 +490,12 @@ fn a_comparison_with_the_end_of_an_array_does_not_reach_what_lies_there() {
             Isa::X86_64,
             vec![Stmt::store(top(), Expr::reg(RAX, 64), 8), reader],
         );
-        ir.blocks.push(Block {
+        ir.code.blocks.push(Block {
             start: 0x8,
             stmts: vec![Stmt::ret(Expr::reg(7, 64))],
         });
         elide_callee_saves(&mut ir);
-        assert_eq!(ir.blocks[0].stmts.len() == 2, kept, "{}", ir.render());
+        assert_eq!(ir.code.blocks[0].stmts.len() == 2, kept, "{}", ir.render());
     }
 }
 
@@ -520,7 +522,7 @@ fn keeps_a_store_a_wider_load_reads() {
         vec![store(-4, Expr::number(5), 4), Stmt::ret(load(-8, 8))],
     );
     drop_dead_frame_stores(&mut ir);
-    assert_eq!(ir.blocks[0].stmts.len(), 2, "{}", ir.render());
+    assert_eq!(ir.code.blocks[0].stmts.len(), 2, "{}", ir.render());
 }
 
 #[test]
@@ -536,7 +538,7 @@ fn drops_a_store_later_stores_cover() {
         ],
     );
     drop_dead_frame_stores(&mut ir);
-    assert_eq!(ir.blocks[0].stmts.len(), 3, "{}", ir.render());
+    assert_eq!(ir.code.blocks[0].stmts.len(), 3, "{}", ir.render());
 }
 
 #[test]
@@ -551,7 +553,7 @@ fn keeps_a_store_an_address_reads_back() {
         ],
     );
     drop_dead_frame_stores(&mut ir);
-    assert_eq!(ir.blocks[0].stmts.len(), 3, "{}", ir.render());
+    assert_eq!(ir.code.blocks[0].stmts.len(), 3, "{}", ir.render());
 }
 
 #[test]
@@ -576,7 +578,7 @@ fn keeps_a_store_a_callee_may_read() {
         ],
     );
     drop_dead_frame_stores(&mut ir);
-    assert_eq!(ir.blocks[0].stmts.len(), 3, "{}", ir.render());
+    assert_eq!(ir.code.blocks[0].stmts.len(), 3, "{}", ir.render());
 }
 
 #[test]
@@ -596,11 +598,11 @@ fn keeps_what_an_assembly_callee_finds_beside_its_named_arguments() {
             Stmt::ret(Expr::number(0)),
         ],
     );
-    let mut expected = ir.blocks[0].stmts.clone();
+    let mut expected = ir.code.blocks[0].stmts.clone();
     expected.remove(3);
     expected.remove(1);
     drop_dead_frame_stores(&mut ir);
-    assert_eq!(ir.blocks[0].stmts, expected);
+    assert_eq!(ir.code.blocks[0].stmts, expected);
 }
 
 #[test]
@@ -651,9 +653,9 @@ fn a_link_register_restored_before_a_tail_call_is_a_save() {
         });
         stmts.push(Stmt::ret(Expr::reg(0, 64)));
         let mut ir = FunctionIr::single_block(Isa::AArch64, stmts);
-        ir.convention = Convention::Aapcs64;
+        ir.declaration.convention = Convention::Aapcs64;
         elide_callee_saves(&mut ir);
-        ir.blocks[0]
+        ir.code.blocks[0]
             .stmts
             .iter()
             .any(|stmt| matches!(&stmt.kind, StmtKind::Store { .. }))
@@ -680,7 +682,7 @@ fn a_register_holding_one_frame_address_reads_as_that_address() {
     let body = |moved: bool| {
         let mut ir = FunctionIr::single_block(Isa::X86_64, vec![base(0)]);
         if moved {
-            ir.blocks[0].stmts.push(Stmt::assign(
+            ir.code.blocks[0].stmts.push(Stmt::assign(
                 RegRef {
                     index: RSP,
                     width: 64,
@@ -688,7 +690,7 @@ fn a_register_holding_one_frame_address_reads_as_that_address() {
                 Expr::bin(BinOp::Add, Expr::reg(RSP, 64), Expr::number(8)),
             ));
         }
-        ir.blocks.push(Block {
+        ir.code.blocks.push(Block {
             start: 0x10,
             stmts: vec![Stmt::ret(load(Expr::bin(
                 BinOp::Add,
@@ -702,7 +704,7 @@ fn a_register_holding_one_frame_address_reads_as_that_address() {
         name_addresses(&mut ir);
         dce(&mut ir);
         assert!(
-            !ir.blocks[0]
+            !ir.code.blocks[0]
                 .stmts
                 .iter()
                 .any(|stmt| matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == 0)),
@@ -710,14 +712,14 @@ fn a_register_holding_one_frame_address_reads_as_that_address() {
             ir.render()
         );
         let address = Expr::bin(BinOp::Add, Expr::reg(RSP, 64), Expr::number(offset as u64));
-        assert_eq!(ir.blocks[1].stmts, vec![Stmt::ret(load(address),)]);
+        assert_eq!(ir.code.blocks[1].stmts, vec![Stmt::ret(load(address),)]);
     };
     named(body(false), -12);
     // It is counted from where the stack pointer has moved to.
     named(body(true), -20);
     // The register holds what it was set to last.
     let mut two = body(false);
-    two.blocks[0].stmts.push(Stmt::assign(
+    two.code.blocks[0].stmts.push(Stmt::assign(
         RegRef {
             index: 0,
             width: 64,
@@ -769,7 +771,7 @@ fn elides_a_frame_pointer_pushed_through_the_stack_pointer_of_the_isa() {
         let mut ir = pushed_frame_pointer(isa, vlk_arch::arch::stack_pointer(isa), RBP, word);
         settle(&mut ir);
         assert_eq!(
-            ir.blocks[0].stmts,
+            ir.code.blocks[0].stmts,
             [Stmt::ret(Expr::number(1))],
             "{isa:?}: {}",
             ir.render()
@@ -780,7 +782,7 @@ fn elides_a_frame_pointer_pushed_through_the_stack_pointer_of_the_isa() {
     for (isa, word) in [(Isa::AArch64, 8), (Isa::X86_64, 4)] {
         let mut ir = pushed_frame_pointer(isa, RSP, RBP, word);
         settle(&mut ir);
-        let stmts = &ir.blocks[0].stmts;
+        let stmts = &ir.code.blocks[0].stmts;
         assert!(
             stmts.iter().any(|stmt| matches!(&stmt.kind, StmtKind::Store { .. }))
                 && stmts.iter().any(|stmt| matches!(&stmt.kind, StmtKind::Assign { dest, value: Expr::Load { .. }, .. } if dest.index == RBP)),
@@ -813,7 +815,7 @@ fn accesses_through_a_frame_address_register_use_the_stack_pointer() {
         ],
     );
     name_addresses(&mut ir);
-    let stmts = &ir.blocks[0].stmts;
+    let stmts = &ir.code.blocks[0].stmts;
     assert!(
         matches!(&stmts[2].kind, StmtKind::Store { addr, .. } if *addr == base(0xc)),
         "{}",
@@ -854,7 +856,7 @@ fn escaped_frame(between: Vec<Stmt>) -> FunctionIr {
 fn drops_a_store_overwritten_in_an_escaped_frame() {
     let mut ir = escaped_frame(vec![assign(2, load(-16, 8))]);
     drop_dead_frame_stores(&mut ir);
-    assert_eq!(ir.blocks[0].stmts.len(), 4, "{}", ir.render());
+    assert_eq!(ir.code.blocks[0].stmts.len(), 4, "{}", ir.render());
 }
 
 #[test]
@@ -868,7 +870,7 @@ fn keeps_a_store_a_pointer_may_read_in_an_escaped_frame() {
         },
     )]);
     drop_dead_frame_stores(&mut ir);
-    assert_eq!(ir.blocks[0].stmts.len(), 5, "{}", ir.render());
+    assert_eq!(ir.code.blocks[0].stmts.len(), 5, "{}", ir.render());
 }
 
 /// A masked access of two 32-bit lanes at `offset`.
@@ -892,7 +894,7 @@ fn a_masked_store_makes_no_store_dead_and_a_masked_load_reads_one() {
     let left = |stmts: Vec<Stmt>| {
         let mut ir = FunctionIr::single_block(Isa::AArch64, stmts);
         drop_dead_frame_stores(&mut ir);
-        ir.blocks[0].stmts.len()
+        ir.code.blocks[0].stmts.len()
     };
     let first = || store(-8, Expr::number(9), 8);
     assert_eq!(
@@ -941,7 +943,7 @@ fn a_save_goes_only_with_the_restores_after_a_switch_of_the_stack() {
         let mut ir = frame_pointer_function(body);
         elide_callee_saves(&mut ir);
         let count = |wanted: fn(&Stmt) -> bool| {
-            let stmts = ir.blocks.iter().flat_map(|block| &block.stmts);
+            let stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
             stmts.filter(|stmt| wanted(stmt)).count()
         };
         let saved = count(|stmt| {

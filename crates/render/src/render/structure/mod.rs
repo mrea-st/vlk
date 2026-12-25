@@ -69,7 +69,10 @@ fn clean(nodes: &mut Vec<Node>, entries: &FxHashSet<u64>, ir: &FunctionIr) {
     if node::any(nodes, &|node| matches!(node, Node::Switch { .. })) {
         cleanup::order_switch_cases(nodes, entries);
         prune(nodes);
-        cleanup::share_switch_tails(nodes, /* merge_calls */ ir.landing_pads.is_empty());
+        cleanup::share_switch_tails(
+            nodes,
+            /* merge_calls */ ir.code.landing_pads.is_empty(),
+        );
     }
     cleanup::fold_forward_exits(nodes, entries);
     cleanup::drop_jumps_to_next(nodes, None);

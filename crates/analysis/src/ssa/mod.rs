@@ -60,7 +60,7 @@ impl Ssa {
     /// The values the statement at `(block, position)` defines, one for each register.
     pub(crate) fn defined(&self, at: (usize, usize)) -> impl Iterator<Item = u16> {
         let implicit = self.implicit_writes.get(&at).into_iter().flatten();
-        vlk_ir::ir::visit::statement_writes(&self.ir.blocks[at.0].stmts[at.1])
+        vlk_ir::ir::visit::statement_writes(&self.ir.code.blocks[at.0].stmts[at.1])
             .into_iter()
             .filter(|index| Self::is_value(*index))
             .chain(implicit.map(|(_, value)| *value))
@@ -157,13 +157,14 @@ impl Builder {
 pub fn extended_values(ssa: &Ssa) -> FxHashMap<u16, vlk_types::types::Extension> {
     let ir = &ssa.ir;
     let mut extended: FxHashMap<u16, vlk_types::types::Extension> = ir
+        .declaration
         .entry_extensions
         .iter()
         .filter_map(|(register, extension)| Some((*ssa.entry.get(register)?, *extension)))
         .collect();
-    if !ir.result_extensions.is_empty() {
-        for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-            if let Some(extension) = ir.result_extensions.of(stmt)
+    if !ir.calls.result_extensions.is_empty() {
+        for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
+            if let Some(extension) = ir.calls.result_extensions.of(stmt)
                 && let Some(output) = stmt.primary_call_output()
                 // A register read in part says nothing of the bits above.
                 && output.dest.width >= extension.width
@@ -177,14 +178,18 @@ pub fn extended_values(ssa: &Ssa) -> FxHashMap<u16, vlk_types::types::Extension>
 
 /// Whether no call returns two results in one register or to one place.
 fn distinct_outputs(ir: &FunctionIr) -> bool {
-    ir.blocks.iter().flat_map(|block| &block.stmts).all(|stmt| {
-        let outputs = stmt.call_outputs();
-        outputs.iter().enumerate().all(|(position, output)| {
-            outputs[..position].iter().all(|other| {
-                other.dest.index != output.dest.index && other.register != output.register
+    ir.code
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .all(|stmt| {
+            let outputs = stmt.call_outputs();
+            outputs.iter().enumerate().all(|(position, output)| {
+                outputs[..position].iter().all(|other| {
+                    other.dest.index != output.dest.index && other.register != output.register
+                })
             })
         })
-    })
 }
 
 /// Puts the function into SSA form, or None when it has more definitions
@@ -194,7 +199,7 @@ pub fn build(ir: &FunctionIr) -> Option<Ssa> {
     if !distinct_outputs(ir) {
         return None;
     }
-    let count = ir.blocks.len();
+    let count = ir.code.blocks.len();
     let cfg = Cfg::with_unknown_cases(ir);
     let dominators = cfg.dominators();
     let frontier = dominators.frontiers(&cfg.predecessors);
@@ -214,7 +219,7 @@ pub fn build(ir: &FunctionIr) -> Option<Ssa> {
         .collect();
     // The blocks defining each of those, ascending.
     let mut defining: FxHashMap<u16, Vec<usize>> = FxHashMap::default();
-    for (block, contents) in ir.blocks.iter().enumerate() {
+    for (block, contents) in ir.code.blocks.iter().enumerate() {
         for stmt in &contents.stmts {
             vlk_ir::ir::visit::for_each_write(stmt, |register| {
                 if !joined.contains(&register) {
@@ -293,8 +298,8 @@ pub fn build(ir: &FunctionIr) -> Option<Ssa> {
             for (phi, register) in phis[block].iter().zip(&phi_registers[block]) {
                 builder.set(*register, phi.value);
             }
-            for position in 0..renamed.blocks[block].stmts.len() {
-                let stmt = &mut renamed.blocks[block].stmts[position];
+            for position in 0..renamed.code.blocks[block].stmts.len() {
+                let stmt = &mut renamed.code.blocks[block].stmts[position];
                 let writes = vlk_ir::ir::visit::statement_writes(stmt);
                 // A call reads its argument registers whether or not it also
                 // names one, as the address it calls through.
@@ -327,7 +332,9 @@ pub fn build(ir: &FunctionIr) -> Option<Ssa> {
                         sources.dedup();
                         sources
                     }
-                    StmtKind::Ret { .. } => ir.convention.goroutine().into_iter().collect(),
+                    StmtKind::Ret { .. } => {
+                        ir.declaration.convention.goroutine().into_iter().collect()
+                    }
                     // Other statements read only what their operands name.
                     _ => Vec::new(),
                 };
@@ -413,7 +420,7 @@ pub struct Facts {
 /// Settles the values and the branches that constants and ranges decide.
 pub fn propagate_facts(ir: &mut FunctionIr) -> Facts {
     let conditional = |ir: &FunctionIr| {
-        let stmts = ir.blocks.iter().flat_map(|block| &block.stmts);
+        let stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
         stmts
             .filter(|stmt| matches!(&stmt.kind, StmtKind::Brif { .. }))
             .count()
@@ -445,7 +452,7 @@ fn lower_with(mut ir: FunctionIr, origin: &[u16], renames: &FxHashMap<u16, u16>)
             index
         }
     };
-    for block in &mut ir.blocks {
+    for block in &mut ir.code.blocks {
         for stmt in &mut block.stmts {
             rename_reads(stmt, &mut back);
             for dest in vlk_ir::ir::visit::statement_destinations_mut(stmt) {
@@ -481,7 +488,7 @@ pub fn verify(ssa: &Ssa) -> Result<(), String> {
             define(phi.value, (block, -1))?;
         }
     }
-    for (block, contents) in ssa.ir.blocks.iter().enumerate() {
+    for (block, contents) in ssa.ir.code.blocks.iter().enumerate() {
         for (position, stmt) in contents.stmts.iter().enumerate() {
             let mut destinations = stmt.clone();
             for dest in vlk_ir::ir::visit::statement_destinations_mut(&mut destinations) {
@@ -524,7 +531,7 @@ pub fn verify(ssa: &Ssa) -> Result<(), String> {
                 ))
             }
         };
-    for (block, contents) in ssa.ir.blocks.iter().enumerate() {
+    for (block, contents) in ssa.ir.code.blocks.iter().enumerate() {
         for (position, stmt) in contents.stmts.iter().enumerate() {
             for register in explicit_reads(stmt) {
                 if !Ssa::is_value(register) {
@@ -553,7 +560,7 @@ pub fn verify(ssa: &Ssa) -> Result<(), String> {
                     }
                     continue;
                 }
-                let end = ssa.ir.blocks[*predecessor].stmts.len() as isize;
+                let end = ssa.ir.code.blocks[*predecessor].stmts.len() as isize;
                 check(*arg, *predecessor, end, true)?;
             }
         }

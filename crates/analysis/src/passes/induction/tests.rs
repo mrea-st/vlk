@@ -42,7 +42,7 @@ fn ret(value: Expr) -> Stmt {
 
 fn function(blocks: Vec<Vec<Stmt>>) -> FunctionIr {
     let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
-    ir.blocks = blocks
+    ir.code.blocks = blocks
         .into_iter()
         .enumerate()
         .map(|(start, stmts)| Block {
@@ -210,7 +210,8 @@ fn same_runs(before: &FunctionIr, inputs: &[[(u16, u64); 3]]) -> FunctionIr {
 }
 
 fn loop_test(ir: &FunctionIr) -> (Expr, Expr, u16, u8) {
-    ir.blocks
+    ir.code
+        .blocks
         .iter()
         .filter_map(|block| match block.stmts.last() {
             Some(Stmt {
@@ -255,6 +256,7 @@ fn a_32_bit_walk_counts_its_words_modulo_the_words_the_pointer_holds() {
     );
     let rendered = after.render();
     let reads_end = after
+        .code
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
@@ -287,7 +289,7 @@ fn a_64_bit_walk_counts_up_to_its_widened_count() {
         )
     );
     // The start is a register and an offset: reads index from them.
-    let reads_pointer = after.blocks[2]
+    let reads_pointer = after.code.blocks[2]
         .stmts
         .iter()
         .any(|stmt| statement_reads(stmt).contains(&POINTER));
@@ -318,7 +320,7 @@ fn loops_whose_pointer_form_carries_meaning_keep_it() {
     if let Some(Stmt {
         kind: StmtKind::Brif { cond, target, .. },
         ..
-    }) = stays.blocks[1].stmts.last_mut()
+    }) = stays.code.blocks[1].stmts.last_mut()
     {
         *cond = Cond::Ne;
         *target = 3;
@@ -326,33 +328,33 @@ fn loops_whose_pointer_form_carries_meaning_keep_it() {
     cases.push(stays);
     // The end is read after the loop.
     let mut kept_end = doubles64();
-    kept_end.blocks[3].stmts = vec![ret(add(reg(SUM, 64), reg(END, 64)))];
+    kept_end.code.blocks[3].stmts = vec![ret(add(reg(SUM, 64), reg(END, 64)))];
     cases.push(kept_end);
     // The pointer is read after the loop.
     let mut kept_pointer = doubles64();
-    kept_pointer.blocks[3].stmts = vec![ret(reg(POINTER, 64))];
+    kept_pointer.code.blocks[3].stmts = vec![ret(reg(POINTER, 64))];
     cases.push(kept_pointer);
     // The step is not a constant.
     let mut variable = doubles64();
-    variable.blocks[2].stmts[1] = assign(POINTER, 64, add(reg(POINTER, 64), reg(STEP, 64)));
+    variable.code.blocks[2].stmts[1] = assign(POINTER, 64, add(reg(POINTER, 64), reg(STEP, 64)));
     cases.push(variable);
     // Two steps in one pass.
     let mut twice = doubles64();
-    twice.blocks[2]
+    twice.code.blocks[2]
         .stmts
         .insert(1, assign(POINTER, 64, add(reg(POINTER, 64), constant(8))));
     cases.push(twice);
     // The end does not come from the start.
     let mut elsewhere = doubles64();
-    elsewhere.blocks[1].stmts[1] = assign(END, 64, add(reg(STEP, 64), constant(8)));
+    elsewhere.code.blocks[1].stmts[1] = assign(END, 64, add(reg(STEP, 64), constant(8)));
     cases.push(elsewhere);
     // The step is not a whole multiple of what the end adds.
     let mut uneven = doubles64();
-    uneven.blocks[1].stmts[1] = assign(END, 64, add(reg(POINTER, 64), constant(12)));
+    uneven.code.blocks[1].stmts[1] = assign(END, 64, add(reg(POINTER, 64), constant(12)));
     cases.push(uneven);
     // The end is read from memory each time.
     let mut loaded = doubles64();
-    loaded.blocks[1].stmts[1] = assign(
+    loaded.code.blocks[1].stmts[1] = assign(
         END,
         64,
         Expr::Load {
@@ -364,7 +366,7 @@ fn loops_whose_pointer_form_carries_meaning_keep_it() {
     cases.push(loaded);
     // A value the loop reads changes in it.
     let mut changed = doubles64();
-    changed.blocks[2]
+    changed.code.blocks[2]
         .stmts
         .insert(0, assign(COUNT, 64, add(reg(COUNT, 64), constant(1))));
     cases.push(changed);
@@ -493,6 +495,7 @@ fn smt_the_counted_test_matches_the_pointer_test() {
         let registers = symbolic(counter);
         let Some((cond, compared)) =
             before
+                .code
                 .blocks
                 .iter()
                 .find_map(|block| match block.stmts.last() {
@@ -575,7 +578,7 @@ fn smt_the_indexed_reads_match_the_pointer() {
     let mut original = BTreeMap::new();
     original.insert(POINTER, smt::value(&pointer, &registers).term);
     original.insert(counter, "r60".to_string());
-    let loop_body = |ir: &FunctionIr| ir.blocks[2].stmts.clone();
+    let loop_body = |ir: &FunctionIr| ir.code.blocks[2].stmts.clone();
     for (old, new) in loop_body(&before).iter().zip(loop_body(&after).iter()) {
         let (old, new, bits) = match (old, new) {
             (
@@ -621,7 +624,11 @@ fn smt_the_indexed_reads_match_the_pointer() {
 }
 
 fn stmts(ir: &FunctionIr) -> Vec<Vec<Stmt>> {
-    ir.blocks.iter().map(|block| block.stmts.clone()).collect()
+    ir.code
+        .blocks
+        .iter()
+        .map(|block| block.stmts.clone())
+        .collect()
 }
 
 /// A walk entered only when a 32-bit count is above zero, whose end adds
@@ -686,7 +693,7 @@ fn a_guard_that_bounds_the_count_leaves_the_bound_unmasked() {
     );
     // So does a guard on the low word under a mask.
     let mut masked = guarded();
-    masked.blocks[0].stmts[1] = brif(
+    masked.code.blocks[0].stmts[1] = brif(
         Cond::Le,
         Expr::bin(BinOp::And, reg(COUNT, 64), constant(0xffff_ffff)),
         constant(0),
@@ -703,7 +710,7 @@ fn a_guard_that_bounds_the_count_leaves_the_bound_unmasked() {
     // And a guard on its sign extension, compared with a constant that
     // extends the same: the low word orders as the extension does.
     let mut extended = guarded();
-    extended.blocks[0].stmts[1] = brif(
+    extended.code.blocks[0].stmts[1] = brif(
         Cond::Ge,
         constant(0),
         Expr::SignExtend {
@@ -722,7 +729,7 @@ fn a_guard_that_bounds_the_count_leaves_the_bound_unmasked() {
     );
     // A constant the extension never equals says nothing of the low word.
     let mut beyond = guarded();
-    beyond.blocks[0].stmts[1] = brif(
+    beyond.code.blocks[0].stmts[1] = brif(
         Cond::Le,
         Expr::SignExtend {
             value: Box::new(reg(COUNT, 32)),
@@ -739,7 +746,7 @@ fn a_guard_that_bounds_the_count_leaves_the_bound_unmasked() {
     // Without the guard the count may wrap the pointer: the bound keeps
     // the mask of the steps that fit.
     let mut unguarded = guarded();
-    unguarded.blocks[0].stmts.pop();
+    unguarded.code.blocks[0].stmts.pop();
     let (_, bound, _, _) = loop_test(&rewritten(&unguarded));
     assert!(
         matches!(bound, Expr::Bin { op: BinOp::Add, .. }),
@@ -757,8 +764,8 @@ fn a_guard_that_bounds_the_count_leaves_the_bound_unmasked() {
 #[test]
 fn a_count_the_abi_extends_needs_no_mask_past_a_guard_on_its_register() {
     let mut before = guarded();
-    before.blocks[0].stmts[1] = brif(Cond::Le, reg(COUNT, 64), constant(0), 3);
-    before.blocks[1].stmts[1] = assign(
+    before.code.blocks[0].stmts[1] = brif(Cond::Le, reg(COUNT, 64), constant(0), 3);
+    before.code.blocks[1].stmts[1] = assign(
         END,
         64,
         add(
@@ -768,7 +775,7 @@ fn a_count_the_abi_extends_needs_no_mask_past_a_guard_on_its_register() {
     );
     let (_, bound, _, _) = loop_test(&rewritten(&before));
     assert_ne!(bound, reg(COUNT, 64));
-    before.entry_extensions = [(
+    before.declaration.entry_extensions = [(
         COUNT,
         vlk_types::types::Extension {
             bits: 32,
@@ -784,13 +791,13 @@ fn a_count_the_abi_extends_needs_no_mask_past_a_guard_on_its_register() {
 /// `first` with its returning last block dropped, so that it goes on into `second`, whose
 /// blocks follow and whose variables are renamed apart.
 fn chained(mut first: FunctionIr, second: FunctionIr) -> FunctionIr {
-    first.blocks.pop();
-    let offset = first.blocks.len() as u64;
+    first.code.blocks.pop();
+    let offset = first.code.blocks.len() as u64;
     let renamed: FxHashMap<u16, u16> = [POINTER, END, SUM, VALUE]
         .into_iter()
         .map(|variable| (variable, variable + 0x10))
         .collect();
-    for mut block in second.blocks {
+    for mut block in second.code.blocks {
         block.start += offset;
         for stmt in &mut block.stmts {
             crate::passes::coalesce::rename(stmt, &renamed);
@@ -798,7 +805,7 @@ fn chained(mut first: FunctionIr, second: FunctionIr) -> FunctionIr {
                 *target += offset;
             }
         }
-        first.blocks.push(block);
+        first.code.blocks.push(block);
     }
     first
 }
@@ -808,8 +815,8 @@ fn a_loop_whose_rewrite_fails_leaves_the_next_one_counted() {
     // The first walk reads its pointer whole while it steps it at 64 bits from a 32-bit
     // start, which no count rewrites.
     let mut failing = words32();
-    failing.blocks[2].stmts[0] = Stmt::store(reg(LIST, 64), reg(POINTER, 64), 8);
-    failing.blocks[2].stmts[2] = assign(POINTER, 64, add(reg(POINTER, 64), constant(4)));
+    failing.code.blocks[2].stmts[0] = Stmt::store(reg(LIST, 64), reg(POINTER, 64), 8);
+    failing.code.blocks[2].stmts[2] = assign(POINTER, 64, add(reg(POINTER, 64), constant(4)));
     let ir = chained(failing, doubles64());
     let first = candidates(&ir).swap_remove(0);
     assert_eq!(first.exit.0, 2);
@@ -820,7 +827,7 @@ fn a_loop_whose_rewrite_fails_leaves_the_next_one_counted() {
     let Some(Stmt {
         kind: StmtKind::Brif { lhs, .. },
         ..
-    }) = after.blocks[5].stmts.last()
+    }) = after.code.blocks[5].stmts.last()
     else {
         panic!("{}", after.render());
     };

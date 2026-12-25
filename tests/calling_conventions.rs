@@ -227,11 +227,11 @@ fn declared_narrow_integers_are_extended_where_the_abi_says() {
         } else {
             std::collections::BTreeMap::new()
         };
-        assert_eq!(ir.entry_extensions, expected, "{directory}");
+        assert_eq!(ir.declaration.entry_extensions, expected, "{directory}");
         let mut stripped = open("struct_arrays.O2.nodebug.elf");
         let function = stripped.find("item_last_key").unwrap().addr;
         let ir = &stripped.analysis(function, None).unwrap().ir;
-        assert!(ir.entry_extensions.is_empty(), "{directory}");
+        assert!(ir.declaration.entry_extensions.is_empty(), "{directory}");
         let mut calls = open("calls.O0.elf");
         let factorial = calls.find("factorial").unwrap().addr;
         let ir = &calls.analysis(factorial, None).unwrap().ir;
@@ -240,7 +240,7 @@ fn declared_narrow_integers_are_extended_where_the_abi_says() {
         } else {
             std::collections::BTreeMap::new()
         };
-        assert_eq!(ir.result_extensions.callees, expected, "{directory}");
+        assert_eq!(ir.calls.result_extensions.callees, expected, "{directory}");
     }
 }
 
@@ -268,7 +268,7 @@ fn declared_bytes_are_extended_to_the_word_on_32_bit_abis() {
         let ir = &binary.analysis(function, None).unwrap().ir;
         let arguments = convention.arguments();
         assert_eq!(
-            ir.entry_extensions,
+            ir.declaration.entry_extensions,
             [(arguments[0], byte), (arguments[1], byte)].into(),
             "{path}"
         );
@@ -298,7 +298,7 @@ fn a_call_through_a_declared_function_pointer_leaves_its_result_extended() {
         let mut binary = Binary::open(&path).unwrap();
         let function = binary.find("apply_pointer").unwrap().addr;
         let ir = &binary.analysis(function, None).unwrap().ir;
-        let sites: Vec<_> = ir.result_extensions.sites.values().copied().collect();
+        let sites: Vec<_> = ir.calls.result_extensions.sites.values().copied().collect();
         let expected = if extended { vec![word] } else { Vec::new() };
         assert_eq!(sites, expected, "{directory}");
     }

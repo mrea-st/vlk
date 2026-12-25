@@ -57,7 +57,7 @@ fn arm64_assembly_functions_that_reach_the_callers_frame_take_the_assembly_abi()
     // runtime.send stores what nanotime1 returns on the stack.
     let send = program.image().functions.get(&at("runtime.send")).unwrap();
     let analysis = crate::analysis::analyze(&program, send, None).unwrap();
-    let stored = analysis.ir.blocks.iter().any(|block| {
+    let stored = analysis.ir.code.blocks.iter().any(|block| {
         let Some(call) = block.stmts.iter().position(|stmt| {
             matches!(&stmt.kind, vlk_ir::ir::StmtKind::Call(vlk_ir::ir::Call { target: Some(target), .. }) if *target == nanotime)
         }) else {
@@ -88,7 +88,7 @@ fn arm64_assembly_functions_that_reach_the_callers_frame_take_the_assembly_abi()
         .unwrap();
     let lifted = crate::analysis::analyze(&program, flush, None).unwrap().ir;
     let outputs: Vec<u16> = lifted
-        .blocks
+        .code.blocks
         .iter()
         .flat_map(|block| &block.stmts)
         .find(|stmt| {
@@ -111,6 +111,7 @@ fn arm64_assembly_functions_that_reach_the_callers_frame_take_the_assembly_abi()
         .unwrap()
         .ir;
     let conventions: Vec<Convention> = lifted
+        .code
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
@@ -341,7 +342,10 @@ fn the_shared_write_barrier_of_go_1_21_takes_a_size_and_returns_a_buffer() {
                 .find(|function| function.name.as_deref() == Some(name))
                 .unwrap();
             let analysis = crate::analysis::analyze(&program, function, None).unwrap();
-            assert!(analysis.ir.ret_type.is_pointer(), "{file} {name}");
+            assert!(
+                analysis.ir.declaration.ret_type.is_pointer(),
+                "{file} {name}"
+            );
         }
     }
 }

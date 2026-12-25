@@ -11,15 +11,15 @@ use vlk_types::types::{CType, Convention};
 /// The values the function returns where they are more than one: only when every return
 /// holds that many, and only under a convention that has places for them.
 pub(super) fn own(ir: &FunctionIr, interface: &Interface) -> Vec<ResultRegister> {
-    if !(ir.convention.several_values() || ir.convention.go_assembly())
+    if !(ir.declaration.convention.several_values() || ir.declaration.convention.go_assembly())
         || interface.ret_type == CType::Void
         || interface.ret_type.precision().is_some()
-        || ir.declared_signature.is_some()
+        || ir.declaration.signature.is_some()
     {
         return Vec::new();
     }
     let mut count = None;
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         let StmtKind::Ret { value, .. } = &stmt.kind else {
             continue;
         };
@@ -41,10 +41,10 @@ pub(super) fn own(ir: &FunctionIr, interface: &Interface) -> Vec<ResultRegister>
         .cloned()
         .or_else(|| {
             // Under ilp32 two integer registers hold the words of one value.
-            if ir.convention == Convention::Ilp32 {
+            if ir.declaration.convention == Convention::Ilp32 {
                 return None;
             }
-            let registers = ir.convention.integer_results().get(..count)?;
+            let registers = ir.declaration.convention.integer_results().get(..count)?;
             Some(ResultRegister::integers(registers))
         })
         .unwrap_or_default()
@@ -105,6 +105,7 @@ pub(super) fn definitions<'a>(
     others: impl Iterator<Item = &'a [ResultRegister]>,
 ) -> Vec<Definition> {
     let returned: BTreeMap<(usize, String), &[ResultRegister]> = ir
+        .calls
         .callees
         .iter()
         .filter(|(address, _)| called(**address))

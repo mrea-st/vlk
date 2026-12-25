@@ -1,5 +1,6 @@
 mod build;
 mod callee;
+pub mod function;
 mod print;
 #[cfg(kani)]
 mod proofs;
@@ -9,6 +10,7 @@ pub mod testing;
 
 pub use build::Origin;
 pub use callee::{Callee, FloatBits, Passed, ResultRegister, Unread};
+pub use function::FunctionIr;
 pub use print::*;
 pub use registers::{
     EXCEPTION, EXCHANGE, FLAG_CARRIED, FLAG_OPERANDS, PARAMETER_BASE, SELECTOR,
@@ -24,10 +26,7 @@ pub mod semantics;
 pub mod va_list;
 pub mod visit;
 
-use vlk_types::types::{
-    Access, CType, CallKind, Convention, DebugLocal, DeclaredSignature, Definition, EntryAlignment,
-    Extension, Member, Param, Precision, Registers, StackParam, Structure,
-};
+use vlk_types::types::{CallKind, Convention, Extension, Precision, Registers};
 
 /// How calls leave the narrow integers their callees are declared to
 /// return, as the convention has the callee extend them.
@@ -1031,8 +1030,6 @@ impl Expr {
     }
 }
 
-use vlk_base::target::Isa;
-
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Via {
     pub table: Table,
@@ -1991,191 +1988,6 @@ pub struct ConstantTable {
     pub address: u64,
     pub width: u8,
     pub values: Vec<u64>,
-}
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct FunctionIr {
-    pub isa: Isa,
-    pub convention: Convention,
-    /// The bytes of its arguments the function removes from the stack, when known.
-    pub stack_removed: Option<u16>,
-    pub params: Vec<Param>,
-    /// The source declaration and its ABI mapping, separate from physical inputs.
-    pub declared_signature: Option<DeclaredSignature>,
-    /// Whether that declaration is only of the places of the values, as the code shows
-    /// them: an integer has the type its register has in `params`.
-    pub shown_places: bool,
-    /// Where the function may return the whole of its xmm result register and not only the
-    /// float in it: the argument registers it would take whole.
-    pub open_vector: Option<Vec<u16>>,
-    /// The second result register, where the function leaves a word in it beside its result
-    /// and no caller tells whether that is the high word of one of two.
-    pub second_word: Option<u16>,
-    /// Parameters the debug info places in the caller's stack frame.
-    pub stack_params: Vec<StackParam>,
-    /// Entry-stack bounds of register argument spill storage, when known.
-    pub stack_spills: Option<(i64, i64)>,
-    pub debug_locals: Vec<DebugLocal>,
-    pub debug_registers: Vec<(u16, String)>,
-    /// Fixed-address objects with source types from debug information.
-    pub debug_globals: Vec<(u64, CType, u64)>,
-    /// Read-only data read at a computed address, as far as that address reaches.
-    pub constant_tables: Vec<ConstantTable>,
-    /// The debug info declares further, variadic, parameters.
-    pub variadic: bool,
-    pub ret_type: CType,
-    pub accesses: Vec<Access>,
-    pub members: Vec<Member>,
-    /// The structures and unions held by value inside another, each by its
-    /// path and offset in the outermost.
-    pub embedded_members: Vec<Member>,
-    /// The members of a union, at whatever depth, that `members` leaves out for
-    /// another at the same offset.
-    pub union_members: Vec<Member>,
-    pub definitions: Vec<Definition>,
-    /// Structures recovered from the accesses through pointer parameters.
-    pub structures: Vec<Structure>,
-    /// The tags of those a request shares over several functions, whose members
-    /// they all settle together.
-    pub shared_structures: std::collections::BTreeSet<String>,
-    pub signed_params: rustc_hash::FxHashSet<u16>,
-    /// The blocks exceptions unwind into, each with the code ranges whose
-    /// calls throw them there.
-    pub landing_pads: Vec<(u64, Vec<(u64, u64)>)>,
-    /// The variables the function passes where a callee takes a pointer.
-    pub pointer_values: Vec<u16>,
-    /// The constants the function uses as addresses of data the image
-    /// holds, such as its string literals, whatever their magnitude.
-    pub addresses: std::collections::BTreeSet<u64>,
-    /// The frame slots, by offset from the stack pointer on entry, where the
-    /// prologue saves registers that each return restores: no local of the
-    /// function reaches into them.
-    pub saved_slots: Vec<i64>,
-    /// The types of frame slots, by offset from the stack pointer on entry,
-    /// that only ever hold a pointer to a recovered structure.
-    pub slot_types: std::collections::BTreeMap<i64, CType>,
-    /// The lowest offset from the stack pointer on entry that the stack
-    /// pointer reaches once its adjustments are gone; 0 while they remain.
-    pub frame_bottom: i64,
-    /// The ranges of the frame, by offset from the stack pointer on entry, that the
-    /// function reached through one pointer before its accesses named their slots:
-    /// each is one object.
-    pub pointed_ranges: Vec<(i64, i64)>,
-    pub entry_alignment: Option<EntryAlignment>,
-    /// The argument registers the function's declaration gives integers
-    /// narrower than them, and how the convention has the caller extend each,
-    /// where C extends a value of the declared type in the same way.
-    pub entry_extensions: std::collections::BTreeMap<u16, Extension>,
-    /// The calls whose callees are declared to return integers narrower
-    /// than the result register, and how the convention has them extend
-    /// the result, where C extends it in the same way.
-    pub result_extensions: ResultExtensions,
-    pub callees: std::collections::BTreeMap<u64, Callee>,
-    pub big_endian: bool,
-    pub float_abi: vlk_base::target::FloatAbi,
-    /// The function type the debug information declares for the pointer
-    /// each call, by its address, goes through.
-    pub pointer_calls: std::collections::BTreeMap<u64, CType>,
-    /// The positions of the arguments each call, by address, passes as doubles
-    /// where no declaration tells: those of a variadic function of the program,
-    /// and the parameters handed on in floating-point registers.
-    pub double_arguments: std::collections::BTreeMap<u64, Vec<usize>>,
-    /// The types the prototypes of the library functions the body calls
-    /// give the variables it passes them and those holding their results.
-    pub value_types: std::collections::BTreeMap<u16, CType>,
-    pub variable_registers: std::collections::BTreeMap<u16, u16>,
-    pub addr: u64,
-    pub name: Option<String>,
-    pub size: u64,
-    pub blocks: Vec<Block>,
-}
-
-impl FunctionIr {
-    /// The precision the return register holds a float result in.
-    pub fn held_result(&self) -> Option<Precision> {
-        self.ret_type.held(self.isa, self.float_abi).precision()
-    }
-
-    /// Whether the register of `param` holds its float in another precision than the
-    /// declaration gives it.
-    pub fn widened(&self, param: &Param) -> bool {
-        self.convention.float_arguments().contains(&param.index)
-            && param.ty.held(self.isa, self.float_abi) != param.ty
-    }
-
-    pub fn callee(&self, address: u64) -> Option<&Callee> {
-        self.callees.get(&address)
-    }
-
-    pub fn callee_mut(&mut self, address: u64) -> &mut Callee {
-        self.callees.entry(address).or_default()
-    }
-
-    /// The scalar declaration of the function at `address`.
-    pub fn callee_signature(&self, address: u64) -> Option<&DeclaredSignature> {
-        self.callee(address)?.signature.as_ref()
-    }
-
-    /// The declaration of the function at `address`, where it takes or returns a structure.
-    pub fn callee_composite(&self, address: u64) -> Option<&DeclaredSignature> {
-        self.callee(address)?.composite.as_ref()
-    }
-
-    pub fn single_block(isa: Isa, stmts: Vec<Stmt>) -> Self {
-        let convention = Convention::of(isa, vlk_base::target::Format::Elf, false);
-        Self::new(isa, convention, vec![Block { start: 0, stmts }])
-    }
-
-    /// A function of which only the code is known.
-    pub fn new(isa: Isa, convention: Convention, blocks: Vec<Block>) -> Self {
-        Self {
-            isa,
-            convention,
-            stack_removed: None,
-            params: Vec::new(),
-            declared_signature: None,
-            shown_places: false,
-            open_vector: None,
-            second_word: None,
-            stack_params: Vec::new(),
-            stack_spills: None,
-            debug_locals: Vec::new(),
-            debug_registers: Vec::new(),
-            debug_globals: Vec::new(),
-            constant_tables: Vec::new(),
-            variadic: false,
-            ret_type: CType::U64,
-            accesses: Vec::new(),
-            members: Vec::new(),
-            embedded_members: Vec::new(),
-            union_members: Vec::new(),
-            definitions: Vec::new(),
-            structures: Vec::new(),
-            shared_structures: std::collections::BTreeSet::new(),
-            signed_params: rustc_hash::FxHashSet::default(),
-            landing_pads: Vec::new(),
-            pointer_values: Vec::new(),
-            addresses: Default::default(),
-            saved_slots: Vec::new(),
-            slot_types: Default::default(),
-            frame_bottom: 0,
-            pointed_ranges: Vec::new(),
-            entry_alignment: None,
-            entry_extensions: Default::default(),
-            result_extensions: Default::default(),
-            callees: Default::default(),
-            big_endian: false,
-            float_abi: vlk_base::target::FloatAbi::default(),
-            pointer_calls: Default::default(),
-            double_arguments: Default::default(),
-            value_types: std::collections::BTreeMap::new(),
-            variable_registers: std::collections::BTreeMap::new(),
-            addr: 0,
-            name: None,
-            size: 0,
-            blocks,
-        }
-    }
 }
 
 #[cfg(test)]

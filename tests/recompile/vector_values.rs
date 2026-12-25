@@ -33,7 +33,7 @@ fn printed_vector_members_preserve_order_and_partial_writes() {
             )),
         ],
     );
-    ir.variable_registers = [(low, 18), (high, 19)].into();
+    ir.code.variable_registers = [(low, 18), (high, 19)].into();
     let code = program.render(&ir, &[], &Default::default(), &[]);
     assert!(code.contains("struct vlk_vector vector"), "{code}");
     assert!(

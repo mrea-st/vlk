@@ -239,7 +239,7 @@ fn uncertain_integer_layouts_keep_the_original_accesses() {
             1 => symbols.target_format = Some(Format::Pe),
             2 => {
                 let mut changed = false;
-                for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+                for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
                     if let StmtKind::Brif {
                         rhs: Expr::Const(limit, _),
                         ..
@@ -254,7 +254,7 @@ fn uncertain_integer_layouts_keep_the_original_accesses() {
             }
             3 => {
                 let mut changed = false;
-                for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+                for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
                     if let StmtKind::Store {
                         value:
                             Expr::Bin {
@@ -275,7 +275,7 @@ fn uncertain_integer_layouts_keep_the_original_accesses() {
             }
             4 => {
                 let mut changed = false;
-                for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+                for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
                     if let StmtKind::Store {
                         value: Expr::Const(offset, _),
                         width: 4,
@@ -291,7 +291,7 @@ fn uncertain_integer_layouts_keep_the_original_accesses() {
             }
             5 => {
                 let mut changed = false;
-                for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+                for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
                     if let StmtKind::Br { target, .. } = &mut stmt.kind {
                         *target = u64::MAX;
                         changed = true;
@@ -302,7 +302,7 @@ fn uncertain_integer_layouts_keep_the_original_accesses() {
             }
             6 => {
                 let mut changed = false;
-                for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+                for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
                     if let StmtKind::Brif {
                         lhs: Expr::Reg { width, .. },
                         rhs: Expr::Const(40, _),
@@ -323,6 +323,7 @@ fn uncertain_integer_layouts_keep_the_original_accesses() {
                     kind: StmtKind::Ret { value, .. },
                     ..
                 }) = ir
+                    .code
                     .blocks
                     .last_mut()
                     .and_then(|block| block.stmts.last_mut())
@@ -460,7 +461,7 @@ int skipped(int count, int unused, ...) {
     assert_eq!(symbols.variadic_functions.get(&address), Some(&2));
     // The debug information names the parameter the code never reads, so
     // a list may only start past it.
-    assert_eq!(ir.params.len(), 2);
+    assert_eq!(ir.declaration.params.len(), 2);
     let code = binary.decompile(address, None).unwrap();
     assert!(
         code.contains("int skipped(int count, int unused, ...)"),
@@ -488,6 +489,7 @@ fn optimized_integer_loops_require_exact_offset_and_stack_updates() {
     let (stack_field, offset_field) = (field(-32), field(-8));
     let loaded = |field: &Expr| {
         original
+            .code
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)
@@ -501,7 +503,12 @@ fn optimized_integer_loops_require_exact_offset_and_stack_updates() {
             .expect("a field of the list is loaded")
     };
     let (stack, offset) = (loaded(&stack_field), loaded(&offset_field));
-    let end = original.blocks.last().expect("a returning block").start;
+    let end = original
+        .code
+        .blocks
+        .last()
+        .expect("a returning block")
+        .start;
     let reads = |value: &Expr, register: u16| {
         let mut found = rustc_hash::FxHashSet::default();
         vlk::ir::visit::collect_reads(value, &mut found);
@@ -525,7 +532,7 @@ fn optimized_integer_loops_require_exact_offset_and_stack_updates() {
     ] {
         let mut ir = original.clone();
         let mut changed = 0;
-        for block in &mut ir.blocks {
+        for block in &mut ir.code.blocks {
             let stores_stack = block.stmts.iter().any(|stmt| {
                 matches!(&stmt.kind, StmtKind::Store { addr, value: Expr::Reg { index, .. }, .. }
                     if *addr == stack_field && *index != sp)
@@ -673,7 +680,7 @@ fn uncertain_powerpc_layouts_keep_the_original_accesses() {
     for mutation in 0..9 {
         let mut ir = original.clone();
         let mut changed = false;
-        for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+        for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
             match (mutation, stmt) {
                 (
                     0,
@@ -1198,7 +1205,7 @@ fn uncertain_pointer_lists_keep_the_original_accesses() {
             let mut ir = original.clone();
             let mut symbols = vlk::render::callee_names(binary.program());
             let mut changed = false;
-            for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+            for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
                 changed |= match (mutation, stmt) {
                     (
                         0,
@@ -1236,7 +1243,7 @@ fn uncertain_pointer_lists_keep_the_original_accesses() {
                     changed = true;
                 }
                 5 => {
-                    ir.variadic = false;
+                    ir.declaration.variadic = false;
                     symbols.variadic_functions.clear();
                     changed = true;
                 }

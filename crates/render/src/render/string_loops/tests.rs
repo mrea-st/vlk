@@ -9,7 +9,7 @@ fn assign(index: u16, value: Expr) -> Stmt {
 fn example_ir(name: &str, offset: u64, width: u8, fill: Option<u64>, n: u64) -> FunctionIr {
     let mut ir = FunctionIr::single_block(Isa::X86_64, vec![]);
     ir.name = Some(name.to_owned());
-    ir.params = vec![Param {
+    ir.declaration.params = vec![Param {
         index: 2,
         name: "base".to_owned(),
         ty: CType::pointer_to(CType::Int {
@@ -44,7 +44,7 @@ fn example_ir(name: &str, offset: u64, width: u8, fill: Option<u64>, n: u64) -> 
         Expr::bin(BinOp::Sub, Expr::reg(1, 64), Expr::number(1)),
     ));
     step.push(Stmt::branch(10));
-    ir.blocks = vec![
+    ir.code.blocks = vec![
         Block {
             start: 0,
             stmts: vec![
@@ -119,12 +119,12 @@ fn copies_and_fills_compile_and_preserve_memory_and_final_registers() {
         source.push_str(&code);
     }
     let mut dynamic = example_ir("dynamic", 32, 1, Some(0xab), 8);
-    dynamic.params.push(Param {
+    dynamic.declaration.params.push(Param {
         index: 3,
         name: "n".to_owned(),
         ty: CType::U64,
     });
-    dynamic.blocks[0].stmts[2] = assign(1, Expr::reg(3, 64));
+    dynamic.code.blocks[0].stmts[2] = assign(1, Expr::reg(3, 64));
     let rendered = crate::render::render_with_dependencies(&dynamic, &[], &Default::default(), &[]);
     assert_eq!(
         rendered.inline_functions,
@@ -141,12 +141,12 @@ fn copies_and_fills_compile_and_preserve_memory_and_final_registers() {
         ("floating_fill", CType::Named("double".to_owned())),
     ] {
         let mut ir = example_ir(name, 32, 1, Some(0), 8);
-        ir.params.push(Param {
+        ir.declaration.params.push(Param {
             index: 0,
             name: "value".to_owned(),
             ty,
         });
-        let StmtKind::Store { value, .. } = &mut ir.blocks[2].stmts[0].kind else {
+        let StmtKind::Store { value, .. } = &mut ir.code.blocks[2].stmts[0].kind else {
             unreachable!()
         };
         *value = Expr::reg(0, 64);
@@ -167,7 +167,7 @@ fn copies_and_fills_compile_and_preserve_memory_and_final_registers() {
         ),
     ] {
         let mut ir = example_ir(name, 32, width, fill, 1);
-        let result = ir.blocks[3].stmts[0].clone();
+        let result = ir.code.blocks[3].stmts[0].clone();
         let mut code = vec![0x48, 0x89, 0xd6, 0x48, 0x8d, 0x7a, 32, 0xb9, 2, 0, 0, 0];
         if let Some(value) = fill {
             code.extend([0x48, 0xb8]);
@@ -180,14 +180,14 @@ fn copies_and_fills_compile_and_preserve_memory_and_final_registers() {
             0,
             code.clone(),
         ));
-        ir.blocks = vlk_analysis::analysis::lifts::lift(
+        ir.code.blocks = vlk_analysis::analysis::lifts::lift(
             &program,
             0,
             code.len() as u64,
             &Default::default(),
         )
         .unwrap();
-        for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+        for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
             if matches!(&mut stmt.kind, StmtKind::Ret { .. }) {
                 *stmt = result.clone();
             }
@@ -270,16 +270,20 @@ fn uncertain_aliases_backward_steps_and_overflow_keep_the_loop() {
     for kind in 0..5 {
         let mut ir = example_ir("copy", 32, 1, None, 8);
         match kind {
-            0 => ir.blocks[0].stmts[1] = assign(7, Expr::reg(2, 64)),
-            1 => ir.blocks[0].stmts[1] = assign(7, Expr::reg(3, 64)),
+            0 => ir.code.blocks[0].stmts[1] = assign(7, Expr::reg(2, 64)),
+            1 => ir.code.blocks[0].stmts[1] = assign(7, Expr::reg(3, 64)),
             2 => {
-                ir.blocks[2].stmts[1] =
+                ir.code.blocks[2].stmts[1] =
                     assign(6, Expr::bin(BinOp::Sub, Expr::reg(6, 64), Expr::number(1)))
             }
             3 => ir = example_ir("copy", 32, 8, None, u64::MAX),
             _ => {
-                ir.blocks[0].stmts.insert(1, assign(2, Expr::reg(3, 64)));
-                ir.blocks[0].stmts.insert(2, assign(3, Expr::number(0)));
+                ir.code.blocks[0]
+                    .stmts
+                    .insert(1, assign(2, Expr::reg(3, 64)));
+                ir.code.blocks[0]
+                    .stmts
+                    .insert(2, assign(3, Expr::number(0)));
             }
         }
         let code = crate::render::render(&ir, &[], &Default::default(), &[]);
@@ -303,8 +307,8 @@ fn object_provenance_preserves_printed_copy_behavior() {
         let frame = |offset| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset));
         let mut prefix = Vec::new();
         if kind < 3 {
-            ir.params.clear();
-            ir.debug_locals.push(vlk_types::types::DebugLocal {
+            ir.declaration.params.clear();
+            ir.frame.debug_locals.push(vlk_types::types::DebugLocal {
                 name: "bytes".to_owned(),
                 ty: CType::Array(Box::new(CType::Int {
                     bytes: 1,
@@ -326,10 +330,11 @@ fn object_provenance_preserves_printed_copy_behavior() {
                     bytes: 1,
                     signed: false,
                 });
-                ir.value_types
+                ir.types
+                    .value_types
                     .insert(vlk_ir::ir::VARIABLE_BASE, pointer.clone());
-                ir.pointer_values.push(vlk_ir::ir::VARIABLE_BASE);
-                ir.value_types.insert(7, pointer);
+                ir.types.pointer_values.push(vlk_ir::ir::VARIABLE_BASE);
+                ir.types.value_types.insert(7, pointer);
                 prefix.push(Stmt {
                     at: None,
                     kind: StmtKind::Call(Call {
@@ -343,7 +348,10 @@ fn object_provenance_preserves_printed_copy_behavior() {
                             },
                         }],
                         clobbers: Some(vlk_types::types::Registers::from_low(1)),
-                        ..Call::new(vlk_types::types::CallKind::Invoke, ir.convention)
+                        ..Call::new(
+                            vlk_types::types::CallKind::Invoke,
+                            ir.declaration.convention,
+                        )
                     }),
                 });
                 prefix.push(assign(7, Expr::reg(vlk_ir::ir::VARIABLE_BASE, 64)));
@@ -358,21 +366,21 @@ fn object_provenance_preserves_printed_copy_behavior() {
                 ));
             }
         } else if kind == 3 {
-            ir.params.clear();
+            ir.declaration.params.clear();
             prefix.push(assign(6, Expr::number(0x2000)));
             prefix.push(assign(7, Expr::number(0x2100)));
         } else {
-            ir.params.push(Param {
+            ir.declaration.params.push(Param {
                 index: 3,
                 name: "destination".to_owned(),
-                ty: ir.params[0].ty.clone(),
+                ty: ir.declaration.params[0].ty.clone(),
             });
             prefix.push(assign(6, Expr::reg(2, 64)));
             prefix.push(assign(7, Expr::reg(3, 64)));
         }
-        prefix.extend(ir.blocks[0].stmts[2..].iter().cloned());
-        ir.blocks[0].stmts = prefix;
-        ir.blocks[3].stmts = vec![Stmt::ret(Expr::Load {
+        prefix.extend(ir.code.blocks[0].stmts[2..].iter().cloned());
+        ir.code.blocks[0].stmts = prefix;
+        ir.code.blocks[3].stmts = vec![Stmt::ret(Expr::Load {
             addr: Box::new(Expr::bin(BinOp::Sub, Expr::reg(7, 64), Expr::number(1))),
             width: 1,
             signed: false,
@@ -481,7 +489,10 @@ fn allocation_ranges_and_pointer_age_limit_copy_folding() {
                     },
                 }],
                 clobbers: Some(vlk_types::types::Registers::from_low(1)),
-                ..Call::new(vlk_types::types::CallKind::Invoke, ir.convention)
+                ..Call::new(
+                    vlk_types::types::CallKind::Invoke,
+                    ir.declaration.convention,
+                )
             }),
         };
         let mut prefix = if load_after {
@@ -499,7 +510,10 @@ fn allocation_ranges_and_pointer_age_limit_copy_folding() {
                         target: Some(0x2000),
                         args: Some(vec![]),
                         clobbers: Some(vlk_types::types::Registers::default()),
-                        ..Call::new(vlk_types::types::CallKind::Invoke, ir.convention)
+                        ..Call::new(
+                            vlk_types::types::CallKind::Invoke,
+                            ir.declaration.convention,
+                        )
                     }),
                 },
             );
@@ -508,25 +522,25 @@ fn allocation_ranges_and_pointer_age_limit_copy_folding() {
             7,
             Expr::bin(BinOp::Add, Expr::reg(output, 64), Expr::number(offset)),
         ));
-        prefix.extend(ir.blocks[0].stmts[2..].iter().cloned());
-        ir.blocks[0].stmts = prefix;
-        let tail = ir.blocks[0]
+        prefix.extend(ir.code.blocks[0].stmts[2..].iter().cloned());
+        ir.code.blocks[0].stmts = prefix;
+        let tail = ir.code.blocks[0]
             .stmts
             .split_off(if interrupted { 3 } else { 2 });
-        ir.blocks[0].stmts.push(Stmt::brif(
+        ir.code.blocks[0].stmts.push(Stmt::brif(
             Cond::Eq,
             Expr::reg(output, 64),
             Expr::number(0),
             40,
         ));
-        ir.blocks.insert(
+        ir.code.blocks.insert(
             1,
             Block {
                 start: 5,
                 stmts: tail,
             },
         );
-        ir.blocks.push(Block {
+        ir.code.blocks.push(Block {
             start: 40,
             stmts: vec![Stmt::trap()],
         });

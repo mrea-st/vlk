@@ -14,9 +14,9 @@ pub(super) fn type_temporaries(ir: &mut FunctionIr) {
     if vlk_arch::arch::pointer_bytes(ir.isa) != 4 {
         return;
     }
-    for (variable, register) in &ir.variable_registers {
+    for (variable, register) in &ir.code.variable_registers {
         if word_calls::TEMPORARIES.contains(register) {
-            ir.value_types.insert(*variable, CType::U64);
+            ir.types.value_types.insert(*variable, CType::U64);
         }
     }
 }
@@ -46,7 +46,8 @@ pub(super) fn place_composites(declared: &Declared, ir: &mut FunctionIr) {
         return;
     };
     let pointer = address.map(|register| {
-        ir.params
+        ir.declaration
+            .params
             .iter()
             .find(|param| param.index == register)
             .cloned()
@@ -68,23 +69,26 @@ pub(super) fn place_composites(declared: &Declared, ir: &mut FunctionIr) {
     };
     place(&types.params, params, placed, &whole, ir);
     if let Some(pointer) = pointer {
-        ir.params.insert(0, pointer);
+        ir.declaration.params.insert(0, pointer);
     }
 }
 
 pub(super) fn place_inferred(params: Vec<CType>, ret: CType, ir: &mut FunctionIr) {
     place_inferred_parameters(params, ir);
-    ir.ret_type = ret;
+    ir.declaration.ret_type = ret;
 }
 
 pub(super) fn place_inferred_parameters(params: Vec<CType>, ir: &mut FunctionIr) {
     let named: Vec<_> = params.into_iter().map(|ty| (None, Some(ty))).collect();
-    let (registers, stack) = (ir.params.clone(), ir.stack_params.clone());
+    let (registers, stack) = (
+        ir.declaration.params.clone(),
+        ir.declaration.stack_params.clone(),
+    );
     place_named_parameters(&named, ir);
     // The inference tells a word from a pair, not what a word holds: a word
     // read through as a pointer stays one, and a signed word stays signed.
     let told = |ty: &CType| ty.is_pointer() || *ty == CType::I32;
-    for param in &mut ir.params {
+    for param in &mut ir.declaration.params {
         if param.ty == CType::U32
             && let Some(before) = registers
                 .iter()
@@ -93,7 +97,7 @@ pub(super) fn place_inferred_parameters(params: Vec<CType>, ir: &mut FunctionIr)
             param.ty = before.ty.clone();
         }
     }
-    for param in &mut ir.stack_params {
+    for param in &mut ir.declaration.stack_params {
         if param.ty == CType::U32
             && let Some(before) = stack.iter().find(|before| {
                 before.offset == param.offset && before.size == param.size && told(&before.ty)
@@ -107,7 +111,7 @@ pub(super) fn place_inferred_parameters(params: Vec<CType>, ir: &mut FunctionIr)
 /// Where the named parameters of the function in `ir` that are floats are:
 /// a variadic o32 function takes them in the general registers.
 pub(super) fn named_float_abi(ir: &FunctionIr, variadic: bool) -> vlk_base::target::FloatAbi {
-    if variadic && ir.convention == vlk_types::types::Convention::O32 {
+    if variadic && ir.declaration.convention == vlk_types::types::Convention::O32 {
         vlk_base::target::FloatAbi::Soft
     } else {
         ir.float_abi
@@ -117,10 +121,14 @@ pub(super) fn named_float_abi(ir: &FunctionIr, variadic: bool) -> vlk_base::targ
 fn place_named_parameters(parameters: &[(Option<String>, Option<CType>)], ir: &mut FunctionIr) {
     let params: Option<Vec<_>> = parameters.iter().map(|(_, ty)| ty.clone()).collect();
     let Some(params) = params else { return };
-    let abi = named_float_abi(ir, ir.variadic);
-    let Some(locations) =
-        crate::conventions::words::locations(ir.isa, ir.convention, abi, &params, ir.stack_removed)
-    else {
+    let abi = named_float_abi(ir, ir.declaration.variadic);
+    let Some(locations) = crate::conventions::words::locations(
+        ir.isa,
+        ir.declaration.convention,
+        abi,
+        &params,
+        ir.declaration.stack_removed,
+    ) else {
         return;
     };
     if ir.isa == vlk_base::target::Isa::I386 && !places_what_is_read(&locations, ir) {
@@ -130,13 +138,16 @@ fn place_named_parameters(parameters: &[(Option<String>, Option<CType>)], ir: &m
         .into_iter()
         .map(|(location, wide)| Placed::Scalar(location, wide))
         .collect();
-    let outside = ir.convention.outside_arguments();
-    let mut others = ir.params.clone();
+    let outside = ir.declaration.convention.outside_arguments();
+    let mut others = ir.declaration.params.clone();
     others.retain(|param| outside.contains(&param.index));
     place(parameters, params, placed, &|_, _, _| None, ir);
     for mut param in others {
-        param.name = format!("a{}", ir.params.len() + ir.stack_params.len());
-        ir.params.push(param);
+        param.name = format!(
+            "a{}",
+            ir.declaration.params.len() + ir.declaration.stack_params.len()
+        );
+        ir.declaration.params.push(param);
     }
 }
 
@@ -149,7 +160,7 @@ fn places_what_is_read(locations: &[(Location, bool)], ir: &FunctionIr) -> bool 
         locations.iter().any(|(location, pair)| {
             matches!(location, Location::Register(register)
                 if *register == param.index
-                    || *pair && ir.convention.register_after(*register) == param.index)
+                    || *pair && ir.declaration.convention.register_after(*register) == param.index)
         })
     };
     let stack = |param: &StackParam| {
@@ -159,8 +170,9 @@ fn places_what_is_read(locations: &[(Location, bool)], ir: &FunctionIr) -> bool 
                 if (*offset..offset + bytes).contains(&param.offset))
         })
     };
-    ir.params.iter().all(register)
-        && (ir.convention.arguments().is_empty() || ir.stack_params.iter().all(stack))
+    ir.declaration.params.iter().all(register)
+        && (ir.declaration.convention.arguments().is_empty()
+            || ir.declaration.stack_params.iter().all(stack))
 }
 
 fn place(
@@ -275,7 +287,7 @@ fn place(
                 if wide {
                     // The first register holds the high word where memory
                     // holds a value's high bytes first.
-                    let after = ir.convention.register_after(index);
+                    let after = ir.declaration.convention.register_after(index);
                     let (low, high) = if ir.big_endian {
                         (after, index)
                     } else {
@@ -334,7 +346,7 @@ fn place(
     let setup: Vec<_> = reads
         .into_iter()
         .inspect(|(index, _)| {
-            ir.value_types.insert(*index, CType::U32);
+            ir.types.value_types.insert(*index, CType::U32);
         })
         .chain(floats)
         .map(|(index, value)| Stmt::assign(RegRef { index, width: 64 }, value))
@@ -342,8 +354,8 @@ fn place(
     if !setup.is_empty() {
         ir.entry_statements().splice(0..0, setup);
     }
-    ir.params = registers;
-    ir.stack_params = stack;
+    ir.declaration.params = registers;
+    ir.declaration.stack_params = stack;
     narrow_parameter_loads(ir);
     settle_narrow_slots(ir);
 }
@@ -354,7 +366,7 @@ pub(super) fn settle_narrow_slots(ir: &mut FunctionIr) {
     if !ir.big_endian {
         return;
     }
-    for param in &mut ir.stack_params {
+    for param in &mut ir.declaration.stack_params {
         let Some((bits, _)) = param.ty.integer() else {
             continue;
         };
@@ -417,10 +429,10 @@ fn narrow_parameter_loads(ir: &mut FunctionIr) {
         };
     }
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
-    let statements = ir.blocks.iter_mut().flat_map(|block| &mut block.stmts);
+    let statements = ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts);
     for stmt in statements {
         for operand in stmt.operands_mut() {
-            walk(operand, &ir.stack_params, sp, ir.big_endian);
+            walk(operand, &ir.declaration.stack_params, sp, ir.big_endian);
         }
     }
 }
@@ -431,7 +443,7 @@ fn narrow_parameter_loads(ir: &mut FunctionIr) {
 fn place_high_word(ir: &mut FunctionIr, offset: i64, parameter: u16) {
     let high = Expr::bin(BinOp::Shr, Expr::reg(parameter, 64), Expr::number(32));
     let variable = ir.unused_variable();
-    let frame = Frame::following(&ir.blocks, &Cfg::of(ir), Rules::of(ir), variable);
+    let frame = Frame::following(&ir.code.blocks, &Cfg::of(ir), Rules::of(ir), variable);
     let (Some(variable), Some(stored)) = (variable, whole_accesses(ir, &frame, offset)) else {
         let sp = vlk_arch::arch::stack_pointer(ir.isa);
         let place = Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset as u64));
@@ -450,7 +462,7 @@ fn place_high_word(ir: &mut FunctionIr, offset: i64, parameter: u16) {
         };
         Stmt::assign(dest, value)
     };
-    frame.edit(&mut ir.blocks, |state, stmt| {
+    frame.edit(&mut ir.code.blocks, |state, stmt| {
         for operand in stmt.operands_mut() {
             replace_word(operand, state, offset, &word);
         }
@@ -462,7 +474,8 @@ fn place_high_word(ir: &mut FunctionIr, offset: i64, parameter: u16) {
         }
     });
     if stored {
-        ir.value_types
+        ir.types
+            .value_types
             .insert(variable, vlk_types::types::CType::U32);
         ir.entry_statements().insert(0, assign(high));
     }
@@ -476,7 +489,7 @@ fn whole_accesses(ir: &FunctionIr, frame: &Frame, offset: i64) -> Option<bool> {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let callers = |value: Value| value.stack().is_some_and(|at| at >= 0);
     let mut based = FxHashSet::default();
-    frame.visit(&ir.blocks, |state, _, stmt| {
+    frame.visit(&ir.code.blocks, |state, _, stmt| {
         if let StmtKind::Assign { dest, value, .. } = &stmt.kind
             && callers(state.value(value))
         {
@@ -484,7 +497,7 @@ fn whole_accesses(ir: &FunctionIr, frame: &Frame, offset: i64) -> Option<bool> {
         }
     });
     let (mut whole, mut stored) = (true, false);
-    frame.visit(&ir.blocks, |state, _, stmt| {
+    frame.visit(&ir.code.blocks, |state, _, stmt| {
         let mut accesses = vlk_ir::ir::visit::statement_loads(stmt);
         match &stmt.kind {
             StmtKind::Store {
@@ -567,7 +580,7 @@ mod tests {
                 ),
             ],
         );
-        ir.blocks.push(vlk_ir::ir::Block {
+        ir.code.blocks.push(vlk_ir::ir::Block {
             start: 8,
             stmts: vec![Stmt::ret(Expr::bin(
                 BinOp::Add,
@@ -575,7 +588,7 @@ mod tests {
                 Expr::reg(high, 64),
             ))],
         });
-        ir.convention = convention;
+        ir.declaration.convention = convention;
         place_inferred_parameters(vec![CType::U64], &mut ir);
         let setup = vlk_eval::eval::Setup {
             registers: &[(vlk_ir::ir::PARAMETER_BASE + low, 100 << 32 | 3)],
@@ -600,10 +613,10 @@ mod tests {
                     Expr::bin(BinOp::Add, sum, Expr::reg(register, 64))
                 });
             let mut ir = FunctionIr::single_block(Isa::Mips32, vec![Stmt::ret(sum)]);
-            ir.convention = convention;
-            ir.params = vec![Param::new(first, "a0", ty.clone())];
+            ir.declaration.convention = convention;
+            ir.declaration.params = vec![Param::new(first, "a0", ty.clone())];
             place_inferred_parameters(vec![CType::U32, CType::U64], &mut ir);
-            assert_eq!(ir.params[0].ty, ty);
+            assert_eq!(ir.declaration.params[0].ty, ty);
         }
     }
 
@@ -620,16 +633,21 @@ mod tests {
         let load = || loaded(4);
         let result = |stmts: Vec<Stmt>| {
             let mut ir = FunctionIr::single_block(Isa::RiscV32, stmts);
-            ir.convention = convention;
+            ir.declaration.convention = convention;
             let params = [CType::I32; 7].into_iter().chain([CType::U64]).collect();
             place_inferred_parameters(params, &mut ir);
-            assert!(ir.params.iter().any(|param| param.index == whole));
+            assert!(
+                ir.declaration
+                    .params
+                    .iter()
+                    .any(|param| param.index == whole)
+            );
             let registers = [(sp, 0x1000), (whole, 7 << 32 | 1)];
             let setup = vlk_eval::eval::Setup {
                 registers: &registers,
                 ..Default::default()
             };
-            let stored = ir.blocks[0]
+            let stored = ir.code.blocks[0]
                 .stmts
                 .iter()
                 .any(|stmt| matches!(stmt.kind, StmtKind::Store { .. }));
@@ -678,9 +696,9 @@ mod tests {
         for by in [Expr::number(16), Expr::reg(10, 64)] {
             let ret = Stmt::ret(Expr::number(0));
             let mut ir = FunctionIr::single_block(Isa::RiscV32, vec![moved(by), ret]);
-            ir.convention = vlk_types::types::Convention::Ilp32;
+            ir.declaration.convention = vlk_types::types::Convention::Ilp32;
             place_named_parameters(&parameters, &mut ir);
-            assert_eq!(ir.params.len(), 8);
+            assert_eq!(ir.declaration.params.len(), 8);
         }
     }
 
@@ -710,7 +728,7 @@ mod tests {
                     let value = Expr::unfolded(BinOp::Sar, value, Expr::number(shift));
                     let mut ir = FunctionIr::single_block(isa, vec![Stmt::ret(value)]);
                     ir.big_endian = big_endian;
-                    ir.stack_params.push(StackParam {
+                    ir.declaration.stack_params.push(StackParam {
                         offset: 0,
                         size: 4,
                         name: "value".into(),
@@ -719,7 +737,7 @@ mod tests {
                     });
                     let before = ir.clone();
                     narrow_parameter_loads(&mut ir);
-                    let loads = vlk_ir::ir::visit::statement_loads(&ir.blocks[0].stmts[0]);
+                    let loads = vlk_ir::ir::visit::statement_loads(&ir.code.blocks[0].stmts[0]);
                     assert!(matches!(loads[..], [(_, width)] if u32::from(width) * 8 == bits));
                     proofs.function(
                         format!("masked parameter/{isa:?}/{big_endian}/{bits}/{shift}"),

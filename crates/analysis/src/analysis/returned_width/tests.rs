@@ -137,11 +137,11 @@ fn a_value_held_since_entry_is_as_wide_as_its_register() {
             Stmt::brif(Cond::Eq, Expr::reg(11, 64), Expr::number(0), 2),
         ],
     );
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 1,
         stmts: vec![assign(8, load(4, true))],
     });
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 2,
         stmts: vec![ret(Expr::reg(8, 64))],
     });
@@ -162,7 +162,7 @@ fn either(isa: Isa, one: Vec<Stmt>, other: Vec<Stmt>) -> FunctionIr {
     );
     for (start, mut stmts) in [(1, one), (2, other)] {
         stmts.push(ret(Expr::reg(VARIABLE_BASE + 1, 64)));
-        ir.blocks.push(Block { start, stmts });
+        ir.code.blocks.push(Block { start, stmts });
     }
     ir
 }

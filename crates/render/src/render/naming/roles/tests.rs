@@ -15,13 +15,13 @@ fn call(ir: &FunctionIr, target: u64, args: Vec<Expr>, dest: u16) -> Stmt {
             args: Some(args),
             floats_named: true,
             outputs: vec![CallOutput {
-                register: ir.convention.results()[0],
+                register: ir.declaration.convention.results()[0],
                 dest: RegRef {
                     index: dest,
                     width: 64,
                 },
             }],
-            ..Call::new(CallKind::Invoke, ir.convention)
+            ..Call::new(CallKind::Invoke, ir.declaration.convention)
         }),
     }
 }
@@ -39,12 +39,12 @@ fn signature(name: &str) -> DeclaredSignature {
 fn known_calls_name_values_and_avoid_symbols() {
     let index = VARIABLE_BASE;
     let mut ir = FunctionIr::single_block(Isa::X86_64, vec![]);
-    ir.params = vec![Param {
+    ir.declaration.params = vec![Param {
         index: 7,
         name: "a0".into(),
         ty: CType::pointer_to(CType::int(1, false)),
     }];
-    ir.blocks[0].stmts = vec![
+    ir.code.blocks[0].stmts = vec![
         call(&ir, 42, vec![Expr::reg(7, 64)], index),
         assign(
             index + 1,
@@ -59,7 +59,7 @@ fn known_calls_name_values_and_avoid_symbols() {
     assert!(text.contains("*s)"), "{text}");
     assert!(text.contains("len_2 = strlen((const char *)s);"), "{text}");
     assert!(text.contains("len_2 +"), "{text}");
-    ir.params[0].name = "text".into();
+    ir.declaration.params[0].name = "text".into();
     let text = crate::render::render(&ir, &[], &symbols, &[]);
     assert!(text.contains("strlen((const char *)text)"), "{text}");
 }
@@ -67,12 +67,12 @@ fn known_calls_name_values_and_avoid_symbols() {
 #[test]
 fn conflicting_call_arguments_use_first_name() {
     let mut ir = FunctionIr::single_block(Isa::X86_64, vec![]);
-    ir.params = vec![Param {
+    ir.declaration.params = vec![Param {
         index: 7,
         name: "a0".into(),
         ty: CType::pointer_to(CType::int(1, false)),
     }];
-    ir.blocks[0].stmts = vec![
+    ir.code.blocks[0].stmts = vec![
         call(&ir, 42, vec![Expr::reg(7, 64)], VARIABLE_BASE),
         call(&ir, 43, vec![Expr::reg(7, 64)], VARIABLE_BASE + 1),
         Stmt::ret(Expr::number(0)),
@@ -89,7 +89,7 @@ fn conflicting_call_arguments_use_first_name() {
 #[test]
 fn declared_and_library_prototypes_supply_parameter_names() {
     let mut ir = FunctionIr::single_block(Isa::X86_64, vec![]);
-    ir.blocks[0].stmts = vec![
+    ir.code.blocks[0].stmts = vec![
         call(&ir, 42, vec![Expr::reg(7, 64)], VARIABLE_BASE),
         call(&ir, 43, vec![Expr::reg(8, 64)], VARIABLE_BASE + 1),
         Stmt::ret(Expr::number(0)),
@@ -117,14 +117,14 @@ fn declared_and_library_prototypes_supply_parameter_names() {
 #[test]
 fn cpp_and_bundled_prototypes_supply_parameter_names() {
     let mut ir = FunctionIr::single_block(Isa::X86_64, vec![]);
-    ir.params = (7..11)
+    ir.declaration.params = (7..11)
         .map(|index| Param {
             index,
             name: format!("a{}", index - 7),
             ty: CType::U64,
         })
         .collect();
-    ir.blocks[0].stmts = vec![
+    ir.code.blocks[0].stmts = vec![
         call(&ir, 42, vec![Expr::reg(7, 64)], VARIABLE_BASE),
         call(
             &ir,
@@ -180,7 +180,7 @@ fn unusable_parameter_names_are_rejected() {
 #[test]
 fn prototype_names_reach_width_masked_arguments() {
     let mut ir = FunctionIr::single_block(Isa::X86_64, vec![]);
-    ir.blocks[0].stmts = vec![
+    ir.code.blocks[0].stmts = vec![
         call(
             &ir,
             42,
@@ -205,7 +205,7 @@ fn first_declared_parameter_name_wins_and_names_are_unique() {
     let first = VARIABLE_BASE;
     let second = first + 1;
     let mut ir = FunctionIr::single_block(Isa::X86_64, vec![]);
-    ir.blocks[0].stmts = vec![
+    ir.code.blocks[0].stmts = vec![
         assign(first, Expr::number(1)),
         assign(second, Expr::number(2)),
         call(
@@ -242,7 +242,7 @@ fn a_parameter_is_named_from_a_loop_only_where_a_statement_steps_it() {
     let index = 7;
     let counting = |step: Expr| {
         let mut ir = FunctionIr::single_block(Isa::X86_64, vec![]);
-        ir.blocks = vec![
+        ir.code.blocks = vec![
             Block {
                 start: 0,
                 stmts: vec![assign(index, Expr::number(0)), Stmt::branch(10)],
@@ -265,7 +265,7 @@ fn a_parameter_is_named_from_a_loop_only_where_a_statement_steps_it() {
                 stmts: vec![Stmt::ret(Expr::number(0))],
             },
         ];
-        ir.params = vec![Param {
+        ir.declaration.params = vec![Param {
             index,
             name: "a0".into(),
             ty: CType::int(8, true),
@@ -282,7 +282,7 @@ fn a_parameter_is_named_from_a_loop_only_where_a_statement_steps_it() {
         &nodes,
         &mut Default::default(),
     );
-    assert_eq!(stepped.params[0].name, "i");
+    assert_eq!(stepped.declaration.params[0].name, "i");
 
     // Written twice, by nothing that reads it.
     let mut reset = counting(Expr::reg(8, 64));
@@ -299,7 +299,7 @@ fn a_parameter_is_named_from_a_loop_only_where_a_statement_steps_it() {
         &nodes,
         &mut Default::default(),
     );
-    assert_eq!(reset.params[0].name, "a0");
+    assert_eq!(reset.declaration.params[0].name, "a0");
 }
 
 /// The value a loop steps and tests is named `i` when it counts: an integer stepped by a
@@ -381,7 +381,7 @@ fn counter_names_follow_the_step_and_the_type() {
         let nodes = vec![Node::Stmt(init.clone()), looped];
         let mut ir = FunctionIr::single_block(Isa::X86_64, vec![init, step]);
         if pointer {
-            ir.params = vec![Param {
+            ir.declaration.params = vec![Param {
                 index,
                 name: "a0".into(),
                 ty: CType::pointer_to(CType::int(1, false)),
@@ -426,7 +426,7 @@ fn pointer_stack_loop_values_do_not_receive_counter_names() {
     };
     let nodes = vec![Node::Stmt(init.clone()), looped];
     let mut ir = FunctionIr::single_block(Isa::X86_64, vec![init, step]);
-    ir.params = vec![Param {
+    ir.declaration.params = vec![Param {
         index,
         name: "a0".into(),
         ty: CType::pointer_to(CType::int(1, false)),

@@ -338,7 +338,7 @@ fn printed_return_continuations_execute_the_shared_stores_once() {
     {
         let mut ir = FunctionIr::single_block(isa, Vec::new());
         ir.name = Some(format!("continuation_{index}"));
-        ir.params = vec![
+        ir.declaration.params = vec![
             Param {
                 index: 0,
                 name: "flag".to_owned(),
@@ -365,7 +365,7 @@ fn printed_return_continuations_execute_the_shared_stores_once() {
         assert!(!code.contains("goto "), "{isa}: {code}");
         source.push_str(&code);
         ir.name = Some(format!("unwind_cleanup_{index}"));
-        let convention = ir.convention;
+        let convention = ir.declaration.convention;
         let call = |target, args| {
             Node::Stmt(Stmt {
                 at: None,

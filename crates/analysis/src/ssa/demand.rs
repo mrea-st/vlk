@@ -134,7 +134,7 @@ pub fn needed_as_words(ir: &FunctionIr, mut registers: FxHashSet<u16>) -> FxHash
     let word = mask(32);
     loop {
         let mut demand = Demand::default();
-        for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+        for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
             let set = |register| {
                 if registers.contains(&register) {
                     word
@@ -174,7 +174,7 @@ pub(crate) fn demanded_bits(
     // need of it, so the needs flow back from the uses until they settle.
     loop {
         demand.grew = false;
-        for (block, body) in ssa.ir.blocks.iter().enumerate().rev() {
+        for (block, body) in ssa.ir.code.blocks.iter().enumerate().rev() {
             for (position, stmt) in body.stmts.iter().enumerate().rev() {
                 statement(ssa, stmt, (block, position), returns, stores, &mut demand);
             }
@@ -261,8 +261,9 @@ fn statement(
 
 fn private_store_demands(ir: &FunctionIr) -> Option<FxHashMap<(usize, usize), u64>> {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
-    if vlk_ir::ir::memory::frame_addresses_escape(&ir.blocks, sp)
+    if vlk_ir::ir::memory::frame_addresses_escape(&ir.code.blocks, sp)
         || ir
+            .code
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)
@@ -305,7 +306,7 @@ fn private_store_demands(ir: &FunctionIr) -> Option<FxHashMap<(usize, usize), u6
     let frames = vlk_ir::ir::frame::displacements(ir);
     let mut read = Vec::new();
     let mut stores = Vec::new();
-    for (block, body) in ir.blocks.iter().enumerate() {
+    for (block, body) in ir.code.blocks.iter().enumerate() {
         for ((at, stmt), frame) in body.stmts.iter().enumerate().zip(&frames[block]) {
             let frame = (*frame)?;
             if matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == sp) {
@@ -365,7 +366,7 @@ fn only_value(ir: &FunctionIr, register: u16) -> Option<&Expr> {
         return None;
     }
     let mut found = None;
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         let mut writes = false;
         vlk_ir::ir::visit::for_each_write(stmt, |written| writes |= written == register);
         if writes {
@@ -399,14 +400,19 @@ fn cases_cover(ir: &FunctionIr, index: &Expr, cases: &[(i64, u64)]) -> bool {
 /// Whether every statement and edge of the function is modeled, and it returns
 /// as many values as `returns` has masks, if it has any.
 fn demands_known(ir: &FunctionIr, returns: &[u64]) -> bool {
-    if ir.blocks.is_empty() {
+    if ir.code.blocks.is_empty() {
         return false;
     }
-    let starts: FxHashSet<_> = ir.blocks.iter().map(|block| block.start).collect();
-    if ir.landing_pads.iter().any(|(pad, _)| !starts.contains(pad)) {
+    let starts: FxHashSet<_> = ir.code.blocks.iter().map(|block| block.start).collect();
+    if ir
+        .code
+        .landing_pads
+        .iter()
+        .any(|(pad, _)| !starts.contains(pad))
+    {
         return false;
     }
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         match &stmt.kind {
             StmtKind::Unsupported { .. }
             | StmtKind::BrIndirect { .. }
@@ -475,7 +481,7 @@ pub fn result_demands(ir: &FunctionIr, returned: [u64; 2]) -> Option<FxHashMap<u
     let ssa = build(ir)?;
     let demands = returned.map(|returned| demanded_bits(&ssa, &[returned], &stores));
     let mut observed: FxHashMap<u64, [u64; 2]> = FxHashMap::default();
-    for (block, body) in ssa.ir.blocks.iter().enumerate() {
+    for (block, body) in ssa.ir.code.blocks.iter().enumerate() {
         for (position, stmt) in body.stmts.iter().enumerate() {
             let StmtKind::Call(Call {
                 target: Some(target),
@@ -552,17 +558,23 @@ fn narrow_partial_writes_unchecked(ir: &mut FunctionIr) {
             }
         ) || vlk_ir::ir::visit::children(expr).into_iter().any(combines)
     }
-    let mut statements = ir.blocks.iter().flat_map(|block| &block.stmts);
+    let mut statements = ir.code.blocks.iter().flat_map(|block| &block.stmts);
     if !statements.any(|stmt| stmt.operands().into_iter().any(combines)) {
         return;
     }
     // An unmodeled instruction or an unknown jump may read any bit.
-    if ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
-        matches!(
-            &stmt.kind,
-            StmtKind::Unsupported { .. } | StmtKind::BrIndirect { .. }
-        )
-    }) {
+    if ir
+        .code
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .any(|stmt| {
+            matches!(
+                &stmt.kind,
+                StmtKind::Unsupported { .. } | StmtKind::BrIndirect { .. }
+            )
+        })
+    {
         return;
     }
     let Some(mut ssa) = build(ir) else {
@@ -574,7 +586,13 @@ fn narrow_partial_writes_unchecked(ir: &mut FunctionIr) {
         volatile.sp = *entry;
     }
     let mut changed = false;
-    for stmt in ssa.ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+    for stmt in ssa
+        .ir
+        .code
+        .blocks
+        .iter_mut()
+        .flat_map(|block| &mut block.stmts)
+    {
         let needed = statement_demand(stmt, |value| demand.get(&value).copied().unwrap_or(0));
         for (operand, needed) in stmt.operands_mut().into_iter().zip(needed) {
             changed |= drop_unread(operand, needed, &volatile);

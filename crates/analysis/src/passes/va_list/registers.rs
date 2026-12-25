@@ -63,7 +63,7 @@ pub(super) fn stand_for(ir: &FunctionIr, list: &List, field: (i64, u8)) -> BTree
     let mut found = BTreeSet::new();
     loop {
         let before = found.len();
-        for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+        for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
             match &stmt.kind {
                 StmtKind::Store {
                     addr, value, width, ..
@@ -101,7 +101,7 @@ fn start_from_list(ir: &mut FunctionIr, list: &List, field: (i64, u8)) {
     let slots = constant_slots(ir, list);
     let big_endian = ir.big_endian;
     let load = || Expr::load(address(list.sp, field.0), field.1);
-    for (block, known) in ir.blocks.iter_mut().zip(slots) {
+    for (block, known) in ir.code.blocks.iter_mut().zip(slots) {
         let Some(mut known) = known else {
             continue;
         };
@@ -163,7 +163,8 @@ fn store_steps(ir: &mut FunctionIr, list: &List, slots: &[Option<Slots>]) {
     let mut stores: Vec<(At, Stmt)> = Vec::new();
     for ((offset, width), writes) in moved {
         for (block, position) in writes.sets {
-            if let StmtKind::Assign { value, .. } = &mut ir.blocks[block].stmts[position].kind {
+            if let StmtKind::Assign { value, .. } = &mut ir.code.blocks[block].stmts[position].kind
+            {
                 *value = Expr::load(address(list.sp, offset), width);
             }
         }
@@ -174,7 +175,7 @@ fn store_steps(ir: &mut FunctionIr, list: &List, slots: &[Option<Slots>]) {
     }
     stores.sort_by_key(|(at, _)| *at);
     for ((block, position), store) in stores.into_iter().rev() {
-        ir.blocks[block].stmts.insert(position + 1, store);
+        ir.code.blocks[block].stmts.insert(position + 1, store);
     }
 }
 
@@ -187,7 +188,7 @@ fn holder(
 ) -> Option<Writes> {
     let bits = field.1 * 8;
     let mut found: BTreeMap<u16, Writes> = BTreeMap::new();
-    for (block, contents) in ir.blocks.iter().enumerate() {
+    for (block, contents) in ir.code.blocks.iter().enumerate() {
         let Some(mut known) = slots[block].clone() else {
             continue;
         };
@@ -273,7 +274,7 @@ fn read_areas(ir: &mut FunctionIr, list: &List, slots: &[Option<Slots>]) {
     }
     let descriptor = list.layout.list.descriptor();
     let big_endian = ir.big_endian;
-    for (contents, known) in ir.blocks.iter_mut().zip(slots) {
+    for (contents, known) in ir.code.blocks.iter_mut().zip(slots) {
         let Some(mut known) = known.clone() else {
             continue;
         };

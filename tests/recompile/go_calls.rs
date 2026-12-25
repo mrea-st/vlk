@@ -63,22 +63,18 @@ fn a_function_reads_the_same_goroutine_printed_and_lifted() {
 
 #[test]
 fn another_goroutine_set_disagrees() {
-    let mut candidate = printed_candidate(
-        FunctionIr {
-            convention: Convention::GoAmd64,
-            ..synthetic_ir(
-                "set_goroutine",
-                vec![Param {
-                    index: 0,
-                    name: "a0".to_owned(),
-                    ty: CType::U64,
-                }],
-                CType::U64,
-                vec![assign(14, 64, Expr::reg(0, 64)), Stmt::ret(Expr::number(7))],
-            )
-        },
-        vec![vec![3]],
+    let mut ir = synthetic_ir(
+        "set_goroutine",
+        vec![Param {
+            index: 0,
+            name: "a0".to_owned(),
+            ty: CType::U64,
+        }],
+        CType::U64,
+        vec![assign(14, 64, Expr::reg(0, 64)), Stmt::ret(Expr::number(7))],
     );
+    ir.declaration.convention = Convention::GoAmd64;
+    let mut candidate = printed_candidate(ir, vec![vec![3]]);
     let fixture = Fixture {
         name: "set-goroutine".into(),
         convention: Default::default(),

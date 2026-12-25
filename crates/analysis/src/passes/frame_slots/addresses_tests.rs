@@ -44,7 +44,7 @@ fn addresses_a_register_carries_become_frame_addresses() {
     name_addresses(&mut ir);
     dce(&mut ir);
     assert_eq!(
-        ir.blocks[0].stmts,
+        ir.code.blocks[0].stmts,
         [store(frame(-24), Expr::number(7)), ret(load(frame(-24)))]
     );
 }
@@ -62,7 +62,7 @@ fn a_spilled_frame_address_is_reloaded_as_the_address() {
     name_addresses(&mut ir);
     dce(&mut ir);
     assert_eq!(
-        ir.blocks[0].stmts,
+        ir.code.blocks[0].stmts,
         [
             store(frame(-8), frame(-16)),
             assign(V2, load(frame(-16))),
@@ -85,7 +85,7 @@ fn a_spilled_frame_address_read_in_part_is_a_part_of_the_address() {
     name_addresses(&mut ir);
     dce(&mut ir);
     stmts[1] = assign(V2, Expr::bin(BinOp::And, frame(-16), Expr::number(0xff)));
-    assert_eq!(ir.blocks[0].stmts, stmts);
+    assert_eq!(ir.code.blocks[0].stmts, stmts);
 }
 
 fn call(args: Vec<Expr>) -> Stmt {
@@ -118,7 +118,7 @@ fn a_spill_stays_where_an_address_in_the_frame_leaves_the_function() {
         let mut ir = FunctionIr::single_block(Isa::X86_64, stmts);
         name_addresses(&mut ir);
         dce(&mut ir);
-        ir.blocks[0].stmts.clone()
+        ir.code.blocks[0].stmts.clone()
     };
     assert_eq!(
         rebased(spilled(vec![Expr::number(1)]))[2],
@@ -146,7 +146,7 @@ fn a_frame_address_set_again_before_any_read_is_dropped() {
     name_addresses(&mut ir);
     dce(&mut ir);
     assert_eq!(
-        ir.blocks[0].stmts,
+        ir.code.blocks[0].stmts,
         [
             store(frame(-24), Expr::number(7)),
             assign(V1, load(frame(-24))),
@@ -195,7 +195,7 @@ fn overlapping_widths_and_reassigned_addresses_do_not_make_objects() {
             stmts.push(ret(Expr::number(0)));
             let mut ir = FunctionIr::single_block(isa, stmts);
             name_addresses(&mut ir);
-            assert_eq!(ir.pointed_ranges, ranges, "{}", ir.render());
+            assert_eq!(ir.frame.pointed_ranges, ranges, "{}", ir.render());
         }
     }
 }
@@ -219,9 +219,9 @@ fn a_pointer_read_back_from_its_slot_holds_its_object_together() {
         ir
     };
     // A register given the address itself may be a base for more than one object.
-    assert!(through(frame(-32)).pointed_ranges.is_empty());
+    assert!(through(frame(-32)).frame.pointed_ranges.is_empty());
     let mut ir = through(load(frame(-8)));
-    assert_eq!(ir.pointed_ranges, [(-32, -16)]);
+    assert_eq!(ir.frame.pointed_ranges, [(-32, -16)]);
     crate::passes::memory::promote_frame_slots(&mut ir);
     let frames = vlk_ir::ir::frame::displacements(&ir);
     let placed = crate::passes::frame_objects::layout(&ir, frames, &|_| None).placement();

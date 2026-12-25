@@ -67,13 +67,13 @@ fn go_register_and_stack_shapes_compile_and_preserve_all_words() {
                     Stmt::ret(value),
                 ],
             );
-            ir.convention = if stack {
+            ir.declaration.convention = if stack {
                 Convention::GoAbi0
             } else {
                 Convention::GoAmd64
             };
             if stack {
-                ir.stack_params = (0..count)
+                ir.declaration.stack_params = (0..count)
                     .map(|i| vlk::types::StackParam {
                         offset: 8 + i as i64 * 8,
                         size: 8,
@@ -139,7 +139,7 @@ fn go_register_and_stack_shapes_compile_and_preserve_all_words() {
                 Stmt::ret(value),
             ],
         );
-        ir.convention = Convention::GoAmd64;
+        ir.declaration.convention = Convention::GoAmd64;
         let symbols = vlk::render::Symbols {
             functions: [(10, format!("sink_{runtime_function}"))]
                 .into_iter()

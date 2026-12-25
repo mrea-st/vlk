@@ -7,9 +7,9 @@ use vlk_ir::ir::{Block, Call, Cond, Expr, FunctionIr, Stmt, StmtKind};
 /// through to a return of the block address.
 fn chain(compares: &[(Cond, u64, u64)]) -> FunctionIr {
     let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
-    ir.blocks.clear();
+    ir.code.blocks.clear();
     for (position, (cond, k, target)) in compares.iter().enumerate() {
-        ir.blocks.push(Block {
+        ir.code.blocks.push(Block {
             start: position as u64 * 4,
             stmts: vec![Stmt::brif(
                 *cond,
@@ -20,7 +20,7 @@ fn chain(compares: &[(Cond, u64, u64)]) -> FunctionIr {
         });
     }
     for start in [compares.len() as u64 * 4, 0x100, 0x200] {
-        ir.blocks.push(Block {
+        ir.code.blocks.push(Block {
             start,
             stmts: vec![Stmt::ret(Expr::number(start))],
         });
@@ -43,7 +43,7 @@ fn ranges_that_print_as_one_label_each_are_a_switch() {
         (Cond::Cc, 240, 0x200),
         (Cond::Cc, 248, 0x300),
     ]);
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 0x300,
         stmts: vec![Stmt::ret(Expr::number(0x300))],
     });
@@ -62,7 +62,7 @@ fn tests_of_a_size_against_its_limits_stay_compares() {
         (Cond::Cc, 4, 0x200),
         (Cond::Cc, 32, 0x300),
     ]);
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 0x300,
         stmts: vec![Stmt::ret(Expr::number(0x300))],
     });
@@ -71,7 +71,7 @@ fn tests_of_a_size_against_its_limits_stay_compares() {
 
 fn dispatch(values: &[u64], width: u8, mixed: bool) -> FunctionIr {
     let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
-    ir.blocks.clear();
+    ir.code.blocks.clear();
     let body = |position: usize| Block {
         start: 0x10000 + position as u64 * 0x20,
         stmts: vec![
@@ -87,7 +87,7 @@ fn dispatch(values: &[u64], width: u8, mixed: bool) -> FunctionIr {
         } else {
             (position as u64 + 1) * 0x20
         };
-        ir.blocks.push(Block {
+        ir.code.blocks.push(Block {
             start: position as u64 * 0x20,
             stmts: vec![Stmt::brif(
                 if inverse { Cond::Ne } else { Cond::Eq },
@@ -97,19 +97,19 @@ fn dispatch(values: &[u64], width: u8, mixed: bool) -> FunctionIr {
             )],
         });
         if inverse {
-            ir.blocks.push(body(position));
+            ir.code.blocks.push(body(position));
         } else {
             later.push(body(position));
         }
     }
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 0x8000,
         stmts: vec![
             Stmt::store(Expr::number(0x1000), Expr::number(99), 8),
             Stmt::ret(Expr::number(99)),
         ],
     });
-    ir.blocks.extend(later);
+    ir.code.blocks.extend(later);
     ir
 }
 
@@ -155,7 +155,7 @@ fn compare_dispatch(ir: &FunctionIr, values: &[u64], width: u8, inputs: &[u64]) 
             assert_eq!(memory[&(0x1000 + offset)], (expected >> (8 * offset)) as u8);
         }
         let head_call = matches!(
-            ir.blocks[0].stmts.first(),
+            ir.code.blocks[0].stmts.first(),
             Some(Stmt {
                 kind: StmtKind::Call(_),
                 ..
@@ -211,7 +211,7 @@ fn sparse_equality_dispatch_keeps_gaps_and_narrow_input_bits() {
         ],
     );
     let mut masked = dispatch(&values, 32, false);
-    for block in &mut masked.blocks {
+    for block in &mut masked.code.blocks {
         if let Some(Stmt {
             kind: StmtKind::Brif { lhs, .. },
             ..
@@ -254,10 +254,10 @@ fn sparse_inequality_continuations_keep_their_original_default() {
 fn sparse_dispatch_preserves_all_head_effects() {
     let values = [1, 1000, 10000];
     let mut ir = dispatch(&values, 64, false);
-    ir.blocks[0]
+    ir.code.blocks[0]
         .stmts
         .insert(0, Stmt::store(Expr::number(0x1010), Expr::number(123), 8));
-    ir.blocks[0].stmts.insert(
+    ir.code.blocks[0].stmts.insert(
         0,
         Stmt {
             at: None,
@@ -280,8 +280,8 @@ fn sparse_dispatch_preserves_all_head_effects() {
     compare_dispatch(&ir, &values, 64, &[0, 1, 1000, 10000, u64::MAX]);
     let after = with_switches(&ir).expect("the compares are a switch");
     assert_eq!(
-        format!("{:?}", &after.blocks[0].stmts[..2]),
-        format!("{:?}", &ir.blocks[0].stmts[..2])
+        format!("{:?}", &after.code.blocks[0].stmts[..2]),
+        format!("{:?}", &ir.code.blocks[0].stmts[..2])
     );
 }
 
@@ -308,7 +308,7 @@ fn sparse_dispatch_keeps_all_64_bit_case_patterns() {
 #[test]
 fn sparse_dispatch_keeps_shared_case_bodies() {
     let mut ir = dispatch(&[1, 1000, 10000], 64, false);
-    let StmtKind::Brif { target, .. } = &mut ir.blocks[1].stmts[0].kind else {
+    let StmtKind::Brif { target, .. } = &mut ir.code.blocks[1].stmts[0].kind else {
         unreachable!()
     };
     *target = 0x10000;
@@ -392,11 +392,11 @@ fn sparse_dispatch_does_not_remove_effectful_or_shared_continuations() {
         },
     ] {
         let mut ir = original.clone();
-        ir.blocks[1].stmts.insert(0, effect);
+        ir.code.blocks[1].stmts.insert(0, effect);
         assert!(chains(&ir).iter().all(|chain| !chain.tests.contains(&1)));
     }
     let mut ir = original;
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 0x20000,
         stmts: vec![Stmt::branch(0x20)],
     });
@@ -442,7 +442,7 @@ fn dispatch_recovery_keeps_the_implicit_entry_before_effectful_reentry() {
         }
         effect.push(Stmt::branch(0x30));
         let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
-        ir.blocks = vec![
+        ir.code.blocks = vec![
             Block {
                 start: 0,
                 stmts: vec![test(Cond::Eq, 1, 0x50)],
@@ -471,7 +471,7 @@ fn dispatch_recovery_keeps_the_implicit_entry_before_effectful_reentry() {
             (0, [1].as_slice())
         );
         let rewritten = with_switches(&ir).expect("the compares are a switch");
-        assert_eq!(rewritten.blocks[0].start, 0);
+        assert_eq!(rewritten.code.blocks[0].start, 0);
         let nodes = crate::render::structure::structure_best(&ir);
         let lowered = crate::render::structure::lower::lower(&ir, &nodes);
         let inputs: &[u64] = if terminate_default {
@@ -525,7 +525,7 @@ fn dispatch_recovery_keeps_the_implicit_entry_before_effectful_reentry() {
 /// Blocks at multiples of 16, each a test of register 0 or a return of its number.
 fn tested(blocks: Vec<Vec<Stmt>>) -> FunctionIr {
     let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
-    ir.blocks = blocks
+    ir.code.blocks = blocks
         .into_iter()
         .enumerate()
         .map(|(position, stmts)| Block {
@@ -695,8 +695,8 @@ fn a_switch_in_a_loop_does_not_repeat_the_exit_of_the_loop_in_every_case() {
     let store = |line: u64| Stmt::store(Expr::number(0x1000 + line * 8), Expr::number(line), 8);
     let build = |lines: u64| {
         let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
-        ir.blocks.clear();
-        let mut add = |start, stmts| ir.blocks.push(Block { start, stmts });
+        ir.code.blocks.clear();
+        let mut add = |start, stmts| ir.code.blocks.push(Block { start, stmts });
         for (position, target) in [0x100, 0x140, 0x180].into_iter().enumerate() {
             let position = position as u64;
             add(position * 4, vec![test(0, position + 2, target)]);
@@ -742,7 +742,7 @@ fn a_head_that_changes_the_value_is_not_bounded_by_the_test_before_it() {
         vec![test(Cond::Eq, 2, 0x202)],
     ];
     blocks.extend((5..10).map(|value| vec![test(Cond::Eq, value, 0x200 + value)]));
-    ir.blocks = blocks
+    ir.code.blocks = blocks
         .into_iter()
         .enumerate()
         .map(|(position, stmts)| Block {
@@ -751,7 +751,7 @@ fn a_head_that_changes_the_value_is_not_bounded_by_the_test_before_it() {
         })
         .collect();
     for start in [0x300, 0x202, 0x205, 0x206, 0x207, 0x208, 0x209, 0x400] {
-        ir.blocks.push(Block {
+        ir.code.blocks.push(Block {
             start,
             stmts: vec![Stmt::ret(Expr::number(start))],
         });

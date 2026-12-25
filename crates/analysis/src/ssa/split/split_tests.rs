@@ -9,7 +9,7 @@ const RSI: u16 = 6;
 
 fn function(blocks: Vec<Vec<Stmt>>) -> FunctionIr {
     let mut ir = testing::function(Isa::X86_64, blocks);
-    ir.params = vec![Param {
+    ir.declaration.params = vec![Param {
         index: RSI,
         name: "n".to_owned(),
         ty: CType::U64,
@@ -35,13 +35,13 @@ fn a_counter_reusing_a_dead_parameter_is_a_variable_of_its_own() {
     split_variables(&mut ir, &[RSI]);
     let variable = Expr::reg(VARIABLE_BASE, 64);
     assert!(
-        matches!(&ir.blocks[0].stmts[0].kind, StmtKind::Assign { value, .. } if *value == Expr::reg(RSI, 64))
+        matches!(&ir.code.blocks[0].stmts[0].kind, StmtKind::Assign { value, .. } if *value == Expr::reg(RSI, 64))
     );
     assert!(
-        matches!(&ir.blocks[0].stmts[1].kind, StmtKind::Assign { dest, .. } if dest.index == VARIABLE_BASE)
+        matches!(&ir.code.blocks[0].stmts[1].kind, StmtKind::Assign { dest, .. } if dest.index == VARIABLE_BASE)
     );
     assert!(
-        matches!(&ir.blocks[2].stmts[0].kind, StmtKind::Ret { value, .. } if *value == variable),
+        matches!(&ir.code.blocks[2].stmts[0].kind, StmtKind::Ret { value, .. } if *value == variable),
         "{}",
         ir.render()
     );
@@ -63,15 +63,15 @@ fn a_named_local_splits_again_when_its_phi_is_gone() {
             signed: false,
         }),
     ]]);
-    ir.variable_registers.insert(variable, 0);
+    ir.code.variable_registers.insert(variable, 0);
     split_variables(&mut ir, &[variable]);
     assert!(
-        matches!(&ir.blocks[0].stmts[0].kind, StmtKind::Assign { dest, .. } if dest.index == variable)
+        matches!(&ir.code.blocks[0].stmts[0].kind, StmtKind::Assign { dest, .. } if dest.index == variable)
     );
     assert!(
-        matches!(&ir.blocks[0].stmts[2].kind, StmtKind::Assign { dest, .. } if dest.index == variable + 1)
+        matches!(&ir.code.blocks[0].stmts[2].kind, StmtKind::Assign { dest, .. } if dest.index == variable + 1)
     );
-    assert_eq!(ir.variable_registers.get(&(variable + 1)), Some(&0));
+    assert_eq!(ir.code.variable_registers.get(&(variable + 1)), Some(&0));
     let text = vlk_render::render::render(&ir, &[], &Default::default(), &[]);
     assert!(text.contains("v1 = 7;"), "{text}");
     assert!(text.contains("*v2"), "{text}");
@@ -90,7 +90,7 @@ fn disconnected_reads_keep_the_first_defined_local_name() {
         ],
         vec![Stmt::ret(Expr::reg(variable, 64))],
     ]);
-    ir.variable_registers.insert(variable, 0);
+    ir.code.variable_registers.insert(variable, 0);
     let before = ir.render();
     super::split_render_variables(&mut ir, &[variable]);
     assert_eq!(ir.render(), before);
@@ -115,7 +115,7 @@ fn a_value_only_its_unreachable_block_reads_is_a_variable_of_its_own() {
     ]);
     super::split_render_variables(&mut ir, &[0, 1]);
     let written = |block: usize, position: usize| {
-        let StmtKind::Assign { dest, .. } = &ir.blocks[block].stmts[position].kind else {
+        let StmtKind::Assign { dest, .. } = &ir.code.blocks[block].stmts[position].kind else {
             panic!("{}", ir.render());
         };
         dest.index
@@ -168,7 +168,7 @@ fn copy_through_xmm0(both_halves: bool) -> FunctionIr {
 fn sixteen_bytes_copied_through_a_vector_register_are_no_float_argument() {
     let ir = copy_through_xmm0(true);
     assert!(
-        matches!(&ir.blocks[0].stmts[0].kind, StmtKind::Assign { dest, .. } if dest.index >= VARIABLE_BASE),
+        matches!(&ir.code.blocks[0].stmts[0].kind, StmtKind::Assign { dest, .. } if dest.index >= VARIABLE_BASE),
         "{}",
         ir.render()
     );
@@ -178,7 +178,7 @@ fn sixteen_bytes_copied_through_a_vector_register_are_no_float_argument() {
 fn a_scalar_loaded_into_a_float_argument_register_stays_there() {
     let ir = copy_through_xmm0(false);
     assert!(
-        matches!(&ir.blocks[0].stmts[0].kind, StmtKind::Assign { dest, .. } if dest.index == 18),
+        matches!(&ir.code.blocks[0].stmts[0].kind, StmtKind::Assign { dest, .. } if dest.index == 18),
         "{}",
         ir.render()
     );
@@ -199,15 +199,18 @@ fn a_variable_that_divides_leaves_its_type_to_neither_part() {
     ]]);
     let text = CType::pointer_to(CType::int(1, true));
     for variable in [both, whole] {
-        ir.variable_registers.insert(variable, 0);
-        ir.value_types.insert(variable, text.clone());
-        ir.pointer_values.push(variable);
+        ir.code.variable_registers.insert(variable, 0);
+        ir.types.value_types.insert(variable, text.clone());
+        ir.types.pointer_values.push(variable);
     }
     super::split_render_variables(&mut ir, &[both, whole]);
     assert_eq!(
-        ir.blocks[0].stmts[2],
+        ir.code.blocks[0].stmts[2],
         assign(VARIABLE_BASE + 2, Expr::reg(RSI, 64))
     );
-    assert_eq!(ir.value_types.keys().copied().collect::<Vec<_>>(), [whole]);
-    assert_eq!(ir.pointer_values, [whole]);
+    assert_eq!(
+        ir.types.value_types.keys().copied().collect::<Vec<_>>(),
+        [whole]
+    );
+    assert_eq!(ir.types.pointer_values, [whole]);
 }

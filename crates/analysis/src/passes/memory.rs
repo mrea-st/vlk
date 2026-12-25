@@ -20,7 +20,7 @@ pub use forward::forward_stored_values;
 pub use promote::promote_frame_slots;
 
 pub fn fixed_private_frame(ir: &FunctionIr, sp: u16) -> bool {
-    fixed_private_frame_blocks(&ir.blocks, sp)
+    fixed_private_frame_blocks(&ir.code.blocks, sp)
 }
 
 pub(crate) fn fixed_private_frame_blocks(blocks: &[vlk_ir::ir::Block], sp: u16) -> bool {
@@ -60,17 +60,19 @@ fn full_frame_register(expr: &Expr, sp: u16) -> bool {
 }
 
 pub fn spill_range(ir: &FunctionIr) -> Option<(i64, i64)> {
-    match ir.convention {
+    match ir.declaration.convention {
         vlk_types::types::Convention::Win64 => Some((8, 40)),
         // The sixteen bytes the caller keeps for a0 to a3.
-        vlk_types::types::Convention::O32 if ir.stack_params.is_empty() => Some((0, 16)),
+        vlk_types::types::Convention::O32 if ir.declaration.stack_params.is_empty() => {
+            Some((0, 16))
+        }
         // The caller of a variadic function keeps places for the argument registers.
-        convention if ir.variadic && ir.stack_spills.is_none() => {
+        convention if ir.declaration.variadic && ir.frame.stack_spills.is_none() => {
             let (start, word) = convention.variadic()?.joined_saves()?;
             let bytes = i64::from(word) * convention.arguments().len() as i64;
             Some((start, start + bytes))
         }
-        _ => ir.stack_spills,
+        _ => ir.frame.stack_spills,
     }
 }
 
@@ -184,7 +186,7 @@ fn rounds_otherwise(value: &Expr, stmt: &Stmt) -> bool {
 /// Whether an address in the frame is used as a value: stored, passed, or
 /// computed with, rather than only loaded and stored through.
 pub fn frame_address_escapes(ir: &FunctionIr, sp: u16) -> bool {
-    frame_addresses_escape(&ir.blocks, sp)
+    frame_addresses_escape(&ir.code.blocks, sp)
 }
 
 /// Fuses `t = *p; t = op(t, x); *p = t` into `*p = op(*p, x)` when the
@@ -201,7 +203,7 @@ fn fuse_load_op_store_unchecked(ir: &mut FunctionIr) {
     let liveness = Liveness::of(ir);
     let sp = stack_pointer(ir.isa);
     let private_frame = fixed_private_frame(ir, sp);
-    for (index, block) in ir.blocks.iter_mut().enumerate() {
+    for (index, block) in ir.code.blocks.iter_mut().enumerate() {
         let read_after =
             |stmts: &[Stmt], from, register| liveness.read_after(index, stmts, from, register);
         fuse_block(block, &read_after, sp, private_frame);

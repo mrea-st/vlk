@@ -501,7 +501,7 @@ fn scalar_terms_match_the_ir_evaluator_on_edge_inputs() {
         let mut binary = binary(arch, 0);
         let address = binary.find("success").unwrap().addr;
         let mut ir = binary.analysis(address, None).unwrap().ir.clone();
-        ir.params.clear();
+        ir.declaration.params.clear();
         let mut state = State::new(&binary, "password", &Options::default()).unwrap();
         let x = state.symbolic().unwrap();
         let y = state.symbolic().unwrap();
@@ -519,7 +519,7 @@ fn scalar_terms_match_the_ir_evaluator_on_edge_inputs() {
                     .unwrap();
                 for op in operations {
                     let expression = Expr::unfolded(op, Expr::reg(0, width), Expr::reg(1, width));
-                    ir.blocks = vec![Block {
+                    ir.code.blocks = vec![Block {
                         start: 0,
                         stmts: vec![Stmt::ret(expression.clone())],
                     }];

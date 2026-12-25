@@ -25,7 +25,7 @@ fn shifting_loop() -> FunctionIr {
             assign(v4, Expr::reg(v1, 64)),
         ],
     );
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 0x10,
         stmts: vec![
             assign(
@@ -40,7 +40,7 @@ fn shifting_loop() -> FunctionIr {
             Stmt::brif(Cond::Ne, Expr::reg(v4, 64), Expr::number(0), 0x10),
         ],
     });
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 0x20,
         stmts: vec![Stmt::ret(Expr::reg(v5, 64))],
     });
@@ -54,6 +54,7 @@ fn a_loop_value_and_its_next_one_become_one_variable() {
     coalesce_copies(&mut ir);
     let text = ir.render();
     let copies = ir
+        .code
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
@@ -126,7 +127,7 @@ fn renderer_copy_coalescing_preserves_the_returned_value_smt() {
         removable[0].iter().any(|remove| *remove),
         "the copies must be coalesced"
     );
-    let after = after.blocks[0]
+    let after = after.code.blocks[0]
         .stmts
         .iter()
         .zip(&removable[0])
@@ -169,7 +170,7 @@ fn renderer_copy_coalescing_preserves_the_returned_value_smt() {
             removable[0].iter().any(|remove| *remove),
             "the masked copies must be coalesced at {bits} bits"
         );
-        let after = after.blocks[0]
+        let after = after.code.blocks[0]
             .stmts
             .iter()
             .zip(&removable[0])
@@ -201,10 +202,10 @@ fn values_a_register_held_one_after_another_become_one_variable() {
             Stmt::ret(Expr::bin(BinOp::Add, Expr::reg(v2, 64), Expr::reg(v3, 64))),
         ],
     );
-    ir.variable_registers = [(v1, 0), (v2, 1), (v3, 0)].into_iter().collect();
+    ir.code.variable_registers = [(v1, 0), (v2, 1), (v3, 0)].into_iter().collect();
     let mut addressed = ir.clone();
     coalesce_copies(&mut ir);
-    let written: Vec<u16> = ir.blocks[0]
+    let written: Vec<u16> = ir.code.blocks[0]
         .stmts
         .iter()
         .filter_map(|stmt| match &stmt.kind {
@@ -213,14 +214,14 @@ fn values_a_register_held_one_after_another_become_one_variable() {
         })
         .collect();
     assert_eq!(written, [v1, v2, v1], "{}", ir.render());
-    addressed.blocks[0].stmts[3] = Stmt::ret(Expr::Load {
+    addressed.code.blocks[0].stmts[3] = Stmt::ret(Expr::Load {
         addr: Box::new(Expr::reg(v3, 64)),
         width: 8,
         signed: false,
     });
     coalesce_copies(&mut addressed);
     assert!(
-        matches!(&addressed.blocks[0].stmts[2].kind, StmtKind::Assign { dest, .. } if dest.index == v3),
+        matches!(&addressed.code.blocks[0].stmts[2].kind, StmtKind::Assign { dest, .. } if dest.index == v3),
         "{}",
         addressed.render()
     );
@@ -259,16 +260,21 @@ fn a_joined_variable_keeps_only_a_type_that_holds_the_values_of_all() {
             (0x20, vec![assign(v2, masked(2, high))]),
             (0x30, vec![Stmt::ret(Expr::reg(v2, 64))]),
         ] {
-            ir.blocks.push(Block { start, stmts });
+            ir.code.blocks.push(Block { start, stmts });
         }
-        ir.value_types = given.into_iter().collect();
+        ir.types.value_types = given.into_iter().collect();
         coalesce_copies(&mut ir);
         assert!(
-            matches!(&ir.blocks[2].stmts[0].kind, StmtKind::Assign { dest, .. } if dest.index == v1),
+            matches!(&ir.code.blocks[2].stmts[0].kind, StmtKind::Assign { dest, .. } if dest.index == v1),
             "{}",
             ir.render()
         );
-        assert_eq!(ir.value_types.get(&v1), kept.as_ref(), "{}", ir.render());
+        assert_eq!(
+            ir.types.value_types.get(&v1),
+            kept.as_ref(),
+            "{}",
+            ir.render()
+        );
     }
 }
 
@@ -304,9 +310,9 @@ fn a_register_reused_for_a_pointer_copy_keeps_the_values_apart() {
             )),
         ],
     );
-    ir.variable_registers = [(v1, 0), (v2, 1), (v3, 0), (v4, 2)].into_iter().collect();
+    ir.code.variable_registers = [(v1, 0), (v2, 1), (v3, 0), (v4, 2)].into_iter().collect();
     coalesce_copies(&mut ir);
-    let written: Vec<u16> = ir.blocks[0]
+    let written: Vec<u16> = ir.code.blocks[0]
         .stmts
         .iter()
         .filter_map(|stmt| match &stmt.kind {
@@ -368,9 +374,9 @@ fn coalesces_every_call_output_without_renaming_physical_sources() {
     let mut ir = FunctionIr::single_block(Isa::AArch64, stmts);
     let before = ir.clone();
     coalesce_copies(&mut ir);
-    assert_eq!(ir.blocks[0].stmts.len(), 6, "{}", ir.render());
+    assert_eq!(ir.code.blocks[0].stmts.len(), 6, "{}", ir.render());
     assert_eq!(
-        ir.blocks[0].stmts[0]
+        ir.code.blocks[0].stmts[0]
             .call_outputs()
             .iter()
             .map(|output| output.register)
@@ -378,7 +384,7 @@ fn coalesces_every_call_output_without_renaming_physical_sources() {
         output_registers
     );
     assert_eq!(
-        ir.blocks[0].stmts[0]
+        ir.code.blocks[0].stmts[0]
             .call_outputs()
             .iter()
             .map(|output| output.dest.index)
@@ -464,7 +470,7 @@ fn a_mask_of_a_wide_machine_result_is_no_copy() {
     // if (x7 == 0) v0 = rdtsc(); else v0 = 1; v1 = v0 & 0xffffffff; return v1;
     let (v0, v1) = (VARIABLE_BASE, VARIABLE_BASE + 1);
     let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
-    ir.blocks = vec![
+    ir.code.blocks = vec![
         Block {
             start: 0,
             stmts: vec![Stmt::brif(
@@ -529,11 +535,11 @@ fn a_variable_a_landing_pad_reads_is_not_joined_with_a_changed_copy() {
             Stmt::ret(Expr::reg(v1, 64)),
         ],
     );
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 0x40,
         stmts: vec![Stmt::ret(Expr::reg(v1, 64))],
     });
-    ir.landing_pads = vec![(0x40, vec![(0, 0x10)])];
+    ir.code.landing_pads = vec![(0x40, vec![(0, 0x10)])];
     let before = ir.render();
 
     coalesce_copies(&mut ir);
@@ -564,15 +570,15 @@ fn a_definition_a_landing_pad_reads_stays_before_the_call() {
             Stmt::ret(Expr::reg(v1, 64)),
         ],
     );
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 0x40,
         stmts: vec![Stmt::ret(Expr::reg(v2, 64))],
     });
-    ir.landing_pads = vec![(0x40, vec![(0, 0x10)])];
+    ir.code.landing_pads = vec![(0x40, vec![(0, 0x10)])];
 
     coalesce_copies(&mut ir);
 
-    let stmts = &ir.blocks[0].stmts;
+    let stmts = &ir.code.blocks[0].stmts;
     assert!(
         matches!(&stmts[1].kind, StmtKind::Assign { .. }) && stmts[2].call().is_some(),
         "{}",

@@ -42,17 +42,17 @@ fn indirect_addresses_use_the_copied_object_after_register_reuse() {
             Stmt::ret(Expr::bin(BinOp::Add, load(alias, 8), Expr::reg(0, 64))),
         ],
     );
-    ir.variable_registers.insert(alias, 0);
+    ir.code.variable_registers.insert(alias, 0);
     let bindings = prepare(&mut ir, &[object(Source::Register(0))]).unwrap();
-    assert_eq!(ir.blocks[0].stmts.len(), 3);
+    assert_eq!(ir.code.blocks[0].stmts.len(), 3);
     assert_eq!(
-        ir.blocks[0].stmts[0],
+        ir.code.blocks[0].stmts[0],
         assign(bindings[0].register, Expr::reg(0, 64))
     );
     let StmtKind::Ret {
         value: Expr::Bin { lhs, rhs, .. },
         ..
-    } = &ir.blocks[0].stmts[2].kind
+    } = &ir.code.blocks[0].stmts[2].kind
     else {
         panic!("{}", ir.render());
     };
@@ -74,16 +74,16 @@ fn stack_object_aliases_keep_entry_offsets_across_stack_adjustments() {
         ],
     );
     let bindings = prepare(&mut ir, &[object(Source::Stack(8))]).unwrap();
-    assert_eq!(ir.blocks[0].stmts.len(), 4);
+    assert_eq!(ir.code.blocks[0].stmts.len(), 4);
     assert_eq!(
-        ir.blocks[0].stmts[0],
+        ir.code.blocks[0].stmts[0],
         assign(bindings[0].register, at(sp, 8))
     );
-    let StmtKind::Store { addr, .. } = &ir.blocks[0].stmts[2].kind else {
+    let StmtKind::Store { addr, .. } = &ir.code.blocks[0].stmts[2].kind else {
         panic!("{}", ir.render());
     };
     assert_eq!(addr, &Expr::reg(sp, 64));
-    let StmtKind::Ret { value, .. } = &ir.blocks[0].stmts[3].kind else {
+    let StmtKind::Ret { value, .. } = &ir.code.blocks[0].stmts[3].kind else {
         panic!("{}", ir.render());
     };
     assert_eq!(value, &load(bindings[0].register, 24));
@@ -107,7 +107,7 @@ fn only_an_output_objects_unmodified_address_may_be_a_return_echo() {
     let Some(Stmt {
         kind: StmtKind::Ret { value, .. },
         ..
-    }) = ir.blocks[0].stmts.last()
+    }) = ir.code.blocks[0].stmts.last()
     else {
         panic!("{}", ir.render());
     };
@@ -145,7 +145,7 @@ fn object_accesses_require_supported_scalar_widths() {
                 assert_eq!(prepare(&mut ir, &[object(source)]).is_some(), supported);
                 if !supported {
                     assert_eq!(ir.render(), before);
-                    assert!(ir.params.is_empty());
+                    assert!(ir.declaration.params.is_empty());
                 }
             }
         }
@@ -174,7 +174,7 @@ fn output_initialization_intersects_both_sides_of_a_diamond() {
             second.push(store.clone());
         }
         second.push(Stmt::branch(0x30));
-        ir.blocks.extend([
+        ir.code.blocks.extend([
             Block {
                 start: 0x10,
                 stmts: vec![store, Stmt::branch(0x30)],
@@ -242,7 +242,7 @@ fn a_spilled_word_address_reloads_as_the_object() {
     stack.defined_bits = vec![(0, 64)];
     let bindings = prepare(&mut ir, &[stack]).unwrap();
     assert!(
-        !ir.blocks[0]
+        !ir.code.blocks[0]
             .stmts
             .iter()
             .any(|stmt| matches!(&stmt.kind, StmtKind::Store { .. })),
@@ -252,7 +252,7 @@ fn a_spilled_word_address_reloads_as_the_object() {
     let Some(Stmt {
         kind: StmtKind::Ret { value, .. },
         ..
-    }) = ir.blocks[0].stmts.last()
+    }) = ir.code.blocks[0].stmts.last()
     else {
         panic!("{}", ir.render());
     };
@@ -288,7 +288,7 @@ fn an_address_in_the_frame_that_something_reads_is_stored() {
             ],
         );
         let bindings = prepare(&mut ir, &[object(Source::Register(7))]).unwrap();
-        let stmts = &ir.blocks[0].stmts;
+        let stmts = &ir.code.blocks[0].stmts;
         assert_eq!(stmts[1], spill(at(bindings[0].register, 16)));
         assert_eq!(stmts.last(), Some(&last));
     }
@@ -311,7 +311,7 @@ fn an_address_is_read_back_after_a_store_to_the_object() {
     let bindings = prepare(&mut ir, &[object(Source::Register(7))]).unwrap();
     let register = bindings[0].register;
     assert_eq!(
-        ir.blocks[0].stmts,
+        ir.code.blocks[0].stmts,
         [
             assign(register, Expr::reg(7, 64)),
             store(Expr::reg(register, 64), 1),
@@ -336,7 +336,7 @@ fn a_call_with_unknown_arguments_is_kept_when_no_register_holds_an_address() {
     let Some(Stmt {
         kind: StmtKind::Ret { value, .. },
         ..
-    }) = ir.blocks[0].stmts.last()
+    }) = ir.code.blocks[0].stmts.last()
     else {
         panic!("{}", ir.render());
     };
@@ -359,7 +359,7 @@ fn a_call_takes_the_address_of_an_object_and_fills_an_output() {
     let mut ir = FunctionIr::single_block(Isa::AArch64, vec![call, ret(load(1, 0))]);
     let input = object(Source::Register(1));
     let bindings = prepare(&mut ir, &[output, input]).unwrap();
-    let made = ir.blocks[0].stmts[2].call().unwrap();
+    let made = ir.code.blocks[0].stmts[2].call().unwrap();
     assert_eq!(
         made.args.as_deref().unwrap(),
         [
@@ -389,7 +389,7 @@ fn diamond(left: Stmt, right: Stmt, join: Stmt) -> FunctionIr {
         )],
     );
     let to_join = || Stmt::branch(0x30);
-    ir.blocks.extend([
+    ir.code.blocks.extend([
         Block {
             start: 0x10,
             stmts: vec![left, to_join()],
@@ -525,7 +525,7 @@ fn unsupported_object_uses_are_rejected_without_changing_the_ir() {
         let before = ir.render();
         assert!(prepare(&mut ir, &objects).is_none(), "{case}");
         assert_eq!(ir.render(), before, "{case}");
-        assert!(ir.params.is_empty(), "{case}");
+        assert!(ir.declaration.params.is_empty(), "{case}");
     }
 }
 
@@ -539,7 +539,7 @@ fn the_padding_of_an_object_may_be_read_with_its_members() {
     };
     let bindings = prepare(&mut ir, &[padded]).unwrap();
     assert_eq!(
-        ir.blocks[0].stmts.last(),
+        ir.code.blocks[0].stmts.last(),
         Some(&ret(load(bindings[0].register, 0)))
     );
 }
@@ -572,7 +572,7 @@ fn a_narrow_address_wraps_where_the_original_did() {
     source.defined_bits = vec![(0, 160)];
     let bindings = prepare(&mut ir, &[source]).unwrap();
     let binding = bindings[0].register;
-    let addresses: Vec<_> = ir.blocks[0]
+    let addresses: Vec<_> = ir.code.blocks[0]
         .stmts
         .iter()
         .filter_map(|stmt| match &stmt.kind {
@@ -625,7 +625,7 @@ fn a_narrow_stack_value_read_as_its_whole_word_is_read_and_extended() {
                     ..
                 },
             ..
-        }) = ir.blocks[0].stmts.last()
+        }) = ir.code.blocks[0].stmts.last()
         else {
             panic!("{}", ir.render());
         };

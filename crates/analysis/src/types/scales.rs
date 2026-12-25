@@ -5,7 +5,7 @@ use vlk_ir::ir::{Expr, FunctionIr, StmtKind, VALUE_BASE, VARIABLE_BASE};
 pub(crate) fn register_scales(ir: &FunctionIr) -> FxHashMap<u16, u64> {
     let mut scales = FxHashMap::default();
     let mut writes = FxHashMap::<u16, usize>::default();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         for register in vlk_ir::ir::visit::statement_writes(stmt) {
             *writes.entry(register).or_default() += 1;
         }
@@ -30,7 +30,12 @@ pub(crate) fn register_scales(ir: &FunctionIr) -> FxHashMap<u16, u64> {
         }
     }
     scales.retain(|register, _| {
-        writes.get(register) == Some(&1) && !ir.params.iter().any(|param| param.index == *register)
+        writes.get(register) == Some(&1)
+            && !ir
+                .declaration
+                .params
+                .iter()
+                .any(|param| param.index == *register)
     });
     if scales.is_empty() {
         return scales;
@@ -61,7 +66,7 @@ pub fn address_register_scales(ir: &FunctionIr) -> FxHashMap<u16, u64> {
             *known = (*known).min(clear);
         }
     }
-    for param in &ir.params {
+    for param in &ir.declaration.params {
         zeros.remove(&param.index);
     }
     for (register, bits) in zeros {

@@ -153,11 +153,12 @@ pub(crate) fn signature(ir: &FunctionIr) -> Signature {
             .collect(),
         Err(_) => {
             let mut params: Vec<_> = ir
+                .declaration
                 .params
                 .iter()
                 .map(|param| parameter(&param.name, &param.ty))
                 .collect();
-            let mut stack: Vec<_> = ir.stack_params.iter().collect();
+            let mut stack: Vec<_> = ir.declaration.stack_params.iter().collect();
             stack.sort_by_key(|param| param.position);
             for param in stack {
                 let position = param.position.min(params.len());
@@ -167,17 +168,17 @@ pub(crate) fn signature(ir: &FunctionIr) -> Signature {
         }
     };
     Signature {
-        calling_convention: format!("{:?}", ir.convention),
+        calling_convention: format!("{:?}", ir.declaration.convention),
         parameter_count: params.len(),
         params,
-        r#return: ir.ret_type.to_string(),
-        variadic: ir.variadic,
+        r#return: ir.declaration.ret_type.to_string(),
+        variadic: ir.declaration.variadic,
     }
 }
 
 fn calls(ir: &FunctionIr) -> Vec<Call> {
     let mut calls = Vec::new();
-    for block in &ir.blocks {
+    for block in &ir.code.blocks {
         for (statement, stmt) in block.stmts.iter().enumerate() {
             let StmtKind::Call(ir::Call {
                 target,
@@ -239,7 +240,7 @@ fn register_constants(
     }
     let mask = |bits: u8| u64::MAX >> (64 - u32::from(bits.clamp(1, 64)));
     let mut values = Vec::new();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         if let StmtKind::Assign {
             dest,
             value: Expr::Const(value, _),
@@ -305,7 +306,12 @@ impl Binary {
         self.analysis(addr, deadline)?;
         let analysis = self.kept_analysis(addr);
         let simplification = analysis.simplification;
-        let statements = analysis.ir.blocks.iter().flat_map(|block| &block.stmts);
+        let statements = analysis
+            .ir
+            .code
+            .blocks
+            .iter()
+            .flat_map(|block| &block.stmts);
         let untranslated = statements
             .filter(|stmt| matches!(&stmt.kind, StmtKind::Unsupported { .. }))
             .count();
@@ -466,7 +472,7 @@ impl Binary {
             }
         };
         let mut sites = Vec::new();
-        for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+        for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
             if let Stmt {
                 at,
                 kind:

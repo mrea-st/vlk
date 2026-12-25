@@ -69,7 +69,8 @@ fn compare(name: &str, original: &FunctionIr, inputs: &[&[(u16, u64)]]) -> Funct
 }
 
 fn definitions(ir: &FunctionIr) -> Vec<&Expr> {
-    ir.blocks
+    ir.code
+        .blocks
         .iter()
         .flat_map(|block| &block.stmts)
         .filter_map(|stmt| match &stmt.kind {
@@ -89,7 +90,7 @@ fn cse_preserves_an_existing_temporary_used_in_a_later_block() {
             Stmt::branch(1),
         ],
     );
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 1,
         stmts: vec![Stmt::ret(Expr::bin(
             BinOp::Add,
@@ -105,7 +106,7 @@ fn cse_preserves_an_existing_temporary_used_in_a_later_block() {
         assert_eq!(run(&ir, &[(7, input)]), before);
     }
     assert_eq!(
-        ir.blocks[0]
+        ir.code.blocks[0]
             .stmts
             .iter()
             .filter(|stmt| {
@@ -175,7 +176,7 @@ fn cse_repeated_on_the_same_ir_keeps_a_live_generated_temporary() {
         vec![assign(2, repeated(7, 1)), Stmt::ret(Expr::reg(2, 64))],
     );
     cse(&mut ir);
-    let first_temp = match &ir.blocks[0].stmts[0] {
+    let first_temp = match &ir.code.blocks[0].stmts[0] {
         Stmt {
             kind: StmtKind::Assign { dest, .. },
             ..
@@ -183,8 +184,8 @@ fn cse_repeated_on_the_same_ir_keeps_a_live_generated_temporary() {
         other => panic!("missing temporary: {other:?}"),
     };
     assert!((TEMP_BASE..VARIABLE_BASE).contains(&first_temp));
-    ir.blocks[0].stmts.insert(1, assign(3, repeated(6, 2)));
-    *ir.blocks[0].stmts.last_mut().unwrap() =
+    ir.code.blocks[0].stmts.insert(1, assign(3, repeated(6, 2)));
+    *ir.code.blocks[0].stmts.last_mut().unwrap() =
         Stmt::ret(Expr::bin(BinOp::Add, Expr::reg(2, 64), Expr::reg(3, 64)));
     let before = ir.clone();
     cse(&mut ir);
@@ -200,7 +201,7 @@ fn cse_repeated_on_the_same_ir_keeps_a_live_generated_temporary() {
         assert_eq!(run(&optimized, &registers), outcome);
     }
     assert_eq!(
-        ir.blocks[0]
+        ir.code.blocks[0]
             .stmts
             .iter()
             .filter(|stmt| {
@@ -223,7 +224,7 @@ fn cse_retains_defined_expressions_when_temporary_slots_run_out() {
                 Stmt::ret(Expr::reg(2, 64)),
             ],
         );
-        ir.params = (TEMP_BASE..VARIABLE_BASE)
+        ir.declaration.params = (TEMP_BASE..VARIABLE_BASE)
             .filter(|index| Some(*index) != available)
             .map(|index| Param {
                 index,
@@ -239,7 +240,7 @@ fn cse_retains_defined_expressions_when_temporary_slots_run_out() {
             assert!(matches!(&before, Outcome::Return { .. }), "{before:?}");
             assert_eq!(run(&ir, &registers), before);
         }
-        let generated: Vec<_> = ir.blocks[0]
+        let generated: Vec<_> = ir.code.blocks[0]
             .stmts
             .iter()
             .filter_map(|stmt| match &stmt.kind {
@@ -270,7 +271,7 @@ fn temporary_slots_exclude_all_fixed_roles_and_actual_register_uses() {
             Stmt::ret(Expr::reg(TEMP_BASE + 3, 64)),
         ],
     );
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 1,
         stmts: vec![assign(TEMP_BASE + 4, Expr::number(0))],
     });
@@ -307,7 +308,7 @@ fn cse_skips_fixed_slots_when_one_statement_needs_many_bindings() {
     );
     let mut changed = original.clone();
     cse(&mut changed);
-    let generated: Vec<_> = changed.blocks[0]
+    let generated: Vec<_> = changed.code.blocks[0]
         .stmts
         .iter()
         .filter_map(|stmt| match &stmt.kind {
@@ -588,6 +589,7 @@ fn cse_binds_values_at_the_width_their_uses_read() {
     for (name, value, registers, widths) in rows {
         let changed = compare(&name, &function(value), &[&registers]);
         let bound: Vec<u8> = changed
+            .code
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)
@@ -606,27 +608,30 @@ fn temporary_slots_exclude_function_annotations_and_call_registers() {
     use vlk_types::types::{Access, CallKind, Convention, Structure};
     let temporary_register = |offset| TEMP_BASE + offset;
     let mut ir = FunctionIr::single_block(Isa::X86_64, vec![]);
-    ir.params.push(Param {
+    ir.declaration.params.push(Param {
         index: temporary_register(0),
         name: "p".into(),
         ty: CType::U64,
     });
-    ir.signed_params.insert(temporary_register(1));
-    ir.pointer_values.push(temporary_register(2));
-    ir.value_types.insert(temporary_register(3), CType::U64);
-    ir.variable_registers
+    ir.types.signed_params.insert(temporary_register(1));
+    ir.types.pointer_values.push(temporary_register(2));
+    ir.types
+        .value_types
+        .insert(temporary_register(3), CType::U64);
+    ir.code
+        .variable_registers
         .insert(temporary_register(4), temporary_register(5));
-    ir.accesses.push(Access {
+    ir.types.accesses.push(Access {
         register: temporary_register(6),
         fields: vec![],
     });
-    ir.structures.push(Structure {
+    ir.types.structures.push(Structure {
         name: "s".into(),
         fields: vec![],
         size: None,
         elements: vec![temporary_register(7)],
     });
-    ir.blocks[0].stmts.push(Stmt {
+    ir.code.blocks[0].stmts.push(Stmt {
         at: None,
         kind: StmtKind::Call(Call {
             through: Some(Expr::reg(temporary_register(8), 64)),
@@ -661,7 +666,7 @@ fn a_value_shared_by_an_address_and_a_number_has_no_known_origin() {
 
     cse(&mut ir);
 
-    let StmtKind::Assign { value, .. } = &ir.blocks[0].stmts[0].kind else {
+    let StmtKind::Assign { value, .. } = &ir.code.blocks[0].stmts[0].kind else {
         panic!("{}", ir.render());
     };
     assert!(

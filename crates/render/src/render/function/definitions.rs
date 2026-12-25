@@ -192,11 +192,11 @@ pub(super) fn debug_definitions(
                     }))
         };
     let mut known: FxHashMap<&str, &vlk_types::types::Definition> = FxHashMap::default();
-    for definition in &ir.definitions {
+    for definition in &ir.types.definitions {
         known.entry(&definition.name).or_insert(definition);
     }
     let mut members: FxHashMap<&str, Vec<&vlk_types::types::Member>> = FxHashMap::default();
-    for member in &ir.members {
+    for member in &ir.types.members {
         members.entry(&member.structure).or_default().push(member);
     }
     let members_of = |definition: &vlk_types::types::Definition| {
@@ -210,6 +210,7 @@ pub(super) fn debug_definitions(
     };
     let mut placed: BTreeMap<&str, &vlk_types::types::Definition> = BTreeMap::new();
     let mut pending: Vec<_> = ir
+        .types
         .definitions
         .iter()
         .rev()
@@ -230,10 +231,10 @@ pub(super) fn debug_definitions(
         );
     }
     let layouts = layouts::Layouts::new(
-        &ir.definitions,
-        (ir.members.iter())
-            .chain(&ir.embedded_members)
-            .chain(&ir.union_members),
+        &ir.types.definitions,
+        (ir.types.members.iter())
+            .chain(&ir.types.embedded_members)
+            .chain(&ir.types.union_members),
         vlk_arch::arch::pointer_bytes(ir.isa),
         layouts::most_scalar_alignment(ir.isa, ctx.symbols.target_format),
     );

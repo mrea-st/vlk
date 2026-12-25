@@ -482,7 +482,12 @@ pub fn open(ir: &FunctionIr, cfg: &Cfg) -> Vec<Option<FxHashSet<Expr>>> {
         |open: &mut FxHashSet<Expr>, _, stmt| step(open, stmt),
         common,
     );
-    forward(&mut lists, &ir.blocks, cfg, [(0, FxHashSet::default())])
+    forward(
+        &mut lists,
+        &ir.code.blocks,
+        cfg,
+        [(0, FxHashSet::default())],
+    )
 }
 
 /// Takes the lists that are `open` before `stmt` past it.
@@ -504,7 +509,7 @@ pub fn step(open: &mut FxHashSet<Expr>, stmt: &Stmt) {
 #[must_use]
 pub fn open_at_returns(ir: &FunctionIr) -> FxHashSet<Expr> {
     let mut left: Option<FxHashSet<Expr>> = None;
-    for (block, entry) in ir.blocks.iter().zip(open(ir, &Cfg::of(ir))) {
+    for (block, entry) in ir.code.blocks.iter().zip(open(ir, &Cfg::of(ir))) {
         let Some(mut open) = entry else { continue };
         for stmt in &block.stmts {
             if matches!(stmt.kind, StmtKind::Ret { .. }) {

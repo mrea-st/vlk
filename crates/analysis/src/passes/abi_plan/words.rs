@@ -28,11 +28,13 @@ pub(super) fn storage(
             let found = match pieces.as_slice() {
                 [piece] => match piece.location {
                     AbiLocation::Register(index) => ir
+                        .declaration
                         .params
                         .iter()
                         .find(|param| param.index == index)
                         .map(|param| Some(param.clone())),
                     AbiLocation::Stack(_) => ir
+                        .declaration
                         .stack_params
                         .iter()
                         .find(|param| param.position == position)
@@ -40,6 +42,7 @@ pub(super) fn storage(
                 },
                 [first, _] => match first.location {
                     AbiLocation::Register(index) => ir
+                        .declaration
                         .params
                         .iter()
                         .find(|param| param.index == PARAMETER_BASE + index)
@@ -61,7 +64,12 @@ pub(super) fn storage(
             match piece.location {
                 AbiLocation::Register(register) => {
                     // A word the body never reads has no parameter.
-                    let Some(param) = ir.params.iter().find(|param| param.index == register) else {
+                    let Some(param) = ir
+                        .declaration
+                        .params
+                        .iter()
+                        .find(|param| param.index == register)
+                    else {
                         continue;
                     };
                     storage.captures.push(Capture {

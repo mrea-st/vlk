@@ -39,7 +39,7 @@ fn call_width_case(change: impl FnOnce(&mut FunctionIr)) -> FunctionIr {
             )),
         ],
     );
-    ir.params = vec![vlk_types::types::Param {
+    ir.declaration.params = vec![vlk_types::types::Param {
         index: 1,
         name: "a1".to_owned(),
         ty: CType::U64,
@@ -102,28 +102,32 @@ fn call_output_width_follows_the_reads_of_the_high_half() {
         ),
         (
             "a store of x1 after the call",
-            call_width_case(|ir| ir.blocks[0].stmts.insert(1, store_x1(0x4000_0000))),
+            call_width_case(|ir| ir.code.blocks[0].stmts.insert(1, store_x1(0x4000_0000))),
             CType::I64,
             None,
         ),
         (
             "a call with unnamed arguments after the call",
-            call_width_case(|ir| ir.blocks[0].stmts.insert(1, other_call(None, Vec::new()))),
+            call_width_case(|ir| {
+                ir.code.blocks[0]
+                    .stmts
+                    .insert(1, other_call(None, Vec::new()))
+            }),
             CType::I64,
             None,
         ),
         (
             "a store of x1 where two paths join",
             call_width_case(|ir| {
-                let returned = ir.blocks[0].stmts.pop().unwrap();
-                ir.blocks[0].stmts.push(Stmt::brif(
+                let returned = ir.code.blocks[0].stmts.pop().unwrap();
+                ir.code.blocks[0].stmts.push(Stmt::brif(
                     vlk_ir::ir::Cond::Eq,
                     Expr::reg(2, 64),
                     Expr::number(0),
                     20,
                 ));
                 let to_join = || vec![Stmt::branch(30)];
-                ir.blocks.extend([
+                ir.code.blocks.extend([
                     block(10, to_join()),
                     block(20, to_join()),
                     block(30, vec![store_x1(0x4000_0000), returned]),
@@ -135,9 +139,9 @@ fn call_output_width_follows_the_reads_of_the_high_half() {
         (
             "a store of x1 in a loop",
             call_width_case(|ir| {
-                let returned = ir.blocks[0].stmts.pop().unwrap();
-                ir.blocks[0].stmts.push(Stmt::branch(10));
-                ir.blocks.extend([
+                let returned = ir.code.blocks[0].stmts.pop().unwrap();
+                ir.code.blocks[0].stmts.push(Stmt::branch(10));
+                ir.code.blocks.extend([
                     block(
                         10,
                         vec![
@@ -161,8 +165,8 @@ fn call_output_width_follows_the_reads_of_the_high_half() {
         (
             "x1 narrowed before it is stored",
             call_width_case(|ir| {
-                ir.blocks[0].stmts.insert(1, narrow_x1());
-                ir.blocks[0].stmts.insert(2, store_x1(0x4000_0000));
+                ir.code.blocks[0].stmts.insert(1, narrow_x1());
+                ir.code.blocks[0].stmts.insert(2, store_x1(0x4000_0000));
             }),
             CType::I32,
             None,
@@ -170,7 +174,8 @@ fn call_output_width_follows_the_reads_of_the_high_half() {
         (
             "x1 preserved by the call",
             call_width_case(|ir| {
-                let StmtKind::Call(Call { clobbers, .. }) = &mut ir.blocks[0].stmts[0].kind else {
+                let StmtKind::Call(Call { clobbers, .. }) = &mut ir.code.blocks[0].stmts[0].kind
+                else {
                     unreachable!()
                 };
                 *clobbers = Some([0].into_iter().collect());
@@ -181,11 +186,12 @@ fn call_output_width_follows_the_reads_of_the_high_half() {
         (
             "x1 preserved by the call and stored after it",
             call_width_case(|ir| {
-                let StmtKind::Call(Call { clobbers, .. }) = &mut ir.blocks[0].stmts[0].kind else {
+                let StmtKind::Call(Call { clobbers, .. }) = &mut ir.code.blocks[0].stmts[0].kind
+                else {
                     unreachable!()
                 };
                 *clobbers = Some([0].into_iter().collect());
-                ir.blocks[0].stmts.insert(1, store_x1(0x4000_0000));
+                ir.code.blocks[0].stmts.insert(1, store_x1(0x4000_0000));
             }),
             CType::I64,
             None,
@@ -193,9 +199,9 @@ fn call_output_width_follows_the_reads_of_the_high_half() {
         (
             "x1 stored whole before the call",
             call_width_case(|ir| {
-                ir.blocks[0].stmts.insert(0, store_x1(0x4000_0000));
-                ir.blocks[0].stmts.insert(2, narrow_x1());
-                ir.blocks[0].stmts.insert(3, store_x1(0x4000_0008));
+                ir.code.blocks[0].stmts.insert(0, store_x1(0x4000_0000));
+                ir.code.blocks[0].stmts.insert(2, narrow_x1());
+                ir.code.blocks[0].stmts.insert(3, store_x1(0x4000_0008));
             }),
             CType::I64,
             None,
@@ -203,8 +209,10 @@ fn call_output_width_follows_the_reads_of_the_high_half() {
         (
             "x1 read by an earlier call with unnamed arguments",
             call_width_case(|ir| {
-                ir.blocks[0].stmts.insert(0, other_call(None, Vec::new()));
-                ir.blocks[0].stmts.insert(2, narrow_x1());
+                ir.code.blocks[0]
+                    .stmts
+                    .insert(0, other_call(None, Vec::new()));
+                ir.code.blocks[0].stmts.insert(2, narrow_x1());
             }),
             CType::I64,
             None,
@@ -213,8 +221,8 @@ fn call_output_width_follows_the_reads_of_the_high_half() {
             "x1 passed whole to an earlier call",
             call_width_case(|ir| {
                 let call = other_call(Some(vec![Expr::reg(1, 64)]), Vec::new());
-                ir.blocks[0].stmts.insert(0, call);
-                ir.blocks[0].stmts.insert(2, narrow_x1());
+                ir.code.blocks[0].stmts.insert(0, call);
+                ir.code.blocks[0].stmts.insert(2, narrow_x1());
             }),
             CType::I64,
             None,
@@ -229,11 +237,11 @@ fn call_output_width_follows_the_reads_of_the_high_half() {
                         width: 64,
                     },
                 };
-                ir.blocks[0]
+                ir.code.blocks[0]
                     .stmts
                     .insert(0, other_call(Some(Vec::new()), vec![output]));
-                ir.blocks[0].stmts.insert(2, narrow_x1());
-                ir.blocks[0].stmts.insert(
+                ir.code.blocks[0].stmts.insert(2, narrow_x1());
+                ir.code.blocks[0].stmts.insert(
                     3,
                     Stmt::store(Expr::number(0x4000_0000), Expr::reg(saved, 64), 8),
                 );
@@ -244,7 +252,7 @@ fn call_output_width_follows_the_reads_of_the_high_half() {
         (
             "x1 narrowed before a store without a call",
             call_width_case(|ir| {
-                ir.blocks[0].stmts = vec![
+                ir.code.blocks[0].stmts = vec![
                     narrow_x1(),
                     store_x1(0x4000_0000),
                     Stmt::ret(Expr::number(0)),
@@ -256,11 +264,12 @@ fn call_output_width_follows_the_reads_of_the_high_half() {
         (
             "x1 returned from the call",
             call_width_case(|ir| {
-                let StmtKind::Call(Call { outputs, .. }) = &mut ir.blocks[0].stmts[0].kind else {
+                let StmtKind::Call(Call { outputs, .. }) = &mut ir.code.blocks[0].stmts[0].kind
+                else {
                     unreachable!()
                 };
                 outputs.retain(|output| output.register == 1);
-                ir.blocks[0].stmts[1] = returns_x1();
+                ir.code.blocks[0].stmts[1] = returns_x1();
             }),
             CType::I64,
             None,
@@ -270,7 +279,7 @@ fn call_output_width_follows_the_reads_of_the_high_half() {
             call_width_case(|ir| {
                 let sp = vlk_arch::arch::stack_pointer(Isa::AArch64);
                 let slot = Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(-8i64 as u64));
-                ir.blocks[0].stmts[0] = other_call(
+                ir.code.blocks[0].stmts[0] = other_call(
                     Some(vec![Expr::Load {
                         addr: Box::new(slot.clone()),
                         width: 4,
@@ -278,10 +287,10 @@ fn call_output_width_follows_the_reads_of_the_high_half() {
                     }]),
                     Vec::new(),
                 );
-                ir.blocks[0]
+                ir.code.blocks[0]
                     .stmts
                     .insert(0, Stmt::store(slot, Expr::reg(1, 64), 8));
-                ir.blocks[0].stmts[2] = Stmt::ret(Expr::number(0));
+                ir.code.blocks[0].stmts[2] = Stmt::ret(Expr::number(0));
             }),
             CType::I32,
             None,
@@ -291,7 +300,7 @@ fn call_output_width_follows_the_reads_of_the_high_half() {
             call_width_case(|ir| {
                 let sp = vlk_arch::arch::stack_pointer(Isa::AArch64);
                 let slot = Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(-8i64 as u64));
-                ir.blocks[0].stmts[0] = other_call(
+                ir.code.blocks[0].stmts[0] = other_call(
                     Some(vec![Expr::Load {
                         addr: Box::new(slot.clone()),
                         width: 8,
@@ -299,10 +308,10 @@ fn call_output_width_follows_the_reads_of_the_high_half() {
                     }]),
                     Vec::new(),
                 );
-                ir.blocks[0]
+                ir.code.blocks[0]
                     .stmts
                     .insert(0, Stmt::store(slot, Expr::reg(1, 64), 8));
-                ir.blocks[0].stmts[2] = Stmt::ret(Expr::number(0));
+                ir.code.blocks[0].stmts[2] = Stmt::ret(Expr::number(0));
             }),
             CType::I64,
             None,
@@ -310,7 +319,7 @@ fn call_output_width_follows_the_reads_of_the_high_half() {
         (
             "an instruction of unknown effect",
             call_width_case(|ir| {
-                ir.blocks[0].stmts.insert(
+                ir.code.blocks[0].stmts.insert(
                     1,
                     Stmt {
                         at: None,
@@ -327,7 +336,7 @@ fn call_output_width_follows_the_reads_of_the_high_half() {
         (
             "a branch out of the function",
             call_width_case(|ir| {
-                ir.blocks[0].stmts[1] = Stmt::branch(0xffff);
+                ir.code.blocks[0].stmts[1] = Stmt::branch(0xffff);
             }),
             CType::I64,
             None,
@@ -335,7 +344,7 @@ fn call_output_width_follows_the_reads_of_the_high_half() {
         (
             "an indirect branch",
             call_width_case(|ir| {
-                ir.blocks[0].stmts[1] = Stmt::jump(Expr::reg(2, 64));
+                ir.code.blocks[0].stmts[1] = Stmt::jump(Expr::reg(2, 64));
             }),
             CType::I64,
             None,
@@ -343,7 +352,7 @@ fn call_output_width_follows_the_reads_of_the_high_half() {
         (
             "a switch without targets",
             call_width_case(|ir| {
-                ir.blocks[0].stmts[1] = Stmt {
+                ir.code.blocks[0].stmts[1] = Stmt {
                     at: None,
                     kind: StmtKind::Switch {
                         width: 64,
@@ -360,8 +369,10 @@ fn call_output_width_follows_the_reads_of_the_high_half() {
         (
             "a landing pad of the call",
             call_width_case(|ir| {
-                ir.landing_pads.push((10, vec![(0, 1)]));
-                ir.blocks.push(block(10, vec![Stmt::ret(Expr::number(0))]));
+                ir.code.landing_pads.push((10, vec![(0, 1)]));
+                ir.code
+                    .blocks
+                    .push(block(10, vec![Stmt::ret(Expr::number(0))]));
             }),
             CType::I64,
             None,
@@ -369,9 +380,9 @@ fn call_output_width_follows_the_reads_of_the_high_half() {
         (
             "x1 returned whole under a 32-bit return type",
             call_width_case(|ir| {
-                ir.ret_type = CType::U32;
-                ir.blocks[0].stmts[1] = returns_x1();
-                ir.blocks[0].stmts.insert(
+                ir.declaration.ret_type = CType::U32;
+                ir.code.blocks[0].stmts[1] = returns_x1();
+                ir.code.blocks[0].stmts.insert(
                     1,
                     Stmt::store(Expr::number(0x4000_0000), Expr::number(0), 8),
                 );
@@ -382,7 +393,7 @@ fn call_output_width_follows_the_reads_of_the_high_half() {
         (
             "x1 stored whole by an atomic instruction",
             call_width_case(|ir| {
-                ir.blocks[0].stmts.insert(
+                ir.code.blocks[0].stmts.insert(
                     1,
                     Stmt::machine(
                         vlk_ir::ir::MachineInstruction::Atomic {
@@ -401,22 +412,28 @@ fn call_output_width_follows_the_reads_of_the_high_half() {
         (
             "x1 narrowed before it is returned",
             call_width_case(|ir| {
-                ir.blocks[0].stmts[1] = returns_x1();
-                ir.blocks[0].stmts.insert(1, narrow_x1());
+                ir.code.blocks[0].stmts[1] = returns_x1();
+                ir.code.blocks[0].stmts.insert(1, narrow_x1());
             }),
             CType::I32,
             Some(CType::I32),
         ),
     ];
     for (name, mut ir, param, ret) in rows {
-        let blocks = format!("{:?}", ir.blocks);
+        let blocks = format!("{:?}", ir.code.blocks);
         apply_width_types(&mut ir, &Default::default(), &|_| false);
-        let typed = &ir.params.iter().find(|param| param.index == 1).unwrap().ty;
+        let typed = &ir
+            .declaration
+            .params
+            .iter()
+            .find(|param| param.index == 1)
+            .unwrap()
+            .ty;
         assert_eq!(*typed, param, "{name}");
         if let Some(ret) = ret {
-            assert_eq!(ir.ret_type, ret, "{name}");
+            assert_eq!(ir.declaration.ret_type, ret, "{name}");
         }
-        assert_eq!(format!("{:?}", ir.blocks), blocks, "{name}");
+        assert_eq!(format!("{:?}", ir.code.blocks), blocks, "{name}");
     }
 }
 
@@ -425,9 +442,9 @@ fn a_register_the_machine_code_uses_only_at_32_bits_is_a_32_bit_parameter() {
     // The optimized body reads all of x1, but every instruction that
     // touched it before optimization read or wrote w1.
     for (uniform, expected) in [(&[][..], CType::I64), (&[1][..], CType::I32)] {
-        let mut ir = call_width_case(|ir| ir.blocks[0].stmts.insert(1, store_x1(0x4000_0000)));
+        let mut ir = call_width_case(|ir| ir.code.blocks[0].stmts.insert(1, store_x1(0x4000_0000)));
         apply_width_types(&mut ir, &uniform.iter().copied().collect(), &|_| false);
-        assert_eq!(ir.params[0].ty, expected, "{uniform:?}");
+        assert_eq!(ir.declaration.params[0].ty, expected, "{uniform:?}");
     }
 }
 
@@ -449,9 +466,9 @@ fn a_parameter_divided_as_a_word_stays_one() {
             Stmt::ret(word(Expr::bin(BinOp::Mul, register(), Expr::number(5)))),
         ],
     );
-    ir.params = vec![vlk_types::types::Param::new(6, "a1", CType::U64)];
+    ir.declaration.params = vec![vlk_types::types::Param::new(6, "a1", CType::U64)];
     apply_width_types(&mut ir, &rustc_hash::FxHashSet::default(), &|_| false);
-    assert_eq!(ir.params[0].ty, CType::I32);
+    assert_eq!(ir.declaration.params[0].ty, CType::I32);
 }
 
 #[test]
@@ -476,9 +493,9 @@ fn a_register_that_holds_a_sign_extended_load_is_not_a_word() {
                 Stmt::ret(Expr::reg(6, 64)),
             ],
         );
-        ir.params = vec![vlk_types::types::Param::new(6, "a1", CType::U64)];
+        ir.declaration.params = vec![vlk_types::types::Param::new(6, "a1", CType::U64)];
         apply_width_types(&mut ir, &rustc_hash::FxHashSet::default(), &|_| false);
-        assert_eq!(ir.params[0].ty, ty, "signed: {signed}");
+        assert_eq!(ir.declaration.params[0].ty, ty, "signed: {signed}");
     }
 }
 
@@ -517,9 +534,12 @@ fn a_parameter_an_instruction_reads_or_writes_whole_is_64_bits() {
         ],
     ] {
         let mut ir = FunctionIr::single_block(Isa::X86_64, stmts);
-        ir.params = vec![vlk_types::types::Param::new(6, "a1", CType::U64)];
+        ir.declaration.params = vec![vlk_types::types::Param::new(6, "a1", CType::U64)];
         apply_width_types(&mut ir, &Default::default(), &|_| false);
-        assert_eq!(ir.params[0].ty.integer().map(|(bits, _)| bits), Some(64));
+        assert_eq!(
+            ir.declaration.params[0].ty.integer().map(|(bits, _)| bits),
+            Some(64)
+        );
     }
 }
 
@@ -539,8 +559,8 @@ fn apply_width_types(
 
 fn pointer_case(stmts: Vec<Stmt>) -> FunctionIr {
     let mut ir = FunctionIr::single_block(Isa::AArch64, stmts);
-    ir.ret_type = CType::I64;
-    ir.params = vec![
+    ir.declaration.ret_type = CType::I64;
+    ir.declaration.params = vec![
         vlk_types::types::Param {
             index: 0,
             name: "dst".to_owned(),
@@ -609,9 +629,9 @@ fn check_pointer_return(mut ir: FunctionIr, expected: CType) -> FunctionIr {
     crate::types::pointer_return::apply_pointer_return_with(&mut ir, &|stmt| {
         vlk_prototypes::prototypes::called(&image, stmt)
     });
-    assert_eq!(ir.ret_type, expected);
+    assert_eq!(ir.declaration.ret_type, expected);
     let mut restored = ir.clone();
-    restored.ret_type = before.ret_type.clone();
+    restored.declaration.ret_type = before.declaration.ret_type.clone();
     assert_eq!(format!("{restored:?}"), format!("{before:?}"));
     ir
 }
@@ -625,7 +645,7 @@ fn pointer_returns_follow_parameter_copies_and_same_type_selects() {
         Stmt::ret(Expr::reg(variable, 64)),
     ]);
     let inferred = check_pointer_return(ir, CType::pointer_to(CType::Void));
-    assert!(inferred.value_types.is_empty());
+    assert!(inferred.types.value_types.is_empty());
     let selected = Expr::choice(
         vlk_ir::ir::Cond::Eq,
         Expr::reg(2, 64),
@@ -660,7 +680,7 @@ fn a_null_pointer_has_the_type_of_the_pointer_returned_beside_it() {
             (8, vec![null]),
             (12, returned(Expr::reg(variable, 64))),
         ] {
-            ir.blocks.push(Block { start, stmts });
+            ir.code.blocks.push(Block { start, stmts });
         }
         ir
     };
@@ -690,9 +710,9 @@ fn pointer_join(second: CType) -> FunctionIr {
     use vlk_ir::ir::Block;
     let variable = vlk_ir::ir::VARIABLE_BASE;
     let mut ir = pointer_case(Vec::new());
-    ir.params[0].ty = CType::pointer_to(CType::I32);
-    ir.params[1].ty = second;
-    ir.blocks = vec![
+    ir.declaration.params[0].ty = CType::pointer_to(CType::I32);
+    ir.declaration.params[1].ty = second;
+    ir.code.blocks = vec![
         Block {
             start: 0,
             stmts: vec![Stmt::brif(
@@ -742,7 +762,8 @@ fn pointer_return_inference_does_not_reuse_an_overwritten_type() {
         constant(variable),
         Stmt::ret(Expr::reg(variable, 64)),
     ]);
-    ir.value_types
+    ir.types
+        .value_types
         .insert(variable, CType::pointer_to(CType::Void));
     check_pointer_return(ir, CType::I64);
     let mut unknown = pointer_import(variable);
@@ -804,7 +825,7 @@ fn pointer_return_inference_rejects_truncation_arithmetic_and_missing_outputs() 
 fn pointer_return_inference_respects_declarations_and_pointee_identity() {
     let returned = Stmt::ret(Expr::reg(0, 64));
     let mut declared = pointer_case(vec![returned.clone()]);
-    declared.declared_signature = Some(vlk_types::types::DeclaredSignature {
+    declared.declaration.signature = Some(vlk_types::types::DeclaredSignature {
         params: Vec::new(),
         ret: CType::U64,
         variadic: false,
@@ -812,18 +833,18 @@ fn pointer_return_inference_respects_declarations_and_pointee_identity() {
     });
     check_pointer_return(declared, CType::I64);
     let mut typed = pointer_case(vec![returned.clone()]);
-    typed.ret_type = CType::pointer_to(CType::U64);
+    typed.declaration.ret_type = CType::pointer_to(CType::U64);
     check_pointer_return(typed, CType::pointer_to(CType::U64));
     let mut structure = pointer_case(vec![returned.clone()]);
     let pointer = CType::pointer_to(CType::Named("struct item".to_owned()));
-    structure.params[0].ty = pointer.clone();
+    structure.declaration.params[0].ty = pointer.clone();
     check_pointer_return(structure, pointer);
     let mut pointer_to_array = pointer_case(vec![returned.clone()]);
     let pointer = CType::pointer_to(CType::Array(Box::new(CType::I32)));
-    pointer_to_array.params[0].ty = pointer.clone();
+    pointer_to_array.declaration.params[0].ty = pointer.clone();
     check_pointer_return(pointer_to_array, pointer);
     let mut array = pointer_case(vec![returned]);
-    array.params[0].ty = CType::Array(Box::new(CType::I32));
+    array.declaration.params[0].ty = CType::Array(Box::new(CType::I32));
     check_pointer_return(array, CType::I64);
 }
 
@@ -841,7 +862,7 @@ fn pointer_return_inference_refuses_unknown_exceptional_and_cyclic_edges() {
         Expr::number(0),
         0xffff,
     )]);
-    leaving.blocks.push(Block {
+    leaving.code.blocks.push(Block {
         start: 10,
         stmts: vec![returned.clone()],
     });
@@ -850,14 +871,14 @@ fn pointer_return_inference_refuses_unknown_exceptional_and_cyclic_edges() {
         pointer_import(vlk_ir::ir::VARIABLE_BASE),
         returned.clone(),
     ]);
-    exceptional.landing_pads.push((10, vec![(0, 1)]));
-    exceptional.blocks.push(Block {
+    exceptional.code.landing_pads.push((10, vec![(0, 1)]));
+    exceptional.code.blocks.push(Block {
         start: 10,
         stmts: vec![returned.clone()],
     });
     check_pointer_return(exceptional, CType::I64);
     let mut cyclic = pointer_case(Vec::new());
-    cyclic.blocks = vec![
+    cyclic.code.blocks = vec![
         Block {
             start: 0,
             stmts: vec![Stmt::brif(
@@ -920,7 +941,7 @@ fn inferred_pointer_returns_keep_local_pointer_types_in_generated_c() {
         "{rendered}"
     );
     assert!(!rendered.contains("return (void *)"), "{rendered}");
-    assert!(ir.value_types.is_empty());
+    assert!(ir.types.value_types.is_empty());
 }
 
 fn parameter_through(op: BinOp) -> CType {
@@ -932,13 +953,13 @@ fn parameter_through(op: BinOp) -> CType {
             Expr::number(3),
         ))],
     );
-    ir.params = vec![vlk_types::types::Param {
+    ir.declaration.params = vec![vlk_types::types::Param {
         index: 7,
         name: "a0".to_owned(),
         ty: CType::U32,
     }];
     apply_width_types(&mut ir, &Default::default(), &|_| false);
-    ir.params[0].ty.clone()
+    ir.declaration.params[0].ty.clone()
 }
 
 #[test]
@@ -952,16 +973,16 @@ fn wrapping_parameters_are_unsigned_unless_signed_operations_read_them() {
 fn returns_register(isa: Isa) -> CType {
     let mut ir = FunctionIr::single_block(isa, vec![Stmt::ret(Expr::reg(0, 64))]);
     apply_void_return(&mut ir, false);
-    ir.ret_type
+    ir.declaration.ret_type
 }
 
 #[test]
 fn a_function_that_never_returns_is_void() {
     let ty = |stmt, never_returns| {
         let mut ir = FunctionIr::single_block(Isa::AArch64, vec![stmt]);
-        let before = ir.ret_type.clone();
+        let before = ir.declaration.ret_type.clone();
         apply_void_return(&mut ir, never_returns);
-        (ir.ret_type != before).then_some(ir.ret_type)
+        (ir.declaration.ret_type != before).then_some(ir.declaration.ret_type)
     };
     let store = || Stmt::store(Expr::reg(1, 64), Expr::number(1), 8);
     assert_eq!(ty(store(), true), Some(CType::Void));
@@ -989,9 +1010,9 @@ fn a_return_of_only_the_low_byte_is_a_byte() {
         ))],
     );
     apply_partial_return_with(&mut ir, &|_, _| false);
-    assert_eq!(ir.ret_type, CType::int(1, false));
+    assert_eq!(ir.declaration.ret_type, CType::int(1, false));
     assert!(matches!(
-        &ir.blocks[0].stmts[0].kind,
+        &ir.code.blocks[0].stmts[0].kind,
         StmtKind::Ret { value, .. } if *value == Expr::bin(BinOp::And, flag, Expr::number(0xff))
     ));
 }
@@ -1027,7 +1048,7 @@ fn returns_r15(whole: bool) -> FunctionIr {
             Stmt::ret(Expr::reg(0, 64)),
         ],
     );
-    ir.ret_type = CType::U32;
+    ir.declaration.ret_type = CType::U32;
     apply_partial_return_with(&mut ir, &|_, _| false);
     ir
 }
@@ -1035,12 +1056,12 @@ fn returns_r15(whole: bool) -> FunctionIr {
 #[test]
 fn a_return_copied_from_a_byte_of_another_register_is_a_byte() {
     let ir = returns_r15(false);
-    assert_eq!(ir.ret_type, CType::int(1, false));
+    assert_eq!(ir.declaration.ret_type, CType::int(1, false));
     assert!(matches!(
-        &ir.blocks[0].stmts[2].kind,
+        &ir.code.blocks[0].stmts[2].kind,
         StmtKind::Ret { value, .. } if *value == Expr::bin(BinOp::And, Expr::reg(0, 64), Expr::number(0xff))
     ));
-    assert_eq!(returns_r15(true).ret_type, CType::U32);
+    assert_eq!(returns_r15(true).declaration.ret_type, CType::U32);
 }
 
 #[test]
@@ -1058,9 +1079,9 @@ fn a_byte_put_into_a_value_that_is_returned_leaves_the_return_whole() {
         stmts.push(set(0, low_byte_set()));
         stmts.push(Stmt::ret(Expr::reg(0, 64)));
         let mut ir = FunctionIr::single_block(isa, stmts);
-        ir.ret_type = CType::U64;
+        ir.declaration.ret_type = CType::U64;
         apply_partial_return_with(&mut ir, &|_, _| false);
-        ir.ret_type
+        ir.declaration.ret_type
     };
     let byte = CType::int(1, false);
     // mov rax, rdi; mov al, 5; ret
@@ -1122,13 +1143,13 @@ fn a_byte_put_over_a_frame_address_is_all_that_is_returned() {
             ),
             (2, vec![set(R14, merge), set(0, Expr::reg(R14, 64)), ret()]),
         ] {
-            ir.blocks.push(vlk_ir::ir::Block { start, stmts });
+            ir.code.blocks.push(vlk_ir::ir::Block { start, stmts });
         }
-        ir.ret_type = CType::U64;
+        ir.declaration.ret_type = CType::U64;
         apply_partial_return_with(&mut ir, &|bits, unknown| {
             bits == 0xff && read_alone(unknown)
         });
-        ir.ret_type
+        ir.declaration.ret_type
     };
     let address = |base| Expr::bin(BinOp::Sub, Expr::reg(base, 64), Expr::number(0x58));
     for base in [RSP, RBP] {
@@ -1164,9 +1185,9 @@ fn a_byte_cleared_over_a_frame_address_is_returned_through_a_copy() {
                 Stmt::ret(Expr::bin(BinOp::And, merge, Expr::number(0xffff_ffff))),
             ],
         );
-        ir.ret_type = CType::U64;
+        ir.declaration.ret_type = CType::U64;
         apply_partial_return_with(&mut ir, &|bits, _| bits == 0xff);
-        ir.ret_type
+        ir.declaration.ret_type
     };
     let address = Expr::bin(BinOp::Sub, Expr::reg(4, 64), Expr::number(0x40));
     assert_eq!(returned(address), CType::int(1, false));
@@ -1194,9 +1215,9 @@ fn a_byte_put_over_a_frame_address_written_out_is_all_that_is_returned() {
             vec![Stmt::ret(merge)]
         };
         let mut ir = FunctionIr::single_block(Isa::X86_64, stmts);
-        ir.ret_type = CType::U64;
+        ir.declaration.ret_type = CType::U64;
         apply_partial_return_with(&mut ir, &|_, _| true);
-        ir.ret_type
+        ir.declaration.ret_type
     };
     for copied in [false, true] {
         assert_eq!(returned(4, copied), CType::int(1, false));
@@ -1230,8 +1251,8 @@ fn bytes_joined_over_what_a_register_held_on_entry_are_returned_as_a_byte() {
                 Stmt::ret(Expr::reg(0, 64)),
             ],
         );
-        ir.convention = Convention::GoAmd64;
-        ir.params = params
+        ir.declaration.convention = Convention::GoAmd64;
+        ir.declaration.params = params
             .iter()
             .map(|register| vlk_types::types::Param {
                 index: *register,
@@ -1239,9 +1260,9 @@ fn bytes_joined_over_what_a_register_held_on_entry_are_returned_as_a_byte() {
                 ty: CType::U64,
             })
             .collect();
-        ir.ret_type = CType::U64;
+        ir.declaration.ret_type = CType::U64;
         apply_partial_return_with(&mut ir, &|_, _| false);
-        ir.ret_type
+        ir.declaration.ret_type
     };
     assert_eq!(returned(&[0, 3]), CType::int(1, false));
     assert_eq!(returned(&[0, 1, 3]), CType::U64);
@@ -1270,11 +1291,11 @@ fn a_frame_address_on_one_path_shows_the_width_on_the_others() {
         let loaded = Expr::load(Expr::reg(7, 64), 8);
         for (start, value) in [(1, loaded), (2, other)] {
             let stmts = vec![set(value), ret()];
-            ir.blocks.push(vlk_ir::ir::Block { start, stmts });
+            ir.code.blocks.push(vlk_ir::ir::Block { start, stmts });
         }
-        ir.ret_type = CType::U64;
+        ir.declaration.ret_type = CType::U64;
         apply_partial_return_with(&mut ir, &|bits, _| bits == 0xff);
-        ir.ret_type
+        ir.declaration.ret_type
     };
     let address = Expr::bin(BinOp::Sub, Expr::reg(4, 64), Expr::number(0x40));
     assert_eq!(returned(address), CType::int(1, false));
@@ -1292,7 +1313,7 @@ fn a_risc_v_function_with_effects_may_return_its_first_argument_at_either_width(
             ],
         );
         apply_void_return(&mut ir, false);
-        assert_ne!(ir.ret_type, CType::Void, "{isa:?}");
+        assert_ne!(ir.declaration.ret_type, CType::Void, "{isa:?}");
     }
 }
 
@@ -1346,11 +1367,11 @@ fn scalar_float_prototypes_type_only_the_matching_fp_output() {
                 );
                 super::apply_prototypes(&mut ir, &image);
                 assert_eq!(
-                    ir.value_types.get(&(VARIABLE_BASE + output_register)),
+                    ir.types.value_types.get(&(VARIABLE_BASE + output_register)),
                     present.then(|| CType::Named(ret.to_owned())).as_ref()
                 );
-                assert!(!ir.value_types.contains_key(&VARIABLE_BASE));
-                assert_eq!(ir.value_types.len(), usize::from(present));
+                assert!(!ir.types.value_types.contains_key(&VARIABLE_BASE));
+                assert_eq!(ir.types.value_types.len(), usize::from(present));
             }
         }
     }
@@ -1382,9 +1403,9 @@ fn a_defined_call_output_keeps_an_integer_return_nonvoid() {
             Stmt::ret(Expr::reg(0, 64)),
         ],
     );
-    ir.ret_type = CType::U64;
+    ir.declaration.ret_type = CType::U64;
     apply_void_return(&mut ir, false);
-    assert_eq!(ir.ret_type, CType::U64);
+    assert_eq!(ir.declaration.ret_type, CType::U64);
 }
 
 /// C widens such an index with its sign before it is scaled, so the scale shifts no
@@ -1467,17 +1488,17 @@ fn wrapping_parameters_are_signed_only_with_signed_evidence() {
                 Stmt::ret(returned.unwrap_or(Expr::reg(VARIABLE_BASE, width))),
             ],
         );
-        ir.params.push(vlk_types::types::Param {
+        ir.declaration.params.push(vlk_types::types::Param {
             index: 7,
             name: "input".to_owned(),
             ty: ty.clone(),
         });
-        ir.ret_type = ty;
+        ir.declaration.ret_type = ty;
         if signed_param {
-            ir.signed_params.insert(7);
+            ir.types.signed_params.insert(7);
         }
         apply_width_types(&mut ir, &Default::default(), &|_| false);
-        assert_eq!(ir.params[0].ty, expected, "{name}");
+        assert_eq!(ir.declaration.params[0].ty, expected, "{name}");
     }
 }
 
@@ -1501,14 +1522,14 @@ fn library_prototypes_type_the_arguments_at_their_positions() {
     };
     *args = Some(vec![Expr::reg(VARIABLE_BASE, 64)]);
     let mut ir = FunctionIr::single_block(Isa::AArch64, vec![call]);
-    ir.convention = Convention::Aapcs64;
-    let before = format!("{:?}", ir.blocks);
+    ir.declaration.convention = Convention::Aapcs64;
+    let before = format!("{:?}", ir.code.blocks);
     super::apply_prototypes(&mut ir, &image);
     assert_eq!(
-        ir.value_types.get(&VARIABLE_BASE),
+        ir.types.value_types.get(&VARIABLE_BASE),
         Some(&CType::pointer_to(CType::Void))
     );
-    assert_eq!(format!("{:?}", ir.blocks), before);
+    assert_eq!(format!("{:?}", ir.code.blocks), before);
 }
 
 #[test]
@@ -1533,7 +1554,7 @@ fn format_argument_written_by_body_is_mutable() {
             statements.push(Stmt::store(Expr::reg(7, 64), Expr::number(65), 1));
         }
         let mut ir = FunctionIr::single_block(Isa::X86_64, statements);
-        ir.params.push(vlk_types::types::Param {
+        ir.declaration.params.push(vlk_types::types::Param {
             index: 7,
             name: "a0".into(),
             ty: CType::U64,
@@ -1541,7 +1562,7 @@ fn format_argument_written_by_body_is_mutable() {
         super::apply_prototypes(&mut ir, &image);
         let expected = if writes { "char" } else { "const char" };
         assert_eq!(
-            ir.params[0].ty,
+            ir.declaration.params[0].ty,
             CType::pointer_to(CType::Named(expected.into()))
         );
         let text = vlk_render::render::render(&ir, &[], &Default::default(), &[]);
@@ -1579,7 +1600,7 @@ fn a_local_string_the_body_writes_through_is_mutable() {
         super::apply_prototypes(&mut ir, &image);
         let expected = if writes { "char" } else { "const char" };
         assert_eq!(
-            ir.value_types.get(&local),
+            ir.types.value_types.get(&local),
             Some(&CType::pointer_to(CType::Named(expected.into())))
         );
     }
@@ -1597,7 +1618,7 @@ fn a_constant_return_does_not_narrow_another_returning_a_wide_load() {
             2,
         )],
     );
-    ir.blocks.push(vlk_ir::ir::Block {
+    ir.code.blocks.push(vlk_ir::ir::Block {
         start: 1,
         stmts: vec![Stmt::ret(Expr::Load {
             addr: Box::new(Expr::reg(6, 64)),
@@ -1605,21 +1626,27 @@ fn a_constant_return_does_not_narrow_another_returning_a_wide_load() {
             signed: false,
         })],
     });
-    ir.blocks.push(vlk_ir::ir::Block {
+    ir.code.blocks.push(vlk_ir::ir::Block {
         start: 2,
         stmts: vec![Stmt::ret(Expr::number(0))],
     });
-    ir.ret_type = CType::U64;
+    ir.declaration.ret_type = CType::U64;
     apply_width_types(&mut ir, &Default::default(), &|_| false);
-    assert_eq!(ir.ret_type.integer().map(|(bits, _)| bits), Some(64));
+    assert_eq!(
+        ir.declaration.ret_type.integer().map(|(bits, _)| bits),
+        Some(64)
+    );
 }
 
 /// Whether width typing gives a 32-bit return type 64 bits.
 fn wide_return(stmts: Vec<Stmt>) -> bool {
     let mut ir = FunctionIr::single_block(Isa::AArch64, stmts);
-    ir.ret_type = CType::U32;
+    ir.declaration.ret_type = CType::U32;
     apply_width_types(&mut ir, &Default::default(), &|_| false);
-    ir.ret_type.integer().is_some_and(|(bits, _)| bits == 64)
+    ir.declaration
+        .ret_type
+        .integer()
+        .is_some_and(|(bits, _)| bits == 64)
 }
 
 fn assign(index: u16, value: Expr) -> Stmt {
@@ -1808,7 +1835,7 @@ fn a_counter_is_as_wide_as_what_it_counts_from_and_to() {
         };
         let mut ir =
             FunctionIr::single_block(Isa::AArch64, vec![assign(9, Expr::number(0)), branch(3, 3)]);
-        ir.blocks.extend([
+        ir.code.blocks.extend([
             block(
                 1,
                 vec![
@@ -1820,9 +1847,12 @@ fn a_counter_is_as_wide_as_what_it_counts_from_and_to() {
             block(3, vec![assign(9, Expr::number(other))]),
             block(4, vec![Stmt::ret(Expr::reg(9, 64))]),
         ]);
-        ir.ret_type = CType::U32;
+        ir.declaration.ret_type = CType::U32;
         apply_width_types(&mut ir, &Default::default(), &|_| false);
-        ir.ret_type.integer().is_some_and(|(bits, _)| bits == 64)
+        ir.declaration
+            .ret_type
+            .integer()
+            .is_some_and(|(bits, _)| bits == 64)
     };
     assert!(!looping(one.clone(), 0xffff_ffff), "beside a negative word");
     // Nothing says the count stays below bit 32.
@@ -1875,9 +1905,9 @@ fn a_bare_return_of_the_pointer_argument_is_a_pointer_of_the_machine_width() {
     ] {
         let mut ir = pointer_case(stmts);
         ir.isa = isa;
-        ir.ret_type = ret;
+        ir.declaration.ret_type = ret;
         crate::types::pointer_return::apply_pointer_return(&mut ir);
-        assert_eq!(ir.ret_type, expected, "{name}");
+        assert_eq!(ir.declaration.ret_type, expected, "{name}");
     }
 }
 
@@ -2092,8 +2122,8 @@ fn a_format_types_the_pair_and_stack_parameters_passed_on() {
             statements.push(Stmt::store(string.clone(), Expr::number(65), 1));
         }
         let mut ir = FunctionIr::single_block(Isa::Mips32, statements);
-        ir.convention = vlk_types::types::Convention::O32;
-        ir.params = vec![
+        ir.declaration.convention = vlk_types::types::Convention::O32;
+        ir.declaration.params = vec![
             vlk_types::types::Param {
                 index: 4,
                 name: "a0".into(),
@@ -2105,7 +2135,7 @@ fn a_format_types_the_pair_and_stack_parameters_passed_on() {
                 ty: CType::U64,
             },
         ];
-        ir.stack_params = vec![vlk_types::types::StackParam {
+        ir.declaration.stack_params = vec![vlk_types::types::StackParam {
             offset: 16,
             size: 4,
             name: "a2".into(),
@@ -2113,10 +2143,13 @@ fn a_format_types_the_pair_and_stack_parameters_passed_on() {
             position: 2,
         }];
         super::apply_prototypes(&mut ir, &image);
-        assert_eq!(ir.params[1].ty, CType::Named("long long".into()));
+        assert_eq!(
+            ir.declaration.params[1].ty,
+            CType::Named("long long".into())
+        );
         let expected = if writes { "char" } else { "const char" };
         assert_eq!(
-            ir.stack_params[0].ty,
+            ir.declaration.stack_params[0].ty,
             CType::pointer_to(CType::Named(expected.into()))
         );
     }
@@ -2151,8 +2184,8 @@ fn a_stack_parameter_written_first_is_not_typed_by_the_format() {
     }
     let store = Stmt::store(slot, Expr::number(7), 4);
     let mut ir = FunctionIr::single_block(Isa::Mips32, vec![store, call]);
-    ir.convention = vlk_types::types::Convention::O32;
-    ir.stack_params = vec![vlk_types::types::StackParam {
+    ir.declaration.convention = vlk_types::types::Convention::O32;
+    ir.declaration.stack_params = vec![vlk_types::types::StackParam {
         offset: 16,
         size: 4,
         name: "a0".into(),
@@ -2160,7 +2193,7 @@ fn a_stack_parameter_written_first_is_not_typed_by_the_format() {
         position: 0,
     }];
     super::apply_prototypes(&mut ir, &image);
-    assert_eq!(ir.stack_params[0].ty, CType::U32);
+    assert_eq!(ir.declaration.stack_params[0].ty, CType::U32);
 }
 
 #[test]
@@ -2195,13 +2228,15 @@ fn a_stack_parameter_read_only_to_be_passed_on_takes_the_parameter_type() {
             stmts.push(Stmt::ret(slot.clone()));
         }
         let mut ir = FunctionIr::single_block(Isa::I386, stmts);
-        ir.stack_params.push(vlk_types::types::StackParam {
-            offset: 4,
-            size: 4,
-            name: "a0".to_owned(),
-            ty: CType::U32,
-            position: 0,
-        });
+        ir.declaration
+            .stack_params
+            .push(vlk_types::types::StackParam {
+                offset: 4,
+                size: 4,
+                name: "a0".to_owned(),
+                ty: CType::U32,
+                position: 0,
+            });
         super::apply_prototypes(&mut ir, &image);
         // A value the body also uses itself keeps the type it is read as.
         let expected = if read_elsewhere {
@@ -2209,7 +2244,10 @@ fn a_stack_parameter_read_only_to_be_passed_on_takes_the_parameter_type() {
         } else {
             CType::pointer_to(CType::Void)
         };
-        assert_eq!(ir.stack_params[0].ty, expected, "{read_elsewhere}");
+        assert_eq!(
+            ir.declaration.stack_params[0].ty, expected,
+            "{read_elsewhere}"
+        );
     }
 }
 
@@ -2229,13 +2267,13 @@ fn a_masked_right_shift_reads_the_high_half() {
                 Stmt::ret(Expr::number(0)),
             ],
         );
-        ir.params.push(vlk_types::types::Param {
+        ir.declaration.params.push(vlk_types::types::Param {
             index: 1,
             name: "a1".into(),
             ty: CType::U64,
         });
         apply_width_types(&mut ir, &Default::default(), &|_| false);
-        ir.params[0].ty.integer().expect("an integer").0
+        ir.declaration.params[0].ty.integer().expect("an integer").0
     };
     let whole = || Expr::reg(1, 64);
     for (op, bits) in [
@@ -2264,14 +2302,14 @@ fn a_call_result_returned_beside_a_constant_keeps_its_width() {
     // One path returns what the call gave, the other a constant.
     let returned = |value, constant| {
         call_width_case(|ir| {
-            ir.ret_type = CType::U64;
-            ir.blocks[0].stmts[1] =
+            ir.declaration.ret_type = CType::U64;
+            ir.code.blocks[0].stmts[1] =
                 Stmt::brif(vlk_ir::ir::Cond::Eq, Expr::reg(2, 64), Expr::number(0), 20);
-            ir.blocks.push(vlk_ir::ir::Block {
+            ir.code.blocks.push(vlk_ir::ir::Block {
                 start: 10,
                 stmts: vec![assign(saved, Expr::number(constant))],
             });
-            ir.blocks.push(vlk_ir::ir::Block {
+            ir.code.blocks.push(vlk_ir::ir::Block {
                 start: 20,
                 stmts: vec![Stmt::ret(value)],
             });
@@ -2290,7 +2328,7 @@ fn a_call_result_returned_beside_a_constant_keeps_its_width() {
     ] {
         apply_width_types(&mut ir, &Default::default(), &|_| false);
         assert_eq!(
-            ir.ret_type.integer().map(|(bits, _)| bits),
+            ir.declaration.ret_type.integer().map(|(bits, _)| bits),
             Some(bits),
             "{name}"
         );
@@ -2298,7 +2336,7 @@ fn a_call_result_returned_beside_a_constant_keeps_its_width() {
     // A callee returning an int leaves the bits above it undefined.
     let mut ir = returned(Expr::reg(saved, 64), 0);
     apply_width_types(&mut ir, &Default::default(), &|target| target == 0x1000);
-    assert!(ir.ret_type.is_32_bit_int());
+    assert!(ir.declaration.ret_type.is_32_bit_int());
 }
 
 #[test]
@@ -2318,12 +2356,12 @@ fn a_value_computed_from_the_call_just_before_the_return_keeps_its_width() {
         ("a constant", Expr::number(1), 32),
     ] {
         let mut ir = call_width_case(|ir| {
-            ir.ret_type = CType::U64;
-            ir.blocks[0].stmts[1] = Stmt::ret(value);
+            ir.declaration.ret_type = CType::U64;
+            ir.code.blocks[0].stmts[1] = Stmt::ret(value);
         });
         apply_width_types(&mut ir, &Default::default(), &|_| false);
         assert_eq!(
-            ir.ret_type.integer().map(|(bits, _)| bits),
+            ir.declaration.ret_type.integer().map(|(bits, _)| bits),
             Some(bits),
             "{name}"
         );
@@ -2334,15 +2372,15 @@ fn a_value_computed_from_the_call_just_before_the_return_keeps_its_width() {
 fn a_result_passed_on_beside_a_constant_is_as_wide_as_the_callee_makes_it() {
     let width = |narrow: bool| {
         let mut ir = call_width_case(|ir| {
-            ir.ret_type = CType::U64;
-            ir.blocks[0].stmts[1] = Stmt::ret(Expr::reg(vlk_ir::ir::VARIABLE_BASE, 64));
-            ir.blocks.push(vlk_ir::ir::Block {
+            ir.declaration.ret_type = CType::U64;
+            ir.code.blocks[0].stmts[1] = Stmt::ret(Expr::reg(vlk_ir::ir::VARIABLE_BASE, 64));
+            ir.code.blocks.push(vlk_ir::ir::Block {
                 start: 10,
                 stmts: vec![Stmt::ret(Expr::number(0))],
             });
         });
         apply_width_types(&mut ir, &Default::default(), &|_| narrow);
-        ir.ret_type.integer().map(|(bits, _)| bits)
+        ir.declaration.ret_type.integer().map(|(bits, _)| bits)
     };
     assert_eq!(width(false), Some(64));
     assert_eq!(width(true), Some(32));
@@ -2355,10 +2393,10 @@ fn a_returned_address_has_the_width_of_a_pointer() {
     let register = vlk_ir::ir::VARIABLE_BASE;
     let returned = |isa, stmts: Vec<Stmt>, addresses: &[u64]| {
         let mut ir = FunctionIr::single_block(isa, stmts);
-        ir.ret_type = CType::I32;
-        ir.addresses = addresses.iter().copied().collect();
+        ir.declaration.ret_type = CType::I32;
+        ir.code.addresses = addresses.iter().copied().collect();
         super::widen_returned_address(&mut ir);
-        ir.ret_type
+        ir.declaration.ret_type
     };
     let direct = || {
         vec![Stmt::ret(Expr::literal(
@@ -2388,14 +2426,17 @@ fn a_returned_address_has_the_width_of_a_pointer() {
 /// The types of register 7, a 64-bit parameter of which `ir` reads a word, and of the result.
 fn typed(stmts: Vec<Stmt>) -> (CType, CType) {
     let mut ir = FunctionIr::single_block(Isa::X86_64, stmts);
-    ir.ret_type = CType::U32;
-    ir.params = vec![vlk_types::types::Param {
+    ir.declaration.ret_type = CType::U32;
+    ir.declaration.params = vec![vlk_types::types::Param {
         index: 7,
         name: "a0".into(),
         ty: CType::U32,
     }];
     apply_width_types(&mut ir, &Default::default(), &|_| false);
-    (ir.params[0].ty.clone(), ir.ret_type.clone())
+    (
+        ir.declaration.params[0].ty.clone(),
+        ir.declaration.ret_type.clone(),
+    )
 }
 
 #[test]
@@ -2472,9 +2513,9 @@ fn a_result_is_unsigned_only_where_the_bits_returned_say_so() {
         (Expr::number(0xdead_beef), CType::U32),
     ] {
         let mut ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(value)]);
-        ir.ret_type = CType::U32;
+        ir.declaration.ret_type = CType::U32;
         super::apply_width_types(&mut ir, &Default::default(), None);
-        assert_eq!(ir.ret_type, expected, "{}", ir.render());
+        assert_eq!(ir.declaration.ret_type, expected, "{}", ir.render());
     }
 }
 
@@ -2483,13 +2524,13 @@ fn a_register_passed_at_32_bits_is_a_32_bit_parameter() {
     for (width, expected) in [(32, CType::I32), (64, CType::I64)] {
         let passed = other_call(Some(vec![Expr::reg(7, width)]), Vec::new());
         let mut ir = FunctionIr::single_block(Isa::AArch64, vec![passed]);
-        ir.params = vec![vlk_types::types::Param {
+        ir.declaration.params = vec![vlk_types::types::Param {
             index: 7,
             name: "a0".into(),
             ty: CType::U64,
         }];
         apply_width_types(&mut ir, &Default::default(), &|_| false);
-        assert_eq!(ir.params[0].ty, expected, "{width}");
+        assert_eq!(ir.declaration.params[0].ty, expected, "{width}");
     }
 }
 
@@ -2570,16 +2611,16 @@ fn a_signed_operation_tells_the_sign_of_a_stack_parameter() {
         (vec![compared(Cond::Lt, through)], CType::U32),
     ] {
         let mut ir = FunctionIr::single_block(Isa::I386, stmts);
-        ir.stack_params = vec![vlk_types::types::StackParam {
+        ir.declaration.stack_params = vec![vlk_types::types::StackParam {
             offset: 4,
             size: 4,
             name: "a0".to_owned(),
             ty: CType::U32,
             position: 0,
         }];
-        let body = format!("{:?}", ir.blocks);
+        let body = format!("{:?}", ir.code.blocks);
         apply_width_types(&mut ir, &Default::default(), &|_| false);
-        assert_eq!(ir.stack_params[0].ty, expected, "{body}");
+        assert_eq!(ir.declaration.stack_params[0].ty, expected, "{body}");
     }
 }
 
@@ -2626,10 +2667,10 @@ fn the_extension_of_a_powerpc_result_tells_its_sign() {
         ),
     ] {
         let mut ir = FunctionIr::single_block(Isa::PowerPc64, returned(value));
-        ir.ret_type = CType::U32;
+        ir.declaration.ret_type = CType::U32;
         let width = crate::analysis::returned_width::returned_width(&ir, &|_| false);
         super::apply_width_types(&mut ir, &Default::default(), width.as_ref());
-        assert_eq!(ir.ret_type, expected, "{:?}", ir.blocks);
+        assert_eq!(ir.declaration.ret_type, expected, "{:?}", ir.code.blocks);
     }
 }
 
@@ -2652,8 +2693,8 @@ fn the_operation_that_gives_a_result_tells_its_sign() {
         (shifted(BinOp::Sar, 64), CType::U32),
     ] {
         let mut ir = FunctionIr::single_block(Isa::RiscV64, returned(value));
-        ir.ret_type = CType::U32;
+        ir.declaration.ret_type = CType::U32;
         super::apply_width_types(&mut ir, &Default::default(), None);
-        assert_eq!(ir.ret_type, expected, "{:?}", ir.blocks);
+        assert_eq!(ir.declaration.ret_type, expected, "{:?}", ir.code.blocks);
     }
 }

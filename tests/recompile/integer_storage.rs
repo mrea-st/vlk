@@ -74,7 +74,7 @@ fn folded_calls_keep_the_temporary_integer_conversion() {
                     )),
                 ],
             );
-            ir.value_types.insert(VARIABLE_BASE, ty.clone());
+            ir.types.value_types.insert(VARIABLE_BASE, ty.clone());
             let mut symbols = vlk::render::Symbols {
                 functions: [(0x1000, "small_result".into())].into_iter().collect(),
                 ..Default::default()
@@ -253,7 +253,7 @@ fn data_page_bases_use_the_data_address() {
         vec![Stmt::ret(Expr::address(0x100001000))],
     );
     ir.isa = Isa::AArch64;
-    ir.convention = Convention::Aapcs64;
+    ir.declaration.convention = Convention::Aapcs64;
     let printed =
         vlk::render::render_with_dependencies(&ir, &[], &Default::default(), &[(0x1000019d0, 256)]);
     let code = &printed.code;

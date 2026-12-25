@@ -20,18 +20,20 @@ pub fn neighbors(program: &Program, analysis: &Analysis) -> Vec<u64> {
     let addr = analysis.ir.addr;
     let ir = &analysis.ir;
     let pointer = |register| {
-        ir.pointer_values.contains(&register)
+        ir.types.pointer_values.contains(&register)
             || ir
+                .types
                 .value_types
                 .get(&register)
                 .is_some_and(vlk_types::types::CType::is_pointer)
             || ir
+                .declaration
                 .params
                 .iter()
                 .any(|param| param.index == register && param.ty.is_pointer())
     };
     let mut neighbors = BTreeSet::new();
-    let statements = ir.blocks.iter().flat_map(|block| &block.stmts);
+    let statements = ir.code.blocks.iter().flat_map(|block| &block.stmts);
     for stmt in statements {
         let vlk_ir::ir::StmtKind::Call(vlk_ir::ir::Call {
             target: Some(target),
@@ -62,14 +64,19 @@ pub fn neighbors(program: &Program, analysis: &Analysis) -> Vec<u64> {
         let defined = !image.go_code(*target) && !function.is_import_stub();
         if pointer_dependency
             || (stack_arguments || defined)
-                && (!image.go_code(addr) && !ir.structures.is_empty()
+                && (!image.go_code(addr) && !ir.types.structures.is_empty()
                     || !image.go_code(*target)
                         && super::summary::needs_parameter_analysis(program, *target))
         {
             neighbors.insert(*target);
         }
     }
-    if ir.params.iter().any(|param| param.ty.is_pointer()) {
+    if ir
+        .declaration
+        .params
+        .iter()
+        .any(|param| param.ty.is_pointer())
+    {
         let callers = crate::lift::transfers::callers(program, addr);
         neighbors.extend(callers.iter());
     }
@@ -96,15 +103,15 @@ pub struct Placed {
 /// definition whose calls take what it declares some other way. Its calls
 /// list the arguments in that order already when `as_declared`.
 fn placed_parameters(ir: &vlk_ir::ir::FunctionIr, as_declared: bool) -> Option<Placed> {
-    if ir.variadic
+    if ir.declaration.variadic
         || matches!(
-            ir.convention,
+            ir.declaration.convention,
             vlk_types::types::Convention::GoAmd64
                 | vlk_types::types::Convention::GoArm64
                 | vlk_types::types::Convention::GoAbi0
                 | vlk_types::types::Convention::GoAbi0Arm64
         )
-        || ir.params.iter().any(|param| {
+        || ir.declaration.params.iter().any(|param| {
             !param.ty.is_pointer() && param.ty.integer().is_none() && !param.ty.is_sse_float()
         })
     {
@@ -119,14 +126,20 @@ fn placed_parameters(ir: &vlk_ir::ir::FunctionIr, as_declared: bool) -> Option<P
     // the integer registers, then the stack, then the float registers,
     // then the registers outside the convention, then the address of a
     // result returned in memory.
-    let integers = ir.convention.arguments();
-    let floats = ir.convention.float_arguments();
+    let integers = ir.declaration.convention.arguments();
+    let floats = ir.declaration.convention.float_arguments();
     let word = vlk_arch::arch::pointer_bytes(ir.isa);
     let mut declared = Vec::new();
     let mut structures: Vec<vlk_types::types::Structure> = Vec::new();
-    let mut registers = ir.params.iter();
-    for position in 0..ir.params.len().saturating_add(ir.stack_params.len()) {
+    let mut registers = ir.declaration.params.iter();
+    for position in 0..ir
+        .declaration
+        .params
+        .len()
+        .saturating_add(ir.declaration.stack_params.len())
+    {
         if let Some(param) = ir
+            .declaration
             .stack_params
             .iter()
             .find(|param| param.position == position)
@@ -134,7 +147,7 @@ fn placed_parameters(ir: &vlk_ir::ir::FunctionIr, as_declared: bool) -> Option<P
             let carried = match &param.ty {
                 vlk_types::types::CType::Named(name) => name
                     .strip_prefix("struct ")
-                    .map(|name| super::indirect_result::carried(&ir.structures, name))
+                    .map(|name| super::indirect_result::carried(&ir.types.structures, name))
                     .unwrap_or_default(),
                 _ => Vec::new(),
             };
@@ -161,7 +174,7 @@ fn placed_parameters(ir: &vlk_ir::ir::FunctionIr, as_declared: bool) -> Option<P
                         .map(|at| (2, at))
                 })
                 .unwrap_or_else(|| {
-                    if ir.convention.indirect_result() == Some(param.index) {
+                    if ir.declaration.convention.indirect_result() == Some(param.index) {
                         (4, 0)
                     } else {
                         (3, usize::from(param.index))
@@ -194,17 +207,17 @@ fn placed_parameters(ir: &vlk_ir::ir::FunctionIr, as_declared: bool) -> Option<P
         }
     }
     Some(Placed {
-        convention: ir.convention,
+        convention: ir.declaration.convention,
         types,
         order,
         structures,
-        returns: ir.ret_type.clone(),
+        returns: ir.declaration.ret_type.clone(),
         pointers: Vec::new(),
     })
 }
 
 fn shown_pointers(ir: &vlk_ir::ir::FunctionIr) -> Option<Placed> {
-    let abi = ir.declared_signature.as_ref()?.abi.as_ref().ok()?;
+    let abi = ir.declaration.signature.as_ref()?.abi.as_ref().ok()?;
     let arguments = abi.arguments.iter().enumerate();
     let pointers: Vec<usize> = arguments
         .filter(|(_, value)| {
@@ -214,7 +227,7 @@ fn shown_pointers(ir: &vlk_ir::ir::FunctionIr) -> Option<Placed> {
         .map(|(position, _)| position)
         .collect();
     (!pointers.is_empty()).then(|| Placed {
-        convention: ir.convention,
+        convention: ir.declaration.convention,
         types: Vec::new(),
         order: Vec::new(),
         structures: Vec::new(),
@@ -225,7 +238,8 @@ fn shown_pointers(ir: &vlk_ir::ir::FunctionIr) -> Option<Placed> {
 
 /// The functions that `ir` calls directly with known arguments.
 pub fn calls(ir: &vlk_ir::ir::FunctionIr) -> impl Iterator<Item = u64> + '_ {
-    ir.blocks
+    ir.code
+        .blocks
         .iter()
         .flat_map(|block| &block.stmts)
         .filter_map(|stmt| match &stmt.kind {
@@ -311,11 +325,12 @@ fn apply_parameters(analysis: &mut Analysis, parameters: &FxHashMap<u64, Placed>
         }
         for structure in &placed.structures {
             if !ir
+                .types
                 .structures
                 .iter()
                 .any(|known| known.name == structure.name)
             {
-                ir.structures.push(structure.clone());
+                ir.types.structures.push(structure.clone());
             }
         }
     }
@@ -341,7 +356,8 @@ fn passing<'a>(
     placed: &'a FxHashMap<u64, Placed>,
 ) -> Vec<(u64, &'a Placed)> {
     let mut seen = FxHashSet::default();
-    ir.blocks
+    ir.code
+        .blocks
         .iter()
         .flat_map(|block| &block.stmts)
         .filter_map(|stmt| match &stmt.kind {
@@ -392,7 +408,7 @@ pub fn share_parameters(
     let parameters: FxHashMap<u64, Placed> = functions
         .iter()
         .filter_map(|analysis| {
-            let declared_types = analysis.ir.declared_signature.is_some();
+            let declared_types = analysis.ir.declaration.signature.is_some();
             placed
                 .get(&analysis.ir.addr)
                 .filter(|placed| {
@@ -461,14 +477,14 @@ fn result_dependencies(program: &Program, functions: &[Arc<Analysis>], root: u64
             continue;
         };
         let register = match position {
-            Some(position) => ir.params.get(position).map(|param| param.index),
+            Some(position) => ir.declaration.params.get(position).map(|param| param.index),
             None => {
                 chain.extend(
                     calls(ir)
                         .filter(|target| takes(*target))
                         .map(|target| (target, None)),
                 );
-                ir.convention.indirect_result()
+                ir.declaration.convention.indirect_result()
             }
         };
         let handed =
@@ -553,7 +569,8 @@ pub fn shared<E>(
 }
 
 fn direct_callees(ir: &vlk_ir::ir::FunctionIr) -> impl Iterator<Item = u64> + '_ {
-    ir.blocks
+    ir.code
+        .blocks
         .iter()
         .flat_map(|block| &block.stmts)
         .filter_map(|stmt| match &stmt.kind {
@@ -574,6 +591,7 @@ pub(super) fn mentioned(
     let mut found = BTreeSet::from([ir.addr]);
     found.extend(direct_callees(ir));
     let mut operands: Vec<&Expr> = ir
+        .code
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)

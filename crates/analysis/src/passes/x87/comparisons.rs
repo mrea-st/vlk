@@ -21,7 +21,8 @@ fn compares(ir: &FunctionIr) -> bool {
     fn within(expr: &Expr) -> bool {
         relation(expr).is_some() || vlk_ir::ir::visit::children(expr).into_iter().any(within)
     }
-    ir.blocks
+    ir.code
+        .blocks
         .iter()
         .flat_map(|block| &block.stmts)
         .any(|stmt| stmt.operands().into_iter().any(within))
@@ -39,9 +40,9 @@ fn relation(expr: &Expr) -> Option<&Vec<Expr>> {
 
 fn settle(ir: &mut FunctionIr) {
     let sources = Sources::of(ir);
-    for block in 0..ir.blocks.len() {
-        for position in 0..ir.blocks[block].stmts.len() {
-            let mut stmt = ir.blocks[block].stmts[position].clone();
+    for block in 0..ir.code.blocks.len() {
+        for position in 0..ir.code.blocks[block].stmts.len() {
+            let mut stmt = ir.code.blocks[block].stmts[position].clone();
             let mut test = |cond: &mut Cond, width: &mut u8, lhs: &mut Expr, rhs: &mut Expr| {
                 let asked = sources.asked(ir, (block, position), (*cond, *width, lhs, rhs));
                 if let Some((args, truths)) = asked {
@@ -63,7 +64,7 @@ fn settle(ir: &mut FunctionIr) {
             for operand in stmt.operands_mut() {
                 selects(operand, &mut test);
             }
-            ir.blocks[block].stmts[position] = stmt;
+            ir.code.blocks[block].stmts[position] = stmt;
         }
     }
 }

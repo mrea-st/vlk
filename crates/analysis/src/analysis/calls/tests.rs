@@ -178,7 +178,7 @@ fn a_call_of_the_function_itself_needs_its_definition_to_match_the_declaration()
     );
     let mut ir = FunctionIr::single_block(Isa::AArch64, vec![call(vec![Expr::number(1)])]);
     ir.addr = 0x1000;
-    ir.params = vec![vlk_types::types::Param {
+    ir.declaration.params = vec![vlk_types::types::Param {
         index: 0,
         name: "a0".to_owned(),
         ty: CType::U64,
@@ -187,10 +187,14 @@ fn a_call_of_the_function_itself_needs_its_definition_to_match_the_declaration()
     for (name, change) in [
         (
             "another result type",
-            (|ir| ir.ret_type = CType::I64) as fn(&mut FunctionIr),
+            (|ir| ir.declaration.ret_type = CType::I64) as fn(&mut FunctionIr),
         ),
-        ("another parameter type", |ir| ir.params[0].ty = CType::I64),
-        ("another parameter count", |ir| ir.params.clear()),
+        ("another parameter type", |ir| {
+            ir.declaration.params[0].ty = CType::I64
+        }),
+        ("another parameter count", |ir| {
+            ir.declaration.params.clear()
+        }),
     ] {
         let mut ir = ir.clone();
         change(&mut ir);

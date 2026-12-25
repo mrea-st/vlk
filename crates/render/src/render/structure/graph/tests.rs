@@ -67,7 +67,7 @@ fn a_branch_past_a_three_way_compare_it_decided_goes_through_it_again() {
     let ret = |value| Stmt::ret(Expr::number(value));
     let shape = |rhs| {
         let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
-        ir.blocks = vec![
+        ir.code.blocks = vec![
             Block {
                 start: 0,
                 stmts: vec![
@@ -99,7 +99,7 @@ fn a_branch_past_a_three_way_compare_it_decided_goes_through_it_again() {
         ir
     };
     let again = super::unthreaded(&shape(2)).expect("the equal path goes through the test");
-    assert!(again.blocks.iter().any(|block| matches!(
+    assert!(again.code.blocks.iter().any(|block| matches!(
         block.stmts.as_slice(),
         [Stmt {
             kind: StmtKind::Br { target: 24, .. },
@@ -114,7 +114,7 @@ fn a_handler_goes_on_through_the_jump_it_falls_to() {
     // while (r0 != 0) { try { store 1; } catch (...) { store 2; } } store 3;
     let store = |value| Stmt::store(Expr::reg(7, 64), Expr::number(value), 8);
     let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
-    ir.blocks = [
+    ir.code.blocks = [
         (
             0,
             vec![Stmt::brif(Cond::Eq, Expr::reg(0, 64), Expr::number(0), 40)],
@@ -127,14 +127,14 @@ fn a_handler_goes_on_through_the_jump_it_falls_to() {
     .into_iter()
     .map(|(start, stmts)| Block { start, stmts })
     .collect();
-    ir.landing_pads = vec![(20, vec![(10, 20)])];
+    ir.code.landing_pads = vec![(20, vec![(10, 20)])];
     let settled = super::settled(&ir);
-    let graph = vlk_ir::ir::cfg::Cfg::normal(&settled.blocks);
+    let graph = vlk_ir::ir::cfg::Cfg::normal(&settled.code.blocks);
     let handler = graph.index[&20];
-    let ends = super::JumpEnds::new(&settled.blocks, &graph.index);
+    let ends = super::JumpEnds::new(&settled.code.blocks, &graph.index);
     let next: Vec<u64> = graph.successors[handler]
         .iter()
-        .map(|next| ends.of(settled.blocks[*next].start))
+        .map(|next| ends.of(settled.code.blocks[*next].start))
         .collect();
     assert_eq!(next, [0]);
 }
@@ -172,7 +172,7 @@ fn landing_pads_stay_where_exceptions_arrive() {
     // Two landing pads jump to a third, which other calls reach, and the
     // entry branches to the first.
     let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
-    ir.blocks = vec![
+    ir.code.blocks = vec![
         Block {
             start: 0,
             stmts: vec![Stmt::brif(Cond::Eq, Expr::reg(0, 64), Expr::number(0), 8)],
@@ -198,9 +198,14 @@ fn landing_pads_stay_where_exceptions_arrive() {
             stmts: vec![ret],
         },
     ];
-    ir.landing_pads = vec![(8, vec![(0, 4)]), (16, vec![(4, 8)]), (24, vec![(8, 12)])];
+    ir.code.landing_pads = vec![(8, vec![(0, 4)]), (16, vec![(4, 8)]), (24, vec![(8, 12)])];
     let threaded = super::threaded(&ir).expect("the pads jump on to another block");
-    let starts: Vec<u64> = threaded.blocks.iter().map(|block| block.start).collect();
+    let starts: Vec<u64> = threaded
+        .code
+        .blocks
+        .iter()
+        .map(|block| block.start)
+        .collect();
     assert_eq!(starts, [0, 4, 8, 16, 24, 32]);
 }
 
@@ -221,7 +226,7 @@ fn a_test_of_bytes_its_block_just_stored_merges_with_a_test_that_loads_them() {
         let jump = |target| Stmt::branch(target);
         let ret = |value| Stmt::ret(Expr::number(value));
         let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
-        ir.blocks = vec![
+        ir.code.blocks = vec![
             Block {
                 start: 0,
                 stmts: vec![Stmt::brif(Cond::Eq, Expr::reg(0, 64), Expr::number(0), 24)],
@@ -263,7 +268,7 @@ fn a_test_of_bytes_its_block_just_stored_merges_with_a_test_that_loads_them() {
         ir
     };
     let merged = super::merged_checks(&shape(Vec::new())).expect("both test the stored byte");
-    assert!(merged.blocks.iter().any(|block| matches!(
+    assert!(merged.code.blocks.iter().any(|block| matches!(
         block.stmts.as_slice(),
         [Stmt { kind: StmtKind::Brif { lhs: Expr::Load { .. }, target: 40, .. }, .. }]
             if block.start >= 0xf000_0000_0000_0000
@@ -283,7 +288,7 @@ fn a_test_of_bytes_its_block_just_stored_merges_with_a_test_that_loads_them() {
 
 fn blocks(blocks: Vec<(u64, Vec<Stmt>)>) -> FunctionIr {
     let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
-    ir.blocks = blocks
+    ir.code.blocks = blocks
         .into_iter()
         .map(|(start, stmts)| Block { start, stmts })
         .collect();
@@ -355,7 +360,7 @@ fn a_switch_takes_in_the_range_check_of_its_index() {
     ] {
         let joined = super::without_range_checks(&ir).expect("the switch tells the range");
         assert!(matches!(
-            joined.blocks[0].stmts.last(),
+            joined.code.blocks[0].stmts.last(),
             Some(Stmt {
                 kind: StmtKind::Switch {
                     default: Some(0x40),
@@ -385,7 +390,7 @@ fn a_check_of_other_bits_than_the_index_stays() {
     let Some(Stmt {
         kind: StmtKind::Switch { cases, .. },
         ..
-    }) = open.blocks[1].stmts.last_mut()
+    }) = open.code.blocks[1].stmts.last_mut()
     else {
         unreachable!()
     };
@@ -409,7 +414,7 @@ fn a_test_that_only_leads_to_the_same_test_goes() {
     };
     let ir = shape(0x30);
     let single = super::without_repeated_tests(&ir).expect("the second test tells both");
-    assert_eq!(single.blocks[0].stmts, [Stmt::branch(0x10)]);
+    assert_eq!(single.code.blocks[0].stmts, [Stmt::branch(0x10)]);
     let values: &[u64] = &[0, 1, 2];
     assert_same_runs("repeated test", &ir, &single, &[(0, values), (1, values)]);
     // The first test leads elsewhere when it holds.

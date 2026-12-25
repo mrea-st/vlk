@@ -39,7 +39,7 @@ fn settle_unchecked(ir: &mut FunctionIr) {
     dce::dce(ir);
     frame::drop_dead_frame_stores(ir);
     // Code that has a slot's address may read or write it unseen.
-    if !vlk_ir::ir::memory::frame_addresses_escape(&ir.blocks, stack_pointer(ir.isa)) {
+    if !vlk_ir::ir::memory::frame_addresses_escape(&ir.code.blocks, stack_pointer(ir.isa)) {
         copies::inline_local_copies(ir);
     }
     simplify::simplify(ir);
@@ -52,10 +52,11 @@ pub(crate) fn followed(ir: &FunctionIr, frame: &Frame) -> bool {
     let names =
         |stmt: &Stmt| statement_reads_register(stmt, sp) || statement_writes_register(stmt, sp);
     // Code no path reaches, such as padding, may stay as it is.
-    let reached = (0..ir.blocks.len())
-        .all(|block| frame.entry(block).is_some() || !ir.blocks[block].stmts.iter().any(names));
+    let reached = (0..ir.code.blocks.len()).all(|block| {
+        frame.entry(block).is_some() || !ir.code.blocks[block].stmts.iter().any(names)
+    });
     let mut known = true;
-    frame.visit(&ir.blocks, |state, _, stmt| {
+    frame.visit(&ir.code.blocks, |state, _, stmt| {
         // A callee is entered with the stack pointer.
         let read = statement_reads_register(stmt, sp) || matches!(&stmt.kind, StmtKind::Call(_));
         known &= !read || state.displacement().is_some();
@@ -73,14 +74,14 @@ pub(crate) fn followed(ir: &FunctionIr, frame: &Frame) -> bool {
 /// constant: from where the stack pointer is, or from where it was on entry when `settled`.
 fn rename(ir: &mut FunctionIr, frame: &Frame, settled: bool) {
     // The end of a register save area names the area, not what lies past it.
-    if !ir.variadic {
-        ir.pointed_ranges.extend(pointed::ranges(ir, frame));
-        ir.pointed_ranges.sort_unstable();
-        ir.pointed_ranges.dedup();
+    if !ir.declaration.variadic {
+        ir.frame.pointed_ranges.extend(pointed::ranges(ir, frame));
+        ir.frame.pointed_ranges.sort_unstable();
+        ir.frame.pointed_ranges.dedup();
     }
     let sp = stack_pointer(ir.isa);
     let narrow = vlk_arch::arch::pointer_bytes(ir.isa) == 4;
-    for (block, body) in ir.blocks.iter_mut().enumerate() {
+    for (block, body) in ir.code.blocks.iter_mut().enumerate() {
         let Some(mut state) = frame.entry(block).cloned() else {
             continue;
         };
@@ -112,7 +113,7 @@ fn rename(ir: &mut FunctionIr, frame: &Frame, settled: bool) {
             }
             state.step(Place { block, position }, &original);
             if settled && let Some(moved) = state.displacement() {
-                ir.frame_bottom = ir.frame_bottom.min(moved);
+                ir.frame.bottom = ir.frame.bottom.min(moved);
             }
         }
         if settled {

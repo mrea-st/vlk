@@ -1156,7 +1156,7 @@ fn variadic_stack_arguments_follow_the_call_kind() {
         crate::passes::format_arguments::count_variadic_arguments(&mut ir, &image);
         assert!(
             matches!(
-                &ir.blocks[0].stmts[1].kind,
+                &ir.code.blocks[0].stmts[1].kind,
                 StmtKind::Call(Call { args: None, .. })
             ),
             "{kind:?}"

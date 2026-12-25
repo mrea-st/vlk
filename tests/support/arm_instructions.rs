@@ -114,7 +114,7 @@ pub fn interpret(
             .clone();
         let analysis = binary.analysis(function.addr, None);
         let mut ir = analysis.expect("the case is analyzed").ir.clone();
-        ir.blocks = vlk::analysis::lifts::lift(
+        ir.code.blocks = vlk::analysis::lifts::lift(
             binary.program(),
             function.addr,
             function.size.expect("the size of the case"),
@@ -122,7 +122,8 @@ pub fn interpret(
         )
         .expect("the case lifts");
         assert!(
-            !ir.blocks
+            !ir.code
+                .blocks
                 .iter()
                 .flat_map(|block| &block.stmts)
                 .any(|stmt| matches!(
@@ -177,7 +178,11 @@ pub fn run_printed(
         assert!(!code.contains("vlk_entry_stack_pointer"), "{label}: {code}");
         printed.push(code);
         let analysis = binary.analysis(address, None);
-        let parameters = &analysis.expect("the case is analyzed").ir.params;
+        let parameters = &analysis
+            .expect("the case is analyzed")
+            .ir
+            .declaration
+            .params;
         let arguments: Vec<String> = parameters
             .iter()
             .map(|parameter| match parameter.ty.precision() {

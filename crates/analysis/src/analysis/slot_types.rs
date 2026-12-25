@@ -50,7 +50,12 @@ pub fn slot_types<'p>(
 ) -> SlotTypes {
     let pointer = pointer_bytes(ir.isa);
     let typed = |index: u16| -> Option<CType> {
-        let param = || ir.params.iter().find(|param| param.index == index);
+        let param = || {
+            ir.declaration
+                .params
+                .iter()
+                .find(|param| param.index == index)
+        };
         let ty = variables.get(&index).or_else(|| Some(&param()?.ty))?;
         slot_width(ty, pointer).map(|_| ty.clone())
     };
@@ -58,7 +63,7 @@ pub fn slot_types<'p>(
     let mut points_to: FxHashMap<i64, Option<i64>> = FxHashMap::default();
     let mut constant_slots = FxHashSet::default();
     let literal_offsets = crate::types::variables::literal_offsets(ir);
-    frame.visit(&ir.blocks, |state, _, stmt| {
+    frame.visit(&ir.code.blocks, |state, _, stmt| {
         let mut walk = Walk {
             state,
             found: &mut evidence,
@@ -176,7 +181,7 @@ pub fn slot_types<'p>(
                         walk.integer_use(arg);
                     }
                 }
-                StmtKind::Ret { value, .. } if !ir.ret_type.is_pointer() => walk.integer_use(value),
+                StmtKind::Ret { value, .. } if !ir.declaration.ret_type.is_pointer() => walk.integer_use(value),
                 _ => {}
             }
             match &stmt.kind {
@@ -252,7 +257,7 @@ pub fn slot_types<'p>(
     }
     // A slot whose loads the code dereferences as one structure is a pointer to it,
     // whatever else the loaded value takes part in.
-    for (slot, ty) in &ir.slot_types {
+    for (slot, ty) in &ir.types.slot_types {
         types.insert(*slot, ty.clone());
     }
     constant_slots.retain(|slot| evidence.offsets.contains(slot));

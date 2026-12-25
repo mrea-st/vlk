@@ -54,7 +54,7 @@ impl<'a> Addresses<'a> {
         };
         loop {
             let known = (found.registers.len(), found.words.len());
-            for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+            for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
                 match &stmt.kind {
                     StmtKind::Assign { dest, value, .. } if found.address(value).is_some() => {
                         found.registers.insert(dest.index);
@@ -225,7 +225,7 @@ impl<'a> Addresses<'a> {
     /// code, are.
     pub(super) fn widened(&self, ir: &FunctionIr, nodes: &mut [Node]) -> FunctionIr {
         let mut ir = ir.clone();
-        for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+        for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
             self.widen_statement(stmt);
         }
         for_each_mut(nodes, &mut |node| match node {

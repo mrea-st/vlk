@@ -11,9 +11,10 @@ fn lift(code: &[u8], result: Expr) -> FunctionIr {
     let program =
         vlk_program::program::Program::new(Image::from_code(Isa::X86_64, 0, code.to_vec()));
     let mut ir = FunctionIr::single_block(Isa::X86_64, vec![]);
-    ir.blocks = crate::analysis::lifts::lift(&program, 0, code.len() as u64, &FxHashSet::default())
-        .unwrap();
-    for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+    ir.code.blocks =
+        crate::analysis::lifts::lift(&program, 0, code.len() as u64, &FxHashSet::default())
+            .unwrap();
+    for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
         assert!(
             !matches!(&mut stmt.kind, StmtKind::Unsupported { .. }),
             "{stmt:?}"
@@ -288,7 +289,7 @@ fn printed_intrinsics_compile_and_cpuid_matches_hardware() {
         };
         let mut ir = lift(&bytes, result);
         ir.name = Some(name.to_owned());
-        ir.params = [0, 1, 7, 6]
+        ir.declaration.params = [0, 1, 7, 6]
             .into_iter()
             .map(|index| Param {
                 index,

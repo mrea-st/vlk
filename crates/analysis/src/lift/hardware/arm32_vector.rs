@@ -394,7 +394,8 @@ fn lift(words: &[u32], thumb: bool) -> FunctionIr {
         .arm_modes
         .insert(0, if thumb { ArmMode::Thumb } else { ArmMode::Arm });
     let mut ir = FunctionIr::single_block(Isa::Arm32, Vec::new());
-    ir.blocks = crate::analysis::lifts::lift(&program, 0, size, &FxHashSet::default()).unwrap();
+    ir.code.blocks =
+        crate::analysis::lifts::lift(&program, 0, size, &FxHashSet::default()).unwrap();
     ir
 }
 

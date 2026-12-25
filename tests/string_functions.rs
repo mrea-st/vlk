@@ -441,8 +441,8 @@ fn finite_compiler_comparisons_have_symbolic_memory_proofs() {
                 {
                     let addr = binary.find_address(name).unwrap();
                     let mut before = binary.analysis(addr, None).unwrap().ir.clone();
-                    let a = Expr::reg(before.params[0].index, 64);
-                    let b = Expr::reg(before.params[1].index, 64);
+                    let a = Expr::reg(before.declaration.params[0].index, 64);
+                    let b = Expr::reg(before.declaration.params[1].index, 64);
                     let mut value = Expr::number(0);
                     for offset in (0..3).rev() {
                         let x = byte(Expr::bin(BinOp::Add, a.clone(), Expr::number(offset)));
@@ -465,7 +465,12 @@ fn finite_compiler_comparisons_have_symbolic_memory_proofs() {
                         );
                         value = Expr::choice(Cond::Eq, x, y, value, different);
                     }
-                    for stmt in before.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+                    for stmt in before
+                        .code
+                        .blocks
+                        .iter_mut()
+                        .flat_map(|block| &mut block.stmts)
+                    {
                         if let StmtKind::Ret { value, .. } = &mut stmt.kind {
                             *value =
                                 Expr::bin(BinOp::And, value.clone(), Expr::number(0xffff_ffff));

@@ -40,7 +40,7 @@ pub(super) fn sc_ir(name: &str, types: Vec<CType>, blocks: Vec<Block>) -> Functi
         .map(|(position, (ty, index))| Param::new(index, format!("argument_{position}"), ty))
         .collect();
     let mut ir = synthetic_ir(name, params, CType::U64, Vec::new());
-    ir.blocks = blocks;
+    ir.code.blocks = blocks;
     ir
 }
 
@@ -521,7 +521,7 @@ fn printed_real_short_circuit_guards_preserve_memory_and_results() {
             let fixture = Fixture {
                 name: format!("{architecture} {name}").into(),
                 convention: eval::Convention {
-                    arguments: candidate.ir.convention.arguments(),
+                    arguments: candidate.ir.declaration.convention.arguments(),
                     ..Default::default()
                 },
                 entry_registers: Vec::new(),

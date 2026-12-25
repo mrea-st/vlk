@@ -211,7 +211,7 @@ impl Binary {
                 target,
                 DeclaredSignature {
                     params: parameters,
-                    ret: ir.ret_type,
+                    ret: ir.declaration.ret_type,
                     variadic: false,
                     abi: Err(crate::types::AbiIssue::UnsupportedType),
                 },
@@ -229,7 +229,7 @@ fn apply_overrides(
     ir: &mut crate::ir::FunctionIr,
     overrides: &BTreeMap<u64, DeclaredSignature>,
 ) -> Result<()> {
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         if let crate::ir::StmtKind::Call(crate::ir::Call {
             target: Some(target),
             through: None,

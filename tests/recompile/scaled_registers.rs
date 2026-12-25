@@ -158,7 +158,7 @@ fn scaled_register_sums_keep_distinct_values_and_memory_reads() {
                 kind: StmtKind::Ret { value, .. },
                 ..
             },
-        ] = ir.blocks[0].stmts.as_slice()
+        ] = ir.code.blocks[0].stmts.as_slice()
         else {
             panic!("expected the return");
         };
@@ -213,11 +213,11 @@ fn spilled_absolute_offsets_use_integer_arithmetic_through_zero() {
             CType::U64,
             vec![initial],
         );
-        ir.blocks.push(Block {
+        ir.code.blocks.push(Block {
             start: 0x10,
             stmts: body,
         });
-        ir.blocks.push(Block {
+        ir.code.blocks.push(Block {
             start: 0x20,
             stmts: vec![Stmt::ret(Expr::number(7))],
         });
@@ -245,7 +245,7 @@ fn nonzero_offsets_stay_integer_through_distinct_spill_registers() {
             Stmt::branch(16),
         ],
     );
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 16,
         stmts: vec![
             Stmt::store(slot.clone(), Expr::reg(VARIABLE_BASE, 64), 8),
@@ -262,7 +262,7 @@ fn nonzero_offsets_stay_integer_through_distinct_spill_registers() {
             Stmt::brif(Cond::Ne, Expr::reg(loaded, 64), Expr::number(0), 16),
         ],
     });
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 32,
         stmts: vec![Stmt::ret(Expr::number(7))],
     });

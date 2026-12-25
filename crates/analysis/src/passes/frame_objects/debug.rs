@@ -10,12 +10,12 @@ fn supported(ir: &FunctionIr, var: &DebugLocal) -> bool {
             var.size.is_multiple_of(u64::from(size)) && !matches!(element.as_ref(), CType::Array(_))
         }),
         CType::Named(name) if name.starts_with("struct ") || name.starts_with("union ") => {
-            ir.definitions.iter().any(|def| {
+            ir.types.definitions.iter().any(|def| {
                 def.name == *name
                     && !def.fields.is_empty()
                     && def.size == var.size
-                    && ir.convention.stack_slot_bytes() == 8
-                    && def.laid_out_for(ir.convention)
+                    && ir.declaration.convention.stack_slot_bytes() == 8
+                    && def.laid_out_for(ir.declaration.convention)
             })
         }
         ty => {
@@ -28,7 +28,8 @@ fn supported(ir: &FunctionIr, var: &DebugLocal) -> bool {
 
 /// The debug locals the frame can hold: of a supported type, overlapping no other.
 pub fn candidates(ir: &FunctionIr) -> Vec<&DebugLocal> {
-    ir.debug_locals
+    ir.frame
+        .debug_locals
         .iter()
         .filter(|var| {
             if !supported(ir, var) {
@@ -40,7 +41,7 @@ pub fn candidates(ir: &FunctionIr) -> Vec<&DebugLocal> {
             else {
                 return false;
             };
-            !ir.debug_locals.iter().any(|other| {
+            !ir.frame.debug_locals.iter().any(|other| {
                 !std::ptr::eq(*var, other)
                     && other.slot < end
                     && i128::from(other.slot) + i128::from(other.size) > i128::from(var.slot)

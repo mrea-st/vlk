@@ -33,7 +33,7 @@ fn printed_partial_record_transfers_keep_members_without_extra_casts() {
             Stmt::ret(Expr::number(0)),
         ],
     );
-    ir.structures.push(vlk::types::Structure {
+    ir.types.structures.push(vlk::types::Structure {
         name: "record".into(),
         fields: (0..4).map(|part| (part * 8, CType::U64)).collect(),
         size: Some(32),
@@ -271,7 +271,7 @@ fn printed_record_transfers_snapshot_overlapping_ranges() {
                 stmts,
             );
             if typed {
-                ir.structures.push(vlk::types::Structure {
+                ir.types.structures.push(vlk::types::Structure {
                     name: format!("record_{size}"),
                     fields: (0..size / 8).map(|part| (part * 8, CType::I64)).collect(),
                     size: Some(size),
@@ -383,7 +383,7 @@ fn printed_indexed_and_vector_record_moves_preserve_bytes() {
                 statements,
             );
             if !global {
-                ir.structures.push(vlk::types::Structure {
+                ir.types.structures.push(vlk::types::Structure {
                     name: "item".into(),
                     fields: vec![
                         (0, CType::U64),
@@ -392,7 +392,7 @@ fn printed_indexed_and_vector_record_moves_preserve_bytes() {
                     size: Some(16),
                     elements: vec![arguments[0]],
                 });
-                let mut body = std::mem::take(&mut ir.blocks[0].stmts);
+                let mut body = std::mem::take(&mut ir.code.blocks[0].stmts);
                 let exit = body.pop().expect("return statement");
                 for index in &arguments[1..3] {
                     body.push(Stmt::assign(
@@ -411,7 +411,7 @@ fn printed_indexed_and_vector_record_moves_preserve_bytes() {
                     Expr::number(2),
                     16,
                 ));
-                ir.blocks = vec![
+                ir.code.blocks = vec![
                     Block {
                         start: 0,
                         stmts: vec![Stmt::assign(RegRef::new(counter, 64), Expr::number(0))],
@@ -500,7 +500,7 @@ fn printed_frame_buffer_transfers_use_one_object_extent() {
     }
     statements.push(Stmt::ret(Expr::load(at(-48), 8)));
     let mut ir = synthetic_ir("frame_buffer_record", vec![], CType::U64, statements);
-    ir.debug_locals.push(vlk::types::DebugLocal {
+    ir.frame.debug_locals.push(vlk::types::DebugLocal {
         name: "buffer".into(),
         ty: CType::Array(Box::new(CType::U64)),
         slot: -64,
@@ -626,12 +626,13 @@ fn printed_byte_fills_keep_named_global_objects_separate() {
                 Stmt::ret(Expr::number(0)),
             ],
         );
-        ir.debug_globals = vec![
+        ir.types.debug_globals = vec![
             (0x2000, CType::int(1, false), 1),
             (0x2001, CType::int(1, false), 1),
         ];
         if overlapping {
-            ir.debug_globals
+            ir.types
+                .debug_globals
                 .push((0x1fff, CType::Array(Box::new(CType::int(1, false))), 4));
         }
         let mut symbols = vlk::render::Symbols {
@@ -719,7 +720,7 @@ fn printed_global_copies_read_the_named_objects() {
             Stmt::ret(Expr::number(0)),
         ],
     );
-    ir.debug_globals = vec![(0x2000, CType::U64, 8), (0x2008, CType::U64, 8)];
+    ir.types.debug_globals = vec![(0x2000, CType::U64, 8), (0x2008, CType::U64, 8)];
     let symbols = vlk::render::Symbols {
         data: [(0x2000, "first".into()), (0x2008, "second".into())]
             .into_iter()

@@ -12,8 +12,8 @@ fn load(offset: i64, width: u8) -> Expr {
 
 fn function(stmts: Vec<Stmt>) -> FunctionIr {
     let mut ir = FunctionIr::single_block(Isa::AArch64, stmts);
-    ir.convention = Convention::Aapcs64;
-    ir.stack_params = (0..3)
+    ir.declaration.convention = Convention::Aapcs64;
+    ir.declaration.stack_params = (0..3)
         .map(|slot| StackParam {
             offset: slot * 8,
             size: 8,
@@ -29,8 +29,8 @@ fn function(stmts: Vec<Stmt>) -> FunctionIr {
 fn stack_parameter_names_avoid_c_keywords_and_existing_suffixes() {
     let mut ir = function(vec![Stmt::ret(load(4, 8))]);
     ir.name = Some("stack_keyword".to_owned());
-    ir.stack_params[0].name = "constexpr".to_owned();
-    ir.stack_params[1].name = "constexpr_2".to_owned();
+    ir.declaration.stack_params[0].name = "constexpr".to_owned();
+    ir.declaration.stack_params[1].name = "constexpr_2".to_owned();
     let code = crate::render::render(&ir, &[], &crate::render::Symbols::default(), &[]);
     assert!(code.contains("uint64_t constexpr_3"), "{code}");
 }
@@ -40,8 +40,8 @@ fn bytes_of_the_arguments_are_copied_from_a_pointer_on_32_bit_targets() {
     let place = vlk_ir::ir::memory::address(vlk_arch::arch::mips32::SP, 20);
     let mut ir = FunctionIr::single_block(Isa::Mips32, vec![Stmt::ret(Expr::load(place, 8))]);
     ir.name = Some("crossing".to_owned());
-    ir.convention = Convention::O32;
-    ir.stack_params = (0..3)
+    ir.declaration.convention = Convention::O32;
+    ir.declaration.stack_params = (0..3)
         .map(|slot| StackParam {
             offset: 16 + slot * 4,
             size: 4,

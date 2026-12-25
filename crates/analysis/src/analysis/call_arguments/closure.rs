@@ -11,6 +11,7 @@ use vlk_ir::ir::{Expr, FunctionIr, Stmt, StmtKind};
 pub(super) fn pass(ir: &mut FunctionIr, known: impl Fn(&Stmt) -> bool) {
     let mut calls = Vec::new();
     for (block, stmts) in ir
+        .code
         .blocks
         .iter_mut()
         .map(|block| &mut block.stmts)
@@ -35,7 +36,7 @@ pub(super) fn pass(ir: &mut FunctionIr, known: impl Fn(&Stmt) -> bool) {
     let ssa = crate::ssa::build(ir);
     let definitions: FxHashMap<u16, &Expr> = ssa
         .iter()
-        .flat_map(|ssa| &ssa.ir.blocks)
+        .flat_map(|ssa| &ssa.ir.code.blocks)
         .flat_map(|block| &block.stmts)
         .filter_map(|stmt| match &stmt.kind {
             StmtKind::Assign { dest, value } if dest.width == 64 => Some((dest.index, value)),
@@ -44,7 +45,7 @@ pub(super) fn pass(ir: &mut FunctionIr, known: impl Fn(&Stmt) -> bool) {
         .collect();
     for (block, position) in calls {
         let passed = ssa.as_ref().is_some_and(|ssa| {
-            let StmtKind::Call(call) = &ssa.ir.blocks[block].stmts[position].kind else {
+            let StmtKind::Call(call) = &ssa.ir.code.blocks[block].stmts[position].kind else {
                 return false;
             };
             let (Some(through), Some(closure)) = (&call.through, &call.closure) else {
@@ -53,7 +54,7 @@ pub(super) fn pass(ir: &mut FunctionIr, known: impl Fn(&Stmt) -> bool) {
             matches!(defined(through, &definitions), Expr::Load { addr, width: 8, .. }
                 if place(addr, &definitions) == place(closure, &definitions))
         });
-        if !passed && let StmtKind::Call(call) = &mut ir.blocks[block].stmts[position].kind {
+        if !passed && let StmtKind::Call(call) = &mut ir.code.blocks[block].stmts[position].kind {
             call.closure = None;
         }
     }
@@ -111,9 +112,9 @@ mod tests {
                         Stmt::ret(reg(0)),
                     ],
                 );
-                ir.convention = convention;
+                ir.declaration.convention = convention;
                 pass(&mut ir, |_| false);
-                let StmtKind::Call(call) = &ir.blocks[0].stmts[2].kind else {
+                let StmtKind::Call(call) = &ir.code.blocks[0].stmts[2].kind else {
                     unreachable!();
                 };
                 call.closure.clone()

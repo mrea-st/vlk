@@ -28,7 +28,8 @@ pub enum Outcome {
 pub fn check(ir: &FunctionIr, objects: &FrameObjects) -> Outcome {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let narrow = vlk_arch::arch::pointer_bytes(ir.isa) == 4;
-    let Some(entries) = unwound_frame_addresses(&ir.blocks, sp, narrow, &ir.landing_pads) else {
+    let Some(entries) = unwound_frame_addresses(&ir.code.blocks, sp, narrow, &ir.code.landing_pads)
+    else {
         return Outcome::Unchecked("the frame addresses are not followed");
     };
     let mut kept = kept_addresses(ir, objects, &entries, sp);
@@ -43,10 +44,11 @@ pub fn check(ir: &FunctionIr, objects: &FrameObjects) -> Outcome {
         .filter_map(|(slot, address)| Some((*slot, (*address)?)))
         .collect();
     let (blocks, entries) = if known.is_empty() {
-        (Cow::Borrowed(&ir.blocks), entries)
+        (Cow::Borrowed(&ir.code.blocks), entries)
     } else {
-        let blocks = with_kept_named(&ir.blocks, &entries, &known, sp);
-        let Some(entries) = unwound_frame_addresses(&blocks, sp, narrow, &ir.landing_pads) else {
+        let blocks = with_kept_named(&ir.code.blocks, &entries, &known, sp);
+        let Some(entries) = unwound_frame_addresses(&blocks, sp, narrow, &ir.code.landing_pads)
+        else {
             return Outcome::Unchecked("the frame addresses are not followed");
         };
         (Cow::Owned(blocks), entries)
@@ -87,7 +89,7 @@ fn kept_addresses(
     let mut stored: BTreeMap<i64, (u8, Vec<Option<i64>>)> = BTreeMap::new();
     let mut spans: Vec<(i64, i64)> = Vec::new();
     let mut reached: Vec<(i64, i64)> = Vec::new();
-    for (block, state) in ir.blocks.iter().zip(entries) {
+    for (block, state) in ir.code.blocks.iter().zip(entries) {
         let mut state = state.clone();
         for stmt in &block.stmts {
             if let StmtKind::Store {

@@ -594,7 +594,7 @@ fn a_bound_on_the_low_half_of_a_register_bounds_that_half_only() {
     ]);
     let ssa = crate::ssa::build(&ir).expect("ssa");
     let ranges = Ranges::solve(&ssa);
-    let StmtKind::Ret { value, .. } = &ssa.ir.blocks[1].stmts[0].kind else {
+    let StmtKind::Ret { value, .. } = &ssa.ir.code.blocks[1].stmts[0].kind else {
         panic!("{}", ssa.ir.render());
     };
     let fact = ranges.eval(value, 1, 2).expect("a value");
@@ -605,7 +605,7 @@ fn a_bound_on_the_low_half_of_a_register_bounds_that_half_only() {
     let fact = ranges.eval(whole, 1, 2).expect("a value");
     assert_eq!(fact.hi >> 32, 0xffff_ffff, "the high half is not bounded");
     // The same read where the branch is not taken into account.
-    let StmtKind::Brif { lhs, .. } = &ssa.ir.blocks[0].stmts[0].kind else {
+    let StmtKind::Brif { lhs, .. } = &ssa.ir.code.blocks[0].stmts[0].kind else {
         panic!("{}", ssa.ir.render());
     };
     let fact = ranges.eval(lhs, 0, 2).expect("a value");
@@ -623,7 +623,7 @@ fn a_bound_on_a_few_bits_of_a_register_holds_where_they_are_taken_again() {
     ]);
     let ssa = crate::ssa::build(&ir).expect("ssa");
     let ranges = Ranges::solve(&ssa);
-    let StmtKind::Ret { value, .. } = &ssa.ir.blocks[1].stmts[0].kind else {
+    let StmtKind::Ret { value, .. } = &ssa.ir.code.blocks[1].stmts[0].kind else {
         panic!("{}", ssa.ir.render());
     };
     let fact = ranges.eval(value, 1, 2).expect("a value");
@@ -715,10 +715,10 @@ fn a_guarded_extended_argument_needs_no_mask() {
         ])
     };
     let mut ir = make();
-    ir.entry_extensions = [(N, WORD)].into();
+    ir.declaration.entry_extensions = [(N, WORD)].into();
     let changes = simplify(&mut ir);
     assert_eq!(changes.masks, 1, "{}", ir.render());
-    let StmtKind::Brif { rhs, .. } = &ir.blocks[1].stmts[0].kind else {
+    let StmtKind::Brif { rhs, .. } = &ir.code.blocks[1].stmts[0].kind else {
         panic!("{}", ir.render());
     };
     assert_eq!(
@@ -768,7 +768,7 @@ fn a_mask_in_a_compared_sum_goes_only_where_it_keeps_every_bit() {
     };
     let mut ir = make(0x100);
     assert_eq!(simplify(&mut ir).masks, 1, "{}", ir.render());
-    let StmtKind::Brif { rhs, .. } = &ir.blocks[2].stmts[0].kind else {
+    let StmtKind::Brif { rhs, .. } = &ir.code.blocks[2].stmts[0].kind else {
         panic!("{}", ir.render());
     };
     assert_eq!(*rhs, sum(Expr::reg(RCX, 64)), "{}", ir.render());
@@ -809,10 +809,10 @@ fn the_extension_of_a_value_the_abi_extends_reads_as_the_value() {
             Stmt::ret(word(32)),
         ],
     );
-    let before = ir.blocks[0].stmts.clone();
+    let before = ir.code.blocks[0].stmts.clone();
     simplify(&mut ir);
-    assert_eq!(ir.blocks[0].stmts, before);
-    ir.entry_extensions = [(
+    assert_eq!(ir.code.blocks[0].stmts, before);
+    ir.declaration.entry_extensions = [(
         1,
         vlk_types::types::Extension {
             bits: 32,
@@ -822,8 +822,8 @@ fn the_extension_of_a_value_the_abi_extends_reads_as_the_value() {
     )]
     .into();
     simplify(&mut ir);
-    assert_eq!(ir.blocks[0].stmts[0], before[0]);
-    assert_eq!(ir.blocks[0].stmts[1], Stmt::ret(Expr::reg(1, 64),));
+    assert_eq!(ir.code.blocks[0].stmts[0], before[0]);
+    assert_eq!(ir.code.blocks[0].stmts[1], Stmt::ret(Expr::reg(1, 64),));
 }
 
 #[test]
@@ -853,7 +853,7 @@ fn a_switch_with_unknown_cases_may_lead_to_any_block_after_it() {
         } else {
             Expr::number(2)
         };
-        assert_eq!(ir.blocks[3].stmts, [ret(returned)], "open: {open}");
+        assert_eq!(ir.code.blocks[3].stmts, [ret(returned)], "open: {open}");
     }
 }
 
@@ -880,9 +880,9 @@ fn a_switch_with_one_way_is_a_jump() {
         ]);
         assert!(simplify(&mut ir).any());
         let switches = |stmt: &Stmt| matches!(stmt.kind, StmtKind::Switch { .. });
-        assert!(!ir.blocks[0].stmts.iter().any(switches), "{ir:?}");
-        assert_eq!(ir.blocks.len(), 2, "{ir:?}");
-        assert_eq!(ir.blocks[1].stmts, [ret(Expr::number(2))]);
+        assert!(!ir.code.blocks[0].stmts.iter().any(switches), "{ir:?}");
+        assert_eq!(ir.code.blocks.len(), 2, "{ir:?}");
+        assert_eq!(ir.code.blocks[1].stmts, [ret(Expr::number(2))]);
     }
 }
 
@@ -946,7 +946,7 @@ fn a_bound_on_a_difference_and_its_constant_bounds_the_value() {
             vec![ret(Expr::number(0))],
         ]);
         let ssa = crate::ssa::build(&ir).unwrap();
-        let StmtKind::Ret { value, .. } = &ssa.ir.blocks[1].stmts[0].kind else {
+        let StmtKind::Ret { value, .. } = &ssa.ir.code.blocks[1].stmts[0].kind else {
             panic!();
         };
         let fact = Ranges::solve(&ssa).eval(value, 1, MAX_GUARD_DEPTH).unwrap();
@@ -973,7 +973,7 @@ fn a_switch_whose_cases_are_all_known_leads_nowhere_else() {
     assert!(simplify(&mut ir).any());
     assert!(
         matches!(
-            &ir.blocks[0].stmts[0].kind,
+            &ir.code.blocks[0].stmts[0].kind,
             StmtKind::Switch { open: false, .. }
         ),
         "{}",

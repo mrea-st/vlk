@@ -114,7 +114,7 @@ fn lifted_of(program: &vlk_program::program::Program, count: usize) -> Vec<Funct
                 .find(|function| function.name.as_deref() == Some(&name))
                 .expect("an exported function");
             let mut ir = FunctionIr::single_block(program.image().isa, Vec::new());
-            ir.blocks = crate::analysis::lifts::lift(
+            ir.code.blocks = crate::analysis::lifts::lift(
                 program,
                 function.addr,
                 function.size.expect("a body of known size"),
@@ -890,6 +890,7 @@ fn code_goes_on_after_an_operation_on_vectors() {
     assert_eq!(stops("vectors", std::slice::from_ref(&vectors)), [None]);
     let ir = lifted("lanes", &[vectors]).remove(0);
     let texts: Vec<&str> = ir
+        .code
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
@@ -911,7 +912,7 @@ fn code_goes_on_after_an_operation_on_vectors() {
         ]
     );
     assert!(matches!(
-        ir.blocks.last().and_then(|block| block.stmts.last()),
+        ir.code.blocks.last().and_then(|block| block.stmts.last()),
         Some(Stmt {
             kind: StmtKind::Ret { .. },
             ..
@@ -928,6 +929,7 @@ fn giving_up_a_segment_is_shown() {
     };
     let ir = lifted("drops", &[drops]).remove(0);
     let texts: Vec<&str> = ir
+        .code
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
@@ -994,6 +996,7 @@ fn the_size_of_the_memory_is_asked_of_the_machine() {
     };
     let ir = lifted("pages", &[function]).remove(0);
     let grows: Vec<bool> = ir
+        .code
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
@@ -1034,6 +1037,7 @@ fn a_call_through_a_constant_index_names_the_function_the_table_keeps() {
             .and_then(|module| module.functions.first())
             .map(|(_, address)| *address);
         lifted_of(&program, 3)[1]
+            .code
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)

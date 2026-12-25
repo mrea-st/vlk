@@ -11,7 +11,7 @@ fn a_pointer_member_takes_the_target_s_pointer_size() {
     ] {
         let mut ir = FunctionIr::single_block(isa, Vec::new());
         let ty = CType::Pointer(Box::new(CType::Named("char".into())));
-        ir.members = ["first", "second"]
+        ir.types.members = ["first", "second"]
             .into_iter()
             .enumerate()
             .map(|(index, name)| Member {

@@ -66,6 +66,7 @@ pub(super) fn callees(input: &Input<'_>) -> Vec<Definition> {
     // The callees whose calls are printed with their declarations are
     // declared as their debug information declares them.
     let mut declared_callees: FxHashMap<String, Definition> = ir
+        .calls
         .callees
         .iter()
         .filter_map(|(target, callee)| {

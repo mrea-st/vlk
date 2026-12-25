@@ -11,10 +11,10 @@ pub type NarrowReturn<'a> = &'a dyn Fn(u64) -> bool;
 /// none there, or the result of a function returning 32 bits.
 fn narrow_writes(ir: &FunctionIr, narrow_return: NarrowReturn<'_>) -> FxHashMap<u16, bool> {
     let fits = |value: &Expr| {
-        !address(value, &ir.addresses) && value_width_in(value, &FxHashMap::default()) <= 32
+        !address(value, &ir.code.addresses) && value_width_in(value, &FxHashMap::default()) <= 32
     };
     let mut narrow: FxHashMap<u16, bool> = FxHashMap::default();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         let result = match &stmt.kind {
             StmtKind::Assign { dest, value } if dest.width <= 32 || fits(value) => Some(dest.index),
             StmtKind::Call(Call {
@@ -48,17 +48,22 @@ fn returned_unwritten(ir: &FunctionIr) -> rustc_hash::FxHashSet<u16> {
         common,
     );
     let start = [(0, rustc_hash::FxHashSet::default())];
-    let entries = forward(&mut written, &ir.blocks, &Cfg::of(ir), start);
-    visit(&mut written, &ir.blocks, &entries, |written, _, stmt| {
-        if let StmtKind::Ret {
-            value: Expr::Reg { index, .. },
-            ..
-        } = &stmt.kind
-            && !written.contains(index)
-        {
-            unwritten.insert(*index);
-        }
-    });
+    let entries = forward(&mut written, &ir.code.blocks, &Cfg::of(ir), start);
+    visit(
+        &mut written,
+        &ir.code.blocks,
+        &entries,
+        |written, _, stmt| {
+            if let StmtKind::Ret {
+                value: Expr::Reg { index, .. },
+                ..
+            } = &stmt.kind
+                && !written.contains(index)
+            {
+                unwritten.insert(*index);
+            }
+        },
+    );
     unwritten
 }
 
@@ -66,12 +71,14 @@ fn returned_unwritten(ir: &FunctionIr) -> rustc_hash::FxHashSet<u16> {
 /// which a caller that reads all 64 bits finds there.
 fn sign_extended_results(ir: &FunctionIr) -> rustc_hash::FxHashSet<u16> {
     let signed = |extension: vlk_types::types::Extension| extension.signed && extension.width == 64;
-    ir.blocks
+    ir.code
+        .blocks
         .iter()
         .flat_map(|block| &block.stmts)
         .filter_map(|stmt| {
             let call = stmt.call()?;
-            ir.result_extensions
+            ir.calls
+                .result_extensions
                 .of(stmt)
                 .or_else(|| {
                     call.convention
@@ -97,7 +104,7 @@ pub fn specialize_widths(
     // its 32-bit view. The type of the result tells how a call extends its own.
     let mut whole = returned_unwritten(ir);
     whole.extend(sign_extended_results(ir));
-    for block in &mut ir.blocks {
+    for block in &mut ir.code.blocks {
         for stmt in &mut block.stmts {
             let StmtKind::Ret { value, .. } = &mut stmt.kind else {
                 continue;
@@ -114,7 +121,7 @@ pub fn specialize_widths(
         }
     }
 
-    let needed = crate::ssa::needed(ir.blocks.iter().flat_map(|block| &block.stmts));
+    let needed = crate::ssa::needed(ir.code.blocks.iter().flat_map(|block| &block.stmts));
     let words: rustc_hash::FxHashSet<u16> = needed
         .keys()
         .chain(writes.keys())
@@ -126,7 +133,7 @@ pub fn specialize_widths(
         })
         .collect();
 
-    for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+    for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
         for operand in stmt.operands_mut() {
             drop_read_masks(operand, &words);
             read_at_words(operand, &words);
@@ -165,7 +172,7 @@ pub fn read_words(ir: &mut FunctionIr) {
         .filter(|(variable, bits)| *variable >= vlk_ir::ir::VARIABLE_BASE && *bits <= 32)
         .map(|(variable, _)| variable)
         .collect();
-    for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+    for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
         for operand in stmt.operands_mut() {
             drop_read_masks(operand, &words);
         }
@@ -315,7 +322,7 @@ pub fn narrow_extended_words(ir: &mut FunctionIr) -> rustc_hash::FxHashSet<u16> 
     // a way this does not rewrite stays as it is.
     let mut excluded: FxHashSet<u16> = FxHashSet::default();
     let mut words: FxHashSet<u16> = FxHashSet::default();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         match &stmt.kind {
             StmtKind::Assign { dest, .. }
                 if dest.width == 64 && vlk_ir::ir::is_temp(dest.index) =>
@@ -333,10 +340,10 @@ pub fn narrow_extended_words(ir: &mut FunctionIr) -> rustc_hash::FxHashSet<u16> 
     words.retain(|index| !excluded.contains(index));
     loop {
         let before = words.len();
-        for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+        for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
             if let StmtKind::Assign { dest, value } = &stmt.kind
                 && words.contains(&dest.index)
-                && (address(value, &ir.addresses) || !extended_word(value, &words))
+                && (address(value, &ir.code.addresses) || !extended_word(value, &words))
             {
                 words.remove(&dest.index);
             }
@@ -345,7 +352,7 @@ pub fn narrow_extended_words(ir: &mut FunctionIr) -> rustc_hash::FxHashSet<u16> 
             break;
         }
     }
-    for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+    for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
         for operand in stmt.operands_mut() {
             rewrite_words(operand, &words);
         }

@@ -52,7 +52,7 @@ pub(super) fn read_addresses(ir: &mut FunctionIr, pointer: u8, sp: u16) -> bool 
     };
     let mut known = Contents::default();
     let mut found = false;
-    for stmt in ir.blocks[0].stmts.iter_mut().take(last.unwrap_or(0)) {
+    for stmt in ir.code.blocks[0].stmts.iter_mut().take(last.unwrap_or(0)) {
         if let StmtKind::Assign { value, .. } = &mut stmt.kind
             && matches!(value, Expr::Load { .. })
             && let Some(at) = frame.points(&frame.value(&known, value))
@@ -103,7 +103,7 @@ impl Frame {
                 |known: &mut Contents, _, stmt| self.step(known, stmt),
                 cfg::agree,
             ),
-            &ir.blocks,
+            &ir.code.blocks,
             &Cfg::of(ir),
             [(0, Contents::default())],
         )

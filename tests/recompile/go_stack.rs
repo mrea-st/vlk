@@ -12,7 +12,7 @@ fn go_return_slot_and_frame_address_compile_and_run() {
         ),
     ] {
         let mut ir = synthetic_ir(name, vec![], CType::U64, vec![Stmt::ret(value)]);
-        ir.convention = Convention::GoAmd64;
+        ir.declaration.convention = Convention::GoAmd64;
         let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
         assert!(code.contains("vlk_return_address_slot"), "{code}");
         assert!(!code.contains("rsp"), "{code}");
@@ -26,8 +26,8 @@ fn go_return_slot_and_frame_address_compile_and_run() {
 fn go_abi0_wrapper_recovers_stack_parameters_and_result() {
     let mut binary = Binary::open(&common::fixtures_dir().join("go_probe")).unwrap();
     let ir = &binary.analysis(0x466160, None).unwrap().ir;
-    assert_eq!(ir.convention, Convention::GoAbi0);
-    assert_eq!(ir.stack_params.len(), 3);
+    assert_eq!(ir.declaration.convention, Convention::GoAbi0);
+    assert_eq!(ir.declaration.stack_params.len(), 3);
     let code = binary.decompile(0x466160, None).unwrap();
     assert!(!code.contains("vlk_entry_stack_pointer"), "{code}");
     assert!(!code.contains("rsp"), "{code}");

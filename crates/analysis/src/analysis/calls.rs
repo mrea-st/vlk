@@ -34,7 +34,7 @@ pub(crate) fn printable_signatures(
     let image = program.image();
     let mut found = std::collections::BTreeMap::new();
     let mut refused = FxHashSet::default();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         let vlk_ir::ir::StmtKind::Call(vlk_ir::ir::Call {
             target: Some(target),
             through: None,
@@ -55,9 +55,10 @@ pub(crate) fn printable_signatures(
         // A call of the function itself is printed with the types its
         // definition is printed with, when those are the declared ones.
         let compatible = *target != ir.addr
-            || (ir.ret_type == signature.ret
-                && ir.params.len() == signature.params.len()
+            || (ir.declaration.ret_type == signature.ret
+                && ir.declaration.params.len() == signature.params.len()
                 && ir
+                    .declaration
                     .params
                     .iter()
                     .zip(&signature.params)
@@ -81,6 +82,7 @@ pub(crate) fn printable_signatures(
     // An address of the same function needs the same prototype when
     // standalone outputs are combined.
     let mut pending: Vec<_> = ir
+        .code
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)

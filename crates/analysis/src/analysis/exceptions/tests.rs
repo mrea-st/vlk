@@ -56,14 +56,15 @@ fn returns(register: u16, at: u64) -> Stmt {
 /// reads the first kept register and protects 0x10 to 0x20.
 fn split(stmts: Vec<Stmt>) -> Vec<(u64, usize)> {
     let mut ir = FunctionIr::single_block(Isa::X86_64, stmts);
-    ir.blocks[0].start = 0x10;
-    ir.blocks.push(Block {
+    ir.code.blocks[0].start = 0x10;
+    ir.code.blocks.push(Block {
         start: PAD,
         stmts: vec![returns(KEPT[0], PAD)],
     });
-    ir.landing_pads = vec![(PAD, vec![(0x10, 0x20)])];
+    ir.code.landing_pads = vec![(PAD, vec![(0x10, 0x20)])];
     split_at_unwinding_calls(&mut ir);
-    ir.blocks
+    ir.code
+        .blocks
         .iter()
         .map(|block| (block.start, block.stmts.len()))
         .collect()

@@ -74,7 +74,7 @@ fn printed_small_parameter_spills_reuse_the_parameter() {
                 ],
             );
             // Keep the public parameter's type available to the renderer.
-            ir.value_types.insert(7, CType::int(bytes, signed));
+            ir.types.value_types.insert(7, CType::int(bytes, signed));
             let candidate = printed_candidate(
                 ir,
                 [0, 1, 127, 128, 255, 32767, 32768, 65535, u64::MAX]

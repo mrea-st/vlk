@@ -138,7 +138,7 @@ impl Cfg {
     /// Edges where a branch, a switch or running on leads, and from each
     /// protected call to its landing pad.
     pub fn of(ir: &FunctionIr) -> Cfg {
-        Cfg::new(&ir.blocks, &ir.landing_pads)
+        Cfg::new(&ir.code.blocks, &ir.code.landing_pads)
     }
 
     /// The edges of [`Cfg::of`], for blocks not yet in a function.
@@ -258,8 +258,8 @@ impl Cfg {
     /// not show to every block such a case may lead to.
     pub fn with_unknown_cases(ir: &FunctionIr) -> Cfg {
         let mut cfg = Cfg::of(ir);
-        let open: Vec<usize> = (0..ir.blocks.len())
-            .filter(|block| has_unknown_cases(&ir.blocks[*block]))
+        let open: Vec<usize> = (0..ir.code.blocks.len())
+            .filter(|block| has_unknown_cases(&ir.code.blocks[*block]))
             .collect();
         if open.is_empty() {
             return cfg;
@@ -629,14 +629,15 @@ pub struct UnusedStarts {
 
 impl UnusedStarts {
     pub fn of(ir: &FunctionIr) -> Self {
-        let mut used: FxHashSet<u64> = ir.blocks.iter().map(|block| block.start).collect();
+        let mut used: FxHashSet<u64> = ir.code.blocks.iter().map(|block| block.start).collect();
         used.extend(
-            ir.blocks
+            ir.code
+                .blocks
                 .iter()
                 .flat_map(|block| &block.stmts)
                 .flat_map(Stmt::targets),
         );
-        used.extend(ir.landing_pads.iter().map(|(pad, _)| *pad));
+        used.extend(ir.code.landing_pads.iter().map(|(pad, _)| *pad));
         Self {
             next: 0xf000_0000_0000_0000,
             used,

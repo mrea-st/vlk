@@ -44,7 +44,7 @@ impl Loops {
 
 fn held_on_entry(ir: &FunctionIr, values: &Values<'_>) -> FxHashMap<Test, Vec<Test>> {
     let mut found: FxHashMap<Test, Option<Vec<Test>>> = FxHashMap::default();
-    for block in 0..ir.blocks.len() {
+    for block in 0..ir.code.blocks.len() {
         for &header in &values.ssa.cfg.successors[block] {
             if !values.dominates(header, block) {
                 continue;
@@ -85,7 +85,7 @@ impl<'a> Values<'a> {
     fn of(ir: &'a FunctionIr, ssa: &'a Ssa) -> Self {
         let mut blocks = FxHashMap::default();
         let mut assigned = FxHashMap::default();
-        for (block, contents) in ssa.ir.blocks.iter().enumerate() {
+        for (block, contents) in ssa.ir.code.blocks.iter().enumerate() {
             blocks.extend(ssa.phis[block].iter().map(|phi| (phi.value, block)));
             for (position, stmt) in contents.stmts.iter().enumerate() {
                 blocks.extend(ssa.defined((block, position)).map(|value| (value, block)));
@@ -98,7 +98,7 @@ impl<'a> Values<'a> {
             ir,
             ssa,
             ranges: Ranges::solve(ssa),
-            starts: vlk_ir::ir::cfg::index(&ssa.ir.blocks),
+            starts: vlk_ir::ir::cfg::index(&ssa.ir.code.blocks),
             blocks,
             assigned,
         }
@@ -111,7 +111,7 @@ impl<'a> Values<'a> {
 
     /// The branch that ends block `from` of `ir`, as it goes to `to` only.
     fn branch(&self, ir: &FunctionIr, from: usize, to: usize) -> Option<Test> {
-        let stmt = ir.blocks[from].stmts.last()?;
+        let stmt = ir.code.blocks[from].stmts.last()?;
         let StmtKind::Brif {
             cond,
             width,

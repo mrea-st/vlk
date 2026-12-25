@@ -251,7 +251,7 @@ impl Program {
     ) -> Self {
         let mut callers: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
         for (address, ir) in &lifted {
-            for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+            for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
                 if let StmtKind::Call(Call {
                     target: Some(target),
                     ..
@@ -402,7 +402,7 @@ impl Program {
         let mut read = Read::default();
         if let Some(ir) = self.lifted.get(&address) {
             let named = vlk::ir::visit::statements_registers(
-                ir.blocks.iter().flat_map(|block| &block.stmts),
+                ir.code.blocks.iter().flat_map(|block| &block.stmts),
             );
             for register in self
                 .convention
@@ -494,7 +494,7 @@ fn show_results(ir: &mut FunctionIr, convention: Convention) {
             })
             .collect()
     };
-    for block in &mut ir.blocks {
+    for block in &mut ir.code.blocks {
         if let Some(Stmt {
             kind: StmtKind::Ret { .. },
             ..

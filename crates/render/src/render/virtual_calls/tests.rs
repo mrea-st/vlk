@@ -18,12 +18,12 @@ fn virtual_target_substitution_smt() {
             keeps_target(call, &function_symbols)
         });
         assert_eq!(
-            after.blocks[0].stmts.len() + 1,
-            before.blocks[0].stmts.len()
+            after.code.blocks[0].stmts.len() + 1,
+            before.code.blocks[0].stmts.len()
         );
         let observe = |ir: &FunctionIr| {
             let mut statements = Vec::new();
-            for stmt in &ir.blocks[0].stmts {
+            for stmt in &ir.code.blocks[0].stmts {
                 match stmt {
                     Stmt {
                         kind:

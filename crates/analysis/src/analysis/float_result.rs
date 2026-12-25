@@ -231,12 +231,12 @@ pub(super) fn made_to_return(
 ) -> Option<Vec<Made>> {
     let results = registers.iter().map(|&register| Expr::reg(register, 64));
     super::lifted::set_returns(
-        &mut ir.blocks,
+        &mut ir.code.blocks,
         &Expr::apply(Operation::Results, results.collect()),
     );
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let at_stack = |addr: &Expr| matches!(addr, Expr::Reg { index, .. } if *index == sp);
-    let pushed = pushes_result(&ir.blocks, sp);
+    let pushed = pushes_result(&ir.code.blocks, sp);
     let ssa = crate::ssa::build(&ir)?;
     let mut sources: FxHashMap<u16, Vec<u16>> = FxHashMap::default();
     for phi in ssa.phis.iter().flatten() {
@@ -252,7 +252,7 @@ pub(super) fn made_to_return(
     let mut kept: FxHashMap<u16, u16> = FxHashMap::default();
     let mut returned: Vec<Vec<u16>> = vec![Vec::new(); registers.len()];
     let mut pending = Vec::new();
-    for (block, body) in ssa.ir.blocks.iter().enumerate() {
+    for (block, body) in ssa.ir.code.blocks.iter().enumerate() {
         for (position, stmt) in body.stmts.iter().enumerate() {
             match stmt {
                 Stmt {
@@ -305,7 +305,7 @@ pub(super) fn made_to_return(
                         && matches!(read[..], [whole] if made.get(&whole) == Some(&Made::Call));
                     sources.insert(dest.index, read);
                     let frees = pushed
-                        && matches!(&ir.blocks[block].stmts[position].kind, StmtKind::Assign {
+                        && matches!(&ir.code.blocks[block].stmts[position].kind, StmtKind::Assign {
                             dest,
                             value: Expr::Load { addr, width: 8, .. },
                             ..
@@ -321,7 +321,7 @@ pub(super) fn made_to_return(
                     let base = matches!(value, Expr::Const(base, _)
                     if super::results::addresses_memory(
                         image,
-                        &ir.blocks,
+                        &ir.code.blocks,
                         ssa.register_of(dest.index),
                         (block, position),
                         *base,
@@ -335,7 +335,7 @@ pub(super) fn made_to_return(
                     vlk_ir::ir::visit::for_each_read(stmt, |value| read.push(value));
                     let implicit = ssa.implicit_reads.get(&(block, position));
                     read.extend(implicit.into_iter().flatten().map(|(_, value)| *value));
-                    let lifted = &ir.blocks[block].stmts[position];
+                    let lifted = &ir.code.blocks[block].stmts[position];
                     if only_computes(image, lifted) {
                         let results = float_call(lifted).unwrap_or_else(|| {
                             let convention =
@@ -357,7 +357,7 @@ pub(super) fn made_to_return(
                     if itself {
                         continue;
                     }
-                    if let Some(results) = float_call(&ir.blocks[block].stmts[position]) {
+                    if let Some(results) = float_call(&ir.code.blocks[block].stmts[position]) {
                         let defined = ssa.defined((block, position));
                         made.extend(
                             defined
@@ -394,7 +394,7 @@ pub(super) fn made_to_return(
         }
         found
     };
-    for block in &ssa.ir.blocks {
+    for block in &ssa.ir.code.blocks {
         pending.extend(case_addresses(block));
     }
     let used = made_of(pending);

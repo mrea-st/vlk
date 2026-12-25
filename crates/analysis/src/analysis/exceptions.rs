@@ -116,16 +116,16 @@ fn read_from(
 /// write a register the landing pad reads: the pad receives what the
 /// register held at the call, not at the end of the block.
 pub(super) fn split_at_unwinding_calls(ir: &mut FunctionIr) {
-    if ir.landing_pads.is_empty() {
+    if ir.code.landing_pads.is_empty() {
         return;
     }
     let live = vlk_ir::ir::cfg::live_in(ir);
     let cfg = vlk_ir::ir::cfg::Cfg::of(ir);
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
-    let mut starts: FxHashSet<u64> = ir.blocks.iter().map(|block| block.start).collect();
-    let mut split = Vec::with_capacity(ir.blocks.len());
-    for position in 0..ir.blocks.len() {
-        let block = &ir.blocks[position];
+    let mut starts: FxHashSet<u64> = ir.code.blocks.iter().map(|block| block.start).collect();
+    let mut split = Vec::with_capacity(ir.code.blocks.len());
+    for position in 0..ir.code.blocks.len() {
+        let block = &ir.code.blocks[position];
         let mut cuts = Vec::new();
         // What the statements after the one looked at write.
         let mut written = FxHashSet::default();
@@ -148,7 +148,7 @@ pub(super) fn split_at_unwinding_calls(ir: &mut FunctionIr) {
             }
             written.extend(own);
         }
-        let block = &mut ir.blocks[position];
+        let block = &mut ir.code.blocks[position];
         let mut parts = Vec::with_capacity(cuts.len());
         for (next, start) in cuts {
             parts.push(Block {
@@ -165,7 +165,7 @@ pub(super) fn split_at_unwinding_calls(ir: &mut FunctionIr) {
         ));
         split.extend(parts.into_iter().rev());
     }
-    ir.blocks = split;
+    ir.code.blocks = split;
 }
 
 /// Where the statements of the instruction after the call `call`, the

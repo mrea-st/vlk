@@ -5,16 +5,16 @@ use vlk_ir::ir::{Expr, FunctionIr, Stmt, StmtKind, VARIABLE_BASE, visit};
 use vlk_types::types::CType;
 
 pub fn redundant_copy_renames(ir: &FunctionIr) -> Option<FxHashMap<u16, u16>> {
-    if ir.blocks.is_empty()
-        || !ir.landing_pads.is_empty()
-        || ir.blocks.iter().any(vlk_ir::ir::cfg::opaque)
+    if ir.code.blocks.is_empty()
+        || !ir.code.landing_pads.is_empty()
+        || ir.code.blocks.iter().any(vlk_ir::ir::cfg::opaque)
     {
         return None;
     }
     let types = crate::types::variables::types(ir);
     let mut copies = FxHashMap::default();
     let mut excluded = FxHashSet::default();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         let (writes, reads) = visit::statement_registers(stmt);
         let copy = match &stmt.kind {
             StmtKind::Assign {
@@ -57,14 +57,14 @@ pub fn redundant_copy_renames(ir: &FunctionIr) -> Option<FxHashMap<u16, u16>> {
     let mut available = Available { copies: &copies };
     let entries = forward(
         &mut available,
-        &ir.blocks,
+        &ir.code.blocks,
         &Cfg::of(ir),
         [(0, FxHashSet::default())],
     );
     let mut invalid: FxHashSet<u16> = FxHashSet::default();
     cfg::visit(
         &mut available,
-        &ir.blocks,
+        &ir.code.blocks,
         &entries,
         |available, _, stmt| {
             visit::for_each_read(stmt, |register| {
@@ -77,6 +77,7 @@ pub fn redundant_copy_renames(ir: &FunctionIr) -> Option<FxHashMap<u16, u16>> {
     // Unreachable code can have an entry outside the modeled graph.
     let mut disconnected: FxHashSet<u16> = FxHashSet::default();
     for (block, _) in ir
+        .code
         .blocks
         .iter()
         .zip(&entries)

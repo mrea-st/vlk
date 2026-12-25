@@ -533,7 +533,7 @@ fn unreachable_exits_after_terminal_nested_switches_are_removed() {
         )],
     };
     let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
-    ir.blocks = vec![
+    ir.code.blocks = vec![
         test(0, 0, 7, 0x70),
         test(0x10, 0, 8, 0x80),
         test(0x20, 0, 11, 0xb0),

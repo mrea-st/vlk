@@ -319,8 +319,8 @@ fn candidates(ir: &FunctionIr) -> Vec<Rewrite> {
     let mut loops = graph.innermost_loops();
     loops.retain(|found| {
         !found.body.iter().any(|block| {
-            opaque(&ir.blocks[*block])
-                || ir.blocks[*block]
+            opaque(&ir.code.blocks[*block])
+                || ir.code.blocks[*block]
                     .stmts
                     .iter()
                     .any(|stmt| matches!(&stmt.kind, StmtKind::Machine { .. }))
@@ -335,8 +335,8 @@ fn candidates(ir: &FunctionIr) -> Vec<Rewrite> {
         ssa: &ssa,
         ranges: OnceCell::new(),
         graph,
-        definitions: Definitions::new(&ir.blocks),
-        reads: Reads::new(&ir.blocks),
+        definitions: Definitions::new(&ir.code.blocks),
+        reads: Reads::new(&ir.code.blocks),
         live: live_in(ir),
     };
     let mut rewrites = Vec::new();
@@ -353,13 +353,13 @@ fn candidates(ir: &FunctionIr) -> Vec<Rewrite> {
                         ..
                     },
                 ..
-            }) = ir.blocks[block].stmts.last()
+            }) = ir.code.blocks[block].stmts.last()
             else {
                 continue;
             };
             // The test leaves the loop when its values are equal, so it
             // never sees a count past the first that matches.
-            let taken = ir.blocks.iter().position(|next| next.start == *target);
+            let taken = ir.code.blocks.iter().position(|next| next.start == *target);
             let equal = match cond {
                 Cond::Eq => taken,
                 _ => Some(block + 1),
@@ -369,7 +369,7 @@ fn candidates(ir: &FunctionIr) -> Vec<Rewrite> {
             {
                 continue;
             }
-            let exit = (block, ir.blocks[block].stmts.len() - 1);
+            let exit = (block, ir.code.blocks[block].stmts.len() - 1);
             rewrites.extend(facts.candidate(found, exit, u32::from(*width), lhs, rhs));
             rewrites.extend(facts.candidate(found, exit, u32::from(*width), rhs, lhs));
         }
@@ -453,7 +453,7 @@ impl Facts<'_> {
             dest,
             value: advanced,
             ..
-        } = &ir.blocks[increment.0].stmts[increment.1].kind
+        } = &ir.code.blocks[increment.0].stmts[increment.1].kind
         else {
             return None;
         };
@@ -510,7 +510,7 @@ impl Facts<'_> {
             dest: start_dest,
             value: start_value,
             ..
-        } = &ir.blocks[start.0].stmts[start.1].kind
+        } = &ir.code.blocks[start.0].stmts[start.1].kind
         else {
             return None;
         };
@@ -598,6 +598,7 @@ impl Facts<'_> {
         } + u128::from(first)
             + 1;
         let reads_narrow = ir
+            .code
             .blocks
             .iter()
             .enumerate()
@@ -735,7 +736,7 @@ impl Context<'_> {
                 };
                 if let Some(point) = definition
                     && let StmtKind::Assign { dest, value, .. } =
-                        &self.ir.blocks[point.0].stmts[point.1].kind
+                        &self.ir.code.blocks[point.0].stmts[point.1].kind
                     && !reads_memory(value)
                 {
                     let inner = self.expand(value, point, depth + 1)?;
@@ -818,7 +819,7 @@ impl Rewrite {
         let counted = Expr::reg(index, self.counter_width);
         let mut rewritten = Vec::new();
         for &block in &self.body {
-            for (position, stmt) in ir.blocks[block].stmts.iter().enumerate() {
+            for (position, stmt) in ir.code.blocks[block].stmts.iter().enumerate() {
                 let at = (block, position);
                 let stmt = if at == self.increment {
                     Stmt {
@@ -848,10 +849,10 @@ impl Rewrite {
             }
         }
         for ((block, position), stmt) in rewritten {
-            ir.blocks[block].stmts[position] = stmt;
+            ir.code.blocks[block].stmts[position] = stmt;
         }
         for &entry in &self.entries {
-            let stmts = &mut ir.blocks[entry].stmts;
+            let stmts = &mut ir.code.blocks[entry].stmts;
             let at = match stmts.last() {
                 Some(
                     Stmt {

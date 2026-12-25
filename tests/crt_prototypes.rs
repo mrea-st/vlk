@@ -66,6 +66,7 @@ fn pe_import_and_call_coverage() {
                 .analysis(address, None)
                 .unwrap_or_else(|error| panic!("{} {address:#x}: {error}", fixture.display()))
                 .ir
+                .code
                 .blocks
                 .clone();
             for statement in blocks.iter().flat_map(|block| &block.stmts) {

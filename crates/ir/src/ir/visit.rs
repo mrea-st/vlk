@@ -542,19 +542,20 @@ pub fn unused_temporaries(ir: &super::FunctionIr) -> Vec<u16> {
         super::EXCEPTION,
         super::SELECTOR,
     ]);
-    used.extend(ir.params.iter().map(|param| param.index));
-    used.extend(ir.signed_params.iter().copied());
-    used.extend(ir.pointer_values.iter().copied());
-    used.extend(ir.value_types.keys().copied());
-    used.extend(ir.variable_registers.keys().copied());
-    used.extend(ir.variable_registers.values().copied());
-    used.extend(ir.accesses.iter().map(|access| access.register));
+    used.extend(ir.declaration.params.iter().map(|param| param.index));
+    used.extend(ir.types.signed_params.iter().copied());
+    used.extend(ir.types.pointer_values.iter().copied());
+    used.extend(ir.types.value_types.keys().copied());
+    used.extend(ir.code.variable_registers.keys().copied());
+    used.extend(ir.code.variable_registers.values().copied());
+    used.extend(ir.types.accesses.iter().map(|access| access.register));
     used.extend(
-        ir.structures
+        ir.types
+            .structures
             .iter()
             .flat_map(|structure| structure.elements.iter().copied()),
     );
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         let (writes, reads) = statement_registers(stmt);
         used.extend(writes);
         used.extend(reads);

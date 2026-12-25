@@ -64,7 +64,7 @@ fn macho_names_strip_one_prefix_only_when_safe() {
             vec![vlk_ir::ir::Stmt::ret(vlk_ir::ir::Expr::number(1))],
         );
         ir.addr = address;
-        ir.ret_type = vlk_types::types::CType::I32;
+        ir.declaration.ret_type = vlk_types::types::CType::I32;
         let code = super::super::render(&ir, &[], &symbols, &[]);
         assert!(
             code.contains(&format!("int32_t {expected}(void)")),
@@ -83,7 +83,7 @@ fn macho_names_strip_one_prefix_only_when_safe() {
             signed: false,
         })],
     );
-    ir.ret_type = vlk_types::types::CType::I32;
+    ir.declaration.ret_type = vlk_types::types::CType::I32;
     let code = super::super::render(&ir, &[], &symbols, &[(8, 4)]);
     assert!(code.contains("extern uint32_t object;"), "{code}");
     assert!(code.contains("return object;"), "{code}");

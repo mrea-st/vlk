@@ -17,7 +17,7 @@ fn result_groups_keep_every_value_when_their_children_fold() {
         simplify(&mut ir);
         assert!(
             matches!(
-                &ir.blocks[0].stmts[0].kind,
+                &ir.code.blocks[0].stmts[0].kind,
                 StmtKind::Ret { value: Expr::Apply { op: Operation::Results, args }, .. }
                     if *args == (0..count).map(|last| Expr::number(last + 4)).collect::<Vec<_>>()
             ),
@@ -39,7 +39,7 @@ fn a_shift_that_drops_what_an_extension_adds_shifts_the_value() {
         let mut ir = FunctionIr::single_block(Isa::RiscV64, vec![Stmt::ret(back.clone())]);
         simplify(&mut ir);
         let expected = if kept { back } else { Expr::reg(0, 32) };
-        assert_eq!(ir.blocks[0].stmts[0], Stmt::ret(expected), "{count}");
+        assert_eq!(ir.code.blocks[0].stmts[0], Stmt::ret(expected), "{count}");
     }
 }
 
@@ -73,7 +73,7 @@ fn stores_discard_preserved_register_bits_outside_the_access() {
                 );
                 let mut simplified = original.clone();
                 simplify(&mut simplified);
-                let StmtKind::Store { value, .. } = &simplified.blocks[0].stmts[0].kind else {
+                let StmtKind::Store { value, .. } = &simplified.code.blocks[0].stmts[0].kind else {
                     panic!("the store remains");
                 };
                 let mut reads = rustc_hash::FxHashSet::default();
@@ -132,7 +132,7 @@ fn a_store_does_not_discard_a_real_wide_load_of_preserved_bits() {
         }],
     );
     simplify(&mut ir);
-    let StmtKind::Store { value, .. } = &ir.blocks[0].stmts[0].kind else {
+    let StmtKind::Store { value, .. } = &ir.code.blocks[0].stmts[0].kind else {
         panic!("the store remains");
     };
     let Expr::Bin {
@@ -166,7 +166,7 @@ fn a_store_of_the_lower_word_drops_the_one_joined_above_it() {
             )],
         );
         simplify(&mut ir);
-        let StmtKind::Store { value, .. } = &ir.blocks[0].stmts[0].kind else {
+        let StmtKind::Store { value, .. } = &ir.code.blocks[0].stmts[0].kind else {
             panic!("a store");
         };
         value.clone()
@@ -197,7 +197,7 @@ fn a_mask_drops_the_bits_a_partial_write_kept() {
 
     let StmtKind::Ret {
         value: simplified, ..
-    } = &ir.blocks[0].stmts[0].kind
+    } = &ir.code.blocks[0].stmts[0].kind
     else {
         panic!("the return stays");
     };
@@ -219,7 +219,7 @@ fn folds_an_offset_from_a_subtracted_base() {
 
     simplify(&mut ir);
 
-    let StmtKind::Ret { value, .. } = &ir.blocks[0].stmts[0].kind else {
+    let StmtKind::Ret { value, .. } = &ir.code.blocks[0].stmts[0].kind else {
         panic!("the return stays");
     };
     let expected = Expr::bin(
@@ -242,7 +242,7 @@ fn folds_an_offset_from_a_table_with_the_address_of_the_table() {
 
     simplify(&mut ir);
 
-    let StmtKind::Ret { value, .. } = &ir.blocks[0].stmts[0].kind else {
+    let StmtKind::Ret { value, .. } = &ir.code.blocks[0].stmts[0].kind else {
         panic!("the return stays");
     };
     let expected = Expr::bin(BinOp::Add, Expr::address(0x344c), element);
@@ -266,7 +266,7 @@ fn an_offset_that_wraps_in_a_word_moves_into_a_32_bit_address() {
 
         simplify(&mut ir);
 
-        let StmtKind::Ret { value, .. } = &ir.blocks[0].stmts[0].kind else {
+        let StmtKind::Ret { value, .. } = &ir.code.blocks[0].stmts[0].kind else {
             panic!("the return stays");
         };
         assert!(
@@ -291,7 +291,7 @@ fn subtracting_a_negative_constant_adds_its_magnitude() {
 
     simplify(&mut ir);
 
-    let StmtKind::Ret { value, .. } = &ir.blocks[0].stmts[0].kind else {
+    let StmtKind::Ret { value, .. } = &ir.code.blocks[0].stmts[0].kind else {
         panic!("the return stays");
     };
     let expected = Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(0x80));
@@ -311,9 +311,9 @@ fn a_byte_is_returned_without_what_its_register_held() {
         Isa::I386,
         vec![Stmt::ret(Expr::bin(BinOp::Or, above, byte.clone()))],
     );
-    ir.ret_type = vlk_types::types::CType::int(1, false);
+    ir.declaration.ret_type = vlk_types::types::CType::int(1, false);
     simplify(&mut ir);
-    assert_eq!(ir.blocks[0].stmts, [Stmt::ret(byte)]);
+    assert_eq!(ir.code.blocks[0].stmts, [Stmt::ret(byte)]);
 }
 
 #[test]
@@ -336,7 +336,7 @@ fn a_narrow_read_of_a_constant_keeps_its_low_bits() {
 
     assert!(
         matches!(
-            &ir.blocks[0].stmts[1].kind,
+            &ir.code.blocks[0].stmts[1].kind,
             StmtKind::Ret {
                 value: Expr::Const(1, _),
                 ..
@@ -427,7 +427,7 @@ fn loads_of_adjacent_words_become_one_load_in_the_target_byte_order() {
             joined_words(word_load_from(base, low), word_load_from(base, high))
         };
         assert!(
-            matches!(&ir.blocks[0].stmts[0].kind, StmtKind::Ret { value, .. } if *value == expected),
+            matches!(&ir.code.blocks[0].stmts[0].kind, StmtKind::Ret { value, .. } if *value == expected),
             "{}",
             ir.render()
         );
@@ -450,7 +450,7 @@ fn the_words_of_a_result_returned_in_memory_join_on_a_big_endian_target() {
     // r4 holds the address r0 brought; r5 is another pointer.
     let stores = |ir: &mut FunctionIr, base| {
         let whole = Expr::bin(BinOp::Mul, Expr::reg(6, 64), Expr::reg(7, 64));
-        ir.blocks[0].stmts = vec![
+        ir.code.blocks[0].stmts = vec![
             assign(4, Expr::reg(0, 64)),
             store(
                 base,
@@ -460,12 +460,12 @@ fn the_words_of_a_result_returned_in_memory_join_on_a_big_endian_target() {
             store(base, 12, whole),
         ];
         super::join_words(ir);
-        ir.blocks[0].stmts.len() - 1
+        ir.code.blocks[0].stmts.len() - 1
     };
     let mut ir = FunctionIr::single_block(Isa::Arm32, Vec::new());
     ir.big_endian = true;
     assert_eq!(stores(&mut ir, 4), 2);
-    ir.declared_signature = Some(DeclaredSignature {
+    ir.declaration.signature = Some(DeclaredSignature {
         params: Vec::new(),
         ret: CType::Named("struct d3".to_owned()),
         variadic: false,
@@ -543,7 +543,7 @@ fn adjacent_stores_of_the_words_of_one_value_become_one_store() {
         );
         ir.big_endian = big_endian;
         super::join_words(&mut ir);
-        let wide: Vec<_> = ir.blocks[0]
+        let wide: Vec<_> = ir.code.blocks[0]
             .stmts
             .iter()
             .filter(|stmt| matches!(&stmt.kind, StmtKind::Store { .. }))
@@ -679,7 +679,7 @@ fn a_word_of_a_register_holding_two_joined_words_reads_as_that_word() {
         let Some(Stmt {
             kind: StmtKind::Ret { value, .. },
             ..
-        }) = ir.blocks[0].stmts.last()
+        }) = ir.code.blocks[0].stmts.last()
         else {
             panic!("{}", ir.render());
         };
@@ -808,7 +808,7 @@ fn a_branch_on_the_sign_of_a_left_shift_tests_one_bit() {
             vec![Stmt::brif(cond, shifted, Expr::number(0), 0x100)],
         );
         simplify(&mut ir);
-        let StmtKind::Brif { cond, lhs, rhs, .. } = &ir.blocks[0].stmts[0].kind else {
+        let StmtKind::Brif { cond, lhs, rhs, .. } = &ir.code.blocks[0].stmts[0].kind else {
             panic!("{}", ir.render());
         };
         assert_eq!(*cond, tested, "{}", ir.render());
@@ -844,7 +844,7 @@ fn a_difference_compared_with_zero_compares_its_sides() {
         },
     };
     let mut ir = FunctionIr::single_block(Isa::AArch64, vec![branch]);
-    ir.blocks.push(vlk_ir::ir::Block {
+    ir.code.blocks.push(vlk_ir::ir::Block {
         start: 4,
         stmts: vec![Stmt::ret(truth)],
     });
@@ -854,7 +854,7 @@ fn a_difference_compared_with_zero_compares_its_sides() {
             kind: StmtKind::Brif { lhs, rhs, .. },
             ..
         },
-    ] = &ir.blocks[0].stmts[..]
+    ] = &ir.code.blocks[0].stmts[..]
     else {
         panic!("{}", ir.render());
     };
@@ -872,7 +872,7 @@ fn a_difference_compared_with_zero_compares_its_sides() {
                 },
             ..
         },
-    ] = &ir.blocks[1].stmts[..]
+    ] = &ir.code.blocks[1].stmts[..]
     else {
         panic!("{}", ir.render());
     };
@@ -902,7 +902,7 @@ fn a_select_on_a_shifted_bit_tests_it_in_place() {
     let StmtKind::Ret {
         value: Expr::Select { lhs, .. },
         ..
-    } = &ir.blocks[0].stmts[0].kind
+    } = &ir.code.blocks[0].stmts[0].kind
     else {
         panic!("{}", ir.render());
     };
@@ -962,7 +962,7 @@ fn a_store_of_what_its_stack_bytes_hold_goes() {
     stmts.extend(kept.iter().cloned());
     let mut ir = FunctionIr::single_block(Isa::Arm32, stmts);
     simplify(&mut ir);
-    assert_eq!(ir.blocks[0].stmts, kept);
+    assert_eq!(ir.code.blocks[0].stmts, kept);
 }
 
 #[test]
@@ -1009,7 +1009,7 @@ fn a_double_made_of_an_integer_word_is_the_integer_converted() {
         );
         let before = ir.clone();
         simplify(&mut ir);
-        let StmtKind::Ret { value, .. } = &ir.blocks[0].stmts[0].kind else {
+        let StmtKind::Ret { value, .. } = &ir.code.blocks[0].stmts[0].kind else {
             panic!("return");
         };
         let conversion = |signed| Operation::IntToFloat {
@@ -1067,7 +1067,7 @@ fn flips_by_constants_are_one_flip() {
     ] {
         let mut ir = FunctionIr::single_block(Isa::PowerPc, vec![Stmt::ret(value)]);
         simplify(&mut ir);
-        let StmtKind::Ret { value, .. } = &ir.blocks[0].stmts[0].kind else {
+        let StmtKind::Ret { value, .. } = &ir.code.blocks[0].stmts[0].kind else {
             panic!("return");
         };
         assert_eq!(*value, expected);
@@ -1090,7 +1090,7 @@ fn sums_of_multiples_of_one_term_are_its_multiple() {
         let mut ir =
             FunctionIr::single_block(vlk_base::target::Isa::Mips32, vec![Stmt::ret(value)]);
         super::simplify(&mut ir);
-        let StmtKind::Ret { value, .. } = ir.blocks[0].stmts.pop().unwrap().kind else {
+        let StmtKind::Ret { value, .. } = ir.code.blocks[0].stmts.pop().unwrap().kind else {
             panic!("return remains");
         };
         value
@@ -1187,14 +1187,14 @@ fn a_jump_to_a_constant_block_is_a_branch_on_every_target() {
         Isa::PowerPc,
     ] {
         let mut ir = FunctionIr::single_block(isa, vec![Stmt::jump(Expr::number(0x1000))]);
-        ir.blocks.push(vlk_ir::ir::Block {
+        ir.code.blocks.push(vlk_ir::ir::Block {
             start: 0x1000,
             stmts: vec![Stmt::ret(Expr::number(0))],
         });
         simplify(&mut ir);
         assert!(
             matches!(
-                ir.blocks[0].stmts[..],
+                ir.code.blocks[0].stmts[..],
                 [Stmt {
                     kind: StmtKind::Br { target: 0x1000, .. },
                     ..
@@ -1217,7 +1217,7 @@ fn a_wide_division_of_an_extended_value_divides_the_value() {
             code.to_vec(),
         ));
         let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
-        ir.blocks =
+        ir.code.blocks =
             crate::analysis::lifts::lift(&program, 0, code.len() as u64, &FxHashSet::default())
                 .expect("lifts");
         simplify(&mut ir);
@@ -1238,7 +1238,7 @@ fn a_wide_division_of_an_extended_value_divides_the_value() {
             }
         }
         let (mut wide, mut narrow) = (0, Vec::new());
-        for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+        for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
             for operand in stmt.operands() {
                 count(operand, &mut wide, &mut narrow);
             }
@@ -1374,7 +1374,7 @@ fn an_address_in_the_frame_of_a_32_bit_target_needs_no_mask() {
             let expected = if narrow { after } else { before.clone() };
             let mut ir = FunctionIr::single_block(isa, vec![before]);
             simplify(&mut ir);
-            assert_eq!(ir.blocks[0].stmts, [expected], "{isa:?}");
+            assert_eq!(ir.code.blocks[0].stmts, [expected], "{isa:?}");
         }
     }
 }
@@ -1440,7 +1440,7 @@ fn words_read_on_both_sides_of_a_store_do_not_join() {
         stmts.extend([high.clone(), Stmt::ret(joined.clone())]);
         let mut ir = FunctionIr::single_block(Isa::I386, stmts);
         simplify(&mut ir);
-        let returned = ir.blocks[0].stmts.last();
+        let returned = ir.code.blocks[0].stmts.last();
         assert_eq!(
             returned == Some(&Stmt::ret(whole())),
             joins,
@@ -1467,7 +1467,7 @@ fn a_constant_keeps_where_it_comes_from() {
     let last = |stmts: Vec<Stmt>| {
         let mut ir = FunctionIr::single_block(Isa::X86_64, stmts);
         super::simplify(&mut ir);
-        let stmt = ir.blocks[0].stmts.last().unwrap();
+        let stmt = ir.code.blocks[0].stmts.last().unwrap();
         let mut found = Vec::new();
         for operand in stmt.operands() {
             constants(operand, &mut found);
@@ -1537,7 +1537,11 @@ fn a_compare_keeps_the_reads_of_memory_it_adds_and_takes_away() {
             )],
         );
         simplify(&mut ir);
-        ir.blocks[0].stmts[0].operands().into_iter().next().cloned()
+        ir.code.blocks[0].stmts[0]
+            .operands()
+            .into_iter()
+            .next()
+            .cloned()
     };
     assert_eq!(compared(Expr::reg(2, 64)), Some(Expr::reg(1, 64)));
     let kept = compared(Expr::load(Expr::reg(2, 64), 8)).expect("a compared value");
@@ -1564,7 +1568,7 @@ fn a_term_added_and_taken_away_leaves_any_comparison() {
         let last = |stmt| {
             let mut ir = FunctionIr::single_block(Isa::AArch64, vec![stmt]);
             simplify(&mut ir);
-            ir.blocks[0].stmts.remove(0)
+            ir.code.blocks[0].stmts.remove(0)
         };
         let StmtKind::Brif { lhs, .. } =
             last(Stmt::branch_if(Cond::Cc, width, side, c.clone(), 0)).kind

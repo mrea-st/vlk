@@ -204,7 +204,7 @@ fn reaching<'a>(ssa: &'a Ssa, narrow_return: &dyn Fn(u64) -> bool) -> Reaching<'
         all.insert(phi.value, Definition::Joined(&phi.args));
     }
     let mut values = Vec::new();
-    for (block, body) in ssa.ir.blocks.iter().enumerate() {
+    for (block, body) in ssa.ir.code.blocks.iter().enumerate() {
         for (position, stmt) in body.stmts.iter().enumerate() {
             match &stmt.kind {
                 StmtKind::Assign { dest, value, .. } => {
@@ -402,10 +402,9 @@ pub fn with_words(program: &Program, ir: &FunctionIr, addr: u64, returned: Retur
         return returned;
     }
     let negative = returned.negative
-        && !returned
-            .calls
-            .iter()
-            .any(|(block, position)| declared_wide(program, &ir.blocks[*block].stmts[*position]));
+        && !returned.calls.iter().any(|(block, position)| {
+            declared_wide(program, &ir.code.blocks[*block].stmts[*position])
+        });
     let shown = negative || !crate::lift::transfers::callers(program, addr).is_empty();
     // A test of the low word alone, or a negative word returned elsewhere, tells of a word
     // whoever reads the result.
@@ -462,7 +461,7 @@ pub fn returns_address(ir: &FunctionIr) -> bool {
         values,
         definitions,
     } = reaching(&ssa, &|_| false);
-    let address = |value: &Expr| crate::types::value_width::address(value, &ir.addresses);
+    let address = |value: &Expr| crate::types::value_width::address(value, &ir.code.addresses);
     let mut pending = Vec::new();
     let mut seen = rustc_hash::FxHashSet::default();
     for value in values {

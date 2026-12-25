@@ -159,7 +159,7 @@ fn vector_members(call: &Call, read: &FxHashSet<u16>) -> Vec<ResultRegister> {
 /// The precision of the float that `ir` reads in the register `index`, where all its uses
 /// agree on one.
 fn read_as(ir: &FunctionIr, index: u16) -> Option<Precision> {
-    let stmts = ir.blocks.iter().flat_map(|block| &block.stmts);
+    let stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
     let mut read = stmts.filter_map(|stmt| {
         let mut operands = stmt.operands().into_iter();
         if operands.any(|value| shifted(value, index)) {
@@ -190,6 +190,7 @@ fn read_after(ir: &FunctionIr) -> Vec<(&Stmt, FxHashSet<u16>)> {
     };
     let mut found = Vec::new();
     if !ir
+        .code
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
@@ -231,11 +232,11 @@ fn read_after(ir: &FunctionIr) -> Vec<(&Stmt, FxHashSet<u16>)> {
     };
     let entering = vlk_ir::ir::cfg::backward(&cfg, &FxHashSet::default(), |index, known, live| {
         leaving(known, index, live);
-        for stmt in ir.blocks[index].stmts.iter().rev() {
+        for stmt in ir.code.blocks[index].stmts.iter().rev() {
             step(stmt, live);
         }
     });
-    for (index, block) in ir.blocks.iter().enumerate() {
+    for (index, block) in ir.code.blocks.iter().enumerate() {
         let mut live = FxHashSet::default();
         leaving(&entering, index, &mut live);
         for stmt in block.stmts.iter().rev() {

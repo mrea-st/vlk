@@ -101,10 +101,10 @@ impl Pointers<'_> {
         let places = params.and_then(|params| {
             let places = crate::conventions::words::locations(
                 self.ir.isa,
-                self.ir.convention,
+                self.ir.declaration.convention,
                 super::pairs32::named_float_abi(self.ir, self.declared.types.variadic),
                 &params,
-                self.ir.stack_removed,
+                self.ir.declaration.stack_removed,
             )?;
             Some(params.into_iter().zip(places))
         });
@@ -272,7 +272,11 @@ impl Pointers<'_> {
     /// parameters end at.
     fn own_words(&self) -> Option<i64> {
         let types = &self.declared.types;
-        let words = crate::conventions::declared::own_words(self.image, self.ir.convention, types)?;
+        let words = crate::conventions::declared::own_words(
+            self.image,
+            self.ir.declaration.convention,
+            types,
+        )?;
         Some(words as i64 + 1)
     }
 
@@ -395,15 +399,15 @@ impl Pointers<'_> {
     /// The calls through declared pointers, and whether the stack pointer is
     /// back at its value on entry at every return.
     fn sites(&self) -> (Vec<Site>, bool) {
-        let successors = vlk_ir::ir::cfg::Cfg::normal(&self.ir.blocks).successors;
-        let mut entries: Vec<Option<State>> = vec![None; self.ir.blocks.len()];
+        let successors = vlk_ir::ir::cfg::Cfg::normal(&self.ir.code.blocks).successors;
+        let mut entries: Vec<Option<State>> = vec![None; self.ir.code.blocks.len()];
         entries[0] = Some(self.entry());
         let mut pending = BTreeSet::from([0]);
         while let Some(block) = pending.pop_first() {
             let Some(mut state) = entries[block].clone() else {
                 continue;
             };
-            for stmt in &self.ir.blocks[block].stmts {
+            for stmt in &self.ir.code.blocks[block].stmts {
                 self.step(stmt, &mut state);
             }
             for &next in &successors[block] {
@@ -425,7 +429,7 @@ impl Pointers<'_> {
         let mut balanced = true;
         for (block, entry) in entries.into_iter().enumerate() {
             let Some(mut state) = entry else { continue };
-            for (position, stmt) in self.ir.blocks[block].stmts.iter().enumerate() {
+            for (position, stmt) in self.ir.code.blocks[block].stmts.iter().enumerate() {
                 if matches!(&stmt.kind, StmtKind::Ret { .. }) {
                     balanced &= state.frame == Some(0);
                 }
@@ -447,7 +451,7 @@ impl Pointers<'_> {
 /// its result and the bytes the callee removes from the stack.
 pub(super) fn place_arguments(ir: &mut FunctionIr, image: &Image, declared: Option<&Declared>) {
     let Some(declared) =
-        declared.filter(|_| vlk_arch::arch::register_pairs(ir.isa) && !ir.blocks.is_empty())
+        declared.filter(|_| vlk_arch::arch::register_pairs(ir.isa) && !ir.code.blocks.is_empty())
     else {
         return;
     };
@@ -462,6 +466,7 @@ pub(super) fn place_arguments(ir: &mut FunctionIr, image: &Image, declared: Opti
         )
     };
     if !ir
+        .code
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
@@ -489,7 +494,7 @@ pub(super) fn place_arguments(ir: &mut FunctionIr, image: &Image, declared: Opti
     let (mut sites, balanced) = under(if i386 {
         Convention::Cdecl
     } else {
-        ir.convention
+        ir.declaration.convention
     });
     if i386 && !balanced && !sites.iter().all(named) {
         let (removed, balanced) = under(Convention::Stdcall);
@@ -504,7 +509,7 @@ pub(super) fn place_arguments(ir: &mut FunctionIr, image: &Image, declared: Opti
         let CType::Function { params, ret, .. } = &site.function else {
             continue;
         };
-        let stmt = &mut ir.blocks[site.block].stmts[site.position];
+        let stmt = &mut ir.code.blocks[site.block].stmts[site.position];
         let Some(after) = word_calls::declared_call(image, stmt, site.convention, abi, params, ret)
         else {
             continue;
@@ -514,12 +519,14 @@ pub(super) fn place_arguments(ir: &mut FunctionIr, image: &Image, declared: Opti
             kind: StmtKind::Call(_),
         } = stmt
         {
-            ir.pointer_calls.insert(*at, site.function);
+            ir.calls.pointer_calls.insert(*at, site.function);
         }
         added.push((site.block, site.position + 1, after));
     }
     for (block, position, after) in added.into_iter().rev() {
-        ir.blocks[block].stmts.splice(position..position, after);
+        ir.code.blocks[block]
+            .stmts
+            .splice(position..position, after);
     }
 }
 

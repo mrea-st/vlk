@@ -58,7 +58,7 @@ fn branch(ir: &FunctionIr) -> (Cond, Expr, Expr) {
     let Some(Stmt {
         kind: StmtKind::Brif { cond, lhs, rhs, .. },
         ..
-    }) = ir.blocks[0].stmts.last()
+    }) = ir.code.blocks[0].stmts.last()
     else {
         panic!("the branch stays");
     };
@@ -104,10 +104,10 @@ fn a_test_of_other_bits_or_of_changed_values_stays() {
     assert_eq!(branch(&ir), before);
     // A value compared is written before the branch, and before it all.
     let mut ir = tested(Cond::Ne, high(0x45), 0);
-    ir.blocks[0]
+    ir.code.blocks[0]
         .stmts
         .insert(3, assign(VALUES[0], Expr::number(0)));
-    ir.blocks[0]
+    ir.code.blocks[0]
         .stmts
         .insert(0, assign(VALUES[0], Expr::number(1)));
     let before = branch(&ir);
@@ -130,7 +130,7 @@ fn the_bits_a_test_masks_away_do_not_matter() {
     let kept = bits(BinOp::And, Expr::reg(EARLIER, 64), !0xffff);
     let beside = |mask| {
         let mut ir = tested(Cond::Ne, high(mask), 0);
-        let StmtKind::Assign { value, .. } = &mut ir.blocks[0].stmts[2].kind else {
+        let StmtKind::Assign { value, .. } = &mut ir.code.blocks[0].stmts[2].kind else {
             panic!("the word");
         };
         *value = Expr::bin(
@@ -138,7 +138,9 @@ fn the_bits_a_test_masks_away_do_not_matter() {
             kept.clone(),
             bits(BinOp::And, value.clone(), 0xffff),
         );
-        ir.blocks[0].stmts.insert(0, assign(EARLIER, first.clone()));
+        ir.code.blocks[0]
+            .stmts
+            .insert(0, assign(EARLIER, first.clone()));
         let before = branch(&ir);
         settle_comparisons(&mut ir);
         (before, branch(&ir))
@@ -157,7 +159,7 @@ fn a_word_is_followed_through_every_variable_it_was_computed_in() {
     let mut alone = tested(Cond::Ne, high(0x45), 0);
     settle_comparisons(&mut alone);
     let mut ir = tested(Cond::Ne, high(0x45), 0);
-    let stmts = &mut ir.blocks[0].stmts;
+    let stmts = &mut ir.code.blocks[0].stmts;
     let Some(last) = stmts.pop() else {
         panic!("the branch");
     };

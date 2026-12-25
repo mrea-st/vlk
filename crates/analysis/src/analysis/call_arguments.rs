@@ -30,12 +30,23 @@ fn incoming_arguments(
     ir: &FunctionIr,
     types: Option<&vlk_loader::loader::dwarf::FunctionTypes>,
 ) -> FxHashSet<u16> {
-    let mut incoming: FxHashSet<u16> = ir.params.iter().map(|param| param.index).collect();
-    if ir.convention == Convention::Win64
+    let mut incoming: FxHashSet<u16> = ir
+        .declaration
+        .params
+        .iter()
+        .map(|param| param.index)
+        .collect();
+    if ir.declaration.convention == Convention::Win64
         && let Some(types) =
             types.filter(|types| !crate::conventions::declared::has_aggregate(types))
     {
-        for (register, layout) in ir.convention.arguments().iter().zip(&types.param_layouts) {
+        for (register, layout) in ir
+            .declaration
+            .convention
+            .arguments()
+            .iter()
+            .zip(&types.param_layouts)
+        {
             if layout.as_ref().is_ok_and(|layout| {
                 matches!(layout.size, 1 | 2 | 4 | 8)
                     && matches!(
@@ -130,7 +141,7 @@ pub(super) fn consumed_writes(
     let stacked = stacked::decide(ir, program);
     let mut consumed = FxHashSet::default();
     let mut set = FxHashMap::default();
-    for block in &ir.blocks {
+    for block in &ir.code.blocks {
         let mut last: FxHashMap<u16, u64> = FxHashMap::default();
         let mut read_since: FxHashMap<u16, bool> = FxHashMap::default();
         for stmt in &block.stmts {
@@ -186,7 +197,7 @@ pub(super) fn consumed_writes(
         result_addresses: program
             .map_or_else(FxHashMap::default, |program| result_addresses(program, ir)),
         counts: program.map_or_else(FxHashMap::default, |program| {
-            let stmts = ir.blocks.iter().flat_map(|block| &block.stmts);
+            let stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
             stmts
                 .filter(|stmt| matches!(&stmt.kind, StmtKind::Call(Call { args: None, .. })))
                 .filter_map(|stmt| Some((stmt.at?, counts_of(program, stmt)?)))
@@ -215,7 +226,7 @@ fn result_addresses(program: &crate::analysis::Program, ir: &FunctionIr) -> FxHa
             crate::lift::result_address(*convention, &summary)?,
         ))
     };
-    let stmts = ir.blocks.iter().flat_map(|block| &block.stmts);
+    let stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
     stmts.filter_map(address).collect()
 }
 
@@ -243,13 +254,14 @@ pub(super) fn set_up_arguments(
     let incoming = incoming_arguments(ir, declared.map(|declared| &*declared.types));
     let isa = ir.isa;
     let word = u32::from(vlk_arch::arch::pointer_bits(isa));
-    let own = ir.convention;
+    let own = ir.declaration.convention;
     // Only the operation of a system call is looked up in the blocks
     // before its own.
-    let left = constants_left(&ir.blocks);
-    let entering = vlk_ir::ir::cfg::Cfg::normal(&ir.blocks).predecessors;
+    let left = constants_left(&ir.code.blocks);
+    let entering = vlk_ir::ir::cfg::Cfg::normal(&ir.code.blocks).predecessors;
     let now = image.map_or_else(FxHashMap::default, |image| at_pointer_calls(image, ir));
     let parameters: FxHashSet<u16> = ir
+        .declaration
         .params
         .iter()
         .map(|param| param.index)
@@ -257,10 +269,10 @@ pub(super) fn set_up_arguments(
         .collect();
     // What each block leaves written, for the blocks it jumps to: a call
     // can follow, as in an epilogue shared by tail calls.
-    let mut exits: Vec<FxHashSet<u16>> = vec![FxHashSet::default(); ir.blocks.len()];
+    let mut exits: Vec<FxHashSet<u16>> = vec![FxHashSet::default(); ir.code.blocks.len()];
     let mut pointer_calls = Vec::new();
-    for (position, block) in ir.blocks.iter_mut().enumerate() {
-        let mut written = if position == 0 && ir.convention == Convention::Win64 {
+    for (position, block) in ir.code.blocks.iter_mut().enumerate() {
+        let mut written = if position == 0 && ir.declaration.convention == Convention::Win64 {
             incoming.clone()
         } else if position > 0
             && let Some((first, rest)) = entering[position].split_first()
@@ -577,7 +589,7 @@ pub(super) fn set_up_arguments(
         }
         exits[position] = written;
     }
-    ir.pointer_calls.extend(pointer_calls);
+    ir.calls.pointer_calls.extend(pointer_calls);
 }
 
 /// `expr` in terms of the registers as the function was entered, where it

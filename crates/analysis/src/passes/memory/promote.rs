@@ -19,8 +19,9 @@ pub fn promote_frame_slots(ir: &mut FunctionIr) {
     crate::observer::checked("passes::memory::promote_frame_slots", ir, |ir| {
         let ends_here =
             |stmt: &Stmt| matches!(&stmt.kind, StmtKind::Trap(_) | StmtKind::ExceptionReturn);
-        if ir.blocks.iter().any(opaque)
+        if ir.code.blocks.iter().any(opaque)
             || ir
+                .code
                 .blocks
                 .iter()
                 .flat_map(|block| &block.stmts)
@@ -54,7 +55,7 @@ fn slots(ir: &FunctionIr, frame: &Frame) -> Vec<Slot> {
     let mut loaded: FxHashSet<Slot> = FxHashSet::default();
     let mut machine: Vec<Slot> = Vec::new();
     let mut known = true;
-    frame.visit(&ir.blocks, |state, _, stmt| {
+    frame.visit(&ir.code.blocks, |state, _, stmt| {
         let mut access = |addr: &Expr, bytes: u8, slots: &mut FxHashSet<Slot>| {
             let at = state.value(addr);
             known &= !at.may_point() || at.stack().is_some();
@@ -80,6 +81,7 @@ fn slots(ir: &FunctionIr, frame: &Frame) -> Vec<Slot> {
     let pointed = |at: Address| {
         at.base == Base::Stack
             && ir
+                .frame
                 .pointed_ranges
                 .iter()
                 .any(|(start, end)| (*start..*end).contains(&at.offset))
@@ -92,7 +94,7 @@ fn slots(ir: &FunctionIr, frame: &Frame) -> Vec<Slot> {
     // A structure the debug information declares keeps its members.
     let one_value = |(at, bytes): Slot| {
         at.base != Base::Stack
-            || ir.debug_locals.iter().all(|local| {
+            || ir.frame.debug_locals.iter().all(|local| {
                 let end = i128::from(local.slot) + i128::from(local.size);
                 end <= i128::from(at.offset)
                     || i128::from(at.offset) + i128::from(bytes) <= i128::from(local.slot)
@@ -122,9 +124,9 @@ fn slots(ir: &FunctionIr, frame: &Frame) -> Vec<Slot> {
         })
         .collect();
     slots.sort_unstable();
-    frame.visit(&ir.blocks, |state, _, stmt| {
+    frame.visit(&ir.code.blocks, |state, _, stmt| {
         if matches!(&stmt.kind, StmtKind::Call(_) | StmtKind::Machine { .. }) {
-            let writes = Writes::of(stmt, state, ir.convention);
+            let writes = Writes::of(stmt, state, ir.declaration.convention);
             slots.retain(|(at, bytes)| writes.leaves(*at, *bytes));
         }
     });
@@ -162,12 +164,12 @@ fn promote(ir: &mut FunctionIr) -> bool {
     let cfg = Cfg::of(ir);
     // Code an exception leads to reads what the slot held at the call, which a variable set
     // again in the same block does not keep.
-    let pads: FxHashSet<usize> = (0..ir.blocks.len())
+    let pads: FxHashSet<usize> = (0..ir.code.blocks.len())
         .flat_map(|block| cfg.landing_pads(block))
         .copied()
         .collect();
     let after_pads = cfg.after(pads.iter().copied());
-    let frame = Frame::new(&ir.blocks, &cfg, Rules::of(ir));
+    let frame = Frame::new(&ir.code.blocks, &cfg, Rules::of(ir));
     let slots = slots(ir, &frame);
     if slots.is_empty() {
         return false;
@@ -177,7 +179,7 @@ fn promote(ir: &mut FunctionIr) -> bool {
     };
     let entries = forward(
         &mut initialized,
-        &ir.blocks,
+        &ir.code.blocks,
         &cfg,
         [(0, FxHashSet::default())],
     );
@@ -186,7 +188,7 @@ fn promote(ir: &mut FunctionIr) -> bool {
     let mut cursor = frame.cursor();
     visit(
         &mut initialized,
-        &ir.blocks,
+        &ir.code.blocks,
         &entries,
         |stored, place, stmt| {
             let state = cursor.before(place);
@@ -213,12 +215,13 @@ fn promote(ir: &mut FunctionIr) -> bool {
     }
     let left = registers.len() < set.len();
     let calls = ir
+        .code
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
         .any(|stmt| matches!(&stmt.kind, StmtKind::Call(_)));
     let big_endian = ir.big_endian;
-    for (block, code) in ir.blocks.iter_mut().enumerate() {
+    for (block, code) in ir.code.blocks.iter_mut().enumerate() {
         if frame.entry(block).is_none() {
             continue;
         }
@@ -262,19 +265,19 @@ fn promote(ir: &mut FunctionIr) -> bool {
             .iter()
             .map(|((_, bytes), register)| (*register, *bytes))
             .collect();
-        for (variable, source) in &ir.variable_registers {
+        for (variable, source) in &ir.code.variable_registers {
             if let Some(&bytes) = bytes.get(source) {
                 let ty = vlk_types::types::CType::Int {
                     bytes,
                     signed: false,
                 };
-                ir.value_types.insert(*variable, ty);
+                ir.types.value_types.insert(*variable, ty);
             }
         }
     }
     // The first variable of a slot stands for the slot, which leaves the register free.
     let mut first: FxHashMap<u16, u16> = FxHashMap::default();
-    for (variable, source) in &mut ir.variable_registers {
+    for (variable, source) in &mut ir.code.variable_registers {
         if split.binary_search(source).is_ok() {
             *source = *first.entry(*source).or_insert(*variable);
         }

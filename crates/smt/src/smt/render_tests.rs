@@ -25,7 +25,7 @@ fn wrapping_arithmetic_avoids_c_overflow() {
     );
     let mut ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(value)]);
     ir.name = Some("masked_sum".to_owned());
-    ir.params = [7, 6]
+    ir.declaration.params = [7, 6]
         .into_iter()
         .enumerate()
         .map(|(position, index)| Param {
@@ -50,7 +50,7 @@ fn wrapping_arithmetic_avoids_c_overflow() {
         })],
     );
     indexed.name = Some("indexed_value".to_owned());
-    indexed.params = vec![
+    indexed.declaration.params = vec![
         Param {
             index: 7,
             name: "base".to_owned(),
@@ -73,7 +73,7 @@ fn wrapping_arithmetic_avoids_c_overflow() {
         ))],
     );
     negated.name = Some("negated_value".to_owned());
-    negated.params = vec![Param {
+    negated.declaration.params = vec![Param {
         index: 7,
         name: "input".to_owned(),
         ty: CType::I64,
@@ -92,7 +92,7 @@ fn wrapping_arithmetic_avoids_c_overflow() {
                 ))],
             );
             divided.name = Some(format!("{name}_{bits}"));
-            divided.params = [7, 6]
+            divided.declaration.params = [7, 6]
                 .into_iter()
                 .enumerate()
                 .map(|(position, index)| Param {
@@ -119,7 +119,7 @@ fn wrapping_arithmetic_avoids_c_overflow() {
                 vec![Stmt::ret(Expr::apply(op, vec![Expr::reg(7, 64)]))],
             );
             counted.name = Some(format!("{name}_{bits}"));
-            counted.params = vec![Param {
+            counted.declaration.params = vec![Param {
                 index: 7,
                 name: "input".to_owned(),
                 ty: CType::U64,
@@ -290,7 +290,7 @@ fn compiled_scalar_c_is_equivalent_to_ir() {
                     let mut ir =
                         FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(value.clone())]);
                     ir.name = Some(name.clone());
-                    ir.params = [7, 6]
+                    ir.declaration.params = [7, 6]
                         .into_iter()
                         .enumerate()
                         .map(|(position, index)| Param {
@@ -474,8 +474,8 @@ fn compiled_assignments_and_return_conversions_are_equivalent() {
                     };
                     let mut ir = FunctionIr::single_block(Isa::X86_64, statements);
                     ir.name = Some(name.clone());
-                    ir.ret_type = ty.clone();
-                    ir.params = [7, 6]
+                    ir.declaration.ret_type = ty.clone();
+                    ir.declaration.params = [7, 6]
                         .into_iter()
                         .enumerate()
                         .map(|(position, index)| Param {
@@ -536,7 +536,7 @@ fn integer_addresses_read_memory_without_casts_to_their_sign() {
                     let mut ir =
                         FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(value.clone())]);
                     ir.name = Some(name.clone());
-                    ir.params = [7, 6]
+                    ir.declaration.params = [7, 6]
                         .into_iter()
                         .enumerate()
                         .map(|(position, index)| Param {

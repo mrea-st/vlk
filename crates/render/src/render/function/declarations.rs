@@ -276,6 +276,7 @@ fn declare_locals(input: Input<'_>, out: &mut Vec<Declaration>) {
         }
         let alignment = ctx
             .ir
+            .frame
             .entry_alignment
             .filter(|entry| (local.slot as u64).wrapping_add(entry.residue) % entry.modulus == 0)
             .map_or(16, |entry| entry.modulus.max(16));

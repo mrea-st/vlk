@@ -32,11 +32,11 @@ fn chosen(isa: Isa, rounded: u32) -> EntryAlignment {
 /// Chooses the alignment on entry of a function that rounds its stack pointer down to
 /// more than what is known of it, where the choice shows nowhere.
 pub(super) fn choose_alignment(ir: &mut FunctionIr) {
-    if ir.blocks.iter().any(vlk_ir::ir::cfg::opaque) {
+    if ir.code.blocks.iter().any(vlk_ir::ir::cfg::opaque) {
         return;
     }
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
-    let mut roundings = ir.blocks.iter().enumerate().flat_map(|(block, code)| {
+    let mut roundings = ir.code.blocks.iter().enumerate().flat_map(|(block, code)| {
         (0..code.stmts.len()).filter_map(move |at| {
             let place = Place {
                 block,
@@ -50,7 +50,7 @@ pub(super) fn choose_alignment(ir: &mut FunctionIr) {
     };
     let rounded = rounding.multiple;
     let narrow = vlk_arch::arch::pointer_bytes(ir.isa) == 4;
-    let known = ir.entry_alignment.map_or(1, |entry| entry.modulus);
+    let known = ir.frame.entry_alignment.map_or(1, |entry| entry.modulus);
     let follow = Follow {
         sp,
         narrow,
@@ -58,8 +58,10 @@ pub(super) fn choose_alignment(ir: &mut FunctionIr) {
         masked: rounding.masked.then_some(place),
         saved: Saved::default(),
     };
-    if u64::from(rounded) > known && follow.unobserved(&ir.blocks, &Cfg::of(ir), ir.convention) {
-        ir.entry_alignment = Some(chosen(ir.isa, rounded));
+    if u64::from(rounded) > known
+        && follow.unobserved(&ir.code.blocks, &Cfg::of(ir), ir.declaration.convention)
+    {
+        ir.frame.entry_alignment = Some(chosen(ir.isa, rounded));
     }
 }
 

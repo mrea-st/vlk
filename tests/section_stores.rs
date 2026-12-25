@@ -30,6 +30,7 @@ fn executable_section_stores_compile_and_match_native_memory() {
             let address = binary.find(name).unwrap().addr;
             let ir = &binary.analysis(address, None).unwrap().ir;
             let widths: Vec<u8> = ir
+                .code
                 .blocks
                 .iter()
                 .flat_map(|block| &block.stmts)
@@ -146,6 +147,7 @@ fn caller_memory_stores_use_named_stack_arguments() {
         let address = binary.find(name).unwrap().addr;
         let ir = &binary.analysis(address, None).unwrap().ir;
         let stores = ir
+            .code
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)
@@ -214,14 +216,14 @@ fn abi_spills_and_stack_outputs_compile_and_match_memory() {
                 let name = format!("stack_output_{width}_{read}");
                 let mut ir = template.clone();
                 ir.addr = 0;
-                ir.convention = convention;
-                ir.stack_spills = spills;
-                ir.stack_params.clear();
-                ir.declared_signature = None;
-                ir.params = vec![Param::new(register, "value", CType::U64)];
+                ir.declaration.convention = convention;
+                ir.frame.stack_spills = spills;
+                ir.declaration.stack_params.clear();
+                ir.declaration.signature = None;
+                ir.declaration.params = vec![Param::new(register, "value", CType::U64)];
                 ir.name = Some(name.clone());
-                ir.ret_type = CType::U64;
-                ir.blocks = vec![Block {
+                ir.declaration.ret_type = CType::U64;
+                ir.code.blocks = vec![Block {
                     start: 0,
                     stmts: vec![
                         Stmt::store(at(spill), Expr::reg(register, 64), width),
@@ -373,9 +375,9 @@ fn stores_crossing_the_frame_boundary_keep_caller_bytes() {
             let name = format!("crossing_{architecture}_{width}");
             let mut ir = template.clone();
             ir.addr = 0;
-            ir.params = vec![Param::new(0, "value", CType::int(width, false))];
+            ir.declaration.params = vec![Param::new(0, "value", CType::int(width, false))];
             let offset = if width == 1 { 0 } else { u64::MAX };
-            ir.blocks = vec![Block {
+            ir.code.blocks = vec![Block {
                 start: 0,
                 stmts: vec![
                     Stmt::store(

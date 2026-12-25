@@ -55,7 +55,7 @@ pub fn split(
             .collect();
         let mut read = false;
         let mut edits = Vec::new();
-        for (block, body) in ir.blocks.iter().enumerate() {
+        for (block, body) in ir.code.blocks.iter().enumerate() {
             for (position, stmt) in body.stmts.iter().enumerate() {
                 if statement_writes_register(stmt, register) {
                     return None;
@@ -87,10 +87,12 @@ pub fn split(
             return None;
         }
         for (block, position, stmts) in edits.into_iter().rev() {
-            ir.blocks[block].stmts.splice(position..=position, stmts);
+            ir.code.blocks[block]
+                .stmts
+                .splice(position..=position, stmts);
         }
         let whole = || Expr::reg(register, word * 8);
-        ir.blocks[0].stmts.splice(
+        ir.code.blocks[0].stmts.splice(
             0..0,
             members.iter().map(|member| {
                 Stmt::assign(
@@ -131,7 +133,7 @@ pub fn split_returned(ir: &mut FunctionIr, number: usize, word: u8, places: &[(u
         let volatile = vlk_ir::ir::frame::MayBeVolatile::of(ir);
         let big_endian = ir.big_endian;
         let mut changed = false;
-        for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+        for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
             let StmtKind::Ret { value, .. } = &mut stmt.kind else {
                 continue;
             };

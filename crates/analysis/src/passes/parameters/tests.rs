@@ -35,7 +35,7 @@ fn caller_frame_parameter_spills_preserve_memory() {
                         Stmt::ret(Expr::number(0)),
                     ],
                 );
-                before.params.push(Param {
+                before.declaration.params.push(Param {
                     index: 0,
                     name: "value".into(),
                     ty: CType::int(width, false),
@@ -73,20 +73,20 @@ fn parameter_result_bindings_stay_when_a_successor_reads_them() {
             }),
         }],
     );
-    ir.params.push(Param {
+    ir.declaration.params.push(Param {
         index: 3,
         name: "input".into(),
         ty: CType::U64,
     });
-    ir.blocks.push(vlk_ir::ir::Block {
+    ir.code.blocks.push(vlk_ir::ir::Block {
         start: 1,
         stmts: vec![Stmt::ret(Expr::reg(3, 64))],
     });
     drop_unused_parameter_outputs(&mut ir);
-    assert_eq!(ir.blocks[0].stmts[0].call_outputs().len(), 1);
-    ir.blocks[1].stmts[0] = Stmt::ret(Expr::number(0));
+    assert_eq!(ir.code.blocks[0].stmts[0].call_outputs().len(), 1);
+    ir.code.blocks[1].stmts[0] = Stmt::ret(Expr::number(0));
     drop_unused_parameter_outputs(&mut ir);
-    assert!(ir.blocks[0].stmts[0].call_outputs().is_empty());
+    assert!(ir.code.blocks[0].stmts[0].call_outputs().is_empty());
 }
 
 fn address(offset: i64) -> Expr {
@@ -103,8 +103,8 @@ fn load(offset: i64) -> Expr {
 
 fn function(input: i64, stmts: Vec<Stmt>) -> FunctionIr {
     let mut ir = FunctionIr::single_block(Isa::AArch64, stmts);
-    ir.convention = Convention::Aapcs64;
-    ir.params = [0, 1]
+    ir.declaration.convention = Convention::Aapcs64;
+    ir.declaration.params = [0, 1]
         .into_iter()
         .map(|index| Param {
             index,
@@ -112,7 +112,7 @@ fn function(input: i64, stmts: Vec<Stmt>) -> FunctionIr {
             ty: CType::U64,
         })
         .collect();
-    ir.stack_params = vec![StackParam {
+    ir.declaration.stack_params = vec![StackParam {
         offset: input,
         size: 8,
         name: "incoming".to_owned(),
@@ -192,7 +192,7 @@ fn only_private_spills_fold() {
         assert_eq!(outcome(&ir, slot), expected);
         if slot >= 0 {
             assert!(matches!(
-                ir.blocks[0].stmts.first(),
+                ir.code.blocks[0].stmts.first(),
                 Some(Stmt {
                     kind: StmtKind::Store { .. },
                     ..
@@ -201,7 +201,7 @@ fn only_private_spills_fold() {
             continue;
         }
         assert!(matches!(
-            ir.blocks[0].stmts.as_slice(),
+            ir.code.blocks[0].stmts.as_slice(),
             [Stmt {
                 kind: StmtKind::Ret {
                     value: Expr::Reg {
@@ -264,20 +264,20 @@ fn a_landing_pad_reads_no_parameter_in_a_register_the_unwinder_does_not_restore(
             Stmt::ret(Expr::reg(copy, 64)),
         ],
     );
-    ir.blocks.push(vlk_ir::ir::Block {
+    ir.code.blocks.push(vlk_ir::ir::Block {
         start: 0x40,
         stmts: vec![Stmt::ret(Expr::reg(copy, 64))],
     });
-    ir.landing_pads = vec![(0x40, vec![(0, 0x10)])];
-    ir.params.push(Param {
+    ir.code.landing_pads = vec![(0x40, vec![(0, 0x10)])];
+    ir.declaration.params.push(Param {
         index: 7,
         name: "value".into(),
         ty: CType::U64,
     });
-    ir.value_types.insert(copy, CType::U64);
+    ir.types.value_types.insert(copy, CType::U64);
     fold_saved_parameters(&mut ir);
     assert!(
-        !vlk_ir::ir::visit::statement_reads(&ir.blocks[1].stmts[0]).contains(&7),
+        !vlk_ir::ir::visit::statement_reads(&ir.code.blocks[1].stmts[0]).contains(&7),
         "{}",
         ir.render()
     );
@@ -301,11 +301,11 @@ fn a_reload_reads_its_spill_beside_an_argument_of_any_extent() {
                 Stmt::ret(load(slot)),
             ],
         );
-        ir.stack_params[0].size = size;
+        ir.declaration.stack_params[0].size = size;
         let expected = outcome(&ir, slot);
         fold_saved_parameters(&mut ir);
         assert_eq!(outcome(&ir, slot), expected, "{slot}");
-        let (last, before) = ir.blocks[0].stmts.split_last().unwrap();
+        let (last, before) = ir.code.blocks[0].stmts.split_last().unwrap();
         assert_eq!(last, &Stmt::ret(Expr::reg(0, 64)), "{slot}");
         // The caller may read what lies above the stack pointer it calls with.
         assert_eq!(before.len(), usize::from(slot >= 0), "{slot}");
@@ -347,7 +347,7 @@ fn a_parameter_folded_across_a_call_is_kept_by_the_call() {
             }),
         ],
     );
-    ir.params.push(Param {
+    ir.declaration.params.push(Param {
         index: 0,
         name: "value".into(),
         ty: CType::int(4, false),
@@ -371,7 +371,7 @@ fn a_parameter_folded_across_a_call_is_kept_by_the_call() {
             kind: StmtKind::Ret { value, .. },
             ..
         },
-    ] = ir.blocks[0].stmts.as_slice()
+    ] = ir.code.blocks[0].stmts.as_slice()
     else {
         panic!("{}", ir.render());
     };
@@ -400,13 +400,13 @@ fn a_parameter_no_call_changes_is_read_in_its_register() {
             }),
         ],
     );
-    ir.params.push(Param {
+    ir.declaration.params.push(Param {
         index: 0,
         name: "value".into(),
         ty: CType::int(4, false),
     });
     fold_saved_parameters(&mut ir);
-    assert_eq!(ir.blocks[0].stmts, [Stmt::ret(Expr::reg(0, 32),)]);
+    assert_eq!(ir.code.blocks[0].stmts, [Stmt::ret(Expr::reg(0, 32),)]);
 }
 
 #[test]
@@ -435,13 +435,13 @@ fn a_copy_of_a_parameter_read_after_a_call_reads_its_entry_variable() {
             Stmt::ret(Expr::reg(copy, 32)),
         ],
     );
-    ir.params.push(Param {
+    ir.declaration.params.push(Param {
         index: 0,
         name: "value".into(),
         ty: CType::int(4, false),
     });
     // A copy of another type stays a variable of its own.
-    ir.value_types.insert(copy, CType::int(4, true));
+    ir.types.value_types.insert(copy, CType::int(4, true));
     fold_saved_parameters(&mut ir);
     // The copy reads a variable set from r0 on entry, which the call cannot
     // change, so it is read where it is used.
@@ -460,7 +460,7 @@ fn a_copy_of_a_parameter_read_after_a_call_reads_its_entry_variable() {
             kind: StmtKind::Ret { value, .. },
             ..
         },
-    ] = ir.blocks[0].stmts.as_slice()
+    ] = ir.code.blocks[0].stmts.as_slice()
     else {
         panic!("{}", ir.render());
     };
@@ -511,18 +511,18 @@ fn a_second_fold_keeps_the_entry_variable_set_from_the_register() {
             )),
         ],
     );
-    ir.params.push(Param {
+    ir.declaration.params.push(Param {
         index: 0,
         name: "value".into(),
         ty: CType::int(4, false),
     });
-    ir.value_types.insert(copy, CType::int(4, true));
+    ir.types.value_types.insert(copy, CType::int(4, true));
     fold_saved_parameters(&mut ir);
     let candidate = integer_copy_candidate(&ir).unwrap_or(ir);
     let Some(Stmt {
         kind: StmtKind::Assign { dest, value, .. },
         ..
-    }) = candidate.blocks[0].stmts.first()
+    }) = candidate.code.blocks[0].stmts.first()
     else {
         panic!("{}", candidate.render());
     };
@@ -566,14 +566,14 @@ fn a_wide_spill_of_a_narrow_parameter_copy_reads_its_32_bits() {
             }),
         ],
     );
-    ir.params.push(Param {
+    ir.declaration.params.push(Param {
         index: 7,
         name: "value".into(),
         ty: CType::int(4, false),
     });
     fold_saved_parameters(&mut ir);
     assert_eq!(
-        ir.blocks[0].stmts.last(),
+        ir.code.blocks[0].stmts.last(),
         Some(&Stmt::ret(Expr::reg(7, 32),)),
         "{}",
         ir.render()
@@ -602,7 +602,7 @@ fn a_narrow_parameter_copy_in_wider_arithmetic_keeps_its_width() {
         ],
     );
     let mut ir = original.clone();
-    ir.params.push(Param {
+    ir.declaration.params.push(Param {
         index: 7,
         name: "value".into(),
         ty: CType::int(4, false),
@@ -676,15 +676,15 @@ fn a_register_a_call_may_change_holds_its_parameter_until_it_is_read_again() {
 #[test]
 fn a_call_in_a_loop_replaces_a_parameter_the_next_turn_passes_again() {
     let mut ir = passed_on(Vec::new(), Expr::number(0));
-    let entry = ir.blocks[0].start;
-    let after = ir.blocks[0].stmts.split_off(1);
-    ir.blocks[0].stmts.push(Stmt::brif(
+    let entry = ir.code.blocks[0].start;
+    let after = ir.code.blocks[0].stmts.split_off(1);
+    ir.code.blocks[0].stmts.push(Stmt::brif(
         vlk_ir::ir::Cond::Ne,
         Expr::reg(0, 64),
         Expr::number(0),
         entry,
     ));
-    ir.blocks.push(vlk_ir::ir::Block {
+    ir.code.blocks.push(vlk_ir::ir::Block {
         start: entry + 0x10,
         stmts: after,
     });
@@ -700,7 +700,7 @@ fn a_parameter_reloaded_in_a_loop_is_read_through_its_entry_variable_there() {
     let low = Expr::bin(BinOp::And, Expr::reg(PASSED, 64), Expr::number(0xffff_ffff));
     let block = |start, stmts| vlk_ir::ir::Block { start, stmts };
     let mut ir = FunctionIr::single_block(isa, Vec::new());
-    ir.blocks = vec![
+    ir.code.blocks = vec![
         block(
             0,
             vec![
@@ -728,7 +728,7 @@ fn a_parameter_reloaded_in_a_loop_is_read_through_its_entry_variable_there() {
         ),
         block(0x20, vec![Stmt::ret(Expr::number(0))]),
     ];
-    ir.params.push(Param {
+    ir.declaration.params.push(Param {
         index: PASSED,
         name: "value".into(),
         ty: CType::U32,
@@ -741,7 +741,7 @@ fn a_parameter_reloaded_in_a_loop_is_read_through_its_entry_variable_there() {
     // The register holds the whole parameter on the first turn and its low word on the
     // next, and nothing on the way back after the call.
     assert_eq!(
-        ir.blocks[1].stmts[0]
+        ir.code.blocks[1].stmts[0]
             .call()
             .and_then(|call| call.args.clone()),
         Some(vec![Expr::bin(

@@ -25,16 +25,17 @@ pub(crate) fn apply_width_types(
                 .iter()
                 .any(|register| !narrow(ir, *register))
     });
-    let narrow_return = wide_return == Some(false) && ir.ret_type == CType::U64;
-    let widen_return = wide_return == Some(true) && ir.ret_type.is_32_bit_int();
+    let narrow_return = wide_return == Some(false) && ir.declaration.ret_type == CType::U64;
+    let widen_return = wide_return == Some(true) && ir.declaration.ret_type.is_32_bit_int();
     let decided: Vec<bool> = ir
+        .declaration
         .params
         .iter()
         .map(|param| narrow(ir, param.index) && !param.ty.is_pointer() && param.ty != CType::I32)
         .collect();
     let mut evidence = SignEvidence::of(ir);
     evidence.follow_names(ir);
-    for param in &mut ir.stack_params {
+    for param in &mut ir.declaration.stack_params {
         let bytes = param.size as u8;
         if param.ty == CType::int(bytes, false)
             && evidence.signed_slots.contains(&(param.offset, bytes))
@@ -45,11 +46,12 @@ pub(crate) fn apply_width_types(
     // Without an unsigned operation on it, an integer is most likely signed,
     // as C's `int` and `long` are.
     let signed: Vec<bool> = ir
+        .declaration
         .params
         .iter()
         .map(|param| {
             !param.ty.is_pointer()
-                && (ir.signed_params.contains(&param.index)
+                && (ir.types.signed_params.contains(&param.index)
                     || evidence.signed.contains(&param.index)
                     || (!evidence.unsigned.contains(&param.index)
                         && !(evidence.wrapping.contains(&param.index)
@@ -57,6 +59,7 @@ pub(crate) fn apply_width_types(
         })
         .collect();
     for ((param, narrow), signed) in ir
+        .declaration
         .params
         .iter_mut()
         .zip(decided.iter().copied())
@@ -78,19 +81,23 @@ pub(crate) fn apply_width_types(
         }
     }
     if narrow_return {
-        ir.ret_type = CType::U32;
+        ir.declaration.ret_type = CType::U32;
     }
     if widen_return {
-        ir.ret_type = if ir.ret_type == CType::I32 {
+        ir.declaration.ret_type = if ir.declaration.ret_type == CType::I32 {
             CType::I64
         } else {
             CType::U64
         };
     }
     // The caller reads no more of a value than the result has.
-    let bits = ir.ret_type.integer().map_or(64, |(bits, _)| bits);
+    let bits = ir
+        .declaration
+        .ret_type
+        .integer()
+        .map_or(64, |(bits, _)| bits);
     let mut unsigned = false;
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         if let vlk_ir::ir::StmtKind::Ret { value, .. } = &stmt.kind {
             let mut returned = SignEvidence::default();
             returned.walk_demanded(value, mask(bits));
@@ -111,10 +118,10 @@ pub(crate) fn apply_width_types(
         unsigned = !signed;
     }
     if !unsigned {
-        if ir.ret_type == CType::U32 {
-            ir.ret_type = CType::I32;
-        } else if ir.ret_type == CType::U64 {
-            ir.ret_type = CType::I64;
+        if ir.declaration.ret_type == CType::U32 {
+            ir.declaration.ret_type = CType::I32;
+        } else if ir.declaration.ret_type == CType::U64 {
+            ir.declaration.ret_type = CType::I64;
         }
     }
 }
@@ -123,10 +130,10 @@ pub(crate) fn apply_width_types(
 /// width of a pointer: the lowest addresses fit 32 bits as numbers do.
 pub(crate) fn widen_returned_address(ir: &mut FunctionIr) {
     if vlk_arch::arch::pointer_bytes(ir.isa) == 8
-        && ir.ret_type.is_32_bit_int()
+        && ir.declaration.ret_type.is_32_bit_int()
         && super::returned_width::returns_address(ir)
     {
-        ir.ret_type = CType::U64;
+        ir.declaration.ret_type = CType::U64;
     }
 }
 
@@ -139,7 +146,7 @@ fn call_output_entry_demands(
     let Some(outputs) = outputs.as_ref() else {
         return None;
     };
-    let excluded = ir.blocks.iter().enumerate().any(|(block, body)| {
+    let excluded = ir.code.blocks.iter().enumerate().any(|(block, body)| {
         body.stmts.iter().enumerate().any(|(position, stmt)| {
             stmt.call_outputs().iter().any(|output| {
                 output.dest.width > 32 && !outputs.contains(&(block, position, output.dest.index))
@@ -158,6 +165,7 @@ fn live_call_outputs(ir: &FunctionIr) -> LiveCallOutputs {
     use vlk_ir::ir::cfg;
     let mut outputs = FxHashSet::default();
     if !ir
+        .code
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
@@ -165,11 +173,15 @@ fn live_call_outputs(ir: &FunctionIr) -> LiveCallOutputs {
     {
         return Some(outputs);
     }
-    if !cfg::closed(&ir.blocks, &ir.landing_pads, cfg::Closure::Function) {
+    if !cfg::closed(
+        &ir.code.blocks,
+        &ir.code.landing_pads,
+        cfg::Closure::Function,
+    ) {
         return None;
     }
     let liveness = cfg::Liveness::of(ir);
-    for (block, body) in ir.blocks.iter().enumerate() {
+    for (block, body) in ir.code.blocks.iter().enumerate() {
         let mut live = liveness.at_end(block);
         let reversed_statements = body.stmts.iter().enumerate().rev();
         for (position, stmt) in reversed_statements {
@@ -196,7 +208,7 @@ fn narrow_only(
         ..WidthUses::default()
     };
     let mut excluded_wide = false;
-    for (block_index, block) in ir.blocks.iter().enumerate() {
+    for (block_index, block) in ir.code.blocks.iter().enumerate() {
         // A tail call's return reads the callee's result, not this register's value.
         let tail_call = vlk_ir::ir::cfg::returns_call(&block.stmts);
         let own = block.stmts.len() - usize::from(tail_call);
@@ -218,7 +230,11 @@ fn narrow_only(
     if uses.writes
         && !uses.wide_write
         && !uses.reads_narrow
-        && ir.params.iter().any(|param| param.index == register)
+        && ir
+            .declaration
+            .params
+            .iter()
+            .any(|param| param.index == register)
     {
         let entry = entry.or_else(|| {
             demands
@@ -240,7 +256,11 @@ fn narrow_only(
         // A parameter read whole, as a store of it to a slot only its low
         // half is read back from, still needs no more than that half.
         uses.reads_narrow
-            || ir.params.iter().any(|param| param.index == register)
+            || ir
+                .declaration
+                .params
+                .iter()
+                .any(|param| param.index == register)
                 && entry
                     .or_else(|| {
                         demands
@@ -294,16 +314,22 @@ fn collect_uses(stmt: &vlk_ir::ir::Stmt, register: u16, output_live: bool, uses:
 pub(crate) fn apply_void_return(ir: &mut FunctionIr, never_returns: bool) {
     use vlk_ir::ir::{Expr, StmtKind};
     let returns = |stmt: &vlk_ir::ir::Stmt| matches!(stmt.kind, StmtKind::Ret { .. });
-    if !ir.blocks.iter().flat_map(|block| &block.stmts).any(returns) {
+    if !ir
+        .code
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .any(returns)
+    {
         if never_returns {
-            ir.ret_type = CType::Void;
+            ir.declaration.ret_type = CType::Void;
         }
         return;
     }
     let mut written = false;
     let mut side_effect = false;
     let mut used_elsewhere = false;
-    for block in &ir.blocks {
+    for block in &ir.code.blocks {
         for stmt in &block.stmts {
             match &stmt.kind {
                 StmtKind::Ret { value, .. } => {
@@ -327,16 +353,23 @@ pub(crate) fn apply_void_return(ir: &mut FunctionIr, never_returns: bool) {
             }
         }
     }
-    let carries_argument = ir.convention.arguments().contains(&arch::RETURN);
+    let carries_argument = ir
+        .declaration
+        .convention
+        .arguments()
+        .contains(&arch::RETURN);
     if written
         || (carries_argument
-            && (super::signature::results_take_first_arguments(ir.convention) || !side_effect))
+            && (super::signature::results_take_first_arguments(ir.declaration.convention)
+                || !side_effect))
         || used_elsewhere
     {
         return;
     }
-    ir.ret_type = CType::Void;
-    ir.params.retain(|param| param.index != arch::RETURN);
+    ir.declaration.ret_type = CType::Void;
+    ir.declaration
+        .params
+        .retain(|param| param.index != arch::RETURN);
 }
 
 /// What the bits around a returned byte or half-word show of the result's width.
@@ -412,21 +445,27 @@ fn apply_partial_return_with(ir: &mut FunctionIr, read_alone: &dyn Fn(u64, bool)
     if !matches!(ir.isa, Isa::I386 | Isa::X86_64) {
         return;
     }
-    if !ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
-        matches!(
-            &stmt.kind,
-            StmtKind::Assign {
-                value: Expr::Bin { op: BinOp::Or, .. },
-                ..
-            } | StmtKind::Ret {
-                value: Expr::Bin {
-                    op: BinOp::And | BinOp::Or | BinOp::Xor,
+    if !ir
+        .code
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .any(|stmt| {
+            matches!(
+                &stmt.kind,
+                StmtKind::Assign {
+                    value: Expr::Bin { op: BinOp::Or, .. },
                     ..
-                },
-                ..
-            }
-        )
-    }) {
+                } | StmtKind::Ret {
+                    value: Expr::Bin {
+                        op: BinOp::And | BinOp::Or | BinOp::Xor,
+                        ..
+                    },
+                    ..
+                }
+            )
+        })
+    {
         return;
     }
     let returned = |value: &Expr| -> Option<(u16, u64)> {
@@ -451,6 +490,7 @@ fn apply_partial_return_with(ir: &mut FunctionIr, read_alone: &dyn Fn(u64, bool)
     };
     let definitions: rustc_hash::FxHashMap<u16, &Expr> = ssa
         .ir
+        .code
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
@@ -466,7 +506,7 @@ fn apply_partial_return_with(ir: &mut FunctionIr, read_alone: &dyn Fn(u64, bool)
         .map(|phi| (phi.value, phi.args.as_slice()))
         .collect();
     let mut used = rustc_hash::FxHashSet::default();
-    for stmt in ssa.ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ssa.ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         for operand in stmt.operands() {
             let read = match copied_partial_write(operand) {
                 Some((Expr::Reg { .. }, new, _)) => new,
@@ -475,7 +515,7 @@ fn apply_partial_return_with(ir: &mut FunctionIr, read_alone: &dyn Fn(u64, bool)
             vlk_ir::ir::visit::collect_reads(read, &mut used);
         }
     }
-    let arguments = ir.convention.arguments();
+    let arguments = ir.declaration.convention.arguments();
     let pointer = ssa.entry.get(&vlk_arch::arch::stack_pointer(ir.isa));
     // The address may go through the frame pointer, or a stack pointer that was aligned.
     let in_frame = |address: &Expr| {
@@ -524,7 +564,11 @@ fn apply_partial_return_with(ir: &mut FunctionIr, read_alone: &dyn Fn(u64, bool)
             let entered = ssa.entry.get(&register) == Some(&value);
             if entered
                 && !arguments.contains(&register)
-                && !ir.params.iter().any(|param| param.index == register)
+                && !ir
+                    .declaration
+                    .params
+                    .iter()
+                    .any(|param| param.index == register)
             {
                 sure = sure.max(Kept::Entered);
                 continue;
@@ -574,7 +618,11 @@ fn apply_partial_return_with(ir: &mut FunctionIr, read_alone: &dyn Fn(u64, bool)
                     Expr::Reg { index, .. } if crate::ssa::Ssa::is_value(*index) => {
                         let register = ssa.register_of(*index);
                         ssa.entry.get(&register) == Some(index)
-                            && !ir.params.iter().any(|param| param.index == register)
+                            && !ir
+                                .declaration
+                                .params
+                                .iter()
+                                .any(|param| param.index == register)
                             || left_over(*index).is_some_and(|(sure, _)| sure != Kept::Unknown)
                     }
                     kept => in_frame(kept),
@@ -606,13 +654,13 @@ fn apply_partial_return_with(ir: &mut FunctionIr, read_alone: &dyn Fn(u64, bool)
         }
         width.filter(|_| unset && merges > 1)
     };
-    let result = ir.convention.results().first().copied();
+    let result = ir.declaration.convention.results().first().copied();
     let mut width = None;
     // What the merges keep that is sure to be no result, and whether something else
     // returned may be wider, as the result of a callee.
     let (mut unset, mut passed) = (Kept::Unknown, false);
     let mut computed_whole = false;
-    for block in &ssa.ir.blocks {
+    for block in &ssa.ir.code.blocks {
         if tail_call(&block.stmts) {
             continue;
         }
@@ -704,7 +752,7 @@ fn apply_partial_return_with(ir: &mut FunctionIr, read_alone: &dyn Fn(u64, bool)
     if computed_whole && unset != Kept::Frame || passed && !alone() {
         return;
     }
-    for block in &mut ir.blocks {
+    for block in &mut ir.code.blocks {
         if tail_call(&block.stmts) {
             continue;
         }
@@ -722,12 +770,12 @@ fn apply_partial_return_with(ir: &mut FunctionIr, read_alone: &dyn Fn(u64, bool)
             }
         }
     }
-    ir.ret_type = CType::int(bytes, false);
+    ir.declaration.ret_type = CType::int(bytes, false);
 }
 
 /// Places a scalar declaration without changing aggregate physical inputs.
 fn place_parameters(types: &vlk_loader::loader::dwarf::FunctionTypes, ir: &mut FunctionIr) {
-    let convention = ir.convention;
+    let convention = ir.declaration.convention;
     if ir.isa == vlk_base::target::Isa::I386 {
         super::pairs32::place_parameters(types, ir);
         return;
@@ -747,7 +795,7 @@ fn place_parameters(types: &vlk_loader::loader::dwarf::FunctionTypes, ir: &mut F
     // their recovered parameter, unless the function is variadic, whose
     // further arguments those are.
     if !types.variadic {
-        for param in &ir.params {
+        for param in &ir.declaration.params {
             if !params.iter().any(|placed| placed.index == param.index)
                 && !integers.contains(&param.index)
                 && !floats.contains(&param.index)
@@ -756,15 +804,15 @@ fn place_parameters(types: &vlk_loader::loader::dwarf::FunctionTypes, ir: &mut F
             }
         }
     }
-    ir.params = params;
-    ir.stack_params = stack_params;
+    ir.declaration.params = params;
+    ir.declaration.stack_params = stack_params;
     super::pairs32::settle_narrow_slots(ir);
 }
 
 /// Whether some parameter or the result of `types` takes two registers or
 /// slots of a word, or a float register of the 32-bit Arm conventions.
 fn placed_in_words(types: &vlk_loader::loader::dwarf::FunctionTypes, ir: &FunctionIr) -> bool {
-    ir.convention.splits_wide_arguments()
+    ir.declaration.convention.splits_wide_arguments()
         && types
             .params
             .iter()
@@ -800,7 +848,13 @@ pub(crate) fn declared_stack_slots(
     };
     if ir.isa == vlk_base::target::Isa::I386 || placed_in_words(types, ir) {
         let abi = super::pairs32::named_float_abi(ir, types.variadic);
-        let Some(places) = locations(ir.isa, ir.convention, abi, &params, ir.stack_removed) else {
+        let Some(places) = locations(
+            ir.isa,
+            ir.declaration.convention,
+            abi,
+            &params,
+            ir.declaration.stack_removed,
+        ) else {
             return Vec::new();
         };
         return places
@@ -812,7 +866,7 @@ pub(crate) fn declared_stack_slots(
             })
             .collect();
     }
-    placed_parameters(types, ir.isa, ir.convention, ir.float_abi).map_or_else(
+    placed_parameters(types, ir.isa, ir.declaration.convention, ir.float_abi).map_or_else(
         Vec::new,
         |(_, stack)| {
             stack
@@ -961,7 +1015,7 @@ pub(crate) fn declared_parameters(
     {
         return Vec::new();
     }
-    placed_parameters(types, ir.isa, ir.convention, ir.float_abi)
+    placed_parameters(types, ir.isa, ir.declaration.convention, ir.float_abi)
         .map_or_else(Vec::new, |(params, _)| params)
 }
 
@@ -1006,7 +1060,7 @@ pub(super) fn places_one_by_one(
 /// its register: C makes one of a value by testing every bit of it.
 fn return_low_byte(ir: &mut FunctionIr) {
     use vlk_ir::ir::{BinOp, Expr, StmtKind};
-    for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+    for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
         if let StmtKind::Ret { value, .. } = &mut stmt.kind {
             let whole = std::mem::replace(value, Expr::number(0));
             *value = Expr::bin(BinOp::And, low_byte(whole), Expr::number(0xff));
@@ -1049,28 +1103,28 @@ pub(crate) fn apply_dwarf_types(
         return;
     };
     let (types, unit) = (&declared.types, &declared.unit);
-    ir.members = unit.members.clone();
-    ir.embedded_members = unit.embedded_members.clone();
-    ir.union_members = unit.union_members.clone();
-    ir.debug_globals = unit.globals.clone();
-    ir.definitions = unit.definitions.clone();
+    ir.types.members = unit.members.clone();
+    ir.types.embedded_members = unit.embedded_members.clone();
+    ir.types.union_members = unit.union_members.clone();
+    ir.types.debug_globals = unit.globals.clone();
+    ir.types.definitions = unit.definitions.clone();
     // An aggregate result is returned as its pieces or through memory the
     // caller provides, which no one value of the body has the type of.
     if let Some(ret) = &types.ret
         && types.ret_aggregate_size.is_none()
     {
-        ir.ret_type = ret.clone();
+        ir.declaration.ret_type = ret.clone();
         if ret.is_bool() {
             return_low_byte(ir);
         }
     }
     if crate::conventions::declared::has_aggregate(types) {
-        if ir.convention.splits_wide_arguments() {
+        if ir.declaration.convention.splits_wide_arguments() {
             super::pairs32::place_composites(&declared, ir);
         }
         return;
     }
-    if ir.convention.platform() == vlk_types::types::Convention::Aapcs32
+    if ir.declaration.convention.platform() == vlk_types::types::Convention::Aapcs32
         && !crate::conventions::declared::aapcs32_words(types, ir.float_abi)
     {
         return;
@@ -1079,12 +1133,12 @@ pub(crate) fn apply_dwarf_types(
     // could read replaces the recovered signature; otherwise its names go
     // onto the recovered parameters in order.
     if types.params.iter().all(|(_, ty)| ty.is_some()) {
-        ir.variadic = types.variadic;
+        ir.declaration.variadic = types.variadic;
         if !types.params.is_empty() || types.ret_aggregate_size.is_some() {
             place_parameters(types, ir);
         }
     } else {
-        for (param, (name, ty)) in ir.params.iter_mut().zip(&types.params) {
+        for (param, (name, ty)) in ir.declaration.params.iter_mut().zip(&types.params) {
             if let Some(name) = name {
                 param.name = name.clone();
             }
@@ -1115,7 +1169,7 @@ pub(crate) fn apply_prototypes(ir: &mut FunctionIr, image: &vlk_loader::loader::
     let mut variadic_stack = std::collections::BTreeMap::new();
     let mut named_stack = std::collections::BTreeMap::new();
     let mut passed = std::collections::BTreeMap::<usize, usize>::new();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         let StmtKind::Call(Call {
             args: Some(args),
             convention,
@@ -1148,7 +1202,7 @@ pub(crate) fn apply_prototypes(ir: &mut FunctionIr, image: &vlk_loader::loader::
             if let Some((offset, width)) = stack_load(ir, arg) {
                 let slots = stack_parameters.get_or_init(|| kept_stack_parameters(ir));
                 let Some(slot) = slots.iter().copied().find(|slot| {
-                    let param = &ir.stack_params[*slot];
+                    let param = &ir.declaration.stack_params[*slot];
                     param.offset == offset && param.size == u64::from(width)
                 }) else {
                     continue;
@@ -1166,7 +1220,13 @@ pub(crate) fn apply_prototypes(ir: &mut FunctionIr, image: &vlk_loader::loader::
             };
             // A 32-bit target's register pair parameter is numbered among
             // the temporaries, but it is the parameter.
-            if position >= fixed && ir.params.iter().any(|param| param.index == index) {
+            if position >= fixed
+                && ir
+                    .declaration
+                    .params
+                    .iter()
+                    .any(|param| param.index == index)
+            {
                 offer(&mut variadic, index, ty);
             } else if (vlk_ir::ir::TEMP_BASE..vlk_ir::ir::VALUE_BASE).contains(&index) {
                 offer(&mut values, index, ty);
@@ -1179,7 +1239,7 @@ pub(crate) fn apply_prototypes(ir: &mut FunctionIr, image: &vlk_loader::loader::
     }
     let mut written_through = rustc_hash::FxHashSet::default();
     let mut store_addresses = Vec::new();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         if let StmtKind::Store { addr, .. } = &stmt.kind {
             vlk_ir::ir::visit::collect_reads(addr, &mut written_through);
             store_addresses.push(addr.clone());
@@ -1197,14 +1257,15 @@ pub(crate) fn apply_prototypes(ir: &mut FunctionIr, image: &vlk_loader::loader::
         }
         ty
     };
-    for param in &mut ir.params {
+    for param in &mut ir.declaration.params {
         if let Some(ty) = variadic.get(&param.index) {
             settle_param(param, &mutable(ty, written_through.contains(&param.index)));
         }
     }
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let reads = |offset: i64| {
-        ir.blocks
+        ir.code
+            .blocks
             .iter()
             .flat_map(|block| &block.stmts)
             .flat_map(Stmt::operands)
@@ -1213,13 +1274,13 @@ pub(crate) fn apply_prototypes(ir: &mut FunctionIr, image: &vlk_loader::loader::
     };
     for (slot, ty) in named_stack {
         if !variadic_stack.contains_key(&slot)
-            && reads(ir.stack_params[slot].offset) == passed[&slot]
+            && reads(ir.declaration.stack_params[slot].offset) == passed[&slot]
         {
             variadic_stack.insert(slot, ty);
         }
     }
     for (slot, ty) in variadic_stack {
-        let param = &mut ir.stack_params[slot];
+        let param = &mut ir.declaration.stack_params[slot];
         let written = store_addresses
             .iter()
             .any(|addr| stack_slot_loads(addr, sp, param.offset) != 0);
@@ -1229,7 +1290,7 @@ pub(crate) fn apply_prototypes(ir: &mut FunctionIr, image: &vlk_loader::loader::
     // prototype's pointer.
     for (variable, ty) in values {
         let ty = mutable(&ty, written_through.contains(&variable));
-        ir.value_types.entry(variable).or_insert(ty);
+        ir.types.value_types.entry(variable).or_insert(ty);
     }
 }
 
@@ -1246,10 +1307,11 @@ fn stack_load(ir: &FunctionIr, arg: &vlk_ir::ir::Expr) -> Option<(i64, u8)> {
 /// caller passed.
 fn kept_stack_parameters(ir: &FunctionIr) -> Vec<usize> {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
-    if vlk_ir::ir::memory::frame_addresses_escape(&ir.blocks, sp) {
+    if vlk_ir::ir::memory::frame_addresses_escape(&ir.code.blocks, sp) {
         return Vec::new();
     }
     let stores: Vec<(i64, i64)> = ir
+        .code
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
@@ -1261,9 +1323,9 @@ fn kept_stack_parameters(ir: &FunctionIr) -> Vec<usize> {
             _ => None,
         })
         .collect();
-    (0..ir.stack_params.len())
+    (0..ir.declaration.stack_params.len())
         .filter(|slot| {
-            let param = &ir.stack_params[*slot];
+            let param = &ir.declaration.stack_params[*slot];
             let end = param.offset.saturating_add_unsigned(param.size);
             stores
                 .iter()

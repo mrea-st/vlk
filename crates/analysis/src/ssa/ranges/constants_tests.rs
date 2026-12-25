@@ -22,7 +22,7 @@ fn result_groups_preserve_later_pieces_and_propagate_each_constant() {
         simplify(&mut ir);
         assert!(
             matches!(
-                ir.blocks[0].stmts.last(),
+                ir.code.blocks[0].stmts.last(),
                 Some(Stmt { kind: StmtKind::Ret { value: Expr::Apply { op: Operation::Results, args }, .. }, .. })
                     if *args == vec![Expr::number(7), Expr::number(last)]
             ),
@@ -68,7 +68,7 @@ fn a_faulting_later_result_remains_observable() {
     crate::passes::simplify::simplify(&mut ir);
     assert!(
         matches!(
-            ir.blocks[0].stmts.last(),
+            ir.code.blocks[0].stmts.last(),
             Some(Stmt { kind: StmtKind::Ret { value: Expr::Apply { op: Operation::Results, args }, .. }, .. }) if args.len() == 2
         ),
         "{}",
@@ -97,7 +97,7 @@ fn a_constant_set_before_a_loop_reaches_the_loop() {
     simplify(&mut ir);
     assert!(
         matches!(
-            &ir.blocks[1].stmts[0].kind,
+            &ir.code.blocks[1].stmts[0].kind,
             StmtKind::Store {
                 addr: Expr::Const(0x104, _),
                 ..
@@ -122,7 +122,7 @@ fn a_branch_a_constant_decides_keeps_one_side_out_of_the_join() {
     simplify(&mut ir);
     assert!(
         matches!(
-            &ir.blocks[1].stmts[0].kind,
+            &ir.code.blocks[1].stmts[0].kind,
             StmtKind::Ret {
                 value: Expr::Const(1, _),
                 ..
@@ -218,7 +218,8 @@ fn assignment_width_is_kept_by_wide_consumers_and_constant_branches() {
             let ssa = crate::ssa::build(&ir).unwrap();
             let ranges = Ranges::solve(&ssa);
             for (statement, expected_value) in [(0, truncated), (2, population)] {
-                let StmtKind::Assign { dest, .. } = &ssa.ir.blocks[0].stmts[statement].kind else {
+                let StmtKind::Assign { dest, .. } = &ssa.ir.code.blocks[0].stmts[statement].kind
+                else {
                     unreachable!()
                 };
                 assert_eq!(
@@ -264,11 +265,11 @@ fn a_landing_pad_joins_the_value_its_protected_call_leaves_behind_a_decided_bran
         vec![assign(19, Expr::number(3)), Stmt::branch(0x30)],
         vec![Stmt::ret(Expr::reg(19, 64))],
     ]);
-    ir.landing_pads = vec![(0x30, vec![(0x0, 0x10)])];
+    ir.code.landing_pads = vec![(0x30, vec![(0x0, 0x10)])];
     simplify(&mut ir);
     assert!(
         matches!(
-            ir.blocks[2].stmts.last(),
+            ir.code.blocks[2].stmts.last(),
             Some(Stmt {
                 kind: StmtKind::Ret {
                     value: Expr::Reg { index: 19, .. },
@@ -282,7 +283,7 @@ fn a_landing_pad_joins_the_value_its_protected_call_leaves_behind_a_decided_bran
     );
     assert!(
         matches!(
-            ir.blocks[0].stmts.last(),
+            ir.code.blocks[0].stmts.last(),
             Some(Stmt {
                 kind: StmtKind::Br { target: 0x20, .. },
                 ..
@@ -301,7 +302,7 @@ fn a_proven_constant_keeps_where_it_comes_from() {
     let returned = |blocks, at: usize| {
         let mut ir = function(blocks);
         simplify(&mut ir);
-        match &ir.blocks[at].stmts.last().unwrap().kind {
+        match &ir.code.blocks[at].stmts.last().unwrap().kind {
             StmtKind::Ret {
                 value: Expr::Const(value, origin),
                 ..

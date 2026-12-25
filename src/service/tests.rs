@@ -388,7 +388,7 @@ fn decompile_keeps_dependencies_from_cached_analysis() {
         })],
     );
     ir.addr = addr;
-    ir.ret_type = CType::U64;
+    ir.declaration.ret_type = CType::U64;
     binary.derived.analyses.insert(
         addr,
         Ok(Analysis {

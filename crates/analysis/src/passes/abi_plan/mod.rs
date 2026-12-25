@@ -208,11 +208,11 @@ pub(crate) fn recovered_type<'ir>(ir: &'ir FunctionIr, value: &ValueAbi) -> Opti
     let [piece] = pieces.as_slice() else {
         return None;
     };
-    if !ir.shown_places || piece.class != Some(RegisterClass::Integer) {
+    if !ir.declaration.shown_places || piece.class != Some(RegisterClass::Integer) {
         return None;
     }
     let held = |param: &&Param| piece.location == AbiLocation::Register(param.index);
-    let ty = &ir.params.iter().find(held)?.ty;
+    let ty = &ir.declaration.params.iter().find(held)?.ty;
     let word = u32::from(vlk_arch::arch::pointer_bits(ir.isa));
     let whole = ty.integer().is_some_and(|(bits, _)| bits == word);
     (ty.is_pointer() || whole).then_some(ty)
@@ -236,7 +236,7 @@ pub fn prints_declaration(ir: &FunctionIr) -> bool {
 }
 
 fn validate(ir: &FunctionIr) -> Option<ValidatedAbi<'_>> {
-    let Some(signature) = ir.declared_signature.as_ref() else {
+    let Some(signature) = ir.declaration.signature.as_ref() else {
         return None;
     };
     let Ok(abi) = signature.abi.as_ref() else {
@@ -261,10 +261,10 @@ fn validate(ir: &FunctionIr) -> Option<ValidatedAbi<'_>> {
             return None;
         }
         if value.aggregate {
-            let Some(definition) = ir
-                .definitions
-                .iter()
-                .find(|definition| matches!(ty, CType::Named(name) if *name == definition.name))
+            let Some(definition) =
+                ir.types.definitions.iter().find(
+                    |definition| matches!(ty, CType::Named(name) if *name == definition.name),
+                )
             else {
                 return None;
             };
@@ -363,7 +363,7 @@ fn held_float(
         return Some(None);
     }
     let (path, precision) = if value.aggregate {
-        let leaf = crate::types::layouts::leaves(&ir.members, ty, &value.defined_bits)?
+        let leaf = crate::types::layouts::leaves(&ir.types.members, ty, &value.defined_bits)?
             .take_while(|leaf| leaf.offset <= piece.object_offset)
             .find(|leaf| leaf.offset == piece.object_offset)?;
         (format!(".{}", leaf.path), leaf.ty.precision()?)
@@ -421,6 +421,7 @@ pub fn prepare(ir: &mut FunctionIr) -> Option<Plan> {
                 continue;
             };
             object.extension = ir
+                .declaration
                 .convention
                 .result_extension(&params[parameter].1)
                 .filter(|extension| extension.width == 64);
@@ -440,7 +441,7 @@ pub fn prepare(ir: &mut FunctionIr) -> Option<Plan> {
             abi_objects::Source::Stack(_) | abi_objects::Source::StackAddress(_) => None,
         })
         .collect();
-    if ir.params.iter().any(|param| {
+    if ir.declaration.params.iter().any(|param| {
         !captured.contains(&param.index)
             && !pointer_registers.contains(&param.index)
             && !kept.iter().any(|kept| kept.index == param.index)
@@ -478,6 +479,7 @@ pub fn prepare(ir: &mut FunctionIr) -> Option<Plan> {
         if padded.contains(&capture.register) {
             capture.parts.clear();
             capture.extension = ir
+                .declaration
                 .convention
                 .result_extension(&plan.params[capture.parameter].1)
                 .filter(|extension| extension.width == 64);
@@ -494,25 +496,31 @@ pub fn prepare(ir: &mut FunctionIr) -> Option<Plan> {
 /// followed, else through one variable holding the object's address in
 /// place of the caller's, and keeps its other parameters as they are.
 fn returned_object(ir: &mut FunctionIr) -> Option<Plan> {
-    let register = ir.convention.indirect_result()?;
-    let CType::Named(name) = &ir.ret_type else {
+    let register = ir.declaration.convention.indirect_result()?;
+    let CType::Named(name) = &ir.declaration.ret_type else {
         return None;
     };
     let tag = name.strip_prefix("struct ")?.to_owned();
-    let address = ir.params.iter().find(|param| param.index == register)?;
+    let address = ir
+        .declaration
+        .params
+        .iter()
+        .find(|param| param.index == register)?;
     if address.ty.pointee_struct() != Some(tag.as_str())
-        || !ir.stack_params.is_empty()
-        || ir.variadic
+        || !ir.declaration.stack_params.is_empty()
+        || ir.declaration.variadic
     {
         return None;
     }
     let kept: Vec<Param> = ir
+        .declaration
         .params
         .iter()
         .filter(|param| param.index != register)
         .cloned()
         .collect();
     let size = ir
+        .types
         .structures
         .iter()
         .find(|structure| structure.name == tag)
@@ -557,7 +565,7 @@ fn returned_object(ir: &mut FunctionIr) -> Option<Plan> {
         result_address: pointers.is_none().then_some(register),
         pointers: pointers.unwrap_or_default(),
         result: Some(ResultObject {
-            ty: ir.ret_type.clone(),
+            ty: ir.declaration.ret_type.clone(),
             pieces: Vec::new(),
             indirect: true,
             parts: Vec::new(),
@@ -573,7 +581,7 @@ fn returned_object(ir: &mut FunctionIr) -> Option<Plan> {
             })
             .collect(),
         kept,
-        ret: ir.ret_type.clone(),
+        ret: ir.declaration.ret_type.clone(),
     })
 }
 
@@ -719,6 +727,7 @@ fn result_object(
 /// its register: neither changes, so that is what the register holds at every read.
 fn mark_direct_captures(ir: &FunctionIr, plan: &mut Plan) {
     let writes: FxHashSet<_> = ir
+        .code
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)

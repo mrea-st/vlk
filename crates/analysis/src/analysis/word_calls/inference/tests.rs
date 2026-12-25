@@ -1060,7 +1060,7 @@ fn a_computed_word_left_in_the_second_result_register_is_told_without_callers() 
         let ir = crate::analysis::analyze(&program, function, None)
             .expect("the code lifts")
             .ir;
-        assert_eq!(ir.second_word, told, "{}", ir.render());
+        assert_eq!(ir.declaration.second_word, told, "{}", ir.render());
     }
 }
 

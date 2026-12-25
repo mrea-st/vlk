@@ -38,9 +38,14 @@ fn ways_that_unwind_to_different_places_stay_apart() {
                 vec![give(Expr::number(2))],
             ],
         );
-        ir.landing_pads = pads;
+        ir.code.landing_pads = pads;
         super::join(&mut ir, &list);
-        assert_eq!(ir.blocks[0].stmts.is_empty(), joined, "{}", ir.render());
+        assert_eq!(
+            ir.code.blocks[0].stmts.is_empty(),
+            joined,
+            "{}",
+            ir.render()
+        );
     }
 }
 
@@ -69,6 +74,11 @@ fn ways_cut_into_blocks_at_other_places_are_the_same() {
             ],
         );
         super::join(&mut ir, &list);
-        assert_eq!(ir.blocks[0].stmts.is_empty(), joined, "{}", ir.render());
+        assert_eq!(
+            ir.code.blocks[0].stmts.is_empty(),
+            joined,
+            "{}",
+            ir.render()
+        );
     }
 }

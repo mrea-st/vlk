@@ -218,7 +218,12 @@ fn integer_or_unknown(
 ) -> bool {
     match place {
         NamedPlace::Register(index) => {
-            if let Some(param) = ir.params.iter().find(|param| param.index == *index) {
+            if let Some(param) = ir
+                .declaration
+                .params
+                .iter()
+                .find(|param| param.index == *index)
+            {
                 return param.ty.integer().is_some();
             }
             match types.get(index) {
@@ -273,7 +278,7 @@ pub(in crate::render) fn infer_with_nodes(
     let mut roles = Roles::default();
     let mut writes = BTreeMap::<u16, usize>::new();
     let mut returned = Vec::new();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         if let StmtKind::Assign { dest, .. } = &stmt.kind {
             *writes.entry(dest.index).or_default() += 1;
         }
@@ -342,7 +347,7 @@ pub(in crate::render) fn infer_with_nodes(
     {
         let assigned = match counter {
             NamedPlace::Register(index) => {
-                if ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
+                if ir.code.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
                     stmt.call_outputs()
                         .iter()
                         .any(|output| output.dest.index == *index)
@@ -353,7 +358,7 @@ pub(in crate::render) fn infer_with_nodes(
                 }
             }
             NamedPlace::Slot(addr) => ir
-                .blocks
+                .code.blocks
                 .iter()
                 .flat_map(|block| &block.stmts)
                 .filter(|stmt| matches!(&stmt.kind, StmtKind::Store { addr: written, .. } if written == addr))
@@ -425,40 +430,52 @@ pub(in crate::render) fn reserved<'symbols>(
             &shared.data,
             &symbols.reserved_names,
         ],
-        ir.params
+        ir.declaration
+            .params
             .iter()
             .map(|param| param.name.clone())
-            .chain(ir.stack_params.iter().map(|param| param.name.clone())),
+            .chain(
+                ir.declaration
+                    .stack_params
+                    .iter()
+                    .map(|param| param.name.clone()),
+            ),
     );
     // Also when a datum has the name, which gives way to it.
     names.extend([match &ir.name {
         Some(name) => vlk_types::types::sanitize(name),
         None => format!("sub_{:x}", ir.addr),
     }]);
-    names.extend(ir.blocks.iter().flat_map(|block| &block.stmts).filter_map(
-        |stmt| match &stmt.kind {
-            StmtKind::Call(Call {
-                target: Some(target),
-                through: None,
-                ..
-            }) if !symbols.functions.contains_key(target) => Some(format!("sub_{target:x}")),
-            _ => None,
-        },
-    ));
+    names.extend(
+        ir.code
+            .blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .filter_map(|stmt| match &stmt.kind {
+                StmtKind::Call(Call {
+                    target: Some(target),
+                    through: None,
+                    ..
+                }) if !symbols.functions.contains_key(target) => Some(format!("sub_{target:x}")),
+                _ => None,
+            }),
+    );
     names.add_types(
-        ir.value_types
+        ir.types
+            .value_types
             .values()
-            .chain(ir.params.iter().map(|param| &param.ty))
-            .chain(ir.stack_params.iter().map(|param| &param.ty))
-            .chain(ir.members.iter().map(|member| &member.ty))
+            .chain(ir.declaration.params.iter().map(|param| &param.ty))
+            .chain(ir.declaration.stack_params.iter().map(|param| &param.ty))
+            .chain(ir.types.members.iter().map(|member| &member.ty))
             .chain(
-                ir.structures
+                ir.types
+                    .structures
                     .iter()
                     .flat_map(|structure| structure.fields.iter().map(|(_, ty)| ty)),
             )
-            .chain(std::iter::once(&ir.ret_type)),
+            .chain(std::iter::once(&ir.declaration.ret_type)),
     );
-    for definition in &ir.definitions {
+    for definition in &ir.types.definitions {
         names.add_type(&definition.name);
     }
     names
@@ -473,8 +490,9 @@ pub(in crate::render) fn name_parameters(
     names: &mut Names<'_>,
 ) {
     // A source declaration owns its parameter names, including names like a0.
-    if ir.declared_signature.is_some()
+    if ir.declaration.signature.is_some()
         || !ir
+            .declaration
             .params
             .iter()
             .enumerate()
@@ -485,7 +503,7 @@ pub(in crate::render) fn name_parameters(
     let roles = infer_with_nodes(ir, symbols, nodes);
     // A parameter's variable plays the parameter's role.
     let variables = vlk_analysis::passes::parameters::parameter_variables(ir);
-    for (position, param) in ir.params.iter_mut().enumerate() {
+    for (position, param) in ir.declaration.params.iter_mut().enumerate() {
         if param.name == format!("a{position}")
             && let Some(role) = roles.register(param.index).or_else(|| {
                 variables

@@ -24,8 +24,8 @@ fn undefine_unset_reads_unchecked(ir: &mut FunctionIr) {
     // returns them in d0 to d3.
     let mut unset: FxHashSet<u16> = FxHashSet::default();
     let vfp = ir.isa == vlk_base::target::Isa::Arm32 && ir.float_abi.in_registers(8);
-    if !ir.convention.go_registers() && !vfp {
-        for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    if !ir.declaration.convention.go_registers() && !vfp {
+        for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
             if let StmtKind::Ret {
                 value:
                     Expr::Apply {
@@ -35,19 +35,26 @@ fn undefine_unset_reads_unchecked(ir: &mut FunctionIr) {
                 ..
             } = &stmt.kind
             {
-                unset.extend(args.iter().skip(1).filter_map(|value| match value {
-                    Expr::Reg { index, .. }
-                        if !ir.params.iter().any(|param| param.index == *index) =>
-                    {
-                        Some(*index)
+                unset.extend(args.iter().skip(1).filter_map(|value| {
+                    match value {
+                        Expr::Reg { index, .. }
+                            if !ir
+                                .declaration
+                                .params
+                                .iter()
+                                .any(|param| param.index == *index) =>
+                        {
+                            Some(*index)
+                        }
+                        _ => None,
                     }
-                    _ => None,
                 }));
             }
         }
     }
     if unset.is_empty()
         && !ir
+            .code
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)
@@ -63,7 +70,7 @@ fn undefine_unset_reads_unchecked(ir: &mut FunctionIr) {
         .filter_map(|register| ssa.entry.get(register).copied())
         .collect();
     for (&(block, position), defined) in &ssa.implicit_writes {
-        let stmt = &ssa.ir.blocks[block].stmts[position];
+        let stmt = &ssa.ir.code.blocks[block].stmts[position];
         let StmtKind::Call(_) = &stmt.kind else {
             continue;
         };
@@ -82,7 +89,7 @@ fn undefine_unset_reads_unchecked(ir: &mut FunctionIr) {
                 .map(|(_, value)| *value),
         );
     }
-    for stmt in ssa.ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ssa.ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         if let StmtKind::Assign { dest, .. } = &stmt.kind
             && dest.width >= vlk_arch::arch::pointer_bits(ir.isa)
             && holds_nothing(stmt)
@@ -105,7 +112,7 @@ fn undefine_unset_reads_unchecked(ir: &mut FunctionIr) {
             undefine(original, renamed, undefined);
         }
     }
-    for (contents, renamed) in ir.blocks.iter_mut().zip(&ssa.ir.blocks) {
+    for (contents, renamed) in ir.code.blocks.iter_mut().zip(&ssa.ir.code.blocks) {
         for (stmt, renamed) in contents.stmts.iter_mut().zip(&renamed.stmts) {
             for (original, renamed) in stmt.operands_mut().into_iter().zip(renamed.operands()) {
                 undefine(original, renamed, &undefined);
@@ -128,7 +135,7 @@ pub fn take_results_directly(ir: &mut FunctionIr) {
 fn take_results_directly_unchecked(ir: &mut FunctionIr) {
     let mut reads: FxHashMap<u16, usize> = FxHashMap::default();
     let mut definitions: FxHashMap<u16, usize> = FxHashMap::default();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         let (written, read) = statement_registers(stmt);
         for register in read {
             *reads.entry(register).or_default() += 1;
@@ -138,7 +145,7 @@ fn take_results_directly_unchecked(ir: &mut FunctionIr) {
         }
     }
     let variable = |index: u16| index >= vlk_ir::ir::VARIABLE_BASE;
-    for block in &mut ir.blocks {
+    for block in &mut ir.code.blocks {
         let mut position = 0;
         while position < block.stmts.len() {
             position += 1;

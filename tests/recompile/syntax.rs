@@ -54,7 +54,7 @@ fn global_accesses_wider_than_debug_objects_keep_neighboring_bytes() {
             Stmt::ret(Expr::load(Expr::address(0x2000), 8)),
         ],
     );
-    ir.debug_globals = vec![(0x2000, CType::I32, 4)];
+    ir.types.debug_globals = vec![(0x2000, CType::I32, 4)];
     let symbols = vlk::render::Symbols {
         data: [(0x2000, "object".into())].into_iter().collect(),
         ..Default::default()
@@ -349,7 +349,7 @@ fn recompile_binds_the_target_entry_stack_pointer() {
             ))],
         );
         ir.isa = isa;
-        ir.convention = Convention::of(isa, vlk::target::Format::Elf, false);
+        ir.declaration.convention = Convention::of(isa, vlk::target::Format::Elf, false);
         let candidate = printed_candidate(ir, vec![vec![]]);
         assert!(candidate.code.contains("= vlk_entry_stack_pointer();"));
         check_candidates("entry-stack-pointer", vec![candidate], Mode::Registers, &[]);
@@ -432,7 +432,7 @@ fn typed_global_objects_preserve_signed_bits_and_stores() {
                 signed,
             })],
         );
-        ir.debug_globals = vec![(0x2000, CType::I32, 4)];
+        ir.types.debug_globals = vec![(0x2000, CType::I32, 4)];
         let symbols = vlk::render::Symbols {
             data: [(0x2000, "object".into())].into_iter().collect(),
             ..Default::default()
@@ -482,7 +482,7 @@ fn typed_global_struct_arrays_preserve_field_offsets() {
             8,
         ))],
     );
-    ir.definitions = vec![vlk::types::Definition {
+    ir.types.definitions = vec![vlk::types::Definition {
         name: "struct item".into(),
         members: vec![
             "uint64_t tag;".into(),
@@ -495,7 +495,7 @@ fn typed_global_struct_arrays_preserve_field_offsets() {
         alignment: Some(8),
         compatible_with: vec![Convention::SysV],
     }];
-    ir.members = ["tag", "value", "count"]
+    ir.types.members = ["tag", "value", "count"]
         .iter()
         .enumerate()
         .map(|(i, name)| vlk::types::Member {
@@ -506,7 +506,7 @@ fn typed_global_struct_arrays_preserve_field_offsets() {
             width: 8,
         })
         .collect();
-    ir.debug_globals = vec![(
+    ir.types.debug_globals = vec![(
         0x2000,
         CType::Array(Box::new(CType::Named("struct item".into()))),
         72,
@@ -523,8 +523,8 @@ fn typed_global_struct_arrays_preserve_field_offsets() {
         "struct item items[] = {{1, 73, 2}, {3, 99, 4}, {5, UINT64_MAX, 6}};",
         "return read_item(0) != 73 || read_item(1) != 99 || read_item(2) != UINT64_MAX;",
     );
-    ir.params[0].ty = CType::I32;
-    ir.blocks[0].stmts = vec![
+    ir.declaration.params[0].ty = CType::I32;
+    ir.code.blocks[0].stmts = vec![
         Stmt::assign(
             vlk::ir::RegRef::new(vlk::ir::VARIABLE_BASE, 64),
             Expr::bin(
@@ -556,7 +556,7 @@ fn typed_global_struct_arrays_preserve_field_offsets() {
     let StmtKind::Assign {
         value: Expr::Bin { lhs, .. },
         ..
-    } = &mut ir.blocks[0].stmts[0].kind
+    } = &mut ir.code.blocks[0].stmts[0].kind
     else {
         unreachable!()
     };
@@ -619,8 +619,8 @@ fn stack_pointer_reads_use_explicit_target_state() {
     ] {
         let mut ir = synthetic_ir("stack_bits", vec![], CType::U64, vec![]);
         ir.isa = isa;
-        ir.convention = convention;
-        ir.blocks[0].stmts.push(Stmt::ret(Expr::bin(
+        ir.declaration.convention = convention;
+        ir.code.blocks[0].stmts.push(Stmt::ret(Expr::bin(
             BinOp::And,
             Expr::reg(vlk::arch::stack_pointer(isa), 64),
             Expr::number(255),
@@ -764,7 +764,7 @@ fn branches_outside_the_function_use_a_target_adapter() {
             open: false,
         })],
     );
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 4,
         stmts: vec![Stmt::ret(Expr::number(42))],
     });
@@ -789,11 +789,9 @@ fn a_system_call_leaves_what_the_instruction_does() {
             outputs,
             ..Call::new(vlk::types::CallKind::Syscall, convention)
         });
-        let ir = FunctionIr {
-            name: Some(name.to_owned()),
-            ret_type: CType::U64,
-            ..FunctionIr::single_block(isa, vec![call, Stmt::ret(result)])
-        };
+        let mut ir = FunctionIr::single_block(isa, vec![call, Stmt::ret(result)]);
+        ir.name = Some(name.to_owned());
+        ir.declaration.ret_type = CType::U64;
         program.render(&ir, &[], &Default::default(), &[])
     };
     let result = |outputs: &[vlk::ir::CallOutput]| Expr::reg(outputs[0].dest.index, 64);
@@ -1327,7 +1325,7 @@ fn declared_calls_convert_arguments_and_zero_extend_integer_results() {
             ],
         );
         ir.isa = isa;
-        ir.convention = convention;
+        ir.declaration.convention = convention;
         ir.callee_mut(0x1000).signature = Some(vlk::types::DeclaredSignature {
             params: vec![("x".into(), CType::I32)],
             ret: CType::I32,
@@ -1447,7 +1445,7 @@ fn printed_stack_aggregate_initializers_preserve_every_byte() {
                 stmts,
             );
             ir.isa = isa;
-            ir.convention = Convention::of(isa, vlk::target::Format::Elf, false);
+            ir.declaration.convention = Convention::of(isa, vlk::target::Format::Elf, false);
             let mut symbols = vlk::render::Symbols::default();
             symbols.functions.insert(0x1000, "inspect_bytes".into());
             symbols.function_returns.insert(0x1000, CType::I64);
@@ -1510,7 +1508,7 @@ fn printed_stack_aggregate_initializers_preserve_every_byte() {
 fn standalone_loops_declare_imports_and_boolean_types() {
     let mut ir = synthetic_ir("import_loop", vec![], CType::Named("bool".into()), vec![]);
     for target in [0x1000, 0x2000] {
-        ir.blocks[0].stmts.push(call(
+        ir.code.blocks[0].stmts.push(call(
             Convention::SysV,
             Some(target),
             Some(vec![]),
@@ -1518,7 +1516,7 @@ fn standalone_loops_declare_imports_and_boolean_types() {
             Some(Default::default()),
         ));
     }
-    ir.blocks[0].stmts.push(Stmt::branch(0));
+    ir.code.blocks[0].stmts.push(Stmt::branch(0));
     let symbols = vlk::render::Symbols {
         functions: [
             (0x1000, "unknown_import".into()),
@@ -1558,9 +1556,10 @@ fn standalone_recursive_calls_convert_pointer_arguments_to_integer_parameters() 
         CType::U64,
         vec![Stmt::brif(Cond::Eq, Expr::reg(7, 64), Expr::number(0), 32)],
     );
-    ir.value_types
+    ir.types
+        .value_types
         .insert(pointer, CType::pointer_to(CType::U64));
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 16,
         stmts: vec![
             Stmt::assign(
@@ -1581,7 +1580,7 @@ fn standalone_recursive_calls_convert_pointer_arguments_to_integer_parameters() 
             )),
         ],
     });
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 32,
         stmts: vec![Stmt::ret(Expr::number(0))],
     });
@@ -1607,7 +1606,7 @@ fn standalone_recursive_narrow_returns_zero_extend_before_wide_uses() {
         CType::I32,
         vec![Stmt::brif(Cond::Eq, Expr::reg(7, 64), Expr::number(0), 32)],
     );
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 16,
         stmts: vec![
             call(
@@ -1624,7 +1623,7 @@ fn standalone_recursive_narrow_returns_zero_extend_before_wide_uses() {
             Stmt::ret(Expr::bin(BinOp::Shr, Expr::reg(0, 64), Expr::number(32))),
         ],
     });
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 32,
         stmts: vec![Stmt::ret(Expr::number(0xffffffff))],
     });

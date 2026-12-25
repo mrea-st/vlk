@@ -282,9 +282,9 @@ fn slots_reached_through_a_copied_address_are_one_object() {
                 uses,
             ],
         );
-        ir.saved_slots = vec![-16];
+        ir.frame.saved_slots = vec![-16];
         if declared {
-            ir.debug_locals.push(DebugLocal {
+            ir.frame.debug_locals.push(DebugLocal {
                 name: "sample".into(),
                 ty: CType::int(8, false),
                 slot: -24,
@@ -319,7 +319,7 @@ fn an_address_a_pointer_is_compared_with_ends_the_object_the_pointer_is_in() {
         };
         let block = |start, stmts| vlk_ir::ir::Block { start, stmts };
         let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
-        ir.blocks = vec![
+        ir.code.blocks = vec![
             block(
                 0,
                 vec![
@@ -362,15 +362,15 @@ fn an_address_a_pointer_is_compared_with_ends_the_object_the_pointer_is_in() {
             size: 16,
         };
         assert_eq!(ends, [expected], "{}", ir.render());
-        let StmtKind::Assign { value, .. } = &ir.blocks[0].stmts[1].kind else {
+        let StmtKind::Assign { value, .. } = &ir.code.blocks[0].stmts[1].kind else {
             unreachable!("the variable is assigned");
         };
-        let StmtKind::Brif { rhs, .. } = &ir.blocks[1].stmts[2].kind else {
+        let StmtKind::Brif { rhs, .. } = &ir.code.blocks[1].stmts[2].kind else {
             unreachable!("the loop ends in its test");
         };
         let written = if named { value } else { rhs };
         assert_eq!(super::end_parts(written, SP), Some((-32, 16)));
-        assert_eq!(ir.blocks[2].stmts[0], call(slot(-16)));
+        assert_eq!(ir.code.blocks[2].stmts[0], call(slot(-16)));
     }
 }
 
@@ -390,8 +390,8 @@ fn a_pointer_that_moves_down_from_the_top_of_the_frame_starts_at_the_end_of_an_o
         };
         let block = |start, stmts| vlk_ir::ir::Block { start, stmts };
         let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
-        ir.frame_bottom = -128;
-        ir.blocks = vec![
+        ir.frame.bottom = -128;
+        ir.code.blocks = vec![
             block(0, vec![Stmt::assign(pointer, Expr::reg(SP, 64))]),
             block(
                 0x10,
@@ -414,7 +414,7 @@ fn a_pointer_that_moves_down_from_the_top_of_the_frame_starts_at_the_end_of_an_o
         ];
         let layout = layout(&ir, displacements(&ir), &|_| None);
         super::write_ends(&mut ir, &layout, &[]);
-        let StmtKind::Assign { value, .. } = &ir.blocks[0].stmts[0].kind else {
+        let StmtKind::Assign { value, .. } = &ir.code.blocks[0].stmts[0].kind else {
             unreachable!("the pointer is assigned");
         };
         assert_eq!(super::end_parts(value, SP), expected, "{}", ir.render());
@@ -448,7 +448,7 @@ fn an_index_from_a_declared_array_stays_in_it() {
     );
     let merged = layout(&ir, displacements(&ir), &|_| None);
     assert!(merged.frame_pointer_indexed);
-    ir.debug_locals.push(vlk_types::types::DebugLocal {
+    ir.frame.debug_locals.push(vlk_types::types::DebugLocal {
         name: "a".into(),
         ty: vlk_types::types::CType::Array(Box::new(vlk_types::types::CType::int(4, true))),
         slot: -40,
@@ -518,7 +518,7 @@ fn an_index_that_may_be_of_the_next_array_joins_both() {
         ));
         stmts.push(Stmt::ret(Expr::load(address, 4)));
         let mut ir = FunctionIr::single_block(Isa::AArch64, stmts);
-        ir.debug_locals = [("a", -64), ("b", -32)]
+        ir.frame.debug_locals = [("a", -64), ("b", -32)]
             .map(|(name, slot)| vlk_types::types::DebugLocal {
                 name: name.into(),
                 ty: vlk_types::types::CType::Array(Box::new(vlk_types::types::CType::int(4, true))),
@@ -682,7 +682,7 @@ fn the_bytes_a_pointer_is_tested_to_be_in_are_one_object() {
                 },
             ],
         );
-        ir.blocks.push(vlk_ir::ir::Block {
+        ir.code.blocks.push(vlk_ir::ir::Block {
             start: 0x10,
             stmts: vec![Stmt::ret(Expr::number(0))],
         });

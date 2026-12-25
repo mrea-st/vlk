@@ -9,6 +9,7 @@ use crate::render::structure::Node;
 /// once for each, it passes what that one reads.
 pub(in crate::render) fn trim(nodes: &mut [Node], ir: &FunctionIr, strings: &FxHashMap<u64, &str>) {
     if ir
+        .calls
         .callees
         .values()
         .any(|callee| callee.named_arguments.is_some())
@@ -172,7 +173,7 @@ mod tests {
         assert_eq!(arguments(&nodes[3]), 4);
         assert_eq!(arguments(&nodes[4]), 4);
         // A function with no such callee is left as it is.
-        ir.callees.clear();
+        ir.calls.callees.clear();
         let mut nodes = vec![set(70, 0x200), Node::Stmt(call(four()))];
         trim(&mut nodes, &ir, &strings);
         assert_eq!(arguments(&nodes[1]), 4);

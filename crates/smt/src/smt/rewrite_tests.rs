@@ -23,7 +23,7 @@ fn with_divisions(value: Expr) -> Expr {
             kind: StmtKind::Ret { value, .. },
             ..
         },
-    ] = &ir.blocks[0].stmts[..]
+    ] = &ir.code.blocks[0].stmts[..]
     else {
         panic!("only the return remains: {}", ir.render());
     };
@@ -82,7 +82,7 @@ fn vector_byte_sums_match_scalar_addition() {
 
 fn branch(cond: Cond, lhs: Expr, rhs: Expr) -> FunctionIr {
     let mut ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::brif(cond, lhs, rhs, 2)]);
-    ir.blocks.extend([
+    ir.code.blocks.extend([
         Block {
             start: 1,
             stmts: vec![Stmt::ret(Expr::number(0))],
@@ -139,8 +139,8 @@ fn branch_offsets_and_round_trips_are_equivalent() {
                     let mut after = before.clone();
                     vlk_analysis::passes::simplify::simplify(&mut after);
                     assert_ne!(
-                        format!("{:?}", before.blocks),
-                        format!("{:?}", after.blocks),
+                        format!("{:?}", before.code.blocks),
+                        format!("{:?}", after.code.blocks),
                         "offset template must exercise the rewrite"
                     );
                     proofs.function(
@@ -176,8 +176,8 @@ fn subtracting_a_negative_constant_is_adding_its_magnitude() {
             let mut after = before.clone();
             vlk_analysis::passes::simplify::simplify(&mut after);
             assert_ne!(
-                format!("{:?}", before.blocks),
-                format!("{:?}", after.blocks),
+                format!("{:?}", before.code.blocks),
+                format!("{:?}", after.code.blocks),
                 "the subtraction is rewritten"
             );
             proofs.function(
@@ -259,7 +259,7 @@ fn sums_substitutions_and_field_partitions_are_equivalent() {
             );
             let mut ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(before.clone())]);
             vlk_analysis::passes::simplify::simplify(&mut ir);
-            let StmtKind::Ret { value: after, .. } = &ir.blocks[0].stmts[0].kind else {
+            let StmtKind::Ret { value: after, .. } = &ir.code.blocks[0].stmts[0].kind else {
                 panic!("return remains");
             };
             if split < u64::from(bits) && split != 32 {
@@ -310,7 +310,7 @@ fn stores_forwarding_and_fusion_are_equivalent() {
             let mut after = before.clone();
             vlk_analysis::passes::simplify::simplify(&mut after);
             proofs.function(
-                format!("store masks/{bits}/{:?}", before.blocks),
+                format!("store masks/{bits}/{:?}", before.code.blocks),
                 &before,
                 &after,
             );
@@ -347,8 +347,8 @@ fn stores_forwarding_and_fusion_are_equivalent() {
             let mut after = before.clone();
             vlk_analysis::passes::memory::forward_stored_values(&mut after);
             assert_ne!(
-                format!("{:?}", before.blocks),
-                format!("{:?}", after.blocks),
+                format!("{:?}", before.code.blocks),
+                format!("{:?}", after.code.blocks),
                 "forwarding template must change"
             );
             proofs.function(format!("forward/{bits}/{signed}"), &before, &after);
@@ -426,11 +426,11 @@ fn cfg_propagation_and_demand_are_equivalent() {
                         Expr::reg(3, 64)
                     };
                     let mut before = branch(cond, Expr::reg(0, bits), Expr::number(0x80));
-                    before.blocks[0].stmts.insert(0, assign(3, 64, merged));
-                    before.blocks[1].stmts =
+                    before.code.blocks[0].stmts.insert(0, assign(3, 64, merged));
+                    before.code.blocks[1].stmts =
                         vec![assign(4, bits, Expr::number(u64::MAX)), Stmt::branch(3)];
-                    before.blocks[2].stmts = vec![assign(4, bits, used), Stmt::branch(3)];
-                    before.blocks.push(Block {
+                    before.code.blocks[2].stmts = vec![assign(4, bits, used), Stmt::branch(3)];
+                    before.code.blocks.push(Block {
                         start: 3,
                         stmts: vec![Stmt::ret(Expr::unfolded(
                             BinOp::Add,
@@ -931,7 +931,7 @@ fn range_branches_and_switch_pruning_preserve_results() {
         let mask = vlk_ir::ir::semantics::mask(u32::from(bits));
         for cond in CONDITIONS {
             let mut before = branch(cond, Expr::reg(3, bits), Expr::number(mask + 1));
-            before.blocks[0].stmts.insert(
+            before.code.blocks[0].stmts.insert(
                 0,
                 assign(
                     3,
@@ -1014,7 +1014,7 @@ fn range_branches_and_switch_pruning_preserve_results() {
                 ],
             );
             for index in 1..=4 {
-                before.blocks.push(Block {
+                before.code.blocks.push(Block {
                     start: index,
                     stmts: vec![Stmt::ret(Expr::number(index))],
                 });
@@ -1027,7 +1027,7 @@ fn range_branches_and_switch_pruning_preserve_results() {
                 "switch range template must change"
             );
             proofs.function(
-                format!("switch/ranges/{bits}/{:?}", before.blocks),
+                format!("switch/ranges/{bits}/{:?}", before.code.blocks),
                 &before,
                 &after,
             );
@@ -1188,27 +1188,28 @@ fn abi_spill_removal_preserves_results_and_caller_memory() {
                         }),
                     ],
                 );
-                before.convention = convention;
-                before.stack_spills = spills;
+                before.declaration.convention = convention;
+                before.frame.stack_spills = spills;
                 let mut after = before.clone();
                 vlk_analysis::passes::frame::drop_dead_frame_stores(&mut after);
                 vlk_analysis::passes::memory::forward_stored_values(&mut after);
                 // Exclude only the ABI's private bytes from the final memory comparison.
                 for ir in [&mut before, &mut after] {
-                    let position = ir.blocks[0].stmts.len() - 1;
-                    ir.blocks[0]
+                    let position = ir.code.blocks[0].stmts.len() - 1;
+                    ir.code.blocks[0]
                         .stmts
                         .insert(position, Stmt::store(address(slot), Expr::number(0), width));
                 }
                 // Capture the result before clearing its backing slot.
                 for ir in [&mut before, &mut after] {
-                    let position = ir.blocks[0].stmts.len() - 1;
-                    let StmtKind::Ret { value, .. } = &mut ir.blocks[0].stmts[position].kind else {
+                    let position = ir.code.blocks[0].stmts.len() - 1;
+                    let StmtKind::Ret { value, .. } = &mut ir.code.blocks[0].stmts[position].kind
+                    else {
                         unreachable!()
                     };
                     let value =
                         std::mem::replace(value, Expr::reg(vlk_ir::ir::VARIABLE_BASE + 1, 64));
-                    ir.blocks[0].stmts.insert(
+                    ir.code.blocks[0].stmts.insert(
                         position - 1,
                         assign(vlk_ir::ir::VARIABLE_BASE + 1, 64, value),
                     );
@@ -1292,7 +1293,7 @@ fn narrowed_extended_words_are_equivalent() {
                         Stmt::brif(cond, lhs.clone(), rhs.clone(), 2),
                     ],
                 );
-                before.blocks.extend([
+                before.code.blocks.extend([
                     Block {
                         start: 1,
                         stmts: vec![Stmt::ret(fall.clone())],
@@ -1305,8 +1306,9 @@ fn narrowed_extended_words_are_equivalent() {
                 let mut after = before.clone();
                 let words = vlk_analysis::passes::widths::narrow_extended_words(&mut after);
                 assert_eq!(words.len(), 2, "{}", before.render());
-                changed +=
-                    usize::from(format!("{:?}", before.blocks) != format!("{:?}", after.blocks));
+                changed += usize::from(
+                    format!("{:?}", before.code.blocks) != format!("{:?}", after.code.blocks),
+                );
                 proofs.function(format!("words/{a}/{b}/{c}/{cond:?}"), &before, &after);
             }
         }
@@ -1338,7 +1340,10 @@ fn a_double_made_of_an_integer_word_is_the_integer_converted() {
         );
         let mut after = before.clone();
         vlk_analysis::passes::simplify::simplify(&mut after);
-        assert_ne!(before.blocks[0].stmts, after.blocks[0].stmts, "{name}");
+        assert_ne!(
+            before.code.blocks[0].stmts, after.code.blocks[0].stmts,
+            "{name}"
+        );
         proofs.function(format!("converted word, {name}"), &before, &after);
     }
     proofs.check();
@@ -1358,7 +1363,7 @@ fn flips_by_constants_are_one_flip() {
         );
         let mut after = before.clone();
         vlk_analysis::passes::simplify::simplify(&mut after);
-        assert_ne!(before.blocks[0].stmts, after.blocks[0].stmts);
+        assert_ne!(before.code.blocks[0].stmts, after.code.blocks[0].stmts);
         proofs.function(
             format!("flips by {first:x} and {second:x}"),
             &before,
@@ -1397,7 +1402,10 @@ fn a_float_through_the_x87_stack_is_the_float_made_quiet() {
         let mut after = before.clone();
         vlk_analysis::passes::simplify::simplify(&mut after);
         let quiet = Expr::apply(Operation::FloatQuiet(precision), vec![a.clone()]);
-        assert_eq!(after.blocks[0].stmts, returned(quiet).blocks[0].stmts);
+        assert_eq!(
+            after.code.blocks[0].stmts,
+            returned(quiet).code.blocks[0].stmts
+        );
         proofs.function(format!("x87 stack, {precision:?}"), &before, &after);
         // A signalling NaN does not come back as it was.
         let bits = Expr::bin(
@@ -1419,7 +1427,7 @@ fn a_float_through_the_x87_stack_is_the_float_made_quiet() {
         ] {
             let mut after = before.clone();
             vlk_analysis::passes::simplify::simplify(&mut after);
-            assert_eq!(before.blocks[0].stmts, after.blocks[0].stmts);
+            assert_eq!(before.code.blocks[0].stmts, after.code.blocks[0].stmts);
         }
     }
     proofs.check();
@@ -1434,7 +1442,7 @@ fn x87_returned(value: Expr) -> FunctionIr {
 fn x87_simplified(before: &FunctionIr) -> FunctionIr {
     let mut after = before.clone();
     vlk_analysis::passes::simplify::simplify(&mut after);
-    assert_ne!(before.blocks[0].stmts, after.blocks[0].stmts);
+    assert_ne!(before.code.blocks[0].stmts, after.code.blocks[0].stmts);
     after
 }
 
@@ -1507,7 +1515,7 @@ fn comparisons_of_widened_floats_are_those_of_the_floats() {
         );
         let mut after = before.clone();
         vlk_analysis::passes::simplify::simplify(&mut after);
-        assert_eq!(before.blocks[0].stmts, after.blocks[0].stmts);
+        assert_eq!(before.code.blocks[0].stmts, after.code.blocks[0].stmts);
     }
     proofs.check();
     wrong.refuted().check();
@@ -1603,7 +1611,7 @@ fn a_choice_of_widened_floats_is_made_between_the_floats() {
             let mixed = chosen(to, first, second, [Cond::Eq, Cond::Ne]);
             let mut after = mixed;
             vlk_analysis::passes::simplify::simplify(&mut after);
-            let StmtKind::Ret { value, .. } = &after.blocks[0].stmts[0].kind else {
+            let StmtKind::Ret { value, .. } = &after.code.blocks[0].stmts[0].kind else {
                 panic!("{after:?}");
             };
             assert!(matches!(value, Expr::Apply { .. }), "{value:?}");

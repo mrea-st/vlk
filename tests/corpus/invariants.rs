@@ -78,10 +78,10 @@ pub(crate) fn violations(
 /// True when a reachable path leaves the last block without a return, jump
 /// or trap, as after a call that does not return.
 fn ir_runs_off_the_end(ir: &FunctionIr, reachable: &FxHashSet<usize>) -> bool {
-    let last = ir.blocks.len().saturating_sub(1);
+    let last = ir.code.blocks.len().saturating_sub(1);
     reachable.contains(&last)
         && !matches!(
-            ir.blocks[last].stmts.last(),
+            ir.code.blocks[last].stmts.last(),
             Some(
                 Stmt {
                     kind: StmtKind::Ret { .. },
@@ -148,15 +148,20 @@ fn falls_through(nodes: &[Node]) -> bool {
 }
 
 fn reachable(ir: &FunctionIr) -> FxHashSet<usize> {
-    let position = |target: &u64| ir.blocks.iter().position(|block| block.start == *target);
+    let position = |target: &u64| {
+        ir.code
+            .blocks
+            .iter()
+            .position(|block| block.start == *target)
+    };
     let mut seen = FxHashSet::default();
     let mut pending = vec![0];
     while let Some(index) = pending.pop() {
-        if index >= ir.blocks.len() || !seen.insert(index) {
+        if index >= ir.code.blocks.len() || !seen.insert(index) {
             continue;
         }
         let next = index + 1;
-        match ir.blocks[index].stmts.last() {
+        match ir.code.blocks[index].stmts.last() {
             Some(Stmt {
                 kind: StmtKind::Br { target, .. },
                 ..
@@ -303,6 +308,7 @@ fn dropped_effects(ir: &FunctionIr, nodes: &[Node], reachable: &FxHashSet<usize>
     let mut kept = FxHashSet::default();
     collect(nodes, &mut kept);
     let mut dropped: Vec<String> = ir
+        .code
         .blocks
         .iter()
         .enumerate()
@@ -349,11 +355,16 @@ fn without_strings(text: &str) -> String {
 /// stack, frame and link registers and the callee-saved ones a prologue spills. A body
 /// with an unsupported instruction, which may write any register, is not checked.
 fn unassigned_reads(ir: &FunctionIr, isa: Isa) -> FxHashSet<u16> {
-    let stmts = || ir.blocks.iter().flat_map(|block| &block.stmts);
+    let stmts = || ir.code.blocks.iter().flat_map(|block| &block.stmts);
     if stmts().any(|stmt| matches!(&stmt.kind, StmtKind::Unsupported { .. })) {
         return FxHashSet::default();
     }
-    let mut written: FxHashSet<u16> = ir.params.iter().map(|param| param.index).collect();
+    let mut written: FxHashSet<u16> = ir
+        .declaration
+        .params
+        .iter()
+        .map(|param| param.index)
+        .collect();
     // A landing pad receives the exception and its selector.
     written.extend([vlk::ir::EXCEPTION, vlk::ir::SELECTOR]);
     // Without a declaration, the setup kept for the list tells of them.
@@ -369,9 +380,9 @@ fn unassigned_reads(ir: &FunctionIr, isa: Isa) -> FxHashSet<u16> {
     // A variadic function's further arguments arrive in the argument
     // registers its declaration leaves unnamed, one of 128 bits in both halves
     // of a vector register.
-    if ir.variadic || keeps_list {
-        written.extend(ir.convention.arguments());
-        for low in ir.convention.float_arguments() {
+    if ir.declaration.variadic || keeps_list {
+        written.extend(ir.declaration.convention.arguments());
+        for low in ir.declaration.convention.float_arguments() {
             written.insert(*low);
             if vlk::arch::vector_half(isa, low + 1) == Some(true) {
                 written.insert(low + 1);
@@ -403,7 +414,7 @@ fn unassigned_reads(ir: &FunctionIr, isa: Isa) -> FxHashSet<u16> {
             }
             StmtKind::BrIndirect { target, .. } => visit::collect_reads(target, &mut read),
             StmtKind::Switch { index, .. } => visit::collect_reads(index, &mut read),
-            StmtKind::Ret { value, .. } if ir.ret_type != CType::Void => {
+            StmtKind::Ret { value, .. } if ir.declaration.ret_type != CType::Void => {
                 visit::collect_reads(value, &mut read)
             }
             StmtKind::Call(Call {
@@ -438,7 +449,7 @@ fn unassigned_reads(ir: &FunctionIr, isa: Isa) -> FxHashSet<u16> {
     // What a caller leaves in a register the convention keeps, or passes a
     // float or the address of a result in. On x86, a partial write keeps the
     // other bits of rax, whose al also counts a variadic call's vectors.
-    let convention = ir.convention;
+    let convention = ir.declaration.convention;
     let exempt = |register: &u16| {
         !convention.clobbered().contains(register)
             || convention.float_arguments().contains(register)

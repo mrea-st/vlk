@@ -53,7 +53,8 @@ fn recover_divisions_unchecked(ir: &mut FunctionIr) -> bool {
 /// scales by more than a shift or by the sign, or a sum of two values and one that rounds.
 fn may_have_divisions(ir: &FunctionIr) -> bool {
     let (mut rounds, mut sums) = (false, false);
-    ir.blocks
+    ir.code
+        .blocks
         .iter()
         .flat_map(|block| &block.stmts)
         .flat_map(Stmt::operands)
@@ -142,7 +143,7 @@ impl Values {
         let extensions = crate::ssa::extended_values(ssa);
         // Nothing is computed from the others.
         let mut read = FxHashSet::default();
-        let stmts = ssa.ir.blocks.iter().flat_map(|block| &block.stmts);
+        let stmts = ssa.ir.code.blocks.iter().flat_map(|block| &block.stmts);
         for operand in stmts.flat_map(Stmt::operands) {
             collect_reads(operand, &mut read);
         }
@@ -163,13 +164,13 @@ impl Values {
             }
             values.define(*value, node, Definition::Start(0));
         }
-        let kept = match ir.ret_type.integer() {
+        let kept = match ir.declaration.ret_type.integer() {
             Some((bits, _)) if bits < 64 => Some(bits),
             _ => None,
         };
         let volatile = MayBeVolatile::of(ir);
         let unreachable =
-            (1..ir.blocks.len()).filter(|block| !ssa.cfg.dominators().reachable(*block));
+            (1..ir.code.blocks.len()).filter(|block| !ssa.cfg.dominators().reachable(*block));
         let mut pending: Vec<usize> = unreachable.chain([0]).collect();
         while let Some(block) = pending.pop() {
             for phi in ssa.phis[block]
@@ -180,10 +181,10 @@ impl Values {
                 values.define(phi.value, node, Definition::Start(block));
             }
             let mut loaded = Loaded::default();
-            let stmts = ir.blocks[block]
+            let stmts = ir.code.blocks[block]
                 .stmts
                 .iter()
-                .zip(&ssa.ir.blocks[block].stmts);
+                .zip(&ssa.ir.code.blocks[block].stmts);
             for (position, (stmt, renamed)) in stmts.enumerate() {
                 let place = (block, position);
                 let mut parts = Vec::new();
@@ -357,7 +358,7 @@ struct Rewrite<'a> {
 impl<'a> Rewrite<'a> {
     fn new(ir: &'a FunctionIr, ssa: &'a Ssa, values: &'a Values, found: &'a Found) -> Self {
         let mut writes = FxHashMap::default();
-        for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+        for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
             vlk_ir::ir::visit::for_each_write(stmt, |register| {
                 *writes.entry(register).or_default() += 1;
             });
@@ -373,7 +374,7 @@ impl<'a> Rewrite<'a> {
 
     fn edits(&self) -> Edits {
         let mut divisions: Vec<(Place, usize, Division, Written)> = Vec::new();
-        for (block, code) in self.ssa.ir.blocks.iter().enumerate() {
+        for (block, code) in self.ssa.ir.code.blocks.iter().enumerate() {
             for (position, stmt) in code.stmts.iter().enumerate() {
                 let place = (block, position);
                 let mut part = 0;
@@ -424,11 +425,15 @@ impl<'a> Rewrite<'a> {
                 }
             };
             let mut left = None;
-            let read = match &self.ir.blocks[place.0].stmts[place.1].kind {
+            let read = match &self.ir.code.blocks[place.0].stmts[place.1].kind {
                 StmtKind::Assign { dest, .. } if part == 0 => u32::from(dest.width),
                 StmtKind::Ret { .. } if part == 0 => {
-                    let extension = self.ir.convention.result_extension(&self.ir.ret_type);
-                    match (extension, self.ir.ret_type.integer()) {
+                    let extension = self
+                        .ir
+                        .declaration
+                        .convention
+                        .result_extension(&self.ir.declaration.ret_type);
+                    match (extension, self.ir.declaration.ret_type.integer()) {
                         (Some(extension), _) if division.width >= u32::from(extension.width) => {
                             u32::from(extension.width)
                         }
@@ -572,7 +577,7 @@ impl<'a> Rewrite<'a> {
                 }
             })?;
             let mut part = *part;
-            let operands = self.ir.blocks[at.0].stmts[at.1].operands();
+            let operands = self.ir.code.blocks[at.0].stmts[at.1].operands();
             let expr = operands
                 .into_iter()
                 .find_map(|operand| numbered(operand, &mut part))?;
@@ -609,7 +614,7 @@ impl<'a> Rewrite<'a> {
         if alone {
             return true;
         }
-        let stmts = &self.ir.blocks[block].stmts[..position];
+        let stmts = &self.ir.code.blocks[block].stmts[..position];
         let writes = |stmt: &Stmt| vlk_ir::ir::visit::statement_writes_register(stmt, register);
         if let Some(last) = stmts.iter().rposition(writes) {
             return matches!(defined, Some(Definition::At(place)) if place == (block, last));
@@ -617,7 +622,7 @@ impl<'a> Rewrite<'a> {
         // Nothing here writes the register, so a read of the value anywhere up to the
         // statement shows that the block starts with it.
         self.ssa.phis[block].iter().any(|phi| phi.value == value)
-            || self.ssa.ir.blocks[block].stmts[..=position]
+            || self.ssa.ir.code.blocks[block].stmts[..=position]
                 .iter()
                 .flat_map(Stmt::operands)
                 .any(|operand| vlk_ir::ir::visit::count_register(operand, value) > 0)
@@ -794,7 +799,7 @@ impl Edits {
                     .or_else(|| self.held.get(&(place, parts[at])))
                     .cloned()
             };
-            for operand in ir.blocks[place.0].stmts[place.1].operands_mut() {
+            for operand in ir.code.blocks[place.0].stmts[place.1].operands_mut() {
                 replace_parts(operand, &mut part, &mut replace);
             }
         }
@@ -802,7 +807,7 @@ impl Edits {
         // From the end, so that the places before stay what they are.
         kept.sort_by_key(|(place, _)| std::cmp::Reverse(*place));
         for ((block, position), stmt) in kept {
-            ir.blocks[block].stmts.insert(position, stmt);
+            ir.code.blocks[block].stmts.insert(position, stmt);
         }
     }
 }

@@ -265,6 +265,7 @@ fn stripped_structure_layouts_match_debug_information() {
                 .map(|analysis| {
                     analysis
                         .ir
+                        .declaration
                         .params
                         .iter()
                         .filter(|param| param.name != "result")
@@ -279,10 +280,15 @@ fn stripped_structure_layouts_match_debug_information() {
                     None
                 };
                 let layout = match (analysis, param) {
-                    (Some(analysis), Some(param)) => analysis.ir.structures.iter().find(|layout| {
-                        param.ty
-                            == CType::pointer_to(CType::Named(format!("struct {}", layout.name)))
-                    }),
+                    (Some(analysis), Some(param)) => {
+                        analysis.ir.types.structures.iter().find(|layout| {
+                            param.ty
+                                == CType::pointer_to(CType::Named(format!(
+                                    "struct {}",
+                                    layout.name
+                                )))
+                        })
+                    }
                     _ => None,
                 };
                 compare(expected, layout, &mut scores);

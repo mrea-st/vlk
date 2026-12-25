@@ -13,7 +13,7 @@ pub(super) fn captures(ir: &FunctionIr, plan: &mut Plan) {
         if capture.parts.is_empty()
             && capture.ty != vlk_types::types::CType::U64
             && let Some(member) = ty.strip_prefix("struct ").and_then(|structure| {
-                ir.members.iter().find(|member| {
+                ir.types.members.iter().find(|member| {
                     member.structure == structure
                         && member.offset == capture.piece.object_offset as i64
                         && member.width == capture.piece.bytes
@@ -43,6 +43,7 @@ fn integer_members(ir: &FunctionIr, ty: &str, piece: &AbiPiece) -> Vec<vlk_types
         return Vec::new();
     };
     let Some(definition) = ir
+        .types
         .definitions
         .iter()
         .find(|definition| definition.name == ty)
@@ -50,6 +51,7 @@ fn integer_members(ir: &FunctionIr, ty: &str, piece: &AbiPiece) -> Vec<vlk_types
         return Vec::new();
     };
     if ir
+        .types
         .definitions
         .iter()
         .filter(|definition| definition.name == ty)
@@ -63,6 +65,7 @@ fn integer_members(ir: &FunctionIr, ty: &str, piece: &AbiPiece) -> Vec<vlk_types
         return Vec::new();
     };
     let mut members: Vec<_> = ir
+        .types
         .members
         .iter()
         .filter(|member| {

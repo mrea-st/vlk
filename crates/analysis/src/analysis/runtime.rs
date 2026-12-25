@@ -115,17 +115,22 @@ pub(super) fn apply(ir: &mut FunctionIr, program: &Program) {
     let Some(prototype) = declaration(program, ir.addr) else {
         return;
     };
-    ir.ret_type = crate::conventions::words::passed_as(&prototype.ret, ir.float_abi);
+    ir.declaration.ret_type = crate::conventions::words::passed_as(&prototype.ret, ir.float_abi);
     let Some((params, stack)) =
         typing::place_each(&named(prototype), false, ir.isa, abi_of(program, ir.addr))
     else {
         return;
     };
-    ir.params = params
+    ir.declaration.params = params
         .into_iter()
         .map(|(_, declared)| {
             let ty = crate::conventions::words::passed_as(&declared.ty, ir.float_abi);
-            match ir.params.iter().find(|param| param.index == declared.index) {
+            match ir
+                .declaration
+                .params
+                .iter()
+                .find(|param| param.index == declared.index)
+            {
                 Some(param) if param.ty.is_pointer() && prototypes::void_pointer(&ty) => {
                     param.clone()
                 }
@@ -137,7 +142,7 @@ pub(super) fn apply(ir: &mut FunctionIr, program: &Program) {
             }
         })
         .collect();
-    ir.stack_params = stack;
+    ir.declaration.stack_params = stack;
     super::pairs32::settle_narrow_slots(ir);
 }
 

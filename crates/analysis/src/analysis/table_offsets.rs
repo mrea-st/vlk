@@ -10,7 +10,7 @@ pub(super) fn join(ir: &mut FunctionIr, image: &Image) {
     let Some(table) = crate::lift::offset_table(image) else {
         return;
     };
-    for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+    for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
         for operand in stmt.operands_mut() {
             join_sum(operand, table);
         }
@@ -87,7 +87,7 @@ mod tests {
             let returned = |address| vec![Stmt::ret(Expr::load(address, 1))];
             let mut ir = FunctionIr::single_block(Isa::I386, returned(address));
             join(&mut ir, &image);
-            assert_eq!(ir.blocks[0].stmts, returned(expected));
+            assert_eq!(ir.code.blocks[0].stmts, returned(expected));
         }
     }
 }

@@ -23,7 +23,7 @@ pub fn unrelated(fixture: &std::path::Path, address: u64, ir: &FunctionIr) -> St
             vlk::ir::reg_name(ir.isa, variable, 64)
         )
         .expect("writing to a String");
-        for stmt in split.blocks.iter().flat_map(|block| &block.stmts) {
+        for stmt in split.code.blocks.iter().flat_map(|block| &block.stmts) {
             if vlk::ir::visit::statement_writes(stmt).contains(&variable) {
                 writeln!(details, "  {stmt:?}").expect("writing to a String");
             }
@@ -58,7 +58,7 @@ pub fn webs(ir: &FunctionIr) -> Webs {
     let pointer_bits = vlk::arch::pointer_bits(ir.isa);
     let mut parent: Vec<usize> = (0..ssa.origin.len()).collect();
     let mut needed = FxHashSet::default();
-    for stmt in ssa.ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ssa.ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         for operand in stmt.operands() {
             vlk::ir::visit::collect_reads(operand, &mut needed);
         }
@@ -87,7 +87,7 @@ pub fn webs(ir: &FunctionIr) -> Webs {
             phi_joins += 1;
         }
     }
-    for stmt in ssa.ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ssa.ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         let StmtKind::Assign { dest, value } = &stmt.kind else {
             continue;
         };
@@ -107,7 +107,7 @@ pub fn webs(ir: &FunctionIr) -> Webs {
         }
     }
     let mut definitions: BTreeMap<u16, BTreeSet<usize>> = BTreeMap::new();
-    for stmt in ssa.ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ssa.ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         let mut stmt = stmt.clone();
         for dest in vlk::ir::visit::statement_destinations_mut(&mut stmt) {
             let origin = ssa.register_of(dest.index);
@@ -141,6 +141,7 @@ pub fn webs(ir: &FunctionIr) -> Webs {
         )
         .chain(
             ssa.ir
+                .code
                 .blocks
                 .iter()
                 .flat_map(|block| &block.stmts)
@@ -155,12 +156,14 @@ pub fn webs(ir: &FunctionIr) -> Webs {
             .insert(root(&mut parent, usize::from(value - VALUE_BASE)));
     }
     let unknown_successors = ir
+        .code
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
         .any(|stmt| matches!(&stmt.kind, StmtKind::BrIndirect { .. }));
     let mut unrelated = BTreeMap::new();
     let fixed: FxHashSet<u16> = ir
+        .code
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
@@ -178,8 +181,12 @@ pub fn webs(ir: &FunctionIr) -> Webs {
             unknown_successor_variables += 1;
         } else if variable < VARIABLE_BASE
             && (fixed.contains(&variable)
-                || (ir.declared_signature.is_some()
-                    && ir.params.iter().any(|param| param.index == variable))
+                || (ir.declaration.signature.is_some()
+                    && ir
+                        .declaration
+                        .params
+                        .iter()
+                        .any(|param| param.index == variable))
                 || bound
                     .get(&variable)
                     .is_some_and(|bound| roots.iter().all(|root| bound.contains(root))))
@@ -215,7 +222,7 @@ fn block(start: u64, stmts: Vec<Stmt>) -> vlk::ir::Block {
 
 fn function(blocks: Vec<vlk::ir::Block>) -> FunctionIr {
     let mut ir = FunctionIr::single_block(vlk::target::Isa::AArch64, Vec::new());
-    ir.blocks = blocks;
+    ir.code.blocks = blocks;
     ir
 }
 
@@ -243,7 +250,7 @@ fn reused_storage_is_unrelated_until_the_printer_splits_it() {
                 ret(Expr::reg(register, 64)),
             ],
         )]);
-        ir.params = params;
+        ir.declaration.params = params;
         assert_eq!(webs(&ir).unrelated.get(&register), Some(&2), "{name}");
         let mut nodes = vlk::render::structure::structure_best(&ir);
         let split = vlk::render::structure::lower::split_variables(&ir, &mut nodes);

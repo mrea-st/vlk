@@ -542,9 +542,14 @@ impl Candidate {
             segment_bases: Vec::new(),
             states: Vec::new(),
             marshalling: None,
-            params: ir.params.iter().map(|param| param.ty.to_string()).collect(),
+            params: ir
+                .declaration
+                .params
+                .iter()
+                .map(|param| param.ty.to_string())
+                .collect(),
             inputs,
-            void: ir.ret_type == CType::Void,
+            void: ir.declaration.ret_type == CType::Void,
             member: 0,
             callees: BTreeMap::new(),
             ir,
@@ -772,32 +777,42 @@ pub fn function_candidates(
         index < vlk::ir::TEMP_BASE
             && !entry.iter().any(|(register, _)| *register == index)
             && index != vlk::arch::stack_pointer(ir.isa)
-            && !ir.params.iter().any(|param| param.index == index)
+            && !ir
+                .declaration
+                .params
+                .iter()
+                .any(|param| param.index == index)
             && machine_register(&vlk::ir::reg_name(ir.isa, index, 64))
     };
-    if ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
-        match &stmt.kind {
-            StmtKind::Ret { .. } if ir.ret_type == CType::Void => false,
-            // A further result word left as it came in prints as
-            // undefined: a run returning it returns another value with
-            // another seed and is left out alone.
-            StmtKind::Ret {
-                value:
-                    Expr::Apply {
-                        op: Operation::Results,
-                        args,
-                    },
-                ..
-            } => args.first().is_some_and(|first| {
-                let mut reads = rustc_hash::FxHashSet::default();
-                vlk::ir::visit::collect_reads(first, &mut reads);
-                reads.into_iter().any(foreign)
-            }),
-            _ => vlk::ir::visit::statement_reads(stmt)
-                .into_iter()
-                .any(foreign),
-        }
-    }) {
+    if ir
+        .code
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .any(|stmt| {
+            match &stmt.kind {
+                StmtKind::Ret { .. } if ir.declaration.ret_type == CType::Void => false,
+                // A further result word left as it came in prints as
+                // undefined: a run returning it returns another value with
+                // another seed and is left out alone.
+                StmtKind::Ret {
+                    value:
+                        Expr::Apply {
+                            op: Operation::Results,
+                            args,
+                        },
+                    ..
+                } => args.first().is_some_and(|first| {
+                    let mut reads = rustc_hash::FxHashSet::default();
+                    vlk::ir::visit::collect_reads(first, &mut reads);
+                    reads.into_iter().any(foreign)
+                }),
+                _ => vlk::ir::visit::statement_reads(stmt)
+                    .into_iter()
+                    .any(foreign),
+            }
+        })
+    {
         return Err("reads a register that is not a parameter");
     }
     let image = binary.image();
@@ -805,7 +820,8 @@ pub fn function_candidates(
     let mut inputs: Vec<Vec<u64>> = (0..trials::TRIALS)
         .map(|trial| {
             let registers = trials::registers(image, trial);
-            ir.params
+            ir.declaration
+                .params
                 .iter()
                 .enumerate()
                 .map(|(position, param)| {
@@ -818,7 +834,7 @@ pub fn function_candidates(
                     }
                     if let Some(register) = trials::register_pair(&ir, param) {
                         return trials::pair_input(
-                            ir.convention,
+                            ir.declaration.convention,
                             register,
                             &registers,
                             trial,
@@ -841,7 +857,7 @@ pub fn function_candidates(
     if marshalling.is_some() {
         for (trial, input) in inputs.iter_mut().enumerate() {
             let bytes = vlk::arch::pointer_bytes(ir.isa);
-            input.extend(ir.stack_params.iter().flat_map(|param| {
+            input.extend(ir.declaration.stack_params.iter().flat_map(|param| {
                 (0..param.size.div_ceil(u64::from(bytes))).map(move |word| {
                     incoming_stack_word(
                         ir.isa,
@@ -864,7 +880,11 @@ pub fn function_candidates(
             })
             .collect()
     } else {
-        ir.params.iter().map(|param| param.ty.to_string()).collect()
+        ir.declaration
+            .params
+            .iter()
+            .map(|param| param.ty.to_string())
+            .collect()
     };
     let mut candidates = vec![Candidate {
         marshalling,
@@ -885,21 +905,21 @@ pub fn function_candidates(
     if members.iter().any(|ty| ty.vector_bytes().is_some()) {
         return Err("returns neither an integer nor a float");
     }
-    let word = first.ir.ret_type.clone();
+    let word = first.ir.declaration.ret_type.clone();
     let returned = |ty: &CType| match ty.precision() {
         Some(_) => ty.clone(),
         None => word.clone(),
     };
     if let Some(ty) = members.first() {
-        first.ir.ret_type = returned(ty);
+        first.ir.declaration.ret_type = returned(ty);
     }
     let first = &candidates[0];
     let mut further = Vec::new();
     for (member, ty) in members.iter().enumerate().skip(1) {
         let mut ir = first.ir.clone();
-        ir.ret_type = returned(ty);
+        ir.declaration.ret_type = returned(ty);
         let mut held = true;
-        for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+        for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
             if let StmtKind::Ret { value, .. } = &mut stmt.kind {
                 match value {
                     Expr::Apply {
@@ -972,9 +992,13 @@ pub fn index_scales(ir: &FunctionIr) -> BTreeMap<u16, i64> {
     if vlk::arch::pointer_bytes(ir.isa) != 4 {
         return scales;
     }
-    let mut assigned: BTreeMap<u16, Option<&Expr>> =
-        ir.params.iter().map(|param| (param.index, None)).collect();
-    let statements = || ir.blocks.iter().flat_map(|block| &block.stmts);
+    let mut assigned: BTreeMap<u16, Option<&Expr>> = ir
+        .declaration
+        .params
+        .iter()
+        .map(|param| (param.index, None))
+        .collect();
+    let statements = || ir.code.blocks.iter().flat_map(|block| &block.stmts);
     for stmt in statements() {
         let value = match &stmt.kind {
             StmtKind::Assign { value, .. } => Some(value),
@@ -992,6 +1016,7 @@ pub fn index_scales(ir: &FunctionIr) -> BTreeMap<u16, i64> {
         let mut found = BTreeMap::new();
         factors(expr, 1, &assigned, 8, &mut found);
         let pointer = ir
+            .declaration
             .params
             .iter()
             .any(|param| param.ty.is_pointer() && found.get(&param.index) == Some(&1));
@@ -1089,8 +1114,13 @@ pub fn qualifies(ir: &FunctionIr, no_references: bool, mode: Mode) -> Result<(),
             || matches!(ty.to_string().as_str(), "float" | "double")
             || (memory && ty.is_pointer())
     };
-    if let Some(ret) = std::iter::once(&ir.ret_type)
-        .chain(ir.declared_signature.iter().map(|signature| &signature.ret))
+    if let Some(ret) = std::iter::once(&ir.declaration.ret_type)
+        .chain(
+            ir.declaration
+                .signature
+                .iter()
+                .map(|signature| &signature.ret),
+        )
         .find(|ty| !value(ty) && !(memory && **ty == CType::Void))
     {
         return Err(if *ret == CType::Void {
@@ -1104,15 +1134,19 @@ pub fn qualifies(ir: &FunctionIr, no_references: bool, mode: Mode) -> Result<(),
     if memory && ir.big_endian {
         return Err("reads memory most significant byte first");
     }
-    if ir.variadic || (!ir.stack_params.is_empty() && physical_stack_signature(ir).is_none()) {
+    if ir.declaration.variadic
+        || (!ir.declaration.stack_params.is_empty() && physical_stack_signature(ir).is_none())
+    {
         return Err("takes arguments on the stack");
     }
     if !ir
+        .declaration
         .params
         .iter()
         .map(|param| &param.ty)
         .chain(
-            ir.declared_signature
+            ir.declaration
+                .signature
                 .iter()
                 .flat_map(|signature| signature.params.iter().map(|(_, ty)| ty)),
         )
@@ -1120,13 +1154,13 @@ pub fn qualifies(ir: &FunctionIr, no_references: bool, mode: Mode) -> Result<(),
     {
         return Err("takes an argument that is neither an integer nor a float");
     }
-    if ir.params.len() > 16 {
+    if ir.declaration.params.len() > 16 {
         return Err("takes more than 16 arguments");
     }
     if !no_references {
         return Err("refers to data");
     }
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         match &stmt.kind {
             StmtKind::Store { .. } if !memory => return Err("accesses memory"),
             // The host's addresses do not fit the four bytes such a store
@@ -1167,6 +1201,7 @@ pub fn qualifies(ir: &FunctionIr, no_references: bool, mode: Mode) -> Result<(),
     // The other pass takes what this one leaves to memory.
     if memory
         && !ir
+            .code
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)
@@ -1550,7 +1585,7 @@ pub fn check_batch(
             run.trial,
             shown.join(", "),
             printed.join(", "),
-            candidate.ir.ret_type
+            candidate.ir.declaration.ret_type
         ));
     }
     for same in agreeing.into_values() {
@@ -1575,9 +1610,10 @@ fn returning_joined(
     slices: &[ObjectSlice],
 ) -> FunctionIr {
     let mut joined = ir.clone();
-    joined.ret_type = CType::U64;
-    joined.declared_signature = None;
+    joined.declaration.ret_type = CType::U64;
+    joined.declaration.signature = None;
     let returns = joined
+        .code
         .blocks
         .iter_mut()
         .flat_map(|block| &mut block.stmts)
@@ -1642,7 +1678,11 @@ pub fn aggregate_candidate(
     inputs: Vec<Vec<u64>>,
     upper_bits: Vec<u64>,
 ) -> Candidate {
-    let signature = ir.declared_signature.as_ref().expect("a logical signature");
+    let signature = ir
+        .declaration
+        .signature
+        .as_ref()
+        .expect("a logical signature");
     let abi = signature.abi.as_ref().expect("a supported ABI");
     assert_eq!(signature.params.len(), abi.arguments.len());
     assert!(!signature.variadic);
@@ -1733,6 +1773,7 @@ pub fn assert_aggregate_definition(
     }
     let name = ty.to_string();
     let definition = ir
+        .types
         .definitions
         .iter()
         .find(|definition| definition.name == name)
@@ -1746,6 +1787,7 @@ pub fn assert_aggregate_definition(
             continue;
         }
         let definition = ir
+            .types
             .definitions
             .iter()
             .find(|definition| definition.name == name)
@@ -1956,6 +1998,7 @@ fn interpret_noting(
             (
                 candidate
                     .ir
+                    .declaration
                     .params
                     .iter()
                     .zip(arguments)
@@ -2021,6 +2064,7 @@ fn interpret_noting(
         if candidate.marshalling.is_some()
             || candidate
                 .ir
+                .code
                 .blocks
                 .iter()
                 .flat_map(|block| &block.stmts)
@@ -2030,7 +2074,7 @@ fn interpret_noting(
         }
         // Use a frame address the host can map for both C and IR execution.
         let mut ir = candidate.ir.clone();
-        for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+        for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
             for value in stmt.operands_mut() {
                 *value = vlk::ir::visit::substitute_values(
                     value.clone(),
@@ -2050,7 +2094,7 @@ fn interpret_noting(
             memory.retain(|address, byte| region.byte(*address) != Some(*byte));
         }
         if let Outcome::Return { value, .. } = &mut outcome
-            && ir.ret_type.precision() == Some(Precision::Single)
+            && ir.declaration.ret_type.precision() == Some(Precision::Single)
             && ir.held_result() == Some(Precision::Double)
         {
             *value = u64::from((f64::from_bits(*value) as f32).to_bits());
@@ -2080,10 +2124,10 @@ fn as_double(bits: u64) -> u64 {
 }
 
 pub fn mask(candidate: &Candidate) -> u64 {
-    if candidate.ir.ret_type.precision() == Some(Precision::Single) {
+    if candidate.ir.declaration.ret_type.precision() == Some(Precision::Single) {
         return 0xffff_ffff;
     }
-    match trials::return_bits(&candidate.ir.ret_type) {
+    match trials::return_bits(&candidate.ir.declaration.ret_type) {
         Some(bits) if bits < 64 => (1 << bits) - 1,
         _ => u64::MAX,
     }
@@ -2122,14 +2166,19 @@ pub fn agrees(ran: &ExecutionOutcome, run: &Expected, candidate: &Candidate) -> 
         (ExecutionOutcome::Value(value, sum, calls), ExpectedOutcome::Return { value: wanted }) => {
             (candidate.void
                 || (value ^ wanted) & mask(candidate) == 0
-                || candidate.ir.ret_type.precision().is_some_and(|precision| {
-                    let bits = if precision == Precision::Single {
-                        32
-                    } else {
-                        64
-                    };
-                    same_float(*value, *wanted, bits)
-                }))
+                || candidate
+                    .ir
+                    .declaration
+                    .ret_type
+                    .precision()
+                    .is_some_and(|precision| {
+                        let bits = if precision == Precision::Single {
+                            32
+                        } else {
+                            64
+                        };
+                        same_float(*value, *wanted, bits)
+                    }))
                 && *sum == run.checksum
                 && calls::same(calls, &run.calls)
         }
@@ -2567,7 +2616,7 @@ pub fn defined_globals(code: &str, globals: &[Global], image: &Image) -> String 
 /// memory, which holds what the image does there.
 pub fn table_words(ir: &FunctionIr) -> Vec<(u64, u64)> {
     let mut words = Vec::new();
-    for table in &ir.constant_tables {
+    for table in &ir.code.constant_tables {
         let width = usize::from(table.width);
         let bytes: Vec<u8> = table
             .values
@@ -2877,7 +2926,7 @@ pub fn program(
         if candidate.void {
             writeln!(text, "    case {index}: {call}; return 0;")
         } else {
-            let convert = match candidate.ir.ret_type.precision() {
+            let convert = match candidate.ir.declaration.ret_type.precision() {
                 Some(Precision::Single) => "vlk_float_bits",
                 Some(Precision::Double) => "vlk_double_bits",
                 None => "(uint64_t)",
@@ -3205,7 +3254,7 @@ pub fn scratch_dir(pass: &str) -> PathBuf {
 }
 
 pub fn physical_stack_signature(ir: &FunctionIr) -> Option<DeclaredSignature> {
-    let profile = match (ir.isa, ir.convention) {
+    let profile = match (ir.isa, ir.declaration.convention) {
         (Isa::AArch64, Convention::Aapcs64) => Convention::Aapcs64,
         (Isa::X86_64, Convention::SysV) => Convention::SysV,
         (
@@ -3223,24 +3272,34 @@ pub fn physical_stack_signature(ir: &FunctionIr) -> Option<DeclaredSignature> {
             matches!(ty, CType::Int { bytes: width, .. } if *width == bytes)
         }
     };
-    if (ir.isa != Isa::I386 && ir.declared_signature.is_some())
-        || ir.variadic
-        || ir.stack_params.is_empty()
-        || ir.params.len() + ir.stack_params.len() > 16
-        || !scalar_integer(&ir.ret_type)
-        || !ir.params.iter().all(|param| scalar_integer(&param.ty))
+    if (ir.isa != Isa::I386 && ir.declaration.signature.is_some())
+        || ir.declaration.variadic
+        || ir.declaration.stack_params.is_empty()
+        || ir.declaration.params.len() + ir.declaration.stack_params.len() > 16
+        || !scalar_integer(&ir.declaration.ret_type)
+        || !ir
+            .declaration
+            .params
+            .iter()
+            .all(|param| scalar_integer(&param.ty))
     {
         return None;
     }
-    let registers = ir.convention.arguments();
-    if !ir.params.iter().enumerate().all(|(position, param)| {
-        registers
-            .get(position)
-            .is_some_and(|index| *index == param.index)
-    }) {
+    let registers = ir.declaration.convention.arguments();
+    if !ir
+        .declaration
+        .params
+        .iter()
+        .enumerate()
+        .all(|(position, param)| {
+            registers
+                .get(position)
+                .is_some_and(|index| *index == param.index)
+        })
+    {
         return None;
     }
-    let Some(start) = ir.convention.stack_arguments() else {
+    let Some(start) = ir.declaration.convention.stack_arguments() else {
         return None;
     };
     // Each stack argument is a scalar of a slot, or a structure of two
@@ -3251,9 +3310,9 @@ pub fn physical_stack_signature(ir: &FunctionIr) -> Option<DeclaredSignature> {
             && matches!(&param.ty, CType::Named(name) if name.starts_with("struct "))
     };
     let mut offset = start;
-    for (slot, param) in ir.stack_params.iter().enumerate() {
+    for (slot, param) in ir.declaration.stack_params.iter().enumerate() {
         if param.offset != offset
-            || param.position != ir.params.len() + slot
+            || param.position != ir.declaration.params.len() + slot
             || !(pair(param) || param.size == u64::from(bytes) && scalar_integer(&param.ty))
         {
             return None;
@@ -3280,25 +3339,28 @@ pub fn physical_stack_signature(ir: &FunctionIr) -> Option<DeclaredSignature> {
     };
     Some(DeclaredSignature {
         params: ir
+            .declaration
             .params
             .iter()
             .map(|param| (param.name.clone(), param.ty.clone()))
             .chain(
-                ir.stack_params
+                ir.declaration
+                    .stack_params
                     .iter()
                     .map(|param| (param.name.clone(), param.ty.clone())),
             )
             .collect(),
-        ret: ir.ret_type.clone(),
+        ret: ir.declaration.ret_type.clone(),
         variadic: false,
         abi: Ok(SignatureAbi {
             convention: profile,
             arguments: ir
+                .declaration
                 .params
                 .iter()
                 .map(|param| AbiLocation::Register(param.index))
                 .map(scalar)
-                .chain(ir.stack_params.iter().map(|param| {
+                .chain(ir.declaration.stack_params.iter().map(|param| {
                     if pair(param) {
                         ValueAbi {
                             aggregate: true,

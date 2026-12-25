@@ -233,7 +233,7 @@ fn compare_reference(
     bound = format!("#include <stdint.h>\n{address_objects}{bound}");
     let check = binary.find("check").expect("check function").addr;
     let analysis = binary.analysis(check, None).expect("check analysis");
-    let argument = if analysis.ir.params[0].ty.is_pointer() {
+    let argument = if analysis.ir.declaration.params[0].ty.is_pointer() {
         "(void *)input"
     } else {
         "(uintptr_t)input"

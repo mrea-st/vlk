@@ -227,7 +227,7 @@ fn unused_parameters_merge_every_caller_and_compile() {
             );
             symbols
                 .function_returns
-                .insert(function.ir.addr, function.ir.ret_type.clone());
+                .insert(function.ir.addr, function.ir.declaration.ret_type.clone());
         }
         let mut source =
             String::from("#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n");
@@ -256,7 +256,7 @@ fn unused_scalar_types_merge_without_changing_body_types() {
     }
     let isa = Isa::X86_64;
     let mut typed = analysis(isa, 0x1000, "typed", vec![Stmt::ret(Expr::reg(7, 64))]);
-    typed.ir.params.push(Param {
+    typed.ir.declaration.params.push(Param {
         index: 7,
         name: "value".into(),
         ty: CType::U64,
@@ -275,7 +275,7 @@ fn unused_scalar_types_merge_without_changing_body_types() {
         &mut functions,
     );
     assert_eq!(unread(&functions, 0x1000), None);
-    assert_eq!(functions[0].ir.params[0].ty, CType::U64);
+    assert_eq!(functions[0].ir.declaration.params[0].ty, CType::U64);
 }
 
 #[test]
@@ -304,7 +304,7 @@ fn conflicting_unused_pointer_and_integer_arguments_compile_without_casts() {
                     Stmt::ret(Expr::number(37)),
                 ],
             );
-            caller.ir.params.push(Param {
+            caller.ir.declaration.params.push(Param {
                 index: 7,
                 name: "value".into(),
                 ty,
@@ -406,7 +406,7 @@ fn unused_function_addresses_compile_without_integer_casts() {
                 .collect(),
             function_returns: functions
                 .iter()
-                .map(|analysis| (analysis.ir.addr, analysis.ir.ret_type.clone()))
+                .map(|analysis| (analysis.ir.addr, analysis.ir.declaration.ret_type.clone()))
                 .collect(),
             ..Default::default()
         };
@@ -540,7 +540,7 @@ fn parameterized_function_addresses_do_not_request_body_analysis() {
             vec![Stmt::ret(Expr::number(0x1000))],
         );
         assert!(!dependencies(&program, &root).contains(&0x1000));
-        root.ir.blocks[0]
+        root.ir.code.blocks[0]
             .stmts
             .insert(0, call(isa, 0x1000, vec![Expr::number(7)]));
         assert!(dependencies(&program, &root).contains(&0x1000));
@@ -594,13 +594,13 @@ fn unknown_import_prototypes_preserve_promoted_values() {
             vec![call(isa, 0x5000, vec![Expr::number(7)])],
         ));
         for function in &mut functions {
-            function.ir.callees.clear();
+            function.ir.calls.callees.clear();
         }
         recover(&program, &mut functions);
         assert_eq!(import_arguments(&functions[0], 0x5000), None);
         functions.reverse();
         for function in &mut functions {
-            function.ir.callees.clear();
+            function.ir.calls.callees.clear();
         }
         recover(&program, &mut functions);
         assert_eq!(import_arguments(&functions[0], 0x5000), None);
@@ -612,7 +612,7 @@ fn unknown_imports_reject_arguments_whose_conversion_is_uncertain() {
     let image = Image::from_code(Isa::X86_64, 0, Vec::new());
     let mut function = analysis(Isa::X86_64, 0x2000, "caller", Vec::new());
     for ty in [CType::Named("float".into()), CType::Named("double".into())] {
-        function.ir.params = vec![Param {
+        function.ir.declaration.params = vec![Param {
             index: 7,
             name: "value".into(),
             ty,
@@ -628,7 +628,7 @@ fn unknown_imports_reject_arguments_whose_conversion_is_uncertain() {
             None
         );
     }
-    function.ir.params[0].ty = CType::Named("_Bool".into());
+    function.ir.declaration.params[0].ty = CType::Named("_Bool".into());
     assert_eq!(
         import_argument_type(
             &image,
@@ -639,8 +639,8 @@ fn unknown_imports_reject_arguments_whose_conversion_is_uncertain() {
         ),
         Some(CType::I32)
     );
-    function.ir.params[0].ty = CType::U64;
-    function.ir.blocks[0].stmts.push(Stmt::assign(
+    function.ir.declaration.params[0].ty = CType::U64;
+    function.ir.code.blocks[0].stmts.push(Stmt::assign(
         crate::ir::RegRef {
             index: 7,
             width: 64,
@@ -799,7 +799,7 @@ fn win64_unknown_imports_keep_the_promoted_argument() {
         "call_value",
         vec![call, Stmt::ret(Expr::reg(crate::arch::RETURN, 64))],
     );
-    caller.ir.convention = crate::types::Convention::Win64;
+    caller.ir.declaration.convention = crate::types::Convention::Win64;
     let mut functions = vec![caller];
     recover(&program, &mut functions);
     let symbols = Symbols {
@@ -826,7 +826,7 @@ fn import_reads_a_parameter_before_the_call_clobbers_it() {
         "caller",
         vec![call(Isa::AArch64, 0x5000, vec![Expr::reg(0, 64)])],
     );
-    caller.ir.params.push(Param {
+    caller.ir.declaration.params.push(Param {
         index: 0,
         name: "value".into(),
         ty: CType::U64,
@@ -924,7 +924,7 @@ fn unknown_import_bool_arguments_keep_their_promoted_values() {
                 Stmt::ret(Expr::reg(crate::arch::RETURN, 64)),
             ],
         );
-        caller.ir.params.push(Param {
+        caller.ir.declaration.params.push(Param {
             index,
             name: "value".into(),
             ty: CType::Named("_Bool".into()),
@@ -990,7 +990,7 @@ fn an_empty_parameter_list_does_not_hide_an_observed_machine_result() {
             } else {
                 "int32_t"
             };
-            functions[0].ir.ret_type = ret;
+            functions[0].ir.declaration.ret_type = ret;
             recover(&program, &mut functions);
             let mut symbols = Symbols::default();
             symbols.functions.insert(0x1000, "empty".into());
@@ -1023,7 +1023,7 @@ fn recovered_parameters_changed_by_promotions_keep_prototypes() {
             "narrow",
             vec![Stmt::ret(Expr::number(37))],
         );
-        callee.ir.params.push(Param {
+        callee.ir.declaration.params.push(Param {
             index: 7,
             name: "value".into(),
             ty: ty.clone(),
@@ -1070,12 +1070,12 @@ fn calls_take_the_type_their_definition_returns_in_the_same_register() {
             "narrow",
             vec![Stmt::ret(Expr::number(1))],
         );
-        callee.ir.params.push(Param {
+        callee.ir.declaration.params.push(Param {
             index: 7,
             name: "value".into(),
             ty: CType::int(2, false),
         });
-        callee.ir.ret_type = returned.clone();
+        callee.ir.declaration.ret_type = returned.clone();
         let caller = analysis(
             Isa::X86_64,
             0x2000,
@@ -1105,7 +1105,7 @@ fn calls_take_the_integer_type_returned_by_a_definition_whose_parameters_need_no
         "narrow",
         vec![Stmt::ret(Expr::number(1))],
     );
-    callee.ir.ret_type = CType::int(1, false);
+    callee.ir.declaration.ret_type = CType::int(1, false);
     let caller = analysis(
         Isa::X86_64,
         0x2000,
@@ -1142,12 +1142,12 @@ fn pointer_parameters_the_debug_information_types_are_shared() {
                 signed: false,
             })],
         );
-        callee.ir.params.push(Param {
+        callee.ir.declaration.params.push(Param {
             index: 7,
             name: "s".into(),
             ty: bytes.clone(),
         });
-        callee.ir.declared_signature = declared.then(|| DeclaredSignature {
+        callee.ir.declaration.signature = declared.then(|| DeclaredSignature {
             params: vec![("s".into(), bytes.clone())],
             ret: CType::Named("int".into()),
             variadic: false,
@@ -1204,20 +1204,24 @@ fn a_call_gathers_the_words_of_a_structure_its_callee_takes() {
             "last",
             vec![Stmt::ret(Expr::number(37))],
         );
-        callee.ir.params.push(Param {
+        callee.ir.declaration.params.push(Param {
             index: 7,
             name: "a0".into(),
             ty: word.clone(),
         });
         let ty = CType::Named("struct last_a1".into());
-        callee.ir.stack_params.push(crate::types::StackParam {
-            offset: 8,
-            size: 16,
-            name: "a1".into(),
-            ty: ty.clone(),
-            position: 1,
-        });
-        callee.ir.structures.push(crate::types::Structure {
+        callee
+            .ir
+            .declaration
+            .stack_params
+            .push(crate::types::StackParam {
+                offset: 8,
+                size: 16,
+                name: "a1".into(),
+                ty: ty.clone(),
+                position: 1,
+            });
+        callee.ir.types.structures.push(crate::types::Structure {
             name: "last_a1".into(),
             fields: vec![(0, word.clone()), (8, second)],
             size: None,
@@ -1246,7 +1250,7 @@ fn a_call_gathers_the_words_of_a_structure_its_callee_takes() {
                 .and_then(|callee| callee.order.as_ref()),
             Some(&vec![Passed::Argument(0), Passed::Structure(ty, 1..3)])
         );
-        assert_eq!(caller.ir.structures, functions[0].ir.structures);
+        assert_eq!(caller.ir.types.structures, functions[0].ir.types.structures);
         let symbols = Symbols {
             functions: [(0x1000, "last".into())].into_iter().collect(),
             ..Default::default()

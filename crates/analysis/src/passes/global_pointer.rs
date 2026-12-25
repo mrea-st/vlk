@@ -40,7 +40,7 @@ pub(crate) fn drop_global_pointer_saves(
     }
     let mut slots = FxHashSet::default();
     let mut others = Vec::new();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         if vlk_ir::ir::visit::statement_writes_register(stmt, sp) {
             return;
         }
@@ -66,7 +66,7 @@ pub(crate) fn drop_global_pointer_saves(
     if slots.is_empty() {
         return;
     }
-    for block in &mut ir.blocks {
+    for block in &mut ir.code.blocks {
         block
             .stmts
             .retain(|stmt| saved(stmt).is_none_or(|slot| !slots.contains(&slot)));
@@ -75,8 +75,8 @@ pub(crate) fn drop_global_pointer_saves(
     let mut slots: Vec<i64> = slots.into_iter().collect();
     slots.sort_unstable();
     for slot in slots {
-        if !ir.saved_slots.contains(&slot) {
-            ir.saved_slots.push(slot);
+        if !ir.frame.saved_slots.contains(&slot) {
+            ir.frame.saved_slots.push(slot);
         }
     }
 }

@@ -16,14 +16,14 @@ impl Interface {
     pub fn new(ir: &FunctionIr, logical: Option<&abi::Plan>) -> Self {
         match logical {
             None => Self {
-                params: ir.params.clone(),
-                stack_params: ir.stack_params.clone(),
-                ret_type: ir.ret_type.clone(),
+                params: ir.declaration.params.clone(),
+                stack_params: ir.declaration.stack_params.clone(),
+                ret_type: ir.declaration.ret_type.clone(),
             },
             Some(plan) => Self {
                 params: plan.entry_params(),
                 stack_params: if plan.keeps_stack_params() {
-                    ir.stack_params.clone()
+                    ir.declaration.stack_params.clone()
                 } else {
                     Vec::new()
                 },

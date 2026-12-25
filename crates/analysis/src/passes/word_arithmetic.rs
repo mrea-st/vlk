@@ -27,10 +27,16 @@ fn join_unchecked(ir: &mut FunctionIr) -> bool {
         vlk_ir::ir::visit::halves(expr).is_some()
             || vlk_ir::ir::visit::children(expr).into_iter().any(joins)
     }
-    if !ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
-        matches!(&stmt.kind, StmtKind::Store { width: 4, .. })
-            || stmt.operands().into_iter().any(joins)
-    }) {
+    if !ir
+        .code
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .any(|stmt| {
+            matches!(&stmt.kind, StmtKind::Store { width: 4, .. })
+                || stmt.operands().into_iter().any(joins)
+        })
+    {
         return false;
     }
     let mut kept = FxHashSet::default();
@@ -54,7 +60,7 @@ fn read_again(ssa: &crate::ssa::Ssa) -> Vec<u16> {
     let mut again = Vec::new();
     let mut live = None;
     let stack = entry_stack_pointer(ssa);
-    for block in &ssa.ir.blocks {
+    for block in &ssa.ir.code.blocks {
         for (at, stmt) in block.stmts.iter().enumerate() {
             let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
                 continue;
@@ -100,7 +106,7 @@ fn live_values(ssa: &crate::ssa::Ssa) -> FxHashSet<u16> {
     }
     let implicit = ssa.implicit_reads.values().flatten();
     let mut pending: Vec<u16> = implicit.map(|(_, value)| *value).collect();
-    for stmt in ssa.ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ssa.ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         let reads = vlk_ir::ir::visit::statement_reads(stmt);
         match &stmt.kind {
             StmtKind::Assign { dest, .. } if crate::ssa::Ssa::is_value(dest.index) => {
@@ -122,7 +128,7 @@ fn live_values(ssa: &crate::ssa::Ssa) -> FxHashSet<u16> {
 /// a word, and is not loaded again as part of a longer one.
 fn join_keeping(ir: &FunctionIr, kept: &FxHashSet<u16>) -> Option<crate::ssa::Ssa> {
     let mut assignments: FxHashMap<u16, usize> = FxHashMap::default();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         for register in vlk_ir::ir::visit::statement_writes(stmt) {
             *assignments.entry(register).or_default() += 1;
         }
@@ -130,7 +136,7 @@ fn join_keeping(ir: &FunctionIr, kept: &FxHashSet<u16>) -> Option<crate::ssa::Ss
     let mut ssa = crate::ssa::build(ir)?;
     let mut definitions = FxHashMap::default();
     let mut widths = FxHashMap::default();
-    for stmt in ssa.ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ssa.ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         if let StmtKind::Assign { dest, value, .. } = &stmt.kind {
             definitions.insert(dest.index, (dest.width, value.clone()));
             let width =
@@ -169,6 +175,7 @@ fn join_keeping(ir: &FunctionIr, kept: &FxHashSet<u16>) -> Option<crate::ssa::Ss
     // through the stack pointer reach them.
     let private_frame = ssa
         .ir
+        .code
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
@@ -193,7 +200,7 @@ fn join_keeping(ir: &FunctionIr, kept: &FxHashSet<u16>) -> Option<crate::ssa::Ss
             }
         });
     let mut writes = Vec::new();
-    for (block, stmts) in ssa.ir.blocks.iter().enumerate() {
+    for (block, stmts) in ssa.ir.code.blocks.iter().enumerate() {
         let mut written = Vec::new();
         for (index, stmt) in stmts.stmts.iter().enumerate() {
             if let StmtKind::Assign { dest, .. } = &stmt.kind {
@@ -221,6 +228,7 @@ fn join_keeping(ir: &FunctionIr, kept: &FxHashSet<u16>) -> Option<crate::ssa::Ss
         private_frame,
         arguments: ssa
             .ir
+            .declaration
             .stack_params
             .iter()
             .map(|param| (param.offset, param.size))
@@ -233,7 +241,7 @@ fn join_keeping(ir: &FunctionIr, kept: &FxHashSet<u16>) -> Option<crate::ssa::Ss
     };
     words.number_definitions(&ssa.ir);
     let mut changed = false;
-    for (index, block) in ssa.ir.blocks.iter_mut().enumerate() {
+    for (index, block) in ssa.ir.code.blocks.iter_mut().enumerate() {
         for (at, stmt) in block.stmts.iter_mut().enumerate() {
             words.at.set((index, at));
             for operand in stmt.operands_mut() {
@@ -673,7 +681,7 @@ impl Words<'_> {
     }
 
     fn number_definitions(&mut self, ir: &FunctionIr) {
-        for (block, stmts) in ir.blocks.iter().enumerate() {
+        for (block, stmts) in ir.code.blocks.iter().enumerate() {
             for (at, stmt) in stmts.stmts.iter().enumerate() {
                 if let StmtKind::Assign { dest, value, .. } = &stmt.kind
                     && (dest.width >= 32 || truth(value))

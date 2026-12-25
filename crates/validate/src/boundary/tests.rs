@@ -89,7 +89,7 @@ fn a_frame_whose_size_is_in_a_register_is_followed() {
                 ret(),
             ],
         );
-        ir.convention = Convention::Aapcs64;
+        ir.declaration.convention = Convention::Aapcs64;
         changed(&ir).left
     };
     assert_eq!(framed(0x1010), BTreeMap::new());
@@ -151,11 +151,11 @@ fn a_register_a_function_returns_in_or_changes_on_one_path_does_not_come_back() 
         Isa::X86_64,
         vec![Stmt::brif(vlk_ir::ir::Cond::Eq, r(7), Expr::number(0), 2)],
     );
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 1,
         stmts: vec![assign(3, 64, r(7))],
     });
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 2,
         stmts: vec![ret()],
     });
@@ -299,7 +299,7 @@ fn a_caller_sees_no_local_of_webassembly_and_no_register_that_holds_a_constant()
     let left = |isa, convention, register| {
         let mut ir =
             FunctionIr::single_block(isa, vec![assign(register, 64, Expr::number(0)), ret()]);
-        ir.convention = convention;
+        ir.declaration.convention = convention;
         changed(&ir).left
     };
     let none = BTreeMap::new();
@@ -327,8 +327,8 @@ fn a_jump_through_a_table_does_not_take_the_way_past_it() {
             Isa::X86_64,
             vec![Stmt::brif(Cond::Hi, r(7), Expr::number(1), 3)],
         );
-        ir.convention = convention;
-        ir.blocks.extend([
+        ir.declaration.convention = convention;
+        ir.code.blocks.extend([
             block(1, vec![assign(4, 64, plus(4, -8)), switch]),
             block(2, vec![assign(4, 64, plus(4, 8)), ret()]),
             block(3, vec![ret()]),
@@ -397,7 +397,7 @@ fn a_caller_that_tested_the_source_of_a_bit_scan_reads_no_old_destination() {
         let block = |start, stmts| Block { start, stmts };
         let branch = Stmt::brif(Cond::Ne, r(tested), Expr::number(0), 0x30);
         let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
-        ir.blocks = vec![
+        ir.code.blocks = vec![
             block(0x10, vec![call(0x40), branch]),
             block(0x20, vec![ret()]),
             block(0x30, [extra, scan].concat()),
@@ -449,7 +449,7 @@ fn a_register_other_code_sets_on_another_way_may_be_left_over_from_the_call() {
         let block = |start, stmts| Block { start, stmts };
         let branch = Stmt::brif(Cond::Eq, r(7), Expr::number(0), 0x30);
         let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
-        ir.blocks = vec![
+        ir.code.blocks = vec![
             block(0x10, vec![branch]),
             block(0x20, vec![call(0x40), Stmt::branch(0x40)]),
             block(0x30, other),
@@ -496,10 +496,8 @@ fn a_spilled_result_is_read_as_far_as_what_is_loaded_again() {
             signed: false,
         };
         let stmts = vec![call(0x40), store(sp(-16), r(0)), store(r(3), low), ret()];
-        let ir = FunctionIr {
-            big_endian,
-            ..FunctionIr::single_block(Isa::X86_64, stmts)
-        };
+        let mut ir = FunctionIr::single_block(Isa::X86_64, stmts);
+        ir.big_endian = big_endian;
         results_read(&ir).remove(&0x40).unwrap_or_default()
     };
     assert_eq!(half(false).get(&0), Some(&sure(32)));

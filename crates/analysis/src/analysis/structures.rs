@@ -53,7 +53,7 @@ pub(crate) fn recover(ir: &mut FunctionIr, function: &str, mapped: &dyn Fn(u64) 
         .cloned()
         .collect();
     for (variable, ty) in variables {
-        ir.value_types.insert(variable, ty);
+        ir.types.value_types.insert(variable, ty);
     }
     variable_structures(
         ir,
@@ -64,9 +64,9 @@ pub(crate) fn recover(ir: &mut FunctionIr, function: &str, mapped: &dyn Fn(u64) 
     );
     copied_parameters(ir, &accesses);
     declare_stack_parameters(ir);
-    ir.slot_types.extend(declared);
+    ir.types.slot_types.extend(declared);
     slot_structures(ir, function, &accesses, &mut structures);
-    ir.structures.extend(structures);
+    ir.types.structures.extend(structures);
 }
 
 fn pointer_to(structure: &str) -> CType {
@@ -80,6 +80,7 @@ fn parameter_structures(
     mapped: &dyn Fn(u64) -> bool,
 ) -> Vec<Structure> {
     let assigned: FxHashSet<u16> = ir
+        .code
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
@@ -90,8 +91,8 @@ fn parameter_structures(
         .collect();
     let mut structures = Vec::new();
     let pointer = pointer_bytes(ir.isa);
-    for at in 0..ir.params.len() {
-        let param = &ir.params[at];
+    for at in 0..ir.declaration.params.len() {
+        let param = &ir.declaration.params[at];
         let untyped = matches!(&param.ty, CType::Int { bytes, .. } if *bytes == pointer);
         let plain = (untyped && pointer == 8 && !assigned.contains(&param.index))
             .then(|| accesses.pointee(ir, param.index, mapped))
@@ -119,17 +120,17 @@ fn parameter_structures(
         };
         let Some(pointed) = accesses.pointed(ir, index, held) else {
             if let Some(width) = plain {
-                ir.params[at].ty = CType::pointer_to(CType::int(width, false));
+                ir.declaration.params[at].ty = CType::pointer_to(CType::int(width, false));
             }
             continue;
         };
         let ty = pointer_to(&name);
         if pointed.size.is_none() {
             for copy in &pointed.copies {
-                ir.value_types.insert(*copy, ty.clone());
+                ir.types.value_types.insert(*copy, ty.clone());
             }
         }
-        ir.params[at].ty = ty;
+        ir.declaration.params[at].ty = ty;
         let (structure, inner) = pointed.layout.declare(&name, pointed.size, pointed.copies);
         structures.extend(inner);
         structures.push(structure);
@@ -141,8 +142,8 @@ fn parameter_structures(
 /// copied to holds, though that may hold others as well.
 fn copied_parameters(ir: &mut FunctionIr, accesses: &Accesses) {
     let pointer = pointer_bytes(ir.isa);
-    for at in 0..ir.params.len() {
-        let param = &ir.params[at];
+    for at in 0..ir.declaration.params.len() {
+        let param = &ir.declaration.params[at];
         if !matches!(&param.ty, CType::Int { bytes, .. } if *bytes == pointer)
             || !only_offset(ir, param.index)
         {
@@ -151,18 +152,19 @@ fn copied_parameters(ir: &mut FunctionIr, accesses: &Accesses) {
         let mut types = accesses
             .copies_of(param.index)
             .iter()
-            .map(|copy| ir.value_types.get(copy));
+            .map(|copy| ir.types.value_types.get(copy));
         if let Some(Some(ty)) = types.next()
             && matches!(ty, CType::Pointer(_))
             && types.all(|other| other == Some(ty))
         {
-            ir.params[at].ty = ty.clone();
+            ir.declaration.params[at].ty = ty.clone();
         }
     }
 }
 
 fn stepped_variables(ir: &FunctionIr) -> FxHashSet<u16> {
-    ir.blocks
+    ir.code
+        .blocks
         .iter()
         .flat_map(|block| &block.stmts)
         .filter_map(|stmt| {
@@ -181,7 +183,7 @@ fn stepped_variables(ir: &FunctionIr) -> FxHashSet<u16> {
 fn pointer_variables(ir: &FunctionIr, accesses: &Accesses) -> BTreeSet<u16> {
     let bits = pointer_bits(ir.isa);
     let mut copies: FxHashMap<u16, Vec<u16>> = FxHashMap::default();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         if let StmtKind::Assign {
             dest,
             value: Expr::Reg { index, width },
@@ -224,6 +226,7 @@ fn variable_structures(
     for variable in pointer_variables(ir, accesses) {
         if stepped.contains(&variable)
             || ir
+                .types
                 .value_types
                 .get(&variable)
                 .is_some_and(|ty| declared.contains(ty))
@@ -259,7 +262,7 @@ fn variable_structures(
         };
         if size.is_none() {
             for holder in holders {
-                ir.value_types.insert(holder, pointer_to(&name));
+                ir.types.value_types.insert(holder, pointer_to(&name));
             }
         }
     }
@@ -317,7 +320,7 @@ fn slot_structures(
                         .any(|(term, _)| frame.loaded(term) == Some(*slot))
             })
         };
-        if frame.held.contains_key(slot) || ir.slot_types.contains_key(slot) || stepped() {
+        if frame.held.contains_key(slot) || ir.types.slot_types.contains_key(slot) || stepped() {
             continue;
         }
         let Some(layout) = accesses.slot_layout(*slot, 2) else {
@@ -337,7 +340,7 @@ fn slot_structures(
                 name
             }
         };
-        ir.slot_types.insert(*slot, pointer_to(&name));
+        ir.types.slot_types.insert(*slot, pointer_to(&name));
     }
 }
 
@@ -358,7 +361,8 @@ fn only_offset(ir: &FunctionIr, register: u16) -> bool {
         }
     }
     let bits = pointer_bits(ir.isa);
-    ir.blocks
+    ir.code
+        .blocks
         .iter()
         .flat_map(|block| &block.stmts)
         .flat_map(Stmt::operands)
@@ -369,7 +373,7 @@ fn only_offset(ir: &FunctionIr, register: u16) -> bool {
 /// with a constant term and some other.
 pub fn index_constants(ir: &FunctionIr) -> FxHashMap<u16, u64> {
     let mut assigned: FxHashMap<u16, Option<u64>> = FxHashMap::default();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
             continue;
         };
@@ -401,12 +405,12 @@ fn declare_stack_parameters(ir: &mut FunctionIr) {
     let pointer = pointer_bytes(ir.isa);
     let loads = parameter_loads(ir);
     let mut found: BTreeMap<usize, Option<CType>> = BTreeMap::new();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         if let StmtKind::Assign { dest, value, .. } = &stmt.kind
             && let Expr::Load { addr, width, .. } = value
             && *width == pointer
             && let Some(at) = loads.get(&**addr)
-            && let Some(ty) = ir.value_types.get(&dest.index)
+            && let Some(ty) = ir.types.value_types.get(&dest.index)
             && ty.pointee_struct().is_some()
         {
             found
@@ -420,7 +424,7 @@ fn declare_stack_parameters(ir: &mut FunctionIr) {
         }
     }
     for (at, ty) in found {
-        let param = &mut ir.stack_params[at];
+        let param = &mut ir.declaration.stack_params[at];
         let open = match &param.ty {
             CType::Int { .. } => true,
             CType::Pointer(target) => {
@@ -442,7 +446,7 @@ fn declare_stack_parameters(ir: &mut FunctionIr) {
 pub(crate) fn declare_slot_values(ir: &mut FunctionIr) {
     let slots = declared_pointer_slots(ir);
     for (variable, ty) in declared_variables(ir, &slots) {
-        ir.value_types.entry(variable).or_insert(ty);
+        ir.types.value_types.entry(variable).or_insert(ty);
     }
 }
 

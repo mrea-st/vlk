@@ -222,16 +222,19 @@ fn measure(dir: &Path, case: &str) -> (Vec<(&'static str, Score)>, Vec<String>) 
         // register ones. The pointer a structure is returned through is no
         // parameter of the source.
         let named: Vec<_> = ir
+            .declaration
             .params
             .iter()
             .filter(|param| {
-                param.name != "result" && ir.convention.indirect_result() != Some(param.index)
+                param.name != "result"
+                    && ir.declaration.convention.indirect_result() != Some(param.index)
             })
             .collect();
         let mut registers = named.iter().copied();
-        let got_params: Vec<Kind> = (0..named.len() + ir.stack_params.len())
+        let got_params: Vec<Kind> = (0..named.len() + ir.declaration.stack_params.len())
             .filter_map(|position| {
                 match ir
+                    .declaration
                     .stack_params
                     .iter()
                     .find(|param| param.position == position)
@@ -242,7 +245,7 @@ fn measure(dir: &Path, case: &str) -> (Vec<(&'static str, Score)>, Vec<String>) 
             })
             .map(kind_of)
             .collect();
-        let got_ret = kind_of(&ir.ret_type);
+        let got_ret = kind_of(&ir.declaration.ret_type);
         let mut mismatches = Vec::new();
         if !expected.variadic {
             let count_ok = got_params.len() == expected.params.len();
@@ -271,7 +274,7 @@ fn measure(dir: &Path, case: &str) -> (Vec<(&'static str, Score)>, Vec<String>) 
         if !void_ok {
             mismatches.push(format!(
                 "returns {}, expected {}",
-                ir.ret_type,
+                ir.declaration.ret_type,
                 describe(&expected.return_kind)
             ));
         }
@@ -286,7 +289,7 @@ fn measure(dir: &Path, case: &str) -> (Vec<(&'static str, Score)>, Vec<String>) 
             if !float_ok {
                 mismatches.push(format!(
                     "returns {}, expected {}",
-                    ir.ret_type,
+                    ir.declaration.ret_type,
                     describe(&expected.return_kind)
                 ));
             }

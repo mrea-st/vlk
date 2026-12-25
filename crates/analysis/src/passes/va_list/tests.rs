@@ -431,11 +431,11 @@ fn walked(entry: Expr, second_store: bool) -> FunctionIr {
         Isa::Mips32,
         vec![assign(start, entry), assign(counter, Expr::number(0))],
     );
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 1,
         stmts: body,
     });
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 2,
         stmts: vec![Stmt::ret(Expr::number(0))],
     });
@@ -567,8 +567,8 @@ pub(super) fn function(isa: Isa, big_endian: bool, blocks: Vec<Vec<Stmt>>) -> Fu
     let mut blocks = blocks.into_iter();
     let mut ir = FunctionIr::single_block(isa, blocks.next().expect("an entry block"));
     ir.big_endian = big_endian;
-    for (start, stmts) in (ir.blocks[0].start + 1..).zip(blocks) {
-        ir.blocks.push(vlk_ir::ir::Block { start, stmts });
+    for (start, stmts) in (ir.code.blocks[0].start + 1..).zip(blocks) {
+        ir.code.blocks.push(vlk_ir::ir::Block { start, stmts });
     }
     ir
 }
@@ -1161,7 +1161,7 @@ fn word_pairs_are_read_at_once_where_nothing_between_changes_them() {
     let original = block(Vec::new());
     let mut joined = original.clone();
     join_word_pairs(&mut joined, sp, &mut FxHashSet::default());
-    let stmts = &joined.blocks[0].stmts;
+    let stmts = &joined.code.blocks[0].stmts;
     assert_eq!(stmts.len(), 4, "{stmts:?}");
     let pair = Expr::bin(
         BinOp::Or,
@@ -1185,7 +1185,11 @@ fn word_pairs_are_read_at_once_where_nothing_between_changes_them() {
         let mut joined = original.clone();
         join_word_pairs(&mut joined, sp, &mut FxHashSet::default());
         let stmts = |ir: &FunctionIr| -> Vec<Vec<Stmt>> {
-            ir.blocks.iter().map(|block| block.stmts.clone()).collect()
+            ir.code
+                .blocks
+                .iter()
+                .map(|block| block.stmts.clone())
+                .collect()
         };
         assert_eq!(stmts(&joined), stmts(&original));
     }
@@ -1209,7 +1213,8 @@ fn a_narrow_argument_is_signed_when_no_use_needs_its_upper_bits() {
         }],
     );
     let signed = |ir: &FunctionIr| {
-        ir.blocks
+        ir.code
+            .blocks
             .iter()
             .flat_map(|block| &block.stmts)
             .find_map(|stmt| match &stmt.kind {
@@ -1225,7 +1230,7 @@ fn a_narrow_argument_is_signed_when_no_use_needs_its_upper_bits() {
         let mut stmts = vec![read.clone()];
         stmts.extend(uses);
         let mut ir = FunctionIr::single_block(Isa::X86_64, stmts);
-        ir.ret_type = ret_type;
+        ir.declaration.ret_type = ret_type;
         ir
     };
     let sum = Stmt::assign(
@@ -1260,7 +1265,8 @@ fn a_narrow_argument_is_signed_when_no_use_needs_its_upper_bits() {
 
 /// Whether `ir` reads variable `n`.
 fn reads_variable(ir: &FunctionIr, n: u16) -> bool {
-    ir.blocks
+    ir.code
+        .blocks
         .iter()
         .flat_map(|block| &block.stmts)
         .any(|stmt| vlk_ir::ir::visit::statement_reads(stmt).contains(&variable(n)))
@@ -1342,7 +1348,7 @@ fn registers_that_hold_fields_of_the_list_are_read_from_it() {
     let masked = narrow(Expr::bin(BinOp::And, plus(value(1, 4), 1), Expr::number(6)));
     let replaced = from_list(&masked, of(Convention::PowerPc));
     assert_eq!(
-        replaced.blocks[0].stmts[1],
+        replaced.code.blocks[0].stmts[1],
         give(Expr::bin(
             BinOp::And,
             plus(read(field(0), 1), 1),
@@ -1404,7 +1410,7 @@ fn splits(ir: &FunctionIr, declared: bool) -> Vec<FunctionIr> {
 }
 
 fn uses_arguments(ir: &FunctionIr) -> bool {
-    ir.blocks[1..]
+    ir.code.blocks[1..]
         .iter()
         .flat_map(|block| &block.stmts)
         .flat_map(Stmt::operands)
@@ -1438,7 +1444,7 @@ fn a_setup_that_reads_an_argument_reads_it_through_the_list() {
         let ir = first(stored, moved);
         let [split] = splits(&ir, true).try_into().expect("one slot");
         assert_eq!(
-            split.blocks[0].stmts.last(),
+            split.code.blocks[0].stmts.last(),
             Some(&put(field(-8), field(16), 8))
         );
         assert!(!uses_arguments(&split), "{}", split.render());
@@ -1447,7 +1453,9 @@ fn a_setup_that_reads_an_argument_reads_it_through_the_list() {
 
     // A slot that held something else keeps it.
     let mut ir = first(false, false);
-    ir.blocks[0].stmts.insert(0, put(field(-8), value(5, 8), 8));
+    ir.code.blocks[0]
+        .stmts
+        .insert(0, put(field(-8), value(5, 8), 8));
     assert!(splits(&ir, true).is_empty());
 }
 
@@ -1465,6 +1473,7 @@ fn arguments_read_without_a_list_get_one_when_they_are_read_in_order() {
     let [split] = splits(&ir, true).try_into().expect("a list");
     assert!(!uses_arguments(&split), "{}", split.render());
     let moves = split
+        .code
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
@@ -1481,6 +1490,7 @@ fn arguments_read_without_a_list_get_one_when_they_are_read_in_order() {
     let ir = reading(&[16, 16]);
     let [split] = splits(&ir, true).try_into().expect("a list");
     let stores = split
+        .code
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
@@ -1515,11 +1525,11 @@ fn a_call_takes_the_list_past_the_arguments_read_before() {
             give(Expr::number(0)),
         ];
         let mut ir = function(Isa::RiscV64, false, vec![stmts]);
-        ir.convention = Convention::Lp64;
+        ir.declaration.convention = Convention::Lp64;
         splits(&ir, true)
     };
     let taken = |split: &FunctionIr| {
-        split.blocks[1].stmts.iter().any(|stmt| {
+        split.code.blocks[1].stmts.iter().any(|stmt| {
             matches!(&stmt.kind, StmtKind::Call(Call { args: Some(args), .. })
                 if matches!(&args[1], Expr::Load { addr, .. }
                     if slot(addr, LIST).is_some_and(|at| at < 0)))
@@ -1537,9 +1547,9 @@ fn bits_the_entry_alignment_leaves_clear_are_added() {
     let normalized = |convention, offset, bits| {
         let or = Expr::unfolded(BinOp::Or, field(offset), Expr::number(bits));
         let mut ir = function(Isa::RiscV64, false, vec![vec![give(or)]]);
-        ir.convention = convention;
+        ir.declaration.convention = convention;
         normalize_addresses(&mut ir, LIST);
-        ir.blocks[0].stmts[0]
+        ir.code.blocks[0].stmts[0]
             .operands()
             .into_iter()
             .next()
@@ -1586,7 +1596,7 @@ fn registers_past_the_parameters_are_read_where_a_list_would_find_them() {
     let layout = joined(16);
     let saved = |big_endian: bool, stmts: Vec<Stmt>| {
         let mut ir = function(Isa::RiscV64, big_endian, vec![stmts]);
-        ir.convention = Convention::Lp64;
+        ir.declaration.convention = Convention::Lp64;
         let mut used = FxHashSet::from_iter([variable(1), variable(2)]);
         let saved = read_registers_from_saves(&ir, layout, LIST, &mut used);
         (ir, saved)
@@ -1608,8 +1618,8 @@ fn registers_past_the_parameters_are_read_where_a_list_would_find_them() {
             vec![give(Expr::bin(BinOp::Sub, argument(0, 64), low))],
         );
         let read = read.expect("both read from their saves");
-        assert_eq!(read.blocks[0].stmts.len(), arguments.len() + 3);
-        let widths: Vec<_> = read.blocks[0].stmts[arguments.len()..][..2]
+        assert_eq!(read.code.blocks[0].stmts.len(), arguments.len() + 3);
+        let widths: Vec<_> = read.code.blocks[0].stmts[arguments.len()..][..2]
             .iter()
             .map(|stmt| match &stmt.kind {
                 StmtKind::Assign {
@@ -1687,9 +1697,9 @@ fn an_argument_read_where_it_arrives_is_recovered() {
                 Expr::reg(arguments[0], 64),
             ))],
         );
-        ir.convention = convention;
-        ir.variadic = true;
-        ir.params = vec![vlk_types::types::Param {
+        ir.declaration.convention = convention;
+        ir.declaration.variadic = true;
+        ir.declaration.params = vec![vlk_types::types::Param {
             index: arguments[0],
             ty: CType::I64,
             name: "count".to_owned(),
@@ -1700,7 +1710,7 @@ fn an_argument_read_where_it_arrives_is_recovered() {
             takes_list: &|_| None,
         };
         recover(&mut ir, &facts);
-        let instructions: Vec<_> = ir.blocks[0]
+        let instructions: Vec<_> = ir.code.blocks[0]
             .stmts
             .iter()
             .filter(|stmt| matches!(&stmt.kind, StmtKind::Machine { .. }))
@@ -1723,11 +1733,11 @@ fn registers_are_saved_once_where_the_function_starts_with_its_loop() {
             vec![give(argument)],
         ],
     );
-    ir.convention = Convention::Lp64;
+    ir.declaration.convention = Convention::Lp64;
     let layout = joined(16);
     let mut used = FxHashSet::from_iter([variable(1)]);
     let read = read_registers_from_saves(&ir, layout, LIST, &mut used).expect("read from saves");
-    let entry = &read.blocks[0];
+    let entry = &read.code.blocks[0];
     assert_eq!(vlk_ir::ir::cfg::Cfg::of(&read).entries(entry.start), 0);
     assert_eq!(entry.stmts.len(), Convention::Lp64.arguments().len() + 1);
 }

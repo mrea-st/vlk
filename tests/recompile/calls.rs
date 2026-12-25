@@ -240,13 +240,13 @@ fn printed_calls_share_snapshots_across_control_flow_and_recursion() {
             vec![call(0x1000, false), call(0x1000, true), returned.clone()],
         );
         if name == "branches" {
-            ir.blocks[0].stmts = vec![Stmt::brif(
+            ir.code.blocks[0].stmts = vec![Stmt::brif(
                 Cond::Eq,
                 Expr::reg(2, 64),
                 Expr::number(0),
                 0x20,
             )];
-            ir.blocks.extend([
+            ir.code.blocks.extend([
                 Block {
                     start: 0x10,
                     stmts: vec![call(0x1000, false), returned.clone()],
@@ -258,11 +258,11 @@ fn printed_calls_share_snapshots_across_control_flow_and_recursion() {
             ]);
         } else if name == "loops" {
             let counter = vlk::ir::VARIABLE_BASE;
-            ir.blocks[0].stmts = vec![
+            ir.code.blocks[0].stmts = vec![
                 call(0x1000, false),
                 Stmt::assign(RegRef::new(counter, 64), Expr::number(2)),
             ];
-            ir.blocks.extend([
+            ir.code.blocks.extend([
                 Block {
                     start: 0x10,
                     stmts: vec![
@@ -281,7 +281,7 @@ fn printed_calls_share_snapshots_across_control_flow_and_recursion() {
             ]);
         }
         // Keep the scalar result live so the larger block needs all three slots.
-        for block in &mut ir.blocks {
+        for block in &mut ir.code.blocks {
             if matches!(
                 block.stmts.last(),
                 Some(Stmt {
@@ -445,7 +445,7 @@ static int32_t address_signed(uint64_t value) { ++address_calls; return (int32_t
                 returned.clone(),
                 stmts,
             );
-            ir.value_types.insert(dest, stored.clone());
+            ir.types.value_types.insert(dest, stored.clone());
             let printed = vlk::render::render(&ir, &[], &symbols, &[]);
             // Only a pointer that becomes an integer is converted by way of one.
             let converts =

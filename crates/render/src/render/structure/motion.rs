@@ -63,8 +63,9 @@ fn body_end(stmts: &[Stmt]) -> usize {
 /// Move identical setup to joins, and identical branch prefixes before the test.
 /// Only independent register assignments may be crossed; memory order is unchanged.
 pub(super) fn share_assignments(ir: &FunctionIr) -> Option<FunctionIr> {
-    if !ir.landing_pads.is_empty()
+    if !ir.code.landing_pads.is_empty()
         || ir
+            .code
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)
@@ -90,7 +91,7 @@ pub(super) fn share_assignments(ir: &FunctionIr) -> Option<FunctionIr> {
         }
         let mut moved = Vec::new();
         loop {
-            let first = &out.blocks[predecessors[0]].stmts;
+            let first = &out.code.blocks[predecessors[0]].stmts;
             let end = body_end(first);
             let candidate = (0..end).rev().find_map(|at| {
                 let stmt = &first[at];
@@ -103,7 +104,7 @@ pub(super) fn share_assignments(ir: &FunctionIr) -> Option<FunctionIr> {
                 }
                 let mut positions = vec![at];
                 for from in &predecessors[1..] {
-                    let body = &out.blocks[*from].stmts;
+                    let body = &out.code.blocks[*from].stmts;
                     let end = body_end(body);
                     let position = (0..end).rev().find(|position| {
                         same_assignment(&body[*position], stmt)
@@ -119,14 +120,14 @@ pub(super) fn share_assignments(ir: &FunctionIr) -> Option<FunctionIr> {
                 break;
             };
             for (from, position) in predecessors.iter().zip(positions) {
-                let other = out.blocks[*from].stmts.remove(position);
+                let other = out.code.blocks[*from].stmts.remove(position);
                 stmt.join_origins(&other);
             }
             moved.push(stmt);
             changed = true;
         }
         moved.reverse();
-        out.blocks[join].stmts.splice(0..0, moved);
+        out.code.blocks[join].stmts.splice(0..0, moved);
     }
     for (from, successors) in edges.iter().enumerate() {
         if successors.len() < 2
@@ -137,10 +138,10 @@ pub(super) fn share_assignments(ir: &FunctionIr) -> Option<FunctionIr> {
         {
             continue;
         }
-        while let Some(mut stmt) = out.blocks[successors[0]].stmts.first().cloned() {
+        while let Some(mut stmt) = out.code.blocks[successors[0]].stmts.first().cloned() {
             if !movable(&stmt)
                 || !successors.iter().all(|to| {
-                    out.blocks[*to]
+                    out.code.blocks[*to]
                         .stmts
                         .first()
                         .is_some_and(|other| same_assignment(other, &stmt))
@@ -148,16 +149,16 @@ pub(super) fn share_assignments(ir: &FunctionIr) -> Option<FunctionIr> {
             {
                 break;
             }
-            let Some(test) = out.blocks[from].stmts.last() else {
+            let Some(test) = out.code.blocks[from].stmts.last() else {
                 break;
             };
-            let resolved = |target: &u64| ir.blocks.iter().any(|block| block.start == *target);
+            let resolved = |target: &u64| ir.code.blocks.iter().any(|block| block.start == *target);
             let complete = match &test.kind {
                 StmtKind::Brif {
                     target, lhs, rhs, ..
                 } => {
                     resolved(target)
-                        && from + 1 < ir.blocks.len()
+                        && from + 1 < ir.code.blocks.len()
                         && safe_to_move_expression(lhs)
                         && safe_to_move_expression(rhs)
                 }
@@ -182,11 +183,11 @@ pub(super) fn share_assignments(ir: &FunctionIr) -> Option<FunctionIr> {
                 break;
             }
             for to in successors {
-                let other = out.blocks[*to].stmts.remove(0);
+                let other = out.code.blocks[*to].stmts.remove(0);
                 stmt.join_origins(&other);
             }
-            let end = out.blocks[from].stmts.len() - 1;
-            out.blocks[from].stmts.insert(end, stmt);
+            let end = out.code.blocks[from].stmts.len() - 1;
+            out.code.blocks[from].stmts.insert(end, stmt);
             changed = true;
         }
     }

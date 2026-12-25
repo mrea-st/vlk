@@ -19,19 +19,19 @@ fn call(at: u64) -> Stmt {
 fn of_two_equal_calls_only_the_protected_one_unwinds_into_the_handler() {
     let mut original =
         FunctionIr::single_block(vlk_base::target::Isa::X86_64, vec![call(0x10), call(0x20)]);
-    original.blocks[0].start = 0x10;
+    original.code.blocks[0].start = 0x10;
     let handler = Block {
         start: 0x40,
         stmts: vec![Stmt::ret(Expr::number(0))],
     };
-    original.blocks.push(handler.clone());
-    original.landing_pads = vec![(0x40, vec![(0x10, 0x18)])];
+    original.code.blocks.push(handler.clone());
+    original.code.landing_pads = vec![(0x40, vec![(0x10, 0x18)])];
     let mut lowered = original.clone();
     let block = |start, stmt| Block {
         start,
         stmts: vec![stmt],
     };
-    lowered.blocks = vec![
+    lowered.code.blocks = vec![
         block(0x1000, call(0x10)),
         block(0x2000, call(0x20)),
         handler,
@@ -55,16 +55,16 @@ fn pads_reached(ir: &FunctionIr) -> Vec<Vec<usize>> {
 fn a_call_that_stands_for_two_unwinds_into_the_handler_of_either() {
     let block = |start, stmts| Block { start, stmts };
     let mut original = FunctionIr::single_block(vlk_base::target::Isa::X86_64, Vec::new());
-    original.blocks = vec![
+    original.code.blocks = vec![
         block(0x10, vec![call(0x10), Stmt::ret(Expr::number(0))]),
         block(0x20, vec![call(0x20), Stmt::ret(Expr::number(0))]),
         block(0x40, vec![Stmt::ret(Expr::number(0))]),
     ];
-    original.landing_pads = vec![(0x40, vec![(0x20, 0x28)])];
+    original.code.landing_pads = vec![(0x40, vec![(0x20, 0x28)])];
     let mut lowered = original.clone();
     let mut shared = call(0x20);
     shared.at = None;
-    lowered.blocks = vec![
+    lowered.code.blocks = vec![
         block(0x1000, vec![shared, Stmt::ret(Expr::number(0))]),
         block(0x40, vec![Stmt::ret(Expr::number(0))]),
     ];
@@ -99,15 +99,15 @@ fn a_landing_pad_reads_the_variable_set_last_before_its_call() {
             Stmt::ret(Expr::number(0)),
         ],
     );
-    original.blocks[0].start = 0x10;
-    original.blocks.push(Block {
+    original.code.blocks[0].start = 0x10;
+    original.code.blocks.push(Block {
         start: 0x40,
         stmts: vec![Stmt::ret(Expr::reg(variable, 64))],
     });
-    original.variable_registers.insert(variable, 3);
-    original.landing_pads = vec![(0x40, vec![(0x10, 0x18)])];
+    original.code.variable_registers.insert(variable, 3);
+    original.code.landing_pads = vec![(0x40, vec![(0x10, 0x18)])];
     let mut lowered = original.clone();
-    lowered.blocks[0].start = 0x1000;
+    lowered.code.blocks[0].start = 0x1000;
     let mut locations = vec![(0, 0), (0, 2), (1, 0)];
 
     let shown = super::split(&original, &mut lowered, &mut locations);
@@ -145,7 +145,7 @@ fn unrelated_values_of_a_vector_half_are_variables_of_their_own() {
     let original = crate::testing::function(vlk_base::target::Isa::X86_64, vec![stmts]);
     let mut lowered = original.clone();
     super::split(&original, &mut lowered, &mut [(0, 0)]);
-    let written: std::collections::BTreeSet<u16> = lowered.blocks[0]
+    let written: std::collections::BTreeSet<u16> = lowered.code.blocks[0]
         .stmts
         .iter()
         .filter_map(|stmt| match &stmt.kind {

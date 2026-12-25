@@ -920,7 +920,7 @@ impl<'a> Ranges<'a> {
         if self.pads.contains(&to) {
             return Some(out);
         }
-        match self.ssa.ir.blocks[from].stmts.last() {
+        match self.ssa.ir.code.blocks[from].stmts.last() {
             Some(Stmt {
                 kind:
                     StmtKind::Brif {
@@ -1287,7 +1287,7 @@ impl<'a> Ranges<'a> {
 
     fn live_successors(&self, block: usize) -> Vec<usize> {
         let successors = &self.ssa.cfg.successors[block];
-        match self.ssa.ir.blocks[block].stmts.last() {
+        match self.ssa.ir.code.blocks[block].stmts.last() {
             Some(Stmt {
                 kind:
                     StmtKind::Brif {
@@ -1380,7 +1380,7 @@ impl<'a> Ranges<'a> {
                     changed |= self.set(phi.value, joined, Widening::Enabled, narrowing);
                 }
             }
-            for stmt in &ssa.ir.blocks[block].stmts {
+            for stmt in &ssa.ir.code.blocks[block].stmts {
                 if let StmtKind::Assign { dest, value, .. } = &stmt.kind
                     && let Some(fact) = self.eval(value, block, MAX_GUARD_DEPTH)
                 {
@@ -1419,10 +1419,10 @@ impl<'a> Ranges<'a> {
     /// Solves the facts of every value.
     #[must_use]
     pub fn solve(ssa: &'a Ssa) -> Ranges<'a> {
-        let count = ssa.ir.blocks.len();
+        let count = ssa.ir.code.blocks.len();
         let mut facts = vec![Some(Fact::TOP); ssa.origin.len()];
         let mut definitions = FxHashMap::default();
-        for stmt in ssa.ir.blocks.iter().flat_map(|block| &block.stmts) {
+        for stmt in ssa.ir.code.blocks.iter().flat_map(|block| &block.stmts) {
             if let StmtKind::Assign { dest, value, .. } = &stmt.kind {
                 definitions.insert(dest.index, (value, u32::from(dest.width)));
             }
@@ -1442,9 +1442,10 @@ impl<'a> Ranges<'a> {
                 facts[index] = Some(Fact::TOP);
             }
         }
-        let starts = vlk_ir::ir::cfg::index(&ssa.ir.blocks);
+        let starts = vlk_ir::ir::cfg::index(&ssa.ir.code.blocks);
         let pads = ssa
             .ir
+            .code
             .landing_pads
             .iter()
             .filter_map(|(pad, _)| starts.get(pad).copied())
@@ -1471,7 +1472,7 @@ impl<'a> Ranges<'a> {
                 continue;
             }
             let mut values = Vec::new();
-            match ssa.ir.blocks[from].stmts.last() {
+            match ssa.ir.code.blocks[from].stmts.last() {
                 Some(Stmt {
                     kind: StmtKind::Brif { lhs, rhs, .. },
                     ..
@@ -1542,8 +1543,10 @@ impl<'a> Ranges<'a> {
             .filter(|guard| self.dominates(**guard, block))
             .find_map(|guard| {
                 let from = self.ssa.predecessors[*guard][0];
-                let Some(StmtKind::Brif { lhs, rhs, .. }) =
-                    self.ssa.ir.blocks[from].stmts.last().map(|stmt| &stmt.kind)
+                let Some(StmtKind::Brif { lhs, rhs, .. }) = self.ssa.ir.code.blocks[from]
+                    .stmts
+                    .last()
+                    .map(|stmt| &stmt.kind)
                 else {
                     return None;
                 };
@@ -1709,12 +1712,12 @@ fn simplify_unchecked(ir: &mut FunctionIr) -> Changes {
     let ranges = Ranges::solve(&ssa);
     let mut changes = Changes::default();
     let mut rewritten: Vec<(usize, Vec<Stmt>)> = Vec::new();
-    for block in 0..ssa.ir.blocks.len() {
+    for block in 0..ssa.ir.code.blocks.len() {
         if !ranges.executable(block) {
             continue;
         }
-        let mut stmts = ssa.ir.blocks[block].stmts.clone();
-        let next = ssa.ir.blocks.get(block + 1).map(|next| next.start);
+        let mut stmts = ssa.ir.code.blocks[block].stmts.clone();
+        let next = ssa.ir.code.blocks.get(block + 1).map(|next| next.start);
         for stmt in &mut stmts {
             rewrite_stmt(stmt, &ranges, block, &mut changes);
         }
@@ -1725,7 +1728,7 @@ fn simplify_unchecked(ir: &mut FunctionIr) -> Changes {
         return changes;
     }
     for (block, stmts) in rewritten {
-        ssa.ir.blocks[block].stmts = stmts;
+        ssa.ir.code.blocks[block].stmts = stmts;
     }
     *ir = super::lower(ssa);
     if changes.branches + changes.cases + changes.defaults > 0 {
@@ -1742,7 +1745,7 @@ fn drop_unreachable(ir: &mut FunctionIr) {
         return;
     };
     let mut reached = reached.iter();
-    ir.blocks.retain(|_| reached.next() == Some(&true));
+    ir.code.blocks.retain(|_| reached.next() == Some(&true));
 }
 
 fn rewrite_stmt(stmt: &mut Stmt, ranges: &Ranges, block: usize, changes: &mut Changes) {

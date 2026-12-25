@@ -182,10 +182,11 @@ pub fn join_words(ir: &mut FunctionIr) -> bool {
         let mut wide = FxHashSet::default();
         let mut joined = false;
         for _ in 0..2 {
-            for block in &mut ir.blocks {
+            for block in &mut ir.code.blocks {
                 joined |= join_stores(block, &wide, &loads, layout);
             }
             wide = ir
+                .code
                 .blocks
                 .iter()
                 .flat_map(|block| &block.stmts)
@@ -196,7 +197,7 @@ pub fn join_words(ir: &mut FunctionIr) -> bool {
                 .collect();
         }
         let stores = word_stores(ir);
-        for block in &mut ir.blocks {
+        for block in &mut ir.code.blocks {
             for stmt in &mut block.stmts {
                 for operand in stmt.operands_mut() {
                     join_loads(operand, &stores, layout);
@@ -222,7 +223,8 @@ pub(crate) struct Layout<'a> {
 fn result_addresses(ir: &FunctionIr) -> Vec<u16> {
     use vlk_types::types::{AbiLocation, Passing};
     let Some(Ok(binding)) = ir
-        .declared_signature
+        .declaration
+        .signature
         .as_ref()
         .map(|signature| &signature.abi)
     else {
@@ -236,13 +238,15 @@ fn result_addresses(ir: &FunctionIr) -> Vec<u16> {
         return Vec::new();
     };
     let written = |register: u16| {
-        ir.blocks
+        ir.code
+            .blocks
             .iter()
             .flat_map(|block| &block.stmts)
             .filter(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, register))
             .count()
     };
     let mut found: Vec<u16> = ir
+        .code
         .blocks
         .first()
         .into_iter()
@@ -416,7 +420,8 @@ fn join_stores(
 
 /// The addresses that the function stores single words to.
 fn word_stores(ir: &FunctionIr) -> FxHashSet<Expr> {
-    ir.blocks
+    ir.code
+        .blocks
         .iter()
         .flat_map(|block| &block.stmts)
         .filter_map(|stmt| match &stmt.kind {
@@ -484,7 +489,7 @@ fn word_loads(ir: &FunctionIr, layout: Layout<'_>) -> FxHashSet<Expr> {
         }
     }
     let mut loads = FxHashSet::default();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         for operand in stmt.operands() {
             visit(operand, &mut loads, layout);
         }

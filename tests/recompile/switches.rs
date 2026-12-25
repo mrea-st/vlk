@@ -24,7 +24,7 @@ fn printed_switch_shared_targets_fallthrough_and_exit() {
             CType::U64,
             Vec::new(),
         );
-        ir.blocks = vec![
+        ir.code.blocks = vec![
             Block {
                 start: 0,
                 stmts: vec![
@@ -88,6 +88,7 @@ fn printed_switch_shared_targets_fallthrough_and_exit() {
             },
         ];
         for block in ir
+            .code
             .blocks
             .iter_mut()
             .filter(|block| matches!(block.start, 20 | 50))
@@ -130,7 +131,7 @@ fn printed_switch_default_traps() {
         CType::U64,
         Vec::new(),
     );
-    ir.blocks = vec![
+    ir.code.blocks = vec![
         Block {
             start: 0,
             stmts: vec![Stmt::from(StmtKind::Switch {
@@ -192,7 +193,7 @@ fn printed_nested_switch_in_loop_continues_the_loop() {
         CType::U64,
         Vec::new(),
     );
-    ir.blocks = vec![
+    ir.code.blocks = vec![
         Block {
             start: 0,
             stmts: vec![
@@ -274,7 +275,7 @@ fn printed_switch_cases_skip_a_tiny_continuation_to_the_shared_exit() {
         CType::U64,
         Vec::new(),
     );
-    ir.blocks = vec![
+    ir.code.blocks = vec![
         Block {
             start: 0,
             stmts: vec![
@@ -348,10 +349,10 @@ fn printed_switch_identical_bodies_at_distinct_targets() {
                     Vec::new(),
                 );
                 ir.isa = isa;
-                ir.convention = convention;
+                ir.declaration.convention = convention;
                 let index = Expr::reg(argument, width);
                 let cases = [(1, 100), (17, 110), (99, 120), (200, 130)];
-                ir.blocks = if chained {
+                ir.code.blocks = if chained {
                     cases
                         .iter()
                         .enumerate()
@@ -378,7 +379,7 @@ fn printed_switch_identical_bodies_at_distinct_targets() {
                     }]
                 };
                 for (start, value) in [(40, 89), (100, 77), (110, 77), (120, 83), (130, 77)] {
-                    ir.blocks.push(Block {
+                    ir.code.blocks.push(Block {
                         start,
                         stmts: vec![Stmt::ret(Expr::number(value))],
                     });
@@ -431,8 +432,8 @@ fn printed_switch_shared_tails_preserve_store_order_and_default() {
                 Vec::new(),
             );
             ir.isa = isa;
-            ir.convention = convention;
-            ir.blocks = vec![Block {
+            ir.declaration.convention = convention;
+            ir.code.blocks = vec![Block {
                 start: 0,
                 stmts: vec![Stmt::from(StmtKind::Switch {
                     width: 64,
@@ -456,7 +457,7 @@ fn printed_switch_shared_tails_preserve_store_order_and_default() {
                     stmts.push(store(BinOp::Mul, 3));
                 }
                 stmts.push(Stmt::ret(load.clone()));
-                ir.blocks.push(Block { start, stmts });
+                ir.code.blocks.push(Block { start, stmts });
             }
             let candidate = printed_candidate(
                 ir,
@@ -507,8 +508,8 @@ fn printed_switch_prefixes_preserve_bounds_width_and_store_order() {
                     Vec::new(),
                 );
                 ir.isa = isa;
-                ir.convention = convention;
-                ir.blocks = vec![Block {
+                ir.declaration.convention = convention;
+                ir.code.blocks = vec![Block {
                     start: 0,
                     stmts: vec![Stmt::from(StmtKind::Switch {
                         width: 64,
@@ -553,13 +554,13 @@ fn printed_switch_prefixes_preserve_bounds_width_and_store_order() {
                         );
                     }
                     stmts.push(Stmt::branch(300));
-                    ir.blocks.push(Block {
+                    ir.code.blocks.push(Block {
                         start: 100 + value * 10,
                         stmts,
                     });
                 }
                 if variant == 3 {
-                    ir.blocks.push(Block {
+                    ir.code.blocks.push(Block {
                         start: 250,
                         stmts: vec![
                             Stmt::store(
@@ -571,7 +572,7 @@ fn printed_switch_prefixes_preserve_bounds_width_and_store_order() {
                         ],
                     });
                 }
-                ir.blocks.push(Block {
+                ir.code.blocks.push(Block {
                     start: 300,
                     stmts: (100..108)
                         .map(|value| {
@@ -646,8 +647,8 @@ fn printed_identical_nested_switch_cases_share_their_bodies() {
             CType::U64,
             Vec::new(),
         );
-        ir.blocks.clear();
-        ir.blocks.push(Block {
+        ir.code.blocks.clear();
+        ir.code.blocks.push(Block {
             start: 0,
             stmts: vec![Stmt::from(StmtKind::Switch {
                 width: 64,
@@ -658,7 +659,7 @@ fn printed_identical_nested_switch_cases_share_their_bodies() {
             })],
         });
         for start in [10, 50] {
-            ir.blocks.push(Block {
+            ir.code.blocks.push(Block {
                 start,
                 stmts: vec![Stmt::from(StmtKind::Switch {
                     width: 64,
@@ -669,7 +670,7 @@ fn printed_identical_nested_switch_cases_share_their_bodies() {
                 })],
             });
             for (offset, value) in [(10, 17), (20, 23), (30, 31)] {
-                ir.blocks.push(Block {
+                ir.code.blocks.push(Block {
                     start: start + offset,
                     stmts: vec![Stmt::ret(Expr::number(
                         value + u64::from(different && start == 50),
@@ -677,11 +678,11 @@ fn printed_identical_nested_switch_cases_share_their_bodies() {
                 });
             }
         }
-        ir.blocks.push(Block {
+        ir.code.blocks.push(Block {
             start: 90,
             stmts: vec![Stmt::ret(Expr::number(41))],
         });
-        ir.blocks.retain(|block| !block.stmts.is_empty());
+        ir.code.blocks.retain(|block| !block.stmts.is_empty());
         let candidate = printed_candidate(
             ir,
             [0, 1, 2, 3, u64::MAX]
@@ -714,7 +715,7 @@ fn printed_nested_cases_preserve_call_arguments_and_effects() {
             CType::U64,
             Vec::new(),
         );
-        ir.blocks = vec![Block {
+        ir.code.blocks = vec![Block {
             start: 0,
             stmts: vec![Stmt::from(StmtKind::Switch {
                 width: 64,
@@ -725,7 +726,7 @@ fn printed_nested_cases_preserve_call_arguments_and_effects() {
             })],
         }];
         for start in [10, 40] {
-            ir.blocks.push(Block {
+            ir.code.blocks.push(Block {
                 start,
                 stmts: vec![Stmt::brif(
                     Cond::Eq,
@@ -734,11 +735,11 @@ fn printed_nested_cases_preserve_call_arguments_and_effects() {
                     start + 20,
                 )],
             });
-            ir.blocks.push(Block {
+            ir.code.blocks.push(Block {
                 start: start + 10,
                 stmts: vec![Stmt::ret(Expr::number(31))],
             });
-            ir.blocks.push(Block {
+            ir.code.blocks.push(Block {
                 start: start + 20,
                 stmts: vec![
                     Stmt::from(Call {
@@ -751,12 +752,12 @@ fn printed_nested_cases_preserve_call_arguments_and_effects() {
                 ],
             });
         }
-        ir.blocks.push(Block {
+        ir.code.blocks.push(Block {
             start: 70,
             stmts: vec![Stmt::ret(Expr::number(41))],
         });
         if exceptions {
-            ir.landing_pads.push((70, vec![(10, 40)]));
+            ir.code.landing_pads.push((70, vec![(10, 40)]));
         }
         let mut symbols = vlk::render::Symbols::default();
         symbols.functions.insert(0x1000, "effect".into());
@@ -996,7 +997,7 @@ fn printed_sparse_equality_dispatch_preserves_cases_and_effects() {
             vec![if width == 32 { CType::U32 } else { CType::U64 }],
             blocks,
         );
-        ir.ret_type = CType::U64;
+        ir.declaration.ret_type = CType::U64;
         let inputs = rows.into_iter().map(|value| vec![value]).collect();
         let candidate = printed_candidate(ir, inputs);
         for value in values {

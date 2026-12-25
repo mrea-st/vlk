@@ -144,7 +144,7 @@ fn test(ir: &FunctionIr, block: usize) -> Option<Test> {
                 ..
             },
         ..
-    }) = ir.blocks[block].stmts.last()
+    }) = ir.code.blocks[block].stmts.last()
     else {
         return None;
     };
@@ -155,7 +155,7 @@ fn test(ir: &FunctionIr, block: usize) -> Option<Test> {
         holding: satisfying(*cond, *k, bits)?,
         failing: satisfying(cond.invert(), *k, bits)?,
         taken: *target,
-        otherwise: ir.blocks.get(block + 1)?.start,
+        otherwise: ir.code.blocks.get(block + 1)?.start,
     })
 }
 
@@ -178,7 +178,7 @@ fn arriving(ir: &FunctionIr, graph: &Cfg, head: usize, first: &Test) -> Values {
     let mut reads = rustc_hash::FxHashSet::default();
     vlk_ir::ir::visit::collect_reads(&first.value, &mut reads);
     let loads = vlk_ir::ir::visit::reads_memory(&first.value);
-    let stmts = &ir.blocks[head].stmts;
+    let stmts = &ir.code.blocks[head].stmts;
     let keeps = stmts[..stmts.len() - 1]
         .iter()
         .all(|stmt| match &stmt.kind {
@@ -191,7 +191,7 @@ fn arriving(ir: &FunctionIr, graph: &Cfg, head: usize, first: &Test) -> Values {
     if !keeps {
         return all;
     }
-    if before.taken == ir.blocks[head].start {
+    if before.taken == ir.code.blocks[head].start {
         before.holding
     } else {
         before.failing
@@ -213,7 +213,7 @@ fn chain(
     let mut leaves: Vec<(u64, Values)> = Vec::new();
     let mut leaf_of: FxHashMap<u64, usize> = FxHashMap::default();
     let mut pending = vec![(
-        ir.blocks[head].start,
+        ir.code.blocks[head].start,
         vec![(0, mask(u32::from(first.width)))],
     )];
     while let Some((start, values)) = pending.pop() {
@@ -228,7 +228,7 @@ fn chain(
                     || *block != 0
                         && *block != head
                         && tests.len() < CASES
-                        && ir.blocks[*block].stmts.len() == 1
+                        && ir.code.blocks[*block].stmts.len() == 1
                         && graph.predecessors[*block].len() == 1
             })
             .and_then(|block| Some((block, test(ir, block)?)))
@@ -329,8 +329,8 @@ pub(super) fn chains(ir: &FunctionIr) -> Vec<ChainSwitch> {
         for arm in arms {
             let mut visit = |from: usize, to: usize| {
                 if !inside(to) {
-                    let start = ir.blocks[to].start;
-                    if let Some(code) = exits::leaving_code(&ir.blocks, &graph.index, start) {
+                    let start = ir.code.blocks[to].start;
+                    if let Some(code) = exits::leaving_code(&ir.code.blocks, &graph.index, start) {
                         short.push(code);
                     } else {
                         places.insert(to);
@@ -372,7 +372,8 @@ pub(super) fn chains(ir: &FunctionIr) -> Vec<ChainSwitch> {
         let places = places.len() + usize::from(long);
         places > 1 || places > 0 && goes_on
     };
-    let returning = super::dominance::returning(&ir.blocks, &graph.successors, &graph.predecessors);
+    let returning =
+        super::dominance::returning(&ir.code.blocks, &graph.successors, &graph.predecessors);
     // One case may run on into the next, but not two, and the default stands last.
     let runs_on = |chain: &ChainSwitch| {
         let place = |start: &u64| graph.index.get(start).copied();
@@ -389,7 +390,8 @@ pub(super) fn chains(ir: &FunctionIr) -> Vec<ChainSwitch> {
         };
         cases.iter().chain(&default).any(|to| {
             !comes(chain.head, *to)
-                && exits::leaving_lines(&ir.blocks, &graph.index, ir.blocks[*to].start).is_none()
+                && exits::leaving_lines(&ir.code.blocks, &graph.index, ir.code.blocks[*to].start)
+                    .is_none()
                 && (default.is_some_and(|default| comes(default, *to))
                     || cases.iter().filter(|from| comes(**from, *to)).count() > 1)
         })
@@ -417,14 +419,18 @@ pub(super) fn chains(ir: &FunctionIr) -> Vec<ChainSwitch> {
                     dominators.dominates(chain.head, *from) && tests().all(|test| test != from)
                 };
                 graph.predecessors[**place].iter().any(entered)
-                    && exits::leaving_lines(&ir.blocks, &graph.index, ir.blocks[**place].start)
-                        .is_none()
+                    && exits::leaving_lines(
+                        &ir.code.blocks,
+                        &graph.index,
+                        ir.code.blocks[**place].start,
+                    )
+                    .is_none()
             });
         arms.len() == 3 && places.count() > 1
     };
-    let ends = JumpEnds::new(&ir.blocks, &graph.index);
-    let mut taken = vec![false; ir.blocks.len()];
-    let mut plain = vec![false; ir.blocks.len()];
+    let ends = JumpEnds::new(&ir.code.blocks, &graph.index);
+    let mut taken = vec![false; ir.code.blocks.len()];
+    let mut plain = vec![false; ir.code.blocks.len()];
     let mut found = Vec::new();
     // A compare comes before those it leads to.
     for head in graph.order().iter().copied() {
@@ -451,7 +457,7 @@ pub(super) fn with_switches(ir: &FunctionIr) -> Option<FunctionIr> {
     }
     let mut ir = ir.clone();
     for chain in chains {
-        *ir.blocks[chain.head].stmts.last_mut().expect("a test") = Stmt {
+        *ir.code.blocks[chain.head].stmts.last_mut().expect("a test") = Stmt {
             at: None,
             kind: StmtKind::Switch {
                 width: chain.width,

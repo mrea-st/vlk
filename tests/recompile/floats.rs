@@ -214,17 +214,19 @@ fn printed_scalar_half_immediate_wrappers_preserve_raw_patterns() {
         );
         let mut ir = synthetic_ir("half_raw", Vec::new(), CType::U64, Vec::new());
         ir.isa = Isa::AArch64;
-        ir.convention = Convention::Aapcs64;
+        ir.declaration.convention = Convention::Aapcs64;
         ir.addr = function.addr;
         ir.size = size;
-        ir.blocks = vlk::analysis::lifts::lift(&program, function.addr, size, &Default::default())
-            .expect("original wrapper lift");
+        ir.code.blocks =
+            vlk::analysis::lifts::lift(&program, function.addr, size, &Default::default())
+                .expect("original wrapper lift");
         for optimized in [false, true] {
             if optimized {
                 ir = common::optimized(ir);
             }
             assert!(
-                !ir.blocks
+                !ir.code
+                    .blocks
                     .iter()
                     .flat_map(|block| &block.stmts)
                     .any(|stmt| matches!(
@@ -444,7 +446,7 @@ fn printed_physical_vector_slots_preserve_integer_bits_and_float_views() {
                 stmts,
             );
             ir.isa = isa;
-            ir.convention = if isa == Isa::AArch64 {
+            ir.declaration.convention = if isa == Isa::AArch64 {
                 Convention::Aapcs64
             } else {
                 Convention::SysV
@@ -514,7 +516,7 @@ fn printed_typed_float_parameters_interoperate_with_raw_vector_storage() {
                 ],
             );
             ir.isa = isa;
-            ir.convention = if isa == Isa::AArch64 {
+            ir.declaration.convention = if isa == Isa::AArch64 {
                 Convention::Aapcs64
             } else {
                 Convention::SysV
@@ -620,7 +622,7 @@ fn printed_vector_entry_bits_and_numeric_patterns_do_not_acquire_new_meanings() 
                 stmts,
             );
             ir.isa = isa;
-            ir.convention = if isa == Isa::AArch64 {
+            ir.declaration.convention = if isa == Isa::AArch64 {
                 Convention::Aapcs64
             } else {
                 Convention::SysV
@@ -667,7 +669,7 @@ fn printed_vector_entry_bits_and_numeric_patterns_do_not_acquire_new_meanings() 
             ],
         );
         ir.isa = isa;
-        ir.convention = if isa == Isa::AArch64 {
+        ir.declaration.convention = if isa == Isa::AArch64 {
             Convention::Aapcs64
         } else {
             Convention::SysV
@@ -740,7 +742,7 @@ fn printed_floating_returns_read_the_mutable_raw_vector_slot() {
                 ],
             );
             ir.isa = isa;
-            ir.convention = if isa == Isa::AArch64 {
+            ir.declaration.convention = if isa == Isa::AArch64 {
                 Convention::Aapcs64
             } else {
                 Convention::SysV
@@ -906,7 +908,7 @@ fn printed_nested_physical_floating_operations_preserve_grouping() {
                     vec![Stmt::ret(value)],
                 );
                 ir.isa = isa;
-                ir.convention = if isa == Isa::AArch64 {
+                ir.declaration.convention = if isa == Isa::AArch64 {
                     Convention::Aapcs64
                 } else {
                     Convention::SysV
@@ -1080,7 +1082,7 @@ fn check_printed_unary_floating_negation(constants: bool) {
                     vec![Stmt::ret(value)],
                 );
                 ir.isa = isa;
-                ir.convention = if isa == Isa::AArch64 {
+                ir.declaration.convention = if isa == Isa::AArch64 {
                     Convention::Aapcs64
                 } else {
                     Convention::SysV
@@ -1232,7 +1234,7 @@ fn printed_readonly_floating_views_preserve_raw_reads_and_overwrites() {
                     stmts,
                 );
                 ir.isa = isa;
-                ir.convention = if isa == Isa::AArch64 {
+                ir.declaration.convention = if isa == Isa::AArch64 {
                     Convention::Aapcs64
                 } else {
                     Convention::SysV
@@ -1282,7 +1284,7 @@ fn printed_readonly_floating_views_preserve_raw_reads_and_overwrites() {
             ))],
         );
         ir.isa = isa;
-        ir.convention = if isa == Isa::AArch64 {
+        ir.declaration.convention = if isa == Isa::AArch64 {
             Convention::Aapcs64
         } else {
             Convention::SysV
@@ -1357,7 +1359,7 @@ fn printed_readonly_floating_views_keep_narrow_same_precision_reads_raw() {
                 vec![Stmt::ret(Expr::reg(low, width))],
             );
             ir.isa = isa;
-            ir.convention = if isa == Isa::AArch64 {
+            ir.declaration.convention = if isa == Isa::AArch64 {
                 Convention::Aapcs64
             } else {
                 Convention::SysV

@@ -97,6 +97,7 @@ fn read_by_words(ir: &mut FunctionIr) {
         }
     }
     let words: FxHashSet<i64> = ir
+        .declaration
         .stack_params
         .iter()
         .filter(|param| param.size == 4)
@@ -106,7 +107,7 @@ fn read_by_words(ir: &mut FunctionIr) {
         return;
     }
     let big_endian = ir.big_endian;
-    Frame::of(ir).edit(&mut ir.blocks, |state, stmt| {
+    Frame::of(ir).edit(&mut ir.code.blocks, |state, stmt| {
         for operand in stmt.operands_mut() {
             split(operand, state, &words, big_endian);
         }
@@ -131,7 +132,7 @@ fn incoming_parameters(ir: &FunctionIr, start: i64, word: u8) -> Option<Incoming
     let (mut pointers, mut floats) = (Vec::new(), Vec::new());
     let mut held = FxHashSet::default();
     let mut size = 0;
-    for param in &ir.stack_params {
+    for param in &ir.declaration.stack_params {
         let bytes = match param.ty {
             CType::Int { bytes, .. } if bytes == word || bytes == 8 => bytes,
             CType::Pointer(_) => {
@@ -187,16 +188,17 @@ impl Entry {
     /// `None` where the function has no access to its stack arguments that
     /// can be rewritten.
     fn of(ir: &FunctionIr) -> Option<Self> {
-        if ir.blocks.is_empty() || !ir.landing_pads.is_empty() || ir.variadic {
+        if ir.code.blocks.is_empty() || !ir.code.landing_pads.is_empty() || ir.declaration.variadic
+        {
             return None;
         }
-        let start = ir.convention.stack_arguments()?;
+        let start = ir.declaration.convention.stack_arguments()?;
         let limit = start.checked_add_unsigned(STACK_SPAN)?;
         let sp = vlk_arch::arch::stack_pointer(ir.isa);
         let word = vlk_arch::arch::pointer_bytes(ir.isa);
         let incoming = incoming_parameters(ir, start, word)?;
-        let variables = ir.variable_registers.keys().copied();
-        let frame = Frame::following(&ir.blocks, &Cfg::of(ir), Rules::of(ir), variables);
+        let variables = ir.code.variable_registers.keys().copied();
+        let frame = Frame::following(&ir.code.blocks, &Cfg::of(ir), Rules::of(ir), variables);
         reaches_arguments(ir, &frame, start).then_some(())?;
         Some(Self {
             area: Area {
@@ -225,7 +227,7 @@ fn reaches_arguments(ir: &FunctionIr, frame: &Frame, start: i64) -> bool {
                 .any(|child| loads(child, state, start))
     }
     let mut found = false;
-    frame.visit(&ir.blocks, |state, _, stmt| {
+    frame.visit(&ir.code.blocks, |state, _, stmt| {
         found |= matches!(&stmt.kind, StmtKind::Store { addr, .. } if reaches(addr, state, start))
             || stmt
                 .operands()
@@ -268,9 +270,9 @@ fn prepare_inner(ir: &mut FunctionIr, entry: Entry) -> Option<Option<Incoming>> 
     let mut crossing = false;
     let mut handed_on = false;
     let mut block_accesses = Vec::new();
-    let variable_registers = &ir.variable_registers;
+    let variable_registers = &ir.code.variable_registers;
     let mut blocks = Vec::new();
-    for (block, body) in ir.blocks.iter().enumerate() {
+    for (block, body) in ir.code.blocks.iter().enumerate() {
         let mut state = frame.entry(block)?.clone();
         let mut rewritten = Vec::new();
         let mut block_facts = Vec::new();
@@ -369,7 +371,7 @@ fn prepare_inner(ir: &mut FunctionIr, entry: Entry) -> Option<Option<Incoming>> 
                 restore_frame(value, plan.register, area, &|_| true);
             }
         }
-        for (block, stmts) in ir.blocks.iter_mut().zip(blocks) {
+        for (block, stmts) in ir.code.blocks.iter_mut().zip(blocks) {
             block.stmts = stmts;
         }
         return Some(None);
@@ -410,10 +412,10 @@ fn prepare_inner(ir: &mut FunctionIr, entry: Entry) -> Option<Option<Incoming>> 
             });
         }
     }
-    for (block, stmts) in ir.blocks.iter_mut().zip(blocks) {
+    for (block, stmts) in ir.code.blocks.iter_mut().zip(blocks) {
         block.stmts = stmts;
     }
-    ir.blocks[0].stmts.insert(
+    ir.code.blocks[0].stmts.insert(
         0,
         Stmt::assign(
             RegRef {
@@ -578,7 +580,7 @@ fn validate_initialized_reads(
         early
     };
     let successors = vlk_ir::ir::cfg::Cfg::of(ir).successors;
-    let mut entries: Vec<Option<Vec<u64>>> = vec![None; ir.blocks.len()];
+    let mut entries: Vec<Option<Vec<u64>>> = vec![None; ir.code.blocks.len()];
     entries[0] = Some(vec![0; numbers.len().div_ceil(64)]);
     let mut pending = VecDeque::from([0]);
     while let Some(block) = pending.pop_front() {

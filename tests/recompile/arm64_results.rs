@@ -52,7 +52,7 @@ if ((uint32_t){name}(&input, &output) != (uint{bits}_t)expected || (uint64_t)out
 }}").unwrap();
         let ir = &binary.analysis(address, None).unwrap().ir;
         for (position, placeholder) in [(0, "struct S1"), (1, "struct S2")] {
-            let target = ir.params[position].ty.pointee_struct().unwrap();
+            let target = ir.declaration.params[position].ty.pointee_struct().unwrap();
             assertions = assertions.replace(placeholder, &format!("struct {target}"));
         }
         syntax::run_printed(&printed, "", &assertions);

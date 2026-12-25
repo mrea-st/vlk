@@ -35,7 +35,8 @@ fn ended(blocks: Vec<Vec<Stmt>>) -> Vec<String> {
         StmtKind::Ret { .. } => "r".to_owned(),
         _ => String::new(),
     };
-    ir.blocks
+    ir.code
+        .blocks
         .iter()
         .map(|block| block.stmts.iter().map(shown).collect())
         .collect()

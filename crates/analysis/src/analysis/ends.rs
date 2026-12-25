@@ -8,7 +8,7 @@ use vlk_loader::loader::Image;
 /// over an array stops there. What is read there belongs to something else.
 pub(super) fn name(ir: &mut FunctionIr, image: &Image) -> bool {
     let mut found = false;
-    for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+    for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
         if let StmtKind::Store { addr, value, .. } = &mut stmt.kind {
             within(addr, true, image, &mut found);
             within(value, false, image, &mut found);

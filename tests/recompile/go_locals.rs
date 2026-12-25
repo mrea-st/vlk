@@ -29,7 +29,7 @@ fn copies_across_branches_preserve_snapshots_and_remove_redundant_names() {
             ],
         );
         for start in [1, 2] {
-            ir.blocks.push(Block {
+            ir.code.blocks.push(Block {
                 start,
                 stmts: vec![assign(saved, 64, Expr::reg(source, 64)), Stmt::branch(3)],
             });
@@ -47,11 +47,11 @@ fn copies_across_branches_preserve_snapshots_and_remove_redundant_names() {
             Expr::reg(saved, 64),
             Expr::reg(source, 64),
         )));
-        ir.blocks.push(Block {
+        ir.code.blocks.push(Block {
             start: 3,
             stmts: tail,
         });
-        ir.value_types = [(source, CType::U64), (saved, CType::U64)].into();
+        ir.types.value_types = [(source, CType::U64), (saved, CType::U64)].into();
         let symbols = vlk::render::Symbols {
             variable_names: [((ir.addr, saved), "snapshot".into())]
                 .into_iter()
@@ -107,9 +107,9 @@ fn incoming_go_parameter_spills_reuse_parameters() {
             )),
         ],
     );
-    ir.convention = Convention::GoAmd64;
-    ir.stack_spills = Some((8, 24));
-    ir.value_types.insert(result, CType::U64);
+    ir.declaration.convention = Convention::GoAmd64;
+    ir.frame.stack_spills = Some((8, 24));
+    ir.types.value_types.insert(result, CType::U64);
     let symbols = vlk::render::Symbols {
         functions: [(0x1000, "go_result".into())].into_iter().collect(),
         function_returns: [(0x1000, CType::U64)].into_iter().collect(),
@@ -127,7 +127,7 @@ fn incoming_go_parameter_spills_reuse_parameters() {
         "for (uint64_t i = 0; i < 100; ++i) { uint64_t x = i * UINT64_C(0xfedcba987654321), y = ~x; if (saved_go_argument(x, y) != ((x + 17) ^ y)) return 1; } return 0;",
     );
     ir.name = Some("saved_go_pointer".into());
-    ir.params[1].ty = CType::pointer_to(CType::int(1, false));
+    ir.declaration.params[1].ty = CType::pointer_to(CType::int(1, false));
     let code = vlk::render::render(&ir, &[], &symbols, &[]);
     assert!(!code.contains("[sp"), "{code}");
     syntax::run_printed(
@@ -164,7 +164,7 @@ fn copy_chains_keep_values_from_before_source_overwrites() {
             )),
         ],
     );
-    ir.value_types = [
+    ir.types.value_types = [
         (source, CType::U64),
         (first, CType::U64),
         (second, CType::U64),

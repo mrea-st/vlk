@@ -66,7 +66,7 @@ impl<'a> Flow<'a> {
             stack_pointer: crate::arch::stack_pointer(ssa.ir.isa),
         };
         let mut stores: FxHashMap<i64, Vec<(&Expr, u8)>> = FxHashMap::default();
-        for stmt in ssa.ir.blocks.iter().flat_map(|block| &block.stmts) {
+        for stmt in ssa.ir.code.blocks.iter().flat_map(|block| &block.stmts) {
             match &stmt.kind {
                 StmtKind::Assign { dest, value, .. } => {
                     flow.assignments.insert(dest.index, (value, dest.width));
@@ -150,7 +150,7 @@ impl<'a> Flow<'a> {
     /// arguments of each call are.
     fn usages(&self, ir: &FunctionIr) -> FxHashMap<*const Expr, Usage> {
         let mut usages = FxHashMap::default();
-        for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+        for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
             let (value, usage) = match &stmt.kind {
                 StmtKind::Call(Call {
                     target: None,
@@ -307,11 +307,16 @@ fn search(program: &Program, ir: &FunctionIr, deadline: Option<Instant>) -> Vec<
         return Vec::new();
     }
     // Comparing the hashes of names takes a loop.
-    let may_resolve = ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
-        matches!(&stmt.kind,
+    let may_resolve = ir
+        .code
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .any(|stmt| {
+            matches!(&stmt.kind,
             StmtKind::Call(Call { target: Some(target), args: Some(args), .. })
                 if !args.is_empty() && repeats(program, *target))
-    });
+        });
     if !may_resolve {
         return Vec::new();
     }
@@ -328,8 +333,9 @@ fn search(program: &Program, ir: &FunctionIr, deadline: Option<Instant>) -> Vec<
         budget: 2_000_000,
         results: Vec::new(),
     };
-    for block in &ssa.ir.blocks {
+    for block in &ssa.ir.code.blocks {
         let Some(original) = ir
+            .code
             .blocks
             .iter()
             .find(|original| original.start == block.start)
@@ -442,8 +448,8 @@ impl Search<'_> {
             ssa: &ssa,
             flow: &flow,
         };
-        let cfg = crate::ir::cfg::Cfg::normal(&ssa.ir.blocks);
-        let repeated = std::iter::zip(&ssa.ir.blocks, cfg.loops())
+        let cfg = crate::ir::cfg::Cfg::normal(&ssa.ir.code.blocks);
+        let repeated = std::iter::zip(&ssa.ir.code.blocks, cfg.loops())
             .filter(|(_, header)| header.is_some())
             .flat_map(|(block, _)| &block.stmts);
         for stmt in repeated {
@@ -466,6 +472,7 @@ impl Search<'_> {
                 };
                 let declared = analysis
                     .ir
+                    .declaration
                     .params
                     .get(parameter)
                     .and_then(|param| param.ty.integer())
@@ -615,13 +622,15 @@ fn repeats(program: &Program, addr: u64) -> bool {
 fn parameter_position(value: &Expr, resolver: &Resolver<'_>) -> Option<usize> {
     let Resolver { ir, ssa, flow, .. } = resolver;
     match flow.root(value) {
-        Expr::Reg { index, .. } => ir
-            .params
-            .iter()
-            .position(|param| param.index == *index || ssa.entry.get(&param.index) == Some(index)),
+        Expr::Reg { index, .. } => {
+            ir.declaration.params.iter().position(|param| {
+                param.index == *index || ssa.entry.get(&param.index) == Some(index)
+            })
+        }
         Expr::Load { addr, .. } => {
             let offset = flow.frame_slot(addr);
-            ir.stack_params
+            ir.declaration
+                .stack_params
                 .iter()
                 .find(|param| Some(param.offset) == offset)
                 .map(|param| param.position)
@@ -635,7 +644,7 @@ fn constant_call_arguments(
     callee: &FunctionIr,
     caller: &Flow<'_>,
 ) -> Option<Vec<u64>> {
-    let count = arguments.len().max(callee.params.len());
+    let count = arguments.len().max(callee.declaration.params.len());
     let mut values = Vec::with_capacity(count);
     for position in 0..count {
         let value = arguments
@@ -660,23 +669,28 @@ fn raw_call_arguments(
     }
     let function = image.functions.get(&caller.addr)?;
     let stack_count = callee
+        .declaration
         .stack_params
         .iter()
         .filter_map(|parameter| parameter.position.checked_add(1))
         .max()
-        .unwrap_or(callee.params.len())
-        .saturating_sub(callee.params.len());
+        .unwrap_or(callee.declaration.params.len())
+        .saturating_sub(callee.declaration.params.len());
     let summaries = |called| {
         if called == target {
             let summary = crate::analysis::summary(program, called);
             crate::program::Summary {
                 arguments: summary.arguments.map(|known| {
-                    let convention = callee.convention;
+                    let convention = callee.declaration.convention;
                     let floats: Vec<u16> = known
                         .registers()
                         .filter(|register| convention.float_arguments().contains(register))
                         .collect();
-                    let count = callee.params.len().min(convention.arguments().len());
+                    let count = callee
+                        .declaration
+                        .params
+                        .len()
+                        .min(convention.arguments().len());
                     let all = crate::program::Arguments::leading(convention, count, stack_count);
                     std::sync::Arc::new(crate::program::Arguments {
                         source: known.source,
@@ -774,6 +788,7 @@ fn constant_stack_argument(
     stores: &FxHashMap<i64, (u8, Option<u64>)>,
 ) -> Option<u64> {
     let parameter = callee
+        .declaration
         .stack_params
         .iter()
         .find(|parameter| parameter.position == position)?;
@@ -802,7 +817,8 @@ fn constant_stack_argument(
 }
 
 fn has_load(ir: &FunctionIr) -> bool {
-    ir.blocks
+    ir.code
+        .blocks
         .iter()
         .flat_map(|block| &block.stmts)
         .flat_map(|stmt| stmt.operands())
@@ -860,6 +876,7 @@ fn wide_routine(program: &Program, routine: u64, deadline: Option<Instant>) -> b
     };
     analysis
         .ir
+        .code
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
@@ -881,14 +898,14 @@ fn prepare_ssa(ir: &FunctionIr) -> Option<Ssa> {
     let sp = crate::arch::stack_pointer(ir.isa);
     if let Some(entry) = ssa.entry.get(&sp).copied() {
         let values = [(entry, Expr::reg(sp, 64))];
-        for block in &mut ssa.ir.blocks {
+        for block in &mut ssa.ir.code.blocks {
             for stmt in &mut block.stmts {
                 crate::ir::visit::replace_reads(stmt, &values);
             }
         }
     }
     let mut inputs = Vec::new();
-    for param in &ir.params {
+    for param in &ir.declaration.params {
         if let Some(entry) = ssa.entry.get(&param.index).copied() {
             inputs.push(Stmt::assign(
                 crate::ir::RegRef {
@@ -899,7 +916,7 @@ fn prepare_ssa(ir: &FunctionIr) -> Option<Ssa> {
             ));
         }
     }
-    if let Some(block) = ssa.ir.blocks.first_mut() {
+    if let Some(block) = ssa.ir.code.blocks.first_mut() {
         inputs.append(&mut block.stmts);
         block.stmts = inputs;
     }
@@ -999,6 +1016,7 @@ pub(crate) fn comment(hash: &ApiHash, ir: &FunctionIr) -> Option<(u64, String)> 
         return None;
     }
     let at = ir
+        .code
         .blocks
         .iter()
         .find(|block| block.start == hash.block)
@@ -1083,20 +1101,23 @@ mod tests {
     #[test]
     fn stack_arguments_accept_narrow_constant_stores() {
         let mut callee = FunctionIr::single_block(crate::target::Isa::X86_64, Vec::new());
-        callee.stack_params.push(crate::types::StackParam {
-            offset: 8,
-            size: 4,
-            name: "a6".to_owned(),
-            ty: CType::U32,
-            position: 6,
-        });
+        callee
+            .declaration
+            .stack_params
+            .push(crate::types::StackParam {
+                offset: 8,
+                size: 4,
+                name: "a6".to_owned(),
+                ty: CType::U32,
+                position: 6,
+            });
         let stores = FxHashMap::from_iter([(0, (4, Some(0x7c9c_7b11)))]);
         assert_eq!(
             constant_stack_argument(0, 6, &callee, &stores),
             Some(0x7c9c_7b11)
         );
 
-        callee.stack_params[0].ty = CType::I32;
+        callee.declaration.stack_params[0].ty = CType::I32;
         let stores = FxHashMap::from_iter([(0, (4, Some(0x8000_0000)))]);
         assert_eq!(
             constant_stack_argument(0, 6, &callee, &stores),

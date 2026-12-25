@@ -33,7 +33,7 @@ fn a_word_returned_from_the_frame_is_read_a_member_at_a_time() {
             expected.is_some()
         );
         assert_eq!(
-            ir.blocks[0].stmts,
+            ir.code.blocks[0].stmts,
             [Stmt::ret(expected.unwrap_or(value))],
             "{}",
             ir.render()
@@ -66,13 +66,13 @@ fn members_of_differing_sizes_become_variables() {
     );
     let variables = split(&mut ir, 7, 8, &PLACES).expect("whole members are read");
     assert_eq!(
-        ir.blocks[0].stmts.last(),
+        ir.code.blocks[0].stmts.last(),
         Some(&Stmt::ret(sum(
             sum(Expr::reg(variables[0], 32), Expr::reg(variables[1], 16)),
             Expr::reg(variables[3], 8),
         )))
     );
-    assert_eq!(ir.blocks[0].stmts.len(), 5);
+    assert_eq!(ir.code.blocks[0].stmts.len(), 5);
 }
 
 #[test]
@@ -98,14 +98,14 @@ fn a_member_is_read_with_its_sign() {
             let variables = variables.expect("a whole member is read");
             extended(Expr::reg(variables[member], 64), width)
         });
-        assert_eq!(ir.blocks[0].stmts.last(), Some(&Stmt::ret(expected)));
+        assert_eq!(ir.code.blocks[0].stmts.last(), Some(&Stmt::ret(expected)));
     }
     // The upper half of a member is read from that member.
     let half = |word| Stmt::ret(shifted(extended(word, 4), 16));
     let mut ir = FunctionIr::single_block(Isa::X86_64, vec![half(word())]);
     let variables = split(&mut ir, 7, 8, &PLACES).expect("a whole member is read");
     assert_eq!(
-        ir.blocks[0].stmts.last(),
+        ir.code.blocks[0].stmts.last(),
         Some(&half(Expr::reg(variables[0], 64)))
     );
 }
@@ -122,7 +122,7 @@ fn a_member_shifted_down_in_a_word_leaves_the_bits_above_it_clear() {
     let variables = split(&mut ir, 7, 8, &PLACES).expect("a whole member is read");
     let member = extended(Expr::reg(variables[3], 64), 1);
     let expected = Expr::bin(BinOp::And, member, Expr::number(0xffff_ffff));
-    assert_eq!(ir.blocks[0].stmts.last(), Some(&Stmt::ret(expected)));
+    assert_eq!(ir.code.blocks[0].stmts.last(), Some(&Stmt::ret(expected)));
 }
 
 #[test]
@@ -130,7 +130,7 @@ fn a_read_across_members_keeps_the_word() {
     let ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(part(16, 0xffff_ffff))]);
     let mut split_ir = ir.clone();
     assert_eq!(split(&mut split_ir, 7, 8, &PLACES), None);
-    assert_eq!(split_ir.blocks[0].stmts, ir.blocks[0].stmts);
+    assert_eq!(split_ir.code.blocks[0].stmts, ir.code.blocks[0].stmts);
 }
 
 #[test]
@@ -154,14 +154,14 @@ fn a_copy_of_the_word_is_read_a_member_at_a_time() {
             )),
         ],
     );
-    ir.params = vec![Param {
+    ir.declaration.params = vec![Param {
         index: 7,
         name: "a0".to_owned(),
         ty: CType::U64,
     }];
-    ir.variable_registers.insert(copy, 7);
+    ir.code.variable_registers.insert(copy, 7);
     let variables = split(&mut ir, 7, 8, &PLACES).expect("a whole member is read");
-    let stmts = &ir.blocks[0].stmts;
+    let stmts = &ir.code.blocks[0].stmts;
     assert_eq!(stmts.len(), PLACES.len() + 1);
     assert_eq!(stmts.last(), Some(&Stmt::ret(Expr::reg(variables[0], 32))));
 }

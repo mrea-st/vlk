@@ -109,7 +109,7 @@ pub(super) fn constant_tables(ir: &FunctionIr, image: &Image) -> Vec<ConstantTab
         elements: BTreeMap::new(),
         unbounded: FxHashSet::default(),
     };
-    for (block, body) in ssa.ir.blocks.iter().enumerate() {
+    for (block, body) in ssa.ir.code.blocks.iter().enumerate() {
         if !ranges.executable(block) {
             continue;
         }
@@ -195,7 +195,7 @@ mod tests {
             vec![Stmt::ret(value)],
             vec![Stmt::ret(Expr::number(0))],
         ];
-        ir.blocks = blocks
+        ir.code.blocks = blocks
             .into_iter()
             .enumerate()
             .map(|(index, stmts)| Block {

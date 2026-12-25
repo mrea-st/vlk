@@ -174,14 +174,14 @@ fn returns_pointer(
     let image = program.image();
     let convention = crate::lift::convention_of(program, function.addr);
     let mut ir = FunctionIr::new(image.isa, convention, blocks.to_vec());
-    ir.ret_type = CType::int(vlk_arch::arch::pointer_bytes(image.isa), false);
+    ir.declaration.ret_type = CType::int(vlk_arch::arch::pointer_bytes(image.isa), false);
     ir.big_endian = image.byte_order() == Some(object::Endianness::Big);
-    ir.params = params.to_vec();
+    ir.declaration.params = params.to_vec();
     crate::passes::memory::promote_frame_slots(&mut ir);
     crate::types::pointer_return::apply_pointer_return_with(&mut ir, &|stmt| {
         vlk_prototypes::prototypes::called(image, stmt)
     });
-    ir.ret_type.is_pointer()
+    ir.declaration.ret_type.is_pointer()
 }
 
 /// What the function at `function`, lifted as `blocks`, leaves in the return register.

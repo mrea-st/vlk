@@ -200,7 +200,7 @@ fn tops(cfg: &Cfg) -> (Vec<usize>, Vec<usize>) {
 
 impl<'a> Graph<'a> {
     fn new(ir: &'a FunctionIr) -> Graph<'a> {
-        let blocks = &ir.blocks;
+        let blocks = &ir.code.blocks;
         let count = blocks.len();
         let cfg = Cfg::normal(blocks);
         let (tops, above) = tops(&cfg);
@@ -923,7 +923,7 @@ impl Builder<'_, '_> {
 /// The function structured by its dominator tree, and the starts of the code its entry
 /// does not reach, whose labels name where it starts.
 fn laid_out(ir: &FunctionIr) -> (Vec<Node>, FxHashSet<u64>) {
-    if ir.blocks.is_empty() {
+    if ir.code.blocks.is_empty() {
         return (Vec::new(), FxHashSet::default());
     }
     let graph = Graph::new(ir);
@@ -944,7 +944,7 @@ fn laid_out(ir: &FunctionIr) -> (Vec<Node>, FxHashSet<u64>) {
     let entries = graph
         .roots
         .iter()
-        .map(|root| ir.blocks[*root].start)
+        .map(|root| ir.code.blocks[*root].start)
         .collect();
     super::exits::resolve(&mut nodes);
     (nodes, entries)

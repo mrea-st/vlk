@@ -23,7 +23,7 @@ fn lifted_in(code: Vec<u8>, modes: impl IntoIterator<Item = (u64, ArmMode)>) -> 
     let mut program = vlk_program::program::Program::new(Image::from_code(Isa::Arm32, 0, code));
     program.image_mut().arm_modes.extend(modes);
     let mut ir = FunctionIr::single_block(Isa::Arm32, Vec::new());
-    ir.blocks = lift_all(&program, size);
+    ir.code.blocks = lift_all(&program, size);
     ir
 }
 
@@ -46,7 +46,8 @@ fn run(code: Vec<u8>, thumb: bool, registers: &[(u16, u64)], memory: &[(u64, u64
 }
 
 fn branches(ir: &FunctionIr) -> usize {
-    ir.blocks
+    ir.code
+        .blocks
         .iter()
         .flat_map(|block| &block.stmts)
         .filter(|stmt| {
@@ -80,7 +81,7 @@ fn adr_uses_the_aligned_pc_and_encoded_direction() {
             .arm_modes
             .insert(0, if thumb { ArmMode::Thumb } else { ArmMode::Arm });
         let mut ir = FunctionIr::single_block(Isa::Arm32, Vec::new());
-        ir.blocks = lift_all(&program, code.len() as u64);
+        ir.code.blocks = lift_all(&program, code.len() as u64);
         crate::passes::simplify::simplify(&mut ir);
         ir.name = Some("address_value".into());
         let printed =
@@ -115,9 +116,9 @@ fn carry_arithmetic_sets_all_condition_flags() {
             let program =
                 vlk_program::program::Program::new(Image::from_code(Isa::Arm32, 0, code.clone()));
             let mut ir = FunctionIr::single_block(Isa::Arm32, Vec::new());
-            ir.blocks = lift_all(&program, code.len() as u64);
+            ir.code.blocks = lift_all(&program, code.len() as u64);
             ir.name = Some(name.clone());
-            ir.params = [(0, "a"), (1, "b"), (3, "carry")]
+            ir.declaration.params = [(0, "a"), (1, "b"), (3, "carry")]
                 .iter()
                 .map(|(index, name)| vlk_types::types::Param {
                     index: *index,
@@ -351,7 +352,7 @@ fn immediate_flag_results_test_bit_31() {
         assert_eq!(run(code.clone(), /* thumb */ false, &[], &[]), expected);
         let program = vlk_program::program::Program::new(Image::from_code(Isa::Arm32, 0, code));
         let mut ir = FunctionIr::single_block(Isa::Arm32, Vec::new());
-        ir.blocks = lift_all(&program, 16);
+        ir.code.blocks = lift_all(&program, 16);
         ir.name = Some("flag_sign".into());
         let printed =
             vlk_render::render::render(&ir, &[], &vlk_render::render::Symbols::default(), &[]);
@@ -548,12 +549,17 @@ fn calls_pass_the_old_link_target_and_the_stack_words_and_set_the_link() {
             ..Default::default()
         };
         let mut ir = FunctionIr::single_block(Isa::Arm32, Vec::new());
-        ir.blocks =
+        ir.code.blocks =
             crate::lift::lift_unpaired(&program, 0, size, &FxHashSet::default(), &summary).unwrap();
-        let sets_link = ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
-            matches!(&stmt.kind, StmtKind::Assign { dest, value: Expr::Const(value, _), .. }
+        let sets_link = ir
+            .code
+            .blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .any(|stmt| {
+                matches!(&stmt.kind, StmtKind::Assign { dest, value: Expr::Const(value, _), .. }
                 if dest.index == 14 && *value == link)
-        });
+            });
         assert!(sets_link, "{name}\n{}", ir.render());
         let setup = eval::Setup {
             seed: 0,
@@ -598,7 +604,7 @@ fn register_exchange_reaches_thumb_code_in_the_same_function() {
         .arm_modes
         .extend([(0, ArmMode::Arm), (8, ArmMode::Thumb)]);
     let mut ir = FunctionIr::single_block(Isa::Arm32, Vec::new());
-    ir.blocks = lift_all(&program, 12);
+    ir.code.blocks = lift_all(&program, 12);
     let setup = eval::Setup {
         seed: 0,
         convention: eval::Convention {
@@ -615,7 +621,8 @@ fn register_exchange_reaches_thumb_code_in_the_same_function() {
     ));
     crate::passes::simplify::simplify(&mut ir);
     assert!(
-        !ir.blocks
+        !ir.code
+            .blocks
             .iter()
             .flat_map(|block| &block.stmts)
             .any(|stmt| matches!(&stmt.kind, StmtKind::BrIndirect { .. }))
@@ -674,8 +681,8 @@ fn a_literal_load_into_the_pc_changes_mode_by_bit_zero() {
         ]);
         program.image_mut().literal_sections.push(4..8);
         let mut ir = FunctionIr::single_block(Isa::Arm32, Vec::new());
-        ir.blocks = lift_all(&program, size);
-        let statements = || ir.blocks.iter().flat_map(|block| &block.stmts);
+        ir.code.blocks = lift_all(&program, size);
+        let statements = || ir.code.blocks.iter().flat_map(|block| &block.stmts);
         assert!(
             !statements().any(|stmt| matches!(
                 &stmt.kind,
@@ -754,7 +761,8 @@ fn a_link_to_the_next_instruction_only_sets_the_link_register() {
     ] {
         let ir = lifted(code.clone(), thumb);
         assert!(
-            !ir.blocks
+            !ir.code
+                .blocks
                 .iter()
                 .flat_map(|block| &block.stmts)
                 .any(|stmt| matches!(&stmt.kind, StmtKind::Call(_))),
@@ -937,7 +945,7 @@ fn a_halfword_table_branch_jumps_twice_its_entry_past_the_table() {
     let mut program = vlk_program::program::Program::new(Image::from_code(Isa::Arm32, 0, code));
     program.image_mut().arm_modes.insert(0, ArmMode::Thumb);
     let mut ir = FunctionIr::single_block(Isa::Arm32, Vec::new());
-    ir.blocks = crate::lift::lift_unpaired(
+    ir.code.blocks = crate::lift::lift_unpaired(
         &program,
         0,
         size,
@@ -1143,7 +1151,7 @@ fn a_call_of_the_host_goes_on_with_its_result() {
     // bkpt 0; bx lr
     let ir = lifted(halves(&[0xbe00, 0x4770]), true);
     assert!(
-        ir.blocks[0]
+        ir.code.blocks[0]
             .stmts
             .iter()
             .any(|stmt| matches!(stmt.kind, StmtKind::Trap(_)))
@@ -1190,7 +1198,8 @@ fn the_vector_extensions_are_no_coprocessor_instructions() {
 #[test]
 fn code_goes_on_past_an_instruction_that_does_not_decode() {
     let undecodable = |ir: &FunctionIr| {
-        ir.blocks
+        ir.code
+            .blocks
             .iter()
             .flat_map(|block| &block.stmts)
             .filter(|stmt| {
@@ -1200,7 +1209,8 @@ fn code_goes_on_past_an_instruction_that_does_not_decode() {
             .count()
     };
     let returns = |ir: &FunctionIr| {
-        ir.blocks
+        ir.code
+            .blocks
             .iter()
             .flat_map(|block| &block.stmts)
             .any(|stmt| matches!(stmt.kind, StmtKind::Ret { .. }))
@@ -1338,6 +1348,7 @@ fn hints_that_wait_or_signal_stay_and_others_leave_nothing() {
             lifted(halves(&[thumb.as_slice(), &[0x4770]].concat()), true),
         ] {
             let found: Vec<_> = ir
+                .code
                 .blocks
                 .iter()
                 .flat_map(|block| &block.stmts)
@@ -1405,6 +1416,7 @@ fn floating_point_flags_read_after_a_call_are_what_it_left() {
         let ir = lifted(words(&code), false);
         assert!(!ir.render().contains("unsupported"), "{}", ir.render());
         let after: Vec<&Stmt> = ir
+            .code
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)
@@ -1445,6 +1457,7 @@ fn a_listing_names_the_address_a_program_counter_sum_gives() {
 fn a_write_of_the_program_counter_jumps_calls_or_returns() {
     let kinds = |code: &[u8], thumb: bool| -> Vec<&'static str> {
         lifted(code.to_vec(), thumb)
+            .code
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)
@@ -1507,7 +1520,7 @@ fn a_loop_that_counts_down_keeps_no_copy_of_its_count() {
     let thumb = halves(&[0x3b01, 0xd1fd, 0x4770]);
     for (code, thumb) in [(arm, false), (thumb, true)] {
         let ir = lifted(code, thumb);
-        let mut statements = ir.blocks.iter().flat_map(|block| &block.stmts);
+        let mut statements = ir.code.blocks.iter().flat_map(|block| &block.stmts);
         assert!(
             statements.all(|stmt| !matches!(&stmt.kind,
                 StmtKind::Assign { dest, .. } if dest.index != 3)),
@@ -1627,7 +1640,7 @@ fn a_change_of_the_instruction_set_goes_on_in_the_function() {
     let ir = lifted_in(code, [(0, ArmMode::Thumb), (4, ArmMode::Arm)]);
     assert!(
         matches!(
-            ir.blocks[0].stmts.last(),
+            ir.code.blocks[0].stmts.last(),
             Some(Stmt {
                 kind: StmtKind::Br { target: 4 },
                 ..
@@ -1646,7 +1659,8 @@ fn a_jump_that_changes_a_kept_register_is_not_lifted() {
         let ir = lifted(word.to_le_bytes().to_vec(), false);
         let unsupported = |stmt: &Stmt| matches!(stmt.kind, StmtKind::Unsupported { .. });
         assert_eq!(
-            ir.blocks
+            ir.code
+                .blocks
                 .iter()
                 .flat_map(|block| &block.stmts)
                 .any(unsupported),
@@ -1718,7 +1732,7 @@ fn a_vector_load_reads_each_place_once() {
             image.arm_modes.extend([(0, ArmMode::Arm)]);
             let program = vlk_program::program::Program::new(image);
             let mut ir = FunctionIr::single_block(Isa::Arm32, Vec::new());
-            ir.blocks = lift_all(&program, 8);
+            ir.code.blocks = lift_all(&program, 8);
             let text = ir.render();
             assert_eq!(text.matches("load").count(), reads, "{order:?}\n{text}");
         }

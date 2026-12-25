@@ -74,7 +74,7 @@ fn printed_x64_inputs_exclude_dead_reads_and_unused_call_positions() {
         let ir = &binary.analysis(address, None).unwrap().ir;
         let code = vlk::render::render(ir, &[], &symbols, &[]);
         if name == "inline_probe" {
-            assert_eq!(ir.params.len(), 2, "{code}");
+            assert_eq!(ir.declaration.params.len(), 2, "{code}");
             assert!(!code.contains("undefined"), "{code}");
         } else if name == "calls_partial" {
             assert!(code.contains("partial_input(a0)"), "{code}");
@@ -112,7 +112,7 @@ fn printed_nonzero_absolute_offsets_remain_integer_counters() {
             Stmt::branch(16),
         ],
     );
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 16,
         stmts: vec![
             Stmt::assign(
@@ -138,7 +138,7 @@ fn printed_nonzero_absolute_offsets_remain_integer_counters() {
             ),
         ],
     });
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 32,
         stmts: vec![Stmt::ret(Expr::reg(result, 32))],
     });
@@ -163,7 +163,7 @@ fn printed_inputs_keep_wide_reads_before_narrow_register_reuse() {
     );
     let address = binary.find("input_reuse").unwrap().addr;
     let analysis = binary.analysis(address, None).unwrap();
-    assert!(!analysis.ir.params[0].ty.is_32_bit_int());
+    assert!(!analysis.ir.declaration.params[0].ty.is_32_bit_int());
     let code = binary.decompile(address, None).unwrap();
     syntax::run_printed(
         &code,

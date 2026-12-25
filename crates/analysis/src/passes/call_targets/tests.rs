@@ -51,7 +51,7 @@ fn a_table_pointer_dead_after_its_call_moves_into_the_target() {
         ],
     );
     inline_target_loads(&mut ir, |_, _| false);
-    let stmts = &ir.blocks[0].stmts;
+    let stmts = &ir.code.blocks[0].stmts;
     assert_eq!(stmts.len(), 4, "{stmts:?}");
     assert!(
         matches!(&stmts[0].kind, StmtKind::Call(Call { through: Some(through), .. })
@@ -98,7 +98,7 @@ fn a_table_pointer_of_32_bits_moves_into_the_target() {
         ],
     );
     inline_target_loads(&mut ir, |_, _| false);
-    let stmts = &ir.blocks[0].stmts;
+    let stmts = &ir.code.blocks[0].stmts;
     assert!(
         matches!(&stmts[0].kind, StmtKind::Call(Call { through: Some(through), .. })
         if *through == method(load(object()))),
@@ -137,13 +137,13 @@ fn a_loaded_target_a_landing_pad_reads_stays() {
             Stmt::ret(target()),
         ],
     );
-    ir.blocks.push(Block {
+    ir.code.blocks.push(Block {
         start: 0x40,
         stmts: vec![Stmt::ret(target())],
     });
-    ir.landing_pads = vec![(0x40, vec![(0, 0x10)])];
+    ir.code.landing_pads = vec![(0x40, vec![(0, 0x10)])];
 
     inline_target_loads(&mut ir, |_, _| false);
 
-    assert_eq!(ir.blocks[0].stmts.len(), 4, "{}", ir.render());
+    assert_eq!(ir.code.blocks[0].stmts.len(), 4, "{}", ir.render());
 }

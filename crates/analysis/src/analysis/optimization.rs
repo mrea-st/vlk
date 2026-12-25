@@ -47,7 +47,7 @@ pub(super) fn optimize(
     passes::x87::read_floats(&mut ir);
     if !vlk_arch::arch::x87_registers(ir.isa).is_empty() {
         crate::observer::checked("x87::drop_unread", &mut ir, |ir| {
-            passes::x87::drop_unread(&mut ir.blocks);
+            passes::x87::drop_unread(&mut ir.code.blocks);
         });
     }
     let consumed =
@@ -76,8 +76,8 @@ pub(super) fn optimize(
     )?;
     recover_structures(&mut ir, program, declared_return, deadline)?;
     let mut references = settle_frame(&mut ir, program, deadline)?;
-    ir.addresses = refs::addresses(&references);
-    ir.pointer_values = pointer_arguments(&ir, program);
+    ir.code.addresses = refs::addresses(&references);
+    ir.types.pointer_values = pointer_arguments(&ir, program);
     apply_prototype_types(&mut ir, program, deadline)?;
     let (found, changed) = passes::deobfuscation::simplify(&mut ir);
     // A slot that became a variable may hold the constant that decides a branch.
@@ -93,7 +93,7 @@ pub(super) fn optimize(
     });
     if changed || dropped || ended {
         references = refs::collect(&ir, program);
-        ir.addresses = refs::addresses(&references);
+        ir.code.addresses = refs::addresses(&references);
     }
     simplification.add(found);
     crate::observer::checked("dce::drop_unread_state", &mut ir, |ir| {
@@ -104,9 +104,9 @@ pub(super) fn optimize(
     crate::observer::checked("import_arguments::mark_undecided", &mut ir, |ir| {
         super::import_arguments::mark_undecided(program, ir);
     });
-    ir.constant_tables = super::constant_tables::constant_tables(&ir, image);
+    ir.code.constant_tables = super::constant_tables::constant_tables(&ir, image);
     let functions = refs::functions(&ir, image);
-    ir.addresses.extend(functions);
+    ir.code.addresses.extend(functions);
     if !declared_return {
         crate::observer::checked("analysis::typing::widen_returned_address", &mut ir, |ir| {
             typing::widen_returned_address(ir)
@@ -138,15 +138,19 @@ fn prepare_frame(
         crate::observer::checked("analysis::call_arguments::place_stacked", ir, |ir| {
             let pointer = |target: Option<u64>| target.is_none().then_some(0);
             let words = declared.and_then(|declared| {
-                crate::conventions::declared::own_words(image, ir.convention, &declared.types)
+                crate::conventions::declared::own_words(
+                    image,
+                    ir.declaration.convention,
+                    &declared.types,
+                )
             });
             super::call_arguments::place_stacked(
                 ir.isa,
-                ir.convention,
-                &ir.landing_pads,
+                ir.declaration.convention,
+                &ir.code.landing_pads,
                 pointer,
                 words,
-                &mut ir.blocks,
+                &mut ir.code.blocks,
             )
         });
     }
@@ -244,43 +248,48 @@ fn split_into_variables(
 }
 
 fn may_promote_frame_slots(ir: &FunctionIr, image: &vlk_loader::loader::Image) -> bool {
-    ir.blocks.iter().flat_map(|block| &block.stmts).all(|stmt| {
-        let StmtKind::Call(Call {
-            kind,
-            target,
-            through,
-            args,
-            ..
-        }) = &stmt.kind
-        else {
-            return true;
-        };
-        if *kind == vlk_types::types::CallKind::Syscall {
-            return true;
-        }
-        if args.is_none() {
-            return false;
-        }
-        let name = vlk_prototypes::prototypes::called_name(image, *target, through.as_ref());
-        !name.is_some_and(vlk_prototypes::prototypes::moves_control)
-    })
+    ir.code
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .all(|stmt| {
+            let StmtKind::Call(Call {
+                kind,
+                target,
+                through,
+                args,
+                ..
+            }) = &stmt.kind
+            else {
+                return true;
+            };
+            if *kind == vlk_types::types::CallKind::Syscall {
+                return true;
+            }
+            if args.is_none() {
+                return false;
+            }
+            let name = vlk_prototypes::prototypes::called_name(image, *target, through.as_ref());
+            !name.is_some_and(vlk_prototypes::prototypes::moves_control)
+        })
 }
 
 pub(super) fn registers_to_split(ir: &FunctionIr) -> Vec<u16> {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let fp = vlk_arch::arch::frame_pointer(ir.isa);
-    let addresses_frame =
-        ir.blocks
-            .iter()
-            .flat_map(|block| &block.stmts)
-            .any(|stmt| match &stmt.kind {
-                StmtKind::Assign { dest, value, .. } if dest.index == fp => {
-                    let mut read = FxHashSet::default();
-                    vlk_ir::ir::visit::collect_reads(value, &mut read);
-                    read.contains(&sp)
-                }
-                _ => false,
-            });
+    let addresses_frame = ir
+        .code
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .any(|stmt| match &stmt.kind {
+            StmtKind::Assign { dest, value, .. } if dest.index == fp => {
+                let mut read = FxHashSet::default();
+                vlk_ir::ir::visit::collect_reads(value, &mut read);
+                read.contains(&sp)
+            }
+            _ => false,
+        });
     let word_temporaries: &[u16] = if vlk_arch::arch::pointer_bytes(ir.isa) == 4 {
         &crate::analysis::word_calls::TEMPORARIES
     } else {
@@ -288,7 +297,7 @@ pub(super) fn registers_to_split(ir: &FunctionIr) -> Vec<u16> {
     };
     let wide = ir.isa == Isa::X86_64
         && !vlk_ir::ir::visit::named_wide_x86_registers(
-            ir.blocks.iter().flat_map(|block| &block.stmts),
+            ir.code.blocks.iter().flat_map(|block| &block.stmts),
         )
         .is_empty();
     // Elsewhere such slots are split where the function names them, as the
@@ -296,7 +305,7 @@ pub(super) fn registers_to_split(ir: &FunctionIr) -> Vec<u16> {
     let named: FxHashSet<u16> = if ir.isa == Isa::X86_64 {
         FxHashSet::default()
     } else {
-        let stmts = ir.blocks.iter().flat_map(|block| &block.stmts);
+        let stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
         vlk_ir::ir::visit::statements_registers(stmts)
             .into_iter()
             .filter(|register| vlk_arch::arch::rarely_named_slot(ir.isa, *register))
@@ -312,7 +321,7 @@ pub(super) fn registers_to_split(ir: &FunctionIr) -> Vec<u16> {
             .collect(),
         Isa::Wasm32 => {
             let mut used = FxHashSet::default();
-            for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+            for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
                 vlk_ir::ir::visit::for_each_write(stmt, |register| {
                     used.insert(register);
                 });
@@ -338,6 +347,7 @@ pub(super) fn registers_to_split(ir: &FunctionIr) -> Vec<u16> {
     let x87_slots = vlk_arch::arch::x87_registers(ir.isa);
     // A call changes them all, which is no use of them.
     let uses_x87 = ir
+        .code
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
@@ -475,8 +485,13 @@ fn recover_structures(
         );
     }
     // It returns the pointer it wrote the result through.
-    if let Some(result) = ir.params.iter().find(|param| Some(param.index) == result) {
-        ir.ret_type = result.ty.clone();
+    if let Some(result) = ir
+        .declaration
+        .params
+        .iter()
+        .find(|param| Some(param.index) == result)
+    {
+        ir.declaration.ret_type = result.ty.clone();
     }
     Ok(())
 }
@@ -527,23 +542,28 @@ fn settle_frame(
         passes::dce::dce(ir);
     }
     // Folding the last frame loads can leave their stores unused.
-    let plain_frame_stores = ir.blocks.iter().flat_map(|block| &block.stmts).all(|stmt| {
-        let StmtKind::Store {
-            addr, value, width, ..
-        } = &stmt.kind
-        else {
-            return true;
-        };
-        matches!(
-            value,
-            vlk_ir::ir::Expr::Reg { .. } | vlk_ir::ir::Expr::Const(..)
-        ) && matches!(width, 1 | 2 | 4 | 8)
-            && passes::memory::private_address(addr, *width, sp)
-            && vlk_ir::ir::frame::frame_slot(addr, 0, sp)
-                .is_some_and(|slot| slot >= ir.frame_bottom)
-    });
+    let plain_frame_stores = ir
+        .code
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .all(|stmt| {
+            let StmtKind::Store {
+                addr, value, width, ..
+            } = &stmt.kind
+            else {
+                return true;
+            };
+            matches!(
+                value,
+                vlk_ir::ir::Expr::Reg { .. } | vlk_ir::ir::Expr::Const(..)
+            ) && matches!(width, 1 | 2 | 4 | 8)
+                && passes::memory::private_address(addr, *width, sp)
+                && vlk_ir::ir::frame::frame_slot(addr, 0, sp)
+                    .is_some_and(|slot| slot >= ir.frame.bottom)
+        });
     if passes::memory::fixed_private_frame(&*ir, sp)
-        && !ir.blocks.iter().any(vlk_ir::ir::cfg::opaque)
+        && !ir.code.blocks.iter().any(vlk_ir::ir::cfg::opaque)
         && plain_frame_stores
     {
         passes::frame::drop_dead_frame_stores(ir);
@@ -554,7 +574,7 @@ fn settle_frame(
 fn pointer_arguments(ir: &FunctionIr, program: &Program) -> Vec<u16> {
     let pointer = 8 * vlk_arch::arch::pointer_bytes(ir.isa);
     let mut pointer_values = Vec::new();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         if let StmtKind::Call(Call {
             target: Some(target),
             args: Some(args),
@@ -678,7 +698,7 @@ fn cleanup_after_types(ir: &mut FunctionIr, deadline: Option<Instant>) -> Result
 /// What the passes that ask for it rely on of the functions `ir` calls.
 fn callees(ir: &FunctionIr, program: &Program) -> crate::observer::Callees {
     let mut callees = crate::observer::Callees::default();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         if let StmtKind::Call(Call {
             target: Some(target),
             ..

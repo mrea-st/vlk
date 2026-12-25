@@ -13,10 +13,10 @@ pub fn cse(ir: &mut FunctionIr) {
 }
 
 fn cse_unchecked(ir: &mut FunctionIr) {
-    let repeating: Vec<(usize, usize)> = (0..ir.blocks.len())
-        .flat_map(|block| (0..ir.blocks[block].stmts.len()).map(move |at| (block, at)))
+    let repeating: Vec<(usize, usize)> = (0..ir.code.blocks.len())
+        .flat_map(|block| (0..ir.code.blocks[block].stmts.len()).map(move |at| (block, at)))
         .filter(|(block, at)| {
-            counts(&ir.blocks[*block].stmts[*at])
+            counts(&ir.code.blocks[*block].stmts[*at])
                 .values()
                 .any(|count| *count > 1)
         })
@@ -28,7 +28,7 @@ fn cse_unchecked(ir: &mut FunctionIr) {
     // a temporary that is live elsewhere or has a fixed role.
     let temporaries = unused_temporaries(ir);
     for (block, at) in repeating.into_iter().rev() {
-        let stmts = &mut ir.blocks[block].stmts;
+        let stmts = &mut ir.code.blocks[block].stmts;
         let original = &stmts[at];
         let mut stmt = original.clone();
         let mut sharing = Sharing {

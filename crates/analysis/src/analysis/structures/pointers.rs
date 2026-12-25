@@ -52,8 +52,8 @@ pub(super) fn movable(ir: &FunctionIr, phases: &[(u16, u64)]) -> Vec<(u16, u64)>
         .filter(|(register, _)| {
             *register >= VARIABLE_BASE
                 && demanded.get(register).copied().unwrap_or(0) == 0
-                && !ir.params.iter().any(|param| param.index == *register)
-                && ir.blocks.iter().flat_map(|block| &block.stmts).all(|stmt| {
+                && !ir.declaration.params.iter().any(|param| param.index == *register)
+                && ir.code.blocks.iter().flat_map(|block| &block.stmts).all(|stmt| {
                     let writes = vlk_ir::ir::visit::statement_writes(stmt);
                     (!writes.contains(register)
                         || matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == *register && dest.width == bits))
@@ -71,7 +71,7 @@ pub(super) fn normalize(ir: &mut FunctionIr, phases: &[(u16, u64)]) -> Vec<u16> 
         return Vec::new();
     }
     let bits = vlk_arch::arch::pointer_bits(ir.isa);
-    for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+    for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
         for value in stmt.operands_mut() {
             replace(value, &phases, bits);
         }

@@ -48,7 +48,7 @@ fn lifted(words: &[u32]) -> FunctionIr {
     let size = code.len() as u64;
     let program = vlk_program::program::Program::new(Image::from_code(Isa::AArch64, 0, code));
     let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
-    ir.blocks = crate::analysis::lifts::lift(&program, 0, size, &FxHashSet::default())
+    ir.code.blocks = crate::analysis::lifts::lift(&program, 0, size, &FxHashSet::default())
         .expect("decoded lift");
     ir
 }
@@ -79,13 +79,14 @@ fn calling_from(caller: [u32; 3], name: Option<&str>, words: &[u32]) -> Function
         },
     );
     let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
-    ir.blocks =
+    ir.code.blocks =
         crate::analysis::lifts::lift(&program, 0, 12, &FxHashSet::default()).expect("decoded lift");
     ir
 }
 
 fn calls(ir: &FunctionIr) -> usize {
-    ir.blocks
+    ir.code
+        .blocks
         .iter()
         .flat_map(|block| &block.stmts)
         .filter(|stmt| matches!(&stmt.kind, StmtKind::Call(_)))
@@ -148,10 +149,10 @@ fn the_code_go_zeroes_a_block_with_runs_in_the_caller_from_where_it_enters() {
         }
         let program = vlk_program::program::Program::new(image);
         let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
-        ir.blocks = crate::analysis::lifts::lift(&program, 0x1000, 12, &FxHashSet::default())
+        ir.code.blocks = crate::analysis::lifts::lift(&program, 0x1000, 12, &FxHashSet::default())
             .expect("decoded lift");
         assert_eq!(calls(&ir), called, "{}", ir.render());
-        let stores = ir.blocks.iter().flat_map(|block| &block.stmts);
+        let stores = ir.code.blocks.iter().flat_map(|block| &block.stmts);
         let bytes: u64 = stores
             .filter_map(|stmt| match &stmt.kind {
                 StmtKind::Store { width, .. } => Some(u64::from(*width)),
@@ -169,7 +170,7 @@ fn a_sequence_that_moves_the_stack_pointer_moves_its_callers() {
     assert_eq!(calls(&ir), 0, "{}", ir.render());
     let sp = vlk_arch::arch::stack_pointer(Isa::AArch64);
     assert!(
-        ir.blocks[0]
+        ir.code.blocks[0]
             .stmts
             .iter()
             .any(|stmt| matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == sp)),
@@ -252,7 +253,8 @@ fn arm64_literal_loads_use_the_instruction_address_and_load_width() {
             vlk_program::program::Program::new(Image::from_code(Isa::AArch64, REGION, bytes));
         let mut ir = FunctionIr::single_block(Isa::AArch64, vec![]);
         ir.name = Some("literal_load".into());
-        ir.blocks = crate::analysis::lifts::lift(&program, REGION, 8, &Default::default()).unwrap();
+        ir.code.blocks =
+            crate::analysis::lifts::lift(&program, REGION, 8, &Default::default()).unwrap();
         let code = vlk_render::render::render(&ir, &[], &Default::default(), &[]);
         assert!(!code.contains("unsupported"), "{code}");
         assert!(code.contains("0x300000000008"), "{code}");
@@ -373,7 +375,8 @@ fn sqdmulh_vectors_match_signed_saturating_products() {
             );
             let ir = lifted(&[word, RET]);
             assert!(
-                !ir.blocks
+                !ir.code
+                    .blocks
                     .iter()
                     .flat_map(|block| &block.stmts)
                     .any(|stmt| matches!(&stmt.kind, StmtKind::Unsupported { .. })),
@@ -436,6 +439,7 @@ fn a_system_register_write_reads_the_register_its_word_names() {
     ] {
         let ir = lifted(&[word, RET]);
         let written: Vec<_> = ir
+            .code
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)
@@ -556,7 +560,7 @@ fn over_memory(words: &[u32], order: object::Endianness) -> u64 {
     let program = vlk_program::program::Program::new(image);
     let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
     ir.big_endian = order == object::Endianness::Big;
-    ir.blocks = crate::analysis::lifts::lift(&program, 0, size, &FxHashSet::default())
+    ir.code.blocks = crate::analysis::lifts::lift(&program, 0, size, &FxHashSet::default())
         .expect("decoded lift");
     let registers = [(0, 0x1000), (1, 0x2000)];
     let setup = Setup {
@@ -653,7 +657,12 @@ fn a_wide_comparison_joins_its_halves_in_the_byte_order() {
 fn code_goes_on_past_a_word_that_does_not_decode() {
     // cmp w0, #0; usdot v0.4s, v1.16b, v2.16b; cset w0, eq; ret
     let ir = lifted(&[0x7100_001f, 0x4e82_9c20, 0x1a9f_17e0, RET]);
-    let stmts: Vec<_> = ir.blocks.iter().flat_map(|block| &block.stmts).collect();
+    let stmts: Vec<_> = ir
+        .code
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .collect();
     let unknown = stmts.iter().position(|stmt| {
         matches!(&stmt.kind, StmtKind::Unsupported { text, writes: None, .. }
             if text == "undecodable instruction at 0x4")
@@ -732,7 +741,12 @@ fn sqdmulh_status_accesses_stay_unsupported_after_optimization() {
             if optimized {
                 crate::passes::optimize(&mut ir);
             }
-            let statements: Vec<_> = ir.blocks.iter().flat_map(|block| &block.stmts).collect();
+            let statements: Vec<_> = ir
+                .code
+                .blocks
+                .iter()
+                .flat_map(|block| &block.stmts)
+                .collect();
             assert!(
                 statements.iter().any(|stmt| matches!(&stmt.kind,
                 StmtKind::Unsupported { text, writes: Some(writes) , .. }
@@ -780,6 +794,7 @@ fn arrangements_the_manual_reserves_stay_unsupported() {
     ] {
         let ir = lifted(&[word, RET]);
         let texts: Vec<_> = ir
+            .code
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)
@@ -821,7 +836,8 @@ fn sqdmulh_preserves_a_retained_integer_comparison() {
             RET,
         ]);
         assert!(
-            !ir.blocks
+            !ir.code
+                .blocks
                 .iter()
                 .flat_map(|block| &block.stmts)
                 .any(|stmt| matches!(
@@ -861,12 +877,18 @@ fn scalar_half_immediates_preserve_exact_bits_and_other_registers() {
             let word = 0x1ee0_1000 | immediate << 13 | u32::from(destination);
             let ir = lifted(&[word, RET]);
             assert!(
-                !ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
-                    matches!(
-                        &stmt.kind,
-                        StmtKind::Unsupported { .. } | StmtKind::Call(_) | StmtKind::Store { .. }
-                    )
-                }),
+                !ir.code
+                    .blocks
+                    .iter()
+                    .flat_map(|block| &block.stmts)
+                    .any(|stmt| {
+                        matches!(
+                            &stmt.kind,
+                            StmtKind::Unsupported { .. }
+                                | StmtKind::Call(_)
+                                | StmtKind::Store { .. }
+                        )
+                    }),
                 "{word:#010x}: {}",
                 ir.render()
             );
@@ -899,7 +921,7 @@ fn precise_calls(ir: &mut FunctionIr, changed: &[u16]) {
     for register in changed {
         registers.insert(*register);
     }
-    for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+    for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
         if let StmtKind::Call(Call { clobbers, .. }) = &mut stmt.kind {
             *clobbers = Some(registers);
         }
@@ -950,6 +972,7 @@ fn calls_set_the_link_after_reading_their_target() {
             precise_calls(&mut ir, changed);
         }
         let clobbers = ir
+            .code
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)
@@ -973,7 +996,7 @@ fn branches_and_system_calls_write_no_link_value() {
     for words in [&[0xd61f_03c0][..], &[0xd400_0001, RET][..]] {
         let ir = lifted(words);
         assert!(
-            !ir.blocks.iter().flat_map(|block| &block.stmts).any(
+            !ir.code.blocks.iter().flat_map(|block| &block.stmts).any(
                 |stmt| matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == 30)
             )
         );
@@ -1149,7 +1172,7 @@ fn an_exception_return_ends_its_block_with_nothing_after_it() {
     // eret, eretaa, eretab
     for word in [0xd69f_03e0, 0xd69f_0bff, 0xd69f_0fff] {
         let ir = lifted(&[word, RET]);
-        let first = &ir.blocks[0];
+        let first = &ir.code.blocks[0];
         assert!(
             matches!(
                 first.stmts.as_slice(),
@@ -1240,7 +1263,7 @@ fn a_vector_load_reads_each_doubleword_once() {
         image.set_byte_order(order);
         let program = vlk_program::program::Program::new(image);
         let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
-        ir.blocks =
+        ir.code.blocks =
             crate::analysis::lifts::lift(&program, 0, 8, &FxHashSet::default()).expect("lift");
         let text = ir.render();
         assert_eq!(text.matches("load").count(), 2, "{order:?}\n{text}");

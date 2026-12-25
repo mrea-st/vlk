@@ -42,7 +42,7 @@ impl Simplification {
 pub(crate) fn simplify(ir: &mut FunctionIr) -> (Simplification, bool) {
     vlk_base::timing::scope!("deobfuscation::simplify");
     let mba = super::mba::simplify(ir);
-    let branches = ir.blocks.iter().any(|block| {
+    let branches = ir.code.blocks.iter().any(|block| {
         matches!(
             block.stmts.last(),
             Some(

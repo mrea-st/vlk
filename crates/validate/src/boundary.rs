@@ -389,7 +389,9 @@ impl walk::Walk for Walk<'_> {
     /// the branch before it goes past the table. WebAssembly's own takes its default.
     fn takes(&self, stmt: &Stmt, target: u64) -> bool {
         match &stmt.kind {
-            StmtKind::Switch { cases, .. } if self.ir.convention != Convention::Wasm => {
+            StmtKind::Switch { cases, .. }
+                if self.ir.declaration.convention != Convention::Wasm =>
+            {
                 cases.iter().any(|(_, case)| *case == target)
             }
             _ => true,
@@ -491,10 +493,10 @@ pub fn preserved(convention: Convention) -> Vec<u16> {
 fn returning(walk: &mut Walk) -> BTreeMap<usize, State> {
     walk.returns.clear();
     let ir = walk.ir;
-    let index = vlk_ir::ir::cfg::index(&ir.blocks);
+    let index = vlk_ir::ir::cfg::index(&ir.code.blocks);
     let graph = Graph {
-        blocks: &ir.blocks,
-        landing_pads: &ir.landing_pads,
+        blocks: &ir.code.blocks,
+        landing_pads: &ir.code.landing_pads,
         index: &index,
     };
     let Ok(_) = walk::walk(walk, graph, (0, 0), State::default());
@@ -507,19 +509,25 @@ fn returning(walk: &mut Walk) -> BTreeMap<usize, State> {
 /// callee to write its caller's frame.
 pub fn changed(ir: &FunctionIr) -> Returned {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
-    let mut kept = preserved(ir.convention);
+    let mut kept = preserved(ir.declaration.convention);
     kept.push(sp);
     let mut walk = Walk {
         ir,
         sp,
         pointer: u32::from(vlk_arch::arch::pointer_bits(ir.isa)),
-        clobbered: ir.convention.clobbered().iter().copied().collect(),
+        clobbered: ir
+            .declaration
+            .convention
+            .clobbered()
+            .iter()
+            .copied()
+            .collect(),
         addressed_saves: std::cell::Cell::new(false),
         placed: BTreeMap::new(),
         returns: BTreeMap::new(),
     };
     let mut found = BTreeMap::new();
-    if ir.blocks.is_empty() {
+    if ir.code.blocks.is_empty() {
         return Returned::default();
     }
     let returns = loop {
@@ -528,7 +536,7 @@ pub fn changed(ir: &FunctionIr) -> Returned {
         for state in returns.values() {
             if let Held::Entry(entry) = state.register(sp)
                 && let Base::Set(block, position) = entry.base
-                && ir.blocks[block].stmts[position].at.is_some()
+                && ir.code.blocks[block].stmts[position].at.is_some()
             {
                 placed
                     .entry((block, position))
@@ -582,7 +590,7 @@ pub fn changed(ir: &FunctionIr) -> Returned {
             .placed
             .iter()
             .filter_map(|(&(block, position), &offset)| {
-                Some((ir.blocks[block].stmts[position].at?, offset))
+                Some((ir.code.blocks[block].stmts[position].at?, offset))
             })
             .collect(),
     }
@@ -592,10 +600,10 @@ pub fn changed(ir: &FunctionIr) -> Returned {
 /// that still name the convention's result registers, or those it preserves in which a piece
 /// of its callers leaves them a value.
 pub fn result_places(ir: &FunctionIr, places: &mut Vec<Option<u16>>) {
-    let integers = ir.convention.integer_results();
-    let floats = ir.convention.float_results();
-    let clobbered = ir.convention.clobbered();
-    for stmt in ir.blocks.iter().filter_map(|block| block.stmts.last()) {
+    let integers = ir.declaration.convention.integer_results();
+    let floats = ir.declaration.convention.float_results();
+    let clobbered = ir.declaration.convention.clobbered();
+    for stmt in ir.code.blocks.iter().filter_map(|block| block.stmts.last()) {
         let StmtKind::Ret { value, .. } = &stmt.kind else {
             continue;
         };
@@ -915,11 +923,14 @@ pub fn results_read(ir: &FunctionIr) -> BTreeMap<u64, Wanted> {
     let pointer = u32::from(vlk_arch::arch::pointer_bits(ir.isa));
     let cfg = Cfg::of(ir);
     let spilled = slots::spilled(ir);
-    let blocks = decided(spilled.as_ref().unwrap_or(&ir.blocks), &cfg.predecessors);
+    let blocks = decided(
+        spilled.as_ref().unwrap_or(&ir.code.blocks),
+        &cfg.predecessors,
+    );
     let index = vlk_ir::ir::cfg::index(&blocks);
     let graph = Graph {
         blocks: &blocks,
-        landing_pads: &ir.landing_pads,
+        landing_pads: &ir.code.landing_pads,
         index: &index,
     };
     let Ok(origins) = walk::walk(&mut Origins, graph, (0, 0), BTreeMap::new());

@@ -11,12 +11,11 @@ pub(super) fn synthetic_ir(
     ret_type: CType,
     stmts: Vec<Stmt>,
 ) -> FunctionIr {
-    FunctionIr {
-        name: Some(name.to_owned()),
-        params,
-        ret_type,
-        ..FunctionIr::single_block(Isa::X86_64, stmts)
-    }
+    let mut ir = FunctionIr::single_block(Isa::X86_64, stmts);
+    ir.name = Some(name.to_owned());
+    ir.declaration.params = params;
+    ir.declaration.ret_type = ret_type;
+    ir
 }
 
 /// The stack slot `offset` bytes from the stack pointer on entry, on x86-64.
@@ -49,10 +48,8 @@ pub(super) fn call(
 /// the printed function returns.
 pub(super) fn optimized_candidate(original: FunctionIr, inputs: Vec<Vec<u64>>) -> Candidate {
     let mut candidate = printed_candidate(common::optimized(original.clone()), inputs);
-    candidate.ir = FunctionIr {
-        ret_type: candidate.ir.ret_type,
-        ..original
-    };
+    let printed = std::mem::replace(&mut candidate.ir, original);
+    candidate.ir.declaration.ret_type = printed.declaration.ret_type;
     candidate
 }
 

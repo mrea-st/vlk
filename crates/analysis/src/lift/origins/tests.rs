@@ -9,7 +9,7 @@ fn assigned(isa: Isa, code: &[u8], addresses: &[(u64, u64)]) -> Vec<(u64, Origin
     let mut image = Image::from_code(isa, 0x1000, code.to_vec());
     image.relocated.complete = true;
     image.relocated.addresses = addresses.iter().copied().collect();
-    lifted_image(image).blocks[0]
+    lifted_image(image).code.blocks[0]
         .stmts
         .iter()
         .filter_map(|stmt| match &stmt.kind {
@@ -40,7 +40,7 @@ fn an_immediate_is_an_address_only_where_a_relocation_puts_it() {
 fn an_immediate_of_code_at_a_fixed_address_may_be_either() {
     // mov edi, 0x12; ret
     let mut image = Image::from_code(Isa::X86_64, 0x1000, vec![0xbf, 0x12, 0, 0, 0, 0xc3]);
-    let origin = |image: Image| match &lifted_image(image).blocks[0].stmts[0].kind {
+    let origin = |image: Image| match &lifted_image(image).code.blocks[0].stmts[0].kind {
         StmtKind::Assign {
             value: Expr::Const(0x12, origin),
             ..
@@ -59,7 +59,7 @@ fn a_moved_immediate_of_aarch64_code_is_a_number_wherever_the_code_lies() {
     let origin = |code: &[u32]| {
         let image = Image::from_code(Isa::AArch64, 0x1000, words(code));
         assert!(!image.relocated.complete);
-        match &lifted_image(image).blocks[0].stmts[0].kind {
+        match &lifted_image(image).code.blocks[0].stmts[0].kind {
             StmtKind::Assign {
                 value: Expr::Const(0x3000, origin),
                 ..
@@ -123,7 +123,7 @@ fn the_address_a_call_of_the_next_instruction_pushes_is_one() {
     let mut image = Image::from_code(Isa::I386, 0x1000, code);
     image.relocated.complete = true;
     let lifted = lifted_image(image);
-    let pushed = lifted.blocks[0]
+    let pushed = lifted.code.blocks[0]
         .stmts
         .iter()
         .find_map(|stmt| match &stmt.kind {
