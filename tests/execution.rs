@@ -656,7 +656,7 @@ fn i386_code_is_compared_by_the_words_of_its_stack() {
             "0x400000009",
         ),
         ("i386/calls.O2.elf", "apply_pointer", "f(x)", "f(x + 1)"),
-        ("i386/float.O2.elf", "lerp", " + v1", " - v1"),
+        ("i386/float.O2.elf", "lerp", " + a;", " - a;"),
         ("i386/divmod_x64.O0.elf", "l3", ", 3, 0)", ", 4, 0)"),
     ] {
         let path = common::fixtures_dir().join(fixture);

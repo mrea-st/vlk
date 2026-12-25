@@ -330,9 +330,9 @@ jobs:
       matrix:
         partition: [1, 2, 3]
     env:
-      NEXTEST_VERSION: 0.9.152
+      NEXTEST_VERSION: 0.9.154
       NEXTEST_TARGET: ${{ inputs.host == 'macos' && 'universal-apple-darwin' || 'aarch64-unknown-linux-gnu' }}
-      NEXTEST_SHA256: ${{ inputs.host == 'macos' && '2fadf57df4243e691f088ee3bff4f4ab9af16da0c95a1db84b5cb1685e098a76' || 'ca1f81a5b86533eb45ab97e0064aa88e925e53aab9a698ca6331a7cad1f85f07' }}
+      NEXTEST_SHA256: ${{ inputs.host == 'macos' && '0418664e66de28e13d9e2cf8c3e0db947b2f59c6d5133c593538aef4e23f4ca8' || '991bd6d0abb41769429936b95e3ae3f925e61a6098cc205d73aca3b1bffabe80' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2

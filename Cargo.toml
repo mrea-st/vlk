@@ -22,29 +22,29 @@ vlk-sigs = { version = "=0.4.0", path = "crates/sigs" }
 vlk-smt = { version = "=0.4.0", path = "crates/smt" }
 vlk-types = { version = "=0.4.0", path = "crates/types" }
 vlk-validate = { version = "=0.4.0", path = "crates/validate" }
-clap = { version = "4.6.7", features = ["derive"] }
-cpp_demangle = "0.5.1"
-ferrosys-lzfse = "0.9.0"
-flate2 = "1.1.10"
-gimli = { version = "0.34.0", features = ["read"] }
-iced-x86 = "1.21.0"
-indexmap = { version = "2.14.2", features = ["serde"] }
+clap = { version = "4.6.10", features = ["derive"] }
+cpp_demangle = "0.6.0"
+ferrosys-lzfse = "0.10.0"
+flate2 = "1.1.11"
+gimli = { version = "0.34.1", features = ["read"] }
+iced-x86 = "1.22.0"
+indexmap = { version = "2.15.0", features = ["serde"] }
 libc = "0.2"
 lzma-rs = "0.3.0"
-memchr = "2.8.3"
+memchr = "2.8.4"
 memmap2 = "0.9.8"
-object = { version = "0.40.0", features = ["all"] }
+object = { version = "0.41.1", features = ["all"] }
 postcard = { version = "1.2.0", default-features = false, features = ["use-std"] }
 rayon = "1.12.0"
-rquickjs = "0.14.0"
+rquickjs = "0.15.0"
 rustc-demangle = "0.1.28"
 rustc-hash = "2"
 rustix = { version = "1.0.7", features = ["fs"] }
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
-sha2 = "0.11.1"
-syn = { version = "3.0.9", features = ["full", "visit"] }
-thiserror = "2.0.21"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+syn = { version = "3.0.10", features = ["full", "visit"] }
+thiserror = "2.0.24"
 yaxpeax-arch = "0.3"
 yaxpeax-arm = "0.5.0"
 

@@ -7,7 +7,7 @@
 # in compose.yml and put the actual versions recorded in
 # the output of the compiler version commands in the commit message.
 ARG UBUNTU_VERSION=24.04
-ARG UV_VERSION=0.10.12
+ARG UV_VERSION=0.14.0
 FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv
 FROM ubuntu:${UBUNTU_VERSION}
 
@@ -94,7 +94,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/* \
  && if [ "$SIGNATURE_BUILD" = 1 ]; then \
       curl --retry 5 -fsSL "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz" -o /tmp/uv.tar.gz \
-      && printf 'f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f  /tmp/uv.tar.gz\n' | sha256sum -c - \
+      && printf '5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9  /tmp/uv.tar.gz\n' | sha256sum -c - \
       && tar -xzf /tmp/uv.tar.gz --strip-components=1 -C /usr/local/bin uv-x86_64-unknown-linux-gnu/uv \
       && rm /tmp/uv.tar.gz; \
     fi
@@ -135,8 +135,8 @@ RUN if [ "$SIGNATURE_BUILD" != 1 ]; then \
 
 # The tests run under nextest; the hardware checks run their programs for other
 # architectures under the QEMU user emulators.
-ARG NEXTEST_VERSION=0.9.152
-ARG NEXTEST_SHA256=d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a
+ARG NEXTEST_VERSION=0.9.154
+ARG NEXTEST_SHA256=4168dffaa1d41dd9490c7027e4f59fe654d0a139cebcc96bf418d42c7c4b0e31
 RUN curl --retry 5 -fsSLo /tmp/nextest.tar.gz "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-${NEXTEST_VERSION}/cargo-nextest-${NEXTEST_VERSION}-x86_64-unknown-linux-gnu.tar.gz" \
  && printf '%s  /tmp/nextest.tar.gz\n' "${NEXTEST_SHA256}" | sha256sum -c - \
  && tar -C /usr/local/bin -xzf /tmp/nextest.tar.gz cargo-nextest \

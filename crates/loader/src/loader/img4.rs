@@ -159,9 +159,9 @@ fn lzfse_payload(data: &[u8], rest: &[u8]) -> Result<Vec<u8>> {
         )));
     }
     let mut bytes = vec![0; size];
-    let produced = ferrosys_lzfse::decompress_lzfse(data, &mut bytes)
+    let decoded = ferrosys_lzfse::decompress_lzfse(data, &mut bytes)
         .map_err(|error| malformed(&format!("LZFSE data: {error}")))?;
-    if produced != size {
+    if decoded.produced != size {
         return Err(malformed("LZFSE data that ends before its size"));
     }
     Ok(bytes)
