@@ -1,4 +1,5 @@
 use crate::ssa::ranges::{MAX_GUARD_DEPTH, Ranges};
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::cfg::{Cfg, Liveness};
 use vlk_ir::ir::visit::loads;
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, StmtKind};
@@ -151,7 +152,10 @@ pub(super) fn drop_dead(
 /// The place in the image that `addr` counts from. A constant whose origin is unknown is
 /// one where nothing else in the sum can be a pointer: the rest is constant or scaled, or
 /// a register `assigned` tells was given a scaled value.
-fn based_at<'a>(addr: &'a Expr, assigned: &dyn Fn(u16) -> Option<&'a Expr>) -> Option<u64> {
+fn based_at<'a>(
+    addr: &'a Expr,
+    assigned: &dyn Fn(RegisterIndex) -> Option<&'a Expr>,
+) -> Option<u64> {
     let sum = vlk_ir::ir::visit::low_word(addr);
     let mut terms = Vec::new();
     vlk_ir::ir::visit::sum_terms(sum, false, &mut terms);
@@ -175,7 +179,7 @@ fn based_at<'a>(addr: &'a Expr, assigned: &dyn Fn(u16) -> Option<&'a Expr>) -> O
 /// register it is was assigned. Registers may be copies of each other around a loop.
 pub(super) fn is_scaled<'a>(
     mut value: &'a Expr,
-    assigned: &dyn Fn(u16) -> Option<&'a Expr>,
+    assigned: &dyn Fn(RegisterIndex) -> Option<&'a Expr>,
 ) -> bool {
     let mut followed = Vec::new();
     loop {

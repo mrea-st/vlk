@@ -1,5 +1,6 @@
 use super::{Ssa, build, lower};
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::frame::{Address, MayBeVolatile, VolatileSlots};
 use vlk_ir::ir::semantics::mask;
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
@@ -7,16 +8,16 @@ use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
 /// The bits of each value that something needs, while they are gathered.
 #[derive(Default)]
 struct Demand {
-    bits: FxHashMap<u16, u64>,
+    bits: FxHashMap<RegisterIndex, u64>,
     grew: bool,
 }
 
 impl Demand {
-    fn of(&self, value: u16) -> u64 {
+    fn of(&self, value: RegisterIndex) -> u64 {
         self.bits.get(&value).copied().unwrap_or(0)
     }
 
-    fn need(&mut self, value: u16, bits: u64) {
+    fn need(&mut self, value: RegisterIndex, bits: u64) {
         let needed = self.bits.entry(value).or_insert(0);
         self.grew |= bits & !*needed != 0;
         *needed |= bits;
@@ -86,7 +87,7 @@ pub(crate) fn operand_demand(expr: &Expr, needed: u64) -> Needs {
 
 /// The bits `stmt` needs of each of its operands where `set` are needed of
 /// the register it assigns, in the order of [`Stmt::operands`].
-pub(crate) fn statement_demand(stmt: &Stmt, set: impl Fn(u16) -> u64) -> Needs {
+pub(crate) fn statement_demand(stmt: &Stmt, set: impl Fn(RegisterIndex) -> u64) -> Needs {
     let first = match &stmt.kind {
         StmtKind::Assign { dest, .. } => [set(dest.index) & mask(u32::from(dest.width)), u64::MAX],
         StmtKind::Store { width, .. } => [u64::MAX, mask(u32::from(*width) * 8)],
@@ -100,7 +101,9 @@ pub(crate) fn statement_demand(stmt: &Stmt, set: impl Fn(u16) -> u64) -> Needs {
 
 /// The bits of each register that the expressions of `stmts` need where everything
 /// they set is.
-pub(crate) fn needed<'a>(stmts: impl IntoIterator<Item = &'a Stmt>) -> FxHashMap<u16, u64> {
+pub(crate) fn needed<'a>(
+    stmts: impl IntoIterator<Item = &'a Stmt>,
+) -> FxHashMap<RegisterIndex, u64> {
     let mut demand = Demand::default();
     for stmt in stmts {
         let needs = statement_demand(stmt, |_| u64::MAX);
@@ -112,7 +115,7 @@ pub(crate) fn needed<'a>(stmts: impl IntoIterator<Item = &'a Stmt>) -> FxHashMap
 }
 
 /// The bits of `register` that `expr` reads for its `needed` bits, where it reads any of it.
-pub(crate) fn read_for(expr: &Expr, register: u16, needed: u64) -> Option<u64> {
+pub(crate) fn read_for(expr: &Expr, register: RegisterIndex, needed: u64) -> Option<u64> {
     if let Expr::Reg { index, width } = expr {
         return (*index == register).then(|| needed & mask(u32::from(*width)));
     }
@@ -124,13 +127,16 @@ pub(crate) fn read_for(expr: &Expr, register: u16, needed: u64) -> Option<u64> {
 }
 
 /// The bits of `register` that `stmt` needs where everything it sets is.
-pub(crate) fn needed_by(stmt: &Stmt, register: u16) -> u64 {
+pub(crate) fn needed_by(stmt: &Stmt, register: RegisterIndex) -> u64 {
     needed([stmt]).get(&register).copied().unwrap_or(0)
 }
 
 /// Those of `registers` of which nothing needs more than the low 32 bits, where they are
 /// needed for one another at most.
-pub fn needed_as_words(ir: &FunctionIr, mut registers: FxHashSet<u16>) -> FxHashSet<u16> {
+pub fn needed_as_words(
+    ir: &FunctionIr,
+    mut registers: FxHashSet<RegisterIndex>,
+) -> FxHashSet<RegisterIndex> {
     let word = mask(32);
     loop {
         let mut demand = Demand::default();
@@ -162,7 +168,7 @@ pub(crate) fn demanded_bits(
     ssa: &Ssa,
     returns: &[u64],
     stores: &FxHashMap<(usize, usize), u64>,
-) -> FxHashMap<u16, u64> {
+) -> FxHashMap<RegisterIndex, u64> {
     let mut demand = Demand::default();
     let sp = vlk_arch::arch::stack_pointer(ssa.ir.isa);
     for (value, origin) in (vlk_ir::ir::VALUE_BASE..).zip(&ssa.origin) {
@@ -273,10 +279,10 @@ fn private_store_demands(ir: &FunctionIr) -> Option<FxHashMap<(usize, usize), u6
     {
         return None;
     }
-    fn slot(addr: &Expr, frame: i64, sp: u16) -> Option<i64> {
+    fn slot(addr: &Expr, frame: i64, sp: RegisterIndex) -> Option<i64> {
         vlk_ir::ir::frame::frame_slot(addr, frame, sp)
     }
-    fn range(addr: &Expr, width: u8, frame: i64, sp: u16) -> Option<(i64, i64)> {
+    fn range(addr: &Expr, width: u8, frame: i64, sp: RegisterIndex) -> Option<(i64, i64)> {
         if !(1..=8).contains(&width) {
             return None;
         }
@@ -288,7 +294,7 @@ fn private_store_demands(ir: &FunctionIr) -> Option<FxHashMap<(usize, usize), u6
         };
         Some((start, end))
     }
-    fn loads(expr: &Expr, frame: i64, sp: u16, read: &mut Vec<(i64, i64)>) -> Option<()> {
+    fn loads(expr: &Expr, frame: i64, sp: RegisterIndex, read: &mut Vec<(i64, i64)>) -> Option<()> {
         if let Expr::Load { addr, width, .. } = expr {
             let Some(range) = range(addr, *width, frame, sp) else {
                 return None;
@@ -361,7 +367,7 @@ fn private_store_demands(ir: &FunctionIr) -> Option<FxHashMap<(usize, usize), u6
 
 /// What the variable `register` of `ir` holds wherever it is read, where one statement
 /// alone writes it.
-fn only_value(ir: &FunctionIr, register: u16) -> Option<&Expr> {
+fn only_value(ir: &FunctionIr, register: RegisterIndex) -> Option<&Expr> {
     if !vlk_ir::ir::is_temp(register) {
         return None;
     }
@@ -453,7 +459,7 @@ fn demands_known(ir: &FunctionIr, returns: &[u64]) -> bool {
 
 /// The entry-register bits observed by effects and the requested result pieces.
 /// An empty result mask list keeps every returned bit observable.
-pub fn entry_demands(ir: &FunctionIr, returns: &[u64]) -> Option<FxHashMap<u16, u64>> {
+pub fn entry_demands(ir: &FunctionIr, returns: &[u64]) -> Option<FxHashMap<RegisterIndex, u64>> {
     if !demands_known(ir, returns) {
         return None;
     }
@@ -515,8 +521,8 @@ pub fn result_demands(ir: &FunctionIr, returned: [u64; 2]) -> Option<FxHashMap<u
 pub fn unobserved_on_entry(
     ir: &FunctionIr,
     returns: &[u64],
-    mut candidates: FxHashSet<u16>,
-) -> Option<FxHashSet<u16>> {
+    mut candidates: FxHashSet<RegisterIndex>,
+) -> Option<FxHashSet<RegisterIndex>> {
     if !demands_known(ir, returns) || !super::distinct_outputs(ir) {
         return None;
     }

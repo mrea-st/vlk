@@ -2,6 +2,7 @@
 //! takes two registers, which no expression joins once they are variables of their
 //! own; the float they were widened from is one value.
 
+use vlk_arch::arch::RegisterIndex;
 use vlk_arch::arch::x86::{X87_FLOATS, st};
 use vlk_ir::ir::semantics::apply;
 use vlk_ir::ir::temporaries::X86_HELD;
@@ -135,18 +136,18 @@ fn entries(blocks: &[Block], landing_pads: &cfg::LandingPads) -> Vec<Option<Stat
 }
 
 /// The place `register` is part of, and whether it is the sign and exponent.
-fn place(register: u16) -> Option<(usize, bool)> {
+fn place(register: RegisterIndex) -> Option<(usize, bool)> {
     let (first, count) = [(st(0, false), 8), (X86_HELD, PLACES - 8)]
         .into_iter()
-        .find(|(first, count)| (*first..first + 2 * *count as u16).contains(&register))?;
-    let offset = usize::from(register - first);
+        .find(|(first, count)| (*first..first + 2 * *count as RegisterIndex).contains(&register))?;
+    let offset = (register - first) as usize;
     let before = if count == 8 { 0 } else { 8 };
     Some((before + offset / 2, offset % 2 == 1))
 }
 
 /// The register beside `place` that holds the float it was widened from.
-fn float(place: usize, precision: Precision) -> u16 {
-    X87_FLOATS + 2 * place as u16 + u16::from(precision == Precision::Double)
+fn float(place: usize, precision: Precision) -> RegisterIndex {
+    X87_FLOATS + 2 * place as RegisterIndex + RegisterIndex::from(precision == Precision::Double)
 }
 
 enum Source {
@@ -276,7 +277,7 @@ fn forget(stmt: &Stmt, state: &mut State) {
 /// Reads the places in `expr` as the floats beside them, widened. A pair rounded to
 /// a precision is read as the float of that one, where there is a choice.
 fn read(expr: &mut Expr, state: &State) {
-    let widened = |register: u16, preferred: Option<Precision>| {
+    let widened = |register: RegisterIndex, preferred: Option<Precision>| {
         let (from, high) = place(register)?;
         let [single, double] = state[from];
         let precision = match preferred {

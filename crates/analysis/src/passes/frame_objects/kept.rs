@@ -3,6 +3,7 @@
 //! address are one object.
 
 use std::collections::{BTreeMap, BTreeSet};
+use vlk_arch::arch::RegisterIndex;
 
 use super::buffers::Bounded;
 use vlk_ir::ir::cfg::Place;
@@ -34,7 +35,7 @@ fn merge(into: &mut Held, from: &Held) -> bool {
 
 pub(super) struct Kept<'a> {
     ir: &'a FunctionIr,
-    sp: u16,
+    sp: RegisterIndex,
     /// The bytes of an address.
     pointer: u8,
     frame: &'a Frame,
@@ -53,7 +54,12 @@ impl<'a> Kept<'a> {
         }
     }
 
-    pub fn held(&self, value: &Expr, state: &State, registers: &BTreeMap<u16, Held>) -> Held {
+    pub fn held(
+        &self,
+        value: &Expr,
+        state: &State,
+        registers: &BTreeMap<RegisterIndex, Held>,
+    ) -> Held {
         let past = |value: &Expr, delta: Option<i64>| -> Held {
             self.held(value, state, registers)
                 .into_iter()
@@ -116,7 +122,12 @@ impl<'a> Kept<'a> {
     }
 
     /// What `value` points from, itself a frame address or computed from a kept one.
-    fn addresses(&self, value: &Expr, state: &State, registers: &BTreeMap<u16, Held>) -> Held {
+    fn addresses(
+        &self,
+        value: &Expr,
+        state: &State,
+        registers: &BTreeMap<RegisterIndex, Held>,
+    ) -> Held {
         let held = self.held(value, state, registers);
         match state.stack(value) {
             Some(address) if held.is_empty() && address < 0 => Held::from([(address, Some(0))]),
@@ -125,7 +136,13 @@ impl<'a> Kept<'a> {
     }
 
     /// The addresses in `value` that its result no longer tells, but may still point from.
-    fn lost(&self, value: &Expr, state: &State, registers: &BTreeMap<u16, Held>, found: &mut Held) {
+    fn lost(
+        &self,
+        value: &Expr,
+        state: &State,
+        registers: &BTreeMap<RegisterIndex, Held>,
+        found: &mut Held,
+    ) {
         if matches!(value, Expr::Load { .. }) || !self.addresses(value, state, registers).is_empty()
         {
             return;
@@ -152,9 +169,9 @@ impl<'a> Kept<'a> {
     /// Calls `visit` on each statement reached with what the registers hold before it.
     pub fn walk(
         &self,
-        registers: &[BTreeMap<u16, Held>],
-        mut visit: impl FnMut(Place, &Stmt, &State, &BTreeMap<u16, Held>),
-        mut leave: impl FnMut(usize, BTreeMap<u16, Held>),
+        registers: &[BTreeMap<RegisterIndex, Held>],
+        mut visit: impl FnMut(Place, &Stmt, &State, &BTreeMap<RegisterIndex, Held>),
+        mut leave: impl FnMut(usize, BTreeMap<RegisterIndex, Held>),
     ) {
         for (block, code) in self.ir.code.blocks.iter().enumerate() {
             let Some(mut state) = self.frame.entry(block).cloned() else {
@@ -186,7 +203,7 @@ impl<'a> Kept<'a> {
 
     /// What the registers may hold on entry to each block, `slots` growing by what
     /// is stored back.
-    pub fn solve(&mut self) -> Vec<BTreeMap<u16, Held>> {
+    pub fn solve(&mut self) -> Vec<BTreeMap<RegisterIndex, Held>> {
         let successors = vlk_ir::ir::cfg::Cfg::of(self.ir).successors;
         let mut entries = vec![BTreeMap::new(); self.ir.code.blocks.len()];
         loop {
@@ -229,7 +246,7 @@ impl<'a> Kept<'a> {
 /// [`Kept`] with what the registers hold on entry to each block.
 pub(super) struct Solved<'a> {
     kept: Kept<'a>,
-    registers: Vec<BTreeMap<u16, Held>>,
+    registers: Vec<BTreeMap<RegisterIndex, Held>>,
 }
 
 impl<'a> Solved<'a> {

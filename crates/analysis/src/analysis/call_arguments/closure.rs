@@ -1,6 +1,7 @@
 //! The closure a call through one of Go's function values passes to its code.
 
 use rustc_hash::FxHashMap;
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::memory::split_offset;
 use vlk_ir::ir::{Expr, FunctionIr, Stmt, StmtKind};
@@ -34,7 +35,7 @@ pub(super) fn pass(ir: &mut FunctionIr, known: impl Fn(&Stmt) -> bool) {
         return;
     }
     let ssa = crate::ssa::build(ir);
-    let definitions: FxHashMap<u16, &Expr> = ssa
+    let definitions: FxHashMap<RegisterIndex, &Expr> = ssa
         .iter()
         .flat_map(|ssa| &ssa.ir.code.blocks)
         .flat_map(|block| &block.stmts)
@@ -61,7 +62,7 @@ pub(super) fn pass(ir: &mut FunctionIr, known: impl Fn(&Stmt) -> bool) {
 }
 
 /// The value `expr` is a copy of: a register nothing copies to, or a constant.
-fn origin<'a>(mut expr: &'a Expr, definitions: &FxHashMap<u16, &'a Expr>) -> &'a Expr {
+fn origin<'a>(mut expr: &'a Expr, definitions: &FxHashMap<RegisterIndex, &'a Expr>) -> &'a Expr {
     while let Expr::Reg { index, width: 64 } = expr
         && let Some(value @ (Expr::Reg { .. } | Expr::Const(..))) = definitions.get(index)
     {
@@ -72,13 +73,13 @@ fn origin<'a>(mut expr: &'a Expr, definitions: &FxHashMap<u16, &'a Expr>) -> &'a
 
 /// The value `expr` is some bytes past, and how many: a closure on the frame is addressed
 /// from the stack pointer each time.
-fn place<'a>(expr: &'a Expr, definitions: &FxHashMap<u16, &'a Expr>) -> (&'a Expr, i64) {
+fn place<'a>(expr: &'a Expr, definitions: &FxHashMap<RegisterIndex, &'a Expr>) -> (&'a Expr, i64) {
     let (base, offset) = split_offset(defined(expr, definitions));
     (origin(base, definitions), offset)
 }
 
 /// What computes `expr`, where that is a register.
-fn defined<'a>(expr: &'a Expr, definitions: &FxHashMap<u16, &'a Expr>) -> &'a Expr {
+fn defined<'a>(expr: &'a Expr, definitions: &FxHashMap<RegisterIndex, &'a Expr>) -> &'a Expr {
     let expr = origin(expr, definitions);
     match expr {
         Expr::Reg { index, .. } => definitions.get(index).copied().unwrap_or(expr),

@@ -1,4 +1,5 @@
 use crate::render::int::Printed;
+use vlk_arch::arch::RegisterIndex;
 
 use super::{CType, Expr, FxHashMap, Isa, Member, Memo, Precision, reg_name};
 
@@ -34,14 +35,14 @@ pub(crate) struct Ctx<'a> {
     /// The function returns nothing: a `return` carries no value.
     pub(in crate::render) void_return: bool,
     pub(in crate::render) float_return: Option<Precision>,
-    pub(in crate::render) names: FxHashMap<u16, &'a str>,
+    pub(in crate::render) names: FxHashMap<RegisterIndex, &'a str>,
     pub(in crate::render) landing_pads: FxHashMap<u64, Vec<(u64, u64)>>,
     pub(in crate::render) strings: FxHashMap<u64, String>,
     pub(in crate::render) places: super::super::places::Places,
     /// What the calls leave open until their callees are printed.
     pub(in crate::render) opened: std::cell::RefCell<crate::render::calls::Opened>,
     pub(in crate::render) call_returns_used: std::cell::RefCell<FxHashMap<String, bool>>,
-    pub(in crate::render) frame_origins: FxHashMap<u16, i64>,
+    pub(in crate::render) frame_origins: FxHashMap<RegisterIndex, i64>,
     /// The addresses past the stack pointer that name no storage of the frame as C
     /// declares it, by their distance from it.
     pub(in crate::render) frame_addresses: FxHashMap<i64, String>,
@@ -65,16 +66,16 @@ pub(crate) struct Ctx<'a> {
     /// The function's return type as C writes it.
     pub(in crate::render) return_type: String,
     pub(in crate::render) registers: super::super::registers::Registers,
-    pub(in crate::render) value_bits: FxHashMap<u16, u32>,
+    pub(in crate::render) value_bits: FxHashMap<RegisterIndex, u32>,
     pub(in crate::render) sign_extended:
-        FxHashMap<u16, vlk_analysis::types::value_width::SignExtended>,
-    pub(in crate::render) read_once: rustc_hash::FxHashSet<u16>,
+        FxHashMap<RegisterIndex, vlk_analysis::types::value_width::SignExtended>,
+    pub(in crate::render) read_once: rustc_hash::FxHashSet<RegisterIndex>,
     /// What is known of the loops, once asked for.
     pub(in crate::render) loops: std::cell::OnceCell<vlk_analysis::analysis::loop_tests::Loops>,
-    pub(in crate::render) transfer_values: rustc_hash::FxHashSet<(u16, Expr)>,
+    pub(in crate::render) transfer_values: rustc_hash::FxHashSet<(RegisterIndex, Expr)>,
     /// For each variable of the IR that holds the significand of a `long double`,
     /// the one that holds its sign and exponent, which names it.
-    pub(in crate::render) extended_values: FxHashMap<u16, u16>,
+    pub(in crate::render) extended_values: FxHashMap<RegisterIndex, RegisterIndex>,
     /// The functions whose address the body takes, to declare ahead of it.
     pub(in crate::render) taken: std::cell::RefCell<std::collections::BTreeSet<String>>,
     pub(in crate::render) helpers: super::super::helpers::Helpers,
@@ -83,7 +84,7 @@ pub(crate) struct Ctx<'a> {
         std::cell::RefCell<rustc_hash::FxHashSet<(String, String)>>,
     pub(in crate::render) memo: Memo,
     /// A call printed where the variable it is assigned to is read.
-    pub(in crate::render) fused: std::cell::RefCell<Option<(u16, Printed)>>,
+    pub(in crate::render) fused: std::cell::RefCell<Option<(RegisterIndex, Printed)>>,
 }
 
 impl Ctx<'_> {
@@ -98,7 +99,7 @@ impl Ctx<'_> {
         width == 64 || width == vlk_arch::arch::pointer_bits(self.isa)
     }
 
-    pub(in crate::render) fn raw_vector(&self, index: u16) -> bool {
+    pub(in crate::render) fn raw_vector(&self, index: RegisterIndex) -> bool {
         vlk_arch::arch::vector_half(self.isa, index).is_some()
             && self
                 .known(index)
@@ -151,7 +152,7 @@ impl Ctx<'_> {
             })
     }
 
-    pub(in crate::render) fn register(&self, index: u16, width: u8) -> String {
+    pub(in crate::render) fn register(&self, index: RegisterIndex, width: u8) -> String {
         match self.names.get(&index) {
             Some(name) => (*name).to_owned(),
             None => self

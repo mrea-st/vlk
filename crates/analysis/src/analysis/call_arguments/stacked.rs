@@ -4,6 +4,7 @@
 mod own;
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::cfg::{Cfg, LandingPads, Place};
 use vlk_ir::ir::frame::{Address, Base, Frame, Rules, State, Value};
@@ -134,7 +135,7 @@ impl Passed {
 }
 
 /// Whether `args` name every one of `registers`.
-fn full(args: &[Expr], registers: &[u16]) -> bool {
+fn full(args: &[Expr], registers: &[RegisterIndex]) -> bool {
     let mut named = FxHashSet::default();
     for arg in args {
         vlk_ir::ir::visit::collect_used(arg, &mut named);
@@ -165,7 +166,7 @@ fn shown(program: &Program, stmt: &Stmt, stores_extended: bool) -> Option<Shown>
     let import = callee.filter(|callee| !further && import_arguments::undeclared(image, *callee));
     let undeclared = import.is_some();
     let paired = import_arguments::paired_of(program, stmt).unwrap_or_default();
-    let taken: Vec<u16> = (registers.iter().enumerate())
+    let taken: Vec<RegisterIndex> = (registers.iter().enumerate())
         .filter(|(at, _)| !paired.skips(*at))
         .map(|(_, register)| *register)
         .collect();
@@ -255,7 +256,7 @@ fn doubles_in_registers(program: &Program, stmt: &Stmt) -> Vec<usize> {
 }
 
 /// Whether `register` holds what it did as the function was entered.
-fn as_entered(state: &State, register: u16) -> bool {
+fn as_entered(state: &State, register: RegisterIndex) -> bool {
     state.register(register)
         == Value::At(Address {
             base: Base::Entry(register),
@@ -270,7 +271,7 @@ fn as_entered(state: &State, register: u16) -> bool {
 /// source to the next, so what is stored there belongs to the call.
 fn within_calls(stmts: &[Stmt], convention: Convention, entry: bool) -> Vec<bool> {
     let mut read_later = vec![FxHashSet::default(); stmts.len()];
-    let mut later: FxHashSet<u16> = FxHashSet::default();
+    let mut later: FxHashSet<RegisterIndex> = FxHashSet::default();
     for (position, stmt) in stmts.iter().enumerate().rev() {
         if matches!(&stmt.kind, StmtKind::Call(_)) {
             later.clear();
@@ -283,8 +284,8 @@ fn within_calls(stmts: &[Stmt], convention: Convention, entry: bool) -> Vec<bool
             later.extend(vlk_ir::ir::visit::statement_reads(stmt));
         }
     }
-    let mut computed: FxHashSet<u16> = FxHashSet::default();
-    let mut written: FxHashSet<u16> = FxHashSet::default();
+    let mut computed: FxHashSet<RegisterIndex> = FxHashSet::default();
+    let mut written: FxHashSet<RegisterIndex> = FxHashSet::default();
     stmts
         .iter()
         .zip(read_later)
@@ -313,7 +314,7 @@ fn within_calls(stmts: &[Stmt], convention: Convention, entry: bool) -> Vec<bool
 struct Setup {
     stored: Stored,
     /// The argument registers written for it.
-    set: FxHashSet<u16>,
+    set: FxHashSet<RegisterIndex>,
 }
 
 impl Setup {

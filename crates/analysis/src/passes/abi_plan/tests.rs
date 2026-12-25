@@ -1,9 +1,10 @@
 use super::*;
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Expr, Operation, Stmt};
 use vlk_types::types::{DeclaredSignature, Definition, SignatureAbi};
 
-fn value(size: u64, register: u16, aggregate: bool) -> ValueAbi {
+fn value(size: u64, register: RegisterIndex, aggregate: bool) -> ValueAbi {
     ValueAbi {
         aggregate,
         size,

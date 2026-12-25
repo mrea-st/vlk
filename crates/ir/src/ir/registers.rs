@@ -1,5 +1,6 @@
 pub mod temporaries;
 
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 
 use super::cfg::{Cfg, UnusedStarts};
@@ -29,15 +30,15 @@ impl FunctionIr {
 
     /// The first of [`Self::unused_variables`].
     #[must_use]
-    pub fn unused_variable(&self) -> Option<u16> {
+    pub fn unused_variable(&self) -> Option<RegisterIndex> {
         self.unused_variables().next()
     }
 
     /// The variable registers above every one the function names.
     #[must_use]
-    pub fn unused_variables(&self) -> std::ops::Range<u16> {
+    pub fn unused_variables(&self) -> std::ops::Range<RegisterIndex> {
         let mut next = VARIABLE_BASE;
-        let mut used = |register: u16| {
+        let mut used = |register: RegisterIndex| {
             if (VARIABLE_BASE..VALUE_BASE).contains(&register) {
                 next = next.max(register + 1);
             }
@@ -152,18 +153,18 @@ const X86_NAMES64: [&str; 82] = [
 
 /// Register indices from here up are per-function CSE temporaries, printed as
 /// `t<n>`.
-pub const TEMP_BASE: u16 = 0x1000;
+pub const TEMP_BASE: RegisterIndex = 0x1000;
 
 /// A parameter a 32-bit target passes in the register pair from `r` up is
 /// register `PARAMETER_BASE + r`; an Arm single-precision one in `s<n>` that
 /// shares its double register is `SINGLE_PARAMETER_BASE + n`.
-pub const PARAMETER_BASE: u16 = temporaries::PARAMETERS;
-pub const SINGLE_PARAMETER_BASE: u16 = temporaries::SINGLE_PARAMETERS;
+pub const PARAMETER_BASE: RegisterIndex = temporaries::PARAMETERS;
+pub const SINGLE_PARAMETER_BASE: RegisterIndex = temporaries::SINGLE_PARAMETERS;
 
 /// The registers holding the operands the flags were set from, by one instruction or
 /// by several that each set some, and those of the condition that chose between flags,
 /// after the instruction that sets the flags, or a later one, overwrites what they read.
-pub const FLAG_OPERANDS: [u16; 8] = [
+pub const FLAG_OPERANDS: [RegisterIndex; 8] = [
     TEMP_BASE + 0x40,
     TEMP_BASE + 0x41,
     TEMP_BASE + 0x43,
@@ -176,7 +177,7 @@ pub const FLAG_OPERANDS: [u16; 8] = [
 
 /// The registers that carry the operands the flags were set from into a
 /// block that reads them, from the end of each block before it.
-pub const FLAG_CARRIED: [u16; 8] = [
+pub const FLAG_CARRIED: [RegisterIndex; 8] = [
     TEMP_BASE + 0x45,
     TEMP_BASE + 0x46,
     TEMP_BASE + 0x47,
@@ -189,42 +190,43 @@ pub const FLAG_CARRIED: [u16; 8] = [
 
 /// The register holding a value an exchange overwrites before it is written
 /// back.
-pub const EXCHANGE: u16 = TEMP_BASE + 0x42;
+pub const EXCHANGE: RegisterIndex = TEMP_BASE + 0x42;
 
 /// The register holding a jump table's index where the code computing the
 /// target overwrites the register it came in.
-pub const SWITCH_INDEX: u16 = TEMP_BASE + 0x49;
+pub const SWITCH_INDEX: RegisterIndex = TEMP_BASE + 0x49;
 
 /// What a landing pad receives: the exception being thrown, and the value
 /// that chooses among its handlers.
-pub const EXCEPTION: u16 = TEMP_BASE + 0x4a;
-pub const SELECTOR: u16 = TEMP_BASE + 0x4b;
+pub const EXCEPTION: RegisterIndex = TEMP_BASE + 0x4a;
+pub const SELECTOR: RegisterIndex = TEMP_BASE + 0x4b;
 
 /// Register indices from here up are the variables a parameter register
 /// holds once its parameter is dead, printed as `v<n>`.
-pub const VARIABLE_BASE: u16 = TEMP_BASE + 0x100;
+pub const VARIABLE_BASE: RegisterIndex = TEMP_BASE + 0x100;
 
-/// Register indices from here up are SSA values, printed as `s<n>`.
-pub const VALUE_BASE: u16 = 0x2000;
+/// Register indices from here up are SSA values, printed as `s<n>`. More statements
+/// than there are variables below it, or values above, fit no memory.
+pub const VALUE_BASE: RegisterIndex = 1 << 30;
 
 #[must_use]
-pub fn is_temp(index: u16) -> bool {
+pub fn is_temp(index: RegisterIndex) -> bool {
     index >= TEMP_BASE
 }
 
 #[must_use]
-pub fn temp_id(index: u16) -> u64 {
+pub fn temp_id(index: RegisterIndex) -> u64 {
     u64::from(index - TEMP_BASE) + 1
 }
 
 /// The name of x86 register slot `index` at its full 64 bits: the zmm
 /// parts past the ymm ones are named by the bit they start at, after the
 /// names of the ymm upper halves.
-fn x86_name(index: u16) -> std::borrow::Cow<'static, str> {
+fn x86_name(index: RegisterIndex) -> std::borrow::Cow<'static, str> {
     use vlk_arch::arch::x86::{
         K0, ST0, X87_FLOATS, X87_RESULT, X87_STATUS, ZMM_UPPER, vector_part,
     };
-    if let Some(name) = X86_NAMES64.get(usize::from(index)) {
+    if let Some(name) = X86_NAMES64.get(index as usize) {
         return (*name).into();
     }
     match index {
@@ -263,7 +265,7 @@ fn x86_name(index: u16) -> std::borrow::Cow<'static, str> {
 }
 
 #[must_use]
-pub fn reg_name(isa: Isa, index: u16, width: u8) -> String {
+pub fn reg_name(isa: Isa, index: RegisterIndex, width: u8) -> String {
     if index >= VALUE_BASE {
         return format!("s{}", index - VALUE_BASE);
     }
@@ -322,49 +324,45 @@ pub fn reg_name(isa: Isa, index: u16, width: u8) -> String {
             15 => "pc".into(),
             _ => format!("r{index}"),
         },
-        Isa::RiscV32 | Isa::RiscV64 => match vlk_arch::arch::riscv64::NAMES.get(usize::from(index))
-        {
+        Isa::RiscV32 | Isa::RiscV64 => match vlk_arch::arch::riscv64::NAMES.get(index as usize) {
             Some(name) => (*name).to_owned(),
             None if (vlk_arch::arch::riscv64::F0..vlk_arch::arch::riscv64::F0 + 32)
                 .contains(&index) =>
             {
-                vlk_arch::arch::riscv64::FLOAT_NAMES
-                    [usize::from(index - vlk_arch::arch::riscv64::F0)]
-                .to_owned()
+                vlk_arch::arch::riscv64::FLOAT_NAMES[(index - vlk_arch::arch::riscv64::F0) as usize]
+                    .to_owned()
             }
             None => format!("reg{index}"),
         },
-        Isa::Mips32 => match vlk_arch::arch::mips32::NAMES.get(usize::from(index)) {
+        Isa::Mips32 => match vlk_arch::arch::mips32::NAMES.get(index as usize) {
             Some(name) => (*name).to_owned(),
             None => format!("reg{index}"),
         },
-        Isa::Mips64 => match vlk_arch::arch::mips64::NAMES.get(usize::from(index)) {
+        Isa::Mips64 => match vlk_arch::arch::mips64::NAMES.get(index as usize) {
             Some(name) => (*name).to_owned(),
             None => format!("reg{index}"),
         },
-        Isa::PowerPc | Isa::PowerPc64 => {
-            match vlk_arch::arch::powerpc::NAMES.get(usize::from(index)) {
-                Some(name) => (*name).to_owned(),
-                None if (vlk_arch::arch::powerpc::F0..vlk_arch::arch::powerpc::F0 + 32)
-                    .contains(&index) =>
-                {
-                    format!("f{}", index - vlk_arch::arch::powerpc::F0)
-                }
-                None if (vlk_arch::arch::powerpc::VS_SECOND..vlk_arch::arch::powerpc::V0)
-                    .contains(&index) =>
-                {
-                    format!("vs{}_dw1", index - vlk_arch::arch::powerpc::VS_SECOND)
-                }
-                None if (vlk_arch::arch::powerpc::V0..vlk_arch::arch::powerpc::V0 + 64)
-                    .contains(&index) =>
-                {
-                    let offset = index - vlk_arch::arch::powerpc::V0;
-                    format!("v{}_dw{}", offset / 2, offset % 2)
-                }
-                None => vlk_arch::arch::powerpc::condition_name(index)
-                    .unwrap_or_else(|| format!("reg{index}")),
+        Isa::PowerPc | Isa::PowerPc64 => match vlk_arch::arch::powerpc::NAMES.get(index as usize) {
+            Some(name) => (*name).to_owned(),
+            None if (vlk_arch::arch::powerpc::F0..vlk_arch::arch::powerpc::F0 + 32)
+                .contains(&index) =>
+            {
+                format!("f{}", index - vlk_arch::arch::powerpc::F0)
             }
-        }
+            None if (vlk_arch::arch::powerpc::VS_SECOND..vlk_arch::arch::powerpc::V0)
+                .contains(&index) =>
+            {
+                format!("vs{}_dw1", index - vlk_arch::arch::powerpc::VS_SECOND)
+            }
+            None if (vlk_arch::arch::powerpc::V0..vlk_arch::arch::powerpc::V0 + 64)
+                .contains(&index) =>
+            {
+                let offset = index - vlk_arch::arch::powerpc::V0;
+                format!("v{}_dw{}", offset / 2, offset % 2)
+            }
+            None => vlk_arch::arch::powerpc::condition_name(index)
+                .unwrap_or_else(|| format!("reg{index}")),
+        },
         Isa::Wasm32 => {
             use vlk_arch::arch::wasm::{LOCAL0, SP, TRANSFER};
             match index {

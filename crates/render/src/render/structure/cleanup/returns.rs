@@ -1,12 +1,13 @@
 use crate::render::structure::Node;
 use crate::render::structure::node::{ends, has_label, read_counts, writes};
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::{Stmt, StmtKind};
 
 /// Returns the constant a variable holds on each path to a return, where
 /// the path set it last, and drops assignments nothing reads any more.
 pub(crate) fn return_known_constants(nodes: &mut Vec<Node>) {
     use vlk_ir::ir::Expr;
-    type Known = rustc_hash::FxHashMap<u16, Expr>;
+    type Known = rustc_hash::FxHashMap<RegisterIndex, Expr>;
     fn walk(nodes: &mut [Node], known: &mut Known) {
         for node in nodes.iter_mut() {
             // A jump into a nested body can bypass the assignments before it.
@@ -90,7 +91,7 @@ pub(crate) fn return_known_constants(nodes: &mut Vec<Node>) {
 
 /// Drops the assignments of constants to variables nothing reads that are not
 /// to be `kept`, and those right before a return that does not read them.
-pub(crate) fn drop_unread_constants(nodes: &mut Vec<Node>, kept: impl Fn(u16) -> bool) {
+pub(crate) fn drop_unread_constants(nodes: &mut Vec<Node>, kept: impl Fn(RegisterIndex) -> bool) {
     let read = read_counts(nodes);
     drop_unread(
         nodes,
@@ -99,7 +100,11 @@ pub(crate) fn drop_unread_constants(nodes: &mut Vec<Node>, kept: impl Fn(u16) ->
     );
 }
 
-fn drop_unread(nodes: &mut Vec<Node>, read: &impl Fn(u16) -> bool, kept: &impl Fn(u16) -> bool) {
+fn drop_unread(
+    nodes: &mut Vec<Node>,
+    read: &impl Fn(RegisterIndex) -> bool,
+    kept: &impl Fn(RegisterIndex) -> bool,
+) {
     nodes.retain(|node| {
         !matches!(node, Node::Stmt(Stmt { kind: StmtKind::Assign { dest, value: vlk_ir::ir::Expr::Const(..), .. }, .. })
             if dest.index >= vlk_ir::ir::VARIABLE_BASE && !read(dest.index))

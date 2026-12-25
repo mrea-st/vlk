@@ -15,6 +15,7 @@ use std::fmt::Write as _;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use vlk_arch::arch::RegisterIndex;
 
 use vlk::eval::{self, Data, DataRange, Outcome, trials};
 use vlk::ir::{Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
@@ -520,7 +521,7 @@ pub struct Case {
     /// The instructions of its calls to functions that do not return.
     pub ends: BTreeSet<u64>,
     /// The binary register and the kind of each parameter.
-    pub params: Vec<(u16, Kind)>,
+    pub params: Vec<(RegisterIndex, Kind)>,
     /// Which parameters a declaration outside the printed code makes as
     /// narrow as the printed one.
     pub proved: Vec<bool>,
@@ -577,11 +578,11 @@ pub struct Unit {
     pub eval_convention: eval::Convention<'static>,
     /// The hashed argument registers of each trial, and those the
     /// convention sets on entry.
-    pub rows: Vec<Vec<(u16, u64)>>,
-    pub entry: Vec<(u16, u64)>,
+    pub rows: Vec<Vec<(RegisterIndex, u64)>>,
+    pub entry: Vec<(RegisterIndex, u64)>,
     /// The machine registers no parameter takes, which a second run sets
     /// to other values.
-    pub others: Vec<u16>,
+    pub others: Vec<RegisterIndex>,
     pub group: &'static str,
     pub convention: Convention,
     /// Whether the binary passes the further arguments of a variadic call
@@ -1833,7 +1834,7 @@ fn declared_result(signature: &vlk::types::DeclaredSignature) -> Option<Object> 
 /// The registers the returns of a function as lifted name, where some are none its
 /// convention returns in: a sequence that runs as a piece of its callers leaves them values
 /// in any register.
-fn own_results(lifted: &FunctionIr) -> Vec<u16> {
+fn own_results(lifted: &FunctionIr) -> Vec<RegisterIndex> {
     let returned = lifted.code.blocks.iter().find_map(|block| {
         let StmtKind::Ret { value, .. } = &block.stmts.last()?.kind else {
             return None;
@@ -1846,7 +1847,7 @@ fn own_results(lifted: &FunctionIr) -> Vec<u16> {
             value => std::slice::from_ref(value),
         })
     });
-    let registers: Option<Vec<u16>> = returned
+    let registers: Option<Vec<RegisterIndex>> = returned
         .unwrap_or_default()
         .iter()
         .map(|value| match value {
@@ -1862,7 +1863,7 @@ fn own_results(lifted: &FunctionIr) -> Vec<u16> {
 
 /// The structure the printed code makes of the registers the function
 /// returns several values in: a member of a register for each, `own` where it names them.
-fn several_results(code: &str, ir: &FunctionIr, own: &[u16]) -> Option<Object> {
+fn several_results(code: &str, ir: &FunctionIr, own: &[RegisterIndex]) -> Option<Object> {
     let members = crate::support::execution::returned_members(code);
     let mut integers = if own.is_empty() {
         ir.declaration.convention.integer_results()
@@ -1936,7 +1937,7 @@ fn store_result(lifted: &mut FunctionIr, pieces: &[AbiPiece]) -> Result<(), Stri
                 Expr::number(place + piece.object_offset + at),
                 Expr::bin(
                     vlk::ir::BinOp::Shr,
-                    Expr::reg(register + (at / 8) as u16, 64),
+                    Expr::reg(register + (at / 8) as RegisterIndex, 64),
                     Expr::number(8 * (at % 8)),
                 ),
                 1,
@@ -2436,15 +2437,15 @@ pub fn callee_unit(unit: &Unit, entries: &[usize], cases: &[(usize, &Case)]) -> 
     // keys the registers it sets; a convention with fewer leaves zeros.
     let results = unit.convention.results();
     let floats = unit.convention.float_arguments();
-    let (float_results, integer_results): (Vec<u16>, Vec<u16>) = results
+    let (float_results, integer_results): (Vec<RegisterIndex>, Vec<RegisterIndex>) = results
         .iter()
         .partition(|register| floats.contains(register));
-    let x87_result: Vec<u16> = (unit.isa == Isa::I386)
+    let x87_result: Vec<RegisterIndex> = (unit.isa == Isa::I386)
         .then(|| unit.convention.float_result())
         .flatten()
         .into_iter()
         .collect();
-    let key = |registers: &[u16], at: usize| {
+    let key = |registers: &[RegisterIndex], at: usize| {
         registers
             .get(at)
             .map_or(0, |register| 0x2_0000 + u64::from(*register))
@@ -2485,7 +2486,7 @@ pub fn callee_unit(unit: &Unit, entries: &[usize], cases: &[(usize, &Case)]) -> 
 pub struct Trial {
     pub seed: u64,
     pub arguments: Vec<u64>,
-    pub registers: Vec<(u16, u64)>,
+    pub registers: Vec<(RegisterIndex, u64)>,
     /// The words of memory it starts with: the arguments on the stack, and
     /// the structures passed by address.
     pub memory: Vec<(u64, u64)>,
@@ -2638,7 +2639,8 @@ impl Trial {
         for (index, part) in bytes.chunks(8).enumerate() {
             match location {
                 AbiLocation::Register(register) => {
-                    self.registers.push((register + index as u16, word(part)));
+                    self.registers
+                        .push((register + index as RegisterIndex, word(part)));
                 }
                 AbiLocation::Stack(offset) => {
                     let start = eval::entry_stack(isa).wrapping_add(offset as u64);
@@ -2686,7 +2688,11 @@ impl Trial {
     }
 }
 
-pub fn trials(case: &Case, rows: &[Vec<(u16, u64)>], entry: &[(u16, u64)]) -> Vec<Trial> {
+pub fn trials(
+    case: &Case,
+    rows: &[Vec<(RegisterIndex, u64)>],
+    entry: &[(RegisterIndex, u64)],
+) -> Vec<Trial> {
     let isa = case.lifted.isa;
     let counts = if case.further.is_empty() { 0 } else { COUNTS };
     let linked = if vlk::arch::pointer_bits(isa) == 64 {
@@ -2828,7 +2834,7 @@ pub fn interpret(
     data: &Data,
     case: &Case,
     trial: &Trial,
-    registers: &[(u16, u64)],
+    registers: &[(RegisterIndex, u64)],
     flip: Flip,
 ) -> IrRun {
     let mut registers = registers.to_vec();
@@ -2975,10 +2981,10 @@ struct Watched<'a, F> {
     narrow_returns: &'a BTreeMap<u64, (u32, bool)>,
     /// The callees declared to return their result in the register `first` alone.
     one_word: BTreeSet<u64>,
-    first: Option<u16>,
+    first: Option<RegisterIndex>,
     /// The registers of the halves of a 64-bit result, which the lifter has a
     /// call return whole in the first.
-    halves: Option<&'static [u16]>,
+    halves: Option<&'static [RegisterIndex]>,
     seed: u64,
     ordinal: u64,
     blocks: BTreeSet<u64>,
@@ -2992,7 +2998,7 @@ impl<F: FnMut(&eval::Call, Option<u64>, &dyn eval::CallState)> eval::Observer fo
         (self.on_call)(call, at, state);
     }
 
-    fn result(&mut self, target: Option<u64>, register: u16, value: u64) -> u64 {
+    fn result(&mut self, target: Option<u64>, register: RegisterIndex, value: u64) -> u64 {
         if self.first != Some(register)
             && target.is_some_and(|target| self.one_word.contains(&target))
         {
@@ -3798,7 +3804,8 @@ fn read_place(
 ) -> Option<u64> {
     match place {
         AbiLocation::Register(register) => {
-            let at = |registers: &[u16]| registers.iter().position(|each| *each == register);
+            let at =
+                |registers: &[RegisterIndex]| registers.iter().position(|each| *each == register);
             match at(convention.arguments()) {
                 Some(at) => integers.get(at).copied(),
                 None => floats.get(at(convention.float_arguments())?).copied(),
@@ -3892,7 +3899,7 @@ fn wanted(unit: &Unit, case: &Case, target: Option<u64>, site: Option<&Site>) ->
     let convention = unit.convention;
     let declared = program.declared.get(&target);
     let declared = declared.filter(|declared| declared.ret != Some(Returned::Other));
-    let read = |register: u16| {
+    let read = |register: RegisterIndex| {
         program
             .reads(target, &unit.data)
             .registers
@@ -3924,7 +3931,7 @@ fn wanted(unit: &Unit, case: &Case, target: Option<u64>, site: Option<&Site>) ->
             (kinds.collect(), true)
         }
         None => {
-            let count = |registers: &[u16]| {
+            let count = |registers: &[RegisterIndex]| {
                 registers
                     .iter()
                     .rposition(|register| read(*register).is_some())
@@ -4027,7 +4034,7 @@ fn unset_word(
     unit: &Unit,
     case: &Case,
     [run, other]: [&IrRun; 2],
-    register: u16,
+    register: RegisterIndex,
     value: u64,
 ) -> Option<Range<u64>> {
     let Passing::Direct(pieces) = &case.result.as_ref()?.abi.passing else {
@@ -4475,8 +4482,9 @@ fn check_batch(
                 runs.push((run, false, false, false));
                 continue;
             }
-            let unread =
-                |register: u16| !trial.registers.iter().any(|(index, _)| *index == register);
+            let unread = |register: RegisterIndex| {
+                !trial.registers.iter().any(|(index, _)| *index == register)
+            };
             let mut unset = Vec::new();
             let hidden = unit
                 .convention

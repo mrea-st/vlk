@@ -10,8 +10,8 @@ fn return_address_calls_preserve_registers_memory_and_flags() {
         return;
     }
     let mut proofs = Proofs::default();
-    for register in 0..8u16 {
-        for observed in 0..8u16 {
+    for register in 0..8 {
+        for observed in 0..8 {
             let mut code = vec![0xe8, 0x1b, 0, 0, 0, 0xc3];
             code.resize(32, 0x90);
             code.extend([0x8b, 0x04 | ((register as u8) << 3), 0x24, 0xc3]);

@@ -3,6 +3,7 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::{BinOp, Block, Call, Expr, Stmt, StmtKind, Table, Via, cfg};
 use vlk_loader::loader::Image;
@@ -13,8 +14,8 @@ use crate::lift::Summaries;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Base {
-    Entry(u16),
-    Join(u32, u16),
+    Entry(RegisterIndex),
+    Join(u32, RegisterIndex),
     Def(u32, u32, u32),
 }
 
@@ -44,7 +45,7 @@ enum Rest {
 
 #[derive(Debug, Clone, PartialEq)]
 struct State {
-    regs: BTreeMap<u16, Value>,
+    regs: BTreeMap<RegisterIndex, Value>,
     rest: Rest,
     memory: BTreeMap<(Value, u8), Value>,
     /// Whether a value no longer known as one may be an address in the frame.
@@ -71,7 +72,7 @@ impl State {
         }
     }
 
-    fn reg(&self, index: u16) -> Value {
+    fn reg(&self, index: RegisterIndex) -> Value {
         if let Some(value) = self.regs.get(&index) {
             return *value;
         }
@@ -93,7 +94,8 @@ impl State {
             memory: BTreeMap::new(),
             exposed: self.exposed || other.exposed,
         };
-        let indices: BTreeSet<u16> = self.regs.keys().chain(other.regs.keys()).copied().collect();
+        let indices: BTreeSet<RegisterIndex> =
+            self.regs.keys().chain(other.regs.keys()).copied().collect();
         for index in indices {
             let values = (self.reg(index), other.reg(index));
             merged.exposed |= values.0 != values.1 && (on_stack(values.0) || on_stack(values.1));
@@ -127,7 +129,7 @@ enum Decision {
 
 struct Tracker<'a> {
     program: &'a Program,
-    sp: u16,
+    sp: RegisterIndex,
     loads: std::cell::RefCell<FxHashMap<Base, Value>>,
     constructors: bool,
     returns: Option<std::cell::RefCell<FxHashMap<u64, Option<u64>>>>,
@@ -484,10 +486,7 @@ impl Tracker<'_> {
                         {
                             Value::Const(value, None)
                         } else {
-                            Value::Sym(
-                                Base::Def(site.0, site.1, u32::MAX - u32::from(output.register)),
-                                0,
-                            )
+                            Value::Sym(Base::Def(site.0, site.1, u32::MAX - output.register), 0)
                         };
                         let value = match (value, output.dest.width) {
                             (value, 64) => value,
@@ -866,7 +865,7 @@ fn returned_from(
     program: &Program,
     addr: u64,
     end: u64,
-    primary: u16,
+    primary: RegisterIndex,
     blocks: &[Block],
 ) -> Option<u64> {
     let image = program.image();
@@ -1275,7 +1274,7 @@ fn remove_call_target_assignments(stmts: &mut Vec<Stmt>, mut position: usize, th
     };
     // Each register with the statement that read it, before which its value was assigned: one
     // the function restores in between is assigned again after it.
-    let mut pending: Vec<(u16, usize)> = reads(through)
+    let mut pending: Vec<(RegisterIndex, usize)> = reads(through)
         .into_iter()
         .map(|register| (register, position))
         .collect();
@@ -1311,7 +1310,10 @@ fn remove_call_target_assignments(stmts: &mut Vec<Stmt>, mut position: usize, th
 }
 
 /// The type of the parameter `types` declares and its convention passes in `register`.
-fn declared_in(types: &vlk_loader::loader::dwarf::FunctionTypes, register: u16) -> Option<&CType> {
+fn declared_in(
+    types: &vlk_loader::loader::dwarf::FunctionTypes,
+    register: RegisterIndex,
+) -> Option<&CType> {
     let places = crate::conventions::declared::places(types, types.abi.ok()?).ok()?;
     let position = places.arguments.iter().position(|value| {
         matches!(&value.passing, Passing::Direct(pieces)

@@ -10,6 +10,7 @@ use super::decode::{
     ScalarOperands, VectorMemory,
 };
 use super::{HELD, Lifter, low, precision, sign_extend, to_double, to_single};
+use vlk_arch::arch::RegisterIndex;
 use vlk_arch::arch::powerpc::{condition, doublewords};
 use vlk_ir::ir::{
     BinOp, Cond, Expr, FloatStatus, MachineInstruction, Operation, RegRef, Rounding, Stmt,
@@ -179,7 +180,7 @@ impl Lifter<'_> {
     /// registers as they were before.
     fn write_vector(&mut self, register: u8, high: Expr, low: Expr) {
         let (first_slot, second_slot) = doublewords(register);
-        let reads = |value: &Expr, slot: u16| {
+        let reads = |value: &Expr, slot: RegisterIndex| {
             let mut read = rustc_hash::FxHashSet::default();
             vlk_ir::ir::visit::collect_reads(value, &mut read);
             read.contains(&slot)

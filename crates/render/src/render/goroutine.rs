@@ -4,12 +4,13 @@
 use super::expr::Ctx;
 use super::lines::Body;
 use super::names::{Names, vacant_name};
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::cfg::{Cfg, Place};
 use vlk_ir::ir::visit::{collect_reads, statement_writes_register};
 use vlk_ir::ir::{Block, FunctionIr, Stmt, StmtKind};
 
 pub(super) struct Goroutine {
-    register: u16,
+    register: RegisterIndex,
     /// The helpers that read and write it.
     pub(super) read: String,
     pub(super) write: String,
@@ -38,7 +39,7 @@ impl Goroutine {
         })
     }
 
-    pub(super) fn is(&self, register: u16) -> bool {
+    pub(super) fn is(&self, register: RegisterIndex) -> bool {
         self.register == register
     }
 

@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use vlk_arch::arch::RegisterIndex;
 
 use super::run::observable;
 use super::walk::{Graph, Walk, Way, walk};
@@ -68,11 +69,11 @@ fn by_instruction<'a>(old: &'a [Stmt], new: &'a [Stmt]) -> Option<Vec<(&'a Stmt,
 /// Registers renamed to one another are related where a block enters with both to be read,
 /// or `every` pair of them unless those are too many; and whether these are all.
 pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candidate>, bool) {
-    let mut registers: BTreeSet<u16> = application.compared.keys().copied().collect();
+    let mut registers: BTreeSet<RegisterIndex> = application.compared.keys().copied().collect();
     // The widths each register is read, written, stored or masked at: a
     // register whose low bits alone agree on the two sides is equal at those
     // widths only.
-    let mut widths: BTreeMap<u16, BTreeSet<u8>> = BTreeMap::new();
+    let mut widths: BTreeMap<RegisterIndex, BTreeSet<u8>> = BTreeMap::new();
     for block in application.before.iter().chain(&application.after) {
         for stmt in &block.stmts {
             for expr in stmt.operands() {
@@ -128,7 +129,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
         .into_iter()
         .map(|index| (Expr::reg(index, 64), Expr::reg(index, 64)))
         .collect();
-    let narrow = |a: u16, b: u16| -> Vec<u8> {
+    let narrow = |a: RegisterIndex, b: RegisterIndex| -> Vec<u8> {
         let none = BTreeSet::new();
         let (x, y) = (
             widths.get(&a).unwrap_or(&none),
@@ -221,7 +222,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
     }
     // The registers a statement of the original reads and the statement in
     // its place does not.
-    let mut replaced: BTreeSet<u16> = BTreeSet::new();
+    let mut replaced: BTreeSet<RegisterIndex> = BTreeSet::new();
     for (old, new) in application.before.iter().zip(&application.after) {
         let paired: Vec<(&Stmt, &Stmt)> = if old.stmts.len() == new.stmts.len() {
             old.stmts.iter().zip(&new.stmts).collect()
@@ -367,14 +368,14 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
     }
     copied_slots(application, &mut found, &mut seen);
     // Registers a copy or a renaming joins, on the two sides.
-    let mut renamed: Vec<(u16, u16)> = found
+    let mut renamed: Vec<(RegisterIndex, RegisterIndex)> = found
         .iter()
         .filter_map(|pair| match pair {
             (Expr::Reg { index: a, .. }, Expr::Reg { index: b, .. }) if a != b => Some((*a, *b)),
             _ => None,
         })
         .collect();
-    let narrow_constants: Vec<(u16, u8, u64)> = found
+    let narrow_constants: Vec<(RegisterIndex, u8, u64)> = found
         .iter()
         .filter_map(|pair| match pair {
             (Expr::Reg { index, width }, Expr::Const(constant, _)) if *width < 64 => {
@@ -391,7 +392,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
     // A register no longer read where it was may hold a constant there, as
     // when a constant takes its place, or be computed from one, as a quotient
     // is from its factor: each constant they are assigned.
-    let mut computed: Vec<u16> = replaced.iter().copied().collect();
+    let mut computed: Vec<RegisterIndex> = replaced.iter().copied().collect();
     while let Some(register) = computed.pop() {
         for block in &application.before {
             for stmt in &block.stmts {
@@ -428,7 +429,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
     decided_branches(application, &mut push);
     // An assignment one side has and the other lacks: its register on that
     // side may hold what its expression computes on the other.
-    let mut copies: Vec<(u16, u16)> = Vec::new();
+    let mut copies: Vec<(RegisterIndex, RegisterIndex)> = Vec::new();
     for (old, new) in application.before.iter().zip(&application.after) {
         for (block, others, original) in [(old, new, true), (new, old, false)] {
             let others: FxHashSet<&Stmt> = others.stmts.iter().collect();
@@ -473,8 +474,11 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
         }
     }
     renamed.extend(copies);
-    let mut classes: BTreeMap<u16, u16> = BTreeMap::new();
-    fn root(classes: &BTreeMap<u16, u16>, mut register: u16) -> u16 {
+    let mut classes: BTreeMap<RegisterIndex, RegisterIndex> = BTreeMap::new();
+    fn root(
+        classes: &BTreeMap<RegisterIndex, RegisterIndex>,
+        mut register: RegisterIndex,
+    ) -> RegisterIndex {
         while let Some(&parent) = classes.get(&register) {
             if parent == register {
                 break;
@@ -491,7 +495,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
             classes.insert(a.max(b), a.min(b));
         }
     }
-    let mut members: BTreeMap<u16, Vec<u16>> = BTreeMap::new();
+    let mut members: BTreeMap<RegisterIndex, Vec<RegisterIndex>> = BTreeMap::new();
     for &register in classes.keys() {
         members
             .entry(root(&classes, register))
@@ -507,7 +511,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
         live(&application.before, &cfg),
         live(&application.after, &cfg),
     );
-    let mut related: BTreeSet<(u16, u16)> = BTreeSet::new();
+    let mut related: BTreeSet<(RegisterIndex, RegisterIndex)> = BTreeSet::new();
     let pairs = members
         .values()
         .map(|class| class.len() * (class.len() - 1))
@@ -520,7 +524,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
             }
             continue;
         }
-        let entering = |live: &BTreeSet<u16>| -> Vec<u16> {
+        let entering = |live: &BTreeSet<RegisterIndex>| -> Vec<RegisterIndex> {
             class
                 .iter()
                 .copied()
@@ -564,7 +568,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
     // A register read under a mask only one side applies, as when a rewrite drops a
     // 32-bit copy of a counter that already fits, may keep within the bits its own
     // writes set on each side.
-    let mut sources: BTreeSet<(u16, u64)> = BTreeSet::new();
+    let mut sources: BTreeSet<(RegisterIndex, u64)> = BTreeSet::new();
     for (blocks, others) in &sides {
         for stmt in blocks.iter().flat_map(|block| &block.stmts) {
             if !others.contains(stmt) {
@@ -577,7 +581,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
     // What such a register is computed from fits as well.
     let mut dropped = sources.clone();
     dropped.retain(|(_, mask)| *mask < 0xffff_ffff && mask.wrapping_add(1).is_power_of_two());
-    let mut left: Vec<(u16, u64)> = dropped.iter().copied().collect();
+    let mut left: Vec<(RegisterIndex, u64)> = dropped.iter().copied().collect();
     while let Some((register, mask)) = left.pop() {
         for stmt in sides
             .iter()
@@ -594,12 +598,12 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
             }
         }
     }
-    let masks: Vec<BTreeSet<(u16, u64)>> = sides
+    let masks: Vec<BTreeSet<(RegisterIndex, u64)>> = sides
         .iter()
         .map(|(blocks, others)| {
             let bounds = bounds(blocks);
-            let mut masks: BTreeMap<u16, u64> = BTreeMap::new();
-            let mut keep = |register: u16, mask: u64| {
+            let mut masks: BTreeMap<RegisterIndex, u64> = BTreeMap::new();
+            let mut keep = |register: RegisterIndex, mask: u64| {
                 let widest = masks.entry(register).or_insert(mask);
                 *widest = (*widest).max(mask);
             };
@@ -653,7 +657,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
             masks.into_iter().chain(dropped.iter().copied()).collect()
         })
         .collect();
-    let pairs: Vec<(u16, u16)> = found
+    let pairs: Vec<(RegisterIndex, RegisterIndex)> = found
         .iter()
         .filter_map(|pair| match pair {
             (
@@ -669,14 +673,14 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
             _ => None,
         })
         .collect();
-    let masked = |register: u16, mask: u64| {
+    let masked = |register: RegisterIndex, mask: u64| {
         Expr::bin(
             vlk_ir::ir::BinOp::And,
             Expr::reg(register, 64),
             Expr::number(mask),
         )
     };
-    let held = |side: usize, register: u16| {
+    let held = |side: usize, register: RegisterIndex| {
         let of = masks[side].range((register, 0)..=(register, u64::MAX));
         of.map(|&(_, mask)| mask)
     };
@@ -691,7 +695,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
     }
     // A register a branch compares with a constant may stay within it, as a loop's
     // counter does: on each side the comparison holding is a candidate too.
-    let mut bounded: BTreeSet<(u16, u8, u64, bool)> = BTreeSet::new();
+    let mut bounded: BTreeSet<(RegisterIndex, u8, u64, bool)> = BTreeSet::new();
     const UNSIGNED_AT_MOST: u8 = 0;
     const AT_MOST: u8 = 1;
     const AT_LEAST: u8 = 2;
@@ -767,7 +771,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
             let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
                 continue;
             };
-            let sources: Vec<u16> = match value {
+            let sources: Vec<RegisterIndex> = match value {
                 Expr::Reg { index, width: 64 } => vec![*index],
                 Expr::Select { then, els, .. } => [then, els]
                     .into_iter()
@@ -1005,7 +1009,7 @@ fn decided_branches(application: &Application, push: &mut impl FnMut(Candidate))
         }
     }
     let mut related = compared.clone();
-    let mut moved: Vec<(u16, u16, u64)> = Vec::new();
+    let mut moved: Vec<(RegisterIndex, RegisterIndex, u64)> = Vec::new();
     for stmt in stmts() {
         if let StmtKind::Assign { dest, value, .. } = &stmt.kind
             && dest.width == 64
@@ -1083,7 +1087,10 @@ fn decided_branches(application: &Application, push: &mut impl FnMut(Candidate))
 
 /// The low bits that hold one value on every way into some block, as those of the counter of an
 /// unrolled loop do, of `registers` and those they are computed from: how many and the value.
-fn low_bits(application: &Application, mut registers: BTreeSet<u16>) -> BTreeSet<(u16, u32, u64)> {
+fn low_bits(
+    application: &Application,
+    mut registers: BTreeSet<RegisterIndex>,
+) -> BTreeSet<(RegisterIndex, u32, u64)> {
     let blocks = &application.before;
     loop {
         let known = registers.len();
@@ -1118,7 +1125,7 @@ fn low_bits(application: &Application, mut registers: BTreeSet<u16>) -> BTreeSet
 
 /// The registers read by statements only the original has, each with how many low bits hold
 /// all it is entered with in some block, as a sum of values that fit needs no mask.
-fn bits_entered_with(application: &Application) -> BTreeSet<(u16, u32)> {
+fn bits_entered_with(application: &Application) -> BTreeSet<(RegisterIndex, u32)> {
     let after = application.after.iter().flat_map(|block| &block.stmts);
     let after: FxHashSet<&Stmt> = after.collect();
     let mut masked = BTreeSet::new();
@@ -1154,7 +1161,7 @@ fn bits_entered_with(application: &Application) -> BTreeSet<(u16, u32)> {
 struct SettableBits;
 
 impl Walk for SettableBits {
-    type State = BTreeMap<u16, u64>;
+    type State = BTreeMap<RegisterIndex, u64>;
     type Stop = std::convert::Infallible;
 
     fn step(
@@ -1189,7 +1196,7 @@ impl Walk for SettableBits {
 struct LowBits;
 
 impl LowBits {
-    fn of(expr: &Expr, registers: &BTreeMap<u16, (u32, u64)>) -> (u32, u64) {
+    fn of(expr: &Expr, registers: &BTreeMap<RegisterIndex, (u32, u64)>) -> (u32, u64) {
         let (bits, value) = match expr {
             Expr::Const(value, _) => (64, *value),
             Expr::Reg { index, width } => {
@@ -1224,7 +1231,7 @@ impl LowBits {
 }
 
 impl Walk for LowBits {
-    type State = BTreeMap<u16, (u32, u64)>;
+    type State = BTreeMap<RegisterIndex, (u32, u64)>;
     type Stop = std::convert::Infallible;
 
     fn step(
@@ -1258,7 +1265,7 @@ impl Walk for LowBits {
     }
 }
 
-pub(super) fn register_widths(expr: &Expr, widths: &mut BTreeMap<u16, BTreeSet<u8>>) {
+pub(super) fn register_widths(expr: &Expr, widths: &mut BTreeMap<RegisterIndex, BTreeSet<u8>>) {
     match expr {
         Expr::Reg { index, width } => {
             widths.entry(*index).or_default().insert(*width);
@@ -1286,7 +1293,7 @@ pub(super) fn register_widths(expr: &Expr, widths: &mut BTreeMap<u16, BTreeSet<u
 
 /// The low bits `expr` can set, given the low bits each register in
 /// `bounds` can hold.
-fn settable(expr: &Expr, bounds: &BTreeMap<u16, u64>) -> u64 {
+fn settable(expr: &Expr, bounds: &BTreeMap<RegisterIndex, u64>) -> u64 {
     match expr {
         Expr::Const(value, _) => mask(64 - value.leading_zeros()),
         Expr::Reg { index, width } => {
@@ -1322,8 +1329,8 @@ fn settable(expr: &Expr, bounds: &BTreeMap<u16, u64>) -> u64 {
 
 /// The low bits each register can hold, of those every write of which in
 /// `blocks` sets only some of the low bits.
-pub(super) fn bounds(blocks: &[Block]) -> BTreeMap<u16, u64> {
-    let mut writes: Vec<(u16, Option<&Expr>)> = Vec::new();
+pub(super) fn bounds(blocks: &[Block]) -> BTreeMap<RegisterIndex, u64> {
+    let mut writes: Vec<(RegisterIndex, Option<&Expr>)> = Vec::new();
     for stmt in blocks.iter().flat_map(|block| &block.stmts) {
         match &stmt.kind {
             StmtKind::Assign { dest, value, .. } => {
@@ -1345,7 +1352,7 @@ pub(super) fn bounds(blocks: &[Block]) -> BTreeMap<u16, u64> {
     // narrow, so the passes end.
     let mut bounds = BTreeMap::new();
     loop {
-        let mut next: BTreeMap<u16, u64> = BTreeMap::new();
+        let mut next: BTreeMap<RegisterIndex, u64> = BTreeMap::new();
         let mut unbounded = BTreeSet::new();
         for &(register, value) in &writes {
             match value.map(|value| settable(value, &bounds)) {
@@ -1364,7 +1371,7 @@ pub(super) fn bounds(blocks: &[Block]) -> BTreeMap<u16, u64> {
 }
 
 /// The registers whose bits `expr` puts together one by one.
-fn bits_of(expr: &Expr, found: &mut BTreeSet<u16>) {
+fn bits_of(expr: &Expr, found: &mut BTreeSet<RegisterIndex>) {
     match expr {
         Expr::Reg { index, .. } => {
             found.insert(*index);
@@ -1387,7 +1394,7 @@ fn bits_of(expr: &Expr, found: &mut BTreeSet<u16>) {
 }
 
 /// The registers `expr` reads under a mask, with the mask.
-fn masked_registers(expr: &Expr, found: &mut BTreeSet<(u16, u64)>) {
+fn masked_registers(expr: &Expr, found: &mut BTreeSet<(RegisterIndex, u64)>) {
     if let Expr::Bin {
         op: BinOp::And,
         lhs,
@@ -1405,7 +1412,7 @@ fn masked_registers(expr: &Expr, found: &mut BTreeSet<(u16, u64)>) {
 
 /// The registers `expr` reads under a mask of their low bits, fewer than
 /// eight, with the number of bits.
-fn low_masks(expr: &Expr, found: &mut BTreeSet<(u16, u32)>) {
+fn low_masks(expr: &Expr, found: &mut BTreeSet<(RegisterIndex, u32)>) {
     if let Expr::Bin {
         op: vlk_ir::ir::BinOp::And,
         lhs,
@@ -1425,7 +1432,7 @@ fn low_masks(expr: &Expr, found: &mut BTreeSet<(u16, u32)>) {
 
 /// The masks `expr` reads `register` under, other than masks of low bits,
 /// whose equations the narrow widths give.
-fn kept_masks(expr: &Expr, register: u16) -> Vec<u64> {
+fn kept_masks(expr: &Expr, register: RegisterIndex) -> Vec<u64> {
     let mut masks = Vec::new();
     if let Expr::Bin {
         op: vlk_ir::ir::BinOp::And,
@@ -1448,7 +1455,7 @@ fn kept_masks(expr: &Expr, register: u16) -> Vec<u64> {
 /// Records that only the low `bits` of `expr` matter, for each register
 /// whose low `bits` alone decide them: through the operations whose low
 /// bits depend on the low bits of their operands alone.
-pub(super) fn demand(expr: &Expr, bits: u8, widths: &mut BTreeMap<u16, BTreeSet<u8>>) {
+pub(super) fn demand(expr: &Expr, bits: u8, widths: &mut BTreeMap<RegisterIndex, BTreeSet<u8>>) {
     use vlk_ir::ir::BinOp;
     match expr {
         Expr::Reg { index, width } if bits < *width => {
@@ -1484,14 +1491,14 @@ pub(super) fn kept(value: Expr, width: u8) -> Expr {
 }
 
 pub(super) struct Written {
-    sp: u16,
-    registers: BTreeSet<u16>,
+    sp: RegisterIndex,
+    registers: BTreeSet<RegisterIndex>,
     stores: Vec<(Expr, u8)>,
     /// Whether a call or a machine statement may have written any memory.
     memory: bool,
     /// What each register assigned whole holds, over what the block entered
     /// with.
-    values: Vec<(u16, Expr)>,
+    values: Vec<(RegisterIndex, Expr)>,
 }
 
 const ENTRY_NODES: usize = 64;
@@ -1503,7 +1510,7 @@ fn nodes(expr: &Expr) -> usize {
         .sum::<usize>()
 }
 
-fn reads_part(expr: &Expr, registers: &BTreeSet<u16>) -> bool {
+fn reads_part(expr: &Expr, registers: &BTreeSet<RegisterIndex>) -> bool {
     matches!(expr, Expr::Reg { index, width } if *width < 64 && registers.contains(index))
         || vlk_ir::ir::visit::children(expr)
             .into_iter()
@@ -1511,7 +1518,7 @@ fn reads_part(expr: &Expr, registers: &BTreeSet<u16>) -> bool {
 }
 
 impl Written {
-    fn new(sp: u16) -> Self {
+    fn new(sp: RegisterIndex) -> Self {
         Self {
             sp,
             registers: BTreeSet::new(),
@@ -1562,7 +1569,8 @@ impl Written {
         }
         let mut read = BTreeSet::new();
         registers_read(expr, &mut read);
-        let written: BTreeSet<u16> = read.intersection(&self.registers).copied().collect();
+        let written: BTreeSet<RegisterIndex> =
+            read.intersection(&self.registers).copied().collect();
         if written
             .iter()
             .any(|register| !self.values.iter().any(|(valued, _)| valued == register))
@@ -1640,7 +1648,7 @@ pub(super) fn differences(
 /// Registers every block's facts and comparisons may read: the stack pointer, the
 /// private frame's and the narrow stack's registers, those compared at a return, and the
 /// undefined-bit masks.
-fn read_anywhere(application: &Application, register: u16) -> bool {
+fn read_anywhere(application: &Application, register: RegisterIndex) -> bool {
     super::poison::is(register)
         || register == application.stack_entries.0
         || application.private_frame == Some(register)
@@ -1651,7 +1659,7 @@ fn read_anywhere(application: &Application, register: u16) -> bool {
 /// The registers each block's side reads from its entry on before assigning them, along the
 /// edges of `cfg`. One a call changes counts as read past it all the same: what the call leaves
 /// is related too.
-pub(super) fn live(blocks: &[Block], cfg: &Cfg) -> Vec<BTreeSet<u16>> {
+pub(super) fn live(blocks: &[Block], cfg: &Cfg) -> Vec<BTreeSet<RegisterIndex>> {
     backward(cfg, &BTreeSet::new(), |block, entering, live| {
         for &next in &cfg.successors[block] {
             live.extend(&entering[next]);
@@ -1677,13 +1685,13 @@ pub(super) fn live(blocks: &[Block], cfg: &Cfg) -> Vec<BTreeSet<u16>> {
 /// itself stays where a candidate that reads memory reads the register, as it makes
 /// the two sides' addresses one term.
 pub(super) fn read(application: &Application, candidates: &[Candidate]) -> Vec<BTreeSet<usize>> {
-    let read_anywhere = |register: u16| read_anywhere(application, register);
+    let read_anywhere = |register: RegisterIndex| read_anywhere(application, register);
     let cfg = Cfg::new(&application.before, &application.landing_pads);
     let (old, new) = (
         live(&application.before, &cfg),
         live(&application.after, &cfg),
     );
-    let reads = |expr: &Expr, live: &BTreeSet<u16>| {
+    let reads = |expr: &Expr, live: &BTreeSet<RegisterIndex>| {
         let mut read = BTreeSet::new();
         registers_read(expr, &mut read);
         reads_memory(expr)

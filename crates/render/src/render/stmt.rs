@@ -10,6 +10,7 @@ use super::{
     type_of,
 };
 use int::Printed;
+use vlk_arch::arch::RegisterIndex;
 
 /// A call's argument as the complete value of its physical operand.
 pub(super) fn argument(value: &Expr, ctx: &Ctx<'_>) -> Printed {
@@ -134,7 +135,12 @@ pub(super) fn stored_value(value: &Expr, bits: u32, ctx: &Ctx<'_>) -> int::Print
     expr::float_bits(value, precision)
 }
 
-pub(super) fn narrow_write(index: u16, width: u8, value: String, ctx: &Ctx<'_>) -> String {
+pub(super) fn narrow_write(
+    index: RegisterIndex,
+    width: u8,
+    value: String,
+    ctx: &Ctx<'_>,
+) -> String {
     if width < 64 && ctx.abi.is_some_and(|abi| abi.integer_capture(index)) {
         format!("({})({value})", type_of(width / 8, false))
     } else {

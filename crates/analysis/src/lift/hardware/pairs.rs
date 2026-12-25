@@ -6,6 +6,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::FxHashSet;
 
@@ -220,7 +221,7 @@ impl Target {
     }
 
     /// The registers of a case at `address` as it starts.
-    fn registers(&self, address: u64, left: u64, right: u64) -> Vec<(u16, u64)> {
+    fn registers(&self, address: u64, left: u64, right: u64) -> Vec<(RegisterIndex, u64)> {
         use vlk_arch::arch::{mips32, powerpc, riscv64};
         const STACK: u64 = 0x7fff_0000;
         match self.family {

@@ -3,6 +3,7 @@
 //! there: what a callee that returns nothing leaves is no value.
 
 use std::collections::BTreeSet;
+use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -27,7 +28,7 @@ use vlk_types::types::{CType, Convention};
 pub(crate) fn leaves_unread(
     program: &Program,
     blocks: &[Block],
-    register: u16,
+    register: RegisterIndex,
     constants: bool,
 ) -> bool {
     leaves(program, blocks, register, false, &|_| true)
@@ -41,7 +42,7 @@ pub(crate) fn leaves_unread(
 fn leaves(
     program: &Program,
     blocks: &[Block],
-    register: u16,
+    register: RegisterIndex,
     constants: bool,
     counted: &dyn Fn(&Expr) -> bool,
 ) -> bool {
@@ -182,7 +183,7 @@ pub(crate) enum Beside {
 /// What each return leaves in the result register `second`. A copy of another register is
 /// rather an address the function was given, and a word that memory is reached through one it
 /// made.
-pub(crate) fn left_beside(blocks: &[Block], second: u16) -> Option<Beside> {
+pub(crate) fn left_beside(blocks: &[Block], second: RegisterIndex) -> Option<Beside> {
     let mut left = None;
     for block in blocks {
         let (mut word, mut made) = (None, false);
@@ -223,7 +224,7 @@ pub(crate) fn left_beside(blocks: &[Block], second: u16) -> Option<Beside> {
 }
 
 /// Whether `stmt` reads or writes memory at an address computed from `register`.
-fn reaches_through(stmt: &Stmt, register: u16) -> bool {
+fn reaches_through(stmt: &Stmt, register: RegisterIndex) -> bool {
     let stored = match &stmt.kind {
         StmtKind::Store { addr, .. } => Some(addr),
         _ => None,
@@ -242,14 +243,18 @@ fn sign(value: &Expr) -> bool {
 
 /// Whether what [`leaves_unread`] finds is a constant or the sign of a word: the high word of a
 /// value of two, however many its callers read.
-pub(crate) fn leaves_extension(program: &Program, blocks: &[Block], register: u16) -> bool {
+pub(crate) fn leaves_extension(
+    program: &Program,
+    blocks: &[Block],
+    register: RegisterIndex,
+) -> bool {
     leaves(program, blocks, register, true, &|_| true)
         || leaves(program, blocks, register, false, &sign)
 }
 
 /// Whether a return finds in `register` what it held on entry, or a value made of that, as a
 /// write of its low half does.
-pub(crate) fn returns_entry(blocks: &[Block], register: u16) -> bool {
+pub(crate) fn returns_entry(blocks: &[Block], register: RegisterIndex) -> bool {
     reaches(
         blocks,
         &Cfg::normal(blocks),
@@ -301,7 +306,7 @@ fn constants_made_of(
     blocks: &[Block],
     cfg: &Cfg,
     from: (usize, usize),
-    register: u16,
+    register: RegisterIndex,
     constant: u64,
 ) -> bool {
     let isa = program.image().isa;
@@ -329,7 +334,7 @@ fn instructions_read(
     blocks: &[Block],
     cfg: &Cfg,
     from: (usize, usize),
-    register: u16,
+    register: RegisterIndex,
     constant: u64,
 ) -> bool {
     let Some(writes) = blocks[from.0].stmts[from.1].at else {
@@ -413,7 +418,7 @@ fn addresses_beside(isa: Isa, stmt: &Stmt, base: u64) -> bool {
 pub(crate) fn addresses_memory(
     image: &Image,
     blocks: &[Block],
-    register: u16,
+    register: RegisterIndex,
     from: (usize, usize),
     base: u64,
 ) -> bool {
@@ -491,7 +496,7 @@ fn flags_read(isa: Isa, blocks: &[Block], cfg: &Cfg, from: (usize, usize)) -> bo
 /// prologue computes it (see [`table_distance`]).
 pub(crate) fn set_on_every_path(
     blocks: &[Block],
-    registers: &[u16],
+    registers: &[RegisterIndex],
     taken: usize,
     callee: &mut dyn FnMut(&Stmt) -> Option<usize>,
     never: &mut dyn FnMut(&Stmt) -> bool,
@@ -615,13 +620,13 @@ pub(crate) fn in_memory(
     isa: Isa,
     convention: Convention,
     blocks: &[Block],
-    second: u16,
-    taken: &[u16],
+    second: RegisterIndex,
+    taken: &[RegisterIndex],
 ) -> bool {
     #[derive(Clone, PartialEq)]
     struct Held {
         /// The registers that hold the first argument.
-        address: BTreeSet<u16>,
+        address: BTreeSet<RegisterIndex>,
         second: bool,
     }
     let (None, Some(&first)) = (convention.indirect_result(), convention.arguments().first())
@@ -721,7 +726,7 @@ pub(crate) fn result_registers(
     program: &Program,
     addr: u64,
     convention: Convention,
-) -> (Vec<u16>, usize) {
+) -> (Vec<RegisterIndex>, usize) {
     let registers = convention.integer_results().to_vec();
     let taken = if convention.go_registers() {
         vlk_loader::loader::go::argument_registers(program.image(), addr)

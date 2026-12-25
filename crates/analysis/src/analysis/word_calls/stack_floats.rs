@@ -3,6 +3,7 @@
 //! way. And the float it returns in general registers.
 
 use std::collections::{BTreeMap, BTreeSet};
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_base::target::Isa;
 use vlk_ir::ir::cfg::{Cfg, Forward, Place, analysis, forward};
@@ -32,7 +33,7 @@ enum Half {
 type Halves = [Half; 2];
 
 /// The registers of which a half is known.
-type Copies = BTreeMap<u16, Halves>;
+type Copies = BTreeMap<RegisterIndex, Halves>;
 
 #[derive(Clone, Copy)]
 enum Use {
@@ -185,7 +186,7 @@ pub(super) fn result(
     isa: Isa,
     convention: Convention,
     blocks: &[Block],
-    [low, high]: [u16; 2],
+    [low, high]: [RegisterIndex; 2],
     high_first: bool,
     returned: &dyn Fn(&Stmt) -> Option<Precision>,
 ) -> Option<Precision> {
@@ -303,7 +304,7 @@ fn name_loads(
     let frame = Frame::of(ir);
     let overwritten = overwritten(ir, &frame);
     let mut variables = ir.unused_variables();
-    let mut named: BTreeMap<Slot, u16> = BTreeMap::new();
+    let mut named: BTreeMap<Slot, RegisterIndex> = BTreeMap::new();
     for (block, body) in ir.code.blocks.iter_mut().enumerate() {
         let (Some(mut state), Some(mut gone)) =
             (frame.entry(block).cloned(), overwritten[block].clone())
@@ -391,7 +392,11 @@ fn stored(stmt: &Stmt, state: &State) -> impl Iterator<Item = i64> + use<> {
     slot.into_iter().flat_map(words)
 }
 
-fn name_loads_in(expr: &mut Expr, state: &State, name: &mut dyn FnMut(Slot) -> Option<u16>) {
+fn name_loads_in(
+    expr: &mut Expr,
+    state: &State,
+    name: &mut dyn FnMut(Slot) -> Option<RegisterIndex>,
+) {
     if let Expr::Load { addr, width, .. } = expr
         && let Some(offset) = state.stack(addr)
         && let Some(variable) = name((offset, *width))
@@ -566,7 +571,7 @@ mod tests {
         )
     }
 
-    fn assign(index: u16, value: Expr) -> Stmt {
+    fn assign(index: RegisterIndex, value: Expr) -> Stmt {
         Stmt::assign(RegRef::new(index, 64), value)
     }
 

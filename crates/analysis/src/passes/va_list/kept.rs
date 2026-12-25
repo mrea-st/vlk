@@ -2,6 +2,7 @@
 //! the saves of the argument registers, the fields and the steps they take.
 
 use std::collections::{BTreeMap, BTreeSet};
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_arch::arch::{stack_pointer, vector_half};
 use vlk_ir::ir::cfg::{Cfg, Place};
@@ -55,7 +56,7 @@ struct Stored {
     place: Place,
     range: Range,
     /// The argument register whose value on entry it stores.
-    saved: Option<u16>,
+    saved: Option<RegisterIndex>,
     /// Whether it stores where further arguments may start.
     starts: bool,
 }
@@ -67,9 +68,9 @@ fn places(ir: &FunctionIr) -> Option<BTreeMap<(usize, usize), BTreeSet<Range>>> 
     let first = layout.incoming(0);
     let general = ir.declaration.convention.arguments();
     let floats = ir.declaration.convention.float_arguments();
-    let takes_float = |register: u16| {
+    let takes_float = |register: RegisterIndex| {
         let high = vector_half(ir.isa, register) == Some(true);
-        floats.contains(&(register - u16::from(high)))
+        floats.contains(&(register - RegisterIndex::from(high)))
     };
     let cfg = Cfg::of(ir);
     let mut stores = Vec::new();
@@ -111,7 +112,8 @@ fn places(ir: &FunctionIr) -> Option<BTreeMap<(usize, usize), BTreeSet<Range>>> 
         found.entry((block, position)).or_default().insert(range);
     };
     if layout.saves.is_some() {
-        let tells = |register: u16| general.last() == Some(&register) || takes_float(register);
+        let tells =
+            |register: RegisterIndex| general.last() == Some(&register) || takes_float(register);
         for saves in areas(&stores) {
             let end = saves.iter().map(|save| end(save.range)).max()?;
             let start = saves[0].range.0;
@@ -178,7 +180,7 @@ fn overlap(one: Range, other: Range) -> bool {
 }
 
 /// The register whose value on entry `value` is.
-fn entered(state: &State, value: &Expr) -> Option<u16> {
+fn entered(state: &State, value: &Expr) -> Option<RegisterIndex> {
     match state.value(value) {
         Value::At(Address {
             base: Base::Entry(register),

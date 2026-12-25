@@ -1,4 +1,5 @@
 use super::*;
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::{BinOp, Cond};
 use vlk_types::types::Convention;
 
@@ -8,7 +9,7 @@ use crate::passes::va_list::tests::{
 };
 use vlk_base::target::Isa;
 
-const COUNTED: u16 = 9;
+const COUNTED: RegisterIndex = 9;
 
 fn classes() -> Vec<List> {
     [false, true]
@@ -23,7 +24,7 @@ fn classes() -> Vec<List> {
         .into()
 }
 
-fn recover(ir: &mut FunctionIr, classes: &[List], fresh: &mut FxHashSet<u16>) -> bool {
+fn recover(ir: &mut FunctionIr, classes: &[List], fresh: &mut FxHashSet<RegisterIndex>) -> bool {
     let frame = Frame::new(&classes[..1], &[], ir.big_endian);
     let found = super::recover(ir, &[classes.to_vec()], &frame, fresh);
     found.map(|found| *ir = found).is_some()

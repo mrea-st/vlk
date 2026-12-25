@@ -12,6 +12,7 @@ pub mod unions;
 pub mod variadic;
 
 use std::fmt;
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_arch::arch::DataModel;
 
@@ -51,7 +52,7 @@ pub enum RegisterClass {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AbiLocation {
-    Register(u16),
+    Register(RegisterIndex),
     Stack(i64),
 }
 
@@ -76,7 +77,7 @@ pub enum Passing {
     Direct(Vec<AbiPiece>),
     Indirect {
         pointer: AbiLocation,
-        returned_pointer: Option<u16>,
+        returned_pointer: Option<RegisterIndex>,
     },
 }
 
@@ -808,13 +809,13 @@ impl fmt::Display for CType {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Param {
-    pub index: u16,
+    pub index: RegisterIndex,
     pub name: String,
     pub ty: CType,
 }
 
 impl Param {
-    pub fn new(index: u16, name: impl Into<String>, ty: CType) -> Self {
+    pub fn new(index: RegisterIndex, name: impl Into<String>, ty: CType) -> Self {
         Self {
             index,
             name: name.into(),
@@ -836,7 +837,7 @@ pub struct StackParam {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Access {
-    pub register: u16,
+    pub register: RegisterIndex,
     pub fields: Vec<(u64, CType)>,
 }
 
@@ -847,7 +848,7 @@ pub struct Structure {
     /// The element size of an array of them, which the definition pads to.
     pub size: Option<u64>,
     /// The variables that point at the start of an element of that array.
-    pub elements: Vec<u16>,
+    pub elements: Vec<RegisterIndex>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

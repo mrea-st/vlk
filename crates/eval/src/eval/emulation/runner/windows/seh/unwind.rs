@@ -1,5 +1,6 @@
 //! Searches x64 exception tables using version-one unwind codes.
 
+use vlk_arch::arch::RegisterIndex;
 use vlk_loader::loader::{Image, image_reads};
 use vlk_types::types::Convention;
 
@@ -170,7 +171,7 @@ impl Runner<'_> {
     ) -> Result<bool, Stop> {
         let mut registers = [0; 16];
         for (index, value) in registers.iter_mut().enumerate() {
-            *value = self.machine.register(index as u16);
+            *value = self.machine.register(index as RegisterIndex);
         }
         let mut pc = self.address;
         let teb = self.windows_teb();

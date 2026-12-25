@@ -1,10 +1,11 @@
 use super::*;
 use crate::testing::assign;
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::{Stmt, VARIABLE_BASE};
 use vlk_types::types::CType;
 
-const V1: u16 = VARIABLE_BASE + 1;
-const V2: u16 = VARIABLE_BASE + 2;
+const V1: RegisterIndex = VARIABLE_BASE + 1;
+const V2: RegisterIndex = VARIABLE_BASE + 2;
 
 fn function(stmts: Vec<Stmt>) -> FunctionIr {
     let mut ir = FunctionIr::single_block(vlk_base::target::Isa::X86_64, stmts);
@@ -12,7 +13,7 @@ fn function(stmts: Vec<Stmt>) -> FunctionIr {
     ir
 }
 
-fn narrow(ir: &FunctionIr) -> FxHashMap<u16, Narrow> {
+fn narrow(ir: &FunctionIr) -> FxHashMap<RegisterIndex, Narrow> {
     let ints = [V1, V2].into_iter().collect();
     narrow_variables(ir, &ints, &FxHashSet::default(), &FxHashSet::default())
 }
@@ -37,7 +38,11 @@ fn variables_take_the_bits_their_readers_need() {
             ),
         ]
     };
-    type Row = (&'static str, Vec<Stmt>, Vec<(u16, Option<Narrow>)>);
+    type Row = (
+        &'static str,
+        Vec<Stmt>,
+        Vec<(RegisterIndex, Option<Narrow>)>,
+    );
     let rows: Vec<Row> = vec![
         (
             "a counter masked to 32 bits, stored as 32 and returned",

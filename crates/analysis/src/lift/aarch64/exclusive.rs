@@ -2,6 +2,7 @@ use super::{
     Expr, Instruction, Lifter, Operand, RegRef, Stmt, Write, a64, destination, memory,
     register_width,
 };
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::MachineInstruction;
 
 pub(super) struct Exclusive {
@@ -59,10 +60,10 @@ pub(super) fn lift(lifter: &mut Lifter, ins: &Instruction, form: Exclusive) -> O
     let address_operand = first + 1 + usize::from(pair);
     if !load && let Some(status) = destination(ops[0]) {
         let is_value = ops[first..address_operand].iter().any(
-            |operand| matches!(operand, Operand::Register(_, index) if *index == status.index),
+            |operand| matches!(operand, Operand::Register(_, index) if status.index == RegisterIndex::from(*index)),
         );
         let is_base = matches!(ops[address_operand],
-            Operand::RegPreIndex(index, ..) if index != 31 && index == status.index);
+            Operand::RegPreIndex(index, ..) if index != 31 && status.index == RegisterIndex::from(index));
         if is_value || is_base {
             return None;
         }

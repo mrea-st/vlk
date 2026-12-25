@@ -1,4 +1,5 @@
 use super::*;
+use vlk_arch::arch::RegisterIndex;
 use vlk_types::types::variadic::SaveArea;
 
 fn of(convention: Convention) -> Variadic {
@@ -505,19 +506,19 @@ fn a_loop_that_stores_the_list_back_seeds_its_registers_from_the_list() {
     assert!(loop_seed(&walked(entry, true), &list, 1).is_none());
 }
 
-pub(super) const LIST: u16 = 7;
+pub(super) const LIST: RegisterIndex = 7;
 pub(super) const LIST_AT: u64 = 0x1_0000;
 pub(super) const AREA_AT: u64 = 0x2_0000;
 
-pub(super) fn variable(n: u16) -> u16 {
+pub(super) fn variable(n: RegisterIndex) -> RegisterIndex {
     vlk_ir::ir::VARIABLE_BASE + n
 }
 
-pub(super) fn value(n: u16, width: u8) -> Expr {
+pub(super) fn value(n: RegisterIndex, width: u8) -> Expr {
     Expr::reg(variable(n), width * 8)
 }
 
-pub(super) fn set(n: u16, width: u8, value: Expr) -> Stmt {
+pub(super) fn set(n: RegisterIndex, width: u8, value: Expr) -> Stmt {
     Stmt::assign(RegRef::new(variable(n), width * 8), value)
 }
 
@@ -578,7 +579,7 @@ pub(super) fn memory(words: &[(u64, u64)]) -> Vec<(u64, u64)> {
 }
 
 /// Initial memory words and register values.
-pub(super) type Entry = (Vec<(u64, u64)>, Vec<(u16, u64)>);
+pub(super) type Entry = (Vec<(u64, u64)>, Vec<(RegisterIndex, u64)>);
 
 /// Runs `original` and `replaced` from each memory and register state and
 /// requires the same result and the same final bytes wherever either wrote.
@@ -915,7 +916,11 @@ fn each_va_arg_does_what_the_sequence_it_replaces_does() {
 
 /// The integer argument registers from position `first` to `count`, then
 /// `floats` floating-point values, as the inputs of `va_start`.
-fn saved_values(first: u16, count: u16, floats: u16) -> (Vec<Expr>, Vec<Expr>) {
+fn saved_values(
+    first: RegisterIndex,
+    count: RegisterIndex,
+    floats: RegisterIndex,
+) -> (Vec<Expr>, Vec<Expr>) {
     (
         (first..count).map(|n| value(20 + n, 8)).collect(),
         (0..floats).map(|n| value(40 + n, 8)).collect(),
@@ -1238,7 +1243,7 @@ fn a_narrow_argument_is_signed_when_no_use_needs_its_upper_bits() {
 }
 
 /// Whether `ir` reads variable `n`.
-fn reads_variable(ir: &FunctionIr, n: u16) -> bool {
+fn reads_variable(ir: &FunctionIr, n: RegisterIndex) -> bool {
     ir.code
         .blocks
         .iter()

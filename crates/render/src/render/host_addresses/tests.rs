@@ -1,9 +1,10 @@
 use super::*;
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::RegRef;
 
-const POINTER: u16 = 7;
-const INDEX: u16 = 6;
+const POINTER: RegisterIndex = 7;
+const INDEX: RegisterIndex = 6;
 
 fn word(value: Expr) -> Expr {
     Expr::bin(BinOp::And, value, Expr::number(0xffff_ffff))

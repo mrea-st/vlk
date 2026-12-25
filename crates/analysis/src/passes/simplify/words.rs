@@ -2,6 +2,7 @@
 //! one, and the accesses to its words that are one access.
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::memory::split_offset;
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, StmtKind};
 
@@ -15,10 +16,10 @@ pub(super) enum Half {
 }
 
 /// The half of a 64-bit value each register holds.
-pub(super) type Words = Remembered<u16, (Half, Expr)>;
+pub(super) type Words = Remembered<RegisterIndex, (Half, Expr)>;
 
 /// The low and high word each register holds joined.
-pub(super) type Packed = Remembered<u16, (Expr, Expr)>;
+pub(super) type Packed = Remembered<RegisterIndex, (Expr, Expr)>;
 
 /// The half of a 64-bit value that `expr` is: its low word masked or
 /// truncated, its high word shifted down, or a register holding either.
@@ -213,14 +214,14 @@ pub(crate) struct Layout<'a> {
     big: bool,
     /// Whether addresses wrap at 32 bits.
     narrow: bool,
-    stack: u16,
+    stack: RegisterIndex,
     /// The registers that hold the address of the result.
-    result: &'a [u16],
+    result: &'a [RegisterIndex],
 }
 
 /// The register a declared result returned in memory takes its address in,
 /// and those set once, to that address.
-fn result_addresses(ir: &FunctionIr) -> Vec<u16> {
+fn result_addresses(ir: &FunctionIr) -> Vec<RegisterIndex> {
     use vlk_types::types::{AbiLocation, Passing};
     let Some(Ok(binding)) = ir
         .declaration
@@ -237,7 +238,7 @@ fn result_addresses(ir: &FunctionIr) -> Vec<u16> {
     else {
         return Vec::new();
     };
-    let written = |register: u16| {
+    let written = |register: RegisterIndex| {
         ir.code
             .blocks
             .iter()
@@ -245,7 +246,7 @@ fn result_addresses(ir: &FunctionIr) -> Vec<u16> {
             .filter(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, register))
             .count()
     };
-    let mut found: Vec<u16> = ir
+    let mut found: Vec<RegisterIndex> = ir
         .code
         .blocks
         .first()
@@ -269,7 +270,7 @@ fn result_addresses(ir: &FunctionIr) -> Vec<u16> {
 
 impl Layout<'_> {
     /// The layout of `ir`, whose stack pointer is the register `stack`.
-    pub(crate) fn new(ir: &FunctionIr, stack: u16) -> Self {
+    pub(crate) fn new(ir: &FunctionIr, stack: RegisterIndex) -> Self {
         Self {
             big: ir.big_endian,
             narrow: vlk_arch::arch::register_pairs(ir.isa),

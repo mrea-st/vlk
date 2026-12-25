@@ -1,3 +1,4 @@
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::{Call, FunctionIr, Stmt, StmtKind};
 use vlk_program::program::{Program, Returned};
 use vlk_prototypes::prototypes;
@@ -134,7 +135,7 @@ pub(super) fn apply_call_return(ir: &mut FunctionIr, program: &Program) {
 fn returning_call<'a>(
     ir: &'a vlk_ir::ir::FunctionIr,
     block: &'a vlk_ir::ir::Block,
-    register: u16,
+    register: RegisterIndex,
 ) -> Option<&'a Stmt> {
     if let [
         ..,

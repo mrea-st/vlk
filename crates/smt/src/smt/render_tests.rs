@@ -1,4 +1,5 @@
 use super::*;
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{FunctionIr, Stmt};
 use vlk_types::types::{CType, Param};
@@ -315,7 +316,7 @@ fn rendered_c_with_undefined_or_different_results_is_refuted() {
         )),
         width: 4,
     };
-    let registers: BTreeMap<u16, String> = [7, 6]
+    let registers: BTreeMap<RegisterIndex, String> = [7, 6]
         .into_iter()
         .map(|register| (register, signed(&low(&format!("r{register}"), 32), 32)))
         .collect();

@@ -1,11 +1,12 @@
 use super::split_variables;
 use crate::testing::{self, assign};
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::VARIABLE_BASE;
 use vlk_ir::ir::{BinOp, Call, Cond, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::{CType, Param};
 
-const RSI: u16 = 6;
+const RSI: RegisterIndex = 6;
 
 fn function(blocks: Vec<Vec<Stmt>>) -> FunctionIr {
     let mut ir = testing::function(Isa::X86_64, blocks);
@@ -129,9 +130,10 @@ fn a_parameter_the_loop_updates_keeps_its_register() {
 /// Copies eight or sixteen bytes from rdi to rsi through xmm0, then calls
 /// through rax, which may take floating-point arguments.
 fn copy_through_xmm0(both_halves: bool) -> FunctionIr {
-    const XMM0: u16 = 18;
-    let at =
-        |base: u16, offset: u64| Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::number(offset));
+    const XMM0: RegisterIndex = 18;
+    let at = |base: RegisterIndex, offset: u64| {
+        Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::number(offset))
+    };
     let load = |addr: Expr| Expr::load(addr, 8);
     let store = |value: Expr, addr: Expr| Stmt::store(addr, value, 8);
     let mut stmts = vec![assign(XMM0, load(Expr::reg(7, 64)))];

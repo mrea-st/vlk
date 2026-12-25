@@ -1,6 +1,7 @@
 //! The objects of the frame that a function reaches through its pointers.
 
 use std::collections::{BTreeMap, BTreeSet};
+use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::FxHashMap;
 
@@ -11,7 +12,7 @@ use vlk_ir::ir::visit::{for_each_write, statement_loads};
 use vlk_ir::ir::{Expr, FunctionIr, MachineAccess, Stmt, StmtKind, VARIABLE_BASE};
 
 /// Where the pointer in a register pointed when it was first given an address.
-type Held = FxHashMap<u16, i64>;
+type Held = FxHashMap<RegisterIndex, i64>;
 
 /// Finds the pointers into the frame: variables set once, and what is read back from a slot
 /// that keeps an address. An address computed into any other register may be only a base
@@ -19,7 +20,7 @@ type Held = FxHashMap<u16, i64>;
 struct Pointers<'a> {
     frame: Cursor<'a>,
     definitions: &'a Definitions,
-    sp: u16,
+    sp: RegisterIndex,
 }
 
 impl Pointers<'_> {
@@ -35,7 +36,7 @@ impl Pointers<'_> {
     }
 
     /// The register `stmt` makes a pointer and where that starts.
-    fn pointer(&mut self, held: &Held, at: Place, stmt: &Stmt) -> Option<(u16, i64)> {
+    fn pointer(&mut self, held: &Held, at: Place, stmt: &Stmt) -> Option<(RegisterIndex, i64)> {
         let StmtKind::Assign { dest, value } = &stmt.kind else {
             return None;
         };

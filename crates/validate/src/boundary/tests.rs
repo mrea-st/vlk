@@ -1,13 +1,14 @@
 use super::*;
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{Cond, RegRef};
 use vlk_types::types::Convention;
 
-fn r(index: u16) -> Expr {
+fn r(index: RegisterIndex) -> Expr {
     Expr::reg(index, 64)
 }
 
-fn plus(index: u16, offset: i64) -> Expr {
+fn plus(index: RegisterIndex, offset: i64) -> Expr {
     Expr::unfolded(BinOp::Add, r(index), Expr::number(offset as u64))
 }
 
@@ -15,7 +16,7 @@ fn load(addr: Expr) -> Expr {
     Expr::load(addr, 8)
 }
 
-fn assign(index: u16, width: u8, value: Expr) -> Stmt {
+fn assign(index: RegisterIndex, width: u8, value: Expr) -> Stmt {
     Stmt::assign(RegRef::new(index, width), value)
 }
 
@@ -38,7 +39,7 @@ fn sure(bits: u32) -> Read {
     Read { bits, sure: true }
 }
 
-fn left(stmts: Vec<Stmt>) -> Vec<(u16, Return)> {
+fn left(stmts: Vec<Stmt>) -> Vec<(RegisterIndex, Return)> {
     let ir = FunctionIr::single_block(Isa::X86_64, stmts);
     changed(&ir).left.into_iter().collect()
 }
@@ -279,7 +280,7 @@ fn no_register_the_passes_take_as_clobbered_is_preserved() {
         Convention::Elfv2,
         Convention::Wasm,
     ] {
-        let both: Vec<u16> = preserved(convention)
+        let both: Vec<RegisterIndex> = preserved(convention)
             .into_iter()
             .filter(|register| convention.clobbered().contains(register))
             .collect();
@@ -384,7 +385,7 @@ fn a_return_from_another_stack_goes_back_to_the_caller() {
 
 #[test]
 fn a_caller_that_tested_the_source_of_a_bit_scan_reads_no_old_destination() {
-    let read = |tested: u16, extra: Vec<Stmt>| {
+    let read = |tested: RegisterIndex, extra: Vec<Stmt>| {
         let kept = Expr::choice(Cond::Eq, r(1), Expr::number(0), r(2), plus(1, 1));
         let scan = vec![assign(2, 64, kept), store(r(3), r(2)), ret()];
         let block = |start, stmts| Block { start, stmts };
@@ -420,7 +421,7 @@ fn a_result_of_go_assembly_is_read_from_no_register() {
 
 #[test]
 fn a_caller_that_replaces_what_a_bit_scan_kept_reads_no_old_destination() {
-    let read = |tested: u16, extra: Vec<Stmt>| {
+    let read = |tested: RegisterIndex, extra: Vec<Stmt>| {
         let zero = || Expr::number(0);
         let scan = Expr::choice(Cond::Eq, r(1), zero(), r(2), plus(1, 1));
         let moved = Expr::choice(Cond::Eq, r(tested), zero(), r(8), r(2));
@@ -438,7 +439,7 @@ fn a_caller_that_replaces_what_a_bit_scan_kept_reads_no_old_destination() {
 
 #[test]
 fn a_register_other_code_sets_on_another_way_may_be_left_over_from_the_call() {
-    let read = |other: Vec<Stmt>, stored: u16| {
+    let read = |other: Vec<Stmt>, stored: RegisterIndex| {
         let block = |start, stmts| Block { start, stmts };
         let branch = Stmt::brif(Cond::Eq, r(7), Expr::number(0), 0x30);
         let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());

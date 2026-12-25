@@ -1,4 +1,5 @@
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_base::target::Isa;
 use vlk_ir::ir::temporaries::{CONDITION_BYTE, CONDITION_OVERFLOW, FLAG_DISPLACED, ZERO_CARRIED};
@@ -66,7 +67,11 @@ impl Form {
 
     /// `flags` as a block after them receives them, and the values the
     /// block that sets them passes on.
-    fn pass(self, flags: &flags::Flags, isa: Isa) -> Option<(flags::Flags, Vec<(u16, Expr)>)> {
+    fn pass(
+        self,
+        flags: &flags::Flags,
+        isa: Isa,
+    ) -> Option<(flags::Flags, Vec<(RegisterIndex, Expr)>)> {
         let values = match self {
             Self::Operands => {
                 let (received, values) = flags.carried();
@@ -438,7 +443,7 @@ pub(super) fn finish_block(
         && let Some(flags) = &exit.flags
         && let Some(forms) = carried.exporters.get(&start)
     {
-        let mut values: Vec<(u16, Expr)> = Vec::new();
+        let mut values: Vec<(RegisterIndex, Expr)> = Vec::new();
         for (_, passed) in forms.iter().filter_map(|form| form.pass(flags, isa)) {
             for (register, value) in passed {
                 if values.iter().all(|(other, _)| *other != register) {
@@ -478,7 +483,7 @@ pub(super) fn finish_block(
 
 /// Assignments that give each register its value as if all were made at
 /// once: a value that reads a register another assigns comes before it.
-fn assigned_together(mut values: Vec<(u16, Expr)>) -> Vec<Stmt> {
+fn assigned_together(mut values: Vec<(RegisterIndex, Expr)>) -> Vec<Stmt> {
     let assign = |index, value| Stmt::assign(RegRef { index, width: 64 }, value);
     let mut stmts = Vec::new();
     while !values.is_empty() {
@@ -526,7 +531,7 @@ pub(super) fn drop_unread_compare_operands(blocks: &mut [Block]) {
     ) {
         return;
     }
-    let bits = |contains: &dyn Fn(&u16) -> bool| {
+    let bits = |contains: &dyn Fn(&RegisterIndex) -> bool| {
         u8::from(contains(&saved[0])) | (u8::from(contains(&saved[1])) << 1)
     };
     let step = |stmt: &Stmt, live: u8| {
@@ -572,7 +577,7 @@ mod tests {
     fn values_that_read_each_others_registers_are_assigned_as_if_at_once() {
         let [a, b, ..] = FLAG_CARRIED;
         let swapped = vec![(a, Expr::reg(b, 64)), (b, Expr::reg(a, 64))];
-        let assigned: Vec<(u16, Expr)> = assigned_together(swapped)
+        let assigned: Vec<(RegisterIndex, Expr)> = assigned_together(swapped)
             .into_iter()
             .map(|stmt| match stmt.kind {
                 StmtKind::Assign { dest, value } => (dest.index, value),

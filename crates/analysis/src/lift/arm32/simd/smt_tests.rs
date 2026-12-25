@@ -3,6 +3,7 @@
 //! k is the solver's r(32 + k), and the saturation flag QC is r19.
 
 use std::collections::BTreeMap;
+use vlk_arch::arch::RegisterIndex;
 
 use super::super::Lifter;
 use super::decode;
@@ -26,13 +27,13 @@ fn lifted(word: u32) -> BTreeMap<u8, String> {
 
 /// Every register the instruction writes, as a term over the registers
 /// before it.
-fn lifted_registers(word: u32) -> BTreeMap<u16, String> {
+fn lifted_registers(word: u32) -> BTreeMap<RegisterIndex, String> {
     let program = vlk_program::program::Program::new(Image::from_code(Isa::Arm32, 0, vec![0; 4]));
     let mut lifter = Lifter::new(&program);
     decode(word, false)
         .unwrap_or_else(|| panic!("{word:#010x} decodes"))
         .execute(&mut lifter, 0, false);
-    let mut registers: BTreeMap<u16, String> = (0..32)
+    let mut registers: BTreeMap<RegisterIndex, String> = (0..32)
         .map(|register| (D0 + register, format!("r{}", 32 + register)))
         .collect();
     let mut written = BTreeMap::new();

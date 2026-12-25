@@ -14,6 +14,7 @@ use crate::support::execution;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
+use vlk_arch::arch::RegisterIndex;
 
 use object::{Object, ObjectSymbol};
 use vlk::eval::{self, Outcome, trials};
@@ -92,8 +93,8 @@ struct Abi {
     /// The width of a general register.
     register_bits: u32,
     widths: Widths,
-    arguments: Vec<u16>,
-    clobbered: &'static [u16],
+    arguments: Vec<RegisterIndex>,
+    clobbered: &'static [RegisterIndex],
     /// Where the first argument passed on the stack lies above the stack
     /// pointer, and how many bytes each takes.
     stack: u64,
@@ -505,7 +506,7 @@ fn run(
     constants: &eval::Data,
 ) -> Outcome {
     let top = eval::entry_stack(abi.isa);
-    let mut registers: Vec<(u16, u64)> = Vec::new();
+    let mut registers: Vec<(RegisterIndex, u64)> = Vec::new();
     let mut memory = memory.clone();
     let mut slot = 0;
     for ((ty, value), position) in params.iter().zip(args).zip(0..) {

@@ -1,4 +1,5 @@
 use super::settle;
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 
@@ -92,9 +93,9 @@ fn a_slot_is_the_stack_pointer_and_constants() {
 
 #[test]
 fn a_landing_pad_reads_its_call_sites_frame_through_the_frame_pointer() {
-    const RSP: u16 = 4;
-    const RBP: u16 = 5;
-    let at = |base: u16, offset: i64| {
+    const RSP: RegisterIndex = 4;
+    const RBP: RegisterIndex = 5;
+    let at = |base: RegisterIndex, offset: i64| {
         Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::number(offset as u64))
     };
     let assign = |index, value| Stmt::assign(RegRef::new(index, 64), value);
@@ -145,9 +146,9 @@ fn a_landing_pad_reads_its_call_sites_frame_through_the_frame_pointer() {
 
 #[test]
 fn code_after_a_landing_pad_reads_the_frame_through_the_frame_pointer() {
-    const RSP: u16 = 4;
-    const RBP: u16 = 5;
-    let at = |base: u16, offset: i64| {
+    const RSP: RegisterIndex = 4;
+    const RBP: RegisterIndex = 5;
+    let at = |base: RegisterIndex, offset: i64| {
         Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::number(offset as u64))
     };
     let assign = |index, value| Stmt::assign(RegRef::new(index, 64), value);
@@ -399,10 +400,10 @@ fn a_stack_pointer_set_from_a_narrow_copy_moves_by_its_displacement() {
 /// `mov esp, ebp; pop ebp`.
 #[test]
 fn a_saved_frame_pointer_goes_with_its_restore_where_a_local_escapes() {
-    const ESP: u16 = 4;
-    const EBP: u16 = 5;
+    const ESP: RegisterIndex = 4;
+    const EBP: RegisterIndex = 5;
     let word = |expr| Expr::bin(BinOp::And, expr, Expr::number(0xffff_ffff));
-    let at = |base: u16, offset: i64| {
+    let at = |base: RegisterIndex, offset: i64| {
         word(Expr::bin(
             BinOp::Add,
             Expr::reg(base, 64),
@@ -445,11 +446,11 @@ fn a_saved_frame_pointer_goes_with_its_restore_where_a_local_escapes() {
 /// alignment on entry puts it, and the function without its stack pointer.
 #[test]
 fn an_i386_frame_rounded_down_keeps_its_locals() {
-    const EAX: u16 = 0;
-    const ESP: u16 = 4;
-    const EBP: u16 = 5;
+    const EAX: RegisterIndex = 0;
+    const ESP: RegisterIndex = 4;
+    const EBP: RegisterIndex = 5;
     let assign = |index, value| Stmt::assign(RegRef::new(index, 64), value);
-    let at = |base: u16, offset: i64| {
+    let at = |base: RegisterIndex, offset: i64| {
         Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::number(offset as u64))
     };
     let store = |addr, value| Stmt::store(addr, value, 4);

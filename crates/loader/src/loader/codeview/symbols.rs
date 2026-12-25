@@ -8,6 +8,7 @@ use crate::loader::aggregates::is_aggregate;
 use crate::loader::discover::read_word;
 use crate::loader::dwarf::FunctionTypes;
 use crate::loader::qualifiers::assignable;
+use vlk_arch::arch::RegisterIndex;
 use vlk_types::types::DebugLocal;
 use vlk_types::types::abi::TypeLayout;
 use vlk_types::types::calls::{FunctionSource, TypeSource};
@@ -20,7 +21,7 @@ struct Variable {
     parameter: bool,
     location: Option<(Base, i64)>,
     ranges: usize,
-    register: Option<u16>,
+    register: Option<RegisterIndex>,
 }
 
 impl Variable {

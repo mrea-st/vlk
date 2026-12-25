@@ -3,6 +3,7 @@
 //! holds its address, set as the function's first statements.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::memory::address;
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, RegRef, Stmt, StmtKind};
@@ -10,7 +11,7 @@ use vlk_types::types::Extension;
 
 #[derive(Clone, Copy)]
 pub enum Source {
-    Register(u16),
+    Register(RegisterIndex),
     Stack(i64),
     /// The address is in the stack slot there.
     StackAddress(i64),
@@ -32,7 +33,7 @@ pub struct Object {
 /// The variable that holds an object's address.
 #[derive(Clone)]
 pub struct Binding {
-    pub register: u16,
+    pub register: RegisterIndex,
     pub offset: u64,
 }
 
@@ -75,7 +76,7 @@ impl Origin {
 /// target an address is the same with its upper bits cleared.
 #[derive(Clone, PartialEq, Eq)]
 struct State {
-    origins: BTreeMap<u16, Origin>,
+    origins: BTreeMap<RegisterIndex, Origin>,
     slots: BTreeMap<i64, Origin>,
     narrow: bool,
 }
@@ -115,7 +116,7 @@ impl State {
 }
 
 impl std::ops::Deref for State {
-    type Target = BTreeMap<u16, Origin>;
+    type Target = BTreeMap<RegisterIndex, Origin>;
 
     fn deref(&self) -> &Self::Target {
         &self.origins
@@ -339,7 +340,7 @@ fn block_entries(ir: &FunctionIr, entry: &State) -> Option<Vec<Option<State>>> {
                     true
                 }
                 Some(existing) => {
-                    let keys: BTreeSet<u16> =
+                    let keys: BTreeSet<RegisterIndex> =
                         existing.keys().chain(state.keys()).copied().collect();
                     let mut changed = false;
                     for key in keys {
@@ -513,7 +514,7 @@ enum Rewritten {
 fn rewrite_statement(
     stmt: &mut Stmt,
     state: &State,
-    sp: u16,
+    sp: RegisterIndex,
     objects: &[Object],
     bindings: &[Binding],
 ) -> Option<Rewritten> {
@@ -610,7 +611,7 @@ fn rewrite_statement(
 
 /// How far the byte `offset` bytes from where the stack pointer was on entry is from where
 /// it is now.
-fn from_stack_pointer(offset: i64, state: &State, sp: u16) -> Option<i64> {
+fn from_stack_pointer(offset: i64, state: &State, sp: RegisterIndex) -> Option<i64> {
     match state.get(&sp) {
         Some(Origin::Stack(moved)) => offset.checked_sub(*moved),
         _ => None,
@@ -620,7 +621,7 @@ fn from_stack_pointer(offset: i64, state: &State, sp: u16) -> Option<i64> {
 fn rewrite_argument(
     expr: &mut Expr,
     state: &State,
-    sp: u16,
+    sp: RegisterIndex,
     objects: &[Object],
     bindings: &[Binding],
 ) -> Option<()> {
@@ -645,7 +646,7 @@ fn rewrite_argument(
 fn rewrite_value(
     expr: &mut Expr,
     state: &State,
-    sp: u16,
+    sp: RegisterIndex,
     objects: &[Object],
     bindings: &[Binding],
 ) -> Option<()> {
@@ -672,7 +673,7 @@ fn rewrite_address(
     expr: &mut Expr,
     width: u8,
     state: &State,
-    sp: u16,
+    sp: RegisterIndex,
     objects: &[Object],
     bindings: &[Binding],
 ) -> Option<()> {

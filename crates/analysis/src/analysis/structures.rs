@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::{pointer_bits, pointer_bytes};
@@ -79,7 +80,7 @@ fn parameter_structures(
     accesses: &mut Accesses,
     mapped: &dyn Fn(u64) -> bool,
 ) -> Vec<Structure> {
-    let assigned: FxHashSet<u16> = ir
+    let assigned: FxHashSet<RegisterIndex> = ir
         .code
         .blocks
         .iter()
@@ -162,7 +163,7 @@ fn copied_parameters(ir: &mut FunctionIr, accesses: &Accesses) {
     }
 }
 
-fn stepped_variables(ir: &FunctionIr) -> FxHashSet<u16> {
+fn stepped_variables(ir: &FunctionIr) -> FxHashSet<RegisterIndex> {
     ir.code
         .blocks
         .iter()
@@ -180,9 +181,9 @@ fn stepped_variables(ir: &FunctionIr) -> FxHashSet<u16> {
 }
 
 /// The variables that addresses are computed from, and those copied into them.
-fn pointer_variables(ir: &FunctionIr, accesses: &Accesses) -> BTreeSet<u16> {
+fn pointer_variables(ir: &FunctionIr, accesses: &Accesses) -> BTreeSet<RegisterIndex> {
     let bits = pointer_bits(ir.isa);
-    let mut copies: FxHashMap<u16, Vec<u16>> = FxHashMap::default();
+    let mut copies: FxHashMap<RegisterIndex, Vec<RegisterIndex>> = FxHashMap::default();
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         if let StmtKind::Assign {
             dest,
@@ -196,7 +197,7 @@ fn pointer_variables(ir: &FunctionIr, accesses: &Accesses) -> BTreeSet<u16> {
         }
     }
     let mut variables = BTreeSet::new();
-    let mut pending: Vec<u16> = accesses.pointers().collect();
+    let mut pending: Vec<RegisterIndex> = accesses.pointers().collect();
     while let Some(variable) = pending.pop() {
         if variable >= vlk_ir::ir::VARIABLE_BASE && variables.insert(variable) {
             pending.extend(copies.get(&variable).into_iter().flatten());
@@ -219,7 +220,7 @@ fn variable_structures(
     let mut number = 0;
     let mut layouts = Layouts::default();
     layouts.read(structures);
-    let mut elements: FxHashSet<u16> = structures
+    let mut elements: FxHashSet<RegisterIndex> = structures
         .iter()
         .flat_map(|structure| structure.elements.iter().copied())
         .collect();
@@ -344,8 +345,8 @@ fn slot_structures(
     }
 }
 
-fn only_offset(ir: &FunctionIr, register: u16) -> bool {
-    fn whole(expr: &Expr, register: u16, bits: u8, as_value: bool) -> bool {
+fn only_offset(ir: &FunctionIr, register: RegisterIndex) -> bool {
+    fn whole(expr: &Expr, register: RegisterIndex, bits: u8, as_value: bool) -> bool {
         match expr {
             Expr::Reg { index, width } => *index != register || (as_value && *width == bits),
             Expr::Bin {
@@ -371,8 +372,8 @@ fn only_offset(ir: &FunctionIr, register: u16) -> bool {
 
 /// The constant each register adds to the rest of its value: one assigned once, to a sum
 /// with a constant term and some other.
-pub fn index_constants(ir: &FunctionIr) -> FxHashMap<u16, u64> {
-    let mut assigned: FxHashMap<u16, Option<u64>> = FxHashMap::default();
+pub fn index_constants(ir: &FunctionIr) -> FxHashMap<RegisterIndex, u64> {
+    let mut assigned: FxHashMap<RegisterIndex, Option<u64>> = FxHashMap::default();
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
             continue;

@@ -11,6 +11,7 @@
 //! otherwise, and the count is what the source most likely wrote.
 
 use std::cell::OnceCell;
+use vlk_arch::arch::RegisterIndex;
 
 use crate::ssa::Ssa;
 use crate::ssa::ranges::{self, Fact, MAX_GUARD_DEPTH, Ranges};
@@ -296,7 +297,7 @@ impl Graph {
 type Point = (usize, usize);
 
 struct Rewrite {
-    stepped: u16,
+    stepped: RegisterIndex,
     counter_width: u8,
     step: i128,
     /// The bits the stepped value's recurrence holds in.
@@ -385,7 +386,7 @@ struct Facts<'a> {
     graph: Graph,
     definitions: Definitions,
     reads: Reads,
-    live: Vec<FxHashSet<u16>>,
+    live: Vec<FxHashSet<RegisterIndex>>,
 }
 
 impl Facts<'_> {
@@ -651,7 +652,7 @@ fn latch<'a>(graph: &'a Graph, found: &Loop) -> Option<&'a usize> {
         .find(|block| found.body.contains(block))
 }
 
-fn narrow_read(expr: &Expr, register: u16) -> bool {
+fn narrow_read(expr: &Expr, register: RegisterIndex) -> bool {
     match expr {
         Expr::Reg { index, width } => *index == register && *width < 64,
         _ => vlk_ir::ir::visit::children(expr)
@@ -694,7 +695,7 @@ struct Context<'a> {
     graph: &'a Graph,
     found: &'a Loop,
     definitions: &'a Definitions,
-    stepped: u16,
+    stepped: RegisterIndex,
     start: Point,
 }
 
@@ -762,7 +763,7 @@ impl Context<'_> {
 
     /// Whether `register` keeps, from `at` on, the value it has there: up
     /// to the loop and throughout it.
-    fn unchanged(&self, at: Point, register: u16) -> bool {
+    fn unchanged(&self, at: Point, register: RegisterIndex) -> bool {
         let writes = self.definitions.of(register);
         !writes
             .iter()
@@ -781,7 +782,7 @@ impl Context<'_> {
 
     /// Whether nothing writes `register` on a path from just after `at`,
     /// outside the loop, to the loop's header that does not run `at` again.
-    fn unchanged_to_loop(&self, at: Point, register: u16) -> bool {
+    fn unchanged_to_loop(&self, at: Point, register: RegisterIndex) -> bool {
         let writes = self.definitions.of(register);
         let written_after = |block: usize, from: usize| {
             writes

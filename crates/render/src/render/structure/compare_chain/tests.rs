@@ -1,4 +1,5 @@
 use super::{chains, with_switches};
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_eval::eval;
 use vlk_ir::ir::{Block, Call, Cond, Expr, FunctionIr, Stmt, StmtKind};
@@ -679,7 +680,7 @@ fn a_switch_in_a_loop_does_not_repeat_the_exit_of_the_loop_in_every_case() {
                 let start = case + way * 8;
                 add(
                     start,
-                    vec![store(start), test(1 + way as u16, start, 0x200)],
+                    vec![store(start), test(1 + way as RegisterIndex, start, 0x200)],
                 );
             }
             add(case + 0x18, vec![store(case + 0x18), Stmt::branch(0x1c0)]);

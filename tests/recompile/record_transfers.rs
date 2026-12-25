@@ -1,5 +1,6 @@
 use super::*;
 use vlk::ir::{RegRef, VARIABLE_BASE};
+use vlk_arch::arch::RegisterIndex;
 
 #[test]
 fn printed_partial_record_transfers_keep_members_without_extra_casts() {
@@ -86,7 +87,7 @@ fn printed_reordered_transfers_preserve_snapshots_and_word_offsets() {
                 for part in (0..words).rev() {
                     if !inline || part != inline_part {
                         statements.push(Stmt::assign(
-                            RegRef::new(VARIABLE_BASE + part as u16, 64),
+                            RegRef::new(VARIABLE_BASE + part as RegisterIndex, 64),
                             load(part),
                         ));
                     }
@@ -102,7 +103,7 @@ fn printed_reordered_transfers_preserve_snapshots_and_word_offsets() {
                         if inline && part == inline_part {
                             load(part)
                         } else {
-                            Expr::reg(VARIABLE_BASE + part as u16, 64)
+                            Expr::reg(VARIABLE_BASE + part as RegisterIndex, 64)
                         },
                         8,
                     ));
@@ -160,14 +161,14 @@ fn printed_record_transfers_keep_recovered_frame_storage() {
     ];
     for part in 0..2 {
         stmts.push(Stmt::assign(
-            RegRef::new(VARIABLE_BASE + part as u16, 64),
+            RegRef::new(VARIABLE_BASE + part as RegisterIndex, 64),
             load(-16 + part * 8),
         ));
     }
     for part in 0..2 {
         stmts.push(Stmt::store(
             at(-32 + part * 8),
-            Expr::reg(VARIABLE_BASE + part as u16, 64),
+            Expr::reg(VARIABLE_BASE + part as RegisterIndex, 64),
             8,
         ));
     }
@@ -206,14 +207,14 @@ fn printed_record_transfers_snapshot_overlapping_ranges() {
             ];
             for part in 0..size / 8 {
                 stmts.push(Stmt::assign(
-                    RegRef::new(VARIABLE_BASE + part as u16, 64),
+                    RegRef::new(VARIABLE_BASE + part as RegisterIndex, 64),
                     Expr::load(at(arguments[1], part * 8), 8),
                 ));
             }
             for part in 0..size / 8 {
                 stmts.push(Stmt::store(
                     at(arguments[0], part * 8),
-                    Expr::reg(VARIABLE_BASE + part as u16, 64),
+                    Expr::reg(VARIABLE_BASE + part as RegisterIndex, 64),
                     8,
                 ));
             }

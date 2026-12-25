@@ -1,4 +1,5 @@
 use super::{assign, load, recover};
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, VARIABLE_BASE};
 use vlk_types::types::{CType, Definition, Member, Param};
@@ -254,15 +255,16 @@ fn a_member_another_overlaps_gives_no_type() {
 fn members_of_members_give_their_types_on_32_bit_targets() {
     let state = VARIABLE_BASE;
     let tree = VARIABLE_BASE + 1;
-    let wrapped = |base: u16, offset: u64| {
+    let wrapped = |base: RegisterIndex, offset: u64| {
         Expr::bin(
             BinOp::And,
             at(Expr::reg(base, 32), offset),
             Expr::number(0xffff_ffff),
         )
     };
-    let narrow =
-        |variable: u16, value: Expr| Stmt::assign(vlk_ir::ir::RegRef::new(variable, 32), value);
+    let narrow = |variable: RegisterIndex, value: Expr| {
+        Stmt::assign(vlk_ir::ir::RegRef::new(variable, 32), value)
+    };
     let mut ir = function(
         Isa::Arm32,
         vec![

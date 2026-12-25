@@ -53,11 +53,12 @@ mod hand_written {
     //! switch while `continue` passes through a switch.
 
     use crate::render::structure::{Node, lower::lower};
+    use vlk_arch::arch::RegisterIndex;
     use vlk_base::target::Isa;
     use vlk_eval::eval;
     use vlk_ir::ir::{BinOp, Block, Cond, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 
-    const COUNTER: u16 = 2;
+    const COUNTER: RegisterIndex = 2;
     const CELL: u64 = 0x1000;
 
     fn set(value: Expr) -> Stmt {

@@ -15,6 +15,7 @@ pub use instruction::{Instruction, decode as instruction};
 pub use literals::literal_address;
 
 use rustc_hash::FxHashSet;
+use vlk_arch::arch::RegisterIndex;
 
 use decode::Step;
 pub(super) use decode::decode_known;
@@ -460,8 +461,9 @@ fn select_writes(
     frames: u16,
     (cond, width, lhs, rhs): (Cond, u8, &Expr, &Expr),
 ) -> bool {
-    let scratch =
-        |index: u16| index == vlk_ir::ir::EXCHANGE || vlk_ir::ir::FLAG_OPERANDS.contains(&index);
+    let scratch = |index: RegisterIndex| {
+        index == vlk_ir::ir::EXCHANGE || vlk_ir::ir::FLAG_OPERANDS.contains(&index)
+    };
     let mut read = FxHashSet::default();
     vlk_ir::ir::visit::collect_reads(lhs, &mut read);
     vlk_ir::ir::visit::collect_reads(rhs, &mut read);

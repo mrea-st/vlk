@@ -1,9 +1,10 @@
 use super::*;
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{Block, RegRef, Stmt, VARIABLE_BASE};
 
-const COUNTER: u16 = VARIABLE_BASE + 1;
-const BOUND: u16 = 4;
+const COUNTER: RegisterIndex = VARIABLE_BASE + 1;
+const BOUND: RegisterIndex = 4;
 
 fn counter() -> Expr {
     Expr::reg(COUNTER, 32)

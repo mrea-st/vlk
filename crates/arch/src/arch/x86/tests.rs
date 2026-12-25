@@ -9,7 +9,7 @@ fn vector_slots_are_distinct_and_invert() {
             assert_eq!(super::vector_part(slot), Some((number, part)));
         }
     }
-    assert_eq!(seen.len(), usize::from(super::K0 - super::XMM0));
+    assert_eq!(seen.len(), (super::K0 - super::XMM0) as usize);
     assert_eq!(super::vector_slot(32, 0), None);
     assert_eq!(super::vector_slot(0, 8), None);
     for number in 0..16 {

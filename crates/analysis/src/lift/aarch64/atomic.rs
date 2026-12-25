@@ -41,7 +41,7 @@ fn compare_exchange_pair(lifter: &mut Lifter, ins: &Instruction, ordering: Order
     ));
     for part in [0, 1] {
         let result = Expr::reg(output(part).index, bits);
-        lifter.put(Operand::Register(size, expected + part), result)?;
+        lifter.put(Operand::Register(size, expected + part as u16), result)?;
     }
     Some(())
 }

@@ -1,8 +1,10 @@
+use vlk_arch::arch::RegisterIndex;
+
 /// The variable that holds an object's address, with its name and the
 /// object's.
 #[derive(Clone)]
 pub(super) struct Binding {
-    pub register: u16,
+    pub register: RegisterIndex,
     pub name: String,
     pub object: String,
     pub offset: u64,

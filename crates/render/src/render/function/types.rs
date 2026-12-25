@@ -4,6 +4,7 @@ use super::{
 };
 use crate::render::interface::Interface;
 use crate::render::registers::Registers;
+use vlk_arch::arch::RegisterIndex;
 
 /// Whether C scales arithmetic on a pointer of this type: it points at
 /// something wider than a byte.
@@ -14,7 +15,10 @@ pub(in crate::render) fn scales(ty: &CType) -> bool {
 /// How a register that captures an entry value is declared: as its
 /// parameter's type, or as a 64-bit integer when it is no parameter;
 /// `None` for a float, which reads as one.
-pub(super) fn capture_declaration(interface: &Interface, register: u16) -> Option<expr::Declared> {
+pub(super) fn capture_declaration(
+    interface: &Interface,
+    register: RegisterIndex,
+) -> Option<expr::Declared> {
     declared(
         &interface
             .params
@@ -31,11 +35,11 @@ pub(super) fn body_variable_types(
     ir: &FunctionIr,
     interface: &Interface,
     symbols: &FunctionSymbols<'_>,
-    registers_read_narrow: &rustc_hash::FxHashSet<u16>,
+    registers_read_narrow: &rustc_hash::FxHashSet<RegisterIndex>,
     float_return: Option<vlk_types::types::Precision>,
     incoming: Option<&stack_bytes::Plan>,
     logical: Option<&abi::Plan>,
-) -> std::collections::BTreeMap<u16, CType> {
+) -> std::collections::BTreeMap<RegisterIndex, CType> {
     let mut variable_types = vlk_analysis::types::variables::variable_types(
         ir,
         registers_read_narrow,
@@ -87,8 +91,8 @@ pub(super) fn body_variable_types(
 pub(super) fn readonly_floats(
     ir: &FunctionIr,
     interface: &Interface,
-    float_entries: &rustc_hash::FxHashSet<u16>,
-) -> FxHashMap<u16, (String, vlk_types::types::Precision)> {
+    float_entries: &rustc_hash::FxHashSet<RegisterIndex>,
+) -> FxHashMap<RegisterIndex, (String, vlk_types::types::Precision)> {
     let replaced = vlk_analysis::passes::parameters::replaced(ir, float_entries);
     interface
         .params
@@ -106,10 +110,10 @@ pub(super) fn readonly_floats(
 
 pub(super) fn type_machine_integers(
     ir: &FunctionIr,
-    machine: &[(u16, String)],
-    written_registers: &rustc_hash::FxHashSet<u16>,
-    registers_read_narrow: &rustc_hash::FxHashSet<u16>,
-    variable_types: &mut std::collections::BTreeMap<u16, CType>,
+    machine: &[(RegisterIndex, String)],
+    written_registers: &rustc_hash::FxHashSet<RegisterIndex>,
+    registers_read_narrow: &rustc_hash::FxHashSet<RegisterIndex>,
+    variable_types: &mut std::collections::BTreeMap<RegisterIndex, CType>,
 ) {
     // The printer introduces reads of physical call results not present as IR operands.
     let machine_integers = machine
@@ -254,7 +258,10 @@ pub(super) fn structure_members(ir: &FunctionIr) -> StructureMembers {
 
 pub(super) fn machine_registers(
     ir: &FunctionIr,
-) -> (std::collections::BTreeSet<u16>, rustc_hash::FxHashSet<u16>) {
+) -> (
+    std::collections::BTreeSet<RegisterIndex>,
+    rustc_hash::FxHashSet<RegisterIndex>,
+) {
     let general = vlk_arch::arch::integer_registers(ir.isa);
     let mut used = rustc_hash::FxHashSet::default();
     let mut written = rustc_hash::FxHashSet::default();
@@ -293,8 +300,8 @@ pub(super) fn machine_registers(
 pub(super) fn typed_registers(
     ir: &FunctionIr,
     interface: &Interface,
-    variables: &std::collections::BTreeMap<u16, CType>,
-    machine: impl Iterator<Item = u16>,
+    variables: &std::collections::BTreeMap<RegisterIndex, CType>,
+    machine: impl Iterator<Item = RegisterIndex>,
     go_groups: &[super::super::go_values::Group],
 ) -> Registers {
     let mut registers = Registers::default();

@@ -1,5 +1,6 @@
 //! The pointer a function returns.
 
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::{FunctionIr, Stmt};
 use vlk_prototypes::prototypes::Prototype;
 use vlk_types::types::CType;
@@ -31,7 +32,7 @@ pub(crate) fn apply_pointer_return_with(ir: &mut FunctionIr, callees: CalleeProt
         }
     }
 
-    fn known(value: &Expr, types: &FxHashMap<u16, Pointer>, bits: u8) -> Option<Pointer> {
+    fn known(value: &Expr, types: &FxHashMap<RegisterIndex, Pointer>, bits: u8) -> Option<Pointer> {
         match value {
             Expr::Const(0, _) => Some(None),
             Expr::Reg { index, width } if *width == bits => types.get(index).cloned(),

@@ -1,11 +1,12 @@
 use super::{build, entry_demands, lower, unobserved_on_entry, verify};
 use crate::testing::assign;
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_eval::eval::{self, Outcome, Setup};
 use vlk_ir::ir::{BinOp, Block, Call, Cond, Expr, FunctionIr, Operation, RegRef, Stmt, StmtKind};
 use vlk_types::types::Precision;
 
-fn setup<'a>(seed: u64, registers: &'a [(u16, u64)]) -> Setup<'a> {
+fn setup<'a>(seed: u64, registers: &'a [(RegisterIndex, u64)]) -> Setup<'a> {
     Setup {
         seed,
         registers,
@@ -14,11 +15,11 @@ fn setup<'a>(seed: u64, registers: &'a [(u16, u64)]) -> Setup<'a> {
     }
 }
 
-fn run(ir: &FunctionIr, seed: u64, registers: &[(u16, u64)]) -> Outcome {
+fn run(ir: &FunctionIr, seed: u64, registers: &[(RegisterIndex, u64)]) -> Outcome {
     eval::run(ir, &setup(seed, registers))
 }
 
-fn output_call(output_registers: &[u16], changed: &[u16]) -> Stmt {
+fn output_call(output_registers: &[RegisterIndex], changed: &[RegisterIndex]) -> Stmt {
     Stmt::from(Call {
         floats_named: true,
         outputs: output_registers
@@ -348,7 +349,7 @@ fn assert_undemanded_bits_unobserved(
     name: &str,
     ir: &FunctionIr,
     returns: &[u64],
-    demand: &rustc_hash::FxHashMap<u16, u64>,
+    demand: &rustc_hash::FxHashMap<RegisterIndex, u64>,
 ) {
     let read = returns.first().copied().unwrap_or(u64::MAX);
     let observed = |outcome: Outcome| match outcome {
@@ -364,11 +365,11 @@ fn assert_undemanded_bits_unobserved(
         other => other,
     };
     for seed in [0, 1, 0x9e37_79b9_7f4a_7c15] {
-        let inputs: Vec<(u16, u64)> = demand
+        let inputs: Vec<(RegisterIndex, u64)> = demand
             .keys()
             .map(|register| (*register, eval::hash(seed, u64::from(*register))))
             .collect();
-        let changed: Vec<(u16, u64)> = inputs
+        let changed: Vec<(RegisterIndex, u64)> = inputs
             .iter()
             .map(|(register, value)| {
                 let noise = eval::hash(seed ^ 1, u64::from(*register));
@@ -387,16 +388,16 @@ fn assert_undemanded_bits_unobserved(
 /// unobserved registers are those with no demanded bit.
 fn assert_unobserved_matches_demands(name: &str, ir: &FunctionIr, returns: &[u64]) {
     let demand = entry_demands(ir, returns);
-    let expected = |candidates: &rustc_hash::FxHashSet<u16>| {
+    let expected = |candidates: &rustc_hash::FxHashSet<RegisterIndex>| {
         demand.as_ref().map(|demand| {
             candidates
                 .iter()
                 .copied()
                 .filter(|register| demand.get(register).is_none_or(|bits| *bits == 0))
-                .collect::<rustc_hash::FxHashSet<u16>>()
+                .collect::<rustc_hash::FxHashSet<RegisterIndex>>()
         })
     };
-    let every: rustc_hash::FxHashSet<u16> = (0..64).collect();
+    let every: rustc_hash::FxHashSet<RegisterIndex> = (0..64).collect();
     let singles = every
         .iter()
         .map(|register| [*register].into_iter().collect());
@@ -464,7 +465,12 @@ fn entry_demands_cover_every_bit_the_function_reads() {
     };
     /// A name, the function, the result bits read, and the demands
     /// expected of some entry registers, or none when no demand holds.
-    type Row = (String, FunctionIr, Vec<u64>, Option<Vec<(u16, u64)>>);
+    type Row = (
+        String,
+        FunctionIr,
+        Vec<u64>,
+        Option<Vec<(RegisterIndex, u64)>>,
+    );
     let mut rows: Vec<Row> = vec![
         (
             "each result piece at its width".into(),
@@ -855,7 +861,7 @@ fn entry_demands_cover_every_bit_the_function_reads() {
     }
 }
 
-fn reads(stmt: &Stmt) -> rustc_hash::FxHashSet<u16> {
+fn reads(stmt: &Stmt) -> rustc_hash::FxHashSet<RegisterIndex> {
     let StmtKind::Assign { value, .. } = &stmt.kind else {
         panic!("an assignment: {stmt:?}");
     };
@@ -905,7 +911,7 @@ fn a_partial_write_reads_only_the_kept_bits_something_reads() {
         )
     };
     /// Whether the rewritten assignment still reads each register.
-    type Row = (&'static str, FunctionIr, &'static [(u16, bool)]);
+    type Row = (&'static str, FunctionIr, &'static [(RegisterIndex, bool)]);
     let rows: [Row; 8] = [
         (
             "a kept upper half under a 4-byte store",
@@ -998,7 +1004,7 @@ fn a_stack_pointer_rounded_for_a_callee_stays() {
 /// `call; mov cl, 1; mov eax, ecx; ret` with the callee changing what
 /// `clobbers` says.
 fn byte_after_call(clobbers: Option<vlk_types::types::Registers>) -> FunctionIr {
-    const RCX: u16 = 1;
+    const RCX: RegisterIndex = 1;
     FunctionIr::single_block(
         Isa::X86_64,
         vec![
@@ -1034,7 +1040,7 @@ fn byte_after_a_jump() -> FunctionIr {
 /// A function that returns `rax` and `rdx`, having written the low byte of
 /// `rdx` alone; `rdx` is a parameter when `taken`.
 fn byte_in_a_second_result(taken: bool, convention: vlk_types::types::Convention) -> FunctionIr {
-    const RDX: u16 = 2;
+    const RDX: RegisterIndex = 2;
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,
         vec![
@@ -1165,7 +1171,7 @@ fn call_results_moved_on_go_to_their_variables_unless_that_changes_a_read() {
     let mut narrow = output_call(&[0], &[0]);
     narrow.call_outputs_mut()[0].dest = RegRef::new(v(0), 32);
     /// The destination each call output register has afterwards.
-    type Row<'a> = (&'a str, FunctionIr, &'a [(u16, RegRef)]);
+    type Row<'a> = (&'a str, FunctionIr, &'a [(RegisterIndex, RegRef)]);
     let rows: [Row<'_>; 4] = [
         (
             "the old value is read in between",
@@ -1307,7 +1313,7 @@ fn a_loop_back_to_the_entry_joins_the_entry_value() {
 }
 
 /// The value the assignment at `stmt` of `block` defines.
-fn defined(ssa: &super::Ssa, block: usize, stmt: usize) -> u16 {
+fn defined(ssa: &super::Ssa, block: usize, stmt: usize) -> RegisterIndex {
     match &ssa.ir.code.blocks[block].stmts[stmt] {
         Stmt {
             kind: StmtKind::Assign { dest, .. },
@@ -1368,7 +1374,7 @@ fn verify_rejects_malformed_ssa() {
         (
             "a read of a value nothing defines",
             counting_loop,
-            |ssa| ssa.ir.code.blocks[2].stmts[0] = ret(Expr::reg(u16::MAX, 64)),
+            |ssa| ssa.ir.code.blocks[2].stmts[0] = ret(Expr::reg(RegisterIndex::MAX, 64)),
             "never defined",
         ),
         (
@@ -1587,16 +1593,27 @@ fn a_call_through_rax_reads_it_as_scratch_once_a_variable_holds_the_address() {
 }
 
 #[test]
-fn a_function_with_more_definitions_than_values_is_left_out() {
-    let limit = usize::from(u16::MAX - vlk_ir::ir::VALUE_BASE);
-    for count in [limit - 16, limit + 2] {
-        let mut stmts: Vec<Stmt> = (0..count)
-            .map(|step| assign(1, Expr::number(step as u64)))
-            .collect();
-        stmts.push(Stmt::ret(Expr::reg(1, 64)));
-        let ir = FunctionIr::single_block(Isa::AArch64, stmts);
-        assert_eq!(build(&ir).is_some(), count < limit, "{count}");
+fn a_function_may_have_more_values_and_variables_than_sixteen_bits_count() {
+    let count = 70_000;
+    let mut stmts = Vec::new();
+    for step in 0..count {
+        stmts.push(assign(1, Expr::number(step)));
+        stmts.push(store(Expr::number(0x1000), Expr::reg(1, 64), 8));
     }
+    stmts.push(ret(Expr::reg(1, 64)));
+    let mut ir = FunctionIr::single_block(Isa::AArch64, stmts);
+    let ssa = build(&ir).expect("SSA form");
+    assert_eq!(
+        ssa.origin.iter().filter(|origin| **origin == 1).count(),
+        count as usize
+    );
+    super::split::split_variables(&mut ir, &[1]);
+    let named: rustc_hash::FxHashSet<RegisterIndex> = ir.code.blocks[0]
+        .stmts
+        .iter()
+        .flat_map(vlk_ir::ir::visit::statement_writes)
+        .collect();
+    assert_eq!(named.len(), count as usize);
 }
 
 #[test]
@@ -1737,7 +1754,7 @@ fn stored_bits_a_machine_instruction_loads_are_demanded() {
         ],
     );
     let demands = entry_demands(&ir, &[u64::MAX]).expect("demands");
-    let read = |register: u16| demands.get(&register).copied().unwrap_or(0);
+    let read = |register: RegisterIndex| demands.get(&register).copied().unwrap_or(0);
     assert_eq!([read(7), read(6), read(3)], [u64::MAX, u64::MAX, 0]);
 }
 

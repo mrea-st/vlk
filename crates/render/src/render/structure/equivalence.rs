@@ -1,6 +1,7 @@
 //! Evaluation of structured code on every combination of the values its tests read.
 
 use crate::render::structure::{Node, lower};
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_eval::eval;
 use vlk_ir::ir::FunctionIr;
@@ -14,7 +15,7 @@ pub(super) fn assert_equivalent(
     name: &str,
     before: &[Node],
     after: &[Node],
-    inputs: &[(u16, &[u64])],
+    inputs: &[(RegisterIndex, &[u64])],
 ) {
     let ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
     assert_same_runs(
@@ -30,13 +31,13 @@ pub(super) fn assert_same_runs(
     name: &str,
     before: &FunctionIr,
     after: &FunctionIr,
-    inputs: &[(u16, &[u64])],
+    inputs: &[(RegisterIndex, &[u64])],
 ) {
-    let arguments: Vec<u16> = inputs.iter().map(|(register, _)| *register).collect();
+    let arguments: Vec<RegisterIndex> = inputs.iter().map(|(register, _)| *register).collect();
     let combinations: usize = inputs.iter().map(|(_, values)| values.len()).product();
     for combination in 0..combinations {
         let mut rest = combination;
-        let registers: Vec<(u16, u64)> = inputs
+        let registers: Vec<(RegisterIndex, u64)> = inputs
             .iter()
             .map(|(register, values)| {
                 let value = values[rest % values.len()];

@@ -9,6 +9,7 @@ use super::{
     extend, low, shift_value, shifted_carry, signed_word,
 };
 use crate::lift::constant_data::fixed_load;
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::{MachineInstruction, RegRef};
 
 const WORD: u64 = 0xffff_ffff;
@@ -45,7 +46,7 @@ fn sum(left: Expr, right: Expr) -> Expr {
 pub(super) fn return_target(op: &Op) -> Option<Expr> {
     let word = |base: u8, offset: i64| Expr::Load {
         addr: Box::new(low(sum(
-            Expr::reg(u16::from(base), 32),
+            Expr::reg(RegisterIndex::from(base), 32),
             Expr::number(offset as u64),
         ))),
         width: 4,
@@ -92,7 +93,7 @@ impl Lifter<'_> {
             Expr::address(u64::from(place.counter()))
         } else {
             Expr::reg(
-                u16::from(register),
+                RegisterIndex::from(register),
                 if self.frame(register) { 64 } else { 32 },
             )
         }
@@ -104,7 +105,7 @@ impl Lifter<'_> {
         } else {
             low(value)
         };
-        self.out.assign(u16::from(register), value);
+        self.out.assign(RegisterIndex::from(register), value);
     }
 
     /// A flag of the pending ones as 0 or 1, for flags that keep it.
@@ -268,7 +269,7 @@ impl Lifter<'_> {
         vlk_ir::ir::visit::collect_reads(&value, &mut reads);
         if overwritten
             .iter()
-            .any(|register| reads.contains(&u16::from(*register)))
+            .any(|register| reads.contains(&RegisterIndex::from(*register)))
         {
             self.out.hold(value)
         } else {
@@ -605,7 +606,7 @@ impl Lifter<'_> {
                     }
                     if [t, t2]
                         .iter()
-                        .any(|register| reads.contains(&u16::from(*register)))
+                        .any(|register| reads.contains(&RegisterIndex::from(*register)))
                     {
                         let joined = crate::conventions::words::join(value, second);
                         let held = self.out.hold(joined);
@@ -1014,7 +1015,7 @@ impl Lifter<'_> {
     /// The constant a general register holds, when the block's last write
     /// of it assigns one.
     pub(super) fn constant_in(&self, register: u8) -> Option<u32> {
-        let register = u16::from(register);
+        let register = RegisterIndex::from(register);
         let last = self
             .out
             .stmts

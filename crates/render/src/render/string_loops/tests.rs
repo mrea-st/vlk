@@ -1,8 +1,9 @@
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Block, Call, Cond, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 use vlk_types::types::{CType, Param};
 
-fn assign(index: u16, value: Expr) -> Stmt {
+fn assign(index: RegisterIndex, value: Expr) -> Stmt {
     Stmt::assign(RegRef::new(index, 64), value)
 }
 

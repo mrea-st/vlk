@@ -1,6 +1,7 @@
 //! What differs between the processors whose code `CodeView` describes.
 
 use object::Architecture;
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_types::types::Convention;
 
@@ -91,7 +92,8 @@ impl Machine {
     }
 
     /// The register that holds a value, as the analysis counts them.
-    pub fn register(self, number: u16) -> Option<u16> {
+    pub fn register(self, number: u16) -> Option<RegisterIndex> {
+        let number = RegisterIndex::from(number);
         match (self, number) {
             (Self::Arm64, 10..=40) => Some(number - 10),
             (Self::Arm64, 50..=80) => Some(number - 50),
@@ -102,7 +104,7 @@ impl Machine {
             (Self::Arm64, _) => None,
             (_, 17..=24) => Some(number - 17),
             (_, 154..=161) => Some(vlk_arch::arch::x86::XMM0 + (number - 154) * 2),
-            (Self::X64, 328..=335) => Some([0, 3, 1, 2, 6, 7, 5, 4][usize::from(number - 328)]),
+            (Self::X64, 328..=335) => Some([0, 3, 1, 2, 6, 7, 5, 4][(number - 328) as usize]),
             (Self::X64, 336..=343) => Some(number - 328),
             _ => None,
         }

@@ -26,6 +26,7 @@ pub mod semantics;
 pub mod va_list;
 pub mod visit;
 
+use vlk_arch::arch::RegisterIndex;
 use vlk_types::types::{CallKind, Convention, Extension, Precision, Registers};
 
 /// How calls leave the narrow integers their callees are declared to
@@ -877,7 +878,7 @@ impl Operation {
 #[derive(Debug, Clone, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Expr {
     Reg {
-        index: u16,
+        index: RegisterIndex,
         width: u8,
     },
     Const(u64, Origin),
@@ -938,7 +939,7 @@ impl std::hash::Hash for Expr {
 /// An expression without its operands and the origin of a constant.
 #[derive(PartialEq, Eq, Hash)]
 pub enum Parts {
-    Reg(u16, u8),
+    Reg(RegisterIndex, u8),
     Const(u64),
     Bin(BinOp, u8),
     Load(u8, bool),
@@ -1017,7 +1018,7 @@ impl Expr {
     }
 
     #[must_use]
-    pub fn reg(index: u16, width: u8) -> Self {
+    pub fn reg(index: RegisterIndex, width: u8) -> Self {
         Expr::Reg { index, width }
     }
 
@@ -1089,27 +1090,27 @@ impl Via {
 /// A register as the destination of a write, with the width in bits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct RegRef {
-    pub index: u16,
+    pub index: RegisterIndex,
     pub width: u8,
 }
 
 impl RegRef {
     #[must_use]
-    pub const fn new(index: u16, width: u8) -> Self {
+    pub const fn new(index: RegisterIndex, width: u8) -> Self {
         Self { index, width }
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct CallOutput {
-    pub register: u16,
+    pub register: RegisterIndex,
     pub dest: RegRef,
 }
 
 impl CallOutput {
     /// All 64 bits of `register`, left there.
     #[must_use]
-    pub fn whole(register: u16) -> Self {
+    pub fn whole(register: RegisterIndex) -> Self {
         Self {
             register,
             dest: RegRef {
@@ -1619,7 +1620,7 @@ pub enum StmtKind {
         text: String,
         /// The registers it may write, when known; otherwise it may write any machine
         /// register.
-        writes: Option<Vec<u16>>,
+        writes: Option<Vec<RegisterIndex>>,
     },
     /// A trap the CPU cannot return from (`int3`, `ud2`, `brk`).
     Trap(Trap),
@@ -1718,7 +1719,7 @@ impl Call {
     }
 
     #[must_use]
-    pub fn preserved_output_sources(&self) -> Vec<(usize, u16)> {
+    pub fn preserved_output_sources(&self) -> Vec<(usize, RegisterIndex)> {
         self.outputs
             .iter()
             .enumerate()
@@ -1739,7 +1740,7 @@ impl Call {
 
     /// The registers the call reads that `args` does not name.
     #[must_use]
-    pub fn unnamed_reads(&self) -> Vec<u16> {
+    pub fn unnamed_reads(&self) -> Vec<RegisterIndex> {
         let mut addressing = rustc_hash::FxHashSet::default();
         if let Some(through) = &self.through {
             visit::collect_reads(through, &mut addressing);
@@ -1845,7 +1846,7 @@ impl Stmt {
     /// restores only those the convention keeps, whatever a summary says the callee leaves
     /// where it returns.
     #[must_use]
-    pub fn lost_unwinding(&self) -> &'static [u16] {
+    pub fn lost_unwinding(&self) -> &'static [RegisterIndex] {
         self.call().map_or(&[], |call| call.convention.clobbered())
     }
 
@@ -1871,21 +1872,21 @@ impl Stmt {
     }
 
     #[must_use]
-    pub fn preserved_output_sources(&self) -> Vec<(usize, u16)> {
+    pub fn preserved_output_sources(&self) -> Vec<(usize, RegisterIndex)> {
         self.call()
             .map(Call::preserved_output_sources)
             .unwrap_or_default()
     }
 
     #[must_use]
-    pub fn call_clobbers(&self) -> Vec<u16> {
+    pub fn call_clobbers(&self) -> Vec<RegisterIndex> {
         self.call()
             .map(|call| call.convention.clobbered_by(call.clobbers))
             .unwrap_or_default()
     }
 
     #[must_use]
-    pub fn unnamed_call_reads(&self) -> Vec<u16> {
+    pub fn unnamed_call_reads(&self) -> Vec<RegisterIndex> {
         self.call().map(Call::unnamed_reads).unwrap_or_default()
     }
 

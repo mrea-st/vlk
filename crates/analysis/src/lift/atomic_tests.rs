@@ -1,5 +1,6 @@
 use rustc_hash::FxHashSet;
 use std::process::Command;
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_base::target::Isa;
 use vlk_eval::eval::{self, Outcome};
@@ -27,7 +28,7 @@ fn lifted(isa: Isa, bytes: &[u8], result: Expr) -> FunctionIr {
 
 fn check_atomic_result(
     mut ir: FunctionIr,
-    registers: &[u16],
+    registers: &[RegisterIndex],
     initial: u64,
     argument: u64,
     expected: u64,
@@ -343,7 +344,7 @@ fn wide_compare_exchange_compiles_and_updates_both_halves() {
 
 #[test]
 fn a_compared_pair_of_registers_takes_what_memory_held() {
-    let word = |half: u16, bits: u32| {
+    let word = |half: RegisterIndex, bits: u32| {
         Expr::bin(
             vlk_ir::ir::BinOp::And,
             Expr::reg(half, 64),
@@ -647,7 +648,7 @@ fn every_exclusive_retry_loop_becomes_an_atomic_operation() {
 fn check_retry_loop(
     isa: Isa,
     words: &[u32],
-    registers: &[u16],
+    registers: &[RegisterIndex],
     initial: u64,
     operand: u64,
     name: &str,
@@ -661,9 +662,9 @@ fn check_retry_loop(
 
 #[test]
 fn reservation_loops_become_atomic_operations_between_their_fences() {
-    const RISCV: (Isa, [u16; 3]) = (Isa::RiscV64, [0, 1, 2]);
-    const MIPS: (Isa, [u16; 3]) = (Isa::Mips64, [2, 3, 4]);
-    const POWERPC: (Isa, [u16; 3]) = (Isa::PowerPc64, [0, 1, 2]);
+    const RISCV: (Isa, [RegisterIndex; 3]) = (Isa::RiscV64, [0, 1, 2]);
+    const MIPS: (Isa, [RegisterIndex; 3]) = (Isa::Mips64, [2, 3, 4]);
+    const POWERPC: (Isa, [RegisterIndex; 3]) = (Isa::PowerPc64, [0, 1, 2]);
     let mut code = String::from("#include <stdint.h>\n");
     let mut main = String::from("int main(void) { uint64_t v;\n");
     // Each takes the address, an operand or a new value, and the expected value.

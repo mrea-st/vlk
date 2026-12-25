@@ -9,6 +9,7 @@ mod opcodes;
 pub mod text;
 
 use std::collections::BTreeSet;
+use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::FxHashMap;
 use vlk_arch::arch::wasm::{LOCAL0, SP};
@@ -28,7 +29,7 @@ pub(super) struct Lifter<'a> {
     program: &'a Program,
     module: &'a Module,
     results: Vec<ValType>,
-    locals: u16,
+    locals: RegisterIndex,
 }
 
 /// A call made as `ty` says: its arguments in the transfer registers, its
@@ -41,21 +42,21 @@ pub(crate) fn call(
     ty: &FuncType,
     clobbers: Option<Registers>,
 ) -> Stmt {
-    let transferred = ty.params.len().max(ty.results.len()) as u16;
+    let transferred = ty.params.len().max(ty.results.len()) as RegisterIndex;
     let args = ty
         .params
         .iter()
         .enumerate()
-        .map(|(position, param)| Expr::reg(position as u16, param.bits()))
+        .map(|(position, param)| Expr::reg(position as RegisterIndex, param.bits()))
         .collect();
     let outputs = ty
         .results
         .iter()
         .enumerate()
         .map(|(position, result)| CallOutput {
-            register: position as u16,
+            register: position as RegisterIndex,
             dest: RegRef {
-                index: position as u16,
+                index: position as RegisterIndex,
                 width: result.bits(),
             },
         })
@@ -186,19 +187,19 @@ impl<'a> Lifter<'a> {
         }
     }
 
-    fn local(index: u32) -> u16 {
-        LOCAL0 + index as u16
+    fn local(index: u32) -> RegisterIndex {
+        LOCAL0 + index as RegisterIndex
     }
 
-    fn slot(&self, height: u32) -> u16 {
-        LOCAL0 + self.locals + height as u16
+    fn slot(&self, height: u32) -> RegisterIndex {
+        LOCAL0 + self.locals + height as RegisterIndex
     }
 
     fn read(&self, height: u32, bits: u8) -> Expr {
         Expr::reg(self.slot(height), bits)
     }
 
-    fn assign(&mut self, index: u16, width: u8, value: Expr) {
+    fn assign(&mut self, index: RegisterIndex, width: u8, value: Expr) {
         self.out
             .stmts
             .push(Stmt::assign(RegRef { index, width }, value));
@@ -214,7 +215,7 @@ impl<'a> Lifter<'a> {
             .results
             .iter()
             .enumerate()
-            .map(|(position, ty)| Expr::reg(position as u16, ty.bits()))
+            .map(|(position, ty)| Expr::reg(position as RegisterIndex, ty.bits()))
             .collect();
         match values.len() {
             0 => Expr::number(0),
@@ -233,7 +234,7 @@ impl<'a> Lifter<'a> {
             .map(|(position, ty)| {
                 Stmt::assign(
                     RegRef {
-                        index: position as u16,
+                        index: position as RegisterIndex,
                         width: ty.bits(),
                     },
                     self.read(below + position as u32, ty.bits()),
@@ -282,7 +283,7 @@ impl<'a> Lifter<'a> {
 
     /// Runs `body` as often as the register `count` says, then goes on at
     /// `next`: blocks inside the instruction at `pc`.
-    fn repeat(&mut self, count: u16, pc: u64, next: u64, mut body: Vec<Stmt>) {
+    fn repeat(&mut self, count: RegisterIndex, pc: u64, next: u64, mut body: Vec<Stmt>) {
         let (head, left) = (inside(pc, 0), Expr::reg(count, 32));
         self.out.stmts.push(Stmt::branch(head));
         let done = Stmt::branch_if(Cond::Eq, 32, left.clone(), Expr::number(0), next);
@@ -312,7 +313,7 @@ impl<'a> Lifter<'a> {
         let ty = &module.types[ty as usize];
         let below = height - ty.params.len() as u32;
         for (position, param) in (0..).zip(&ty.params) {
-            let value = self.read(below + u32::from(position), param.bits());
+            let value = self.read(below + position, param.bits());
             self.assign(position, param.bits(), value);
         }
         let kind = if tail {
@@ -327,7 +328,7 @@ impl<'a> Lifter<'a> {
         }
         for (position, result) in (0..).zip(&ty.results) {
             let value = Expr::reg(position, result.bits());
-            self.set(below + u32::from(position), result.bits(), value);
+            self.set(below + position, result.bits(), value);
         }
         false
     }
@@ -362,7 +363,7 @@ impl<'a> Lifter<'a> {
         (!written.as_ref()?.contains(&table)).then_some(target)
     }
 
-    fn unsupported(&mut self, op: &Op, writes: Vec<u16>) {
+    fn unsupported(&mut self, op: &Op, writes: Vec<RegisterIndex>) {
         self.out.stmts.push(Stmt {
             at: None,
             kind: StmtKind::Unsupported {
@@ -386,14 +387,14 @@ impl<'a> Lifter<'a> {
         };
         match &instruction.op {
             Op::Entry { params, locals } => {
-                self.locals = locals.len() as u16;
+                self.locals = locals.len() as RegisterIndex;
                 for (index, ty) in locals.iter().enumerate() {
                     // No register holds a vector.
                     if *ty == ValType::V128 {
                         continue;
                     }
                     let value = if index < *params {
-                        Expr::reg(index as u16, ty.bits())
+                        Expr::reg(index as RegisterIndex, ty.bits())
                     } else {
                         Expr::number(0)
                     };

@@ -1,6 +1,7 @@
 use super::decode::decode;
 use super::instruction::decode as decode_one;
 use super::*;
+use vlk_arch::arch::RegisterIndex;
 use vlk_eval::eval;
 use vlk_ir::ir::{Call, FunctionIr};
 
@@ -27,7 +28,12 @@ fn lifted_in(code: Vec<u8>, modes: impl IntoIterator<Item = (u64, ArmMode)>) -> 
     ir
 }
 
-fn run(code: Vec<u8>, thumb: bool, registers: &[(u16, u64)], memory: &[(u64, u64)]) -> u64 {
+fn run(
+    code: Vec<u8>,
+    thumb: bool,
+    registers: &[(RegisterIndex, u64)],
+    memory: &[(u64, u64)],
+) -> u64 {
     let ir = lifted(code, thumb);
     let setup = eval::Setup {
         convention: eval::Convention {

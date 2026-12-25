@@ -2,6 +2,7 @@
 //! the validator, which checks them.
 
 use super::{BinOp, Block, Call, Expr, MachineInstruction, Stmt, StmtKind};
+use vlk_arch::arch::RegisterIndex;
 
 /// How much of the caller's stack a callee may write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,7 +28,7 @@ impl CallReach {
 }
 
 /// The offset of `addr` from the stack pointer `sp`, when it is one.
-pub fn sp_offset(addr: &Expr, sp: u16) -> Option<i64> {
+pub fn sp_offset(addr: &Expr, sp: RegisterIndex) -> Option<i64> {
     match split_offset(addr) {
         (Expr::Reg { index, .. }, offset) if *index == sp => Some(offset),
         _ => None,
@@ -210,8 +211,8 @@ pub const NARROW_FRAME: i64 = 1 << 20;
 
 /// Whether an address in the frame is used as a value: stored, passed, or
 /// computed with, rather than only loaded and stored through.
-pub fn frame_addresses_escape(blocks: &[Block], sp: u16) -> bool {
-    fn escapes(expr: &Expr, sp: u16) -> bool {
+pub fn frame_addresses_escape(blocks: &[Block], sp: RegisterIndex) -> bool {
+    fn escapes(expr: &Expr, sp: RegisterIndex) -> bool {
         match expr {
             Expr::Reg { index, .. } => *index == sp,
             Expr::Load { addr, .. } => {
@@ -315,7 +316,7 @@ pub fn loads_avoid(value: &Expr, addr: &Expr, width: u8) -> bool {
 }
 
 /// The address `offset` bytes past `register`, as [`split_offset`] takes it apart.
-pub fn address(register: u16, offset: i64) -> Expr {
+pub fn address(register: RegisterIndex, offset: i64) -> Expr {
     let base = Expr::reg(register, 64);
     if offset == 0 {
         base

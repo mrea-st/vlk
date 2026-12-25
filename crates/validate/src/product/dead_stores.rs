@@ -2,6 +2,7 @@
 //! assignments: no path reads what was removed before writing it again or returning.
 
 use std::collections::{BTreeMap, BTreeSet};
+use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::FxHashMap;
 use vlk_ir::ir::memory::{CallReach, NARROW_FRAME, call_reach, sp_offset};
@@ -18,7 +19,7 @@ const PASSED: &str = "a removed store is followed by a call of unknown arguments
 /// The frame bases before each statement, and the frame bytes each statement loads
 /// through them.
 pub(super) struct Frame {
-    sp: u16,
+    sp: RegisterIndex,
     convention: vlk_types::types::Convention,
     states: Vec<Vec<FrameAddresses>>,
     loads: Vec<Vec<Vec<(i64, u8)>>>,
@@ -123,7 +124,7 @@ impl Frame {
 
 /// Whether `stmt` may read bytes of the frame that none of its own loads names: through an
 /// address computed from one in the frame, or in code that was handed one.
-fn reached(stmt: &Stmt, state: &FrameAddresses, sp: u16) -> bool {
+fn reached(stmt: &Stmt, state: &FrameAddresses, sp: RegisterIndex) -> bool {
     let read = stmt.machine_memory().filter(|(_, accessed)| accessed.reads);
     stmt.operands()
         .into_iter()
@@ -168,7 +169,7 @@ fn near(state: &FrameAddresses) -> bool {
 /// from `entries`.
 fn escaped_states(
     blocks: &[Block],
-    sp: u16,
+    sp: RegisterIndex,
     entries: &[FrameAddresses],
 ) -> Option<Vec<Vec<FrameAddresses>>> {
     blocks
@@ -191,7 +192,7 @@ fn escaped_states(
 
 /// The register a statement loads whole from memory, the address and the width, whether or
 /// not the bits past those loaded are masked.
-fn restored(stmt: &Stmt) -> Option<(u16, &Expr, u8)> {
+fn restored(stmt: &Stmt) -> Option<(RegisterIndex, &Expr, u8)> {
     let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
         return None;
     };
@@ -219,7 +220,7 @@ fn restored(stmt: &Stmt) -> Option<(u16, &Expr, u8)> {
 /// it, to a slot the function loads nothing from but that register. It loads nothing where
 /// it leaves the register as it was, or never returns; one Swift or Go gives a meaning on
 /// entry may then have been stored for others to read.
-fn saves(application: &Application, frame: &Frame, at: (usize, usize), sp: u16) -> bool {
+fn saves(application: &Application, frame: &Frame, at: (usize, usize), sp: RegisterIndex) -> bool {
     let blocks = &application.before;
     let StmtKind::Store {
         addr,
@@ -304,10 +305,10 @@ pub fn thinned(application: &Application) -> Option<Vec<Block>> {
         } => Some((*index, frame.slot(addr, at)?, *width)),
         _ => None,
     };
-    let kept: BTreeSet<(u16, i64, u8)> = statements(&application.after)
+    let kept: BTreeSet<(RegisterIndex, i64, u8)> = statements(&application.after)
         .filter_map(|(at, stmt)| stored(&rewritten, at, stmt))
         .collect();
-    let gone: BTreeSet<(u16, i64, u8)> = statements(blocks)
+    let gone: BTreeSet<(RegisterIndex, i64, u8)> = statements(blocks)
         .filter_map(|(at, stmt)| {
             let slot = stored(&original, at, stmt)?;
             (!kept.contains(&slot) && saves(application, &original, at, sp)).then_some(slot)
@@ -375,7 +376,7 @@ fn unspecified(
     graph: Graph,
     absent: &BTreeSet<(usize, usize)>,
     at: (usize, usize),
-    sp: u16,
+    sp: RegisterIndex,
 ) -> bool {
     let blocks = &application.before;
     let StmtKind::Store {
@@ -407,7 +408,10 @@ fn unspecified(
 /// Whether the convention gives the value `register` has on entry no meaning: a general
 /// register a call may change that carries no argument, nor the address of a result or the
 /// one to return to. A float or vector register may carry one, or a part of one.
-pub(super) fn enters_meaningless(convention: vlk_types::types::Convention, register: u16) -> bool {
+pub(super) fn enters_meaningless(
+    convention: vlk_types::types::Convention,
+    register: RegisterIndex,
+) -> bool {
     // The conventions that list no float arguments have at most 16 general registers.
     let general = convention
         .float_arguments()
@@ -532,7 +536,7 @@ fn unpassed(
 /// the walk stops with whether it came to one.
 struct Reloaded<'a> {
     frame: &'a Frame,
-    register: u16,
+    register: RegisterIndex,
     slot: (i64, u8),
 }
 
@@ -564,7 +568,7 @@ impl Walk for Reloaded<'_> {
 /// state is whether some way has written the register since.
 struct Saved<'a> {
     frame: &'a Frame,
-    register: u16,
+    register: RegisterIndex,
     slot: (i64, u8),
 }
 
@@ -634,7 +638,7 @@ fn passed(frame: &Frame, stmt: &Stmt, at: (usize, usize), start: i64, width: u8)
 }
 
 /// An assignment of any width leaves the register holding nothing but what it wrote.
-fn reload(stmt: &Stmt, sp: u16) -> Option<u16> {
+fn reload(stmt: &Stmt, sp: RegisterIndex) -> Option<RegisterIndex> {
     match &stmt.kind {
         StmtKind::Assign { dest, .. } if dest.index != sp => Some(dest.index),
         _ => None,
@@ -737,7 +741,7 @@ fn left(outside: Outside, end: &'static str) -> &'static str {
 
 fn dead(
     application: &Application,
-    sp: u16,
+    sp: RegisterIndex,
     removed: &[(usize, usize)],
 ) -> Result<BTreeSet<Assumption>, &'static str> {
     let blocks = &application.before;
@@ -1149,7 +1153,7 @@ fn unread(
     graph: Graph,
     absent: &BTreeSet<(usize, usize)>,
     from: (usize, usize),
-    register: u16,
+    register: RegisterIndex,
 ) -> Result<(), &'static str> {
     walk(
         &mut Unread { absent, register },
@@ -1162,7 +1166,7 @@ fn unread(
 
 struct Unread<'a> {
     absent: &'a BTreeSet<(usize, usize)>,
-    register: u16,
+    register: RegisterIndex,
 }
 
 impl Walk for Unread<'_> {

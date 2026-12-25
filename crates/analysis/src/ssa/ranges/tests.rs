@@ -1,5 +1,6 @@
 use super::{Changes, Fact, MAX_GUARD_DEPTH, Ranges, decide, expression, refine, simplify};
 use crate::testing::{self, assign};
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::semantics::{evaluate, holds, mask};
 use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Origin, Stmt, StmtKind};
@@ -82,12 +83,12 @@ fn every_operation_keeps_the_values_it_can_produce() {
             Expr::reg(2, right_width)
         };
         let expr = Expr::unfolded(op, Expr::reg(1, left_width), rhs);
-        let facts = |index: u16| if index == 1 { left_fact } else { right_fact };
+        let facts = |index: RegisterIndex| if index == 1 { left_fact } else { right_fact };
         let fact =
             expression(&expr, &|index, bits| Some(facts(index).truncate(bits))).expect("defined");
         for a in &left {
             for b in &right {
-                let registers = |index: u16| Some(if index == 1 { *a } else { *b });
+                let registers = |index: RegisterIndex| Some(if index == 1 { *a } else { *b });
                 if let Some(value) = evaluate(&expr, &registers) {
                     assert!(
                         fact.contains(value),
@@ -239,7 +240,7 @@ fn ret(value: Expr) -> Stmt {
     Stmt::ret(value)
 }
 
-const RDI: u16 = 7;
+const RDI: RegisterIndex = 7;
 
 /// Boundary values for `rdi`: small numbers, the edges of each width and
 /// both signs.
@@ -678,7 +679,7 @@ fn an_extension_keeps_the_values_it_leaves_alone() {
 /// counter; without the fact the argument's upper bits may be anything.
 #[test]
 fn a_guarded_extended_argument_needs_no_mask() {
-    const N: u16 = 6;
+    const N: RegisterIndex = 6;
     let bound = || {
         Expr::bin(
             BinOp::Add,
@@ -732,9 +733,9 @@ fn a_guarded_extended_argument_needs_no_mask() {
 /// wrap: with `rsi` and `rdx` at 2^63, the mask of 256 decides the outcome.
 #[test]
 fn a_mask_in_a_compared_sum_goes_only_where_it_keeps_every_bit() {
-    const RSI: u16 = 6;
-    const RDX: u16 = 2;
-    const RCX: u16 = 1;
+    const RSI: RegisterIndex = 6;
+    const RDX: RegisterIndex = 2;
+    const RCX: RegisterIndex = 1;
     let sum = |operand: Expr| {
         Expr::bin(
             BinOp::Add,
@@ -770,7 +771,7 @@ fn a_mask_in_a_compared_sum_goes_only_where_it_keeps_every_bit() {
     // At the wrap, the two sums differ only for a value the mask changes.
     let half = 1u64 << 63;
     let outcome = |operand: &Expr, rcx: u64| {
-        let registers = |index: u16| match index {
+        let registers = |index: RegisterIndex| match index {
             RSI | RDX => Some(half),
             RCX => Some(rcx),
             RDI => Some(1),
@@ -897,7 +898,7 @@ fn a_loop_counter_keeps_the_low_bits_its_step_leaves() {
         let ranges = Ranges::solve(&ssa);
         let phi = ssa.phis[1]
             .iter()
-            .find(|phi| ssa.origin[usize::from(phi.value - vlk_ir::ir::VALUE_BASE)] == counter)
+            .find(|phi| ssa.origin[(phi.value - vlk_ir::ir::VALUE_BASE) as usize] == counter)
             .expect("the counter");
         let fact = ranges.fact(phi.value).expect("a fact");
         let known = fact.zeros | fact.ones;

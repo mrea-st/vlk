@@ -1,6 +1,7 @@
 //! What registers are known to hold while a pass walks the statements of a block.
 
 use std::hash::Hash;
+use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -10,14 +11,14 @@ use vlk_ir::ir::{Expr, Stmt, StmtKind};
 struct Entry<V> {
     value: V,
     /// The registers it holds for: the one that holds the value and those it reads.
-    registers: FxHashSet<u16>,
+    registers: FxHashSet<RegisterIndex>,
     memory: bool,
 }
 
 /// Values by what holds them, each until a statement writes what it holds for.
 pub(crate) struct Remembered<K, V> {
     entries: FxHashMap<K, Entry<V>>,
-    users: FxHashMap<u16, FxHashSet<K>>,
+    users: FxHashMap<RegisterIndex, FxHashSet<K>>,
 }
 
 impl<K, V> Default for Remembered<K, V> {
@@ -36,7 +37,7 @@ impl<K: Copy + Eq + Hash, V> Remembered<K, V> {
 
     /// Remembers that `register`, which was just assigned, holds `value`, computed from
     /// `sources`, where these are the same after the assignment as before it.
-    pub fn insert(&mut self, key: K, value: V, register: u16, sources: &[&Expr]) {
+    pub fn insert(&mut self, key: K, value: V, register: RegisterIndex, sources: &[&Expr]) {
         let mut registers = FxHashSet::default();
         for source in sources {
             collect_reads(source, &mut registers);

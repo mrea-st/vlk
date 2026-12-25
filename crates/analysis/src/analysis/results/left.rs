@@ -2,6 +2,7 @@
 //! before any pass runs.
 
 use vlk_arch::arch::RETURN;
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::visit::statement_writes_register;
 use vlk_ir::ir::{Block, Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
 use vlk_loader::loader::{Function, Image};
@@ -139,7 +140,7 @@ fn partial<'a>(values: impl Iterator<Item = &'a Expr>) -> Option<u8> {
     width
 }
 
-fn may_be_pointer(value: &Expr, frame: [u16; 2]) -> bool {
+fn may_be_pointer(value: &Expr, frame: [RegisterIndex; 2]) -> bool {
     match value {
         Expr::Reg { .. } | Expr::Const(0, _) => true,
         Expr::Select { then, els, .. } => may_be_pointer(then, frame) && may_be_pointer(els, frame),

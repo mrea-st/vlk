@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, VecDeque};
+use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_types::types::Registers;
@@ -6,7 +7,7 @@ use vlk_types::types::Registers;
 use vlk_ir::ir::{Block, Expr, Stmt, StmtKind};
 
 type Writes = Vec<Vec<Option<Registers>>>;
-type Entries = BTreeMap<Vec<(u16, u64)>, Registers>;
+type Entries = BTreeMap<Vec<(RegisterIndex, u64)>, Registers>;
 
 /// Keeps boolean assignments separate at joins so a guarded read does not
 /// require an entry value when every path enabling it first writes it.
@@ -42,7 +43,7 @@ pub(super) fn definite_writes(blocks: &[Block], writes: &[Vec<Registers>]) -> Op
             return None;
         }
         let mut written = entering[index][&key];
-        let mut constants: FxHashMap<u16, u64> = key.into_iter().collect();
+        let mut constants: FxHashMap<RegisterIndex, u64> = key.into_iter().collect();
         let mut branch = None;
         for (position, stmt) in blocks[index].stmts.iter().enumerate() {
             match &mut result[index][position] {

@@ -2,10 +2,11 @@
 
 use std::io::Write;
 use std::process::{Command, Stdio};
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{Block, Expr, FunctionIr, RegRef, Stmt};
 
-pub(crate) fn assign(index: u16, value: Expr) -> Stmt {
+pub(crate) fn assign(index: RegisterIndex, value: Expr) -> Stmt {
     Stmt::assign(RegRef::new(index, 64), value)
 }
 

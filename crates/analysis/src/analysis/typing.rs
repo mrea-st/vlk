@@ -1,4 +1,5 @@
 use vlk_arch::arch;
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::semantics::mask;
 use vlk_ir::ir::{BinOp, Expr, FunctionIr};
 use vlk_types::types::{CType, Param};
@@ -7,7 +8,7 @@ use crate::types::signs::{SMALL_NEGATIVE, SignEvidence, signed_operation, sums_s
 
 pub(crate) fn apply_width_types(
     ir: &mut FunctionIr,
-    uniform_32: &rustc_hash::FxHashSet<u16>,
+    uniform_32: &rustc_hash::FxHashSet<RegisterIndex>,
     returned: Option<&super::returned_width::Returned>,
 ) {
     use super::returned_width::Width;
@@ -15,7 +16,7 @@ pub(crate) fn apply_width_types(
     let entry = call_output_entry_demands(ir, &outputs);
     let demands = std::cell::OnceCell::new();
     // A register only ever written, or only ever read, at 32 bits holds a 32-bit value.
-    let narrow = |ir: &FunctionIr, index: u16| -> bool {
+    let narrow = |ir: &FunctionIr, index: RegisterIndex| -> bool {
         uniform_32.contains(&index) || narrow_only(ir, index, &outputs, entry.as_ref(), &demands)
     };
     let wide_return = returned.map(|returned| {
@@ -137,12 +138,12 @@ pub(crate) fn widen_returned_address(ir: &mut FunctionIr) {
     }
 }
 
-type LiveCallOutputs = Option<rustc_hash::FxHashSet<(usize, usize, u16)>>;
+type LiveCallOutputs = Option<rustc_hash::FxHashSet<(usize, usize, RegisterIndex)>>;
 
 fn call_output_entry_demands(
     ir: &FunctionIr,
     outputs: &LiveCallOutputs,
-) -> Option<rustc_hash::FxHashMap<u16, u64>> {
+) -> Option<rustc_hash::FxHashMap<RegisterIndex, u64>> {
     let Some(outputs) = outputs.as_ref() else {
         return None;
     };
@@ -198,10 +199,10 @@ fn live_call_outputs(ir: &FunctionIr) -> LiveCallOutputs {
 
 fn narrow_only(
     ir: &FunctionIr,
-    register: u16,
+    register: RegisterIndex,
     outputs: &LiveCallOutputs,
-    entry: Option<&rustc_hash::FxHashMap<u16, u64>>,
-    demands: &std::cell::OnceCell<Option<rustc_hash::FxHashMap<u16, u64>>>,
+    entry: Option<&rustc_hash::FxHashMap<RegisterIndex, u64>>,
+    demands: &std::cell::OnceCell<Option<rustc_hash::FxHashMap<RegisterIndex, u64>>>,
 ) -> bool {
     let mut uses = WidthUses {
         reads_narrow: true,
@@ -281,7 +282,12 @@ struct WidthUses {
     seen: bool,
 }
 
-fn collect_uses(stmt: &vlk_ir::ir::Stmt, register: u16, output_live: bool, uses: &mut WidthUses) {
+fn collect_uses(
+    stmt: &vlk_ir::ir::Stmt,
+    register: RegisterIndex,
+    output_live: bool,
+    uses: &mut WidthUses,
+) {
     use vlk_ir::ir::{Expr, StmtKind};
     uses.unknown_write |= matches!(&stmt.kind, StmtKind::Unsupported { .. })
         && vlk_ir::ir::visit::statement_writes_register(stmt, register);
@@ -468,7 +474,7 @@ fn apply_partial_return_with(ir: &mut FunctionIr, read_alone: &dyn Fn(u64, bool)
     {
         return;
     }
-    let returned = |value: &Expr| -> Option<(u16, u64)> {
+    let returned = |value: &Expr| -> Option<(RegisterIndex, u64)> {
         match value {
             Expr::Reg { index, .. } => Some((*index, u64::MAX)),
             Expr::Bin {
@@ -488,7 +494,7 @@ fn apply_partial_return_with(ir: &mut FunctionIr, read_alone: &dyn Fn(u64, bool)
     let Some(ssa) = crate::ssa::build(ir) else {
         return;
     };
-    let definitions: rustc_hash::FxHashMap<u16, &Expr> = ssa
+    let definitions: rustc_hash::FxHashMap<RegisterIndex, &Expr> = ssa
         .ir
         .code
         .blocks
@@ -499,7 +505,7 @@ fn apply_partial_return_with(ir: &mut FunctionIr, read_alone: &dyn Fn(u64, bool)
             _ => None,
         })
         .collect();
-    let phis: rustc_hash::FxHashMap<u16, &[u16]> = ssa
+    let phis: rustc_hash::FxHashMap<RegisterIndex, &[RegisterIndex]> = ssa
         .phis
         .iter()
         .flatten()
@@ -548,7 +554,7 @@ fn apply_partial_return_with(ir: &mut FunctionIr, read_alone: &dyn Fn(u64, bool)
     // it is used elsewhere, or no assignment made it. No compiler computes what nothing
     // reads, so one that only the merge reads is part of the result. If so, what it is,
     // and whether only its other uses speak against a result.
-    let left_over = |kept: u16| -> Option<(Kept, bool)> {
+    let left_over = |kept: RegisterIndex| -> Option<(Kept, bool)> {
         let (mut sure, mut guessed) = (Kept::Unknown, false);
         let mut pending = vec![(kept, false)];
         let mut seen = rustc_hash::FxHashSet::default();
@@ -1335,7 +1341,7 @@ fn kept_stack_parameters(ir: &FunctionIr) -> Vec<usize> {
 }
 
 /// How many loads in `expr` read the stack slot at `offset`.
-fn stack_slot_loads(expr: &vlk_ir::ir::Expr, sp: u16, offset: i64) -> usize {
+fn stack_slot_loads(expr: &vlk_ir::ir::Expr, sp: RegisterIndex, offset: i64) -> usize {
     vlk_ir::ir::visit::loads(expr)
         .into_iter()
         .filter(|(addr, _)| vlk_ir::ir::memory::sp_offset(addr, sp) == Some(offset))

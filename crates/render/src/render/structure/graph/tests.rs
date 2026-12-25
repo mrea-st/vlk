@@ -1,3 +1,4 @@
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Block, Cond, Expr, FunctionIr, Stmt, StmtKind};
 
@@ -46,7 +47,7 @@ fn equal_values_decide_every_comparison_and_the_selections_on_them() {
 #[test]
 fn a_branch_past_a_three_way_compare_it_decided_goes_through_it_again() {
     // *r7 = r1; if (r1 != r2) goto test; goto join; test: if (sign of r1 <=> r2 is clear) goto join;
-    let test = |rhs: u16| {
+    let test = |rhs: RegisterIndex| {
         Stmt::brif(
             Cond::Eq,
             Expr::bin(
@@ -142,7 +143,7 @@ fn a_handler_goes_on_through_the_jump_it_falls_to() {
 #[test]
 fn a_store_that_changes_what_its_value_is_read_from_leaves_the_test() {
     let byte = |value: Expr| Expr::bin(BinOp::And, value, Expr::number(0xff));
-    let next = |place: u16| {
+    let next = |place: RegisterIndex| {
         let read = Expr::load(Expr::reg(place, 64), 1);
         Expr::bin(BinOp::Add, read, Expr::number(1))
     };

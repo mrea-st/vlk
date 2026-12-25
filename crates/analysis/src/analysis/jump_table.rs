@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::FxHashSet;
 use std::collections::BTreeSet;
@@ -231,7 +232,13 @@ impl Tables<'_> {
     /// upper bound, so the table ends before that at the next one, at the first entry that
     /// leads nowhere, or at its first case, whose code lies there; and it begins no earlier
     /// than its own address.
-    fn read(&self, jump: &Jump, entry: u16, width: u64, way: &Indexed) -> Option<Entries> {
+    fn read(
+        &self,
+        jump: &Jump,
+        entry: RegisterIndex,
+        width: u64,
+        way: &Indexed,
+    ) -> Option<Entries> {
         let fact = jump.fact(&way.index, true);
         // A branch that bounds the index shows that every entry is meant, one in a part of
         // the function that lies elsewhere too.
@@ -325,7 +332,7 @@ impl Tables<'_> {
 
     /// Where the jump goes by the entry at `at`, when that is code of the instruction set
     /// it selects, an instruction may start there and the program cannot write the entry.
-    fn case(&self, jump: &Jump, entry: u16, at: u64, width: u64) -> Option<u64> {
+    fn case(&self, jump: &Jump, entry: RegisterIndex, at: u64, width: u64) -> Option<u64> {
         let image = self.program.image();
         image.section_at(at).filter(|section| section.fixed())?;
         at.checked_add(width)?;
@@ -399,7 +406,7 @@ fn low_bits(expr: Expr, bits: u32) -> Expr {
 
 /// Puts a switch in the place of each jump, and gives the blocks that held one to the
 /// address in a register, with that register.
-pub fn apply(blocks: &mut [Block], recovered: &[Recovered]) -> Vec<(usize, u16)> {
+pub fn apply(blocks: &mut [Block], recovered: &[Recovered]) -> Vec<(usize, RegisterIndex)> {
     let mut held = Vec::new();
     for entry in recovered {
         let Some(position) = blocks

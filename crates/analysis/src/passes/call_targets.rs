@@ -1,5 +1,6 @@
 //! Call targets loaded right before an indirect call, written into the call.
 
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Format;
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::CType;
@@ -18,7 +19,7 @@ fn unmask(value: &Expr, pointer_width: u8) -> &Expr {
 }
 
 /// The register `value` reads a whole pointer from.
-fn pointer_register(value: &Expr, pointer_width: u8) -> Option<u16> {
+fn pointer_register(value: &Expr, pointer_width: u8) -> Option<RegisterIndex> {
     match unmask(value, pointer_width) {
         Expr::Reg { index, width } if *width == 64 || *width == pointer_width * 8 => Some(*index),
         _ => None,

@@ -1,4 +1,5 @@
 use rustc_hash::FxHashSet;
+use vlk_arch::arch::RegisterIndex;
 
 use crate::render::expr::Ctx;
 use crate::render::structure::Node;
@@ -30,7 +31,7 @@ pub(in crate::render) fn fold(ir: &FunctionIr, nodes: &mut Vec<Node>, ctx: &Ctx<
     walk(nodes, ctx, &once) || changed
 }
 
-fn walk(nodes: &mut Vec<Node>, ctx: &Ctx<'_>, once: &FxHashSet<u16>) -> bool {
+fn walk(nodes: &mut Vec<Node>, ctx: &Ctx<'_>, once: &FxHashSet<RegisterIndex>) -> bool {
     let mut changed = false;
     for body in nodes.iter_mut().flat_map(Node::bodies_mut) {
         changed |= walk(body, ctx, once);
@@ -137,7 +138,7 @@ fn unsigned_load_fits(value: &Expr, bits: u8) -> bool {
     }
 }
 
-fn unsigned_register(index: u16, ctx: &Ctx<'_>) -> bool {
+fn unsigned_register(index: RegisterIndex, ctx: &Ctx<'_>) -> bool {
     plain_register(index, ctx)
         && ctx
             .known(index)
@@ -145,14 +146,14 @@ fn unsigned_register(index: u16, ctx: &Ctx<'_>) -> bool {
             .is_some_and(|ty| ty.integer && ty.bits == 64 && !ty.signed)
 }
 
-pub(super) fn plain_register(index: u16, ctx: &Ctx<'_>) -> bool {
+pub(super) fn plain_register(index: RegisterIndex, ctx: &Ctx<'_>) -> bool {
     !ctx.names.get(&index).is_some_and(|name| {
         name.bytes()
             .any(|byte| !byte.is_ascii_alphanumeric() && byte != b'_')
     })
 }
 
-pub(super) fn same_type_copy(dest: u16, value: &Expr, ctx: &Ctx<'_>) -> bool {
+pub(super) fn same_type_copy(dest: RegisterIndex, value: &Expr, ctx: &Ctx<'_>) -> bool {
     let Expr::Reg { index, width: 64 } = value else {
         return false;
     };

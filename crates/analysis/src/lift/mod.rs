@@ -66,6 +66,7 @@ use machine::{Decoded, Emitter, Machine, Write, arm_hint, known, undecodable};
 pub(crate) use stack_probes::drop_stack_probes;
 use stack_results::take_stack_results;
 pub(crate) use stack_results::{stack_result_places, stored_stack_results};
+use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::FxHashSet;
 use std::ops::{Bound, RangeBounds};
@@ -329,7 +330,7 @@ impl WithLifter for Lift<'_> {
 /// Whether instructions read a register, as they are encoded: the lifted code no longer shows
 /// it where what the register held was known, or where nothing uses what they compute.
 struct Reads<'a> {
-    register: u16,
+    register: RegisterIndex,
     start: u64,
     /// Where the instructions that count are.
     addresses: (Bound<u64>, Bound<u64>),
@@ -382,7 +383,7 @@ pub(crate) fn instructions_read(
     (start, end): (u64, u64),
     first: bool,
     except: &[u64],
-    register: u16,
+    register: RegisterIndex,
 ) -> bool {
     let size = end.saturating_sub(start);
     // No instruction is longer than 15 bytes.

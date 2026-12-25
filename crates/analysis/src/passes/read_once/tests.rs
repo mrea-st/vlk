@@ -1,5 +1,6 @@
 use super::{fold_values_read_once, fold_values_read_once_except};
 use crate::testing::assign;
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_eval::eval::{self, Outcome, Setup};
 use vlk_ir::ir::{
@@ -7,8 +8,8 @@ use vlk_ir::ir::{
 };
 use vlk_types::types::{CType, Convention, DebugLocal, Param};
 
-const V1: u16 = VARIABLE_BASE;
-const V2: u16 = VARIABLE_BASE + 1;
+const V1: RegisterIndex = VARIABLE_BASE;
+const V2: RegisterIndex = VARIABLE_BASE + 1;
 
 fn load(addr: Expr) -> Expr {
     Expr::load(addr, 8)
@@ -25,7 +26,7 @@ fn call(args: Vec<Expr>) -> Stmt {
     })
 }
 
-fn field(base: u16, offset: u64) -> Expr {
+fn field(base: RegisterIndex, offset: u64) -> Expr {
     load(Expr::bin(
         BinOp::Add,
         Expr::reg(base, 64),
@@ -89,7 +90,7 @@ fn allocated_frame_loads_stay_before_calls_and_atomics() {
     }
 }
 
-fn run(ir: &FunctionIr, registers: &[(u16, u64)], memory: &[(u64, u64)]) -> Outcome {
+fn run(ir: &FunctionIr, registers: &[(RegisterIndex, u64)], memory: &[(u64, u64)]) -> Outcome {
     let outcome = eval::run(
         ir,
         &Setup {
@@ -112,7 +113,7 @@ fn ret(value: Expr) -> Stmt {
 }
 
 /// Inputs that point rdi and rsi at two words of memory.
-const POINTERS: [(u16, u64); 2] = [(7, 0x3000_0000_2000), (6, 0x3000_0000_3000)];
+const POINTERS: [(RegisterIndex, u64); 2] = [(7, 0x3000_0000_2000), (6, 0x3000_0000_3000)];
 
 /// A value read once moves into its reader, past what cannot change it and
 /// no further.
@@ -251,7 +252,12 @@ fn a_folded_value_keeps_the_widths_its_assignment_and_readers_gave_it() {
         values.iter().map(|word| vec![(address, *word)]).collect()
     };
     /// A name, the function, and its registers and memory words.
-    type Row = (String, FunctionIr, Vec<(u16, u64)>, Vec<Vec<(u64, u64)>>);
+    type Row = (
+        String,
+        FunctionIr,
+        Vec<(RegisterIndex, u64)>,
+        Vec<Vec<(u64, u64)>>,
+    );
     let mut rows: Vec<Row> = Vec::new();
     for signed in [false, true] {
         let mut ir = FunctionIr::single_block(
@@ -447,7 +453,7 @@ fn a_value_that_a_declaration_gives_does_not_move() {
         size: 1,
     });
     let declared = [V1].into_iter().collect();
-    type Fold = fn(&mut FunctionIr, &rustc_hash::FxHashSet<u16>);
+    type Fold = fn(&mut FunctionIr, &rustc_hash::FxHashSet<RegisterIndex>);
     let folds: [(FunctionIr, Fold); 2] = [
         (read, fold_values_read_once_except),
         (stored, |ir, declared| {

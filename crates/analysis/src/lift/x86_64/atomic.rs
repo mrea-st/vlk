@@ -3,9 +3,10 @@ use super::{
     memory_address, memory_width, operand, write_operand,
 };
 use crate::lift::flags;
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::{AtomicOp, MachineInstruction, Ordering};
 
-const OUTPUT: u16 = vlk_ir::ir::temporaries::X86_ATOMIC;
+const OUTPUT: RegisterIndex = vlk_ir::ir::temporaries::X86_ATOMIC;
 
 pub(super) fn is_atomic(instruction: &Instruction) -> bool {
     instruction.has_lock_prefix()
@@ -168,7 +169,7 @@ fn wide_compare_exchange(lifter: &mut Lifter, addr: Expr, width: u8) {
     let equal = Flags::difference(half, difference.clone(), Expr::number(0));
     lifter.set_flags(equal.keeping(flags::ALL & !flags::ZERO, lifter.earlier()));
     // Both decisions are made before either expected register changes.
-    let kept = |register: u16, found: Expr| {
+    let kept = |register: RegisterIndex, found: Expr| {
         Expr::select(
             Cond::Eq,
             half,

@@ -10,6 +10,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::Instant;
+use vlk_arch::arch::RegisterIndex;
 
 use crate::emulation::Memory;
 use crate::eval::code::Code;
@@ -70,7 +71,7 @@ type Lifted = Rc<RefCell<BTreeMap<u64, Rc<Code>>>>;
 #[derive(Clone)]
 struct ReturnFrame {
     cursor: Cursor,
-    temporaries: BTreeMap<u16, Term>,
+    temporaries: BTreeMap<RegisterIndex, Term>,
     outputs: Vec<CallOutput>,
     pushed: u64,
     return_address: u64,
@@ -100,7 +101,7 @@ pub struct State {
     source_digest: [u8; 32],
     isa: Isa,
     convention: vlk_types::types::Convention,
-    registers: BTreeMap<u16, Term>,
+    registers: BTreeMap<RegisterIndex, Term>,
     memory: Rc<BTreeMap<u64, Term>>,
     #[expect(
         clippy::rc_buffer,
@@ -137,7 +138,7 @@ pub struct State {
     argv: Vec<Vec<Term>>,
     arguments: BTreeMap<usize, Term>,
     input_memory: BTreeMap<u64, Term>,
-    input_registers: BTreeMap<u16, Term>,
+    input_registers: BTreeMap<RegisterIndex, Term>,
     returns: Vec<ReturnFrame>,
     stop: Option<Stop>,
     model_diagnostics: Vec<String>,
@@ -318,7 +319,7 @@ impl State {
         &mut self,
         image: &Image,
         options: &Options,
-        physical: &[u16],
+        physical: &[RegisterIndex],
     ) -> Result<u64> {
         let memory = self.mapped_memory(image);
         let initial = match crate::emulation::tls::initial(image, &memory, options.canary.as_ref())
@@ -357,7 +358,7 @@ impl State {
         &mut self,
         binary: &dyn crate::emulation::Executable,
         options: &Options,
-        physical: &[u16],
+        physical: &[RegisterIndex],
         stack: u64,
     ) -> Result<()> {
         for (index, value) in options.argument_values.iter().enumerate() {
@@ -532,7 +533,7 @@ impl State {
     }
 
     /// Reads a physical or lifted register. Uninitialized registers are errors.
-    pub fn read_register(&self, index: u16) -> Result<Term> {
+    pub fn read_register(&self, index: RegisterIndex) -> Result<Term> {
         self.registers.get(&index).cloned().ok_or_else(|| {
             invalid(format!(
                 "undefined register {index} at 0x{:x}",
@@ -542,7 +543,7 @@ impl State {
     }
 
     /// Writes a full register value. Partial writes are represented by the lifted IR.
-    pub fn write_register(&mut self, index: u16, term: Term) -> Result<()> {
+    pub fn write_register(&mut self, index: RegisterIndex, term: Term) -> Result<()> {
         self.check_term(&term)?;
         if !crate::eval::emulation::runner::physical_registers(self.isa).contains(&index) {
             return Err(invalid(format!("unknown physical register {index}")));

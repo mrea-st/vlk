@@ -1,13 +1,14 @@
 use super::*;
 use crate::testing::assign;
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Call, RegRef, Stmt};
 use vlk_types::types::{Access, Convention, Param, Structure};
 
-const FIRST: u16 = VARIABLE_BASE;
-const SECOND: u16 = VARIABLE_BASE + 1;
+const FIRST: RegisterIndex = VARIABLE_BASE;
+const SECOND: RegisterIndex = VARIABLE_BASE + 1;
 
-fn store(index: u16, width: u8) -> Stmt {
+fn store(index: RegisterIndex, width: u8) -> Stmt {
     Stmt::store(Expr::reg(index, 64), Expr::number(7), width)
 }
 
@@ -37,7 +38,7 @@ fn pointers() -> FunctionIr {
         .enumerate()
         .map(|(index, name)| {
             Param::new(
-                index as u16,
+                index as RegisterIndex,
                 name.to_owned(),
                 CType::pointer_to(CType::int(1, false)),
             )

@@ -1,4 +1,5 @@
 use super::*;
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{Estimated, FunctionIr, RegRef, Stmt, StmtKind};
 
@@ -56,7 +57,7 @@ fn constructors_and_simplification_are_equivalent() {
                 arbitrary,
                 Expr::unfolded(
                     BinOp::Shl,
-                    Expr::reg(u16::from(part), bits),
+                    Expr::reg(RegisterIndex::from(part), bits),
                     Expr::number(u64::from(part) * u64::from(bits)),
                 ),
             );

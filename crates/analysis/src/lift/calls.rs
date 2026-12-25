@@ -2,6 +2,7 @@
 //! from the target, and a call through a register holding a known address goes to it.
 
 use rustc_hash::FxHashMap;
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_arch::arch::x86::X87_RESULT;
 use vlk_base::target::{Format, Isa};
@@ -119,7 +120,7 @@ pub(super) struct Calls {
     rules: Rules,
     start: u64,
     known: Facts,
-    loaded: FxHashMap<u16, u64>,
+    loaded: FxHashMap<RegisterIndex, u64>,
 }
 
 fn slot_word(slot: u64, isa: Isa) -> Expr {
@@ -153,7 +154,7 @@ impl Calls {
     fn fold(&mut self, image: &Image, stmts: &mut [Stmt], index: usize) {
         // A register that keeps an address through the function, or holds
         // a copy of one in a register the function saves, is read as it.
-        let fixed: Vec<(u16, Expr)> = self
+        let fixed: Vec<(RegisterIndex, Expr)> = self
             .rules
             .fixed
             .iter()
@@ -559,7 +560,7 @@ pub(super) fn count_formats(
         let mut known = begins.get(&block.start).cloned().unwrap_or_default();
         // The slots whose words registers were loaded from, where the
         // address is known: a call through one reaches what the slot holds.
-        let mut loaded = rustc_hash::FxHashMap::<u16, Expr>::default();
+        let mut loaded = rustc_hash::FxHashMap::<RegisterIndex, Expr>::default();
         let mut passed = handed
             .as_ref()
             .zip(holds.as_ref().map(|holds| holds[position]));
@@ -590,9 +591,9 @@ pub(super) fn count_formats(
 
 /// Notes in `loaded` the slot at a known address that `stmt` loads a register from.
 fn note_loaded(
-    loaded: &mut FxHashMap<u16, Expr>,
+    loaded: &mut FxHashMap<RegisterIndex, Expr>,
     stmt: &Stmt,
-    value: impl Fn(&FxHashMap<u16, Expr>, &Expr) -> Option<u64>,
+    value: impl Fn(&FxHashMap<RegisterIndex, Expr>, &Expr) -> Option<u64>,
 ) {
     let address = match &stmt.kind {
         StmtKind::Assign {
@@ -660,7 +661,11 @@ fn thread_local_call(image: &Image, slot: &Expr) -> Option<ThreadLocalCall> {
 }
 
 /// The address `expr` holds where it was loaded from an entry of the global offset table.
-fn entry_loaded(image: &Image, loaded: &FxHashMap<u16, Expr>, expr: &Expr) -> Option<u64> {
+fn entry_loaded(
+    image: &Image,
+    loaded: &FxHashMap<RegisterIndex, Expr>,
+    expr: &Expr,
+) -> Option<u64> {
     let Expr::Reg { index, .. } = expr else {
         return None;
     };
@@ -722,7 +727,7 @@ fn keep_registers_over_thread_locals(
             let mut known = begins.get(&block.start).cloned().unwrap_or_default();
             let mut loaded = FxHashMap::default();
             for stmt in &mut block.stmts {
-                let value = |loaded: &FxHashMap<u16, Expr>, expr: &Expr| {
+                let value = |loaded: &FxHashMap<RegisterIndex, Expr>, expr: &Expr| {
                     super::constants::value(&known, expr, image, rules)
                         .map(|(value, _)| value)
                         .or_else(|| entry_loaded(image, loaded, expr))
@@ -793,7 +798,7 @@ struct Held {
 /// Where a call of a variadic function tells how many floating-point registers it
 /// passes: System V x86-64 calls count them in al, and 32-bit `PowerPC` calls set
 /// condition bit 6 where they pass any.
-pub(crate) fn counts_floats_in(convention: Convention) -> Option<u16> {
+pub(crate) fn counts_floats_in(convention: Convention) -> Option<RegisterIndex> {
     match convention {
         Convention::SysV => Some(vlk_arch::arch::RETURN),
         Convention::PowerPc => Some(vlk_arch::arch::powerpc::condition(6)),
@@ -826,7 +831,7 @@ fn low_byte(value: &Expr) -> Option<u8> {
 }
 
 impl Held {
-    fn pass(&mut self, stmt: &Stmt, counts: Option<u16>) {
+    fn pass(&mut self, stmt: &Stmt, counts: Option<RegisterIndex>) {
         if matches!(&stmt.kind, StmtKind::Call(Call { kind, .. }) if *kind != CallKind::Syscall) {
             *self = Self::default();
             return;
@@ -870,7 +875,7 @@ impl Held {
 
     /// The register with the first part of the address `addr`, where the load adds the
     /// rest: it holds nothing a call could take.
-    fn first_part(&self, addr: &Expr) -> Option<u16> {
+    fn first_part(&self, addr: &Expr) -> Option<RegisterIndex> {
         match addr {
             Expr::Bin {
                 op: BinOp::Add,
@@ -983,7 +988,7 @@ pub(crate) fn count_further_arguments(
     let counts = counts_floats_in(convention);
     let handed = Handed::new(program, blocks);
     for (block, mut held) in blocks.iter_mut().zip(holds) {
-        let mut constants = FxHashMap::<u16, u64>::default();
+        let mut constants = FxHashMap::<RegisterIndex, u64>::default();
         for stmt in &mut block.stmts {
             let constant = |register| constants.get(&register).copied();
             drop_unset(summaries, stmt, &held, &handed);
@@ -1007,7 +1012,7 @@ pub(crate) fn count_further_arguments(
 /// An argument the callee takes and does not read.
 pub(crate) struct Unread {
     position: usize,
-    pub(crate) register: u16,
+    pub(crate) register: RegisterIndex,
     /// Whether the callee's declaration names it.
     declared: bool,
     /// Whether it is a float of single precision.
@@ -1128,7 +1133,7 @@ struct Handed<'a> {
     function: u64,
     /// The code before any of its calls is given its arguments.
     code: Vec<vlk_ir::ir::Block>,
-    parameters: std::cell::OnceCell<FxHashMap<u16, bool>>,
+    parameters: std::cell::OnceCell<FxHashMap<RegisterIndex, bool>>,
 }
 
 impl<'a> Handed<'a> {
@@ -1143,7 +1148,7 @@ impl<'a> Handed<'a> {
 
     /// Whether `register`, still as the function was entered, holds a parameter of it,
     /// where its declaration, its code or the calls of it tell.
-    fn parameter(&self, register: u16, held: &Held) -> Option<bool> {
+    fn parameter(&self, register: RegisterIndex, held: &Held) -> Option<bool> {
         if held.own.contains(register) {
             return Some(true);
         }
@@ -1156,7 +1161,7 @@ impl<'a> Handed<'a> {
     /// How many of `registers` a call hands on: up to the last known parameter, or
     /// `all` that may be one where none is known. Also whether no later one may be a
     /// parameter.
-    fn count(&self, registers: &[u16], held: &Held, all: bool) -> (usize, bool) {
+    fn count(&self, registers: &[RegisterIndex], held: &Held, all: bool) -> (usize, bool) {
         let states: Vec<Option<bool>> = registers
             .iter()
             .take_while(|register| held.entered.contains(**register))
@@ -1206,7 +1211,7 @@ fn count_further(
     call: &mut Stmt,
     held: &Held,
     handed: &Handed<'_>,
-    constant: impl Fn(u16) -> Option<u64>,
+    constant: impl Fn(RegisterIndex) -> Option<u64>,
 ) {
     let image = handed.program.image();
     let Some(target) = crate::lift::called(image, call) else {
@@ -1237,7 +1242,7 @@ fn count_further(
         return;
     }
     let named = taken.counted(*convention);
-    let last_set = |registers: &[u16]| {
+    let last_set = |registers: &[RegisterIndex]| {
         registers
             .iter()
             .rposition(|register| held.set.contains(*register))
@@ -1266,7 +1271,7 @@ fn count_further(
         let by_position =
             convention.counts_floats_with_integers() || *convention == Convention::O32;
         if by_position && floats != 0 {
-            let mut passed: Vec<u16> = taken.registers().collect();
+            let mut passed: Vec<RegisterIndex> = taken.registers().collect();
             if taken.further.is_some_and(|further| further.integers) {
                 let from = places_taken(&taken, *convention);
                 let last = last_set(registers);
@@ -1348,7 +1353,7 @@ fn count_further(
             return;
         }
     }
-    let mut hand_on = |registers: &[u16], all: bool| {
+    let mut hand_on = |registers: &[RegisterIndex], all: bool| {
         let (count, certain) = handed.count(registers, held, all);
         *undecided |= !certain;
         count
@@ -1819,7 +1824,7 @@ pub(crate) fn call(
     let mut outputs = vlk_ir::ir::fallback_call_outputs(convention, image.isa, clobbers);
     // What a function leaves in a register it should have kept, as one that switches
     // Go's goroutine does, its callers go on with.
-    let kept = |register: &u16| !convention.clobbered().contains(register);
+    let kept = |register: &RegisterIndex| !convention.clobbered().contains(register);
     let changed = clobbers.iter().flat_map(|clobbers| clobbers.iter());
     outputs.extend(changed.filter(kept).map(|register| CallOutput {
         register,

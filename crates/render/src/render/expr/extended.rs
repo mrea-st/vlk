@@ -9,6 +9,7 @@ use crate::render::locals::part_of;
 use crate::render::stmt::Assignment;
 use crate::render::support::guarded;
 use std::borrow::Cow;
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::semantics::apply;
 use vlk_ir::ir::{BinOp, Expr, ExtendedArithmetic, ExtendedOp, Operation};
 use vlk_types::types::Precision;
@@ -335,7 +336,7 @@ fn arithmetic(op: ExtendedArithmetic, args: &[Expr], ctx: &Ctx<'_>) -> Printed {
 }
 
 /// The assignment of `value`, a `long double`, to the variable `low` names.
-pub(in crate::render) fn assignment(low: u16, value: &Expr, ctx: &Ctx<'_>) -> Assignment {
+pub(in crate::render) fn assignment(low: RegisterIndex, value: &Expr, ctx: &Ctx<'_>) -> Assignment {
     let target = ctx.register(ctx.extended_values[&low], 64);
     let Expr::Apply { args, .. } = value else {
         unreachable!("a pair joined into one value");

@@ -1,5 +1,6 @@
 use super::*;
 use crate::types::abi::LayoutField;
+use vlk_arch::arch::RegisterIndex;
 
 fn allocate(
     convention: Convention,
@@ -71,7 +72,7 @@ fn a_vector_is_passed_in_the_two_halves_of_one_register() {
     };
     let pair = held(vec![vector.clone(), vector.clone()]);
     let arguments = [float(), vector.clone(), held(vec![vector.clone()])];
-    let registers = |registers: &[u16]| -> Vec<_> {
+    let registers = |registers: &[RegisterIndex]| -> Vec<_> {
         let registers = registers.iter().copied();
         registers.map(AbiLocation::Register).collect()
     };
@@ -118,8 +119,8 @@ fn each_convention_places_a_vector_or_refuses_it() {
             placed.result.unwrap().passing,
         ))
     };
-    let register = |index: &u16| AbiLocation::Register(*index);
-    let registers = |indices: &[u16]| indices.iter().map(register).collect::<Vec<_>>();
+    let register = |index: &RegisterIndex| AbiLocation::Register(*index);
+    let registers = |indices: &[RegisterIndex]| indices.iter().map(register).collect::<Vec<_>>();
     let elf = |convention, floats| place(convention, Format::Elf, floats).unwrap();
 
     // d0 and d1, or r2, r3 and the stack, and back in r0 to r3.
@@ -777,7 +778,7 @@ fn aggregates_of_long_doubles_go_in_float_registers() {
         (Convention::Elfv2, [38, 39, 40, 41]),
     ] {
         let abi = allocate(convention, &[float(), pair.clone()], Some(&pair)).unwrap();
-        let expected = |skipped: u16| {
+        let expected = |skipped: RegisterIndex| {
             let step = if convention == Convention::Aapcs64 {
                 2
             } else {

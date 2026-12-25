@@ -1,23 +1,24 @@
 use super::*;
 use crate::testing::assign;
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::RegRef;
 
-const RSP: u16 = 4;
-const RBX: u16 = 3;
-const RBP: u16 = 5;
+const RSP: RegisterIndex = 4;
+const RBX: RegisterIndex = 3;
+const RBP: RegisterIndex = 5;
 
-fn reg(index: u16) -> Expr {
+fn reg(index: RegisterIndex) -> Expr {
     Expr::reg(index, 64)
 }
 
-fn push(index: u16) -> [Stmt; 2] {
+fn push(index: RegisterIndex) -> [Stmt; 2] {
     [
         assign(RSP, Expr::bin(BinOp::Sub, reg(RSP), Expr::number(8))),
         Stmt::store(reg(RSP), reg(index), 8),
     ]
 }
 
-fn pop(index: u16) -> [Stmt; 2] {
+fn pop(index: RegisterIndex) -> [Stmt; 2] {
     [
         assign(index, Expr::load(reg(RSP), 8)),
         assign(RSP, Expr::bin(BinOp::Add, reg(RSP), Expr::number(8))),
@@ -44,7 +45,7 @@ fn block(start: u64, stmts: Vec<Stmt>) -> Block {
 fn a_float_register_saved_and_restored_as_two_words_is_kept() {
     use vlk_arch::arch::mips32::SP;
     // $f20 and $f21 are the two words of one register.
-    const F20: u16 = vlk_arch::arch::mips32::F0 + 10;
+    const F20: RegisterIndex = vlk_arch::arch::mips32::F0 + 10;
     const WORD: u64 = 0xffff_ffff;
     let slot = |offset: u64| Expr::bin(BinOp::Add, reg(SP), Expr::number(offset));
     let store = |offset: u64, value: Expr| Stmt::store(slot(offset), value, 4);
@@ -272,13 +273,13 @@ fn an_address_rising_through_a_loop_is_given_up_soon() {
     // down: rdi = rdi - 1; if (rcx != 0) goto down;
     // up: [rdi] = rax; rdi = rdi + 8; rsp = rsp + 8;
     // if (rdx != 0) goto up; rbx = 7; rsp = rbp - 8; pop rbx; pop rbp; ret
-    let step = |index: u16, by: i64| {
+    let step = |index: RegisterIndex, by: i64| {
         assign(
             index,
             Expr::bin(BinOp::Add, reg(index), Expr::number(by as u64)),
         )
     };
-    let again = |index: u16, target: u64| {
+    let again = |index: RegisterIndex, target: u64| {
         Stmt::brif(vlk_ir::ir::Cond::Ne, reg(index), Expr::number(0), target)
     };
     let mut entry: Vec<Stmt> = push(RBP).into();
@@ -338,7 +339,7 @@ fn a_mask_moves_a_known_address_to_a_known_one() {
             modulus: 16,
         });
         let mut state = State::entry(rules, 0);
-        state.machine[usize::from(RSP)] = Value::Frame(at);
+        state.machine[RSP as usize] = Value::Frame(at);
         state.value(&Expr::bin(op, reg(RSP), Expr::number(mask)))
     };
     assert_eq!(masked(BinOp::And, 8, -16, !15), Value::Frame(-24));
@@ -351,7 +352,7 @@ fn a_mask_moves_a_known_address_to_a_known_one() {
 fn a_bound_rises_where_paths_meet_but_not_around_a_loop() {
     let at = |value: Value| {
         let mut state = State::entry(aligned_to(16, false), 0);
-        state.machine[usize::from(RSP)] = value;
+        state.machine[RSP as usize] = value;
         state
     };
     let mut met = at(Value::Beneath(-48));
@@ -368,7 +369,7 @@ fn a_bound_rises_where_paths_meet_but_not_around_a_loop() {
 fn an_aligned_address_is_as_low_as_the_stack_pointer_is_aligned() {
     let aligned = |alignment: u64| {
         let mut state = State::entry(aligned_to(alignment, false), 0);
-        state.machine[usize::from(RSP)] = Value::Beneath(-25);
+        state.machine[RSP as usize] = Value::Beneath(-25);
         state.value(&Expr::bin(
             BinOp::And,
             reg(RSP),
@@ -381,9 +382,9 @@ fn an_aligned_address_is_as_low_as_the_stack_pointer_is_aligned() {
 
 #[test]
 fn a_constant_moves_an_address_down_at_the_width_of_the_registers() {
-    let moved = |narrow: u16, held: Value| {
+    let moved = |narrow: RegisterIndex, held: Value| {
         let mut state = State::entry(aligned_to(4, narrow != 0), narrow);
-        state.machine[usize::from(RSP)] = held;
+        state.machine[RSP as usize] = held;
         state.value(&Expr::unfolded(
             BinOp::Add,
             reg(RSP),
@@ -935,7 +936,7 @@ fn a_vector_register_past_the_first_ones_is_changed_where_a_way_writes_it() {
         assign(kept, Expr::number(0)),
         assign(kept, load),
     ];
-    assert_eq!(changed(restored), Vec::<u16>::new());
+    assert_eq!(changed(restored), Vec::<RegisterIndex>::new());
 }
 
 #[test]

@@ -2,6 +2,7 @@
 //! web of values, typed, with the copies between them coalesced.
 
 use std::collections::BTreeMap;
+use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::FxHashSet;
 use vlk_ir::ir::{FunctionIr, Stmt, StmtKind, cfg};
@@ -33,7 +34,7 @@ pub fn split(
 ) -> Vec<(Stmt, bool)> {
     exception_edges(original, lowered);
     drop_empty_paths(lowered, locations);
-    let fixed: FxHashSet<u16> = lowered
+    let fixed: FxHashSet<RegisterIndex> = lowered
         .code
         .blocks
         .iter()
@@ -41,7 +42,7 @@ pub fn split(
         .flat_map(Stmt::call_outputs)
         .map(|output| output.register)
         .collect();
-    let general: Vec<u16> = vlk_arch::arch::machine_registers()
+    let general: Vec<RegisterIndex> = vlk_arch::arch::machine_registers()
         .filter(|register| {
             original.declaration.signature.is_none()
                 && *register != vlk_arch::arch::stack_pointer(original.isa)
@@ -49,7 +50,7 @@ pub fn split(
                 && !fixed.contains(register)
         })
         .collect();
-    let registers: Vec<u16> = lowered
+    let registers: Vec<RegisterIndex> = lowered
         .code
         .variable_registers
         .keys()
@@ -67,7 +68,7 @@ pub fn types(
     ir: &mut FunctionIr,
     prototypes: &Prototypes,
     ret: Option<Precision>,
-) -> BTreeMap<u16, CType> {
+) -> BTreeMap<RegisterIndex, CType> {
     super::signature::call_pointer_types(ir, prototypes);
     crate::types::declared_pointers::declare_split_variables(ir);
     let typed = |ir: &FunctionIr| {
@@ -92,7 +93,7 @@ pub fn types(
 pub fn coalesce(
     lowered: &mut FunctionIr,
     locations: &[(usize, usize)],
-    types: &BTreeMap<u16, CType>,
+    types: &BTreeMap<RegisterIndex, CType>,
 ) -> Option<Vec<(Stmt, bool)>> {
     let removable = super::coalesce::coalesce_render_copies(lowered, types)?;
     let statements = located(lowered, locations, Some(&removable));

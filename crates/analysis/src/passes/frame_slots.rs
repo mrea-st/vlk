@@ -1,5 +1,6 @@
 mod pointed;
 
+use vlk_arch::arch::RegisterIndex;
 use vlk_arch::arch::stack_pointer;
 use vlk_ir::ir::cfg::Place;
 use vlk_ir::ir::frame::{Frame, State, frame_address, frame_slot};
@@ -127,7 +128,7 @@ fn rename(ir: &mut FunctionIr, frame: &Frame, settled: bool) {
 /// What the addresses in the frame are named with at a statement.
 struct Naming<'a> {
     state: &'a State,
-    sp: u16,
+    sp: RegisterIndex,
     /// Where `sp` is.
     from: i64,
     settled: bool,

@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use vlk_arch::arch::RegisterIndex;
 
 use super::{Value, constant, memory_value, memory_value_resolved};
 use vlk_ir::ir::{
@@ -233,7 +234,10 @@ const LIMITS: [vlk_ir::ir::Limit; 3] = [
 fn expression(random: &mut Random, depth: u32) -> Expr {
     if depth == 0 || random.below(4) == 0 {
         return if random.below(2) == 0 {
-            Expr::reg(random.below(4) as u16, random.pick(&[8, 16, 32, 64]))
+            Expr::reg(
+                random.below(4) as RegisterIndex,
+                random.pick(&[8, 16, 32, 64]),
+            )
         } else {
             Expr::number(random.value())
         };
@@ -322,7 +326,7 @@ impl Solver {
 
     /// The value the translation gives `expr`, or `None` where it says the value is
     /// undefined.
-    fn value(&mut self, expr: &Expr, registers: &BTreeMap<u16, String>) -> Option<u64> {
+    fn value(&mut self, expr: &Expr, registers: &BTreeMap<RegisterIndex, String>) -> Option<u64> {
         self.computed(expr, &memory_value(expr, registers, "memory"))
     }
 
@@ -367,17 +371,16 @@ fn translation_agrees_with_the_interpreter() {
     for _ in 0..20_000 {
         let expr = expression(&mut random, 3);
         let values: Vec<u64> = (0..4).map(|_| random.value()).collect();
-        let expected = vlk_ir::ir::semantics::evaluate(&expr, &|index| {
-            values.get(usize::from(index)).copied()
-        });
+        let expected =
+            vlk_ir::ir::semantics::evaluate(&expr, &|index| values.get(index as usize).copied());
         // The interpreter leaves a NaN's bit pattern to the processor.
         if expected.is_none() && floats(&expr) {
             continue;
         }
-        let registers: BTreeMap<u16, String> = values
+        let registers: BTreeMap<RegisterIndex, String> = values
             .iter()
             .enumerate()
-            .map(|(index, value)| (index as u16, constant(*value)))
+            .map(|(index, value)| (index as RegisterIndex, constant(*value)))
             .collect();
         let actual = solver.value(&expr, &registers);
         if expected.is_none() {
@@ -442,14 +445,19 @@ fn loads_agree_with_the_interpreter() {
         signed: random.below(2) == 0,
     };
     for _ in 0..2_000 {
-        let register =
-            |random: &mut Random| Expr::reg(random.below(4) as u16, random.pick(&[8, 16, 32, 64]));
+        let register = |random: &mut Random| {
+            Expr::reg(
+                random.below(4) as RegisterIndex,
+                random.pick(&[8, 16, 32, 64]),
+            )
+        };
         let address = register(&mut random);
         let first = load(&mut random, address);
         let address = Expr::unfolded(BinOp::Xor, first.clone(), register(&mut random));
         let second = load(&mut random, address);
         let expr = Expr::unfolded(random.pick(&[BinOp::Add, BinOp::Xor]), first, second);
-        let registers: Vec<(u16, u64)> = (0..4).map(|index| (index, random.value())).collect();
+        let registers: Vec<(RegisterIndex, u64)> =
+            (0..4).map(|index| (index, random.value())).collect();
         let named = registers
             .iter()
             .map(|&(index, value)| (index, constant(value)))

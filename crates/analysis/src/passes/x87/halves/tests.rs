@@ -1,14 +1,15 @@
 use super::join_halves;
 use crate::testing::assign;
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{
     BinOp, Block, Expr, ExtendedArithmetic, ExtendedOp, FunctionIr, Operation, Stmt, VARIABLE_BASE,
 };
 use vlk_types::types::Precision;
 
-const X: u16 = VARIABLE_BASE;
-const LOW: u16 = VARIABLE_BASE + 1;
-const HIGH: u16 = VARIABLE_BASE + 2;
+const X: RegisterIndex = VARIABLE_BASE;
+const LOW: RegisterIndex = VARIABLE_BASE + 1;
+const HIGH: RegisterIndex = VARIABLE_BASE + 2;
 
 /// Twice the double in `X`, as its two halves.
 fn doubled() -> [Expr; 2] {
@@ -191,7 +192,7 @@ fn halves_whose_first_writes_what_the_second_reads_are_joined_together_or_not_at
         .map(|op| Expr::apply(Operation::Extended(op), args.to_vec()))
     };
     let (next_low, next_high) = (VARIABLE_BASE + 3, VARIABLE_BASE + 4);
-    let write = |[low, high]: [u16; 2], [significand, top]: [Expr; 2]| {
+    let write = |[low, high]: [RegisterIndex; 2], [significand, top]: [Expr; 2]| {
         [assign(low, significand), assign(high, top)]
     };
     let stmts = [

@@ -1,6 +1,7 @@
 //! Which registers and slots of the frame hold what a parameter was on entry.
 
 use rustc_hash::FxHashMap;
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::cfg::{Cfg, Forward, Place, forward};
 use vlk_ir::ir::frame::{Address, Base, Cursor, Frame, Rules, State as FrameState, VolatileSlots};
@@ -14,7 +15,7 @@ use crate::passes::memory::writes::Writes;
 /// zeros above them, or on some ways what the parameter has there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Held {
-    pub param: u16,
+    pub param: RegisterIndex,
     pub bits: u8,
 }
 
@@ -35,7 +36,7 @@ impl Held {
 /// Where a value can be copied to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Copy {
-    Register(u16),
+    Register(RegisterIndex),
     Slot(Address),
 }
 
@@ -48,13 +49,13 @@ pub(super) struct State {
 
 #[derive(Clone, Default)]
 struct Known {
-    registers: FxHashMap<u16, Held>,
+    registers: FxHashMap<RegisterIndex, Held>,
     /// Each with the bytes stored there.
     slots: FxHashMap<Address, (u8, Held)>,
 }
 
 impl State {
-    pub fn register(&self, register: u16) -> Option<Held> {
+    pub fn register(&self, register: RegisterIndex) -> Option<Held> {
         self.held.registers.get(&register).copied()
     }
 

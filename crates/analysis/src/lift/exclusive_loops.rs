@@ -7,6 +7,7 @@
 //! compare-exchange with the value loaded.
 
 use std::collections::{BTreeMap, BTreeSet};
+use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::FxHashMap;
 
@@ -34,7 +35,7 @@ pub(super) fn ordering(acquires_and_releases: (bool, bool)) -> Ordering {
 
 /// `observed` is a register that keeps what a compare-exchange found, of code
 /// for `isa`.
-pub(super) fn recover(blocks: &mut [Block], observed: u16, isa: Isa) {
+pub(super) fn recover(blocks: &mut [Block], observed: RegisterIndex, isa: Isa) {
     let mut entered: FxHashMap<u64, usize> = FxHashMap::default();
     for stmt in blocks.iter().flat_map(|block| &block.stmts) {
         if let StmtKind::Br { target, .. }
@@ -64,7 +65,7 @@ struct Reservation {
     width: u8,
     acquire: bool,
     /// The register that holds the loaded value.
-    loaded: u16,
+    loaded: RegisterIndex,
     /// The loads it may be of.
     loads: BTreeSet<Place>,
 }
@@ -73,13 +74,13 @@ struct Reservation {
 /// registers hold now, and the reservation they all leave.
 #[derive(Clone, Default, PartialEq)]
 struct Pairing {
-    copies: FxHashMap<u16, Expr>,
+    copies: FxHashMap<RegisterIndex, Expr>,
     reservation: Option<Reservation>,
 }
 
 /// An exclusive load or store of one register: whether it loads, its width and whether it
 /// acquires or releases, its inputs and its output.
-fn single(stmt: &Stmt) -> Option<(bool, u8, bool, &[Expr], u16)> {
+fn single(stmt: &Stmt) -> Option<(bool, u8, bool, &[Expr], RegisterIndex)> {
     match &stmt.kind {
         StmtKind::Machine {
             instruction:
@@ -208,7 +209,7 @@ impl Pairing {
 /// Makes each exclusive store a compare-exchange with what the load before it gave, on
 /// whichever way that came, and those loads atomic loads. Where the load of one store is
 /// not known, all stay, as half a pair would never succeed.
-fn replace_pairs(blocks: &mut [Block], observed: u16, bits: u32) {
+fn replace_pairs(blocks: &mut [Block], observed: RegisterIndex, bits: u32) {
     let stores = |stmt: &Stmt| matches!(single(stmt), Some((false, ..)));
     if !blocks.iter().any(|block| block.stmts.iter().any(stores)) {
         return;
@@ -303,7 +304,7 @@ fn replace_pairs(blocks: &mut [Block], observed: u16, bits: u32) {
 /// What registers hold at a statement, in the values at the load; none where that grew
 /// too large.
 #[derive(Default)]
-struct Values(FxHashMap<u16, Option<Expr>>);
+struct Values(FxHashMap<RegisterIndex, Option<Expr>>);
 
 impl Values {
     fn read(&self, expr: &Expr) -> Option<Expr> {
@@ -352,8 +353,8 @@ struct Loop {
     acquire: bool,
     release: bool,
     /// The register the load gives the old value in, and the store its status.
-    loaded: u16,
-    status: u16,
+    loaded: RegisterIndex,
+    status: RegisterIndex,
     address: Expr,
     op: AtomicOp,
     /// What the operation takes after the address, read at the load.
@@ -512,7 +513,7 @@ fn is_exclusive(stmt: &Stmt) -> bool {
 
 /// Whether the block ends, after `stmts`, by going back to `start` where the status is
 /// not zero.
-fn retries(stmts: &[Stmt], status: u16, start: u64) -> bool {
+fn retries(stmts: &[Stmt], status: RegisterIndex, start: u64) -> bool {
     let mut values = Values::default();
     let Some((
         Stmt {
@@ -584,7 +585,7 @@ fn low(expr: &Expr, bits: u32) -> &Expr {
 
 /// The value the load gave.
 struct Old {
-    register: u16,
+    register: RegisterIndex,
     bits: u32,
 }
 

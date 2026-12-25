@@ -2,6 +2,7 @@ use rustc_hash::FxHashSet;
 use std::collections::BTreeMap;
 use std::io::BufReader;
 use std::process::{Command, Stdio};
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::{BinOp, Cond, Expr, LaneOp, Operation, Stmt, StmtKind};
 
@@ -302,11 +303,15 @@ fn operation(t: &Terms, op: Operation, args: &[Term]) -> Term {
     }
 }
 
-pub fn value(expr: &Expr, registers: &BTreeMap<u16, String>) -> Value {
+pub fn value(expr: &Expr, registers: &BTreeMap<RegisterIndex, String>) -> Value {
     memory_value(expr, registers, "memory")
 }
 
-pub fn memory_value(expr: &Expr, registers: &BTreeMap<u16, String>, memory: &str) -> Value {
+pub fn memory_value(
+    expr: &Expr,
+    registers: &BTreeMap<RegisterIndex, String>,
+    memory: &str,
+) -> Value {
     memory_value_resolved(expr, registers, memory, (64, false), &|_| None, &[])
 }
 
@@ -326,7 +331,7 @@ pub fn resolved_value(expr: &Expr, operands: &[(&Expr, &str)]) -> Value {
 /// giving the terms of the operands it lists. `held` gives the bytes no store changes.
 pub fn memory_value_resolved(
     expr: &Expr,
-    registers: &BTreeMap<u16, String>,
+    registers: &BTreeMap<RegisterIndex, String>,
     memory: &str,
     (pointer_bits, big_endian): (u32, bool),
     held: &dyn Fn(u64) -> Option<u8>,
@@ -354,7 +359,7 @@ pub fn memory_value_resolved(
 pub fn memory_meaning(
     t: &Terms,
     expr: &Expr,
-    registers: &BTreeMap<u16, Term>,
+    registers: &BTreeMap<RegisterIndex, Term>,
     memory: Term,
     (pointer_bits, big_endian): (u32, bool),
     held: &dyn Fn(u64) -> Option<u8>,
@@ -386,7 +391,7 @@ pub fn memory_meaning(
 pub fn read_meaning(
     terms: &Terms,
     expr: &Expr,
-    registers: &BTreeMap<u16, Term>,
+    registers: &BTreeMap<RegisterIndex, Term>,
     load: &mut dyn FnMut(&Expr, Term, u8) -> Term,
     resolved: &[(&Expr, Term)],
 ) -> Meaning {
@@ -402,7 +407,7 @@ pub fn read_meaning(
 /// What the parts of an expression are read as.
 struct Reading<'a> {
     terms: &'a Terms,
-    registers: &'a BTreeMap<u16, Term>,
+    registers: &'a BTreeMap<RegisterIndex, Term>,
     /// What a load from an address, as an expression and as a term, of that many bytes reads.
     load: &'a mut dyn FnMut(&Expr, Term, u8) -> Term,
     resolved: &'a [(&'a Expr, Term)],

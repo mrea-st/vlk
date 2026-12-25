@@ -2,6 +2,7 @@
 //! function from one that returns the register's value.
 
 use std::collections::BTreeMap;
+use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::RETURN;
@@ -31,8 +32,8 @@ pub(crate) fn ignored_by_callers(program: &Program, addr: u64) -> bool {
 pub(super) fn left_alone_by_callers(
     program: &Program,
     addr: u64,
-    register: u16,
-    instead: u16,
+    register: RegisterIndex,
+    instead: RegisterIndex,
 ) -> bool {
     let result = Followed {
         register,
@@ -44,10 +45,10 @@ pub(super) fn left_alone_by_callers(
 /// A register a function returns a value in.
 #[derive(Clone, Copy)]
 struct Followed {
-    register: u16,
+    register: RegisterIndex,
     /// Where a function writes this one last and does not read it again, that is what it
     /// returns.
-    instead: Option<u16>,
+    instead: Option<RegisterIndex>,
 }
 
 /// What the callers of a function do with the results that decide how many it returns.
@@ -203,7 +204,7 @@ fn declared(image: &Image, addr: u64) -> bool {
 fn further_result_registers(
     convention: vlk_types::types::Convention,
     summary: &vlk_program::program::Summary,
-) -> Vec<u16> {
+) -> Vec<RegisterIndex> {
     let go = convention.go_registers();
     let taken = integers_taken(convention, summary);
     convention
@@ -280,11 +281,11 @@ fn follow(
     blocks: &[Block],
     successors: &[Vec<usize>],
     from: (usize, usize),
-    registers: &[u16],
+    registers: &[RegisterIndex],
     uses: &mut ResultUse,
 ) {
     let all = (1u32 << registers.len()) - 1;
-    let bits = |read: &FxHashSet<u16>| {
+    let bits = |read: &FxHashSet<RegisterIndex>| {
         let among = registers.iter().enumerate();
         among
             .filter(|(_, register)| read.contains(register))
@@ -444,7 +445,7 @@ fn further_used(program: &Program, addr: u64) -> Uses {
             usize::from(convention.arguments().contains(&RETURN)),
         )
     };
-    let registers: Vec<u16> = std::iter::once(first)
+    let registers: Vec<RegisterIndex> = std::iter::once(first)
         .chain(results.iter().copied())
         .collect();
     let mut active = FxHashSet::from_iter([addr]);
@@ -538,7 +539,7 @@ fn returns_second(program: &Program, addr: u64) -> bool {
 /// The registers whose values `expr` depends on: a register compared with
 /// or subtracted from itself, as `sbb` of a register and itself does to
 /// spread the carry, is none.
-fn value_reads(expr: &Expr, into: &mut FxHashSet<u16>) {
+fn value_reads(expr: &Expr, into: &mut FxHashSet<RegisterIndex>) {
     match expr {
         Expr::Reg { index, .. } => {
             into.insert(*index);
@@ -569,7 +570,7 @@ fn value_reads(expr: &Expr, into: &mut FxHashSet<u16>) {
 
 /// Whether `value`, written to `register`, keeps some of its bits and reads it for
 /// nothing else.
-fn partial_write_of(value: &Expr, register: u16) -> bool {
+fn partial_write_of(value: &Expr, register: RegisterIndex) -> bool {
     partial_write(value, register).is_some_and(|(_, written)| {
         let mut reads = FxHashSet::default();
         vlk_ir::ir::visit::collect_reads(written, &mut reads);
@@ -578,7 +579,7 @@ fn partial_write_of(value: &Expr, register: u16) -> bool {
 }
 
 /// The bits of `register` that `value` keeps, and what it puts into the others.
-pub(super) fn partial_write(value: &Expr, register: u16) -> Option<(u64, &Expr)> {
+pub(super) fn partial_write(value: &Expr, register: RegisterIndex) -> Option<(u64, &Expr)> {
     let Expr::Bin {
         op: vlk_ir::ir::BinOp::Or,
         lhs,
@@ -660,7 +661,7 @@ fn reads(
     program: &Program,
     addr: u64,
     result: Followed,
-    active: &mut FxHashSet<(u64, u16)>,
+    active: &mut FxHashSet<(u64, RegisterIndex)>,
 ) -> (bool, bool) {
     // A cycle of calls passing the result on reads it only if something
     // outside the cycle does.
@@ -859,7 +860,7 @@ pub(super) fn returns_value(isa: Isa, blocks: &[Block]) -> bool {
 
 /// Whether some caller of `addr` itself computes with what a call leaves in `register`.
 /// Neither passing nor returning it on tells that, for a caller may leave it by accident.
-pub(super) fn read_by_callers(program: &Program, addr: u64, register: u16) -> bool {
+pub(super) fn read_by_callers(program: &Program, addr: u64, register: RegisterIndex) -> bool {
     callers(program, addr).iter().chain([&addr]).any(|&caller| {
         let Some(blocks) = body(program, caller) else {
             return false;
@@ -879,7 +880,11 @@ pub(super) fn read_by_callers(program: &Program, addr: u64, register: u16) -> bo
 
 /// Whether the code computes with what one of `calls`, each at a statement of a block, leaves
 /// in `register`.
-pub(super) fn read_after(blocks: &[Block], calls: Vec<(usize, usize)>, register: u16) -> bool {
+pub(super) fn read_after(
+    blocks: &[Block],
+    calls: Vec<(usize, usize)>,
+    register: RegisterIndex,
+) -> bool {
     if calls.is_empty() {
         return false;
     }
@@ -1000,7 +1005,11 @@ fn fate(
 /// `held`, a block and its register, where nothing reads it after the jump but the returns
 /// it may still be in and calls not known to take it: no program returns the address of
 /// one of its cases or passes it on.
-pub(super) fn forget_jump_targets(image: &Image, blocks: &mut [Block], held: &[(usize, u16)]) {
+pub(super) fn forget_jump_targets(
+    image: &Image,
+    blocks: &mut [Block],
+    held: &[(usize, RegisterIndex)],
+) {
     if held.is_empty() {
         return;
     }
@@ -1042,7 +1051,7 @@ pub(super) fn forget_jump_targets(image: &Image, blocks: &mut [Block], held: &[(
 
 /// Whether `register` is an argument register of a call, or where it counts the floats it
 /// passes; and whether it is the first of its kind or that count.
-fn passed_in(stmt: &Stmt, register: u16) -> (bool, bool) {
+fn passed_in(stmt: &Stmt, register: RegisterIndex) -> (bool, bool) {
     let StmtKind::Call(Call { convention, .. }) = &stmt.kind else {
         return (false, false);
     };
@@ -1055,7 +1064,11 @@ fn passed_in(stmt: &Stmt, register: u16) -> (bool, bool) {
     )
 }
 
-fn event(stmt: &Stmt, register: u16, handed: &mut dyn FnMut(&Stmt) -> Fate) -> Option<Fate> {
+fn event(
+    stmt: &Stmt,
+    register: RegisterIndex,
+    handed: &mut dyn FnMut(&Stmt) -> Fate,
+) -> Option<Fate> {
     let reads = |expr: &Expr| {
         let mut read = rustc_hash::FxHashSet::default();
         vlk_ir::ir::visit::collect_reads(expr, &mut read);

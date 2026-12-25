@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
+use vlk_arch::arch::RegisterIndex;
 
 use crate::product::slots;
 use crate::product::walk::{self, Graph, Way};
@@ -25,7 +26,7 @@ pub enum Return {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Base {
     /// What the register had on entry.
-    Register(u16),
+    Register(RegisterIndex),
     /// The stack pointer on entry plus an offset, rounded down by a mask.
     Aligned(i64, u64),
     /// What the statement at a place of a block set the stack pointer to, from memory or
@@ -87,13 +88,13 @@ impl Held {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 struct State {
     /// A register not listed holds what it entered with.
-    registers: BTreeMap<u16, Held>,
+    registers: BTreeMap<RegisterIndex, Held>,
     /// The stores to the frame, by their distance from what gives its addresses.
     slots: BTreeMap<(Base, i64), (u8, Held)>,
 }
 
 impl State {
-    fn register(&self, register: u16) -> Held {
+    fn register(&self, register: RegisterIndex) -> Held {
         self.registers.get(&register).copied().unwrap_or({
             Held::Entry(Entry {
                 base: Base::Register(register),
@@ -104,7 +105,7 @@ impl State {
     }
 
     fn joined(&self, other: &Self) -> Self {
-        let registers: BTreeSet<u16> = self
+        let registers: BTreeSet<RegisterIndex> = self
             .registers
             .keys()
             .chain(other.registers.keys())
@@ -134,7 +135,7 @@ impl State {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Returned {
     /// The registers it does not give back.
-    pub left: BTreeMap<u16, Return>,
+    pub left: BTreeMap<RegisterIndex, Return>,
     /// Whether a store through an address the walk does not follow, or a call, comes while
     /// a slot of the frame holds what a register entered with.
     pub addressed_saves: bool,
@@ -145,9 +146,9 @@ pub struct Returned {
 
 struct Walk<'a> {
     ir: &'a FunctionIr,
-    sp: u16,
+    sp: RegisterIndex,
     pointer: u32,
-    clobbered: BTreeSet<u16>,
+    clobbered: BTreeSet<RegisterIndex>,
     addressed_saves: std::cell::Cell<bool>,
     /// How far from the stack pointer on entry each place sets it that a return follows.
     placed: BTreeMap<(usize, usize), i64>,
@@ -428,8 +429,8 @@ impl walk::Walk for Walk<'_> {
     clippy::single_range_in_vec_init,
     reason = "Some conventions keep one run of registers."
 )]
-pub fn preserved(convention: Convention) -> Vec<u16> {
-    let parts: &[std::ops::RangeInclusive<u16>] = match convention {
+pub fn preserved(convention: Convention) -> Vec<RegisterIndex> {
+    let parts: &[std::ops::RangeInclusive<RegisterIndex>] = match convention {
         // rbx, rbp and r12 to r15.
         Convention::SysV => &[3..=3, 5..=5, 12..=15],
         // And rsi, rdi and xmm6 to xmm15.
@@ -599,7 +600,7 @@ pub fn changed(ir: &FunctionIr) -> Returned {
 /// Adds to `places` the register each place of the returns' values stands for, from returns
 /// that still name the convention's result registers, or those it preserves in which a piece
 /// of its callers leaves them a value.
-pub fn result_places(ir: &FunctionIr, places: &mut Vec<Option<u16>>) {
+pub fn result_places(ir: &FunctionIr, places: &mut Vec<Option<RegisterIndex>>) {
     let integers = ir.declaration.convention.integer_results();
     let floats = ir.declaration.convention.float_results();
     let clobbered = ir.declaration.convention.clobbered();
@@ -650,9 +651,9 @@ impl Read {
 }
 
 /// What is read of registers, by register.
-pub type Wanted = BTreeMap<u16, Read>;
+pub type Wanted = BTreeMap<RegisterIndex, Read>;
 
-fn want(wanted: &mut Wanted, register: u16, read: Read) {
+fn want(wanted: &mut Wanted, register: RegisterIndex, read: Read) {
     if read.bits > 0 {
         wanted.entry(register).or_default().join(read);
     }
@@ -879,7 +880,7 @@ enum Origin {
 struct Origins;
 
 impl walk::Walk for Origins {
-    type State = BTreeMap<u16, Origin>;
+    type State = BTreeMap<RegisterIndex, Origin>;
     type Stop = Infallible;
 
     fn step(
@@ -1001,7 +1002,7 @@ fn before(stmt: &Stmt, pointer: u32, wanted: &mut Wanted, found: &mut BTreeMap<u
                 }),
             ..
         } => {
-            let outputs: Vec<(u16, u16)> = stmt
+            let outputs: Vec<(RegisterIndex, RegisterIndex)> = stmt
                 .call_outputs()
                 .iter()
                 .map(|output| (output.register, output.dest.index))

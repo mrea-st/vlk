@@ -1,8 +1,9 @@
 use super::*;
 use vlk::ir::VARIABLE_BASE;
+use vlk_arch::arch::RegisterIndex;
 
 /// `assign` as the lifter makes it, from the instruction at `at`.
-fn step(at: u64, index: u16, value: Expr) -> Stmt {
+fn step(at: u64, index: RegisterIndex, value: Expr) -> Stmt {
     let mut stmt = assign(index, 64, value);
     stmt.at = Some(at);
     stmt

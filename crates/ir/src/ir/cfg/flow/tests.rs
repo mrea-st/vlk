@@ -1,17 +1,18 @@
 use rustc_hash::FxHashMap;
+use vlk_arch::arch::RegisterIndex;
 
 use super::{Forward, Place, agree, forward, visit};
 use crate::ir::cfg::Cfg;
 use crate::ir::{Block, Expr, Stmt, StmtKind};
 
-fn set(register: u16, value: u64) -> Stmt {
+fn set(register: RegisterIndex, value: u64) -> Stmt {
     Stmt::assign(crate::ir::RegRef::new(register, 64), Expr::number(value))
 }
 
 struct Constants;
 
 impl Forward for Constants {
-    type State = FxHashMap<u16, u64>;
+    type State = FxHashMap<RegisterIndex, u64>;
 
     fn step(&mut self, state: &mut Self::State, _: Place, stmt: &Stmt) {
         if let StmtKind::Assign {

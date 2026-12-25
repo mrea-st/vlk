@@ -2,6 +2,7 @@
 //! no parameters, and the pseudo-C reads `...` for them.
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::frame::{Address, Base, Frame, Value};
 use vlk_ir::ir::memory::split_offset;
 use vlk_ir::ir::visit::low_word;
@@ -122,7 +123,7 @@ pub(crate) fn further_arguments(
 /// Whether a function whose list counts integers and floats apart leaves
 /// the count of each alone, and so takes none from a register.
 fn skipped(ir: &FunctionIr, saves: &RegisterSaves) -> (bool, bool) {
-    fn reads(expr: &Expr, list: i64, size: i64, sp: u16, found: &mut Vec<(i64, i64)>) {
+    fn reads(expr: &Expr, list: i64, size: i64, sp: RegisterIndex, found: &mut Vec<(i64, i64)>) {
         if let Expr::Load { addr, width, .. } = expr
             && let Some(at) = slot(addr, sp)
         {
@@ -143,7 +144,7 @@ fn skipped(ir: &FunctionIr, saves: &RegisterSaves) -> (bool, bool) {
     }
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let floats = ir.declaration.convention.float_arguments();
-    let place = |register: u16| {
+    let place = |register: RegisterIndex| {
         saves.stores.iter().find_map(|(block, position)| {
             match &ir.code.blocks[*block].stmts[*position].kind {
                 StmtKind::Store {
@@ -264,7 +265,7 @@ fn skipped(ir: &FunctionIr, saves: &RegisterSaves) -> (bool, bool) {
 
 /// How far past the address in the slot `area` each place is that `expr` computes from it,
 /// where that is a constant.
-fn places_past(expr: &Expr, area: u64, sp: u16, places: &mut Vec<Option<u64>>) {
+fn places_past(expr: &Expr, area: u64, sp: RegisterIndex, places: &mut Vec<Option<u64>>) {
     let kept =
         |expr: &Expr| matches!(expr, Expr::Load { addr, .. } if slot(addr, sp) == Some(area));
     match expr {
@@ -348,7 +349,7 @@ fn apple_arguments_from(ir: &FunctionIr, (read, stacked): (usize, bool), record:
         matches!(expr, Expr::Load { addr, .. }
             if slot(addr, sp).is_some_and(|at| slots.contains_key(&at)))
     };
-    let holders: FxHashSet<u16> = stmts()
+    let holders: FxHashSet<RegisterIndex> = stmts()
         .filter_map(|stmt| match &stmt.kind {
             StmtKind::Assign { dest, value, .. } if from_list(value) => Some(dest.index),
             _ => None,
@@ -360,7 +361,7 @@ fn apple_arguments_from(ir: &FunctionIr, (read, stacked): (usize, bool), record:
                 && (from_list(lhs)
                     || matches!(lhs.as_ref(), Expr::Reg { index, .. } if holders.contains(index))))
     };
-    let advances: FxHashSet<u16> = stmts()
+    let advances: FxHashSet<RegisterIndex> = stmts()
         .filter_map(|stmt| match &stmt.kind {
             StmtKind::Assign { dest, value, .. } if past(value) => Some(dest.index),
             _ => None,
@@ -431,7 +432,7 @@ fn addresses_frame(isa: vlk_base::target::Isa, blocks: &[vlk_ir::ir::Block]) -> 
     })
 }
 
-fn loaded_slots(expr: &Expr, sp: u16, found: &mut FxHashSet<u64>) {
+fn loaded_slots(expr: &Expr, sp: RegisterIndex, found: &mut FxHashSet<u64>) {
     if let Expr::Load { addr, .. } = expr {
         found.extend(slot(addr, sp));
     }
@@ -504,7 +505,7 @@ pub(crate) fn mark_stack_variadic(ir: &mut FunctionIr, program: &super::Program)
         // registers before that place.
         let arguments = ir.declaration.convention.arguments();
         let named = &arguments[..from.min(arguments.len())];
-        let read: FxHashSet<u16> = ir
+        let read: FxHashSet<RegisterIndex> = ir
             .code
             .blocks
             .iter()
@@ -576,7 +577,7 @@ pub(crate) fn mark_variadic(ir: &mut FunctionIr) {
     let Some(saves) = saves_made_direct(ir) else {
         return;
     };
-    let unnamed = |register: &u16| {
+    let unnamed = |register: &RegisterIndex| {
         saves.unnamed.contains(register) || saves.unnamed_floats.contains(register)
     };
     ir.declaration.params.retain(|param| !unnamed(&param.index));

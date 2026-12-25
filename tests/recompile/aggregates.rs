@@ -1,4 +1,5 @@
 use super::*;
+use vlk_arch::arch::RegisterIndex;
 
 #[test]
 fn generic_comparisons_keep_declared_objects_on_the_focused_path() {
@@ -1181,7 +1182,7 @@ fn abi_fixture_oracle(name: &str, input: &[u64], slice: ObjectSlice) -> u64 {
 fn assert_abi_fixture_placement(name: &str, abi: &SignatureAbi) {
     let name = name.strip_suffix("_aligned").unwrap_or(name);
     let x86 = abi.convention == Convention::SysV;
-    let integer_registers: &[u16] = if x86 {
+    let integer_registers: &[RegisterIndex] = if x86 {
         &[7, 6, 2, 1, 8, 9]
     } else {
         &[0, 1, 2, 3, 4, 5, 6, 7]
@@ -1280,7 +1281,7 @@ fn assert_abi_fixture_placement(name: &str, abi: &SignatureAbi) {
                 (0..lanes)
                     .map(|lane| {
                         reg(
-                            simd + u16::from(lane) * 2,
+                            simd + RegisterIndex::from(lane) * 2,
                             u64::from(lane) * 8,
                             RegisterClass::Simd,
                         )
@@ -1290,7 +1291,10 @@ fn assert_abi_fixture_placement(name: &str, abi: &SignatureAbi) {
             if x86 && lanes > 2 {
                 (vec![stack(8, u64::from(lanes) * 8), float(simd)], hidden())
             } else {
-                (vec![hfa.clone(), float(simd + u16::from(lanes) * 2)], hfa)
+                (
+                    vec![hfa.clone(), float(simd + RegisterIndex::from(lanes) * 2)],
+                    hfa,
+                )
             }
         }
         _ => unreachable!(),

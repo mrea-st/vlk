@@ -1,11 +1,12 @@
 use super::{order_switch_cases, share_switch_tails};
 use crate::render::structure::Node;
 use crate::render::structure::equivalence::assert_equivalent;
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::{BinOp, Call, Expr, Stmt, StmtKind};
 use vlk_types::types::{CallKind, Convention, Registers};
 
 const CELL: u64 = 0x1000;
-const INDEX: u16 = 0;
+const INDEX: RegisterIndex = 0;
 
 /// `*CELL = *CELL * 8 + value`, so the order and number of runs show in memory.
 fn record(value: u64) -> Node {

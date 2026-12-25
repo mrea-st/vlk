@@ -1,9 +1,10 @@
 use super::*;
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{Block, FunctionIr, RegRef};
 use vlk_types::types::{CType, Param};
 
-fn assign(index: u16, value: Expr) -> Stmt {
+fn assign(index: RegisterIndex, value: Expr) -> Stmt {
     Stmt::assign(RegRef::new(index, 64), value)
 }
 
@@ -440,7 +441,7 @@ fn comparing(blocks: Vec<(u64, Vec<Stmt>)>) -> FunctionIr {
 fn a_chain_of_byte_comparisons_is_one_call_of_its_length() {
     let mut blocks = Vec::new();
     for position in 0..3 {
-        let first = 8 + 2 * position as u16;
+        let first = 8 + 2 * position as RegisterIndex;
         let second = first + 1;
         let at = |register| load(add(Expr::reg(register, 64), Expr::number(position)));
         let test = |cond, rhs, target| Stmt::brif(cond, Expr::reg(first, 64), rhs, target);

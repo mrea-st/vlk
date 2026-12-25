@@ -4,6 +4,7 @@
 use super::sources::{Place, Sources};
 use crate::passes::copies::{DEEPEST, expr_size, nodes};
 use rustc_hash::FxHashMap;
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::visit::{self, children, children_mut};
 use vlk_ir::ir::{BinOp, Expr, ExtendedOp, FunctionIr, Operation, Stmt, StmtKind};
 
@@ -113,7 +114,7 @@ fn sweep(ir: &mut FunctionIr, growth: &mut usize) -> bool {
             for stmt in &stmts[position..position + length] {
                 count(stmt, &mut here);
             }
-            let whole = |register: u16| here.get(&register) == totals.get(&register);
+            let whole = |register: RegisterIndex| here.get(&register) == totals.get(&register);
             let before = *growth;
             let mut changed: Vec<Stmt> = stmts[position..position + length].to_vec();
             let mut any = false;
@@ -163,8 +164,8 @@ fn sweep(ir: &mut FunctionIr, growth: &mut usize) -> bool {
     swept
 }
 
-fn count(stmt: &Stmt, counts: &mut FxHashMap<u16, usize>) {
-    fn within(expr: &Expr, counts: &mut FxHashMap<u16, usize>) {
+fn count(stmt: &Stmt, counts: &mut FxHashMap<RegisterIndex, usize>) {
+    fn within(expr: &Expr, counts: &mut FxHashMap<RegisterIndex, usize>) {
         if let Expr::Reg { index, .. } = expr {
             *counts.entry(*index).or_default() += 1;
         }
@@ -180,7 +181,7 @@ fn count(stmt: &Stmt, counts: &mut FxHashMap<u16, usize>) {
 fn join(
     expr: &mut Expr,
     sources: &Sources,
-    whole: &dyn Fn(u16) -> bool,
+    whole: &dyn Fn(RegisterIndex) -> bool,
     growth: &mut usize,
     at: Place,
     ir: &FunctionIr,
@@ -257,7 +258,7 @@ fn defined<'a>(
     sources: &'a Sources,
     at: Place,
     ir: &FunctionIr,
-) -> Option<(u16, &'a Expr)> {
+) -> Option<(RegisterIndex, &'a Expr)> {
     let Expr::Reg { index, width: 64 } = expr else {
         return None;
     };
@@ -272,7 +273,7 @@ fn joined(
     low: &Expr,
     high: &Expr,
     sources: &Sources,
-    whole: &dyn Fn(u16) -> bool,
+    whole: &dyn Fn(RegisterIndex) -> bool,
     at: Place,
     ir: &FunctionIr,
 ) -> Option<[Expr; 2]> {

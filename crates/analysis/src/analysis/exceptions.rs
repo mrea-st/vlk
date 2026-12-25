@@ -1,4 +1,5 @@
 use rustc_hash::FxHashSet;
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::{Block, Expr, FunctionIr, Operation, RegRef, Stmt, StmtKind};
 
 /// The addresses inside `extent` where an exception may resume: each landing
@@ -31,7 +32,7 @@ pub(super) fn receive_exceptions(
     if landing_pads.is_empty() {
         return;
     }
-    let received = |register: u16| match register {
+    let received = |register: RegisterIndex| match register {
         _ if register == exception => Some(vlk_ir::ir::EXCEPTION),
         _ if register == selector => Some(vlk_ir::ir::SELECTOR),
         _ => None,
@@ -41,7 +42,7 @@ pub(super) fn receive_exceptions(
         .iter_mut()
         .filter(|block| pads.contains(&block.start))
     {
-        let mut replaced: Vec<(u16, Expr)> = [exception, selector]
+        let mut replaced: Vec<(RegisterIndex, Expr)> = [exception, selector]
             .into_iter()
             .filter_map(|register| Some((register, Expr::reg(received(register)?, 64))))
             .collect();
@@ -84,8 +85,8 @@ pub(super) fn receive_exceptions(
 fn read_from(
     blocks: &[Block],
     landing_pads: &vlk_ir::ir::cfg::LandingPads,
-    unnamed: impl Fn(u16) -> bool,
-) -> Vec<FxHashSet<u16>> {
+    unnamed: impl Fn(RegisterIndex) -> bool,
+) -> Vec<FxHashSet<RegisterIndex>> {
     let cfg = vlk_ir::ir::cfg::Cfg::new(blocks, landing_pads);
     vlk_ir::ir::cfg::backward(&cfg, &FxHashSet::default(), |block, entries, live| {
         for next in cfg.branches(block) {

@@ -1,4 +1,5 @@
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::cfg::{Cfg, Forward, Place, common, forward, opaque, visit};
 use vlk_ir::ir::def_use::Definitions;
@@ -13,7 +14,7 @@ use crate::passes::memory::Moves;
 /// Uses an integer stack variable in place of the register copied into it,
 /// only when every read sees the same complete value in the slot. The
 /// registers in `declared` stay: the printed declarations give their values.
-pub fn fold_stack_locals(ir: &mut FunctionIr, declared: &FxHashSet<u16>) -> bool {
+pub fn fold_stack_locals(ir: &mut FunctionIr, declared: &FxHashSet<RegisterIndex>) -> bool {
     crate::observer::checked("passes::copies::fold_stack_locals", ir, |ir| {
         unchecked(ir, declared)
     })
@@ -50,7 +51,7 @@ impl Forward for Held<'_> {
     }
 }
 
-fn unchecked(ir: &mut FunctionIr, declared: &FxHashSet<u16>) -> bool {
+fn unchecked(ir: &mut FunctionIr, declared: &FxHashSet<RegisterIndex>) -> bool {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     if !crate::passes::memory::fixed_private_frame(ir, sp) || ir.code.blocks.iter().any(opaque) {
         return false;
@@ -77,7 +78,7 @@ fn unchecked(ir: &mut FunctionIr, declared: &FxHashSet<u16>) -> bool {
     );
     let mut readers: Vec<Vec<Place>> = vec![Vec::new(); locals.len()];
     let mut differs: FxHashSet<usize> = FxHashSet::default();
-    let of: FxHashMap<u16, usize> = locals
+    let of: FxHashMap<RegisterIndex, usize> = locals
         .iter()
         .enumerate()
         .map(|(local, Local { dest, .. })| (dest.index, local))
@@ -107,7 +108,7 @@ fn unchecked(ir: &mut FunctionIr, declared: &FxHashSet<u16>) -> bool {
     }
     let mut gone: FxHashSet<Place> = FxHashSet::default();
     // What the values moved to their stores read, which `readers` does not tell.
-    let mut moved: FxHashSet<u16> = FxHashSet::default();
+    let mut moved: FxHashSet<RegisterIndex> = FxHashSet::default();
     for (number, local) in locals.iter().enumerate() {
         if !differs.contains(&number)
             && !moved.contains(&local.dest.index)
@@ -164,7 +165,7 @@ fn fold(ir: &mut FunctionIr, local: &Local, readers: &[Place], moves: &Moves) ->
     true
 }
 
-fn locals(ir: &FunctionIr, sp: u16, declared: &FxHashSet<u16>) -> Vec<Local> {
+fn locals(ir: &FunctionIr, sp: RegisterIndex, declared: &FxHashSet<RegisterIndex>) -> Vec<Local> {
     let types = crate::types::variables::types(ir);
     let definitions = Definitions::new(&ir.code.blocks);
     let mut locals = Vec::new();
@@ -229,7 +230,7 @@ fn locals(ir: &FunctionIr, sp: u16, declared: &FxHashSet<u16>) -> Vec<Local> {
 }
 
 /// Whether the program declares an integer of `width` bytes, and nothing else, at `addr`.
-fn declared_integer(ir: &FunctionIr, addr: &Expr, width: u8, sp: u16) -> bool {
+fn declared_integer(ir: &FunctionIr, addr: &Expr, width: u8, sp: RegisterIndex) -> bool {
     let slot = vlk_ir::ir::frame::frame_slot(addr, 0, sp);
     let volatile = VolatileSlots::of(ir);
     let end = |slot: i64, size: u64| i128::from(slot) + i128::from(size);
@@ -251,7 +252,7 @@ fn declared_integer(ir: &FunctionIr, addr: &Expr, width: u8, sp: u16) -> bool {
 }
 
 /// Whether `stmt` may change `register` or what `load` reads.
-fn changes(stmt: &Stmt, register: u16, load: &Expr) -> bool {
+fn changes(stmt: &Stmt, register: RegisterIndex, load: &Expr) -> bool {
     statement_writes_register(stmt, register)
         || match may_write(stmt) {
             MayWrite::Bytes(addr, width) => {

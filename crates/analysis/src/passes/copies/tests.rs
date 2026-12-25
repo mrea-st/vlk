@@ -1,4 +1,5 @@
 use super::{copy_propagate, inline_local_copies, read_stack_parameters, truncated};
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_eval::eval::{self, Outcome};
 use vlk_ir::ir::{
@@ -627,7 +628,8 @@ fn a_comparison_result_moves_into_its_one_reader() {
 fn a_switch_counts_as_a_reader_of_the_value_it_chooses_by() {
     let value = Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(3));
     let named = || Expr::reg(VARIABLE_BASE, 64);
-    let assign = |register: u16, value: Expr| Stmt::assign(RegRef::new(register, 64), value);
+    let assign =
+        |register: RegisterIndex, value: Expr| Stmt::assign(RegRef::new(register, 64), value);
     let switch = |index: Expr| {
         Stmt::from(StmtKind::Switch {
             width: 64,

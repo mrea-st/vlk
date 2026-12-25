@@ -1,6 +1,7 @@
 use super::{
     CType, Ctx, abi, declaration, expr, stack_bytes, type_of, union_declaration, variables,
 };
+use vlk_arch::arch::RegisterIndex;
 
 #[derive(Clone, Copy)]
 pub(super) struct Input<'a> {
@@ -14,11 +15,11 @@ pub(super) struct Input<'a> {
     pub(super) argument_slots: &'a [super::super::locals::ArgumentSlot],
     pub(super) caller_argument: Option<&'a super::super::locals::CallerArgument>,
     pub(super) segment_bases: &'a [&'a super::register_names::SegmentValue],
-    pub(super) machine: &'a [(u16, String)],
-    pub(super) float_entries: &'a rustc_hash::FxHashSet<u16>,
+    pub(super) machine: &'a [(RegisterIndex, String)],
+    pub(super) float_entries: &'a rustc_hash::FxHashSet<RegisterIndex>,
     pub(super) go_groups: &'a [super::super::go_values::Group],
     pub(super) vector_groups: &'a [super::super::vector_values::Group],
-    pub(super) variable_types: &'a std::collections::BTreeMap<u16, CType>,
+    pub(super) variable_types: &'a std::collections::BTreeMap<RegisterIndex, CType>,
     pub(super) decls: &'a [super::super::locals::Local],
 }
 

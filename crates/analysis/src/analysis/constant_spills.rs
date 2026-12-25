@@ -1,6 +1,7 @@
 //! Constant frame values kept across calls that cannot write the caller's memory.
 
 use rustc_hash::FxHashSet;
+use vlk_arch::arch::RegisterIndex;
 
 use super::indirect::{Edges, closed_normal_flow};
 use vlk_ir::ir::frame::{Address, Frame, VolatileSlots, apart, frame_slot};
@@ -333,7 +334,7 @@ impl Default for FrameUses {
 }
 
 impl FrameUses {
-    fn of(&mut self, expr: &Expr, sp: u16) {
+    fn of(&mut self, expr: &Expr, sp: RegisterIndex) {
         // An address may be kept to its 32 bits.
         let expr = vlk_ir::ir::visit::low_word(expr);
         if let Expr::Bin {
@@ -371,7 +372,7 @@ impl FrameUses {
     }
 }
 
-fn read_constants(expr: &mut Expr, bytes: u8, constants: &[Kept], sp: u16) -> bool {
+fn read_constants(expr: &mut Expr, bytes: u8, constants: &[Kept], sp: RegisterIndex) -> bool {
     if let Expr::Load { addr, width, .. } = expr
         && *width == bytes
         && let Some(offset) = frame_slot(addr, 0, sp)
@@ -389,7 +390,7 @@ fn read_constants(expr: &mut Expr, bytes: u8, constants: &[Kept], sp: u16) -> bo
 
 fn replace(
     expr: &mut Expr,
-    sp: u16,
+    sp: RegisterIndex,
     pending: &mut Vec<StoredConstant>,
     preserved: &mut impl FnMut(usize) -> Option<usize>,
 ) -> bool {

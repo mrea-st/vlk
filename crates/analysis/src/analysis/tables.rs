@@ -2,6 +2,7 @@
 //! added to them.
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_arch::arch::RegisterIndex;
 
 use super::dead_code::is_scaled;
 use vlk_ir::ir::visit::{address_terms, children_mut};
@@ -16,7 +17,7 @@ pub(super) fn mark(ir: &mut FunctionIr, image: &Image) {
         return;
     }
     let pointer = vlk_arch::arch::pointer_bytes(ir.isa);
-    let mut assigned: FxHashMap<u16, Expr> = FxHashMap::default();
+    let mut assigned: FxHashMap<RegisterIndex, Expr> = FxHashMap::default();
     let mut several = FxHashSet::default();
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         for register in vlk_ir::ir::visit::statement_writes(stmt) {
@@ -58,7 +59,7 @@ pub(super) fn mark(ir: &mut FunctionIr, image: &Image) {
 struct Marker<'a> {
     image: &'a Image,
     /// The value of each register that is written once.
-    assigned: FxHashMap<u16, Expr>,
+    assigned: FxHashMap<RegisterIndex, Expr>,
     pointer: u8,
 }
 

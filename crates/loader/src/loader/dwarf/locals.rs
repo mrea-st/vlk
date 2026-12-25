@@ -2,6 +2,7 @@ use super::{Types, attribute, name_of, plausible_type, type_name, type_of, type_
 use crate::loader::Image;
 use crate::loader::qualifiers::assignable;
 use gimli::{AttributeValue, Dwarf, EndianSlice, Operation, Register, RunTimeEndian, Unit};
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_types::types::DebugLocal;
 
@@ -303,7 +304,7 @@ pub fn read<'a>(
     dwarf: &Dwarf<Reader<'a>>,
     unit: &Types<'a>,
     function: &gimli::DebuggingInformationEntry<Reader<'a>>,
-    registers: &mut Vec<(u16, String)>,
+    registers: &mut Vec<(RegisterIndex, String)>,
 ) -> (Vec<DebugLocal>, Vec<(u64, DebugLocal)>) {
     let Some((start, end)) = code_range(dwarf, unit, function) else {
         return Default::default();
@@ -363,11 +364,11 @@ pub fn read<'a>(
         };
         if let Location::ValueRegister(register) = location {
             let register = match image.isa {
-                Isa::I386 if register.0 < 8 => Some(register.0),
+                Isa::I386 if register.0 < 8 => Some(register.0.into()),
                 Isa::X86_64 => [0, 2, 1, 3, 6, 7, 5, 4, 8, 9, 10, 11, 12, 13, 14, 15]
                     .get(usize::from(register.0))
                     .copied(),
-                Isa::AArch64 if register.0 < 31 => Some(register.0),
+                Isa::AArch64 if register.0 < 31 => Some(register.0.into()),
                 Isa::RiscV32 | Isa::RiscV64 if register.0 < 32 => {
                     vlk_arch::arch::riscv64::slot(register.0 as u8)
                 }

@@ -2,6 +2,7 @@
 //! through each pointer, with their addresses taken apart, and what holds the pointer.
 
 use std::collections::BTreeMap;
+use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::{pointer_bits, pointer_bytes};
@@ -96,7 +97,7 @@ fn gcd(a: u64, b: u64) -> u64 {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Base {
-    Register(u16),
+    Register(RegisterIndex),
     Slot,
 }
 
@@ -127,7 +128,7 @@ impl Place {
 /// What holds a pointer: registers, and slots that only ever hold it.
 #[derive(Default)]
 struct Holders<'a> {
-    registers: FxHashSet<u16>,
+    registers: FxHashSet<RegisterIndex>,
     slots: FxHashSet<&'a Expr>,
     pointer: u8,
 }
@@ -167,8 +168,8 @@ impl Holders<'_> {
     fn place(
         &self,
         addr: &Expr,
-        constants: &FxHashMap<u16, u64>,
-        scale: impl Fn(u16) -> Option<u64>,
+        constants: &FxHashMap<RegisterIndex, u64>,
+        scale: impl Fn(RegisterIndex) -> Option<u64>,
     ) -> Option<Place> {
         let whole = |term: &Expr| match term {
             Expr::Reg { index, width } if *width == self.pointer * 8 => Some(*index),
@@ -233,15 +234,15 @@ impl Holders<'_> {
 /// if it is such a copy: of the register itself, or a whole load of a frame slot that
 /// only ever holds it.
 pub(crate) struct Copies {
-    sources: BTreeMap<u16, Vec<Option<u16>>>,
-    copied_to: FxHashMap<u16, Vec<u16>>,
+    sources: BTreeMap<RegisterIndex, Vec<Option<RegisterIndex>>>,
+    copied_to: FxHashMap<RegisterIndex, Vec<RegisterIndex>>,
 }
 
 impl Copies {
     pub(crate) fn of(ir: &FunctionIr, frame: &FrameSlots) -> Self {
         let bits = pointer_bits(ir.isa);
         // A parameter holds what the caller passed before any copy.
-        let mut sources: BTreeMap<u16, Vec<Option<u16>>> = ir
+        let mut sources: BTreeMap<RegisterIndex, Vec<Option<RegisterIndex>>> = ir
             .declaration
             .params
             .iter()
@@ -263,7 +264,7 @@ impl Copies {
                 sources.entry(register).or_default().push(source);
             });
         }
-        let mut copied_to: FxHashMap<u16, Vec<u16>> = FxHashMap::default();
+        let mut copied_to: FxHashMap<RegisterIndex, Vec<RegisterIndex>> = FxHashMap::default();
         for (dest, sources) in &sources {
             for source in sources.iter().flatten() {
                 copied_to.entry(*source).or_default().push(*dest);
@@ -274,7 +275,7 @@ impl Copies {
 
     /// `base` and the registers that only ever hold a copy of it. A reload of a
     /// register from its own slot copies the register.
-    fn among(&self, base: u16) -> FxHashSet<u16> {
+    fn among(&self, base: RegisterIndex) -> FxHashSet<RegisterIndex> {
         let mut aliases = FxHashSet::from_iter([base]);
         let mut pending = vec![base];
         while let Some(register) = pending.pop() {
@@ -294,7 +295,11 @@ impl Copies {
 
     /// The register `base` copies, through copies every definition of which is one, from
     /// registers that are `taken`.
-    pub(crate) fn copied_from(&self, base: u16, taken: impl Fn(u16) -> bool) -> u16 {
+    pub(crate) fn copied_from(
+        &self,
+        base: RegisterIndex,
+        taken: impl Fn(RegisterIndex) -> bool,
+    ) -> RegisterIndex {
         let mut root = base;
         let mut seen = vec![root];
         loop {
@@ -320,14 +325,14 @@ impl Copies {
 /// How a function writes its registers and memory, for finding what holds a pointer.
 struct Writes {
     /// The assignments to each register that only assignments as wide as a pointer write.
-    values: FxHashMap<u16, Vec<Position>>,
+    values: FxHashMap<RegisterIndex, Vec<Position>>,
     /// A store to each address that every store writes the same whole register to, by
     /// that register.
-    slots: FxHashMap<u16, Vec<Position>>,
+    slots: FxHashMap<RegisterIndex, Vec<Position>>,
     /// The registers of `values` that some assignment sets to a sum with each register,
     /// or with what is loaded whole from the address of a store in `slots`.
-    register_sums: FxHashMap<u16, Vec<u16>>,
-    slot_sums: FxHashMap<Position, Vec<u16>>,
+    register_sums: FxHashMap<RegisterIndex, Vec<RegisterIndex>>,
+    slot_sums: FxHashMap<Position, Vec<RegisterIndex>>,
 }
 
 fn positions(ir: &FunctionIr) -> impl Iterator<Item = (Position, &Stmt)> {
@@ -347,9 +352,9 @@ fn stmt_at(ir: &FunctionIr, (block, position): Position) -> &Stmt {
 impl Writes {
     fn of(ir: &FunctionIr) -> Self {
         let pointer = pointer_bytes(ir.isa);
-        let mut stored: FxHashMap<&Expr, (Position, Option<u16>)> = FxHashMap::default();
-        let mut values: FxHashMap<u16, Vec<Position>> = FxHashMap::default();
-        let mut others: FxHashSet<u16> = FxHashSet::default();
+        let mut stored: FxHashMap<&Expr, (Position, Option<RegisterIndex>)> = FxHashMap::default();
+        let mut values: FxHashMap<RegisterIndex, Vec<Position>> = FxHashMap::default();
+        let mut others: FxHashSet<RegisterIndex> = FxHashSet::default();
         let mut atomic = false;
         for (at, stmt) in positions(ir) {
             match &stmt.kind {
@@ -391,12 +396,12 @@ impl Writes {
             .into_iter()
             .filter_map(|(addr, (at, register))| Some((addr, (at, register?))))
             .collect();
-        let mut slots: FxHashMap<u16, Vec<Position>> = FxHashMap::default();
+        let mut slots: FxHashMap<RegisterIndex, Vec<Position>> = FxHashMap::default();
         for (at, register) in stored.values() {
             slots.entry(*register).or_default().push(*at);
         }
-        let mut register_sums: FxHashMap<u16, Vec<u16>> = FxHashMap::default();
-        let mut slot_sums: FxHashMap<Position, Vec<u16>> = FxHashMap::default();
+        let mut register_sums: FxHashMap<RegisterIndex, Vec<RegisterIndex>> = FxHashMap::default();
+        let mut slot_sums: FxHashMap<Position, Vec<RegisterIndex>> = FxHashMap::default();
         for (_, stmt) in positions(ir) {
             let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
                 continue;
@@ -432,20 +437,20 @@ impl Writes {
 /// How often the code sets each register, to tell those that hold one value throughout.
 #[derive(Default)]
 pub(crate) struct Settings {
-    counts: FxHashMap<u16, usize>,
-    params: FxHashSet<u16>,
+    counts: FxHashMap<RegisterIndex, usize>,
+    params: FxHashSet<RegisterIndex>,
 }
 
 impl Settings {
     pub(crate) fn of(ir: &FunctionIr) -> Self {
-        let mut counts: FxHashMap<u16, usize> = FxHashMap::default();
+        let mut counts: FxHashMap<RegisterIndex, usize> = FxHashMap::default();
         for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
             let mut count = |register| *counts.entry(register).or_insert(0) += 1;
             match &stmt.kind {
                 // What a call clobbers is the machine's: a parameter read after it is
                 // still the parameter.
                 StmtKind::Call(call) => {
-                    let set: FxHashSet<u16> = call
+                    let set: FxHashSet<RegisterIndex> = call
                         .outputs
                         .iter()
                         .map(|output| output.dest.index)
@@ -457,7 +462,7 @@ impl Settings {
                     .for_each(&mut count),
             }
         }
-        let params: FxHashSet<u16> = ir
+        let params: FxHashSet<RegisterIndex> = ir
             .declaration
             .params
             .iter()
@@ -473,7 +478,7 @@ impl Settings {
     }
 
     /// Whether `register` is a parameter that is never set or a variable set once.
-    pub(crate) fn single(&self, register: u16) -> bool {
+    pub(crate) fn single(&self, register: RegisterIndex) -> bool {
         let count = self.counts.get(&register).copied().unwrap_or(0);
         if self.params.contains(&register) {
             count == 0
@@ -487,7 +492,7 @@ impl Settings {
 #[derive(Default)]
 struct Indexes {
     /// The index and the scale of each, with the place of its assignment.
-    scaled: FxHashMap<u16, (Expr, u64, Position)>,
+    scaled: FxHashMap<RegisterIndex, (Expr, u64, Position)>,
     settings: Settings,
 }
 
@@ -512,7 +517,7 @@ impl Indexes {
     /// `used` as where the register is set: in the same block when nothing between
     /// writes what it reads, elsewhere when it reads no memory and only registers that
     /// hold one value.
-    fn at(&self, ir: &FunctionIr, register: u16, used: Position) -> Option<(&Expr, u64)> {
+    fn at(&self, ir: &FunctionIr, register: RegisterIndex, used: Position) -> Option<(&Expr, u64)> {
         let (index, scale, (block, set)) = self.scaled.get(&register)?;
         let mut reads = FxHashSet::default();
         visit::collect_reads(index, &mut reads);
@@ -565,7 +570,7 @@ impl Indexes {
         for ((block, position), stmt) in changed {
             ir.code.blocks[block].stmts[position] = stmt;
         }
-        let read: FxHashSet<u16> = ir
+        let read: FxHashSet<RegisterIndex> = ir
             .code
             .blocks
             .iter()
@@ -584,7 +589,7 @@ impl Indexes {
 fn put_back<'i>(
     expr: &mut Expr,
     holders: &Holders<'_>,
-    index_of: &impl Fn(u16) -> Option<(&'i Expr, u64)>,
+    index_of: &impl Fn(RegisterIndex) -> Option<(&'i Expr, u64)>,
 ) -> bool {
     let sum = matches!(
         expr,
@@ -629,9 +634,9 @@ pub(in crate::analysis) struct Accesses {
     accesses: Vec<MemoryAccess>,
     /// The accesses whose address takes a value from each register, and from what each
     /// address holds.
-    by_register: FxHashMap<u16, Vec<usize>>,
+    by_register: FxHashMap<RegisterIndex, Vec<usize>>,
     by_slot: FxHashMap<Expr, Vec<usize>>,
-    constants: FxHashMap<u16, u64>,
+    constants: FxHashMap<RegisterIndex, u64>,
     indexes: Indexes,
     writes: Writes,
     copies: Copies,
@@ -643,7 +648,7 @@ pub(in crate::analysis) struct Accesses {
 /// each value the registers are assigned.
 struct Sources<'ir> {
     holders: Holders<'ir>,
-    definitions: BTreeMap<u16, Vec<Place>>,
+    definitions: BTreeMap<RegisterIndex, Vec<Place>>,
 }
 
 /// How a register holds a pointer.
@@ -662,12 +667,17 @@ pub(super) struct Pointed {
     /// The size of an element where it points into an array of them.
     pub(super) size: Option<u64>,
     /// The other registers that hold a pointer to the start of one.
-    pub(super) copies: Vec<u16>,
+    pub(super) copies: Vec<RegisterIndex>,
 }
 
 impl Accesses {
     pub(in crate::analysis) fn of(ir: &FunctionIr, frame: FrameSlots) -> Self {
-        fn sources(addr: &Expr, pointer: u8, registers: &mut Vec<u16>, slots: &mut Vec<Expr>) {
+        fn sources(
+            addr: &Expr,
+            pointer: u8,
+            registers: &mut Vec<RegisterIndex>,
+            slots: &mut Vec<Expr>,
+        ) {
             match addr {
                 Expr::Reg { index, .. } => registers.push(*index),
                 Expr::Load { addr, width, .. } => {
@@ -684,7 +694,7 @@ impl Accesses {
         }
         let pointer = pointer_bytes(ir.isa);
         let accesses = memory_accesses(ir);
-        let mut by_register: FxHashMap<u16, Vec<usize>> = FxHashMap::default();
+        let mut by_register: FxHashMap<RegisterIndex, Vec<usize>> = FxHashMap::default();
         let mut by_slot: FxHashMap<Expr, Vec<usize>> = FxHashMap::default();
         for (at, access) in accesses.iter().enumerate() {
             let (mut registers, mut slots) = (Vec::new(), Vec::new());
@@ -710,7 +720,7 @@ impl Accesses {
     }
 
     /// The registers `register` is copied to whole.
-    pub(super) fn copies_of(&self, register: u16) -> &[u16] {
+    pub(super) fn copies_of(&self, register: RegisterIndex) -> &[RegisterIndex] {
         self.copies
             .copied_to
             .get(&register)
@@ -724,7 +734,7 @@ impl Accesses {
     pub(super) fn pointee(
         &self,
         ir: &FunctionIr,
-        register: u16,
+        register: RegisterIndex,
         mapped: &dyn Fn(u64) -> bool,
     ) -> Option<u8> {
         let copies = self.copies.among(register);
@@ -751,7 +761,7 @@ impl Accesses {
 
     /// The registers whose value the addresses of the accesses take, or that a slot
     /// they load from holds.
-    pub(super) fn pointers(&self) -> impl Iterator<Item = u16> {
+    pub(super) fn pointers(&self) -> impl Iterator<Item = RegisterIndex> {
         let held = self.by_slot.keys().filter_map(|addr| {
             let slot = self.frame.places.get(addr)?;
             self.frame.held.get(slot).copied()
@@ -779,7 +789,7 @@ impl Accesses {
     fn sources<'ir>(
         &self,
         ir: &'ir FunctionIr,
-        register: u16,
+        register: RegisterIndex,
         direct: bool,
         indexes: &Indexes,
     ) -> Sources<'ir> {
@@ -789,15 +799,16 @@ impl Accesses {
         // only those every definition of which splits, stepping themselves or
         // each other as loops do. Only registers assignments alone define can
         // become holders.
-        let sums = |register: u16| writes.register_sums.get(&register).into_iter().flatten();
-        let mut reached: Vec<u16> = slots
+        let sums =
+            |register: RegisterIndex| writes.register_sums.get(&register).into_iter().flatten();
+        let mut reached: Vec<RegisterIndex> = slots
             .iter()
             .filter_map(|at| writes.slot_sums.get(at))
             .flatten()
             .chain(direct.then(|| sums(register)).into_iter().flatten())
             .copied()
             .collect();
-        let mut definitions: BTreeMap<u16, Vec<Place>> = BTreeMap::new();
+        let mut definitions: BTreeMap<RegisterIndex, Vec<Place>> = BTreeMap::new();
         while let Some(found) = reached.pop() {
             if found != register && !definitions.contains_key(&found) {
                 definitions.insert(found, Vec::new());
@@ -858,7 +869,7 @@ impl Accesses {
         &self,
         ir: &FunctionIr,
         sources: &Sources<'_>,
-        register: u16,
+        register: RegisterIndex,
         direct: bool,
         indexes: &Indexes,
     ) -> Option<Strides> {
@@ -884,7 +895,11 @@ impl Accesses {
         })
     }
 
-    pub(in crate::analysis) fn strides_of(&self, ir: &FunctionIr, base: u16) -> Option<Strides> {
+    pub(in crate::analysis) fn strides_of(
+        &self,
+        ir: &FunctionIr,
+        base: RegisterIndex,
+    ) -> Option<Strides> {
         let indexes = Indexes::default();
         let sources = self.sources(ir, base, true, &indexes);
         self.strides(ir, &sources, base, true, &indexes)
@@ -895,7 +910,7 @@ impl Accesses {
     fn layout(
         &self,
         holders: &Holders<'_>,
-        offsets: &FxHashMap<u16, i64>,
+        offsets: &FxHashMap<RegisterIndex, i64>,
         minimum: usize,
     ) -> Option<Layout> {
         let mut fields: BTreeMap<(u64, u8), bool> = BTreeMap::new();
@@ -958,7 +973,7 @@ impl Accesses {
             .then_some(layout)
     }
 
-    fn holding(&self, registers: FxHashSet<u16>) -> Holders<'_> {
+    fn holding(&self, registers: FxHashSet<RegisterIndex>) -> Holders<'_> {
         Holders {
             slots: self.frame.holding(&registers),
             registers,
@@ -968,7 +983,11 @@ impl Accesses {
 
     /// The fields read through `base` and the registers and slots holding what it
     /// copies, or the copies of it.
-    pub(in crate::analysis) fn layout_at_least(&self, base: u16, minimum: usize) -> Option<Layout> {
+    pub(in crate::analysis) fn layout_at_least(
+        &self,
+        base: RegisterIndex,
+        minimum: usize,
+    ) -> Option<Layout> {
         let holders = self.holding(self.copies.among(self.copies.copied_from(base, |_| true)));
         self.layout(&holders, &FxHashMap::default(), minimum)
     }
@@ -990,7 +1009,7 @@ impl Accesses {
     pub(super) fn pointed(
         &mut self,
         ir: &mut FunctionIr,
-        register: u16,
+        register: RegisterIndex,
         held: Held,
     ) -> Option<Pointed> {
         let direct = held != Held::InSlots;
@@ -1031,10 +1050,14 @@ impl Accesses {
 
     /// The structure read at fixed offsets from `base`, its copies and the registers that
     /// always point a constant past it, with the constant of each of those.
-    fn fixed(&self, ir: &FunctionIr, base: u16) -> Option<(Pointed, Vec<(u16, u64)>)> {
+    fn fixed(
+        &self,
+        ir: &FunctionIr,
+        base: RegisterIndex,
+    ) -> Option<(Pointed, Vec<(RegisterIndex, u64)>)> {
         let copies = self.copies.among(base);
         self.adjusted(ir, base, &copies).or_else(|| {
-            let mut aliases: Vec<u16> = copies.iter().copied().collect();
+            let mut aliases: Vec<RegisterIndex> = copies.iter().copied().collect();
             aliases.sort_unstable();
             let layout = self.layout(&self.holding(copies), &FxHashMap::default(), 2)?;
             let pointed = Pointed {
@@ -1049,12 +1072,12 @@ impl Accesses {
     fn adjusted(
         &self,
         ir: &FunctionIr,
-        base: u16,
-        copies: &FxHashSet<u16>,
-    ) -> Option<(Pointed, Vec<(u16, u64)>)> {
+        base: RegisterIndex,
+        copies: &FxHashSet<RegisterIndex>,
+    ) -> Option<(Pointed, Vec<(RegisterIndex, u64)>)> {
         let mut offsets = self.constant_offsets(ir, base);
         offsets.extend(copies.iter().map(|copy| (*copy, 0)));
-        let mut moved: Vec<(u16, u64)> = offsets
+        let mut moved: Vec<(RegisterIndex, u64)> = offsets
             .iter()
             .filter(|(_, offset)| **offset != 0)
             .map(|(register, offset)| (*register, *offset as u64))
@@ -1070,9 +1093,9 @@ impl Accesses {
             return None;
         }
         moved.sort_unstable();
-        let (at_start, past): (FxHashSet<u16>, FxHashSet<u16>) =
+        let (at_start, past): (FxHashSet<RegisterIndex>, FxHashSet<RegisterIndex>) =
             offsets.keys().partition(|register| offsets[register] == 0);
-        let mut aliases: Vec<u16> = at_start.iter().copied().collect();
+        let mut aliases: Vec<RegisterIndex> = at_start.iter().copied().collect();
         aliases.sort_unstable();
         let mut holders = self.holding(at_start);
         holders.registers.extend(past);
@@ -1090,12 +1113,16 @@ impl Accesses {
 
     /// How far past `base` each register points that every definition gives one constant
     /// distance from it.
-    fn constant_offsets(&self, ir: &FunctionIr, base: u16) -> FxHashMap<u16, i64> {
+    fn constant_offsets(
+        &self,
+        ir: &FunctionIr,
+        base: RegisterIndex,
+    ) -> FxHashMap<RegisterIndex, i64> {
         let mut definitions = self
             .sources(ir, base, true, &Indexes::default())
             .definitions;
         definitions.retain(|_, places| places.iter().all(Place::fixed));
-        let from = |offsets: &FxHashMap<u16, i64>, place: &Place| match place.base {
+        let from = |offsets: &FxHashMap<RegisterIndex, i64>, place: &Place| match place.base {
             Base::Slot => Some(place.constant),
             Base::Register(register) => offsets.get(&register)?.checked_add(place.constant),
         };
@@ -1114,7 +1141,7 @@ impl Accesses {
             }
         }
         loop {
-            let wrong: Vec<u16> = offsets
+            let wrong: Vec<RegisterIndex> = offsets
                 .iter()
                 .filter(|(register, offset)| {
                     definitions.get(register).is_some_and(|places| {
@@ -1233,8 +1260,8 @@ const MAX_STRUCTURE_SIZE: u64 = 1 << 16;
 struct Array {
     size: u64,
     fields: Vec<(u64, CType)>,
-    elements: Vec<u16>,
-    phases: Vec<(u16, u64)>,
+    elements: Vec<RegisterIndex>,
+    phases: Vec<(RegisterIndex, u64)>,
 }
 
 /// What the accesses through a pointer show of the array of structures it points
@@ -1242,9 +1269,9 @@ struct Array {
 /// register stepping it, with its width and sign, and the definitions of those
 /// registers.
 pub(crate) struct Strides {
-    param: u16,
+    param: RegisterIndex,
     direct: bool,
-    definitions: BTreeMap<u16, Vec<Place>>,
+    definitions: BTreeMap<RegisterIndex, Vec<Place>>,
     touched: Vec<(Place, u8, Option<bool>)>,
     pointer: u8,
 }

@@ -1,5 +1,6 @@
 use super::filled_range;
 use crate::render::{InlineFunction, Symbols, render_with_dependencies};
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::{CType, Param};
@@ -254,7 +255,7 @@ fn overlapping_fills_print_compile_and_execute_for_both_architectures() {
         let mut statements = Vec::new();
         for offset in [0, 8] {
             statements.push(Stmt::assign(
-                vlk_ir::ir::RegRef::new(vlk_ir::ir::VARIABLE_BASE + offset as u16, 64),
+                vlk_ir::ir::RegRef::new(vlk_ir::ir::VARIABLE_BASE + offset as RegisterIndex, 64),
                 Expr::load(
                     Expr::bin(BinOp::Add, Expr::reg(1, 64), Expr::number(offset)),
                     8,
@@ -264,7 +265,7 @@ fn overlapping_fills_print_compile_and_execute_for_both_architectures() {
         for offset in [0, 8] {
             statements.push(Stmt::store(
                 address(offset),
-                Expr::reg(vlk_ir::ir::VARIABLE_BASE + offset as u16, 64),
+                Expr::reg(vlk_ir::ir::VARIABLE_BASE + offset as RegisterIndex, 64),
                 8,
             ));
         }

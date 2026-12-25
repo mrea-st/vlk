@@ -1,6 +1,7 @@
 mod unwind;
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_analysis::ssa::ranges::Fact;
 use vlk_base::target::Isa;
@@ -22,11 +23,11 @@ struct Context {
     supported: Vec<bool>,
 }
 
-fn register_offset(index: u16, width: u8) -> usize {
+fn register_offset(index: RegisterIndex, width: u8) -> usize {
     if width == 8 {
-        120 + usize::from(index) * 8
+        120 + index as usize * 8
     } else {
-        [176, 172, 168, 164, 196, 180, 160, 156][usize::from(index)]
+        [176, 172, 168, 164, 196, 180, 160, 156][index as usize]
     }
 }
 
@@ -46,7 +47,7 @@ fn context_word(memory: &FxHashMap<u64, u8>, address: u64, width: u8) -> u64 {
 }
 
 impl Runner<'_> {
-    fn restore_context_register(&mut self, index: u16, width: u8, value: u64) {
+    fn restore_context_register(&mut self, index: RegisterIndex, width: u8, value: u64) {
         let fact = match self.facts.get(&index) {
             Some(fact) => {
                 let known = fact.zeros | fact.ones;
@@ -90,7 +91,7 @@ impl Runner<'_> {
         let vectors = if width == 8 { 416 } else { 364 };
         for index in 0..if width == 8 { 32 } else { 16 } {
             let value = self.machine.register(vlk_arch::arch::x86::XMM0 + index);
-            put(&mut bytes, vectors + usize::from(index) * 8, value, 8);
+            put(&mut bytes, vectors + index as usize * 8, value, 8);
         }
         supported[vectors..vectors + if width == 8 { 256 } else { 128 }].fill(true);
         let context = self.allocate(bytes.len() as u64);

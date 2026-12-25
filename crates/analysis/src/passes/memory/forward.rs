@@ -1,6 +1,7 @@
 //! Loads of the frame replaced by what was stored there.
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::cfg::{Cfg, Forward, Place, forward};
 use vlk_ir::ir::frame::{Address, Base, Cursor, Frame, Rules, State, Value, VolatileSlots};
@@ -25,7 +26,7 @@ struct Stored {
     at: Address,
     bytes: u8,
     value: Expr,
-    reads: FxHashSet<u16>,
+    reads: FxHashSet<RegisterIndex>,
     /// The memory `value` loads, each with the place it is at.
     loads: Vec<(Expr, Value, u8)>,
 }
@@ -51,7 +52,7 @@ struct Stores<'a> {
     frame: Cursor<'a>,
     volatile: &'a VolatileSlots,
     convention: Convention,
-    sp: u16,
+    sp: RegisterIndex,
 }
 
 impl Stores<'_> {

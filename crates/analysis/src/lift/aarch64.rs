@@ -26,6 +26,7 @@ use lanes::{
     vector, write_narrow,
 };
 use memory::{lift_load, lift_pair, lift_store};
+use vlk_arch::arch::RegisterIndex;
 
 use yaxpeax_arch::{Decoder, ReaderBuilder};
 use yaxpeax_arm::armv8::a64::{self, Instruction, Operand, SizeCode};
@@ -101,7 +102,7 @@ impl<'a> Lifter<'a> {
         self.out.hold(value)
     }
 
-    fn read_simd(&self, slot: u16, bits: u16) -> Expr {
+    fn read_simd(&self, slot: RegisterIndex, bits: u16) -> Expr {
         let register = Expr::reg(slot, 64);
         if bits >= 64 {
             register
@@ -117,7 +118,7 @@ impl<'a> Lifter<'a> {
     /// A write of `bits` to a vector register, given as its low and high
     /// halves: below 128 bits the high half is zero, and a scalar clears
     /// the bits above it.
-    fn write_simd(&mut self, slot: u16, bits: u16, (low, high): (Expr, Expr)) {
+    fn write_simd(&mut self, slot: RegisterIndex, bits: u16, (low, high): (Expr, Expr)) {
         let low = if bits < 64 {
             Expr::bin(
                 BinOp::And,
@@ -168,7 +169,7 @@ impl<'a> Lifter<'a> {
         }
     }
 
-    fn simd_store(&mut self, slot: u16, bits: u16, address: &Expr) {
+    fn simd_store(&mut self, slot: RegisterIndex, bits: u16, address: &Expr) {
         if bits == 128 {
             for (half, address) in (slot..).zip(self.half_addresses(address)) {
                 self.out.store(address, Expr::reg(half, 64), 8);
@@ -219,7 +220,7 @@ impl<'a> Lifter<'a> {
         }
     }
 
-    fn read_reg(index: u16, width: u8) -> Expr {
+    fn read_reg(index: RegisterIndex, width: u8) -> Expr {
         if index == 31 && width == 32 {
             return Expr::number(0);
         }
@@ -253,14 +254,14 @@ impl<'a> Lifter<'a> {
     fn operand(&self, operand: Operand, width: u8) -> Option<Expr> {
         match operand {
             Operand::Register(_, 31) => Some(Expr::number(0)),
-            Operand::Register(_, index) => Some(Self::read_reg(index, width)),
+            Operand::Register(_, index) => Some(Self::read_reg(index.into(), width)),
             Operand::RegisterOrSP(_, 31) => Some(Expr::reg(31, 64)),
             // A 32-bit operand reads only the register's low half.
             Operand::RegisterOrSP(size, index) => {
                 if size == SizeCode::X {
-                    Some(Expr::reg(index, 64))
+                    Some(Expr::reg(index.into(), 64))
                 } else {
-                    Some(Self::read_reg(index, 32))
+                    Some(Self::read_reg(index.into(), 32))
                 }
             }
             Operand::Immediate(value) => Some(Expr::number(value as u64)),
@@ -272,7 +273,7 @@ impl<'a> Lifter<'a> {
                 let value = if index == 31 {
                     Expr::number(0)
                 } else {
-                    Self::read_reg(index, source)
+                    Self::read_reg(index.into(), source)
                 };
                 let extended = extend_shift(style, amount as u64, value, size);
                 // A sign-extended source of a 32-bit operation keeps its low half.
@@ -323,16 +324,18 @@ fn sets_flags(instruction: &Instruction) -> bool {
     ) || system::reads_random(instruction)
 }
 
-fn possibly_written_registers(instruction: &Instruction) -> Vec<u16> {
+fn possibly_written_registers(instruction: &Instruction) -> Vec<RegisterIndex> {
     let vector = |number: u16| {
-        let slot = vlk_arch::arch::aarch64::V0 + 2 * number;
+        let slot = vlk_arch::arch::aarch64::V0 + 2 * RegisterIndex::from(number);
         [slot, slot + 1]
     };
     let mut out = Vec::new();
     for operand in instruction.operands {
         match operand {
             Operand::Register(_, 31) => {}
-            Operand::Register(_, index) | Operand::RegisterOrSP(_, index) => out.push(index),
+            Operand::Register(_, index) | Operand::RegisterOrSP(_, index) => {
+                out.push(index.into());
+            }
             Operand::SIMDRegister(_, number)
             | Operand::SIMDRegisterElements(_, number, _)
             | Operand::SIMDRegisterElementsLane(_, number, ..)
@@ -347,7 +350,7 @@ fn possibly_written_registers(instruction: &Instruction) -> Vec<u16> {
             }
             Operand::RegPreIndex(base, _, true)
             | Operand::RegPostIndex(base, _)
-            | Operand::RegPostIndexReg(base, _) => out.push(base),
+            | Operand::RegPostIndexReg(base, _) => out.push(base.into()),
             _ => {}
         }
     }
@@ -773,7 +776,8 @@ fn returning_body(
     let mut body = Vec::new();
     for step in instructions(image, address, limit) {
         if step.instruction.opcode == a64::Opcode::RET {
-            let plain = matches!(step.instruction.operands[0], Operand::Register(_, LR));
+            let plain = matches!(step.instruction.operands[0],
+                Operand::Register(_, register) if LR == RegisterIndex::from(register));
             return plain.then_some(body);
         }
         if leaves(step.instruction.opcode)
@@ -836,7 +840,10 @@ fn lifted(
 /// The general registers in which the sequence at `address` leaves its callers a value, where
 /// it runs as a piece of each: those it writes and does not read again, and those the
 /// convention preserves.
-pub(crate) fn left_by_sequence(program: &vlk_program::program::Program, address: u64) -> Vec<u16> {
+pub(crate) fn left_by_sequence(
+    program: &vlk_program::program::Program,
+    address: u64,
+) -> Vec<RegisterIndex> {
     if program.image().isa != vlk_base::target::Isa::AArch64
         || !matches!(outlined(program, address), Outlined::Always)
     {
@@ -1158,7 +1165,7 @@ impl Machine for Lifter<'_> {
         })
     }
 
-    fn written(&mut self, instruction: &Instruction) -> Option<Vec<u16>> {
+    fn written(&mut self, instruction: &Instruction) -> Option<Vec<RegisterIndex>> {
         (!undecodable(instruction)).then(|| possibly_written_registers(instruction))
     }
 

@@ -5,6 +5,8 @@ pub mod constants;
 mod strings;
 pub mod tables;
 
+use vlk_arch::arch::RegisterIndex;
+
 #[cfg(test)]
 use strings::extract;
 #[cfg(test)]
@@ -439,7 +441,7 @@ fn add_call_references(
     stmt: &Stmt,
     image: &Image,
     import_slots: &FxHashMap<&str, Vec<u64>>,
-    values: &FxHashMap<u16, Expr>,
+    values: &FxHashMap<RegisterIndex, Expr>,
     add: &mut impl FnMut(u64, Kind),
 ) {
     let StmtKind::Call(Call {

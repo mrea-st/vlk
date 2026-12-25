@@ -4,6 +4,7 @@
 
 use rustc_hash::FxHashMap;
 use std::collections::{BTreeMap, BTreeSet};
+use vlk_arch::arch::RegisterIndex;
 
 mod access;
 mod arguments;
@@ -57,15 +58,15 @@ fn start_stack(ir: &FunctionIr) -> u64 {
 
 #[derive(Default)]
 pub struct Convention<'a> {
-    pub arguments: &'a [u16],
-    pub clobbered: &'a [u16],
+    pub arguments: &'a [RegisterIndex],
+    pub clobbered: &'a [RegisterIndex],
 }
 
 pub struct Setup<'a> {
     pub seed: u64,
     pub convention: Convention<'a>,
     /// Initial register values; any other register reads a hashed value.
-    pub registers: &'a [(u16, u64)],
+    pub registers: &'a [(RegisterIndex, u64)],
     /// Initial 64-bit words, in the function's byte order; other memory reads hashed bytes.
     pub memory: &'a [(u64, u64)],
     pub step_limit: usize,
@@ -141,7 +142,7 @@ impl Data {
 
 /// The machine as a call leaves it.
 pub trait CallState {
-    fn register(&self, index: u16) -> u64;
+    fn register(&self, index: RegisterIndex) -> u64;
     fn byte(&self, address: u64) -> u8;
     /// Whether the run, or its setup, wrote the byte.
     fn written(&self, address: u64) -> bool;
@@ -160,7 +161,7 @@ pub trait Observer {
 
     /// What `register` holds after a call, `value` unless the observer
     /// gives another.
-    fn result(&mut self, target: Option<u64>, register: u16, value: u64) -> u64 {
+    fn result(&mut self, target: Option<u64>, register: RegisterIndex, value: u64) -> u64 {
         let _ = (target, register);
         value
     }
@@ -303,12 +304,12 @@ impl Interpreter<'_> {
 pub fn registers_after(
     ir: &FunctionIr,
     setup: &Setup<'_>,
-) -> Result<FxHashMap<u16, u64>, &'static str> {
+) -> Result<FxHashMap<RegisterIndex, u64>, &'static str> {
     let state = state_after(ir, setup)?;
     Ok(state.0)
 }
 
-pub type State = (FxHashMap<u16, u64>, FxHashMap<u64, u8>);
+pub type State = (FxHashMap<RegisterIndex, u64>, FxHashMap<u64, u8>);
 
 /// The registers and every byte of memory the run wrote, or that the setup
 /// gave, after running `ir`.
@@ -587,7 +588,7 @@ impl Interpreter<'_> {
                         self.calls.push(call);
                         let ordinal = self.calls.len() as u64;
                         let changed = convention.clobbered_by(*clobbers);
-                        let effects: Vec<(u16, u64)> = changed
+                        let effects: Vec<(RegisterIndex, u64)> = changed
                             .iter()
                             .map(|index| {
                                 let value =
@@ -742,7 +743,7 @@ mod tests {
         signed: true,
     };
 
-    fn returned(ir: &FunctionIr, registers: &[(u16, u64)]) -> u64 {
+    fn returned(ir: &FunctionIr, registers: &[(RegisterIndex, u64)]) -> u64 {
         let setup = Setup {
             seed: 3,
             convention: Convention {

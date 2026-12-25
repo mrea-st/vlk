@@ -8,6 +8,7 @@
 use crate::support::arm_instructions::{self, ByteOrder, Case};
 
 use std::cmp::Ordering;
+use vlk_arch::arch::RegisterIndex;
 
 use vlk::eval;
 
@@ -841,10 +842,10 @@ fn status_register_reads_and_writes_match_the_architecture() {
                     ] {
                         let arguments = [a, b, a.rotate_left(8), b ^ 0x0101_0101];
                         let expected = (case.expected)(&arguments, status);
-                        let registers: Vec<(u16, u64)> = arguments
+                        let registers: Vec<(RegisterIndex, u64)> = arguments
                             .iter()
                             .enumerate()
-                            .map(|(register, value)| (register as u16, u64::from(*value)))
+                            .map(|(register, value)| (register as RegisterIndex, u64::from(*value)))
                             .collect();
                         let setup = eval::Setup {
                             seed: 0,

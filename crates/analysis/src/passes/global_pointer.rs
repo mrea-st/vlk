@@ -1,4 +1,5 @@
 use rustc_hash::FxHashSet;
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::{Expr, Stmt, StmtKind};
 
@@ -25,7 +26,7 @@ pub(crate) fn drop_global_pointer_saves(
         } if *value == global_pointer && *width == word => frame_slot(addr, 0, sp),
         _ => None,
     };
-    fn named(expr: &Expr, width: u8, sp: u16, found: &mut Vec<(i64, u8)>) {
+    fn named(expr: &Expr, width: u8, sp: RegisterIndex, found: &mut Vec<(i64, u8)>) {
         if let Some(slot) = frame_slot(expr, 0, sp) {
             found.push((slot, width));
             return;

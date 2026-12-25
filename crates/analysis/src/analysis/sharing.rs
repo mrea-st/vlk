@@ -177,7 +177,7 @@ fn placed_parameters(ir: &vlk_ir::ir::FunctionIr, as_declared: bool) -> Option<P
                     if ir.declaration.convention.indirect_result() == Some(param.index) {
                         (4, 0)
                     } else {
-                        (3, usize::from(param.index))
+                        (3, param.index as usize)
                     }
                 });
             declared.push((place, param.ty.clone(), 1));

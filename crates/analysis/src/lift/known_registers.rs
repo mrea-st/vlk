@@ -2,16 +2,17 @@
 //! accesses.
 
 use rustc_hash::FxHashMap;
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::{Block, Expr};
 use vlk_loader::loader::Image;
 
-pub fn resolve(expr: &Expr, values: &rustc_hash::FxHashMap<u16, Expr>) -> Expr {
+pub fn resolve(expr: &Expr, values: &rustc_hash::FxHashMap<RegisterIndex, Expr>) -> Expr {
     let mut resolved = expr.clone();
     resolve_in_place(&mut resolved, values);
     resolved
 }
 
-fn resolve_in_place(expr: &mut Expr, values: &rustc_hash::FxHashMap<u16, Expr>) {
+fn resolve_in_place(expr: &mut Expr, values: &rustc_hash::FxHashMap<RegisterIndex, Expr>) {
     if let Expr::Reg { index, width } = expr {
         if let Some(Expr::Const(value, _)) = values.get(index) {
             *expr = Expr::number(if *width >= 64 {
@@ -38,7 +39,7 @@ fn resolve_in_place(expr: &mut Expr, values: &rustc_hash::FxHashMap<u16, Expr>) 
     }
 }
 
-pub fn advance(stmt: &vlk_ir::ir::Stmt, values: &mut FxHashMap<u16, Expr>) {
+pub fn advance(stmt: &vlk_ir::ir::Stmt, values: &mut FxHashMap<RegisterIndex, Expr>) {
     let assigned = match &stmt.kind {
         vlk_ir::ir::StmtKind::Assign { dest, value, .. } if dest.width >= 32 => {
             let mut value = resolve(value, values);
@@ -60,7 +61,7 @@ pub fn advance(stmt: &vlk_ir::ir::Stmt, values: &mut FxHashMap<u16, Expr>) {
 
 /// Only constants that agree on every incoming path reach a block. Exception
 /// entries receive unknown registers, independently of their normal predecessors.
-pub fn constants(blocks: &[Block], image: &Image) -> Vec<FxHashMap<u16, Expr>> {
+pub fn constants(blocks: &[Block], image: &Image) -> Vec<FxHashMap<RegisterIndex, Expr>> {
     let starts = blocks
         .iter()
         .enumerate()
@@ -68,7 +69,7 @@ pub fn constants(blocks: &[Block], image: &Image) -> Vec<FxHashMap<u16, Expr>> {
         .map(|(at, _)| (at, FxHashMap::default()));
     vlk_ir::ir::cfg::forward(
         &mut vlk_ir::ir::cfg::analysis(
-            |values: &mut FxHashMap<u16, Expr>, _, stmt| advance(stmt, values),
+            |values: &mut FxHashMap<RegisterIndex, Expr>, _, stmt| advance(stmt, values),
             vlk_ir::ir::cfg::agree,
         ),
         blocks,

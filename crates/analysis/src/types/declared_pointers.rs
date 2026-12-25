@@ -1,6 +1,7 @@
 //! The types of the variables that hold pointers the debug information declares.
 
 use std::collections::BTreeMap;
+use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -25,10 +26,10 @@ pub(crate) struct FrameSlots {
     /// store writes it, or a whole load of a slot holding it. Stores of a register
     /// the function writes only count when there is one, as later ones could store
     /// another value of it.
-    pub(crate) held: BTreeMap<i64, u16>,
+    pub(crate) held: BTreeMap<i64, RegisterIndex>,
     /// The addresses naming each slot, and the slots that hold each register.
     addresses: FxHashMap<i64, Vec<Expr>>,
-    holding: FxHashMap<u16, Vec<i64>>,
+    holding: FxHashMap<RegisterIndex, Vec<i64>>,
     /// The width of a pointer in bytes.
     pointer: u8,
 }
@@ -166,7 +167,7 @@ impl FrameSlots {
     }
 
     /// The addresses of the slots that only ever hold one of `registers`.
-    pub(crate) fn holding(&self, registers: &FxHashSet<u16>) -> FxHashSet<&Expr> {
+    pub(crate) fn holding(&self, registers: &FxHashSet<RegisterIndex>) -> FxHashSet<&Expr> {
         registers
             .iter()
             .filter_map(|register| self.holding.get(register))
@@ -277,7 +278,7 @@ fn whole_elements(term: &Expr, size: u64) -> bool {
 }
 
 /// What `value` adds to `variable`, a pointer of `bits`, where it is that variable moved.
-fn moved_by(value: &Expr, variable: u16, bits: u8) -> Option<Vec<&Expr>> {
+fn moved_by(value: &Expr, variable: RegisterIndex, bits: u8) -> Option<Vec<&Expr>> {
     let mut terms = Vec::new();
     address_terms(value, false, bits / 8, &mut terms);
     let base = terms.iter().position(|(term, negative)| {
@@ -293,16 +294,19 @@ fn moved_by(value: &Expr, variable: u16, bits: u8) -> Option<Vec<&Expr>> {
 /// where every definition loads one of that type, moves the variable by whole elements or
 /// sets it to null, unless `types` already gives it a more specific pointer type; whether
 /// any variable took one.
-pub(crate) fn declare_scalar_pointers(ir: &mut FunctionIr, types: &BTreeMap<u16, CType>) -> bool {
+pub(crate) fn declare_scalar_pointers(
+    ir: &mut FunctionIr,
+    types: &BTreeMap<RegisterIndex, CType>,
+) -> bool {
     if ir.types.members.is_empty() {
         return false;
     }
     let bits = pointer_bits(ir.isa);
     let slots = declared_slots(ir);
     let pointers = DeclaredPointers::of(ir, &slots);
-    let mut moves: Vec<(u16, Vec<&Expr>)> = Vec::new();
+    let mut moves: Vec<(RegisterIndex, Vec<&Expr>)> = Vec::new();
     // None for a variable whose definitions differ.
-    let mut held: BTreeMap<u16, Option<CType>> = BTreeMap::new();
+    let mut held: BTreeMap<RegisterIndex, Option<CType>> = BTreeMap::new();
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         match &stmt.kind {
             StmtKind::Assign {
@@ -342,7 +346,7 @@ pub(crate) fn declare_scalar_pointers(ir: &mut FunctionIr, types: &BTreeMap<u16,
             *ty = None;
         }
     }
-    let typed = |variable: &u16| {
+    let typed = |variable: &RegisterIndex| {
         types
             .get(variable)
             .is_some_and(|ty| ty.is_pointer() && !vlk_prototypes::prototypes::void_pointer(ty))
@@ -373,7 +377,7 @@ struct DeclaredPointers<'ir> {
     frame: FrameSlots,
     parameters: FxHashMap<&'ir Expr, usize>,
     members: DeclaredMembers<'ir>,
-    variables: FxHashMap<u16, PointerType>,
+    variables: FxHashMap<RegisterIndex, PointerType>,
 }
 
 impl<'ir> DeclaredPointers<'ir> {
@@ -399,7 +403,7 @@ impl<'ir> DeclaredPointers<'ir> {
 
     /// Gives each variable of `links` the type of what holds the same pointer, until no
     /// type reaches further.
-    fn settle(&mut self, links: &[(u16, HeldAt<'_>)]) {
+    fn settle(&mut self, links: &[(RegisterIndex, HeldAt<'_>)]) {
         loop {
             let mut changed = false;
             for (variable, place) in links {
@@ -429,7 +433,7 @@ impl<'ir> DeclaredPointers<'ir> {
         }
     }
 
-    fn register(&self, register: u16) -> Option<PointerType> {
+    fn register(&self, register: RegisterIndex) -> Option<PointerType> {
         self.variables.get(&register).cloned().or_else(|| {
             self.ir
                 .declaration
@@ -586,7 +590,7 @@ impl<'ir> DeclaredMembers<'ir> {
 
 /// Where the pointer a variable holds is held as well.
 enum HeldAt<'ir> {
-    Register(u16),
+    Register(RegisterIndex),
     /// In memory, at this address.
     Memory(&'ir Expr),
     /// As the address of a structure another holds.
@@ -617,7 +621,7 @@ impl<'ir> HeldAt<'ir> {
 pub(crate) fn declared_variables(
     ir: &FunctionIr,
     slots: &BTreeMap<i64, CType>,
-) -> FxHashMap<u16, CType> {
+) -> FxHashMap<RegisterIndex, CType> {
     if slots.is_empty() && ir.types.members.is_empty() {
         return FxHashMap::default();
     }
@@ -643,7 +647,7 @@ pub(crate) fn declared_variables(
             }
         )
     };
-    let open = |variable: u16| {
+    let open = |variable: RegisterIndex| {
         let definitions = definitions.of(variable);
         variable >= vlk_ir::ir::VARIABLE_BASE
             && !typed.contains_key(&variable)
@@ -652,7 +656,7 @@ pub(crate) fn declared_variables(
                     .iter()
                     .all(|at| null(*at) || source(*at).is_some()))
     };
-    let mut links: Vec<(u16, HeldAt<'_>)> = Vec::new();
+    let mut links: Vec<(RegisterIndex, HeldAt<'_>)> = Vec::new();
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         match &stmt.kind {
             StmtKind::Assign { dest, value, .. } if holds_pointer(dest.width, bits) => {
@@ -680,7 +684,7 @@ pub(crate) fn declared_variables(
     }
     loop {
         pointers.settle(&links);
-        let unsettled: FxHashSet<u16> = links
+        let unsettled: FxHashSet<RegisterIndex> = links
             .iter()
             .map(|(variable, _)| *variable)
             .filter(|variable| {

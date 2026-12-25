@@ -1,3 +1,4 @@
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::{Block, Call, Expr, FunctionIr, Stmt, StmtKind};
 
 fn call(at: u64) -> Stmt {
@@ -115,7 +116,7 @@ fn a_landing_pad_reads_the_variable_set_last_before_its_call() {
 
 #[test]
 fn unrelated_values_of_a_vector_half_are_variables_of_their_own() {
-    const XMM0_HIGH: u16 = 19;
+    const XMM0_HIGH: RegisterIndex = 19;
     let load = |offset: u64| {
         Expr::load(
             Expr::bin(
@@ -138,7 +139,7 @@ fn unrelated_values_of_a_vector_half_are_variables_of_their_own() {
     let original = crate::testing::function(vlk_base::target::Isa::X86_64, vec![stmts]);
     let mut lowered = original.clone();
     super::split(&original, &mut lowered, &mut [(0, 0)]);
-    let written: std::collections::BTreeSet<u16> = lowered.code.blocks[0]
+    let written: std::collections::BTreeSet<RegisterIndex> = lowered.code.blocks[0]
         .stmts
         .iter()
         .filter_map(|stmt| match &stmt.kind {

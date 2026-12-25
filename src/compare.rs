@@ -7,6 +7,7 @@ pub use transfer::{Item as AnnotationTransfer, Report as TransferReport};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::Instant;
+use vlk_arch::arch::RegisterIndex;
 
 use serde::Serialize;
 
@@ -65,7 +66,7 @@ struct Entry {
 #[derive(PartialEq)]
 struct StorageLayout {
     convention: Convention,
-    parameters: Vec<(u16, CType)>,
+    parameters: Vec<(RegisterIndex, CType)>,
     stack_parameters: Vec<(i64, u64, usize, CType)>,
     result: CType,
     variadic: bool,

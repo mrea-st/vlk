@@ -1,5 +1,6 @@
 use super::{float, read_floats};
 use crate::testing::assign;
+use vlk_arch::arch::RegisterIndex;
 use vlk_arch::arch::x86::{X87_RESULT, st};
 use vlk_base::target::Isa;
 use vlk_ir::ir::temporaries::X86_HELD;
@@ -163,7 +164,7 @@ fn a_place_written_otherwise_is_no_float_known() {
 
 #[test]
 fn a_write_of_each_register_of_the_stack_goes_where_nothing_reads_it() {
-    let registers: Vec<u16> = (st(0, false)..X87_RESULT)
+    let registers: Vec<RegisterIndex> = (st(0, false)..X87_RESULT)
         .chain(X86_HELD..X86_HELD + 4)
         .collect();
     for &read in &registers {

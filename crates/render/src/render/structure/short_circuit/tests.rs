@@ -1,11 +1,12 @@
 use super::fold_conditions;
 use crate::render::structure::{Node, lower};
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_eval::eval::{self, Outcome};
 use vlk_ir::ir::{BinOp, Block, Call, Cond, Expr, FunctionIr, Operation, RegRef, Stmt, StmtKind};
 use vlk_types::types::{CType, Param, Precision, Registers};
 
-const REGISTERS: [u16; 6] = [7, 6, 2, 1, 8, 9];
+const REGISTERS: [RegisterIndex; 6] = [7, 6, 2, 1, 8, 9];
 const COUNTER: u64 = 0x1000;
 const DATA: u64 = 0x2000;
 type Row = [u64; 6];
@@ -151,7 +152,7 @@ fn count_ifs(nodes: &[Node]) -> usize {
         .sum()
 }
 
-fn reads(expr: &Expr, out: &mut Vec<u16>) {
+fn reads(expr: &Expr, out: &mut Vec<RegisterIndex>) {
     match expr {
         Expr::Reg { index, .. } => out.push(*index),
         _ => {
@@ -162,7 +163,7 @@ fn reads(expr: &Expr, out: &mut Vec<u16>) {
     }
 }
 
-fn assert_condition_read_order(nodes: &[Node], expected: &[u16]) {
+fn assert_condition_read_order(nodes: &[Node], expected: &[RegisterIndex]) {
     let Node::If { lhs, rhs, .. } = &nodes[0] else {
         panic!("missing joined condition")
     };

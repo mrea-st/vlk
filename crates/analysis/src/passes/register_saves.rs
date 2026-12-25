@@ -2,16 +2,17 @@
 //! al is nonzero).
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::visit::low_word;
 use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Stmt, StmtKind, cfg};
 use vlk_types::types::Convention;
 
 pub struct RegisterSaves {
-    pub unnamed: Vec<u16>,
+    pub unnamed: Vec<RegisterIndex>,
     /// The saved floating-point argument registers that hold no parameter,
     /// where the analysis would otherwise take them for ones.
-    pub unnamed_floats: Vec<u16>,
+    pub unnamed_floats: Vec<RegisterIndex>,
     pub stores: Vec<(usize, usize)>,
     /// Whether the floating-point argument registers are saved.
     pub floats: bool,
@@ -96,8 +97,8 @@ fn sysv_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
         None => vec![0],
     };
     let mut stores: Vec<(usize, usize)> = Vec::new();
-    let mut saved: Vec<(u16, u64)> = Vec::new();
-    let mut written: FxHashSet<u16> = FxHashSet::default();
+    let mut saved: Vec<(RegisterIndex, u64)> = Vec::new();
+    let mut written: FxHashSet<RegisterIndex> = FxHashSet::default();
     for &block in &blocks {
         for (position, stmt) in ir.code.blocks[block].stmts.iter().enumerate() {
             if let StmtKind::Store {
@@ -115,7 +116,7 @@ fn sysv_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
             written.extend(vlk_ir::ir::visit::statement_writes(stmt));
         }
     }
-    let offset_of = |register: u16| {
+    let offset_of = |register: RegisterIndex| {
         saved
             .iter()
             .find(|(saved, _)| *saved == register)
@@ -170,7 +171,7 @@ fn sysv_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
                     Some((named, first.wrapping_sub(8 * named as u64)))
                 },
             )?;
-        let place = |register: u16| {
+        let place = |register: RegisterIndex| {
             let position = arguments
                 .iter()
                 .position(|argument| *argument == register)?;
@@ -188,8 +189,8 @@ fn sysv_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
     if first == 0 {
         return None;
     }
-    let unnamed: Vec<u16> = arguments[first..].to_vec();
-    let mut keep: FxHashSet<u16> = unnamed.iter().copied().collect();
+    let unnamed: Vec<RegisterIndex> = arguments[first..].to_vec();
+    let mut keep: FxHashSet<RegisterIndex> = unnamed.iter().copied().collect();
     for register in floats {
         keep.insert(*register);
         keep.insert(register + 1);
@@ -227,7 +228,7 @@ fn sysv_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
 
 /// The register whose low byte on entry `expr` has after `stmts`, the first of
 /// the function.
-fn low_byte_on_entry(stmts: &[Stmt], expr: &Expr) -> Option<u16> {
+fn low_byte_on_entry(stmts: &[Stmt], expr: &Expr) -> Option<RegisterIndex> {
     match expr {
         Expr::Bin {
             op: BinOp::And,
@@ -256,7 +257,10 @@ fn low_byte_on_entry(stmts: &[Stmt], expr: &Expr) -> Option<u16> {
 /// argument register, when `saved` finds the first unnamed register there.
 /// The AAPCS64 count is what is left of the area below its end, so there
 /// every register up to the last must be saved.
-fn counted_list(ir: &FunctionIr, saved: &dyn Fn(u16, u64) -> bool) -> Option<(usize, u64)> {
+fn counted_list(
+    ir: &FunctionIr,
+    saved: &dyn Fn(RegisterIndex, u64) -> bool,
+) -> Option<(usize, u64)> {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let arguments = ir.declaration.convention.arguments();
     let bytes = 8 * arguments.len() as u64;
@@ -317,15 +321,15 @@ fn counted_list(ir: &FunctionIr, saved: &dyn Fn(u16, u64) -> bool) -> Option<(us
 pub(crate) fn read_elsewhere(
     ir: &FunctionIr,
     stores: &[(usize, usize)],
-    registers: &[u16],
+    registers: &[RegisterIndex],
 ) -> bool {
     let mut unwritten = cfg::analysis(
-        |held: &mut FxHashSet<u16>, _, stmt| {
+        |held: &mut FxHashSet<RegisterIndex>, _, stmt| {
             vlk_ir::ir::visit::for_each_write(stmt, |register| {
                 held.remove(&register);
             });
         },
-        |held: &mut FxHashSet<u16>, other: &FxHashSet<u16>| {
+        |held: &mut FxHashSet<RegisterIndex>, other: &FxHashSet<RegisterIndex>| {
             let before = held.len();
             held.extend(other);
             held.len() != before
@@ -358,7 +362,7 @@ pub(crate) fn read_elsewhere(
 /// pointer on entry for more than one access there, as `va_start` does with
 /// that of the first saved argument.
 pub(crate) fn address_taken(ir: &FunctionIr, offset: u64) -> bool {
-    fn taken(expr: &Expr, offset: u64, sp: u16) -> bool {
+    fn taken(expr: &Expr, offset: u64, sp: RegisterIndex) -> bool {
         match expr {
             Expr::Load { addr, .. } if slot(addr, sp).is_some() => false,
             expr => match slot(expr, sp) {
@@ -389,10 +393,10 @@ pub(crate) fn address_taken(ir: &FunctionIr, offset: u64) -> bool {
 /// The entry stores of the register arguments, from the first block, whose
 /// register is not written before: each register with every frame offset it
 /// is stored to with `width` bytes, whole or as its low part.
-fn entry_saves(ir: &FunctionIr, width: u8) -> Vec<(u16, u64, usize)> {
+fn entry_saves(ir: &FunctionIr, width: u8) -> Vec<(RegisterIndex, u64, usize)> {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let mut saves = Vec::new();
-    let mut written: FxHashSet<u16> = FxHashSet::default();
+    let mut written: FxHashSet<RegisterIndex> = FxHashSet::default();
     for (position, stmt) in ir.code.blocks[0].stmts.iter().enumerate() {
         if let StmtKind::Store {
             addr,
@@ -425,7 +429,7 @@ fn powerpc_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
     let floats = ir.declaration.convention.float_arguments();
     let words = entry_saves(ir, 4);
     let doubles = entry_saves(ir, 8);
-    let at = |saves: &[(u16, u64, usize)], register: u16, offset: u64| {
+    let at = |saves: &[(RegisterIndex, u64, usize)], register: RegisterIndex, offset: u64| {
         saves
             .iter()
             .find(|(saved, place, _)| *saved == register && *place == offset)
@@ -451,7 +455,7 @@ fn powerpc_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
         });
     let mut stores = area?;
     stores.sort_unstable();
-    let unread = |registers: &'static [u16]| {
+    let unread = |registers: &'static [RegisterIndex]| {
         let first = (0..registers.len())
             .rev()
             .take_while(|position| !read_elsewhere(ir, &stores, &registers[*position..=*position]))
@@ -564,7 +568,7 @@ fn pointer_saves(ir: &FunctionIr, (area, word): (i64, u8)) -> Option<RegisterSav
 }
 
 /// Where in the frame, which is settled, `addr` points: past the stack pointer on entry.
-pub(crate) fn slot(addr: &Expr, sp: u16) -> Option<u64> {
+pub(crate) fn slot(addr: &Expr, sp: RegisterIndex) -> Option<u64> {
     vlk_ir::ir::frame::frame_slot(addr, 0, sp).map(|at| at as u64)
 }
 
@@ -586,7 +590,7 @@ pub(crate) fn with_saves_first(ir: &FunctionIr) -> Option<FunctionIr> {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let mut direct = ir.clone();
     // The registers that hold an argument as it came in: which, and how many of its bits.
-    let mut held: FxHashMap<u16, (u16, u8)> = ir
+    let mut held: FxHashMap<RegisterIndex, (RegisterIndex, u8)> = ir
         .declaration
         .convention
         .arguments()

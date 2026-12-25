@@ -1,5 +1,6 @@
 use rustc_hash::FxHashMap;
 use std::collections::{BTreeMap, BTreeSet};
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::{CType, CallKind, Structure};
@@ -12,12 +13,12 @@ mod tests;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 enum Node {
-    Register(usize, u16),
+    Register(usize, RegisterIndex),
     Return(usize),
     Global(u64),
     Address(u64),
     Computed(usize, usize),
-    Field(usize, u16, u64),
+    Field(usize, RegisterIndex, u64),
     /// A frame slot that holds pointers other than one register's value.
     Slot(usize, i64),
     SlotField(usize, i64, u64),
@@ -36,7 +37,7 @@ fn field_address(value: &Expr, pointer: u8) -> Option<(&Expr, u64)> {
     (others.next().is_none() && offset < 1 << 31).then_some((*base, offset))
 }
 
-fn immutable(value: &Expr, bits: u8, stable: &dyn Fn(u16) -> bool) -> bool {
+fn immutable(value: &Expr, bits: u8, stable: &dyn Fn(RegisterIndex) -> bool) -> bool {
     match value {
         Expr::Reg { index, width } => holds_pointer(*width, bits) && stable(*index),
         Expr::Const(..) => true,
@@ -78,7 +79,7 @@ impl Node {
 enum Edge {
     Flow(Node, Node),
     /// An argument for the parameter in a register of the callee at an address.
-    Argument(Node, u64, u16),
+    Argument(Node, u64, RegisterIndex),
     /// A register taking the pointer the callee at an address returns.
     Result(Node, u64),
     /// A tail call returning what the callee at an address returns.
@@ -110,7 +111,7 @@ pub struct Summary {
     seeds: BTreeMap<Node, Seed>,
     facts: BTreeMap<Node, Facts>,
     /// The parameters a call's pointer arguments can reach.
-    pointer_params: BTreeSet<u16>,
+    pointer_params: BTreeSet<RegisterIndex>,
     returns_pointer: bool,
     /// The tags its definitions name and those of the structures it declares.
     definitions: Vec<String>,
@@ -127,7 +128,7 @@ impl Summary {
         let pointer = vlk_arch::arch::pointer_bytes(ir.isa);
         let bits = pointer * 8;
         let settings = Settings::of(ir);
-        let stable = |register: u16| settings.single(register);
+        let stable = |register: RegisterIndex| settings.single(register);
         let data_address = |address: u64| {
             data_ranges
                 .iter()
@@ -310,7 +311,7 @@ impl Summary {
                 _ => {}
             }
         }
-        let pointer_params: BTreeSet<u16> = ir
+        let pointer_params: BTreeSet<RegisterIndex> = ir
             .declaration
             .params
             .iter()
@@ -1125,7 +1126,7 @@ fn share_one<'n>(
     ir.types
         .shared_structures
         .extend(inner.iter().map(|element| element.name.clone()));
-    let declare = |ir: &mut FunctionIr, elements: Vec<u16>| {
+    let declare = |ir: &mut FunctionIr, elements: Vec<RegisterIndex>| {
         ir.types.structures.extend(inner.iter().cloned());
         ir.types.structures.push(Structure {
             elements,

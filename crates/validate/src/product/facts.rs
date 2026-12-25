@@ -3,6 +3,7 @@
 //! checks, so that a mistake in one of those is not made and approved together.
 
 use std::collections::{BTreeMap, BTreeSet};
+use vlk_arch::arch::RegisterIndex;
 
 use super::walk::{Graph, Outside, Walk, Way, walk};
 use vlk_ir::ir::memory::{CallReach, call_reach, sp_offset};
@@ -16,13 +17,13 @@ mod tests;
 /// the eight bytes that may.
 #[derive(Clone, Default, PartialEq)]
 struct Held {
-    registers: BTreeSet<u16>,
+    registers: BTreeSet<RegisterIndex>,
     slots: BTreeSet<i64>,
 }
 
 impl Held {
     /// Whether the value of `expr` may be a frame address or computed from one.
-    fn computes(&self, expr: &Expr, sp: u16) -> bool {
+    fn computes(&self, expr: &Expr, sp: RegisterIndex) -> bool {
         match expr {
             Expr::Load { addr, width, .. } => match sp_offset(addr, sp) {
                 Some(read) => self
@@ -40,7 +41,7 @@ impl Held {
 
     /// Whether the callee of `call` may read one of the slots: where it may take arguments
     /// from the stack that are not listed, or among those that are.
-    fn passes(&self, call: &Stmt, convention: Convention, sp: u16) -> bool {
+    fn passes(&self, call: &Stmt, convention: Convention, sp: RegisterIndex) -> bool {
         if self.slots.is_empty() {
             return false;
         }
@@ -56,7 +57,7 @@ impl Held {
 }
 
 /// Whether `expr` computes with a register of `held` other than in the address of a load.
-fn computes_with(expr: &Expr, held: &BTreeSet<u16>) -> bool {
+fn computes_with(expr: &Expr, held: &BTreeSet<RegisterIndex>) -> bool {
     match expr {
         Expr::Reg { index, .. } => held.contains(index),
         Expr::Load { .. } => false,
@@ -67,7 +68,7 @@ fn computes_with(expr: &Expr, held: &BTreeSet<u16>) -> bool {
 }
 
 /// The registers a call reads besides its operands, as its convention names them.
-fn implicit_reads(stmt: &Stmt) -> Vec<u16> {
+fn implicit_reads(stmt: &Stmt) -> Vec<RegisterIndex> {
     let mut reads = stmt.unnamed_call_reads();
     reads.extend(
         stmt.preserved_output_sources()
@@ -89,7 +90,11 @@ fn implicit_reads(stmt: &Stmt) -> Vec<u16> {
 /// landing pads it unwinds to as well. A callee's own stack pointer is no escape: what a
 /// callee reaches from it is what the convention places there.
 #[must_use]
-pub fn frame_private(blocks: &[Block], landing_pads: &[(u64, Vec<(u64, u64)>)], sp: u16) -> bool {
+pub fn frame_private(
+    blocks: &[Block],
+    landing_pads: &[(u64, Vec<(u64, u64)>)],
+    sp: RegisterIndex,
+) -> bool {
     let index = cfg::index(blocks);
     let graph = Graph {
         blocks,
@@ -106,7 +111,7 @@ pub fn frame_private(blocks: &[Block], landing_pads: &[(u64, Vec<(u64, u64)>)], 
 pub fn frame_unseen(
     blocks: &[Block],
     landing_pads: &[(u64, Vec<(u64, u64)>)],
-    sp: u16,
+    sp: RegisterIndex,
     convention: Convention,
 ) -> bool {
     let index = cfg::index(blocks);
@@ -123,7 +128,7 @@ pub fn frame_unseen(
 }
 
 struct Unseen {
-    sp: u16,
+    sp: RegisterIndex,
     convention: Convention,
 }
 
@@ -210,17 +215,17 @@ impl Walk for Unseen {
 }
 
 struct Private {
-    sp: u16,
+    sp: RegisterIndex,
 }
 
 /// The state is the registers that may hold a frame address.
 impl Walk for Private {
-    type State = BTreeSet<u16>;
+    type State = BTreeSet<RegisterIndex>;
     type Stop = ();
 
     fn step(
         &mut self,
-        held: &mut BTreeSet<u16>,
+        held: &mut BTreeSet<RegisterIndex>,
         _: (usize, usize),
         stmt: &Stmt,
     ) -> Result<Way, ()> {
@@ -266,7 +271,11 @@ impl Walk for Private {
         if escapes { Err(()) } else { Ok(Way::On) }
     }
 
-    fn join(&self, known: &BTreeSet<u16>, other: &BTreeSet<u16>) -> Result<BTreeSet<u16>, ()> {
+    fn join(
+        &self,
+        known: &BTreeSet<RegisterIndex>,
+        other: &BTreeSet<RegisterIndex>,
+    ) -> Result<BTreeSet<RegisterIndex>, ()> {
         Ok(known | other)
     }
 
@@ -376,7 +385,7 @@ fn entered_from(blocks: &[Block]) -> Option<Vec<Vec<usize>>> {
 
 /// Whether `stmt` is a call that changes `register` without an output taking it, leaving a
 /// value no code may rely on.
-fn left_by_call(stmt: &Stmt, register: u16) -> bool {
+fn left_by_call(stmt: &Stmt, register: RegisterIndex) -> bool {
     matches!(&stmt.kind, StmtKind::Call(_))
         && stmt.call_clobbers().contains(&register)
         && !stmt
@@ -394,7 +403,7 @@ fn reaching(
     from: Option<&[Vec<usize>]>,
     pads: &BTreeSet<u64>,
     (block, position): (usize, usize),
-    register: u16,
+    register: RegisterIndex,
 ) -> Option<Vec<(usize, usize)>> {
     let mut found = Vec::new();
     let mut seen = BTreeSet::new();
@@ -495,8 +504,8 @@ pub fn scratch_reads(
     blocks: &[Block],
     landing_pads: &[(u64, Vec<(u64, u64)>)],
     isa: vlk_base::target::Isa,
-) -> BTreeMap<(u64, usize), BTreeSet<u16>> {
-    let mut scratch: BTreeMap<(u64, usize), BTreeSet<u16>> = BTreeMap::new();
+) -> BTreeMap<(u64, usize), BTreeSet<RegisterIndex>> {
+    let mut scratch: BTreeMap<(u64, usize), BTreeSet<RegisterIndex>> = BTreeMap::new();
     let from = entered_from(blocks);
     let pads: BTreeSet<u64> = landing_pads.iter().map(|(pad, _)| *pad).collect();
     for (index, block) in blocks.iter().enumerate() {
@@ -509,7 +518,7 @@ pub fn scratch_reads(
             else {
                 continue;
             };
-            let named: BTreeSet<u16> = stmt
+            let named: BTreeSet<RegisterIndex> = stmt
                 .preserved_output_sources()
                 .into_iter()
                 .map(|(_, register)| register)

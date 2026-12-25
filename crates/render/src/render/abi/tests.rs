@@ -1,5 +1,6 @@
 use super::*;
 use crate::render::Symbols;
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{Expr, Operation, Stmt, StmtKind};
 use vlk_types::types::{
@@ -24,7 +25,7 @@ fn prepare_beside(ir: &mut FunctionIr, locals: &[&str]) -> Option<Plan> {
     Some(Plan::named(plan, ir, &mut names))
 }
 
-fn value(size: u64, register: u16, aggregate: bool) -> ValueAbi {
+fn value(size: u64, register: RegisterIndex, aggregate: bool) -> ValueAbi {
     ValueAbi {
         aggregate,
         size,
@@ -215,7 +216,8 @@ fn logical_parameter_names_avoid_keywords_locals_and_each_other() {
                 CType::U64
             };
             signature.params.push((name.to_owned(), ty));
-            abi.arguments.push(value(8, 7 - position as u16, aggregate));
+            abi.arguments
+                .push(value(8, 7 - position as RegisterIndex, aggregate));
         }
         let plan = prepare_beside(&mut ir, locals).unwrap();
         let params: Vec<_> = plan.params.iter().map(|(name, _)| name.as_str()).collect();

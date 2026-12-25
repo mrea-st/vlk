@@ -3,6 +3,7 @@
 
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
+use vlk_arch::arch::RegisterIndex;
 
 use crate::ir::{Expr, Stmt, StmtKind};
 use crate::lift::known_registers::resolve;
@@ -28,7 +29,11 @@ pub struct Constant {
 
 /// Calls `add` for each number `stmt` holds, and for the one it puts together from what
 /// the registers of `values` hold.
-pub(super) fn of_statement(stmt: &Stmt, values: &FxHashMap<u16, Expr>, add: &mut impl FnMut(u64)) {
+pub(super) fn of_statement(
+    stmt: &Stmt,
+    values: &FxHashMap<RegisterIndex, Expr>,
+    add: &mut impl FnMut(u64),
+) {
     if let StmtKind::Store { value, .. } = &stmt.kind {
         in_expression(value, add);
         return;

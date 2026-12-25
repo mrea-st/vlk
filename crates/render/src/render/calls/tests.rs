@@ -1,4 +1,5 @@
 use rustc_hash::FxHashMap;
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_analysis::analysis::refs::Reference;
 use vlk_base::target::Isa;
@@ -134,7 +135,7 @@ fn a_result_read_once_reads_as_the_call_where_that_keeps_its_value() {
     }
 }
 
-fn output(register: u16, dest: u16, width: u8) -> vlk_ir::ir::CallOutput {
+fn output(register: RegisterIndex, dest: RegisterIndex, width: u8) -> vlk_ir::ir::CallOutput {
     vlk_ir::ir::CallOutput {
         register,
         dest: RegRef::new(dest, width),
@@ -294,7 +295,7 @@ fn a_float_register_holds_the_call_value_only_when_the_callee_is_known_to_return
             vec!["also returned by the call"],
         ),
     ] {
-        let float = VARIABLE_BASE + u16::from(integer_output);
+        let float = VARIABLE_BASE + RegisterIndex::from(integer_output);
         let mut call = call(0x1000, vec![]);
         if let StmtKind::Call(Call { outputs, .. }) = &mut call.kind {
             *outputs = vec![output(vlk_arch::arch::x86::XMM0, float, 64)];
@@ -787,7 +788,7 @@ fn nodes_printed_for_a_chain(length: u64) -> usize {
     let (missed, taken, end) = (length * 0x10, 0x1000, 0x2000);
     let mut blocks = Vec::new();
     for at in 0..length {
-        let result = VARIABLE_BASE + at as u16;
+        let result = VARIABLE_BASE + at as RegisterIndex;
         let mut first = call(0x3000, vec![]);
         if let StmtKind::Call(Call { outputs, .. }) = &mut first.kind {
             *outputs = vec![output(0, result, 64)];
@@ -857,7 +858,8 @@ fn a_value_a_format_reads_is_passed_as_the_type_of_its_conversion() {
                 Stmt::ret(Expr::number(0)),
             ],
         );
-        let param = |index: u16, name: &str, ty: CType| Param::new(index, name.to_owned(), ty);
+        let param =
+            |index: RegisterIndex, name: &str, ty: CType| Param::new(index, name.to_owned(), ty);
         ir.declaration.params = vec![param(7, "a0", CType::I32), param(6, "a1", CType::I64)];
         crate::render::render(&ir, &references, &symbols, &[])
     };

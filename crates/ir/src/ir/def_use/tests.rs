@@ -1,7 +1,8 @@
 use super::{Definitions, Reads};
 use crate::ir::{Block, Expr, RegRef, Stmt};
+use vlk_arch::arch::RegisterIndex;
 
-fn double(dest: u16, source: u16) -> Stmt {
+fn double(dest: RegisterIndex, source: RegisterIndex) -> Stmt {
     Stmt::assign(
         RegRef::new(dest, 64),
         Expr::unfolded(

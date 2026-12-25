@@ -3,6 +3,7 @@
 //! defined at its return is no evidence of a second result word.
 
 use std::sync::Arc;
+use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -37,7 +38,7 @@ pub(super) enum Address {
 pub enum Object {
     Memory(Address, usize),
     Load(usize),
-    Input(u16),
+    Input(RegisterIndex),
     Result(u64, usize),
 }
 
@@ -53,7 +54,7 @@ pub enum Value {
 
 #[derive(Clone, Default)]
 struct State {
-    registers: FxHashMap<u16, Value>,
+    registers: FxHashMap<RegisterIndex, Value>,
     stack: FxHashMap<i64, Value>,
     objects: FxHashMap<Address, usize>,
     epoch: usize,
@@ -62,7 +63,7 @@ struct State {
 }
 
 impl State {
-    fn register(&self, register: u16) -> Value {
+    fn register(&self, register: RegisterIndex) -> Value {
         self.registers.get(&register).copied().unwrap_or_default()
     }
 
@@ -452,12 +453,12 @@ fn argument_pairs(
     state: &State,
     kind: vlk_types::types::CallKind,
     convention: Convention,
-) -> (u64, Vec<(u16, u64)>) {
+) -> (u64, Vec<(RegisterIndex, u64)>) {
     let high_first = state.high_first;
     let mut pairs = 0;
     let mut sources = Vec::new();
-    for word in 0..16u16 {
-        let read = |word: u16| {
+    for word in 0..16 {
+        let read = |word: RegisterIndex| {
             let registers = crate::conventions::words::register_words(convention);
             if word < registers {
                 return state.register(crate::conventions::words::argument_register(
@@ -566,7 +567,7 @@ fn float_reads(
 }
 
 enum Word {
-    Register(u16),
+    Register(RegisterIndex),
     /// From the stack pointer at the call.
     Stack(i64),
 }
@@ -758,7 +759,7 @@ fn may_read_result(stmt: &Stmt) -> Option<bool> {
 
 /// Whether `stmt` returns with both words a call left there, of which `second` is the register
 /// of the second, or None where it leaves the two alone.
-fn hands_both_on(stmt: &Stmt, second: u16) -> Option<bool> {
+fn hands_both_on(stmt: &Stmt, second: RegisterIndex) -> Option<bool> {
     use vlk_ir::ir::visit::statement_writes_register;
     match &stmt.kind {
         StmtKind::Ret { .. } => Some(true),
@@ -909,7 +910,7 @@ fn lifted_calls(program: &Program, address: u64) -> Calls {
                             ..CallEvidence::default()
                         });
                     for (word, source) in sources {
-                        evidence.sources[usize::from(word)].push(source);
+                        evidence.sources[word as usize].push(source);
                     }
                     if let Some(successors) = successors {
                         float_reads(

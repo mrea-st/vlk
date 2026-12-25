@@ -5,6 +5,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::time::Instant;
+use vlk_arch::arch::RegisterIndex;
 
 use crate::emulation::Options;
 use vlk_analysis::ssa::ranges::Fact;
@@ -23,7 +24,7 @@ const MAX_MEMORY_BYTES: usize = 65536;
 
 pub(super) struct Recovery {
     pub(super) function: u64,
-    pub(super) registers: FxHashMap<u16, u8>,
+    pub(super) registers: FxHashMap<RegisterIndex, u8>,
     memory: BTreeMap<u64, MemoryByte>,
     writes: Vec<u64>,
     results: Vec<DecodedString>,

@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
+use vlk_arch::arch::RegisterIndex;
 
 use serde::{Serialize, Serializer};
 
@@ -231,8 +232,8 @@ fn calls(ir: &FunctionIr) -> Vec<Call> {
 /// function does not bring the register in.
 fn register_constants(
     ir: &FunctionIr,
-    entry: &rustc_hash::FxHashSet<u16>,
-    register: u16,
+    entry: &rustc_hash::FxHashSet<RegisterIndex>,
+    register: RegisterIndex,
     width: u8,
 ) -> Option<Vec<u64>> {
     if entry.contains(&register) {

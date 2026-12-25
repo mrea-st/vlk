@@ -1,8 +1,9 @@
 use super::*;
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{Block, FunctionIr, RegRef};
 
-fn assign(index: u16, width: u8, value: Expr) -> Stmt {
+fn assign(index: RegisterIndex, width: u8, value: Expr) -> Stmt {
     Stmt::assign(RegRef::new(index, width), value)
 }
 
@@ -1233,7 +1234,7 @@ fn narrowed_extended_words_are_equivalent() {
         value: Box::new(value),
         width: 4,
     };
-    let r = |index: u16| Expr::reg(index, 64);
+    let r = |index: RegisterIndex| Expr::reg(index, 64);
     let truth = Expr::choice(Cond::Lt, r(0), r(1), Expr::number(1), Expr::number(0));
     let first = [
         word(Expr::unfolded(BinOp::Add, r(0), r(1))),
@@ -1444,7 +1445,11 @@ fn x87_simplified(before: &FunctionIr) -> FunctionIr {
 }
 
 /// The float in `register`, widened.
-fn x87_widened(precision: vlk_types::types::Precision, register: u16, quiet: bool) -> [Expr; 2] {
+fn x87_widened(
+    precision: vlk_types::types::Precision,
+    register: RegisterIndex,
+    quiet: bool,
+) -> [Expr; 2] {
     use vlk_ir::ir::Operation;
     [
         Operation::ExtendSignificand {

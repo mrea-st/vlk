@@ -8,6 +8,7 @@ mod strings;
 mod threads;
 
 use std::collections::{BTreeMap, BTreeSet};
+use vlk_arch::arch::RegisterIndex;
 
 use crate::emulation::ApiCall;
 use vlk_analysis::ssa::ranges::Fact;
@@ -30,7 +31,7 @@ pub(super) struct Process {
     exit_handlers: Vec<u64>,
     exception_active: bool,
     /// What the registers held that the current instruction assigned.
-    pub(super) overwritten: Vec<(u16, Option<u64>, Option<Fact>)>,
+    pub(super) overwritten: Vec<(RegisterIndex, Option<u64>, Option<Fact>)>,
     tls_directory: (u64, u64),
     threads: BTreeMap<u64, threads::Thread>,
     active_thread: Option<u64>,

@@ -1,75 +1,80 @@
 use vlk_base::target::Isa;
 
-pub const RETURN: u16 = 0;
+/// The number of a register: one of the machine, a temporary, a variable or an SSA value.
+pub type RegisterIndex = u32;
+
+pub const RETURN: RegisterIndex = 0;
 
 /// How far on either side of the stack pointer a function starts with an
 /// address is taken to be in the stack.
 pub const STACK_SPAN: u64 = 1 << 24;
 
 pub mod x86 {
+    use super::RegisterIndex;
+
     #[must_use]
     pub fn bits(isa: super::Isa) -> u32 {
         if isa == super::Isa::I386 { 32 } else { 64 }
     }
 
-    pub const RAX: u16 = 0;
-    pub const RCX: u16 = 1;
-    pub const RDX: u16 = 2;
-    pub const RBX: u16 = 3;
-    pub const RSP: u16 = 4;
-    pub const RBP: u16 = 5;
-    pub const FS_BASE: u16 = 16;
-    pub const GS_BASE: u16 = 17;
+    pub const RAX: RegisterIndex = 0;
+    pub const RCX: RegisterIndex = 1;
+    pub const RDX: RegisterIndex = 2;
+    pub const RBX: RegisterIndex = 3;
+    pub const RSP: RegisterIndex = 4;
+    pub const RBP: RegisterIndex = 5;
+    pub const FS_BASE: RegisterIndex = 16;
+    pub const GS_BASE: RegisterIndex = 17;
     /// The low 64 bits of xmm0; each xmm register is a pair of slots, low
     /// half first.
-    pub const XMM0: u16 = 18;
+    pub const XMM0: RegisterIndex = 18;
     /// Bits 128 to 191 of ymm0, then 192 to 255; each ymm register's upper
     /// half is a pair of slots in the same order as the xmm ones.
-    pub const YMM_UPPER: u16 = 50;
+    pub const YMM_UPPER: RegisterIndex = 50;
 
     /// The bytes of a `long double` that hold its value, as a summary counts the float a
     /// function returns.
     pub const EXTENDED_BYTES: u8 = 10;
 
     /// Bits 256 to 511 of zmm0 to zmm15, four slots each, lowest first.
-    pub const ZMM_UPPER: u16 = 82;
+    pub const ZMM_UPPER: RegisterIndex = 82;
     /// zmm16 to zmm31, eight slots each, lowest first.
-    pub const ZMM16: u16 = 146;
+    pub const ZMM16: RegisterIndex = 146;
     /// The opmask registers k0 to k7, one slot each.
-    pub const K0: u16 = 274;
+    pub const K0: RegisterIndex = 274;
     /// The x87 registers by their place on the register stack, st(0) to
     /// st(7), two slots each: the 64-bit significand, then the sign and the
     /// exponent in the low 16 bits.
-    pub const ST0: u16 = 282;
+    pub const ST0: RegisterIndex = 282;
     /// The floats the values of the ten places above were widened from, which no
     /// instruction names: the single and then the double of each register of the
     /// x87 stack, and of the two values an instruction may hold aside.
-    pub const X87_FLOATS: u16 = 298;
+    pub const X87_FLOATS: RegisterIndex = 298;
     /// The `float` or `double` a call on i386 returned, as its bits. The
     /// convention returns it in st(0), widened; no instruction names this one.
-    pub const X87_RESULT: u16 = 318;
+    pub const X87_RESULT: RegisterIndex = 318;
     /// The condition bits C0 to C3 of the status word, as the last x87 comparison or
     /// remainder left them.
-    pub const X87_STATUS: u16 = 319;
-    pub const SLOTS: u16 = 320;
+    pub const X87_STATUS: RegisterIndex = 319;
+    pub const SLOTS: RegisterIndex = 320;
 
     /// The slot of st(`position`): its significand, or, where `high` is
     /// set, its sign and exponent.
     #[must_use]
-    pub fn st(position: u16, high: bool) -> u16 {
-        ST0 + 2 * position + u16::from(high)
+    pub fn st(position: u16, high: bool) -> RegisterIndex {
+        ST0 + 2 * RegisterIndex::from(position) + RegisterIndex::from(high)
     }
 
     /// The slot that holds the bits 128 above those of an xmm slot.
     #[must_use]
-    pub fn upper(slot: u16) -> u16 {
+    pub fn upper(slot: RegisterIndex) -> RegisterIndex {
         YMM_UPPER + (slot - XMM0)
     }
 
     /// The slot holding bits `64 * part` to `64 * part + 63` of vector
     /// register `number`, zmm0 to zmm31; None past them.
     #[must_use]
-    pub fn vector_slot(number: u16, part: u16) -> Option<u16> {
+    pub fn vector_slot(number: RegisterIndex, part: RegisterIndex) -> Option<RegisterIndex> {
         Some(match (number, part) {
             (0..16, 0..2) => XMM0 + 2 * number + part,
             (0..16, 2..4) => YMM_UPPER + 2 * number + part - 2,
@@ -80,7 +85,7 @@ pub mod x86 {
     }
 
     #[must_use]
-    pub fn vector_part(slot: u16) -> Option<(u16, u16)> {
+    pub fn vector_part(slot: RegisterIndex) -> Option<(RegisterIndex, RegisterIndex)> {
         Some(match slot {
             _ if (XMM0..YMM_UPPER).contains(&slot) => ((slot - XMM0) / 2, (slot - XMM0) % 2),
             _ if (YMM_UPPER..ZMM_UPPER).contains(&slot) => {
@@ -99,13 +104,15 @@ pub mod x86 {
 }
 
 pub mod aarch64 {
+    use super::RegisterIndex;
+
     /// The EL0 software thread identifier, used as the thread-local base.
-    pub const TPIDR_EL0: u16 = 96;
-    pub const LR: u16 = 30;
-    pub const SP: u16 = 31;
+    pub const TPIDR_EL0: RegisterIndex = 96;
+    pub const LR: RegisterIndex = 30;
+    pub const SP: RegisterIndex = 31;
     /// The low 64 bits of v0; each vector register is a pair of slots, low
     /// half first.
-    pub const V0: u16 = 32;
+    pub const V0: RegisterIndex = 32;
 
     /// The page the instruction `word` at `pc` forms, where it is an `adrp`.
     pub fn page(word: u32, pc: u64) -> Option<u64> {
@@ -130,20 +137,22 @@ pub mod aarch64 {
 }
 
 pub mod riscv64 {
+    use super::RegisterIndex;
+
     /// a0 to a7 come first, so that a0 is the return register; then the
     /// temporaries t0 to t6, the saved s0 to s11, and ra, sp, gp and tp.
-    pub const RA: u16 = 27;
-    pub const SP: u16 = 28;
-    pub const GP: u16 = 29;
-    pub const TP: u16 = 30;
-    pub const S0: u16 = 15;
+    pub const RA: RegisterIndex = 27;
+    pub const SP: RegisterIndex = 28;
+    pub const GP: RegisterIndex = 29;
+    pub const TP: RegisterIndex = 30;
+    pub const S0: RegisterIndex = 15;
     /// f0; each float register is one slot.
-    pub const F0: u16 = 32;
+    pub const F0: RegisterIndex = 32;
 
     /// The slot of integer register `number`; None for x0, which is zero.
     #[must_use]
-    pub fn slot(number: u8) -> Option<u16> {
-        let number = u16::from(number & 31);
+    pub fn slot(number: u8) -> Option<RegisterIndex> {
+        let number = RegisterIndex::from(number & 31);
         Some(match number {
             0 => return None,
             1 => RA,
@@ -172,31 +181,33 @@ pub mod riscv64 {
 }
 
 pub mod mips32 {
+    use super::RegisterIndex;
+
     /// v0 and v1 come first, so that v0 is the return register; then a0 to
     /// a3, t0 to t9, s0 to s7, and at, k0, k1, gp, sp, fp and ra.
-    pub const GP: u16 = 27;
-    pub const SP: u16 = 28;
-    pub const FP: u16 = 29;
-    pub const RA: u16 = 30;
+    pub const GP: RegisterIndex = 27;
+    pub const SP: RegisterIndex = 28;
+    pub const FP: RegisterIndex = 29;
+    pub const RA: RegisterIndex = 30;
     /// The two halves of a product, or a remainder and its quotient.
-    pub const HI: u16 = 31;
-    pub const LO: u16 = 32;
+    pub const HI: RegisterIndex = 31;
+    pub const LO: RegisterIndex = 32;
     /// The thread pointer, read through hardware register 29.
-    pub const THREAD: u16 = 33;
+    pub const THREAD: RegisterIndex = 33;
     /// f0 and f1; each pair of float registers, which together hold one
     /// double, is one slot, with the even register in its low half.
-    pub const F0: u16 = 34;
+    pub const F0: RegisterIndex = 34;
     /// The first of the eight condition flags a float comparison sets.
-    pub const FLAG0: u16 = 50;
+    pub const FLAG0: RegisterIndex = 50;
     /// f1: where each float register holds a double, as in release 6, the
     /// odd registers have slots of their own, f1 to f31 in order; the even
     /// ones keep the slots of their pairs.
-    pub const F1: u16 = 58;
+    pub const F1: RegisterIndex = 58;
 
     /// The slot of general register `number`; None for $zero.
     #[must_use]
-    pub fn slot(number: u8) -> Option<u16> {
-        let number = u16::from(number & 31);
+    pub fn slot(number: u8) -> Option<RegisterIndex> {
+        let number = RegisterIndex::from(number & 31);
         Some(match number {
             0 => return None,
             1 => 24,
@@ -224,10 +235,12 @@ pub mod mips32 {
 pub mod mips64 {
     //! The general registers, HI, LO and the thread pointer have the slots
     //! they have on MIPS32; each of the 32 float registers is one slot.
+    use super::RegisterIndex;
+
     pub use super::mips32::{FP, GP, HI, LO, RA, SP, THREAD, slot};
 
-    pub const F0: u16 = 34;
-    pub const FLAG0: u16 = 66;
+    pub const F0: RegisterIndex = 34;
+    pub const FLAG0: RegisterIndex = 66;
 
     pub const NAMES: [&str; 74] = [
         "v0", "v1", "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "t0", "t1", "t2", "t3", "t8",
@@ -248,26 +261,28 @@ pub mod powerpc {
     //! registers: f0 to f31 are the first doublewords of vs0 to vs31, whose
     //! second doublewords follow, and then v0 to v31 (vs32 to vs63), two
     //! slots each, the first doubleword before the second.
-    pub const R0: u16 = 10;
-    pub const R31: u16 = 28;
-    pub const SP: u16 = 29;
-    pub const R2: u16 = 30;
-    pub const R13: u16 = 31;
-    pub const LR: u16 = 32;
-    pub const CTR: u16 = 33;
-    pub const CA: u16 = 34;
-    pub const SO: u16 = 35;
-    pub const F0: u16 = 36;
-    pub const CR0: u16 = 68;
-    pub const SLOTS: u16 = 100;
-    pub const VS_SECOND: u16 = 100;
-    pub const V0: u16 = 132;
+    use super::RegisterIndex;
+
+    pub const R0: RegisterIndex = 10;
+    pub const R31: RegisterIndex = 28;
+    pub const SP: RegisterIndex = 29;
+    pub const R2: RegisterIndex = 30;
+    pub const R13: RegisterIndex = 31;
+    pub const LR: RegisterIndex = 32;
+    pub const CTR: RegisterIndex = 33;
+    pub const CA: RegisterIndex = 34;
+    pub const SO: RegisterIndex = 35;
+    pub const F0: RegisterIndex = 36;
+    pub const CR0: RegisterIndex = 68;
+    pub const SLOTS: RegisterIndex = 100;
+    pub const VS_SECOND: RegisterIndex = 100;
+    pub const V0: RegisterIndex = 132;
 
     /// The slots of the first and second doublewords of vector-scalar
     /// register `number`.
     #[must_use]
-    pub fn doublewords(number: u8) -> (u16, u16) {
-        let number = u16::from(number & 63);
+    pub fn doublewords(number: u8) -> (RegisterIndex, RegisterIndex) {
+        let number = RegisterIndex::from(number & 63);
         if number < 32 {
             (F0 + number, VS_SECOND + number)
         } else {
@@ -278,8 +293,8 @@ pub mod powerpc {
 
     /// The slot of general register `number`.
     #[must_use]
-    pub fn slot(number: u8) -> u16 {
-        let number = u16::from(number & 31);
+    pub fn slot(number: u8) -> RegisterIndex {
+        let number = RegisterIndex::from(number & 31);
         match number {
             0 => R0,
             1 => SP,
@@ -293,8 +308,8 @@ pub mod powerpc {
 
     /// The slot of condition register bit `bit`, 0 being cr0's less-than.
     #[must_use]
-    pub fn condition(bit: u8) -> u16 {
-        CR0 + u16::from(bit & 31)
+    pub fn condition(bit: u8) -> RegisterIndex {
+        CR0 + RegisterIndex::from(bit & 31)
     }
 
     pub const NAMES: [&str; 36] = [
@@ -305,9 +320,9 @@ pub mod powerpc {
 
     /// The name of a condition register bit's slot, as `cr0_lt`.
     #[must_use]
-    pub fn condition_name(index: u16) -> Option<String> {
+    pub fn condition_name(index: RegisterIndex) -> Option<String> {
         let bit = index.checked_sub(CR0).filter(|bit| *bit < 32)?;
-        let kind = ["lt", "gt", "eq", "so"][usize::from(bit % 4)];
+        let kind = ["lt", "gt", "eq", "so"][(bit % 4) as usize];
         Some(format!("cr{}_{kind}", bit / 4))
     }
 }
@@ -319,13 +334,15 @@ pub mod wasm {
     //! operand stack, are registers of their own, past every slot a register
     //! set holds: no call reaches them.
 
+    use super::RegisterIndex;
+
     /// How many parameters or results a function may have: as many slots as
     /// a register set holds beside the stack pointer.
-    pub const TRANSFER: u16 = 383;
-    pub const SP: u16 = TRANSFER;
-    pub const LOCAL0: u16 = 0x200;
+    pub const TRANSFER: RegisterIndex = 383;
+    pub const SP: RegisterIndex = TRANSFER;
+    pub const LOCAL0: RegisterIndex = 0x200;
     /// The first register past those a function may name.
-    pub const LOCAL_END: u16 = 0x1000;
+    pub const LOCAL_END: RegisterIndex = 0x1000;
 
     /// Where the code, the imported functions and the globals lie: past
     /// the 4 GiB of linear memory a 32-bit address reaches, which keeps its
@@ -336,25 +353,27 @@ pub mod wasm {
 }
 
 pub mod arm32 {
+    use super::RegisterIndex;
+
     /// D0; each pair of D registers also forms one Q register.
-    pub const D0: u16 = 64;
+    pub const D0: RegisterIndex = 64;
     /// The four GE flags, as a mask with each byte all ones where its flag
     /// is set.
-    pub const GE: u16 = 16;
+    pub const GE: RegisterIndex = 16;
     /// The sticky Q flag, zero or one.
-    pub const Q: u16 = 17;
+    pub const Q: RegisterIndex = 17;
     /// The floating-point status register's condition flags, in its bits 31
     /// to 28, the other bits zero.
-    pub const FPSCR_FLAGS: u16 = 18;
+    pub const FPSCR_FLAGS: RegisterIndex = 18;
     /// The floating-point status register's sticky saturation flag, zero or
     /// one.
-    pub const QC: u16 = 19;
+    pub const QC: RegisterIndex = 19;
 }
 
 /// The supported architectures' register slots: general registers, segment
 /// bases, vector parts, mask and x87 registers; x86's are the most.
 #[must_use]
-pub fn machine_registers() -> std::ops::Range<u16> {
+pub fn machine_registers() -> std::ops::Range<RegisterIndex> {
     0..x86::SLOTS
 }
 
@@ -362,7 +381,7 @@ pub fn machine_registers() -> std::ops::Range<u16> {
 /// the ymm ones, zmm16 to zmm31 and the mask registers), or past every slot
 /// `isa` has otherwise. A function pays for them only once it names them.
 #[must_use]
-pub fn rarely_named_slot(isa: Isa, register: u16) -> bool {
+pub fn rarely_named_slot(isa: Isa, register: RegisterIndex) -> bool {
     match isa {
         Isa::X86_64 => (x86::ZMM_UPPER..x86::ST0).contains(&register),
         Isa::PowerPc | Isa::PowerPc64 => register >= powerpc::SLOTS,
@@ -373,7 +392,7 @@ pub fn rarely_named_slot(isa: Isa, register: u16) -> bool {
 /// The slots of the registers that hold integers and addresses, the stack pointer and the
 /// link register among them.
 #[must_use]
-pub fn integer_registers(isa: Isa) -> std::ops::Range<u16> {
+pub fn integer_registers(isa: Isa) -> std::ops::Range<RegisterIndex> {
     match isa {
         Isa::I386 => 0..8,
         Isa::X86_64 => 0..16,
@@ -389,7 +408,7 @@ pub fn integer_registers(isa: Isa) -> std::ops::Range<u16> {
 
 /// The slots of the x87 register stack.
 #[must_use]
-pub fn x87_registers(isa: Isa) -> std::ops::Range<u16> {
+pub fn x87_registers(isa: Isa) -> std::ops::Range<RegisterIndex> {
     match isa {
         Isa::I386 | Isa::X86_64 => x86::ST0..x86::SLOTS,
         _ => 0..0,
@@ -397,7 +416,7 @@ pub fn x87_registers(isa: Isa) -> std::ops::Range<u16> {
 }
 
 #[must_use]
-pub fn mask_registers(isa: Isa) -> std::ops::Range<u16> {
+pub fn mask_registers(isa: Isa) -> std::ops::Range<RegisterIndex> {
     match isa {
         Isa::I386 | Isa::X86_64 => x86::K0..x86::ST0,
         _ => 0..0,
@@ -418,7 +437,7 @@ pub fn stores_constant(isa: Isa, value: u64) -> bool {
 /// The high half of the vector register whose low half is `low`, where instructions name the
 /// two only together.
 #[must_use]
-pub fn high_half(isa: Isa, low: u16) -> Option<u16> {
+pub fn high_half(isa: Isa, low: RegisterIndex) -> Option<RegisterIndex> {
     let high = match isa {
         Isa::Arm32 => return None,
         Isa::PowerPc | Isa::PowerPc64 if (powerpc::F0..powerpc::F0 + 32).contains(&low) => {
@@ -431,11 +450,11 @@ pub fn high_half(isa: Isa, low: u16) -> Option<u16> {
 
 /// The slots of the lowest `bytes` of the vector register whose low half is `low`, lowest first.
 #[must_use]
-pub fn vector_slots(isa: Isa, low: u16, bytes: u64) -> Vec<u16> {
+pub fn vector_slots(isa: Isa, low: RegisterIndex, bytes: u64) -> Vec<RegisterIndex> {
     let wide = matches!(isa, Isa::I386 | Isa::X86_64)
         .then(|| x86::vector_part(low))
         .flatten();
-    (0..(bytes / 8) as u16)
+    (0..(bytes / 8) as RegisterIndex)
         .map(|part| match wide {
             Some((number, _)) => x86::vector_slot(number, part).expect("eight parts at most"),
             None => low + part,
@@ -446,7 +465,7 @@ pub fn vector_slots(isa: Isa, low: u16, bytes: u64) -> Vec<u16> {
 /// Whether `index` is half of a vector register: Some(true) for a high
 /// half, Some(false) for a low one, which also holds a scalar float.
 #[must_use]
-pub fn vector_half(isa: Isa, index: u16) -> Option<bool> {
+pub fn vector_half(isa: Isa, index: RegisterIndex) -> Option<bool> {
     let (base, length) = match isa {
         // Past the xmm and ymm halves, only the low half of an xmm register
         // holds a scalar float.
@@ -493,7 +512,7 @@ pub fn vector_half(isa: Isa, index: u16) -> Option<bool> {
 }
 
 #[must_use]
-pub fn frame_pointer(isa: Isa) -> u16 {
+pub fn frame_pointer(isa: Isa) -> RegisterIndex {
     match isa {
         Isa::AArch64 => 29,
         Isa::Arm32 => 11,
@@ -507,7 +526,7 @@ pub fn frame_pointer(isa: Isa) -> u16 {
 }
 
 #[must_use]
-pub fn stack_pointer(isa: Isa) -> u16 {
+pub fn stack_pointer(isa: Isa) -> RegisterIndex {
     match isa {
         Isa::AArch64 => aarch64::SP,
         Isa::Arm32 => 13,
@@ -522,7 +541,7 @@ pub fn stack_pointer(isa: Isa) -> u16 {
 /// The register that holds the return address where a function begins;
 /// none on x86, where the call pushes it.
 #[must_use]
-pub fn link_register(isa: Isa) -> Option<u16> {
+pub fn link_register(isa: Isa) -> Option<RegisterIndex> {
     match isa {
         Isa::AArch64 => Some(aarch64::LR),
         Isa::Arm32 => Some(14),
@@ -559,7 +578,7 @@ pub fn leaves_upper_half(isa: Isa) -> bool {
 /// The general registers that the IR keeps to 32 bits: reading one gives
 /// no more than its low 32 bits.
 #[must_use]
-pub fn narrow_registers(isa: Isa) -> std::ops::Range<u16> {
+pub fn narrow_registers(isa: Isa) -> std::ops::Range<RegisterIndex> {
     match isa {
         Isa::I386 => 0..8,
         Isa::Arm32 => 0..16,
@@ -579,7 +598,7 @@ pub fn narrow_registers(isa: Isa) -> std::ops::Range<u16> {
 /// The integer registers that a 32-bit instruction set keeps as 64-bit IR
 /// registers holding zero-extended 32-bit values, the frame registers aside.
 #[must_use]
-pub fn word_registers(isa: Isa) -> std::ops::RangeInclusive<u16> {
+pub fn word_registers(isa: Isa) -> std::ops::RangeInclusive<RegisterIndex> {
     match isa {
         Isa::Mips32 => 0..=mips32::LO,
         Isa::RiscV32 => 0..=riscv64::TP,
@@ -600,7 +619,7 @@ pub fn word_registers(isa: Isa) -> std::ops::RangeInclusive<u16> {
 /// The bits of `register` that the IR holds: 32 for the general registers
 /// of a 32-bit instruction set, 64 for the rest, float registers included.
 #[must_use]
-pub fn register_bits(isa: Isa, register: u16) -> u8 {
+pub fn register_bits(isa: Isa, register: RegisterIndex) -> u8 {
     if narrow_registers(isa).contains(&register) || word_registers(isa).contains(&register) {
         32
     } else {
@@ -612,7 +631,7 @@ pub fn register_bits(isa: Isa, register: u16) -> u8 {
 /// pointer, which the stack analysis follows at full width where the other
 /// registers are word registers.
 #[must_use]
-pub fn frame_registers(isa: Isa) -> &'static [u16] {
+pub fn frame_registers(isa: Isa) -> &'static [RegisterIndex] {
     match isa {
         Isa::Mips32 => &[mips32::SP, mips32::FP],
         Isa::RiscV32 => &[riscv64::SP, riscv64::S0],

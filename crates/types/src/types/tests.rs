@@ -1,5 +1,6 @@
 use super::CType;
 use crate::types::{Convention, Precision};
+use vlk_arch::arch::RegisterIndex;
 
 #[test]
 fn precision_is_known_only_for_float_and_double() {
@@ -193,7 +194,7 @@ fn iterates_set_bits_in_order() {
     use super::Registers;
     assert!(Registers::default().iter().next().is_none());
     let mut registers = Registers::default();
-    for index in [127, 0, 64, 63, 127, 128, 300, 383, 384, u16::MAX] {
+    for index in [127, 0, 64, 63, 127, 128, 300, 383, 384, RegisterIndex::MAX] {
         registers.insert(index);
     }
     assert_eq!(

@@ -18,6 +18,7 @@ pub use split::{split_render_variables, split_variables};
 pub mod ranges;
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::cfg::{Cfg, Liveness};
 use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind, VALUE_BASE};
@@ -29,10 +30,10 @@ pub const ENTRY: usize = usize::MAX;
 /// predecessor the path came from.
 #[derive(Debug, Clone)]
 pub struct Phi {
-    pub value: u16,
+    pub value: RegisterIndex,
     /// One value per predecessor, in the order of `Ssa::predecessors`; the
     /// entry block's first is the value the function was called with.
-    pub args: Vec<u16>,
+    pub args: Vec<RegisterIndex>,
 }
 
 #[derive(Debug, Clone)]
@@ -45,20 +46,20 @@ pub struct Ssa {
     pub cfg: Cfg,
     pub phis: Vec<Vec<Phi>>,
     /// The register each value stands for, by `value - VALUE_BASE`.
-    pub origin: Vec<u16>,
-    pub entry: FxHashMap<u16, u16>,
-    pub implicit_reads: FxHashMap<(usize, usize), Vec<(u16, u16)>>,
-    pub implicit_writes: FxHashMap<(usize, usize), Vec<(u16, u16)>>,
+    pub origin: Vec<RegisterIndex>,
+    pub entry: FxHashMap<RegisterIndex, RegisterIndex>,
+    pub implicit_reads: FxHashMap<(usize, usize), Vec<(RegisterIndex, RegisterIndex)>>,
+    pub implicit_writes: FxHashMap<(usize, usize), Vec<(RegisterIndex, RegisterIndex)>>,
 }
 
 impl Ssa {
     #[must_use]
-    pub fn register_of(&self, value: u16) -> u16 {
-        self.origin[usize::from(value - VALUE_BASE)]
+    pub fn register_of(&self, value: RegisterIndex) -> RegisterIndex {
+        self.origin[(value - VALUE_BASE) as usize]
     }
 
     /// The values the statement at `(block, position)` defines, one for each register.
-    pub(crate) fn defined(&self, at: (usize, usize)) -> impl Iterator<Item = u16> {
+    pub(crate) fn defined(&self, at: (usize, usize)) -> impl Iterator<Item = RegisterIndex> {
         let implicit = self.implicit_writes.get(&at).into_iter().flatten();
         vlk_ir::ir::visit::statement_writes(&self.ir.code.blocks[at.0].stmts[at.1])
             .into_iter()
@@ -67,16 +68,16 @@ impl Ssa {
     }
 
     #[must_use]
-    pub fn is_value(index: u16) -> bool {
+    pub fn is_value(index: RegisterIndex) -> bool {
         index >= VALUE_BASE
     }
 }
 
-fn named(expr: &Expr, out: &mut FxHashSet<u16>) {
+fn named(expr: &Expr, out: &mut FxHashSet<RegisterIndex>) {
     vlk_ir::ir::visit::collect_reads(expr, out);
 }
 
-fn explicit_reads(stmt: &Stmt) -> FxHashSet<u16> {
+fn explicit_reads(stmt: &Stmt) -> FxHashSet<RegisterIndex> {
     let mut out = FxHashSet::default();
     for operand in stmt.operands() {
         named(operand, &mut out);
@@ -84,7 +85,7 @@ fn explicit_reads(stmt: &Stmt) -> FxHashSet<u16> {
     out
 }
 
-fn rename_expr(expr: &mut Expr, rename: &mut dyn FnMut(u16) -> u16) {
+fn rename_expr(expr: &mut Expr, rename: &mut dyn FnMut(RegisterIndex) -> RegisterIndex) {
     if let Expr::Reg { index, .. } = expr {
         *index = rename(*index);
     } else {
@@ -95,34 +96,29 @@ fn rename_expr(expr: &mut Expr, rename: &mut dyn FnMut(u16) -> u16) {
 }
 
 /// Renames the registers a statement reads, not the one it assigns.
-fn rename_reads(stmt: &mut Stmt, rename: &mut dyn FnMut(u16) -> u16) {
+fn rename_reads(stmt: &mut Stmt, rename: &mut dyn FnMut(RegisterIndex) -> RegisterIndex) {
     for operand in stmt.operands_mut() {
         rename_expr(operand, rename);
     }
 }
 
 struct Builder {
-    origin: Vec<u16>,
-    entry: FxHashMap<u16, u16>,
+    origin: Vec<RegisterIndex>,
+    entry: FxHashMap<RegisterIndex, RegisterIndex>,
     /// The value each register holds where the renaming stands.
-    current: FxHashMap<u16, u16>,
+    current: FxHashMap<RegisterIndex, RegisterIndex>,
     /// What each register set on the way there held before.
-    replaced: Vec<(u16, Option<u16>)>,
+    replaced: Vec<(RegisterIndex, Option<RegisterIndex>)>,
 }
 
 impl Builder {
-    /// A new value; past the last index it wraps, and `full` tells.
-    fn fresh(&mut self, register: u16) -> u16 {
-        let value = VALUE_BASE.wrapping_add(self.origin.len() as u16);
+    fn fresh(&mut self, register: RegisterIndex) -> RegisterIndex {
+        let value = VALUE_BASE + self.origin.len() as RegisterIndex;
         self.origin.push(register);
         value
     }
 
-    fn full(&self) -> bool {
-        self.origin.len() > usize::from(u16::MAX - VALUE_BASE)
-    }
-
-    fn current(&mut self, register: u16) -> u16 {
+    fn current(&mut self, register: RegisterIndex) -> RegisterIndex {
         if let Some(value) = self.current.get(&register) {
             return *value;
         }
@@ -134,7 +130,7 @@ impl Builder {
         value
     }
 
-    fn set(&mut self, register: u16, value: u16) {
+    fn set(&mut self, register: RegisterIndex, value: RegisterIndex) {
         let before = self.current.insert(register, value);
         self.replaced.push((register, before));
     }
@@ -154,9 +150,9 @@ impl Builder {
 /// the declaration makes a narrow integer as the function enters, and the
 /// result of each call whose callee is declared to return one.
 #[must_use]
-pub fn extended_values(ssa: &Ssa) -> FxHashMap<u16, vlk_types::types::Extension> {
+pub fn extended_values(ssa: &Ssa) -> FxHashMap<RegisterIndex, vlk_types::types::Extension> {
     let ir = &ssa.ir;
-    let mut extended: FxHashMap<u16, vlk_types::types::Extension> = ir
+    let mut extended: FxHashMap<RegisterIndex, vlk_types::types::Extension> = ir
         .declaration
         .entry_extensions
         .iter()
@@ -192,8 +188,8 @@ fn distinct_outputs(ir: &FunctionIr) -> bool {
         })
 }
 
-/// Puts the function into SSA form, or None when it has more definitions
-/// than value indices.
+/// Puts the function into SSA form, or None where a call returns two results in one
+/// register or to one place.
 #[must_use]
 pub fn build(ir: &FunctionIr) -> Option<Ssa> {
     if !distinct_outputs(ir) {
@@ -210,7 +206,7 @@ pub fn build(ir: &FunctionIr) -> Option<Ssa> {
     let live = Liveness::on(ir, &cfg);
 
     // Only a register live into a block where paths meet can need a φ.
-    let joined: FxHashSet<u16> = frontier
+    let joined: FxHashSet<RegisterIndex> = frontier
         .iter()
         .flatten()
         .collect::<FxHashSet<_>>()
@@ -218,7 +214,7 @@ pub fn build(ir: &FunctionIr) -> Option<Ssa> {
         .flat_map(|join| live.entering(*join))
         .collect();
     // The blocks defining each of those, ascending.
-    let mut defining: FxHashMap<u16, Vec<usize>> = FxHashMap::default();
+    let mut defining: FxHashMap<RegisterIndex, Vec<usize>> = FxHashMap::default();
     for (block, contents) in ir.code.blocks.iter().enumerate() {
         for stmt in &contents.stmts {
             vlk_ir::ir::visit::for_each_write(stmt, |register| {
@@ -239,8 +235,8 @@ pub fn build(ir: &FunctionIr) -> Option<Ssa> {
         current: FxHashMap::default(),
         replaced: Vec::new(),
     };
-    let mut phi_registers: Vec<Vec<u16>> = vec![Vec::new(); count];
-    let mut registers: Vec<u16> = defining.keys().copied().collect();
+    let mut phi_registers: Vec<Vec<RegisterIndex>> = vec![Vec::new(); count];
+    let mut registers: Vec<RegisterIndex> = defining.keys().copied().collect();
     registers.sort_unstable();
     for register in &registers {
         let mut work = defining[register].clone();
@@ -266,9 +262,6 @@ pub fn build(ir: &FunctionIr) -> Option<Ssa> {
                 .collect()
         })
         .collect();
-    if builder.full() {
-        return None;
-    }
 
     let mut renamed = ir.clone();
     let mut implicit_reads = FxHashMap::default();
@@ -303,7 +296,7 @@ pub fn build(ir: &FunctionIr) -> Option<Ssa> {
                 let writes = vlk_ir::ir::visit::statement_writes(stmt);
                 // A call reads its argument registers whether or not it also
                 // names one, as the address it calls through.
-                let unnamed: Vec<u16> = match &stmt.kind {
+                let unnamed: Vec<RegisterIndex> = match &stmt.kind {
                     StmtKind::Call(Call {
                         convention,
                         through,
@@ -338,7 +331,7 @@ pub fn build(ir: &FunctionIr) -> Option<Ssa> {
                     // Other statements read only what their operands name.
                     _ => Vec::new(),
                 };
-                let mut implicit: Vec<(u16, u16)> = unnamed
+                let mut implicit: Vec<(RegisterIndex, RegisterIndex)> = unnamed
                     .into_iter()
                     .map(|register| (register, builder.current(register)))
                     .collect();
@@ -363,9 +356,6 @@ pub fn build(ir: &FunctionIr) -> Option<Ssa> {
                 if !defined.is_empty() {
                     implicit_writes.insert((block, position), defined);
                 }
-                if builder.full() {
-                    return None;
-                }
             }
             for successor in &cfg.successors[block] {
                 for (slot, from) in predecessors[*successor].iter().enumerate() {
@@ -384,9 +374,6 @@ pub fn build(ir: &FunctionIr) -> Option<Ssa> {
                 steps.push(Step::Enter(*child));
             }
         }
-    }
-    if builder.full() {
-        return None;
     }
     // φ arguments from unreachable predecessors read the entry values.
     for (block, list) in phis.iter_mut().enumerate() {
@@ -442,12 +429,16 @@ pub fn lower(ssa: Ssa) -> FunctionIr {
     lower_with(ssa.ir, &ssa.origin, &FxHashMap::default())
 }
 
-fn lower_with(mut ir: FunctionIr, origin: &[u16], renames: &FxHashMap<u16, u16>) -> FunctionIr {
-    let mut back = |index: u16| {
+fn lower_with(
+    mut ir: FunctionIr,
+    origin: &[RegisterIndex],
+    renames: &FxHashMap<RegisterIndex, RegisterIndex>,
+) -> FunctionIr {
+    let mut back = |index: RegisterIndex| {
         if let Some(name) = renames.get(&index) {
             *name
         } else if Ssa::is_value(index) {
-            origin[usize::from(index - VALUE_BASE)]
+            origin[(index - VALUE_BASE) as usize]
         } else {
             index
         }
@@ -468,8 +459,8 @@ fn lower_with(mut ir: FunctionIr, origin: &[u16], renames: &FxHashMap<u16, u16>)
 /// one φ argument per predecessor. Returns the first violation.
 pub fn verify(ssa: &Ssa) -> Result<(), String> {
     // Where each value is defined: block, and position (-1 for φ and entry).
-    let mut defined: FxHashMap<u16, (usize, isize)> = FxHashMap::default();
-    let mut define = |value: u16, at: (usize, isize)| {
+    let mut defined: FxHashMap<RegisterIndex, (usize, isize)> = FxHashMap::default();
+    let mut define = |value: RegisterIndex, at: (usize, isize)| {
         if defined.insert(value, at).is_some() {
             return Err(format!("s{} is defined twice", value - VALUE_BASE));
         }
@@ -508,29 +499,32 @@ pub fn verify(ssa: &Ssa) -> Result<(), String> {
         }
     }
     let dominators = ssa.cfg.dominators();
-    let check =
-        |value: u16, block: usize, position: isize, inclusive: bool| -> Result<(), String> {
-            let Some((at, place)) = defined.get(&value).copied() else {
-                return Err(format!("s{} is read but never defined", value - VALUE_BASE));
-            };
-            // Entry values hold everywhere, and unreachable code is unordered.
-            if place == -2 || !dominators.reachable(block) {
-                return Ok(());
-            }
-            let before = if at == block {
-                place < position || (inclusive && place == position)
-            } else {
-                dominators.dominates(at, block)
-            };
-            if before {
-                Ok(())
-            } else {
-                Err(format!(
-                    "s{} is read where its definition does not reach",
-                    value - VALUE_BASE
-                ))
-            }
+    let check = |value: RegisterIndex,
+                 block: usize,
+                 position: isize,
+                 inclusive: bool|
+     -> Result<(), String> {
+        let Some((at, place)) = defined.get(&value).copied() else {
+            return Err(format!("s{} is read but never defined", value - VALUE_BASE));
         };
+        // Entry values hold everywhere, and unreachable code is unordered.
+        if place == -2 || !dominators.reachable(block) {
+            return Ok(());
+        }
+        let before = if at == block {
+            place < position || (inclusive && place == position)
+        } else {
+            dominators.dominates(at, block)
+        };
+        if before {
+            Ok(())
+        } else {
+            Err(format!(
+                "s{} is read where its definition does not reach",
+                value - VALUE_BASE
+            ))
+        }
+    };
     for (block, contents) in ssa.ir.code.blocks.iter().enumerate() {
         for (position, stmt) in contents.stmts.iter().enumerate() {
             for register in explicit_reads(stmt) {

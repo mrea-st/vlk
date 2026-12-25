@@ -1,6 +1,7 @@
 use super::{Phi, Ssa, build, explicit_reads, lower_with, named, rename_reads};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::cfg::{Cfg, Dominators, live_in};
 use vlk_ir::ir::visit::{assignment, children, statement_loads};
 use vlk_ir::ir::{
@@ -30,8 +31,8 @@ impl Classes {
         index
     }
 
-    fn of(&mut self, value: u16) -> usize {
-        self.root(usize::from(value - VALUE_BASE))
+    fn of(&mut self, value: RegisterIndex) -> usize {
+        self.root((value - VALUE_BASE) as usize)
     }
 
     fn webs(mut self) -> Webs {
@@ -41,7 +42,7 @@ impl Classes {
 
 /// The values a φ joins are one variable. A φ whose value nothing in `needed` reads joins
 /// nothing.
-fn joined_by_phis(ssa: &Ssa, needed: &FxHashSet<u16>) -> Classes {
+fn joined_by_phis(ssa: &Ssa, needed: &FxHashSet<RegisterIndex>) -> Classes {
     let mut classes = Classes::apart(ssa.origin.len());
     for phi in needed_phis(ssa, needed) {
         for arg in &phi.args {
@@ -52,7 +53,10 @@ fn joined_by_phis(ssa: &Ssa, needed: &FxHashSet<u16>) -> Classes {
     classes
 }
 
-fn needed_phis<'a>(ssa: &'a Ssa, needed: &'a FxHashSet<u16>) -> impl Iterator<Item = &'a Phi> {
+fn needed_phis<'a>(
+    ssa: &'a Ssa,
+    needed: &'a FxHashSet<RegisterIndex>,
+) -> impl Iterator<Item = &'a Phi> {
     ssa.phis
         .iter()
         .flatten()
@@ -61,8 +65,8 @@ fn needed_phis<'a>(ssa: &'a Ssa, needed: &'a FxHashSet<u16>) -> impl Iterator<It
 
 /// The values the code reads or writes memory at, with what a constant was added to for
 /// it, and those it returns as a pointer.
-fn addresses(ssa: &Ssa) -> FxHashSet<u16> {
-    fn note(expr: &Expr, values: &mut FxHashSet<u16>) {
+fn addresses(ssa: &Ssa) -> FxHashSet<RegisterIndex> {
+    fn note(expr: &Expr, values: &mut FxHashSet<RegisterIndex>) {
         match expr {
             Expr::Reg {
                 index,
@@ -106,8 +110,8 @@ struct Use {
 
 /// A value computed from another one of the same register.
 struct Update {
-    value: u16,
-    from: u16,
+    value: RegisterIndex,
+    from: RegisterIndex,
     /// The value moves a pointer by a constant.
     pointer: bool,
 }
@@ -116,7 +120,12 @@ struct Update {
 /// no φ asks for: `x = x | 1` of a local, `p = p + 8` of a pointer the code reads at, and
 /// every step between two values a φ joins, as one restored from a spill before the last
 /// increment of a loop.
-fn join_updates(ssa: &Ssa, needed: &FxHashSet<u16>, scope: UpdateScope, classes: &mut Classes) {
+fn join_updates(
+    ssa: &Ssa,
+    needed: &FxHashSet<RegisterIndex>,
+    scope: UpdateScope,
+    classes: &mut Classes,
+) {
     let mut uses = vec![Use::default(); classes.0.len()];
     for phi in needed_phis(ssa, needed) {
         uses[classes.of(phi.value)].joined = true;
@@ -203,7 +212,7 @@ fn join_updates(ssa: &Ssa, needed: &FxHashSet<u16>, scope: UpdateScope, classes:
 }
 
 /// Whether the analyses before took `variable` for a pointer.
-fn holds_pointer(ir: &FunctionIr, variable: u16) -> bool {
+fn holds_pointer(ir: &FunctionIr, variable: RegisterIndex) -> bool {
     ir.types
         .value_types
         .get(&variable)
@@ -219,13 +228,13 @@ fn holds_pointer(ir: &FunctionIr, variable: u16) -> bool {
 /// Vector register halves holding vector data rather than a scalar float: loaded with
 /// the other half, read or given by an integer lane operation, computed from those
 /// without floating-point arithmetic, or joined from those alone.
-fn vector_values(ssa: &Ssa) -> FxHashSet<u16> {
+fn vector_values(ssa: &Ssa) -> FxHashSet<RegisterIndex> {
     let isa = ssa.ir.isa;
-    let half = |value: u16| {
+    let half = |value: RegisterIndex| {
         Ssa::is_value(value) && vlk_arch::arch::vector_half(isa, ssa.register_of(value)).is_some()
     };
     let mut vectors = FxHashSet::default();
-    let mut derived: Vec<(u16, FxHashSet<u16>)> = Vec::new();
+    let mut derived: Vec<(RegisterIndex, FxHashSet<RegisterIndex>)> = Vec::new();
     for block in &ssa.ir.code.blocks {
         for (position, stmt) in block.stmts.iter().enumerate() {
             if let StmtKind::Assign { dest, value, .. } = &stmt.kind
@@ -308,14 +317,14 @@ fn vector_values(ssa: &Ssa) -> FxHashSet<u16> {
     // A φ joins vector data when every value it joins is vector data: one that may join a
     // scalar float, as a callee returns, may hold that float. Each φ is taken to join
     // vector data until a value it joins is found not to.
-    let phis: FxHashMap<u16, &Phi> = ssa
+    let phis: FxHashMap<RegisterIndex, &Phi> = ssa
         .phis
         .iter()
         .flatten()
         .filter(|phi| half(phi.value))
         .map(|phi| (phi.value, phi))
         .collect();
-    let mut joined: FxHashSet<u16> = phis.keys().copied().collect();
+    let mut joined: FxHashSet<RegisterIndex> = phis.keys().copied().collect();
     loop {
         let mut held = vectors.clone();
         held.extend(&joined);
@@ -363,16 +372,19 @@ fn address_difference(low: &Expr, high: &Expr) -> Option<i64> {
 
 /// Registers read unnamed that hold only scratch, by the block, as an
 /// index or a start, and the position of the statement reading them.
-pub(crate) type ScratchReads<B> = BTreeMap<(B, usize), BTreeSet<u16>>;
+pub(crate) type ScratchReads<B> = BTreeMap<(B, usize), BTreeSet<RegisterIndex>>;
 
 /// A value read unnamed must stay in its register, except vector data a call of unknown
 /// float arguments could only take as a scalar, and a value the function computes with in
 /// a register a call reads besides its arguments (`AArch64`'s indirect result, `SysV`'s
 /// vector count). What a call returns there may be what the next call reads.
-fn unnamed_reads(ssa: &Ssa, needed: &FxHashSet<u16>) -> (FxHashSet<u16>, ScratchReads<usize>) {
+fn unnamed_reads(
+    ssa: &Ssa,
+    needed: &FxHashSet<RegisterIndex>,
+) -> (FxHashSet<RegisterIndex>, ScratchReads<usize>) {
     let vectors = vector_values(ssa);
     let assigned = assigned_values(ssa);
-    let mut implicit: FxHashSet<u16> = FxHashSet::default();
+    let mut implicit: FxHashSet<RegisterIndex> = FxHashSet::default();
     let mut scratch: ScratchReads<usize> = BTreeMap::new();
     for (&(block, position), reads) in &ssa.implicit_reads {
         let stmt = &ssa.ir.code.blocks[block].stmts[position];
@@ -403,8 +415,8 @@ fn unnamed_reads(ssa: &Ssa, needed: &FxHashSet<u16>) -> (FxHashSet<u16>, Scratch
 }
 
 /// The values assignments compute, directly or through φs of them alone.
-fn assigned_values(ssa: &Ssa) -> FxHashSet<u16> {
-    let mut assigned: FxHashSet<u16> = ssa
+fn assigned_values(ssa: &Ssa) -> FxHashSet<RegisterIndex> {
+    let mut assigned: FxHashSet<RegisterIndex> = ssa
         .ir
         .code
         .blocks
@@ -434,7 +446,7 @@ pub fn scratch_call_reads(ir: &FunctionIr) -> ScratchReads<u64> {
     let Some(ssa) = build(ir) else {
         return BTreeMap::new();
     };
-    let mut needed: FxHashSet<u16> = FxHashSet::default();
+    let mut needed: FxHashSet<RegisterIndex> = FxHashSet::default();
     for stmt in ssa.ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         needed.extend(explicit_reads(stmt));
     }
@@ -447,15 +459,15 @@ pub fn scratch_call_reads(ir: &FunctionIr) -> ScratchReads<u64> {
 
 /// Names each variable of `registers` from `VARIABLE_BASE` up; the one holding the
 /// entry value keeps the register, as does one a call reads or writes unnamed.
-pub fn split_variables(ir: &mut FunctionIr, registers: &[u16]) {
+pub fn split_variables(ir: &mut FunctionIr, registers: &[RegisterIndex]) {
     split(ir, registers, UpdateScope::Locals);
 }
 
-pub fn split_render_variables(ir: &mut FunctionIr, registers: &[u16]) {
+pub fn split_render_variables(ir: &mut FunctionIr, registers: &[RegisterIndex]) {
     split(ir, registers, UpdateScope::Parameters);
 }
 
-fn split(ir: &mut FunctionIr, registers: &[u16], scope: UpdateScope) {
+fn split(ir: &mut FunctionIr, registers: &[RegisterIndex], scope: UpdateScope) {
     // An unknown successor could read any register.
     if ir
         .code
@@ -487,13 +499,11 @@ fn split(ir: &mut FunctionIr, registers: &[u16], scope: UpdateScope) {
                 .map(|value| webs.of(value)),
         );
     }
-    let Some(names) = webs.names(&ssa, &needed, &kept, registers) else {
-        return;
-    };
+    let names = webs.names(&ssa, &needed, &kept, registers);
     if names.is_empty() {
         return;
     }
-    let origins: Vec<(u16, u16)> = names
+    let origins: Vec<(RegisterIndex, RegisterIndex)> = names
         .iter()
         .map(|(root, name)| {
             let origin = ssa.origin[*root];
@@ -507,11 +517,11 @@ fn split(ir: &mut FunctionIr, registers: &[u16], scope: UpdateScope) {
             )
         })
         .collect();
-    let renames: FxHashMap<u16, u16> = (0..ssa.origin.len())
+    let renames: FxHashMap<RegisterIndex, RegisterIndex> = (0..ssa.origin.len())
         .filter_map(|index| {
             names
                 .get(&webs.0[index])
-                .map(|name| (VALUE_BASE + index as u16, *name))
+                .map(|name| (VALUE_BASE + index as RegisterIndex, *name))
         })
         .collect();
     let mut lowered = lower_with(ssa.ir, &ssa.origin, &renames);
@@ -519,7 +529,7 @@ fn split(ir: &mut FunctionIr, registers: &[u16], scope: UpdateScope) {
     for register in registers.iter().filter(|register| {
         vlk_arch::arch::machine_registers().contains(register) && !clobbered.contains(register)
     }) {
-        let held: FxHashSet<u16> = names
+        let held: FxHashSet<RegisterIndex> = names
             .iter()
             .filter(|(root, _)| ssa.origin[**root] == *register)
             .map(|(_, name)| *name)
@@ -541,8 +551,8 @@ fn split(ir: &mut FunctionIr, registers: &[u16], scope: UpdateScope) {
 
 /// The values the code reads, through φs too, and those among them a statement reads
 /// without naming them.
-fn needed_values(ssa: &Ssa) -> (FxHashSet<u16>, FxHashSet<u16>) {
-    let mut needed: FxHashSet<u16> = FxHashSet::default();
+fn needed_values(ssa: &Ssa) -> (FxHashSet<RegisterIndex>, FxHashSet<RegisterIndex>) {
+    let mut needed: FxHashSet<RegisterIndex> = FxHashSet::default();
     for stmt in ssa.ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         needed.extend(explicit_reads(stmt));
     }
@@ -550,8 +560,8 @@ fn needed_values(ssa: &Ssa) -> (FxHashSet<u16>, FxHashSet<u16>) {
     needed.extend(&implicit);
     // A φ only a call with scratch in the register reads joins nothing, so the vector data
     // and what the register held before it can be variables apart.
-    let mut pending: Vec<u16> = needed.iter().copied().collect();
-    let phi_of: FxHashMap<u16, &Phi> = ssa
+    let mut pending: Vec<RegisterIndex> = needed.iter().copied().collect();
+    let phi_of: FxHashMap<RegisterIndex, &Phi> = ssa
         .phis
         .iter()
         .flatten()
@@ -571,8 +581,8 @@ fn needed_values(ssa: &Ssa) -> (FxHashSet<u16>, FxHashSet<u16>) {
 struct Webs(Vec<usize>);
 
 impl Webs {
-    fn of(&self, value: u16) -> usize {
-        self.0[usize::from(value - VALUE_BASE)]
+    fn of(&self, value: RegisterIndex) -> usize {
+        self.0[(value - VALUE_BASE) as usize]
     }
 
     /// The webs that stay in their register: what the function enters with and what a
@@ -580,8 +590,8 @@ impl Webs {
     fn kept(
         &self,
         ssa: &Ssa,
-        needed: &FxHashSet<u16>,
-        implicit: &FxHashSet<u16>,
+        needed: &FxHashSet<RegisterIndex>,
+        implicit: &FxHashSet<RegisterIndex>,
         scope: UpdateScope,
     ) -> FxHashSet<usize> {
         let phis = || ssa.phis.iter().flatten();
@@ -624,9 +634,9 @@ impl Webs {
 
     /// Where the code first defines each web, a φ before the statements of its block and a
     /// call's results in the order the convention returns them.
-    fn first_definitions(&self, ssa: &Ssa) -> FxHashMap<usize, (usize, usize, u16)> {
-        let mut first: FxHashMap<usize, (usize, usize, u16)> = FxHashMap::default();
-        let mut note = |value: u16, at: (usize, usize, u16)| {
+    fn first_definitions(&self, ssa: &Ssa) -> FxHashMap<usize, (usize, usize, RegisterIndex)> {
+        let mut first: FxHashMap<usize, (usize, usize, RegisterIndex)> = FxHashMap::default();
+        let mut note = |value: RegisterIndex, at: (usize, usize, RegisterIndex)| {
             let entry = first.entry(self.of(value)).or_insert(at);
             *entry = (*entry).min(at);
         };
@@ -641,7 +651,10 @@ impl Webs {
                     note(dest.index, (block, position + 1, 0));
                 }
                 for (rank, output) in stmt.call_outputs().iter().enumerate() {
-                    note(output.dest.index, (block, position + 1, rank as u16));
+                    note(
+                        output.dest.index,
+                        (block, position + 1, rank as RegisterIndex),
+                    );
                 }
                 for (register, value) in ssa
                     .implicit_writes
@@ -657,24 +670,24 @@ impl Webs {
     }
 
     /// The names of the webs of `registers` that get one, in the order the code first
-    /// defines them; none when there are not enough.
+    /// defines them.
     fn names(
         &self,
         ssa: &Ssa,
-        needed: &FxHashSet<u16>,
+        needed: &FxHashSet<RegisterIndex>,
         kept: &FxHashSet<usize>,
-        registers: &[u16],
-    ) -> Option<FxHashMap<usize, u16>> {
+        registers: &[RegisterIndex],
+    ) -> FxHashMap<usize, RegisterIndex> {
         let first = self.first_definitions(ssa);
         // An already named local keeps its first defined web. Entry-only reads in
         // disconnected handler blocks must still see the assignment under that name.
-        let mut existing: FxHashSet<u16> = needed
+        let mut existing: FxHashSet<RegisterIndex> = needed
             .iter()
             .map(|value| self.of(*value))
             .filter(|root| kept.contains(root) && first.contains_key(root))
             .map(|root| ssa.origin[root])
             .collect();
-        let mut order: Vec<(usize, (usize, usize, u16))> = first
+        let mut order: Vec<(usize, (usize, usize, RegisterIndex))> = first
             .into_iter()
             .filter(|(root, _)| registers.contains(&ssa.origin[*root]) && !kept.contains(root))
             .collect();
@@ -691,20 +704,17 @@ impl Webs {
             .copied()
             .filter(|index| (VARIABLE_BASE..VALUE_BASE).contains(index))
             .max()
-            .map_or(VARIABLE_BASE, |index| index.saturating_add(1));
-        (order.len() <= usize::from(VALUE_BASE.saturating_sub(next))).then(|| {
-            order
-                .into_iter()
-                .enumerate()
-                .map(|(index, (root, _))| (root, next + index as u16))
-                .collect()
-        })
+            .map_or(VARIABLE_BASE, |index| index + 1);
+        (next..)
+            .zip(order)
+            .map(|(name, (root, _))| (root, name))
+            .collect()
     }
 }
 
 /// The values blocks no path reaches leave in registers another block may read. The blocks
 /// are renamed one by one, so such a read finds the value only under the register's name.
-fn values_unreachable_code_hands_on(ir: &FunctionIr, ssa: &Ssa) -> Vec<u16> {
+fn values_unreachable_code_hands_on(ir: &FunctionIr, ssa: &Ssa) -> Vec<RegisterIndex> {
     let unreachable: Vec<usize> = (0..ir.code.blocks.len())
         .filter(|block| !ssa.cfg.dominators().reachable(*block))
         .collect();
@@ -736,7 +746,7 @@ fn values_unreachable_code_hands_on(ir: &FunctionIr, ssa: &Ssa) -> Vec<u16> {
 /// block at a call, with what the call changed in its registers, and enters a pad there: a
 /// register the pad reads that the block changes from that call on keeps the value
 /// the block leaves in it, and the one the pad takes.
-fn values_landing_pads_find(ir: &FunctionIr, ssa: &Ssa) -> Vec<u16> {
+fn values_landing_pads_find(ir: &FunctionIr, ssa: &Ssa) -> Vec<RegisterIndex> {
     let mut found = Vec::new();
     if ir.code.landing_pads.is_empty() {
         return found;
@@ -750,7 +760,7 @@ fn values_landing_pads_find(ir: &FunctionIr, ssa: &Ssa) -> Vec<u16> {
         }
         let stmts = &body.stmts;
         let first = cfg.unwinds[block][0].position;
-        let late: FxHashSet<u16> = (first..stmts.len())
+        let late: FxHashSet<RegisterIndex> = (first..stmts.len())
             .flat_map(|position| ssa.defined((block, position)))
             .map(|value| ssa.register_of(value))
             .chain(stmts[first..].iter().flat_map(Stmt::call_clobbers))
@@ -773,8 +783,8 @@ fn values_landing_pads_find(ir: &FunctionIr, ssa: &Ssa) -> Vec<u16> {
 
 /// The value `register` holds when `block` ends; none for one the function enters with
 /// unread.
-fn value_on_exit(ssa: &Ssa, mut block: usize, register: u16) -> Option<u16> {
-    let held = |value: &u16| ssa.register_of(*value) == register;
+fn value_on_exit(ssa: &Ssa, mut block: usize, register: RegisterIndex) -> Option<RegisterIndex> {
+    let held = |value: &RegisterIndex| ssa.register_of(*value) == register;
     loop {
         let defined = (0..ssa.ir.code.blocks[block].stmts.len())
             .rev()
@@ -796,8 +806,8 @@ fn value_on_exit(ssa: &Ssa, mut block: usize, register: u16) -> Option<u16> {
 /// holds at every call, when that is one.
 fn read_held_variable(
     ir: &mut FunctionIr,
-    register: u16,
-    held: &FxHashSet<u16>,
+    register: RegisterIndex,
+    held: &FxHashSet<RegisterIndex>,
     dominators: &Dominators,
 ) {
     let Some(variable) = held_across_calls(ir, held, dominators) else {
@@ -823,16 +833,16 @@ fn read_held_variable(
 /// call has left the frame, so no landing pad of it can be entered.
 fn held_across_calls(
     ir: &FunctionIr,
-    held: &FxHashSet<u16>,
+    held: &FxHashSet<RegisterIndex>,
     dominators: &Dominators,
-) -> Option<u16> {
+) -> Option<RegisterIndex> {
     if held.is_empty() {
         return None;
     }
     let successors = Cfg::normal(&ir.code.blocks).successors;
     // Per block on entry: the variable in the register, `Some(None)` when
     // paths disagree or none was written.
-    let mut entry: Vec<Option<Option<u16>>> = vec![None; ir.code.blocks.len()];
+    let mut entry: Vec<Option<Option<RegisterIndex>>> = vec![None; ir.code.blocks.len()];
     entry[0] = Some(None);
     let mut work = vec![0];
     let merge = |before, current| match before {
@@ -840,7 +850,7 @@ fn held_across_calls(
         Some(old) if old == current => current,
         Some(_) => None,
     };
-    let mut seen: Option<Option<u16>> = None;
+    let mut seen: Option<Option<RegisterIndex>> = None;
     while let Some(index) = work.pop() {
         let mut current = entry[index].expect("visited");
         let stmts = &ir.code.blocks[index].stmts;

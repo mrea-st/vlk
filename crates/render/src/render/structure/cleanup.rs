@@ -9,6 +9,7 @@ pub(crate) use switch::share_switch_tails;
 use super::node::{self, breaks_out, continues_out, ends, has_label, leaves, repeats_well, writes};
 use crate::render::structure::Node;
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::{BinOp, Cond, Expr, Operation, Stmt, StmtKind};
 
 /// Moves the code some ways out of a construct skip into the ways that run it, where that
@@ -750,7 +751,7 @@ fn computes_last(nodes: &[Node]) -> bool {
     )
 }
 
-fn returned(value: &Expr) -> Option<u16> {
+fn returned(value: &Expr) -> Option<RegisterIndex> {
     match value {
         Expr::Reg { index, .. } => Some(*index),
         _ => None,
@@ -896,7 +897,7 @@ fn entered(nodes: &[Node], jumps: &FxHashMap<u64, usize>) -> bool {
 }
 
 /// A register as a comparison reads it: how many of its bits, and at which width.
-type Compared = (u16, u8, u8);
+type Compared = (RegisterIndex, u8, u8);
 
 /// The same, with `known` the registers an enclosing test leaves at least one, and `jumps`
 /// how many go to each label of the function.

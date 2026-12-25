@@ -1,4 +1,5 @@
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::cfg::{Cfg, Forward, Place};
 use vlk_ir::ir::{Block, Call, Expr, Operation, Stmt, StmtKind};
@@ -24,11 +25,11 @@ pub struct Signature {
     /// got it, or nothing.
     pub(super) only_returned: vlk_types::types::Registers,
     /// Those that only calls read, with the block and the statement of each.
-    pub(super) only_passed: Vec<(u16, Vec<(usize, usize)>)>,
+    pub(super) only_passed: Vec<(RegisterIndex, Vec<(usize, usize)>)>,
     pub ret: CType,
     pub accesses: Vec<Access>,
     /// Argument registers a signed comparison reads: the parameter is signed.
-    pub signed: FxHashSet<u16>,
+    pub signed: FxHashSet<RegisterIndex>,
     /// The 8-byte arguments past the registers, by offset from the stack
     /// pointer on entry.
     pub stack: Vec<i64>,
@@ -54,14 +55,14 @@ pub struct Signature {
 
 /// The new bits of `r = (r & keep) | value`, a write of part of a register
 /// that keeps the rest: the kept bits are no input.
-fn partial_write_source(value: &Expr, dest: u16) -> &Expr {
+fn partial_write_source(value: &Expr, dest: RegisterIndex) -> &Expr {
     super::results::partial_write(value, dest).map_or(value, |(_, written)| written)
 }
 
 /// What a scan for the lowest or highest set bit of `x` computes, when
 /// `value` is `x == 0 ? register : f(scan(x))`: the scan leaves the
 /// register as it was only where the code makes no use of it.
-pub(super) fn scan_source(value: &Expr, register: u16) -> Option<&Expr> {
+pub(super) fn scan_source(value: &Expr, register: RegisterIndex) -> Option<&Expr> {
     fn scans(expr: &Expr, of: &Expr) -> bool {
         match expr {
             Expr::Apply {
@@ -96,7 +97,7 @@ pub(super) fn scan_source(value: &Expr, register: u16) -> Option<&Expr> {
 
 /// What an assignment of `value` to `dest` reads. A write of part of a register, and
 /// a scan that finds no bit, leave it as it was without reading it.
-pub(super) fn assigned_source(value: &Expr, dest: u16) -> &Expr {
+pub(super) fn assigned_source(value: &Expr, dest: RegisterIndex) -> &Expr {
     scan_source(value, dest).unwrap_or_else(|| partial_write_source(value, dest))
 }
 
@@ -107,7 +108,11 @@ fn signed_cond(cond: vlk_ir::ir::Cond) -> bool {
     )
 }
 
-fn note_signed_cond(cond: vlk_ir::ir::Cond, operands: &[&Expr], signed: &mut FxHashSet<u16>) {
+fn note_signed_cond(
+    cond: vlk_ir::ir::Cond,
+    operands: &[&Expr],
+    signed: &mut FxHashSet<RegisterIndex>,
+) {
     if !signed_cond(cond) {
         return;
     }
@@ -116,7 +121,7 @@ fn note_signed_cond(cond: vlk_ir::ir::Cond, operands: &[&Expr], signed: &mut FxH
     }
 }
 
-fn signed_in_expr(expr: &Expr, signed: &mut FxHashSet<u16>) {
+fn signed_in_expr(expr: &Expr, signed: &mut FxHashSet<RegisterIndex>) {
     match expr {
         Expr::Bin { op, lhs, rhs, .. } => {
             match op {
@@ -173,7 +178,7 @@ fn signed_in_expr(expr: &Expr, signed: &mut FxHashSet<u16>) {
 fn needed_assignments(
     blocks: &[Block],
     cfg: &Cfg,
-    registers: &[Vec<(Vec<u16>, rustc_hash::FxHashSet<u16>)>],
+    registers: &[Vec<(Vec<RegisterIndex>, rustc_hash::FxHashSet<RegisterIndex>)>],
     isa: Isa,
     convention: Convention,
 ) -> Vec<Vec<bool>> {
@@ -196,16 +201,18 @@ fn needed_assignments(
             .collect();
     }
     // Goes from after a statement to before it, and tells whether it is needed.
-    let step =
-        |entries: &[FxHashSet<u16>], index: usize, position: usize, live: &mut FxHashSet<u16>| {
-            let stmts = &blocks[index].stmts;
-            let stmt = &stmts[position];
-            let (writes, reads) = &registers[index][position];
-            // The raw return may name only the first integer result.
-            if matches!(&stmt.kind, StmtKind::Ret { .. }) {
-                live.extend(convention.results());
-            }
-            let unread = matches!(&stmt.kind, StmtKind::Assign { dest, value, .. }
+    let step = |entries: &[FxHashSet<RegisterIndex>],
+                index: usize,
+                position: usize,
+                live: &mut FxHashSet<RegisterIndex>| {
+        let stmts = &blocks[index].stmts;
+        let stmt = &stmts[position];
+        let (writes, reads) = &registers[index][position];
+        // The raw return may name only the first integer result.
+        if matches!(&stmt.kind, StmtKind::Ret { .. }) {
+            live.extend(convention.results());
+        }
+        let unread = matches!(&stmt.kind, StmtKind::Assign { dest, value, .. }
             if !live.contains(&dest.index)
                 && !vlk_ir::ir::frame::reads_outside_frame(
                     value,
@@ -215,19 +222,21 @@ fn needed_assignments(
                     .iter()
                     .chain(reads)
                     .any(|register| vlk_arch::arch::vector_half(isa, *register).is_some()));
-            if unread || overwritten(stmts, position) {
-                return false;
+        if unread || overwritten(stmts, position) {
+            return false;
+        }
+        for unwind in &cfg.unwinds[index] {
+            if unwind.position == position {
+                live.extend(&entries[unwind.pad]);
             }
-            for unwind in &cfg.unwinds[index] {
-                if unwind.position == position {
-                    live.extend(&entries[unwind.pad]);
-                }
-            }
-            live.retain(|register| writes.binary_search(register).is_err());
-            live.extend(reads.iter().copied());
-            true
-        };
-    let leaving = |entries: &[FxHashSet<u16>], index: usize, live: &mut FxHashSet<u16>| {
+        }
+        live.retain(|register| writes.binary_search(register).is_err());
+        live.extend(reads.iter().copied());
+        true
+    };
+    let leaving = |entries: &[FxHashSet<RegisterIndex>],
+                   index: usize,
+                   live: &mut FxHashSet<RegisterIndex>| {
         for next in cfg.branches(index) {
             live.extend(&entries[*next]);
         }
@@ -313,12 +322,12 @@ fn outside_inputs(
     landing_pads: &[(u64, Vec<(u64, u64)>)],
     isa: Isa,
     convention: Convention,
-) -> Vec<u16> {
+) -> Vec<RegisterIndex> {
     let mut ir = vlk_ir::ir::FunctionIr::new(isa, convention, blocks.to_vec());
     ir.code.landing_pads = landing_pads.to_vec();
     crate::passes::frame_slots::settle(&mut ir);
     let demands = crate::ssa::entry_demands(&ir, &[]).unwrap_or_default();
-    let used = |register: &u16| {
+    let used = |register: &RegisterIndex| {
         let bits = demands.get(register).copied().unwrap_or(0);
         bits & 0xffff_ffff != 0
     };
@@ -338,7 +347,7 @@ pub(super) fn recover_for(
     summaries: crate::lift::Summaries<'_>,
 ) -> Signature {
     let image = program.image();
-    let takes_single = |stmt: &Stmt, register: u16| {
+    let takes_single = |stmt: &Stmt, register: RegisterIndex| {
         let StmtKind::Call(Call {
             target, through, ..
         }) = &stmt.kind
@@ -371,7 +380,7 @@ pub(super) fn recover_for(
         typing,
     );
     let outside = convention.outside_arguments();
-    let mut registers: Vec<u16> = Vec::new();
+    let mut registers: Vec<RegisterIndex> = Vec::new();
     if function
         .sources
         .contains(&vlk_loader::loader::NameSource::Call)
@@ -503,7 +512,7 @@ pub(super) fn declare_registers_before_stack(
 ) {
     let arguments = convention.arguments();
     let floats = convention.float_arguments();
-    let declared = |register: &u16| {
+    let declared = |register: &RegisterIndex| {
         signature
             .params
             .iter()
@@ -568,7 +577,7 @@ pub(super) fn declare_registers_before_stack(
 fn declare_registers(
     signature: &mut Signature,
     isa: Isa,
-    registers: &[u16],
+    registers: &[RegisterIndex],
     before: impl Fn(&Param) -> bool,
 ) {
     let held = signature
@@ -617,7 +626,7 @@ fn follow_wasm_type(signature: &mut Signature, ty: &vlk_loader::loader::wasm::Fu
         .iter()
         .enumerate()
         .map(|(position, value)| {
-            let index = position as u16;
+            let index = position as RegisterIndex;
             let inferred = signature.params.iter().find(|param| param.index == index);
             Param {
                 index,
@@ -628,7 +637,7 @@ fn follow_wasm_type(signature: &mut Signature, ty: &vlk_loader::loader::wasm::Fu
         .collect();
     signature.params = params;
     for position in 0..ty.params.len() {
-        signature.arguments.insert(position as u16);
+        signature.arguments.insert(position as RegisterIndex);
     }
     signature.ret = match ty.results.as_slice() {
         [] => CType::Void,
@@ -639,7 +648,7 @@ fn follow_wasm_type(signature: &mut Signature, ty: &vlk_loader::loader::wasm::Fu
 
 /// Whether the body reads what `register` holds on entry only to store it: nothing reads
 /// the value then.
-fn only_stores(inputs: &RegisterInputs, blocks: &[Block], register: u16) -> bool {
+fn only_stores(inputs: &RegisterInputs, blocks: &[Block], register: RegisterIndex) -> bool {
     inputs.read_at[&register].iter().all(|(block, position)| {
         let StmtKind::Store { addr, .. } = &blocks[*block].stmts[*position].kind else {
             return false;
@@ -652,7 +661,7 @@ fn only_stores(inputs: &RegisterInputs, blocks: &[Block], register: u16) -> bool
 
 /// Takes from `inputs` the registers in `stored` that the body reads only to store.
 fn drop_stored(inputs: &mut RegisterInputs, blocks: &[Block], stored: Registers) {
-    let dropped: Vec<u16> = inputs
+    let dropped: Vec<RegisterIndex> = inputs
         .inputs
         .iter()
         .copied()
@@ -670,17 +679,17 @@ fn drop_stored(inputs: &mut RegisterInputs, blocks: &[Block], stored: Registers)
 fn drop_unset(
     inputs: &mut RegisterInputs,
     blocks: &[Block],
-    arguments: &[u16],
-    float_arguments: &[u16],
-    unset: &dyn Fn(u16) -> bool,
+    arguments: &[RegisterIndex],
+    float_arguments: &[RegisterIndex],
+    unset: &dyn Fn(RegisterIndex) -> bool,
 ) {
-    let unread_before = |registers: &[u16], register: u16| {
+    let unread_before = |registers: &[RegisterIndex], register: RegisterIndex| {
         registers
             .windows(2)
             .find(|pair| pair[1] == register && !inputs.inputs.contains(&pair[0]))
             .map(|pair| pair[0])
     };
-    let dropped: Vec<u16> = inputs
+    let dropped: Vec<RegisterIndex> = inputs
         .inputs
         .iter()
         .copied()
@@ -688,7 +697,7 @@ fn drop_unset(
             let Some(stores) = stored_at(blocks, &inputs.read_at[register], *register) else {
                 return false;
             };
-            let whole = |registers: &[u16]| {
+            let whole = |registers: &[RegisterIndex]| {
                 stores.iter().all(|(block, position)| {
                     stored_whole(&blocks[*block].stmts, *position, registers)
                 })
@@ -712,7 +721,7 @@ fn drop_unset(
 fn stored_at(
     blocks: &[Block],
     read_at: &[(usize, usize)],
-    register: u16,
+    register: RegisterIndex,
 ) -> Option<Vec<(usize, usize)>> {
     let mut stores = Vec::new();
     for &(block, position) in read_at {
@@ -733,7 +742,7 @@ fn stored_at(
 
 /// Whether the instruction of the statement at `position` stores both halves of each of
 /// the vector registers whose low halves are `registers`.
-fn stored_whole(stmts: &[Stmt], position: usize, registers: &[u16]) -> bool {
+fn stored_whole(stmts: &[Stmt], position: usize, registers: &[RegisterIndex]) -> bool {
     let Stmt {
         at: Some(at),
         kind: StmtKind::Store { .. },
@@ -758,7 +767,7 @@ fn stored_whole(stmts: &[Stmt], position: usize, registers: &[u16]) -> bool {
 )]
 fn add_register_parameters(
     signature: &mut Signature,
-    registers: &[u16],
+    registers: &[RegisterIndex],
     blocks: &[Block],
     landing_pads: &[(u64, Vec<(u64, u64)>)],
     isa: Isa,
@@ -787,7 +796,7 @@ fn add_register_parameters(
     drop_stored(&mut recovered, &ir.code.blocks, stored);
     // A result register returned as it came, and read nowhere else, tells
     // of no argument: the function may as well return nothing.
-    let passed_through = |register: u16| {
+    let passed_through = |register: RegisterIndex| {
         convention.results().contains(&register)
             && !convention.arguments().contains(&register)
             && !ir.code.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
@@ -863,12 +872,12 @@ fn recover_in(
     landing_pads: &[(u64, Vec<(u64, u64)>)],
     isa: Isa,
     convention: Convention,
-    arguments: &[u16],
+    arguments: &[RegisterIndex],
     go: bool,
     callees: CalleePrototypeLookup<'_>,
-    takes_single: &dyn Fn(&Stmt, u16) -> bool,
+    takes_single: &dyn Fn(&Stmt, RegisterIndex) -> bool,
     stored: Registers,
-    unset: &dyn Fn(u16) -> bool,
+    unset: &dyn Fn(RegisterIndex) -> bool,
     typing: Typing,
 ) -> Signature {
     let (arguments, float_arguments) = match isa {
@@ -964,7 +973,7 @@ fn recover_in(
     // general or the float register of that place.
     let positional = matches!(convention, Convention::Win64 | Convention::N64);
     // Of the two registers of a place, one that calls only hand on holds what was left there.
-    let used = |register: u16| {
+    let used = |register: RegisterIndex| {
         read_at[&register].iter().any(|(block, position)| {
             let stmt = &blocks[*block].stmts[*position];
             let call = matches!(&stmt.kind, StmtKind::Call(_));
@@ -1153,14 +1162,14 @@ fn parameter_types(
     isa: Isa,
     callees: CalleePrototypeLookup<'_>,
     params: &mut [Param],
-) -> (FxHashSet<u16>, Vec<Access>) {
+) -> (FxHashSet<RegisterIndex>, Vec<Access>) {
     if params.is_empty() {
         return Default::default();
     }
     // Which argument each register derives from through copies and base-preserving
     // arithmetic. A register written once has one origin everywhere; one written more
     // often only from its write to the end of the block.
-    let mut definitions: FxHashMap<u16, usize> = FxHashMap::default();
+    let mut definitions: FxHashMap<RegisterIndex, usize> = FxHashMap::default();
     for stmt in blocks.iter().flat_map(|block| &block.stmts) {
         match &stmt.kind {
             StmtKind::Assign { dest, .. } => *definitions.entry(dest.index).or_default() += 1,
@@ -1172,7 +1181,7 @@ fn parameter_types(
             _ => {}
         }
     }
-    let entry_origins: FxHashMap<u16, u16> = params
+    let entry_origins: FxHashMap<RegisterIndex, RegisterIndex> = params
         .iter()
         .map(|param| (param.index, param.index))
         .collect();
@@ -1197,7 +1206,7 @@ fn parameter_types(
     };
     let (origins, entry) = settle(false);
 
-    let mut vector_reads: FxHashMap<u16, Option<u8>> = FxHashMap::default();
+    let mut vector_reads: FxHashMap<RegisterIndex, Option<u8>> = FxHashMap::default();
     for stmt in blocks.iter().flat_map(|block| &block.stmts) {
         for value in stmt.operands() {
             vector_operands(value, &mut vector_reads);
@@ -1205,13 +1214,13 @@ fn parameter_types(
     }
     // The first general-register access through a pointer argument gives its element,
     // else the first vector one read as floats or lanes; a vector's high half says nothing.
-    let mut pointer_elements: FxHashMap<u16, (bool, CType)> = FxHashMap::default();
+    let mut pointer_elements: FxHashMap<RegisterIndex, (bool, CType)> = FxHashMap::default();
     let note = |addr: &Expr,
                 width: u8,
-                register: Option<u16>,
+                register: Option<RegisterIndex>,
                 read_as: Option<Option<u8>>,
-                origin: &FxHashMap<u16, u16>,
-                elements: &mut FxHashMap<u16, (bool, CType)>| {
+                origin: &FxHashMap<RegisterIndex, RegisterIndex>,
+                elements: &mut FxHashMap<RegisterIndex, (bool, CType)>| {
         let Some(param) = Some(addr)
             .filter(|addr| !origins.counts_from_table(addr, origin))
             .and_then(|addr| base_register(addr, pointer))
@@ -1244,17 +1253,17 @@ fn parameter_types(
     };
     let note_integer_loads =
         |value: &Expr,
-         origin: &FxHashMap<u16, u16>,
-         elements: &mut FxHashMap<u16, (bool, CType)>| {
+         origin: &FxHashMap<RegisterIndex, RegisterIndex>,
+         elements: &mut FxHashMap<RegisterIndex, (bool, CType)>| {
             let mut nested = Vec::new();
             integer_loads(value, &mut nested);
             for (addr, width) in nested {
                 note(addr, width, None, None, origin, elements);
             }
         };
-    let mut code_pointers: FxHashSet<u16> = FxHashSet::default();
+    let mut code_pointers: FxHashSet<RegisterIndex> = FxHashSet::default();
     // Arguments stored through, which no prototype's const may claim.
-    let mut stored: FxHashSet<u16> = FxHashSet::default();
+    let mut stored: FxHashSet<RegisterIndex> = FxHashSet::default();
     origins.visit(blocks, &entry, &mut |_, _, stmt, origin| {
         if let StmtKind::Store { addr, .. } = &stmt.kind
             && let Some(target) =
@@ -1397,11 +1406,11 @@ fn parameter_types(
 fn signed_parameters(
     blocks: &[Block],
     origins: &Origins,
-    entry: &[Option<FxHashMap<u16, u16>>],
-) -> FxHashSet<u16> {
-    let mut signed_args: FxHashSet<u16> = FxHashSet::default();
+    entry: &[Option<FxHashMap<RegisterIndex, RegisterIndex>>],
+) -> FxHashSet<RegisterIndex> {
+    let mut signed_args: FxHashSet<RegisterIndex> = FxHashSet::default();
     origins.visit(blocks, entry, &mut |_, _, stmt, origin| {
-        let mut signed: FxHashSet<u16> = FxHashSet::default();
+        let mut signed: FxHashSet<RegisterIndex> = FxHashSet::default();
         match &stmt.kind {
             StmtKind::Brif { cond, lhs, rhs, .. } => {
                 note_signed_cond(*cond, &[lhs, rhs], &mut signed);
@@ -1426,7 +1435,8 @@ fn signed_parameters(
 /// The fields read and written through each parameter, counted from the argument
 /// itself.
 fn parameter_accesses(blocks: &[Block], params: &[Param], copied: &Origins) -> Vec<Access> {
-    let mut offsets: FxHashMap<u16, std::collections::BTreeMap<u64, u8>> = FxHashMap::default();
+    let mut offsets: FxHashMap<RegisterIndex, std::collections::BTreeMap<u64, u8>> =
+        FxHashMap::default();
     copied.visit_on_some_way(blocks, &mut |_, _, stmt, origin| {
         let access = match &stmt.kind {
             StmtKind::Assign { value, .. } => load_of(value),
@@ -1462,17 +1472,17 @@ fn parameter_accesses(blocks: &[Block], params: &[Param], copied: &Origins) -> V
 }
 
 struct RegisterInputs {
-    inputs: FxHashSet<u16>,
+    inputs: FxHashSet<RegisterIndex>,
     /// The block and position of each statement that reads one of them as the caller
     /// left it.
-    read_at: FxHashMap<u16, Vec<(usize, usize)>>,
+    read_at: FxHashMap<RegisterIndex, Vec<(usize, usize)>>,
     incoming: vlk_types::types::Registers,
-    wide_inputs: FxHashSet<u16>,
+    wide_inputs: FxHashSet<RegisterIndex>,
     known_inputs: bool,
 }
 
 impl RegisterInputs {
-    fn remove(&mut self, registers: impl IntoIterator<Item = u16>) {
+    fn remove(&mut self, registers: impl IntoIterator<Item = RegisterIndex>) {
         for register in registers {
             self.inputs.remove(&register);
             self.incoming.remove(register);
@@ -1490,10 +1500,10 @@ fn register_inputs(
     isa: Isa,
     convention: Convention,
     go: bool,
-    arguments: &[u16],
-    float_arguments: &[u16],
+    arguments: &[RegisterIndex],
+    float_arguments: &[RegisterIndex],
     callees: CalleePrototypeLookup<'_>,
-    takes_single: &dyn Fn(&Stmt, u16) -> bool,
+    takes_single: &dyn Fn(&Stmt, RegisterIndex) -> bool,
 ) -> RegisterInputs {
     // AArch64's indirect result register is no argument, but whether the
     // body reads it says whether the function returns through memory.
@@ -1513,10 +1523,10 @@ fn register_inputs(
         matches!(&stmt.kind, StmtKind::Store { .. } | StmtKind::Call(_))
             || stmt.machine_access() != vlk_ir::ir::MachineAccess::None
     });
-    let mut inputs: FxHashSet<u16> = FxHashSet::default();
-    let mut read_at: FxHashMap<u16, Vec<(usize, usize)>> = FxHashMap::default();
+    let mut inputs: FxHashSet<RegisterIndex> = FxHashSet::default();
+    let mut read_at: FxHashMap<RegisterIndex, Vec<(usize, usize)>> = FxHashMap::default();
     let mut incoming = vlk_types::types::Registers::default();
-    let mut wide_inputs: FxHashSet<u16> = FxHashSet::default();
+    let mut wide_inputs: FxHashSet<RegisterIndex> = FxHashSet::default();
     let known_inputs =
         vlk_ir::ir::cfg::closed(blocks, landing_pads, vlk_ir::ir::cfg::Closure::Branches);
     let cfg = if known_inputs {
@@ -1750,7 +1760,7 @@ pub(super) fn results_take_first_arguments(convention: Convention) -> bool {
 
 /// Stands among the registers written for a call before: no convention whose results come
 /// back in the registers of arguments has a register of this number.
-const CALLED: u16 = Registers::LIMIT - 1;
+const CALLED: RegisterIndex = Registers::LIMIT - 1;
 
 fn call_writes(stmt: &Stmt, go: bool) -> Registers {
     // A compiler that knows the callee leaves arguments in the registers it keeps, also
@@ -1780,7 +1790,7 @@ fn call_writes(stmt: &Stmt, go: bool) -> Registers {
 }
 
 /// The registers that hold no argument once `stmt` has run.
-fn written_by(stmt: &Stmt, float_arguments: &[u16], go: bool) -> Registers {
+fn written_by(stmt: &Stmt, float_arguments: &[RegisterIndex], go: bool) -> Registers {
     match &stmt.kind {
         StmtKind::Call(_) => call_writes(stmt, go),
         // Unsupported instructions are mostly vector ones, which
@@ -1796,7 +1806,7 @@ fn written_by(stmt: &Stmt, float_arguments: &[u16], go: bool) -> Registers {
 
 /// The registers written on every path to a statement.
 struct Writes<'a> {
-    float_arguments: &'a [u16],
+    float_arguments: &'a [RegisterIndex],
     /// Those a call may change: unwinding restores only the others.
     lost: Registers,
     go: bool,
@@ -1821,7 +1831,7 @@ impl Forward for Writes<'_> {
 
 fn definite_path_writes(
     blocks: &[Block],
-    float_arguments: &[u16],
+    float_arguments: &[RegisterIndex],
     go: bool,
 ) -> Option<Vec<Vec<Option<Registers>>>> {
     let writes: Vec<Vec<_>> = blocks
@@ -1843,7 +1853,7 @@ fn inherited_call_arguments(
     called: Convention,
     through: Option<&Expr>,
     fixed: usize,
-    used: &mut FxHashSet<u16>,
+    used: &mut FxHashSet<RegisterIndex>,
 ) {
     let registers = called.arguments();
     let since = block.stmts[..position]
@@ -1879,11 +1889,11 @@ fn system_call_reads(
     position: usize,
     predecessors: &[usize],
     (isa, called): (Isa, Convention),
-    used: &mut FxHashSet<u16>,
+    used: &mut FxHashSet<RegisterIndex>,
 ) {
     let registers = called.arguments();
     // What the last of `stmts` that sets the register puts there, where that is a number.
-    let last = |stmts: &[Stmt], register: u16| {
+    let last = |stmts: &[Stmt], register: RegisterIndex| {
         stmts.iter().rev().find_map(|earlier| match &earlier.kind {
             StmtKind::Assign { dest, value, .. } if dest.index == register => Some(match value {
                 Expr::Const(number, _) => Some(*number),
@@ -1980,7 +1990,7 @@ fn handed_on(
     isa: Isa,
     params: &[Param],
     bits_of: &dyn Fn(u64) -> u32,
-) -> FxHashSet<u16> {
+) -> FxHashSet<RegisterIndex> {
     let mut handed = FxHashSet::default();
     let takes = |stmt: &Stmt| {
         let target = stmt.call().and_then(|call| call.target);
@@ -1989,13 +1999,13 @@ fn handed_on(
     if params.is_empty() || !blocks.iter().flat_map(|block| &block.stmts).any(takes) {
         return handed;
     }
-    let mut definitions: FxHashMap<u16, usize> = FxHashMap::default();
+    let mut definitions: FxHashMap<RegisterIndex, usize> = FxHashMap::default();
     for stmt in blocks.iter().flat_map(|block| &block.stmts) {
         vlk_ir::ir::visit::for_each_write(stmt, |register| {
             *definitions.entry(register).or_default() += 1;
         });
     }
-    let entry: FxHashMap<u16, u16> = params
+    let entry: FxHashMap<RegisterIndex, RegisterIndex> = params
         .iter()
         .map(|param| (param.index, param.index))
         .collect();
@@ -2051,10 +2061,10 @@ fn handed_on(
 
 fn prototype_types(
     blocks: &[Block],
-    (origins, entry): (&Origins, &[Option<FxHashMap<u16, u16>>]),
+    (origins, entry): (&Origins, &[Option<FxHashMap<RegisterIndex, RegisterIndex>>]),
     callees: CalleePrototypeLookup<'_>,
-) -> FxHashMap<u16, CType> {
-    let mut offered: FxHashMap<u16, CType> = FxHashMap::default();
+) -> FxHashMap<RegisterIndex, CType> {
+    let mut offered: FxHashMap<RegisterIndex, CType> = FxHashMap::default();
     origins.visit(blocks, entry, &mut |_, _, stmt, origin| {
         let StmtKind::Call(Call {
             args, convention, ..
@@ -2067,7 +2077,7 @@ fn prototype_types(
         };
         // A variadic call's arguments are counted later; its fixed ones are
         // in the first argument registers.
-        let passed: Vec<(u16, &CType)> = match args {
+        let passed: Vec<(RegisterIndex, &CType)> = match args {
             Some(args) => args
                 .iter()
                 .zip(prototype.passed_params())
@@ -2124,7 +2134,7 @@ fn expression_type(expr: &Expr) -> CType {
 
 /// The register `expr` counts from, and how far past it. One added to the address of a
 /// datum is an index.
-fn split_address(expr: &Expr) -> Option<(u16, u64)> {
+fn split_address(expr: &Expr) -> Option<(RegisterIndex, u64)> {
     if matches!(expr, Expr::Bin { rhs, .. } if rhs.is_address()) {
         return None;
     }
@@ -2138,19 +2148,23 @@ fn split_address(expr: &Expr) -> Option<(u16, u64)> {
     }
 }
 
-type FoundOrigins = (FxHashMap<u16, u16>, FxHashMap<Expr, Option<u16>>);
+type FoundOrigins = (
+    FxHashMap<RegisterIndex, RegisterIndex>,
+    FxHashMap<Expr, Option<RegisterIndex>>,
+);
 
 /// A visit of the statement at a block and position with the origins
 /// before it.
-type OriginVisit<'a> = dyn FnMut(usize, usize, &Stmt, &FxHashMap<u16, u16>) + 'a;
+type OriginVisit<'a> =
+    dyn FnMut(usize, usize, &Stmt, &FxHashMap<RegisterIndex, RegisterIndex>) + 'a;
 
 /// Whether `key` has lost the argument it held for the second time, now or
 /// in an earlier round.
 fn lost_twice<K: Clone + Eq + std::hash::Hash>(
     lost: &mut FxHashMap<K, bool>,
     key: &K,
-    before: Option<u16>,
-    now: Option<u16>,
+    before: Option<RegisterIndex>,
+    now: Option<RegisterIndex>,
 ) -> bool {
     if before.is_some() && now != before {
         lost.entry(key.clone())
@@ -2162,17 +2176,17 @@ fn lost_twice<K: Clone + Eq + std::hash::Hash>(
 
 /// What stands for an argument in the origins where a register holds the address of a datum,
 /// or a number of bytes past it.
-const DATUM: u16 = u16::MAX;
+const DATUM: RegisterIndex = RegisterIndex::MAX;
 
 struct Origins {
-    sp: u16,
+    sp: RegisterIndex,
     /// The bytes of a pointer.
     pointer: u8,
-    entry: FxHashMap<u16, u16>,
-    global: FxHashMap<u16, u16>,
-    slots: FxHashMap<Expr, Option<u16>>,
+    entry: FxHashMap<RegisterIndex, RegisterIndex>,
+    global: FxHashMap<RegisterIndex, RegisterIndex>,
+    slots: FxHashMap<Expr, Option<RegisterIndex>>,
     /// How often each register is written; a call counts twice.
-    definitions: FxHashMap<u16, usize>,
+    definitions: FxHashMap<RegisterIndex, usize>,
     /// Only copies of an argument hold it, not values offset from it.
     exact: bool,
 }
@@ -2185,7 +2199,7 @@ impl Origins {
     /// add. From the slots of [`saved`](Self::saved) they need not go one way: two
     /// slots stored from each other can lose and regain their argument in
     /// turn. What loses it twice stays without, which bounds the changes.
-    fn settle(&mut self, blocks: &[Block]) -> Vec<Option<FxHashMap<u16, u16>>> {
+    fn settle(&mut self, blocks: &[Block]) -> Vec<Option<FxHashMap<RegisterIndex, RegisterIndex>>> {
         let mut lost_registers = FxHashMap::default();
         let mut lost_slots = FxHashMap::default();
         loop {
@@ -2212,7 +2226,7 @@ impl Origins {
     /// The slots some way through the function stores an argument in, with that argument:
     /// a guess that lets a register saved and loaded anew within a loop, or a pointer
     /// moved on in its slot, keep its argument where every store agrees.
-    fn saved(&self, blocks: &[Block]) -> FxHashMap<Expr, Option<u16>> {
+    fn saved(&self, blocks: &[Block]) -> FxHashMap<Expr, Option<RegisterIndex>> {
         let mut saved = FxHashMap::default();
         self.visit_on_some_way(blocks, &mut |_, _, stmt, origin| {
             if let StmtKind::Store {
@@ -2231,8 +2245,11 @@ impl Origins {
     /// Visits each statement with an argument each register holds on some way there.
     fn visit_on_some_way(&self, blocks: &[Block], visit: &mut OriginVisit<'_>) {
         let mut analysis = vlk_ir::ir::cfg::analysis(
-            |origin: &mut FxHashMap<u16, u16>, _, stmt| self.step(stmt, origin, None),
-            |known: &mut FxHashMap<u16, u16>, other: &FxHashMap<u16, u16>| {
+            |origin: &mut FxHashMap<RegisterIndex, RegisterIndex>, _, stmt| {
+                self.step(stmt, origin, None)
+            },
+            |known: &mut FxHashMap<RegisterIndex, RegisterIndex>,
+             other: &FxHashMap<RegisterIndex, RegisterIndex>| {
                 let before = known.len();
                 for (register, param) in other {
                     known.entry(*register).or_insert(*param);
@@ -2253,11 +2270,13 @@ impl Origins {
     fn visit(
         &self,
         blocks: &[Block],
-        entry: &[Option<FxHashMap<u16, u16>>],
+        entry: &[Option<FxHashMap<RegisterIndex, RegisterIndex>>],
         visit: &mut OriginVisit<'_>,
     ) {
         let mut analysis = vlk_ir::ir::cfg::analysis(
-            |origin: &mut FxHashMap<u16, u16>, _, stmt| self.step(stmt, origin, None),
+            |origin: &mut FxHashMap<RegisterIndex, RegisterIndex>, _, stmt| {
+                self.step(stmt, origin, None)
+            },
             vlk_ir::ir::cfg::agree,
         );
         vlk_ir::ir::cfg::visit(&mut analysis, blocks, entry, |origin, at, stmt| {
@@ -2266,7 +2285,7 @@ impl Origins {
     }
 
     /// The origins on entry to each block the entry reaches.
-    fn entries(&self, blocks: &[Block]) -> Vec<Option<FxHashMap<u16, u16>>> {
+    fn entries(&self, blocks: &[Block]) -> Vec<Option<FxHashMap<RegisterIndex, RegisterIndex>>> {
         if blocks.is_empty() {
             return Vec::new();
         }
@@ -2278,7 +2297,9 @@ impl Origins {
         );
         vlk_ir::ir::cfg::forward(
             &mut vlk_ir::ir::cfg::analysis(
-                |origin: &mut FxHashMap<u16, u16>, _, stmt| self.step(stmt, origin, None),
+                |origin: &mut FxHashMap<RegisterIndex, RegisterIndex>, _, stmt| {
+                    self.step(stmt, origin, None)
+                },
                 vlk_ir::ir::cfg::agree,
             ),
             blocks,
@@ -2288,10 +2309,14 @@ impl Origins {
     }
 
     /// What a walk from `entry` finds.
-    fn walk(&self, blocks: &[Block], entry: &[Option<FxHashMap<u16, u16>>]) -> FoundOrigins {
+    fn walk(
+        &self,
+        blocks: &[Block],
+        entry: &[Option<FxHashMap<RegisterIndex, RegisterIndex>>],
+    ) -> FoundOrigins {
         let mut found = (self.global.clone(), FxHashMap::default());
         let mut analysis = vlk_ir::ir::cfg::analysis(
-            |origin: &mut FxHashMap<u16, u16>, _, stmt| {
+            |origin: &mut FxHashMap<RegisterIndex, RegisterIndex>, _, stmt| {
                 self.step(stmt, origin, Some(&mut found));
             },
             vlk_ir::ir::cfg::agree,
@@ -2327,7 +2352,7 @@ impl Origins {
     }
 
     /// The argument a frame slot holds only, read whole by `expr`.
-    fn held_in_slot(&self, expr: &Expr) -> Option<u16> {
+    fn held_in_slot(&self, expr: &Expr) -> Option<RegisterIndex> {
         match expr {
             Expr::Load { addr, width, .. } if *width == self.pointer => {
                 self.slots.get(addr.as_ref()).copied().flatten()
@@ -2338,7 +2363,11 @@ impl Origins {
 
     /// Whether `expr` adds to the address of a datum a register holds, which makes what it
     /// adds an index.
-    fn counts_from_table(&self, expr: &Expr, origin: &FxHashMap<u16, u16>) -> bool {
+    fn counts_from_table(
+        &self,
+        expr: &Expr,
+        origin: &FxHashMap<RegisterIndex, RegisterIndex>,
+    ) -> bool {
         match unwrapped(expr, self.pointer) {
             Expr::Bin {
                 op: vlk_ir::ir::BinOp::Add,
@@ -2362,7 +2391,7 @@ impl Origins {
 
     /// The argument a frame slot holds only, read whole by `expr` plus
     /// constant offsets.
-    fn slot_origin(&self, expr: &Expr) -> Option<u16> {
+    fn slot_origin(&self, expr: &Expr) -> Option<RegisterIndex> {
         match unwrapped(expr, self.pointer) {
             load @ Expr::Load { .. } => self.held_in_slot(load),
             Expr::Bin {
@@ -2380,7 +2409,7 @@ impl Origins {
     fn step(
         &self,
         stmt: &Stmt,
-        origin: &mut FxHashMap<u16, u16>,
+        origin: &mut FxHashMap<RegisterIndex, RegisterIndex>,
         found: Option<&mut FoundOrigins>,
     ) {
         match &stmt.kind {
@@ -2487,19 +2516,26 @@ fn operation_loads<'e>(expr: &'e Expr, out: &mut Vec<(Operation, &'e Expr, u8)>)
     }
 }
 
-fn copy_origin(expr: &Expr, origin: &FxHashMap<u16, u16>) -> Option<u16> {
+fn copy_origin(
+    expr: &Expr,
+    origin: &FxHashMap<RegisterIndex, RegisterIndex>,
+) -> Option<RegisterIndex> {
     let index = register_of(vlk_ir::ir::visit::low_word(expr))?;
     origin.get(&index).copied()
 }
 
-fn register_of(expr: &Expr) -> Option<u16> {
+fn register_of(expr: &Expr) -> Option<RegisterIndex> {
     match expr {
         Expr::Reg { index, .. } => Some(*index),
         _ => None,
     }
 }
 
-fn base_origin(expr: &Expr, origin: &FxHashMap<u16, u16>, origins: &Origins) -> Option<u16> {
+fn base_origin(
+    expr: &Expr,
+    origin: &FxHashMap<RegisterIndex, RegisterIndex>,
+    origins: &Origins,
+) -> Option<RegisterIndex> {
     match unwrapped(expr, origins.pointer) {
         Expr::Select { then, els, .. } => base_origin(then, origin, origins)
             .filter(|param| base_origin(els, origin, origins) == Some(*param)),
@@ -2531,7 +2567,7 @@ fn vector_operand_type(op: Operation) -> Option<Option<u8>> {
     }
 }
 
-fn vector_operands(expr: &Expr, out: &mut FxHashMap<u16, Option<u8>>) {
+fn vector_operands(expr: &Expr, out: &mut FxHashMap<RegisterIndex, Option<u8>>) {
     if let Expr::Apply { op, args } = expr
         && let Some(held) = vector_operand_type(*op)
     {
@@ -2558,7 +2594,7 @@ fn vector_operands(expr: &Expr, out: &mut FxHashMap<u16, Option<u8>>) {
     }
 }
 
-fn base_register(expr: &Expr, pointer: u8) -> Option<u16> {
+fn base_register(expr: &Expr, pointer: u8) -> Option<RegisterIndex> {
     match unwrapped(expr, pointer) {
         Expr::Reg { index, .. } => Some(*index),
         Expr::Bin {

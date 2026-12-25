@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::FxHashMap;
 
@@ -186,7 +187,7 @@ fn import_arguments(
 }
 
 /// How many statements of the function write the register of each parameter.
-pub fn parameter_writes(ir: &vlk_ir::ir::FunctionIr) -> FxHashMap<u16, usize> {
+pub fn parameter_writes(ir: &vlk_ir::ir::FunctionIr) -> FxHashMap<RegisterIndex, usize> {
     let writes = |register| {
         let stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
         stmts
@@ -204,10 +205,10 @@ pub fn import_argument_type(
     image: &Image,
     analysis: &Analysis,
     arg: &Expr,
-    writes: &FxHashMap<u16, usize>,
+    writes: &FxHashMap<RegisterIndex, usize>,
     call: Option<&Stmt>,
 ) -> Option<CType> {
-    let set = |register: u16| {
+    let set = |register: RegisterIndex| {
         let own =
             call.is_some_and(|call| vlk_ir::ir::visit::statement_writes_register(call, register));
         writes.get(&register).copied().unwrap_or(0) > usize::from(own)

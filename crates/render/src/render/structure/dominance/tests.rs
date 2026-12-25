@@ -1,5 +1,6 @@
 use super::{laid_out, structure};
 use crate::render::structure::Node;
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Block, Call, CallOutput, Cond, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 
@@ -81,7 +82,7 @@ fn function(blocks: Vec<(u64, Vec<Stmt>)>) -> FunctionIr {
     ir
 }
 
-fn assign(index: u16, value: Expr) -> Stmt {
+fn assign(index: RegisterIndex, value: Expr) -> Stmt {
     Stmt::assign(RegRef::new(index, 64), value)
 }
 
@@ -289,7 +290,7 @@ fn a_loop_exit_sent_past_a_test_it_decided_meets_the_others_there() {
             .chain(std::iter::once(ret()))
             .collect()
     };
-    let test = |cond: Cond, lhs: u16, rhs: u16, target: u64| {
+    let test = |cond: Cond, lhs: RegisterIndex, rhs: RegisterIndex, target: u64| {
         Stmt::brif(cond, Expr::reg(lhs, 64), Expr::reg(rhs, 64), target)
     };
     let ir = function(vec![
@@ -331,7 +332,8 @@ fn a_test_that_completes_another_joins_it() {
         })
         .chain(std::iter::once(ret()))
         .collect();
-    let fails = |lhs: u16| Stmt::brif(Cond::Eq, Expr::reg(lhs, 64), Expr::reg(6, 64), 0x30);
+    let fails =
+        |lhs: RegisterIndex| Stmt::brif(Cond::Eq, Expr::reg(lhs, 64), Expr::reg(6, 64), 0x30);
     let ir = function(vec![
         (0x0, vec![fails(1)]),
         (0x10, vec![fails(2)]),
@@ -349,7 +351,7 @@ fn a_test_that_completes_another_joins_it() {
 /// `if (r5 != r6) do { r4 += 1; if (r7 == r6) goto out; } while (r1 != r4); r8 = r4;`
 /// then `out:` and a tail too long to copy; `exit` is the code the latch's test leaves to.
 fn loop_leaving_to_its_dominator_join(exit: Vec<Stmt>) -> FunctionIr {
-    let test = |cond: Cond, lhs: u16, rhs: u16, target: u64| {
+    let test = |cond: Cond, lhs: RegisterIndex, rhs: RegisterIndex, target: u64| {
         Stmt::brif(cond, Expr::reg(lhs, 64), Expr::reg(rhs, 64), target)
     };
     let tail: Vec<Stmt> = (0..8)
@@ -614,7 +616,7 @@ fn bit(bit: u64, target: u64) -> Stmt {
 }
 
 /// Goes to `target` as long as the count in this register has not run out.
-fn again(counter: u16, target: u64) -> [Stmt; 2] {
+fn again(counter: RegisterIndex, target: u64) -> [Stmt; 2] {
     let count = Expr::bin(BinOp::Sub, Expr::reg(counter, 64), Expr::number(1));
     let left = Stmt::brif(Cond::Ne, Expr::reg(counter, 64), Expr::number(0), target);
     [assign(counter, count), left]

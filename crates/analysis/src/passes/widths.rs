@@ -1,4 +1,5 @@
 use rustc_hash::FxHashMap;
+use vlk_arch::arch::RegisterIndex;
 
 use crate::types::value_width::address;
 use vlk_ir::ir::semantics::value_width_in;
@@ -9,11 +10,14 @@ pub type NarrowReturn<'a> = &'a dyn Fn(u64) -> bool;
 
 /// Whether no write of each register sets a bit above its low word: a value that has
 /// none there, or the result of a function returning 32 bits.
-fn narrow_writes(ir: &FunctionIr, narrow_return: NarrowReturn<'_>) -> FxHashMap<u16, bool> {
+fn narrow_writes(
+    ir: &FunctionIr,
+    narrow_return: NarrowReturn<'_>,
+) -> FxHashMap<RegisterIndex, bool> {
     let fits = |value: &Expr| {
         !address(value, &ir.code.addresses) && value_width_in(value, &FxHashMap::default()) <= 32
     };
-    let mut narrow: FxHashMap<u16, bool> = FxHashMap::default();
+    let mut narrow: FxHashMap<RegisterIndex, bool> = FxHashMap::default();
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         let result = match &stmt.kind {
             StmtKind::Assign { dest, value } if dest.width <= 32 || fits(value) => Some(dest.index),
@@ -33,14 +37,14 @@ fn narrow_writes(ir: &FunctionIr, narrow_return: NarrowReturn<'_>) -> FxHashMap<
 }
 
 /// The registers some path returns as they came in, all 64 bits of which may count.
-fn returned_unwritten(ir: &FunctionIr) -> rustc_hash::FxHashSet<u16> {
+fn returned_unwritten(ir: &FunctionIr) -> rustc_hash::FxHashSet<RegisterIndex> {
     use vlk_ir::ir::cfg::{Cfg, analysis, common, forward, visit};
     let mut unwritten = rustc_hash::FxHashSet::default();
     if vlk_arch::arch::pointer_bytes(ir.isa) == 4 {
         return unwritten;
     }
     let mut written = analysis(
-        |written: &mut rustc_hash::FxHashSet<u16>, _, stmt| {
+        |written: &mut rustc_hash::FxHashSet<RegisterIndex>, _, stmt| {
             vlk_ir::ir::visit::for_each_write(stmt, |register| {
                 written.insert(register);
             });
@@ -69,7 +73,7 @@ fn returned_unwritten(ir: &FunctionIr) -> rustc_hash::FxHashSet<u16> {
 
 /// The registers a call leaves a word in that its convention has it extend by its sign,
 /// which a caller that reads all 64 bits finds there.
-fn sign_extended_results(ir: &FunctionIr) -> rustc_hash::FxHashSet<u16> {
+fn sign_extended_results(ir: &FunctionIr) -> rustc_hash::FxHashSet<RegisterIndex> {
     let signed = |extension: vlk_types::types::Extension| extension.signed && extension.width == 64;
     ir.code
         .blocks
@@ -95,7 +99,7 @@ fn sign_extended_results(ir: &FunctionIr) -> rustc_hash::FxHashSet<u16> {
 pub fn specialize_widths(
     ir: &mut FunctionIr,
     narrow_return: NarrowReturn<'_>,
-) -> rustc_hash::FxHashSet<u16> {
+) -> rustc_hash::FxHashSet<RegisterIndex> {
     use vlk_ir::ir::BinOp;
 
     let writes = narrow_writes(ir, narrow_return);
@@ -122,12 +126,12 @@ pub fn specialize_widths(
     }
 
     let needed = crate::ssa::needed(ir.code.blocks.iter().flat_map(|block| &block.stmts));
-    let words: rustc_hash::FxHashSet<u16> = needed
+    let words: rustc_hash::FxHashSet<RegisterIndex> = needed
         .keys()
         .chain(writes.keys())
         .copied()
         .filter(|index| {
-            *index != u16::MAX
+            *index != RegisterIndex::MAX
                 && needed.get(index).is_none_or(|bits| bits >> 32 == 0)
                 && writes.get(index) != Some(&false)
         })
@@ -167,7 +171,7 @@ pub fn read_words(ir: &mut FunctionIr) {
     if vlk_arch::arch::pointer_bytes(ir.isa) != 4 {
         return;
     }
-    let words: rustc_hash::FxHashSet<u16> = crate::types::value_width::value_bits(ir)
+    let words: rustc_hash::FxHashSet<RegisterIndex> = crate::types::value_width::value_bits(ir)
         .into_iter()
         .filter(|(variable, bits)| *variable >= vlk_ir::ir::VARIABLE_BASE && *bits <= 32)
         .map(|(variable, _)| variable)
@@ -181,7 +185,7 @@ pub fn read_words(ir: &mut FunctionIr) {
 
 /// Whether `value` always is the sign extension of its low 32 bits, given
 /// the variables in `words` are.
-fn extended_word(value: &Expr, words: &rustc_hash::FxHashSet<u16>) -> bool {
+fn extended_word(value: &Expr, words: &rustc_hash::FxHashSet<RegisterIndex>) -> bool {
     use vlk_ir::ir::{BinOp, Operation};
     match value {
         Expr::SignExtend { width, .. } => *width <= 4,
@@ -288,7 +292,7 @@ fn compare_words(cond: vlk_ir::ir::Cond, width: &mut u8, lhs: &mut Expr, rhs: &m
     }
 }
 
-fn rewrite_words(expr: &mut Expr, words: &rustc_hash::FxHashSet<u16>) {
+fn rewrite_words(expr: &mut Expr, words: &rustc_hash::FxHashSet<RegisterIndex>) {
     for child in children_mut(expr) {
         rewrite_words(child, words);
     }
@@ -315,13 +319,13 @@ fn rewrite_words(expr: &mut Expr, words: &rustc_hash::FxHashSet<u16>) {
 /// variables only ever given such a value become 32-bit: assignments lose the
 /// extension, reads gain it. An address low enough to be one stays whole: the image may
 /// be loaded elsewhere.
-pub fn narrow_extended_words(ir: &mut FunctionIr) -> rustc_hash::FxHashSet<u16> {
+pub fn narrow_extended_words(ir: &mut FunctionIr) -> rustc_hash::FxHashSet<RegisterIndex> {
     use rustc_hash::FxHashSet;
 
     // A variable a statement other than an assignment writes or reads in
     // a way this does not rewrite stays as it is.
-    let mut excluded: FxHashSet<u16> = FxHashSet::default();
-    let mut words: FxHashSet<u16> = FxHashSet::default();
+    let mut excluded: FxHashSet<RegisterIndex> = FxHashSet::default();
+    let mut words: FxHashSet<RegisterIndex> = FxHashSet::default();
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         match &stmt.kind {
             StmtKind::Assign { dest, .. }
@@ -378,7 +382,7 @@ pub fn narrow_extended_words(ir: &mut FunctionIr) -> rustc_hash::FxHashSet<u16> 
 }
 
 /// Reads each of `words` without the mask that keeps its low word.
-fn drop_read_masks(expr: &mut Expr, words: &rustc_hash::FxHashSet<u16>) {
+fn drop_read_masks(expr: &mut Expr, words: &rustc_hash::FxHashSet<RegisterIndex>) {
     if let Expr::Bin {
         op: vlk_ir::ir::BinOp::And,
         lhs,
@@ -397,7 +401,7 @@ fn drop_read_masks(expr: &mut Expr, words: &rustc_hash::FxHashSet<u16>) {
     }
 }
 
-fn read_at_words(expr: &mut Expr, words: &rustc_hash::FxHashSet<u16>) {
+fn read_at_words(expr: &mut Expr, words: &rustc_hash::FxHashSet<RegisterIndex>) {
     if let Expr::Reg { index, width } = expr
         && words.contains(index)
     {

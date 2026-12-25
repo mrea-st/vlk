@@ -5,6 +5,7 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
+use vlk_arch::arch::RegisterIndex;
 
 use super::remembered::Remembered;
 use crate::passes::register_saves::RegisterSaves;
@@ -30,14 +31,14 @@ mod ways;
 pub(crate) use kept::{is_kept, keep, release};
 pub(crate) use passed::with_frame_addresses;
 
-const TOP: u16 = u16::MAX;
-const STACK: u16 = u16::MAX - 1;
+const TOP: RegisterIndex = RegisterIndex::MAX;
+const STACK: RegisterIndex = RegisterIndex::MAX - 1;
 /// A value the entry blocks compute from memory outside the frame, or one too large to follow.
-const UNKNOWN: u16 = u16::MAX - 2;
+const UNKNOWN: RegisterIndex = RegisterIndex::MAX - 2;
 /// The argument an access reads.
-const ARGUMENT: u16 = u16::MAX - 3;
+const ARGUMENT: RegisterIndex = RegisterIndex::MAX - 3;
 /// The top of the floating-point save area, where the list keeps its own.
-const FLOAT_TOP: u16 = u16::MAX - 4;
+const FLOAT_TOP: RegisterIndex = RegisterIndex::MAX - 4;
 
 /// What the program says of a function beyond its code.
 pub struct Facts<'a> {
@@ -73,7 +74,7 @@ struct List {
     pair: bool,
     layout: Variadic,
     base: i64,
-    sp: u16,
+    sp: RegisterIndex,
     named: i64,
 }
 
@@ -230,11 +231,11 @@ impl List {
     }
 }
 
-fn address(sp: u16, offset: i64) -> Expr {
+fn address(sp: RegisterIndex, offset: i64) -> Expr {
     Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset as u64))
 }
 
-fn slot(expr: &Expr, sp: u16) -> Option<i64> {
+fn slot(expr: &Expr, sp: RegisterIndex) -> Option<i64> {
     vlk_ir::ir::frame::frame_slot(expr, 0, sp)
 }
 
@@ -293,7 +294,7 @@ fn stored<'a>(
 
 /// Whether `expr` is a constant distance from the frame, the register save
 /// area or the overflow area, or one rounded down from such.
-fn address_like(expr: &Expr, sp: u16) -> bool {
+fn address_like(expr: &Expr, sp: RegisterIndex) -> bool {
     match expr {
         Expr::Reg { index, width: 64 } => [sp, TOP, FLOAT_TOP, STACK].contains(index),
         Expr::Bin {
@@ -342,9 +343,9 @@ struct State {
     /// Registers a loop counts with, whose values stay symbolic: sums that
     /// read them, or the list, are kept in a canonical form modulo
     /// 2^`bits`, so that the steps of a pass cancel.
-    symbols: FxHashSet<u16>,
+    symbols: FxHashSet<RegisterIndex>,
     bits: u32,
-    regs: BTreeMap<u16, Expr>,
+    regs: BTreeMap<RegisterIndex, Expr>,
     memory: BTreeMap<(i64, u8), Expr>,
     writes: FxHashSet<(i64, u8)>,
     /// The arguments loaded, by address and width.
@@ -786,7 +787,7 @@ struct Setup<'a> {
     saved: &'a [(i64, u8)],
     /// How many blocks set it up.
     blocks: usize,
-    used: &'a FxHashSet<u16>,
+    used: &'a FxHashSet<RegisterIndex>,
     facts: &'a Facts<'a>,
 }
 
@@ -916,7 +917,12 @@ fn takes_from_list(stmt: &Stmt) -> bool {
 /// Ends the block that sets a list up before it first reads one or does what
 /// a setup does not, and gives where the rest starts: a function without a
 /// branch has all in one block.
-fn split_after_setup(ir: &mut FunctionIr, layout: Variadic, block: usize, sp: u16) -> Option<u64> {
+fn split_after_setup(
+    ir: &mut FunctionIr,
+    layout: Variadic,
+    block: usize,
+    sp: RegisterIndex,
+) -> Option<u64> {
     let descriptor = layout.list.descriptor();
     let incoming = layout.incoming(0);
     let mut lists: Vec<(i64, u8)> = Vec::new();
@@ -958,8 +964,13 @@ fn split_after_setup(ir: &mut FunctionIr, layout: Variadic, block: usize, sp: u1
 /// Reads what a statement loads through a pointer that comes from `list` into
 /// a register of its own first, so that the argument is there before a call, a
 /// return or a store elsewhere uses it.
-fn read_arguments_first(ir: &mut FunctionIr, list: &List, used: &mut FxHashSet<u16>) {
-    fn comes_from(expr: &Expr, sp: u16, slots: &[(i64, u8)], registers: &FxHashSet<u16>) -> bool {
+fn read_arguments_first(ir: &mut FunctionIr, list: &List, used: &mut FxHashSet<RegisterIndex>) {
+    fn comes_from(
+        expr: &Expr,
+        sp: RegisterIndex,
+        slots: &[(i64, u8)],
+        registers: &FxHashSet<RegisterIndex>,
+    ) -> bool {
         reads_slots(expr, sp, slots)
             || registers
                 .iter()
@@ -1036,7 +1047,7 @@ fn read_arguments_first(ir: &mut FunctionIr, list: &List, used: &mut FxHashSet<u
 }
 
 /// The registers `ir` reads or writes.
-fn registers_of(ir: &FunctionIr) -> FxHashSet<u16> {
+fn registers_of(ir: &FunctionIr) -> FxHashSet<RegisterIndex> {
     ir.code
         .blocks
         .iter()
@@ -1050,7 +1061,7 @@ fn registers_of(ir: &FunctionIr) -> FxHashSet<u16> {
 
 /// Whether a call or statement of `ir` may read or write what it does not
 /// name, or moves the stack pointer.
-fn leaves_frame_open(ir: &FunctionIr, sp: u16) -> bool {
+fn leaves_frame_open(ir: &FunctionIr, sp: RegisterIndex) -> bool {
     ir.code
         .blocks
         .iter()
@@ -1064,7 +1075,11 @@ fn leaves_frame_open(ir: &FunctionIr, sp: u16) -> bool {
 }
 
 /// The slots `saves` keep the argument registers in, each with its width.
-fn saved_places(ir: &FunctionIr, saves: Option<&RegisterSaves>, sp: u16) -> Option<Vec<(i64, u8)>> {
+fn saved_places(
+    ir: &FunctionIr,
+    saves: Option<&RegisterSaves>,
+    sp: RegisterIndex,
+) -> Option<Vec<(i64, u8)>> {
     saves
         .into_iter()
         .flat_map(|saves| &saves.stores)
@@ -1106,8 +1121,8 @@ fn padding(size: i64, width: u8, big_endian: bool) -> i64 {
 fn read_registers_from_saves(
     ir: &FunctionIr,
     layout: Variadic,
-    sp: u16,
-    used: &mut FxHashSet<u16>,
+    sp: RegisterIndex,
+    used: &mut FxHashSet<RegisterIndex>,
 ) -> Option<FunctionIr> {
     let Some((area, word)) = layout.joined_saves() else {
         return None;
@@ -1177,7 +1192,7 @@ fn read_registers_from_saves(
     }
     let ssa = crate::ssa::build(&rest)?;
     let demand = crate::ssa::demanded_bits(&ssa, &[], &Default::default());
-    let bits = |register: &u16| demand.get(ssa.entry.get(register)?).copied();
+    let bits = |register: &RegisterIndex| demand.get(ssa.entry.get(register)?).copied();
     let read = registers
         .iter()
         .take_while(|register| bits(register).is_some())
@@ -1223,8 +1238,9 @@ fn read_registers_from_saves(
 
 /// Whether a statement may read one of `registers` after another has written
 /// it.
-fn read_after_write(ir: &FunctionIr, registers: &[u16]) -> bool {
-    let mut written: Vec<FxHashSet<u16>> = vec![FxHashSet::default(); ir.code.blocks.len()];
+fn read_after_write(ir: &FunctionIr, registers: &[RegisterIndex]) -> bool {
+    let mut written: Vec<FxHashSet<RegisterIndex>> =
+        vec![FxHashSet::default(); ir.code.blocks.len()];
     let successors = vlk_ir::ir::cfg::Cfg::of(ir).successors;
     let mut pending: Vec<usize> = (0..ir.code.blocks.len()).collect();
     while let Some(block) = pending.pop() {
@@ -1256,9 +1272,9 @@ fn read_after_write(ir: &FunctionIr, registers: &[u16]) -> bool {
 /// Reads the registers `kept` holds the slots of in place of their slots.
 fn read_kept_registers(
     expr: &mut Expr,
-    kept: &[(i64, u16)],
+    kept: &[(i64, RegisterIndex)],
     (word, big_endian): (u8, bool),
-    sp: u16,
+    sp: RegisterIndex,
 ) {
     if let Expr::Load {
         addr,
@@ -1286,7 +1302,7 @@ fn read_kept_registers(
     }
 }
 
-fn rename_reads(expr: &mut Expr, names: &[(u16, u16)]) {
+fn rename_reads(expr: &mut Expr, names: &[(RegisterIndex, RegisterIndex)]) {
     if let Expr::Reg { index, .. } = expr
         && let Some((_, name)) = names.iter().find(|(register, _)| register == index)
     {
@@ -1307,8 +1323,8 @@ fn split_setups(
     layout: Variadic,
     facts: &Facts<'_>,
     declared: bool,
-    sp: u16,
-    used: &mut FxHashSet<u16>,
+    sp: RegisterIndex,
+    used: &mut FxHashSet<RegisterIndex>,
 ) -> Vec<FunctionIr> {
     let descriptor = layout.list.descriptor();
     let pointer = descriptor.pointer;
@@ -1455,7 +1471,7 @@ fn split_setups(
 /// Gives the calls of `stmts`, a block, what a slot was set to in place of the slot, if that
 /// is an address in the frame or what another slot still holds: code that passes arguments
 /// on the stack stores a list there.
-fn pass_stored_lists(stmts: &mut [Stmt], pointer: u8, sp: u16) {
+fn pass_stored_lists(stmts: &mut [Stmt], pointer: u8, sp: RegisterIndex) {
     let read = |expr: &Expr| match expr {
         Expr::Load { addr, width, .. } if *width == pointer => {
             slot(addr, sp).map(|at| (at, pointer))
@@ -1496,15 +1512,20 @@ fn pass_stored_lists(stmts: &mut [Stmt], pointer: u8, sp: u16) {
     }
 }
 
-fn set_slot(at: i64, value: Expr, width: u8, sp: u16) -> Stmt {
+fn set_slot(at: i64, value: Expr, width: u8, sp: RegisterIndex) -> Stmt {
     Stmt::store(address(sp, at), value, width)
 }
 
 /// Reads each argument that `stmts`, a block, loads more than once into a
 /// register first, where nothing on the way may write it: code that passes
 /// an argument on the stack stores there what the call takes.
-fn read_arguments_once(stmts: &mut Vec<Stmt>, first: i64, sp: u16, used: &mut FxHashSet<u16>) {
-    fn loads<'a>(expr: &'a Expr, first: i64, sp: u16, found: &mut Vec<&'a Expr>) {
+fn read_arguments_once(
+    stmts: &mut Vec<Stmt>,
+    first: i64,
+    sp: RegisterIndex,
+    used: &mut FxHashSet<RegisterIndex>,
+) {
+    fn loads<'a>(expr: &'a Expr, first: i64, sp: RegisterIndex, found: &mut Vec<&'a Expr>) {
         if let Expr::Load { addr, .. } = expr
             && let Some(offset) = slot(addr, sp)
         {
@@ -1517,7 +1538,7 @@ fn read_arguments_once(stmts: &mut Vec<Stmt>, first: i64, sp: u16, used: &mut Fx
             loads(child, first, sp, found);
         }
     }
-    fn replace(expr: &mut Expr, load: &Expr, register: u16) {
+    fn replace(expr: &mut Expr, load: &Expr, register: RegisterIndex) {
         if expr == load {
             *expr = Expr::reg(register, 64);
             return;
@@ -1594,10 +1615,10 @@ struct Taken {
 fn taken_by(
     stmt: &Stmt,
     first: i64,
-    sp: u16,
+    sp: RegisterIndex,
     takes: &dyn Fn(&Stmt, usize) -> bool,
 ) -> Option<Taken> {
-    fn collect(expr: &Expr, first: i64, sp: u16, found: &mut Vec<Option<(i64, u8)>>) {
+    fn collect(expr: &Expr, first: i64, sp: RegisterIndex, found: &mut Vec<Option<(i64, u8)>>) {
         if let Expr::Load { addr, width, .. } = expr
             && let Some(offset) = slot(addr, sp)
         {
@@ -1662,7 +1683,7 @@ fn reads_in_order(
     ir: &FunctionIr,
     from: usize,
     (step, first): (i64, i64),
-    sp: u16,
+    sp: RegisterIndex,
     takes: &dyn Fn(&Stmt, usize) -> bool,
 ) -> Option<Order> {
     let taken: Vec<Vec<Taken>> = ir
@@ -1726,7 +1747,7 @@ fn reads_in_order(
     (!order.reads.is_empty()).then_some(order)
 }
 
-fn lowest_slot(expr: &Expr, sp: u16) -> Option<i64> {
+fn lowest_slot(expr: &Expr, sp: RegisterIndex) -> Option<i64> {
     slot(expr, sp).or_else(|| {
         vlk_ir::ir::visit::children(expr)
             .into_iter()
@@ -1736,7 +1757,7 @@ fn lowest_slot(expr: &Expr, sp: u16) -> Option<i64> {
 }
 
 /// Where a slot for a pointer fits below every frame address of `ir`.
-fn below_frame(ir: &FunctionIr, sp: u16) -> Option<i64> {
+fn below_frame(ir: &FunctionIr, sp: RegisterIndex) -> Option<i64> {
     let lowest = ir
         .code
         .blocks
@@ -1752,10 +1773,10 @@ fn below_frame(ir: &FunctionIr, sp: u16) -> Option<i64> {
 /// and gives the addresses of arguments from there on as so far past it.
 fn read_arguments_from(
     ir: &mut FunctionIr,
-    list: u16,
+    list: RegisterIndex,
     at: i64,
     (pointer, first): (u8, i64),
-    sp: u16,
+    sp: RegisterIndex,
 ) {
     for stmt in ir.code.blocks[1..]
         .iter_mut()
@@ -1781,7 +1802,7 @@ fn read_arguments_from(
     );
 }
 
-fn mentions_arguments(expr: &Expr, first: i64, sp: u16) -> bool {
+fn mentions_arguments(expr: &Expr, first: i64, sp: RegisterIndex) -> bool {
     match slot(expr, sp) {
         Some(offset) => offset >= first,
         None => vlk_ir::ir::visit::children(expr)
@@ -1791,7 +1812,7 @@ fn mentions_arguments(expr: &Expr, first: i64, sp: u16) -> bool {
 }
 
 /// Reads the addresses from `first` past `sp` on as so far past `register`.
-fn find_arguments_from(expr: &mut Expr, register: u16, first: i64, sp: u16) {
+fn find_arguments_from(expr: &mut Expr, register: RegisterIndex, first: i64, sp: RegisterIndex) {
     match slot(expr, sp) {
         Some(offset) if offset >= first => {
             let start = Expr::reg(register, 64);
@@ -1811,7 +1832,7 @@ fn find_arguments_from(expr: &mut Expr, register: u16, first: i64, sp: u16) {
 
 /// The register a recovered argument is read into: one the function does
 /// not use.
-fn fresh_register(used: &mut FxHashSet<u16>) -> Option<u16> {
+fn fresh_register(used: &mut FxHashSet<RegisterIndex>) -> Option<RegisterIndex> {
     let register =
         (vlk_ir::ir::VARIABLE_BASE..vlk_ir::ir::VALUE_BASE).find(|index| !used.contains(index))?;
     used.insert(register);
@@ -1845,7 +1866,7 @@ fn start(
             guard = Some(Expr::reg(vlk_arch::arch::RETURN, 64));
         }
     }
-    let saved = |register: u16| {
+    let saved = |register: RegisterIndex| {
         stores
             .iter()
             .find(|(_, _, value)| matches!(value, Expr::Reg { index, .. } if *index == register))
@@ -1868,7 +1889,7 @@ fn start(
     let mut floats = 0;
     if list.layout.has_register_area() && saves.is_some_and(|saves| saves.floats) {
         for register in ir.declaration.convention.float_arguments() {
-            for half in 0..list.layout.list.float_halves() as u16 {
+            for half in 0..list.layout.list.float_halves() as RegisterIndex {
                 inputs.push(saved(register + half)?);
             }
         }
@@ -2030,7 +2051,7 @@ fn plain_result(ty: &CType) -> bool {
 /// Whether every statement and edge of the function is known, and nothing
 /// but its general registers and the list tell its arguments: no register
 /// holds the address of a result in memory, and no named one is a float.
-fn recoverable(ir: &FunctionIr, sp: u16) -> bool {
+fn recoverable(ir: &FunctionIr, sp: RegisterIndex) -> bool {
     let cfg = vlk_ir::ir::cfg::Cfg::of(ir);
     let ends = ir
         .code
@@ -2052,7 +2073,7 @@ fn recoverable(ir: &FunctionIr, sp: u16) -> bool {
 /// Replaces in `candidate` the reads of each register that the entry
 /// blocks of `ir` set once to a frame address with that address, and writes
 /// every frame address in one form.
-fn propagate_frame_addresses(candidate: &mut FunctionIr, layout: Variadic, sp: u16) {
+fn propagate_frame_addresses(candidate: &mut FunctionIr, layout: Variadic, sp: RegisterIndex) {
     normalize_addresses(candidate, sp);
     let address = vlk_arch::arch::pointer_bits(candidate.isa);
     let arguments = candidate.declaration.convention.arguments();
@@ -2062,7 +2083,7 @@ fn propagate_frame_addresses(candidate: &mut FunctionIr, layout: Variadic, sp: u
         (sp, address),
     );
     // Propagate frame addresses only when their definition is unique.
-    let mut writes: FxHashMap<u16, usize> = FxHashMap::default();
+    let mut writes: FxHashMap<RegisterIndex, usize> = FxHashMap::default();
     let mut first_reads = FxHashMap::default();
     for (block, contents) in candidate.code.blocks.iter().enumerate() {
         for (position, stmt) in contents.stmts.iter().enumerate() {
@@ -2110,7 +2131,7 @@ fn propagate_frame_addresses(candidate: &mut FunctionIr, layout: Variadic, sp: u
 
 /// Reads each register of `held` as its value, where the read takes at least
 /// the `address` bits of an address.
-fn replace_whole(expr: &mut Expr, held: &Remembered<u16, Expr>, address: u8) {
+fn replace_whole(expr: &mut Expr, held: &Remembered<RegisterIndex, Expr>, address: u8) {
     if let Expr::Reg { index, width } = expr {
         if *width >= address
             && let Some(value) = held.get(*index)
@@ -2127,9 +2148,9 @@ fn replace_whole(expr: &mut Expr, held: &Remembered<u16, Expr>, address: u8) {
 /// Reads the registers `stmts`, a block, sets to frame addresses, and to one
 /// of `arguments` that nothing wrote before, as what they are set to, up to
 /// the next write of either. `address` is the bits of an address.
-fn forward(stmts: &mut [Stmt], arguments: &[u16], (sp, address): (u16, u8)) {
+fn forward(stmts: &mut [Stmt], arguments: &[RegisterIndex], (sp, address): (RegisterIndex, u8)) {
     let mut held = Remembered::default();
-    let mut written: FxHashSet<u16> = FxHashSet::default();
+    let mut written: FxHashSet<RegisterIndex> = FxHashSet::default();
     for stmt in stmts {
         for expr in stmt.operands_mut() {
             replace_whole(expr, &held, address);
@@ -2158,7 +2179,7 @@ fn initial_state(
     ir: &FunctionIr,
     candidate: &FunctionIr,
     layout: Variadic,
-    sp: u16,
+    sp: RegisterIndex,
     init_blocks: usize,
 ) -> Option<State> {
     let mut initial = State::new(candidate);
@@ -2320,8 +2341,8 @@ fn mentions_list(expr: &Expr, list: &List) -> bool {
 struct Seed {
     /// Registers with their values in terms of the list pointer and the
     /// registers of `symbols`.
-    values: Vec<(u16, Expr)>,
-    symbols: FxHashSet<u16>,
+    values: Vec<(RegisterIndex, Expr)>,
+    symbols: FxHashSet<RegisterIndex>,
     bits: u32,
 }
 
@@ -2411,7 +2432,7 @@ fn loop_seed(ir: &FunctionIr, list: &List, header: usize) -> Option<Seed> {
     {
         return None;
     }
-    let writes = |register: u16, inside: bool| -> Vec<(usize, usize)> {
+    let writes = |register: RegisterIndex, inside: bool| -> Vec<(usize, usize)> {
         let mut found = Vec::new();
         for (block, contents) in ir.code.blocks.iter().enumerate() {
             if body.contains(&block) != inside {
@@ -2584,7 +2605,7 @@ struct Held {
 
 /// What each register holds of the list; under `true` when it has no bit
 /// set above the field's width either.
-type Known = FxHashMap<(u16, bool), Held>;
+type Known = FxHashMap<(RegisterIndex, bool), Held>;
 
 impl Held {
     fn bits(self) -> u32 {
@@ -2603,7 +2624,7 @@ impl Held {
     }
 
     /// The same value read from the list.
-    fn read(self, sp: u16) -> Expr {
+    fn read(self, sp: RegisterIndex) -> Expr {
         let (offset, width) = self.field;
         let load = Expr::Load {
             addr: Box::new(address(sp, offset)),
@@ -2667,7 +2688,7 @@ fn held(expr: &Expr, list: &List, known: &Known) -> Option<(Held, bool)> {
 /// What the registers hold of the list after `stmt`. `addressed` says that
 /// a store may reach the list through an address the code took of it.
 fn step_held(stmt: &Stmt, list: &List, addressed: bool, known: &mut Known) {
-    let set = |known: &mut Known, register: u16, held: Held, exact: bool| {
+    let set = |known: &mut Known, register: RegisterIndex, held: Held, exact: bool| {
         known.insert((register, false), held);
         if exact {
             known.insert((register, true), held);
@@ -2784,7 +2805,7 @@ fn read_from_list(ir: &mut FunctionIr, list: &List) {
     let Some(used) = register_demand(ir) else {
         return;
     };
-    let needed = |register: u16| used.get(&register).copied().unwrap_or(0);
+    let needed = |register: RegisterIndex| used.get(&register).copied().unwrap_or(0);
     let mut leaving = Vec::new();
     for (block, known) in ir.code.blocks.iter_mut().zip(&entry) {
         let mut known = known.clone().unwrap_or_default();
@@ -2806,7 +2827,7 @@ fn read_from_list(ir: &mut FunctionIr, list: &List) {
     let live = vlk_ir::ir::cfg::live_in(ir);
     let successors = vlk_ir::ir::cfg::Cfg::of(ir).successors;
     for (index, known) in leaving.into_iter().enumerate() {
-        let mut lost: Vec<(u16, Held)> = known
+        let mut lost: Vec<(RegisterIndex, Held)> = known
             .iter()
             .filter(|((register, exact), held)| {
                 (*exact || needed(*register) & !held.mask() == 0)
@@ -2855,9 +2876,9 @@ fn read_from_list(ir: &mut FunctionIr, list: &List) {
 }
 
 /// The bits of each register that something reads of a value it holds.
-fn register_demand(ir: &FunctionIr) -> Option<FxHashMap<u16, u64>> {
+fn register_demand(ir: &FunctionIr) -> Option<FxHashMap<RegisterIndex, u64>> {
     let ssa = crate::ssa::build(ir)?;
-    let mut used: FxHashMap<u16, u64> = FxHashMap::default();
+    let mut used: FxHashMap<RegisterIndex, u64> = FxHashMap::default();
     for (value, bits) in crate::ssa::demanded_bits(&ssa, &[], &Default::default()) {
         *used.entry(ssa.register_of(value)).or_default() |= bits;
     }
@@ -2901,7 +2922,7 @@ fn takes_address(expr: &Expr, list: &List) -> bool {
 /// bit above its width: the extension is then unobservable, and the signed
 /// type is the one an argument promoted to `int` most likely has.
 fn sign_unextended_arguments(ir: &mut FunctionIr) {
-    fn narrow_reads(ir: &mut FunctionIr) -> impl Iterator<Item = (&mut Arg, u16)> {
+    fn narrow_reads(ir: &mut FunctionIr) -> impl Iterator<Item = (&mut Arg, RegisterIndex)> {
         ir.code
             .blocks
             .iter_mut()
@@ -2992,7 +3013,7 @@ fn replace_expr(expr: &mut Expr, from: &Expr, to: &Expr) {
 /// the high word at an address outside the frame and the low word four
 /// bytes on, with nothing written between: a 32-bit big-endian machine
 /// reads a `long long` taken from the list so.
-fn join_word_pairs(ir: &mut FunctionIr, sp: u16, used: &mut FxHashSet<u16>) {
+fn join_word_pairs(ir: &mut FunctionIr, sp: RegisterIndex, used: &mut FxHashSet<RegisterIndex>) {
     for block in 0..ir.code.blocks.len() {
         let mut position = 0;
         while position < ir.code.blocks[block].stmts.len() {
@@ -3007,10 +3028,10 @@ fn join_word_pairs(ir: &mut FunctionIr, sp: u16, used: &mut FxHashSet<u16>) {
 /// Joins the first pair whose first word statement `position` reads.
 fn join_word_pair(
     ir: &mut FunctionIr,
-    sp: u16,
+    sp: RegisterIndex,
     block: usize,
     position: usize,
-    used: &mut FxHashSet<u16>,
+    used: &mut FxHashSet<RegisterIndex>,
 ) {
     let stmts = &ir.code.blocks[block].stmts;
     let mut words = Vec::new();
@@ -3103,7 +3124,7 @@ fn join_word_pair(
 }
 
 /// `expr` with the argument it reads taken from `register`.
-fn take_argument(expr: &mut Expr, register: u16) {
+fn take_argument(expr: &mut Expr, register: RegisterIndex) {
     if let Expr::Load { addr, .. } = expr
         && **addr == Expr::reg(ARGUMENT, 64)
     {
@@ -3117,8 +3138,8 @@ fn take_argument(expr: &mut Expr, register: u16) {
 
 /// Whether `stmt` takes the argument at `register` as a double: into a
 /// variable of that type, or as an operand of an operation on doubles.
-fn reads_double(ir: &FunctionIr, stmt: &Stmt, register: u16) -> bool {
-    fn operand(expr: &Expr, register: u16) -> bool {
+fn reads_double(ir: &FunctionIr, stmt: &Stmt, register: RegisterIndex) -> bool {
+    fn operand(expr: &Expr, register: RegisterIndex) -> bool {
         if let Expr::Apply { op, args } = expr
             && op.argument_precision() == Some(vlk_types::types::Precision::Double)
             && args.iter().any(|arg| argument(arg, register))
@@ -3129,7 +3150,7 @@ fn reads_double(ir: &FunctionIr, stmt: &Stmt, register: u16) -> bool {
             .into_iter()
             .any(|expr| operand(expr, register))
     }
-    fn argument(expr: &Expr, register: u16) -> bool {
+    fn argument(expr: &Expr, register: RegisterIndex) -> bool {
         matches!(expr, Expr::Load { addr, width: 8, .. }
             if matches!(addr.as_ref(), Expr::Reg { index, .. } if *index == register))
     }
@@ -3145,7 +3166,7 @@ fn reads_double(ir: &FunctionIr, stmt: &Stmt, register: u16) -> bool {
         .any(|expr| operand(expr, register))
 }
 
-fn reads_slots(expr: &Expr, sp: u16, writes: &[(i64, u8)]) -> bool {
+fn reads_slots(expr: &Expr, sp: RegisterIndex, writes: &[(i64, u8)]) -> bool {
     if let Expr::Load { addr, width, .. } = expr
         && slot(addr, sp).is_some_and(|offset| {
             writes.iter().any(|(start, size)| {
@@ -3164,7 +3185,7 @@ fn reads_slots(expr: &Expr, sp: u16, writes: &[(i64, u8)]) -> bool {
 
 /// Writes each frame address of the function as the stack pointer on entry
 /// and an offset.
-fn normalize_addresses(ir: &mut FunctionIr, sp: u16) {
+fn normalize_addresses(ir: &mut FunctionIr, sp: RegisterIndex) {
     let narrow = vlk_arch::arch::pointer_bytes(ir.isa) == 4;
     let alignment = ir.declaration.convention.entry_alignment();
     for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
@@ -3176,7 +3197,7 @@ fn normalize_addresses(ir: &mut FunctionIr, sp: u16) {
 
 fn normalize_frame(
     expr: &mut Expr,
-    sp: u16,
+    sp: RegisterIndex,
     entry: (Option<vlk_types::types::EntryAlignment>, bool),
 ) {
     for child in vlk_ir::ir::visit::children_mut(expr) {
@@ -3207,7 +3228,7 @@ fn normalize_frame(
     }
 }
 
-fn references_ranges(expr: &Expr, sp: u16, ranges: &[(i64, u8)]) -> bool {
+fn references_ranges(expr: &Expr, sp: RegisterIndex, ranges: &[(i64, u8)]) -> bool {
     if let Some(offset) = slot(expr, sp)
         && ranges.iter().any(|(start, width)| {
             offset >= *start
@@ -3225,10 +3246,10 @@ fn references_ranges(expr: &Expr, sp: u16, ranges: &[(i64, u8)]) -> bool {
 
 /// Drops the stores to frame slots of values that address the ranges
 /// `addressed`, where nothing reads the slots.
-fn drop_unused_addresses(ir: &mut FunctionIr, sp: u16, addressed: &[(i64, u8)]) {
+fn drop_unused_addresses(ir: &mut FunctionIr, sp: RegisterIndex, addressed: &[(i64, u8)]) {
     // Registers set once to such an address, as unoptimized code keeps one
     // on its way to a slot.
-    let mut assignments: rustc_hash::FxHashMap<u16, Vec<&Expr>> = Default::default();
+    let mut assignments: rustc_hash::FxHashMap<RegisterIndex, Vec<&Expr>> = Default::default();
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         if let StmtKind::Assign { dest, value, .. } = &stmt.kind {
             assignments.entry(dest.index).or_default().push(value);
@@ -3238,7 +3259,7 @@ fn drop_unused_addresses(ir: &mut FunctionIr, sp: u16, addressed: &[(i64, u8)]) 
             });
         }
     }
-    let carriers: Vec<(u16, Expr)> = assignments
+    let carriers: Vec<(RegisterIndex, Expr)> = assignments
         .into_iter()
         .filter_map(|(register, values)| match values.as_slice() {
             [value]
@@ -3282,14 +3303,14 @@ fn drop_unused_addresses(ir: &mut FunctionIr, sp: u16, addressed: &[(i64, u8)]) 
             false
         });
     }
-    let read = |ir: &FunctionIr, register: u16| {
+    let read = |ir: &FunctionIr, register: RegisterIndex| {
         ir.code
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)
             .any(|stmt| vlk_ir::ir::visit::statement_reads(stmt).contains(&register))
     };
-    let unread: FxHashSet<u16> = carriers
+    let unread: FxHashSet<RegisterIndex> = carriers
         .iter()
         .map(|(register, _)| *register)
         .filter(|register| !read(&omitted, *register))

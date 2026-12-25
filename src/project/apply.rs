@@ -2,6 +2,7 @@ mod signatures;
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -288,7 +289,7 @@ fn scalar_convention(convention: Convention) -> bool {
     )
 }
 
-fn resolve_local_storage(ir: &FunctionIr, storage: &Storage) -> Result<u16> {
+fn resolve_local_storage(ir: &FunctionIr, storage: &Storage) -> Result<RegisterIndex> {
     let register = match storage {
         Storage::Register { register } | Storage::Definition { register, .. } => *register,
         Storage::Stack { .. } => unreachable!(),

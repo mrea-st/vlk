@@ -20,39 +20,39 @@ pub(super) fn memory(operand: Operand) -> Option<Memory> {
     let register = |index| RegRef { index, width: 64 };
     Some(match operand {
         Operand::RegPreIndex(base, offset, writeback) => {
-            let address = moved(&Expr::reg(base, 64), offset);
+            let address = moved(&Expr::reg(base.into(), 64), offset);
             Memory {
                 address: address.clone(),
-                writeback: writeback.then_some((register(base), address)),
+                writeback: writeback.then_some((register(base.into()), address)),
             }
         }
         Operand::RegPostIndex(base, offset) => {
-            let address = Expr::reg(base, 64);
+            let address = Expr::reg(base.into(), 64);
             let updated = moved(&address, offset);
             Memory {
                 address,
-                writeback: Some((register(base), updated)),
+                writeback: Some((register(base.into()), updated)),
             }
         }
         Operand::RegPostIndexReg(base, increment) => {
-            let address = Expr::reg(base, 64);
-            let updated = Expr::bin(BinOp::Add, address.clone(), Expr::reg(increment, 64));
+            let address = Expr::reg(base.into(), 64);
+            let updated = Expr::bin(BinOp::Add, address.clone(), Expr::reg(increment.into(), 64));
             Memory {
                 address,
-                writeback: Some((register(base), updated)),
+                writeback: Some((register(base.into()), updated)),
             }
         }
         Operand::RegRegOffset(base, index, size, style, amount) => {
             let index_width = if size == SizeCode::X { 64 } else { 32 };
-            let index = Lifter::read_reg(index, index_width);
+            let index = Lifter::read_reg(index.into(), index_width);
             let index = extend_shift(style, u64::from(amount), index, size);
             Memory {
-                address: Expr::bin(BinOp::Add, Expr::reg(base, 64), index),
+                address: Expr::bin(BinOp::Add, Expr::reg(base.into(), 64), index),
                 writeback: None,
             }
         }
         Operand::RegisterOrSP(_, base) | Operand::Register(_, base) => Memory {
-            address: Expr::reg(base, 64),
+            address: Expr::reg(base.into(), 64),
             writeback: None,
         },
         _ => return None,

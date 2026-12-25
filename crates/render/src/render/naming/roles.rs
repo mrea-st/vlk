@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::FxHashMap;
 
@@ -11,7 +12,7 @@ use vlk_types::types::CType;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(in crate::render) enum NamedPlace {
-    Register(u16),
+    Register(RegisterIndex),
     Slot(Expr),
 }
 
@@ -164,7 +165,7 @@ fn is_width_mask(expr: &Expr) -> bool {
 
 #[derive(Default)]
 pub(in crate::render) struct Roles {
-    registers: FxHashMap<u16, String>,
+    registers: FxHashMap<RegisterIndex, String>,
     slots: FxHashMap<Expr, String>,
 }
 
@@ -185,7 +186,7 @@ impl Roles {
         self.slots.extend(other.slots);
     }
 
-    pub(in crate::render) fn register(&self, index: u16) -> Option<&str> {
+    pub(in crate::render) fn register(&self, index: RegisterIndex) -> Option<&str> {
         self.registers.get(&index).map(String::as_str)
     }
 
@@ -212,7 +213,7 @@ fn named_place(expr: &Expr) -> Option<NamedPlace> {
 fn integer_or_unknown(
     ir: &FunctionIr,
     symbols: &Symbols,
-    types: &std::collections::BTreeMap<u16, CType>,
+    types: &std::collections::BTreeMap<RegisterIndex, CType>,
     slot_types: &mut Option<FxHashMap<Key, CType>>,
     place: &NamedPlace,
 ) -> bool {
@@ -276,7 +277,7 @@ pub(in crate::render) fn infer_with_nodes(
     nodes: &[Node],
 ) -> Roles {
     let mut roles = Roles::default();
-    let mut writes = BTreeMap::<u16, usize>::new();
+    let mut writes = BTreeMap::<RegisterIndex, usize>::new();
     let mut returned = Vec::new();
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         if let StmtKind::Assign { dest, .. } = &stmt.kind {

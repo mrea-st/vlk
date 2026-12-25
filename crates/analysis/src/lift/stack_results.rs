@@ -1,4 +1,5 @@
 use rustc_hash::FxHashSet;
+use vlk_arch::arch::RegisterIndex;
 
 use super::Summaries;
 use vlk_ir::ir::cfg::{Cfg, Place};
@@ -13,7 +14,7 @@ use vlk_types::types::Convention;
 pub(crate) fn stack_result_places(
     summary: &Summary,
     convention: Convention,
-    sp: u16,
+    sp: RegisterIndex,
     pushed: i64,
 ) -> impl Iterator<Item = (Expr, u8)> {
     // The summary counts from the first argument.
@@ -55,7 +56,7 @@ pub(crate) fn stored_stack_results(
 struct Field {
     address: Address,
     width: u8,
-    register: u16,
+    register: RegisterIndex,
     /// The statement that stores it.
     stored: Place,
     /// Whether the register still holds it.

@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
+use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
@@ -14,9 +15,9 @@ pub type ObservedResults = FxHashMap<u64, [u64; 2]>;
 /// callee and register.
 #[derive(Debug, Default)]
 pub struct ReadAfterCalls {
-    pub read: FxHashSet<(u64, u16)>,
+    pub read: FxHashSet<(u64, RegisterIndex)>,
     /// The function ends in the call, or returns after it before it writes the register.
-    pub handed_on: FxHashSet<(u64, u16)>,
+    pub handed_on: FxHashSet<(u64, RegisterIndex)>,
 }
 
 /// What is derived from an image, each part on first use. The parts that are not saved
@@ -44,7 +45,7 @@ pub struct Facts {
     #[serde(skip)]
     pub loops: Memo<u64, bool>,
     /// Whether some caller reads what the function returns.
-    pub result_reads: Memo<(u64, u16), bool>,
+    pub result_reads: Memo<(u64, RegisterIndex), bool>,
     /// The bits each function observes of what each callee returns, where all of its own
     /// result is read and where only the bits of the mask are; none where its code does not
     /// tell.
@@ -311,7 +312,7 @@ impl Paired {
 #[derive(Clone, Debug)]
 pub struct PointerCall {
     /// The registers it passes them in, where one takes a float.
-    pub registers: Option<Vec<u16>>,
+    pub registers: Option<Vec<RegisterIndex>>,
     pub undecided: bool,
     /// Whether it may pass the float another call returned.
     pub given: bool,
@@ -323,7 +324,7 @@ pub struct Undecided {
     pub known: usize,
     /// The argument registers after the known ones that still hold parameters of the
     /// calling function, or what it keeps in its frame.
-    pub handed: Vec<u16>,
+    pub handed: Vec<RegisterIndex>,
     /// Whether it may pass a float as well, which another call returned, that nothing lists.
     pub float: bool,
 }

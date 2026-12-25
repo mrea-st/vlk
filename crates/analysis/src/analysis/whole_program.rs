@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::FxHashMap;
 
@@ -19,7 +20,11 @@ impl WholeProgram for Program {
         summary::declared_registers(self, addr)
     }
 
-    fn register_parameters(&self, function: u64, blocks: &[Block]) -> FxHashMap<u16, bool> {
+    fn register_parameters(
+        &self,
+        function: u64,
+        blocks: &[Block],
+    ) -> FxHashMap<RegisterIndex, bool> {
         import_arguments::register_parameters(self, function, blocks)
     }
 

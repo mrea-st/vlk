@@ -8,6 +8,7 @@ pub mod decode;
 pub mod text;
 
 use decode::{Alu, Atomic, Branch, FloatBinary, FloatCompare, Fused, Instruction, Op, Width, Xlen};
+use vlk_arch::arch::RegisterIndex;
 
 use super::calls::{self, bare, links_only};
 use super::machine::exclusive;
@@ -169,7 +170,7 @@ impl<'a> Lifter<'a> {
     }
 
     fn read_float(register: u8, precision: Precision) -> Expr {
-        let whole = Expr::reg(F0 + u16::from(register & 31), 64);
+        let whole = Expr::reg(F0 + RegisterIndex::from(register & 31), 64);
         match precision {
             Precision::Double => whole,
             Precision::Single => low(whole),
@@ -183,14 +184,14 @@ impl<'a> Lifter<'a> {
         };
         self.out.stmts.push(Stmt::assign(
             RegRef {
-                index: F0 + u16::from(register & 31),
+                index: F0 + RegisterIndex::from(register & 31),
                 width: 64,
             },
             value,
         ));
     }
 
-    fn unsupported(&mut self, instruction: &Instruction, pc: u64, writes: Vec<u16>) {
+    fn unsupported(&mut self, instruction: &Instruction, pc: u64, writes: Vec<RegisterIndex>) {
         self.out.stmts.push(Stmt {
             at: None,
             kind: StmtKind::Unsupported {
@@ -464,7 +465,7 @@ impl<'a> Lifter<'a> {
                     float_bits::class(p, &Self::read_float(rs1, p), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
                 self.write(rd, value);
             }
-            _ => self.unsupported(instruction, pc, vec![F0 + u16::from(rd)]),
+            _ => self.unsupported(instruction, pc, vec![F0 + RegisterIndex::from(rd)]),
         }
     }
 

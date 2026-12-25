@@ -14,6 +14,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
+use vlk_arch::arch::RegisterIndex;
 
 use crate::emulation::{HEAP_SIZE, Memory, Options, Report, invalid};
 use vlk_analysis::ssa::ranges::Fact;
@@ -69,7 +70,7 @@ struct Runner<'a> {
     network: Network,
     lifted: Lifted,
     machine: Machine<Memory<'a>>,
-    facts: FxHashMap<u16, Fact>,
+    facts: FxHashMap<RegisterIndex, Fact>,
     program: &'a Program,
     options: &'a Options,
     deadline: Option<Instant>,
@@ -129,7 +130,7 @@ struct SocketState {
     bound: bool,
 }
 
-pub(crate) fn physical_registers(isa: Isa) -> Vec<u16> {
+pub(crate) fn physical_registers(isa: Isa) -> Vec<RegisterIndex> {
     match isa {
         Isa::X86_64 => (0..82).collect(),
         Isa::I386 => (0..8).chain(16..82).collect(),
@@ -383,7 +384,7 @@ fn initialize_registers(
     machine: &mut Machine<Memory<'_>>,
     image: &Image,
     options: &Options,
-    physical: &[u16],
+    physical: &[RegisterIndex],
 ) -> Result<u64> {
     for &register in physical {
         machine.registers.insert(register, 0);
@@ -558,7 +559,7 @@ impl Runner<'_> {
         stopped: Stop,
         before: &FxHashMap<u64, u8>,
         stack: u64,
-        physical: &[u16],
+        physical: &[RegisterIndex],
     ) -> (Report, Option<strings::Recovery>) {
         let observed = self.machine.space.observed_reads.borrow().clone();
         self.anti_analysis.extend(observed);
@@ -729,7 +730,7 @@ impl Runner<'_> {
 
     /// Every PowerPC comparison copies the summary overflow bit, which a call
     /// leaves unknown, into a bit of the condition register.
-    fn is_condition_bit(&self, register: u16) -> bool {
+    fn is_condition_bit(&self, register: RegisterIndex) -> bool {
         use vlk_arch::arch::powerpc::{CR0, SLOTS};
         matches!(self.program.image().isa, Isa::PowerPc | Isa::PowerPc64)
             && (CR0..SLOTS).contains(&register)
@@ -1610,7 +1611,7 @@ impl Runner<'_> {
             self.recovery_control_store(callee_sp, pushed as u8);
         }
         self.memory_error()?;
-        let temporaries: FxHashMap<u16, u64> = self
+        let temporaries: FxHashMap<RegisterIndex, u64> = self
             .machine
             .registers
             .iter()

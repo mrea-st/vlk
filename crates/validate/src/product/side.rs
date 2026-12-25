@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
+use vlk_arch::arch::RegisterIndex;
 
 use super::Assumption;
 use super::frame::FrameAddresses;
@@ -24,8 +25,8 @@ pub(super) struct Side {
     pub(super) entry: &'static str,
     /// The symbols of registers the block's invariants make equal to registers of the
     /// other side on entry, which both sides read as one symbol.
-    pub(super) shared: Rc<BTreeMap<u16, String>>,
-    pub(super) registers: BTreeMap<u16, Term>,
+    pub(super) shared: Rc<BTreeMap<RegisterIndex, String>>,
+    pub(super) registers: BTreeMap<RegisterIndex, Term>,
     pub(super) memory: Term,
     pub(super) pointer_bits: u32,
     pub(super) big_endian: bool,
@@ -37,12 +38,12 @@ pub(super) struct Side {
     pub(super) frame: Option<FrameAddresses>,
     /// The stack pointer with the pointers' width, and what each side's was on entry to the
     /// function, where both are known.
-    pub(super) stacks: Option<((u16, u8), [Term; 2])>,
+    pub(super) stacks: Option<((RegisterIndex, u8), [Term; 2])>,
     /// Where past the stack pointer on entry the caller leaves the function room.
     pub(super) spills: Option<(i64, i64)>,
     /// The registers that take variable arguments, which lie apart from the list they are
     /// read through.
-    pub(super) arguments: Rc<BTreeSet<u16>>,
+    pub(super) arguments: Rc<BTreeSet<RegisterIndex>>,
 }
 
 /// The accesses that `expr` loads a variable argument by, each with one its address loads
@@ -116,7 +117,7 @@ pub(super) enum Writes {
     Keeps {
         /// The stack pointer and the pointer width: a 32-bit architecture may follow its
         /// stack pointer at 64 bits.
-        sp: (u16, u8),
+        sp: (RegisterIndex, u8),
         stack: [Term; 2],
         origin: [Option<i64>; 2],
         kept: Kept,
@@ -161,7 +162,7 @@ impl Side {
     pub(super) fn new(
         t: &Terms,
         entry: &'static str,
-        shared: &Rc<BTreeMap<u16, String>>,
+        shared: &Rc<BTreeMap<RegisterIndex, String>>,
         memory: Term,
         (pointer_bits, big_endian): (u32, bool),
         layers: &Rc<RefCell<Vec<Layer>>>,
@@ -577,7 +578,7 @@ impl Side {
         t.boolean(kept)
     }
 
-    pub(super) fn term(&mut self, script: &mut Script, index: u16) -> Term {
+    pub(super) fn term(&mut self, script: &mut Script, index: RegisterIndex) -> Term {
         *self.registers.entry(index).or_insert_with(|| {
             let name = match self.shared.get(&index) {
                 Some(name) => name.clone(),
@@ -659,7 +660,7 @@ impl Side {
     }
 
     /// Follows the frame addresses past a statement other than an assignment.
-    pub(super) fn follow_frame(&mut self, stmt: &Stmt, sp: u16) {
+    pub(super) fn follow_frame(&mut self, stmt: &Stmt, sp: RegisterIndex) {
         if let Some(frame) = &mut self.frame
             && frame.step(stmt, sp).is_none()
         {
@@ -833,7 +834,7 @@ pub(super) struct Place {
     /// Whether it is known to lie outside the frame.
     outside: bool,
     /// The register the address is a constant from, and whether that holds a frame address.
-    through: Option<(u16, u8)>,
+    through: Option<(RegisterIndex, u8)>,
     based: bool,
 }
 

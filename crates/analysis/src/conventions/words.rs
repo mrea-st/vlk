@@ -1,5 +1,6 @@
 //! Where the conventions of 32-bit words place arguments and results.
 
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::{FloatAbi, Format, Isa};
 use vlk_ir::ir::{BinOp, Expr};
 use vlk_loader::loader::Image;
@@ -76,23 +77,23 @@ pub(crate) fn scalar_layout(ty: &CType, word: u8) -> Option<TypeLayout> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Location {
-    Register(u16),
+    Register(RegisterIndex),
     Stack(i64),
     /// The low word in the register, the high word at the stack offset.
-    Split(u16, i64),
+    Split(RegisterIndex, i64),
     /// From the single float register of this number: a float in it alone, a
     /// double in it and the next, which make one double register.
     Float(u8),
     /// A float alone in a whole float register.
-    Whole(u16),
+    Whole(RegisterIndex),
 }
 
-pub(crate) fn register_words(convention: Convention) -> u16 {
-    convention.arguments().len() as u16
+pub(crate) fn register_words(convention: Convention) -> RegisterIndex {
+    convention.arguments().len() as RegisterIndex
 }
 
-pub(crate) fn argument_register(convention: Convention, word: u16) -> u16 {
-    convention.arguments()[usize::from(word)]
+pub(crate) fn argument_register(convention: Convention, word: RegisterIndex) -> RegisterIndex {
+    convention.arguments()[word as usize]
 }
 
 /// Where the first argument word past the registers lies, from the stack
@@ -228,9 +229,9 @@ pub(crate) fn locations(
 /// stack pointer on entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Word {
-    Core(u16),
+    Core(RegisterIndex),
     /// A float register that holds one member alone.
-    Whole(u16),
+    Whole(RegisterIndex),
     Single(u8),
     Double(u8),
     Stack(i64),
@@ -360,11 +361,11 @@ pub(crate) fn high_first(image: &Image) -> bool {
     image.byte_order() == Some(object::Endianness::Big)
 }
 
-pub(crate) fn result_registers(image: &Image) -> (u16, u16) {
+pub(crate) fn result_registers(image: &Image) -> (RegisterIndex, RegisterIndex) {
     result_pair(image.isa, high_first(image))
 }
 
-pub(crate) fn result_pair(isa: Isa, high_first: bool) -> (u16, u16) {
+pub(crate) fn result_pair(isa: Isa, high_first: bool) -> (RegisterIndex, RegisterIndex) {
     match (isa, high_first) {
         (Isa::I386, _) => (0, 2),
         (_, true) => (1, 0),

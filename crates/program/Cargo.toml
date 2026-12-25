@@ -10,6 +10,7 @@ description = "Whole-program facts of the vlk decompiler"
 [dependencies]
 rustc-hash.workspace = true
 serde = { workspace = true, features = ["rc"] }
+vlk-arch.workspace = true
 vlk-base.workspace = true
 vlk-ir.workspace = true
 vlk-loader.workspace = true

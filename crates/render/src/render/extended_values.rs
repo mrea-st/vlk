@@ -2,6 +2,7 @@
 //! together and read together, two are one `long double`.
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_arch::arch::RegisterIndex;
 
 use super::structure::Node;
 use vlk_ir::ir::visit::{children, for_each_write};
@@ -14,8 +15,8 @@ use vlk_ir::ir::{BinOp, Expr, ExtendedOp, FunctionIr, Operation, Stmt, StmtKind,
 pub(super) fn join(
     ir: &FunctionIr,
     nodes: &mut Vec<Node>,
-    returned: &dyn Fn(&Stmt) -> Option<[u16; 2]>,
-) -> FxHashMap<u16, u16> {
+    returned: &dyn Fn(&Stmt) -> Option<[RegisterIndex; 2]>,
+) -> FxHashMap<RegisterIndex, RegisterIndex> {
     if vlk_arch::arch::x87_registers(ir.isa).is_empty() {
         return FxHashMap::default();
     }
@@ -40,7 +41,7 @@ pub(super) fn join(
         uses.nodes(nodes);
         let separate = uses.separate;
         let before = joined.len();
-        let apart: FxHashSet<u16> = joined
+        let apart: FxHashSet<RegisterIndex> = joined
             .iter()
             .filter(|(low, high)| separate.contains(low) || separate.contains(high))
             .map(|(_, high)| *high)
@@ -102,7 +103,7 @@ fn gather(nodes: &mut [Node]) {
 /// The variables two assignments write one after the other as the halves of a
 /// value, with those halves. The sign and exponent come second, or first where the
 /// halves show themselves as those of one value.
-fn written<'a>(first: &'a Stmt, second: &'a Stmt) -> Option<([u16; 2], [&'a Expr; 2])> {
+fn written<'a>(first: &'a Stmt, second: &'a Stmt) -> Option<([RegisterIndex; 2], [&'a Expr; 2])> {
     if let (
         Stmt {
             kind: StmtKind::Assign {
@@ -124,7 +125,7 @@ fn written<'a>(first: &'a Stmt, second: &'a Stmt) -> Option<([u16; 2], [&'a Expr
         .filter(|([low, _], [_, top])| !vlk_ir::ir::visit::reads_register(top, *low))
 }
 
-fn halves<'a>(significand: &'a Stmt, top: &'a Stmt) -> Option<([u16; 2], [&'a Expr; 2])> {
+fn halves<'a>(significand: &'a Stmt, top: &'a Stmt) -> Option<([RegisterIndex; 2], [&'a Expr; 2])> {
     let (
         Stmt {
             kind:
@@ -155,7 +156,7 @@ fn halves<'a>(significand: &'a Stmt, top: &'a Stmt) -> Option<([u16; 2], [&'a Ex
         .then_some(([low.index, high.index], [significand, top]))
 }
 
-fn written_at(nodes: &[Node], at: usize) -> Option<([u16; 2], [&Expr; 2])> {
+fn written_at(nodes: &[Node], at: usize) -> Option<([RegisterIndex; 2], [&Expr; 2])> {
     match (nodes.get(at)?, nodes.get(at + 1)?) {
         (Node::Stmt(first), Node::Stmt(second)) => written(first, second),
         _ => None,
@@ -215,7 +216,7 @@ fn extended(significand: &Expr, top: &Expr) -> bool {
 
 /// The variables written as the sign and exponent of what shows itself as an
 /// extended value, or read as those of one.
-fn shown(nodes: &[Node], returned: Returned<'_>, tops: &mut FxHashSet<u16>) {
+fn shown(nodes: &[Node], returned: Returned<'_>, tops: &mut FxHashSet<RegisterIndex>) {
     for (at, node) in nodes.iter().enumerate() {
         if let Node::Stmt(stmt) = node {
             tops.extend(returned(stmt).map(|[_, high]| high));
@@ -237,19 +238,19 @@ fn shown(nodes: &[Node], returned: Returned<'_>, tops: &mut FxHashSet<u16>) {
 }
 
 /// The variables a call leaves the words of a `long double` in.
-type Returned<'a> = &'a dyn Fn(&Stmt) -> Option<[u16; 2]>;
+type Returned<'a> = &'a dyn Fn(&Stmt) -> Option<[RegisterIndex; 2]>;
 
 #[derive(Default)]
 struct Pairs {
     /// The variables some value shows to hold a sign and exponent.
-    tops: FxHashSet<u16>,
+    tops: FxHashSet<RegisterIndex>,
     /// The variable of the sign and exponent by the one written before it.
-    found: FxHashMap<u16, u16>,
-    separate: FxHashSet<u16>,
+    found: FxHashMap<RegisterIndex, RegisterIndex>,
+    separate: FxHashSet<RegisterIndex>,
 }
 
 impl Pairs {
-    fn joins(&mut self, low: u16, high: u16) -> bool {
+    fn joins(&mut self, low: RegisterIndex, high: RegisterIndex) -> bool {
         let joins = self.tops.contains(&high)
             && !self.tops.contains(&low)
             && self.found.get(&low).is_none_or(|other| *other == high);
@@ -292,10 +293,10 @@ impl Pairs {
 /// significand than was last written with them.
 fn mismatched(
     ir: &FunctionIr,
-    joined: &FxHashMap<u16, u16>,
+    joined: &FxHashMap<RegisterIndex, RegisterIndex>,
     returned: Returned<'_>,
-) -> FxHashSet<u16> {
-    let mut lows: FxHashMap<u16, usize> = FxHashMap::default();
+) -> FxHashSet<RegisterIndex> {
+    let mut lows: FxHashMap<RegisterIndex, usize> = FxHashMap::default();
     for high in joined.values() {
         *lows.entry(*high).or_default() += 1;
     }
@@ -305,8 +306,8 @@ fn mismatched(
         return wrong;
     }
     // For each of them the significand written last; none where ways differ.
-    type Last = FxHashMap<u16, Option<u16>>;
-    let after = |last: &mut Last, stmts: &[Stmt], wrong: &mut FxHashSet<u16>| {
+    type Last = FxHashMap<RegisterIndex, Option<RegisterIndex>>;
+    let after = |last: &mut Last, stmts: &[Stmt], wrong: &mut FxHashSet<RegisterIndex>| {
         let mut at = 0;
         while let Some(stmt) = stmts.get(at) {
             let pair = stmts
@@ -383,7 +384,7 @@ fn mismatched(
 }
 
 /// The pairs of variables `expr` reads as the halves of a value.
-fn read_together(expr: &Expr, found: &mut Vec<[u16; 2]>) {
+fn read_together(expr: &Expr, found: &mut Vec<[RegisterIndex; 2]>) {
     if let Some(args) = pairs(expr) {
         for pair in args.as_chunks::<2>().0 {
             read_as_pair(&pair[0], &pair[1], found);
@@ -394,7 +395,7 @@ fn read_together(expr: &Expr, found: &mut Vec<[u16; 2]>) {
     }
 }
 
-fn read_as_pair(significand: &Expr, top: &Expr, found: &mut Vec<[u16; 2]>) {
+fn read_as_pair(significand: &Expr, top: &Expr, found: &mut Vec<[RegisterIndex; 2]>) {
     match (significand, top) {
         (Expr::Reg { index: low, .. }, Expr::Reg { index: high, .. }) => {
             found.push([*low, *high]);
@@ -438,8 +439,8 @@ fn pairs(expr: &Expr) -> Option<&[Expr]> {
 }
 
 struct Uses<'a> {
-    joined: &'a FxHashMap<u16, u16>,
-    separate: FxHashSet<u16>,
+    joined: &'a FxHashMap<RegisterIndex, RegisterIndex>,
+    separate: FxHashSet<RegisterIndex>,
 }
 
 impl Uses<'_> {
@@ -532,7 +533,7 @@ impl Uses<'_> {
     }
 }
 
-fn rewrite(nodes: &mut Vec<Node>, joined: &FxHashMap<u16, u16>) {
+fn rewrite(nodes: &mut Vec<Node>, joined: &FxHashMap<RegisterIndex, RegisterIndex>) {
     let mut at = 0;
     while at < nodes.len() {
         let whole = written_at(nodes, at)

@@ -9,6 +9,7 @@ mod rounded;
 
 use extended::Format;
 pub use parts::FIXED;
+use vlk_arch::arch::RegisterIndex;
 
 use super::{
     BinOp, Cond, Estimated, Expr, ExtendedOp, LaneOp, Operation, Origin, RoundedOperation,
@@ -126,7 +127,7 @@ pub fn width(expr: &Expr) -> u32 {
 
 /// The width, in bits, that holds every value of `expr` as an unsigned number, where each
 /// register in `known` holds no more than the bits given for it.
-pub fn value_width_in(expr: &Expr, known: &FxHashMap<u16, u32>) -> u32 {
+pub fn value_width_in(expr: &Expr, known: &FxHashMap<RegisterIndex, u32>) -> u32 {
     let bits = |expr| value_width_in(expr, known);
     match expr {
         Expr::Reg { index, width } => {
@@ -306,7 +307,7 @@ pub fn difference(a: Constant, b: Constant) -> Constant {
 
 /// The value of an expression whose registers `register` gives, or None
 /// when it reads memory, an unknown register, or divides by zero.
-pub fn evaluate(expr: &Expr, register: &dyn Fn(u16) -> Option<u64>) -> Option<u64> {
+pub fn evaluate(expr: &Expr, register: &dyn Fn(RegisterIndex) -> Option<u64>) -> Option<u64> {
     let number = |index| Some((register(index)?, Origin::Number));
     Some(computed(expr, &number, &|_| None, &|_| Origin::Number)?.0)
 }
@@ -315,7 +316,7 @@ pub fn evaluate(expr: &Expr, register: &dyn Fn(u16) -> Option<u64>) -> Option<u6
 /// value of each load it knows. None also for part of an address.
 pub fn constant(
     expr: &Expr,
-    register: &dyn Fn(u16) -> Option<Constant>,
+    register: &dyn Fn(RegisterIndex) -> Option<Constant>,
     load: &dyn Fn(&Expr) -> Option<Constant>,
 ) -> Option<Constant> {
     computed(expr, register, load, &|origin| origin)
@@ -323,7 +324,7 @@ pub fn constant(
 
 fn computed(
     expr: &Expr,
-    register: &dyn Fn(u16) -> Option<Constant>,
+    register: &dyn Fn(RegisterIndex) -> Option<Constant>,
     load: &dyn Fn(&Expr) -> Option<Constant>,
     taken_as: &dyn Fn(Origin) -> Origin,
 ) -> Option<Constant> {

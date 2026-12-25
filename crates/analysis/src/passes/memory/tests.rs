@@ -1,4 +1,5 @@
 use super::{forward_stored_values, fuse_load_op_store};
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Block, Call, Cond, Expr, FunctionIr, Origin, RegRef, Stmt, StmtKind};
 
@@ -89,7 +90,7 @@ fn a_store_through_an_address_outside_the_frame_leaves_the_frame_slots() {
     let store = |addr, value| Stmt::store(addr, value, 4);
     let open = || assign(SP, at(SP, -16));
     // Only the slot is forwarded: `*p` lies outside the frame and may be volatile.
-    let reloaded = |prologue: Vec<Stmt>, base: u16, spilled: Expr| {
+    let reloaded = |prologue: Vec<Stmt>, base: RegisterIndex, spilled: Expr| {
         let pointer = word(at(base, 4));
         let mut stmts = prologue;
         stmts.extend([
@@ -557,10 +558,10 @@ fn a_big_endian_load_inside_a_wider_store_reads_those_bytes_of_its_value() {
 fn a_big_endian_load_over_narrower_stores_joins_their_values() {
     let sp = vlk_arch::arch::stack_pointer(Isa::PowerPc);
     let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset as u64));
-    let store = |offset: i64, register: u16, width: u8| {
+    let store = |offset: i64, register: RegisterIndex, width: u8| {
         Stmt::store(slot(offset), Expr::reg(register, 64), width)
     };
-    let part = |register: u16, mask: u64, shift: u64| {
+    let part = |register: RegisterIndex, mask: u64, shift: u64| {
         let part = Expr::bin(BinOp::And, Expr::reg(register, 64), Expr::number(mask));
         if shift == 0 {
             part

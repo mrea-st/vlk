@@ -1,4 +1,5 @@
 use super::simplify;
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 
@@ -346,7 +347,7 @@ fn folds_constant_register_uses() {
     assert!(rendered.contains("ret #0x55555556"), "{rendered}");
 }
 
-fn word_load_from(base: u16, offset: u64) -> Expr {
+fn word_load_from(base: RegisterIndex, offset: u64) -> Expr {
     Expr::load(
         Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::number(offset)),
         4,
@@ -1300,8 +1301,9 @@ fn an_address_in_the_frame_of_a_32_bit_target_needs_no_mask() {
 
 #[test]
 fn the_distance_between_two_places_counted_from_one_is_a_number() {
-    let at =
-        |base: u16, by: i64| Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::number(by as u64));
+    let at = |base: RegisterIndex, by: i64| {
+        Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::number(by as u64))
+    };
     let distance = |from, to| super::algebraic(Expr::bin(BinOp::Sub, from, to));
     assert_eq!(distance(at(4, -17), at(4, -20)), Expr::number(3));
     assert_eq!(distance(Expr::reg(4, 64), at(4, -20)), Expr::number(20));

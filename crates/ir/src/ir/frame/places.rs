@@ -1,3 +1,4 @@
+use vlk_arch::arch::RegisterIndex;
 use vlk_arch::arch::stack_pointer;
 
 use super::{Address, Frame, VolatileSlots};
@@ -5,7 +6,7 @@ use crate::ir::cfg::Place;
 use crate::ir::visit::{children, low_word, statement_writes_register};
 use crate::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
 
-pub fn frame_address(sp: u16, offset: i64) -> Expr {
+pub fn frame_address(sp: RegisterIndex, offset: i64) -> Expr {
     if offset == 0 {
         Expr::reg(sp, 64)
     } else {
@@ -64,7 +65,7 @@ pub fn apart((one, bytes): (i64, u8), (other, other_bytes): (i64, u8)) -> bool {
 
 /// The entry-frame offset of an address that is exactly `sp + k`, given the
 /// frame displacement at that point.
-pub fn frame_slot(expr: &Expr, frame: i64, sp: u16) -> Option<i64> {
+pub fn frame_slot(expr: &Expr, frame: i64, sp: RegisterIndex) -> Option<i64> {
     match expr {
         Expr::Bin {
             op: BinOp::Or,
@@ -112,7 +113,7 @@ pub fn frame_slot(expr: &Expr, frame: i64, sp: u16) -> Option<i64> {
 /// debug information declares so.
 pub struct MayBeVolatile {
     /// The register the addresses in the frame are counted from.
-    pub sp: u16,
+    pub sp: RegisterIndex,
     slots: VolatileSlots,
     /// Whether `sp` is where it was on entry throughout.
     settled: bool,
@@ -145,14 +146,14 @@ impl MayBeVolatile {
 }
 
 /// Whether `expr` loads through an address that does not use the stack pointer `sp`.
-pub fn reads_outside_frame(expr: &Expr, sp: u16) -> bool {
+pub fn reads_outside_frame(expr: &Expr, sp: RegisterIndex) -> bool {
     matches!(expr, Expr::Load { addr, .. } if !uses_stack(addr, sp))
         || children(expr)
             .into_iter()
             .any(|child| reads_outside_frame(child, sp))
 }
 
-fn uses_stack(addr: &Expr, sp: u16) -> bool {
+fn uses_stack(addr: &Expr, sp: RegisterIndex) -> bool {
     match addr {
         Expr::Reg { index, .. } => *index == sp,
         Expr::Load { .. } => false,

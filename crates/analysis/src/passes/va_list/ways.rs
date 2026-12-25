@@ -3,6 +3,7 @@
 //! are the same once each takes its argument with `va_arg`.
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::cfg::{Cfg, Liveness, runs_on};
 use vlk_ir::ir::visit::rename_registers;
@@ -17,7 +18,7 @@ pub(super) fn join(ir: &mut FunctionIr, list: &List) {
 }
 
 /// Drops one such branch, if there is any.
-fn drop_branch(ir: &mut FunctionIr, sp: u16, fields: &[(i64, u8)]) -> bool {
+fn drop_branch(ir: &mut FunctionIr, sp: RegisterIndex, fields: &[(i64, u8)]) -> bool {
     let cfg = Cfg::of(ir);
     let mut reached = cfg.reached().iter();
     ir.code.blocks.retain(|_| reached.next() == Some(&true));
@@ -62,7 +63,7 @@ fn join_chains(ir: &mut FunctionIr) {
 }
 
 /// Where the branch on one of `fields` leads that ends `block`.
-fn on_field(ir: &FunctionIr, block: usize, sp: u16, fields: &[(i64, u8)]) -> Option<u64> {
+fn on_field(ir: &FunctionIr, block: usize, sp: RegisterIndex, fields: &[(i64, u8)]) -> Option<u64> {
     let stmt = ir.code.blocks[block].stmts.last()?;
     let StmtKind::Brif { target, .. } = &stmt.kind else {
         return None;
@@ -77,7 +78,7 @@ struct Ways<'a> {
     ir: &'a FunctionIr,
     cfg: &'a Cfg,
     liveness: &'a Liveness,
-    sp: u16,
+    sp: RegisterIndex,
     fields: &'a [(i64, u8)],
     /// The blocks that do the same if those compared after them do.
     assumed: FxHashSet<(usize, usize)>,
@@ -150,7 +151,7 @@ impl Ways<'_> {
             return false;
         }
         // The registers of `other` that end with it, by those of `one`.
-        let mut renamed: FxHashMap<u16, u16> = FxHashMap::default();
+        let mut renamed: FxHashMap<RegisterIndex, RegisterIndex> = FxHashMap::default();
         for (stmt, theirs) in stmts.iter().zip(others) {
             let mut theirs = theirs.clone();
             for operand in theirs.operands_mut() {
@@ -229,7 +230,7 @@ impl Ways<'_> {
         }
     }
 
-    fn mentions(&self, block: usize, register: u16) -> bool {
+    fn mentions(&self, block: usize, register: RegisterIndex) -> bool {
         self.ir.code.blocks[block].stmts.iter().any(|stmt| {
             let (writes, reads) = vlk_ir::ir::visit::statement_registers(stmt);
             writes.contains(&register) || reads.contains(&register)

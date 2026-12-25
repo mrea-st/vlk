@@ -1,5 +1,6 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
+use vlk_arch::arch::RegisterIndex;
 
 use crate::types::signs::SignEvidence;
 use crate::types::widths::Narrow;
@@ -14,7 +15,7 @@ pub enum MixedAccess {
     Bytes,
 }
 
-pub fn types(ir: &FunctionIr) -> BTreeMap<u16, CType> {
+pub fn types(ir: &FunctionIr) -> BTreeMap<RegisterIndex, CType> {
     variable_types(
         ir,
         &crate::types::widths::registers_read_narrow(ir),
@@ -26,7 +27,7 @@ pub fn types(ir: &FunctionIr) -> BTreeMap<u16, CType> {
 /// Whether structure recovery found `index` to point to one of its structures where the
 /// target's pointers are no wider than 32 bits, so the register holding it is as wide
 /// as a pointer.
-fn recovered_pointer(ir: &FunctionIr, index: u16) -> bool {
+fn recovered_pointer(ir: &FunctionIr, index: RegisterIndex) -> bool {
     vlk_arch::arch::pointer_bytes(ir.isa) == 4
         && (ir
             .types
@@ -44,10 +45,10 @@ fn recovered_pointer(ir: &FunctionIr, index: u16) -> bool {
 /// memory and is only offset, and otherwise an integer as wide as its reads.
 pub fn variable_types(
     ir: &FunctionIr,
-    narrow: &FxHashSet<u16>,
+    narrow: &FxHashSet<RegisterIndex>,
     float_return: Option<Precision>,
     mixed: MixedAccess,
-) -> BTreeMap<u16, CType> {
+) -> BTreeMap<RegisterIndex, CType> {
     let mut uses = Uses::default();
     let mut pointer_copies = Vec::new();
     let mut integer_copies = FxHashSet::default();
@@ -158,7 +159,10 @@ pub fn variable_types(
                 if let Some(base) = base(value) {
                     uses.derived.entry(dest.index).or_default().push(base);
                 } else {
-                    uses.derived.entry(dest.index).or_default().push(u16::MAX);
+                    uses.derived
+                        .entry(dest.index)
+                        .or_default()
+                        .push(RegisterIndex::MAX);
                 }
                 if let Expr::Apply { op, .. } = value
                     && let Some(precision) = op.result_precision()
@@ -352,7 +356,7 @@ pub fn variable_types(
             types.insert(index, CType::pointer_to(CType::Void));
         }
     }
-    let pointers: FxHashSet<u16> = types
+    let pointers: FxHashSet<RegisterIndex> = types
         .iter()
         .filter(|(_, ty)| ty.is_pointer())
         .map(|(index, _)| *index)
@@ -414,11 +418,14 @@ pub fn variable_types(
 
 /// The signs of the integers `va_arg` reads, `named`, and of the variables
 /// that are only ever copies of one.
-fn named_signs(ir: &FunctionIr, mut named: FxHashMap<u16, bool>) -> FxHashMap<u16, bool> {
+fn named_signs(
+    ir: &FunctionIr,
+    mut named: FxHashMap<RegisterIndex, bool>,
+) -> FxHashMap<RegisterIndex, bool> {
     if named.is_empty() {
         return named;
     }
-    let mut sources: FxHashMap<u16, Vec<Option<u16>>> = FxHashMap::default();
+    let mut sources: FxHashMap<RegisterIndex, Vec<Option<RegisterIndex>>> = FxHashMap::default();
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         let source = match &stmt.kind {
             StmtKind::Assign { value, .. } => copied(value),
@@ -429,7 +436,7 @@ fn named_signs(ir: &FunctionIr, mut named: FxHashMap<u16, bool>) -> FxHashMap<u1
         }
     }
     loop {
-        let signs: Vec<(u16, bool)> = sources
+        let signs: Vec<(RegisterIndex, bool)> = sources
             .iter()
             .filter(|(index, _)| !named.contains_key(index))
             .filter_map(|(index, sources)| {
@@ -454,9 +461,9 @@ fn named_signs(ir: &FunctionIr, mut named: FxHashMap<u16, bool>) -> FxHashMap<u1
 /// stops at, as pointers of that type.
 fn compared_pointers(
     ir: &FunctionIr,
-    ints: &FxHashSet<u16>,
-    types: &BTreeMap<u16, CType>,
-) -> Vec<(u16, CType)> {
+    ints: &FxHashSet<RegisterIndex>,
+    types: &BTreeMap<RegisterIndex, CType>,
+) -> Vec<(RegisterIndex, CType)> {
     #[derive(Default)]
     struct Found {
         reads: usize,
@@ -466,7 +473,7 @@ fn compared_pointers(
         other_writes: bool,
     }
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
-    let type_of = |index: u16| {
+    let type_of = |index: RegisterIndex| {
         types
             .get(&index)
             .or_else(|| {
@@ -490,29 +497,32 @@ fn compared_pointers(
             other => register(other),
         }
     };
-    type Compare<'a> = dyn Fn(vlk_ir::ir::Cond, &Expr, &Expr, &mut FxHashMap<u16, Found>) + 'a;
-    let mut found: FxHashMap<u16, Found> = FxHashMap::default();
-    let compare =
-        |cond: vlk_ir::ir::Cond, lhs: &Expr, rhs: &Expr, found: &mut FxHashMap<u16, Found>| {
-            if !matches!(cond, vlk_ir::ir::Cond::Eq | vlk_ir::ir::Cond::Ne) {
-                return;
+    type Compare<'a> =
+        dyn Fn(vlk_ir::ir::Cond, &Expr, &Expr, &mut FxHashMap<RegisterIndex, Found>) + 'a;
+    let mut found: FxHashMap<RegisterIndex, Found> = FxHashMap::default();
+    let compare = |cond: vlk_ir::ir::Cond,
+                   lhs: &Expr,
+                   rhs: &Expr,
+                   found: &mut FxHashMap<RegisterIndex, Found>| {
+        if !matches!(cond, vlk_ir::ir::Cond::Eq | vlk_ir::ir::Cond::Ne) {
+            return;
+        }
+        for (this, other) in [(lhs, rhs), (rhs, lhs)] {
+            if let (Expr::Reg { index, .. }, Expr::Reg { index: with, .. }) = (this, other)
+                && ints.contains(index)
+                && let Some(ty) = type_of(*with)
+            {
+                let entry = found.entry(*index).or_default();
+                entry.compared += 1;
+                entry.ty = match entry.ty.take() {
+                    None => Some(Some(ty.clone())),
+                    Some(Some(seen)) if seen == *ty => Some(Some(seen)),
+                    Some(_) => Some(None),
+                };
             }
-            for (this, other) in [(lhs, rhs), (rhs, lhs)] {
-                if let (Expr::Reg { index, .. }, Expr::Reg { index: with, .. }) = (this, other)
-                    && ints.contains(index)
-                    && let Some(ty) = type_of(*with)
-                {
-                    let entry = found.entry(*index).or_default();
-                    entry.compared += 1;
-                    entry.ty = match entry.ty.take() {
-                        None => Some(Some(ty.clone())),
-                        Some(Some(seen)) if seen == *ty => Some(Some(seen)),
-                        Some(_) => Some(None),
-                    };
-                }
-            }
-        };
-    fn reads(expr: &Expr, found: &mut FxHashMap<u16, Found>, compare: &Compare<'_>) {
+        }
+    };
+    fn reads(expr: &Expr, found: &mut FxHashMap<RegisterIndex, Found>, compare: &Compare<'_>) {
         match expr {
             Expr::Reg { index, .. } => found.entry(*index).or_default().reads += 1,
             Expr::Select { cond, lhs, rhs, .. } => {
@@ -569,7 +579,7 @@ fn compared_pointers(
         .collect()
 }
 
-fn derived_structure(ir: &FunctionIr, index: u16) -> Option<CType> {
+fn derived_structure(ir: &FunctionIr, index: RegisterIndex) -> Option<CType> {
     let mut assignments = ir
         .code
         .blocks
@@ -655,11 +665,11 @@ fn is_multiple_of_size(expr: &Expr, size: u64) -> bool {
     }
 }
 
-pub fn literal_offsets(ir: &FunctionIr) -> FxHashSet<u16> {
+pub fn literal_offsets(ir: &FunctionIr) -> FxHashSet<RegisterIndex> {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let pointer = vlk_arch::arch::pointer_bytes(ir.isa);
     let statements = || ir.code.blocks.iter().flat_map(|block| &block.stmts);
-    let mut known: FxHashSet<u16> = statements()
+    let mut known: FxHashSet<RegisterIndex> = statements()
         .filter_map(|stmt| match &stmt.kind {
             StmtKind::Assign {
                 dest,
@@ -718,7 +728,7 @@ pub fn literal_offsets(ir: &FunctionIr) -> FxHashSet<u16> {
 /// loads the code reads through, passes for a pointer parameter or keeps in pointer
 /// variables, and to which it stores only pointers. One holding pointers of several
 /// types is `void *`.
-pub fn pointer_fields(ir: &mut FunctionIr, types: &BTreeMap<u16, CType>) {
+pub fn pointer_fields(ir: &mut FunctionIr, types: &BTreeMap<RegisterIndex, CType>) {
     let held = field_pointers(ir, types);
     let pointer = vlk_arch::arch::pointer_bytes(ir.isa);
     for structure in &mut ir.types.structures {
@@ -738,8 +748,8 @@ pub fn pointer_fields(ir: &mut FunctionIr, types: &BTreeMap<u16, CType>) {
 /// `types` already gives it a more specific pointer type; whether any variable took one. A register reused for
 /// unrelated values is one variable for each web of them only once they are split, so
 /// this types the variables of split code.
-pub fn field_value_types(ir: &mut FunctionIr, types: &BTreeMap<u16, CType>) -> bool {
-    let held_values: Vec<(u16, CType)> = held_fields(ir, &field_of(ir, types))
+pub fn field_value_types(ir: &mut FunctionIr, types: &BTreeMap<RegisterIndex, CType>) -> bool {
+    let held_values: Vec<(RegisterIndex, CType)> = held_fields(ir, &field_of(ir, types))
         .into_iter()
         .filter_map(|(index, key)| {
             let (name, offset) = key?;
@@ -776,7 +786,7 @@ pub type FieldPointers = FxHashMap<(String, u64), Option<Vec<CType>>>;
 
 /// What `ir` shows of the fields that may hold pointers, with `types` giving the
 /// types of its registers.
-pub fn field_pointers(ir: &FunctionIr, types: &BTreeMap<u16, CType>) -> FieldPointers {
+pub fn field_pointers(ir: &FunctionIr, types: &BTreeMap<RegisterIndex, CType>) -> FieldPointers {
     let pointer = vlk_arch::arch::pointer_bytes(ir.isa);
     let type_of = type_of(ir, types);
     let field = field_of(ir, types);
@@ -864,8 +874,8 @@ pub fn field_pointers(ir: &FunctionIr, types: &BTreeMap<u16, CType>) -> FieldPoi
 /// The type of register `index`, with `types` giving those of the variables.
 fn type_of<'a>(
     ir: &'a FunctionIr,
-    types: &'a BTreeMap<u16, CType>,
-) -> impl Fn(u16) -> Option<CType> + 'a {
+    types: &'a BTreeMap<RegisterIndex, CType>,
+) -> impl Fn(RegisterIndex) -> Option<CType> + 'a {
     move |index| {
         types.get(&index).cloned().or_else(|| {
             ir.declaration
@@ -880,7 +890,7 @@ fn type_of<'a>(
 /// The recovered structure field an address names, by tag and offset.
 fn field_of<'a>(
     ir: &'a FunctionIr,
-    types: &'a BTreeMap<u16, CType>,
+    types: &'a BTreeMap<RegisterIndex, CType>,
 ) -> impl Fn(&Expr) -> Option<(String, u64)> + 'a {
     let pointer = vlk_arch::arch::pointer_bytes(ir.isa);
     let type_of = type_of(ir, types);
@@ -914,10 +924,10 @@ fn field_of<'a>(
 fn loaded_fields(
     ir: &FunctionIr,
     field: &impl Fn(&Expr) -> Option<(String, u64)>,
-) -> FxHashMap<u16, Option<(String, u64)>> {
+) -> FxHashMap<RegisterIndex, Option<(String, u64)>> {
     let pointer = vlk_arch::arch::pointer_bytes(ir.isa);
     // A parameter holds its entry value too.
-    let mut loaded: FxHashMap<u16, Option<(String, u64)>> = ir
+    let mut loaded: FxHashMap<RegisterIndex, Option<(String, u64)>> = ir
         .declaration
         .params
         .iter()
@@ -945,16 +955,16 @@ fn loaded_fields(
 fn held_fields(
     ir: &FunctionIr,
     field: &impl Fn(&Expr) -> Option<(String, u64)>,
-) -> FxHashMap<u16, Option<(String, u64)>> {
+) -> FxHashMap<RegisterIndex, Option<(String, u64)>> {
     enum Value {
         Field((String, u64)),
-        Copy(u16),
+        Copy(RegisterIndex),
         Null,
         Other,
     }
     let pointer = vlk_arch::arch::pointer_bytes(ir.isa);
     // A parameter holds its entry value too.
-    let mut values: FxHashMap<u16, Vec<Value>> = ir
+    let mut values: FxHashMap<RegisterIndex, Vec<Value>> = ir
         .declaration
         .params
         .iter()
@@ -983,7 +993,7 @@ fn held_fields(
     }
     // None while only nulls are known to reach a register, then the one field, then
     // Some(None) once two fields or anything else do.
-    let mut held: FxHashMap<u16, Option<Option<(String, u64)>>> =
+    let mut held: FxHashMap<RegisterIndex, Option<Option<(String, u64)>>> =
         values.keys().map(|register| (*register, None)).collect();
     let mut changed = true;
     while changed {
@@ -1127,7 +1137,7 @@ fn stepped(value: &Expr, pointer: u8, loads: &dyn Fn(&Expr) -> bool) -> bool {
 fn stepped_pointer(
     value: &Expr,
     pointer: u8,
-    type_of: &dyn Fn(u16) -> Option<CType>,
+    type_of: &dyn Fn(RegisterIndex) -> Option<CType>,
 ) -> Option<CType> {
     match unwrapped(value, pointer) {
         Expr::Bin {
@@ -1143,7 +1153,7 @@ fn stepped_pointer(
 }
 
 /// The register `expr` reads a whole pointer of `pointer` bytes from.
-fn whole_register(expr: &Expr, pointer: u8) -> Option<u16> {
+fn whole_register(expr: &Expr, pointer: u8) -> Option<RegisterIndex> {
     match unwrapped(expr, pointer) {
         Expr::Reg { index, width } if *width >= 8 * pointer => Some(*index),
         _ => None,
@@ -1158,7 +1168,7 @@ fn pointer_load(expr: &Expr, pointer: u8) -> Option<&Expr> {
     }
 }
 
-fn integer_reads(expr: &Expr, reads: &mut FxHashSet<u16>) {
+fn integer_reads(expr: &Expr, reads: &mut FxHashSet<RegisterIndex>) {
     match expr {
         Expr::Load { .. } => {}
         Expr::Reg { index, .. } => {
@@ -1201,8 +1211,8 @@ fn compatible_type(used: CType, given: &CType, narrow: bool, arithmetic: Pointer
 }
 
 /// The variables that are only given addresses of what the image holds, or null.
-fn given_addresses(ir: &FunctionIr) -> Vec<u16> {
-    let mut given: BTreeMap<u16, (bool, bool)> = BTreeMap::new();
+fn given_addresses(ir: &FunctionIr) -> Vec<RegisterIndex> {
+    let mut given: BTreeMap<RegisterIndex, (bool, bool)> = BTreeMap::new();
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         let (address, null) = match &stmt.kind {
             StmtKind::Assign { value, .. } => {
@@ -1235,7 +1245,13 @@ fn points_to_reads(given: &CType, widths: &[u8], float: Option<Precision>, point
         && (float.is_some() || (target.integer().is_some() && !target.is_bool()))
 }
 
-fn element(ir: &FunctionIr, uses: &Uses, index: u16, widths: &[u8], mixed: MixedAccess) -> CType {
+fn element(
+    ir: &FunctionIr,
+    uses: &Uses,
+    index: RegisterIndex,
+    widths: &[u8],
+    mixed: MixedAccess,
+) -> CType {
     let width = widths[0];
     if widths.iter().any(|other| *other != width) {
         return match mixed {
@@ -1276,31 +1292,35 @@ fn element(ir: &FunctionIr, uses: &Uses, index: u16, widths: &[u8], mixed: Mixed
 
 #[derive(Default)]
 struct Uses {
-    seen: FxHashSet<u16>,
-    floats: FxHashMap<u16, Option<Precision>>,
-    addresses: FxHashMap<u16, Vec<u8>>,
-    arithmetic: FxHashSet<u16>,
+    seen: FxHashSet<RegisterIndex>,
+    floats: FxHashMap<RegisterIndex, Option<Precision>>,
+    addresses: FxHashMap<RegisterIndex, Vec<u8>>,
+    arithmetic: FxHashSet<RegisterIndex>,
     /// Registers holding lanes or bit counts, which have no sign.
-    bits: FxHashSet<u16>,
-    wrapping: FxHashSet<u16>,
-    address_values: FxHashSet<u16>,
-    dependencies: FxHashMap<u16, FxHashSet<u16>>,
+    bits: FxHashSet<RegisterIndex>,
+    wrapping: FxHashSet<RegisterIndex>,
+    address_values: FxHashSet<RegisterIndex>,
+    dependencies: FxHashMap<RegisterIndex, FxHashSet<RegisterIndex>>,
     /// Registers whose signed values must reach an output unchanged.
-    signed_context: FxHashSet<u16>,
-    upper_reads: FxHashSet<u16>,
-    copies: Vec<(u16, u16)>,
-    loaded: Vec<(u16, u16)>,
-    float_elements: FxHashMap<u16, Precision>,
-    /// The pointer each assignment offsets, `u16::MAX` for any other value.
-    derived: FxHashMap<u16, Vec<u16>>,
-    extended: FxHashMap<u16, Vec<bool>>,
+    signed_context: FxHashSet<RegisterIndex>,
+    upper_reads: FxHashSet<RegisterIndex>,
+    copies: Vec<(RegisterIndex, RegisterIndex)>,
+    loaded: Vec<(RegisterIndex, RegisterIndex)>,
+    float_elements: FxHashMap<RegisterIndex, Precision>,
+    /// The pointer each assignment offsets, `RegisterIndex::MAX` for any other value.
+    derived: FxHashMap<RegisterIndex, Vec<RegisterIndex>>,
+    extended: FxHashMap<RegisterIndex, Vec<bool>>,
     /// Registers `va_arg` reads an integer into, with the sign of the type
     /// it names.
-    named: FxHashMap<u16, bool>,
+    named: FxHashMap<RegisterIndex, bool>,
 }
 
 impl Uses {
-    fn spread_accesses(&mut self, copies: &[(u16, u16)], integer_copies: &FxHashSet<u16>) {
+    fn spread_accesses(
+        &mut self,
+        copies: &[(RegisterIndex, RegisterIndex)],
+        integer_copies: &FxHashSet<RegisterIndex>,
+    ) {
         loop {
             let mut changed = false;
             for &(dest, source) in copies {
@@ -1326,7 +1346,7 @@ impl Uses {
         }
     }
 
-    fn float(&mut self, index: u16, precision: Precision) {
+    fn float(&mut self, index: RegisterIndex, precision: Precision) {
         let entry = self.floats.entry(index).or_insert(Some(precision));
         if *entry != Some(precision) {
             *entry = None;
@@ -1452,14 +1472,14 @@ impl Uses {
 }
 
 /// The register `expr` copies, all of it or its low word.
-pub(crate) fn copied(expr: &Expr) -> Option<u16> {
+pub(crate) fn copied(expr: &Expr) -> Option<RegisterIndex> {
     match low_word(expr) {
         Expr::Reg { index, .. } => Some(*index),
         _ => None,
     }
 }
 
-pub fn base(addr: &Expr) -> Option<u16> {
+pub fn base(addr: &Expr) -> Option<RegisterIndex> {
     // An address wrapped to 32 bits, as a 32-bit target computes it.
     let addr = low_word(addr);
     let mut found = Vec::new();
@@ -1621,7 +1641,7 @@ mod tests {
             ],
         );
         let types = variable_types(&ir, &FxHashSet::default(), None, MixedAccess::Untyped);
-        let sign = |index: u16| types[&index].integer().map(|(_, sign)| sign);
+        let sign = |index: RegisterIndex| types[&index].integer().map(|(_, sign)| sign);
         assert_eq!(sign(copy), Some(true));
         assert_eq!(sign(second), Some(true));
         assert_eq!(sign(mixed), Some(false));
@@ -1663,7 +1683,7 @@ mod tests {
         // Stores of v1 and v2 to a0->f_0, an 8-byte field of a structure.
         let (v1, v2) = (VARIABLE_BASE, VARIABLE_BASE + 1);
         let int = || CType::pointer_to(CType::I32);
-        type Row = (&'static str, Vec<(u16, CType)>, CType);
+        type Row = (&'static str, Vec<(RegisterIndex, CType)>, CType);
         let rows: [Row; 5] = [
             ("one pointer type", vec![(v1, int())], int()),
             ("the same type twice", vec![(v1, int()), (v2, int())], int()),

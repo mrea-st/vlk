@@ -1,4 +1,5 @@
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_arch::arch::RegisterIndex;
 
 use crate::lift::constant_data::fixed_load;
 use vlk_ir::ir::cfg::{Cfg, Forward, Place, forward, leaving};
@@ -7,9 +8,9 @@ use vlk_ir::ir::visit::low_word;
 use vlk_ir::ir::{Block, Call, Expr, MachineAccess, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 
-pub(super) type Known = FxHashMap<u16, Constant>;
+pub(super) type Known = FxHashMap<RegisterIndex, Constant>;
 
-type Slot = (u16, u64);
+type Slot = (RegisterIndex, u64);
 
 #[derive(Clone, Default, PartialEq)]
 pub(super) struct Facts {
@@ -18,14 +19,14 @@ pub(super) struct Facts {
     /// For each frame register, the lowest offset from it whose address
     /// the code has taken: what lies from there on may be written through
     /// the address.
-    taken: FxHashMap<u16, u64>,
+    taken: FxHashMap<RegisterIndex, u64>,
     /// The registers of `Rules::saved` written since entry, and the slots that hold what
     /// one held on entry.
-    written: FxHashSet<u16>,
-    saves: FxHashMap<Slot, u16>,
+    written: FxHashSet<RegisterIndex>,
+    saves: FxHashMap<Slot, RegisterIndex>,
     /// The other `Rules::fixed` registers, with the offsets from a frame register at which
     /// the function stores each.
-    stored: FxHashSet<(u16, u64)>,
+    stored: FxHashSet<(RegisterIndex, u64)>,
 }
 
 impl Facts {
@@ -94,7 +95,7 @@ impl Facts {
 
 /// The frame slot `addr` names. A 32-bit address kept to its width names
 /// the slot it would without the mask.
-fn slot(frame: &[u16], addr: &Expr, image: &Image) -> Option<Slot> {
+fn slot(frame: &[RegisterIndex], addr: &Expr, image: &Image) -> Option<Slot> {
     let addr = if vlk_arch::arch::pointer_bytes(image.isa) == 4 {
         low_word(addr)
     } else {
@@ -129,12 +130,12 @@ pub(super) struct Rules {
     /// Registers that hold one value through a function once its entry code
     /// has set it: a read of one is written as the value, which its reload
     /// from the frame keeps.
-    pub fixed: &'static [u16],
-    pub frame: &'static [u16],
+    pub fixed: &'static [RegisterIndex],
+    pub frame: &'static [RegisterIndex],
     /// The `fixed` registers a function may use for anything else and then
     /// saves: only a reload of what one held on entry keeps the value, as
     /// nothing after it reads the register.
-    pub saved: &'static [u16],
+    pub saved: &'static [RegisterIndex],
     /// Where, from the stack pointer, the code a call goes through may store the other
     /// `fixed` registers for the function to reload.
     pub stored_by_calls: Option<u64>,
@@ -147,7 +148,7 @@ pub(super) struct Rules {
     pub calls_through_registers: bool,
 }
 
-pub(super) fn frame_load(frame: &[u16], expr: &Expr) -> bool {
+pub(super) fn frame_load(frame: &[RegisterIndex], expr: &Expr) -> bool {
     let expr = low_word(expr);
     let based = |expr: &Expr| matches!(expr, Expr::Reg { index, .. } if frame.contains(index));
     matches!(expr, Expr::Load { addr, .. }
@@ -196,7 +197,13 @@ pub(super) fn value(known: &Facts, expr: &Expr, image: &Image, rules: &Rules) ->
 
 /// Whether `read` loads what `register` held before: on entry where the function may use
 /// it for anything else, or else where it was stored.
-fn restores(known: &Facts, register: u16, read: &Expr, image: &Image, rules: &Rules) -> bool {
+fn restores(
+    known: &Facts,
+    register: RegisterIndex,
+    read: &Expr,
+    image: &Image,
+    rules: &Rules,
+) -> bool {
     let Expr::Load { addr, width, .. } = low_word(read) else {
         return false;
     };
@@ -213,7 +220,11 @@ fn restores(known: &Facts, register: u16, read: &Expr, image: &Image, rules: &Ru
 }
 
 /// The register of `Rules::fixed` a statement stores in the frame, and the offset.
-pub(super) fn stores_fixed(stmt: &Stmt, image: &Image, rules: &Rules) -> Option<(u16, u64)> {
+pub(super) fn stores_fixed(
+    stmt: &Stmt,
+    image: &Image,
+    rules: &Rules,
+) -> Option<(RegisterIndex, u64)> {
     let StmtKind::Store {
         addr, value, width, ..
     } = &stmt.kind

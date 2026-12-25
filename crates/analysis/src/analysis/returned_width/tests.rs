@@ -1,15 +1,16 @@
 use super::{Width, returned_width};
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Block, Call, Cond, Expr, FunctionIr, Stmt, StmtKind, VARIABLE_BASE};
 use vlk_types::types::Convention;
 
-fn width(isa: Isa, stmts: Vec<Stmt>) -> (Width, Vec<u16>) {
+fn width(isa: Isa, stmts: Vec<Stmt>) -> (Width, Vec<RegisterIndex>) {
     let ir = FunctionIr::single_block(isa, stmts);
     let returned = returned_width(&ir, &|target| target == 0x1000).expect("an SSA form");
     (returned.width, returned.entered)
 }
 
-fn assign(index: u16, value: Expr) -> Stmt {
+fn assign(index: RegisterIndex, value: Expr) -> Stmt {
     Stmt::assign(vlk_ir::ir::RegRef::new(index, 64), value)
 }
 
@@ -32,7 +33,7 @@ fn two_outputs() -> Stmt {
         Some([0, 1].into_iter().collect()),
     );
     for (index, output) in outputs.iter_mut().enumerate() {
-        output.dest.index = VARIABLE_BASE + index as u16;
+        output.dest.index = VARIABLE_BASE + index as RegisterIndex;
     }
     outputs.reverse();
     Stmt::from(Call {

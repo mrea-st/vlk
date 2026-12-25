@@ -3,6 +3,7 @@
 use super::structure::node;
 use super::{Call, Ctx, Expr, Node, Stmt, StmtKind};
 use vlk_analysis::passes::copies::truncated;
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::{BinOp, VARIABLE_BASE};
 
 pub(super) fn apply(nodes: &mut Vec<Node>, ctx: &Ctx<'_>) {
@@ -59,7 +60,7 @@ fn drop_argument_counts(nodes: &mut Vec<Node>) {
 
 /// Whether the next call, whose arguments are known, is what reads `register` first, and only
 /// beside them.
-fn only_counts(register: u16, rest: &[Node]) -> bool {
+fn only_counts(register: RegisterIndex, rest: &[Node]) -> bool {
     for node in rest {
         let Node::Stmt(stmt) = node else {
             return false;

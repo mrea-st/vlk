@@ -1,4 +1,5 @@
 use super::*;
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::RegRef;
 
 #[test]
@@ -23,7 +24,7 @@ fn horn_clauses_relate_unmodeled_applications_by_their_arguments() {
     );
 }
 
-fn assign(index: u16, width: u8, value: Expr) -> Stmt {
+fn assign(index: RegisterIndex, width: u8, value: Expr) -> Stmt {
     Stmt::assign(RegRef::new(index, width), value)
 }
 
@@ -591,7 +592,7 @@ fn a_parameter_of_two_words_enters_in_the_pair_its_convention_names() {
         return;
     }
     let (eax, ecx, edx) = (0, 1, 2);
-    let checked = |first: u16, low: u16, high: u16| {
+    let checked = |first: RegisterIndex, low: RegisterIndex, high: RegisterIndex| {
         let pair = vlk_ir::ir::PARAMETER_BASE + first;
         let mut before = returning(Expr::reg(pair, 64));
         before.isa = vlk_base::target::Isa::I386;
@@ -626,13 +627,13 @@ fn a_second_result_is_compared_by_its_place_in_the_return() {
     if !vlk_smt::smt::z3_available("product validation") {
         return;
     }
-    let results = |second: u16| {
+    let results = |second: RegisterIndex| {
         Stmt::ret(Expr::Apply {
             op: Operation::Results,
             args: vec![Expr::reg(0, 64), Expr::reg(second, 64)],
         })
     };
-    let returning = |moved: u16, returned: Stmt| {
+    let returning = |moved: RegisterIndex, returned: Stmt| {
         FunctionIr::single_block(
             vlk_base::target::Isa::X86_64,
             vec![assign(moved, 64, Expr::reg(6, 64)), returned],
@@ -721,7 +722,7 @@ fn what_a_function_leaves_in_the_frame_pointer_of_go_is_assumed_unread() {
         return;
     }
     use vlk_types::types::Convention;
-    let verdict = |convention, register: u16| {
+    let verdict = |convention, register: RegisterIndex| {
         let mut before = FunctionIr::single_block(
             vlk_base::target::Isa::AArch64,
             vec![
@@ -1529,7 +1530,7 @@ fn objects_passed_in_memory_are_read_where_the_original_reads_them() {
     if !vlk_smt::smt::z3_available("product validation") {
         return;
     }
-    let at = |register: u16, by: u64| {
+    let at = |register: RegisterIndex, by: u64| {
         Expr::unfolded(BinOp::Add, Expr::reg(register, 64), Expr::number(by))
     };
     let before = FunctionIr::single_block(

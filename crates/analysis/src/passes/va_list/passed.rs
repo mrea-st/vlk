@@ -2,6 +2,7 @@
 //! `va_list`, without reading an argument itself.
 
 use std::collections::{BTreeMap, BTreeSet};
+use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -15,7 +16,7 @@ use vlk_types::types::Convention;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Place {
-    Register(u16),
+    Register(RegisterIndex),
     Slot(i64, u8),
 }
 
@@ -37,7 +38,7 @@ fn read(held: &Held, offset: i64, width: u8, big_endian: bool) -> Option<Expr> {
 /// How the function addresses its frame.
 #[derive(Clone, Copy)]
 struct Frame {
-    sp: u16,
+    sp: RegisterIndex,
     big_endian: bool,
     /// The bits of an address.
     address: u8,
@@ -100,7 +101,7 @@ fn loaded(held: &Held, expr: &Expr, frame: Frame) -> Option<(i64, u8)> {
 }
 
 /// Forgets the slots whose bytes `kept` does not name, and what was loaded from them.
-fn keep_slots(held: &mut Held, sp: u16, kept: impl Fn(i64, i64) -> bool) {
+fn keep_slots(held: &mut Held, sp: RegisterIndex, kept: impl Fn(i64, i64) -> bool) {
     held.retain(|place, value| {
         let bytes = match (place, value) {
             (Place::Slot(start, width), _) => Some((*start, *width)),
@@ -114,7 +115,7 @@ fn keep_slots(held: &mut Held, sp: u16, kept: impl Fn(i64, i64) -> bool) {
 }
 
 /// Forgets every slot outside the `protected` ranges.
-fn forget(held: &mut Held, sp: u16, protected: &[(i64, i64)]) {
+fn forget(held: &mut Held, sp: RegisterIndex, protected: &[(i64, i64)]) {
     keep_slots(held, sp, |start, end| {
         protected
             .iter()
@@ -143,7 +144,7 @@ struct Search<'a> {
     /// sets, or of the first further argument, and C passes it alike where a
     /// `va_list` is an array or a pointer.
     any_callee: bool,
-    sp: u16,
+    sp: RegisterIndex,
 }
 
 impl Search<'_> {
@@ -334,7 +335,7 @@ impl Search<'_> {
 
 /// `value` with each register set once to a frame address read as that
 /// address.
-pub(crate) fn with_frame_addresses(ir: &FunctionIr, sp: u16) -> FunctionIr {
+pub(crate) fn with_frame_addresses(ir: &FunctionIr, sp: RegisterIndex) -> FunctionIr {
     let mut ir = ir.clone();
     let address = vlk_arch::arch::pointer_bits(ir.isa);
     normalize_addresses(&mut ir, sp);
@@ -347,7 +348,7 @@ pub(crate) fn with_frame_addresses(ir: &FunctionIr, sp: u16) -> FunctionIr {
             (sp, address),
         );
     }
-    let mut set: BTreeMap<u16, Option<Expr>> = BTreeMap::new();
+    let mut set: BTreeMap<RegisterIndex, Option<Expr>> = BTreeMap::new();
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         let frame = match &stmt.kind {
             StmtKind::Assign { dest, value, .. }
@@ -364,7 +365,7 @@ pub(crate) fn with_frame_addresses(ir: &FunctionIr, sp: u16) -> FunctionIr {
         });
     }
     let live = vlk_ir::ir::cfg::live_in(&ir);
-    let known: Vec<(u16, Expr)> = set
+    let known: Vec<(RegisterIndex, Expr)> = set
         .into_iter()
         .filter(|(register, _)| !live[0].contains(register))
         .filter_map(|(register, value)| Some((register, value?)))

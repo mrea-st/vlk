@@ -1,6 +1,7 @@
 use super::frame::stack_offsets;
 use super::*;
 use crate::Replies as _;
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::{BinOp, Call, Cond, RegRef, Stmt, StmtKind};
 use vlk_smt::smt::term::{Sort, Term};
 use vlk_types::types::Convention;
@@ -10,15 +11,15 @@ fn candidates(application: &Application) -> Vec<Candidate> {
     super::candidates(application, false).0
 }
 
-fn assign(index: u16, value: Expr) -> Stmt {
+fn assign(index: RegisterIndex, value: Expr) -> Stmt {
     Stmt::assign(RegRef::new(index, 64), value)
 }
 
-fn r(index: u16) -> Expr {
+fn r(index: RegisterIndex) -> Expr {
     Expr::reg(index, 64)
 }
 
-fn plus(index: u16, k: i64) -> Expr {
+fn plus(index: RegisterIndex, k: i64) -> Expr {
     Expr::unfolded(BinOp::Add, r(index), Expr::number(k as u64))
 }
 
@@ -161,7 +162,7 @@ fn refuted(application: &Application) -> bool {
     let Verdict::NotProved { state, .. } = &verdict else {
         panic!("no counterexample: {verdict:?}");
     };
-    let registers: Vec<(u16, u64)> = state
+    let registers: Vec<(RegisterIndex, u64)> = state
         .split('(')
         .filter_map(|binding| {
             let (name, value) = binding.split_once(" #x")?;
@@ -503,7 +504,7 @@ fn an_unmodeled_operation_is_one_function_of_its_arguments() {
     if !vlk_smt::smt::z3_available("product validation") {
         return;
     }
-    let crc = |second: u16| {
+    let crc = |second: RegisterIndex| {
         Expr::apply(
             vlk_ir::ir::Operation::Crc32 {
                 castagnoli: true,
@@ -512,7 +513,7 @@ fn an_unmodeled_operation_is_one_function_of_its_arguments() {
             vec![r(1), r(second)],
         )
     };
-    let unmodeled = |second: u16| {
+    let unmodeled = |second: RegisterIndex| {
         verdict(
             vec![
                 block(0, vec![assign(5, crc(3)), br(1)]),
@@ -1023,7 +1024,7 @@ fn a_loop_with_its_registers_renamed_is_one_loop() {
     if !vlk_smt::smt::z3_available("product validation") {
         return;
     }
-    let loop_with = |count: u16, index: u16, missed: bool| {
+    let loop_with = |count: RegisterIndex, index: RegisterIndex, missed: bool| {
         vec![
             block(0, vec![assign(count, r(6)), assign(index, Expr::number(0))]),
             block(
@@ -1108,7 +1109,7 @@ fn a_pair_of_narrow_registers_is_one_wide_parameter() {
     }
     // A parameter in two 32-bit registers bound to one variable, which
     // holds what they do only when the registers enter 32 bits wide.
-    let paired = |narrow: BTreeSet<u16>| {
+    let paired = |narrow: BTreeSet<RegisterIndex>| {
         let joined = || {
             Expr::unfolded(
                 BinOp::Or,
@@ -1278,7 +1279,7 @@ fn a_scratch_register_a_call_passes_by_is_no_argument() {
     // A value moved out of a register a call of unknown floating-point
     // arguments reads unnamed: the same call only when the register holds
     // scratch the call passes by.
-    let passed_by = |scratch: BTreeMap<(u64, usize), BTreeSet<u16>>| {
+    let passed_by = |scratch: BTreeMap<(u64, usize), BTreeSet<RegisterIndex>>| {
         let lanes = || assign(18, Expr::unfolded(BinOp::Add, r(7), Expr::number(1)));
         let mut moved = lanes();
         if let StmtKind::Assign { dest, .. } = &mut moved.kind {
@@ -1383,7 +1384,7 @@ fn what_a_call_leaves_is_undefined_through_a_temporary_too() {
     }
     // The same through a temporary lifted code assigns again and again: each
     // assignment pairs with the one in its place on the other side.
-    let reused = |first: u16, second: u16| {
+    let reused = |first: RegisterIndex, second: RegisterIndex| {
         let undefined = || Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new());
         let stored = |first: Expr, second: Expr| {
             vec![
@@ -1560,7 +1561,7 @@ fn a_call_named_on_one_side_hands_out_the_frame_on_both() {
     let closure = Convention::GoAmd64.closure().expect("a register");
     // A slot's address goes out in `register`, and a load through what the call returns may
     // then read the frame.
-    let function = |register: u16, call: Call, result: Expr| {
+    let function = |register: RegisterIndex, call: Call, result: Expr| {
         vec![block(
             0x1000,
             vec![
@@ -2015,7 +2016,7 @@ fn a_result_address_register_is_read_unless_the_callee_takes_none() {
         check(&application, 50_000_000, 1_000_000_000)
     };
     for convention in [Convention::Aapcs64, Convention::AppleArm64] {
-        let calling = |target: Option<u64>, clobbers: Option<&[u16]>| {
+        let calling = |target: Option<u64>, clobbers: Option<&[RegisterIndex]>| {
             let mut calling = call();
             if let StmtKind::Call(call) = &mut calling.kind {
                 call.convention = convention;
@@ -2240,7 +2241,7 @@ fn a_copy_one_side_lacks_is_the_masked_original() {
     // copy that masks it and reads the counter itself.
     let byte = |value: Expr| Expr::unfolded(BinOp::And, value, Expr::number(0xff));
     let load = Expr::load(plus(4, 0x17), 1);
-    let scaled = |index: u16| Expr::unfolded(BinOp::Shl, r(index), Expr::number(4));
+    let scaled = |index: RegisterIndex| Expr::unfolded(BinOp::Shl, r(index), Expr::number(4));
     let blocks = |next: Expr, copied: bool| {
         let mut body = vec![Stmt::store(
             plus(4, 0x17),
@@ -2401,7 +2402,7 @@ fn a_group_of_invariant_candidates_left_undecided_is_split_rather_than_bounded()
     // attempt at a tenth of it, leaves every query of the word-level and integer
     // strategies undecided, as a hard member leaves a group.
     let function = |swapped: bool| {
-        let sum = |a: u16, b: u16| {
+        let sum = |a: RegisterIndex, b: RegisterIndex| {
             let (a, b) = if swapped { (b, a) } else { (a, b) };
             Expr::unfolded(BinOp::Add, r(a), r(b))
         };
@@ -2561,7 +2562,7 @@ fn a_solver_past_its_memory_leaves_the_query_undecided_and_answers_the_next() {
 }
 
 fn framed(before: Vec<Block>, after: Vec<Block>) -> Application {
-    const SP: u16 = 4;
+    const SP: RegisterIndex = 4;
     let frames = Frames {
         before: stack_offsets(&before, SP, &[]).expect("the original's stack pointer"),
         after: stack_offsets(&after, SP, &[]).expect("the rewritten stack pointer"),
@@ -3287,7 +3288,7 @@ fn a_frame_address_each_side_holds_in_its_own_register_is_one_address() {
     }
     // The original keeps a frame address in r5 and the rewritten one in r9, which
     // the loop reads.
-    let function = |register: u16, offset: i64| {
+    let function = |register: RegisterIndex, offset: i64| {
         vec![
             block(
                 0,
@@ -3323,7 +3324,7 @@ fn a_store_through_an_address_outside_the_frame_leaves_the_frame_slots() {
     }
     // *p = v + 3; return *p; with p spilled to a frame slot and reloaded.
     let open = || assign(4, plus(4, -32));
-    let checked = |prologue: Vec<Stmt>, base: u16, spilled: Expr| {
+    let checked = |prologue: Vec<Stmt>, base: RegisterIndex, spilled: Expr| {
         let pointer = Expr::load(plus(base, 8), 8);
         let sum = Expr::unfolded(BinOp::Add, r(2), Expr::number(3));
         let function = |returned: Expr| {
@@ -3821,7 +3822,7 @@ fn a_run_judges_again_what_changed_since_it_last_entered_a_block() {
             ),
         ]
     };
-    let low = |index: u16| Expr::reg(index, 8);
+    let low = |index: RegisterIndex| Expr::reg(index, 8);
     let candidates = [
         (load_of(r(2), 8), load_of(r(2), 8)),
         (r(3), r(3)),
@@ -4484,7 +4485,7 @@ fn a_loop_whose_copies_are_coalesced_is_one_loop() {
     let at = |stmt: Stmt, address: u64| stmt.with_origin(Some(address));
     let total = Expr::load(Expr::number(0x5000), 8);
     let blocks = |coalesced: bool| {
-        let pick = |a: u16, b: u16| if coalesced { a } else { b };
+        let pick = |a: RegisterIndex, b: RegisterIndex| if coalesced { a } else { b };
         let (step, copy, negated, base, address) = (
             pick(58, 66),
             pick(58, 67),
@@ -4643,7 +4644,7 @@ fn equations_of_registers_read_later_are_inferred_and_others_are_not_needed() {
     if !vlk_smt::smt::z3_available("product validation") {
         return;
     }
-    let function = |assigned: i64, returned: u16| {
+    let function = |assigned: i64, returned: RegisterIndex| {
         vec![
             block(
                 0,
@@ -4656,7 +4657,7 @@ fn equations_of_registers_read_later_are_inferred_and_others_are_not_needed() {
             ),
         ]
     };
-    let returning = |returned: u16| {
+    let returning = |returned: RegisterIndex| {
         let mut blocks = function(1, returned);
         blocks[1].stmts.push(ret(r(7)));
         let mut after = function(2, returned);
@@ -5452,7 +5453,7 @@ fn a_pointer_and_index_in_other_registers_load_the_same() {
     // The rewrite keeps a loop's pointer and index in registers of its own, as splitting
     // variables does, and the loop stores through another base before each load.
     let load = |addr: Expr| Expr::load(addr, 1);
-    let blocks = |pointer: u16, index: u16, first: u64| {
+    let blocks = |pointer: RegisterIndex, index: RegisterIndex, first: u64| {
         vec![
             block(
                 0,
@@ -5677,7 +5678,7 @@ fn a_dropped_32_bit_copy_of_a_value_that_fits_keeps_the_loop_equal() {
     // u = y & m; if u != b { x = t & m; continue } return x }, where coalescing
     // drops t, u and the copy back.
     const M: u64 = 0xffff_ffff;
-    let masked = |index: u16| Expr::unfolded(BinOp::And, r(index), Expr::number(M));
+    let masked = |index: RegisterIndex| Expr::unfolded(BinOp::And, r(index), Expr::number(M));
     let function = |copies: bool| {
         let (t, u) = if copies { (12, 13) } else { (10, 11) };
         let mut tail = Vec::new();
@@ -5940,7 +5941,7 @@ fn a_pointer_walk_rewritten_to_a_count_is_proved_through_its_step_relation() {
 fn extended_entry(
     before: &[Block],
     after: &[Block],
-    entry_extensions: BTreeMap<u16, vlk_types::types::Extension>,
+    entry_extensions: BTreeMap<RegisterIndex, vlk_types::types::Extension>,
 ) -> Verdict {
     check(
         &Application {
@@ -5959,7 +5960,7 @@ const WORD: vlk_types::types::Extension = vlk_types::types::Extension {
     signed: true,
 };
 
-fn sign_extended_word(index: u16) -> Expr {
+fn sign_extended_word(index: RegisterIndex) -> Expr {
     Expr::SignExtend {
         value: Box::new(Expr::reg(index, 32)),
         width: 4,
@@ -6239,7 +6240,7 @@ fn a_loop_counted_to_an_extended_argument_walks_as_its_pointer_does() {
 }
 
 /// A call of the `SysV` convention leaving its result, in rax, in `dest`.
-fn call_into(dest: u16, args: Option<Vec<Expr>>) -> Stmt {
+fn call_into(dest: RegisterIndex, args: Option<Vec<Expr>>) -> Stmt {
     let mut call = call_of(Convention::SysV, args);
     if let StmtKind::Call(Call { outputs, .. }) = &mut call.kind {
         outputs.push(vlk_ir::ir::CallOutput {
@@ -6380,7 +6381,7 @@ fn a_counter_a_dropped_mask_read_keeps_within_the_bits_its_writes_set() {
             target,
         )
     };
-    let function = |copy: u16, ending: Vec<Stmt>| {
+    let function = |copy: RegisterIndex, ending: Vec<Stmt>| {
         vec![
             block(0, vec![assign(1, Expr::number(0)), until(0x5000, 4)]),
             block(1, vec![until(0x4000, 3)]),
@@ -6417,7 +6418,7 @@ fn a_register_keeps_its_narrow_range_on_the_side_that_holds_only_narrow_values()
     // reuses the byte's register for a 16-bit value after the loop.
     let low = |value: Expr| Expr::unfolded(BinOp::And, value, Expr::number(0xffff_ffff));
     let byte = assign(5, low(load_of(Expr::number(0x5000), 1)));
-    let wide = |index: u16| assign(index, low(load_of(Expr::number(0x6000), 2)));
+    let wide = |index: RegisterIndex| assign(index, low(load_of(Expr::number(0x6000), 2)));
     let before = masked_loop(
         vec![byte.clone()],
         vec![
@@ -6453,7 +6454,7 @@ fn an_argument_register_the_declaration_does_not_take_enters_holding_nothing() {
         )
     };
     let undefined = Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new());
-    let verdict = |unset: BTreeSet<u16>| {
+    let verdict = |unset: BTreeSet<RegisterIndex>| {
         let mut application = application(
             vec![block(0, vec![set_low(r(2)), ret(r(2))])],
             vec![block(0, vec![set_low(undefined.clone()), ret(r(2))])],
@@ -6588,7 +6589,7 @@ fn a_landing_pad_may_find_any_value_where_the_unwinder_restores_none() {
         return;
     }
     // A register set before a call that throws is handed to another in the landing pad.
-    let checked = |set: u16, before: Expr, after: Expr| {
+    let checked = |set: RegisterIndex, before: Expr, after: Expr| {
         let function = |handed: Expr| {
             let mut call = call();
             call.at = Some(0x10);
@@ -6618,7 +6619,7 @@ fn a_call_that_throws_goes_on_in_its_landing_pad() {
     if !vlk_smt::smt::z3_available("product validation") {
         return;
     }
-    let throwing = |saved: u16, value: u64, pad: Expr| {
+    let throwing = |saved: RegisterIndex, value: u64, pad: Expr| {
         let mut call = call();
         if let Stmt {
             at,
@@ -6702,7 +6703,7 @@ fn a_landing_pad_finds_no_value_in_a_register_callees_may_change() {
     }
     // The callee never returns, so its summary has no register changed; xmm0 (18), which
     // the pad's call may read, is what the unwinder leaves there all the same.
-    let throwing = |written: u16, pad: Expr| {
+    let throwing = |written: RegisterIndex, pad: Expr| {
         let mut call = call();
         call.at = Some(0x10);
         let StmtKind::Call(callee) = &mut call.kind else {
@@ -6931,8 +6932,8 @@ fn vector_data_loaded_before_a_branch_is_no_float_argument_of_a_call_past_it() {
     }
     // Sixteen bytes loaded into xmm0 and stored elsewhere, then a call that names no
     // floating-point argument past a branch; splitting variables renames xmm0.
-    let checked = |high: i64, low: u16, high_register: u16| {
-        let side = |low_register: u16, high_half: u16| {
+    let checked = |high: i64, low: RegisterIndex, high_register: RegisterIndex| {
+        let side = |low_register: RegisterIndex, high_half: RegisterIndex| {
             vec![
                 block(
                     0,
@@ -6974,7 +6975,7 @@ fn a_result_address_register_the_call_names_or_goes_through_is_no_unnamed_read()
     }
     // x8 renamed to x9, as splitting variables does, where the call goes through it or
     // names it as the result address it passes last.
-    let calling = |register: u16, through: bool| {
+    let calling = |register: RegisterIndex, through: bool| {
         let mut call = call_of(
             Convention::Aapcs64,
             Some(if through {
@@ -7694,7 +7695,7 @@ fn arguments_a_call_names_past_its_registers_are_the_words_its_callee_reads() {
             .chain(last.iter().cloned())
             .collect()
     };
-    let calling = |args: Option<Vec<Expr>>, stored: u16| {
+    let calling = |args: Option<Vec<Expr>>, stored: RegisterIndex| {
         vec![block(
             0,
             vec![
@@ -8540,7 +8541,7 @@ fn a_run_with_overlapping_pointers_breaks_what_holds_only_while_they_are_apart()
 
 #[test]
 fn a_run_follows_a_call_whose_result_the_rewrite_takes_into_another_register() {
-    let calling = |dest: u16| {
+    let calling = |dest: RegisterIndex| {
         let mut calling = call();
         if let StmtKind::Call(Call { outputs, .. }) = &mut calling.kind {
             *outputs = vec![vlk_ir::ir::CallOutput {
@@ -8551,7 +8552,7 @@ fn a_run_follows_a_call_whose_result_the_rewrite_takes_into_another_register() {
         calling
     };
     // x = f(); return x, with x in r10 before and in r11 after.
-    let blocks = |dest: u16| {
+    let blocks = |dest: RegisterIndex| {
         vec![
             block(0, vec![calling(dest), br(1)]),
             block(1, vec![ret(r(dest))]),
@@ -8574,7 +8575,7 @@ fn a_run_follows_a_call_whose_result_the_rewrite_takes_into_another_register() {
 #[test]
 fn a_model_breaking_an_invariant_of_its_source_is_run_no_farther() {
     // Each side copies x and loops on it: before in r1, after in r2, renamed.
-    let blocks = |x: u16| {
+    let blocks = |x: RegisterIndex| {
         vec![
             block(0, vec![br(1)]),
             block(
@@ -8616,7 +8617,7 @@ fn a_model_breaking_an_invariant_of_its_source_is_run_no_farther() {
 #[test]
 fn a_model_with_a_pointer_from_outside_the_frame_into_it_is_run_no_farther() {
     // A slot keeps x across a store through a pointer, which the model has point to the slot.
-    let checked = |pointer: u16, read: Expr| {
+    let checked = |pointer: RegisterIndex, read: Expr| {
         let blocks = vec![
             block(
                 0,
@@ -8767,7 +8768,7 @@ fn a_save_and_its_reload_may_go_from_a_function_that_switches_its_stack() {
     // rbx (3) is saved, the stack pointer (4) taken from memory, and the first one had
     // again, from r12 or from memory by the instruction at 0x1050.
     let pointed = |register| Expr::load(r(register), 8);
-    let function = |back: Expr, saves: bool, last: u16| {
+    let function = |back: Expr, saves: bool, last: RegisterIndex| {
         let mut returned = assign(4, back);
         returned.at = Some(0x1050);
         let mut stmts = vec![assign(4, plus(4, -8))];
@@ -8951,7 +8952,7 @@ fn a_save_that_is_never_reloaded_may_go_from_a_frame_whose_addresses_escape() {
             assumed(&application).contains(&Assumption::UnaddressedSaves),
         )
     };
-    let saved = |register: u16| store(plus(4, 8), r(register));
+    let saved = |register: RegisterIndex| store(plus(4, 8), r(register));
     let read = || vec![assign(0, frame_load(8))];
     for set in [false, true] {
         assert_eq!(
@@ -9005,12 +9006,12 @@ fn a_chain_of_products_whose_operands_are_written_otherwise_is_proved_in_steps()
     // A 64-bit value in r1:r0 times the inverse of three, as 32-bit code makes it of the
     // remainder it took: the original puts the constant together from its halves.
     let word = |expr: Expr| Expr::unfolded(BinOp::And, expr, Expr::number(0xffff_ffff));
-    let low = |index: u16| Expr::reg(index, 32);
+    let low = |index: RegisterIndex| Expr::reg(index, 32);
     let mul = |a: Expr, b: Expr| Expr::unfolded(BinOp::Mul, a, b);
     let add = |a: Expr, b: Expr| Expr::unfolded(BinOp::Add, a, b);
     let sub = |a: Expr, b: Expr| Expr::unfolded(BinOp::Sub, a, b);
     let high = |expr: Expr| Expr::unfolded(BinOp::Shr, expr, Expr::number(32));
-    let function = |inverse: Expr, wide: &dyn Fn(u16) -> Expr, whole: bool| {
+    let function = |inverse: Expr, wide: &dyn Fn(RegisterIndex) -> Expr, whole: bool| {
         let upper = add(low(2), mul(low(1), inverse.clone()));
         let upper = if whole { upper } else { word(upper) };
         vec![block(
@@ -9155,7 +9156,7 @@ fn an_undefined_value_a_statement_hands_on_is_compared_as_an_assigned_one() {
 
 #[test]
 fn a_removed_store_is_followed_past_atomic_accesses_elsewhere() {
-    let wide = |addr: Expr, output: u16, width: u8| {
+    let wide = |addr: Expr, output: RegisterIndex, width: u8| {
         Stmt::machine(
             vlk_ir::ir::MachineInstruction::Atomic {
                 op: vlk_ir::ir::AtomicOp::Add,
@@ -9166,7 +9167,7 @@ fn a_removed_store_is_followed_past_atomic_accesses_elsewhere() {
             vec![vlk_ir::ir::RegRef::new(output, width * 8)],
         )
     };
-    let atomic = |addr: Expr, output: u16| wide(addr, output, 4);
+    let atomic = |addr: Expr, output: RegisterIndex| wide(addr, output, 4);
     let checked = |between: Stmt| {
         let kept = vec![assign(3, plus(1, 1)), between];
         let around = [
@@ -9295,7 +9296,7 @@ fn a_call_of_unknown_arguments_takes_no_saved_register_on_an_assumption() {
         named.replace(assumed.clone());
         (verdict == Verdict::Proved, !assumed.is_empty())
     };
-    let saving = |convention, register: u16, between: Vec<Stmt>| {
+    let saving = |convention, register: RegisterIndex, between: Vec<Stmt>| {
         let kept = [vec![assign(register, plus(1, 1))], between].concat();
         let around = [
             vec![store(slot(), r(register))],
@@ -9573,7 +9574,7 @@ fn a_split_variable_is_the_variable() {
     if !vlk_smt::smt::z3_available("product validation") {
         return;
     }
-    let function = |names: [u16; 3]| {
+    let function = |names: [RegisterIndex; 3]| {
         vec![
             block(0, vec![assign(names[0], r(0)), br(1)]),
             block(1, vec![assign(names[1], plus(names[0], 1)), br(2)]),
@@ -9598,8 +9599,10 @@ fn a_long_function_with_a_split_variable_is_checked() {
     if !vlk_smt::smt::z3_available("product validation") {
         return;
     }
-    const BLOCKS: u16 = 400;
-    let function = |name: &dyn Fn(u16) -> u16, step: &dyn Fn(u16) -> i64| -> Vec<Block> {
+    const BLOCKS: RegisterIndex = 400;
+    let function = |name: &dyn Fn(RegisterIndex) -> RegisterIndex,
+                    step: &dyn Fn(RegisterIndex) -> i64|
+     -> Vec<Block> {
         let mut blocks = vec![block(0, vec![assign(name(0), r(0)), br(1)])];
         for at in 1..BLOCKS {
             blocks.push(block(
@@ -10326,7 +10329,7 @@ fn an_output_a_call_loses_is_read_by_nothing_after_it() {
     if !vlk_smt::smt::z3_available("product validation") {
         return;
     }
-    let called = |registers: &[u16]| {
+    let called = |registers: &[RegisterIndex]| {
         let mut call = call();
         if let StmtKind::Call(Call { outputs, .. }) = &mut call.kind {
             *outputs = registers
@@ -10339,8 +10342,8 @@ fn an_output_a_call_loses_is_read_by_nothing_after_it() {
         }
         call
     };
-    let checked = |kept: &[u16], after_call: Vec<Stmt>, next: Vec<Stmt>| {
-        let side = |registers: &[u16]| {
+    let checked = |kept: &[RegisterIndex], after_call: Vec<Stmt>, next: Vec<Stmt>| {
+        let side = |registers: &[RegisterIndex]| {
             let mut first = vec![called(registers)];
             first.extend(after_call.clone());
             first.push(br(1));
@@ -10375,7 +10378,7 @@ fn an_output_a_call_loses_is_read_by_nothing_after_it() {
 
     // The register does not hold what it did before the call either: the callee may change
     // it whether or not anything takes what it leaves.
-    let saved = |registers: &[u16], returned: u16| {
+    let saved = |registers: &[RegisterIndex], returned: RegisterIndex| {
         let stmts = vec![assign(9, r(2)), called(registers), ret(r(returned))];
         vec![block(0, stmts)]
     };
@@ -10413,8 +10416,8 @@ fn a_lost_output_the_callee_preserves_is_what_its_register_held() {
     if !vlk_smt::smt::z3_available("product validation") {
         return;
     }
-    let checked = |clobbers: &[u16], returned: Expr| {
-        let side = |registers: &[(u16, u16)], value: Expr| {
+    let checked = |clobbers: &[RegisterIndex], returned: Expr| {
+        let side = |registers: &[(RegisterIndex, RegisterIndex)], value: Expr| {
             let mut stmt = call();
             if let StmtKind::Call(Call {
                 outputs,
@@ -10711,9 +10714,10 @@ fn a_register_that_does_not_come_back_is_compared_at_the_return() {
     if !vlk_smt::smt::z3_available("product validation") {
         return;
     }
-    let function =
-        |register: u16, value: Expr| vec![block(0, vec![assign(register, value), ret(r(0))])];
-    let checked = |register: u16, compared, after: Vec<Block>| {
+    let function = |register: RegisterIndex, value: Expr| {
+        vec![block(0, vec![assign(register, value), ret(r(0))])]
+    };
+    let checked = |register: RegisterIndex, compared, after: Vec<Block>| {
         let application = Application {
             compared: BTreeMap::from([(register, (64, compared))]),
             ..application(function(register, plus(1, 8)), after)
@@ -10829,7 +10833,7 @@ fn a_register_saved_and_set_is_not_what_it_was_set_to_after_its_reload_goes() {
     if !vlk_smt::smt::z3_available("product validation") {
         return;
     }
-    const RCX: u16 = 1;
+    const RCX: RegisterIndex = 1;
     let saved = || store(plus(4, 8), r(RCX));
     let set = || assign(RCX, Expr::number(4));
     let reload = || assign(RCX, frame_load(8));
@@ -11289,14 +11293,14 @@ fn a_load_in_one_arm_of_a_select_is_read_on_that_path_alone() {
     assert!(!matches!(verdict(after, before), Verdict::Proved));
 }
 
-/// The masks of undefined bits are registers from 0x8000 up. A register of the function there
-/// would be taken for the mask of the one 0x8000 below it, which both sides share.
+/// The masks of undefined bits are registers from 2^31 up. A register of the function there
+/// would be taken for the mask of the one 2^31 below it, which both sides share.
 #[test]
 fn a_register_with_the_number_of_a_mask_leaves_the_function_unchecked() {
     if !vlk_smt::smt::z3_available("product validation") {
         return;
     }
-    let taken = 0x8007;
+    let taken = (1 << 31) + 7;
     let undefined = || assign(7, Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new()));
     let returned = |stmts: Vec<Stmt>, value| vec![block(0, [stmts, vec![ret(value)]].concat())];
     let plain = || returned(vec![undefined()], r(1));
@@ -11387,7 +11391,7 @@ fn a_callee_that_takes_a_float_reads_the_low_half_of_its_register() {
         let call = call_of(Convention::SysV, Some(args));
         vec![block(0, vec![call, ret(Expr::number(0))])]
     };
-    let checked = |singles: &[(usize, u16)], after: Vec<Expr>| {
+    let checked = |singles: &[(usize, RegisterIndex)], after: Vec<Expr>| {
         let application = Application {
             single_arguments: BTreeMap::from([(0x2000, singles.iter().copied().collect())]),
             ..application(calling(vec![r(7), r(float)]), calling(after))

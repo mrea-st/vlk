@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use std::io::{Read as _, Write as _};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
+use vlk_arch::arch::RegisterIndex;
 
 use super::abstraction::opaque_clause;
 use super::solver::{Reply, faulted, units};
@@ -142,7 +143,7 @@ impl Drop for Asked {
 pub(super) fn horn(
     application: &Application,
     checked: &[Checked],
-    registers: &[u16],
+    registers: &[RegisterIndex],
 ) -> (String, bool) {
     let position: BTreeMap<usize, usize> = checked
         .iter()
@@ -245,7 +246,7 @@ pub(super) fn horn(
     let first = position[&0];
     let mut entered = BTreeSet::new();
     let terms = Terms::default();
-    let entry = |register: u16| terms.symbol(&format!("r{register}"), BITS);
+    let entry = |register: RegisterIndex| terms.symbol(&format!("r{register}"), BITS);
     let memory = terms.symbol("m", MEMORY);
     let start: Vec<Term> = taken(first)
         .iter()

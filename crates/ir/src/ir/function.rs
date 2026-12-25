@@ -1,6 +1,7 @@
 //! A function as the stages after the lift see it: its code, and what is known beside it.
 
 use std::collections::{BTreeMap, BTreeSet};
+use vlk_arch::arch::RegisterIndex;
 
 use super::{Block, Callee, ConstantTable, ResultExtensions, Stmt};
 use vlk_base::target::{FloatAbi, Isa};
@@ -31,8 +32,8 @@ pub struct Code {
     /// The blocks exceptions unwind into, each with the code ranges whose
     /// calls throw them there.
     pub landing_pads: Vec<(u64, Vec<(u64, u64)>)>,
-    pub variable_registers: BTreeMap<u16, u16>,
-    pub debug_registers: Vec<(u16, String)>,
+    pub variable_registers: BTreeMap<RegisterIndex, RegisterIndex>,
+    pub debug_registers: Vec<(RegisterIndex, String)>,
     /// The constants the function uses as addresses of data the image
     /// holds, such as its string literals, whatever their magnitude.
     pub addresses: BTreeSet<u64>,
@@ -57,16 +58,16 @@ pub struct Declaration {
     pub shown_places: bool,
     /// Where the function may return the whole of its xmm result register and not only the
     /// float in it: the argument registers it would take whole.
-    pub open_vector: Option<Vec<u16>>,
+    pub open_vector: Option<Vec<RegisterIndex>>,
     /// The second result register, where the function leaves a word in it beside its result
     /// and no caller tells whether that is the high word of one of two.
-    pub second_word: Option<u16>,
+    pub second_word: Option<RegisterIndex>,
     /// The bytes of its arguments the function removes from the stack, when known.
     pub stack_removed: Option<u16>,
     /// The argument registers the function's declaration gives integers
     /// narrower than them, and how the convention has the caller extend each,
     /// where C extends a value of the declared type in the same way.
-    pub entry_extensions: BTreeMap<u16, Extension>,
+    pub entry_extensions: BTreeMap<RegisterIndex, Extension>,
 }
 
 /// The types of the values, and the definitions they name.
@@ -74,10 +75,10 @@ pub struct Declaration {
 pub struct Types {
     /// The types the prototypes of the library functions the body calls
     /// give the variables it passes them and those holding their results.
-    pub value_types: BTreeMap<u16, CType>,
+    pub value_types: BTreeMap<RegisterIndex, CType>,
     /// The variables the function passes where a callee takes a pointer.
-    pub pointer_values: Vec<u16>,
-    pub signed_params: rustc_hash::FxHashSet<u16>,
+    pub pointer_values: Vec<RegisterIndex>,
+    pub signed_params: rustc_hash::FxHashSet<RegisterIndex>,
     pub accesses: Vec<Access>,
     /// The types of frame slots, by offset from the stack pointer on entry,
     /// that only ever hold a pointer to a recovered structure.

@@ -1,4 +1,5 @@
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::memory::{NARROW_FRAME, split_offset};
 use vlk_ir::ir::{BinOp, Call, Cond, Expr, FunctionIr, Operation, Origin, Stmt, StmtKind};
@@ -15,7 +16,7 @@ use vlk_ir::ir::frame::MayBeVolatile;
 use vlk_ir::ir::visit::low_bits;
 
 /// The value each register is a copy of the sign of, in its low bits.
-type Signs = Remembered<(u16, u32), Expr>;
+type Signs = Remembered<(RegisterIndex, u32), Expr>;
 
 const WORD: u64 = 0xffff_ffff;
 
@@ -49,7 +50,7 @@ fn simplify_unchecked(ir: &mut FunctionIr) {
         _ => None,
     };
     for block in &mut ir.code.blocks {
-        let mut constants: FxHashMap<u16, Expr> = FxHashMap::default();
+        let mut constants: FxHashMap<RegisterIndex, Expr> = FxHashMap::default();
         let mut signs = Signs::default();
         let mut words = Words::default();
         let mut packed = Packed::default();
@@ -98,7 +99,7 @@ fn simplify_unchecked(ir: &mut FunctionIr) {
 /// only the low 32 bits of a value finds the same without them, as an access does, whose
 /// address space is circular; another use sees the same value where the address is too close
 /// to the stack pointer to pass its end.
-fn unmask_frame_addresses(stmt: &mut Stmt, sp: u16) {
+fn unmask_frame_addresses(stmt: &mut Stmt, sp: RegisterIndex) {
     for operand in stmt.operands_mut() {
         unmask_loads(operand, sp);
     }
@@ -119,7 +120,7 @@ fn unmask_frame_addresses(stmt: &mut Stmt, sp: u16) {
     }
 }
 
-fn unmask_loads(expr: &mut Expr, sp: u16) {
+fn unmask_loads(expr: &mut Expr, sp: RegisterIndex) {
     if let Expr::Load { addr, .. } = expr {
         unmask_frame_address(addr, sp, true);
     }
@@ -130,7 +131,7 @@ fn unmask_loads(expr: &mut Expr, sp: u16) {
 
 /// `low` is whether only the low 32 bits of `expr` are read, which come from those of the
 /// terms of a sum.
-fn unmask_frame_address(expr: &mut Expr, sp: u16, low: bool) {
+fn unmask_frame_address(expr: &mut Expr, sp: RegisterIndex, low: bool) {
     match expr {
         Expr::Bin {
             op: BinOp::And,
@@ -159,7 +160,7 @@ fn unmask_frame_address(expr: &mut Expr, sp: u16, low: bool) {
 }
 
 /// How far at most the sum of the stack pointer and other terms is from it.
-fn frame_distance(expr: &Expr, sp: u16) -> Option<u64> {
+fn frame_distance(expr: &Expr, sp: RegisterIndex) -> Option<u64> {
     match expr {
         Expr::Reg { index, .. } => (*index == sp).then_some(0),
         Expr::Bin {
@@ -280,7 +281,7 @@ fn stores_what_it_holds(stmt: &Stmt, volatile: &MayBeVolatile) -> bool {
     )
 }
 
-fn simplify_stmt(stmt: &mut Stmt, constants: &mut FxHashMap<u16, Expr>) {
+fn simplify_stmt(stmt: &mut Stmt, constants: &mut FxHashMap<RegisterIndex, Expr>) {
     for operand in stmt.operands_mut() {
         simplify_expr(operand, constants);
     }
@@ -574,7 +575,7 @@ fn counts_only_zeros(expr: &Expr) -> Option<Expr> {
     Some(Expr::holds(cond, width, lhs, rhs))
 }
 
-fn simplify_expr(expr: &mut Expr, constants: &FxHashMap<u16, Expr>) {
+fn simplify_expr(expr: &mut Expr, constants: &FxHashMap<RegisterIndex, Expr>) {
     match expr {
         Expr::Reg { index, width } => {
             if let Some(value) = constants.get(index) {
@@ -1561,7 +1562,7 @@ mod select_tests {
     use super::*;
     use vlk_ir::ir::Cond;
 
-    fn simplified(mut expr: Expr, constants: &FxHashMap<u16, Expr>) -> Expr {
+    fn simplified(mut expr: Expr, constants: &FxHashMap<RegisterIndex, Expr>) -> Expr {
         simplify_expr(&mut expr, constants);
         expr
     }

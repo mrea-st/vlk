@@ -1,5 +1,6 @@
 use rustc_hash::FxHashMap;
 use std::collections::BTreeMap;
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::{Call, Expr, FunctionIr, StmtKind};
 use vlk_loader::loader::Image;
@@ -12,7 +13,7 @@ pub(super) fn apply(ir: &mut FunctionIr, image: &Image) {
     let types = image.go_types();
     // Only a variable with exactly one definition can keep an allocation's type
     // throughout the function, including across branches and loops.
-    let mut writes = FxHashMap::<u16, usize>::default();
+    let mut writes = FxHashMap::<RegisterIndex, usize>::default();
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         for index in vlk_ir::ir::visit::statement_writes(stmt) {
             *writes.entry(index).or_default() += 1;

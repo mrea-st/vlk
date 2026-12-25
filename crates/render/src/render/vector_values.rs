@@ -3,13 +3,14 @@ use super::lines::{Body, Code, Line};
 use super::stmt::Assignment;
 use rustc_hash::FxHashSet;
 use std::collections::BTreeMap;
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, Operation, Stmt, StmtKind};
 use vlk_types::types::CType;
 
 pub(super) struct Group {
     pub(super) name: String,
-    pub(super) fields: [(u16, String); 2],
+    pub(super) fields: [(RegisterIndex, String); 2],
 }
 
 #[derive(Clone, Copy)]
@@ -21,7 +22,7 @@ enum Use {
 
 pub(super) fn groups(
     ir: &FunctionIr,
-    types: &mut BTreeMap<u16, CType>,
+    types: &mut BTreeMap<RegisterIndex, CType>,
     reserved: &mut super::names::Names<'_>,
 ) -> Vec<Group> {
     let origin = |index| {
@@ -137,7 +138,7 @@ fn member(ty: &CType) -> Option<&'static str> {
     }
 }
 
-fn separate_uses(expr: &Expr, usage: Use, separate: &mut FxHashSet<u16>) {
+fn separate_uses(expr: &Expr, usage: Use, separate: &mut FxHashSet<RegisterIndex>) {
     if let Expr::Reg { index, width } = expr {
         if matches!(usage, Use::Address) || (matches!(usage, Use::Scalar) && *width == 64) {
             separate.insert(*index);

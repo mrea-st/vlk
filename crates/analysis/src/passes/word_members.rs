@@ -2,6 +2,7 @@
 //! for each member, and one that returns several, read from the frame a member at a time.
 
 use rustc_hash::FxHashMap;
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::semantics::mask;
 use vlk_ir::ir::visit::{
     children_mut, rename_registers, statement_reads_register, statement_writes_register,
@@ -12,7 +13,7 @@ use vlk_ir::ir::{BinOp, Expr, FunctionIr, Operation, RegRef, Stmt, StmtKind};
 /// bit in the register.
 #[derive(Clone, Copy)]
 struct Member {
-    variable: u16,
+    variable: RegisterIndex,
     offset: u64,
     width: u8,
     shift: u64,
@@ -29,10 +30,10 @@ impl Member {
 /// reads the word in another way and stays as it was.
 pub fn split(
     ir: &mut FunctionIr,
-    register: u16,
+    register: RegisterIndex,
     word: u8,
     places: &[(u64, u8)],
-) -> Option<Vec<u16>> {
+) -> Option<Vec<RegisterIndex>> {
     crate::observer::checked("passes::word_members::split", ir, |ir| {
         let big_endian = ir.big_endian;
         let members: Vec<Member> = places
@@ -49,10 +50,11 @@ pub fn split(
             return None;
         }
         // A variable that is the parameter for its whole life is read as the word.
-        let same: FxHashMap<u16, u16> = super::parameters::parameter_variables(ir)
-            .into_iter()
-            .filter(|(_, parameter)| *parameter == register)
-            .collect();
+        let same: FxHashMap<RegisterIndex, RegisterIndex> =
+            super::parameters::parameter_variables(ir)
+                .into_iter()
+                .filter(|(_, parameter)| *parameter == register)
+                .collect();
         let mut read = false;
         let mut edits = Vec::new();
         for (block, body) in ir.code.blocks.iter().enumerate() {
@@ -193,7 +195,12 @@ fn moved(addr: &Expr, offset: u64) -> Expr {
     }
 }
 
-fn rewritten(stmt: &Stmt, register: u16, word: u8, members: &[Member]) -> Option<Vec<Stmt>> {
+fn rewritten(
+    stmt: &Stmt,
+    register: RegisterIndex,
+    word: u8,
+    members: &[Member],
+) -> Option<Vec<Stmt>> {
     let mut stmt = stmt.clone();
     if let Stmt {
         at,
@@ -235,7 +242,7 @@ fn rewritten(stmt: &Stmt, register: u16, word: u8, members: &[Member]) -> Option
 
 /// The lowest bit of `register` that `expr`, the signed value of some bits of it, reads, how
 /// many those are and how many bits their value is extended to.
-fn signed_bits(expr: &Expr, register: u16) -> Option<(u64, u8, u8)> {
+fn signed_bits(expr: &Expr, register: RegisterIndex) -> Option<(u64, u8, u8)> {
     match expr {
         Expr::SignExtend { value, width } => match value.as_ref() {
             Expr::Reg { index, .. } if *index == register => Some((0, *width * 8, 64)),
@@ -270,7 +277,7 @@ fn signed_bits(expr: &Expr, register: u16) -> Option<(u64, u8, u8)> {
 }
 
 /// Replaces what reads the bits of one member and no others.
-fn replace(expr: &mut Expr, register: u16, members: &[Member]) {
+fn replace(expr: &mut Expr, register: RegisterIndex, members: &[Member]) {
     let holding = |shift: u64, bits: u8| {
         members
             .iter()

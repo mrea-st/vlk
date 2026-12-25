@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use vlk_arch::arch::RegisterIndex;
 
 use serde::{Deserialize, Serialize};
 use vlk_types::types::Registers;
@@ -71,16 +72,16 @@ impl Returned {
 /// registers, each by the register of its low half and its type.
 #[derive(Debug, Clone, Default)]
 pub struct WideValues {
-    pub params: Vec<(u16, vlk_types::types::CType)>,
+    pub params: Vec<(RegisterIndex, vlk_types::types::CType)>,
     /// More than one only of assembly that keeps to no convention.
-    pub results: Vec<(u16, vlk_types::types::CType)>,
+    pub results: Vec<(RegisterIndex, vlk_types::types::CType)>,
     /// The first integer argument register where the function returns such a value and
     /// otherwise leaves the register alone, which is then no argument.
-    pub unread: Option<u16>,
+    pub unread: Option<RegisterIndex>,
     /// Where the function leaves something in the upper half of the xmm register of its
     /// result and nothing tells whether the result has it: the registers of the arguments
     /// whose upper halves that is made of.
-    pub open: Option<Vec<u16>>,
+    pub open: Option<Vec<RegisterIndex>>,
 }
 
 /// What a function does with the halves of the xmm result register after a call.

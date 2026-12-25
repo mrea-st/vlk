@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_base::target::Isa;
@@ -13,8 +14,8 @@ use crate::lift::known_registers;
 /// What the registers hold: constants, and what was loaded from an entry.
 #[derive(Default, Clone)]
 struct Held {
-    constants: FxHashMap<u16, Expr>,
-    loaded: FxHashMap<u16, u64>,
+    constants: FxHashMap<RegisterIndex, Expr>,
+    loaded: FxHashMap<RegisterIndex, u64>,
 }
 
 impl Held {

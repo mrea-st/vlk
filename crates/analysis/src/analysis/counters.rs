@@ -1,6 +1,7 @@
 //! Updates of a variable by a constant that stay within the values of its signed type.
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_arch::arch::RegisterIndex;
 
 use super::loop_tests::{Test, Values};
 use crate::ssa::ENTRY;
@@ -12,12 +13,12 @@ use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Operation, Stmt, StmtKind};
 
 /// The steps of a function that never leave the values of a signed type: by the instruction
 /// each comes from, the register and the width of the type, what it adds.
-pub type ExactSteps = FxHashMap<(u64, u16, u32), i64>;
+pub type ExactSteps = FxHashMap<(u64, RegisterIndex, u32), i64>;
 
 /// The register `stmt` adds a constant to, and the constant as a signed number, when the low
 /// `bits` of what it writes back are those of the sum.
 #[must_use]
-pub fn step(stmt: &Stmt, bits: u32) -> Option<(u16, i64)> {
+pub fn step(stmt: &Stmt, bits: u32) -> Option<(RegisterIndex, i64)> {
     let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
         return None;
     };
@@ -52,7 +53,7 @@ fn low(expr: &Expr, bits: u32) -> &Expr {
 }
 
 pub(super) fn exact_steps(ir: &FunctionIr, values: &Values<'_>) -> ExactSteps {
-    let mut verdicts: FxHashMap<(u64, u16, u32), Option<i64>> = FxHashMap::default();
+    let mut verdicts: FxHashMap<(u64, RegisterIndex, u32), Option<i64>> = FxHashMap::default();
     for (block, contents) in ir.code.blocks.iter().enumerate() {
         for (position, stmt) in contents.stmts.iter().enumerate() {
             let Some(at) = stmt.at else {
@@ -174,7 +175,7 @@ impl<'a> Step<'a> {
 
     /// The block that chooses the stepped value by the way it was entered, and what it is on
     /// each way.
-    fn header(&self) -> Option<(usize, &'a [u16])> {
+    fn header(&self) -> Option<(usize, &'a [RegisterIndex])> {
         let Expr::Reg { index, .. } = self.before else {
             return None;
         };
@@ -185,7 +186,11 @@ impl<'a> Step<'a> {
 
     /// The ways into `header` that can be taken, with what the stepped value is on each; an
     /// entry of the function is one too.
-    fn ways(&self, header: usize, args: &'a [u16]) -> impl Iterator<Item = (usize, Expr)> {
+    fn ways(
+        &self,
+        header: usize,
+        args: &'a [RegisterIndex],
+    ) -> impl Iterator<Item = (usize, Expr)> {
         (self.values.ssa.predecessors[header].iter().zip(args))
             .filter(|(from, _)| **from == ENTRY || self.values.ranges.executable(**from))
             .map(|(from, arg)| {
@@ -196,7 +201,7 @@ impl<'a> Step<'a> {
 
     /// Whether the value can be stepped on every way into `header`, as it then can be until
     /// it changes.
-    fn fits_from_everywhere(&self, header: usize, args: &'a [u16]) -> bool {
+    fn fits_from_everywhere(&self, header: usize, args: &'a [RegisterIndex]) -> bool {
         self.ways(header, args).all(|(from, value)| {
             let kept = self.kept(&value);
             value == self.before
@@ -208,7 +213,7 @@ impl<'a> Step<'a> {
 
     /// Whether the loop of `header` steps the value from one side of a bound that it does
     /// not change, by a part of the distance, and never steps on from the bound.
-    fn stops_at_a_bound(&self, header: usize, args: &'a [u16]) -> bool {
+    fn stops_at_a_bound(&self, header: usize, args: &'a [RegisterIndex]) -> bool {
         let values = self.values;
         let (latches, entries): (Vec<_>, Vec<_>) = self
             .ways(header, args)

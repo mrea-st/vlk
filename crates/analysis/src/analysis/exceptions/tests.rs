@@ -1,4 +1,5 @@
 use super::{receive_exceptions, split_at_unwinding_calls};
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{
     BinOp, Block, Call, CallOutput, EXCEPTION, Expr, FunctionIr, Operation, RegRef, SELECTOR, Stmt,
@@ -8,7 +9,7 @@ use vlk_types::types::{Convention, Registers};
 
 const PAD: u64 = 0x100;
 /// rbx and r12, which a call keeps.
-const KEPT: [u16; 2] = [3, 12];
+const KEPT: [RegisterIndex; 2] = [3, 12];
 
 fn call(at: u64) -> Stmt {
     Stmt {
@@ -24,7 +25,7 @@ fn call(at: u64) -> Stmt {
     }
 }
 
-fn add(register: u16, at: Option<u64>) -> Stmt {
+fn add(register: RegisterIndex, at: Option<u64>) -> Stmt {
     Stmt {
         at,
         kind: StmtKind::Assign {
@@ -34,7 +35,7 @@ fn add(register: u16, at: Option<u64>) -> Stmt {
     }
 }
 
-fn returns(register: u16, at: u64) -> Stmt {
+fn returns(register: RegisterIndex, at: u64) -> Stmt {
     Stmt {
         at: Some(at),
         kind: StmtKind::Ret {
@@ -108,8 +109,8 @@ fn statements_without_an_address_stay_with_the_instruction_after_them() {
 fn blocks_after_a_landing_pad_read_what_the_unwinder_left() {
     // The pad reads rax and rdx only past its first block, and rcx, which no unwinder
     // restores; rbx is restored, and rsi is read by nothing.
-    let set = |index: u16, value: Expr| Stmt::assign(RegRef::new(index, 64), value);
-    let store = |register: u16| Stmt {
+    let set = |index: RegisterIndex, value: Expr| Stmt::assign(RegRef::new(index, 64), value);
+    let store = |register: RegisterIndex| Stmt {
         at: Some(PAD + 8),
         kind: StmtKind::Store {
             addr: Expr::reg(KEPT[0], 64),

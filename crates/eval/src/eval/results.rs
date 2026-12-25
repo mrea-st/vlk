@@ -1,3 +1,4 @@
+use vlk_arch::arch::RegisterIndex;
 use vlk_loader::loader::Image;
 use vlk_types::types::{CType, Convention, Extension};
 
@@ -7,7 +8,7 @@ pub(super) struct Place {
     pub extension: Option<Extension>,
     /// The register of the low word, and that of the high word of a value
     /// wider than a register.
-    pub registers: &'static [u16],
+    pub registers: &'static [RegisterIndex],
 }
 
 impl Place {

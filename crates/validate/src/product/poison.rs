@@ -5,6 +5,7 @@
 
 use std::collections::BTreeSet;
 use std::rc::Rc;
+use vlk_arch::arch::RegisterIndex;
 
 use super::side::Side;
 use super::walk::unwinds;
@@ -16,17 +17,17 @@ use vlk_smt::smt::holds;
 use vlk_smt::smt::term::{Term, Terms};
 
 /// Where the masks' registers start: the mask of register `r` is `r` past it.
-const BASE: u16 = 0x8000;
+const BASE: RegisterIndex = 1 << 31;
 
-pub(super) fn of(register: u16) -> u16 {
+pub(super) fn of(register: RegisterIndex) -> RegisterIndex {
     BASE + register
 }
 
-pub(super) fn is(register: u16) -> bool {
+pub(super) fn is(register: RegisterIndex) -> bool {
     register >= BASE
 }
 
-pub(super) fn masked(registers: &[u16]) -> BTreeSet<u16> {
+pub(super) fn masked(registers: &[RegisterIndex]) -> BTreeSet<RegisterIndex> {
     registers
         .iter()
         .filter(|&&register| is(register))
@@ -38,7 +39,7 @@ pub(super) fn masked(registers: &[u16]) -> BTreeSet<u16> {
 /// value, those a landing pad reads though the unwinder restores nothing there, and those
 /// assigned a value read from one of them. None when a register
 /// of either side is past [`BASE`] already, which a mask would be taken for.
-pub(super) fn registers(application: &Application) -> Option<BTreeSet<u16>> {
+pub(super) fn registers(application: &Application) -> Option<BTreeSet<RegisterIndex>> {
     let blocks = &application.before;
     let named = blocks
         .iter()
@@ -75,7 +76,7 @@ pub(super) fn registers(application: &Application) -> Option<BTreeSet<u16>> {
 
 /// The registers a landing pad that `call` unwinds into finds nothing in. The exception and
 /// the selector of its handler are in two of those the unwinder does not restore.
-pub(super) fn lost(call: &Stmt) -> impl Iterator<Item = u16> {
+pub(super) fn lost(call: &Stmt) -> impl Iterator<Item = RegisterIndex> {
     let received = call
         .call()
         .and_then(|call| call.convention.landing_pad_registers());
@@ -86,7 +87,7 @@ pub(super) fn lost(call: &Stmt) -> impl Iterator<Item = u16> {
 
 /// The registers some landing pad reads before it writes them that a call which unwinds there
 /// may leave changed.
-fn lost_in_pads(application: &Application) -> BTreeSet<u16> {
+fn lost_in_pads(application: &Application) -> BTreeSet<RegisterIndex> {
     let (blocks, landing_pads) = (&application.before, &application.landing_pads);
     if landing_pads.is_empty() {
         return BTreeSet::new();
@@ -108,7 +109,7 @@ fn lost_in_pads(application: &Application) -> BTreeSet<u16> {
     lost
 }
 
-fn reads_undefined(expr: &Expr, found: &BTreeSet<u16>) -> bool {
+fn reads_undefined(expr: &Expr, found: &BTreeSet<RegisterIndex>) -> bool {
     match expr {
         Expr::Apply {
             op: Operation::Undefined,
@@ -128,7 +129,7 @@ pub(super) fn reads_mask(expr: &Expr) -> bool {
 }
 
 /// That the two sides agree on register `register` outside its mask.
-pub(super) fn candidate(register: u16) -> Candidate {
+pub(super) fn candidate(register: RegisterIndex) -> Candidate {
     let kept = Expr::bin(
         BinOp::And,
         Expr::Reg {
@@ -154,7 +155,7 @@ pub(super) fn mask(
     script: &mut Script,
     side: &mut Side,
     (expr, bits): (&Expr, u32),
-    masked: &BTreeSet<u16>,
+    masked: &BTreeSet<RegisterIndex>,
     undefined: &[Term],
 ) -> Option<Term> {
     let terms = Rc::clone(&script.terms);
@@ -174,7 +175,7 @@ struct Masks<'a> {
     terms: &'a Terms,
     script: &'a mut Script,
     side: &'a mut Side,
-    masked: &'a BTreeSet<u16>,
+    masked: &'a BTreeSet<RegisterIndex>,
     root: &'a Expr,
     undefined: &'a [Term],
 }
@@ -425,7 +426,7 @@ impl Masks<'_> {
 }
 
 /// The bits of `register` that the bits `wanted` of `expr` may depend on.
-fn bits_read(expr: &Expr, register: u16, wanted: u64) -> u64 {
+fn bits_read(expr: &Expr, register: RegisterIndex, wanted: u64) -> u64 {
     match expr {
         Expr::Reg { index, width } if *index == register => {
             wanted & vlk_ir::ir::semantics::mask(u32::from(*width))
@@ -448,7 +449,7 @@ fn bits_read(expr: &Expr, register: u16, wanted: u64) -> u64 {
     }
 }
 
-pub(super) fn set(before: &mut Side, after: &mut Side, register: u16, term: Term) {
+pub(super) fn set(before: &mut Side, after: &mut Side, register: RegisterIndex, term: Term) {
     for side in [before, after] {
         side.registers.insert(of(register), term);
     }

@@ -1,12 +1,13 @@
 use super::name_addresses;
 use crate::passes::dce::dce;
 use crate::testing::assign;
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, RegRef, Stmt, StmtKind, VARIABLE_BASE};
 
-const SP: u16 = 4;
-const V1: u16 = VARIABLE_BASE;
-const V2: u16 = VARIABLE_BASE + 1;
+const SP: RegisterIndex = 4;
+const V1: RegisterIndex = VARIABLE_BASE;
+const V2: RegisterIndex = VARIABLE_BASE + 1;
 
 fn frame(offset: i64) -> Expr {
     Expr::bin(BinOp::Add, Expr::reg(SP, 64), Expr::number(offset as u64))

@@ -3,6 +3,7 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_ir::ir::cfg::{self, Cfg, Dominators, JumpEnds, UnusedStarts};
@@ -601,7 +602,7 @@ fn unthreaded(ir: &FunctionIr) -> Option<FunctionIr> {
     }
     let number = numbered(&graph);
     let loops = loops(&graph);
-    let mut written: FxHashMap<u16, Vec<usize>> = FxHashMap::default();
+    let mut written: FxHashMap<RegisterIndex, Vec<usize>> = FxHashMap::default();
     for (block, code) in ir.code.blocks.iter().enumerate() {
         for register in code.stmts.iter().flat_map(visit::statement_writes) {
             written.entry(register).or_default().push(block);

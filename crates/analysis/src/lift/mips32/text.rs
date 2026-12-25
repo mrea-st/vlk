@@ -7,7 +7,7 @@ use vlk_arch::arch::{mips32, mips64};
 
 pub(crate) fn register_name(register: u8, wide: bool) -> &'static str {
     let names = if wide { &mips64::NAMES } else { &mips32::NAMES };
-    mips32::slot(register).map_or("zero", |slot| names[usize::from(slot)])
+    mips32::slot(register).map_or("zero", |slot| names[slot as usize])
 }
 
 fn precision(double: bool) -> char {

@@ -2,6 +2,7 @@ use super::{
     BinOp, Expr, Instruction, Lifter, MemoryAccess, Operand, RegRef, Vector, a64, element_bits,
     lane_value, lanes_in_memory, memory,
 };
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::semantics::mask;
 
 /// The structure elements an instruction moves, whether it stores them, and whether
@@ -53,12 +54,12 @@ pub(super) fn lift(
     let bytes = bits / 8;
     let load = |offset| memory::load(at(offset), bytes, false);
     for register_index in 0..count {
-        let number = (first + u16::from(register_index)) % 32;
+        let number = (RegisterIndex::from(first) + RegisterIndex::from(register_index)) % 32;
         let slot = vlk_arch::arch::aarch64::V0 + 2 * number;
         let offset = u64::from(register_index) * u64::from(bytes);
         if let Some(lane_index) = lane_index {
             let shift = u64::from(lane_index) * u64::from(bits);
-            let slot = slot + (shift / 64) as u16;
+            let slot = slot + (shift / 64) as RegisterIndex;
             let shift = shift % 64;
             let mask = mask(bits.into());
             if store {
@@ -88,7 +89,9 @@ pub(super) fn lift(
         } else if structures == 1 && !replicate {
             let image = lifter.image;
             let parts = if full { 2 } else { 1 };
-            let part_at = |part: u16| at(8 * u64::from(u16::from(register_index) * parts + part));
+            let part_at = |part: RegisterIndex| {
+                at(8 * u64::from(RegisterIndex::from(register_index) * parts + part))
+            };
             if store {
                 for part in 0..parts {
                     let value = lanes_in_memory(Expr::reg(slot + part, 64), bits, image);
@@ -119,7 +122,11 @@ pub(super) fn lift(
                 if store {
                     lifter.out.store(
                         at(offset),
-                        lane_value((slot + (shift / 64) as u16, shift % 64, u64::from(bits))),
+                        lane_value((
+                            slot + (shift / 64) as RegisterIndex,
+                            shift % 64,
+                            u64::from(bits),
+                        )),
                         bytes,
                     );
                 } else {

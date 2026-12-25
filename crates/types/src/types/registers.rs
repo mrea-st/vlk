@@ -1,3 +1,5 @@
+use vlk_arch::arch::RegisterIndex;
+
 /// A set of machine registers, one bit for each index below `Registers::LIMIT`.
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
@@ -5,7 +7,7 @@
 pub struct Registers([u128; 3]);
 
 impl Registers {
-    pub const LIMIT: u16 = 384;
+    pub const LIMIT: RegisterIndex = 384;
 
     #[inline]
     #[must_use]
@@ -20,23 +22,23 @@ impl Registers {
     }
 
     #[inline]
-    pub fn remove(&mut self, index: u16) {
+    pub fn remove(&mut self, index: RegisterIndex) {
         if index < Self::LIMIT {
-            self.0[usize::from(index / 128)] &= !(1 << (index % 128));
+            self.0[(index / 128) as usize] &= !(1 << (index % 128));
         }
     }
 
     #[inline]
-    pub fn insert(&mut self, index: u16) {
+    pub fn insert(&mut self, index: RegisterIndex) {
         if index < Self::LIMIT {
-            self.0[usize::from(index / 128)] |= 1 << (index % 128);
+            self.0[(index / 128) as usize] |= 1 << (index % 128);
         }
     }
 
     #[inline]
     #[must_use]
-    pub fn contains(self, index: u16) -> bool {
-        index < Self::LIMIT && self.0[usize::from(index / 128)] & 1 << (index % 128) != 0
+    pub fn contains(self, index: RegisterIndex) -> bool {
+        index < Self::LIMIT && self.0[(index / 128) as usize] & 1 << (index % 128) != 0
     }
 
     #[inline]
@@ -72,15 +74,15 @@ pub struct Iter {
 }
 
 impl Iterator for Iter {
-    type Item = u16;
+    type Item = RegisterIndex;
 
     #[inline]
-    fn next(&mut self) -> Option<u16> {
+    fn next(&mut self) -> Option<RegisterIndex> {
         while let Some(bits) = self.words.get_mut(self.word) {
             if *bits != 0 {
-                let index = bits.trailing_zeros() as u16;
+                let index = bits.trailing_zeros() as RegisterIndex;
                 *bits &= *bits - 1;
-                return Some(self.word as u16 * 128 + index);
+                return Some(self.word as RegisterIndex * 128 + index);
             }
             self.word += 1;
         }
@@ -99,9 +101,9 @@ impl Iterator for Iter {
 
 impl ExactSizeIterator for Iter {}
 
-impl FromIterator<u16> for Registers {
+impl FromIterator<RegisterIndex> for Registers {
     #[inline]
-    fn from_iter<I: IntoIterator<Item = u16>>(iter: I) -> Self {
+    fn from_iter<I: IntoIterator<Item = RegisterIndex>>(iter: I) -> Self {
         let mut set = Registers::default();
         for index in iter {
             set.insert(index);

@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use vlk_arch::arch::RegisterIndex;
 
 use vlk::eval;
 use vlk::ir::{Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
@@ -50,7 +51,7 @@ pub fn support(isa: Isa) -> String {
 }
 
 /// What the interpreter hashes for the result a call leaves in `register`.
-fn result_key(register: u16) -> u64 {
+fn result_key(register: RegisterIndex) -> u64 {
     0x2_0000 + u64::from(register)
 }
 
@@ -134,7 +135,7 @@ pub struct Called {
 /// What a call of a function returns, and where.
 struct Answer {
     /// The registers of the result, the low half first.
-    registers: Vec<u16>,
+    registers: Vec<RegisterIndex>,
     float: Option<Precision>,
     mask: u64,
 }
@@ -161,13 +162,13 @@ impl Answer {
                 && target(ir, stmt) == Some(address)
             {
                 let floats = convention.float_arguments();
-                let passed: Vec<u16> = convention
+                let passed: Vec<RegisterIndex> = convention
                     .results()
                     .iter()
                     .copied()
                     .filter(|register| outputs.iter().any(|output| output.register == *register))
                     .collect();
-                let own = |register: &u16| floats.contains(register) == float.is_some();
+                let own = |register: &RegisterIndex| floats.contains(register) == float.is_some();
                 registers = match passed.iter().any(own) {
                     true => passed.into_iter().filter(own).collect(),
                     false => passed,
@@ -446,7 +447,7 @@ impl eval::Observer for Noted<'_> {
         });
     }
 
-    fn result(&mut self, target: Option<u64>, register: u16, value: u64) -> u64 {
+    fn result(&mut self, target: Option<u64>, register: RegisterIndex, value: u64) -> u64 {
         let Some(answer) = target.and_then(|target| self.answers.get(&target)) else {
             return value;
         };

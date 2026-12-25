@@ -1237,8 +1237,7 @@ mod tests {
     }
 
     fn decided(test: &Test, registers: &[u64; 2]) -> Option<bool> {
-        let value =
-            |expr: &Expr| evaluate(expr, &|index| registers.get(usize::from(index)).copied());
+        let value = |expr: &Expr| evaluate(expr, &|index| registers.get(index as usize).copied());
         match test {
             Test::Always => Some(true),
             Test::Never => Some(false),
@@ -1295,7 +1294,7 @@ mod tests {
         let value = |registers: [u64; 4]| match &test {
             Test::Compare(cond, width, lhs, rhs) => {
                 let read = |expr: &Expr| {
-                    evaluate(expr, &|index| registers.get(usize::from(index)).copied())
+                    evaluate(expr, &|index| registers.get(index as usize).copied())
                         .expect("registers")
                 };
                 holds(*cond, read(lhs), read(rhs), u32::from(*width))

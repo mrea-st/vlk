@@ -3,6 +3,7 @@ pub(super) mod roles;
 use crate::render::expr::Ctx;
 use crate::render::globals::View;
 use crate::render::int::Printed;
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::visit::{scaled, sum_terms};
 use vlk_ir::ir::{BinOp, Expr};
 use vlk_types::types::{CType, Precision};
@@ -128,7 +129,7 @@ pub(super) fn global_pointer(addr: &Expr, view: View, ctx: &Ctx<'_>) -> Option<S
 }
 
 /// `p`, `p + k` or `p - k` as a register index and byte offset.
-fn member_address(addr: &Expr, ctx: &Ctx<'_>) -> Option<(u16, i64)> {
+fn member_address(addr: &Expr, ctx: &Ctx<'_>) -> Option<(RegisterIndex, i64)> {
     let base = |expr: &Expr| match expr {
         Expr::Reg { index, width } if ctx.whole_address(*width) => Some(*index),
         _ => None,

@@ -1,6 +1,7 @@
 //! The known declarations of the functions of compilers' and languages'
 //! runtimes.
 
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::{FunctionIr, Stmt};
 use vlk_loader::loader::{Function, Image, dwarf, go};
 use vlk_program::program::{Program, Summary};
@@ -90,7 +91,7 @@ fn holds(program: &Program, function: &Function, prototype: &Prototype) -> bool 
         image.go_code(function.addr),
         &|stmt: &Stmt| prototypes::called(image, stmt),
     );
-    let named = |register: u16| registers.contains(&register);
+    let named = |register: RegisterIndex| registers.contains(&register);
     !read.indirect_result
         && read.stack_results.is_empty()
         && abi

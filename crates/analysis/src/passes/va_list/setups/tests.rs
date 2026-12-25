@@ -1,11 +1,12 @@
 use super::*;
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::va_list::{Layout, Start};
 use vlk_types::types::Convention;
 
 use crate::passes::va_list::tests::{function, give, put, read, set, value};
 
-const SP: u16 = 4;
+const SP: RegisterIndex = 4;
 const FIRST: i64 = -24;
 const SECOND: i64 = -56;
 const AREA: i64 = -256;

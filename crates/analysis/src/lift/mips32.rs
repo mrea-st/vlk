@@ -17,6 +17,7 @@ pub(super) use starts::units;
 pub(super) use steps::decode_ordered;
 
 use decode::{Alu, Branch, FloatFormat, FloatOp, FloatTest, Instruction, Op, Rounding, Trap};
+use vlk_arch::arch::RegisterIndex;
 
 use super::Machine;
 use super::calls::{self, links_only};
@@ -34,9 +35,9 @@ use vlk_types::types::{CallKind, Convention, Precision};
 
 /// The registers that hold a branch's operands while its delay slot,
 /// which may write the registers they were read from, runs.
-const HELD: [u16; 2] = vlk_ir::ir::temporaries::MIPS_HELD;
-const HALF_ADDRESS: u16 = vlk_ir::ir::temporaries::MIPS_HALF_ADDRESS;
-const SWAPPED: u16 = vlk_ir::ir::temporaries::MIPS_SWAPPED;
+const HELD: [RegisterIndex; 2] = vlk_ir::ir::temporaries::MIPS_HELD;
+const HALF_ADDRESS: RegisterIndex = vlk_ir::ir::temporaries::MIPS_HALF_ADDRESS;
+const SWAPPED: RegisterIndex = vlk_ir::ir::temporaries::MIPS_SWAPPED;
 
 /// What is known of the other half where an instruction is one half of an unaligned access.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -154,8 +155,8 @@ impl<'a> Lifter<'a> {
         }
     }
 
-    fn float_slot(&self, register: i64) -> u16 {
-        let register = (register & 31) as u16;
+    fn float_slot(&self, register: i64) -> RegisterIndex {
+        let register = (register & 31) as RegisterIndex;
         if self.wide {
             mips64::F0 + register
         } else if self.paired || register & 1 == 0 {
@@ -179,16 +180,16 @@ impl<'a> Lifter<'a> {
         }
     }
 
-    fn flag_slot(&self, flag: u8) -> u16 {
+    fn flag_slot(&self, flag: u8) -> RegisterIndex {
         let first = if self.wide { mips64::FLAG0 } else { FLAG0 };
-        first + u16::from(flag & 7)
+        first + RegisterIndex::from(flag & 7)
     }
 
     fn flag(&self, flag: u8) -> Expr {
         Expr::reg(self.flag_slot(flag), 64)
     }
 
-    fn assign_slot(&mut self, index: u16, value: Expr) {
+    fn assign_slot(&mut self, index: RegisterIndex, value: Expr) {
         self.out
             .stmts
             .push(Stmt::assign(RegRef { index, width: 64 }, value));
@@ -236,7 +237,12 @@ impl<'a> Lifter<'a> {
         }
     }
 
-    fn unsupported(&mut self, instruction: &Instruction, pc: u64, writes: Option<Vec<u16>>) {
+    fn unsupported(
+        &mut self,
+        instruction: &Instruction,
+        pc: u64,
+        writes: Option<Vec<RegisterIndex>>,
+    ) {
         self.out.stmts.push(Stmt {
             at: None,
             kind: StmtKind::Unsupported {

@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::ops::Range;
 use std::rc::Rc;
+use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::FxHashMap;
 
@@ -75,12 +76,12 @@ struct Meetings<'a> {
 /// the two sides agree, and the entry facts of the application hold.
 pub(super) fn starting(
     application: &Application,
-    registers: &[u16],
+    registers: &[RegisterIndex],
     shared: &Shared,
     script: &mut Script,
 ) -> Term {
     let t = Rc::clone(&script.terms);
-    let mut name = |side: usize, register: u16| match shared[side].get(&register) {
+    let mut name = |side: usize, register: RegisterIndex| match shared[side].get(&register) {
         Some(name) => script.declare(name, BITS),
         None => script.declare(&format!("{}{register}", ["b", "a"][side]), BITS),
     };
@@ -416,8 +417,8 @@ struct Execution<'a> {
     index: usize,
     blocks: &'a FxHashMap<u64, usize>,
     /// The registers whose undefined bits are followed.
-    masked: &'a BTreeSet<u16>,
-    sp: u16,
+    masked: &'a BTreeSet<RegisterIndex>,
+    sp: RegisterIndex,
     pointer_bits: u8,
     /// Whether the stack pointers the two sides enter with are known to be related.
     related: bool,
@@ -443,9 +444,9 @@ pub(super) fn run(
     index: usize,
     (blocks, reread): (&FxHashMap<u64, usize>, &OnceCell<Option<Reread>>),
     (candidates, kept): (&[Candidate], &[BTreeSet<usize>]),
-    registers: &[u16],
+    registers: &[RegisterIndex],
     shared: &Shared,
-    (left, constants, met): (&BTreeSet<u16>, &Constants, &BTreeSet<usize>),
+    (left, constants, met): (&BTreeSet<RegisterIndex>, &Constants, &BTreeSet<usize>),
 ) -> Result<Run, &'static str> {
     let masked = &poison::masked(registers);
     let old = &application.before[index].stmts;
@@ -476,7 +477,7 @@ pub(super) fn run(
         .into_iter()
         .zip(constants)
     {
-        let read: BTreeSet<u16> = stmts.iter().flat_map(statement_reads).collect();
+        let read: BTreeSet<RegisterIndex> = stmts.iter().flat_map(statement_reads).collect();
         for (&register, &value) in &entries[index] {
             if read.contains(&register) {
                 let (held, value) = (side.term(&mut script, register), t.constant(value));
@@ -964,7 +965,12 @@ fn stated(
 
 /// The registers left out of the comparison, the stack pointer, the memory the program loads,
 /// and where the function's own arguments lie.
-type Known<'a> = (&'a BTreeSet<u16>, u16, &'a [(u64, u64)], Option<(i64, i64)>);
+type Known<'a> = (
+    &'a BTreeSet<RegisterIndex>,
+    RegisterIndex,
+    &'a [(u64, u64)],
+    Option<(i64, i64)>,
+);
 
 /// Runs each side's stretch alone: assignments, reads of processor state and stores, whose
 /// places it returns. An undefined value both stretches make alike gets one value on both
@@ -1091,7 +1097,7 @@ fn run_stretch<'a>(
         }
     }
     // What each place is assigned on the original side, in order.
-    let mut assigned: BTreeMap<(Option<u64>, u16, u8), Vec<Term>> = BTreeMap::new();
+    let mut assigned: BTreeMap<(Option<u64>, RegisterIndex, u8), Vec<Term>> = BTreeMap::new();
     let mut chosen: Vec<(&Expr, Vec<Term>)> = Vec::new();
     // What the original's undefined values took, which the rewritten side may take too.
     let mut undefined_terms: BTreeSet<Term> = BTreeSet::new();
@@ -1202,7 +1208,7 @@ fn run_stretch<'a>(
             }
         }
     }
-    let mut seen: BTreeMap<(Option<u64>, u16, u8), usize> = BTreeMap::new();
+    let mut seen: BTreeMap<(Option<u64>, RegisterIndex, u8), usize> = BTreeMap::new();
     let mut read = read
         .into_iter()
         .map(|(place, terms)| (place, terms.into_iter()))
@@ -1329,16 +1335,20 @@ fn store_alone(
 /// A register is followed to its value only where `new` has something other than a
 /// register in its place, so the cost follows `new` and never the full expansion,
 /// which grows exponentially along a chain of reused registers.
-pub(super) fn through_copies(old: &[Stmt], position: usize, new: &Expr) -> Option<Vec<u16>> {
+pub(super) fn through_copies(
+    old: &[Stmt],
+    position: usize,
+    new: &Expr,
+) -> Option<Vec<RegisterIndex>> {
     /// A register's value, read in the registers' values when it was set, with the
     /// registers it reads once those are replaced in turn.
     struct Binding<'a> {
         value: &'a Expr,
         values: Rc<Values<'a>>,
-        reads: Rc<BTreeSet<u16>>,
+        reads: Rc<BTreeSet<RegisterIndex>>,
     }
-    type Values<'a> = BTreeMap<u16, Rc<Binding<'a>>>;
-    fn reads(expr: &Expr, values: &Values, out: &mut BTreeSet<u16>) {
+    type Values<'a> = BTreeMap<RegisterIndex, Rc<Binding<'a>>>;
+    fn reads(expr: &Expr, values: &Values, out: &mut BTreeSet<RegisterIndex>) {
         if let Expr::Reg { index, width } = expr {
             match values.get(index) {
                 Some(binding) if *width == 64 => out.extend(binding.reads.iter()),
@@ -1355,7 +1365,7 @@ pub(super) fn through_copies(old: &[Stmt], position: usize, new: &Expr) -> Optio
         mut old: &'a Expr,
         mut values: &Values<'a>,
         new: &Expr,
-        holes: &mut Vec<u16>,
+        holes: &mut Vec<RegisterIndex>,
     ) -> bool {
         while let Expr::Reg { index, width: 64 } = old
             && let Some(binding) = values.get(index)
@@ -1535,12 +1545,12 @@ pub(super) fn truth(
 }
 
 /// The registers `left` holding nothing to rely on after `stmt`, of those before it.
-fn leave(stmt: &Stmt, left: &mut BTreeSet<u16>) {
+fn leave(stmt: &Stmt, left: &mut BTreeSet<RegisterIndex>) {
     for register in vlk_ir::ir::visit::statement_writes(stmt) {
         left.remove(&register);
     }
     if matches!(&stmt.kind, StmtKind::Call(_)) {
-        let routed: BTreeSet<u16> = stmt
+        let routed: BTreeSet<RegisterIndex> = stmt
             .call_outputs()
             .iter()
             .map(|output| output.register)
@@ -1580,12 +1590,12 @@ pub(super) fn returns_leftover(application: &Application) -> bool {
 }
 
 /// The constants the registers of each side hold wherever a block is entered, by block.
-pub(super) type Constants = [Vec<BTreeMap<u16, u64>>; 2];
+pub(super) type Constants = [Vec<BTreeMap<RegisterIndex, u64>>; 2];
 
 struct Held;
 
 impl Walk for Held {
-    type State = BTreeMap<u16, u64>;
+    type State = BTreeMap<RegisterIndex, u64>;
     type Stop = Infallible;
 
     fn step(
@@ -1630,7 +1640,7 @@ impl Walk for Held {
 pub(super) fn constants_on_entry(
     blocks: &[Block],
     landing_pads: &[(u64, Vec<(u64, u64)>)],
-) -> Vec<BTreeMap<u16, u64>> {
+) -> Vec<BTreeMap<RegisterIndex, u64>> {
     let index = vlk_ir::ir::cfg::index(blocks);
     let graph = Graph {
         blocks,
@@ -1649,8 +1659,8 @@ pub(super) fn constants_on_entry(
 pub(super) fn left_on_entry(
     blocks: &[vlk_ir::ir::Block],
     landing_pads: &[(u64, Vec<(u64, u64)>)],
-    unset: &BTreeSet<u16>,
-) -> Vec<BTreeSet<u16>> {
+    unset: &BTreeSet<RegisterIndex>,
+) -> Vec<BTreeSet<RegisterIndex>> {
     let index = vlk_ir::ir::cfg::index(blocks);
     let graph = Graph {
         blocks,
@@ -1665,12 +1675,12 @@ pub(super) fn left_on_entry(
 struct Left;
 
 impl Walk for Left {
-    type State = BTreeSet<u16>;
+    type State = BTreeSet<RegisterIndex>;
     type Stop = std::convert::Infallible;
 
     fn step(
         &mut self,
-        left: &mut BTreeSet<u16>,
+        left: &mut BTreeSet<RegisterIndex>,
         _: (usize, usize),
         stmt: &Stmt,
     ) -> Result<Way, Self::Stop> {
@@ -1680,13 +1690,18 @@ impl Walk for Left {
 
     fn join(
         &self,
-        known: &BTreeSet<u16>,
-        other: &BTreeSet<u16>,
-    ) -> Result<BTreeSet<u16>, Self::Stop> {
+        known: &BTreeSet<RegisterIndex>,
+        other: &BTreeSet<RegisterIndex>,
+    ) -> Result<BTreeSet<RegisterIndex>, Self::Stop> {
         Ok(known & other)
     }
 
-    fn unwind(&self, before: &BTreeSet<u16>, _: &BTreeSet<u16>, call: &Stmt) -> BTreeSet<u16> {
+    fn unwind(
+        &self,
+        before: &BTreeSet<RegisterIndex>,
+        _: &BTreeSet<RegisterIndex>,
+        call: &Stmt,
+    ) -> BTreeSet<RegisterIndex> {
         let mut thrown = before.clone();
         thrown.extend(call.call_clobbers());
         if let Some(call) = call.call() {
@@ -1700,7 +1715,7 @@ impl Walk for Left {
 
 /// How far past where the stack pointer was on entry a side places the stack pointer less
 /// `offset`, where the side follows its frame addresses.
-fn stack_origin(side: &Side, sp: u16, offset: i64) -> Option<i64> {
+fn stack_origin(side: &Side, sp: RegisterIndex, offset: i64) -> Option<i64> {
     let frame = side.frame.as_ref()?;
     Some(frame.bases.get(&sp)? - offset)
 }

@@ -2,10 +2,11 @@ use super::{DIRECTION, Lifter, Write, load_at, stack_adjust};
 use crate::lift::flags::Flags;
 use crate::lift::flags::{ADJUST, PARITY};
 use iced_x86::Mnemonic;
+use vlk_arch::arch::RegisterIndex;
 use vlk_arch::arch::x86::{RAX, RBX, RCX, RDX, RSP};
 use vlk_ir::ir::{BinOp, Cond, Expr, MachineInstruction, RegRef, Stmt};
 
-pub(super) const OUTPUT: u16 = vlk_ir::ir::temporaries::X86_OUTPUTS;
+pub(super) const OUTPUT: RegisterIndex = vlk_ir::ir::temporaries::X86_OUTPUTS;
 
 /// The processor's flags register, for flags no instruction here set.
 pub(super) fn read_flags(lifter: &mut Lifter<'_>) -> Expr {
@@ -85,7 +86,8 @@ fn run<const N: usize>(
     instruction: MachineInstruction,
     inputs: Vec<Expr>,
 ) -> [Expr; N] {
-    let registers: [u16; N] = std::array::from_fn(|offset| OUTPUT + offset as u16);
+    let registers: [RegisterIndex; N] =
+        std::array::from_fn(|offset| OUTPUT + offset as RegisterIndex);
     for register in registers {
         lifter.out.preserve(Write::Register(register, None));
     }

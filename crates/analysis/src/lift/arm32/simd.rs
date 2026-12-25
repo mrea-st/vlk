@@ -14,6 +14,7 @@
 mod decode;
 
 use std::fmt;
+use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::FxHashSet;
 
@@ -35,7 +36,7 @@ pub(super) use decode::decode;
 
 /// Where an instruction keeps the values it computes from registers it then
 /// overwrites, until it has computed them all.
-const HELD: u16 = vlk_ir::ir::temporaries::ARM32_HELD;
+const HELD: RegisterIndex = vlk_ir::ir::temporaries::ARM32_HELD;
 
 const DEFAULT_NAN: u64 = 0x7fc0_0000;
 const SIGN: u64 = 0x8000_0000;
@@ -470,7 +471,7 @@ impl From<(Expr, Expr)> for Outcome {
 }
 
 fn half(number: u8) -> Expr {
-    Expr::reg(D0 + u16::from(number), 64)
+    Expr::reg(D0 + RegisterIndex::from(number), 64)
 }
 
 fn lane_value(lane: Scalar, bits: u8) -> Expr {
@@ -496,9 +497,9 @@ fn source(source: Source, bits: u8, offset: u8) -> Expr {
 /// The registers written, each from a value computed before any is
 /// written.
 fn write(lifter: &mut Lifter<'_>, writes: Vec<(u8, Expr)>) {
-    let slots: Vec<u16> = writes
+    let slots: Vec<RegisterIndex> = writes
         .iter()
-        .map(|(number, _)| D0 + u16::from(*number))
+        .map(|(number, _)| D0 + RegisterIndex::from(*number))
         .collect();
     let mut held = 0;
     let mut values = Vec::with_capacity(writes.len());
@@ -1415,7 +1416,7 @@ impl Structures {
         write(lifter, writes);
         for (register, value) in copied {
             if value != half(register) {
-                lifter.out.assign(D0 + u16::from(register), value);
+                lifter.out.assign(D0 + RegisterIndex::from(register), value);
             }
         }
         for (offset, value, width) in stores {
@@ -1425,7 +1426,7 @@ impl Structures {
         let advance = match self.writeback {
             Writeback::None => return,
             Writeback::Transfer => Expr::number(self.transferred() as u64),
-            Writeback::Register(register) => Expr::reg(u16::from(register), 32),
+            Writeback::Register(register) => Expr::reg(RegisterIndex::from(register), 32),
         };
         let base = lifter.located(self.base, 0, pc, thumb);
         let moved = lifter.displaced(self.base, base, BinOp::Add, advance);
@@ -1636,7 +1637,12 @@ impl Instruction {
                 count,
                 core,
             } => (0..count)
-                .map(|offset| (d + offset, replicate(Expr::reg(u16::from(core), 32), bits)))
+                .map(|offset| {
+                    (
+                        d + offset,
+                        replicate(Expr::reg(RegisterIndex::from(core), 32), bits),
+                    )
+                })
                 .collect(),
             Self::ToLane { bits, lane, core } => {
                 let shift = u64::from(lane.index) * u64::from(bits);
@@ -1648,7 +1654,7 @@ impl Instruction {
                         and(half(lane.register), !(mask << shift)),
                         Expr::bin(
                             BinOp::Shl,
-                            and(Expr::reg(u16::from(core), 32), mask),
+                            and(Expr::reg(RegisterIndex::from(core), 32), mask),
                             Expr::number(shift),
                         ),
                     ),

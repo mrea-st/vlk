@@ -4,6 +4,7 @@
 
 use rustc_hash::FxHashMap;
 use std::collections::{BTreeMap, BTreeSet};
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_base::random;
 use vlk_ir::ir::semantics::{case_taken, faults, fold, holds, mask, scalar, sign_extend};
@@ -203,7 +204,7 @@ pub(super) struct State {
     /// The run, whose two lowest bits say whether registers and memory hold
     /// small values where nothing was written.
     seed: u64,
-    registers: FxHashMap<u16, u64>,
+    registers: FxHashMap<RegisterIndex, u64>,
     /// The bytes written; any other holds `fill`, or else what `chosen` gives its address.
     memory: FxHashMap<u64, u8>,
     fill: Option<u8>,
@@ -219,7 +220,7 @@ pub(super) struct State {
 #[derive(Clone)]
 struct Own {
     followed: FrameAddresses,
-    sp: u16,
+    sp: RegisterIndex,
     from: u64,
     bytes: u64,
 }
@@ -298,7 +299,7 @@ fn accesses(stmt: &Stmt) -> Vec<(&Expr, u8)> {
 }
 
 impl State {
-    fn register(&self, index: u16) -> u64 {
+    fn register(&self, index: RegisterIndex) -> u64 {
         self.registers.get(&index).copied().unwrap_or_else(|| {
             let value = chosen(&[self.seed, 1, u64::from(index)]);
             if self.seed & 1 == 1 {
@@ -429,7 +430,7 @@ impl State {
 /// values are looked up once for all of them.
 struct Watch<'a> {
     candidates: &'a [Candidate],
-    registers: Vec<u16>,
+    registers: Vec<RegisterIndex>,
     /// The places in `registers` of those each candidate reads on each side, and whether
     /// it reads memory.
     reads: Vec<([Vec<usize>; 2], bool)>,
@@ -445,19 +446,20 @@ impl<'a> Watch<'a> {
             crate::registers_read(expr, &mut read);
             read
         };
-        let sides: Vec<[BTreeSet<u16>; 2]> = candidates
+        let sides: Vec<[BTreeSet<RegisterIndex>; 2]> = candidates
             .iter()
             .map(|(old, new)| [read(old), read(new)])
             .collect();
-        let registers: Vec<u16> = sides
+        let registers: Vec<RegisterIndex> = sides
             .iter()
             .flatten()
             .flatten()
             .copied()
-            .collect::<BTreeSet<u16>>()
+            .collect::<BTreeSet<RegisterIndex>>()
             .into_iter()
             .collect();
-        let place = |register: &u16| registers.binary_search(register).expect("a register read");
+        let place =
+            |register: &RegisterIndex| registers.binary_search(register).expect("a register read");
         let reads = sides
             .iter()
             .zip(candidates)
@@ -616,7 +618,7 @@ pub(super) fn modelled(
             }
         }
     }
-    let state = |prefix: &str, shared: &BTreeMap<u16, String>| -> Option<State> {
+    let state = |prefix: &str, shared: &BTreeMap<RegisterIndex, String>| -> Option<State> {
         let mut registers = FxHashMap::default();
         for (&name, value) in &named {
             if let Some(register) = name.strip_prefix(prefix).and_then(|rest| rest.parse().ok()) {
@@ -849,7 +851,7 @@ const POINTERS: usize = 4;
 fn overlapping(application: &Application) -> Vec<State> {
     let pointers = pointers(application);
     // A register the entry facts tie to others keeps the value `starting` gives it.
-    let tied = |register: u16| {
+    let tied = |register: RegisterIndex| {
         application.entry_extensions.contains_key(&register)
             || application
                 .entry_pairs
@@ -915,7 +917,7 @@ fn overlapping(application: &Application) -> Vec<State> {
 /// The registers, at most `POINTERS`, that the function reads on entry and whose entry
 /// values some load or store takes its address from, through the registers the function
 /// sets from them anywhere.
-pub(super) fn pointers(application: &Application) -> Vec<u16> {
+pub(super) fn pointers(application: &Application) -> Vec<RegisterIndex> {
     let blocks = &application.before;
     let sp = application.stack_entries.0;
     let live = super::candidates::live(blocks, &vlk_ir::ir::cfg::Cfg::normal(blocks));
@@ -924,19 +926,19 @@ pub(super) fn pointers(application: &Application) -> Vec<u16> {
     };
     entered.remove(&sp);
     // The entry registers each register may hold a value from, wherever it is set.
-    let mut from: BTreeMap<u16, BTreeSet<u16>> = entered
+    let mut from: BTreeMap<RegisterIndex, BTreeSet<RegisterIndex>> = entered
         .iter()
         .map(|&register| (register, BTreeSet::from([register])))
         .collect();
     let stmts = || application.before.iter().flat_map(|block| &block.stmts);
-    let sources = |expr: &Expr, from: &BTreeMap<u16, BTreeSet<u16>>| {
+    let sources = |expr: &Expr, from: &BTreeMap<RegisterIndex, BTreeSet<RegisterIndex>>| {
         let mut read = BTreeSet::new();
         crate::registers_read(expr, &mut read);
         read.iter()
             .filter_map(|register| from.get(register))
             .flatten()
             .copied()
-            .collect::<BTreeSet<u16>>()
+            .collect::<BTreeSet<RegisterIndex>>()
     };
     loop {
         let mut grown = false;
@@ -1059,12 +1061,12 @@ fn run(
                 // A changed register an output takes keeps its value, the
                 // output's destination taking the new one, as the product
                 // has the passes read a call.
-                let routed: BTreeSet<u16> = stmt
+                let routed: BTreeSet<RegisterIndex> = stmt
                     .call_outputs()
                     .iter()
                     .map(|output| output.register)
                     .collect();
-                let mut fresh: BTreeMap<u16, u64> = stmt
+                let mut fresh: BTreeMap<RegisterIndex, u64> = stmt
                     .call_clobbers()
                     .into_iter()
                     .map(|register| {

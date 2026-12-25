@@ -4,6 +4,7 @@ use super::{
     write_destination, write_operand,
 };
 use crate::lift::flags::{ADJUST, ALL, CARRY, OVERFLOW, PARITY, SIGN, ZERO};
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::semantics::mask;
 
@@ -444,7 +445,7 @@ pub(super) fn signed_product_lost(a: &Expr, b: &Expr, width: u8) -> Expr {
 
 /// What a multiply's high half `high` holds beyond what its low half
 /// `low` implies, zero or its sign: nonzero when the product did not fit.
-fn lost_high(high: u16, low: u16, width: u8, signed: bool) -> Expr {
+fn lost_high(high: RegisterIndex, low: RegisterIndex, width: u8, signed: bool) -> Expr {
     let high = Lifter::read_reg(high, width);
     let expected = if signed {
         Expr::op(

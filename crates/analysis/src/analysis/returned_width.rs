@@ -2,6 +2,7 @@
 //! the low word of every value that reaches a return, joined.
 
 use rustc_hash::FxHashMap;
+use vlk_arch::arch::RegisterIndex;
 
 use crate::ssa::Ssa;
 use crate::ssa::ranges::{Fact, expression};
@@ -26,7 +27,7 @@ pub struct Returned {
     pub signed: Option<bool>,
     /// The registers whose whole value on entry may be returned: the result
     /// is also as wide as each of them.
-    pub entered: Vec<u16>,
+    pub entered: Vec<RegisterIndex>,
     /// Whether it is wide only for what a callee may leave in the whole register.
     pub passed: bool,
     /// Whether some return gives the constant of a negative word, as code for a
@@ -111,7 +112,7 @@ impl Upper {
     }
 }
 
-fn upper(expr: &Expr, of: &dyn Fn(u16) -> Upper) -> Upper {
+fn upper(expr: &Expr, of: &dyn Fn(RegisterIndex) -> Upper) -> Upper {
     let fact = |expr: &Expr| {
         expression(expr, &|value, bits| Some(of(value).fact().truncate(bits)))
             .unwrap_or(Fact::TOP)
@@ -184,7 +185,7 @@ fn upper(expr: &Expr, of: &dyn Fn(u16) -> Upper) -> Upper {
 
 enum Definition<'a> {
     Assigned(&'a Expr, u8),
-    Joined(&'a [u16]),
+    Joined(&'a [RegisterIndex]),
     /// A result a callee returns as a word.
     Word,
     /// What the call at this block and position leaves in the whole register.
@@ -195,11 +196,11 @@ enum Definition<'a> {
 /// and choices as through φs.
 struct Reaching<'a> {
     values: Vec<&'a Expr>,
-    definitions: FxHashMap<u16, Definition<'a>>,
+    definitions: FxHashMap<RegisterIndex, Definition<'a>>,
 }
 
 fn reaching<'a>(ssa: &'a Ssa, narrow_return: &dyn Fn(u64) -> bool) -> Reaching<'a> {
-    let mut all: FxHashMap<u16, Definition<'a>> = FxHashMap::default();
+    let mut all: FxHashMap<RegisterIndex, Definition<'a>> = FxHashMap::default();
     for phi in ssa.phis.iter().flatten() {
         all.insert(phi.value, Definition::Joined(&phi.args));
     }
@@ -259,7 +260,11 @@ fn reaching<'a>(ssa: &'a Ssa, narrow_return: &dyn Fn(u64) -> bool) -> Reaching<'
 
 /// Whether `value`, assigned to `index`, is a φ of `index` moved by a
 /// constant: a counter is as wide as what it counts from and to.
-fn steps(index: u16, value: &Expr, definitions: &FxHashMap<u16, Definition<'_>>) -> bool {
+fn steps(
+    index: RegisterIndex,
+    value: &Expr,
+    definitions: &FxHashMap<RegisterIndex, Definition<'_>>,
+) -> bool {
     matches!(
         value,
         Expr::Bin { op: BinOp::Add | BinOp::Sub, lhs, rhs, .. }
@@ -277,12 +282,13 @@ pub fn returned_width(ir: &FunctionIr, narrow_return: &dyn Fn(u64) -> bool) -> O
         values,
         definitions,
     } = reaching(&ssa, narrow_return);
-    let mut entry: Vec<(u16, u16)> = ssa.entry.iter().map(|(from, to)| (*from, *to)).collect();
+    let mut entry: Vec<(RegisterIndex, RegisterIndex)> =
+        ssa.entry.iter().map(|(from, to)| (*from, *to)).collect();
     entry.sort_unstable();
-    let mut order: Vec<u16> = definitions.keys().copied().collect();
+    let mut order: Vec<RegisterIndex> = definitions.keys().copied().collect();
     order.sort_unstable();
     // A constant may take several instructions, whose parts are wider than it.
-    let mut constants: FxHashMap<u16, u64> = FxHashMap::default();
+    let mut constants: FxHashMap<RegisterIndex, u64> = FxHashMap::default();
     for index in order {
         if let Definition::Assigned(value, bits) = &definitions[&index]
             && let Some(value) = evaluate(value, &|read| constants.get(&read).copied())
@@ -290,8 +296,9 @@ pub fn returned_width(ir: &FunctionIr, narrow_return: &dyn Fn(u64) -> bool) -> O
             constants.insert(index, value & mask(u32::from(*bits)));
         }
     }
-    let mut known: FxHashMap<u16, Upper> = FxHashMap::default();
-    let of = |known: &FxHashMap<u16, Upper>, value: u16| match known.get(&value) {
+    let mut known: FxHashMap<RegisterIndex, Upper> = FxHashMap::default();
+    let of = |known: &FxHashMap<RegisterIndex, Upper>, value: RegisterIndex| match known.get(&value)
+    {
         Some(upper) => *upper,
         None if definitions.contains_key(&value) => Upper::NONE,
         None => entry
@@ -300,9 +307,9 @@ pub fn returned_width(ir: &FunctionIr, narrow_return: &dyn Fn(u64) -> bool) -> O
             .map_or(Upper::PASSED, Upper::entered)
             .join(Upper::COMPUTED),
     };
-    let mut readers: FxHashMap<u16, Vec<u16>> = FxHashMap::default();
+    let mut readers: FxHashMap<RegisterIndex, Vec<RegisterIndex>> = FxHashMap::default();
     for (index, definition) in &definitions {
-        let mut read = |value: u16| readers.entry(value).or_default().push(*index);
+        let mut read = |value: RegisterIndex| readers.entry(value).or_default().push(*index);
         match definition {
             Definition::Assigned(value, _) => {
                 vlk_ir::ir::visit::for_each_expr_read(value, &mut read);
@@ -313,10 +320,11 @@ pub fn returned_width(ir: &FunctionIr, narrow_return: &dyn Fn(u64) -> bool) -> O
     }
     // Values are numbered as they are met from the entry on, so most are
     // settled the first time.
-    let mut pending: std::collections::BTreeSet<u16> = definitions.keys().copied().collect();
+    let mut pending: std::collections::BTreeSet<RegisterIndex> =
+        definitions.keys().copied().collect();
     while let Some(index) = pending.pop_first() {
         let definition = &definitions[&index];
-        let read = |value: u16| of(&known, value);
+        let read = |value: RegisterIndex| of(&known, value);
         let upper = match definition {
             Definition::Assigned(..) if constants.contains_key(&index) => {
                 upper(&Expr::number(constants[&index]), &read)
@@ -415,8 +423,9 @@ pub fn with_words(program: &Program, ir: &FunctionIr, addr: u64, returned: Retur
         let (Some(tested), Some(read)) = (read(0), read(mask(32))) else {
             return returned;
         };
-        let of =
-            |demands: &FxHashMap<u16, u64>, register| demands.get(register).copied().unwrap_or(0);
+        let of = |demands: &FxHashMap<RegisterIndex, u64>, register| {
+            demands.get(register).copied().unwrap_or(0)
+        };
         for register in &returned.entered {
             let test = of(&tested, register) != 0;
             untested |= !test && !negative;
@@ -488,7 +497,7 @@ pub fn returns_address(ir: &FunctionIr) -> bool {
     false
 }
 
-fn register(value: &Expr) -> Option<u16> {
+fn register(value: &Expr) -> Option<RegisterIndex> {
     match value {
         Expr::Reg { index, .. } => Some(*index),
         _ => None,

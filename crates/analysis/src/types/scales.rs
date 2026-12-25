@@ -1,10 +1,11 @@
 use rustc_hash::FxHashMap;
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::{Expr, FunctionIr, StmtKind, VALUE_BASE, VARIABLE_BASE};
 
-pub(crate) fn register_scales(ir: &FunctionIr) -> FxHashMap<u16, u64> {
+pub(crate) fn register_scales(ir: &FunctionIr) -> FxHashMap<RegisterIndex, u64> {
     let mut scales = FxHashMap::default();
-    let mut writes = FxHashMap::<u16, usize>::default();
+    let mut writes = FxHashMap::<RegisterIndex, usize>::default();
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         for register in vlk_ir::ir::visit::statement_writes(stmt) {
             *writes.entry(register).or_default() += 1;
@@ -50,13 +51,13 @@ pub(crate) fn register_scales(ir: &FunctionIr) -> FxHashMap<u16, u64> {
 
 /// The scales of [`register_scales`], and the alignment of every other variable that
 /// has one in all its values.
-pub fn address_register_scales(ir: &FunctionIr) -> FxHashMap<u16, u64> {
+pub fn address_register_scales(ir: &FunctionIr) -> FxHashMap<RegisterIndex, u64> {
     let mut scales = register_scales(ir);
     let Some(ssa) = crate::ssa::build(ir) else {
         return scales;
     };
     let ranges = crate::ssa::ranges::Ranges::solve(&ssa);
-    let mut zeros: FxHashMap<u16, u32> = FxHashMap::default();
+    let mut zeros: FxHashMap<RegisterIndex, u32> = FxHashMap::default();
     for (value, register) in (VALUE_BASE..).zip(&ssa.origin) {
         if *register >= VARIABLE_BASE
             && let Some(fact) = ranges.fact(value)

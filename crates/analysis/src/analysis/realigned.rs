@@ -6,6 +6,7 @@
 //! one that is chosen for it.
 
 use rustc_hash::FxHashMap;
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::cfg::{Cfg, Place, analysis, forward, replace};
 use vlk_ir::ir::visit::{collect_reads, low_word, statement_writes_register, substitute_values};
@@ -74,7 +75,7 @@ struct Rounding {
 
 /// How the statement `at` of a block rounds the stack pointer down, by a mask or by the bits
 /// a multiple leaves, either of which the block may compute first.
-fn rounding(stmts: &[Stmt], at: usize, sp: u16) -> Option<Rounding> {
+fn rounding(stmts: &[Stmt], at: usize, sp: RegisterIndex) -> Option<Rounding> {
     let StmtKind::Assign { dest, value, .. } = &stmts[at].kind else {
         return None;
     };
@@ -155,10 +156,10 @@ fn rounding(stmts: &[Stmt], at: usize, sp: u16) -> Option<Rounding> {
 
 /// `expr` after `stmts` of its block, with what they last assign for the registers other
 /// than the stack pointer, through `depth` assignments.
-fn computed(stmts: &[Stmt], expr: &Expr, sp: u16, depth: u8) -> Expr {
+fn computed(stmts: &[Stmt], expr: &Expr, sp: RegisterIndex, depth: u8) -> Expr {
     let mut read = rustc_hash::FxHashSet::default();
     collect_reads(expr, &mut read);
-    let values: Vec<(u16, Expr)> = read
+    let values: Vec<(RegisterIndex, Expr)> = read
         .into_iter()
         .filter(|register| *register != sp && depth != 0)
         .filter_map(|register| {
@@ -268,13 +269,13 @@ impl Held {
 /// What is known of the registers at a point.
 #[derive(Clone, Default, PartialEq)]
 struct Registers {
-    held: FxHashMap<u16, Held>,
+    held: FxHashMap<RegisterIndex, Held>,
     /// What each holds as a number, where that is not just any.
-    numbers: FxHashMap<u16, Fact>,
+    numbers: FxHashMap<RegisterIndex, Fact>,
 }
 
 impl Registers {
-    fn held(&self, register: u16) -> Held {
+    fn held(&self, register: RegisterIndex) -> Held {
         self.held.get(&register).copied().unwrap_or(Held::Other)
     }
 
@@ -355,7 +356,7 @@ impl Saved {
 }
 
 struct Follow {
-    sp: u16,
+    sp: RegisterIndex,
     /// Whether an address has 32 bits.
     narrow: bool,
     multiple: u32,

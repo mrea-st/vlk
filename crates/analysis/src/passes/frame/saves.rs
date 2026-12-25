@@ -1,6 +1,7 @@
 //! The saves and restores of the registers a function keeps for its caller.
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_arch::arch::{link_register, stack_pointer};
 use vlk_ir::ir::cfg::{Liveness, Place};
@@ -15,9 +16,9 @@ use vlk_types::types::CallKind;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Use {
     /// The register's value on entry is stored.
-    Save(u16),
+    Save(RegisterIndex),
     /// The register is loaded whole.
-    Restore(u16),
+    Restore(RegisterIndex),
     Other,
 }
 
@@ -42,7 +43,7 @@ fn elide(ir: &mut FunctionIr) {
     let unread = unread_assignments(ir);
     let frame = Frame::of(ir);
     let touches = touches(ir, &frame, &unread);
-    let mut slots: FxHashMap<Address, (u16, u8)> = FxHashMap::default();
+    let mut slots: FxHashMap<Address, (RegisterIndex, u8)> = FxHashMap::default();
     for touch in &touches {
         if let Use::Save(register) = touch.used {
             slots.insert(touch.address, (register, touch.bytes));
@@ -143,7 +144,7 @@ fn elide(ir: &mut FunctionIr) {
 /// comes back from another stack, the loads through one that is counted from there or points
 /// at no known place, with the register each sets. The stack pointer may point into the
 /// frame again there, and such a load is then the restore of a save.
-fn popped_elsewhere(ir: &FunctionIr, frame: &Frame) -> Vec<(Place, u16)> {
+fn popped_elsewhere(ir: &FunctionIr, frame: &Frame) -> Vec<(Place, RegisterIndex)> {
     let sp = stack_pointer(ir.isa);
     let mut popped = Vec::new();
     let mut switches = FxHashSet::default();
@@ -252,7 +253,7 @@ fn touches(ir: &FunctionIr, frame: &Frame, unread: &FxHashSet<Place>) -> Vec<Tou
     touches
 }
 
-fn saved(value: &Expr, sp: u16, state: &State) -> Option<u16> {
+fn saved(value: &Expr, sp: RegisterIndex, state: &State) -> Option<RegisterIndex> {
     let Expr::Reg { index, .. } = value else {
         return None;
     };
@@ -358,7 +359,7 @@ impl<'a> Sum<'a> {
 
 /// Whether after `restore` only tail calls read `register`, the link register, as the
 /// function's own return would.
-fn returns_through(ir: &FunctionIr, restore: Place, register: u16) -> bool {
+fn returns_through(ir: &FunctionIr, restore: Place, register: RegisterIndex) -> bool {
     let rest = &ir.code.blocks[restore.block].stmts[restore.position + 1..];
     link_register(ir.isa) == Some(register)
         && matches!(
@@ -385,7 +386,7 @@ fn returns_through(ir: &FunctionIr, restore: Place, register: u16) -> bool {
 /// reads after a restore would find it. `None` where another statement sets the register.
 fn kept_but_for_restores(
     ir: &FunctionIr,
-    register: u16,
+    register: RegisterIndex,
     bytes: u8,
     restores: &[Place],
     unread: &FxHashSet<Place>,

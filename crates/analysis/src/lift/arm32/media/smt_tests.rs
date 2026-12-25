@@ -3,6 +3,7 @@
 //! arithmetic on 64-bit vectors.
 
 use std::collections::BTreeMap;
+use vlk_arch::arch::RegisterIndex;
 
 use super::super::Lifter;
 use super::decode;
@@ -14,7 +15,7 @@ use vlk_smt::smt::{self, Proofs};
 
 /// The registers after the instruction, each as a term over r0 to r15, the
 /// GE mask in r16 and the Q flag in r17.
-fn lifted(word: u32) -> BTreeMap<u16, String> {
+fn lifted(word: u32) -> BTreeMap<RegisterIndex, String> {
     let program = vlk_program::program::Program::new(Image::from_code(Isa::Arm32, 0, vec![0; 4]));
     let mut lifter = Lifter::new(&program);
     decode(word, false)

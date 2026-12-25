@@ -1,15 +1,16 @@
 use crate::testing::assign;
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Block, Call, Cond, Expr, Stmt, StmtKind};
 use vlk_types::types::{CallKind, Convention};
 
-const SP: u16 = 31;
+const SP: RegisterIndex = 31;
 
 fn byte_at(addr: Expr) -> Expr {
     Expr::bin(BinOp::And, Expr::load(addr, 1), Expr::number(0xffff_ffff))
 }
 
-fn plus(register: u16, value: u64) -> Expr {
+fn plus(register: RegisterIndex, value: u64) -> Expr {
     Expr::bin(BinOp::Add, Expr::reg(register, 64), Expr::number(value))
 }
 

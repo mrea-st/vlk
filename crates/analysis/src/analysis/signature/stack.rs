@@ -1,4 +1,5 @@
 use rustc_hash::FxHashMap;
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_base::target::Isa;
 use vlk_ir::ir::cfg::{Cfg, Place, analysis, forward_on_known_ways, replace};
@@ -225,7 +226,7 @@ impl CallerFrame {
         uses: &mut FrameUses,
     ) {
         // Registers that hold an argument loaded from its slot.
-        let mut arguments: FxHashMap<u16, i64> = FxHashMap::default();
+        let mut arguments: FxHashMap<RegisterIndex, i64> = FxHashMap::default();
         let sp = vlk_arch::arch::stack_pointer(self.isa);
         // A return under Go's assembly ABI pops nothing.
         let restored = self
@@ -352,7 +353,7 @@ impl CallerFrame {
         &self,
         addr: &Expr,
         state: &State,
-        arguments: &FxHashMap<u16, i64>,
+        arguments: &FxHashMap<RegisterIndex, i64>,
     ) -> Option<i64> {
         match vlk_ir::ir::visit::low_word(addr) {
             Expr::Reg { index, .. } => arguments.get(index).copied(),
@@ -459,7 +460,7 @@ impl CallerFrame {
 /// The statement that takes the stack pointer from elsewhere before the return that ends
 /// `stmts`, as from where it was kept while a callee ran on another stack, and how far that
 /// is past its value on entry, which it has again at the return.
-fn restored(stmts: &[Stmt], sp: u16) -> Option<(usize, i64)> {
+fn restored(stmts: &[Stmt], sp: RegisterIndex) -> Option<(usize, i64)> {
     let (
         Stmt {
             kind: StmtKind::Ret { .. },

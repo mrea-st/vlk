@@ -3,6 +3,7 @@
 //! they are the members of a structure, whose floats come back in float registers.
 
 use rustc_hash::FxHashSet;
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::{FloatAbi, Isa};
 use vlk_ir::ir::visit::statement_writes;
 use vlk_ir::ir::{ResultRegister, Stmt, StmtKind};
@@ -124,7 +125,7 @@ pub(crate) fn float_members(
 }
 
 /// The registers whose uses after a call a [`ResultUse`] tells, in its order.
-pub(super) fn followed_registers(convention: Convention) -> Vec<u16> {
+pub(super) fn followed_registers(convention: Convention) -> Vec<RegisterIndex> {
     let integers = convention.integer_results();
     let first = (!convention.go_registers()).then_some(&integers[..1]);
     [&integers[1..], float_registers(convention)]
@@ -135,7 +136,7 @@ pub(super) fn followed_registers(convention: Convention) -> Vec<u16> {
         .collect()
 }
 
-pub(super) fn float_registers(convention: Convention) -> &'static [u16] {
+pub(super) fn float_registers(convention: Convention) -> &'static [RegisterIndex] {
     if convention.several_values() {
         convention.float_results()
     } else {
@@ -314,7 +315,7 @@ fn floats_left(program: &Program, addr: u64, passes: u8) -> Vec<Option<Precision
             return Vec::new();
         };
         let floats = float_registers(convention);
-        let written = |register: &u16| {
+        let written = |register: &RegisterIndex| {
             let mut stmts = blocks.iter().flat_map(|block| &block.stmts);
             stmts.any(|stmt| statement_writes(stmt).contains(register))
         };
@@ -476,7 +477,7 @@ fn floats_made(program: &Program, addr: u64, passes: u8) -> usize {
             made.unwrap_or_default()
         };
         let stmts = || blocks.iter().flat_map(|block| &block.stmts);
-        let assigned = |registers: &[u16]| {
+        let assigned = |registers: &[RegisterIndex]| {
             stmts().any(|stmt| {
                 matches!(&stmt.kind, StmtKind::Assign { dest, .. }
                     if registers.contains(&dest.index))
@@ -541,7 +542,7 @@ mod tests {
     use super::*;
 
     /// The results of the functions of `code`, which start at `starts`.
-    fn results_of_code(isa: Isa, code: &[u8], starts: &[u64]) -> Vec<Vec<(u16, String)>> {
+    fn results_of_code(isa: Isa, code: &[u8], starts: &[u64]) -> Vec<Vec<(RegisterIndex, String)>> {
         let mut image = Image::from_code(isa, 0, code.to_vec());
         let ends = starts.iter().skip(1).copied().chain([code.len() as u64]);
         for (&addr, end) in starts.iter().zip(ends) {
@@ -566,8 +567,8 @@ mod tests {
         starts.iter().map(results).collect()
     }
 
-    fn named(results: &[(u16, &str)]) -> Vec<(u16, String)> {
-        let owned = |(register, ty): &(u16, &str)| (*register, (*ty).to_owned());
+    fn named(results: &[(RegisterIndex, &str)]) -> Vec<(RegisterIndex, String)> {
+        let owned = |(register, ty): &(RegisterIndex, &str)| (*register, (*ty).to_owned());
         results.iter().map(owned).collect()
     }
 

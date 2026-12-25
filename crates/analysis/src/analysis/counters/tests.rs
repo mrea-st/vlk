@@ -1,10 +1,11 @@
 use super::*;
 use crate::analysis::loop_tests::Loops;
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{Block, RegRef};
 
-const COUNTER: u16 = vlk_ir::ir::VARIABLE_BASE + 1;
-const BOUND: u16 = 4;
+const COUNTER: RegisterIndex = vlk_ir::ir::VARIABLE_BASE + 1;
+const BOUND: RegisterIndex = 4;
 const STEP_AT: u64 = 0x100;
 
 fn counter() -> Expr {

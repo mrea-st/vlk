@@ -5,6 +5,7 @@
 //! skipped.
 
 use std::fmt::Write as _;
+use vlk_arch::arch::RegisterIndex;
 
 use crate::common;
 
@@ -731,7 +732,7 @@ fn narrowed(significand: u64, top: u64, bytes: u64) -> u64 {
 /// The registers and memory a call finds.
 #[derive(Default)]
 struct State {
-    registers: std::collections::BTreeMap<u16, u64>,
+    registers: std::collections::BTreeMap<RegisterIndex, u64>,
     memory: std::collections::BTreeMap<u64, u8>,
 }
 

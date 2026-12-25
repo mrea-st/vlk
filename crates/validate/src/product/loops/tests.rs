@@ -1,4 +1,5 @@
 use super::*;
+use vlk_arch::arch::RegisterIndex;
 
 #[test]
 fn quotients_solve_the_step_relation_modulo_the_width() {
@@ -24,11 +25,11 @@ fn steps_are_constant_additions_kept_to_the_width() {
     assert_eq!(step(&add(Expr::reg(7, 32), 16), 7, 64), None);
 }
 
-fn assign(index: u16, value: Expr) -> Stmt {
+fn assign(index: RegisterIndex, value: Expr) -> Stmt {
     Stmt::assign(vlk_ir::ir::RegRef::new(index, 64), value)
 }
 
-fn plus(index: u16, constant: u64) -> Expr {
+fn plus(index: RegisterIndex, constant: u64) -> Expr {
     Expr::unfolded(BinOp::Add, Expr::reg(index, 64), Expr::number(constant))
 }
 

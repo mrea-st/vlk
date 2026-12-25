@@ -1,5 +1,6 @@
 //! The arguments of system calls, which their numbers tell.
 
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::Expr;
 use vlk_types::types::{CallKind, Convention};
 
@@ -44,7 +45,7 @@ pub(crate) fn system_call_arguments(
     convention: Convention,
     number: u64,
     operation: Option<u64>,
-) -> Option<&'static [u16]> {
+) -> Option<&'static [RegisterIndex]> {
     let registers = convention.arguments();
     let arity = system_call_arity(isa, convention, number, operation)?;
     registers.get(1..(arity + 1).min(registers.len()))
@@ -55,7 +56,7 @@ pub(crate) fn system_call_arguments(
 pub(crate) fn system_call_with(
     isa: vlk_base::target::Isa,
     convention: Convention,
-    known: impl Fn(u16) -> Option<u64>,
+    known: impl Fn(RegisterIndex) -> Option<u64>,
 ) -> Option<Vec<Expr>> {
     let registers = convention.arguments();
     let number = known(*registers.first()?)?;

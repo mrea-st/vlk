@@ -1,4 +1,5 @@
 use super::*;
+use vlk_arch::arch::RegisterIndex;
 use vlk_arch::arch::stack_pointer;
 use vlk_base::target::Isa;
 use vlk_eval::eval;
@@ -515,7 +516,7 @@ fn a_narrow_parameter_copy_in_wider_arithmetic_keeps_its_width() {
     assert_eq!(returned(&ir), returned(&original), "{}", ir.render());
 }
 
-const PASSED: u16 = vlk_arch::arch::x86::XMM0 + 2;
+const PASSED: RegisterIndex = vlk_arch::arch::x86::XMM0 + 2;
 
 /// `f(register); return value;`, the call returning in `outputs`.
 fn passed_on(outputs: Vec<CallOutput>, value: Expr) -> FunctionIr {

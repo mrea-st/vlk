@@ -1,15 +1,16 @@
 use super::*;
 use crate::ir::{Cond, RegRef};
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 
-const SP: u16 = vlk_arch::arch::x86::RSP;
-const FP: u16 = 5;
+const SP: RegisterIndex = vlk_arch::arch::x86::RSP;
+const FP: RegisterIndex = 5;
 
-fn set(register: u16, value: Expr) -> Stmt {
+fn set(register: RegisterIndex, value: Expr) -> Stmt {
     Stmt::assign(RegRef::new(register, 64), value)
 }
 
-fn past(register: u16, offset: i64) -> Expr {
+fn past(register: RegisterIndex, offset: i64) -> Expr {
     Expr::unfolded(
         BinOp::Add,
         Expr::reg(register, 64),

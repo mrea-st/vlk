@@ -1,6 +1,7 @@
 use super::*;
+use vlk_arch::arch::RegisterIndex;
 
-fn r(index: u16) -> Expr {
+fn r(index: RegisterIndex) -> Expr {
     Expr::reg(index, 64)
 }
 
@@ -11,7 +12,7 @@ fn bin(op: BinOp, lhs: Expr, rhs: Expr) -> Expr {
 /// A word read of a stack argument its declaration makes a short.
 #[test]
 fn a_read_of_a_narrow_stack_arguments_word_reads_its_value_and_extends_it() {
-    const SP: u16 = 29;
+    const SP: RegisterIndex = 29;
     let rules = vlk_ir::ir::frame::Rules {
         sp: SP,
         convention: vlk_types::types::Convention::O32,

@@ -1,6 +1,7 @@
 use crate::analysis::word_calls::Declared;
 use rustc_hash::FxHashSet;
 use std::time::Instant;
+use vlk_arch::arch::RegisterIndex;
 use vlk_program::program::Program;
 use vlk_prototypes::prototypes;
 
@@ -166,7 +167,7 @@ fn simplify_registers(
     deadline: Option<Instant>,
 ) -> Result<
     (
-        FxHashSet<u16>,
+        FxHashSet<RegisterIndex>,
         Option<super::returned_width::Returned>,
         passes::deobfuscation::Simplification,
     ),
@@ -274,7 +275,7 @@ fn may_promote_frame_slots(ir: &FunctionIr, image: &vlk_loader::loader::Image) -
         })
 }
 
-pub(super) fn registers_to_split(ir: &FunctionIr) -> Vec<u16> {
+pub(super) fn registers_to_split(ir: &FunctionIr) -> Vec<RegisterIndex> {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let fp = vlk_arch::arch::frame_pointer(ir.isa);
     let addresses_frame = ir
@@ -290,7 +291,7 @@ pub(super) fn registers_to_split(ir: &FunctionIr) -> Vec<u16> {
             }
             _ => false,
         });
-    let word_temporaries: &[u16] = if vlk_arch::arch::pointer_bytes(ir.isa) == 4 {
+    let word_temporaries: &[RegisterIndex] = if vlk_arch::arch::pointer_bytes(ir.isa) == 4 {
         &crate::analysis::word_calls::TEMPORARIES
     } else {
         &[]
@@ -302,7 +303,7 @@ pub(super) fn registers_to_split(ir: &FunctionIr) -> Vec<u16> {
         .is_empty();
     // Elsewhere such slots are split where the function names them, as the
     // vector-scalar halves of 64-bit PowerPC.
-    let named: FxHashSet<u16> = if ir.isa == Isa::X86_64 {
+    let named: FxHashSet<RegisterIndex> = if ir.isa == Isa::X86_64 {
         FxHashSet::default()
     } else {
         let stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
@@ -311,8 +312,8 @@ pub(super) fn registers_to_split(ir: &FunctionIr) -> Vec<u16> {
             .filter(|register| vlk_arch::arch::rarely_named_slot(ir.isa, *register))
             .collect()
     };
-    let general: Vec<u16> = match ir.isa {
-        Isa::AArch64 | Isa::RiscV32 | Isa::RiscV64 => (0..=30).collect::<Vec<u16>>(),
+    let general: Vec<RegisterIndex> = match ir.isa {
+        Isa::AArch64 | Isa::RiscV32 | Isa::RiscV64 => (0..=30).collect::<Vec<RegisterIndex>>(),
         Isa::Mips32 => (0..=32)
             .chain(vlk_arch::arch::mips32::FLAG0..vlk_arch::arch::mips32::FLAG0 + 8)
             .collect(),
@@ -327,7 +328,7 @@ pub(super) fn registers_to_split(ir: &FunctionIr) -> Vec<u16> {
                 });
             }
             let locals = vlk_arch::arch::wasm::LOCAL0..vlk_arch::arch::wasm::LOCAL_END;
-            let mut general: Vec<u16> = used
+            let mut general: Vec<RegisterIndex> = used
                 .into_iter()
                 .filter(|register| {
                     *register < vlk_arch::arch::wasm::TRANSFER || locals.contains(register)
@@ -358,7 +359,7 @@ pub(super) fn registers_to_split(ir: &FunctionIr) -> Vec<u16> {
                 .iter()
                 .any(|output| x87_slots.contains(&output.register)),
         });
-    let x87: Vec<u16> = if uses_x87 {
+    let x87: Vec<RegisterIndex> = if uses_x87 {
         x87_slots
             .chain(X86_HELD..X86_HELD + X86_HELD_COUNT)
             .collect()
@@ -392,7 +393,7 @@ fn apply_types(
     ir: &mut FunctionIr,
     program: &Program,
     declared: Option<Declared>,
-    uniform_32: &FxHashSet<u16>,
+    uniform_32: &FxHashSet<RegisterIndex>,
     returned: Option<&super::returned_width::Returned>,
     deadline: Option<Instant>,
 ) -> Result<(), Error> {
@@ -571,7 +572,7 @@ fn settle_frame(
     Ok(references)
 }
 
-fn pointer_arguments(ir: &FunctionIr, program: &Program) -> Vec<u16> {
+fn pointer_arguments(ir: &FunctionIr, program: &Program) -> Vec<RegisterIndex> {
     let pointer = 8 * vlk_arch::arch::pointer_bytes(ir.isa);
     let mut pointer_values = Vec::new();
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {

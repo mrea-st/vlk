@@ -5,6 +5,7 @@ use crate::common;
 
 use rustc_hash::FxHashSet;
 use std::fmt::Write as _;
+use vlk_arch::arch::RegisterIndex;
 
 use vlk::eval;
 use vlk::ir::StmtKind;
@@ -136,7 +137,7 @@ pub fn interpret(
         );
         for arguments in inputs(case.arity) {
             let expected = (case.expected)(&arguments);
-            let registers: Vec<(u16, u64)> =
+            let registers: Vec<(RegisterIndex, u64)> =
                 (0..).zip(arguments.iter().map(|x| (*x).into())).collect();
             let setup = eval::Setup {
                 convention: CONVENTION,

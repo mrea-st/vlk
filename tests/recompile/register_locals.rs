@@ -1,4 +1,5 @@
 use super::*;
+use vlk_arch::arch::RegisterIndex;
 
 #[test]
 fn printed_byte_loop_uses_named_narrow_locals() {
@@ -66,7 +67,7 @@ fn byte_loop(name: &str, effect: &str) {
     assert!(!code.contains("(int8_t)("), "{code}");
     let code = code.replace("extern uint8_t state_ptr;", "");
     let code = replace_c_identifier(&code, "state_ptr", "state");
-    let registers: Vec<(u16, u64)> = ir
+    let registers: Vec<(RegisterIndex, u64)> = ir
         .declaration
         .params
         .iter()

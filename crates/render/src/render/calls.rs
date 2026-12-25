@@ -1,4 +1,5 @@
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_arch::arch::RegisterIndex;
 
 use crate::render::expr::Ctx;
 use crate::render::int::{ALL, Printed};
@@ -30,9 +31,9 @@ pub(super) use outputs::{captured, render, returned};
 #[derive(Default)]
 pub(super) struct Outputs {
     /// The registers that hold a result of each call, by its address, which nothing reads.
-    unread: FxHashSet<(Option<u64>, u16)>,
-    selector_slots: FxHashMap<u16, u64>,
-    pub(super) sources: FxHashMap<u16, String>,
+    unread: FxHashSet<(Option<u64>, RegisterIndex)>,
+    selector_slots: FxHashMap<RegisterIndex, u64>,
+    pub(super) sources: FxHashMap<RegisterIndex, String>,
     pub(super) declarations: Vec<String>,
     /// The array that holds the values of a call while they are assigned, and the most
     /// values a call puts there.
@@ -66,7 +67,7 @@ impl Outputs {
     /// What is known of the calls of `ir`, which holds those printed.
     pub(super) fn new(
         ir: &FunctionIr,
-        machine: &[(u16, String)],
+        machine: &[(RegisterIndex, String)],
         goroutine: Option<&super::goroutine::Goroutine>,
         reserved: &mut super::names::Names<'_>,
     ) -> Self {
@@ -186,7 +187,7 @@ impl Outputs {
 
     pub(super) fn find_selector_slots(&mut self, ir: &FunctionIr) {
         // A parameter is set once by the caller.
-        let mut writes: FxHashMap<u16, usize> = ir
+        let mut writes: FxHashMap<RegisterIndex, usize> = ir
             .declaration
             .params
             .iter()
@@ -542,7 +543,7 @@ fn identity_output(call: &Stmt, output: &CallOutput, ctx: &Ctx<'_>) -> bool {
         })
 }
 
-pub(super) fn read_once(nodes: &[Node]) -> FxHashSet<u16> {
+pub(super) fn read_once(nodes: &[Node]) -> FxHashSet<RegisterIndex> {
     crate::render::structure::node::read_counts(nodes)
         .into_iter()
         .filter(|(_, count)| *count == 1)
@@ -708,7 +709,7 @@ pub(super) fn call_in_reader(
 /// What `render` prints with `captured` read in place of the variable `dest`.
 pub(super) fn read_in<T>(
     captured: Printed,
-    dest: u16,
+    dest: RegisterIndex,
     ctx: &Ctx<'_>,
     render: impl FnOnce() -> T,
 ) -> T {

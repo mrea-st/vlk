@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -38,7 +39,7 @@ pub(super) struct Jump<'a> {
     pub image: &'a Image,
     pub block: usize,
     pub target: &'a Expr,
-    pub facts: RefCell<FxHashMap<(u16, u32, bool), Fact>>,
+    pub facts: RefCell<FxHashMap<(RegisterIndex, u32, bool), Fact>>,
 }
 
 impl Jump<'_> {
@@ -82,7 +83,7 @@ impl Jump<'_> {
 
     /// What `value` is assigned and how many bits of it, an address the image keeps fixed
     /// for a load of one, and the constant every path to it brings.
-    fn assigned(&self, value: u16) -> Option<(Expr, u8)> {
+    fn assigned(&self, value: RegisterIndex) -> Option<(Expr, u8)> {
         if let Some((expr, width)) = self.graph.assigned(value) {
             return Some((expr.clone(), width));
         }
@@ -105,7 +106,7 @@ impl Jump<'_> {
 
     /// The values `expr` comes from that nothing assigns, among them those of loads the
     /// image keeps fixed when `loads`.
-    fn sources(&self, expr: &Expr, loads: bool) -> Vec<u16> {
+    fn sources(&self, expr: &Expr, loads: bool) -> Vec<RegisterIndex> {
         let mut found = Vec::new();
         let mut seen = FxHashSet::default();
         let mut pending = vec![expr.clone()];
@@ -128,7 +129,7 @@ impl Jump<'_> {
     }
 
     /// Every value `expr` is computed from through assignments.
-    pub fn values(&self, expr: &Expr) -> FxHashSet<u16> {
+    pub fn values(&self, expr: &Expr) -> FxHashSet<RegisterIndex> {
         let mut seen = FxHashSet::default();
         let mut pending = vec![expr.clone()];
         while let Some(expr) = pending.pop() {
@@ -143,12 +144,12 @@ impl Jump<'_> {
         seen
     }
 
-    fn spilled(&self, value: u16) -> Option<u64> {
+    fn spilled(&self, value: RegisterIndex) -> Option<u64> {
         self.graph.spilled(value)
     }
 
     /// The load the target is computed from and constants, when it is one.
-    pub fn entry(&self) -> Option<u16> {
+    pub fn entry(&self) -> Option<RegisterIndex> {
         let mut sources = self.sources(self.target, false);
         // An index of one value reads one entry, which the image may keep fixed.
         if sources.is_empty() {
@@ -164,7 +165,7 @@ impl Jump<'_> {
     }
 
     /// Where the jump goes when the load `entry` reads `word`.
-    pub fn goes(&self, entry: u16, word: u64) -> Option<u64> {
+    pub fn goes(&self, entry: RegisterIndex, word: u64) -> Option<u64> {
         let known = RefCell::new(FxHashMap::default());
         known.borrow_mut().insert(entry, Fact::constant(word));
         self.goes_with(self.target, &known)
@@ -172,7 +173,7 @@ impl Jump<'_> {
             .map(|target| self.wrap(target))
     }
 
-    fn goes_with(&self, expr: &Expr, known: &RefCell<FxHashMap<u16, Fact>>) -> Fact {
+    fn goes_with(&self, expr: &Expr, known: &RefCell<FxHashMap<RegisterIndex, Fact>>) -> Fact {
         expression(expr, &|value, bits| {
             if let Some(fact) = known.borrow().get(&value) {
                 return Some(fact.truncate(bits));
@@ -422,7 +423,7 @@ impl Jump<'_> {
 }
 
 /// The value a term is, or the part of one, and how many of its bits.
-fn part(term: &Expr) -> Option<(u16, u8)> {
+fn part(term: &Expr) -> Option<(RegisterIndex, u8)> {
     match term {
         Expr::Reg { index, width } => Some((*index, *width)),
         Expr::Bin {

@@ -9,6 +9,7 @@ mod pairs;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -304,7 +305,11 @@ fn leading_floats(sites: &[Site]) -> Option<Leading> {
 
 /// What the calls of one import show of its arguments; `None` where they show none, which
 /// does not say that it takes none.
-fn arguments(sites: &[Site], convention: Convention, float_registers: &[u16]) -> Option<Arguments> {
+fn arguments(
+    sites: &[Site],
+    convention: Convention,
+    float_registers: &[RegisterIndex],
+) -> Option<Arguments> {
     if convention.counts_floats_with_integers() {
         let (positions, count) = positions(sites, convention)?;
         let floats = (0..count).map(|position| positions >> position & 1 != 0);
@@ -381,7 +386,7 @@ fn passed_by_each(
     sites: &[Site],
     shown: &mut Arguments,
     convention: Convention,
-    float_registers: &[u16],
+    float_registers: &[RegisterIndex],
 ) -> Vec<Arc<Arguments>> {
     loop {
         let own: Vec<Arc<Arguments>> = sites
@@ -405,7 +410,7 @@ fn passed(
     site: &Site,
     shown: &Arguments,
     convention: Convention,
-    float_registers: &[u16],
+    float_registers: &[RegisterIndex],
 ) -> Arguments {
     if convention == Convention::Elfv2 {
         let floats = floats_in_order(site, shown);
@@ -473,10 +478,10 @@ fn floats_in_order(site: &Site, shown: &Arguments) -> Vec<bool> {
 /// The first `integers` integer and `floats` floating-point argument registers.
 fn leading(
     convention: Convention,
-    float_registers: &[u16],
+    float_registers: &[RegisterIndex],
     integers: usize,
     floats: usize,
-) -> impl Iterator<Item = u16> {
+) -> impl Iterator<Item = RegisterIndex> {
     let integers = convention.arguments().iter().take(integers);
     integers.chain(float_registers.iter().take(floats)).copied()
 }
@@ -484,11 +489,11 @@ fn leading(
 /// One argument at each position, as `floats` tells which are floats.
 fn at_positions(
     convention: Convention,
-    float_registers: &[u16],
+    float_registers: &[RegisterIndex],
     floats: impl Iterator<Item = bool>,
 ) -> Arguments {
     let mut taken = 0;
-    let registers: Vec<u16> = floats
+    let registers: Vec<RegisterIndex> = floats
         .zip(convention.arguments())
         .enumerate()
         .map(|(position, (float, integer))| {
@@ -508,9 +513,13 @@ fn at_positions(
 }
 
 /// The arguments in `registers`, which an import takes at least, and maybe further `floats`.
-fn least(convention: Convention, registers: impl Iterator<Item = u16>, floats: bool) -> Arguments {
+fn least(
+    convention: Convention,
+    registers: impl Iterator<Item = RegisterIndex>,
+    floats: bool,
+) -> Arguments {
     let word = convention.stack_slot_bytes() as u64;
-    let value = |register: u16| {
+    let value = |register: RegisterIndex| {
         let (bytes, class) = if convention.arguments().contains(&register) {
             (word, RegisterClass::Integer)
         } else {
@@ -546,7 +555,7 @@ fn undecided(
     sites: &[Site],
     arguments: Option<&Arguments>,
     convention: Convention,
-    float_registers: &[u16],
+    float_registers: &[RegisterIndex],
 ) -> Option<Undecided> {
     // How many registers from `count` on may each pass a parameter.
     let open = |count: usize, registers: &dyn Fn(&Site) -> Vec<Register>| {
@@ -700,7 +709,7 @@ fn unshown(
 
 /// The integer registers from the one at `position` on that hold what the function also keeps
 /// in its frame.
-fn kept_from(position: usize, site: &Site, convention: Convention) -> Vec<u16> {
+fn kept_from(position: usize, site: &Site, convention: Convention) -> Vec<RegisterIndex> {
     (convention.arguments().iter().zip(&site.integers))
         .skip(position)
         .take_while(|(_, state)| **state == Register::Kept)
@@ -766,7 +775,7 @@ fn may_pass(
     own: Option<&Arguments>,
     told: bool,
     convention: Convention,
-    float_registers: &[u16],
+    float_registers: &[RegisterIndex],
 ) -> Option<Undecided> {
     let listed = |known| Undecided {
         known,
@@ -887,7 +896,7 @@ fn leaves_go(image: &Image, function: u64, stmt: &Stmt) -> Option<Convention> {
 }
 
 /// Calls, by their block and position, with the registers they hand on.
-pub(crate) type Handed = Vec<((usize, usize), Vec<u16>)>;
+pub(crate) type Handed = Vec<((usize, usize), Vec<RegisterIndex>)>;
 
 /// The calls in `blocks` that show no argument themselves and hand on what the function
 /// was given, each with the argument registers that still hold it: those of code the
@@ -926,7 +935,7 @@ pub(crate) fn handed_unseen(
     for (index, entry) in entries(image, blocks, registers).into_iter().enumerate() {
         let Some(mut sources) = entry else { continue };
         for (position, stmt) in blocks[index].stmts.iter().enumerate() {
-            let handed: Vec<u16> = registers
+            let handed: Vec<RegisterIndex> = registers
                 .iter()
                 .zip(&sources)
                 .take_while(|(_, sources)| sources.iter().eq([&Source::Entered]))
@@ -1036,7 +1045,7 @@ pub(crate) fn hand_on(program: &Program, unseen: Handed, blocks: &mut [Block]) {
 
 /// The registers in which the call `stmt` may hand on parameters of its function, beyond
 /// what is known of its arguments.
-pub(crate) fn handed_registers<'a>(program: &'a Program, stmt: &Stmt) -> &'a [u16] {
+pub(crate) fn handed_registers<'a>(program: &'a Program, stmt: &Stmt) -> &'a [RegisterIndex] {
     may_pass_more(program, stmt).map_or(&[], |call| &call.handed)
 }
 
@@ -1350,8 +1359,7 @@ pub(crate) fn join_doubles(program: &Program, stmt: &mut Stmt) {
         return;
     };
     let registers = convention.arguments();
-    let is =
-        |arg: &Expr, register: &u16| matches!(arg, Expr::Reg { index, .. } if index == register);
+    let is = |arg: &Expr, register: &RegisterIndex| matches!(arg, Expr::Reg { index, .. } if index == register);
     let last = 16 - (paired.doubles | paired.integers).leading_zeros() as usize;
     let in_place = |args: &[Expr]| {
         args.iter()
@@ -1552,7 +1560,7 @@ fn all(program: &Program) -> ImportArguments {
         read,
         known: FxHashMap::default(),
     };
-    let mut entered: BTreeMap<u64, FxHashSet<u16>> = BTreeMap::new();
+    let mut entered: BTreeMap<u64, FxHashSet<RegisterIndex>> = BTreeMap::new();
     for (caller, site) in sites
         .iter()
         .filter(|(target, _)| imports.contains(target))
@@ -1755,10 +1763,10 @@ pub(super) fn named_registers(
     image: &Image,
     function: &vlk_loader::loader::Function,
     convention: Convention,
-    read: &FxHashSet<u16>,
-) -> Option<FxHashSet<u16>> {
+    read: &FxHashSet<RegisterIndex>,
+) -> Option<FxHashSet<RegisterIndex>> {
     let named = named_parameters(image, function, convention)?;
-    let taken = |read: &FxHashSet<u16>| {
+    let taken = |read: &FxHashSet<RegisterIndex>| {
         let taken = named.registers(image, convention, |taken| read.is_subset(taken));
         taken.into_iter().next()
     };
@@ -1769,14 +1777,14 @@ pub(super) fn named_registers(
 /// `register`: one of them leaves it, or one an argument before it goes in, changed by
 /// another call, and none writes it for this one or may hand a parameter on in it. One
 /// whose function was itself entered with what it holds shows what the calls of that do.
-pub(super) fn left_unset(program: &Program, addr: u64, register: u16) -> bool {
+pub(super) fn left_unset(program: &Program, addr: u64, register: RegisterIndex) -> bool {
     unset_by_callers(program, addr, register, &mut FxHashSet::default())
 }
 
 fn unset_by_callers(
     program: &Program,
     addr: u64,
-    register: u16,
+    register: RegisterIndex,
     seen: &mut FxHashSet<u64>,
 ) -> bool {
     if !seen.insert(addr) {
@@ -1794,7 +1802,7 @@ fn unset_by_callers(
         for site in sites_of(image, &blocks, convention, &targets, &through, &|stmt| {
             given::left(program, stmt)
         }) {
-            let of = |registers: &[u16], states: &[Register]| {
+            let of = |registers: &[RegisterIndex], states: &[Register]| {
                 let position = registers.iter().position(|other| *other == register)?;
                 Some(states[..=position].to_vec())
             };
@@ -1910,7 +1918,7 @@ fn pointer_calls(program: &Program, address: u64) -> FxHashMap<u64, PointerCall>
     };
     // Each call stands for a callee of its own, at an address no code has.
     let mut calls = FxHashMap::default();
-    let mut holders: FxHashMap<u64, FxHashSet<u16>> = FxHashMap::default();
+    let mut holders: FxHashMap<u64, FxHashSet<RegisterIndex>> = FxHashMap::default();
     for (block, body) in blocks.iter().enumerate() {
         for (position, stmt) in body.stmts.iter().enumerate() {
             if let Some(through) = through_pointer(image, convention, stmt)
@@ -1962,7 +1970,7 @@ fn pointer_calls(program: &Program, address: u64) -> FxHashMap<u64, PointerCall>
             );
             let undecided = more.is_some();
             let more = more.into_iter().flat_map(|more| more.handed);
-            let mut registers: Vec<u16> = own.registers().chain(more).collect();
+            let mut registers: Vec<RegisterIndex> = own.registers().chain(more).collect();
             registers.sort_by_key(|register| floats.contains(register));
             PointerCall {
                 registers: Some(registers),
@@ -2061,9 +2069,9 @@ fn entry_reads<'a>(
     image: &Image,
     blocks: &'a [Block],
     convention: Convention,
-) -> FxHashMap<u16, Vec<&'a Stmt>> {
+) -> FxHashMap<RegisterIndex, Vec<&'a Stmt>> {
     let registers = argument_registers(image, convention);
-    let mut found: FxHashMap<u16, Vec<&Stmt>> = FxHashMap::default();
+    let mut found: FxHashMap<RegisterIndex, Vec<&Stmt>> = FxHashMap::default();
     if blocks.is_empty() {
         return found;
     }
@@ -2104,9 +2112,9 @@ fn entry_reads<'a>(
 #[derive(Default)]
 struct Read {
     /// Those it reads a parameter from.
-    parameters: FxHashSet<u16>,
+    parameters: FxHashSet<RegisterIndex>,
     /// Those that hold arguments past the named ones, which it only saves.
-    further: FxHashSet<u16>,
+    further: FxHashSet<RegisterIndex>,
 }
 
 impl Read {
@@ -2128,12 +2136,12 @@ impl Read {
                 );
                 usize::from(further.from)
             });
-        let further: FxHashSet<u16> = match named {
+        let further: FxHashSet<RegisterIndex> = match named {
             0 => FxHashSet::default(),
             named => convention.arguments()[named..].iter().copied().collect(),
         };
         let floats = float_registers(image, convention);
-        let saved = |register: &u16, reads: &[&Stmt]| {
+        let saved = |register: &RegisterIndex, reads: &[&Stmt]| {
             floats.contains(register)
                 && matches!(
                     reads,
@@ -2159,7 +2167,7 @@ impl Read {
 
 /// The registers the debug information puts the parameters of a function in, where it
 /// tells the place of each.
-fn declared_registers(program: &Program, function: u64) -> Option<FxHashSet<u16>> {
+fn declared_registers(program: &Program, function: u64) -> Option<FxHashSet<RegisterIndex>> {
     let image = program.image();
     if let Ok(Some(declared)) = super::calls::declaration(image, function)
         && let Ok(abi) = &declared.signature.abi
@@ -2188,7 +2196,7 @@ fn declared_registers(program: &Program, function: u64) -> Option<FxHashSet<u16>
 }
 
 /// The registers in which `places` passes the parameters, or their addresses.
-fn registers_of(places: &vlk_types::types::SignatureAbi) -> FxHashSet<u16> {
+fn registers_of(places: &vlk_types::types::SignatureAbi) -> FxHashSet<RegisterIndex> {
     let locations = places
         .arguments
         .iter()
@@ -2210,7 +2218,7 @@ pub(crate) fn register_parameters(
     program: &Program,
     function: u64,
     blocks: &[Block],
-) -> FxHashMap<u16, bool> {
+) -> FxHashMap<RegisterIndex, bool> {
     let image = program.image();
     let convention = crate::lift::convention_of(program, function);
     let registers = argument_registers(image, convention).into_iter().collect();
@@ -2233,13 +2241,13 @@ struct Parameters<'a> {
     lifted: BTreeSet<u64>,
     read: FxHashMap<u64, Read>,
     calls: FxHashMap<u64, Vec<Site>>,
-    known: FxHashMap<u64, FxHashMap<u16, bool>>,
+    known: FxHashMap<u64, FxHashMap<RegisterIndex, bool>>,
 }
 
 impl Parameters<'_> {
     /// Finds which argument registers hold parameters of `functions`, given with the
     /// registers asked about. Each further caller is lifted once for all of them.
-    fn find(&mut self, functions: &BTreeMap<u64, FxHashSet<u16>>) {
+    fn find(&mut self, functions: &BTreeMap<u64, FxHashSet<RegisterIndex>>) {
         let image = self.program.image();
         let mut wanted = Vec::new();
         let mut further = BTreeSet::new();
@@ -2270,7 +2278,7 @@ impl Parameters<'_> {
                     named.parameters(image, convention, read)
                 })
             {
-                let known: FxHashMap<u16, bool> = asked
+                let known: FxHashMap<RegisterIndex, bool> = asked
                     .iter()
                     .filter(|register| taken.contains(register) || !possible.contains(register))
                     .map(|register| (*register, taken.contains(register)))
@@ -2319,7 +2327,7 @@ impl Parameters<'_> {
     }
 
     /// What the calls of `function` and its own code show of its argument registers.
-    fn shown(&self, function: u64) -> FxHashMap<u16, bool> {
+    fn shown(&self, function: u64) -> FxHashMap<RegisterIndex, bool> {
         let image = self.program.image();
         let convention = crate::lift::convention_of(self.program, function);
         let registers = argument_registers(image, convention);
@@ -2417,7 +2425,7 @@ impl Parameters<'_> {
 
 /// `site`, a call in a function that reads its parameters in the registers `read`, with
 /// those it still holds told apart from what the function was merely entered with.
-fn handing(mut site: Site, registers: &[u16], read: &FxHashSet<u16>) -> Site {
+fn handing(mut site: Site, registers: &[RegisterIndex], read: &FxHashSet<RegisterIndex>) -> Site {
     for (register, state) in registers
         .iter()
         .zip(site.integers.iter_mut().chain(&mut site.floats))
@@ -2430,7 +2438,7 @@ fn handing(mut site: Site, registers: &[u16], read: &FxHashSet<u16>) -> Site {
 }
 
 /// The integer argument registers, then those for floats, as a [`Site`] has them.
-fn argument_registers(image: &Image, convention: Convention) -> Vec<u16> {
+fn argument_registers(image: &Image, convention: Convention) -> Vec<RegisterIndex> {
     convention
         .arguments()
         .iter()
@@ -2445,12 +2453,12 @@ fn argument_registers(image: &Image, convention: Convention) -> Vec<u16> {
 pub(super) fn results_of(
     image: &Image,
     blocks: &[Block],
-    slot: u16,
+    slot: RegisterIndex,
     targets: &FxHashSet<u64>,
 ) -> Vec<(u64, Precision)> {
     let mut found = Vec::new();
     for block in blocks {
-        let mut held: Vec<(u64, u16)> = Vec::new();
+        let mut held: Vec<(u64, RegisterIndex)> = Vec::new();
         for stmt in &block.stmts {
             if let StmtKind::Call(Call {
                 kind,
@@ -2498,7 +2506,7 @@ pub(super) fn results_of(
 fn returned_results(
     image: &Image,
     blocks: &[Block],
-    slot: u16,
+    slot: RegisterIndex,
     targets: &FxHashSet<u64>,
 ) -> BTreeSet<u64> {
     let step = |held: &mut BTreeSet<u64>, _: Place, stmt: &Stmt| {
@@ -2545,7 +2553,7 @@ fn returned_results(
 fn float_sizes_read(
     program: &Program,
     addr: u64,
-    slot: u16,
+    slot: RegisterIndex,
     seen: &mut FxHashSet<u64>,
 ) -> BTreeSet<u8> {
     let mut found = BTreeSet::new();
@@ -2575,7 +2583,7 @@ fn float_sizes_read(
 
 /// The registers a call passes floats in. ARM's hold two singles each, both of which
 /// the whole register passes.
-fn float_registers(image: &Image, convention: Convention) -> &'static [u16] {
+fn float_registers(image: &Image, convention: Convention) -> &'static [RegisterIndex] {
     if convention.platform() != Convention::Aapcs32 {
         convention.float_arguments()
     } else if image.float_abi == vlk_base::target::FloatAbi::Soft {
@@ -2636,7 +2644,7 @@ pub(crate) fn declared_by_calls(
 }
 
 /// The register a call returns a float in.
-fn float_result_register(image: &Image) -> Option<u16> {
+fn float_result_register(image: &Image) -> Option<RegisterIndex> {
     if image.isa == vlk_base::target::Isa::Arm32 {
         float_registers(image, Convention::Aapcs32).first().copied()
     } else {
@@ -2646,7 +2654,7 @@ fn float_result_register(image: &Image) -> Option<u16> {
 
 /// The precision of the float that `stmt` reads in the float register `register`: that of
 /// an operation, or the width of a store.
-pub(super) fn float_read(stmt: &Stmt, register: u16) -> Option<Precision> {
+pub(super) fn float_read(stmt: &Stmt, register: RegisterIndex) -> Option<Precision> {
     match &stmt.kind {
         StmtKind::Store { value, width, .. } if is_register(value, register) => match width {
             4 => Some(Precision::Single),
@@ -2660,12 +2668,12 @@ pub(super) fn float_read(stmt: &Stmt, register: u16) -> Option<Precision> {
     }
 }
 
-fn is_register(value: &Expr, slot: u16) -> bool {
+fn is_register(value: &Expr, slot: RegisterIndex) -> bool {
     matches!(vlk_ir::ir::visit::low_word(value), Expr::Reg { index, .. } if *index == slot)
 }
 
 /// The precision of the operation in `value` that reads `slot`.
-pub(super) fn used_as(value: &Expr, slot: u16) -> Option<Precision> {
+pub(super) fn used_as(value: &Expr, slot: RegisterIndex) -> Option<Precision> {
     // A single-precision instruction of PowerPC reads singles from registers that hold
     // them as doubles.
     let narrowed = |arg: &Expr| {
@@ -2758,7 +2766,7 @@ fn sites_of(
     leaves: &dyn Fn(&Stmt) -> given::Left,
 ) -> Vec<Site> {
     let integers = convention.arguments();
-    let registers: Vec<u16> = integers
+    let registers: Vec<RegisterIndex> = integers
         .iter()
         .chain(float_registers(image, convention))
         .copied()
@@ -2853,7 +2861,7 @@ fn sites_of(
                         // A lane goes where the register does that it is put into.
                         let made = match &stmt.kind {
                             StmtKind::Assign { dest, .. } => dest.index,
-                            _ => u16::MAX,
+                            _ => RegisterIndex::MAX,
                         };
                         let low = match vector_half(image.isa, made) {
                             Some(true) => made - 1,
@@ -3113,7 +3121,7 @@ fn name_copied_floats(
 }
 
 /// Whether `register` holds the whole of what `float` does after `stmts`.
-fn holds_copy(stmts: &[Stmt], register: u16, float: u16) -> bool {
+fn holds_copy(stmts: &[Stmt], register: RegisterIndex, float: RegisterIndex) -> bool {
     let writes =
         |register| move |stmt: &Stmt| vlk_ir::ir::visit::statement_writes_register(stmt, register);
     let Some(at) = stmts.iter().rposition(writes(register)) else {
@@ -3135,7 +3143,7 @@ fn landing_pads(image: &Image, blocks: &[Block]) -> Vec<(u64, Vec<(u64, u64)>)> 
 
 /// The stack pointer, and the frame pointer where the function sets it from
 /// the stack pointer as it starts.
-fn frame_registers(blocks: &[Block], isa: Isa) -> Vec<u16> {
+fn frame_registers(blocks: &[Block], isa: Isa) -> Vec<RegisterIndex> {
     let sp = vlk_arch::arch::stack_pointer(isa);
     let fp = vlk_arch::arch::frame_pointer(isa);
     let framed = blocks[0].stmts.iter().any(|stmt| {
@@ -3146,7 +3154,7 @@ fn frame_registers(blocks: &[Block], isa: Isa) -> Vec<u16> {
 }
 
 /// Whether `expr` is one of `registers`, or a constant from it.
-fn based_on(expr: &Expr, registers: &[u16]) -> bool {
+fn based_on(expr: &Expr, registers: &[RegisterIndex]) -> bool {
     match expr {
         Expr::Reg { index, .. } => registers.contains(index),
         Expr::Bin {
@@ -3159,7 +3167,7 @@ fn based_on(expr: &Expr, registers: &[u16]) -> bool {
     }
 }
 
-fn stores_to_frame(stmt: &Stmt, register: u16, frame: &[u16]) -> bool {
+fn stores_to_frame(stmt: &Stmt, register: RegisterIndex, frame: &[RegisterIndex]) -> bool {
     let StmtKind::Store { addr, value, .. } = &stmt.kind else {
         return false;
     };
@@ -3177,8 +3185,8 @@ fn stores_to_frame(stmt: &Stmt, register: u16, frame: &[u16]) -> bool {
 }
 
 /// Whether `stmt` reads `register` only as the place of what it loads or stores.
-fn only_addressed(stmt: &Stmt, register: u16) -> bool {
-    fn elsewhere(expr: &Expr, register: u16) -> bool {
+fn only_addressed(stmt: &Stmt, register: RegisterIndex) -> bool {
+    fn elsewhere(expr: &Expr, register: RegisterIndex) -> bool {
         match expr {
             Expr::Reg { index, .. } => *index == register,
             Expr::Load { addr, .. } if based_on(addr, &[register]) => false,
@@ -3198,7 +3206,7 @@ fn only_addressed(stmt: &Stmt, register: u16) -> bool {
 }
 
 /// Whether `stmt` may read `register`, the registers it reads unnamed too.
-fn reads(stmt: &Stmt, register: u16, convention: Convention) -> bool {
+fn reads(stmt: &Stmt, register: RegisterIndex, convention: Convention) -> bool {
     match &stmt.kind {
         // Where it goes is not known, nor what the code there reads.
         StmtKind::BrIndirect { .. } | StmtKind::Unsupported { .. } => true,
@@ -3214,7 +3222,13 @@ fn reads(stmt: &Stmt, register: u16, convention: Convention) -> bool {
     }
 }
 
-fn pass(image: &Image, registers: &[u16], sources: &mut Sources, stmt: &Stmt, at: (usize, usize)) {
+fn pass(
+    image: &Image,
+    registers: &[RegisterIndex],
+    sources: &mut Sources,
+    stmt: &Stmt,
+    at: (usize, usize),
+) {
     let nothing = vlk_prototypes::prototypes::called(image, stmt)
         .is_some_and(|prototype| prototype.ret == CType::Void);
     for (register, sources) in registers.iter().zip(sources) {
@@ -3258,7 +3272,7 @@ fn pass(image: &Image, registers: &[u16], sources: &mut Sources, stmt: &Stmt, at
 /// What each block starts with, or none where no path is seen to reach it. A
 /// landing pad starts with the exception and its selector, and nothing else that was in
 /// the argument registers before.
-fn entries(image: &Image, blocks: &[Block], registers: &[u16]) -> Vec<Option<Sources>> {
+fn entries(image: &Image, blocks: &[Block], registers: &[RegisterIndex]) -> Vec<Option<Sources>> {
     let step = |sources: &mut Sources, at: Place, stmt: &Stmt| {
         pass(image, registers, sources, stmt, (at.block, at.position));
     };
@@ -3300,7 +3314,7 @@ fn entries(image: &Image, blocks: &[Block], registers: &[u16]) -> Vec<Option<Sou
 
 /// Whether `register`, which holds `value`, holds where `call` goes, so that it is no
 /// argument: lifting names the slot of an import in both.
-fn is_target(register: u16, value: &Expr, call: &Call) -> bool {
+fn is_target(register: RegisterIndex, value: &Expr, call: &Call) -> bool {
     use vlk_ir::ir::visit::untruncated;
     match (&call.through, call.target) {
         (Some(through), _) => {
@@ -3319,7 +3333,7 @@ fn moves_vector(
     blocks: &[Block],
     (block, position): (usize, usize),
     isa: Isa,
-    frame: &[u16],
+    frame: &[RegisterIndex],
 ) -> bool {
     let stmts = &blocks[block].stmts;
     let StmtKind::Assign { dest, .. } = &stmts[position].kind else {
@@ -3380,7 +3394,7 @@ fn passes_a_value(
         return false;
     }
     // An instruction that writes a float clears the rest of its vector register.
-    let upper_half = |low: u16, register: u16| {
+    let upper_half = |low: RegisterIndex, register: RegisterIndex| {
         convention.float_arguments().contains(&low)
             && match convention {
                 Convention::Aapcs64
@@ -3398,7 +3412,7 @@ fn passes_a_value(
     // One that loads a pair sets two arguments.
     let files = [convention.arguments(), convention.float_arguments()];
     let file = files.into_iter().find(|file| file.contains(&dest.index));
-    let argument = |register: u16| {
+    let argument = |register: RegisterIndex| {
         register >= vlk_ir::ir::TEMP_BASE
             || register == dest.index
             || upper_half(dest.index, register)

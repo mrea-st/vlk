@@ -1,6 +1,7 @@
 use super::{coalesce_copies, coalesce_render_copies};
 use crate::testing::assign;
 use std::collections::BTreeMap;
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{
     BinOp, Block, Call, Cond, Expr, FunctionIr, RegRef, Stmt, StmtKind, VARIABLE_BASE,
@@ -194,7 +195,7 @@ fn values_a_register_held_one_after_another_become_one_variable() {
     ir.code.variable_registers = [(v1, 0), (v2, 1), (v3, 0)].into_iter().collect();
     let mut addressed = ir.clone();
     coalesce_copies(&mut ir);
-    let written: Vec<u16> = ir.code.blocks[0]
+    let written: Vec<RegisterIndex> = ir.code.blocks[0]
         .stmts
         .iter()
         .filter_map(|stmt| match &stmt.kind {
@@ -290,7 +291,7 @@ fn a_register_reused_for_a_pointer_copy_keeps_the_values_apart() {
     );
     ir.code.variable_registers = [(v1, 0), (v2, 1), (v3, 0), (v4, 2)].into_iter().collect();
     coalesce_copies(&mut ir);
-    let written: Vec<u16> = ir.code.blocks[0]
+    let written: Vec<RegisterIndex> = ir.code.blocks[0]
         .stmts
         .iter()
         .filter_map(|stmt| match &stmt.kind {
@@ -314,7 +315,7 @@ fn coalesces_every_call_output_without_renaming_physical_sources() {
         dest: RegRef::new(register, 64),
     }));
     for (index, output) in outputs.iter_mut().enumerate() {
-        output.dest.index = VARIABLE_BASE + 4 + index as u16;
+        output.dest.index = VARIABLE_BASE + 4 + index as RegisterIndex;
     }
     let mut stmts = vec![Stmt::from(Call {
         target: Some(0x1000),
@@ -326,13 +327,13 @@ fn coalesces_every_call_output_without_renaming_physical_sources() {
             vlk_types::types::Convention::Aapcs64,
         )
     })];
-    for index in 0..4u16 {
+    for index in 0..4 {
         stmts.push(Stmt::assign(
             RegRef::new(VARIABLE_BASE + index, 64),
             Expr::reg(VARIABLE_BASE + 4 + index, 64),
         ));
     }
-    for index in 0..4u16 {
+    for index in 0..4 {
         stmts.push(Stmt::store(
             Expr::number(0x1000 + u64::from(index) * 8),
             Expr::reg(VARIABLE_BASE + index, 64),

@@ -1,5 +1,6 @@
 use rustc_hash::FxHashSet;
 use std::process::Command;
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_base::target::Isa;
 use vlk_eval::eval::{self, Outcome};
@@ -26,7 +27,7 @@ fn lift(code: &[u8], result: Expr) -> FunctionIr {
     ir
 }
 
-fn setup(registers: &[(u16, u64)]) -> eval::Setup<'_> {
+fn setup(registers: &[(RegisterIndex, u64)]) -> eval::Setup<'_> {
     eval::Setup {
         seed: 1,
         registers,
@@ -108,7 +109,7 @@ fn source(instruction: MachineInstruction, inputs: &[u64]) -> Result<Vec<u64>, &
     })
 }
 
-fn returned(ir: &FunctionIr, registers: &[(u16, u64)]) -> u64 {
+fn returned(ir: &FunctionIr, registers: &[(RegisterIndex, u64)]) -> u64 {
     match eval::run_with_machine(ir, &setup(registers), &source) {
         Outcome::Return { value, .. } => value,
         other => panic!("{other:?}\n{}", ir.render()),

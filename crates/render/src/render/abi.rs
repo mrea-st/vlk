@@ -1,3 +1,4 @@
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::FunctionIr;
 use vlk_types::types::{AbiPiece, CType, Param};
 
@@ -7,7 +8,7 @@ use vlk_analysis::passes::abi_plan;
 
 #[derive(Clone)]
 pub(super) struct Capture {
-    pub register: u16,
+    pub register: RegisterIndex,
     /// Its variable, or the parameter or member itself where it reads as that.
     pub name: String,
     pub object: String,
@@ -45,7 +46,7 @@ pub(super) struct Plan {
     ret: CType,
     result_address: Option<ResultAddress>,
     /// The variables the declarations of the plan set.
-    pub declared: Vec<u16>,
+    pub declared: Vec<RegisterIndex>,
 }
 
 /// How the body reads the address of the result object.
@@ -65,7 +66,7 @@ fn bits_of(access: String, precision: vlk_types::types::Precision) -> String {
     expr::float_bits(value, precision).text
 }
 
-fn physical(ir: &FunctionIr, register: u16) -> Param {
+fn physical(ir: &FunctionIr, register: RegisterIndex) -> Param {
     ir.declaration
         .params
         .iter()
@@ -291,7 +292,7 @@ impl Plan {
     }
 
     /// Whether `register` captures an entry word declared as an integer.
-    pub fn integer_capture(&self, register: u16) -> bool {
+    pub fn integer_capture(&self, register: RegisterIndex) -> bool {
         self.captures
             .iter()
             .any(|capture| capture.register == register && capture.ty.integer().is_some())

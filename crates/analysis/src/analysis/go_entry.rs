@@ -1,4 +1,5 @@
 use rustc_hash::FxHashSet;
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_arch::arch::x86::{FS_BASE, XMM0};
 use vlk_base::target::Isa;
@@ -6,7 +7,7 @@ use vlk_ir::ir::{BinOp, Block, Call, Expr, RegRef, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 
 /// The register Go code on x86-64 holds the running goroutine in.
-pub(super) const GOROUTINE: u16 = 14;
+pub(super) const GOROUTINE: RegisterIndex = 14;
 
 /// Whether `addr` is where Go code on x86-64 keeps the running goroutine of the thread.
 pub(super) fn goroutine_slot(addr: &Expr) -> bool {

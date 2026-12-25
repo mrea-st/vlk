@@ -1,4 +1,5 @@
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::semantics::value_width_in;
 use vlk_ir::ir::visit::{for_each_write, statement_destinations};
@@ -7,13 +8,14 @@ use vlk_ir::ir::{BinOp, Expr, FunctionIr, StmtKind};
 /// How many low bits can be set in what each variable holds. An address
 /// takes a whole pointer however small its value: in a position-independent
 /// image the value is only an offset from where the image is loaded.
-pub fn value_bits(ir: &FunctionIr) -> FxHashMap<u16, u32> {
+pub fn value_bits(ir: &FunctionIr) -> FxHashMap<RegisterIndex, u32> {
     let pointer = u32::from(vlk_arch::arch::pointer_bits(ir.isa));
-    let variable = |index: u16| (vlk_ir::ir::TEMP_BASE..vlk_ir::ir::VALUE_BASE).contains(&index);
-    let mut known: FxHashMap<u16, u32> = FxHashMap::default();
+    let variable =
+        |index: RegisterIndex| (vlk_ir::ir::TEMP_BASE..vlk_ir::ir::VALUE_BASE).contains(&index);
+    let mut known: FxHashMap<RegisterIndex, u32> = FxHashMap::default();
     let mut assigned = Vec::new();
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
-        let mut write = |index: u16, width: u32| {
+        let mut write = |index: RegisterIndex, width: u32| {
             if variable(index) {
                 let bits = known.entry(index).or_insert(0);
                 *bits = (*bits).max(width);
@@ -37,7 +39,7 @@ pub fn value_bits(ir: &FunctionIr) -> FxHashMap<u16, u32> {
     // Each round widens what an assignment shows to be wider, until none
     // does. A value that keeps growing, as a counter does a bit a round,
     // grows to the next width of an integer type at once.
-    let mut grown: FxHashMap<u16, u32> = FxHashMap::default();
+    let mut grown: FxHashMap<RegisterIndex, u32> = FxHashMap::default();
     for _ in 0..=64 {
         let mut changed = false;
         for (index, width, value) in &assigned {
@@ -80,10 +82,11 @@ pub struct SignExtended {
 
 /// The variables that hold nothing but sign-extended values, and constants that fit beside
 /// them.
-pub fn sign_extended(ir: &FunctionIr) -> FxHashMap<u16, SignExtended> {
-    let variable = |index: u16| (vlk_ir::ir::TEMP_BASE..vlk_ir::ir::VALUE_BASE).contains(&index);
-    let mut held: FxHashMap<u16, Option<SignExtended>> = FxHashMap::default();
-    let mut extends: FxHashSet<u16> = FxHashSet::default();
+pub fn sign_extended(ir: &FunctionIr) -> FxHashMap<RegisterIndex, SignExtended> {
+    let variable =
+        |index: RegisterIndex| (vlk_ir::ir::TEMP_BASE..vlk_ir::ir::VALUE_BASE).contains(&index);
+    let mut held: FxHashMap<RegisterIndex, Option<SignExtended>> = FxHashMap::default();
+    let mut extends: FxHashSet<RegisterIndex> = FxHashSet::default();
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
             for_each_write(stmt, |index| {
@@ -142,8 +145,8 @@ pub(crate) fn address(expr: &Expr, addresses: &std::collections::BTreeSet<u64>) 
     }
 }
 
-fn range_bits(expr: &Expr, known: &FxHashMap<u16, u32>) -> u32 {
-    let read = |index: u16, width: u32| {
+fn range_bits(expr: &Expr, known: &FxHashMap<RegisterIndex, u32>) -> u32 {
+    let read = |index: RegisterIndex, width: u32| {
         Some(crate::ssa::ranges::Fact::width(
             width.min(known.get(&index).copied().unwrap_or(64)),
         ))

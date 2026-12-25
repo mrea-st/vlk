@@ -5,6 +5,7 @@
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use vlk_arch::arch::RegisterIndex;
 
 use iced_x86::{
     Decoder, DecoderOptions, FlowControl, Instruction, InstructionInfoFactory, Mnemonic, OpKind,
@@ -19,20 +20,20 @@ use vlk_base::target::Isa;
 use vlk_eval::eval::{self, hash};
 use vlk_ir::ir::FunctionIr;
 
-const RSP: u16 = 4;
-const R15: u16 = 15;
+const RSP: RegisterIndex = 4;
+const R15: RegisterIndex = 15;
 
 /// The general registers a case may use: the runner keeps the stack in rsp
 /// and its state pointer in r15.
-fn usable_register_index(index: u16) -> bool {
+fn usable_register_index(index: RegisterIndex) -> bool {
     index != RSP && index != R15
 }
 
-fn register_name(index: u16) -> String {
+fn register_name(index: RegisterIndex) -> String {
     if index >= vlk_arch::arch::x86::XMM0 {
         return vlk_ir::ir::reg_name(vlk_base::target::Isa::X86_64, index, 64);
     }
-    NAMES[usize::from(index)].to_owned()
+    NAMES[index as usize].to_owned()
 }
 
 const NAMES: [&str; 16] = [
@@ -70,18 +71,18 @@ struct Outcome {
 
 /// Where a vector slot of the IR lies among the case's vector words: the
 /// xmm halves first, then the ymm upper halves.
-fn vector_word(index: u16) -> Option<usize> {
+fn vector_word(index: RegisterIndex) -> Option<usize> {
     use vlk_arch::arch::x86::{XMM0, YMM_UPPER};
     match index {
-        _ if (XMM0..XMM0 + 16).contains(&index) => Some(usize::from(index - XMM0)),
+        _ if (XMM0..XMM0 + 16).contains(&index) => Some((index - XMM0) as usize),
         _ if (YMM_UPPER..YMM_UPPER + 16).contains(&index) => {
-            Some(16 + usize::from(index - YMM_UPPER))
+            Some(16 + (index - YMM_UPPER) as usize)
         }
         _ => None,
     }
 }
 
-fn vector_slots() -> impl Iterator<Item = u16> {
+fn vector_slots() -> impl Iterator<Item = RegisterIndex> {
     use vlk_arch::arch::x86::{XMM0, YMM_UPPER};
     (XMM0..XMM0 + 16).chain(YMM_UPPER..YMM_UPPER + 16)
 }
@@ -415,7 +416,7 @@ fn random_instruction(
 fn compare(seed: u64) -> Vec<u8> {
     let register = |key| {
         let index = (hash(seed, key) % 16) as u8;
-        if usable_register_index(u16::from(index)) {
+        if usable_register_index(RegisterIndex::from(index)) {
             index
         } else {
             0
@@ -470,7 +471,7 @@ struct Prepared {
     instructions: Vec<Instruction>,
     /// Flags left undefined by an instruction of the body and not defined since.
     undefined: u32,
-    registers: Vec<(u16, u64)>,
+    registers: Vec<(RegisterIndex, u64)>,
 }
 
 fn prepare_case(seed: u64, info: &mut InstructionInfoFactory) -> Option<Prepared> {
@@ -489,7 +490,7 @@ fn prepare_case(seed: u64, info: &mut InstructionInfoFactory) -> Option<Prepared
         body.extend(bytes);
         instructions.push(decoded);
     }
-    let registers: Vec<(u16, u64)> = (0..16u16)
+    let registers: Vec<(RegisterIndex, u64)> = (0..16)
         .filter(|index| usable_register_index(*index))
         .map(|index| (index, value(seed, 0x100 + u64::from(index))))
         .chain(vector_slots().map(|slot| (slot, float_bits(seed, 0x200 + u64::from(slot)))))
@@ -560,7 +561,7 @@ fn lifted_instructions_match_the_processor() {
             for (index, value) in &case.registers {
                 match vector_word(*index) {
                     Some(word) => vectors[word] = *value,
-                    None => registers[usize::from(*index)] = *value,
+                    None => registers[*index as usize] = *value,
                 }
             }
             Case {
@@ -599,7 +600,7 @@ fn lifted_instructions_match_the_processor() {
             &case.registers,
             |index| match vector_word(index) {
                 Some(word) => outcome.vectors[word],
-                None => outcome.registers[usize::from(index)],
+                None => outcome.registers[index as usize],
             },
             register_name,
             |index, a, b| {
@@ -669,7 +670,7 @@ fn lifted_instructions_match_the_processor() {
 
 /// The registers memory cases address through, pointing into the middle
 /// of the buffer; every other register holds a small value.
-const POINTERS: [u16; 4] = [3, 6, 7, 12];
+const POINTERS: [RegisterIndex; 4] = [3, 6, 7, 12];
 
 /// The opcode bytes, then `modrm` with a SIB byte, a byte displacement and room for an
 /// immediate, addressed through a pointer register.
@@ -791,7 +792,7 @@ fn memory_instruction(
     }
     let details = info.info(&decoded);
     let addressed = details.used_memory().iter().all(|memory| {
-        POINTERS.contains(&gpr(memory.base()).map_or(u16::MAX, |(index, _)| index))
+        POINTERS.contains(&gpr(memory.base()).map_or(RegisterIndex::MAX, |(index, _)| index))
             && (memory.index() == Register::None
                 || gpr(memory.index()).is_some_and(|(index, _)| {
                     !POINTERS.contains(&index) && usable_register_index(index)
@@ -806,10 +807,10 @@ fn memory_instruction(
     (addressed && registers && !details.used_memory().is_empty()).then_some((bytes, decoded))
 }
 
-fn gpr(register: Register) -> Option<(u16, u8)> {
+fn gpr(register: Register) -> Option<(RegisterIndex, u8)> {
     (register.is_gpr()).then(|| {
         (
-            register.full_register().number() as u16,
+            register.full_register().number() as RegisterIndex,
             (register.size() * 8) as u8,
         )
     })
@@ -842,7 +843,7 @@ fn lifted_memory_operands_match_the_processor() {
         }
         let mut registers = [0u64; 16];
         for (index, slot) in registers.iter_mut().enumerate() {
-            *slot = if POINTERS.contains(&(index as u16)) {
+            *slot = if POINTERS.contains(&(index as RegisterIndex)) {
                 BUFFER + (BUFFER_SIZE / 2) as u64 + hash(seed, 0x300 + index as u64) % 256
             } else {
                 hash(seed, 0x100 + index as u64) % 64
@@ -880,9 +881,9 @@ fn compare_with_memory(
             continue;
         }
         findings.tried += 1;
-        let registers: Vec<(u16, u64)> = (0..16u16)
+        let registers: Vec<(RegisterIndex, u64)> = (0..16)
             .filter(|index| usable_register_index(*index))
-            .map(|index| (index, case.registers[usize::from(index)]))
+            .map(|index| (index, case.registers[index as usize]))
             .chain(vector_slots().map(|slot| {
                 (
                     slot,
@@ -914,7 +915,7 @@ fn compare_with_memory(
             &words(&outcome.memory),
             |index| match vector_word(index) {
                 Some(word) => outcome.vectors[word],
-                None => outcome.registers[usize::from(index)],
+                None => outcome.registers[index as usize],
             },
             register_name,
             |index, a, b| a == b || index >= vlk_arch::arch::x86::XMM0 && same_float_bits(a, b),
@@ -1337,9 +1338,9 @@ fn agree_on_cases(runner: Command, codes: &[Vec<u8>]) {
         assert_eq!(outcome.signal, 0, "instruction case {kind}");
         let ir = lifted(Isa::X86_64, [case.code.as_slice(), &[0xc3]].concat()).expect("lifted");
         assert!(unsupported(&ir).is_none(), "{}", ir.render());
-        let registers: Vec<_> = (0..16u16)
+        let registers: Vec<_> = (0..16)
             .filter(|index| usable_register_index(*index))
-            .map(|index| (index, case.registers[usize::from(index)]))
+            .map(|index| (index, case.registers[index as usize]))
             .chain(vector_slots().map(|index| (index, case.vectors[vector_word(index).unwrap()])))
             .collect();
         let before = case.memory.as_ref().unwrap();
@@ -1363,7 +1364,7 @@ fn agree_on_cases(runner: Command, codes: &[Vec<u8>]) {
         for (index, initial) in &registers {
             let actual = match vector_word(*index) {
                 Some(word) => outcome.vectors[word],
-                None => outcome.registers[usize::from(*index)],
+                None => outcome.registers[*index as usize],
             };
             assert_eq!(
                 after.get(index).unwrap_or(initial),

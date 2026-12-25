@@ -121,9 +121,7 @@ fn recover_i386_arguments(ir: &mut FunctionIr, image: &Image) {
     let Some(mut ssa) = crate::ssa::build(&named) else {
         return;
     };
-    if crate::ssa::memory::Memory::name(&mut ssa, 32, false).is_none() {
-        return;
-    }
+    crate::ssa::memory::Memory::name(&mut ssa, 32, false);
     let ranges = Ranges::solve(&ssa);
     for (block, position, format, prototype) in pending {
         let StmtKind::Call(Call {

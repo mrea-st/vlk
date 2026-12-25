@@ -6,6 +6,7 @@ use super::{
     reverse_lanes, selected, shifted_right, simd, source_halves, transposed, unzip, vector,
     widened, window, write_narrow,
 };
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::AesRound;
 use vlk_ir::ir::semantics::mask;
 
@@ -256,7 +257,7 @@ pub(super) fn lift_vector(lifter: &mut Lifter, ins: &Instruction) -> Option<()> 
 
 /// The product without carries of two 64-bit lanes, which fills a register, and the slot
 /// it goes to.
-fn whole_product(ins: &Instruction) -> Option<(u16, Expr, Expr)> {
+fn whole_product(ins: &Instruction) -> Option<(RegisterIndex, Expr, Expr)> {
     use a64::Opcode as O;
     let ops = ins.operands;
     let upper = match ins.opcode {
@@ -273,7 +274,7 @@ fn whole_product(ins: &Instruction) -> Option<(u16, Expr, Expr)> {
     };
     let (x, y) = (source(ops[1])?, source(ops[2])?);
     Some((
-        vlk_arch::arch::aarch64::V0 + 2 * number,
+        vlk_arch::arch::aarch64::V0 + 2 * RegisterIndex::from(number),
         lanewise(LaneOp::MulCarryless, 64, x.clone(), y.clone()),
         lanewise(LaneOp::MulHighCarryless, 64, x, y),
     ))
@@ -281,7 +282,7 @@ fn whole_product(ins: &Instruction) -> Option<(u16, Expr, Expr)> {
 
 /// The high half of twice the product of two signed scalars, rounded where asked and held
 /// at the largest number: its slot, its width and its value.
-fn scalar_multiply_high(ins: &Instruction) -> Option<(u16, u16, Expr)> {
+fn scalar_multiply_high(ins: &Instruction) -> Option<(RegisterIndex, u16, Expr)> {
     use a64::Opcode as O;
     let ops = ins.operands;
     let rounded = match ins.opcode {
@@ -518,7 +519,7 @@ fn bitwise(ins: &Instruction, dest: Vector) -> Option<Halves> {
 }
 
 /// A scalar from all lanes of a vector: its slot, its width and its value.
-fn across(ins: &Instruction) -> Option<(u16, u16, Expr)> {
+fn across(ins: &Instruction) -> Option<(RegisterIndex, u16, Expr)> {
     use a64::Opcode as O;
     let ops = ins.operands;
     let (slot, bits) = simd(ops[0])?;
@@ -684,9 +685,9 @@ fn permuted(ins: &Instruction, dest: Vector) -> Option<Halves> {
             let Operand::SIMDRegisterGroup(_, first, _, count @ 1..=4) = ops[1] else {
                 return None;
             };
-            let table = (0..2 * u16::from(count))
+            let table = (0..2 * RegisterIndex::from(count))
                 .map(|part| {
-                    let number = (first + part / 2) % 32;
+                    let number = (RegisterIndex::from(first) + part / 2) % 32;
                     Expr::reg(vlk_arch::arch::aarch64::V0 + 2 * number + part % 2, 64)
                 })
                 .collect::<Vec<_>>();

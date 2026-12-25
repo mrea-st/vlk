@@ -1,5 +1,6 @@
 use super::{Sharing, Summary};
 use crate::testing::compile_and_run;
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{
     BinOp, Call, CallOutput, Expr, FunctionIr, RegRef, Stmt, StmtKind, VARIABLE_BASE,
@@ -34,7 +35,7 @@ fn share_returning(
     }
 }
 
-fn put(register: u16, offset: u64, width: u8) -> Stmt {
+fn put(register: RegisterIndex, offset: u64, width: u8) -> Stmt {
     Stmt::store(
         Expr::bin(BinOp::Add, Expr::reg(register, 64), Expr::number(offset)),
         Expr::number(offset + 1),

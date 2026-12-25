@@ -1,4 +1,5 @@
 use rustc_hash::FxHashSet;
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_base::target::Isa;
 use vlk_ir::ir::temporaries::X86_READ;
@@ -40,7 +41,7 @@ pub(super) trait Machine {
     }
     /// The registers the instruction may write, for a statement that
     /// leaves it unsupported without saying which.
-    fn written(&mut self, _: &Self::Instruction) -> Option<Vec<u16>> {
+    fn written(&mut self, _: &Self::Instruction) -> Option<Vec<RegisterIndex>> {
         None
     }
     fn sets_flags(&self, _: &Self::Instruction) -> bool {
@@ -113,7 +114,7 @@ pub(super) fn exclusive(
     value: Option<Expr>,
     width: u8,
     ordered: bool,
-    output: u16,
+    output: RegisterIndex,
 ) -> Stmt {
     Stmt::machine(
         MachineInstruction::ArmExclusive {
@@ -143,7 +144,7 @@ pub(super) fn known<I>(
 
 pub(super) enum Write<'a> {
     /// A register and, where it is known, the value it then holds.
-    Register(u16, Option<&'a Expr>),
+    Register(RegisterIndex, Option<&'a Expr>),
     Memory,
 }
 
@@ -216,7 +217,7 @@ impl Emitter {
 
     /// Takes back the statements from `from` on if one rounds in a mode not
     /// known, and gives the registers they write.
-    pub(super) fn take_unrounded(&mut self, from: usize) -> Option<Vec<u16>> {
+    pub(super) fn take_unrounded(&mut self, from: usize) -> Option<Vec<RegisterIndex>> {
         if !self.unrounded.take() {
             return None;
         }
@@ -371,7 +372,7 @@ impl Emitter {
     }
 
     /// Writes a register, keeping what the pending flags still read of it.
-    pub(super) fn assign(&mut self, index: u16, value: Expr) {
+    pub(super) fn assign(&mut self, index: RegisterIndex, value: Expr) {
         self.preserve(Write::Register(index, Some(&value)));
         self.stmts
             .push(Stmt::assign(RegRef { index, width: 64 }, value));
@@ -407,7 +408,7 @@ impl Emitter {
                 for_each_write(stmt, |register| changes |= reads_register(&load, register));
                 changes
             };
-            let mut read = |register: u16| {
+            let mut read = |register: RegisterIndex| {
                 let mut operands = self.stmts[from..].iter().flat_map(Stmt::operands);
                 operands.any(|operand| reads_register(operand, register))
                     || self.flags.pending.as_mut().is_some_and(|flags| {
@@ -534,7 +535,12 @@ fn replace(expr: &mut Expr, load: &Expr, value: &Expr) {
 
 /// The low `width` bits of `a` from the register that receives `a - b`, `a + b` or
 /// `0 - a`, masked or not, when `b` does not read that register.
-pub(super) fn recover_operand(operand: &Expr, value: &Expr, index: u16, width: u8) -> Option<Expr> {
+pub(super) fn recover_operand(
+    operand: &Expr,
+    value: &Expr,
+    index: RegisterIndex,
+    width: u8,
+) -> Option<Expr> {
     let Expr::Bin { op, lhs, rhs, .. } = unmasked(value, width.into()) else {
         return None;
     };

@@ -3,6 +3,7 @@
 //! module that holds one function for each.
 
 use std::collections::BTreeMap;
+use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::FxHashSet;
 use vlk_eval::eval::{self, Outcome};
@@ -127,7 +128,7 @@ fn lifted_of(program: &vlk_program::program::Program, count: usize) -> Vec<Funct
 }
 
 fn run(ir: &FunctionIr, arguments: &[u64], memory: &[(u64, u64)]) -> Outcome {
-    let registers: Vec<(u16, u64)> = (0..)
+    let registers: Vec<(RegisterIndex, u64)> = (0..)
         .zip(arguments.iter().copied())
         .chain([(vlk_arch::arch::wasm::SP, 0x8000)])
         .collect();

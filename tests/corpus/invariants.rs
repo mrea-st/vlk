@@ -5,6 +5,7 @@
 
 use rustc_hash::FxHashSet;
 use std::path::Path;
+use vlk_arch::arch::RegisterIndex;
 
 use vlk::ir::visit;
 use vlk::ir::{Call, FunctionIr, MachineInstruction, Stmt, StmtKind};
@@ -64,7 +65,8 @@ pub(crate) fn violations(
             "{label}: the pseudo-C runs off the end without a return"
         ));
     }
-    let mut unassigned: Vec<u16> = unassigned_reads(&analysis.ir, isa).into_iter().collect();
+    let mut unassigned: Vec<RegisterIndex> =
+        unassigned_reads(&analysis.ir, isa).into_iter().collect();
     unassigned.sort_unstable();
     for register in unassigned {
         found.push(format!(
@@ -354,12 +356,12 @@ fn without_strings(text: &str) -> String {
 /// Registers the body reads that are neither parameters nor assigned, apart from the
 /// stack, frame and link registers and the callee-saved ones a prologue spills. A body
 /// with an unsupported instruction, which may write any register, is not checked.
-fn unassigned_reads(ir: &FunctionIr, isa: Isa) -> FxHashSet<u16> {
+fn unassigned_reads(ir: &FunctionIr, isa: Isa) -> FxHashSet<RegisterIndex> {
     let stmts = || ir.code.blocks.iter().flat_map(|block| &block.stmts);
     if stmts().any(|stmt| matches!(&stmt.kind, StmtKind::Unsupported { .. })) {
         return FxHashSet::default();
     }
-    let mut written: FxHashSet<u16> = ir
+    let mut written: FxHashSet<RegisterIndex> = ir
         .declaration
         .params
         .iter()
@@ -450,7 +452,7 @@ fn unassigned_reads(ir: &FunctionIr, isa: Isa) -> FxHashSet<u16> {
     // float or the address of a result in. On x86, a partial write keeps the
     // other bits of rax, whose al also counts a variadic call's vectors.
     let convention = ir.declaration.convention;
-    let exempt = |register: &u16| {
+    let exempt = |register: &RegisterIndex| {
         !convention.clobbered().contains(register)
             || convention.float_arguments().contains(register)
             || convention.indirect_result() == Some(*register)

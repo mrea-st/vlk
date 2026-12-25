@@ -12,6 +12,7 @@
 //! would change is unsupported unless the value keeps the defaults.
 
 use std::fmt;
+use vlk_arch::arch::RegisterIndex;
 
 use super::Lifter;
 use super::instruction::Name;
@@ -69,9 +70,9 @@ impl Register {
 
     pub(super) fn read(self) -> Expr {
         match self.precision {
-            Precision::Double => Expr::reg(D0 + u16::from(self.number), 64),
+            Precision::Double => Expr::reg(D0 + RegisterIndex::from(self.number), 64),
             Precision::Single => {
-                let pair = Expr::reg(D0 + u16::from(self.number / 2), 64);
+                let pair = Expr::reg(D0 + RegisterIndex::from(self.number / 2), 64);
                 super::low(if self.number & 1 == 0 {
                     pair
                 } else {
@@ -83,9 +84,9 @@ impl Register {
 
     pub(super) fn write(self, lifter: &mut Lifter<'_>, value: Expr) {
         let (index, value) = match self.precision {
-            Precision::Double => (D0 + u16::from(self.number), value),
+            Precision::Double => (D0 + RegisterIndex::from(self.number), value),
             Precision::Single => {
-                let index = D0 + u16::from(self.number / 2);
+                let index = D0 + RegisterIndex::from(self.number / 2);
                 let shift = u64::from(self.number & 1) * 32;
                 let kept = Expr::bin(
                     BinOp::And,
@@ -990,7 +991,7 @@ impl Instruction {
                 let mut inputs = Vec::new();
                 let mut outputs = Vec::new();
                 if write {
-                    inputs.push(Expr::reg(u16::from(core), 32));
+                    inputs.push(Expr::reg(RegisterIndex::from(core), 32));
                 } else {
                     lifter
                         .out
@@ -1009,7 +1010,7 @@ impl Instruction {
                 }
             }
             Self::WriteStatus { core } => {
-                let value = Expr::reg(u16::from(core), 32);
+                let value = Expr::reg(RegisterIndex::from(core), 32);
                 lifter.out.stmts.push(Stmt::machine(
                     MachineInstruction::ArmFloatStatus { write: true },
                     vec![value.clone()],
@@ -1077,7 +1078,7 @@ impl Instruction {
                 single,
                 core,
                 to_core: false,
-            } => single.write(lifter, Expr::reg(u16::from(core), 32)),
+            } => single.write(lifter, Expr::reg(RegisterIndex::from(core), 32)),
             Self::CorePair {
                 register,
                 low,
@@ -1093,7 +1094,7 @@ impl Instruction {
                 };
                 lifter.assign(low, first);
                 // The upper half needs no mask, which would make it a read of one single.
-                lifter.out.assign(u16::from(high), second);
+                lifter.out.assign(RegisterIndex::from(high), second);
             }
             Self::CorePair {
                 register,
@@ -1102,8 +1103,8 @@ impl Instruction {
                 to_core: false,
             } => {
                 let (low, high) = (
-                    Expr::reg(u16::from(low), 32),
-                    Expr::reg(u16::from(high), 32),
+                    Expr::reg(RegisterIndex::from(low), 32),
+                    Expr::reg(RegisterIndex::from(high), 32),
                 );
                 match register.precision {
                     Precision::Double => register.write(

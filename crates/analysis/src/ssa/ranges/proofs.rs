@@ -3,6 +3,7 @@
 //! test `every_operation_keeps_the_values_it_can_produce` checks them instead.
 
 use super::*;
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::semantics::{holds, scalar};
 
 fn any_fact() -> Fact {
@@ -291,7 +292,7 @@ fn expression_is_sound(op: BinOp) {
         Expr::reg(0, width),
         Expr::reg(1, width),
     );
-    let facts = |index: u16, _: u32| Some(if index == 0 { a } else { b });
+    let facts = |index: RegisterIndex, _: u32| Some(if index == 0 { a } else { b });
     // What `evaluate` computes for this expression: the reads are already
     // within their width, so it is `scalar` at the operand width.
     let Some(value) = scalar(op, x, y, bits) else {

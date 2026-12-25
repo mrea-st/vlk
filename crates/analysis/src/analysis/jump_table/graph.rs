@@ -1,6 +1,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::OnceCell;
 use std::collections::BTreeSet;
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::cfg::Cfg;
 use vlk_ir::ir::frame::{Base, Frame, Rules, State};
@@ -33,7 +34,7 @@ pub(super) struct Graph {
     pub memory: Memory,
     /// The statements kept of each block, by where they are in it.
     kept: Vec<Vec<usize>>,
-    definitions: FxHashMap<u16, Definition>,
+    definitions: FxHashMap<RegisterIndex, Definition>,
     /// The lowest address in the frame given away, once asked for.
     given: OnceCell<i64>,
 }
@@ -143,7 +144,7 @@ fn slice(blocks: &[Block], jumps: &[usize]) -> (Vec<Block>, Vec<Vec<usize>>) {
     let live = vlk_ir::ir::cfg::backward(
         &cfg,
         &FxHashSet::default(),
-        |block, entries, live: &mut FxHashSet<u16>| {
+        |block, entries, live: &mut FxHashSet<RegisterIndex>| {
             if leads[block] {
                 for next in &cfg.successors[block] {
                     live.extend(&entries[*next]);
@@ -215,7 +216,7 @@ fn lowest_given(ir: &FunctionIr, blocks: &[Block]) -> i64 {
     let mut given = i64::MAX;
     let frame = Frame::new(blocks, &Cfg::normal(blocks), Rules::of(ir));
     frame.visit(blocks, |state, _, stmt| {
-        let held = |register: u16| lowest(state, &Expr::reg(register, 64));
+        let held = |register: RegisterIndex| lowest(state, &Expr::reg(register, 64));
         let mut give = |address: i64| given = given.min(address);
         match &stmt.kind {
             StmtKind::Assign { dest, value } => {
@@ -248,7 +249,7 @@ fn lowest_given(ir: &FunctionIr, blocks: &[Block]) -> i64 {
 
 /// What of `stmt` is needed where the registers in `live` are read after it; `live`
 /// becomes those read before it.
-fn needed(stmt: &Stmt, live: &mut FxHashSet<u16>) -> Option<Stmt> {
+fn needed(stmt: &Stmt, live: &mut FxHashSet<RegisterIndex>) -> Option<Stmt> {
     if let StmtKind::Assign { dest, .. } = &stmt.kind
         && !live.contains(&dest.index)
     {
@@ -286,7 +287,7 @@ fn needed(stmt: &Stmt, live: &mut FxHashSet<u16>) -> Option<Stmt> {
 }
 
 impl Graph {
-    /// None when the function has more values than SSA form can name.
+    /// None where a call returns two results in one register or to one place.
     pub fn new(image: &Image, blocks: &[Block], known: &Known) -> Option<Self> {
         let bits = u32::from(vlk_arch::arch::pointer_bits(image.isa));
         let blocks = connected(image, blocks, known, bits);
@@ -306,7 +307,7 @@ impl Graph {
         ir.code.blocks = sliced;
         let mut ssa = crate::ssa::build(&ir)?;
         let big_endian = image.byte_order() == Some(object::Endianness::Big);
-        let memory = Memory::name(&mut ssa, bits, big_endian)?;
+        let memory = Memory::name(&mut ssa, bits, big_endian);
         let mut definitions = FxHashMap::default();
         for (block, contents) in ssa.ir.code.blocks.iter().enumerate() {
             for phi in &ssa.phis[block] {
@@ -337,7 +338,7 @@ impl Graph {
 
     /// The constant a frame slot held where `value` was read from it, when nothing but the
     /// store of it may have written there.
-    pub fn spilled(&self, value: u16) -> Option<u64> {
+    pub fn spilled(&self, value: RegisterIndex) -> Option<u64> {
         let given = || {
             *self
                 .given
@@ -395,7 +396,7 @@ impl Graph {
     }
 
     /// What `value` is assigned, and how many bits of it.
-    pub fn assigned(&self, value: u16) -> Option<(&Expr, u8)> {
+    pub fn assigned(&self, value: RegisterIndex) -> Option<(&Expr, u8)> {
         let (expr, width) = self.definitions.get(&value)?.value.as_ref()?;
         Some((expr, *width))
     }
@@ -414,7 +415,7 @@ impl Graph {
         if self.memory.read_of(value).is_none() && self.held(value, block, position) {
             return Some(Expr::reg(self.ssa.register_of(value), width));
         }
-        let mut copies: Vec<u16> = self
+        let mut copies: Vec<RegisterIndex> = self
             .definitions
             .iter()
             .filter(|(_, definition)| {
@@ -456,7 +457,7 @@ impl Graph {
 
     /// Whether the register `value` was set in still holds it where the statement at
     /// `position` of `block` starts. Blocks no way leads to yet do not change it.
-    fn held(&self, value: u16, block: usize, position: usize) -> bool {
+    fn held(&self, value: RegisterIndex, block: usize, position: usize) -> bool {
         let register = self.ssa.register_of(value);
         let site = self
             .definitions

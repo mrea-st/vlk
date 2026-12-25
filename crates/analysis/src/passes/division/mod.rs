@@ -11,6 +11,7 @@ mod smt_tests;
 mod tests;
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::semantics::mask;
 use vlk_ir::ir::visit::{children, children_mut, collect_reads};
@@ -113,12 +114,12 @@ enum Definition {
 /// What each expression of a function computes.
 struct Values {
     graph: Graph,
-    of: FxHashMap<u16, Id>,
-    defined: FxHashMap<u16, Definition>,
+    of: FxHashMap<RegisterIndex, Id>,
+    defined: FxHashMap<RegisterIndex, Definition>,
     /// The nodes of each statement's operands and all they contain, outermost first.
     parts: FxHashMap<Place, Vec<Id>>,
     /// The registers that hold a value, with the width they are read at.
-    names: FxHashMap<Id, Vec<(u16, u8)>>,
+    names: FxHashMap<Id, Vec<(RegisterIndex, u8)>>,
     /// The expressions other than registers that compute a value, by their statement and
     /// their number in its parts, those of a block after those of the blocks before it.
     computed: FxHashMap<Id, Vec<(Place, usize)>>,
@@ -222,7 +223,7 @@ impl Values {
     }
 
     /// The values whose low bits `node` is, where those are a whole integer.
-    fn holders(&self, node: Id) -> Vec<u16> {
+    fn holders(&self, node: Id) -> Vec<RegisterIndex> {
         let bits = self.graph.bits(node);
         if recognize::whole(bits) != bits {
             return Vec::new();
@@ -242,7 +243,7 @@ impl Values {
             .collect()
     }
 
-    fn define(&mut self, value: u16, node: Id, definition: Definition) {
+    fn define(&mut self, value: RegisterIndex, node: Id, definition: Definition) {
         self.of.insert(value, node);
         self.defined.insert(value, definition);
         let width = recognize::whole(self.graph.bits(node)) as u8;
@@ -319,7 +320,7 @@ impl Values {
 /// How a statement refers to the dividend of a division.
 #[derive(Clone)]
 enum Dividend {
-    Register(u16),
+    Register(RegisterIndex),
     /// A temporary that keeps it.
     Kept(Kept),
     /// The expression that computes it, in the same statement.
@@ -329,7 +330,7 @@ enum Dividend {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Kept {
     /// What the value of the SSA form was when it was set.
-    Value(u16, u8),
+    Value(RegisterIndex, u8),
     /// What an expression first computes at a statement.
     Node(Id, Place),
     /// The low part that an expression at a statement extends by its sign.
@@ -352,7 +353,7 @@ struct Rewrite<'a> {
     ssa: &'a Ssa,
     values: &'a Values,
     found: &'a Found,
-    writes: FxHashMap<u16, usize>,
+    writes: FxHashMap<RegisterIndex, usize>,
 }
 
 impl<'a> Rewrite<'a> {
@@ -394,7 +395,7 @@ impl<'a> Rewrite<'a> {
         }
         let mut edits = Edits::default();
         let mut temporaries = None;
-        let mut kept: FxHashMap<Kept, u16> = FxHashMap::default();
+        let mut kept: FxHashMap<Kept, RegisterIndex> = FxHashMap::default();
         for (place, part, division, written) in divisions {
             let shared = shared[&division.dividend];
             let Some(dividend) = self.dividend(&division, place, shared) else {
@@ -591,7 +592,7 @@ impl<'a> Rewrite<'a> {
     }
 
     /// Whether the value is set on every way to the statement at `place`.
-    fn is_set(&self, value: u16, place: Place) -> bool {
+    fn is_set(&self, value: RegisterIndex, place: Place) -> bool {
         match self.values.defined.get(&value) {
             Some(Definition::Start(block)) => self.dominates(*block, place.0),
             Some(Definition::At(at)) if at.0 == place.0 => at.1 < place.1,
@@ -602,7 +603,7 @@ impl<'a> Rewrite<'a> {
 
     /// Whether the register of a value set before the statement at `place` still holds it
     /// where that starts.
-    fn available(&self, value: u16, (block, position): Place) -> bool {
+    fn available(&self, value: RegisterIndex, (block, position): Place) -> bool {
         let register = self.ssa.register_of(value);
         let written = self.writes.get(&register).copied().unwrap_or(0);
         let defined = self.values.defined.get(&value).copied();
@@ -628,7 +629,7 @@ impl<'a> Rewrite<'a> {
                 .any(|operand| vlk_ir::ir::visit::count_register(operand, value) > 0)
     }
 
-    fn keep(&self, what: Kept, temporary: u16, width: u8, edits: &mut Edits) {
+    fn keep(&self, what: Kept, temporary: RegisterIndex, width: u8, edits: &mut Edits) {
         let (place, value) = match what {
             Kept::Value(value, width) => {
                 let place = match self.values.defined[&value] {

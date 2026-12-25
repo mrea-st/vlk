@@ -1,4 +1,5 @@
 use rustc_hash::FxHashSet;
+use vlk_arch::arch::RegisterIndex;
 
 use crate::analysis::lifts::lift;
 use vlk_base::target::Isa;
@@ -83,11 +84,16 @@ fn a_carry_passes_around_a_loop_that_also_sets_the_other_flags() {
     }
 }
 
-fn returns(isa: Isa, code: Vec<u8>, registers: &[(u16, u64)]) -> u64 {
+fn returns(isa: Isa, code: Vec<u8>, registers: &[(RegisterIndex, u64)]) -> u64 {
     returns_with(isa, code, registers, &[])
 }
 
-fn returns_with(isa: Isa, code: Vec<u8>, registers: &[(u16, u64)], memory: &[(u64, u64)]) -> u64 {
+fn returns_with(
+    isa: Isa,
+    code: Vec<u8>,
+    registers: &[(RegisterIndex, u64)],
+    memory: &[(u64, u64)],
+) -> u64 {
     let len = code.len() as u64;
     let program = vlk_program::program::Program::new(Image::from_code(isa, 0, code));
     let mut ir = FunctionIr::single_block(isa, Vec::new());
@@ -523,7 +529,7 @@ fn a_condition_tests_what_the_last_flag_writer_computed() {
 
 fn memory_after(
     code: Vec<u8>,
-    registers: &[(u16, u64)],
+    registers: &[(RegisterIndex, u64)],
     memory: &[(u64, u64)],
 ) -> std::collections::BTreeMap<u64, u8> {
     let len = code.len() as u64;
@@ -837,8 +843,9 @@ fn rotations_and_byte_reversals_lift() {
         0xbb11_2233_4455_6677
     );
     let ret = 0xd65f_03c0;
-    let run_aarch64 =
-        |word: u32, registers: &[(u16, u64)]| returns(Isa::AArch64, words(&[word, ret]), registers);
+    let run_aarch64 = |word: u32, registers: &[(RegisterIndex, u64)]| {
+        returns(Isa::AArch64, words(&[word, ret]), registers)
+    };
     // ror x0, x1, #8
     assert_eq!(run_aarch64(0x93c1_2020, &[(1, x)]), 0x8811_2233_4455_6677);
     // orr x0, xzr, x1, ror #8
@@ -1290,7 +1297,7 @@ fn an_x87_store_is_left_unmodeled_where_the_rounding_may_be_another() {
 #[test]
 fn an_unmodeled_x87_instruction_changes_the_registers_in_use() {
     use vlk_arch::arch::x86::{X87_STATUS, st};
-    let written = |code: &[u8]| -> Vec<u16> {
+    let written = |code: &[u8]| -> Vec<RegisterIndex> {
         blocks(code.to_vec())
             .iter()
             .flat_map(|block| &block.stmts)
@@ -1300,7 +1307,7 @@ fn an_unmodeled_x87_instruction_changes_the_registers_in_use() {
             })
             .expect("an unmodeled instruction")
     };
-    let slots = |positions: std::ops::Range<u16>| -> Vec<u16> {
+    let slots = |positions: std::ops::Range<u16>| -> Vec<RegisterIndex> {
         std::iter::once(X87_STATUS)
             .chain(positions.flat_map(|position| [st(position, false), st(position, true)]))
             .collect()

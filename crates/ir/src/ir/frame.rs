@@ -9,8 +9,10 @@ pub use places::{
     reads_outside_frame,
 };
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_base::target::Isa;
 use vlk_types::types::{Convention, EntryAlignment};
@@ -31,7 +33,7 @@ pub enum Base {
     /// `below` is a distance from its value on entry that it is not above.
     Moved { at: Place, below: Option<i64> },
     /// A register as the function was entered.
-    Entry(u16),
+    Entry(RegisterIndex),
     /// Nothing: the value is a number.
     Zero,
 }
@@ -263,7 +265,7 @@ impl Value {
 /// What a function's frame is followed with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rules {
-    pub sp: u16,
+    pub sp: RegisterIndex,
     pub convention: Convention,
     pub alignment: Option<EntryAlignment>,
     /// Whether addresses are 32 bits wide.
@@ -391,7 +393,7 @@ impl Values {
 pub struct State {
     rules: Rules,
     /// The registers that are followed, ascending: those that are read.
-    followed: Arc<[u16]>,
+    followed: Arc<[RegisterIndex]>,
     /// What each of them holds.
     values: Values,
     /// In the order of the addresses.
@@ -410,8 +412,8 @@ pub struct State {
 impl State {
     /// What is known on entry of a function that reads `registers`: where the stack pointer
     /// is.
-    pub fn on_entry(rules: Rules, registers: impl IntoIterator<Item = u16>) -> Self {
-        let mut followed: Vec<u16> = registers.into_iter().chain([rules.sp]).collect();
+    pub fn on_entry(rules: Rules, registers: impl IntoIterator<Item = RegisterIndex>) -> Self {
+        let mut followed: Vec<RegisterIndex> = registers.into_iter().chain([rules.sp]).collect();
         followed.sort_unstable();
         followed.dedup();
         let mut state = Self {
@@ -427,13 +429,13 @@ impl State {
     }
 
     /// Whether `register` is one of those that are followed.
-    pub fn follows(&self, register: u16) -> bool {
+    pub fn follows(&self, register: RegisterIndex) -> bool {
         self.followed.binary_search(&register).is_ok()
     }
 
     /// What is known of `register`, one of those that are followed: a walk that asks about
     /// one no statement reads names it to [`Frame::following`].
-    pub fn register(&self, register: u16) -> Value {
+    pub fn register(&self, register: RegisterIndex) -> Value {
         let at = self.followed.binary_search(&register);
         debug_assert!(at.is_ok(), "register {register} is not followed");
         at.map_or(Value::Outside, |at| self.values.get(at))
@@ -616,7 +618,7 @@ impl State {
         }
     }
 
-    fn set(&mut self, register: u16, value: Value) {
+    fn set(&mut self, register: RegisterIndex, value: Value) {
         if let Ok(at) = self.followed.binary_search(&register) {
             self.values.set(at, value);
         }
@@ -648,7 +650,7 @@ impl State {
             }
             StmtKind::Call(_) | StmtKind::Machine { .. } | StmtKind::Unsupported { .. } => {
                 self.leave(stmt);
-                let kept: Vec<(u16, Value)> = stmt
+                let kept: Vec<(RegisterIndex, Value)> = stmt
                     .preserved_output_sources()
                     .into_iter()
                     .filter_map(|(output, source)| {
@@ -656,7 +658,7 @@ impl State {
                         (dest.width == 64).then(|| (dest.index, self.register(source)))
                     })
                     .collect();
-                let written = |register: &u16| statement_writes_register(stmt, *register);
+                let written = |register: &RegisterIndex| statement_writes_register(stmt, *register);
                 let read = self.stored && stmt.plain_machine_memory().is_some();
                 let unknown = Value::unknown(self.escaped || read);
                 for (at, register) in self.followed.iter().enumerate() {
@@ -880,30 +882,26 @@ impl Forward for Follow {
     }
 }
 
-/// A set of registers and variables, one bit for each.
+/// A set of registers, one bit for each, in words by their place.
 #[derive(Default)]
-struct Bits(Vec<u64>);
+struct Bits(BTreeMap<RegisterIndex, u64>);
 
 impl Bits {
-    fn insert(&mut self, register: u16) {
-        let word = usize::from(register / 64);
-        if self.0.len() <= word {
-            self.0.resize(word + 1, 0);
-        }
-        self.0[word] |= 1 << (register % 64);
+    fn insert(&mut self, register: RegisterIndex) {
+        *self.0.entry(register / 64).or_default() |= 1 << (register % 64);
     }
 
-    fn contains(&self, register: u16) -> bool {
+    fn contains(&self, register: RegisterIndex) -> bool {
         self.0
-            .get(usize::from(register / 64))
+            .get(&(register / 64))
             .is_some_and(|word| word & 1 << (register % 64) != 0)
     }
 
-    fn iter(&self) -> impl Iterator<Item = u16> + '_ {
-        (0u16..).zip(&self.0).flat_map(|(at, word)| {
+    fn iter(&self) -> impl Iterator<Item = RegisterIndex> + '_ {
+        self.0.iter().flat_map(|(at, word)| {
             let left = |word: u64| (word != 0).then_some(word);
             std::iter::successors(left(*word), move |word| left(word & (word - 1)))
-                .map(move |word| at * 64 + word.trailing_zeros() as u16)
+                .map(move |word| at * 64 + word.trailing_zeros())
         })
     }
 }
@@ -915,7 +913,7 @@ fn registers_read(blocks: &[Block]) -> (Bits, Bits) {
     let mut entered = Bits::default();
     let mut assigned = Bits::default();
     for block in blocks {
-        assigned.0.fill(0);
+        assigned.0.clear();
         for stmt in &block.stmts {
             for_each_read(stmt, |register| {
                 read.insert(register);
@@ -953,7 +951,7 @@ impl Frame {
         blocks: &[Block],
         cfg: &Cfg,
         rules: Rules,
-        also: impl IntoIterator<Item = u16>,
+        also: impl IntoIterator<Item = RegisterIndex>,
     ) -> Self {
         let (read, unassigned) = registers_read(blocks);
         let start = State::on_entry(rules, read.iter().chain(also));

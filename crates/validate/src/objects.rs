@@ -7,6 +7,7 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_analysis::observer::FrameObjects;
 use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, RegRef, Stmt, StmtKind};
@@ -84,7 +85,7 @@ fn kept_addresses(
     ir: &FunctionIr,
     objects: &FrameObjects,
     entries: &[FrameAddresses],
-    sp: u16,
+    sp: RegisterIndex,
 ) -> BTreeMap<i64, Option<i64>> {
     let mut stored: BTreeMap<i64, (u8, Vec<Option<i64>>)> = BTreeMap::new();
     let mut spans: Vec<(i64, i64)> = Vec::new();
@@ -142,18 +143,22 @@ fn with_kept_named(
     blocks: &[Block],
     entries: &[FrameAddresses],
     known: &[(i64, i64)],
-    sp: u16,
+    sp: RegisterIndex,
 ) -> Vec<Block> {
-    let mut used: BTreeSet<u16> = BTreeSet::from([sp]);
+    let mut used: BTreeSet<RegisterIndex> = BTreeSet::from([sp]);
     for stmt in blocks.iter().flat_map(|block| &block.stmts) {
         used.extend(vlk_ir::ir::visit::statement_writes(stmt));
         for expr in stmt.operands() {
             super::registers_read(expr, &mut used);
         }
     }
-    let named: BTreeMap<i64, (u16, i64)> = known
+    let named: BTreeMap<i64, (RegisterIndex, i64)> = known
         .iter()
-        .zip((0..=u16::MAX).rev().filter(|index| !used.contains(index)))
+        .zip(
+            (0..=RegisterIndex::MAX)
+                .rev()
+                .filter(|index| !used.contains(index)),
+        )
         .zip(1..)
         .map(|(((slot, address), register), place)| (*slot, (register, address + place * APART)))
         .collect();
@@ -186,7 +191,11 @@ fn with_kept_named(
     blocks
 }
 
-fn name_loads(expr: &mut Expr, state: &FrameAddresses, named: &BTreeMap<i64, (u16, i64)>) {
+fn name_loads(
+    expr: &mut Expr,
+    state: &FrameAddresses,
+    named: &BTreeMap<i64, (RegisterIndex, i64)>,
+) {
     if let Expr::Load { addr, width: 8, .. } = expr
         && let Some((register, _)) = state.offset(addr).and_then(|slot| named.get(&slot))
     {

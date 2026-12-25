@@ -1,4 +1,5 @@
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_base::target::Isa;
 use vlk_ir::ir::visit::reads_register;
@@ -322,9 +323,9 @@ impl Value {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct State {
-    registers: FxHashMap<u16, Value>,
+    registers: FxHashMap<RegisterIndex, Value>,
     stack: FxHashMap<i64, Value>,
-    expressions: Vec<(u16, Expr)>,
+    expressions: Vec<(RegisterIndex, Expr)>,
     /// The sums and differences computed since the last call, or whose carry
     /// out was, with their ids.
     sums: Vec<(Sum, u32)>,
@@ -669,10 +670,12 @@ impl Evidence {
             let places =
                 crate::conventions::words::locations(self.isa, self.convention, abi, &params, None);
             let floats = found.keys().map(|word| {
-                (*word < u32::from(crate::conventions::words::register_words(self.convention)))
-                    .then(|| {
-                        crate::conventions::words::argument_register(self.convention, *word as u16)
-                    })
+                (*word < crate::conventions::words::register_words(self.convention)).then(|| {
+                    crate::conventions::words::argument_register(
+                        self.convention,
+                        *word as RegisterIndex,
+                    )
+                })
             });
             places.is_some_and(|places| {
                 let placed = params
@@ -779,7 +782,7 @@ impl Evidence {
     /// hold the halves of one value on both paths, a computed one on either,
     /// hold the halves of the value they meet as.
     fn meet(&self, index: usize, one: &State, other: &State) -> State {
-        let mut registers: FxHashMap<u16, Value> = one
+        let mut registers: FxHashMap<RegisterIndex, Value> = one
             .registers
             .iter()
             .filter_map(|(register, value)| {
@@ -797,7 +800,7 @@ impl Evidence {
                 || low.bitwise.is_some()
                 || low.extended_by(high)
         };
-        let mut numbers: Vec<u16> = registers.keys().copied().collect();
+        let mut numbers: Vec<RegisterIndex> = registers.keys().copied().collect();
         numbers.sort_unstable();
         for &low in &numbers {
             let (Some(low_one), Some(low_other)) =
@@ -817,7 +820,7 @@ impl Evidence {
                         || computed(low_other, &other.registers[high]))
             });
             if let Some(high) = high {
-                let id = JOINED | (index as u32) << 10 | u32::from(low);
+                let id = JOINED | (index as u32) << 10 | low;
                 if let Some(value) = registers.get_mut(&low) {
                     value.low_of = Some(id);
                 }
@@ -1122,10 +1125,10 @@ impl Evidence {
                         .get(&dest.index)
                         .and_then(|value| value.word);
                     if word.is_some_and(|word| {
-                        word < u32::from(crate::conventions::words::register_words(self.convention))
+                        word < crate::conventions::words::register_words(self.convention)
                             && crate::conventions::words::argument_register(
                                 self.convention,
-                                word as u16,
+                                word as RegisterIndex,
                             ) == dest.index
                     }) {
                         state.arrived |= 1 << dest.index;
@@ -1139,8 +1142,8 @@ impl Evidence {
                 state.expressions.clear();
                 let address = self.eval(addr, state);
                 let value = self.eval(value, state);
-                let last = u32::from(crate::conventions::words::register_words(self.convention))
-                    .checked_sub(1);
+                let last =
+                    crate::conventions::words::register_words(self.convention).checked_sub(1);
                 observed.list |= value
                     .frame
                     .is_some_and(|start| last.is_some_and(|last| state.saves_to(start, last)));
@@ -1196,7 +1199,7 @@ impl Evidence {
                 // value loaded from the stack; words that arrived in
                 // registers may only have been left where they came.
                 let loaded = first.word.is_some_and(|word| {
-                    word >= u32::from(crate::conventions::words::register_words(self.convention))
+                    word >= crate::conventions::words::register_words(self.convention)
                         && second.word == Some(word + 1)
                 }) || first
                     .place
@@ -1296,7 +1299,7 @@ impl Evidence {
 
     /// The value an assignment of `value` gives `register`, held there from
     /// now on.
-    fn assigned(&mut self, register: u16, value: &Expr, state: &mut State) -> Value {
+    fn assigned(&mut self, register: RegisterIndex, value: &Expr, state: &mut State) -> Value {
         self.hold(value, state);
         let carried = Sum::carried_by(value, state);
         let computed = match word_of(value) {
@@ -1708,7 +1711,7 @@ impl Evidence {
     }
 
     /// Counts what `registers` still hold of the parameters as used.
-    fn hand_on(&mut self, registers: &[u16], state: &mut State) {
+    fn hand_on(&mut self, registers: &[RegisterIndex], state: &mut State) {
         for register in registers {
             let double = register.checked_sub(vlk_arch::arch::arm32::D0);
             match (double, &mut self.floats) {
@@ -2191,7 +2194,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
     for index in 0..crate::conventions::words::register_words(convention) {
         entry.registers.insert(
             crate::conventions::words::argument_register(convention, index),
-            Value::input(u32::from(index)),
+            Value::input(index),
         );
         entry.arrived |= 1 << crate::conventions::words::argument_register(convention, index);
     }
@@ -2283,7 +2286,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
         return None;
     }
     let first = crate::conventions::words::stack_first(image.isa);
-    let registers = u32::from(crate::conventions::words::register_words(convention));
+    let registers = crate::conventions::words::register_words(convention);
     let handed: Vec<(i64, Precision)> = handed
         .into_iter()
         .map(|(word, precision)| {
@@ -2417,7 +2420,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
         let words = 64 - evidence.reads.leading_zeros();
         let after_floats = || {
             convention == Convention::O32
-                && words > u32::from(crate::conventions::words::register_words(convention))
+                && words > crate::conventions::words::register_words(convention)
                 && float_params(program, &blocks, &evidence, words, address).is_some()
         };
         if ret.is_none()
@@ -2454,7 +2457,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
         });
         // The words of the stack follow those of every register.
         let count = if stack > 0 {
-            usize::from(crate::conventions::words::register_words(convention)) + stack
+            convention.arguments().len() + stack
         } else {
             let floats = convention.float_arguments();
             let words = signature.params.iter();
@@ -2496,8 +2499,8 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
         && let Some(removed) =
             crate::lift::callee_cleanup(program, address).filter(|bytes| *bytes > 0)
     {
-        let taken = u32::from(crate::conventions::words::register_words(convention))
-            + u32::from(removed).div_ceil(4);
+        let taken =
+            crate::conventions::words::register_words(convention) + u32::from(removed).div_ceil(4);
         let result_address = crate::conventions::words::removes_result_address(convention, removed)
             && returns.iter().all(|(low, _)| low.word == Some(0));
         if words > taken && !result_address || taken > 16 {
@@ -2818,7 +2821,7 @@ fn float_declaration(
         &|stmt| vlk_prototypes::prototypes::called(image, stmt),
     );
     let registers = crate::conventions::words::register_words(evidence.convention);
-    let read = signature.params.len().min(usize::from(registers));
+    let read = signature.params.len().min(registers as usize);
     let used = evidence.used | evidence.reads | evidence.pairs | ((1 << read) - 1);
     // A word on the stack loaded into a float register is a float where the
     // code reads every float register it could otherwise have taken and not
@@ -2853,17 +2856,17 @@ fn float_declaration(
     let used = used & !float_words;
     let core_full = used >> registers != 0;
     let core_words = if core_full {
-        u32::from(registers)
+        registers
     } else {
         64 - used.leading_zeros()
     };
     let words = 64 - used.leading_zeros();
-    let mut word = u32::from(registers);
+    let mut word = registers;
     while word < words {
         let wide = evidence.pairs >> word & 1 != 0;
         if used >> word & 1 != 0 {
             stack.insert(
-                first + i64::from(word - u32::from(registers)) * 4,
+                first + i64::from(word - registers) * 4,
                 if wide { CType::U64 } else { CType::U32 },
             );
         }

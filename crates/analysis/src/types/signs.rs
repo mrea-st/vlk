@@ -1,27 +1,28 @@
 //! What the operations of a function tell of the signs of its values.
 
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::semantics::mask;
 use vlk_ir::ir::{BinOp, Expr, FunctionIr};
 use vlk_types::types::CType;
 
 #[derive(Default)]
 pub(crate) struct SignEvidence {
-    pub(crate) signed: rustc_hash::FxHashSet<u16>,
-    pub(crate) unsigned: rustc_hash::FxHashSet<u16>,
+    pub(crate) signed: rustc_hash::FxHashSet<RegisterIndex>,
+    pub(crate) unsigned: rustc_hash::FxHashSet<RegisterIndex>,
     /// Registers read by operations whose exact bits require unsigned C arithmetic.
-    pub(crate) wrapping: rustc_hash::FxHashSet<u16>,
-    pub(crate) counts: rustc_hash::FxHashMap<u16, (usize, usize)>,
+    pub(crate) wrapping: rustc_hash::FxHashSet<RegisterIndex>,
+    pub(crate) counts: rustc_hash::FxHashMap<RegisterIndex, (usize, usize)>,
     pub(crate) any_unsigned: bool,
     /// Local C declarations also account for left shifts.
     variables: bool,
     /// Registers that hold addresses of a 32-bit target. C adds an index to one with its
     /// sign, at the width of the host's pointers, and shifts only the wide value.
-    addresses: rustc_hash::FxHashSet<u16>,
+    addresses: rustc_hash::FxHashSet<RegisterIndex>,
     /// Registers compared unsigned with a constant.
-    range_checked: rustc_hash::FxHashSet<u16>,
+    range_checked: rustc_hash::FxHashSet<RegisterIndex>,
     /// The offset and width of each load from the stack on entry that a signed operation reads.
     pub(crate) signed_slots: rustc_hash::FxHashSet<(i64, u8)>,
-    stack_pointer: Option<u16>,
+    stack_pointer: Option<RegisterIndex>,
     /// The convention holds an unsigned word sign-extended too.
     words_extended: bool,
 }
@@ -103,9 +104,10 @@ impl SignEvidence {
                     });
             });
         }
-        let mut pending: Vec<(u16, bool)> = (self.signed.iter().map(|register| (*register, true)))
-            .chain(self.unsigned.iter().map(|register| (*register, false)))
-            .collect();
+        let mut pending: Vec<(RegisterIndex, bool)> =
+            (self.signed.iter().map(|register| (*register, true)))
+                .chain(self.unsigned.iter().map(|register| (*register, false)))
+                .collect();
         while let Some((register, signed)) = pending.pop() {
             let Some(Some(value)) = values.get(&register) else {
                 continue;
@@ -173,7 +175,7 @@ impl SignEvidence {
         }
     }
 
-    pub(crate) fn mostly_signed(&self, index: u16) -> bool {
+    pub(crate) fn mostly_signed(&self, index: RegisterIndex) -> bool {
         self.counts
             .get(&index)
             .is_none_or(|(signed, unsigned)| signed >= unsigned)
@@ -430,7 +432,7 @@ pub(crate) fn signed_operation(value: &Expr, bits: u32) -> bool {
 }
 
 /// The registers `ir` reads and writes memory through, where an address has 32 bits.
-fn narrow_addresses(ir: &FunctionIr) -> rustc_hash::FxHashSet<u16> {
+fn narrow_addresses(ir: &FunctionIr) -> rustc_hash::FxHashSet<RegisterIndex> {
     if vlk_arch::arch::pointer_bytes(ir.isa) != 4 {
         return rustc_hash::FxHashSet::default();
     }
@@ -482,7 +484,7 @@ pub(crate) fn sums_signed(
     })
 }
 
-fn registers(terms: &[&vlk_ir::ir::Expr]) -> impl Iterator<Item = u16> {
+fn registers(terms: &[&vlk_ir::ir::Expr]) -> impl Iterator<Item = RegisterIndex> {
     terms.iter().filter_map(|term| match term {
         vlk_ir::ir::Expr::Reg { index, .. } => Some(*index),
         _ => None,

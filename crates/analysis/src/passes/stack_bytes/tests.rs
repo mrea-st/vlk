@@ -1,11 +1,12 @@
 use super::*;
 use crate::testing::assign;
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_eval::eval;
 use vlk_ir::ir::{BinOp, Block};
 use vlk_types::types::{Convention, StackParam};
 
-fn at(register: u16, offset: i64) -> Expr {
+fn at(register: RegisterIndex, offset: i64) -> Expr {
     address(register, offset)
 }
 
@@ -28,7 +29,7 @@ fn function(stmts: Vec<Stmt>) -> FunctionIr {
     ir
 }
 
-fn outcome(ir: &FunctionIr, root: u16) -> eval::Outcome {
+fn outcome(ir: &FunctionIr, root: RegisterIndex) -> eval::Outcome {
     eval::run(
         ir,
         &eval::Setup {
@@ -68,10 +69,10 @@ fn held_parameter_addresses_keep_reads_before_writes_without_an_array() {
             .map(|(byte, value)| (0x1000 + byte as u64, value))
             .collect(),
     };
-    assert_eq!(outcome(&original, u16::MAX), expected);
+    assert_eq!(outcome(&original, RegisterIndex::MAX), expected);
     let mut normalized = original.clone();
     assert!(prepare(&mut normalized).is_none());
-    assert_eq!(outcome(&normalized, u16::MAX), expected);
+    assert_eq!(outcome(&normalized, RegisterIndex::MAX), expected);
     assert_eq!(
         normalized.declaration.stack_params,
         original.declaration.stack_params
@@ -105,10 +106,10 @@ fn held_scalar_parts_preserve_signed_extension_without_an_array() {
             calls: Vec::new(),
             memory: Default::default(),
         };
-        assert_eq!(outcome(&original, u16::MAX), expected);
+        assert_eq!(outcome(&original, RegisterIndex::MAX), expected);
         let mut normalized = original;
         assert!(prepare(&mut normalized).is_none());
-        assert_eq!(outcome(&normalized, u16::MAX), expected);
+        assert_eq!(outcome(&normalized, RegisterIndex::MAX), expected);
     }
 }
 
@@ -129,10 +130,10 @@ fn held_and_current_frame_addresses_keep_distinct_offsets_without_an_array() {
         calls: Vec::new(),
         memory: Default::default(),
     };
-    assert_eq!(outcome(&original, u16::MAX), expected);
+    assert_eq!(outcome(&original, RegisterIndex::MAX), expected);
     let mut normalized = original;
     assert!(prepare(&mut normalized).is_none());
-    assert_eq!(outcome(&normalized, u16::MAX), expected);
+    assert_eq!(outcome(&normalized, RegisterIndex::MAX), expected);
     assert_eq!(normalized.code.blocks[0].stmts.len(), 1);
 }
 

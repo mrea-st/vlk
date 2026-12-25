@@ -10,6 +10,7 @@ use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use vlk_arch::arch::RegisterIndex;
 
 pub mod boundary;
 mod constants;
@@ -61,7 +62,7 @@ struct State {
     /// The functions whose calls print their result as a word below zeros.
     words: BTreeSet<u64>,
     /// The register each place of the value a function returns stands for.
-    result_places: BTreeMap<u64, Vec<Option<u16>>>,
+    result_places: BTreeMap<u64, Vec<Option<RegisterIndex>>>,
     /// Applications to hand over whole instead of checking statements: keeping each
     /// application's function before and after until a large function is done would take
     /// gigabytes.
@@ -418,9 +419,9 @@ struct Meaning<'f> {
     convention: vlk_types::types::Convention,
     landing_pads: &'f [(u64, Vec<(u64, u64)>)],
     entry_alignment: Option<vlk_types::types::EntryAlignment>,
-    entry_extensions: &'f BTreeMap<u16, vlk_types::types::Extension>,
+    entry_extensions: &'f BTreeMap<RegisterIndex, vlk_types::types::Extension>,
     result_extensions: &'f vlk_ir::ir::ResultExtensions,
-    parameters: BTreeSet<u16>,
+    parameters: BTreeSet<RegisterIndex>,
     variadic: bool,
     spills: Option<(i64, i64)>,
     own_arguments: Option<(i64, i64)>,
@@ -525,8 +526,8 @@ fn differ(before: &FunctionIr, after: &FunctionIr) -> bool {
 fn single_arguments(
     ir: &FunctionIr,
     positions: &BTreeMap<u64, Vec<usize>>,
-) -> BTreeMap<u64, BTreeSet<(usize, u16)>> {
-    let mut found: BTreeMap<u64, BTreeSet<(usize, u16)>> = BTreeMap::new();
+) -> BTreeMap<u64, BTreeSet<(usize, RegisterIndex)>> {
+    let mut found: BTreeMap<u64, BTreeSet<(usize, RegisterIndex)>> = BTreeMap::new();
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         let StmtKind::Call(vlk_ir::ir::Call {
             target: Some(target),
@@ -552,7 +553,7 @@ fn single_arguments(
 struct VariableArguments {
     /// The registers `va_arg` gives the rewritten side for the arguments it reads: those the
     /// original has nowhere.
-    registers: BTreeSet<u16>,
+    registers: BTreeSet<RegisterIndex>,
     list_fields: Vec<(Expr, u8)>,
 }
 
@@ -585,8 +586,8 @@ impl VariableArguments {
     }
 }
 
-fn argument_registers(before: &FunctionIr, after: &FunctionIr) -> BTreeSet<u16> {
-    let mut taken: BTreeSet<u16> = after
+fn argument_registers(before: &FunctionIr, after: &FunctionIr) -> BTreeSet<RegisterIndex> {
+    let mut taken: BTreeSet<RegisterIndex> = after
         .code
         .blocks
         .iter()
@@ -652,12 +653,12 @@ struct Boundary {
     /// Its calls print its result as a word below zeros.
     word: bool,
     /// The register each place of the value it returns stands for.
-    places: Vec<Option<u16>>,
+    places: Vec<Option<RegisterIndex>>,
 }
 
 /// The registers of the result every return of `ir` hands back, which are compared by their
 /// place in it: a pass may name them anew.
-fn result_registers(ir: &FunctionIr, places: &[Option<u16>]) -> BTreeSet<u16> {
+fn result_registers(ir: &FunctionIr, places: &[Option<RegisterIndex>]) -> BTreeSet<RegisterIndex> {
     let returned = ir
         .code
         .blocks
@@ -678,7 +679,10 @@ fn result_registers(ir: &FunctionIr, places: &[Option<u16>]) -> BTreeSet<u16> {
 }
 
 /// The registers compared at each return, with the low bits compared.
-fn compared(original: &FunctionIr, boundary: &Boundary) -> BTreeMap<u16, (u32, product::Compared)> {
+fn compared(
+    original: &FunctionIr,
+    boundary: &Boundary,
+) -> BTreeMap<RegisterIndex, (u32, product::Compared)> {
     let results = result_registers(original, &boundary.places);
     let left = boundary.returns.left.iter();
     let unnamed = left.filter(|(register, _)| !results.contains(register));
@@ -747,7 +751,7 @@ fn kept(site: &str, ir: &FunctionIr) -> Option<(u32, bool)> {
 fn typed_parameters(
     site: &str,
     original: &FunctionIr,
-) -> BTreeMap<u16, vlk_types::types::Extension> {
+) -> BTreeMap<RegisterIndex, vlk_types::types::Extension> {
     if site != "passes::parameters::fold_parameter_copies" {
         return BTreeMap::new();
     }
@@ -906,12 +910,12 @@ fn whole(
             || product::frame::frame_kept(before, sp, narrow));
     // A parameter's index says which registers it enters in, so both sides
     // read one meaning of it.
-    let parameters: BTreeSet<u16> = meaning
+    let parameters: BTreeSet<RegisterIndex> = meaning
         .parameters
         .union(&after_meaning.parameters)
         .copied()
         .collect();
-    let entry_pairs: BTreeMap<u16, (u16, u16)> = parameters
+    let entry_pairs: BTreeMap<RegisterIndex, (RegisterIndex, RegisterIndex)> = parameters
         .iter()
         .filter_map(|&index| {
             let first = index
@@ -930,7 +934,7 @@ fn whole(
             ))
         })
         .collect();
-    let entry_halves: BTreeMap<u16, (u16, u32)> = parameters
+    let entry_halves: BTreeMap<RegisterIndex, (RegisterIndex, u32)> = parameters
         .iter()
         .filter_map(|&index| {
             // Two floats share an ARM double register, the even
@@ -939,30 +943,30 @@ fn whole(
             let single = index
                 .checked_sub(vlk_ir::ir::SINGLE_PARAMETER_BASE)
                 .filter(|single| *single < 16 && original.isa == vlk_base::target::Isa::Arm32)?;
-            Some((index, (D0 + single / 2, 32 * u32::from(single % 2))))
+            Some((index, (D0 + single / 2, 32 * (single % 2))))
         })
         .collect();
     // A caller passes nothing in an argument register the declaration
     // takes no parameter in, unless further arguments go unnamed.
-    let taken: BTreeSet<u16> = parameters
+    let taken: BTreeSet<RegisterIndex> = parameters
         .iter()
         .copied()
         .chain(entry_pairs.values().flat_map(|&(low, high)| [low, high]))
         .chain(entry_halves.values().map(|&(register, _)| register))
         .collect();
-    let unset_on_entry: BTreeSet<u16> = if original.declaration.variadic || ir.declaration.variadic
-    {
-        BTreeSet::new()
-    } else {
-        original
-            .declaration
-            .convention
-            .arguments()
-            .iter()
-            .copied()
-            .filter(|register| !taken.contains(register))
-            .collect()
-    };
+    let unset_on_entry: BTreeSet<RegisterIndex> =
+        if original.declaration.variadic || ir.declaration.variadic {
+            BTreeSet::new()
+        } else {
+            original
+                .declaration
+                .convention
+                .arguments()
+                .iter()
+                .copied()
+                .filter(|register| !taken.contains(register))
+                .collect()
+        };
     product::Application {
         site,
         tag: tag.clone(),
@@ -1489,7 +1493,7 @@ pub(crate) fn modeled(op: Operation) -> bool {
     }
 }
 
-pub(crate) fn registers_read(expr: &Expr, out: &mut BTreeSet<u16>) {
+pub(crate) fn registers_read(expr: &Expr, out: &mut BTreeSet<RegisterIndex>) {
     vlk_ir::ir::visit::for_each_expr_read(expr, &mut |register| {
         out.insert(register);
     });
@@ -1784,7 +1788,7 @@ impl Script {
 /// the next statement reads.
 pub(crate) struct Block {
     script: Script,
-    registers: BTreeMap<u16, Term>,
+    registers: BTreeMap<RegisterIndex, Term>,
     /// After a call, the prefix of the fresh symbols registers read as.
     clobbered: Option<String>,
     memory: Term,

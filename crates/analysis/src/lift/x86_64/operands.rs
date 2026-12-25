@@ -1,13 +1,18 @@
 use super::{BinOp, Expr, Instruction, Lifter, OpKind, Register};
+use vlk_arch::arch::RegisterIndex;
 
 /// The slot of a general register, and how many of its low bits `reg` names.
-pub(super) fn gpr(reg: Register) -> Option<(u16, u8)> {
-    (reg.is_gpr() && high_byte(reg).is_none())
-        .then(|| (reg.full_register().number() as u16, reg.size() as u8 * 8))
+pub(super) fn gpr(reg: Register) -> Option<(RegisterIndex, u8)> {
+    (reg.is_gpr() && high_byte(reg).is_none()).then(|| {
+        (
+            reg.full_register().number() as RegisterIndex,
+            reg.size() as u8 * 8,
+        )
+    })
 }
 
 /// The register whose second byte `reg` names (`ah`, `ch`, `dh`, `bh`).
-fn high_byte(reg: Register) -> Option<u16> {
+fn high_byte(reg: Register) -> Option<RegisterIndex> {
     match reg {
         Register::AH => Some(0),
         Register::CH => Some(1),

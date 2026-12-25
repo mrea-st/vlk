@@ -1,10 +1,11 @@
 use super::layout;
 use crate::observer::ArgumentReach;
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::frame::displacements;
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
 
-const SP: u16 = 31;
+const SP: RegisterIndex = 31;
 
 fn slot(offset: i64) -> Expr {
     Expr::bin(BinOp::Add, Expr::reg(SP, 64), Expr::number(offset as u64))

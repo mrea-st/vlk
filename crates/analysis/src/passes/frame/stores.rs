@@ -1,6 +1,7 @@
 //! Stores to the frame that nothing reads.
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::cfg::{Cfg, Place, backward};
 use vlk_ir::ir::frame::{Address, Base, Frame, Rules, State, VolatileSlots};
@@ -116,7 +117,7 @@ fn unchecked(ir: &mut FunctionIr) {
 /// The stores of the first block, by position, of registers that hold nothing of the
 /// function's: a compiler makes room for a local by pushing one.
 fn pushes_of_nothing(ir: &FunctionIr, cfg: &Cfg) -> Vec<usize> {
-    let mut written: FxHashSet<u16> = ir
+    let mut written: FxHashSet<RegisterIndex> = ir
         .declaration
         .params
         .iter()
@@ -178,7 +179,7 @@ impl Effect {
         stmt: &Stmt,
         numbers: &FxHashMap<Address, usize>,
         mixed: bool,
-        sp: u16,
+        sp: RegisterIndex,
     ) -> Self {
         let unnamed = unnamed_arguments(state, stmt);
         // A callee whose arguments are not known may read any that were pushed for it, and

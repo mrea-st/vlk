@@ -24,6 +24,7 @@ use types::{
     StructureMembers, body_variable_types, capture_declaration, declared, machine_registers,
     readonly_floats, structure_layouts, structure_members, type_machine_integers, typed_registers,
 };
+use vlk_arch::arch::RegisterIndex;
 
 use super::interface::Interface;
 use super::lines::Body;
@@ -218,7 +219,7 @@ struct Prepared<'a> {
     locals: Locals,
     logical: Option<abi::Plan>,
     incoming: Option<stack_bytes::Plan>,
-    float_entries: rustc_hash::FxHashSet<u16>,
+    float_entries: rustc_hash::FxHashSet<RegisterIndex>,
     variadic: Option<super::variadic::Plan>,
     /// The names in use before the variables have any.
     names: Names<'a>,
@@ -413,7 +414,7 @@ struct EntryStorage<'a> {
     logical: Option<&'a abi::Plan>,
     incoming: Option<&'a stack_bytes::Plan>,
     interface: &'a Interface,
-    float_entries: rustc_hash::FxHashSet<u16>,
+    float_entries: rustc_hash::FxHashSet<RegisterIndex>,
 }
 
 struct PreparedBody<'a> {
@@ -536,7 +537,7 @@ fn render_with(
         }
     }
     // A field of a group is named as that field.
-    let fields: rustc_hash::FxHashSet<u16> = vector_groups
+    let fields: rustc_hash::FxHashSet<RegisterIndex> = vector_groups
         .iter()
         .flat_map(|group| group.fields.iter().map(|(index, _)| *index))
         .chain(
@@ -651,7 +652,7 @@ fn render_with(
     }
     let results = super::results::own(ir, interface);
     let frame_origins = super::provenance::frame_origins(ir);
-    let pointers: Vec<u16> = registers
+    let pointers: Vec<RegisterIndex> = registers
         .iter()
         .filter(|(_, known)| known.pointer.is_some())
         .map(|(index, _)| index)
@@ -1121,7 +1122,7 @@ fn leading_comments(
     if let Some(arguments) = &ir.declaration.open_vector
         && (ir.declaration.ret_type.precision().is_some() || ir.declaration.ret_type == CType::Void)
     {
-        let name = |register: &u16| vlk_ir::ir::reg_name(ir.isa, *register, 64);
+        let name = |register: &RegisterIndex| vlk_ir::ir::reg_name(ir.isa, *register, 64);
         let taken = arguments.iter().map(name).collect::<Vec<_>>().join(", ");
         let taken = match taken.as_str() {
             "" => String::new(),
@@ -1251,7 +1252,7 @@ fn render_body(
     nodes: &mut Vec<Node>,
     ctx: &mut Ctx<'_>,
     decls: &[super::locals::Local],
-    variable_types: &std::collections::BTreeMap<u16, CType>,
+    variable_types: &std::collections::BTreeMap<RegisterIndex, CType>,
     vector_groups: &[super::vector_values::Group],
 ) -> Body {
     let string_calls = super::string_functions::rewrite(ir, nodes, ctx);

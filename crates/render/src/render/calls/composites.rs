@@ -8,6 +8,7 @@ use crate::render::int::{ALL, Int, Printed};
 use crate::render::lines::Body;
 use crate::render::stmt::Assignment;
 use vlk_analysis::types::layouts::Leaf;
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::{Call, CallOutput, Expr, Operation, Stmt, StmtKind};
 use vlk_types::types::{
     Abi, AbiLocation, AbiPiece, CType, Convention, DeclaredSignature, Passing, Precision,
@@ -51,7 +52,7 @@ pub(super) fn pointed_vector(call: &Stmt, ctx: &Ctx<'_>) -> Option<DeclaredSigna
 
 /// Whether the declaration of the function `call` reaches has a part of the result in
 /// `register`.
-pub(super) fn returns_in(call: &Stmt, register: u16, ctx: &Ctx<'_>) -> bool {
+pub(super) fn returns_in(call: &Stmt, register: RegisterIndex, ctx: &Ctx<'_>) -> bool {
     let pointed = pointed_vector(call, ctx);
     let abi = signature(call, ctx).or(pointed.as_ref());
     let abi = abi.and_then(|signature| signature.abi.as_ref().ok());
@@ -543,7 +544,7 @@ fn lowest(leaf: &Leaf, piece: &AbiPiece, word: u64, big_endian: bool) -> bool {
 
 /// The register a result piece comes back in, and whether it is the upper
 /// half of it: a single float is a half of its double register.
-fn register_half(register: u16) -> (u16, bool) {
+fn register_half(register: RegisterIndex) -> (RegisterIndex, bool) {
     let d0 = vlk_arch::arch::arm32::D0;
     match register.checked_sub(vlk_ir::ir::SINGLE_PARAMETER_BASE) {
         Some(single) if single < 32 => (d0 + single / 2, single % 2 == 1),

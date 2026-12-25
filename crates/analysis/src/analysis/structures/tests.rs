@@ -2,6 +2,7 @@ mod members;
 mod typed;
 
 use crate::testing::assign;
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, RegRef, Stmt, StmtKind, VARIABLE_BASE};
 use vlk_types::types::{CType, Param};
@@ -58,7 +59,7 @@ fn pointer_function(stmts: Vec<Stmt>) -> FunctionIr {
 fn a_pointer_variable_accessed_at_fixed_offsets_points_at_a_structure() {
     // v1 = *a0; v2 = *(a0 + 8); v1->0 = 0; v1->8 = 0; v2->0 = 0; v2->8 = 0.
     let (v1, v2) = (VARIABLE_BASE, VARIABLE_BASE + 1);
-    let put = |base: u16, offset: u64| {
+    let put = |base: RegisterIndex, offset: u64| {
         Stmt::store(
             Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::number(offset)),
             Expr::number(0),
@@ -296,7 +297,7 @@ fn stepping(widths: &[u8], step: u64) -> FunctionIr {
     let mut offset = 0;
     for width in widths {
         stmts.push(assign(
-            VARIABLE_BASE + 1 + offset as u16,
+            VARIABLE_BASE + 1 + offset as RegisterIndex,
             load(
                 Expr::bin(BinOp::Add, Expr::reg(pointer, 64), Expr::number(offset)),
                 *width,
@@ -939,7 +940,7 @@ fn a_pointer_kept_in_a_declared_slot_takes_the_declared_type() {
     let sp = vlk_arch::arch::x86::RSP;
     let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset as u64));
     let (v1, v2, v3) = (VARIABLE_BASE, VARIABLE_BASE + 1, VARIABLE_BASE + 2);
-    let field = |base: u16, offset: u64| {
+    let field = |base: RegisterIndex, offset: u64| {
         load(
             Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::number(offset)),
             4,

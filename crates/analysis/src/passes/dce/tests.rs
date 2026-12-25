@@ -1,13 +1,14 @@
 use super::{dce, drop_unset};
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{Block, Call, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 use vlk_types::types::Convention;
 
-fn assign(register: u16, value: u64) -> Stmt {
+fn assign(register: RegisterIndex, value: u64) -> Stmt {
     Stmt::assign(RegRef::new(register, 64), Expr::number(value))
 }
 
-fn copy(register: u16, from: u16) -> Stmt {
+fn copy(register: RegisterIndex, from: RegisterIndex) -> Stmt {
     let dest = RegRef::new(register, 64);
     Stmt::assign(dest, Expr::reg(from, 64))
 }

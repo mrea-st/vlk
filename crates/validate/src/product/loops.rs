@@ -8,6 +8,7 @@
 //! last assignment on the one path into the loop gives it.
 
 use std::collections::{BTreeMap, BTreeSet};
+use vlk_arch::arch::RegisterIndex;
 
 use super::Candidate;
 use super::candidates::kept;
@@ -19,18 +20,18 @@ use vlk_ir::ir::{BinOp, Block, Cond, Expr, Stmt, StmtKind};
 struct Side {
     /// Each register the loop assigns once, as itself plus a constant, by
     /// that constant and the width assigned.
-    steps: BTreeMap<u16, (u64, u8)>,
+    steps: BTreeMap<RegisterIndex, (u64, u8)>,
     /// The registers the loop assigns.
-    written: BTreeSet<u16>,
+    written: BTreeSet<RegisterIndex>,
     /// Each register assigned once outside the loop, by what it is
     /// assigned and the width.
-    defined: BTreeMap<u16, (Expr, u8)>,
+    defined: BTreeMap<RegisterIndex, (Expr, u8)>,
     /// The two operands of each equality test in the loop.
     tests: Vec<(Expr, Expr)>,
     /// Each register the loop steps, by what it holds as the loop is
     /// entered, in terms of registers the loop leaves alone, and the width
     /// assigned.
-    starts: BTreeMap<u16, (Expr, u8)>,
+    starts: BTreeMap<RegisterIndex, (Expr, u8)>,
 }
 
 impl Side {
@@ -96,7 +97,7 @@ fn loops(blocks: &[Block]) -> BTreeMap<u64, (usize, BTreeSet<usize>)> {
 }
 
 /// The constant `value` adds to `register`, kept to `width` bits.
-fn step(value: &Expr, register: u16, width: u8) -> Option<u64> {
+fn step(value: &Expr, register: RegisterIndex, width: u8) -> Option<u64> {
     let ones = mask(u32::from(width));
     match value {
         Expr::Bin { op, lhs, rhs, .. } => match (op, lhs.as_ref(), rhs.as_ref()) {
@@ -128,8 +129,8 @@ fn entry_values(
     blocks: &[Block],
     header: usize,
     body: &BTreeSet<usize>,
-    registers: &BTreeSet<u16>,
-) -> BTreeMap<u16, (Expr, u8)> {
+    registers: &BTreeSet<RegisterIndex>,
+) -> BTreeMap<RegisterIndex, (Expr, u8)> {
     let (_, predecessors) = predecessors(blocks);
     let mut found = BTreeMap::new();
     let mut settled = BTreeSet::new();
@@ -181,8 +182,8 @@ fn entry_values(
 
 fn side(blocks: &[Block], header: usize, body: &BTreeSet<usize>) -> Side {
     let mut side = Side::default();
-    let mut inside: BTreeMap<u16, Vec<&Stmt>> = BTreeMap::new();
-    let mut outside: BTreeMap<u16, Vec<&Stmt>> = BTreeMap::new();
+    let mut inside: BTreeMap<RegisterIndex, Vec<&Stmt>> = BTreeMap::new();
+    let mut outside: BTreeMap<RegisterIndex, Vec<&Stmt>> = BTreeMap::new();
     for (index, block) in blocks.iter().enumerate() {
         let within = body.contains(&index);
         for stmt in &block.stmts {
@@ -259,7 +260,7 @@ fn quotient(value: u64, divisor: u64, bits: u8) -> Option<u64> {
     Some((value >> shift).wrapping_mul(inverse) & mask(left))
 }
 
-fn scaled(register: u16, factor: u64) -> Expr {
+fn scaled(register: RegisterIndex, factor: u64) -> Expr {
     let read = Expr::reg(register, 64);
     if factor == 1 {
         read

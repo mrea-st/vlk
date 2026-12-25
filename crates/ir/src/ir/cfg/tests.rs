@@ -1,5 +1,6 @@
 use super::Cfg;
 use crate::ir::{Block, Call, Expr, FunctionIr, Stmt, StmtKind};
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_types::types::Convention;
 
@@ -333,7 +334,8 @@ fn closed_blocks_name_every_target() {
 fn live_registers_flow_back_through_writes_calls_and_opaque_blocks() {
     use rustc_hash::FxHashSet;
     let sp = vlk_arch::arch::stack_pointer(Isa::AArch64);
-    let assign = |dest: u16, value: Expr| Stmt::assign(crate::ir::RegRef::new(dest, 64), value);
+    let assign =
+        |dest: RegisterIndex, value: Expr| Stmt::assign(crate::ir::RegRef::new(dest, 64), value);
     let temp = crate::ir::TEMP_BASE + 5;
     let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
     ir.code.blocks = vec![
@@ -362,10 +364,10 @@ fn live_registers_flow_back_through_writes_calls_and_opaque_blocks() {
     ];
     let live = super::live_in(&ir);
     let liveness = super::Liveness::of(&ir);
-    let leaving: Vec<FxHashSet<u16>> = (0..ir.code.blocks.len())
+    let leaving: Vec<FxHashSet<RegisterIndex>> = (0..ir.code.blocks.len())
         .map(|block| liveness.at_end(block).registers().collect())
         .collect();
-    let everything: FxHashSet<u16> = super::liveness::Registers::of(&ir)
+    let everything: FxHashSet<RegisterIndex> = super::liveness::Registers::of(&ir)
         .ascending
         .into_iter()
         .collect();
@@ -382,7 +384,8 @@ fn live_registers_flow_back_through_writes_calls_and_opaque_blocks() {
 
 #[test]
 fn an_unknown_case_reads_what_the_blocks_it_may_lead_to_and_code_outside_read() {
-    let assign = |index: u16| Stmt::assign(crate::ir::RegRef::new(index, 64), Expr::number(1));
+    let assign =
+        |index: RegisterIndex| Stmt::assign(crate::ir::RegRef::new(index, 64), Expr::number(1));
     let [read, unread, unentered] = [5, 6, 7].map(|at| crate::ir::VARIABLE_BASE + at);
     let [machine, valueless] = [3, 4];
     let place = |position| super::Place { block: 0, position };

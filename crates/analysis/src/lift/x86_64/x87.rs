@@ -16,6 +16,7 @@ pub(super) use control::SignificandBits;
 use depth::Depths;
 use iced_x86::{ConditionCode, CpuidFeature, FlowControl, MemorySize, OpAccess};
 use rustc_hash::FxHashSet;
+use vlk_arch::arch::RegisterIndex;
 use vlk_arch::arch::x86::{X87_RESULT, X87_STATUS, st};
 use vlk_ir::ir::temporaries::X86_HELD;
 use vlk_ir::ir::{BinOp, CallOutput, ExtendedArithmetic, ExtendedOp, Operation, RegRef, Rounding};
@@ -179,7 +180,11 @@ fn is_x87(instruction: &Instruction) -> bool {
 impl Lifter<'_> {
     /// The slot of the multimedia register `register` where `instruction` works on it.
     /// None where a value on the stack leaves open which register is its top.
-    pub(super) fn multimedia(&self, instruction: &Instruction, register: Register) -> Option<u16> {
+    pub(super) fn multimedia(
+        &self,
+        instruction: &Instruction,
+        register: Register,
+    ) -> Option<RegisterIndex> {
         self.x87
             .depths
             .at_first(instruction.ip())
@@ -203,7 +208,10 @@ impl Lifter<'_> {
 }
 
 /// The registers an instruction on multimedia registers may write that is not modeled.
-pub(super) fn multimedia_writes(lifter: &mut Lifter, instruction: &Instruction) -> Vec<u16> {
+pub(super) fn multimedia_writes(
+    lifter: &mut Lifter,
+    instruction: &Instruction,
+) -> Vec<RegisterIndex> {
     let first = lifter.x87.depths.at_first(instruction.ip());
     let written = lifter
         .info
@@ -371,7 +379,11 @@ fn named_constant(mnemonic: Mnemonic) -> Option<Extended> {
 
 /// The signed integer in memory at `instruction`'s operand, loaded aside to the
 /// held pair `at`, as an extended value.
-fn loaded_integer(lifter: &mut Lifter, instruction: &Instruction, at: u16) -> Option<Extended> {
+fn loaded_integer(
+    lifter: &mut Lifter,
+    instruction: &Instruction,
+    at: RegisterIndex,
+) -> Option<Extended> {
     let width = match instruction.memory_size() {
         MemorySize::Int16 => 2,
         MemorySize::Int32 => 4,
@@ -517,7 +529,7 @@ fn calculated(lifter: &mut Lifter, instruction: &Instruction, live: u16) -> Opti
 
 /// The float or integer in memory at `instruction`'s operand, loaded aside to
 /// the held pair `at`.
-fn operand(lifter: &mut Lifter, instruction: &Instruction, at: u16) -> Option<Extended> {
+fn operand(lifter: &mut Lifter, instruction: &Instruction, at: RegisterIndex) -> Option<Extended> {
     if instruction.op0_kind() != OpKind::Memory {
         return None;
     }
@@ -663,16 +675,16 @@ fn constant(significand: u64, top: u64) -> Extended {
     (Expr::number(significand), Expr::number(top))
 }
 
-fn held_registers(index: u16) -> (u16, u16) {
+fn held_registers(index: RegisterIndex) -> (RegisterIndex, RegisterIndex) {
     (X86_HELD + 2 * index, X86_HELD + 2 * index + 1)
 }
 
-fn held(index: u16) -> Extended {
+fn held(index: RegisterIndex) -> Extended {
     let (significand, top) = held_registers(index);
     (Expr::reg(significand, 64), Expr::reg(top, 64))
 }
 
-fn assign(out: &mut Vec<Stmt>, index: u16, value: Expr) {
+fn assign(out: &mut Vec<Stmt>, index: RegisterIndex, value: Expr) {
     out.push(Stmt::assign(RegRef { index, width: 64 }, value));
 }
 
@@ -686,9 +698,9 @@ fn set(out: &mut Vec<Stmt>, position: u16, (significand, top): Extended) {
 fn hold(out: &mut Vec<Stmt>, positions: &[u16]) {
     for (index, position) in positions.iter().enumerate() {
         let (significand, top) = slot(*position);
-        let index = index as u16;
-        assign(out, X86_HELD + 2 * index, significand);
-        assign(out, X86_HELD + 2 * index + 1, top);
+        let (low, high) = held_registers(index as RegisterIndex);
+        assign(out, low, significand);
+        assign(out, high, top);
     }
 }
 
@@ -740,7 +752,7 @@ fn loaded_float(
     lifter: &mut Lifter,
     address: Expr,
     precision: Precision,
-    at: u16,
+    at: RegisterIndex,
     quiet: bool,
 ) -> Extended {
     let (register, _) = held_registers(at);

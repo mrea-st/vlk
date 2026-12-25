@@ -5,6 +5,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
+use vlk_arch::arch::RegisterIndex;
 
 use super::results::left::{Left, left};
 use super::signature::{self, Typing};
@@ -1178,7 +1179,7 @@ fn recover_signature(
 fn argument_count(
     signature: &signature::Signature,
     convention: vlk_types::types::Convention,
-    registers: &[u16],
+    registers: &[RegisterIndex],
 ) -> usize {
     // Under o32 a float argument takes the place of general registers, and
     // under n64, ELF v2 and Windows x64 each argument has its place in either kind, so
@@ -1341,7 +1342,7 @@ fn compute(
     // A call passes every declared argument, also one the body never reads, and one of a
     // runtime function no others. Past a complete declaration only what the body reads is
     // an argument, not a register it may return with as it got it.
-    let count = |registers: &[u16]| {
+    let count = |registers: &[RegisterIndex]| {
         let through = |held: Registers| {
             registers
                 .iter()
@@ -1500,7 +1501,7 @@ fn passed_unread(
     signature: &signature::Signature,
     blocks: &[Block],
 ) -> Registers {
-    let unread = |register: u16, (block, position): (usize, usize)| {
+    let unread = |register: RegisterIndex, (block, position): (usize, usize)| {
         let call = &blocks[block].stmts[position];
         let through = matches!(&call.kind, StmtKind::Call(Call { through: Some(through), .. })
             if vlk_ir::ir::visit::reads_register(through, register));
@@ -1566,7 +1567,7 @@ fn taken(
         arguments.push_stack(convention, slot, &[width(slot)], false);
     }
     let mut arguments = arguments.with_floats(&convention.float_arguments()[..places.floats]);
-    let single = |register: u16| {
+    let single = |register: RegisterIndex| {
         signature.arguments.contains(register)
             && signature.params.iter().any(|param| {
                 param.index == register && param.ty.precision() == Some(Precision::Single)
@@ -1704,7 +1705,7 @@ fn wide_arguments(
     blocks: &[Block],
 ) -> u32 {
     let image = program.image();
-    let candidates: Vec<(usize, u16)> = crate::lift::convention_of(program, addr)
+    let candidates: Vec<(usize, RegisterIndex)> = crate::lift::convention_of(program, addr)
         .arguments()
         .iter()
         .copied()

@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
+use vlk_arch::arch::RegisterIndex;
 
 use super::walk::{Graph, Walk, Way, walk};
 use vlk_ir::ir::memory::{CallReach, MayWrite, NARROW_FRAME, call_reach, may_write};
@@ -13,7 +14,7 @@ use vlk_ir::ir::{
 
 /// The registers holding an address in the function's frame, each with how
 /// far past the stack pointer's entry value it points.
-pub type FrameBases = BTreeMap<u16, i64>;
+pub type FrameBases = BTreeMap<RegisterIndex, i64>;
 
 /// How far past the stack pointer's entry value `value` points, when it is a
 /// frame base plus or minus constants.
@@ -48,7 +49,7 @@ fn assign_frame_base(bases: &mut FrameBases, dest: RegRef, value: &Expr) {
 /// then reaches the frame, as no other register and no memory comes to hold one that is used.
 pub fn kept_frame(
     blocks: &[Block],
-    sp: u16,
+    sp: RegisterIndex,
     landing_pads: &[(u64, Vec<(u64, u64)>)],
 ) -> Option<Vec<Vec<FrameAddresses>>> {
     let entries = unwound_frame_addresses(blocks, sp, /* narrow */ false, landing_pads)?;
@@ -83,7 +84,7 @@ pub fn kept_frame(
 pub struct FrameAddresses {
     pub bases: FrameBases,
     /// Registers other than the bases that may hold a frame address.
-    pub others: BTreeSet<u16>,
+    pub others: BTreeSet<RegisterIndex>,
     /// Where past the stack pointer's entry value the words lie that may hold one.
     pub slots: BTreeSet<i64>,
     /// The bytes that hold what was last stored there and is no frame address, by where past
@@ -98,7 +99,7 @@ pub struct FrameAddresses {
 
 impl FrameAddresses {
     /// Nothing outside the function holds a frame address on entry.
-    fn on_entry(sp: u16, narrow: bool) -> Self {
+    fn on_entry(sp: RegisterIndex, narrow: bool) -> Self {
         Self {
             bases: FrameBases::from([(sp, 0)]),
             others: BTreeSet::new(),
@@ -163,7 +164,7 @@ impl FrameAddresses {
     }
 
     /// Forgets the bytes `stmt`, a call or a machine instruction, may write.
-    fn overwritten(&mut self, stmt: &Stmt, sp: u16) {
+    fn overwritten(&mut self, stmt: &Stmt, sp: RegisterIndex) {
         if matches!(stmt.kind, StmtKind::Machine { .. })
             && matches!(may_write(stmt), MayWrite::Nothing)
         {
@@ -209,7 +210,7 @@ impl FrameAddresses {
     /// Whether the callee of `stmt` may read one of the slots: where it may take arguments
     /// from the stack that are not listed, or among those that are. A machine instruction
     /// that orders memory reads only where its operands point, as other threads do.
-    fn passes(&self, stmt: &Stmt, sp: u16) -> bool {
+    fn passes(&self, stmt: &Stmt, sp: RegisterIndex) -> bool {
         if orders_memory(stmt) {
             return false;
         }
@@ -332,7 +333,7 @@ impl FrameAddresses {
 
     /// Applies `stmt`; none when it moves the stack pointer other than by a
     /// constant or is not modeled.
-    pub fn step(&mut self, stmt: &Stmt, sp: u16) -> Option<()> {
+    pub fn step(&mut self, stmt: &Stmt, sp: RegisterIndex) -> Option<()> {
         match &stmt.kind {
             StmtKind::Unsupported { .. } => return None,
             StmtKind::Assign { dest, value, .. } => self.assign(*dest, value),
@@ -374,7 +375,12 @@ impl FrameAddresses {
 
     /// [`Self::step`], going on where the stack pointer is set to a place not known, but for
     /// what `taken` gives, as [`switched_frame`] has it.
-    fn step_taking(&mut self, stmt: &Stmt, sp: u16, taken: &BTreeMap<u64, i64>) -> Option<()> {
+    fn step_taking(
+        &mut self,
+        stmt: &Stmt,
+        sp: RegisterIndex,
+        taken: &BTreeMap<u64, i64>,
+    ) -> Option<()> {
         if self.step(stmt, sp).is_some() {
             return Some(());
         }
@@ -402,14 +408,14 @@ impl FrameAddresses {
     }
 
     /// Whether nothing outside the function holds a frame address once `stmt` is done.
-    pub fn kept_past(&self, stmt: &Stmt, sp: u16) -> bool {
+    pub fn kept_past(&self, stmt: &Stmt, sp: RegisterIndex) -> bool {
         let mut after = self.clone();
         after.step(stmt, sp).is_some() && !after.escaped
     }
 
     /// Forgets what a call of `convention` leaves in no landing pad it unwinds into: the
     /// unwinder restores only the registers the convention keeps.
-    pub fn unwind(&mut self, convention: vlk_types::types::Convention, sp: u16) {
+    pub fn unwind(&mut self, convention: vlk_types::types::Convention, sp: RegisterIndex) {
         for register in convention.clobbered() {
             if *register != sp && (self.bases.remove(register).is_some() || self.escaped) {
                 self.others.insert(*register);
@@ -449,7 +455,11 @@ impl FrameAddresses {
 /// along the edges from the entry with the stack pointer at one place. Nothing
 /// outside the function holds a frame address on entry. `narrow` is whether
 /// addresses are 32 bits wide.
-pub fn frame_addresses(blocks: &[Block], sp: u16, narrow: bool) -> Option<Vec<FrameAddresses>> {
+pub fn frame_addresses(
+    blocks: &[Block],
+    sp: RegisterIndex,
+    narrow: bool,
+) -> Option<Vec<FrameAddresses>> {
     unwound_frame_addresses(blocks, sp, narrow, &[])
 }
 
@@ -459,7 +469,7 @@ pub fn frame_addresses(blocks: &[Block], sp: u16, narrow: bool) -> Option<Vec<Fr
 /// hold a frame address where one held one or the frame escaped.
 pub fn unwound_frame_addresses(
     blocks: &[Block],
-    sp: u16,
+    sp: RegisterIndex,
     narrow: bool,
     landing_pads: &[(u64, Vec<(u64, u64)>)],
 ) -> Option<Vec<FrameAddresses>> {
@@ -475,7 +485,7 @@ pub fn unwound_frame_addresses(
 /// leave them, as where a function returns early past the frame it sets up.
 pub fn throughout(
     blocks: &[Block],
-    sp: u16,
+    sp: RegisterIndex,
     entries: Vec<Option<FrameAddresses>>,
 ) -> Option<Vec<FrameAddresses>> {
     let start = FrameAddresses::on_entry(sp, entries.first()?.as_ref()?.narrow);
@@ -506,7 +516,7 @@ fn returns_constant(block: &Block) -> bool {
 /// a block may go anywhere past that.
 pub fn partly_followed(
     blocks: &[Block],
-    sp: u16,
+    sp: RegisterIndex,
     narrow: bool,
     landing_pads: &[(u64, Vec<(u64, u64)>)],
 ) -> Option<Vec<Option<FrameAddresses>>> {
@@ -557,7 +567,7 @@ pub fn partly_followed(
 /// followed throughout.
 pub(super) fn switched_frame(
     blocks: &[Block],
-    sp: u16,
+    sp: RegisterIndex,
     narrow: bool,
     taken: &BTreeMap<u64, i64>,
 ) -> Option<Vec<Vec<FrameAddresses>>> {
@@ -603,7 +613,7 @@ pub(super) fn switched_frame(
 }
 
 struct Addresses<'a> {
-    sp: u16,
+    sp: RegisterIndex,
     /// Where stack pointers from elsewhere than the frame are followed, what [`switched_frame`]
     /// knows of them.
     taken: Option<&'a BTreeMap<u64, i64>>,
@@ -659,7 +669,7 @@ impl Walk for Addresses<'_> {
 /// the same addresses whichever side says so. None where that tells nothing more.
 pub(super) fn named(old: &Stmt, new: &Stmt) -> Option<Stmt> {
     let (call, new) = (old.call()?, new.call()?);
-    let register = |index: &u16| Expr::reg(*index, 64);
+    let register = |index: &RegisterIndex| Expr::reg(*index, 64);
     let mut args = new.args.clone().filter(|_| call.args.is_none());
     if let (Some(args), Some(closure), None) = (&mut args, &call.closure, &new.closure) {
         args.remove(args.iter().rposition(|arg| arg == closure)?);
@@ -717,7 +727,7 @@ pub fn with_named_calls<'a>(before: &'a [Block], after: &[Block]) -> std::borrow
 /// Whether no statement lets a frame address escape, where [`frame_addresses`] follows
 /// the function: the frame bases are its only frame addresses, and no callee is handed one.
 /// `narrow` is whether addresses are 32 bits wide.
-pub fn frame_kept(blocks: &[Block], sp: u16, narrow: bool) -> bool {
+pub fn frame_kept(blocks: &[Block], sp: RegisterIndex, narrow: bool) -> bool {
     let Some(entries) = frame_addresses(blocks, sp, narrow) else {
         return false;
     };
@@ -732,7 +742,11 @@ pub fn frame_kept(blocks: &[Block], sp: u16, narrow: bool) -> bool {
 
 /// Whether the function makes a call or orders its memory accesses before it hands out an
 /// address of its frame, `entries` being what is held of it on entry to each block.
-pub fn private_first(blocks: &[Block], entries: &[Option<FrameAddresses>], sp: u16) -> bool {
+pub fn private_first(
+    blocks: &[Block],
+    entries: &[Option<FrameAddresses>],
+    sp: RegisterIndex,
+) -> bool {
     blocks.iter().zip(entries).any(|(block, entry)| {
         let Some(mut state) = entry.clone() else {
             return false;
@@ -770,7 +784,7 @@ pub fn orders_memory(stmt: &Stmt) -> bool {
 /// less the arguments pushed for it.
 pub fn stack_offsets(
     blocks: &[Block],
-    sp: u16,
+    sp: RegisterIndex,
     landing_pads: &[(u64, Vec<(u64, u64)>)],
 ) -> Option<Vec<Vec<Option<i64>>>> {
     let (found, _) = StackOffsets::of(blocks, sp, landing_pads);
@@ -782,7 +796,7 @@ pub fn stack_offsets(
 /// or that ways enter with the stack pointer at different places.
 pub fn stack_entries(
     blocks: &[Block],
-    sp: u16,
+    sp: RegisterIndex,
     landing_pads: &[(u64, Vec<(u64, u64)>)],
 ) -> Vec<Option<i64>> {
     let (_, entries) = StackOffsets::of(blocks, sp, landing_pads);
@@ -793,7 +807,7 @@ pub fn stack_entries(
 }
 
 struct StackOffsets {
-    sp: u16,
+    sp: RegisterIndex,
     offsets: Vec<Vec<Option<i64>>>,
     /// Whether a statement is reached with the stack pointer at no known place, or leaves
     /// it at none.
@@ -803,7 +817,7 @@ struct StackOffsets {
 impl StackOffsets {
     fn of(
         blocks: &[Block],
-        sp: u16,
+        sp: RegisterIndex,
         landing_pads: &[(u64, Vec<(u64, u64)>)],
     ) -> (Self, Vec<Option<Option<FrameBases>>>) {
         let mut found = Self {

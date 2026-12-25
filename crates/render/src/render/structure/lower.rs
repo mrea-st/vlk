@@ -3,6 +3,7 @@
 //! addresses of their own.
 
 use super::Node;
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::{Block, Cond, Expr, FunctionIr, Stmt, StmtKind};
 
 #[cfg(test)]
@@ -284,7 +285,7 @@ pub(crate) fn coalesce_render_variables(
     lowered: &mut FunctionIr,
     nodes: &mut Vec<Node>,
     locations: &[(usize, usize)],
-    types: &std::collections::BTreeMap<u16, vlk_types::types::CType>,
+    types: &std::collections::BTreeMap<RegisterIndex, vlk_types::types::CType>,
 ) {
     if let Some(statements) =
         vlk_analysis::passes::printed_variables::coalesce(lowered, locations, types)

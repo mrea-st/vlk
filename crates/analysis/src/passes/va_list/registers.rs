@@ -2,6 +2,7 @@
 //! setup stores, and starts a register with that instead of a load.
 
 use std::collections::{BTreeMap, BTreeSet};
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::cfg::Cfg;
 use vlk_ir::ir::visit::{statement_reads, statement_writes_register};
@@ -43,7 +44,7 @@ fn content(known: &Slots, field: (i64, u8), big_endian: bool) -> Option<Expr> {
 
 /// The register `expr` is, or is a constant away from; none for an address in
 /// the frame.
-fn moved_from(expr: &Expr, sp: u16) -> Option<u16> {
+fn moved_from(expr: &Expr, sp: RegisterIndex) -> Option<RegisterIndex> {
     match expr {
         Expr::Reg { index, .. } => Some(*index).filter(|index| *index != sp),
         Expr::SignExtend { value, .. } => moved_from(value, sp),
@@ -59,7 +60,7 @@ fn moved_from(expr: &Expr, sp: u16) -> Option<u16> {
 
 /// The registers that are loaded from `field` or stored there, with those
 /// they are copied to or from.
-pub(super) fn stand_for(ir: &FunctionIr, list: &List, field: (i64, u8)) -> BTreeSet<u16> {
+pub(super) fn stand_for(ir: &FunctionIr, list: &List, field: (i64, u8)) -> BTreeSet<RegisterIndex> {
     let mut found = BTreeSet::new();
     loop {
         let before = found.len();
@@ -106,7 +107,7 @@ fn start_from_list(ir: &mut FunctionIr, list: &List, field: (i64, u8)) {
             continue;
         };
         // The registers set before the field is.
-        let mut early: BTreeMap<u16, (RegRef, Expr)> = BTreeMap::new();
+        let mut early: BTreeMap<RegisterIndex, (RegRef, Expr)> = BTreeMap::new();
         let mut stmts = Vec::new();
         for mut stmt in std::mem::take(&mut block.stmts) {
             let holds = content(&known, field, big_endian);
@@ -187,7 +188,7 @@ fn holder(
     slots: &[Option<Slots>],
 ) -> Option<Writes> {
     let bits = field.1 * 8;
-    let mut found: BTreeMap<u16, Writes> = BTreeMap::new();
+    let mut found: BTreeMap<RegisterIndex, Writes> = BTreeMap::new();
     for (block, contents) in ir.code.blocks.iter().enumerate() {
         let Some(mut known) = slots[block].clone() else {
             continue;

@@ -1,16 +1,17 @@
 //! What the addresses in a function's frame are printed as.
 
 use rustc_hash::FxHashMap;
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::{BinOp, Expr};
 use vlk_types::types::{CType, Precision};
 
 use super::locals::Local;
 
 /// An address as the register it is counted from and the bytes added to it.
-pub(super) type Key = (u16, i64);
+pub(super) type Key = (RegisterIndex, i64);
 
 /// The key of an address that is a register with constants added.
-pub(super) fn key(addr: &Expr, sp: u16) -> Option<Key> {
+pub(super) fn key(addr: &Expr, sp: RegisterIndex) -> Option<Key> {
     if let Some(offset) = vlk_ir::ir::frame::frame_slot(addr, 0, sp) {
         return Some((sp, offset));
     }

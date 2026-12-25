@@ -6,6 +6,7 @@
 //! physical parameters and result.
 
 use rustc_hash::FxHashSet;
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::FunctionIr;
 use vlk_types::types::{
@@ -21,7 +22,7 @@ mod words;
 /// A register word of a logical parameter.
 #[derive(Clone, Debug)]
 pub struct Capture {
-    pub register: u16,
+    pub register: RegisterIndex,
     pub piece: AbiPiece,
     /// How the word is declared: as the register's whole 64 bits, or, on
     /// a 32-bit target, as the word or member the register holds.
@@ -46,7 +47,7 @@ pub struct Capture {
 /// A variable that holds the address of an object passed in memory.
 #[derive(Clone, Debug)]
 pub struct Pointer {
-    pub register: u16,
+    pub register: RegisterIndex,
     pub offset: u64,
     /// The logical parameter the object is; `None` for the result.
     pub parameter: Option<usize>,
@@ -69,7 +70,7 @@ pub struct ResultObject {
 pub struct Fixed {
     pub position: usize,
     /// Its register, or `None` for the stack parameter at that position.
-    pub register: Option<u16>,
+    pub register: Option<RegisterIndex>,
 }
 
 #[derive(Clone, Debug)]
@@ -89,13 +90,13 @@ pub struct Plan {
     /// The register holding the address of the result object, which the
     /// body reads and writes it through, when it builds a result returned in
     /// memory as it would in the memory its caller passes.
-    pub result_address: Option<u16>,
+    pub result_address: Option<RegisterIndex>,
 }
 
 impl Plan {
     /// The variables the body sets from the entry registers, which the printed
     /// declarations set from the logical parameters instead.
-    pub fn declared(&self) -> impl Iterator<Item = u16> + '_ {
+    pub fn declared(&self) -> impl Iterator<Item = RegisterIndex> + '_ {
         self.pointers.iter().map(|pointer| pointer.register).chain(
             self.captures
                 .iter()
@@ -222,10 +223,10 @@ struct ValidatedAbi<'ir> {
     signature: &'ir vlk_types::types::DeclaredSignature,
     params: Vec<(String, CType)>,
     ret: CType,
-    demanded: rustc_hash::FxHashMap<u16, u64>,
-    captured: FxHashSet<u16>,
+    demanded: rustc_hash::FxHashMap<RegisterIndex, u64>,
+    captured: FxHashSet<RegisterIndex>,
     /// The words whose padding the body reads.
-    padded: FxHashSet<u16>,
+    padded: FxHashSet<RegisterIndex>,
 }
 
 /// Whether the definition is printed with the parameters its declaration

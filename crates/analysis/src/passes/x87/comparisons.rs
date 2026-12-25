@@ -3,6 +3,7 @@
 //! of the two values it asks for.
 
 use rustc_hash::FxHashMap;
+use vlk_arch::arch::RegisterIndex;
 
 use super::sources::{Place, Sources};
 use crate::passes::copies::DEEPEST;
@@ -100,7 +101,7 @@ struct Followed<'a> {
     /// The operands of the one comparison.
     compared: Option<Vec<Expr>>,
     /// The variables, each with the bits of it asked for, and none for one still followed.
-    known: FxHashMap<(u16, u64), Option<Given>>,
+    known: FxHashMap<(RegisterIndex, u64), Option<Given>>,
 }
 
 impl Sources {
@@ -199,7 +200,7 @@ impl Followed<'_> {
 
     fn variable(
         &mut self,
-        index: u16,
+        index: RegisterIndex,
         width: u8,
         asked: u64,
         place: Place,

@@ -1,5 +1,6 @@
 use crate::testing::assign;
 use rustc_hash::FxHashSet;
+use vlk_arch::arch::RegisterIndex;
 
 use super::{Facts, Known, Rules, apply, entries};
 use crate::lift::calls::bare;
@@ -11,9 +12,9 @@ use vlk_types::types::CallKind;
 
 const START: u64 = 0x1000;
 /// t9 and s0, as the IR numbers them.
-const T9: u16 = 15;
-const S0: u16 = 16;
-const S1: u16 = 17;
+const T9: RegisterIndex = 15;
+const S0: RegisterIndex = 16;
+const S1: RegisterIndex = 17;
 
 fn image() -> Image {
     Image::from_code(Isa::Mips32, START, vec![0; 64])
@@ -248,7 +249,7 @@ fn block(start: u64, stmts: Vec<Stmt>) -> Block {
     Block { start, stmts }
 }
 
-fn branch(register: u16, target: u64) -> Stmt {
+fn branch(register: RegisterIndex, target: u64) -> Stmt {
     Stmt::brif(Cond::Eq, Expr::reg(register, 64), Expr::number(0), target)
 }
 

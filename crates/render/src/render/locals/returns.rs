@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use vlk_arch::arch::RegisterIndex;
 
 use crate::render::structure::Node;
 use vlk_ir::ir::frame::MayBeVolatile;
@@ -37,7 +38,12 @@ fn fold_register_returns(ir: &FunctionIr, nodes: &mut Vec<Node>) {
     fold_copies(ir, nodes, bits, &types);
 }
 
-fn fold_copies(ir: &FunctionIr, nodes: &mut Vec<Node>, bits: u32, types: &BTreeMap<u16, CType>) {
+fn fold_copies(
+    ir: &FunctionIr,
+    nodes: &mut Vec<Node>,
+    bits: u32,
+    types: &BTreeMap<RegisterIndex, CType>,
+) {
     for node in nodes.iter_mut() {
         if let Node::If { then, els, .. } = node {
             fold_copies(ir, then, bits, types);
@@ -108,7 +114,12 @@ fn ends_in_return(nodes: &[Node]) -> bool {
 
 // Only return paths may follow the copy, so its source cannot change and
 // no label can enter after the definition. The return type truncates it.
-fn replace_returns(nodes: &mut [Node], register: u16, bits: u32, value: &Expr) -> Option<bool> {
+fn replace_returns(
+    nodes: &mut [Node],
+    register: RegisterIndex,
+    bits: u32,
+    value: &Expr,
+) -> Option<bool> {
     let mut replaced = false;
     for node in nodes {
         match node {
@@ -172,7 +183,7 @@ fn replace_returns(nodes: &mut [Node], register: u16, bits: u32, value: &Expr) -
     Some(replaced)
 }
 
-fn walk(nodes: &mut Vec<Node>, sp: u16, bits: u32, volatile: &MayBeVolatile) {
+fn walk(nodes: &mut Vec<Node>, sp: RegisterIndex, bits: u32, volatile: &MayBeVolatile) {
     for body in nodes.iter_mut().flat_map(Node::bodies_mut) {
         walk(body, sp, bits, volatile);
     }

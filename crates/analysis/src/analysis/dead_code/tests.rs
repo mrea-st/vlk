@@ -1,4 +1,5 @@
 use super::drop_unreached;
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::{Block, Call, Expr, Stmt, StmtKind};
 
 fn call() -> Stmt {
@@ -238,7 +239,7 @@ fn an_unused_read_goes_where_the_index_a_check_bounds_stays_in_the_table() {
         loaded: true,
         read_only: true,
     });
-    let set = |index: u16, value: Expr| Stmt::assign(RegRef::new(index, 64), value);
+    let set = |index: RegisterIndex, value: Expr| Stmt::assign(RegRef::new(index, 64), value);
     let wrapped = |value: Expr| Expr::bin(BinOp::And, value, Expr::number(0xffff_ffff));
     for (last, kept) in [(3, 3), (4, 4)] {
         let mut ir = FunctionIr::single_block(Isa::RiscV32, Vec::new());

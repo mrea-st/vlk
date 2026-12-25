@@ -3,6 +3,7 @@
 //! `va_start` leaves.
 
 use rustc_hash::FxHashSet;
+use vlk_arch::arch::RegisterIndex;
 
 use super::{
     List, Variadic, add, address, below_frame, drop_unused_addresses, fresh_register,
@@ -14,7 +15,12 @@ use vlk_ir::ir::{Expr, FunctionIr, Operation, RegRef, Stmt};
 /// Counts every address from `first` past the entry stack pointer on from
 /// `list`, and gives how many there were. None where an address in the frame
 /// might be one of them.
-fn count_from(expr: &mut Expr, list: u16, first: i64, sp: u16) -> Option<usize> {
+fn count_from(
+    expr: &mut Expr,
+    list: RegisterIndex,
+    first: i64,
+    sp: RegisterIndex,
+) -> Option<usize> {
     match slot(expr, sp) {
         Some(offset) if offset >= first => {
             let start = Expr::reg(list, 64);
@@ -126,7 +132,7 @@ pub(super) fn recover(ir: &FunctionIr, layout: Variadic) -> Option<FunctionIr> {
     crate::passes::dce::dce(&mut found);
     drop_unused_addresses(&mut found, sp, &own);
     // Every register `va_start` saves is an argument with no name.
-    let unnamed: FxHashSet<u16> = setup
+    let unnamed: FxHashSet<RegisterIndex> = setup
         .operands()
         .into_iter()
         .filter_map(|expr| match expr {

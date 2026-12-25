@@ -1,6 +1,7 @@
 use super::finish_instruction;
 use crate::lift::flags::Flags;
 use crate::lift::machine::{Emitter, Machine};
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::visit::reads_register;
 use vlk_ir::ir::{Expr, Stmt, StmtKind};
 
@@ -8,7 +9,7 @@ struct Fixed {
     out: Emitter,
     sets_flags: bool,
     reads_flags: bool,
-    written: Option<Vec<u16>>,
+    written: Option<Vec<RegisterIndex>>,
 }
 
 impl Fixed {
@@ -41,7 +42,7 @@ impl Machine for Fixed {
         false
     }
 
-    fn written(&mut self, (): &()) -> Option<Vec<u16>> {
+    fn written(&mut self, (): &()) -> Option<Vec<RegisterIndex>> {
         self.written.clone()
     }
 

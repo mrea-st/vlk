@@ -1,9 +1,10 @@
 use super::{BinOp, Expr, LaneParity, Lifter, Operand, RegRef, a64, every_other, replicated};
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::semantics::mask;
 
 /// A vector register used whole or as a scalar: its low slot and its width
 /// in bits.
-pub(super) fn simd(operand: Operand) -> Option<(u16, u16)> {
+pub(super) fn simd(operand: Operand) -> Option<(RegisterIndex, u16)> {
     let Operand::SIMDRegister(size, number) = operand else {
         return None;
     };
@@ -14,7 +15,10 @@ pub(super) fn simd(operand: Operand) -> Option<(u16, u16)> {
         a64::SIMDSizeCode::D => 64,
         a64::SIMDSizeCode::Q => 128,
     };
-    Some((vlk_arch::arch::aarch64::V0 + 2 * number, bits))
+    Some((
+        vlk_arch::arch::aarch64::V0 + 2 * RegisterIndex::from(number),
+        bits,
+    ))
 }
 
 /// The width of a lane; a whole register is none.
@@ -30,17 +34,19 @@ pub(super) fn element_bits(size: a64::SIMDSizeCode) -> Option<u8> {
 
 /// A lane of a vector register: its slot, the bit it starts at there, and
 /// its width.
-pub(super) fn lane(operand: Operand) -> Option<(u16, u64, u64)> {
+pub(super) fn lane(operand: Operand) -> Option<(RegisterIndex, u64, u64)> {
     let Operand::SIMDRegisterElementsLane(_, number, size, index) = operand else {
         return None;
     };
     let bits = u64::from(element_bits(size)?);
     let start = u64::from(index) * bits;
-    let slot = vlk_arch::arch::aarch64::V0 + 2 * number + (start / 64) as u16;
+    let slot = vlk_arch::arch::aarch64::V0
+        + 2 * RegisterIndex::from(number)
+        + (start / 64) as RegisterIndex;
     Some((slot, start % 64, bits))
 }
 
-pub(super) fn lane_value((slot, shift, bits): (u16, u64, u64)) -> Expr {
+pub(super) fn lane_value((slot, shift, bits): (RegisterIndex, u64, u64)) -> Expr {
     let value = Expr::bin(BinOp::Shr, Expr::reg(slot, 64), Expr::number(shift));
     if bits == 64 {
         value
@@ -53,7 +59,7 @@ pub(super) fn lane_value((slot, shift, bits): (u16, u64, u64)) -> Expr {
 #[derive(Clone, Copy)]
 pub(super) struct Vector {
     /// The slot of the low half.
-    pub(super) slot: u16,
+    pub(super) slot: RegisterIndex,
     /// Whether it fills all 128 bits.
     pub(super) full: bool,
     /// The width of a lane.
@@ -81,7 +87,7 @@ pub(super) fn vector(operand: Operand) -> Option<Vector> {
         _ => return None,
     };
     Some(Vector {
-        slot: vlk_arch::arch::aarch64::V0 + 2 * number,
+        slot: vlk_arch::arch::aarch64::V0 + 2 * RegisterIndex::from(number),
         full: size == a64::SIMDSizeCode::Q,
         bits: element_bits(element)?,
     })

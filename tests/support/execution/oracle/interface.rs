@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
+use vlk_arch::arch::RegisterIndex;
 
 use vlk::eval::{self, Data, Outcome, trials};
 use vlk::ir::{Call, Expr, FunctionIr, Stmt, StmtKind};
@@ -140,7 +141,7 @@ pub fn places(convention: Convention, packed: bool, kinds: &[Kind]) -> Vec<AbiLo
 /// many of the low bits of each.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Read {
-    pub registers: BTreeMap<u16, u32>,
+    pub registers: BTreeMap<RegisterIndex, u32>,
 }
 
 /// A run as far as anything outside the function can tell.
@@ -155,12 +156,12 @@ struct Seen {
 /// The program's functions as lifted, by address, with what declares them.
 pub struct Program {
     pub convention: Convention,
-    pub clobbered: &'static [u16],
+    pub clobbered: &'static [RegisterIndex],
     lifted: BTreeMap<u64, FunctionIr>,
     /// By the address a call goes to, imports too.
     pub declared: BTreeMap<u64, Declaration>,
-    rows: Vec<Vec<(u16, u64)>>,
-    entry: Vec<(u16, u64)>,
+    rows: Vec<Vec<(RegisterIndex, u64)>>,
+    entry: Vec<(RegisterIndex, u64)>,
     callers: BTreeMap<u64, BTreeSet<u64>>,
     reads: Mutex<BTreeMap<u64, Read>>,
     uses: Mutex<BTreeMap<(u64, bool), Option<Use>>>,
@@ -178,8 +179,8 @@ pub struct Use {
 #[derive(Clone, Copy)]
 enum Change {
     Nothing,
-    Entry(u16, u64),
-    Result(u64, u16, u64),
+    Entry(RegisterIndex, u64),
+    Result(u64, RegisterIndex, u64),
 }
 
 struct Watch<'a> {
@@ -220,7 +221,7 @@ impl eval::Observer for Watch<'_> {
         self.calls.push((call.target, arguments));
     }
 
-    fn result(&mut self, target: Option<u64>, register: u16, value: u64) -> u64 {
+    fn result(&mut self, target: Option<u64>, register: RegisterIndex, value: u64) -> u64 {
         match self.change {
             Change::Result(callee, changed, bits)
                 if target == Some(callee) && register == changed =>
@@ -246,8 +247,8 @@ impl Program {
         convention: Convention,
         mut lifted: BTreeMap<u64, FunctionIr>,
         declared: BTreeMap<u64, Declaration>,
-        rows: Vec<Vec<(u16, u64)>>,
-        entry: Vec<(u16, u64)>,
+        rows: Vec<Vec<(RegisterIndex, u64)>>,
+        entry: Vec<(RegisterIndex, u64)>,
     ) -> Self {
         let mut callers: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
         for (address, ir) in &lifted {
@@ -472,7 +473,7 @@ impl Program {
 fn show_results(ir: &mut FunctionIr, convention: Convention) {
     let floats = convention.float_arguments();
     let place = result_place(ir.isa);
-    let store = |at: u64, register: u16, bytes: u8| {
+    let store = |at: u64, register: RegisterIndex, bytes: u8| {
         Stmt::store(Expr::number(place + at), Expr::reg(register, 64), bytes)
     };
     let stores: Vec<Stmt> = if stack_word(convention) == 4 {

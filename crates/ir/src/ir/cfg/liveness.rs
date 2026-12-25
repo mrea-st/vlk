@@ -1,6 +1,7 @@
 use std::ops::Range;
+use vlk_arch::arch::RegisterIndex;
 
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{Cfg, Place, backward, has_unknown_cases, opaque};
 use crate::ir::visit::{
@@ -23,8 +24,8 @@ pub struct Liveness {
 /// The registers that hold a state every function shares, which no statement names.
 #[derive(Clone, Copy)]
 struct Implicit {
-    sp: u16,
-    goroutine: Option<u16>,
+    sp: RegisterIndex,
+    goroutine: Option<RegisterIndex>,
 }
 
 impl Implicit {
@@ -36,7 +37,7 @@ impl Implicit {
     }
 
     /// A callee is entered with the stack pointer, and the caller goes on with the goroutine.
-    fn read_by(self, stmt: &Stmt) -> Option<u16> {
+    fn read_by(self, stmt: &Stmt) -> Option<RegisterIndex> {
         match &stmt.kind {
             StmtKind::Call(_) => Some(self.sp),
             StmtKind::Ret { .. } => self.goroutine,
@@ -54,12 +55,11 @@ pub struct Live<'a> {
     held: Vec<u64>,
 }
 
-/// The registers liveness is asked of, ascending: a set over all registers,
-/// and for each word of it how many registers the words before hold.
+/// The registers liveness is asked of, ascending: the words of a set of them that
+/// are not empty, each with how many registers the words before hold.
 pub(super) struct Registers {
-    named: Vec<u64>,
-    before: Vec<u16>,
-    pub(super) ascending: Vec<u16>,
+    named: FxHashMap<RegisterIndex, (u64, usize)>,
+    pub(super) ascending: Vec<RegisterIndex>,
 }
 
 impl Registers {
@@ -67,9 +67,9 @@ impl Registers {
     /// live anywhere. An unmodeled effect may read every register of the machine, so where
     /// one is, those are included, and all that the statements write.
     pub(super) fn of(ir: &FunctionIr) -> Self {
-        let mut named = vec![0u64; usize::from(u16::MAX) / 64 + 1];
-        let mut name = |register: u16| {
-            named[usize::from(register) / 64] |= 1 << (register % 64);
+        let mut named: FxHashMap<RegisterIndex, (u64, usize)> = FxHashMap::default();
+        let mut name = |register: RegisterIndex| {
+            named.entry(register / 64).or_default().0 |= 1 << (register % 64);
         };
         name(vlk_arch::arch::stack_pointer(ir.isa));
         let every = ir.code.blocks.iter().any(opaque);
@@ -90,32 +90,29 @@ impl Registers {
             }
             for_each_read(stmt, &mut name);
         }
-        let mut before = Vec::with_capacity(named.len());
+        let mut words: Vec<_> = named.iter_mut().collect();
+        words.sort_unstable_by_key(|(word, _)| **word);
         let mut ascending = Vec::new();
-        for (word, &held) in named.iter().enumerate() {
-            before.push(ascending.len() as u16);
-            ascending.extend(bits(held).map(|bit| (word * 64 + bit) as u16));
+        for (word, (held, before)) in words {
+            *before = ascending.len();
+            ascending.extend(bits(*held).map(|bit| word * 64 + bit as RegisterIndex));
         }
-        Self {
-            named,
-            before,
-            ascending,
-        }
+        Self { named, ascending }
     }
 
     /// Where the bit of `register` is in a set over these: its word and mask.
-    fn place(&self, register: u16) -> Option<(usize, u64)> {
-        let (word, bit) = (usize::from(register) / 64, register % 64);
-        if self.named[word] >> bit & 1 == 0 {
+    fn place(&self, register: RegisterIndex) -> Option<(usize, u64)> {
+        let (named, before) = self.named.get(&(register / 64))?;
+        let bit = register % 64;
+        if named >> bit & 1 == 0 {
             return None;
         }
-        let lower = self.named[word] & ((1 << bit) - 1);
-        let at = usize::from(self.before[word]) + lower.count_ones() as usize;
+        let at = before + (named & ((1 << bit) - 1)).count_ones() as usize;
         Some((at / 64, 1 << (at % 64)))
     }
 
     /// The registers of the set `held`, ascending.
-    fn held(&self, held: &[u64]) -> impl Iterator<Item = u16> {
+    fn held(&self, held: &[u64]) -> impl Iterator<Item = RegisterIndex> {
         // An opaque block sets the bits past the last register too.
         held.iter()
             .enumerate()
@@ -328,25 +325,25 @@ impl Liveness {
         }
     }
 
-    fn holds(&self, held: &[u64], register: u16) -> bool {
+    fn holds(&self, held: &[u64], register: RegisterIndex) -> bool {
         self.registers
             .place(register)
             .is_some_and(|(word, bit)| held[word] & bit != 0)
     }
 
     /// The registers live as `block` is entered, ascending.
-    pub fn entering(&self, block: usize) -> impl Iterator<Item = u16> {
+    pub fn entering(&self, block: usize) -> impl Iterator<Item = RegisterIndex> {
         self.registers.held(&self.entering[block])
     }
 
     /// Whether `register` is live as `block` is entered.
-    pub fn enters(&self, block: usize, register: u16) -> bool {
+    pub fn enters(&self, block: usize, register: RegisterIndex) -> bool {
         self.holds(&self.entering[block], register)
     }
 
     /// Whether `register` is live where `block` ends. A landing pad may read
     /// more: its calls leave the block before that.
-    pub fn leaves(&self, block: usize, register: u16) -> bool {
+    pub fn leaves(&self, block: usize, register: RegisterIndex) -> bool {
         self.holds(&self.leaving[block], register)
     }
 
@@ -361,7 +358,7 @@ impl Liveness {
 
     /// Whether a landing pad reads `register` that a call at one of `positions` of
     /// `block` unwinds into.
-    pub fn unwound(&self, block: usize, positions: Range<usize>, register: u16) -> bool {
+    pub fn unwound(&self, block: usize, positions: Range<usize>, register: RegisterIndex) -> bool {
         self.unwinds[block]
             .iter()
             .filter(|unwind| positions.contains(&unwind.position))
@@ -370,7 +367,13 @@ impl Liveness {
 
     /// Whether anything reads what `register` holds before the statement at `from` of
     /// `block`, whose statements are `stmts`.
-    pub fn read_after(&self, block: usize, stmts: &[Stmt], from: usize, register: u16) -> bool {
+    pub fn read_after(
+        &self,
+        block: usize,
+        stmts: &[Stmt],
+        from: usize,
+        register: RegisterIndex,
+    ) -> bool {
         for (position, stmt) in stmts.iter().enumerate().skip(from) {
             if statement_reads_register(stmt, register)
                 || matches!(&stmt.kind, StmtKind::Ret { .. })
@@ -388,12 +391,12 @@ impl Liveness {
 }
 
 impl Live<'_> {
-    pub fn contains(&self, register: u16) -> bool {
+    pub fn contains(&self, register: RegisterIndex) -> bool {
         self.liveness.holds(&self.held, register)
     }
 
     /// The registers live here, ascending.
-    pub fn registers(&self) -> impl Iterator<Item = u16> {
+    pub fn registers(&self) -> impl Iterator<Item = RegisterIndex> {
         self.liveness.registers.held(&self.held)
     }
 
@@ -481,7 +484,7 @@ pub fn unneeded_on(
 }
 
 /// The registers live on entry to each block.
-pub fn live_in(ir: &FunctionIr) -> Vec<FxHashSet<u16>> {
+pub fn live_in(ir: &FunctionIr) -> Vec<FxHashSet<RegisterIndex>> {
     let liveness = Liveness::of(ir);
     liveness
         .entering

@@ -1,6 +1,7 @@
 use super::globals::View;
 use super::{CType, Ctx, Expr, Node, Stmt, StmtKind, expr, naming};
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::{BinOp, VARIABLE_BASE};
 
 struct Transfer {
@@ -16,7 +17,7 @@ fn memory_function(function: &str, bytes: u64) -> super::InlineFunction {
     }
 }
 
-pub(super) fn single_use_loads(ir: &vlk_ir::ir::FunctionIr) -> FxHashSet<(u16, Expr)> {
+pub(super) fn single_use_loads(ir: &vlk_ir::ir::FunctionIr) -> FxHashSet<(RegisterIndex, Expr)> {
     if !ir.code.blocks.iter().any(|block| {
         block.stmts.windows(2).any(|pair| {
             pair.iter().all(|stmt| {
@@ -462,8 +463,8 @@ fn fill(nodes: &[Node], ctx: &Ctx<'_>) -> Option<Transfer> {
 
 /// The words a copy reads, each once, before the first it writes: in registers, and the last
 /// one in the first store itself.
-fn copied_words<'a>(nodes: &'a [Node], ctx: &Ctx<'_>) -> Vec<(Option<u16>, &'a Expr)> {
-    let mut words: Vec<(Option<u16>, &Expr)> = Vec::new();
+fn copied_words<'a>(nodes: &'a [Node], ctx: &Ctx<'_>) -> Vec<(Option<RegisterIndex>, &'a Expr)> {
+    let mut words: Vec<(Option<RegisterIndex>, &Expr)> = Vec::new();
     for node in nodes {
         match node {
             Node::Stmt(Stmt {
@@ -512,7 +513,7 @@ fn copied_words<'a>(nodes: &'a [Node], ctx: &Ctx<'_>) -> Vec<(Option<u16>, &'a E
 /// read before the first is written and keeps its place.
 fn copy(nodes: &[Node], ctx: &Ctx<'_>) -> Option<Transfer> {
     let mut words = copied_words(nodes, ctx);
-    let stored: FxHashSet<u16> = nodes[words.len()..]
+    let stored: FxHashSet<RegisterIndex> = nodes[words.len()..]
         .iter()
         .skip_while(
             |node| matches!(node, Node::Stmt(stmt) if matches!(stmt.kind, StmtKind::Assign { .. })),

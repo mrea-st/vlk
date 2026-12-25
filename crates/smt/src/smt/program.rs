@@ -1,10 +1,11 @@
 use super::{Proofs, Value, condition, constant, low, memory_value_resolved, wrapped};
 use std::collections::BTreeMap;
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::{FunctionIr, StmtKind};
 
 #[derive(Clone)]
 struct State {
-    registers: BTreeMap<u16, String>,
+    registers: BTreeMap<RegisterIndex, String>,
     memory: String,
     defined: String,
 }

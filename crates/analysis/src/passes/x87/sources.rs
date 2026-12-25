@@ -2,6 +2,7 @@
 //! computed from is still the same at another place.
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_arch::arch::RegisterIndex;
 
 use crate::passes::memory::Moves;
 use vlk_ir::ir::def_use::Definitions;
@@ -30,9 +31,9 @@ fn own_word(stmt: &Stmt) -> bool {
 
 pub(super) struct Sources {
     /// The variables written once, by an assignment that does not read what they held.
-    pub(super) single: FxHashMap<u16, Definition>,
+    pub(super) single: FxHashMap<RegisterIndex, Definition>,
     /// Those written with words of the unit's own only.
-    pub(super) words: FxHashSet<u16>,
+    pub(super) words: FxHashSet<RegisterIndex>,
     moves: Moves,
     predecessors: Vec<Vec<usize>>,
 }
@@ -40,7 +41,7 @@ pub(super) struct Sources {
 impl Sources {
     pub(super) fn of(ir: &FunctionIr) -> Self {
         let writes = Definitions::new(&ir.code.blocks);
-        let given: FxHashSet<u16> = ir
+        let given: FxHashSet<RegisterIndex> = ir
             .declaration
             .params
             .iter()

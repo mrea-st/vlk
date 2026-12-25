@@ -1,4 +1,5 @@
 use super::*;
+use vlk_arch::arch::RegisterIndex;
 use vlk_types::types::Convention;
 
 #[test]
@@ -63,7 +64,7 @@ fn arm64_assembly_functions_that_reach_the_callers_frame_take_the_assembly_abi()
         }) else {
             return false;
         };
-        let results: Vec<u16> = block.stmts[call]
+        let results: Vec<RegisterIndex> = block.stmts[call]
             .call_outputs()
             .iter()
             .map(|output| output.dest.index)
@@ -87,7 +88,7 @@ fn arm64_assembly_functions_that_reach_the_callers_frame_take_the_assembly_abi()
         .get(&at("runtime.wbBufFlush1"))
         .unwrap();
     let lifted = crate::analysis::analyze(&program, flush, None).unwrap().ir;
-    let outputs: Vec<u16> = lifted
+    let outputs: Vec<RegisterIndex> = lifted
         .code.blocks
         .iter()
         .flat_map(|block| &block.stmts)
@@ -289,7 +290,11 @@ fn fixture(file: &str) -> Program {
 }
 
 /// The registers the calls of `callee` in `caller` pass and return in.
-fn barrier_calls(program: &Program, caller: &str, callee: &str) -> Vec<(Vec<u16>, Vec<u16>)> {
+fn barrier_calls(
+    program: &Program,
+    caller: &str,
+    callee: &str,
+) -> Vec<(Vec<RegisterIndex>, Vec<RegisterIndex>)> {
     use vlk_ir::ir::{Call, Expr, StmtKind};
     let functions = &program.image().functions;
     let named = |name: &str| {

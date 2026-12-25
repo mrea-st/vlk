@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::memory::{CallReach, call_reach, sp_offset};
 use vlk_ir::ir::{Call, Expr, RegRef, Stmt, StmtKind};
@@ -23,9 +24,9 @@ type Input = (Expr, Expr, u32);
 fn call_inputs(
     old: &Stmt,
     new: &Stmt,
-    (sp, pointer_bits, big_endian): (u16, u32, bool),
-    singles: &BTreeMap<u64, BTreeSet<(usize, u16)>>,
-) -> Result<(Vec<Input>, Vec<u16>), &'static str> {
+    (sp, pointer_bits, big_endian): (RegisterIndex, u32, bool),
+    singles: &BTreeMap<u64, BTreeSet<(usize, RegisterIndex)>>,
+) -> Result<(Vec<Input>, Vec<RegisterIndex>), &'static str> {
     let (
         Stmt {
             kind:
@@ -141,7 +142,7 @@ fn call_inputs(
 fn stack_words(
     named: &[Expr],
     unnaming: &Stmt,
-    (sp, pointer_bits, big_endian): (u16, u32, bool),
+    (sp, pointer_bits, big_endian): (RegisterIndex, u32, bool),
 ) -> Option<Vec<Input>> {
     let StmtKind::Call(Call {
         kind, convention, ..
@@ -216,13 +217,13 @@ impl Execution<'_> {
         // register itself keeps what it held. One whose output only the rewritten
         // side leaves out holds nothing to rely on there, unless the callee
         // preserves it.
-        let [routed, kept] = [old_stmt, new_stmt].map(|stmt| -> BTreeSet<u16> {
+        let [routed, kept] = [old_stmt, new_stmt].map(|stmt| -> BTreeSet<RegisterIndex> {
             stmt.call_outputs()
                 .iter()
                 .map(|output| output.register)
                 .collect()
         });
-        let dropped: BTreeMap<u16, Term> = routed
+        let dropped: BTreeMap<RegisterIndex, Term> = routed
             .difference(&kept)
             .filter(|register| fresh.contains_key(register))
             .map(|&register| (register, self.script.havoc(BITS)))
@@ -288,8 +289,8 @@ impl Execution<'_> {
         &mut self,
         old_stmt: &Stmt,
         new_stmt: &Stmt,
-        [old_registers, new_registers]: [BTreeMap<u16, Term>; 2],
-        mut fresh: BTreeMap<u16, Term>,
+        [old_registers, new_registers]: [BTreeMap<RegisterIndex, Term>; 2],
+        mut fresh: BTreeMap<RegisterIndex, Term>,
         pads: &[u64],
     ) -> Result<(), &'static str> {
         let (masked, sp, pointer_bits) = (self.masked, self.sp, self.pointer_bits);
@@ -340,7 +341,7 @@ impl Execution<'_> {
         }
         let [mut old_side, mut new_side] = unwinding;
         // The original finds nothing it relies on in what the unwinder loses.
-        let lost: BTreeSet<u16> = poison::lost(old_stmt).collect();
+        let lost: BTreeSet<RegisterIndex> = poison::lost(old_stmt).collect();
         let given = thrown.iter().map(|&(register, _)| register);
         for register in fresh.keys().copied().chain(given) {
             if masked.contains(&register) {
@@ -374,7 +375,7 @@ impl Execution<'_> {
         &mut self,
         old_stmt: &Stmt,
         new_stmt: &Stmt,
-    ) -> Result<Vec<u16>, &'static str> {
+    ) -> Result<Vec<RegisterIndex>, &'static str> {
         let (application, pointer_bits) = (self.application, self.pointer_bits);
         let (inputs, paired) = call_inputs(
             old_stmt,
@@ -438,12 +439,12 @@ impl Execution<'_> {
         t.test("and", &[self.path, self.before.defined, differ])
     }
 
-    fn callee_reads(&mut self, old_stmt: &Stmt, at_old: usize, paired: &[u16]) {
+    fn callee_reads(&mut self, old_stmt: &Stmt, at_old: usize, paired: &[RegisterIndex]) {
         let (application, index, masked) = (self.application, self.index, self.masked);
         // Both sides make one call, and the callee reads what the original says
         // it reads: a pass may name a register anew, as one the call goes through,
         // without changing what the callee takes.
-        let mut read: BTreeSet<u16> = old_stmt.unnamed_call_reads().into_iter().collect();
+        let mut read: BTreeSet<RegisterIndex> = old_stmt.unnamed_call_reads().into_iter().collect();
         // An argument one side names is compared with the register the other
         // side's call reads it from, above.
         read.retain(|register| !paired.contains(register));
@@ -524,10 +525,10 @@ impl Execution<'_> {
     }
 
     /// What the registers the call changes hold after it.
-    fn call_results(&mut self, old_stmt: &Stmt) -> BTreeMap<u16, Term> {
+    fn call_results(&mut self, old_stmt: &Stmt) -> BTreeMap<RegisterIndex, Term> {
         let application = self.application;
         let changed = old_stmt.call_clobbers();
-        let mut fresh: BTreeMap<u16, Term> = changed
+        let mut fresh: BTreeMap<RegisterIndex, Term> = changed
             .iter()
             .map(|&register| (register, self.script.havoc(BITS)))
             .collect();

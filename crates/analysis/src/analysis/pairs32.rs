@@ -1,4 +1,5 @@
 use rustc_hash::FxHashSet;
+use vlk_arch::arch::RegisterIndex;
 
 use crate::analysis::word_calls;
 use crate::analysis::word_calls::Declared;
@@ -186,7 +187,7 @@ fn place(
     let mut stack = Vec::new();
     let mut reads = Vec::new();
     let mut high_words = Vec::new();
-    let mut floats = std::collections::BTreeMap::<u16, Expr>::new();
+    let mut floats = std::collections::BTreeMap::<RegisterIndex, Expr>::new();
     let singles: Vec<u8> = locations
         .iter()
         .flat_map(|placed| match placed {
@@ -202,7 +203,7 @@ fn place(
         })
         .collect();
     let mut single = |first: u8, name: String, ty: CType, registers: &mut Vec<Param>| {
-        let slot = D0 + u16::from(first / 2);
+        let slot = D0 + RegisterIndex::from(first / 2);
         // A value alone in its double register is that register.
         if first.is_multiple_of(2) && !singles.contains(&(first + 1)) {
             registers.push(Param {
@@ -212,7 +213,7 @@ fn place(
             });
             return;
         }
-        let parameter = vlk_ir::ir::SINGLE_PARAMETER_BASE + u16::from(first);
+        let parameter = vlk_ir::ir::SINGLE_PARAMETER_BASE + RegisterIndex::from(first);
         registers.push(Param {
             index: parameter,
             name,
@@ -254,7 +255,7 @@ fn place(
                     match piece.at {
                         Word::Core(index) | Word::Whole(index) => Some((index, ty, None)),
                         Word::Single(first) => Some((0, ty, Some(first))),
-                        Word::Double(number) => Some((D0 + u16::from(number), ty, None)),
+                        Word::Double(number) => Some((D0 + RegisterIndex::from(number), ty, None)),
                         Word::Stack(_) => None,
                     }
                 });
@@ -325,7 +326,7 @@ fn place(
                 high_words.push((offset, parameter));
             }
             Location::Float(first) if wide => registers.push(Param {
-                index: D0 + u16::from(first / 2),
+                index: D0 + RegisterIndex::from(first / 2),
                 name,
                 ty,
             }),
@@ -379,7 +380,7 @@ pub(super) fn settle_narrow_slots(ir: &mut FunctionIr) {
 }
 
 fn narrow_parameter_loads(ir: &mut FunctionIr) {
-    fn walk(expr: &mut Expr, params: &[StackParam], sp: u16, big_endian: bool) {
+    fn walk(expr: &mut Expr, params: &[StackParam], sp: RegisterIndex, big_endian: bool) {
         for child in vlk_ir::ir::visit::children_mut(expr) {
             walk(child, params, sp, big_endian);
         }
@@ -440,7 +441,7 @@ fn narrow_parameter_loads(ir: &mut FunctionIr) {
 /// Makes the word at `offset` of the stack on entry the high half of
 /// `parameter`: a variable of its own, or where something else than whole loads
 /// and stores of it may reach the word, what the entry stores there.
-fn place_high_word(ir: &mut FunctionIr, offset: i64, parameter: u16) {
+fn place_high_word(ir: &mut FunctionIr, offset: i64, parameter: RegisterIndex) {
     let high = Expr::bin(BinOp::Shr, Expr::reg(parameter, 64), Expr::number(32));
     let variable = ir.unused_variable();
     let frame = Frame::following(&ir.code.blocks, &Cfg::of(ir), Rules::of(ir), variable);

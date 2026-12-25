@@ -2,12 +2,13 @@ use super::{drop_dead_frame_stores, elide_callee_saves};
 use crate::passes::dce::dce;
 use crate::passes::frame_slots::{name_addresses, settle};
 use crate::testing::assign;
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Block, Call, Cond, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 use vlk_types::types::Convention;
 
-const RSP: u16 = 4;
-const RBP: u16 = 5;
+const RSP: RegisterIndex = 4;
+const RBP: RegisterIndex = 5;
 
 #[test]
 fn stores_crossing_abi_spill_bounds_remain() {
@@ -247,7 +248,7 @@ fn an_index_counted_from_the_frame_pointer_does_not_read_its_save() {
 /// the argument back. The call takes what the register was set to from its argument list.
 #[test]
 fn an_argument_read_back_after_its_register_was_set_is_the_argument() {
-    const RCX: u16 = 1;
+    const RCX: RegisterIndex = 1;
     let slot = || Expr::bin(BinOp::Add, Expr::reg(RSP, 64), Expr::number(-8_i64 as u64));
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,
@@ -388,7 +389,7 @@ fn keeps_a_frame_pointer_another_path_reads() {
 
 #[test]
 fn keeps_a_spill_the_body_reads_other_than_into_its_register() {
-    const RBX: u16 = 3;
+    const RBX: RegisterIndex = 3;
     let top = || Expr::load(Expr::reg(RSP, 64), 8);
     let save = |value: Expr| Stmt::store(Expr::reg(RSP, 64), value, 8);
     let returns = || vec![assign(RBX, top()), Stmt::ret(Expr::reg(0, 64))];
@@ -426,7 +427,7 @@ fn keeps_a_spill_the_body_reads_other_than_into_its_register() {
 
 #[test]
 fn a_comparison_with_the_end_of_an_array_does_not_reach_what_lies_there() {
-    const RAX: u16 = 0;
+    const RAX: RegisterIndex = 0;
     let top = || Expr::bin(BinOp::Sub, Expr::reg(RSP, 64), Expr::number(8));
     let past = Expr::bin(BinOp::Sub, Expr::reg(7, 64), top());
     for (kept, reader) in [
@@ -548,8 +549,8 @@ fn keeps_what_an_assembly_callee_finds_beside_its_named_arguments() {
 #[test]
 fn a_link_register_restored_before_a_tail_call_is_a_save() {
     // sp -= 16; [sp] = x30; f(); x30 = [sp]; sp += 16; tail g(); ret
-    const SP: u16 = 31;
-    const X30: u16 = 30;
+    const SP: RegisterIndex = 31;
+    const X30: RegisterIndex = 30;
     let call = |kind| {
         Stmt::from(Call {
             target: Some(0x1000),
@@ -652,7 +653,7 @@ fn a_register_holding_one_frame_address_reads_as_that_address() {
 
 /// `push fp; mov fp, sp; r0 = 1; pop fp; ret` in one block, with `sp` the
 /// stack pointer and the push `word` bytes wide.
-fn pushed_frame_pointer(isa: Isa, sp: u16, frame: u16, word: u8) -> FunctionIr {
+fn pushed_frame_pointer(isa: Isa, sp: RegisterIndex, frame: RegisterIndex, word: u8) -> FunctionIr {
     let bits = word * 8;
     let step = |delta: i64| {
         Stmt::assign(

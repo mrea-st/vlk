@@ -1,22 +1,23 @@
 use super::*;
 use rustc_hash::FxHashMap;
 use std::collections::BTreeMap;
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_eval::eval::{self, Outcome, Setup};
 use vlk_ir::ir::Block;
 use vlk_ir::ir::visit::statement_reads;
 use vlk_smt::smt::{self, Proofs};
 
-const COUNT: u16 = 8;
-const BASE: u16 = 9;
-const LIST: u16 = 10;
-const STEP: u16 = 11;
-const POINTER: u16 = VARIABLE_BASE + 1;
-const END: u16 = VARIABLE_BASE + 2;
-const SUM: u16 = VARIABLE_BASE + 3;
-const VALUE: u16 = VARIABLE_BASE + 4;
+const COUNT: RegisterIndex = 8;
+const BASE: RegisterIndex = 9;
+const LIST: RegisterIndex = 10;
+const STEP: RegisterIndex = 11;
+const POINTER: RegisterIndex = VARIABLE_BASE + 1;
+const END: RegisterIndex = VARIABLE_BASE + 2;
+const SUM: RegisterIndex = VARIABLE_BASE + 3;
+const VALUE: RegisterIndex = VARIABLE_BASE + 4;
 
-fn reg(index: u16, width: u8) -> Expr {
+fn reg(index: RegisterIndex, width: u8) -> Expr {
     Expr::reg(index, width)
 }
 
@@ -28,7 +29,7 @@ fn constant(value: u64) -> Expr {
     Expr::number(value)
 }
 
-fn assign(index: u16, width: u8, value: Expr) -> Stmt {
+fn assign(index: RegisterIndex, width: u8, value: Expr) -> Stmt {
     Stmt::assign(RegRef::new(index, width), value)
 }
 
@@ -166,7 +167,7 @@ fn tested_first(step: u64, compared: Cond) -> FunctionIr {
     ])
 }
 
-fn run(ir: &FunctionIr, registers: &[(u16, u64)]) -> Outcome {
+fn run(ir: &FunctionIr, registers: &[(RegisterIndex, u64)]) -> Outcome {
     eval::run(
         ir,
         &Setup {
@@ -186,7 +187,7 @@ fn rewritten(ir: &FunctionIr) -> FunctionIr {
 
 /// The rewrite leaves no read of the stepped value in the loop, and every
 /// run returns what it did before.
-fn same_runs(before: &FunctionIr, inputs: &[[(u16, u64); 3]]) -> FunctionIr {
+fn same_runs(before: &FunctionIr, inputs: &[[(RegisterIndex, u64); 3]]) -> FunctionIr {
     let after = rewritten(before);
     assert_ne!(stmts(&after), stmts(before), "{}", before.render());
     for registers in inputs {
@@ -200,7 +201,7 @@ fn same_runs(before: &FunctionIr, inputs: &[[(u16, u64); 3]]) -> FunctionIr {
     after
 }
 
-fn loop_test(ir: &FunctionIr) -> (Expr, Expr, u16, u8) {
+fn loop_test(ir: &FunctionIr) -> (Expr, Expr, RegisterIndex, u8) {
     ir.code
         .blocks
         .iter()
@@ -223,7 +224,7 @@ fn loop_test(ir: &FunctionIr) -> (Expr, Expr, u16, u8) {
 #[test]
 fn a_32_bit_walk_counts_its_words_modulo_the_words_the_pointer_holds() {
     let before = words32();
-    let inputs: Vec<[(u16, u64); 3]> = [1u64, 2, 5, 9]
+    let inputs: Vec<[(RegisterIndex, u64); 3]> = [1u64, 2, 5, 9]
         .iter()
         .flat_map(|count| {
             [0x1000u64, 0xffff_fff0, 0x8000_0004]
@@ -259,7 +260,7 @@ fn a_32_bit_walk_counts_its_words_modulo_the_words_the_pointer_holds() {
 #[test]
 fn a_64_bit_walk_counts_up_to_its_widened_count() {
     let before = doubles64();
-    let inputs: Vec<[(u16, u64); 3]> = [1u64, 3, 0xffff_ffff_0000_0004]
+    let inputs: Vec<[(RegisterIndex, u64); 3]> = [1u64, 3, 0xffff_ffff_0000_0004]
         .iter()
         .map(|count| [(COUNT, *count), (BASE, 0x7000), (LIST, 0)])
         .collect();
@@ -291,7 +292,7 @@ fn a_64_bit_walk_counts_up_to_its_widened_count() {
 fn a_loop_that_tests_first_starts_its_count_at_zero() {
     for step in [2u64, 6, 0xffff_ffff_ffff_fffe] {
         let before = tested_first(step, Cond::Eq);
-        let inputs: Vec<[(u16, u64); 3]> = [0u64, 1, 4, 7]
+        let inputs: Vec<[(RegisterIndex, u64); 3]> = [0u64, 1, 4, 7]
             .iter()
             .map(|count| [(COUNT, *count), (BASE, 0x9000), (LIST, 0)])
             .collect();
@@ -359,7 +360,7 @@ fn loops_whose_pointer_form_carries_meaning_keep_it() {
 }
 
 /// Symbolic registers, with the counter as r60.
-fn symbolic(counter: u16) -> BTreeMap<u16, String> {
+fn symbolic(counter: RegisterIndex) -> BTreeMap<RegisterIndex, String> {
     BTreeMap::from([(counter, "r60".to_string())])
 }
 
@@ -368,7 +369,7 @@ fn condition(
     width: u8,
     lhs: &Expr,
     rhs: &Expr,
-    registers: &BTreeMap<u16, String>,
+    registers: &BTreeMap<RegisterIndex, String>,
 ) -> String {
     smt::condition(
         cond,
@@ -650,7 +651,7 @@ fn guarded() -> FunctionIr {
 #[test]
 fn a_guard_that_bounds_the_count_leaves_the_bound_unmasked() {
     let before = guarded();
-    let inputs: Vec<[(u16, u64); 3]> = [1u64, 4, 0xffff_ffff_0000_0003, 0x8000_0000]
+    let inputs: Vec<[(RegisterIndex, u64); 3]> = [1u64, 4, 0xffff_ffff_0000_0003, 0x8000_0000]
         .iter()
         .map(|count| [(COUNT, *count), (BASE, 0x5000), (LIST, 0)])
         .collect();
@@ -765,7 +766,7 @@ fn a_count_the_abi_extends_needs_no_mask_past_a_guard_on_its_register() {
 fn chained(mut first: FunctionIr, second: FunctionIr) -> FunctionIr {
     first.code.blocks.pop();
     let offset = first.code.blocks.len() as u64;
-    let renamed: FxHashMap<u16, u16> = [POINTER, END, SUM, VALUE]
+    let renamed: FxHashMap<RegisterIndex, RegisterIndex> = [POINTER, END, SUM, VALUE]
         .into_iter()
         .map(|variable| (variable, variable + 0x10))
         .collect();

@@ -3,6 +3,7 @@ mod state;
 
 use std::collections::BTreeMap;
 use std::time::Instant;
+use vlk_arch::arch::RegisterIndex;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -46,10 +47,10 @@ pub struct Options {
     /// Symbolic argv string lengths, including `argv[0]`; terminators are concrete.
     pub argv: Vec<usize>,
     /// Physical register indices to make symbolic.
-    pub registers: Vec<u16>,
+    pub registers: Vec<RegisterIndex>,
     /// Initial values by physical register index.
     #[serde(deserialize_with = "by_register")]
-    pub register_values: BTreeMap<u16, vlk_base::addr::Word>,
+    pub register_values: BTreeMap<RegisterIndex, vlk_base::addr::Word>,
     /// Symbolic bytes in writable sections, the stack or the heap.
     pub memory: Vec<MemoryInput>,
     /// Maximum IR statements per path, including instruction markers.
@@ -64,7 +65,7 @@ pub struct Options {
 /// JSON.
 fn by_register<'de, D: Deserializer<'de>>(
     deserializer: D,
-) -> Result<BTreeMap<u16, vlk_base::addr::Word>, D::Error> {
+) -> Result<BTreeMap<RegisterIndex, vlk_base::addr::Word>, D::Error> {
     BTreeMap::<String, vlk_base::addr::Word>::deserialize(deserializer)?
         .into_iter()
         .map(|(index, value)| {
@@ -118,7 +119,7 @@ pub struct Inputs {
     /// Initial symbolic memory bytes keyed by hexadecimal address.
     pub memory: BTreeMap<String, u8>,
     /// Initial symbolic registers keyed by physical index.
-    pub registers: BTreeMap<u16, String>,
+    pub registers: BTreeMap<RegisterIndex, String>,
 }
 
 /// A search result, including deterministic limits and partial-search diagnostics.

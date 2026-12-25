@@ -1,6 +1,7 @@
 //! Drops what is written on the x87 register stack and never read.
 
 use rustc_hash::FxHashSet;
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_arch::arch::x86::{RSP, ST0, X87_RESULT};
 use vlk_base::target::Isa;
@@ -10,13 +11,14 @@ use vlk_ir::ir::{Block, Expr, Stmt, StmtKind};
 
 use vlk_ir::ir::frame::reads_outside_frame;
 
-const STACK: std::ops::Range<u16> = ST0..X87_RESULT;
-const HELD: std::ops::Range<u16> = X86_HELD..X86_HELD + 4;
-const _: () = assert!(STACK.end - STACK.start + HELD.end - HELD.start <= u64::BITS as u16);
+const STACK: std::ops::Range<RegisterIndex> = ST0..X87_RESULT;
+const HELD: std::ops::Range<RegisterIndex> = X86_HELD..X86_HELD + 4;
+const _: () =
+    assert!(STACK.end - STACK.start + HELD.end - HELD.start <= u64::BITS as RegisterIndex);
 
 /// The registers of the stack, then the places its values are held in while an
 /// instruction writes it, each as a bit; zero for any other register.
-fn bit(register: u16) -> u64 {
+fn bit(register: RegisterIndex) -> u64 {
     if STACK.contains(&register) {
         1 << (register - STACK.start)
     } else if HELD.contains(&register) {
@@ -92,7 +94,7 @@ pub(crate) fn drop_unread(blocks: &mut [Block]) {
 
 /// The frame pointer, where everything it is set to but the caller's value put back comes
 /// from the stack pointer.
-fn frame_pointer(blocks: &[Block]) -> Option<u16> {
+fn frame_pointer(blocks: &[Block]) -> Option<RegisterIndex> {
     let register = vlk_arch::arch::frame_pointer(Isa::X86_64);
     let mut set = blocks
         .iter()

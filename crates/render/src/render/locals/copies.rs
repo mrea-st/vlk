@@ -1,4 +1,5 @@
 use rustc_hash::FxHashMap;
+use vlk_arch::arch::RegisterIndex;
 
 use crate::render::expr::Ctx;
 use crate::render::structure::node::{Node, for_each_sequence};
@@ -25,7 +26,7 @@ pub(super) fn fold(ir: &FunctionIr, nodes: &mut Vec<Node>, ctx: &Ctx<'_>) -> boo
     true
 }
 
-fn rewrite(nodes: &mut Vec<Node>, renamed: &FxHashMap<u16, u16>) {
+fn rewrite(nodes: &mut Vec<Node>, renamed: &FxHashMap<RegisterIndex, RegisterIndex>) {
     for_each_sequence(nodes, &mut |nodes| {
         nodes.retain_mut(|node| match node {
             Node::Stmt(Stmt {

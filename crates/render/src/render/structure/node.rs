@@ -2,6 +2,7 @@
 //! the printer share.
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::{Cond, Expr, Stmt, StmtKind};
 
 #[derive(Debug, Clone, PartialEq, Hash)]
@@ -209,7 +210,7 @@ pub(super) fn jumps(nodes: &[Node]) -> FxHashMap<u64, usize> {
 }
 
 /// How often each register is read.
-pub(in crate::render) fn read_counts(nodes: &[Node]) -> FxHashMap<u16, usize> {
+pub(in crate::render) fn read_counts(nodes: &[Node]) -> FxHashMap<RegisterIndex, usize> {
     let mut counts = FxHashMap::default();
     for_each(nodes, &mut |node| {
         let mut read = |register| *counts.entry(register).or_default() += 1;
@@ -225,7 +226,7 @@ pub(in crate::render) fn read_counts(nodes: &[Node]) -> FxHashMap<u16, usize> {
     counts
 }
 
-pub(super) fn writes(nodes: &[Node]) -> FxHashSet<u16> {
+pub(super) fn writes(nodes: &[Node]) -> FxHashSet<RegisterIndex> {
     let mut written = FxHashSet::default();
     for_each(nodes, &mut |node| {
         if let Node::Stmt(stmt) = node {

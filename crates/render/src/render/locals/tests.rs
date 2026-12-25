@@ -1,4 +1,5 @@
 use super::stack_locals;
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::frame::displacements;
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, RegRef, Stmt, StmtKind, VARIABLE_BASE};
@@ -17,7 +18,7 @@ fn extended_frame_bounds_exclude_incoming_parameter_addresses() {
     let assignments = values.into_iter().enumerate();
     for (index, value) in assignments {
         stmts.push(Stmt::assign(
-            RegRef::new(VARIABLE_BASE + index as u16, 64),
+            RegRef::new(VARIABLE_BASE + index as RegisterIndex, 64),
             value,
         ));
     }

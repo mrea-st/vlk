@@ -1,6 +1,7 @@
 use crate::common;
 
 use std::fmt::Write as _;
+use vlk_arch::arch::RegisterIndex;
 
 use vlk::service::Binary;
 
@@ -330,7 +331,7 @@ fn uncertain_integer_layouts_keep_the_original_accesses() {
                 else {
                     panic!("return statement");
                 };
-                *value = Expr::reg(u16::MAX, 64);
+                *value = Expr::reg(RegisterIndex::MAX, 64);
             }
         }
         let code = vlk::render::render(&ir, &[], &symbols, &[]);
@@ -509,13 +510,13 @@ fn optimized_integer_loops_require_exact_offset_and_stack_updates() {
         .last()
         .expect("a returning block")
         .start;
-    let reads = |value: &Expr, register: u16| {
+    let reads = |value: &Expr, register: RegisterIndex| {
         let mut found = rustc_hash::FxHashSet::default();
         vlk::ir::visit::collect_reads(value, &mut found);
         found.contains(&register)
     };
-    let copies = |value: &Expr, register: u16| matches!(value, Expr::Reg { index, .. } if *index == register);
-    let steps = |value: &Expr, register: u16| {
+    let copies = |value: &Expr, register: RegisterIndex| matches!(value, Expr::Reg { index, .. } if *index == register);
+    let steps = |value: &Expr, register: RegisterIndex| {
         matches!(value, Expr::Bin { op: BinOp::Add, rhs, .. } if **rhs == Expr::number(8))
             && reads(value, register)
     };
@@ -1148,7 +1149,7 @@ fn uncertain_pointer_lists_keep_the_original_accesses() {
     use vlk::ir::{BinOp, Expr, Stmt, StmtKind};
     /// Moves `expr`, a constant distance from the frame when `frame` holds or
     /// from another register otherwise, from `from` to `to`.
-    fn moved(expr: &mut Expr, sp: u16, frame: bool, from: u64, to: u64) -> bool {
+    fn moved(expr: &mut Expr, sp: RegisterIndex, frame: bool, from: u64, to: u64) -> bool {
         let Expr::Bin {
             op: BinOp::Add,
             lhs,
@@ -1166,7 +1167,7 @@ fn uncertain_pointer_lists_keep_the_original_accesses() {
         true
     }
     /// Reads every four bytes loaded from outside the frame one byte on.
-    fn misread(expr: &mut Expr, sp: u16) -> bool {
+    fn misread(expr: &mut Expr, sp: RegisterIndex) -> bool {
         match expr {
             Expr::Load { addr, width: 4, .. }
                 if !matches!(addr.as_ref(), Expr::Bin { lhs, .. }

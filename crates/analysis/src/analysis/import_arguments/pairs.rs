@@ -2,6 +2,7 @@
 //! out before them where a double starts at an even one.
 
 use rustc_hash::FxHashMap;
+use vlk_arch::arch::RegisterIndex;
 
 use super::{Register, Site, last_set};
 use vlk_ir::ir::visit::{low_word, statement_writes, statement_writes_register};
@@ -67,7 +68,7 @@ impl Doubles {
                 doubles.moved |= 1 << word;
             }
             if let Some(call) = returned {
-                let written = |register: u16| {
+                let written = |register: RegisterIndex| {
                     stmts[call + 1..]
                         .iter()
                         .any(|stmt| statement_writes_register(stmt, register))
@@ -148,8 +149,8 @@ fn in_order<T>([first, second]: [T; 2], high_first: bool) -> [T; 2] {
 }
 
 /// The registers that hold a known word after `stmts`.
-fn constants(image: &Image, stmts: &[Stmt]) -> FxHashMap<u16, u64> {
-    let mut known: FxHashMap<u16, u64> = FxHashMap::default();
+fn constants(image: &Image, stmts: &[Stmt]) -> FxHashMap<RegisterIndex, u64> {
+    let mut known: FxHashMap<RegisterIndex, u64> = FxHashMap::default();
     for stmt in stmts {
         let value = match &stmt.kind {
             StmtKind::Assign { dest, value, .. } => {
@@ -177,8 +178,8 @@ fn constants(image: &Image, stmts: &[Stmt]) -> FxHashMap<u16, u64> {
 fn returned(
     image: &Image,
     stmts: &[Stmt],
-    low: u16,
-    high: u16,
+    low: RegisterIndex,
+    high: RegisterIndex,
     called: &dyn Fn(usize) -> Option<u64>,
 ) -> Option<usize> {
     let (call, low) = origin(image, stmts, low)?;
@@ -191,7 +192,13 @@ fn returned(
 
 /// Whether `stmts` leave the two words of one floating-point register in `low` and `high`:
 /// moved from it, or loaded from where it was stored.
-fn moved(image: &Image, stmts: &[Stmt], low: u16, high: u16, high_first: bool) -> bool {
+fn moved(
+    image: &Image,
+    stmts: &[Stmt],
+    low: RegisterIndex,
+    high: RegisterIndex,
+    high_first: bool,
+) -> bool {
     let sp = vlk_arch::arch::stack_pointer(image.isa);
     let written = |register| {
         let (at, _) = origin(image, stmts, register)?;
@@ -204,7 +211,7 @@ fn moved(image: &Image, stmts: &[Stmt], low: u16, high: u16, high_first: bool) -
         return false;
     };
     let (first, last) = (one.min(other), one.max(other));
-    let float = |register: u16| vlk_arch::arch::register_bits(image.isa, register) == 64;
+    let float = |register: RegisterIndex| vlk_arch::arch::register_bits(image.isa, register) == 64;
     match (low, high) {
         (
             Expr::Reg { index: low, .. },
@@ -250,7 +257,11 @@ fn moved(image: &Image, stmts: &[Stmt], low: u16, high: u16, high_first: bool) -
 
 /// Which of `stmts` makes the word they leave in `register`, and the register it makes it in:
 /// before it was copied to others or to the stack.
-fn origin(image: &Image, stmts: &[Stmt], mut register: u16) -> Option<(usize, u16)> {
+fn origin(
+    image: &Image,
+    stmts: &[Stmt],
+    mut register: RegisterIndex,
+) -> Option<(usize, RegisterIndex)> {
     let sp = vlk_arch::arch::stack_pointer(image.isa);
     let mut end = stmts.len();
     loop {
@@ -313,7 +324,7 @@ fn returns_double(image: &Image, stmt: &Stmt, known: Option<u64>) -> bool {
 
 /// Which of `stmts` stores `bytes` bytes at `start` from the stack pointer, and what, where
 /// nothing after may write them.
-fn stored(stmts: &[Stmt], start: i64, bytes: u8, sp: u16) -> Option<(usize, &Expr)> {
+fn stored(stmts: &[Stmt], start: i64, bytes: u8, sp: RegisterIndex) -> Option<(usize, &Expr)> {
     for (at, stmt) in stmts.iter().enumerate().rev() {
         match &stmt.kind {
             StmtKind::Assign { dest, .. } if dest.index != sp => {}

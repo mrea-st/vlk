@@ -18,6 +18,7 @@ use operands::{
     operand_width, write_destination, write_operand,
 };
 use string::{lift_string, string_size};
+use vlk_arch::arch::RegisterIndex;
 pub(crate) use wide_registers::clobber_wide_registers;
 pub(super) use x87::returned_float;
 use x87::{call_leaving_results, lift_x87};
@@ -52,7 +53,7 @@ const CONDITION_FLAGS: u32 = RflagsBits::CF
     | RflagsBits::SF
     | RflagsBits::OF;
 
-pub(super) const DIRECTION: u16 = vlk_ir::ir::temporaries::DIRECTION;
+pub(super) const DIRECTION: RegisterIndex = vlk_ir::ir::temporaries::DIRECTION;
 
 pub(super) struct Lifter<'a> {
     out: super::Emitter,
@@ -113,7 +114,7 @@ impl<'a> Lifter<'a> {
         self.test(Cond::Cc).select(Expr::number(1), Expr::number(0))
     }
 
-    fn read_reg(index: u16, width: u8) -> Expr {
+    fn read_reg(index: RegisterIndex, width: u8) -> Expr {
         let slot = Expr::reg(index, 64);
         match width {
             32 => Expr::bin(BinOp::And, slot, Expr::number(0xffff_ffff)),
@@ -123,7 +124,7 @@ impl<'a> Lifter<'a> {
         }
     }
 
-    fn assign(&mut self, index: u16, width: u8, value: Expr) {
+    fn assign(&mut self, index: RegisterIndex, width: u8, value: Expr) {
         let value = match width {
             32 => Expr::bin(BinOp::And, value, Expr::number(0xffff_ffff)),
             16 | 8 => {
@@ -142,7 +143,7 @@ impl<'a> Lifter<'a> {
 fn written_registers(
     instruction_info_factory: &mut iced_x86::InstructionInfoFactory,
     instruction: &Instruction,
-) -> Vec<u16> {
+) -> Vec<RegisterIndex> {
     use iced_x86::OpAccess;
     let mut out = Vec::new();
     for used in instruction_info_factory.info(instruction).used_registers() {
@@ -158,10 +159,10 @@ fn written_registers(
         } else if register.is_xmm() || register.is_ymm() || register.is_zmm() {
             // A VEX or EVEX write clears the bits above it.
             out.extend((0..8).filter_map(|part| {
-                vlk_arch::arch::x86::vector_slot(register.number() as u16, part)
+                vlk_arch::arch::x86::vector_slot(register.number() as RegisterIndex, part)
             }));
         } else if register.is_k() {
-            out.push(vlk_arch::arch::x86::K0 + register.number() as u16);
+            out.push(vlk_arch::arch::x86::K0 + register.number() as RegisterIndex);
         }
     }
     out.sort_unstable();
@@ -173,7 +174,7 @@ fn resolved_target(instruction: &Instruction, relocation_target: Option<u64>) ->
     relocation_target.unwrap_or_else(|| instruction.near_branch_target())
 }
 
-fn return_address_register(image: &Image, target: u64) -> Option<u16> {
+fn return_address_register(image: &Image, target: u64) -> Option<RegisterIndex> {
     let end = target.checked_add(4)?;
     if !image.sections.iter().any(|section| {
         section.executable
@@ -191,7 +192,7 @@ fn return_address_register(image: &Image, target: u64) -> Option<u16> {
     if modrm & 0xc7 != 0x04 {
         return None;
     }
-    let register = u16::from((modrm >> 3) & 7);
+    let register = RegisterIndex::from((modrm >> 3) & 7);
     if register == RSP {
         return None;
     }
@@ -847,7 +848,7 @@ impl Machine for Lifter<'_> {
         }
     }
 
-    fn written(&mut self, instruction: &Instruction) -> Option<Vec<u16>> {
+    fn written(&mut self, instruction: &Instruction) -> Option<Vec<RegisterIndex>> {
         let mut written = written_registers(&mut self.info, instruction);
         if x87::is_multimedia(instruction) {
             written.extend(x87::multimedia_writes(self, instruction));

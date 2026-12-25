@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_types::types::{CType, DeclaredSignature, Precision};
 
@@ -59,13 +60,13 @@ pub struct Callee {
 /// A register a function returns a value of the type `ty` in.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ResultRegister {
-    pub register: u16,
+    pub register: RegisterIndex,
     pub ty: CType,
 }
 
 impl ResultRegister {
     #[must_use]
-    pub fn integers(registers: &[u16]) -> Vec<Self> {
+    pub fn integers(registers: &[RegisterIndex]) -> Vec<Self> {
         let integer = |&register| Self {
             register,
             ty: CType::I64,
@@ -75,7 +76,7 @@ impl ResultRegister {
 
     /// The slots that hold the value: one, but for a vector, whose first is `register`.
     #[must_use]
-    pub fn slots(&self, isa: vlk_base::target::Isa) -> Vec<u16> {
+    pub fn slots(&self, isa: vlk_base::target::Isa) -> Vec<RegisterIndex> {
         match self.ty.vector_bytes() {
             Some(bytes) => vlk_arch::arch::vector_slots(isa, self.register, bytes),
             None => vec![self.register],

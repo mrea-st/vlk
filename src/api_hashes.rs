@@ -1,5 +1,6 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::time::Instant;
+use vlk_arch::arch::RegisterIndex;
 
 use serde::Serialize;
 
@@ -50,11 +51,11 @@ pub enum Usage {
 }
 
 struct Flow<'a> {
-    assignments: FxHashMap<u16, (&'a Expr, u8)>,
-    calls: FxHashMap<u16, (u64, &'a [Expr])>,
+    assignments: FxHashMap<RegisterIndex, (&'a Expr, u8)>,
+    calls: FxHashMap<RegisterIndex, (u64, &'a [Expr])>,
     /// What the frame slots written once hold, by their offset from the stack pointer.
     slots: FxHashMap<i64, (&'a Expr, u8)>,
-    stack_pointer: u16,
+    stack_pointer: RegisterIndex,
 }
 
 impl<'a> Flow<'a> {
@@ -682,7 +683,7 @@ fn raw_call_arguments(
             crate::program::Summary {
                 arguments: summary.arguments.map(|known| {
                     let convention = callee.declaration.convention;
-                    let floats: Vec<u16> = known
+                    let floats: Vec<RegisterIndex> = known
                         .registers()
                         .filter(|register| convention.float_arguments().contains(register))
                         .collect();

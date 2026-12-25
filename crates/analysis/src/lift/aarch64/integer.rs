@@ -62,7 +62,7 @@ pub(super) fn destination(operand: Operand) -> Option<RegRef> {
     match operand {
         Operand::Register(_, 31) => None,
         Operand::Register(size, index) | Operand::RegisterOrSP(size, index) => Some(RegRef {
-            index,
+            index: index.into(),
             width: register_bits(size),
         }),
         _ => None,

@@ -1,5 +1,6 @@
 use super::names::Names;
 use vlk_analysis::passes::stack_bytes::{Incoming, Parameter};
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::FunctionIr;
 use vlk_types::types::StackParam;
 
@@ -12,7 +13,7 @@ pub(super) struct Plan {
 }
 
 impl Plan {
-    pub fn register(&self) -> u16 {
+    pub fn register(&self) -> RegisterIndex {
         self.incoming.register
     }
 

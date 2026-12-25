@@ -21,6 +21,7 @@ use operation::operation;
 use operation::unmasked_float;
 pub(super) use operation::{bits_to_float, float_assignment, float_bits};
 pub(crate) use operation::{float, float_operand};
+use vlk_arch::arch::RegisterIndex;
 use vlk_types::types::type_of;
 
 use rustc_hash::FxHashMap;
@@ -1188,7 +1189,7 @@ fn widen(printed: Printed, constant: bool, unsigned: WidenSign) -> Printed {
 
 /// A register read `width` bits wide, as the variable or parameter that
 /// holds it is declared, or as the call read in its place.
-fn register(index: u16, width: u8, ctx: &Ctx<'_>) -> Printed {
+fn register(index: RegisterIndex, width: u8, ctx: &Ctx<'_>) -> Printed {
     let call = ctx
         .fused
         .borrow()

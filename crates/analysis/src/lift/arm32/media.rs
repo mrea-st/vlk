@@ -6,6 +6,7 @@
 //! its own slot as zero or one.
 
 use std::fmt;
+use vlk_arch::arch::RegisterIndex;
 
 use super::instruction::Name;
 use super::{Lifter, signed_word};
@@ -484,7 +485,7 @@ fn decode_thumb(word: u32) -> Option<Instruction> {
 }
 
 fn read(register: u8) -> Expr {
-    Expr::reg(u16::from(register), 32)
+    Expr::reg(RegisterIndex::from(register), 32)
 }
 
 fn halfword(register: u8, top: bool) -> Expr {

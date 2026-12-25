@@ -1,6 +1,7 @@
 mod i386;
 pub(crate) use i386::only_stored;
 
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_loader::loader::Image;
 use vlk_program::program::Program;
@@ -39,7 +40,10 @@ pub fn convention_of(program: &Program, addr: u64) -> vlk_types::types::Conventi
 /// of Go. Up to Go 1.20 it writes a pointer: they are the address and the pointer, which
 /// the end of the name may place. Since then it returns a buffer to record pointers in,
 /// and one function, which the others set the size for, takes that size.
-pub(crate) fn write_barrier_arguments(image: &Image, addr: u64) -> Option<&'static [u16]> {
+pub(crate) fn write_barrier_arguments(
+    image: &Image,
+    addr: u64,
+) -> Option<&'static [RegisterIndex]> {
     if !image.go_code(addr) {
         return None;
     }
@@ -64,7 +68,7 @@ pub(crate) fn write_barrier_arguments(image: &Image, addr: u64) -> Option<&'stat
 
 /// The register the function at `addr` returns a buffer in, if it is a write barrier of Go
 /// that does.
-pub(crate) fn write_barrier_buffer(image: &Image, addr: u64) -> Option<u16> {
+pub(crate) fn write_barrier_buffer(image: &Image, addr: u64) -> Option<RegisterIndex> {
     let takes = write_barrier_arguments(image, addr)?;
     let convention = if image.isa == Isa::AArch64 {
         vlk_types::types::Convention::GoWriteBarrierArm64

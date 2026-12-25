@@ -1,4 +1,5 @@
 use super::*;
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::FloatAbi;
 
 /// What s0 to s7 hold after writes of the singles in `writes`, one
@@ -169,7 +170,7 @@ fn the_high_word_of_a_widening_product_belongs_to_its_low_word() {
 fn words_loaded_four_bytes_apart_through_one_value_are_placed_by_it() {
     let mut evidence = evidence();
     let state = arguments();
-    let at = |evidence: &mut Evidence, base: u16, offset: u64| {
+    let at = |evidence: &mut Evidence, base: RegisterIndex, offset: u64| {
         let address = Expr::bin(BinOp::Add, word(Expr::reg(base, 64)), Expr::number(offset));
         evidence.eval(&load(word(address)), &state).place
     };
@@ -249,8 +250,8 @@ fn words_loaded_at_an_index_lie_beside_each_other() {
     let mut state = State::default();
     state.registers.insert(4, Value::input(0));
     state.registers.insert(5, Value::input(1));
-    let register = |index: u16| word(Expr::reg(index, 64));
-    let at = |index: u16, shift: u64| {
+    let register = |index: RegisterIndex| word(Expr::reg(index, 64));
+    let at = |index: RegisterIndex, shift: u64| {
         word(Expr::bin(
             BinOp::Add,
             register(4),
@@ -301,7 +302,11 @@ fn a_carry_computed_from_the_operands_belongs_to_their_sum() {
 }
 
 /// The value assigned last of `statements`, and that of each before it.
-fn values(evidence: &mut Evidence, state: &mut State, statements: &[(u16, Expr)]) -> Vec<Value> {
+fn values(
+    evidence: &mut Evidence,
+    state: &mut State,
+    statements: &[(RegisterIndex, Expr)],
+) -> Vec<Value> {
     statements
         .iter()
         .map(|(register, value)| evidence.assigned(*register, value, state))
@@ -355,12 +360,10 @@ fn a_carry_belongs_to_a_sum_whose_word_was_overwritten() {
 #[test]
 fn a_bitwise_operation_on_the_words_of_two_values_makes_one() {
     let register = |index| word(Expr::reg(index, 64));
-    let both = |op, low: (u16, Expr), high: (u16, Expr)| {
+    let both = |op, low: (RegisterIndex, Expr), high: (RegisterIndex, Expr)| {
         let (mut evidence, mut state) = (evidence(), State::default());
-        for index in 0..4u16 {
-            state
-                .registers
-                .insert(10 + index, Value::input(u32::from(index)));
+        for index in 0..4 {
+            state.registers.insert(10 + index, Value::input(index));
         }
         let result = values(
             &mut evidence,
@@ -386,7 +389,7 @@ fn the_words_of_a_shifted_value_belong_together() {
     let register = |index| word(Expr::reg(index, 64));
     let shift = |op, index, by| word(Expr::bin(op, register(index), Expr::number(by)));
     let or = |lhs, rhs| Expr::bin(BinOp::Or, lhs, rhs);
-    let apart = |statements: &[(u16, Expr)]| {
+    let apart = |statements: &[(RegisterIndex, Expr)]| {
         let (mut evidence, mut state) = (evidence(), State::default());
         values(&mut evidence, &mut state, statements);
         shifted_apart(&state.registers[&0], &state.registers[&2])
@@ -492,10 +495,8 @@ fn a_product_with_more_added_keeps_its_two_words() {
 fn words_mixed_over_and_over_still_belong_together() {
     let register = |index| word(Expr::reg(index, 64));
     let (mut evidence, mut state) = (evidence(), State::default());
-    for index in 0..4u16 {
-        state
-            .registers
-            .insert(10 + index, Value::input(u32::from(index)));
+    for index in 0..4 {
+        state.registers.insert(10 + index, Value::input(index));
     }
     let round = [(10, 12), (11, 13), (12, 10), (13, 11)].map(|(to, from)| {
         let mixed = Expr::bin(BinOp::Xor, register(to), register(from));
@@ -513,11 +514,9 @@ fn a_carry_from_the_operands_joins_words_once_their_sum_is_computed() {
     let words = |evidence: &mut Evidence, summed: bool| {
         let mut state = State::default();
         for index in 0..4 {
-            state
-                .registers
-                .insert(3 + index, Value::input(u32::from(index)));
+            state.registers.insert(3 + index, Value::input(index));
         }
-        let register = |index: u16| word(Expr::reg(index, 64));
+        let register = |index: RegisterIndex| word(Expr::reg(index, 64));
         let (low, high) = (
             Expr::bin(BinOp::Add, register(4), register(6)),
             Expr::bin(BinOp::Add, register(3), register(5)),

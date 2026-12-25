@@ -2,6 +2,7 @@
 //! addresses in the frame, and what other bytes of the frame hold.
 
 use rustc_hash::FxHashMap;
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::cfg::{self, Cfg};
 use vlk_ir::ir::va_list::{expansion, is_list, is_list_access};
@@ -21,7 +22,7 @@ pub(super) enum Byte {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Place {
-    Register(u16, u8),
+    Register(RegisterIndex, u8),
     Frame(i64),
 }
 
@@ -37,7 +38,7 @@ fn number(value: u64) -> Value {
 /// Sets each register that loads an address in the frame between the saves of the argument
 /// registers to that address, and tells whether there is one: compilers mix the code that
 /// copies a list with the saves.
-pub(super) fn read_addresses(ir: &mut FunctionIr, pointer: u8, sp: u16) -> bool {
+pub(super) fn read_addresses(ir: &mut FunctionIr, pointer: u8, sp: RegisterIndex) -> bool {
     let last = crate::passes::register_saves::register_saves(ir)
         .into_iter()
         .flat_map(|saves| saves.stores)
@@ -67,7 +68,7 @@ pub(super) fn read_addresses(ir: &mut FunctionIr, pointer: u8, sp: u16) -> bool 
 
 /// The frame of a function, with the places its lists and saved registers have there.
 pub(super) struct Frame {
-    sp: u16,
+    sp: RegisterIndex,
     big_endian: bool,
     pointer: u8,
     /// Where nothing writes that does not name it.

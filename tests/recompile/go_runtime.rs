@@ -1,10 +1,11 @@
 use super::*;
 use vlk::ir::{CallOutput, RegRef, VARIABLE_BASE};
+use vlk_arch::arch::RegisterIndex;
 
 #[test]
 fn integer_runtime_results_used_as_pointers_are_typed_once() {
     let result = VARIABLE_BASE;
-    let call = |target: u64, args: Vec<Expr>, output: Option<u16>| {
+    let call = |target: u64, args: Vec<Expr>, output: Option<RegisterIndex>| {
         call(
             Convention::SysV,
             Some(target),

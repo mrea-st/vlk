@@ -1,11 +1,12 @@
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_arch::arch::RegisterIndex;
 
 use super::{Ctx, Node};
 use vlk_ir::ir::{BinOp, Call, Expr, Stmt, StmtKind};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Base {
-    Unknown(usize, u16),
+    Unknown(usize, RegisterIndex),
     Absolute,
     Frame,
     Heap(usize, bool, Option<u64>),
@@ -19,7 +20,7 @@ struct Pointer {
 }
 
 pub(super) struct Facts {
-    values: FxHashMap<u16, Pointer>,
+    values: FxHashMap<RegisterIndex, Pointer>,
 }
 
 impl Facts {
@@ -235,7 +236,7 @@ pub(super) fn allocation_is_reallocated(name: &str) -> Option<bool> {
 }
 
 /// Whether `expr` may be computed from what `register` holds, and not only loaded from there.
-fn computed_from(expr: &Expr, register: u16) -> bool {
+fn computed_from(expr: &Expr, register: RegisterIndex) -> bool {
     match expr {
         Expr::Load { .. } => false,
         Expr::Reg { index, .. } => *index == register,
@@ -245,7 +246,7 @@ fn computed_from(expr: &Expr, register: u16) -> bool {
     }
 }
 
-pub(super) fn frame_origins(ir: &vlk_ir::ir::FunctionIr) -> FxHashMap<u16, i64> {
+pub(super) fn frame_origins(ir: &vlk_ir::ir::FunctionIr) -> FxHashMap<RegisterIndex, i64> {
     use vlk_ir::ir::visit::{statement_reads_register, statement_writes_register};
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let mut stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
@@ -259,7 +260,7 @@ pub(super) fn frame_origins(ir: &vlk_ir::ir::FunctionIr) -> FxHashMap<u16, i64> 
         let read = stmts.any(|stmt| statement_reads_register(stmt, sp));
         return read.then_some((sp, 0)).into_iter().collect();
     }
-    let mut found = FxHashMap::<u16, Option<i64>>::default();
+    let mut found = FxHashMap::<RegisterIndex, Option<i64>>::default();
     vlk_ir::ir::frame::Frame::of(ir).visit(&ir.code.blocks, |state, _, stmt| {
         for index in vlk_ir::ir::visit::statement_reads(stmt) {
             let offset = state.register(index).stack();
@@ -304,12 +305,12 @@ fn allocation_size(name: &str, args: Option<&[Expr]>, facts: &Facts) -> Option<u
 /// so the C reaches the memory they name on any host.
 pub(super) fn address_locals(
     ir: &vlk_ir::ir::FunctionIr,
-    frame_origins: &FxHashMap<u16, i64>,
-) -> FxHashSet<u16> {
+    frame_origins: &FxHashMap<RegisterIndex, i64>,
+) -> FxHashSet<RegisterIndex> {
     let mut addresses = FxHashSet::default();
     if vlk_arch::arch::pointer_bytes(ir.isa) == 4 {
         addresses.extend(frame_origins.keys().copied());
-        fn base(expr: &vlk_ir::ir::Expr) -> Option<u16> {
+        fn base(expr: &vlk_ir::ir::Expr) -> Option<RegisterIndex> {
             match expr {
                 vlk_ir::ir::Expr::Reg { index, .. } => Some(*index),
                 vlk_ir::ir::Expr::Bin {

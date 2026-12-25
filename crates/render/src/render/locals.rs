@@ -20,6 +20,7 @@ pub(super) use values::fold as fold_values;
 pub(crate) use vlk_analysis::passes::frame_objects::offset_local;
 use vlk_analysis::passes::frame_objects::{FrameAccess, frame_accesses, stack_arguments};
 pub(super) use vlk_analysis::passes::frame_objects::{Layout, scalar_storage_size};
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::frame::displacements;
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -136,7 +137,7 @@ impl Locals {
     pub(super) fn type_char_reloads(
         &self,
         ir: &FunctionIr,
-        variable_types: &mut std::collections::BTreeMap<u16, CType>,
+        variable_types: &mut std::collections::BTreeMap<RegisterIndex, CType>,
     ) {
         let mut types = self
             .declarations
@@ -173,7 +174,7 @@ impl Locals {
 pub(crate) fn stack_locals(
     ir: &FunctionIr,
     frames: &vlk_ir::ir::frame::Displacements,
-    variables: &std::collections::BTreeMap<u16, CType>,
+    variables: &std::collections::BTreeMap<RegisterIndex, CType>,
     symbols: &super::Symbols,
 ) -> Locals {
     let roles = super::naming::roles::infer(ir, symbols);
@@ -207,7 +208,7 @@ pub(super) fn call_names(
 fn slot_types(
     ir: &FunctionIr,
     frame: &Frame,
-    variables: &std::collections::BTreeMap<u16, CType>,
+    variables: &std::collections::BTreeMap<RegisterIndex, CType>,
     symbols: &super::Symbols,
 ) -> SlotTypes {
     vlk_analysis::analysis::slot_types::slot_types(ir, frame, variables, &|target| {
@@ -253,7 +254,7 @@ pub(super) fn usual_names(layout: &Layout) -> impl Iterator<Item = String> {
 pub(super) fn stack_locals_with_roles(
     ir: &FunctionIr,
     layout: &Layout,
-    variables: &std::collections::BTreeMap<u16, CType>,
+    variables: &std::collections::BTreeMap<RegisterIndex, CType>,
     symbols: &super::Symbols,
     roles: &super::naming::roles::Roles,
     names: &mut super::names::Names<'_>,

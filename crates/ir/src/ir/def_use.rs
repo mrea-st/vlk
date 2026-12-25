@@ -1,4 +1,5 @@
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_arch::arch::RegisterIndex;
 
 use crate::ir::Block;
 use crate::ir::visit::{collect_statement_reads, for_each_write};
@@ -6,14 +7,14 @@ use crate::ir::visit::{collect_statement_reads, for_each_write};
 /// How many statements of each block, and of all the blocks, read each
 /// register.
 pub struct Reads {
-    blocks: Vec<FxHashMap<u16, usize>>,
-    total: FxHashMap<u16, usize>,
+    blocks: Vec<FxHashMap<RegisterIndex, usize>>,
+    total: FxHashMap<RegisterIndex, usize>,
 }
 
 impl Reads {
     pub fn new(blocks: &[Block]) -> Reads {
         let mut counts = vec![FxHashMap::default(); blocks.len()];
-        let mut total: FxHashMap<u16, usize> = FxHashMap::default();
+        let mut total: FxHashMap<RegisterIndex, usize> = FxHashMap::default();
         let mut read = FxHashSet::default();
         for (block, counted) in blocks.iter().zip(&mut counts) {
             for stmt in &block.stmts {
@@ -32,27 +33,27 @@ impl Reads {
     }
 
     /// How many statements read `register`.
-    pub fn count(&self, register: u16) -> usize {
+    pub fn count(&self, register: RegisterIndex) -> usize {
         self.total.get(&register).copied().unwrap_or(0)
     }
 
     /// How many statements of `block` read `register`.
-    pub fn in_block(&self, block: usize, register: u16) -> usize {
+    pub fn in_block(&self, block: usize, register: RegisterIndex) -> usize {
         self.blocks[block].get(&register).copied().unwrap_or(0)
     }
 
     /// Whether a statement outside `block` reads `register`.
-    pub fn elsewhere(&self, block: usize, register: u16) -> bool {
+    pub fn elsewhere(&self, block: usize, register: RegisterIndex) -> bool {
         self.count(register) > self.in_block(block, register)
     }
 }
 
 /// The statements that write each register, by block and position.
-pub struct Definitions(FxHashMap<u16, Vec<(usize, usize)>>);
+pub struct Definitions(FxHashMap<RegisterIndex, Vec<(usize, usize)>>);
 
 impl Definitions {
     pub fn new(blocks: &[Block]) -> Definitions {
-        let mut definitions: FxHashMap<u16, Vec<(usize, usize)>> = FxHashMap::default();
+        let mut definitions: FxHashMap<RegisterIndex, Vec<(usize, usize)>> = FxHashMap::default();
         for (index, block) in blocks.iter().enumerate() {
             for (position, stmt) in block.stmts.iter().enumerate() {
                 for_each_write(stmt, |register| {
@@ -66,7 +67,7 @@ impl Definitions {
         Definitions(definitions)
     }
 
-    pub fn of(&self, register: u16) -> &[(usize, usize)] {
+    pub fn of(&self, register: RegisterIndex) -> &[(usize, usize)] {
         self.0.get(&register).map_or(&[], Vec::as_slice)
     }
 }

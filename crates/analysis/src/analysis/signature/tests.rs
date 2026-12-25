@@ -1,4 +1,5 @@
 use super::{recover, recover_with};
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::{Format, Isa};
 use vlk_ir::ir::{BinOp, Block, Call, Expr, RegRef, Stmt, StmtKind};
 use vlk_types::types::Convention;
@@ -74,7 +75,7 @@ fn a_trap_does_not_reach_the_block_after_it() {
         false,
     );
 
-    let params: Vec<u16> = signature.params.iter().map(|param| param.index).collect();
+    let params: Vec<RegisterIndex> = signature.params.iter().map(|param| param.index).collect();
     assert_eq!(params, vec![0]);
 }
 
@@ -217,7 +218,7 @@ fn go_assembly_results_follow_the_arguments_read() {
     // The stack pointer kept in r12 across a move to another stack, two
     // arguments read through it, the second a byte, then a result
     // stored and the address of the next handed to a call.
-    let load = |base: u16, offset: u64, width: u8| {
+    let load = |base: RegisterIndex, offset: u64, width: u8| {
         Expr::load(
             Expr::bin(
                 vlk_ir::ir::BinOp::Add,
@@ -263,7 +264,7 @@ fn go_assembly_results_follow_the_arguments_read() {
     assert_eq!(signature.stack_results, vec![(0x18, 4), (0x20, 8)]);
 }
 
-fn params_of(stmts: Vec<Stmt>, isa: Isa) -> Vec<u16> {
+fn params_of(stmts: Vec<Stmt>, isa: Isa) -> Vec<RegisterIndex> {
     let blocks = vec![Block { start: 0, stmts }];
     recover(&blocks, isa, Convention::of(isa, Format::Elf, false), false)
         .params
@@ -501,19 +502,19 @@ fn the_kept_bits_of_a_partial_write_are_no_argument() {
     assert_eq!(params_of(stmts, Isa::X86_64), vec![7]);
 }
 
-fn stack_address(base: u16, offset: i64) -> Expr {
+fn stack_address(base: RegisterIndex, offset: i64) -> Expr {
     Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::number(offset as u64))
 }
 
-fn stack_load(base: u16, offset: i64, width: u8) -> Expr {
+fn stack_load(base: RegisterIndex, offset: i64, width: u8) -> Expr {
     Expr::load(stack_address(base, offset), width)
 }
 
-fn stack_assign(index: u16, value: Expr) -> Stmt {
+fn stack_assign(index: RegisterIndex, value: Expr) -> Stmt {
     Stmt::assign(RegRef::new(index, 64), value)
 }
 
-fn stack_store(base: u16, offset: i64, width: u8) -> Stmt {
+fn stack_store(base: RegisterIndex, offset: i64, width: u8) -> Stmt {
     Stmt::store(stack_address(base, offset), Expr::number(7), width)
 }
 
@@ -641,7 +642,7 @@ fn a_stack_argument_follows_every_general_argument_register() {
             signature.stack,
         )
     };
-    let named = |indices: &[u16]| {
+    let named = |indices: &[RegisterIndex]| {
         indices
             .iter()
             .enumerate()
@@ -1070,7 +1071,7 @@ fn indirect() -> Stmt {
     Stmt::jump(Expr::reg(1, 64))
 }
 
-fn opaque(writes: Vec<u16>) -> Stmt {
+fn opaque(writes: Vec<RegisterIndex>) -> Stmt {
     Stmt::from(StmtKind::Unsupported {
         text: "opaque".to_owned(),
         writes: Some(writes),
@@ -1423,7 +1424,7 @@ fn a_system_call_reads_the_arguments_its_number_takes() {
     });
     let returns = Stmt::ret(Expr::reg(0, 64));
     let number = |value: Expr| Stmt::assign(RegRef::new(0, 64), value);
-    let parameters = |stmts: Vec<Stmt>| -> Vec<u16> {
+    let parameters = |stmts: Vec<Stmt>| -> Vec<RegisterIndex> {
         let blocks = [vlk_ir::ir::Block { start: 0, stmts }];
         super::recover(&blocks, Isa::X86_64, Convention::SysV, false)
             .params
@@ -1444,7 +1445,7 @@ fn a_system_call_reads_the_arguments_its_number_takes() {
             call.clone(),
             returns.clone()
         ]),
-        [0u16; 0]
+        [0; 0]
     );
     assert_eq!(
         parameters(vec![
@@ -1452,7 +1453,7 @@ fn a_system_call_reads_the_arguments_its_number_takes() {
             call.clone(),
             returns.clone()
         ]),
-        [0u16; 0]
+        [0; 0]
     );
     // A function that sets no number passes on its own: the kernel's
     // fourth argument, r10, is no parameter register, so the first three
@@ -1475,9 +1476,9 @@ fn registers_passed_on_to_a_call_of_unknown_arguments_are_parameters() {
         ),
         ..Call::new(CallKind::Invoke, Convention::SysV)
     });
-    let set = |index: u16| Stmt::assign(RegRef::new(index, 64), Expr::number(3));
+    let set = |index: RegisterIndex| Stmt::assign(RegRef::new(index, 64), Expr::number(3));
     let returns = Stmt::ret(Expr::reg(0, 64));
-    let parameters = |stmts: Vec<Stmt>| -> Vec<u16> {
+    let parameters = |stmts: Vec<Stmt>| -> Vec<RegisterIndex> {
         let blocks = [vlk_ir::ir::Block { start: 0, stmts }];
         super::recover(&blocks, Isa::X86_64, Convention::SysV, false)
             .params
@@ -1491,10 +1492,10 @@ fn registers_passed_on_to_a_call_of_unknown_arguments_are_parameters() {
         parameters(vec![set(2), call.clone(), returns.clone()]),
         [7, 6]
     );
-    assert_eq!(parameters(vec![call.clone(), returns.clone()]), [0u16; 0]);
+    assert_eq!(parameters(vec![call.clone(), returns.clone()]), [0; 0]);
     assert_eq!(
         parameters(vec![set(2), set(7), set(6), call.clone(), call, returns]),
-        [0u16; 0]
+        [0; 0]
     );
 }
 
@@ -1629,7 +1630,7 @@ fn a_parameter_handed_on_where_a_callee_takes_a_pointer_is_one() {
         ],
     }];
     let mut signature = recover(&blocks, Isa::X86_64, convention, false);
-    let types = |signature: &super::Signature| -> Vec<(u16, String)> {
+    let types = |signature: &super::Signature| -> Vec<(RegisterIndex, String)> {
         signature
             .params
             .iter()
@@ -1731,7 +1732,7 @@ fn a_variadic_call_without_a_format_reads_its_fixed_arguments() {
         .collect::<Vec<_>>()
     };
     assert_eq!(params("open"), [0, 1]);
-    assert_eq!(params("printf"), Vec::<u16>::new());
+    assert_eq!(params("printf"), Vec::<RegisterIndex>::new());
 }
 
 #[test]
@@ -1855,7 +1856,8 @@ fn a_windows_stack_argument_follows_the_four_register_places() {
             false,
         );
         super::declare_registers_before_stack(&mut signature, Isa::X86_64, Convention::Win64);
-        let registers: Vec<u16> = signature.params.iter().map(|param| param.index).collect();
+        let registers: Vec<RegisterIndex> =
+            signature.params.iter().map(|param| param.index).collect();
         (registers, signature.stack)
     };
     assert_eq!(read(40), (Convention::Win64.arguments().to_vec(), vec![40]));
@@ -1865,9 +1867,9 @@ fn a_windows_stack_argument_follows_the_four_register_places() {
 
 #[test]
 fn a_register_stored_whole_with_the_ones_before_it_is_no_argument() {
-    let vector = |number: u16| vlk_arch::arch::aarch64::V0 + 2 * number;
+    let vector = |number: RegisterIndex| vlk_arch::arch::aarch64::V0 + 2 * number;
     let sp = vlk_arch::arch::stack_pointer(Isa::AArch64);
-    let set = |number: u16| {
+    let set = |number: RegisterIndex| {
         [0, 1].map(|half| Stmt {
             at: Some(0),
             kind: StmtKind::Assign {
@@ -1877,7 +1879,7 @@ fn a_register_stored_whole_with_the_ones_before_it_is_no_argument() {
         })
     };
     // st1 {v2.2d, v3.2d}, [sp]
-    let store = |halves: &[(u16, u16)]| -> Vec<Stmt> {
+    let store = |halves: &[(RegisterIndex, RegisterIndex)]| -> Vec<Stmt> {
         halves
             .iter()
             .enumerate()
@@ -1921,7 +1923,7 @@ fn a_register_stored_whole_with_the_ones_before_it_is_no_argument() {
 
 #[test]
 fn a_case_no_table_shows_reads_no_argument() {
-    let params = |cases: Vec<(i64, u64)>| -> Vec<u16> {
+    let params = |cases: Vec<(i64, u64)>| -> Vec<RegisterIndex> {
         let table = Stmt::from(StmtKind::Switch {
             width: 64,
             index: Expr::reg(7, 64),
@@ -1979,7 +1981,7 @@ fn the_address_of_the_first_argument_alone_shows_it_where_a_call_gets_it() {
 fn a_place_holds_the_float_the_body_reads_and_not_the_integer_a_call_hands_on() {
     let convention = Convention::N64;
     let (word, float) = (convention.arguments()[0], convention.float_arguments()[0]);
-    let first = |read: Option<u16>| {
+    let first = |read: Option<RegisterIndex>| {
         let mut stmts = vec![
             Stmt::store(Expr::number(0x2000), Expr::reg(float, 64), 8),
             Stmt::from(Call {

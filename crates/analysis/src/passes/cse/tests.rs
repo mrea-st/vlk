@@ -1,5 +1,6 @@
 use super::cse;
 use crate::testing::assign;
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_eval::eval::{self, Outcome, Setup};
 use vlk_ir::ir::{
@@ -10,7 +11,7 @@ use vlk_types::types::{CType, Param, Precision};
 
 const ANSWER: u64 = 0xfedc_ba98_7654_3210;
 
-fn repeated(input: u16, addend: u64) -> Expr {
+fn repeated(input: RegisterIndex, addend: u64) -> Expr {
     let value = Expr::bin(BinOp::Add, Expr::reg(input, 64), Expr::number(addend));
     Expr::bin(BinOp::Mul, value.clone(), value)
 }
@@ -27,7 +28,7 @@ fn function(value: Expr) -> FunctionIr {
     FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(value)])
 }
 
-fn run(ir: &FunctionIr, registers: &[(u16, u64)]) -> Outcome {
+fn run(ir: &FunctionIr, registers: &[(RegisterIndex, u64)]) -> Outcome {
     eval::run(
         ir,
         &Setup {
@@ -40,7 +41,7 @@ fn run(ir: &FunctionIr, registers: &[(u16, u64)]) -> Outcome {
 
 /// Runs `original` once and twice through `cse` on every input set, which
 /// must give the same outcome each time; returns the IR after one run.
-fn compare(name: &str, original: &FunctionIr, inputs: &[&[(u16, u64)]]) -> FunctionIr {
+fn compare(name: &str, original: &FunctionIr, inputs: &[&[(RegisterIndex, u64)]]) -> FunctionIr {
     let mut once = original.clone();
     cse(&mut once);
     let mut twice = once.clone();
@@ -326,11 +327,16 @@ fn cse_skips_fixed_slots_when_one_statement_needs_many_bindings() {
 #[test]
 fn cse_binds_out_of_an_arm_only_what_cannot_fault() {
     let quotient = Expr::bin(BinOp::DivU, Expr::reg(6, 64), Expr::reg(1, 64));
-    let unselected: &[(u16, u64)] = &[(7, 0), (6, 42), (1, 0)];
-    let selected: &[(u16, u64)] = &[(7, 1), (6, 42), (1, 7)];
-    let failing: &[(u16, u64)] = &[(7, 1), (6, 42), (1, 0)];
+    let unselected: &[(RegisterIndex, u64)] = &[(7, 0), (6, 42), (1, 0)];
+    let selected: &[(RegisterIndex, u64)] = &[(7, 1), (6, 42), (1, 7)];
+    let failing: &[(RegisterIndex, u64)] = &[(7, 1), (6, 42), (1, 0)];
     /// A name, the function, the expressions cse binds, and the inputs.
-    type Row<'a> = (String, FunctionIr, Vec<Expr>, Vec<&'a [(u16, u64)]>);
+    type Row<'a> = (
+        String,
+        FunctionIr,
+        Vec<Expr>,
+        Vec<&'a [(RegisterIndex, u64)]>,
+    );
     let mut rows: Vec<Row<'_>> = Vec::new();
     for op in [BinOp::DivS, BinOp::DivU, BinOp::ModS, BinOp::ModU] {
         let operation = Expr::inferred(op, Expr::reg(6, 64), Expr::reg(1, 64));
@@ -519,7 +525,7 @@ fn conditional_division_survives_repeated_full_optimization() {
 #[test]
 fn cse_binds_values_at_the_width_their_uses_read() {
     /// A name, the returned value, the inputs, and the widths cse binds.
-    type Row = (String, Expr, Vec<(u16, u64)>, Vec<u8>);
+    type Row = (String, Expr, Vec<(RegisterIndex, u64)>, Vec<u8>);
     let mut rows: Vec<Row> = Vec::new();
     for (op, left, right) in [
         (BinOp::Add, 1u64, 0x7fff_ffffu64),

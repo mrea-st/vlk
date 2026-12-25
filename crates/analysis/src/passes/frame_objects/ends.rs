@@ -4,6 +4,7 @@
 //! it from a pointer that starts there and only moves down.
 
 use rustc_hash::FxHashMap;
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::frame::{Frame, frame_slot};
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, StmtKind, visit};
 
@@ -24,7 +25,7 @@ pub struct End {
 impl End {
     /// The size of the object added to where it starts, which keeps the address apart from
     /// that of the next object.
-    fn address(self, sp: u16) -> Expr {
+    fn address(self, sp: RegisterIndex) -> Expr {
         let start = Expr::bin(
             BinOp::Add,
             Expr::reg(sp, 64),
@@ -37,7 +38,7 @@ impl End {
 /// The start past the stack pointer and the size in an address that is written as the end
 /// of an object.
 #[must_use]
-pub fn end_parts(address: &Expr, sp: u16) -> Option<(i64, i64)> {
+pub fn end_parts(address: &Expr, sp: RegisterIndex) -> Option<(i64, i64)> {
     let sum = |expr: &Expr| match expr {
         Expr::Bin {
             op: BinOp::Add,
@@ -143,8 +144,8 @@ fn written(ir: &mut FunctionIr, layout: &Layout, saves: &[(i64, i64)]) -> Vec<En
     };
     let mut ends: Vec<End> = Vec::new();
     let mut edits = Vec::new();
-    let mut held: FxHashMap<u16, Option<Holder>> = FxHashMap::default();
-    let mut assigned: FxHashMap<u16, Vec<_>> = FxHashMap::default();
+    let mut held: FxHashMap<RegisterIndex, Option<Holder>> = FxHashMap::default();
+    let mut assigned: FxHashMap<RegisterIndex, Vec<_>> = FxHashMap::default();
     // `address` written as the end of `(start, end)`, where it is spelled out there.
     let write =
         |address: &mut Expr, (start, end): (i64, i64), height: Option<i64>, ends: &mut Vec<End>| {
@@ -225,8 +226,8 @@ fn written(ir: &mut FunctionIr, layout: &Layout, saves: &[(i64, i64)]) -> Vec<En
         |_, _| {},
     );
     // A variable that is read only as the end of one object holds that end.
-    let mut reads: FxHashMap<u16, usize> = FxHashMap::default();
-    let mut writes: FxHashMap<u16, usize> = ir
+    let mut reads: FxHashMap<RegisterIndex, usize> = FxHashMap::default();
+    let mut writes: FxHashMap<RegisterIndex, usize> = ir
         .declaration
         .params
         .iter()

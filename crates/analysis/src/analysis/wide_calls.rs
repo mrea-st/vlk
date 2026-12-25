@@ -4,6 +4,7 @@
 //! tells what it returns, where the code of the callee does not.
 
 use rustc_hash::FxHashSet;
+use vlk_arch::arch::RegisterIndex;
 use vlk_arch::arch::vector_half;
 use vlk_arch::arch::x86::{XMM0, vector_part, vector_slot};
 use vlk_base::target::Isa;
@@ -86,7 +87,7 @@ pub(super) fn hand_on_upper(program: &Program, address: u64, blocks: &mut [Block
     }
 }
 
-fn add_outputs(stmts: &mut Vec<Stmt>, position: usize, returned: Vec<u16>) {
+fn add_outputs(stmts: &mut Vec<Stmt>, position: usize, returned: Vec<RegisterIndex>) {
     let StmtKind::Call(call) = &mut stmts[position].kind else {
         return;
     };
@@ -113,7 +114,7 @@ pub(super) fn unknown(program: &Program, stmt: &Stmt) -> bool {
 }
 
 /// The slots of the vectors `stmt` returns, where it is a call after which `live` are read.
-fn returned(program: &Program, stmt: &Stmt, live: Registers) -> Vec<u16> {
+fn returned(program: &Program, stmt: &Stmt, live: Registers) -> Vec<RegisterIndex> {
     let StmtKind::Call(Call {
         convention, target, ..
     }) = &stmt.kind
@@ -146,7 +147,7 @@ fn returned(program: &Program, stmt: &Stmt, live: Registers) -> Vec<u16> {
             .filter(|slot| wide_values::vector_alone(isa, *slot) && live.contains(*slot))
             .collect();
     }
-    let mut read: Vec<u16> = live
+    let mut read: Vec<RegisterIndex> = live
         .iter()
         .filter(|slot| wide_values::vector_alone(isa, *slot))
         .filter_map(|slot| vector_slot(vector_part(slot)?.0, 0))
@@ -180,7 +181,7 @@ fn before(isa: Isa, stmts: &[Stmt], position: usize, live: &mut Registers) {
     });
 }
 
-fn unset(stmt: &Stmt) -> Option<u16> {
+fn unset(stmt: &Stmt) -> Option<RegisterIndex> {
     match &stmt.kind {
         StmtKind::Assign {
             dest,

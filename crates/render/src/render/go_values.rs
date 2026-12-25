@@ -1,5 +1,6 @@
 use rustc_hash::FxHashSet;
 use std::collections::BTreeMap;
+use vlk_arch::arch::RegisterIndex;
 
 use super::Symbols;
 use super::names::vacant_name;
@@ -14,7 +15,7 @@ const NAME: usize = 48;
 pub(super) struct Group {
     pub(super) name: String,
     pub(super) ty: &'static str,
-    pub(super) fields: Vec<(u16, String, CType)>,
+    pub(super) fields: Vec<(RegisterIndex, String, CType)>,
     pub(super) initial: Vec<String>,
     pub(super) stack_fields: Vec<(String, String, CType)>,
 }
@@ -106,7 +107,7 @@ pub(crate) fn shape(name: &str) -> Option<&'static str> {
 pub(super) fn groups(
     ir: &FunctionIr,
     symbols: &Symbols,
-    types: &mut BTreeMap<u16, CType>,
+    types: &mut BTreeMap<RegisterIndex, CType>,
     reserved: &mut super::names::Names<'_>,
 ) -> Vec<Group> {
     if !matches!(

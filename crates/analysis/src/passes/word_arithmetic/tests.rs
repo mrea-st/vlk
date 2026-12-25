@@ -1,3 +1,4 @@
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 use vlk_smt::smt::{self, Proofs};
@@ -5,14 +6,14 @@ use vlk_smt::smt::{self, Proofs};
 const M: u64 = 0xffff_ffff;
 
 /// The 64-bit arguments the cases join.
-const A: u16 = 4;
-const B: u16 = 6;
+const A: RegisterIndex = 4;
+const B: RegisterIndex = 6;
 
-fn reg(index: u16) -> Expr {
+fn reg(index: RegisterIndex) -> Expr {
     Expr::reg(index, 64)
 }
 
-fn word(index: u16) -> Expr {
+fn word(index: RegisterIndex) -> Expr {
     Expr::reg(index, 32)
 }
 
@@ -32,7 +33,7 @@ fn below(lhs: Expr, rhs: Expr) -> Expr {
     Expr::truth(Cond::Cc, lhs, rhs)
 }
 
-fn assign(index: u16, value: Expr) -> Stmt {
+fn assign(index: RegisterIndex, value: Expr) -> Stmt {
     Stmt::assign(RegRef::new(index, 32), value)
 }
 
@@ -226,7 +227,7 @@ fn store(addr: Expr, value: Expr) -> Stmt {
 }
 
 /// The register the low word of the stored sum is in.
-const LOW: u16 = 11;
+const LOW: RegisterIndex = 11;
 
 /// The words of `*r8 + b`, stored to `r9` one after the other.
 fn stored_sum() -> Vec<Stmt> {
@@ -629,7 +630,7 @@ fn long_chains_of_equal_shape_are_told_apart_at_once() {
     // Two values squared 60 times, from different registers, and a carry that
     // compares one with the other.
     let mut stmts = Vec::new();
-    let chain = |first: u16, from: Expr, stmts: &mut Vec<Stmt>| {
+    let chain = |first: RegisterIndex, from: Expr, stmts: &mut Vec<Stmt>| {
         stmts.push(assign(first, from));
         for index in first + 1..first + 60 {
             let half = word(index - 1);

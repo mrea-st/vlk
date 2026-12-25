@@ -1,6 +1,7 @@
 //! What a call leaves in the register that passes the first float, for the next call.
 
 use std::collections::BTreeSet;
+use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_ir::ir::visit::{for_each_expr_read, statement_reads_register, statement_writes_register};
@@ -122,7 +123,7 @@ fn left_within(program: &Program, stmt: &Stmt, passes: u8) -> Left {
 }
 
 /// Whether `stmt` reads `register` otherwise than as the argument of a call.
-pub(super) fn reads_itself(stmt: &Stmt, register: u16) -> bool {
+pub(super) fn reads_itself(stmt: &Stmt, register: RegisterIndex) -> bool {
     match &stmt.kind {
         StmtKind::Call(call) => {
             let mut found = false;
@@ -151,7 +152,7 @@ pub(super) struct Floats {
     /// moved to an argument register.
     pub(super) integer_read: FxHashSet<At>,
     /// Those where it is, with the places of the moves and the registers.
-    pub(super) moved: FxHashMap<At, Vec<(At, u16)>>,
+    pub(super) moved: FxHashMap<At, Vec<(At, RegisterIndex)>>,
     /// Where the register comes from before each.
     pub(super) before: FxHashMap<At, BTreeSet<Source>>,
 }
@@ -167,7 +168,7 @@ impl Floats {
         blocks: &[Block],
         convention: Convention,
         leaves: &dyn Fn(&Stmt) -> Left,
-        passes: &dyn Fn(At, u16) -> bool,
+        passes: &dyn Fn(At, RegisterIndex) -> bool,
     ) -> BTreeSet<Source> {
         let mut found = BTreeSet::new();
         let mut seen = FxHashSet::default();

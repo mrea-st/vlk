@@ -1,6 +1,7 @@
 use super::super::set_up_arguments;
 use super::own::Access;
 use super::*;
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, RegRef};
 
@@ -18,7 +19,7 @@ fn store(offset: i64, value: Expr) -> Stmt {
     Stmt::store(at(offset), value, 4)
 }
 
-fn set(index: u16, value: Expr) -> Stmt {
+fn set(index: RegisterIndex, value: Expr) -> Stmt {
     Stmt::assign(RegRef::new(index, 64), value)
 }
 

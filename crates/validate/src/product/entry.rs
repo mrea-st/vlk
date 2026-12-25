@@ -1,6 +1,7 @@
 //! What holds of the registers when a function starts.
 
 use std::collections::BTreeSet;
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_smt::smt::term::{Term, Terms};
 use vlk_types::types::{EntryAlignment, Extension};
@@ -9,20 +10,20 @@ use super::{Application, Assumption, NARROW_STACK};
 
 pub(super) enum Fact {
     /// The register holds at most 32 bits.
-    Narrow(u16),
+    Narrow(RegisterIndex),
     /// The caller extends the parameter the register carries.
-    Extended(u16, Extension),
+    Extended(RegisterIndex, Extension),
     /// The stack pointer is clear of both ends of a 32-bit address space.
-    StackPlace(u16),
-    Aligned(u16, EntryAlignment),
+    StackPlace(RegisterIndex),
+    Aligned(RegisterIndex, EntryAlignment),
     /// A parameter in two registers is their low halves joined, the low one first.
-    Joined(u16, [u16; 2]),
+    Joined(RegisterIndex, [RegisterIndex; 2]),
     /// A parameter is the 32 bits of a register from a bit on.
-    Half(u16, (u16, u32)),
+    Half(RegisterIndex, (RegisterIndex, u32)),
 }
 
 /// The facts about `registers`, and about those they are given by, which come first.
-pub(super) fn facts(application: &Application, registers: &BTreeSet<u16>) -> Vec<Fact> {
+pub(super) fn facts(application: &Application, registers: &BTreeSet<RegisterIndex>) -> Vec<Fact> {
     let mut wanted = registers.clone();
     let mut derived = Vec::new();
     for &register in registers {
@@ -50,7 +51,7 @@ pub(super) fn facts(application: &Application, registers: &BTreeSet<u16>) -> Vec
 }
 
 /// What holds of the value `register` has on entry when it is the stack pointer.
-pub(super) fn stack_facts(application: &Application, register: u16) -> Vec<Fact> {
+pub(super) fn stack_facts(application: &Application, register: RegisterIndex) -> Vec<Fact> {
     let place = application
         .narrow_stack
         .filter(|&sp| sp == register)
@@ -63,7 +64,7 @@ pub(super) fn stack_facts(application: &Application, register: u16) -> Vec<Fact>
 }
 
 impl Fact {
-    pub(super) fn registers(&self) -> Vec<u16> {
+    pub(super) fn registers(&self) -> Vec<RegisterIndex> {
         match *self {
             Self::Narrow(register)
             | Self::Extended(register, _)
@@ -75,7 +76,7 @@ impl Fact {
     }
 
     /// The fact, `name` giving the term of each register.
-    pub(super) fn term(&self, t: &Terms, mut name: impl FnMut(u16) -> Term) -> Term {
+    pub(super) fn term(&self, t: &Terms, mut name: impl FnMut(RegisterIndex) -> Term) -> Term {
         let half = t.constant(0xffff_ffff);
         match *self {
             Self::Narrow(register) => t.test("bvult", &[name(register), t.constant(1 << 32)]),
@@ -126,7 +127,7 @@ impl Fact {
 
     /// The value that makes the fact hold of the register it is about, nearest to the one
     /// `value` gives, which gives those of the others.
-    pub(super) fn settle(&self, value: impl Fn(u16) -> u64) -> (u16, u64) {
+    pub(super) fn settle(&self, value: impl Fn(RegisterIndex) -> u64) -> (RegisterIndex, u64) {
         match *self {
             Self::Narrow(register) => (register, value(register) & 0xffff_ffff),
             Self::Extended(register, extension) => (register, extension.apply(value(register))),
@@ -145,7 +146,7 @@ impl Fact {
         }
     }
 
-    pub(super) fn holds(&self, value: impl Fn(u16) -> u64) -> bool {
+    pub(super) fn holds(&self, value: impl Fn(RegisterIndex) -> u64) -> bool {
         let (register, settled) = self.settle(&value);
         match self {
             Self::StackPlace(sp) => (NARROW_STACK.0..=NARROW_STACK.1).contains(&value(*sp)),

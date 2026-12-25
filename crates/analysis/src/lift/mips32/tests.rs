@@ -1,4 +1,5 @@
 use rustc_hash::FxHashSet;
+use vlk_arch::arch::RegisterIndex;
 
 use super::{Half, decode, text};
 use crate::lift::testing;
@@ -177,10 +178,10 @@ fn the_halves_of_an_unaligned_word_are_one_access_unless_something_comes_between
 }
 
 /// t9, which holds the address of the function it calls.
-const T9: u16 = 15;
+const T9: RegisterIndex = 15;
 
 /// The constant the last assignment to `register` in `ir` writes.
-fn constant_assigned(ir: &FunctionIr, register: u16) -> Option<u64> {
+fn constant_assigned(ir: &FunctionIr, register: RegisterIndex) -> Option<u64> {
     let last = ir
         .code
         .blocks
@@ -588,7 +589,7 @@ fn an_argument_the_callee_does_not_read_keeps_its_place() {
     let words = [0x0c00_0404, NOP, RETURN, NOP, RETURN, NOP];
     let taken = |floats: usize| {
         let convention = Convention::O32;
-        let read = [2u16, 5].into_iter().collect();
+        let read = [2, 5].into_iter().collect();
         let mut arguments = Arguments::leading(convention, 4, 0)
             .with_floats(&convention.float_arguments()[..floats]);
         arguments.read = Some(read);
@@ -783,7 +784,7 @@ fn slot(offset: u64) -> Expr {
     Expr::bin(BinOp::Add, Expr::reg(SP, 64), Expr::number(offset))
 }
 
-fn set(register: u16, value: Expr) -> Stmt {
+fn set(register: RegisterIndex, value: Expr) -> Stmt {
     Stmt::assign(RegRef::new(register, 64), value)
 }
 
@@ -826,7 +827,7 @@ fn expressions(blocks: &[Block]) -> Vec<&Expr> {
 fn a_system_call_gives_its_error_flag_and_second_value() {
     // addiu $v0, $zero, 4004; syscall; jr $ra; nop
     let ir = lifted(code(&[0x2402_0fa4, 0x0000_000c, RETURN, NOP]));
-    let outputs: Vec<u16> = ir.code.blocks[0]
+    let outputs: Vec<RegisterIndex> = ir.code.blocks[0]
         .stmts
         .iter()
         .flat_map(Stmt::call_outputs)
@@ -1229,7 +1230,7 @@ fn a_copy_of_the_stack_pointer_addresses_the_stack_as_it_does() {
             _ => None,
         })
         .collect();
-    let at = |register: u16, offset: u64| {
+    let at = |register: RegisterIndex, offset: u64| {
         Expr::bin(BinOp::Add, Expr::reg(register, 64), Expr::number(offset))
     };
     // The IR numbers the registers from $v0.

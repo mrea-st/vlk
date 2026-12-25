@@ -6,6 +6,7 @@ use super::{CallState, Data, TOUCHED_PAGE, hash, in_stack, nan};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::semantics::{self, holds, mask, sign_extend};
 use vlk_ir::ir::{BinOp, Cond, Expr, RegRef};
@@ -15,7 +16,7 @@ pub(super) trait Space {
     /// Whether to use a register or a result without a value is an error.
     const STRICT: bool;
 
-    fn register(&self, index: u16) -> u64;
+    fn register(&self, index: RegisterIndex) -> u64;
     fn byte(&self, address: u64) -> u8;
     /// Whether the ranges, as start and size, of one access may be accessed;
     /// notes the access, or that it fails.
@@ -53,7 +54,7 @@ impl Seeded<'_> {
 impl Space for Seeded<'_> {
     const STRICT: bool = false;
 
-    fn register(&self, index: u16) -> u64 {
+    fn register(&self, index: RegisterIndex) -> u64 {
         hash(self.seed, 0x1_0000 + u64::from(index))
     }
 
@@ -93,7 +94,7 @@ impl Space for Seeded<'_> {
 impl Space for crate::emulation::Memory<'_> {
     const STRICT: bool = true;
 
-    fn register(&self, _index: u16) -> u64 {
+    fn register(&self, _index: RegisterIndex) -> u64 {
         0
     }
 
@@ -117,7 +118,7 @@ pub(super) struct Machine<S> {
     pub(super) space: S,
     pub(super) isa: Isa,
     pub(super) big_endian: bool,
-    pub(super) registers: FxHashMap<u16, u64>,
+    pub(super) registers: FxHashMap<RegisterIndex, u64>,
     pub(super) memory: FxHashMap<u64, u8>,
     /// Memory that holds what a register without a known value held.
     pub(super) undefined: FxHashSet<u64>,
@@ -137,7 +138,7 @@ impl<S> Machine<S> {
 }
 
 impl<S: Space> CallState for Machine<S> {
-    fn register(&self, index: u16) -> u64 {
+    fn register(&self, index: RegisterIndex) -> u64 {
         Machine::register(self, index)
     }
 
@@ -151,7 +152,7 @@ impl<S: Space> CallState for Machine<S> {
 }
 
 impl<S: Space> Machine<S> {
-    pub(super) fn register(&self, index: u16) -> u64 {
+    pub(super) fn register(&self, index: RegisterIndex) -> u64 {
         let value = self
             .registers
             .get(&index)

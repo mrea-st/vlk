@@ -1,13 +1,14 @@
 use super::*;
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, CallOutput, RegRef, VARIABLE_BASE};
 use vlk_types::types::{AbiIssue, CType, DeclaredSignature, Param};
 
-fn assign(index: u16, value: Expr) -> Stmt {
+fn assign(index: RegisterIndex, value: Expr) -> Stmt {
     Stmt::assign(RegRef::new(index, 64), value)
 }
 
-fn call(ir: &FunctionIr, target: u64, args: Vec<Expr>, dest: u16) -> Stmt {
+fn call(ir: &FunctionIr, target: u64, args: Vec<Expr>, dest: RegisterIndex) -> Stmt {
     Stmt::from(Call {
         floats_named: true,
         outputs: vec![CallOutput {

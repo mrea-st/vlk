@@ -1,4 +1,5 @@
 use super::Registers;
+use vlk_arch::arch::RegisterIndex;
 
 /// The integer calling convention a call follows: which registers carry
 /// its arguments and which it may overwrite.
@@ -97,11 +98,11 @@ pub enum Convention {
 }
 
 /// The registers that carry a WebAssembly call's arguments and results.
-const TRANSFER: [u16; vlk_arch::arch::wasm::TRANSFER as usize] = {
+const TRANSFER: [RegisterIndex; vlk_arch::arch::wasm::TRANSFER as usize] = {
     let mut registers = [0; vlk_arch::arch::wasm::TRANSFER as usize];
     let mut index = 0;
     while index < registers.len() {
-        registers[index] = index as u16;
+        registers[index] = index as RegisterIndex;
         index += 1;
     }
     registers
@@ -321,7 +322,7 @@ impl Convention {
     }
 
     #[must_use]
-    pub fn arguments(self) -> &'static [u16] {
+    pub fn arguments(self) -> &'static [RegisterIndex] {
         match self {
             Self::Cdecl | Self::Stdcall => &[],
             Self::Fastcall => &[1, 2],
@@ -359,7 +360,7 @@ impl Convention {
     /// The register that takes the word after the one in `register`: that of
     /// the next number but on i386, where edx follows eax, and ecx edx.
     #[must_use]
-    pub fn register_after(self, register: u16) -> u16 {
+    pub fn register_after(self, register: RegisterIndex) -> RegisterIndex {
         match (self, register) {
             (Self::Regparm, 0) => 2,
             (Self::Regparm, 2) => 1,
@@ -407,7 +408,7 @@ impl Convention {
     pub fn float_positions(
         self,
         floats: usize,
-        read: impl Fn(u16) -> bool,
+        read: impl Fn(RegisterIndex) -> bool,
     ) -> impl Iterator<Item = usize> {
         let integers = self.arguments();
         let free =
@@ -497,7 +498,7 @@ impl Convention {
     /// The first doublewords of the registers that pass vectors, where scalar floats go in
     /// others: v2 to v13 under ELF v2, of which the first eight return them.
     #[must_use]
-    pub fn vector_arguments(self) -> &'static [u16] {
+    pub fn vector_arguments(self) -> &'static [RegisterIndex] {
         match self {
             Self::Elfv2 => &[136, 138, 140, 142, 144, 146, 148, 150, 152, 154, 156, 158],
             _ => &[],
@@ -507,7 +508,7 @@ impl Convention {
     /// The registers that return floats. A structure of floats of one type comes back in
     /// one for each: it may have four members under AAPCS64, eight under ELF v2.
     #[must_use]
-    pub fn float_results(self) -> &'static [u16] {
+    pub fn float_results(self) -> &'static [RegisterIndex] {
         match self {
             // d0 to d3.
             Self::Aapcs64 | Self::AppleArm64 | Self::WindowsArm64 => &[32, 34, 36, 38],
@@ -520,7 +521,7 @@ impl Convention {
     /// The registers of `results` that hold integers, which come before
     /// those that hold floats.
     #[must_use]
-    pub fn integer_results(self) -> &'static [u16] {
+    pub fn integer_results(self) -> &'static [RegisterIndex] {
         let results = self.results();
         let count = match self {
             // f0 and f2 return floats and pass no argument.
@@ -535,7 +536,7 @@ impl Convention {
 
     /// The registers a landing pad finds the exception and the selector of its handler in.
     #[must_use]
-    pub fn landing_pad_registers(self) -> Option<(u16, u16)> {
+    pub fn landing_pad_registers(self) -> Option<(RegisterIndex, RegisterIndex)> {
         let registers = match self {
             Self::Cdecl
             | Self::Stdcall
@@ -561,7 +562,7 @@ impl Convention {
     /// The first register that is not one of the general registers, which hold 32 bits,
     /// of a 32-bit instruction set; 0 for the others.
     #[must_use]
-    pub fn first_other_register(self) -> u16 {
+    pub fn first_other_register(self) -> RegisterIndex {
         match self {
             Self::Cdecl
             | Self::Stdcall
@@ -702,7 +703,7 @@ impl Convention {
     /// Floating-point argument registers, in order: the low halves of xmm0
     /// to xmm7 (xmm3 on Windows, xmm14 in Go's ABI), or of v0 to v7.
     #[must_use]
-    pub fn float_arguments(self) -> &'static [u16] {
+    pub fn float_arguments(self) -> &'static [RegisterIndex] {
         match self {
             Self::Aapcs64 | Self::AppleArm64 | Self::WindowsArm64 => {
                 &[32, 34, 36, 38, 40, 42, 44, 46]
@@ -749,7 +750,7 @@ impl Convention {
     /// that only the code it compiles with it calls: ones a call may change that serve
     /// nothing else in one.
     #[must_use]
-    pub fn outside_arguments(self) -> &'static [u16] {
+    pub fn outside_arguments(self) -> &'static [RegisterIndex] {
         match self {
             // xmm0 to xmm7.
             Self::Cdecl | Self::Stdcall | Self::Fastcall | Self::Thiscall | Self::Regparm => {
@@ -779,10 +780,10 @@ impl Convention {
     #[must_use]
     pub fn call_reads_through(
         self,
-        addressing: &rustc_hash::FxHashSet<u16>,
+        addressing: &rustc_hash::FxHashSet<RegisterIndex>,
         floats_named: bool,
-    ) -> Vec<u16> {
-        let floats: &[u16] = if floats_named {
+    ) -> Vec<RegisterIndex> {
+        let floats: &[RegisterIndex] = if floats_named {
             &[]
         } else {
             self.float_arguments()
@@ -805,12 +806,12 @@ impl Convention {
     /// indirect result register. `SysV`'s vector count in al is left out: only a variadic callee reads it,
     /// and the pseudo-C leaves its setting out.
     #[must_use]
-    pub fn unnamed_reads(self, floats_named: bool) -> Vec<u16> {
-        let extra: &[u16] = match self {
+    pub fn unnamed_reads(self, floats_named: bool) -> Vec<RegisterIndex> {
+        let extra: &[RegisterIndex] = match self {
             Self::SysV => &[],
             other => other.call_extra(),
         };
-        let floats: &[u16] = if floats_named {
+        let floats: &[RegisterIndex] = if floats_named {
             &[]
         } else {
             self.float_arguments()
@@ -826,7 +827,7 @@ impl Convention {
     /// The register that holds the return address where a function begins, unless the
     /// call pushes it.
     #[must_use]
-    pub fn link_register(self) -> Option<u16> {
+    pub fn link_register(self) -> Option<RegisterIndex> {
         match self {
             Self::Aapcs32 | Self::AppleArm32 => Some(14),
             Self::Aapcs64
@@ -843,7 +844,7 @@ impl Convention {
 
     /// The register Go keeps its frame pointer in.
     #[must_use]
-    pub fn go_frame_pointer(self) -> Option<u16> {
+    pub fn go_frame_pointer(self) -> Option<RegisterIndex> {
         match self {
             Self::GoAmd64 | Self::GoAbi0 => Some(5),
             Self::GoArm64 | Self::GoAbi0Arm64 => Some(29),
@@ -863,7 +864,7 @@ impl Convention {
 
     /// The register that holds the running goroutine, which every function of Go may read.
     #[must_use]
-    pub fn goroutine(self) -> Option<u16> {
+    pub fn goroutine(self) -> Option<RegisterIndex> {
         match self {
             Self::GoAmd64 => Some(14),
             Self::GoArm64 | Self::GoAbi0Arm64 => Some(28),
@@ -874,7 +875,7 @@ impl Convention {
     /// The register a call through a function value of Go passes the value in, whose
     /// variables its code finds there.
     #[must_use]
-    pub fn closure(self) -> Option<u16> {
+    pub fn closure(self) -> Option<RegisterIndex> {
         match self {
             Self::GoAmd64 | Self::GoAbi0 => Some(2),
             Self::GoArm64 | Self::GoAbi0Arm64 => Some(26),
@@ -884,7 +885,7 @@ impl Convention {
 
     /// The registers the convention keeps that Swift passes its context, error and self in.
     #[must_use]
-    pub fn context_registers(self) -> &'static [u16] {
+    pub fn context_registers(self) -> &'static [RegisterIndex] {
         match self {
             Self::SysV | Self::Win64 => &[12, 13, 14],
             Self::Aapcs64 | Self::AppleArm64 | Self::WindowsArm64 => &[20, 21, 22],
@@ -896,14 +897,14 @@ impl Convention {
     /// The register a caller passes the address of a result returned in
     /// memory in, where that is no argument register.
     #[must_use]
-    pub fn indirect_result(self) -> Option<u16> {
+    pub fn indirect_result(self) -> Option<RegisterIndex> {
         matches!(self, Self::Aapcs64 | Self::AppleArm64 | Self::WindowsArm64).then_some(8)
     }
 
     /// The bits a call reads of a register it does not name: `SysV` passes the vector
     /// count in al alone.
     #[must_use]
-    pub fn unnamed_bits(self, register: u16) -> u64 {
+    pub fn unnamed_bits(self, register: RegisterIndex) -> u64 {
         if matches!(self, Self::SysV) && self.call_extra().contains(&register) {
             0xff
         } else {
@@ -914,7 +915,7 @@ impl Convention {
     /// Registers a call may read besides its arguments: `AArch64`'s indirect
     /// result register and the vector count a variadic `SysV` call takes in al.
     #[must_use]
-    pub fn call_extra(self) -> &'static [u16] {
+    pub fn call_extra(self) -> &'static [RegisterIndex] {
         match self {
             Self::Aapcs64 | Self::AppleArm64 | Self::WindowsArm64 => &[8],
             Self::SysV => &[0],
@@ -954,7 +955,7 @@ impl Convention {
     /// assembly ABI returns on the stack; the lifter moves its results there from the
     /// registers of Go's register ABI, which the call leaves changed.
     #[must_use]
-    pub fn results(self) -> &'static [u16] {
+    pub fn results(self) -> &'static [RegisterIndex] {
         match self {
             Self::Cdecl | Self::Stdcall | Self::Fastcall | Self::Thiscall | Self::Regparm => {
                 &[0, 2]
@@ -991,7 +992,7 @@ impl Convention {
     /// The register that returns a float or a double where the image passes
     /// floats in float registers.
     #[must_use]
-    pub fn float_result(self) -> Option<u16> {
+    pub fn float_result(self) -> Option<RegisterIndex> {
         match self {
             Self::SysV | Self::Win64 | Self::GoAmd64 => Some(18),
             Self::Aapcs64 | Self::AppleArm64 | Self::WindowsArm64 | Self::GoArm64 => Some(32),
@@ -1014,7 +1015,7 @@ impl Convention {
     /// Registers a call may leave changed: those the callee's summary
     /// names, when it knows them, or else those the convention lets it.
     #[must_use]
-    pub fn clobbered_by(self, known: Option<Registers>) -> Vec<u16> {
+    pub fn clobbered_by(self, known: Option<Registers>) -> Vec<RegisterIndex> {
         match known {
             Some(known) => known.iter().collect(),
             None => self.clobbered().to_vec(),
@@ -1024,7 +1025,7 @@ impl Convention {
     /// Whether a call may leave `register` changed: what [`Self::clobbered_by`]
     /// holds, asked of one register without building the list.
     #[must_use]
-    pub fn clobbers_register(self, known: Option<Registers>, register: u16) -> bool {
+    pub fn clobbers_register(self, known: Option<Registers>, register: RegisterIndex) -> bool {
         match known {
             Some(known) => known.contains(register),
             None => {
@@ -1037,7 +1038,7 @@ impl Convention {
     /// Registers the convention keeps whatever the callee does: the stack
     /// pointer, and under Go's register ABI on x86-64 the zero in xmm15.
     #[must_use]
-    pub fn fixed(self) -> &'static [u16] {
+    pub fn fixed(self) -> &'static [RegisterIndex] {
         match self {
             Self::Cdecl | Self::Stdcall | Self::Fastcall | Self::Thiscall | Self::Regparm => &[4],
             Self::GoAmd64 => &[4, 48, 49],
@@ -1069,7 +1070,7 @@ impl Convention {
     }
 
     #[must_use]
-    pub fn clobbered(self) -> &'static [u16] {
+    pub fn clobbered(self) -> &'static [RegisterIndex] {
         match self {
             // And the link register x30, v0 to v7 and v16 to v31, and the
             // high halves of v8 to v15.

@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use vlk_arch::arch::RegisterIndex;
 use vlk_types::types::{
     AbiLocation, AbiPiece, Convention, Passing, RegisterClass, Registers, ValueAbi,
 };
@@ -61,7 +62,7 @@ impl Arguments {
     }
 
     #[must_use]
-    pub fn with_floats(mut self, registers: &[u16]) -> Self {
+    pub fn with_floats(mut self, registers: &[RegisterIndex]) -> Self {
         self.values.extend(registers.iter().map(|register| {
             let class = Some(RegisterClass::Simd);
             ValueAbi::scalar(AbiLocation::Register(*register), 8, class)
@@ -70,7 +71,7 @@ impl Arguments {
     }
 
     /// Makes the float in `register` one of single precision.
-    pub fn take_single(&mut self, register: u16) {
+    pub fn take_single(&mut self, register: RegisterIndex) {
         for value in &mut self.values {
             if let Passing::Direct(pieces) = &value.passing
                 && let [piece] = pieces.as_slice()
@@ -83,7 +84,7 @@ impl Arguments {
     }
 
     /// The registers in which it takes a float of single precision.
-    pub fn singles(&self) -> impl Iterator<Item = u16> {
+    pub fn singles(&self) -> impl Iterator<Item = RegisterIndex> {
         self.pieces().filter_map(|piece| match piece.location {
             AbiLocation::Register(register)
                 if piece.class == Some(RegisterClass::Simd) && piece.bytes == 4 =>
@@ -139,7 +140,7 @@ impl Arguments {
         self.values.iter().flat_map(pieces)
     }
 
-    pub fn registers(&self) -> impl Iterator<Item = u16> {
+    pub fn registers(&self) -> impl Iterator<Item = RegisterIndex> {
         self.pieces().filter_map(|piece| match piece.location {
             AbiLocation::Register(register) => Some(register),
             AbiLocation::Stack(_) => None,
@@ -148,7 +149,7 @@ impl Arguments {
 
     /// Whether `register` may hold an argument, as far as the places tell.
     #[must_use]
-    pub fn may_take(&self, convention: Convention, register: u16) -> bool {
+    pub fn may_take(&self, convention: Convention, register: RegisterIndex) -> bool {
         self.registers().any(|known| known == register)
             || self.further.is_some_and(|further| further.integers)
                 && convention.arguments().contains(&register)
@@ -162,7 +163,7 @@ impl Arguments {
 
     /// How many of `registers` hold arguments.
     #[must_use]
-    pub fn count_in(&self, registers: &[u16]) -> usize {
+    pub fn count_in(&self, registers: &[RegisterIndex]) -> usize {
         self.registers()
             .filter(|register| registers.contains(register))
             .count()
@@ -214,7 +215,8 @@ impl Arguments {
         if self.count_in(floats) == 0 {
             return;
         }
-        let place = |registers: &[u16], register| registers.iter().position(|r| *r == register);
+        let place =
+            |registers: &[RegisterIndex], register| registers.iter().position(|r| *r == register);
         let in_order: Vec<usize> = convention
             .float_positions(self.count_in(floats), |register| passed.contains(register))
             .collect();
@@ -328,7 +330,8 @@ fn joined(one: Vec<ValueAbi>, other: Vec<ValueAbi>, convention: Convention) -> V
         return other;
     }
     let place = |value: &ValueAbi| {
-        let position = |registers: &[u16], register| registers.iter().position(|r| *r == register);
+        let position =
+            |registers: &[RegisterIndex], register| registers.iter().position(|r| *r == register);
         match pieces(value).first()?.location {
             AbiLocation::Stack(offset) => Some((1, offset)),
             AbiLocation::Register(register) => {

@@ -1,5 +1,6 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::cfg::opaque;
 use vlk_ir::ir::visit::{children, statement_registers};
@@ -55,7 +56,7 @@ pub(crate) fn reuse_pointers(ir: &mut FunctionIr) {
             narrow_reads(operand, &mut excluded);
         }
     }
-    let mut origins: BTreeMap<u16, Vec<u16>> = BTreeMap::new();
+    let mut origins: BTreeMap<RegisterIndex, Vec<RegisterIndex>> = BTreeMap::new();
     for (&variable, &origin) in &ir.code.variable_registers {
         if variable >= VARIABLE_BASE
             && defined.contains(&variable)
@@ -84,12 +85,12 @@ pub(crate) fn reuse_pointers(ir: &mut FunctionIr) {
     if groups.leader.is_empty() {
         return;
     }
-    let renamed: FxHashMap<u16, u16> = groups
+    let renamed: FxHashMap<RegisterIndex, RegisterIndex> = groups
         .leader
         .keys()
         .map(|variable| (*variable, groups.find(*variable)))
         .collect();
-    let class = |variable: u16| renamed.get(&variable).copied().unwrap_or(variable);
+    let class = |variable: RegisterIndex| renamed.get(&variable).copied().unwrap_or(variable);
     let mut candidate = ir.clone();
     for stmt in candidate
         .code
@@ -139,7 +140,7 @@ pub(crate) fn reuse_pointers(ir: &mut FunctionIr) {
     }
 }
 
-fn narrow_reads(expr: &Expr, excluded: &mut FxHashSet<u16>) {
+fn narrow_reads(expr: &Expr, excluded: &mut FxHashSet<RegisterIndex>) {
     if let Expr::Reg { index, width } = expr
         && *width != 64
     {

@@ -4,6 +4,7 @@
 //! original never saw.
 
 use std::collections::{BTreeMap, BTreeSet};
+use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::FxHashMap;
 use vlk_ir::ir::cfg::{self, Cfg, Forward, Place};
@@ -114,7 +115,7 @@ fn read_more(application: &Application, gone: &dyn Fn((usize, usize)) -> bool) -
 
 /// Where a value lies that both sides name alike: a constant, or past what a register holds
 /// on entry.
-type Fixed = (Option<u16>, i64);
+type Fixed = (Option<RegisterIndex>, i64);
 
 enum Places {
     /// A path through this block reads a place more often than the original, and whether
@@ -133,7 +134,7 @@ enum Places {
 fn elsewhere(application: &Application, named: &[Named; 2], graph: &Cfg) -> Places {
     let fixed = |side: &Named, (node, offset): Value| -> Option<Fixed> {
         let base = side.values.fixed(node)?;
-        let shared = |register: u16| {
+        let shared = |register: RegisterIndex| {
             register < TEMP_BASE
                 && register != application.stack_entries.0
                 && !application.entry_pairs.contains_key(&register)
@@ -440,7 +441,7 @@ type Value = (usize, i64);
 /// What holds a value from one statement to the next.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Keeper {
-    Register(u16),
+    Register(RegisterIndex),
     /// The bytes of the frame at a distance from the stack pointer on entry, and how many.
     Slot(i64, u8),
     /// All memory but the slots, by the last statement that may have written there.
@@ -473,7 +474,7 @@ struct Values<'f> {
     /// The keeper and the block of each node that stands for what ways into it differ in.
     met: BTreeMap<usize, (usize, Keeper)>,
     /// The register a node is the entry value of, or none for the constants.
-    fixed: BTreeMap<usize, Option<u16>>,
+    fixed: BTreeMap<usize, Option<RegisterIndex>>,
 }
 
 #[derive(PartialEq, Eq, Hash)]
@@ -502,7 +503,7 @@ impl<'f> Values<'f> {
         values
     }
 
-    fn fixed(&self, node: usize) -> Option<Option<u16>> {
+    fn fixed(&self, node: usize) -> Option<Option<RegisterIndex>> {
         self.fixed.get(&node).copied()
     }
 

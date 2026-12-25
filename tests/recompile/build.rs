@@ -1,4 +1,5 @@
 use super::*;
+use vlk_arch::arch::RegisterIndex;
 
 pub(super) fn byte_mask(bytes: u8) -> u64 {
     assert!((1..=8).contains(&bytes));
@@ -24,7 +25,7 @@ pub(super) fn slot(offset: i64) -> Expr {
     Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset as u64))
 }
 
-pub(super) fn assign(index: u16, width: u8, value: Expr) -> Stmt {
+pub(super) fn assign(index: RegisterIndex, width: u8, value: Expr) -> Stmt {
     Stmt::assign(vlk::ir::RegRef::new(index, width), value)
 }
 

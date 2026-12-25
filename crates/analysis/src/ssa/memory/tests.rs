@@ -1,15 +1,16 @@
 use super::Memory;
 use crate::ssa::Ssa;
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Block, Cond, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 
-const SP: u16 = 31;
+const SP: RegisterIndex = 31;
 
-fn set(index: u16, value: Expr) -> Stmt {
+fn set(index: RegisterIndex, value: Expr) -> Stmt {
     Stmt::assign(RegRef::new(index, 64), value)
 }
 
-fn at(base: u16, offset: i64) -> Expr {
+fn at(base: RegisterIndex, offset: i64) -> Expr {
     Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::number(offset as u64))
 }
 
@@ -29,7 +30,7 @@ fn named(blocks: Vec<Vec<Stmt>>) -> (Ssa, Memory) {
         .map(|(start, stmts)| Block { start, stmts })
         .collect();
     let mut ssa = crate::ssa::build(&ir).unwrap();
-    let memory = Memory::name(&mut ssa, 64, false).unwrap();
+    let memory = Memory::name(&mut ssa, 64, false);
     (ssa, memory)
 }
 

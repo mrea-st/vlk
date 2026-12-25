@@ -1,9 +1,10 @@
 use super::{Fate, Followed, fate};
 use crate::testing::assign;
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::{Block, Call, Expr, RegRef, Stmt, StmtKind};
 
 /// The low half of a vector register, which returns a float.
-const FLOAT: u16 = 32;
+const FLOAT: RegisterIndex = 32;
 
 fn after_call(rest: Vec<Stmt>) -> Fate {
     let blocks = vec![Block {
@@ -143,7 +144,7 @@ fn a_register_compared_with_itself_is_not_read() {
     let reads = |expr: &Expr| {
         let mut found = rustc_hash::FxHashSet::default();
         super::value_reads(expr, &mut found);
-        let mut found: Vec<u16> = found.into_iter().collect();
+        let mut found: Vec<RegisterIndex> = found.into_iter().collect();
         found.sort_unstable();
         found
     };
@@ -157,7 +158,7 @@ fn a_register_compared_with_itself_is_not_read() {
     );
     assert_eq!(reads(&spread), [3]);
     let cleared = Expr::bin(vlk_ir::ir::BinOp::Xor, Expr::reg(9, 64), Expr::reg(9, 64));
-    assert_eq!(reads(&cleared), [0u16; 0]);
+    assert_eq!(reads(&cleared), [0; 0]);
     let sum = Expr::bin(vlk_ir::ir::BinOp::Add, Expr::reg(9, 64), Expr::reg(8, 64));
     assert_eq!(reads(&sum), [8, 9]);
 }
@@ -698,14 +699,14 @@ fn a_result_in_memory_has_no_second_register() {
     use vlk_ir::ir::BinOp;
     use vlk_types::types::Convention;
 
-    const RSI: u16 = 6;
-    const RDI: u16 = 7;
+    const RSI: RegisterIndex = 6;
+    const RDI: RegisterIndex = 7;
     let low = |register, value| {
         let kept = Expr::bin(BinOp::And, Expr::reg(register, 64), Expr::number(!0xff));
         assign(register, Expr::bin(BinOp::Or, kept, value))
     };
     let store = Stmt::store(Expr::reg(RBX, 64), Expr::number(1), 1);
-    let in_memory = |stmts: Vec<Stmt>, taken: &[u16]| {
+    let in_memory = |stmts: Vec<Stmt>, taken: &[RegisterIndex]| {
         let body = std::iter::once(assign(RBX, Expr::reg(RDI, 64)))
             .chain(stmts)
             .chain([

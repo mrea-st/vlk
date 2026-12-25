@@ -3,6 +3,7 @@
 //! its value all along, so those copies go.
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_arch::arch::RegisterIndex;
 
 use entry_values::{Copy, EntryValues, State};
 use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind, VARIABLE_BASE};
@@ -24,7 +25,7 @@ pub fn fold_saved_parameters(ir: &mut FunctionIr) {
     fold_parameter_copies(ir, &params, IntegerTypes::Exact);
     let held = parameter_variables(ir).len();
     crate::observer::checked("passes::parameters::keep_entry_values", ir, |ir| {
-        let params: Vec<u16> = ir
+        let params: Vec<RegisterIndex> = ir
             .declaration
             .params
             .iter()
@@ -45,7 +46,7 @@ pub fn fold_saved_parameters(ir: &mut FunctionIr) {
 }
 
 fn drop_unused_parameter_outputs(ir: &mut FunctionIr) {
-    let params: FxHashSet<u16> = ir
+    let params: FxHashSet<RegisterIndex> = ir
         .declaration
         .params
         .iter()
@@ -92,7 +93,7 @@ pub fn integer_copy_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
     {
         return None;
     }
-    let params: FxHashSet<u16> = ir
+    let params: FxHashSet<RegisterIndex> = ir
         .declaration
         .params
         .iter()
@@ -239,7 +240,7 @@ pub fn mutable_copy_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
 /// was any.
 fn fold_parameter_copies(
     ir: &mut FunctionIr,
-    params: &FxHashSet<u16>,
+    params: &FxHashSet<RegisterIndex>,
     integer_types: IntegerTypes,
 ) -> bool {
     let folded = crate::observer::checked("passes::parameters::fold_parameter_copies", ir, |ir| {
@@ -252,7 +253,11 @@ fn fold_parameter_copies(
     folded
 }
 
-fn fold_copies(ir: &mut FunctionIr, params: &FxHashSet<u16>, integer_types: IntegerTypes) -> bool {
+fn fold_copies(
+    ir: &mut FunctionIr,
+    params: &FxHashSet<RegisterIndex>,
+    integer_types: IntegerTypes,
+) -> bool {
     if !copied(ir, params) {
         return false;
     }
@@ -261,7 +266,7 @@ fn fold_copies(ir: &mut FunctionIr, params: &FxHashSet<u16>, integer_types: Inte
     // A call may change the parameter's register, while the C parameter keeps its value.
     // A copy read where that may have happened reads a variable set from the register on
     // entry, which nothing else writes.
-    let mut holders: FxHashMap<u16, u16> = parameter_variables(ir)
+    let mut holders: FxHashMap<RegisterIndex, RegisterIndex> = parameter_variables(ir)
         .into_iter()
         .map(|(variable, param)| (param, variable))
         .collect();
@@ -282,7 +287,8 @@ fn fold_copies(ir: &mut FunctionIr, params: &FxHashSet<u16>, integer_types: Inte
     if copies.held.is_empty() {
         return false;
     }
-    let folded: FxHashSet<u16> = copies.held.values().map(|copied| copied.param).collect();
+    let folded: FxHashSet<RegisterIndex> =
+        copies.held.values().map(|copied| copied.param).collect();
     holders.retain(|param, _| folded.contains(param));
     values.edit(&mut ir.code.blocks, |state, stmt| {
         // The entry variable's own assignment keeps reading the register.
@@ -309,7 +315,7 @@ fn fold_copies(ir: &mut FunctionIr, params: &FxHashSet<u16>, integer_types: Inte
 
 /// Whether a register or memory is given what the register of a parameter in `params`
 /// holds, as every copy of one starts.
-fn copied(ir: &FunctionIr, params: &FxHashSet<u16>) -> bool {
+fn copied(ir: &FunctionIr, params: &FxHashSet<RegisterIndex>) -> bool {
     let mut stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
     stmts.any(|stmt| match &stmt.kind {
         StmtKind::Assign { value, .. } | StmtKind::Store { value, .. } => {
@@ -326,7 +332,7 @@ fn copied(ir: &FunctionIr, params: &FxHashSet<u16>) -> bool {
 /// What a copy holds wherever the function reads it.
 #[derive(Clone, Copy)]
 struct Copied {
-    param: u16,
+    param: RegisterIndex,
     /// Whether it is read where the parameter's register may hold something else.
     late: bool,
 }
@@ -335,14 +341,14 @@ struct Copied {
 struct Copies {
     held: FxHashMap<Copy, Copied>,
     /// The bits the type of each parameter has.
-    bits: FxHashMap<u16, u8>,
+    bits: FxHashMap<RegisterIndex, u8>,
 }
 
 impl Copies {
     fn of(
         ir: &FunctionIr,
         values: &EntryValues,
-        params: &FxHashSet<u16>,
+        params: &FxHashSet<RegisterIndex>,
         integer_types: IntegerTypes,
     ) -> Self {
         let mut copies = Self {
@@ -360,7 +366,7 @@ impl Copies {
                 .collect(),
         };
         let entry_held = parameter_variables(ir);
-        let renamable = |index: u16, param: u16| {
+        let renamable = |index: RegisterIndex, param: RegisterIndex| {
             index >= VARIABLE_BASE
                 && !entry_held.contains_key(&index)
                 && ir.types.value_types.get(&index).is_none_or(|ty| {
@@ -380,7 +386,7 @@ impl Copies {
                 })
         };
         let mut other: FxHashSet<Copy> = FxHashSet::default();
-        let mut reassigned: FxHashSet<u16> = FxHashSet::default();
+        let mut reassigned: FxHashSet<RegisterIndex> = FxHashSet::default();
         values.visit(&ir.code.blocks, |state, stmt| {
             for register in given(stmt) {
                 let restored = matches!(&stmt.kind, StmtKind::Assign { value, .. }
@@ -389,8 +395,8 @@ impl Copies {
                     reassigned.insert(register);
                 }
             }
-            let mut named: FxHashSet<u16> = FxHashSet::default();
-            let mut reads: Vec<(Copy, Option<u16>)> = Vec::new();
+            let mut named: FxHashSet<RegisterIndex> = FxHashSet::default();
+            let mut reads: Vec<(Copy, Option<RegisterIndex>)> = Vec::new();
             for operand in stmt.operands() {
                 each(operand, &mut |expr| {
                     if let Some((copy, _)) = state.read(expr) {
@@ -436,7 +442,7 @@ impl Copies {
 
     /// The parameters a copy of which is read where their register may hold something
     /// else, in order.
-    fn read_late(&self) -> std::collections::BTreeSet<u16> {
+    fn read_late(&self) -> std::collections::BTreeSet<RegisterIndex> {
         self.held
             .values()
             .filter(|copied| copied.late)
@@ -444,35 +450,40 @@ impl Copies {
             .collect()
     }
 
-    fn forget(&mut self, param: u16) {
+    fn forget(&mut self, param: RegisterIndex) {
         self.held.retain(|_, copied| copied.param != param);
     }
 
     /// Whether the register of `param` still holds it.
-    fn intact(&self, state: &State, param: u16) -> bool {
+    fn intact(&self, state: &State, param: RegisterIndex) -> bool {
         self.whole_place(state, &Expr::reg(param, 64)) == Some(param)
     }
 
     /// The parameter all bits of which the register or slot `expr` reads holds.
-    fn whole_place(&self, state: &State, expr: &Expr) -> Option<u16> {
+    fn whole_place(&self, state: &State, expr: &Expr) -> Option<RegisterIndex> {
         let held = state.read(expr)?.1?;
         (held.bits >= self.bits[&held.param]).then_some(held.param)
     }
 
     /// The parameter all bits of which `value` has.
-    fn whole(&self, state: &State, value: &Expr) -> Option<u16> {
+    fn whole(&self, state: &State, value: &Expr) -> Option<RegisterIndex> {
         let held = state.value(value)?;
         (held.bits >= self.bits[&held.param]).then_some(held.param)
     }
 
     /// Reads the parameter in place of its copies in `expr`, and its entry variable in
     /// `holders`, where it has one, in place of the parameter too, so that it has one name.
-    fn read_through(&self, expr: &mut Expr, state: &State, holders: &FxHashMap<u16, u16>) {
+    fn read_through(
+        &self,
+        expr: &mut Expr,
+        state: &State,
+        holders: &FxHashMap<RegisterIndex, RegisterIndex>,
+    ) {
         each_mut(expr, &mut |expr| {
             let Some((copy, _)) = state.read(expr) else {
                 return;
             };
-            let holder = |param: u16| holders.get(&param).copied().unwrap_or(param);
+            let holder = |param: RegisterIndex| holders.get(&param).copied().unwrap_or(param);
             if let Some(copied) = self.held.get(&copy) {
                 read_as(expr, state, holder(copied.param));
             } else if let Expr::Reg { index, .. } = expr
@@ -486,7 +497,7 @@ impl Copies {
 }
 
 /// Reads `register` in `expr`, a read of a copy of what it holds.
-fn read_as(expr: &mut Expr, state: &State, register: u16) {
+fn read_as(expr: &mut Expr, state: &State, register: RegisterIndex) {
     let Some((_, Some(held))) = state.read(expr) else {
         return;
     };
@@ -528,7 +539,11 @@ fn each_mut(expr: &mut Expr, edit: &mut impl FnMut(&mut Expr)) {
 /// change and read where it may have happened reads it through a variable
 /// set from the register on entry, which nothing else writes. Says whether there is any;
 /// `values` are those of `ir`, where they are known.
-fn keep_entry_value(ir: &mut FunctionIr, param: u16, values: &mut Option<EntryValues>) -> bool {
+fn keep_entry_value(
+    ir: &mut FunctionIr,
+    param: RegisterIndex,
+    values: &mut Option<EntryValues>,
+) -> bool {
     if !ir
         .code
         .blocks
@@ -542,7 +557,7 @@ fn keep_entry_value(ir: &mut FunctionIr, param: u16, values: &mut Option<EntryVa
     }
     let values = values.get_or_insert_with(|| EntryValues::of(ir));
     let changed = |state: &State| state.register(param).is_none();
-    let mut copies: FxHashSet<u16> = FxHashSet::default();
+    let mut copies: FxHashSet<RegisterIndex> = FxHashSet::default();
     values.visit(&ir.code.blocks, |state, stmt| {
         if let StmtKind::Assign { dest, value } = &stmt.kind
             && !changed(state)
@@ -583,7 +598,7 @@ fn keep_entry_value(ir: &mut FunctionIr, param: u16, values: &mut Option<EntryVa
     true
 }
 
-fn set_on_entry(ir: &mut FunctionIr, holder: u16, param: u16) {
+fn set_on_entry(ir: &mut FunctionIr, holder: RegisterIndex, param: RegisterIndex) {
     ir.code.variable_registers.insert(holder, param);
     if let Some(ty) = ir
         .declaration
@@ -611,13 +626,13 @@ fn set_on_entry(ir: &mut FunctionIr, holder: u16, param: u16) {
 /// block before any call, write of a parameter register or other read of
 /// that register, and written nowhere else, of a register nothing assigns.
 /// The C parameter is that variable.
-pub fn parameter_variables(ir: &FunctionIr) -> FxHashMap<u16, u16> {
+pub fn parameter_variables(ir: &FunctionIr) -> FxHashMap<RegisterIndex, RegisterIndex> {
     let mut variables = FxHashMap::default();
     let Some(entry) = ir.code.blocks.first() else {
         return variables;
     };
     // A register read before the variable is set is read as itself there.
-    let mut read: FxHashSet<u16> = FxHashSet::default();
+    let mut read: FxHashSet<RegisterIndex> = FxHashSet::default();
     for stmt in &entry.stmts {
         if let StmtKind::Assign {
             dest,
@@ -660,7 +675,10 @@ pub fn parameter_variables(ir: &FunctionIr) -> FxHashMap<u16, u16> {
 /// The registers of `parameters` that some read finds without the value the
 /// function is entered with: the body sets them, or reads them after a call
 /// that may change them.
-pub fn replaced(ir: &FunctionIr, parameters: &FxHashSet<u16>) -> FxHashSet<u16> {
+pub fn replaced(
+    ir: &FunctionIr,
+    parameters: &FxHashSet<RegisterIndex>,
+) -> FxHashSet<RegisterIndex> {
     let mut found = FxHashSet::default();
     if parameters.is_empty() {
         return found;
@@ -684,7 +702,7 @@ pub fn replaced(ir: &FunctionIr, parameters: &FxHashSet<u16>) -> FxHashSet<u16> 
 
 /// Whether a statement gives `register` a value, as the C would show it: a
 /// call that only may change it does not.
-pub(super) fn assigned(ir: &FunctionIr, register: u16) -> bool {
+pub(super) fn assigned(ir: &FunctionIr, register: RegisterIndex) -> bool {
     ir.code
         .blocks
         .iter()
@@ -693,7 +711,7 @@ pub(super) fn assigned(ir: &FunctionIr, register: u16) -> bool {
 }
 
 /// The registers `stmt` gives a value, without those a call only may change.
-fn given(stmt: &Stmt) -> Vec<u16> {
+fn given(stmt: &Stmt) -> Vec<RegisterIndex> {
     match &stmt.kind {
         StmtKind::Assign { dest, .. } => vec![dest.index],
         StmtKind::Machine { outputs, .. } => outputs.iter().map(|dest| dest.index).collect(),
@@ -705,7 +723,7 @@ fn given(stmt: &Stmt) -> Vec<u16> {
 }
 /// Whether a variable can have the entry value of `param`: an integer or a pointer, in a
 /// function whose entry block runs once.
-fn has_entry_variable(ir: &FunctionIr, param: u16) -> bool {
+fn has_entry_variable(ir: &FunctionIr, param: RegisterIndex) -> bool {
     let scalar = ir
         .declaration
         .params

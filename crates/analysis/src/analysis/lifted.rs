@@ -1,4 +1,5 @@
 use rustc_hash::FxHashSet;
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_base::error::LiftError;
 use vlk_base::target::Isa;
@@ -448,7 +449,7 @@ fn return_several(blocks: &mut [Block], isa: Isa, results: &[ResultRegister]) {
 /// Tells the word each return leaves in the second result register, which no caller is there
 /// to read, where it may be one of the result: a zero at the returns, and that there is another
 /// by the register, given back.
-fn tell_second_word(program: &Program, addr: u64, blocks: &mut [Block]) -> Option<u16> {
+fn tell_second_word(program: &Program, addr: u64, blocks: &mut [Block]) -> Option<RegisterIndex> {
     let image = program.image();
     if !vlk_arch::arch::register_pairs(image.isa)
         || !crate::lift::transfers::callers(program, addr).is_empty()
@@ -743,7 +744,7 @@ fn add_returned_parameters(ir: &mut FunctionIr) {
     if binding.convention.splits_wide_arguments() {
         return;
     }
-    fn registers(value: &ValueAbi) -> Vec<u16> {
+    fn registers(value: &ValueAbi) -> Vec<RegisterIndex> {
         let Passing::Direct(pieces) = &value.passing else {
             return Vec::new();
         };
@@ -755,9 +756,9 @@ fn add_returned_parameters(ir: &mut FunctionIr) {
             })
             .collect()
     }
-    let returned: Vec<u16> = binding.result.iter().flat_map(registers).collect();
-    let passed: Vec<u16> = binding.arguments.iter().flat_map(registers).collect();
-    let order = |register: u16| passed.iter().position(|passed| *passed == register);
+    let returned: Vec<RegisterIndex> = binding.result.iter().flat_map(registers).collect();
+    let passed: Vec<RegisterIndex> = binding.arguments.iter().flat_map(registers).collect();
+    let order = |register: RegisterIndex| passed.iter().position(|passed| *passed == register);
     for &register in returned.iter().filter(|register| passed.contains(register)) {
         if ir
             .declaration

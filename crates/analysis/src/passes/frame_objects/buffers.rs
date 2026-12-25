@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
+use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::FxHashMap;
 use vlk_ir::ir::cfg::Place;
@@ -250,7 +251,7 @@ pub(super) fn buffer_extents(
         let Some(mut state) = frame.entry(block).cloned() else {
             continue;
         };
-        let mut loaded: FxHashMap<u16, i64> = FxHashMap::default();
+        let mut loaded: FxHashMap<RegisterIndex, i64> = FxHashMap::default();
         for (position, stmt) in code.stmts.iter().enumerate() {
             if let Stmt {
                 at,

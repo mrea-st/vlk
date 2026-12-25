@@ -1,4 +1,5 @@
 use rustc_hash::FxHashMap;
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::Convention;
@@ -19,7 +20,7 @@ pub(in crate::render) fn trim(nodes: &mut [Node], ir: &FunctionIr, strings: &FxH
 }
 
 fn trim_sequence(nodes: &mut [Node], ir: &FunctionIr, strings: &FxHashMap<u64, &str>) {
-    let mut held: FxHashMap<u16, u64> = FxHashMap::default();
+    let mut held: FxHashMap<RegisterIndex, u64> = FxHashMap::default();
     for node in nodes {
         match node {
             Node::Stmt(stmt) => statement(stmt, ir, strings, &mut held),
@@ -37,7 +38,7 @@ fn statement(
     stmt: &mut Stmt,
     ir: &FunctionIr,
     strings: &FxHashMap<u64, &str>,
-    held: &mut FxHashMap<u16, u64>,
+    held: &mut FxHashMap<RegisterIndex, u64>,
 ) {
     if let StmtKind::Call(Call {
         target: Some(target),
@@ -85,6 +86,7 @@ fn statement(
 #[cfg(test)]
 mod tests {
     use rustc_hash::FxHashMap;
+    use vlk_arch::arch::RegisterIndex;
 
     use super::trim;
     use crate::render::structure::Node;
@@ -106,7 +108,7 @@ mod tests {
         })
     }
 
-    fn set(index: u16, value: u64) -> Node {
+    fn set(index: RegisterIndex, value: u64) -> Node {
         Node::Stmt(Stmt::assign(RegRef::new(index, 64), Expr::number(value)))
     }
 

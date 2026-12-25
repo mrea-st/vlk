@@ -1,4 +1,5 @@
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_arch::arch::RegisterIndex;
 
 use crate::passes::memory::{Moves, crosses_barrier, memory_ordering_barrier};
 use vlk_ir::ir::cfg::Liveness;
@@ -55,7 +56,7 @@ pub fn read_stack_parameters(ir: &mut FunctionIr) {
         return;
     }
     crate::observer::checked("passes::copies::read_stack_parameters", ir, |ir| {
-        let mut pointers: FxHashSet<u16> = (ir.types.value_types.iter())
+        let mut pointers: FxHashSet<RegisterIndex> = (ir.types.value_types.iter())
             .filter(|(_, ty)| ty.is_pointer())
             .map(|(index, _)| *index)
             .collect();
@@ -86,7 +87,7 @@ pub fn integer_expression_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
     let types = crate::types::variables::types(ir);
     let volatile = MayBeVolatile::of(ir);
     // A parameter whose register is read above its type's bits is no value of its type.
-    let narrow: Vec<(u16, u32)> = ir
+    let narrow: Vec<(RegisterIndex, u32)> = ir
         .declaration
         .params
         .iter()
@@ -98,14 +99,14 @@ pub fn integer_expression_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
     } else {
         crate::ssa::entry_demands(ir, &[])?
     };
-    let wider: FxHashSet<u16> = narrow
+    let wider: FxHashSet<RegisterIndex> = narrow
         .into_iter()
         .filter(|(index, bits)| {
             demands.get(index).copied().unwrap_or(0) & !vlk_ir::ir::semantics::mask(*bits) != 0
         })
         .map(|(index, _)| index)
         .collect();
-    let eligible = |index: u16, value: &Expr| {
+    let eligible = |index: RegisterIndex, value: &Expr| {
         if index < VARIABLE_BASE
             || !matches!(types.get(&index), Some(CType::Int { .. }))
             || !matches!(value, Expr::Bin { .. } | Expr::SignExtend { .. })
@@ -144,7 +145,7 @@ pub fn integer_expression_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
 
 /// The registers and variables declared volatile: each is read and written where the
 /// program does it.
-pub(crate) fn volatile_registers(ir: &FunctionIr) -> FxHashSet<u16> {
+pub(crate) fn volatile_registers(ir: &FunctionIr) -> FxHashSet<RegisterIndex> {
     ir.declaration
         .params
         .iter()
@@ -155,7 +156,7 @@ pub(crate) fn volatile_registers(ir: &FunctionIr) -> FxHashSet<u16> {
         .collect()
 }
 
-fn fold(ir: &mut FunctionIr, moved: Moved, eligible: impl Fn(u16, &Expr) -> bool) {
+fn fold(ir: &mut FunctionIr, moved: Moved, eligible: impl Fn(RegisterIndex, &Expr) -> bool) {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let moves = Moves::of(ir);
     let on_stack: FxHashSet<Expr> = if moved == Moved::Parameters && moves.private_frame {
@@ -192,7 +193,7 @@ fn fold(ir: &mut FunctionIr, moved: Moved, eligible: impl Fn(u16, &Expr) -> bool
     }
     let liveness = Liveness::of(ir);
     let volatile = volatile_registers(ir);
-    let params: FxHashSet<u16> = ir
+    let params: FxHashSet<RegisterIndex> = ir
         .declaration
         .params
         .iter()
@@ -258,7 +259,7 @@ fn fold(ir: &mut FunctionIr, moved: Moved, eligible: impl Fn(u16, &Expr) -> bool
 /// Whether `value` may stand in `stmt` for each of the `reads` of `register`, more than
 /// one: a name or a number may, and so may the place of an object where every read is
 /// the address of an access. Anything else would read as work done again.
-fn repeats(value: &Expr, stmt: &Stmt, register: u16, reads: usize) -> bool {
+fn repeats(value: &Expr, stmt: &Stmt, register: RegisterIndex, reads: usize) -> bool {
     let size = expr_size(value);
     size == 1
         || (size <= SMALL
@@ -269,7 +270,7 @@ fn repeats(value: &Expr, stmt: &Stmt, register: u16, reads: usize) -> bool {
 
 /// How many of the accesses to memory in `stmt` have `register` as their address, or a
 /// constant added to it where the register is no variable the reader sees by name.
-fn accesses_at(stmt: &Stmt, register: u16) -> usize {
+fn accesses_at(stmt: &Stmt, register: RegisterIndex) -> usize {
     let at = |addr: &Expr| match addr {
         Expr::Reg { index, .. } => *index == register,
         Expr::Bin {
@@ -303,8 +304,8 @@ fn chooses(value: &Expr) -> bool {
 /// Where the statements of a block read and write each register, may touch memory and may
 /// be seen to run, each list ascending.
 struct Uses {
-    reads: FxHashMap<u16, Vec<usize>>,
-    writes: FxHashMap<u16, Vec<usize>>,
+    reads: FxHashMap<RegisterIndex, Vec<usize>>,
+    writes: FxHashMap<RegisterIndex, Vec<usize>>,
     effects: Vec<usize>,
     seen: Vec<usize>,
     unmodeled: Vec<usize>,
@@ -362,7 +363,7 @@ impl Uses {
         uses
     }
 
-    fn of(positions: &FxHashMap<u16, Vec<usize>>, register: u16) -> &[usize] {
+    fn of(positions: &FxHashMap<RegisterIndex, Vec<usize>>, register: RegisterIndex) -> &[usize] {
         positions.get(&register).map_or(&[], Vec::as_slice)
     }
 
@@ -374,7 +375,7 @@ impl Uses {
         !within(&self.seen, from, to).is_empty()
     }
 
-    fn written(&self, register: u16, from: usize, to: usize) -> bool {
+    fn written(&self, register: RegisterIndex, from: usize, to: usize) -> bool {
         !within(Self::of(&self.writes, register), from, to).is_empty()
     }
 
@@ -383,7 +384,7 @@ impl Uses {
     fn only_reader(
         &self,
         index: usize,
-        register: u16,
+        register: RegisterIndex,
         liveness: &Liveness,
         block: usize,
     ) -> Option<usize> {
@@ -404,8 +405,16 @@ impl Uses {
     }
 
     /// Records that the value computed at `index` from `sources` is computed at `reader`.
-    fn moved(&mut self, index: usize, reader: usize, register: u16, sources: &FxHashSet<u16>) {
-        let drop = |positions: &mut FxHashMap<u16, Vec<usize>>, register: u16, at: usize| {
+    fn moved(
+        &mut self,
+        index: usize,
+        reader: usize,
+        register: RegisterIndex,
+        sources: &FxHashSet<RegisterIndex>,
+    ) {
+        let drop = |positions: &mut FxHashMap<RegisterIndex, Vec<usize>>,
+                    register: RegisterIndex,
+                    at: usize| {
             if let Some(positions) = positions.get_mut(&register)
                 && let Ok(found) = positions.binary_search(&at)
             {
@@ -426,7 +435,7 @@ impl Uses {
 fn further_result_moves(
     stmts: &[Stmt],
     uses: &Uses,
-    params: &FxHashSet<u16>,
+    params: &FxHashSet<RegisterIndex>,
     index: usize,
     reader: usize,
 ) -> bool {
@@ -476,7 +485,7 @@ pub fn substitute(stmt: &mut Stmt, dest: RegRef, value: &Expr) -> bool {
 }
 
 /// Replaces the reads of `dest` in `expr` with the `value` the register holds.
-pub(crate) fn substitute_in(expr: &mut Expr, dest: u16, value: &Expr) {
+pub(crate) fn substitute_in(expr: &mut Expr, dest: RegisterIndex, value: &Expr) {
     match expr {
         Expr::Reg { index, width } => {
             if *index == dest {
@@ -503,7 +512,7 @@ pub(crate) fn substitute_in(expr: &mut Expr, dest: u16, value: &Expr) {
     }
 }
 
-pub fn left_by_call(stmts: &[Stmt], register: u16) -> bool {
+pub fn left_by_call(stmts: &[Stmt], register: RegisterIndex) -> bool {
     stmts
         .iter()
         .rev()

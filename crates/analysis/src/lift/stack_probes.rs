@@ -1,4 +1,5 @@
 use rustc_hash::FxHashMap;
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_arch::arch::aarch64::LR;
 use vlk_base::target::{Format, Isa};
@@ -21,8 +22,8 @@ pub(crate) fn drop_stack_probes(blocks: &mut [Block], image: &Image) {
     }
     let sp = vlk_arch::arch::stack_pointer(image.isa);
     for block in blocks {
-        let mut slots: FxHashMap<u16, u64> = FxHashMap::default();
-        let mut addresses: FxHashMap<u16, semantics::Constant> = FxHashMap::default();
+        let mut slots: FxHashMap<RegisterIndex, u64> = FxHashMap::default();
+        let mut addresses: FxHashMap<RegisterIndex, semantics::Constant> = FxHashMap::default();
         let mut probes = Vec::new();
         for (position, stmt) in block.stmts.iter().enumerate() {
             let callee = match &stmt.kind {
@@ -108,7 +109,7 @@ pub(crate) fn drop_stack_probes(blocks: &mut [Block], image: &Image) {
     }
 }
 
-fn link_restore(stmts: &[Stmt], call: usize, sp: u16) -> Option<usize> {
+fn link_restore(stmts: &[Stmt], call: usize, sp: RegisterIndex) -> Option<usize> {
     let position = call.checked_add(1)?;
     match &stmts.get(position)?.kind {
         StmtKind::Assign {
@@ -124,7 +125,7 @@ fn link_restore(stmts: &[Stmt], call: usize, sp: u16) -> Option<usize> {
     }
 }
 
-fn link_save(stmts: &[Stmt], call: usize, sp: u16) -> Option<usize> {
+fn link_save(stmts: &[Stmt], call: usize, sp: RegisterIndex) -> Option<usize> {
     let position = stmts[..call].iter().rposition(|stmt| {
         matches!(&stmt.kind, StmtKind::Store { value: Expr::Reg { index, width: 64 }, width: 8, .. }
             if *index == LR)

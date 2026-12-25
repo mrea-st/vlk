@@ -2,6 +2,7 @@
 //! changes without returning anything in them.
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::cfg::holds_nothing;
 use vlk_ir::ir::visit::{self, statement_registers};
 use vlk_ir::ir::{Expr, FunctionIr, Stmt, StmtKind};
@@ -22,7 +23,7 @@ fn undefine_unset_reads_unchecked(ir: &mut FunctionIr) {
     // returns in the registers of its arguments and is left alone, as is
     // the ARM standard's VFP variant, which passes floats in d0 to d7 and
     // returns them in d0 to d3.
-    let mut unset: FxHashSet<u16> = FxHashSet::default();
+    let mut unset: FxHashSet<RegisterIndex> = FxHashSet::default();
     let vfp = ir.isa == vlk_base::target::Isa::Arm32 && ir.float_abi.in_registers(8);
     if !ir.declaration.convention.go_registers() && !vfp {
         for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
@@ -65,7 +66,7 @@ fn undefine_unset_reads_unchecked(ir: &mut FunctionIr) {
     let Some(ssa) = crate::ssa::build(ir) else {
         return;
     };
-    let mut undefined: FxHashSet<u16> = unset
+    let mut undefined: FxHashSet<RegisterIndex> = unset
         .iter()
         .filter_map(|register| ssa.entry.get(register).copied())
         .collect();
@@ -74,7 +75,7 @@ fn undefine_unset_reads_unchecked(ir: &mut FunctionIr) {
         let StmtKind::Call(_) = &stmt.kind else {
             continue;
         };
-        let results: Vec<u16> = stmt
+        let results: Vec<RegisterIndex> = stmt
             .call_outputs()
             .iter()
             .map(|output| output.register)
@@ -100,7 +101,7 @@ fn undefine_unset_reads_unchecked(ir: &mut FunctionIr) {
     if undefined.is_empty() {
         return;
     }
-    fn undefine(original: &mut Expr, renamed: &Expr, undefined: &FxHashSet<u16>) {
+    fn undefine(original: &mut Expr, renamed: &Expr, undefined: &FxHashSet<RegisterIndex>) {
         if let Expr::Reg { index, .. } = renamed
             && undefined.contains(index)
         {
@@ -133,8 +134,8 @@ pub fn take_results_directly(ir: &mut FunctionIr) {
 }
 
 fn take_results_directly_unchecked(ir: &mut FunctionIr) {
-    let mut reads: FxHashMap<u16, usize> = FxHashMap::default();
-    let mut definitions: FxHashMap<u16, usize> = FxHashMap::default();
+    let mut reads: FxHashMap<RegisterIndex, usize> = FxHashMap::default();
+    let mut definitions: FxHashMap<RegisterIndex, usize> = FxHashMap::default();
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         let (written, read) = statement_registers(stmt);
         for register in read {
@@ -144,7 +145,7 @@ fn take_results_directly_unchecked(ir: &mut FunctionIr) {
             *definitions.entry(register).or_default() += 1;
         }
     }
-    let variable = |index: u16| index >= vlk_ir::ir::VARIABLE_BASE;
+    let variable = |index: RegisterIndex| index >= vlk_ir::ir::VARIABLE_BASE;
     for block in &mut ir.code.blocks {
         let mut position = 0;
         while position < block.stmts.len() {

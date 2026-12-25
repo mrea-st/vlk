@@ -3,6 +3,7 @@ use super::{
     StmtKind, Write, load_at,
 };
 
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::temporaries::{STRING_FLAGS, STRING_OVERFLOW, STRING_UNKNOWN};
 
 pub(super) fn string_size(ins: &Instruction) -> Option<u8> {
@@ -109,7 +110,7 @@ pub(super) fn lift_string(lifter: &mut Lifter, ins: &Instruction) -> bool {
         Expr::number(u64::from(size)),
         Expr::number(0u64.wrapping_sub(u64::from(size))),
     );
-    let advance = |index: u16| {
+    let advance = |index: RegisterIndex| {
         Stmt::assign(
             RegRef { index, width: 64 },
             narrow(Expr::bin(BinOp::Add, read(index), increment.clone())),

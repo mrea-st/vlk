@@ -9,6 +9,7 @@ use rustc_hash::FxHashSet;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
+use vlk_arch::arch::RegisterIndex;
 
 use super::super::arm32;
 use super::float_bits;
@@ -414,8 +415,8 @@ fn same(group: Group, a: u64, b: u64) -> bool {
 }
 
 fn check(case: &Case, ir: &FunctionIr, output: &[u8], seed: u64) -> Option<String> {
-    let mut registers: Vec<(u16, u64)> = (0..CORE as u16)
-        .map(|index| (index, u64::from(case.registers[usize::from(index)])))
+    let mut registers: Vec<(RegisterIndex, u64)> = (0..CORE as RegisterIndex)
+        .map(|index| (index, u64::from(case.registers[index as usize])))
         .collect();
     registers.push((GE, case.ge_mask()));
     registers.push((Q, u64::from(case.q)));
@@ -425,7 +426,7 @@ fn check(case: &Case, ir: &FunctionIr, output: &[u8], seed: u64) -> Option<Strin
         case.vectors
             .iter()
             .enumerate()
-            .map(|(index, value)| (D0 + index as u16, *value)),
+            .map(|(index, value)| (D0 + index as RegisterIndex, *value)),
     );
     let pristine = buffer_bytes(seed);
     let memory: Vec<(u64, u64)> = pristine
@@ -447,7 +448,7 @@ fn check(case: &Case, ir: &FunctionIr, output: &[u8], seed: u64) -> Option<Strin
     for index in 0..32 {
         let processor = u64::from_le_bytes(output[8 * index..8 * index + 8].try_into().unwrap());
         let lifted = state
-            .get(&(D0 + index as u16))
+            .get(&(D0 + index as RegisterIndex))
             .copied()
             .unwrap_or(case.vectors[index]);
         if !same(case.group, lifted, processor) {
@@ -460,7 +461,7 @@ fn check(case: &Case, ir: &FunctionIr, output: &[u8], seed: u64) -> Option<Strin
         let at = 256 + 4 * index;
         let processor = u32::from_le_bytes(output[at..at + 4].try_into().unwrap());
         let lifted = state
-            .get(&(index as u16))
+            .get(&(index as RegisterIndex))
             .map_or(*register, |value| *value as u32);
         if lifted != processor {
             differences.push(format!(

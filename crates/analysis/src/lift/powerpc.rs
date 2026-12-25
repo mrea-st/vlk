@@ -14,6 +14,7 @@ pub use starts::Variant;
 pub(super) use starts::units;
 
 use decode::{Arith, Barrier, ConditionLogic, Instruction, Logic, Op, Rotate, Second, Shift, Size};
+use vlk_arch::arch::RegisterIndex;
 
 use super::calls::{self, links_only};
 use super::constants::{Known, Rules};
@@ -25,12 +26,12 @@ use vlk_ir::ir::{BinOp, Cond, Expr, Operation, Ordering, Origin, RegRef, Stmt, S
 use vlk_types::types::{Convention, Precision};
 
 /// The temporaries whose values outlive the instruction that sets them.
-pub(crate) const TEMPORARIES: std::ops::Range<u16> = vlk_ir::ir::temporaries::POWERPC;
-const RESERVED: u16 = TEMPORARIES.start;
-const HELD: [u16; 2] = [TEMPORARIES.start + 1, TEMPORARIES.start + 2];
-const FIELD: u16 = TEMPORARIES.start + 4;
+pub(crate) const TEMPORARIES: std::ops::Range<RegisterIndex> = vlk_ir::ir::temporaries::POWERPC;
+const RESERVED: RegisterIndex = TEMPORARIES.start;
+const HELD: [RegisterIndex; 2] = [TEMPORARIES.start + 1, TEMPORARIES.start + 2];
+const FIELD: RegisterIndex = TEMPORARIES.start + 4;
 /// The single each float register holds, where the block put one there.
-const SINGLE: u16 = TEMPORARIES.start + 0x20;
+const SINGLE: RegisterIndex = TEMPORARIES.start + 0x20;
 
 pub(super) struct Lifter<'a> {
     out: super::Emitter,
@@ -266,7 +267,7 @@ impl<'a> Lifter<'a> {
         (register != 0).then(|| self.read(register))
     }
 
-    fn assign(&mut self, index: u16, value: Expr) {
+    fn assign(&mut self, index: RegisterIndex, value: Expr) {
         self.out
             .stmts
             .push(Stmt::assign(RegRef { index, width: 64 }, value));
@@ -347,18 +348,18 @@ impl<'a> Lifter<'a> {
     }
 
     fn float(register: u8) -> Expr {
-        Expr::reg(F0 + u16::from(register & 31), 64)
+        Expr::reg(F0 + RegisterIndex::from(register & 31), 64)
     }
 
     fn write_float(&mut self, register: u8, value: Expr) {
-        self.assign(F0 + u16::from(register & 31), value);
+        self.assign(F0 + RegisterIndex::from(register & 31), value);
     }
 
     /// A float register read as a single.
     fn single(&self, register: u8) -> Expr {
         let register = register & 31;
         if self.singles >> register & 1 != 0 {
-            Expr::reg(SINGLE + u16::from(register), 32)
+            Expr::reg(SINGLE + RegisterIndex::from(register), 32)
         } else {
             to_single(Self::float(register))
         }
@@ -368,13 +369,13 @@ impl<'a> Lifter<'a> {
     /// keeps the single for the instructions after.
     fn write_single(&mut self, register: u8, value: Expr) {
         let register = register & 31;
-        let held = SINGLE + u16::from(register);
+        let held = SINGLE + RegisterIndex::from(register);
         self.assign(held, value);
         self.write_float(register, to_double(Expr::reg(held, 32)));
         self.kept |= 1 << register;
     }
 
-    fn unsupported(&mut self, instruction: &Instruction, pc: u64, writes: Vec<u16>) {
+    fn unsupported(&mut self, instruction: &Instruction, pc: u64, writes: Vec<RegisterIndex>) {
         self.out.stmts.push(Stmt {
             at: None,
             kind: StmtKind::Unsupported {
@@ -1175,7 +1176,7 @@ impl<'a> Lifter<'a> {
                     .into_iter()
                     .enumerate()
                     .map(|(bit, value)| {
-                        let index = FIELD + bit as u16;
+                        let index = FIELD + bit as RegisterIndex;
                         self.assign(index, value);
                         Expr::reg(index, 64)
                     })

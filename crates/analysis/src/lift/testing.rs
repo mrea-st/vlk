@@ -1,6 +1,7 @@
 //! What the unit tests of the lifters share.
 
 use rustc_hash::FxHashSet;
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_base::target::Isa;
 use vlk_eval::eval;
@@ -23,7 +24,7 @@ pub(super) fn lifted_image(image: Image) -> FunctionIr {
     ir
 }
 
-pub(super) fn setup(registers: &[(u16, u64)]) -> eval::Setup<'_> {
+pub(super) fn setup(registers: &[(RegisterIndex, u64)]) -> eval::Setup<'_> {
     eval::Setup {
         seed: 0,
         convention: eval::Convention {

@@ -1,3 +1,4 @@
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::{Format, Isa};
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 use vlk_types::types::{CType, Param};
@@ -19,8 +20,11 @@ fn an_o32_function_that_saves_its_last_registers_takes_further_arguments() {
     use vlk_ir::ir::{Block, RegRef};
     use vlk_types::types::Convention;
     let slot = |offset: u64| Expr::bin(BinOp::Add, Expr::reg(SP, 64), Expr::number(offset));
-    let assign = |register: u16, value: Expr| Stmt::assign(RegRef::new(register, 64), value);
-    let save = |register: u16, offset: u64| Stmt::store(slot(offset), Expr::reg(register, 32), 4);
+    let assign =
+        |register: RegisterIndex, value: Expr| Stmt::assign(RegRef::new(register, 64), value);
+    let save = |register: RegisterIndex, offset: u64| {
+        Stmt::store(slot(offset), Expr::reg(register, 32), 4)
+    };
     let take = |offset: u64| Stmt::ret(slot(offset));
     let open = assign(
         SP,
@@ -147,9 +151,9 @@ fn mips_words_follow_the_conversions_of_the_format() {
     );
 }
 
-fn saves_from_register(from: u16) -> FunctionIr {
+fn saves_from_register(from: RegisterIndex) -> FunctionIr {
     let sp = vlk_arch::arch::stack_pointer(Isa::AArch64);
-    let store = |register: u16, offset: i64| {
+    let store = |register: RegisterIndex, offset: i64| {
         Stmt::store(
             Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset as u64)),
             Expr::reg(register, 64),
@@ -159,7 +163,7 @@ fn saves_from_register(from: u16) -> FunctionIr {
     let mut stmts: Vec<Stmt> = (from..8)
         .map(|register| store(register, -0x40 + 8 * i64::from(register)))
         .collect();
-    for (position, register) in (32u16..48).step_by(2).enumerate() {
+    for (position, register) in (32..48).step_by(2).enumerate() {
         stmts.push(store(register, -0xc0 + 16 * position as i64));
         stmts.push(store(register + 1, -0xb8 + 16 * position as i64));
     }
@@ -295,8 +299,11 @@ fn a_powerpc_register_save_area_holds_the_further_arguments() {
         vlk_types::types::Convention::PowerPc
     );
     let saves = crate::passes::register_saves::register_saves(&ir).unwrap();
-    assert_eq!(saves.unnamed, (1..8).collect::<Vec<u16>>());
-    assert_eq!(saves.unnamed_floats, (37..45).collect::<Vec<u16>>());
+    assert_eq!(saves.unnamed, (1..8).collect::<Vec<RegisterIndex>>());
+    assert_eq!(
+        saves.unnamed_floats,
+        (37..45).collect::<Vec<RegisterIndex>>()
+    );
     super::mark_variadic(&mut ir);
     assert!(ir.declaration.variadic);
     assert_eq!(
@@ -325,7 +332,7 @@ fn a_powerpc_register_save_area_holds_the_further_arguments() {
         );
     });
     let saves = crate::passes::register_saves::register_saves(&ir).unwrap();
-    assert_eq!(saves.unnamed, (1..8).collect::<Vec<u16>>());
+    assert_eq!(saves.unnamed, (1..8).collect::<Vec<RegisterIndex>>());
     // Dropping the area keeps the copy stored outside it.
     let mut ir = ir;
     super::mark_variadic(&mut ir);
@@ -357,7 +364,7 @@ fn a_powerpc_list_counts_the_named_registers_nothing_reads() {
         });
         crate::passes::register_saves::register_saves(&ir).map(|saves| saves.unnamed)
     };
-    assert_eq!(counted(2), Some((2..8).collect::<Vec<u16>>()));
+    assert_eq!(counted(2), Some((2..8).collect::<Vec<RegisterIndex>>()));
     assert_eq!(counted(0), None);
 }
 
@@ -379,7 +386,7 @@ fn a_declared_powerpc_parameter_is_named_unread() {
     ir.declaration.variadic = true;
     ir.declaration.params.truncate(1);
     let saves = crate::passes::register_saves::register_saves(&ir).unwrap();
-    assert_eq!(saves.unnamed, (1..8).collect::<Vec<u16>>());
+    assert_eq!(saves.unnamed, (1..8).collect::<Vec<RegisterIndex>>());
 }
 
 #[test]
@@ -437,7 +444,7 @@ fn addr_offset(addr: &mut Expr) -> &mut Box<Expr> {
 fn elfv2_entry(mutate: impl FnOnce(&mut Vec<Stmt>)) -> FunctionIr {
     let sp = vlk_arch::arch::stack_pointer(Isa::PowerPc64);
     let slot = |offset: u64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset));
-    let mut stmts: Vec<Stmt> = (2u16..8)
+    let mut stmts: Vec<Stmt> = (2..8)
         .map(|register| {
             Stmt::store(
                 slot(32 + 8 * u64::from(register)),
@@ -468,7 +475,7 @@ fn elfv2_saves_go_to_the_parameter_save_area() {
         vlk_types::types::Convention::Elfv2
     );
     let saves = crate::passes::register_saves::register_saves(&ir).unwrap();
-    assert_eq!(saves.unnamed, (2..8).collect::<Vec<u16>>());
+    assert_eq!(saves.unnamed, (2..8).collect::<Vec<RegisterIndex>>());
     assert!(saves.unnamed_floats.is_empty());
     // An aggregate passed in those registers is stored the same way, so
     // only a declaration makes the function variadic.
@@ -499,7 +506,7 @@ fn elfv2_saves_go_to_the_parameter_save_area() {
     );
     let sp = vlk_arch::arch::stack_pointer(Isa::PowerPc64);
     let all = elfv2_entry(|stmts| {
-        for register in [0u16, 1] {
+        for register in [0, 1] {
             stmts.insert(
                 0,
                 Stmt::store(
@@ -520,7 +527,7 @@ fn elfv2_saves_go_to_the_parameter_save_area() {
         crate::passes::register_saves::register_saves(&all)
             .unwrap()
             .unnamed,
-        (2..8).collect::<Vec<u16>>()
+        (2..8).collect::<Vec<RegisterIndex>>()
     );
     let mut from_first = all;
     let StmtKind::Store { value, .. } = &mut from_first.code.blocks[0].stmts[8].kind else {
@@ -950,7 +957,7 @@ fn a_list_whose_count_of_a_kind_is_unread_takes_none_from_registers() {
 fn a_function_that_saves_no_floats_takes_none_among_its_further_arguments() {
     let sp = vlk_arch::arch::stack_pointer(Isa::AArch64);
     let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset as u64));
-    let mut stmts: Vec<Stmt> = (1..8u16)
+    let mut stmts: Vec<Stmt> = (1..8)
         .map(|register| {
             let place = slot(-0x40 + 8 * i64::from(register));
             Stmt::store(place, Expr::reg(register, 64), 8)
@@ -1009,7 +1016,8 @@ fn an_apple_list_starts_where_the_caller_keeps_the_stack_arguments() {
     assert_eq!(from(vec![list()], 1), 0);
     let next = Expr::bin(BinOp::Add, Expr::load(slot(-0x18), 8), Expr::number(8));
     assert_eq!(from(vec![list(), store(slot(-0x18), next.clone())], 1), 1);
-    let set = |index: u16, value: Expr| Stmt::assign(vlk_ir::ir::RegRef::new(index, 64), value);
+    let set =
+        |index: RegisterIndex, value: Expr| Stmt::assign(vlk_ir::ir::RegRef::new(index, 64), value);
     // Each value through a register.
     let through = vec![
         set(8, slot(0)),
@@ -1077,7 +1085,7 @@ fn a_named_parameter_nothing_reads_comes_before_the_further_arguments() {
     use vlk_types::types::Convention;
     let mut ir = FunctionIr::single_block(Isa::AArch64, vec![Stmt::ret(Expr::number(0))]);
     ir.declaration.convention = Convention::AppleArm64;
-    let registers = |ir: &FunctionIr| -> Vec<u16> {
+    let registers = |ir: &FunctionIr| -> Vec<RegisterIndex> {
         ir.declaration
             .params
             .iter()

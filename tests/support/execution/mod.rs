@@ -8,6 +8,7 @@ use std::fmt::Write as _;
 use std::io::{BufRead as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use vlk_arch::arch::RegisterIndex;
 
 use vlk::eval::{self, Outcome, trials};
 use vlk::ir::{BinOp, Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
@@ -506,7 +507,7 @@ pub fn compare(mode: Mode, name: &str, floor: usize) {
 pub struct Fixture {
     pub name: PathBuf,
     pub convention: eval::Convention<'static>,
-    pub entry_registers: Vec<(u16, u64)>,
+    pub entry_registers: Vec<(RegisterIndex, u64)>,
     pub initial_memory: Vec<(u64, u64)>,
     pub functions: usize,
     pub excluded: BTreeMap<&'static str, usize>,
@@ -729,7 +730,7 @@ pub fn prepare_function(name: &Path, function: &str, mode: Mode) -> Fixture {
 
 /// `code` with the variables for the registers of `entry` starting with the values the
 /// interpreter gives these.
-fn with_entry_values(code: &str, isa: Isa, entry: &[(u16, u64)]) -> String {
+fn with_entry_values(code: &str, isa: Isa, entry: &[(RegisterIndex, u64)]) -> String {
     entry
         .iter()
         .fold(code.to_owned(), |code, (register, value)| {
@@ -773,7 +774,7 @@ pub fn function_candidates(
     rendered.code = with_entry_values(&rendered.code, ir.isa, &entry);
     // Other register inputs outside the signature have no defined C value.
     // Inspect the IR so the exclusion does not depend on local names.
-    let foreign = |index: u16| {
+    let foreign = |index: RegisterIndex| {
         index < vlk::ir::TEMP_BASE
             && !entry.iter().any(|(register, _)| *register == index)
             && index != vlk::arch::stack_pointer(ir.isa)
@@ -958,9 +959,9 @@ pub fn function_candidates(
 fn factors<'e>(
     expr: &'e Expr,
     scale: i64,
-    assigned: &BTreeMap<u16, Option<&'e Expr>>,
+    assigned: &BTreeMap<RegisterIndex, Option<&'e Expr>>,
     depth: u32,
-    found: &mut BTreeMap<u16, i64>,
+    found: &mut BTreeMap<RegisterIndex, i64>,
 ) {
     let mut terms = Vec::new();
     vlk::ir::visit::sum_terms(expr, false, &mut terms);
@@ -987,12 +988,12 @@ fn factors<'e>(
 
 /// The parameters a function of a 32-bit target adds to a pointer parameter as an index,
 /// each with the largest size of an element it is multiplied by.
-pub fn index_scales(ir: &FunctionIr) -> BTreeMap<u16, i64> {
+pub fn index_scales(ir: &FunctionIr) -> BTreeMap<RegisterIndex, i64> {
     let mut scales = BTreeMap::new();
     if vlk::arch::pointer_bytes(ir.isa) != 4 {
         return scales;
     }
-    let mut assigned: BTreeMap<u16, Option<&Expr>> = ir
+    let mut assigned: BTreeMap<RegisterIndex, Option<&Expr>> = ir
         .declaration
         .params
         .iter()
@@ -1836,7 +1837,7 @@ pub fn assert_aggregate_oracle(candidate: &Candidate, oracle: impl Fn(&[u64], Ob
     }
 }
 
-pub type AggregateState = (Vec<(u16, u64)>, Vec<(u64, u64)>);
+pub type AggregateState = (Vec<(RegisterIndex, u64)>, Vec<(u64, u64)>);
 
 pub fn aggregate_state(
     isa: Isa,

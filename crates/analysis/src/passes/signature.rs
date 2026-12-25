@@ -3,6 +3,7 @@
 //! whole registers, and values used only as pointers a callee takes.
 
 use std::collections::BTreeMap;
+use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
@@ -176,7 +177,7 @@ fn outgrown(ir: &FunctionIr, param: &Param) -> bool {
 }
 
 /// Whether an integer of `bits` has the value of `expr`, where `register` holds one.
-fn fits(expr: &Expr, register: u16, bits: u32, signed: bool) -> bool {
+fn fits(expr: &Expr, register: RegisterIndex, bits: u32, signed: bool) -> bool {
     match expr {
         Expr::Reg { index, .. } if *index == register => true,
         Expr::Select { then, els, .. } => {
@@ -193,7 +194,7 @@ fn fits(expr: &Expr, register: u16, bits: u32, signed: bool) -> bool {
     }
 }
 
-fn reads_past(expr: &Expr, register: u16, bits: u32) -> bool {
+fn reads_past(expr: &Expr, register: RegisterIndex, bits: u32) -> bool {
     matches!(expr, Expr::Reg { index, width } if *index == register && u32::from(*width) > bits)
         || vlk_ir::ir::visit::children(expr)
             .into_iter()
@@ -203,7 +204,10 @@ fn reads_past(expr: &Expr, register: u16, bits: u32) -> bool {
 /// Types as whole registers the float parameters in vector registers that
 /// the function reads past their float bits, and gives the ones it reads
 /// only as floats.
-pub fn physical_float_parameters(ir: &mut FunctionIr, prototypes: &Prototypes) -> FxHashSet<u16> {
+pub fn physical_float_parameters(
+    ir: &mut FunctionIr,
+    prototypes: &Prototypes,
+) -> FxHashSet<RegisterIndex> {
     let callees = crate::observer::Callees {
         single_arguments: single_arguments(ir, prototypes),
         ..Default::default()
@@ -272,7 +276,7 @@ fn single_argument(parameters: &[CType], position: usize) -> bool {
 /// the rest is left of a parameter, as `cvtsi2ss xmm0, eax` leaves it.
 fn narrow_single_arguments(ir: &mut FunctionIr, singles: &BTreeMap<u64, Vec<usize>>) {
     let isa = ir.isa;
-    let floats: FxHashSet<u16> = ir
+    let floats: FxHashSet<RegisterIndex> = ir
         .declaration
         .params
         .iter()
@@ -314,7 +318,10 @@ fn narrow_single_arguments(ir: &mut FunctionIr, singles: &BTreeMap<u64, Vec<usiz
     }
 }
 
-fn float_parameters(ir: &mut FunctionIr, singles: &BTreeMap<u64, Vec<usize>>) -> FxHashSet<u16> {
+fn float_parameters(
+    ir: &mut FunctionIr,
+    singles: &BTreeMap<u64, Vec<usize>>,
+) -> FxHashSet<RegisterIndex> {
     let mut captured = FxHashSet::default();
     if !ir.declaration.params.iter().any(|param| {
         param.ty.is_sse_float() && vlk_arch::arch::vector_half(ir.isa, param.index).is_some()
@@ -373,7 +380,7 @@ pub fn call_pointer_types(ir: &mut FunctionIr, prototypes: &Prototypes) {
 }
 
 fn pointer_types(ir: &mut FunctionIr, prototypes: &Prototypes) {
-    let mut types = std::collections::BTreeMap::<u16, CType>::new();
+    let mut types = std::collections::BTreeMap::<RegisterIndex, CType>::new();
     let mut rejected = FxHashSet::default();
     let mut copies = Vec::new();
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
@@ -521,9 +528,9 @@ fn pointer_types(ir: &mut FunctionIr, prototypes: &Prototypes) {
 }
 
 fn pointer_constraint(
-    types: &mut std::collections::BTreeMap<u16, CType>,
-    rejected: &mut FxHashSet<u16>,
-    index: u16,
+    types: &mut std::collections::BTreeMap<RegisterIndex, CType>,
+    rejected: &mut FxHashSet<RegisterIndex>,
+    index: RegisterIndex,
     ty: &CType,
 ) -> bool {
     match types.get(&index) {

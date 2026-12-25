@@ -1,10 +1,11 @@
 use super::*;
 use crate::ir::fallback_call_outputs;
+use vlk_arch::arch::RegisterIndex;
 use vlk_types::types::Convention;
 
 /// The x86-64 stack pointer and rax.
-const SP: u16 = 4;
-const RAX: u16 = 0;
+const SP: RegisterIndex = 4;
+const RAX: RegisterIndex = 0;
 
 fn call(convention: Convention, args: Option<Vec<Expr>>) -> Stmt {
     Stmt::from(Call {

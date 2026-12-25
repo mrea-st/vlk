@@ -3,6 +3,7 @@
 //! variable set to its start on entry.
 
 use std::collections::{BTreeSet, VecDeque};
+use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -16,7 +17,7 @@ use vlk_types::types::CType;
 /// Where the stack arguments are, from the stack pointer on entry.
 #[derive(Clone, Copy)]
 struct Area {
-    sp: u16,
+    sp: RegisterIndex,
     start: i64,
     limit: i64,
     /// The bytes of a word of the stack.
@@ -43,7 +44,7 @@ impl Parameter {
 /// parameters in it, and the accesses through it.
 #[derive(Clone)]
 pub struct Incoming {
-    pub register: u16,
+    pub register: RegisterIndex,
     pub size: usize,
     pub parameters: Vec<Parameter>,
     pub accesses: BTreeSet<(usize, u8)>,
@@ -181,7 +182,7 @@ struct Entry {
     area: Area,
     frame: Frame,
     incoming: IncomingParameters,
-    register: u16,
+    register: RegisterIndex,
 }
 
 impl Entry {
@@ -279,7 +280,7 @@ fn prepare_inner(ir: &mut FunctionIr, entry: Entry) -> Option<Option<Incoming>> 
         for (position, original) in body.stmts.iter().enumerate() {
             let mut stmt = original.clone();
             let unnamed = stmt.unnamed_call_reads();
-            let points = |register: &u16| state.register(*register).may_point();
+            let points = |register: &RegisterIndex| state.register(*register).may_point();
             if unnamed.iter().any(points)
                 || variable_registers
                     .iter()
@@ -430,7 +431,12 @@ fn prepare_inner(ir: &mut FunctionIr, entry: Entry) -> Option<Option<Incoming>> 
 
 /// Counts from the stack pointer again what was counted from the array, at the offsets
 /// that are `wanted`.
-fn restore_frame(expr: &mut Expr, register: u16, area: Area, wanted: &dyn Fn(i64) -> bool) {
+fn restore_frame(
+    expr: &mut Expr,
+    register: RegisterIndex,
+    area: Area,
+    wanted: &dyn Fn(i64) -> bool,
+) {
     let is_array = |expr: &Expr| matches!(expr, Expr::Reg { index, .. } if *index == register);
     let offset = match &mut *expr {
         Expr::Bin {

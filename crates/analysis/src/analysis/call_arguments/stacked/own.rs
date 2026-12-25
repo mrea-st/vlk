@@ -3,6 +3,7 @@
 //! the frame that something may reach them by.
 
 use rustc_hash::FxHashSet;
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::cfg::{Cfg, Place, backward};
 use vlk_ir::ir::frame::{Address, State, Value};
@@ -19,8 +20,8 @@ pub(super) struct Own {
     addressed: Vec<Address>,
     /// The addresses registers held on some of the ways into a block, where
     /// what they hold in it is not known, and the registers so read.
-    lost: Vec<(u16, Address)>,
-    read_lost: FxHashSet<u16>,
+    lost: Vec<(RegisterIndex, Address)>,
+    read_lost: FxHashSet<RegisterIndex>,
     /// Whether the code keeps its parameters in the frame, as unoptimized
     /// code does with every variable.
     pub(super) unoptimized: bool,
@@ -74,7 +75,7 @@ fn releases(code: &Code<'_>, at: Place) -> bool {
 impl Own {
     pub(super) fn of(code: &Code<'_>, program: Option<&Program>) -> Self {
         let mut own = Self::default();
-        let assigned: FxHashSet<u16> = code
+        let assigned: FxHashSet<RegisterIndex> = code
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)

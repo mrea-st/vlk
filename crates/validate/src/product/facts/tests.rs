@@ -1,14 +1,15 @@
 use super::*;
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::{BinOp, Cond, LaneOp, RegRef};
 use vlk_types::types::Convention;
 
-const SP: u16 = 4;
+const SP: RegisterIndex = 4;
 
-fn r(index: u16) -> Expr {
+fn r(index: RegisterIndex) -> Expr {
     Expr::reg(index, 64)
 }
 
-fn assign(index: u16, value: Expr) -> Stmt {
+fn assign(index: RegisterIndex, value: Expr) -> Stmt {
     Stmt::assign(RegRef::new(index, 64), value)
 }
 

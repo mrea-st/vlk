@@ -5,6 +5,7 @@
 //! reach, where the frame analysis forgets every slot at a store through it.
 
 use std::collections::{BTreeMap, BTreeSet};
+use vlk_arch::arch::RegisterIndex;
 
 use super::go_entry::{GOROUTINE, goroutine_slot};
 use vlk_ir::ir::frame::{Address, Rules};
@@ -15,7 +16,7 @@ use vlk_types::types::{Convention, Registers};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Value {
-    Entry(u16),
+    Entry(RegisterIndex),
     Frame(i64),
     /// Bits still computed from a frame address, possibly pointing anywhere in it.
     Derived(u64),
@@ -34,14 +35,14 @@ pub enum Value {
     /// machine saves and restores a 64-bit float register as two words.
     Halves(Half, Half),
     /// A 32-bit value: the high half of what the register held on entry.
-    High(u16),
+    High(RegisterIndex),
     Other,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Half {
     Zero,
-    Of(u16),
+    Of(RegisterIndex),
     Other,
 }
 
@@ -52,11 +53,11 @@ struct State {
     rules: Rules,
     /// How many of the first machine registers hold 32-bit values; none
     /// where registers are 64 bits wide.
-    narrow: u16,
+    narrow: RegisterIndex,
     machine: [Value; MACHINE_REGISTER_COUNT],
     /// What the registers past those hold: a machine register not listed holds
     /// what it did on entry, one of the lifter's own nothing known.
-    other_registers: BTreeMap<u16, Value>,
+    other_registers: BTreeMap<RegisterIndex, Value>,
     /// What each saved frame slot holds, by its offset from the stack
     /// pointer on entry; a slot not listed holds nothing known.
     slots: BTreeMap<i64, (u8, Value)>,
@@ -81,15 +82,15 @@ impl State {
     }
 
     /// What machine register `index` holds on entry.
-    fn entry_value(sp: u16, index: usize) -> Value {
-        if index == usize::from(sp) {
+    fn entry_value(sp: RegisterIndex, index: usize) -> Value {
+        if index == sp as usize {
             Value::Frame(0)
         } else {
-            Value::Entry(index as u16)
+            Value::Entry(index as RegisterIndex)
         }
     }
 
-    fn entry(rules: Rules, narrow: u16) -> Self {
+    fn entry(rules: Rules, narrow: RegisterIndex) -> Self {
         State {
             rules,
             narrow,
@@ -112,16 +113,16 @@ impl State {
     }
 
     /// What a register past the first machine registers holds where it is not listed.
-    fn unlisted(&self, index: u16) -> Value {
+    fn unlisted(&self, index: RegisterIndex) -> Value {
         if index < Registers::LIMIT {
-            Self::entry_value(self.rules.sp, usize::from(index))
+            Self::entry_value(self.rules.sp, index as usize)
         } else {
             Value::Other
         }
     }
 
-    fn register(&self, index: u16) -> Value {
-        match self.machine.get(usize::from(index)) {
+    fn register(&self, index: RegisterIndex) -> Value {
+        match self.machine.get(index as usize) {
             Some(value) => *value,
             None => self
                 .other_registers
@@ -131,9 +132,9 @@ impl State {
         }
     }
 
-    fn set(&mut self, index: u16, value: Value) {
+    fn set(&mut self, index: RegisterIndex, value: Value) {
         let unlisted = self.unlisted(index);
-        match self.machine.get_mut(usize::from(index)) {
+        match self.machine.get_mut(index as usize) {
             Some(held) => *held = value,
             None if value == unlisted => {
                 self.other_registers.remove(&index);
@@ -211,7 +212,7 @@ impl State {
                     return left;
                 }
                 if self.narrow != 0 {
-                    let wide = |register: u16| register >= self.narrow;
+                    let wide = |register: RegisterIndex| register >= self.narrow;
                     let halves = |value: Value| match value {
                         Value::Entry(register) if wide(register) => {
                             Some((Half::Of(register), Half::Of(register)))
@@ -460,7 +461,7 @@ impl State {
         // A frame address held on one way in only is no longer followed; a
         // register keeps one computed from it as such, other storage not.
         let mut unfollowed = Vec::new();
-        let sp = usize::from(self.rules.sp);
+        let sp = self.rules.sp as usize;
         for (index, (held, incoming)) in self.machine.iter_mut().zip(&other.machine).enumerate() {
             if held == incoming {
                 continue;
@@ -558,7 +559,7 @@ impl State {
             self.lost = true;
             changed = true;
         }
-        let listed: BTreeSet<u16> = self
+        let listed: BTreeSet<RegisterIndex> = self
             .other_registers
             .keys()
             .chain(other.other_registers.keys())
@@ -646,7 +647,7 @@ impl State {
             _ => false,
         }
     }
-    fn write_through(&mut self, addr: &Expr, width: u8, clobbered: &[u16]) {
+    fn write_through(&mut self, addr: &Expr, width: u8, clobbered: &[RegisterIndex]) {
         match self.value(addr) {
             Value::Frame(at) => self.forget_slots(at, width),
             Value::Tagged(at, bits) => {
@@ -669,7 +670,7 @@ impl State {
     /// A write through an exposed address reaches the slots from it up, but not a
     /// callee-saved register's slot below the entry stack pointer unless it is that
     /// slot's own. Once a frame address was lost it may reach any slot.
-    fn write_unplaced(&mut self, clobbered: &[u16]) {
+    fn write_unplaced(&mut self, clobbered: &[RegisterIndex]) {
         if self.lost {
             self.slots.clear();
             return;
@@ -698,7 +699,7 @@ impl State {
         instruction: &MachineInstruction,
         inputs: &[Expr],
         outputs: &[RegRef],
-        clobbered: &[u16],
+        clobbered: &[RegisterIndex],
     ) {
         let addressed = match (instruction.access(), inputs.first()) {
             (MachineAccess::None, _) => 0,
@@ -784,7 +785,7 @@ impl State {
 
     /// `known` is what is known of the registers the callee changes, in place of what
     /// the call holds.
-    fn call(&mut self, stmt: &Stmt, known: Option<Option<Registers>>, clobbered: &[u16]) {
+    fn call(&mut self, stmt: &Stmt, known: Option<Option<Registers>>, clobbered: &[RegisterIndex]) {
         let StmtKind::Call(Call {
             convention,
             outputs,
@@ -841,7 +842,11 @@ const VISITS_PER_BLOCK: usize = 64;
 /// its own `convention`; None when some way out of it is not known, as a
 /// jump through a register, the stack pointer not back where it was, or a
 /// preserved register saved in a frame slot the walk lost track of.
-pub(crate) fn clobbers(blocks: &[Block], convention: Convention, sp: u16) -> Option<Registers> {
+pub(crate) fn clobbers(
+    blocks: &[Block],
+    convention: Convention,
+    sp: RegisterIndex,
+) -> Option<Registers> {
     clobbers_knowing(blocks, convention, sp, &|_| None)
 }
 
@@ -873,7 +878,7 @@ fn enter(
 pub(crate) fn clobbers_knowing(
     blocks: &[Block],
     convention: Convention,
-    sp: u16,
+    sp: RegisterIndex,
     known: &dyn Fn(u64) -> Option<Option<Registers>>,
 ) -> Option<Registers> {
     if blocks.is_empty() {
@@ -1006,13 +1011,13 @@ pub(crate) fn clobbers_knowing(
                     {
                         state.set(GOROUTINE, held);
                     }
-                    let first = (0u16..).zip(state.machine.iter());
+                    let first = (0..).zip(state.machine.iter());
                     let others = state
                         .other_registers
                         .range(..Registers::LIMIT)
                         .map(|(index, held)| (*index, held));
                     for (index, held) in first.chain(others) {
-                        if *held != State::entry_value(sp, usize::from(index)) {
+                        if *held != State::entry_value(sp, index as usize) {
                             if state.lost && !clobbered.contains(&index) {
                                 return None;
                             }

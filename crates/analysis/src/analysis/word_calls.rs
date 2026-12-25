@@ -7,6 +7,7 @@ mod stack_floats;
 mod vfp;
 
 use std::sync::Arc;
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_base::target::{FloatAbi, Isa};
 use vlk_ir::ir::{BinOp, Call, Expr, SINGLE_PARAMETER_BASE, Stmt, StmtKind};
@@ -23,7 +24,7 @@ use crate::conventions::words::{
     result_registers, scalar_layout, stack_bytes, stack_first, wide, word,
 };
 
-pub(crate) const TEMPORARIES: [u16; 4] = vlk_ir::ir::temporaries::PAIR_RESULTS;
+pub(crate) const TEMPORARIES: [RegisterIndex; 4] = vlk_ir::ir::temporaries::PAIR_RESULTS;
 
 pub(crate) fn types(program: &Program, address: u64) -> Option<(Vec<CType>, CType)> {
     declared_types(program, address).or_else(|| inference::types(program, address))
@@ -134,7 +135,7 @@ impl RuntimeDivision {
 
 /// The registers of the low and the high word of the remainder of a
 /// [`RuntimeDivision::Wide`].
-pub(super) fn remainder_registers(image: &Image) -> (u16, u16) {
+pub(super) fn remainder_registers(image: &Image) -> (RegisterIndex, RegisterIndex) {
     let (low, high) = result_registers(image);
     (low + 2, high + 2)
 }
@@ -194,7 +195,7 @@ fn call_locations(
         // but it may give a wider value other places.
         Convention::Fastcall | Convention::Thiscall => params
             .iter()
-            .take(usize::from(register_words(convention)))
+            .take(convention.arguments().len())
             .all(|ty| !wide(ty) && ty.precision().is_none()),
         _ => return Some(locations),
     };
@@ -270,7 +271,7 @@ pub(crate) fn doubles_in_registers(
     image: &Image,
     convention: Convention,
     blocks: &[vlk_ir::ir::Block],
-) -> Vec<[u16; 2]> {
+) -> Vec<[RegisterIndex; 2]> {
     if !vlk_arch::arch::register_pairs(image.isa)
         || image.isa == Isa::Arm32 && image.float_abi.in_registers(8)
     {
@@ -283,7 +284,9 @@ pub(crate) fn doubles_in_registers(
         .filter(|(_, precision)| *precision == vlk_types::types::Precision::Double)
         .map(|(offset, _)| registers + (offset - first) / 4)
         .filter(|word| (0..registers - 1).contains(word))
-        .map(|word| [word, word + 1].map(|word| argument_register(convention, word as u16)))
+        .map(|word| {
+            [word, word + 1].map(|word| argument_register(convention, word as RegisterIndex))
+        })
         .collect()
 }
 
@@ -464,7 +467,7 @@ fn composite_call(image: &Image, target: u64, types: &FunctionTypes, stmt: &mut 
         }
         return false;
     };
-    let registers: Vec<u16> = match &result.passing {
+    let registers: Vec<RegisterIndex> = match &result.passing {
         vlk_types::types::Passing::Direct(pieces) => pieces
             .iter()
             .filter_map(|piece| match piece.location {
@@ -640,7 +643,7 @@ fn location_value(
 /// `PowerPC` register holds a float as a double.
 pub(crate) fn result_register(
     profile: vlk_types::types::Convention,
-    register: u16,
+    register: RegisterIndex,
     bytes: u64,
 ) -> Expr {
     use vlk_types::types::Convention;
@@ -660,7 +663,10 @@ pub(crate) fn result_register(
 /// The bits of the float in the single register `first`, or of the double
 /// in the double register it starts.
 fn float_argument(first: u8, double: bool) -> Expr {
-    let pair = Expr::reg(vlk_arch::arch::arm32::D0 + u16::from(first / 2), 64);
+    let pair = Expr::reg(
+        vlk_arch::arch::arm32::D0 + RegisterIndex::from(first / 2),
+        64,
+    );
     if double {
         pair
     } else if first.is_multiple_of(2) {
@@ -802,7 +808,7 @@ pub(crate) fn split_result(isa: Isa, high_first: bool) -> [Stmt; 2] {
 }
 
 /// The doubleword in `value` written to the `(low, high)` register pair.
-fn split_pair(value: u16, (low, high): (u16, u16)) -> [Stmt; 2] {
+fn split_pair(value: RegisterIndex, (low, high): (RegisterIndex, RegisterIndex)) -> [Stmt; 2] {
     let value = || Expr::reg(value, 64);
     let assign = |index, value| Stmt::assign(vlk_ir::ir::RegRef { index, width: 64 }, value);
     [
@@ -859,6 +865,6 @@ pub(super) fn remainder_value() -> Stmt {
     )
 }
 
-pub(crate) fn split_remainder(registers: (u16, u16)) -> [Stmt; 2] {
+pub(crate) fn split_remainder(registers: (RegisterIndex, RegisterIndex)) -> [Stmt; 2] {
     split_pair(TEMPORARIES[2], registers)
 }

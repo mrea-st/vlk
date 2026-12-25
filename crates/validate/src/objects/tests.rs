@@ -1,10 +1,11 @@
 use super::*;
 use vlk_analysis::observer::{ArgumentReach, FrameObjects};
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::BinOp;
 use vlk_types::types::Convention;
 
-const SP: u16 = vlk_arch::arch::x86::RSP;
+const SP: RegisterIndex = vlk_arch::arch::x86::RSP;
 
 fn frame(offset: i64) -> Expr {
     Expr::unfolded(BinOp::Add, Expr::reg(SP, 64), Expr::number(offset as u64))
@@ -149,7 +150,7 @@ fn what_the_check_cannot_place_does_not_hold() {
 
 #[test]
 fn an_address_a_callee_may_find_otherwise_than_by_an_argument_does_not_hold() {
-    let assign = |index: u16, value: Expr| Stmt::assign(RegRef::new(index, 64), value);
+    let assign = |index: RegisterIndex, value: Expr| Stmt::assign(RegRef::new(index, 64), value);
     let unknown = || {
         let mut unknown = call(Vec::new());
         if let StmtKind::Call(Call { args, .. }) = &mut unknown.kind {

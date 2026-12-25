@@ -2,13 +2,14 @@ use super::{is_kept, keep, release};
 use crate::passes::frame::{drop_dead_frame_stores, elide_callee_saves};
 use crate::passes::frame_slots::name_addresses;
 use crate::passes::memory::forward_stored_values;
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::frame::frame_address;
 use vlk_ir::ir::{BinOp, Block, Cond, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 use vlk_types::types::Convention;
 
-const RAX: u16 = 0;
-const RSP: u16 = 4;
+const RAX: RegisterIndex = 0;
+const RSP: RegisterIndex = 4;
 /// Where the save area and the list lie from the stack pointer on entry.
 const AREA: i64 = -0xb8;
 const LIST: i64 = -0xd8;
@@ -17,7 +18,7 @@ fn load(addr: Expr, width: u8) -> Expr {
     Expr::load(addr, width)
 }
 
-fn assign(index: u16, value: Expr) -> Stmt {
+fn assign(index: RegisterIndex, value: Expr) -> Stmt {
     Stmt::assign(RegRef::new(index, 64), value)
 }
 

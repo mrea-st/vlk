@@ -1,4 +1,5 @@
 use rustc_hash::FxHashSet;
+use vlk_arch::arch::RegisterIndex;
 
 #[test]
 fn vectors_of_one_64_bit_lane_decode_only_where_the_manual_allows_them() {
@@ -267,7 +268,7 @@ fn arm64_literal_loads_use_the_instruction_address_and_load_width() {
     }
 }
 
-fn setup(registers: &[(u16, u64)]) -> Setup<'_> {
+fn setup(registers: &[(RegisterIndex, u64)]) -> Setup<'_> {
     Setup {
         registers,
         step_limit: 100,
@@ -298,8 +299,8 @@ enum TestOperand {
 }
 
 fn fill(
-    registers: &mut [(u16, u64)],
-    number: u16,
+    registers: &mut [(RegisterIndex, u64)],
+    number: RegisterIndex,
     bits: u8,
     full: bool,
     row: usize,
@@ -317,7 +318,7 @@ fn fill(
             };
             value |= edge(bits, index) << (lane * usize::from(bits));
         }
-        let slot = V0 + 2 * number + half as u16;
+        let slot = V0 + 2 * number + half as RegisterIndex;
         registers
             .iter_mut()
             .find(|(index, _)| *index == slot)
@@ -354,14 +355,8 @@ fn sqdmulh_vectors_match_signed_saturating_products() {
         (32, false, 0x0ea0_b400),
         (32, true, 0x4ea0_b400),
     ] {
-        for (d, n, m) in [
-            (0u16, 1u16, 2u16),
-            (1, 1, 2),
-            (2, 1, 2),
-            (0, 1, 1),
-            (1, 1, 1),
-        ] {
-            let word = base | u32::from(m) << 16 | u32::from(n) << 5 | u32::from(d);
+        for (d, n, m) in [(0, 1, 2), (1, 1, 2), (2, 1, 2), (0, 1, 1), (1, 1, 1)] {
+            let word: u32 = base | m << 16 | n << 5 | d;
             let decoded = super::decode(&word.to_le_bytes(), 0);
             assert!(decoded.1.is_none() && decoded.0.len() == 1, "{word:#010x}");
             assert_eq!(
@@ -379,7 +374,7 @@ fn sqdmulh_vectors_match_signed_saturating_products() {
                 ir.render()
             );
             for row in 0..if n == m { 9 } else { 81 } {
-                let mut registers: Vec<_> = (0..8u16)
+                let mut registers: Vec<_> = (0..8)
                     .chain(V0..V0 + 64)
                     .map(|index| (index, 0x8877_6655_4433_2211 ^ (u64::from(index) << 32)))
                     .collect();
@@ -851,7 +846,7 @@ fn sqdmulh_preserves_a_retained_integer_comparison() {
 }
 #[test]
 fn scalar_half_immediates_preserve_exact_bits_and_other_registers() {
-    let registers: Vec<_> = (0u16..96)
+    let registers: Vec<_> = (0..96)
         .map(|index| {
             let value = if index == vlk_arch::arch::stack_pointer(Isa::AArch64) {
                 eval::STACK_TOP
@@ -868,8 +863,8 @@ fn scalar_half_immediates_preserve_exact_bits_and_other_registers() {
             | (bit ^ 1) << 14
             | (bit * 3) << 12
             | u64::from(immediate & 63) << 6;
-        for destination in [0u16, 1, 31] {
-            let word = 0x1ee0_1000 | immediate << 13 | u32::from(destination);
+        for destination in [0, 1, 31] {
+            let word = 0x1ee0_1000 | immediate << 13 | destination;
             let ir = lifted(&[word, RET]);
             assert!(
                 !ir.code
@@ -911,7 +906,7 @@ fn scalar_half_immediates_preserve_exact_bits_and_other_registers() {
     assert_eq!(checked, 768);
 }
 
-fn precise_calls(ir: &mut FunctionIr, changed: &[u16]) {
+fn precise_calls(ir: &mut FunctionIr, changed: &[RegisterIndex]) {
     let mut registers = vlk_types::types::Registers::default();
     for register in changed {
         registers.insert(*register);
@@ -1084,7 +1079,7 @@ fn carry_chains_and_conditional_compares_decide_as_the_architecture_does() {
         ("x2 not below x3", &carried[..], [3, 3, 1, 1], 1),
     ] {
         let ir = lifted(words);
-        let registers: Vec<(u16, u64)> = (0..4).zip(registers).collect();
+        let registers: Vec<(RegisterIndex, u64)> = (0..4).zip(registers).collect();
         let outcome = eval::run(&ir, &setup(&registers));
         assert!(
             matches!(outcome, Outcome::Return { value, .. } if value == expected),

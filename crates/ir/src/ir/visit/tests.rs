@@ -1,6 +1,7 @@
 use super::*;
 use crate::ir::{BinOp, Cond, Operation};
 use rustc_hash::FxHashSet;
+use vlk_arch::arch::RegisterIndex;
 use vlk_types::types::Precision;
 
 #[test]
@@ -67,9 +68,9 @@ fn asking_about_one_register_agrees_with_the_set_of_writes() {
         crate::ir::VARIABLE_BASE,
         crate::ir::VALUE_BASE,
         crate::ir::VALUE_BASE + 1,
-        u16::MAX,
+        RegisterIndex::MAX,
     ]);
-    for register in registers {
+    for register in registers.clone() {
         for stmt in &statements {
             assert_eq!(
                 statement_writes_register(stmt, register),
@@ -86,14 +87,14 @@ fn asking_about_one_register_agrees_with_the_set_of_writes() {
             each.insert(register);
         });
         assert_eq!(each, reads, "{stmt:?}");
-        for register in 0..=u16::MAX {
+        for register in registers.clone() {
             assert_eq!(
                 statement_reads_register(stmt, register),
                 reads.contains(&register),
                 "{stmt:?} {register}"
             );
         }
-        let joined: FxHashSet<u16> = writes.into_iter().chain(reads).collect();
+        let joined: FxHashSet<RegisterIndex> = writes.into_iter().chain(reads).collect();
         assert_eq!(statements_registers([stmt]), joined, "{stmt:?}");
         all.extend(joined);
     }

@@ -1,5 +1,6 @@
 use super::{Object, Source, prepare};
 use crate::testing::assign;
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, RegRef, Stmt, StmtKind, VARIABLE_BASE};
 use vlk_types::types::Extension;
@@ -15,7 +16,7 @@ fn object(source: Source) -> Object {
     }
 }
 
-fn at(index: u16, offset: i64) -> Expr {
+fn at(index: RegisterIndex, offset: i64) -> Expr {
     Expr::bin(
         BinOp::Add,
         Expr::reg(index, 64),
@@ -23,7 +24,7 @@ fn at(index: u16, offset: i64) -> Expr {
     )
 }
 
-fn load(index: u16, offset: i64) -> Expr {
+fn load(index: RegisterIndex, offset: i64) -> Expr {
     Expr::load(at(index, offset), 8)
 }
 
@@ -526,7 +527,7 @@ fn the_padding_of_an_object_may_be_read_with_its_members() {
 /// it to 32 bits, so it wraps where the original did.
 #[test]
 fn a_narrow_address_wraps_where_the_original_did() {
-    let narrow = |index: u16, offset: i64| {
+    let narrow = |index: RegisterIndex, offset: i64| {
         Expr::bin(
             BinOp::Add,
             Expr::reg(index, 32),

@@ -324,7 +324,7 @@ impl<'a> Frame<'a> {
 
 /// Whether the transfer registers hold every parameter and result of `ty`.
 fn transferable(ty: &FuncType) -> Result<(), String> {
-    if ty.params.len().max(ty.results.len()) > usize::from(vlk_arch::arch::wasm::TRANSFER) {
+    if ty.params.len().max(ty.results.len()) > (vlk_arch::arch::wasm::TRANSFER) as usize {
         return Err("more parameters or results than registers".to_owned());
     }
     if ty

@@ -1,4 +1,5 @@
 use super::specialize_widths;
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{Block, Call, Expr, FunctionIr, Operation, Stmt, StmtKind, VARIABLE_BASE};
 use vlk_types::types::Convention;
@@ -10,7 +11,7 @@ fn two_outputs() -> Stmt {
         Some([0, 1].into_iter().collect()),
     );
     for (index, output) in outputs.iter_mut().enumerate() {
-        output.dest.index = VARIABLE_BASE + index as u16;
+        output.dest.index = VARIABLE_BASE + index as RegisterIndex;
     }
     outputs.reverse();
     Stmt::from(Call {
@@ -52,7 +53,7 @@ fn specializing_a_primary_keeps_secondary_bits_and_provenance() {
         [(1, VARIABLE_BASE + 1, 64), (0, VARIABLE_BASE, 32),]
     );
 }
-fn assign(index: u16, value: Expr) -> Stmt {
+fn assign(index: RegisterIndex, value: Expr) -> Stmt {
     Stmt::assign(vlk_ir::ir::RegRef::new(index, 64), value)
 }
 

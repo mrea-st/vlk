@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::frame::Frame;
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
@@ -10,7 +11,7 @@ use super::summary;
 /// through a pointer its caller passes first and returns that pointer: the
 /// first parameter is the result, no parameter of the source. The register
 /// of that parameter, where there is one.
-pub(super) fn name_indirect_result(ir: &mut FunctionIr) -> Option<u16> {
+pub(super) fn name_indirect_result(ir: &mut FunctionIr) -> Option<RegisterIndex> {
     use vlk_ir::ir::Expr;
     use vlk_types::types::Convention;
     if ir.declaration.signature.is_some()
@@ -54,7 +55,7 @@ pub(super) fn name_indirect_result(ir: &mut FunctionIr) -> Option<u16> {
 /// Drops values `AArch64` code leaves in x8 that no path reads: a call reads x8 only
 /// when its callee may return through memory, which no declared import does.
 pub(super) fn drop_unread_indirect_result(ir: &mut FunctionIr, program: &Program) {
-    const INDIRECT: u16 = 8;
+    const INDIRECT: RegisterIndex = 8;
     if ir.isa != vlk_base::target::Isa::AArch64 {
         return;
     }
@@ -125,7 +126,7 @@ pub(super) fn drop_unread_indirect_result(ir: &mut FunctionIr, program: &Program
 /// Where a function keeps the address of the result memory its caller
 /// passes: offsets into that memory, or `None` past a value no constant
 /// offset gives.
-type Derived = std::collections::BTreeMap<u16, Option<i64>>;
+type Derived = std::collections::BTreeMap<RegisterIndex, Option<i64>>;
 
 /// Where in the result memory `expr` points, when it is derived from its address.
 fn origin(expr: &Expr, state: &Derived) -> Option<Option<i64>> {
@@ -167,7 +168,7 @@ fn contains_origin(expr: &Expr, state: &Derived) -> bool {
 /// offset it passes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResultMemory {
-    pub register: u16,
+    pub register: RegisterIndex,
     pub extent: u64,
     pub passed: Vec<(u64, usize, i64)>,
     /// Whether it also passes the address where the callee, the argument or
@@ -190,7 +191,7 @@ pub fn result_memory(
 /// The same for the memory whose address `ir` is given in `register`.
 fn memory_through(
     ir: &FunctionIr,
-    register: u16,
+    register: RegisterIndex,
     written: &dyn Fn(&Stmt, usize) -> Option<u64>,
 ) -> Option<ResultMemory> {
     use vlk_ir::ir::cfg;
@@ -306,8 +307,12 @@ fn memory_through(
 
 /// `ir` without the frame slots that only ever hold `register`, read from the
 /// register instead; None where it has none.
-fn read_from_register(ir: &FunctionIr, register: u16) -> Option<FunctionIr> {
-    fn reload(expr: &mut Expr, slots: &crate::types::declared_pointers::FrameSlots, register: u16) {
+fn read_from_register(ir: &FunctionIr, register: RegisterIndex) -> Option<FunctionIr> {
+    fn reload(
+        expr: &mut Expr,
+        slots: &crate::types::declared_pointers::FrameSlots,
+        register: RegisterIndex,
+    ) {
         if slots
             .loaded(expr)
             .is_some_and(|slot| slots.held.get(&slot) == Some(&register))
@@ -575,7 +580,11 @@ fn written(image: &vlk_loader::loader::Image, stmt: &Stmt, position: usize) -> O
 
 /// The calls through which `ir` hands on the address it is given in
 /// `register`: each callee, with the position of the argument.
-pub(super) fn handed_on(program: &Program, ir: &FunctionIr, register: u16) -> Vec<(u64, usize)> {
+pub(super) fn handed_on(
+    program: &Program,
+    ir: &FunctionIr,
+    register: RegisterIndex,
+) -> Vec<(u64, usize)> {
     let written = |stmt: &Stmt, position: usize| written(program.image(), stmt, position);
     let memory = memory_through(ir, register, &written);
     let passed = memory.into_iter().flat_map(|memory| memory.passed);
@@ -602,12 +611,12 @@ fn result_memories(
         let param = bodies.get(&target)?.declaration.params.get(position)?;
         Some((target, param.index))
     };
-    let own: Vec<(u64, u16)> = bodies
+    let own: Vec<(u64, RegisterIndex)> = bodies
         .iter()
         .filter(|(_, ir)| declared(ir).is_none())
         .filter_map(|(addr, ir)| Some((*addr, ir.declaration.convention.indirect_result()?)))
         .collect();
-    let mut found: BTreeMap<(u64, u16), Option<ResultMemory>> = BTreeMap::new();
+    let mut found: BTreeMap<(u64, RegisterIndex), Option<ResultMemory>> = BTreeMap::new();
     let mut pending = own.clone();
     while let Some(key @ (addr, register)) = pending.pop() {
         if found.contains_key(&key) {
@@ -630,12 +639,12 @@ fn result_memories(
         pending.extend(passed.filter_map(handed));
         found.insert(key, memory);
     }
-    let mut memories: BTreeMap<(u64, u16), ResultMemory> = found
+    let mut memories: BTreeMap<(u64, RegisterIndex), ResultMemory> = found
         .into_iter()
         .filter_map(|(key, memory)| Some((key, memory?)))
         .collect();
     loop {
-        let unknown: Vec<(u64, u16)> = memories
+        let unknown: Vec<(u64, RegisterIndex)> = memories
             .iter()
             .filter(|(_, memory)| {
                 !memory.open
@@ -655,7 +664,7 @@ fn result_memories(
         }
     }
     for _ in 0..memories.len() {
-        let extents: Vec<((u64, u16), u64)> = memories
+        let extents: Vec<((u64, RegisterIndex), u64)> = memories
             .iter()
             .map(|(key, memory)| {
                 let reached = memory.passed.iter().filter_map(|passed| {
@@ -687,13 +696,13 @@ fn lend_structures(
     memories: &std::collections::BTreeMap<u64, ResultMemory>,
 ) {
     use vlk_types::types::CType;
-    let known = |ir: &FunctionIr, register: u16| {
+    let known = |ir: &FunctionIr, register: RegisterIndex| {
         result_structure(ir, register)
             .filter(|structure| !structure.fields.is_empty())
             .map(|structure| structure.name.clone())
     };
     loop {
-        let lent: Vec<(usize, u64, u16, String)> = functions
+        let lent: Vec<(usize, u64, RegisterIndex, String)> = functions
             .iter()
             .enumerate()
             .filter_map(|(at, analysis)| {
@@ -912,7 +921,7 @@ pub fn settle(program: &Program, functions: &mut [Arc<crate::analysis::Analysis>
 
 /// The register and type of the structure a declaration returns in memory
 /// its caller passes, where the declaration's own plan does not print it.
-fn declared_memory_result(ir: &FunctionIr) -> Option<(u16, vlk_types::types::CType)> {
+fn declared_memory_result(ir: &FunctionIr) -> Option<(RegisterIndex, vlk_types::types::CType)> {
     let signature = ir.declaration.signature.as_ref()?;
     let result = signature.abi.as_ref().ok()?.result.as_ref()?;
     let vlk_types::types::Passing::Indirect {
@@ -940,7 +949,10 @@ fn calls_with_result(stmt: &Stmt, target: u64, count: usize) -> bool {
 }
 
 /// The structure the result address points at.
-fn result_structure(ir: &FunctionIr, register: u16) -> Option<&vlk_types::types::Structure> {
+fn result_structure(
+    ir: &FunctionIr,
+    register: RegisterIndex,
+) -> Option<&vlk_types::types::Structure> {
     let name = ir
         .declaration
         .params
@@ -1024,7 +1036,7 @@ fn returned_size(bytes: u64, alignment: u64) -> u64 {
 
 /// Gives `ir` the structure its result address points at, spanning `size`
 /// bytes, as the type it returns.
-fn return_by_value(ir: &mut FunctionIr, register: u16, size: u64) {
+fn return_by_value(ir: &mut FunctionIr, register: RegisterIndex, size: u64) {
     use vlk_types::types::CType;
     let mut structure = result_structure(ir, register)
         .expect("a result structure")
@@ -1049,7 +1061,7 @@ fn return_by_value(ir: &mut FunctionIr, register: u16, size: u64) {
 /// address, each in its register, and the structure it returns there.
 fn declaration(
     callee: &FunctionIr,
-    register: u16,
+    register: RegisterIndex,
     (bytes, size): (u64, u64),
 ) -> vlk_types::types::DeclaredSignature {
     use vlk_types::types::{

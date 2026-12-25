@@ -1,4 +1,5 @@
 use iced_x86::{EncodingKind, OpCodeOperandKind, RoundingControl};
+use vlk_arch::arch::RegisterIndex;
 
 use super::super::{
     BinOp, Cond, Expr, Instruction, Lifter, OpKind, Operation, Register, Stmt, Write, gpr, load_at,
@@ -19,15 +20,15 @@ pub(in super::super) struct Form<'a> {
     /// The operand its first source is: the destination in the legacy encodings,
     /// the one after it in the others.
     pub(in super::super) first: u32,
-    pub(super) mask: Option<u16>,
+    pub(super) mask: Option<RegisterIndex>,
     pub(super) zeroing: bool,
     /// The rounding the instruction names, else the one the mode is taken to have.
     pub(in super::super) rounding: Rounding,
-    held: std::cell::Cell<u16>,
+    held: std::cell::Cell<RegisterIndex>,
 }
 
 /// The number of a vector register and its slots.
-fn vector(register: Register) -> Option<(u16, usize)> {
+fn vector(register: Register) -> Option<(RegisterIndex, usize)> {
     let parts = if register.is_zmm() {
         8
     } else if register.is_ymm() {
@@ -37,7 +38,7 @@ fn vector(register: Register) -> Option<(u16, usize)> {
     } else {
         return None;
     };
-    Some((register.number() as u16, parts))
+    Some((register.number() as RegisterIndex, parts))
 }
 
 /// The slots operand `index` has, a vector register or memory in place of one.
@@ -50,17 +51,19 @@ pub(super) fn length(ins: &Instruction, index: u32) -> Option<usize> {
     }
 }
 
-fn slot(number: u16, part: usize) -> u16 {
-    vector_slot(number, part as u16).expect("a vector register below 32")
+fn slot(number: RegisterIndex, part: usize) -> RegisterIndex {
+    vector_slot(number, part as RegisterIndex).expect("a vector register below 32")
 }
 
-pub(super) fn mask_slot(register: Register) -> Option<u16> {
-    register.is_k().then(|| K0 + register.number() as u16)
+pub(super) fn mask_slot(register: Register) -> Option<RegisterIndex> {
+    register
+        .is_k()
+        .then(|| K0 + register.number() as RegisterIndex)
 }
 
 /// Clears the slots of a vector register from `part` on, as every VEX and EVEX write
 /// does with those above it.
-pub(super) fn clear_from(lifter: &mut Lifter, number: u16, part: usize) {
+pub(super) fn clear_from(lifter: &mut Lifter, number: RegisterIndex, part: usize) {
     for part in part..8 {
         lifter.assign(slot(number, part), 64, Expr::number(0));
     }
@@ -289,7 +292,7 @@ impl<'a> Form<'a> {
         ))
     }
 
-    pub(super) fn destination(&self) -> Option<u16> {
+    pub(super) fn destination(&self) -> Option<RegisterIndex> {
         (self.ins.op0_kind() == OpKind::Register)
             .then(|| vector(self.ins.op0_register()).map(|(number, _)| number))
             .flatten()
@@ -435,7 +438,7 @@ impl<'a> Form<'a> {
 
     /// Assigns the slots of a register at once: a value that reads a slot written
     /// before its own is computed first.
-    pub(super) fn assign(&self, lifter: &mut Lifter, number: u16, values: Vec<Expr>) {
+    pub(super) fn assign(&self, lifter: &mut Lifter, number: RegisterIndex, values: Vec<Expr>) {
         let values: Vec<Expr> = values
             .into_iter()
             .enumerate()
@@ -457,7 +460,7 @@ impl<'a> Form<'a> {
         }
     }
 
-    fn masked(&self, slot: u16, part: usize, value: Expr, bits: u32) -> Expr {
+    fn masked(&self, slot: RegisterIndex, part: usize, value: Expr, bits: u32) -> Expr {
         let Some(mask) = self.mask else {
             return value;
         };

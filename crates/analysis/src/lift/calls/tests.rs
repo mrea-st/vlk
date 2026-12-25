@@ -2,6 +2,7 @@ use super::{Calls, bare, pointer_target};
 use crate::lift::call_through_as;
 use crate::lift::constants::{Known, Rules};
 use crate::testing::assign;
+use vlk_arch::arch::RegisterIndex;
 use vlk_arch::arch::mips32::{FP, GP, SP};
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Call, Expr, Origin, Stmt, StmtKind, Table};
@@ -12,7 +13,7 @@ use vlk_types::types::{CType, CallKind, Convention, Registers};
 const START: u64 = 0x1000;
 const CALLEE: u64 = 0x2000;
 /// t9, as the IR numbers it.
-const T9: u16 = 15;
+const T9: RegisterIndex = 15;
 
 fn program(isa: Isa) -> Program {
     Program::new(Image::from_code(isa, START, vec![0; 64]))
@@ -568,7 +569,7 @@ fn doubles_take_the_vector_registers_and_then_the_stack_beside_the_integers() {
     }
     // AArch64 passes a `long double` in a whole vector register.
     let convention = Convention::Aapcs64;
-    let half = |number: u16| Expr::reg(convention.float_arguments()[0] + number, 64);
+    let half = |number: RegisterIndex| Expr::reg(convention.float_arguments()[0] + number, 64);
     assert_eq!(
         format_arguments(Isa::AArch64, convention, "%Lf"),
         [register(convention, 0), long_double(vec![half(0), half(1)])]
@@ -830,8 +831,8 @@ fn a_powerpc_call_tells_whether_it_passes_floats() {
     let program = program(Isa::PowerPc);
     let summary = further(Convention::PowerPc, 1, true);
     let floats = Convention::PowerPc.float_arguments();
-    let passed = |set: &[u16], any: u64| {
-        let write = |register: &u16| assign(*register, Expr::number(1));
+    let passed = |set: &[RegisterIndex], any: u64| {
+        let write = |register: &RegisterIndex| assign(*register, Expr::number(1));
         let mut stmts: Vec<Stmt> = set.iter().map(write).collect();
         let told = vlk_arch::arch::powerpc::condition(6);
         stmts.push(assign(told, Expr::number(any)));
@@ -892,7 +893,7 @@ fn a_call_of_an_import_passes_at_least_what_every_call_shows() {
         start: START,
         stmts: Vec::new(),
     }];
-    let count = |set: &[u16], entered: &[u16]| {
+    let count = |set: &[RegisterIndex], entered: &[RegisterIndex]| {
         let mut call = super::call(
             CallKind::Invoke,
             &program,

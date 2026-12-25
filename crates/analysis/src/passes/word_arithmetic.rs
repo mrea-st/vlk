@@ -5,6 +5,7 @@
 //! after the other.
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::memory::{disjoint, loads_avoid};
 use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Stmt, StmtKind};
 
@@ -56,7 +57,7 @@ fn join_unchecked(ir: &mut FunctionIr) -> bool {
 
 /// The values loaded as words that something still reads after a load of the 64 bits they are
 /// words of. Those of the function's own frame may be.
-fn read_again(ssa: &crate::ssa::Ssa) -> Vec<u16> {
+fn read_again(ssa: &crate::ssa::Ssa) -> Vec<RegisterIndex> {
     let mut again = Vec::new();
     let mut live = None;
     let stack = entry_stack_pointer(ssa);
@@ -93,19 +94,19 @@ fn read_again(ssa: &crate::ssa::Ssa) -> Vec<u16> {
     again
 }
 
-fn entry_stack_pointer(ssa: &crate::ssa::Ssa) -> u16 {
+fn entry_stack_pointer(ssa: &crate::ssa::Ssa) -> RegisterIndex {
     let stack = vlk_arch::arch::stack_pointer(ssa.ir.isa);
     ssa.entry.get(&stack).copied().unwrap_or(stack)
 }
 
 /// The values that a statement other than an unread assignment reads, through others too.
-fn live_values(ssa: &crate::ssa::Ssa) -> FxHashSet<u16> {
-    let mut sources: FxHashMap<u16, Vec<u16>> = FxHashMap::default();
+fn live_values(ssa: &crate::ssa::Ssa) -> FxHashSet<RegisterIndex> {
+    let mut sources: FxHashMap<RegisterIndex, Vec<RegisterIndex>> = FxHashMap::default();
     for phi in ssa.phis.iter().flatten() {
         sources.insert(phi.value, phi.args.clone());
     }
     let implicit = ssa.implicit_reads.values().flatten();
-    let mut pending: Vec<u16> = implicit.map(|(_, value)| *value).collect();
+    let mut pending: Vec<RegisterIndex> = implicit.map(|(_, value)| *value).collect();
     for stmt in ssa.ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         let reads = vlk_ir::ir::visit::statement_reads(stmt);
         match &stmt.kind {
@@ -126,8 +127,8 @@ fn live_values(ssa: &crate::ssa::Ssa) -> FxHashSet<u16> {
 
 /// The function with its words joined, None where none are. A value of `kept` stays in use as
 /// a word, and is not loaded again as part of a longer one.
-fn join_keeping(ir: &FunctionIr, kept: &FxHashSet<u16>) -> Option<crate::ssa::Ssa> {
-    let mut assignments: FxHashMap<u16, usize> = FxHashMap::default();
+fn join_keeping(ir: &FunctionIr, kept: &FxHashSet<RegisterIndex>) -> Option<crate::ssa::Ssa> {
+    let mut assignments: FxHashMap<RegisterIndex, usize> = FxHashMap::default();
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         for register in vlk_ir::ir::visit::statement_writes(stmt) {
             *assignments.entry(register).or_default() += 1;
@@ -149,8 +150,8 @@ fn join_keeping(ir: &FunctionIr, kept: &FxHashSet<u16>) -> Option<crate::ssa::Ss
     // A value read where its word is joined must still be in its register
     // there once the function leaves SSA form: the register is assigned
     // only that value.
-    let entry: FxHashSet<u16> = ssa.entry.values().copied().collect();
-    let held = |value: u16| {
+    let entry: FxHashSet<RegisterIndex> = ssa.entry.values().copied().collect();
+    let held = |value: RegisterIndex| {
         let register = if crate::ssa::Ssa::is_value(value) {
             ssa.register_of(value)
         } else {
@@ -162,7 +163,7 @@ fn join_keeping(ir: &FunctionIr, kept: &FxHashSet<u16>) -> Option<crate::ssa::Ss
             _ => false,
         }
     };
-    let held: FxHashSet<u16> = definitions
+    let held: FxHashSet<RegisterIndex> = definitions
         .keys()
         .copied()
         .chain(entry.iter().copied())
@@ -255,21 +256,21 @@ fn join_keeping(ir: &FunctionIr, kept: &FxHashSet<u16>) -> Option<crate::ssa::Ss
 
 struct Words<'k> {
     /// Each value an assignment gives, with the width it is assigned at.
-    definitions: FxHashMap<u16, (u8, Expr)>,
+    definitions: FxHashMap<RegisterIndex, (u8, Expr)>,
     /// The values assigned narrower than 64 bits, by their width.
-    widths: FxHashMap<u16, u32>,
+    widths: FxHashMap<RegisterIndex, u32>,
     /// The values their register holds wherever they are read.
-    held: FxHashSet<u16>,
+    held: FxHashSet<RegisterIndex>,
     /// The loaded words that stay in use, and so are not loaded again.
-    kept: &'k FxHashSet<u16>,
+    kept: &'k FxHashSet<RegisterIndex>,
     layout: crate::passes::simplify::Layout<'static>,
     /// The block and statement that assign each value.
-    defined: FxHashMap<u16, (usize, usize)>,
+    defined: FxHashMap<RegisterIndex, (usize, usize)>,
     /// The statements of each block that may change memory, and whether
     /// each may change the stack arguments.
     writes: Vec<Vec<(usize, bool)>>,
     /// The stack pointer's value on entry.
-    stack: u16,
+    stack: RegisterIndex,
     /// Whether only accesses through the stack pointer reach the stack
     /// arguments.
     private_frame: bool,
@@ -279,7 +280,7 @@ struct Words<'k> {
     /// The block and statement a joined value is computed at.
     at: std::cell::Cell<(usize, usize)>,
     /// The number of the low word of each value assigned at 32 bits or more.
-    numbers: FxHashMap<u16, u32>,
+    numbers: FxHashMap<RegisterIndex, u32>,
     known: std::cell::RefCell<FxHashMap<LowWord, u32>>,
 }
 
@@ -312,7 +313,7 @@ fn address(expr: &Expr) -> &Expr {
 
 /// Whether `expr` reads the value `value` other than to compute the
 /// address of a load.
-fn escapes(expr: &Expr, value: u16) -> bool {
+fn escapes(expr: &Expr, value: RegisterIndex) -> bool {
     match expr {
         Expr::Load { addr, .. } => in_address(addr, value),
         Expr::Reg { index, .. } => *index == value,
@@ -324,7 +325,7 @@ fn escapes(expr: &Expr, value: u16) -> bool {
 
 /// Whether the address `addr` lets `value` escape through what a load in
 /// it reads.
-fn in_address(addr: &Expr, value: u16) -> bool {
+fn in_address(addr: &Expr, value: RegisterIndex) -> bool {
     match addr {
         Expr::Load { .. } => escapes(addr, value),
         _ => vlk_ir::ir::visit::children(addr)
@@ -479,7 +480,7 @@ impl Words<'_> {
     }
 
     /// The value the load of the word `expr` was assigned to.
-    fn loaded_into<'e>(&'e self, mut expr: &'e Expr) -> Option<u16> {
+    fn loaded_into<'e>(&'e self, mut expr: &'e Expr) -> Option<RegisterIndex> {
         let mut last = None;
         loop {
             match expr {
@@ -509,7 +510,7 @@ impl Words<'_> {
 
     /// Whether nothing changes memory from the assignment of `value` to
     /// where the joined value is computed, in one block.
-    fn unchanged_since(&self, value: u16) -> bool {
+    fn unchanged_since(&self, value: RegisterIndex) -> bool {
         let (block, at) = self.at.get();
         let argument = self
             .definitions
@@ -545,7 +546,7 @@ impl Words<'_> {
 
     /// Whether `value` is assigned before the statement `at` of `block`, or
     /// on entry.
-    fn defined_before(&self, value: u16, block: usize, at: usize) -> bool {
+    fn defined_before(&self, value: RegisterIndex, block: usize, at: usize) -> bool {
         self.defined
             .get(&value)
             .is_none_or(|&(defined, index)| defined != block || index < at)

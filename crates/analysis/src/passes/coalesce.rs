@@ -2,6 +2,7 @@
 //! `v4 = v1; ... v1 = v4;` around a loop; variables whose lives do not overlap are joined.
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::cfg::{Liveness, live_in, opaque};
 use vlk_ir::ir::visit::{statement_registers, statement_writes};
@@ -34,7 +35,7 @@ fn coalesce_copies_unchecked(ir: &mut FunctionIr) {
 /// positions still identify the structured nodes that came from them.
 pub fn coalesce_render_copies(
     ir: &mut FunctionIr,
-    types: &std::collections::BTreeMap<u16, vlk_types::types::CType>,
+    types: &std::collections::BTreeMap<RegisterIndex, vlk_types::types::CType>,
 ) -> Option<Vec<Vec<bool>>> {
     if ir.code.blocks.iter().any(opaque) || !has_compatible_copy_candidate(ir, types) {
         return None;
@@ -48,7 +49,7 @@ pub fn coalesce_render_copies(
 
 fn has_compatible_copy_candidate(
     ir: &FunctionIr,
-    types: &std::collections::BTreeMap<u16, vlk_types::types::CType>,
+    types: &std::collections::BTreeMap<RegisterIndex, vlk_types::types::CType>,
 ) -> bool {
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
@@ -90,7 +91,7 @@ fn has_compatible_copy_candidate(
 fn coalesce(
     ir: &mut FunctionIr,
     mode: CoalesceMode,
-    types: Option<&std::collections::BTreeMap<u16, vlk_types::types::CType>>,
+    types: Option<&std::collections::BTreeMap<RegisterIndex, vlk_types::types::CType>>,
 ) -> Vec<Vec<bool>> {
     if ir.code.blocks.iter().any(opaque) {
         return no_copies(ir);
@@ -104,7 +105,7 @@ fn coalesce(
         }
         _ => u32::from(width),
     };
-    let mut bits: FxHashMap<u16, u32> = FxHashMap::default();
+    let mut bits: FxHashMap<RegisterIndex, u32> = FxHashMap::default();
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         for dest in vlk_ir::ir::visit::statement_destinations(stmt) {
             let most = bits.entry(dest.index).or_default();
@@ -154,7 +155,7 @@ fn coalesce(
     }
 
     let (interferes, copies, entry) = interference(ir, &same_value);
-    let same_type = |a: u16, b: u16| {
+    let same_type = |a: RegisterIndex, b: RegisterIndex| {
         types.is_none_or(|types| types.get(&a).is_some_and(|ty| types.get(&b) == Some(ty)))
     };
 
@@ -180,7 +181,7 @@ fn coalesce(
     // Only plain values: one that takes part in an address, as a base or
     // an index, would give its pointer type to the other's values.
     if matches!(mode, CoalesceMode::Analysis) {
-        let mut kinds: FxHashMap<(u16, bool), Vec<u16>> = FxHashMap::default();
+        let mut kinds: FxHashMap<(RegisterIndex, bool), Vec<RegisterIndex>> = FxHashMap::default();
         for (variable, register) in &ir.code.variable_registers {
             if !bits.contains_key(variable) || addresses.contains(variable) {
                 continue;
@@ -188,12 +189,12 @@ fn coalesce(
             let wide = bits[variable] > 32;
             kinds.entry((*register, wide)).or_default().push(*variable);
         }
-        let mut kinds: Vec<Vec<u16>> = kinds.into_values().collect();
+        let mut kinds: Vec<Vec<RegisterIndex>> = kinds.into_values().collect();
         kinds.sort();
         for kind in kinds {
-            let mut heads: Vec<u16> = Vec::new();
+            let mut heads: Vec<RegisterIndex> = Vec::new();
             for variable in kind {
-                let addressed = |head: &u16| {
+                let addressed = |head: &RegisterIndex| {
                     groups
                         .group(head)
                         .iter()
@@ -221,12 +222,12 @@ fn coalesce(
     if !joined {
         return no_copies(ir);
     }
-    let renamed: FxHashMap<u16, u16> = groups
+    let renamed: FxHashMap<RegisterIndex, RegisterIndex> = groups
         .leader
         .keys()
         .map(|variable| (*variable, groups.find(*variable)))
         .collect();
-    let class = |variable: u16| renamed.get(&variable).copied().unwrap_or(variable);
+    let class = |variable: RegisterIndex| renamed.get(&variable).copied().unwrap_or(variable);
     let removable: Vec<Vec<bool>> = ir
         .code
         .blocks
@@ -244,7 +245,7 @@ fn coalesce(
     if matches!(mode, CoalesceMode::Analysis) {
         // An integer type given to one of the joined variables stays where it holds what
         // the others are set to.
-        let mut widest: FxHashMap<u16, u32> = FxHashMap::default();
+        let mut widest: FxHashMap<RegisterIndex, u32> = FxHashMap::default();
         for (stmt, removed) in ir
             .code
             .blocks
@@ -305,12 +306,16 @@ fn no_copies(ir: &FunctionIr) -> Vec<Vec<bool>> {
         .collect()
 }
 
-type Interference = FxHashMap<u16, FxHashSet<u16>>;
+type Interference = FxHashMap<RegisterIndex, FxHashSet<RegisterIndex>>;
 
 fn interference(
     ir: &FunctionIr,
-    same_value: &impl Fn(&Stmt) -> Option<(u16, u16)>,
-) -> (Interference, Vec<(u16, u16)>, FxHashSet<u16>) {
+    same_value: &impl Fn(&Stmt) -> Option<(RegisterIndex, RegisterIndex)>,
+) -> (
+    Interference,
+    Vec<(RegisterIndex, RegisterIndex)>,
+    FxHashSet<RegisterIndex>,
+) {
     let liveness = Liveness::of(ir);
     let mut interferes: Interference = FxHashMap::default();
     let mut copies = Vec::new();
@@ -340,19 +345,19 @@ fn interference(
 #[derive(Default)]
 struct Groups {
     /// What each variable that is not its group's first is renamed to.
-    leader: FxHashMap<u16, u16>,
-    members: FxHashMap<u16, Vec<u16>>,
+    leader: FxHashMap<RegisterIndex, RegisterIndex>,
+    members: FxHashMap<RegisterIndex, Vec<RegisterIndex>>,
 }
 
 impl Groups {
     /// The variables of the group `leader` leads.
-    fn group<'a>(&'a self, leader: &'a u16) -> &'a [u16] {
+    fn group<'a>(&'a self, leader: &'a RegisterIndex) -> &'a [RegisterIndex] {
         self.members
             .get(leader)
             .map_or(std::slice::from_ref(leader), Vec::as_slice)
     }
 
-    fn find(&self, variable: u16) -> u16 {
+    fn find(&self, variable: RegisterIndex) -> RegisterIndex {
         self.leader.get(&variable).copied().unwrap_or(variable)
     }
 
@@ -360,10 +365,10 @@ impl Groups {
     /// with a member of the other, or both hold what the caller left.
     fn join(
         &mut self,
-        a: u16,
-        b: u16,
-        interferes: &FxHashMap<u16, FxHashSet<u16>>,
-        entry: &FxHashSet<u16>,
+        a: RegisterIndex,
+        b: RegisterIndex,
+        interferes: &FxHashMap<RegisterIndex, FxHashSet<RegisterIndex>>,
+        entry: &FxHashSet<RegisterIndex>,
     ) -> bool {
         let (a, b) = (self.find(a), self.find(b));
         if a == b {
@@ -393,7 +398,7 @@ impl Groups {
     }
 }
 
-fn address_reads(expr: &Expr, out: &mut FxHashSet<u16>) {
+fn address_reads(expr: &Expr, out: &mut FxHashSet<RegisterIndex>) {
     if let Expr::Load { addr, .. } = expr {
         vlk_ir::ir::visit::collect_reads(addr, out);
     }
@@ -406,9 +411,9 @@ fn address_reads(expr: &Expr, out: &mut FxHashSet<u16>) {
 /// so old and new overlap; moved just before the copy they can be one variable.
 fn sink_copied_definitions(
     stmts: &mut Vec<Stmt>,
-    same_value: &impl Fn(&Stmt) -> Option<(u16, u16)>,
+    same_value: &impl Fn(&Stmt) -> Option<(RegisterIndex, RegisterIndex)>,
     moves: &Moves,
-    unwound: &impl Fn(u16) -> bool,
+    unwound: &impl Fn(RegisterIndex) -> bool,
 ) {
     let mut copy = 0;
     while copy < stmts.len() {
@@ -443,7 +448,7 @@ fn sink_copied_definitions(
     }
 }
 
-pub fn rename(stmt: &mut Stmt, renamed: &FxHashMap<u16, u16>) {
+pub fn rename(stmt: &mut Stmt, renamed: &FxHashMap<RegisterIndex, RegisterIndex>) {
     for dest in vlk_ir::ir::visit::statement_destinations_mut(stmt) {
         if let Some(joined) = renamed.get(&dest.index) {
             dest.index = *joined;

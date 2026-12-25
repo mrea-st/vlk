@@ -1,12 +1,13 @@
 use super::*;
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::{Cond, Trap, fallback_call_outputs};
 use vlk_types::types::Convention;
 
 /// The x86-64 stack pointer, rbx, rax and rdi.
-const SP: u16 = 4;
-const RBX: u16 = 3;
-const RAX: u16 = 0;
-const RDI: u16 = 7;
+const SP: RegisterIndex = 4;
+const RBX: RegisterIndex = 3;
+const RAX: RegisterIndex = 0;
+const RDI: RegisterIndex = 7;
 
 fn call(convention: Convention, args: Option<Vec<Expr>>) -> Stmt {
     Stmt::from(Call {
@@ -33,7 +34,7 @@ fn load(addr: Expr, width: u8) -> Expr {
     Expr::load(addr, width)
 }
 
-fn assign(index: u16, value: Expr) -> Stmt {
+fn assign(index: RegisterIndex, value: Expr) -> Stmt {
     Stmt::assign(RegRef::new(index, 64), value)
 }
 
@@ -476,7 +477,7 @@ impl Random {
         (self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 32) % bound
     }
 
-    fn register(&mut self) -> u16 {
+    fn register(&mut self) -> RegisterIndex {
         [SP, SP, RBX, RAX, RDI, 1, 2][self.below(7) as usize]
     }
 
@@ -516,7 +517,7 @@ impl Random {
 /// registers and memory hold there with what the analysis states.
 #[test]
 fn a_run_finds_the_frame_where_the_analysis_places_it() {
-    const REACHED: u16 = 500;
+    const REACHED: RegisterIndex = 500;
     let mut random = Random(0x0f4a_3e5e_ed12_3456);
     let (mut offsets, mut bases, mut escapes) = (0, 0, 0);
     for round in 0..3_000u64 {
@@ -538,7 +539,7 @@ fn a_run_finds_the_frame_where_the_analysis_places_it() {
                     stmts.push(ret());
                 } else if random.below(2) == 0 {
                     let target = index + 1 + random.below(last - index);
-                    let tested = Expr::reg(100 + index as u16, 64);
+                    let tested = Expr::reg(100 + index as RegisterIndex, 64);
                     stmts.push(Stmt::brif(Cond::Eq, tested, Expr::number(0), target));
                 }
                 block(index, stmts)
@@ -553,7 +554,7 @@ fn a_run_finds_the_frame_where_the_analysis_places_it() {
         for register in [RBX, RAX, RDI, 1, 2] {
             registers.push((register, 0x10_0000 * (1 + random.below(0x100)) + 0x8000));
         }
-        registers.extend((0..last as u16).map(|index| (100 + index, random.below(2))));
+        registers.extend((0..last as RegisterIndex).map(|index| (100 + index, random.below(2))));
         let setup = vlk_eval::eval::Setup {
             convention: vlk_eval::eval::Convention {
                 arguments: Convention::SysV.arguments(),

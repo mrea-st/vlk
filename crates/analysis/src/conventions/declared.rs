@@ -1,5 +1,6 @@
 //! Where a convention places what a declaration names.
 
+use vlk_arch::arch::RegisterIndex;
 use vlk_loader::loader::dwarf::FunctionTypes;
 use vlk_program::program::Returned;
 use vlk_types::types::abi::{LayoutKind, TypeLayout};
@@ -120,7 +121,7 @@ pub(crate) fn places(types: &FunctionTypes, abi: Abi) -> Result<SignatureAbi, Ab
 pub(crate) fn word_arguments(
     types: &FunctionTypes,
     floats: vlk_base::target::FloatAbi,
-) -> Option<(Vec<Placed>, Option<u16>)> {
+) -> Option<(Vec<Placed>, Option<RegisterIndex>)> {
     let abi = types
         .abi
         .ok()
@@ -151,11 +152,11 @@ fn word_pieces(signature: &mut SignatureAbi) {
         AbiLocation::Register(register)
             if arm && piece.class == Some(RegisterClass::Simd) && piece.bytes == 4 =>
         {
-            Some((register - D0) * 2 + u16::from(piece.low / 4))
+            Some((register - D0) * 2 + RegisterIndex::from(piece.low / 4))
         }
         _ => None,
     };
-    let taken: Vec<u16> = signature
+    let taken: Vec<RegisterIndex> = signature
         .arguments
         .iter()
         .filter_map(|value| match &value.passing {
@@ -165,7 +166,7 @@ fn word_pieces(signature: &mut SignatureAbi) {
         .flatten()
         .filter_map(single)
         .collect();
-    let split = |value: &mut ValueAbi, whole: &dyn Fn(u16) -> bool| {
+    let split = |value: &mut ValueAbi, whole: &dyn Fn(RegisterIndex) -> bool| {
         let aggregate = value.aggregate;
         let Passing::Direct(pieces) = &mut value.passing else {
             return;

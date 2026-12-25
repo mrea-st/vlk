@@ -11,6 +11,7 @@ pub(crate) mod halves;
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
+use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_base::target::Isa;
@@ -71,7 +72,7 @@ pub(crate) fn of_go(program: &Program, address: u64) -> Option<Arc<WideValues>> 
 }
 
 /// The low halves of the registers that pass vectors.
-fn low_halves(convention: Convention) -> Vec<u16> {
+fn low_halves(convention: Convention) -> Vec<RegisterIndex> {
     match convention.vector_arguments() {
         [] => convention.float_arguments().to_vec(),
         // The second doubleword is the low one.
@@ -79,13 +80,13 @@ fn low_halves(convention: Convention) -> Vec<u16> {
     }
 }
 
-fn upper_half(isa: Isa, low: u16) -> u16 {
+fn upper_half(isa: Isa, low: RegisterIndex) -> RegisterIndex {
     if isa.powerpc() { low - 1 } else { low + 1 }
 }
 
 /// The slots of a value of type `ty` in the vector register whose low half is `low`, that one
 /// first.
-pub(crate) fn slots(isa: Isa, low: u16, ty: &CType) -> Vec<u16> {
+pub(crate) fn slots(isa: Isa, low: RegisterIndex, ty: &CType) -> Vec<RegisterIndex> {
     match ty.vector_bytes() {
         Some(bytes) if isa == Isa::X86_64 => vlk_arch::arch::vector_slots(isa, low, bytes),
         _ => vec![low, upper_half(isa, low)],
@@ -93,7 +94,7 @@ pub(crate) fn slots(isa: Isa, low: u16, ty: &CType) -> Vec<u16> {
 }
 
 /// The slots of the whole register whose low half is `low`.
-fn whole_register(isa: Isa, low: u16) -> Vec<u16> {
+fn whole_register(isa: Isa, low: RegisterIndex) -> Vec<RegisterIndex> {
     let most = if isa == Isa::X86_64 { 64 } else { 16 };
     slots(isa, low, &CType::vector(most))
 }
@@ -105,7 +106,7 @@ fn up_to(part: usize) -> CType {
 }
 
 /// Whether the slot holds part of a vector and never a scalar a call passes.
-pub(super) fn vector_alone(isa: Isa, register: u16) -> bool {
+pub(super) fn vector_alone(isa: Isa, register: RegisterIndex) -> bool {
     use vlk_arch::arch::{powerpc, vector_half, x86};
     if isa == Isa::X86_64 {
         // An instruction on a scalar keeps the upper half of 16 bytes.
@@ -122,14 +123,14 @@ pub(crate) fn parameters(
     image: &Image,
     summary: &Summary,
     values: &WideValues,
-) -> Option<Vec<(u16, CType, TypeLayout)>> {
+) -> Option<Vec<(RegisterIndex, CType, TypeLayout)>> {
     let arguments = summary.arguments.as_ref()?;
     if summary.indirect_result || arguments.further.is_some() {
         return None;
     }
     let abi = image.platform_abi().ok()?;
     let general = abi.convention.arguments();
-    let wide = |register: u16| {
+    let wide = |register: RegisterIndex| {
         let mut params = values.params.iter();
         params.find(|(wide, _)| *wide == register).map(|(_, ty)| ty)
     };
@@ -253,7 +254,7 @@ pub(crate) fn declaration(program: &Program, address: u64) -> Option<word_calls:
 
 /// The slots of a vector of type `ty` in the register whose low half is `low`, as a call
 /// returns them.
-pub(crate) fn outputs(isa: Isa, low: u16, ty: &CType) -> Vec<CallOutput> {
+pub(crate) fn outputs(isa: Isa, low: RegisterIndex, ty: &CType) -> Vec<CallOutput> {
     let slots = slots(isa, low, ty).into_iter();
     slots.map(vlk_ir::ir::CallOutput::whole).collect()
 }
@@ -299,7 +300,7 @@ fn read(program: &Program, address: u64, passes: u8) -> Option<WideValues> {
         _ if go => Vec::new(),
         _ => low_halves(convention),
     };
-    let returning: Vec<Vec<u16>> = if go {
+    let returning: Vec<Vec<RegisterIndex>> = if go {
         let kept = Convention::GoAmd64.fixed();
         (0..32)
             .filter_map(|number| vlk_arch::arch::x86::vector_slot(number, 0))
@@ -312,7 +313,7 @@ fn read(program: &Program, address: u64, passes: u8) -> Option<WideValues> {
         vec![whole_register(isa, *lows.first()?)]
     };
     // A constant alone, as the clearing of a register, tells no vector but to its callers.
-    let set = |slot: &u16| {
+    let set = |slot: &RegisterIndex| {
         alone(*slot)
             && stmts().any(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, *slot))
             && read(*slot)
@@ -368,7 +369,7 @@ fn read(program: &Program, address: u64, passes: u8) -> Option<WideValues> {
     returned.extend(floats.filter(|float| !returning.iter().any(|slots| slots.contains(float))));
     let scalars = scalars..returned.len();
     // A structure of vectors has a register for each: the upper halves of the further ones.
-    let further: Vec<u16> = match isa {
+    let further: Vec<RegisterIndex> = match isa {
         Isa::AArch64 => {
             let lows = convention.float_results().iter().skip(1);
             lows.map(|low| upper_half(isa, *low)).collect()
@@ -629,7 +630,7 @@ fn settle(ty: &mut CType, shown: Option<&CType>) {
 /// How a value comes to be.
 enum Made<'a> {
     Computed(&'a Expr),
-    Joined(&'a [u16]),
+    Joined(&'a [RegisterIndex]),
     /// By a call that returns one, of this type where that is known.
     Returned(Option<&'a CType>),
 }
@@ -642,34 +643,34 @@ enum Origin<'a> {
     /// An instruction set it to a constant, which on `AArch64` one on a scalar does too.
     Constant,
     /// The register held it as the function was called.
-    Entry(u16),
+    Entry(RegisterIndex),
     Made(Option<&'a CType>),
 }
 
 struct Values<'a> {
     ssa: &'a Ssa,
     /// The low halves of the registers the function takes vectors in.
-    arguments: &'a [u16],
+    arguments: &'a [RegisterIndex],
     /// The values that serve anything but a return.
-    used: FxHashSet<u16>,
-    entered: FxHashMap<u16, u16>,
-    made: FxHashMap<u16, Made<'a>>,
+    used: FxHashSet<RegisterIndex>,
+    entered: FxHashMap<RegisterIndex, RegisterIndex>,
+    made: FxHashMap<RegisterIndex, Made<'a>>,
     /// The address of the instruction that sets each value.
-    placed: FxHashMap<u16, u64>,
+    placed: FxHashMap<RegisterIndex, u64>,
     /// The φ-functions, by their values, with those of their operands that are left out: what a
     /// call left in the register, where nothing tells that it is a value.
-    unsure: FxHashSet<(u16, u16)>,
+    unsure: FxHashSet<(RegisterIndex, RegisterIndex)>,
     /// The calls of which it is asked what they pass, whose arguments are no use of a value.
     asked: FxHashSet<(usize, usize)>,
     /// What stands for the values a return lists, where it is asked of a call.
-    listed: Option<Vec<u16>>,
+    listed: Option<Vec<RegisterIndex>>,
 }
 
 impl<'a> Values<'a> {
     fn of(
         ssa: &'a Ssa,
         calls: &'a FxHashMap<(usize, usize), Arc<WideValues>>,
-        arguments: &'a [u16],
+        arguments: &'a [RegisterIndex],
     ) -> Self {
         let mut made = FxHashMap::default();
         let mut placed = FxHashMap::default();
@@ -688,7 +689,8 @@ impl<'a> Values<'a> {
                     .map(|(low, ty)| (slots(ssa.ir.isa, *low, ty), ty))
                     .collect();
                 for output in stmt.call_outputs() {
-                    let of = |(slots, _): &&(Vec<u16>, _)| slots.contains(&output.register);
+                    let of =
+                        |(slots, _): &&(Vec<RegisterIndex>, _)| slots.contains(&output.register);
                     let returned = match known.iter().find(of) {
                         Some((_, ty)) => Some(*ty),
                         // The vector another call returns is as wide as its reads show.
@@ -725,7 +727,7 @@ impl<'a> Values<'a> {
     /// The values whose bits `expr` moves or masks, and whether it masks; none where it
     /// computes, or makes an upper half of anything else. Compilers mask whole registers
     /// for scalars too, as to change the sign of one.
-    fn kept(&self, expr: &Expr) -> Option<(Vec<u16>, bool)> {
+    fn kept(&self, expr: &Expr) -> Option<(Vec<RegisterIndex>, bool)> {
         match expr {
             Expr::Const(..) => Some((Vec::new(), false)),
             Expr::Reg { index, .. } => {
@@ -755,7 +757,7 @@ impl<'a> Values<'a> {
     }
 
     /// Where the bits of `value` come from: the values computed, and those of the entry.
-    fn origins(&self, value: u16) -> Vec<(u16, Origin<'a>)> {
+    fn origins(&self, value: RegisterIndex) -> Vec<(RegisterIndex, Origin<'a>)> {
         let mut found = Vec::new();
         let mut seen = FxHashSet::default();
         let mut pending = vec![(value, false)];
@@ -793,7 +795,7 @@ impl<'a> Values<'a> {
     }
 
     /// Whether instructions compute `value` from constants alone.
-    fn constant(&self, value: u16) -> bool {
+    fn constant(&self, value: RegisterIndex) -> bool {
         let mut seen = FxHashSet::default();
         let mut pending = vec![value];
         while let Some(value) = pending.pop() {
@@ -811,7 +813,7 @@ impl<'a> Values<'a> {
     }
 
     /// What each return leaves in the registers `at` of those it lists.
-    fn returned(&self, at: Range<usize>) -> impl Iterator<Item = u16> {
+    fn returned(&self, at: Range<usize>) -> impl Iterator<Item = RegisterIndex> {
         let listed = self.listed.iter();
         let listed = listed.flat_map({
             let at = at.clone();
@@ -840,7 +842,11 @@ impl<'a> Values<'a> {
     /// The type of the vector the function may return in the register of `slots`, the first a
     /// return lists: one it makes, or on `PowerPC` a constant. On x86-64 it is as wide as the
     /// function makes it or callers `read` it, and each slot of it is set on every path.
-    fn result(&self, slots: &[u16], read: &dyn Fn(u16) -> bool) -> Option<CType> {
+    fn result(
+        &self,
+        slots: &[RegisterIndex],
+        read: &dyn Fn(RegisterIndex) -> bool,
+    ) -> Option<CType> {
         let isa = self.ssa.ir.isa;
         if isa == Isa::X86_64 {
             return self.wide_result(0, slots, read, &|_| true);
@@ -864,8 +870,8 @@ impl<'a> Values<'a> {
     fn members(
         &self,
         scalars: &Range<usize>,
-        further: &[u16],
-        read: &dyn Fn(u16) -> bool,
+        further: &[RegisterIndex],
+        read: &dyn Fn(RegisterIndex) -> bool,
     ) -> usize {
         let places = member_places(scalars, further.len() + 1);
         let origins = |at: usize| {
@@ -910,9 +916,9 @@ impl<'a> Values<'a> {
     fn wide_result(
         &self,
         first: usize,
-        slots: &[u16],
-        read: &dyn Fn(u16) -> bool,
-        counts: &dyn Fn(u16) -> bool,
+        slots: &[RegisterIndex],
+        read: &dyn Fn(RegisterIndex) -> bool,
+        counts: &dyn Fn(RegisterIndex) -> bool,
     ) -> Option<CType> {
         let origins = |part: usize| {
             let returned = self.returned(first + part..first + part + 1);
@@ -923,12 +929,12 @@ impl<'a> Values<'a> {
         let last = (2..slots.len()).rev().find(|&part| {
             let origins = origins(part);
             // What a call returned shows only where the function uses it.
-            let made = |(value, origin): &(u16, Origin<'_>)| match origin {
+            let made = |(value, origin): &(RegisterIndex, Origin<'_>)| match origin {
                 Origin::Made(_) => counts(*value),
                 Origin::Called => self.used.contains(value) && counts(*value),
                 _ => false,
             };
-            let set = |(_, origin): &(u16, Origin<'_>)| {
+            let set = |(_, origin): &(RegisterIndex, Origin<'_>)| {
                 matches!(origin, Origin::Made(_) | Origin::Called | Origin::Constant)
             };
             origins.iter().any(made) || origins.iter().any(set) && read(slots[part])
@@ -936,7 +942,7 @@ impl<'a> Values<'a> {
         let ty = up_to(last);
         let parts = slots_of(&ty);
         // What the function was entered with is set only where it is an argument.
-        let set = |(_, origin): &(u16, Origin<'_>)| match origin {
+        let set = |(_, origin): &(RegisterIndex, Origin<'_>)| match origin {
             Origin::Made(_) | Origin::Called | Origin::Constant => true,
             Origin::Entry(_) => self.arguments.contains(&slots[0]),
             Origin::Unset => false,
@@ -949,15 +955,20 @@ impl<'a> Values<'a> {
     /// What a function written in assembly returns, where vectors of more than 16 bytes are
     /// among it: of the registers whose slots each return lists, and the integer after them,
     /// those its callers `read` or it makes for nothing else, as the value of another.
-    fn go_results(&self, registers: &[Vec<u16>], read: &dyn Fn(u16) -> bool) -> Vec<(u16, CType)> {
+    fn go_results(
+        &self,
+        registers: &[Vec<RegisterIndex>],
+        read: &dyn Fn(RegisterIndex) -> bool,
+    ) -> Vec<(RegisterIndex, CType)> {
         let width = registers.first().map_or(0, Vec::len);
         let integer = registers.len() * width;
         let places = (0..registers.len()).map(|at| at * width..(at + 1) * width);
-        let behind: Vec<FxHashSet<u16>> = places
+        let behind: Vec<FxHashSet<RegisterIndex>> = places
             .clone()
             .map(|place| self.behind(self.returned(place).collect()))
             .collect();
-        let returned: Vec<Vec<u16>> = places.map(|place| self.returned(place).collect()).collect();
+        let returned: Vec<Vec<RegisterIndex>> =
+            places.map(|place| self.returned(place).collect()).collect();
         let part_of = |one: usize, other: usize| {
             let mut values = returned[one].iter();
             values.any(|value| self.made.contains_key(value) && behind[other].contains(value))
@@ -975,8 +986,9 @@ impl<'a> Values<'a> {
                 found.extend(ty.map(|ty| (slots[0], ty)));
             }
         }
-        let made = |value: u16| {
-            let made = |(_, origin): &(u16, Origin<'_>)| matches!(origin, Origin::Made(_));
+        let made = |value: RegisterIndex| {
+            let made =
+                |(_, origin): &(RegisterIndex, Origin<'_>)| matches!(origin, Origin::Made(_));
             self.origins(value).iter().any(made) && !self.used.contains(&value)
         };
         if !found.is_empty()
@@ -992,7 +1004,7 @@ impl<'a> Values<'a> {
     /// the vector itself too, for it would have cleared another. The lifter writes a constant
     /// where an instruction reads it, so that one shows no use: it is a result only of a
     /// function that does nothing else.
-    fn returns_vector(&self, slots: &[u16], scalars: Range<usize>) -> bool {
+    fn returns_vector(&self, slots: &[RegisterIndex], scalars: Range<usize>) -> bool {
         let stmts = || {
             self.ssa
                 .ir
@@ -1042,7 +1054,7 @@ impl<'a> Values<'a> {
     }
 
     /// The values of `pending` and all that those are made of.
-    fn behind(&self, mut pending: Vec<u16>) -> FxHashSet<u16> {
+    fn behind(&self, mut pending: Vec<RegisterIndex>) -> FxHashSet<RegisterIndex> {
         let mut found = FxHashSet::default();
         while let Some(value) = pending.pop() {
             if !found.insert(value) {
@@ -1064,16 +1076,16 @@ impl<'a> Values<'a> {
 
     /// The values that serve an effect of the function or the registers `returned` of those
     /// a return lists.
-    fn observed(&self, returned: Range<usize>) -> FxHashSet<u16> {
+    fn observed(&self, returned: Range<usize>) -> FxHashSet<RegisterIndex> {
         self.observed_bits(returned, u64::MAX)
     }
 
     /// The same where only `bits` of each of the registers are returned.
-    fn observed_bits(&self, returned: Range<usize>, bits: u64) -> FxHashSet<u16> {
+    fn observed_bits(&self, returned: Range<usize>, bits: u64) -> FxHashSet<RegisterIndex> {
         let masks: Vec<u64> = (0..returned.end.max(1))
             .map(|at| if returned.contains(&at) { bits } else { 0 })
             .collect();
-        let mut pending: Vec<u16> = self.returned(returned).collect();
+        let mut pending: Vec<RegisterIndex> = self.returned(returned).collect();
         for (block, body) in self.ssa.ir.code.blocks.iter().enumerate() {
             for (position, stmt) in body.stmts.iter().enumerate() {
                 if matches!(stmt.kind, StmtKind::Ret { .. } | StmtKind::Assign { .. }) {
@@ -1109,14 +1121,14 @@ impl<'a> Values<'a> {
 struct Taken<'a> {
     values: &'a Values<'a>,
     /// The values the function does anything with.
-    observed: &'a FxHashSet<u16>,
+    observed: &'a FxHashSet<RegisterIndex>,
     /// The low halves of the argument registers.
-    arguments: &'a [u16],
-    params: BTreeMap<u16, (CType, bool)>,
+    arguments: &'a [RegisterIndex],
+    params: BTreeMap<RegisterIndex, (CType, bool)>,
 }
 
 impl Taken<'_> {
-    fn at(&mut self, value: u16, ty: Option<&CType>, stored: bool) {
+    fn at(&mut self, value: RegisterIndex, ty: Option<&CType>, stored: bool) {
         let isa = self.values.ssa.ir.isa;
         for (value, origin) in self.values.origins(value) {
             let Origin::Entry(register) = origin else {
@@ -1125,7 +1137,7 @@ impl Taken<'_> {
             if !self.observed.contains(&value) {
                 continue;
             }
-            let part = |low: u16| {
+            let part = |low: RegisterIndex| {
                 let mut slots = whole_register(isa, low).into_iter();
                 slots.position(|slot| slot == register)
             };
@@ -1145,7 +1157,7 @@ impl Taken<'_> {
 
     /// A variadic function saves its registers up to the last one. One of 16 bytes that is only
     /// stored may be what its callers left `unset`.
-    fn params(self, unset: &dyn Fn(u16) -> bool) -> Vec<(u16, CType)> {
+    fn params(self, unset: &dyn Fn(RegisterIndex) -> bool) -> Vec<(RegisterIndex, CType)> {
         let last = self.arguments.last().and_then(|last| self.params.get(last));
         let saves = last.is_some_and(|(_, stored)| *stored);
         let params = self.params.into_iter();

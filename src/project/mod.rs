@@ -5,6 +5,7 @@ mod storage;
 mod types;
 
 use std::path::Path;
+use vlk_arch::arch::RegisterIndex;
 
 use serde::{Deserialize, Serialize};
 
@@ -57,14 +58,14 @@ pub enum Target {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Storage {
     Register {
-        register: u16,
+        register: RegisterIndex,
     },
     Stack {
         offset: i64,
     },
     /// A split value identified by its machine register and first definition.
     Definition {
-        register: u16,
+        register: RegisterIndex,
         #[serde(with = "address")]
         block: u64,
         statement: usize,

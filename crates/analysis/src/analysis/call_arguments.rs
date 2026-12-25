@@ -1,4 +1,5 @@
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_arch::arch::RegisterIndex;
 
 use crate::analysis::word_calls::Declared;
 use crate::lift::system_calls::system_call;
@@ -16,7 +17,7 @@ pub(crate) use stacked::{pass_on_stack, place_stacked};
 
 /// The registers the target of a call uses. The one it is loaded from holds a table and
 /// is used, while the one the table is loaded from holds the object the call is given.
-pub(super) fn collect_used_by_target(through: &Expr, out: &mut FxHashSet<u16>) {
+pub(super) fn collect_used_by_target(through: &Expr, out: &mut FxHashSet<RegisterIndex>) {
     match through {
         Expr::Load { addr, .. } => collect_used(addr, out),
         _ => collect_used(through, out),
@@ -29,8 +30,8 @@ pub(super) fn collect_used_by_target(through: &Expr, out: &mut FxHashSet<u16>) {
 fn incoming_arguments(
     ir: &FunctionIr,
     types: Option<&vlk_loader::loader::dwarf::FunctionTypes>,
-) -> FxHashSet<u16> {
-    let mut incoming: FxHashSet<u16> = ir
+) -> FxHashSet<RegisterIndex> {
+    let mut incoming: FxHashSet<RegisterIndex> = ir
         .declaration
         .params
         .iter()
@@ -61,7 +62,7 @@ fn incoming_arguments(
     incoming
 }
 
-type Constants = FxHashMap<u16, u64>;
+type Constants = FxHashMap<RegisterIndex, u64>;
 
 fn constants_left(blocks: &[Block]) -> Vec<Constants> {
     blocks
@@ -90,7 +91,7 @@ fn carried_constant(
     entering: &[Vec<usize>],
     left: &[Constants],
     block: usize,
-    register: u16,
+    register: RegisterIndex,
 ) -> Option<u64> {
     let Some((first, rest)) = entering[block].split_first() else {
         return None;
@@ -113,14 +114,14 @@ pub(super) struct Consumed {
     /// block reads before any call. Simplification can drop such a read, as
     /// a store to a slot nothing reloads, while the value written is no
     /// argument.
-    writes: FxHashSet<(u64, u16)>,
+    writes: FxHashSet<(u64, RegisterIndex)>,
     /// What each call that does not tell passes on the stack, by its address.
     stacked: FxHashMap<u64, stacked::Passed>,
     /// What the argument registers hold at each call through a pointer, by its address.
     at_pointer_calls: FxHashMap<u64, AtPointerCall>,
     /// Whether anything read what the block of a call wrote for it to an argument
     /// register, by the address of the call and the register.
-    set: FxHashMap<(u64, u16), bool>,
+    set: FxHashMap<(u64, RegisterIndex), bool>,
     /// The address each call that does not tell its arguments passes for a result in
     /// memory, by the address of the call.
     result_addresses: FxHashMap<u64, Expr>,
@@ -142,8 +143,8 @@ pub(super) fn consumed_writes(
     let mut consumed = FxHashSet::default();
     let mut set = FxHashMap::default();
     for block in &ir.code.blocks {
-        let mut last: FxHashMap<u16, u64> = FxHashMap::default();
-        let mut read_since: FxHashMap<u16, bool> = FxHashMap::default();
+        let mut last: FxHashMap<RegisterIndex, u64> = FxHashMap::default();
+        let mut read_since: FxHashMap<RegisterIndex, bool> = FxHashMap::default();
         for stmt in &block.stmts {
             let mut reads = FxHashSet::default();
             match stmt {
@@ -260,7 +261,7 @@ pub(super) fn set_up_arguments(
     let left = constants_left(&ir.code.blocks);
     let entering = vlk_ir::ir::cfg::Cfg::normal(&ir.code.blocks).predecessors;
     let now = image.map_or_else(FxHashMap::default, |image| at_pointer_calls(image, ir));
-    let parameters: FxHashSet<u16> = ir
+    let parameters: FxHashSet<RegisterIndex> = ir
         .declaration
         .params
         .iter()
@@ -269,7 +270,7 @@ pub(super) fn set_up_arguments(
         .collect();
     // What each block leaves written, for the blocks it jumps to: a call
     // can follow, as in an epilogue shared by tail calls.
-    let mut exits: Vec<FxHashSet<u16>> = vec![FxHashSet::default(); ir.code.blocks.len()];
+    let mut exits: Vec<FxHashSet<RegisterIndex>> = vec![FxHashSet::default(); ir.code.blocks.len()];
     let mut pointer_calls = Vec::new();
     for (position, block) in ir.code.blocks.iter_mut().enumerate() {
         let mut written = if position == 0 && ir.declaration.convention == Convention::Win64 {
@@ -289,15 +290,15 @@ pub(super) fn set_up_arguments(
             FxHashSet::default()
         };
         let mut constants = Constants::default();
-        let mut touched: FxHashSet<u16> = FxHashSet::default();
+        let mut touched: FxHashSet<RegisterIndex> = FxHashSet::default();
         // What the entry block left in registers, in terms of the registers
         // as the function was entered, for a call through one.
-        let mut entry_values: FxHashMap<u16, Expr> = FxHashMap::default();
+        let mut entry_values: FxHashMap<RegisterIndex, Expr> = FxHashMap::default();
         // Whether the block wrote a register since the previous call only
         // for a later statement to read.
         let mut used = false;
         // The registers written since the previous call that a load took its address from.
-        let mut addressed: FxHashSet<u16> = FxHashSet::default();
+        let mut addressed: FxHashSet<RegisterIndex> = FxHashSet::default();
         for stmt in &mut block.stmts {
             let (stacked, certain) = match (&stmt.kind, stmt.at) {
                 (StmtKind::Call(call), Some(at)) => {
@@ -447,7 +448,7 @@ pub(super) fn set_up_arguments(
                 CType::Function { params, .. } => Some(params.len()),
                 _ => None,
             });
-            let last = |among: &[u16], shows: &dyn Fn(&u16) -> bool| {
+            let last = |among: &[RegisterIndex], shows: &dyn Fn(&RegisterIndex) -> bool| {
                 let last = among
                     .iter()
                     .rposition(|register| shows(register) && written.contains(register));
@@ -598,8 +599,8 @@ pub(super) fn set_up_arguments(
 fn in_entry_terms(
     expr: &Expr,
     word: u32,
-    values: &FxHashMap<u16, Expr>,
-    touched: &FxHashSet<u16>,
+    values: &FxHashMap<RegisterIndex, Expr>,
+    touched: &FxHashSet<RegisterIndex>,
 ) -> Option<Expr> {
     let expr = vlk_ir::ir::visit::unmasked(expr, word);
     match expr {
@@ -644,7 +645,7 @@ fn declared_function(
 ) -> Option<CType> {
     let registers = convention.arguments();
     let in_registers = |ty: &CType| ty.integer().is_some() || ty.is_pointer();
-    let parameter = |register: u16| {
+    let parameter = |register: RegisterIndex| {
         let position = registers
             .iter()
             .position(|argument| *argument == register)?;

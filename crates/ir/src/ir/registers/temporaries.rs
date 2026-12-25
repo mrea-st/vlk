@@ -3,84 +3,85 @@
 //! set uses both; `ALL` lists each with the instruction sets that use it.
 
 use super::{EXCEPTION, EXCHANGE, FLAG_CARRIED, FLAG_OPERANDS, SELECTOR, SWITCH_INDEX, TEMP_BASE};
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 
 /// Whether the zero flag a block receives from the blocks before it is set.
-pub const ZERO_CARRIED: u16 = TEMP_BASE + 0x4c;
+pub const ZERO_CARRIED: RegisterIndex = TEMP_BASE + 0x4c;
 /// The x86 direction flag. The emulator keeps it across calls as machine
 /// state on every instruction set, so no other instruction set uses it.
-pub const DIRECTION: u16 = TEMP_BASE + 0x4d;
+pub const DIRECTION: RegisterIndex = TEMP_BASE + 0x4d;
 /// The flags an x86 string compare leaves, as `lahf` lays them out, and the
 /// overflow flag.
-pub const STRING_FLAGS: u16 = TEMP_BASE + 0x4e;
-pub const STRING_OVERFLOW: u16 = TEMP_BASE + 0x4f;
+pub const STRING_FLAGS: RegisterIndex = TEMP_BASE + 0x4e;
+pub const STRING_OVERFLOW: RegisterIndex = TEMP_BASE + 0x4f;
 /// A flag the x86 string compare saves where the flags before it do not
 /// decide it.
-pub const STRING_UNKNOWN: u16 = TEMP_BASE + 0x57;
+pub const STRING_UNKNOWN: RegisterIndex = TEMP_BASE + 0x57;
 /// The arguments, the remainder and the result of a call that passes or
 /// returns a doubleword in a pair of 32-bit registers.
-pub const PAIR_RESULTS: [u16; 4] = [
+pub const PAIR_RESULTS: [RegisterIndex; 4] = [
     TEMP_BASE + 0x50,
     TEMP_BASE + 0x51,
     TEMP_BASE + 0x52,
     TEMP_BASE + 0x53,
 ];
 /// The outputs of an `AArch64` system register read or exclusive access.
-pub const AARCH64_OUTPUTS: u16 = TEMP_BASE + 0x50;
+pub const AARCH64_OUTPUTS: RegisterIndex = TEMP_BASE + 0x50;
 /// The flags carried into a block as a byte laid out as x86's `lahf` gives
 /// them, and the overflow flag.
-pub const CONDITION_BYTE: u16 = TEMP_BASE + 0x55;
-pub const CONDITION_OVERFLOW: u16 = TEMP_BASE + 0x56;
+pub const CONDITION_BYTE: RegisterIndex = TEMP_BASE + 0x55;
+pub const CONDITION_OVERFLOW: RegisterIndex = TEMP_BASE + 0x56;
 /// The value of a register the flags pass in, while the values of several
 /// that read each other are assigned.
-pub const FLAG_DISPLACED: u16 = TEMP_BASE + 0x54;
+pub const FLAG_DISPLACED: RegisterIndex = TEMP_BASE + 0x54;
 /// The outputs of x86 `cpuid`, `rdtsc` and the other machine instructions.
-pub const X86_OUTPUTS: u16 = TEMP_BASE + 0x58;
+pub const X86_OUTPUTS: RegisterIndex = TEMP_BASE + 0x58;
 /// The operands of an ARM32 floating-point compare, and the status it sets.
-pub const ARM32_COMPARE_LEFT: u16 = TEMP_BASE + 0x5c;
-pub const ARM32_COMPARE_RIGHT: u16 = TEMP_BASE + 0x5d;
-pub const ARM32_FLOAT_STATUS: u16 = TEMP_BASE + 0x5e;
+pub const ARM32_COMPARE_LEFT: RegisterIndex = TEMP_BASE + 0x5c;
+pub const ARM32_COMPARE_RIGHT: RegisterIndex = TEMP_BASE + 0x5d;
+pub const ARM32_FLOAT_STATUS: RegisterIndex = TEMP_BASE + 0x5e;
 /// The old value an `AArch64` atomic access reads.
-pub const AARCH64_ATOMIC: u16 = TEMP_BASE + 0x60;
+pub const AARCH64_ATOMIC: RegisterIndex = TEMP_BASE + 0x60;
 /// The output of a MIPS or RISC-V machine instruction: an exclusive access
 /// or a floating-point control register access.
-pub const MIPS_OUTPUT: u16 = TEMP_BASE + 0x60;
-pub const RISCV_OUTPUT: u16 = TEMP_BASE + 0x60;
+pub const MIPS_OUTPUT: RegisterIndex = TEMP_BASE + 0x60;
+pub const RISCV_OUTPUT: RegisterIndex = TEMP_BASE + 0x60;
 /// What a compare-exchange found that replaces an exclusive load and store of
 /// MIPS, PowerPC or RISC-V.
-pub const EXCLUSIVE_OBSERVED: u16 = TEMP_BASE + 0x61;
+pub const EXCLUSIVE_OBSERVED: RegisterIndex = TEMP_BASE + 0x61;
 /// The outputs of an x86 atomic instruction, and the accumulator and data
 /// registers `cmpxchg16b` writes.
-pub const X86_ATOMIC: u16 = TEMP_BASE + 0x60;
+pub const X86_ATOMIC: RegisterIndex = TEMP_BASE + 0x60;
 /// The values a MIPS instruction holds while it writes their sources, the
 /// address of an unaligned halfword, and a byte-swapped word.
-pub const MIPS_HELD: [u16; 2] = [TEMP_BASE + 0x62, TEMP_BASE + 0x63];
-pub const MIPS_HALF_ADDRESS: u16 = TEMP_BASE + 0x64;
-pub const MIPS_SWAPPED: u16 = TEMP_BASE + 0x65;
+pub const MIPS_HELD: [RegisterIndex; 2] = [TEMP_BASE + 0x62, TEMP_BASE + 0x63];
+pub const MIPS_HALF_ADDRESS: RegisterIndex = TEMP_BASE + 0x64;
+pub const MIPS_SWAPPED: RegisterIndex = TEMP_BASE + 0x65;
 /// The values an x86 EVEX instruction holds while it writes their sources.
-pub const X86_HELD: u16 = TEMP_BASE + 0x70;
-pub const X86_HELD_COUNT: u16 = 32;
+pub const X86_HELD: RegisterIndex = TEMP_BASE + 0x70;
+pub const X86_HELD_COUNT: RegisterIndex = 32;
 /// What an x86 instruction that uses its operand in memory more than once read there.
-pub const X86_READ: std::ops::Range<u16> = TEMP_BASE + 0x90..TEMP_BASE + 0x98;
+pub const X86_READ: std::ops::Range<RegisterIndex> = TEMP_BASE + 0x90..TEMP_BASE + 0x98;
 /// The values an ARM32 vector instruction holds while it writes their
 /// sources.
-pub const ARM32_HELD: u16 = TEMP_BASE + 0x70;
-pub const ARM32_HELD_COUNT: u16 = 16;
+pub const ARM32_HELD: RegisterIndex = TEMP_BASE + 0x70;
+pub const ARM32_HELD_COUNT: RegisterIndex = 16;
 /// The PowerPC temporaries whose values outlive the instruction that sets
 /// them: the reservation, held values, a condition field and the single
 /// each float register holds.
-pub const POWERPC: std::ops::Range<u16> = TEMP_BASE + 0x80..TEMP_BASE + 0xc0;
+pub const POWERPC: std::ops::Range<RegisterIndex> = TEMP_BASE + 0x80..TEMP_BASE + 0xc0;
 /// A parameter passed in a pair of 32-bit core registers, numbered from
 /// here by its first register, and a float passed in a single register
 /// that shares its double register, numbered by the single.
-pub const PARAMETERS: u16 = TEMP_BASE + 0xc0;
-pub const SINGLE_PARAMETERS: u16 = TEMP_BASE + 0xe0;
+pub const PARAMETERS: RegisterIndex = TEMP_BASE + 0xc0;
+pub const SINGLE_PARAMETERS: RegisterIndex = TEMP_BASE + 0xe0;
 
 /// A run of temporaries and the instruction sets that use it.
 pub struct Temporary {
     pub name: &'static str,
-    pub first: u16,
-    pub count: u16,
+    pub first: RegisterIndex,
+    pub count: RegisterIndex,
     pub isas: &'static [Isa],
 }
 
@@ -110,7 +111,7 @@ const PAIRS: &[Isa] = &[
 ];
 const MIPS: &[Isa] = &[Isa::Mips32, Isa::Mips64];
 
-const fn one(name: &'static str, first: u16, isas: &'static [Isa]) -> Temporary {
+const fn one(name: &'static str, first: RegisterIndex, isas: &'static [Isa]) -> Temporary {
     Temporary {
         name,
         first,

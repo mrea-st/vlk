@@ -1,5 +1,6 @@
 use super::recover_divisions;
 use crate::analysis::analyze;
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::semantics::{evaluate, mask, sign_extend};
 use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, RegRef, Stmt, StmtKind};
@@ -73,7 +74,7 @@ fn a_remainder_is_rewritten_only_when_its_multiplier_matches_the_magic() {
     }
 }
 
-pub(super) fn assign(index: u16, width: u8, value: Expr) -> Stmt {
+pub(super) fn assign(index: RegisterIndex, width: u8, value: Expr) -> Stmt {
     Stmt::assign(RegRef::new(index, width), value)
 }
 
@@ -99,9 +100,9 @@ fn extended(value: Expr, bits: u8) -> Expr {
 
 /// What a function of assignments returns for the value in register 0.
 fn run(ir: &FunctionIr, x: u64) -> u64 {
-    let mut registers = std::collections::HashMap::from([(0u16, x)]);
+    let mut registers = std::collections::HashMap::from([(0, x)]);
     for stmt in &ir.code.blocks[0].stmts {
-        let read = |register: u16| registers.get(&register).copied();
+        let read = |register: RegisterIndex| registers.get(&register).copied();
         match &stmt.kind {
             StmtKind::Assign { dest, value, .. } => {
                 let value = evaluate(value, &read).expect("the operands are known");

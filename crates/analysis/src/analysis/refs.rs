@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_loader::loader::Image;
@@ -547,7 +548,7 @@ fn reaching_pairs(
     ir: &FunctionIr,
     predecessors: &[Vec<usize>],
     at: (usize, usize),
-    registers: [u16; 2],
+    registers: [RegisterIndex; 2],
 ) -> Vec<(u64, u64)> {
     let read: [fn(&Expr) -> Option<u64>; 2] = [Expr::place, |length| match length {
         Expr::Const(length, _) => Some(*length),
@@ -583,7 +584,7 @@ fn reaching_pairs(
 
 /// What the last write to `register` among `stmts` leaves in it: `None`
 /// without a write, `Some(None)` when that write is no assignment.
-fn last_write(stmts: &[Stmt], register: u16) -> Option<Option<&Expr>> {
+fn last_write(stmts: &[Stmt], register: RegisterIndex) -> Option<Option<&Expr>> {
     stmts.iter().rev().find_map(|stmt| match &stmt.kind {
         StmtKind::Assign { dest, value, .. } if dest.index == register => Some(Some(value)),
         StmtKind::Call(_)
@@ -764,8 +765,9 @@ mod tests {
     fn a_length_chosen_with_its_pointer_names_that_many_bytes() {
         let data = 0x20000;
         let program = program(data);
-        let assign =
-            |register: u16, value: Expr| Stmt::assign(vlk_ir::ir::RegRef::new(register, 8), value);
+        let assign = |register: RegisterIndex, value: Expr| {
+            Stmt::assign(vlk_ir::ir::RegRef::new(register, 8), value)
+        };
         let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
         ir.code.blocks = vec![
             vlk_ir::ir::Block {

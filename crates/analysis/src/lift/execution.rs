@@ -1,10 +1,11 @@
 use super::machine::{Decoded, Machine};
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::{Block, Expr, RegRef, ReturnInstruction, Stmt, StmtKind, Trap};
 use vlk_types::types::CallKind;
 
-pub const DIRECTION: u16 = super::x86_64::DIRECTION;
+pub const DIRECTION: RegisterIndex = super::x86_64::DIRECTION;
 
-pub const ADDRESS: u16 = u16::MAX;
+pub const ADDRESS: RegisterIndex = RegisterIndex::MAX;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Mode {

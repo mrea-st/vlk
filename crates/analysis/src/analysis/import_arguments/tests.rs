@@ -3,6 +3,7 @@ use super::{
     results_of, returns_in_memory, sites_of, undecided, unshown,
 };
 use rustc_hash::FxHashSet;
+use vlk_arch::arch::RegisterIndex;
 
 use crate::testing::assign;
 use vlk_ir::ir::{BinOp, Block, Call, Cond, Expr, RegRef, Stmt, StmtKind};
@@ -11,7 +12,7 @@ use vlk_types::types::{CallKind, Convention, Precision};
 
 const IMPORT: u64 = 0x9000;
 const OTHER: u64 = 0x8000;
-const SP: u16 = 31;
+const SP: RegisterIndex = 31;
 
 fn arguments(sites: &[Site], convention: Convention) -> Arguments {
     super::arguments(sites, convention, convention.float_arguments()).expect("known arguments")
@@ -21,7 +22,7 @@ fn at(position: u64) -> Option<u64> {
     Some(0x1000 + 4 * position)
 }
 
-fn load(base: u16) -> Expr {
+fn load(base: RegisterIndex) -> Expr {
     Expr::load(
         Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::number(8)),
         8,
@@ -49,7 +50,7 @@ fn ret() -> Stmt {
 }
 
 /// Branches to the block `target` where `register` is zero.
-fn branch(register: u16, target: u64) -> Stmt {
+fn branch(register: RegisterIndex, target: u64) -> Stmt {
     Stmt::brif(
         Cond::Eq,
         Expr::reg(register, 64),
@@ -1001,7 +1002,7 @@ fn a_write_of_part_of_a_register_reads_no_parameter() {
             stmts: vec![assign(3, value)],
         }];
         let reads = entry_reads(&image(), &blocks, Convention::Aapcs64);
-        reads.into_keys().collect::<FxHashSet<u16>>()
+        reads.into_keys().collect::<FxHashSet<RegisterIndex>>()
     };
     assert!(read(low(Expr::reg(3, 64))).is_empty());
     assert!(read(low(Expr::reg(2, 64))).contains(&2));
@@ -1088,7 +1089,7 @@ fn a_register_only_the_calls_of_an_import_read_holds_the_address_of_its_result()
         let sites: Vec<Site> = functions.into_iter().flat_map(sites).collect();
         returns_in_memory(sites.iter())
     };
-    let store = |value: u16| Stmt::store(Expr::reg(19, 64), Expr::reg(value, 64), 8);
+    let store = |value: RegisterIndex| Stmt::store(Expr::reg(19, 64), Expr::reg(value, 64), 8);
     // mov x8, sp; bl make
     let sets = || vec![vec![assign(8, Expr::reg(SP, 64)), call(IMPORT), ret()]];
     // ldr x8, [x19, #8]; str x8, [x19]; bl make
@@ -1174,8 +1175,8 @@ fn go_s_assembly_hands_its_arguments_on_to_c() {
 /// as unoptimized code does, reads a parameter from each.
 #[test]
 fn a_saved_register_of_a_variadic_function_is_no_parameter() {
-    let read = |first: u16| {
-        let store = |register: u16, at: i64| {
+    let read = |first: RegisterIndex| {
+        let store = |register: RegisterIndex, at: i64| {
             let to = Expr::bin(BinOp::Add, Expr::reg(SP, 64), Expr::number(at as u64));
             Stmt::store(to, Expr::reg(register, 64), 8)
         };
@@ -1278,7 +1279,7 @@ fn a_call_is_open_while_the_register_after_its_arguments_is_untouched() {
 fn a_double_moved_to_two_registers_leaves_out_the_one_before() {
     use Register::{Entered, Handed, Lost, Set};
     use vlk_base::target::Isa;
-    const D16: u16 = 80;
+    const D16: RegisterIndex = 80;
     let half = |high: bool| {
         let whole = Expr::reg(D16, 64);
         if high {
@@ -1413,7 +1414,7 @@ fn a_double_returned_in_two_registers_is_copied_to_two() {
         let registers = convention.arguments();
         let (low, high) = crate::conventions::words::result_registers(&image);
         let [first, second] = if big { [high, low] } else { [low, high] };
-        let copy = |to: u16, from: u16| assign(to, Expr::reg(from, 32));
+        let copy = |to: RegisterIndex, from: RegisterIndex| assign(to, Expr::reg(from, 32));
         let sp = Expr::reg(vlk_arch::arch::stack_pointer(isa), 32);
         let slot = |offset| Expr::bin(BinOp::Add, sp.clone(), Expr::number(offset));
         let load = |offset| Expr::load(slot(offset), 4);
@@ -1464,7 +1465,7 @@ fn a_changed_register_before_a_double_is_no_contradiction() {
 #[test]
 fn a_register_that_copies_the_float_of_its_position_passes_the_float() {
     use Register::{Entered, Held, Lost, Set};
-    let passed = |convention: Convention, copied: u16| {
+    let passed = |convention: Convention, copied: RegisterIndex| {
         let integers = convention.arguments();
         let floats = convention.float_arguments();
         let stmts = [assign(integers[1], Expr::reg(copied, 64))];

@@ -37,6 +37,7 @@ use horn::horn;
 use run::{Run, Start, left_on_entry, run, start, starting};
 use solver::Stats;
 pub(super) use solver::{Reply, Solver, recalled};
+use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::OnceCell;
@@ -99,7 +100,7 @@ pub struct Application {
     /// How the rewritten side returns less than the original, where its type does.
     pub narrowed: Option<Narrowed>,
     /// The registers compared at each return, with the low bits compared.
-    pub compared: BTreeMap<u16, (u32, Compared)>,
+    pub compared: BTreeMap<RegisterIndex, (u32, Compared)>,
     /// Whether a side divides by a value that may be zero, where such a division faults.
     pub faulting_division: bool,
     /// Whether a register is taken to come back from a slot of the frame past a store or a
@@ -115,17 +116,17 @@ pub struct Application {
     /// them there.
     pub landing_pads: Vec<(u64, Vec<(u64, u64)>)>,
     /// The stack pointer, on an architecture with 32-bit addresses.
-    pub narrow_stack: Option<u16>,
+    pub narrow_stack: Option<RegisterIndex>,
     pub big_endian: bool,
     /// The stack pointer, and how far each side's is from its value on entry when each block
     /// starts, original side first, as [`frame::stack_entries`] has it.
-    pub stack_entries: (u16, [Vec<Option<i64>>; 2]),
+    pub stack_entries: (RegisterIndex, [Vec<Option<i64>>; 2]),
     /// The stack pointer, when the function hands out no address of its
     /// frame.
-    pub private_frame: Option<u16>,
+    pub private_frame: Option<RegisterIndex>,
     /// The stack pointer, when the function hands out an address of its frame, but none that a
     /// callee gets.
-    pub unseen_frame: Option<u16>,
+    pub unseen_frame: Option<RegisterIndex>,
     /// Whether a function that hands out an address of its frame makes a call or orders its
     /// memory accesses before it does, which leaves the frame as a private one.
     pub private_first: bool,
@@ -137,7 +138,7 @@ pub struct Application {
     pub frames: Option<Frames>,
     pub convention: vlk_types::types::Convention,
     /// The stack pointer and what the function knows of it on entry.
-    pub entry_alignment: Option<(u16, vlk_types::types::EntryAlignment)>,
+    pub entry_alignment: Option<(RegisterIndex, vlk_types::types::EntryAlignment)>,
     /// The low bits of the returned value the rewritten side's return type keeps; none when
     /// it returns nothing.
     pub returned: Option<u32>,
@@ -149,25 +150,25 @@ pub struct Application {
     pub without_result_address: BTreeSet<u64>,
     /// The arguments, by position and the vector register that holds each, of which a
     /// callee takes a single-precision float.
-    pub single_arguments: BTreeMap<u64, BTreeSet<(usize, u16)>>,
+    pub single_arguments: BTreeMap<u64, BTreeSet<(usize, RegisterIndex)>>,
     /// Registers each call of the original side, by block start and
     /// position, reads unnamed that hold only scratch it passes by, as
     /// `split_variables` takes them.
-    pub scratch_reads: BTreeMap<(u64, usize), BTreeSet<u16>>,
+    pub scratch_reads: BTreeMap<(u64, usize), BTreeSet<RegisterIndex>>,
     /// Machine registers whose values on entry fit in 32 bits.
-    pub narrow_registers: BTreeSet<u16>,
+    pub narrow_registers: BTreeSet<RegisterIndex>,
     /// Parameters the function enters with in two registers, low half first.
-    pub entry_pairs: BTreeMap<u16, (u16, u16)>,
+    pub entry_pairs: BTreeMap<RegisterIndex, (RegisterIndex, RegisterIndex)>,
     /// Parameters the function enters with in one half of a register: the
     /// register and the shift of that half.
-    pub entry_halves: BTreeMap<u16, (u16, u32)>,
+    pub entry_halves: BTreeMap<RegisterIndex, (RegisterIndex, u32)>,
     /// Registers the function enters with extended from their low bits,
     /// as the ABI has callers extend the narrow integers its declaration
     /// takes.
-    pub entry_extensions: BTreeMap<u16, vlk_types::types::Extension>,
+    pub entry_extensions: BTreeMap<RegisterIndex, vlk_types::types::Extension>,
     /// Those among them that only the parameter's type extends: the function as printed has
     /// no more of it than that.
-    pub typed_parameters: BTreeSet<u16>,
+    pub typed_parameters: BTreeSet<RegisterIndex>,
     /// The calls whose callees are declared to return narrow integers the
     /// ABI has them extend.
     pub result_extensions: vlk_ir::ir::ResultExtensions,
@@ -178,10 +179,10 @@ pub struct Application {
     /// Argument registers of the convention in which the declaration takes
     /// no parameter: the caller leaves nothing the function may rely on in
     /// them.
-    pub unset_on_entry: BTreeSet<u16>,
+    pub unset_on_entry: BTreeSet<RegisterIndex>,
     /// The registers `va_arg` gives the rewritten side for the arguments it reads: those the
     /// original has nowhere.
-    pub variable_arguments: BTreeSet<u16>,
+    pub variable_arguments: BTreeSet<RegisterIndex>,
     /// The address and width of each field of an argument list a `va_arg` of either side
     /// reads.
     pub list_fields: Vec<(Expr, u8)>,
@@ -390,7 +391,7 @@ type Candidate = (Expr, Expr);
 
 /// For the original side and then the rewritten one, the symbol each register enters as
 /// where both sides read one symbol.
-type Shared = [BTreeMap<u16, String>; 2];
+type Shared = [BTreeMap<RegisterIndex, String>; 2];
 
 #[must_use]
 pub fn check(application: &Application, rlimit: u64, bounded_rlimit: u64) -> Verdict {
@@ -409,8 +410,8 @@ pub fn check(application: &Application, rlimit: u64, bounded_rlimit: u64) -> Ver
 pub fn private_frame(
     blocks: &[Block],
     landing_pads: &[(u64, Vec<(u64, u64)>)],
-    sp: u16,
-) -> Option<u16> {
+    sp: RegisterIndex,
+) -> Option<RegisterIndex> {
     facts::frame_private(blocks, landing_pads, sp).then_some(sp)
 }
 
@@ -953,14 +954,14 @@ struct Product {
     reread: OnceCell<Option<Reread>>,
     candidates: Vec<Candidate>,
     /// The registers a candidate makes equal on the two sides.
-    registers: Vec<u16>,
+    registers: Vec<RegisterIndex>,
     runs: Vec<Run>,
     start: Start,
     reached: Vec<bool>,
     entered_again: bool,
     /// The registers each block enters holding what a call left, on the
     /// original side.
-    left: Vec<BTreeSet<u16>>,
+    left: Vec<BTreeSet<RegisterIndex>>,
     constants: run::Constants,
     /// The candidates each block starts with: not those a concrete run breaks on
     /// entering it, nor, until the quick inference without them fails, those it need not keep
@@ -1043,7 +1044,7 @@ impl Product {
         if candidates.len().saturating_mul(before.len()) > LOOKED_AT {
             return Err(too_many);
         }
-        let mut registers: Vec<u16> = candidates
+        let mut registers: Vec<RegisterIndex> = candidates
             .iter()
             .filter_map(|candidate| match candidate {
                 (
@@ -1696,9 +1697,11 @@ impl Product {
     /// two sides, with the undefined-bit masks: registers equal through a chain of its
     /// equations are one symbol, named after the least original register among them.
     fn shared(&self, invariant: &BTreeSet<usize>) -> Shared {
-        let mut class: BTreeMap<(usize, u16), usize> = BTreeMap::new();
+        let mut class: BTreeMap<(usize, RegisterIndex), usize> = BTreeMap::new();
         let mut classes = 0;
-        let mut join = |class: &mut BTreeMap<(usize, u16), usize>, a: u16, b: u16| {
+        let mut join = |class: &mut BTreeMap<(usize, RegisterIndex), usize>,
+                        a: RegisterIndex,
+                        b: RegisterIndex| {
             let (a, b) = ((0, a), (1, b));
             let joined = match (class.get(&a).copied(), class.get(&b).copied()) {
                 (Some(first), Some(second)) => {
@@ -1745,7 +1748,7 @@ impl Product {
         // A register of each side equal to one expression of the other side's registers,
         // as a frame pointer is to the stack pointer plus its offset, when the two sides
         // read each register of the expression as one symbol: the two registers are equal.
-        let mut through: [FxHashMap<&Expr, Vec<u16>>; 2] = Default::default();
+        let mut through: [FxHashMap<&Expr, Vec<RegisterIndex>>; 2] = Default::default();
         for &candidate in invariant {
             let (side, register, value) = match &self.candidates[candidate] {
                 (Expr::Reg { .. }, Expr::Reg { .. }) => continue,
@@ -1774,7 +1777,7 @@ impl Product {
                 }
             }
         }
-        let mut names: BTreeMap<usize, u16> = BTreeMap::new();
+        let mut names: BTreeMap<usize, RegisterIndex> = BTreeMap::new();
         for (&(side, register), &joined) in &class {
             if side == 0 {
                 names.entry(joined).or_insert(register);

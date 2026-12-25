@@ -1,4 +1,5 @@
 use rustc_hash::FxHashSet;
+use vlk_arch::arch::RegisterIndex;
 
 use super::{expression, identity_output, return_type, scalar_fusion, scalar_output};
 use crate::render::expr::{self, Ctx};
@@ -10,7 +11,7 @@ use vlk_ir::ir::{Call, CallOutput, Expr, ResultRegister, Stmt, StmtKind, VARIABL
 use vlk_types::types::CType;
 
 /// The value of a register when no variable is known to hold another type.
-fn held(index: u16, ctx: &Ctx<'_>) -> Printed {
+fn held(index: RegisterIndex, ctx: &Ctx<'_>) -> Printed {
     let text = ctx.register(index, 64);
     if let Some(precision) = ctx.known(index).float {
         Printed::float(text, precision, 13)
@@ -64,7 +65,7 @@ fn member(
 }
 
 /// Which of `results` is in `register`, and which part of it.
-fn place(results: &[ResultRegister], register: u16, isa: Isa) -> Option<(usize, usize)> {
+fn place(results: &[ResultRegister], register: RegisterIndex, isa: Isa) -> Option<(usize, usize)> {
     results.iter().enumerate().find_map(|(position, result)| {
         let mut slots = result.slots(isa).into_iter();
         Some((position, slots.position(|slot| slot == register)?))
@@ -245,7 +246,7 @@ fn members(
     call: &Stmt,
     text: &str,
     used: &[(usize, &CallOutput)],
-    preserved: &[(usize, u16)],
+    preserved: &[(usize, RegisterIndex)],
     ctx: &Ctx<'_>,
 ) -> Option<Body> {
     let results = super::members(call, ctx)?;

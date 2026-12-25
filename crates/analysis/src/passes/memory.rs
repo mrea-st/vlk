@@ -1,3 +1,4 @@
+use vlk_arch::arch::RegisterIndex;
 use vlk_arch::arch::stack_pointer;
 
 use vlk_ir::ir::cfg::Liveness;
@@ -19,11 +20,11 @@ pub(crate) mod writes;
 pub use forward::forward_stored_values;
 pub use promote::promote_frame_slots;
 
-pub fn fixed_private_frame(ir: &FunctionIr, sp: u16) -> bool {
+pub fn fixed_private_frame(ir: &FunctionIr, sp: RegisterIndex) -> bool {
     fixed_private_frame_blocks(&ir.code.blocks, sp)
 }
 
-pub(crate) fn fixed_private_frame_blocks(blocks: &[vlk_ir::ir::Block], sp: u16) -> bool {
+pub(crate) fn fixed_private_frame_blocks(blocks: &[vlk_ir::ir::Block], sp: RegisterIndex) -> bool {
     !frame_addresses_escape(blocks, sp)
         && !blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
             matches!(
@@ -41,7 +42,7 @@ pub(crate) fn fixed_private_frame_blocks(blocks: &[vlk_ir::ir::Block], sp: u16) 
             .any(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, sp))
 }
 
-pub fn private_address(addr: &Expr, width: u8, sp: u16) -> bool {
+pub fn private_address(addr: &Expr, width: u8, sp: RegisterIndex) -> bool {
     if !full_frame_register(addr, sp) {
         return false;
     }
@@ -50,7 +51,7 @@ pub fn private_address(addr: &Expr, width: u8, sp: u16) -> bool {
         .is_some_and(|end| end <= 0)
 }
 
-fn full_frame_register(expr: &Expr, sp: u16) -> bool {
+fn full_frame_register(expr: &Expr, sp: RegisterIndex) -> bool {
     match expr {
         Expr::Reg { index, width } if *index == sp => *width == 64,
         _ => vlk_ir::ir::visit::children(expr)
@@ -94,7 +95,7 @@ pub(crate) fn private_place(at: Address, bytes: u8, spills: Option<(i64, i64)>) 
     at.below_entry(bytes) || at.base == Base::Stack && private_slot(at.offset, bytes, spills)
 }
 
-fn private_loads(value: &Expr, sp: u16) -> bool {
+fn private_loads(value: &Expr, sp: RegisterIndex) -> bool {
     match value {
         Expr::Load { addr, width, .. } => {
             private_address(addr, *width, sp) && private_loads(addr, sp)
@@ -108,13 +109,18 @@ fn private_loads(value: &Expr, sp: u16) -> bool {
 /// Atomics order shared memory even at a disjoint address: only register expressions
 /// and loads from an unescaped frame may cross one. Incoming stack arguments remain
 /// shared with the caller.
-pub(crate) fn crosses_atomic(value: &Expr, sp: u16, private_frame: bool) -> bool {
+pub(crate) fn crosses_atomic(value: &Expr, sp: RegisterIndex, private_frame: bool) -> bool {
     !vlk_ir::ir::visit::reads_memory(value) || (private_frame && private_loads(value, sp))
 }
 
 /// Whether `value` is the same computed before or after `stmt`, as far as
 /// `stmt` orders memory or changes how floats round.
-pub(crate) fn crosses_barrier(value: &Expr, stmt: &Stmt, sp: u16, private_frame: bool) -> bool {
+pub(crate) fn crosses_barrier(
+    value: &Expr,
+    stmt: &Stmt,
+    sp: RegisterIndex,
+    private_frame: bool,
+) -> bool {
     !memory_ordering_barrier(stmt)
         || (crosses_atomic(value, sp, private_frame) && !rounds_otherwise(value, stmt))
 }
@@ -185,7 +191,7 @@ fn rounds_otherwise(value: &Expr, stmt: &Stmt) -> bool {
 
 /// Whether an address in the frame is used as a value: stored, passed, or
 /// computed with, rather than only loaded and stored through.
-pub fn frame_address_escapes(ir: &FunctionIr, sp: u16) -> bool {
+pub fn frame_address_escapes(ir: &FunctionIr, sp: RegisterIndex) -> bool {
     frame_addresses_escape(&ir.code.blocks, sp)
 }
 
@@ -211,12 +217,12 @@ fn fuse_load_op_store_unchecked(ir: &mut FunctionIr) {
 }
 
 /// Whether anything reads what a register holds before a statement of a block.
-type ReadAfter<'a> = &'a dyn Fn(&[Stmt], usize, u16) -> bool;
+type ReadAfter<'a> = &'a dyn Fn(&[Stmt], usize, RegisterIndex) -> bool;
 
 fn fuse_block(
     block: &mut vlk_ir::ir::Block,
     read_after: ReadAfter<'_>,
-    sp: u16,
+    sp: RegisterIndex,
     private_frame: bool,
 ) {
     let mut fused = vec![false; block.stmts.len()];
@@ -243,7 +249,7 @@ fn update_from(
     stmts: &[Stmt],
     index: usize,
     read_after: ReadAfter<'_>,
-    sp: u16,
+    sp: RegisterIndex,
     private_frame: bool,
 ) -> Option<(usize, usize, Expr)> {
     let back = |op_at, dest, address: &Expr, update: Expr| {
@@ -300,7 +306,7 @@ fn update_from(
     back(op_at, dest, &address, update)
 }
 
-fn temporary_load(stmt: &Stmt) -> Option<(u16, Expr, Expr)> {
+fn temporary_load(stmt: &Stmt) -> Option<(RegisterIndex, Expr, Expr)> {
     let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
         return None;
     };
@@ -317,14 +323,14 @@ fn temporary_load(stmt: &Stmt) -> Option<(u16, Expr, Expr)> {
 
 /// Whether `value` is an operation on `dest` and something that does not
 /// read it.
-fn updates(value: &Expr, dest: u16) -> bool {
+fn updates(value: &Expr, dest: RegisterIndex) -> bool {
     let Expr::Bin { lhs, rhs, .. } = untruncated(value) else {
         return false;
     };
     reads_temporary(lhs, dest) && vlk_ir::ir::visit::count_register(rhs, dest) == 0
 }
 
-fn inline_update(stmt: &Stmt) -> Option<(u16, Expr, Expr)> {
+fn inline_update(stmt: &Stmt) -> Option<(RegisterIndex, Expr, Expr)> {
     let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
         return None;
     };
@@ -347,11 +353,11 @@ fn inline_update(stmt: &Stmt) -> Option<(u16, Expr, Expr)> {
 fn store_back(
     stmts: &[Stmt],
     op_at: usize,
-    dest: u16,
+    dest: RegisterIndex,
     address: &Expr,
     update: &Expr,
     read_after: ReadAfter<'_>,
-    (sp, private_frame): (u16, bool),
+    (sp, private_frame): (RegisterIndex, bool),
 ) -> Option<usize> {
     let mut sources = rustc_hash::FxHashSet::default();
     vlk_ir::ir::visit::collect_reads(update, &mut sources);
@@ -376,7 +382,7 @@ fn store_back(
     None
 }
 
-fn fusion_barrier(stmt: &Stmt, sources: &rustc_hash::FxHashSet<u16>) -> bool {
+fn fusion_barrier(stmt: &Stmt, sources: &rustc_hash::FxHashSet<RegisterIndex>) -> bool {
     if sources
         .iter()
         .any(|register| vlk_ir::ir::visit::statement_writes_register(stmt, *register))
@@ -414,7 +420,7 @@ fn store_update(stmt: &mut Stmt, update: &Expr) {
     };
 }
 
-fn reads_temporary(value: &Expr, dest: u16) -> bool {
+fn reads_temporary(value: &Expr, dest: RegisterIndex) -> bool {
     let Expr::Reg { index, .. } = untruncated(value) else {
         return false;
     };

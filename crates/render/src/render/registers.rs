@@ -1,6 +1,7 @@
 //! What is known of the registers and variables the body names.
 
 use rustc_hash::FxHashMap;
+use vlk_arch::arch::RegisterIndex;
 use vlk_types::types::{CType, Precision};
 
 use super::expr::Declared;
@@ -23,7 +24,7 @@ pub(crate) struct Register {
     pub(super) go_word: Option<CType>,
     /// The parameter it is for its whole life: its setting from the parameter's
     /// register is the parameter itself.
-    pub(super) parameter: Option<u16>,
+    pub(super) parameter: Option<RegisterIndex>,
     /// Whether the declarations set it, to storage they stand for.
     pub(super) bound: bool,
     /// Whether it is written by the name of its low 32 bits, all that is read of it.
@@ -41,22 +42,22 @@ pub(crate) struct Register {
 
 #[derive(Default)]
 pub(crate) struct Registers {
-    known: FxHashMap<u16, Register>,
+    known: FxHashMap<RegisterIndex, Register>,
     unknown: Register,
 }
 
 impl Registers {
-    pub(super) fn at(&mut self, index: u16) -> &mut Register {
+    pub(super) fn at(&mut self, index: RegisterIndex) -> &mut Register {
         self.known.entry(index).or_default()
     }
 
-    pub(super) fn iter(&self) -> impl Iterator<Item = (u16, &Register)> {
+    pub(super) fn iter(&self) -> impl Iterator<Item = (RegisterIndex, &Register)> {
         self.known.iter().map(|(index, known)| (*index, known))
     }
 }
 
 impl super::Ctx<'_> {
-    pub(super) fn known(&self, index: u16) -> &Register {
+    pub(super) fn known(&self, index: RegisterIndex) -> &Register {
         self.registers
             .known
             .get(&index)

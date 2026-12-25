@@ -5,6 +5,7 @@
 //! the result. A callee nothing declares is passed and returns the vectors its
 //! code shows whole.
 
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::{BinOp, Call, CallOutput, Expr, RegRef, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_program::program::{Program, Summary, WideValues};
@@ -57,7 +58,7 @@ pub(super) fn call(program: &Program, stmt: &mut Stmt, summaries: crate::lift::S
         let Some(passed) = passed else { return };
         values.extend(passed);
     }
-    let returned: Vec<u16> = match abi.result.as_ref().map(|result| &result.passing) {
+    let returned: Vec<RegisterIndex> = match abi.result.as_ref().map(|result| &result.passing) {
         None => Vec::new(),
         Some(Passing::Direct(pieces)) => pieces
             .iter()

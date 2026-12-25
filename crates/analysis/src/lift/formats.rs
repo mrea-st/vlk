@@ -1,10 +1,11 @@
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::{Call, Expr, Stmt, StmtKind};
 
 use super::Summaries;
 
 /// The address the statements leave whole in `register`, where the last
 /// write of it is a constant.
-fn left_in(stmts: &[Stmt], register: u16) -> Option<u64> {
+fn left_in(stmts: &[Stmt], register: RegisterIndex) -> Option<u64> {
     stmts.iter().fold(None, |held, stmt| match stmt {
         Stmt {
             kind:

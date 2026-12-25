@@ -1,6 +1,7 @@
 use std::cell::Cell;
 use std::ffi::c_void;
 use std::sync::Once;
+use vlk_arch::arch::RegisterIndex;
 
 use yaxpeax_arch::{Decoder, ReaderBuilder};
 use yaxpeax_arm::armv8::a64::{self, Operand};
@@ -16,7 +17,7 @@ use vlk_ir::ir::FunctionIr;
 /// The general registers a case may use: the harness keeps its state
 /// pointer in x28, x18 belongs to the platform, and x29, x30 and sp hold
 /// the frame.
-fn usable(index: u16) -> bool {
+fn usable(index: RegisterIndex) -> bool {
     !matches!(index, 18 | 28 | 29 | 30)
 }
 
@@ -92,13 +93,13 @@ type State = [u64; 46];
 
 const VECTORS: usize = 30;
 
-fn registers(initial: &State) -> Vec<(u16, u64)> {
-    (0..28u16)
+fn registers(initial: &State) -> Vec<(RegisterIndex, u64)> {
+    (0..28)
         .filter(|index| usable(*index))
-        .map(|index| (index, initial[usize::from(index)]))
+        .map(|index| (index, initial[index as usize]))
         .chain((0..16).map(|half| {
             (
-                vlk_arch::arch::aarch64::V0 + half as u16,
+                vlk_arch::arch::aarch64::V0 + half as RegisterIndex,
                 initial[VECTORS + half],
             )
         }))
@@ -263,9 +264,9 @@ fn register_only(instruction: &a64::Instruction) -> bool {
         | Operand::SIMDRegisterElements(_, number, _)
         | Operand::SIMDRegisterElementsLane(_, number, ..) => number < 8,
         Operand::Register(_, index) | Operand::RegShift(_, _, _, index) => {
-            index == 31 || usable(index)
+            index == 31 || usable(index.into())
         }
-        Operand::RegisterOrSP(_, index) => index != 31 && usable(index),
+        Operand::RegisterOrSP(_, index) => index != 31 && usable(index.into()),
         _ => false,
     })
 }
@@ -375,7 +376,7 @@ fn check_after_compare(
     };
     let mut state: State = [0; 46];
     for (index, slot) in state.iter_mut().enumerate().take(28) {
-        if usable(index as u16) {
+        if usable(index as RegisterIndex) {
             *slot = value(seed, 0x100 + index as u64);
         }
     }
@@ -396,11 +397,11 @@ fn check_after_compare(
     findings.tried += 1;
 
     let registers = registers(&initial);
-    let processor = |index: u16| match index.checked_sub(vlk_arch::arch::aarch64::V0) {
-        Some(half) => state[VECTORS + usize::from(half)],
-        None => state[usize::from(index)],
+    let processor = |index: RegisterIndex| match index.checked_sub(vlk_arch::arch::aarch64::V0) {
+        Some(half) => state[VECTORS + half as usize],
+        None => state[index as usize],
     };
-    let name = |index: u16| match index.checked_sub(vlk_arch::arch::aarch64::V0) {
+    let name = |index: RegisterIndex| match index.checked_sub(vlk_arch::arch::aarch64::V0) {
         Some(half) if half % 2 == 1 => format!("v{}_hi", half / 2),
         Some(half) => format!("d{}", half / 2),
         None => format!("x{index}"),
@@ -564,14 +565,8 @@ fn sqdmulh_vector_results_match_the_processor() {
             limit - 2,
             limit - 1,
         ];
-        for (d, n, m) in [
-            (0u16, 1u16, 2u16),
-            (1, 1, 2),
-            (2, 1, 2),
-            (0, 1, 1),
-            (1, 1, 1),
-        ] {
-            let word = base | u32::from(m) << 16 | u32::from(n) << 5 | u32::from(d);
+        for (d, n, m) in [(0, 1, 2), (1, 1, 2), (2, 1, 2), (0, 1, 1), (1, 1, 1)] {
+            let word = base | m << 16 | n << 5 | d;
             let decoded = decode(word).expect("valid SQDMULH encoding");
             assert_eq!(decoded.opcode, a64::Opcode::SQDMULH);
             let ir = lift_words(&[word, RET]).expect("SQDMULH lift");
@@ -579,7 +574,7 @@ fn sqdmulh_vector_results_match_the_processor() {
             for row in 0..if n == m { 9 } else { 81 } {
                 let mut state: State = std::array::from_fn(|index| hash(0x5eed, index as u64));
                 state[NZCV] = (checked as u64 & 0xf) << 28;
-                let mut fill = |number: u16, second: bool| {
+                let mut fill = |number: RegisterIndex, second: bool| {
                     for half in 0..if full { 2 } else { 1 } {
                         let mut value = 0;
                         for lane in 0..64 / bits as usize {
@@ -592,7 +587,7 @@ fn sqdmulh_vector_results_match_the_processor() {
                             let element = edges[index % edges.len()] as u64 & ((1u64 << bits) - 1);
                             value |= element << (lane * bits as usize);
                         }
-                        state[VECTORS + 2 * usize::from(number) + half] = value;
+                        state[VECTORS + 2 * number as usize + half] = value;
                     }
                 };
                 fill(n, false);
@@ -612,8 +607,8 @@ fn sqdmulh_vector_results_match_the_processor() {
                 assert!(memory.is_empty());
                 for &(index, start) in &registers {
                     let actual = match index.checked_sub(vlk_arch::arch::aarch64::V0) {
-                        Some(half) => state[VECTORS + usize::from(half)],
-                        None => state[usize::from(index)],
+                        Some(half) => state[VECTORS + half as usize],
+                        None => state[index as usize],
                     };
                     assert_eq!(
                         after.get(&index).copied().unwrap_or(start),
@@ -631,7 +626,7 @@ fn sqdmulh_vector_results_match_the_processor() {
 
 /// The pointer registers memory cases address through; they point into the
 /// middle of the buffer, and every other register holds a small value.
-const POINTERS: [u16; 4] = [1, 2, 3, 4];
+const POINTERS: [RegisterIndex; 4] = [1, 2, 3, 4];
 const BUFFER: usize = 8192;
 
 /// Whether a load or store addresses only through a pointer register within the
@@ -684,7 +679,7 @@ fn buffer_access(instruction: &a64::Instruction) -> bool {
         Operand::Nothing => true,
         Operand::Register(_, index) | Operand::RegisterOrSP(_, index) => {
             data_registers.push(index);
-            index == 31 || usable(index) && !POINTERS.contains(&index)
+            index == 31 || usable(index.into()) && !POINTERS.contains(&index.into())
         }
         Operand::SIMDRegister(_, number) => number < 8,
         Operand::SIMDRegisterGroup(_, number, _, count)
@@ -702,11 +697,11 @@ fn buffer_access(instruction: &a64::Instruction) -> bool {
         Operand::RegPostIndexReg(reg, index) => {
             base = Some(reg);
             writeback = true;
-            usable(index) && !POINTERS.contains(&index) && index != 31
+            usable(index.into()) && !POINTERS.contains(&index.into()) && index != 31
         }
         Operand::RegRegOffset(reg, index, ..) => {
             base = Some(reg);
-            usable(index) && !POINTERS.contains(&index) && index != 31
+            usable(index.into()) && !POINTERS.contains(&index.into()) && index != 31
         }
         _ => false,
     });
@@ -716,7 +711,7 @@ fn buffer_access(instruction: &a64::Instruction) -> bool {
     plain
         && operands_fit
         && !pair_loads_one
-        && base.is_some_and(|base| POINTERS.contains(&base))
+        && base.is_some_and(|base| POINTERS.contains(&base.into()))
         && !(writeback && base.is_some_and(|base| data_registers.contains(&base)))
 }
 
@@ -730,7 +725,7 @@ fn memory_instruction(seed: u64) -> Option<(u32, a64::Instruction)> {
         0x0d40_c140,
     ];
     if let Some(word) = structures.get(seed as usize) {
-        let word = (word & !(31 << 5)) | (u32::from(POINTERS[0]) << 5);
+        let word = (word & !(31 << 5)) | (POINTERS[0] << 5);
         let Some(decoded) = decode(word) else {
             return None;
         };
@@ -764,9 +759,9 @@ fn lifted_memory_accesses_match_the_processor() {
         }
         let mut state: State = [0; 46];
         for (index, slot) in state.iter_mut().enumerate().take(28) {
-            if POINTERS.contains(&(index as u16)) {
+            if POINTERS.contains(&(index as RegisterIndex)) {
                 *slot = middle + hash(seed, 0x300 + index as u64) % 256;
-            } else if usable(index as u16) {
+            } else if usable(index as RegisterIndex) {
                 *slot = hash(seed, 0x100 + index as u64) % 64;
             }
         }
@@ -811,9 +806,10 @@ fn lifted_memory_accesses_match_the_processor() {
                 continue;
             }
         };
-        let processor = |index: u16| match index.checked_sub(vlk_arch::arch::aarch64::V0) {
-            Some(half) => state[VECTORS + usize::from(half)],
-            None => state[usize::from(index)],
+        let processor = |index: RegisterIndex| match index.checked_sub(vlk_arch::arch::aarch64::V0)
+        {
+            Some(half) => state[VECTORS + half as usize],
+            None => state[index as usize],
         };
         let mut differ: Vec<String> = registers
             .iter()
@@ -903,8 +899,8 @@ fn scalar_half_immediates_match_the_processor_without_status_changes() {
                 | (bit ^ 1) << 14
                 | (bit * 3) << 12
                 | u64::from(immediate & 63) << 6;
-            for destination in 0u16..8 {
-                let word = 0x1ee0_1000 | immediate << 13 | u32::from(destination);
+            for destination in 0..8 {
+                let word = 0x1ee0_1000 | immediate << 13 | destination;
                 let ir = lift_words(&[word, RET]).expect("a scalar half immediate move");
                 assert!(unsupported(&ir).is_none(), "{}", ir.render());
                 let mut state: State = std::array::from_fn(|index| hash(0x5eed, index as u64));
@@ -937,8 +933,8 @@ fn scalar_half_immediates_match_the_processor_without_status_changes() {
                 assert!(memory.is_empty());
                 for &(index, start) in &registers {
                     let processor = match index.checked_sub(vlk_arch::arch::aarch64::V0) {
-                        Some(half) => state[VECTORS + usize::from(half)],
-                        None => state[usize::from(index)],
+                        Some(half) => state[VECTORS + half as usize],
+                        None => state[index as usize],
                     };
                     let wanted = if index == vlk_arch::arch::aarch64::V0 + 2 * destination {
                         expected
@@ -1033,7 +1029,7 @@ fn table_shift_and_aes_results_match_the_processor() {
             let registers: Vec<_> = (0..16)
                 .map(|half| {
                     (
-                        vlk_arch::arch::aarch64::V0 + half as u16,
+                        vlk_arch::arch::aarch64::V0 + half as RegisterIndex,
                         state[VECTORS + half],
                     )
                 })
@@ -1044,7 +1040,7 @@ fn table_shift_and_aes_results_match_the_processor() {
             for (index, initial) in registers {
                 assert_eq!(
                     after.get(&index).copied().unwrap_or(initial),
-                    state[VECTORS + usize::from(index - vlk_arch::arch::aarch64::V0)],
+                    state[VECTORS + (index - vlk_arch::arch::aarch64::V0) as usize],
                     "{word:08x}, seed {seed}, register {index}"
                 );
             }
@@ -1398,7 +1394,7 @@ fn float_extremes_and_reciprocal_steps_match_the_processor() {
                 let registers: Vec<_> = (0..6)
                     .map(|half| {
                         (
-                            vlk_arch::arch::aarch64::V0 + half as u16,
+                            vlk_arch::arch::aarch64::V0 + half as RegisterIndex,
                             state[VECTORS + half],
                         )
                     })
@@ -1407,7 +1403,7 @@ fn float_extremes_and_reciprocal_steps_match_the_processor() {
                 let (after, _) =
                     eval::state_after(&ir, &super::setup(&registers)).expect("evaluation");
                 for half in 0..2 {
-                    let register = vlk_arch::arch::aarch64::V0 + half as u16;
+                    let register = vlk_arch::arch::aarch64::V0 + half as RegisterIndex;
                     let (lifted, processor) = (after[&register], state[VECTORS + half]);
                     let lanes = |value: u64| [value & 0xffff_ffff, value >> 32];
                     let same = same_float_bits(lifted, processor)

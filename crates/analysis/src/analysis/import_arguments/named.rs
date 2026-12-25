@@ -3,6 +3,7 @@
 //! them, and none tells of a structure returned through a pointer.
 
 use std::ops::RangeInclusive;
+use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::FxHashSet;
 use vlk_loader::loader::Image;
@@ -87,8 +88,8 @@ impl Named {
         &self,
         image: &Image,
         convention: Convention,
-        read: impl Fn(&FxHashSet<u16>) -> bool,
-    ) -> Vec<FxHashSet<u16>> {
+        read: impl Fn(&FxHashSet<RegisterIndex>) -> bool,
+    ) -> Vec<FxHashSet<RegisterIndex>> {
         let floats = float_registers(image, convention);
         self.before
             .clone()
@@ -111,8 +112,8 @@ impl Named {
         &self,
         image: &Image,
         convention: Convention,
-        read: &FxHashSet<u16>,
-    ) -> Option<[FxHashSet<u16>; 2]> {
+        read: &FxHashSet<RegisterIndex>,
+    ) -> Option<[FxHashSet<RegisterIndex>; 2]> {
         let mut found = self
             .registers(image, convention, |taken| {
                 self.variadic || read.is_subset(taken)
@@ -143,7 +144,7 @@ impl Named {
             &self.with(before),
             None,
         )?;
-        let registers: Vec<u16> = places
+        let registers: Vec<RegisterIndex> = places
             .arguments
             .iter()
             .filter_map(|value| match &value.passing {
@@ -156,7 +157,7 @@ impl Named {
                 AbiLocation::Stack(_) => None,
             })
             .collect();
-        let among = |kind: &[u16]| {
+        let among = |kind: &[RegisterIndex]| {
             registers
                 .iter()
                 .filter_map(|register| kind.iter().position(|known| known == register))

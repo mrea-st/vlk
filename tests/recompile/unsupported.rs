@@ -1,4 +1,5 @@
 use super::*;
+use vlk_arch::arch::RegisterIndex;
 
 #[test]
 fn printed_fixture_simd_and_flag_joins_preserve_results() {
@@ -452,7 +453,7 @@ fn printed_arm64_structure_accesses_preserve_lanes_and_writeback() {
             let value = if output == 4 {
                 Expr::bin(BinOp::Sub, Expr::reg(10, 64), Expr::reg(0, 64))
             } else {
-                Expr::reg(base + output as u16, 64)
+                Expr::reg(base + output as RegisterIndex, 64)
             };
             for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
                 if let StmtKind::Ret {

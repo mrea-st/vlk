@@ -5,6 +5,7 @@ use super::{
     BinOp, Expr, Instruction, Lifter, Operand, RegRef, a64, immediate_lane, lane, lane_value,
     replicate, replicated, simd, vector,
 };
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::semantics::mask;
 
 fn half_immediate(value: f64) -> Option<u64> {
@@ -18,7 +19,7 @@ fn half_immediate(value: f64) -> Option<u64> {
 
 /// Writes a lane given as its slot, the bit it starts at there and its width; the rest
 /// of the register stays.
-fn write_lane(lifter: &mut Lifter, (slot, shift, bits): (u16, u64, u64), value: Expr) {
+fn write_lane(lifter: &mut Lifter, (slot, shift, bits): (RegisterIndex, u64, u64), value: Expr) {
     let ones = mask(bits as u32);
     let value = if bits == 64 {
         value

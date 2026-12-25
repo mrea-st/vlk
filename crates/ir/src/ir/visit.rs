@@ -1,4 +1,5 @@
 use rustc_hash::FxHashSet;
+use vlk_arch::arch::RegisterIndex;
 
 use crate::ir::{BinOp, Call, Expr, Stmt, StmtKind};
 
@@ -180,7 +181,7 @@ pub fn halves(expr: &Expr) -> Option<(&Expr, &Expr)> {
     }
 }
 
-pub fn count_register(expr: &Expr, register: u16) -> usize {
+pub fn count_register(expr: &Expr, register: RegisterIndex) -> usize {
     match expr {
         Expr::Reg { index, .. } => usize::from(*index == register),
         _ => children(expr)
@@ -191,7 +192,10 @@ pub fn count_register(expr: &Expr, register: u16) -> usize {
 }
 
 /// Renames register indices without changing read widths or simplifying expressions.
-pub fn rename_registers(expr: &mut Expr, renamed: &rustc_hash::FxHashMap<u16, u16>) {
+pub fn rename_registers(
+    expr: &mut Expr,
+    renamed: &rustc_hash::FxHashMap<RegisterIndex, RegisterIndex>,
+) {
     if let Expr::Reg { index, .. } = expr
         && let Some(joined) = renamed.get(index)
     {
@@ -221,7 +225,7 @@ pub fn children_mut(expr: &mut Expr) -> impl IntoIterator<Item = &mut Expr> {
     operands.into_iter().flatten().chain(args)
 }
 
-pub fn collect_reads(expr: &Expr, out: &mut rustc_hash::FxHashSet<u16>) {
+pub fn collect_reads(expr: &Expr, out: &mut rustc_hash::FxHashSet<RegisterIndex>) {
     for_each_expr_read(expr, &mut |register| {
         out.insert(register);
     });
@@ -229,7 +233,7 @@ pub fn collect_reads(expr: &Expr, out: &mut rustc_hash::FxHashSet<u16>) {
 
 /// Calls `read` with each register `expr` reads, once for each time it
 /// names the register.
-pub fn for_each_expr_read(expr: &Expr, read: &mut impl FnMut(u16)) {
+pub fn for_each_expr_read(expr: &Expr, read: &mut impl FnMut(RegisterIndex)) {
     if let Expr::Reg { index, .. } = expr {
         read(*index);
     }
@@ -239,18 +243,18 @@ pub fn for_each_expr_read(expr: &Expr, read: &mut impl FnMut(u16)) {
 }
 
 /// Whether `expr` reads `register`.
-pub fn reads_register(expr: &Expr, register: u16) -> bool {
+pub fn reads_register(expr: &Expr, register: RegisterIndex) -> bool {
     count_register(expr, register) != 0
 }
 
 /// Whether `expr` reads a register that is `wanted`.
-pub fn reads_any(expr: &Expr, wanted: impl Fn(u16) -> bool) -> bool {
+pub fn reads_any(expr: &Expr, wanted: impl Fn(RegisterIndex) -> bool) -> bool {
     let mut found = false;
     for_each_expr_read(expr, &mut |register| found |= wanted(register));
     found
 }
 
-pub fn replace_reads(stmt: &mut Stmt, values: &[(u16, Expr)]) {
+pub fn replace_reads(stmt: &mut Stmt, values: &[(RegisterIndex, Expr)]) {
     for operand in stmt.operands_mut() {
         *operand = substitute_values(operand.clone(), values);
     }
@@ -265,7 +269,7 @@ fn read_at(value: &Expr, width: u8) -> Expr {
 }
 
 #[must_use]
-pub fn substitute_values(expr: Expr, values: &[(u16, Expr)]) -> Expr {
+pub fn substitute_values(expr: Expr, values: &[(RegisterIndex, Expr)]) -> Expr {
     match expr {
         Expr::Reg { index, width } => match values.iter().find(|(reg, _)| *reg == index) {
             Some((_, value)) => read_at(value, width),
@@ -322,7 +326,7 @@ pub fn substitute_values(expr: Expr, values: &[(u16, Expr)]) -> Expr {
 }
 
 #[must_use]
-pub fn statement_reads(stmt: &Stmt) -> FxHashSet<u16> {
+pub fn statement_reads(stmt: &Stmt) -> FxHashSet<RegisterIndex> {
     let mut reads = FxHashSet::default();
     collect_statement_reads(stmt, &mut reads);
     reads
@@ -350,7 +354,7 @@ pub fn statement_destinations_mut(stmt: &mut Stmt) -> Vec<&mut super::RegRef> {
 }
 
 /// The registers `stmt` writes, ascending and each once.
-pub fn statement_writes(stmt: &Stmt) -> Vec<u16> {
+pub fn statement_writes(stmt: &Stmt) -> Vec<RegisterIndex> {
     if let StmtKind::Assign { dest, .. } = &stmt.kind {
         return vec![dest.index];
     }
@@ -374,7 +378,7 @@ pub fn statement_writes(stmt: &Stmt) -> Vec<u16> {
 
 /// Calls `write` with each register `stmt` writes; one it writes in two
 /// ways comes twice.
-pub fn for_each_write(stmt: &Stmt, mut write: impl FnMut(u16)) {
+pub fn for_each_write(stmt: &Stmt, mut write: impl FnMut(RegisterIndex)) {
     match &stmt.kind {
         StmtKind::Machine { outputs, .. } => outputs.iter().for_each(|dest| write(dest.index)),
         StmtKind::Assign { dest, .. } => write(dest.index),
@@ -387,7 +391,7 @@ pub fn for_each_write(stmt: &Stmt, mut write: impl FnMut(u16)) {
             for output in outputs {
                 write(output.dest.index);
             }
-            let mut clobber = |register: u16| {
+            let mut clobber = |register: RegisterIndex| {
                 if !outputs.iter().any(|output| output.register == register) {
                     write(register);
                 }
@@ -413,7 +417,7 @@ pub fn for_each_write(stmt: &Stmt, mut write: impl FnMut(u16)) {
 
 /// Whether `stmt` writes `register`: what [`statement_writes`] holds, asked
 /// of one register without building the set.
-pub fn statement_writes_register(stmt: &Stmt, register: u16) -> bool {
+pub fn statement_writes_register(stmt: &Stmt, register: RegisterIndex) -> bool {
     match &stmt.kind {
         StmtKind::Machine { outputs, .. } => outputs.iter().any(|dest| dest.index == register),
         StmtKind::Assign { dest, .. } => dest.index == register,
@@ -436,7 +440,9 @@ pub fn statement_writes_register(stmt: &Stmt, register: u16) -> bool {
 }
 
 /// The registers some statement of `stmts` writes or reads.
-pub fn statements_registers<'a>(stmts: impl IntoIterator<Item = &'a Stmt>) -> FxHashSet<u16> {
+pub fn statements_registers<'a>(
+    stmts: impl IntoIterator<Item = &'a Stmt>,
+) -> FxHashSet<RegisterIndex> {
     let mut registers = FxHashSet::default();
     for stmt in stmts {
         for_each_write(stmt, |register| {
@@ -447,7 +453,7 @@ pub fn statements_registers<'a>(stmts: impl IntoIterator<Item = &'a Stmt>) -> Fx
     registers
 }
 
-pub fn statement_registers(stmt: &Stmt) -> (Vec<u16>, FxHashSet<u16>) {
+pub fn statement_registers(stmt: &Stmt) -> (Vec<RegisterIndex>, FxHashSet<RegisterIndex>) {
     let writes = statement_writes(stmt);
     let mut reads = FxHashSet::default();
     collect_statement_reads(stmt, &mut reads);
@@ -459,7 +465,7 @@ pub fn statement_registers(stmt: &Stmt) -> (Vec<u16>, FxHashSet<u16>) {
 /// and unmodeled instructions may change.
 pub fn named_wide_x86_registers<'a>(
     stmts: impl Iterator<Item = &'a Stmt>,
-) -> std::collections::BTreeSet<u16> {
+) -> std::collections::BTreeSet<RegisterIndex> {
     let wide = vlk_arch::arch::x86::ZMM_UPPER..vlk_arch::arch::x86::ST0;
     let mut named = std::collections::BTreeSet::new();
     let mut reads = FxHashSet::default();
@@ -486,7 +492,7 @@ pub fn named_wide_x86_registers<'a>(
     named
 }
 
-pub fn collect_statement_reads(stmt: &Stmt, reads: &mut rustc_hash::FxHashSet<u16>) {
+pub fn collect_statement_reads(stmt: &Stmt, reads: &mut rustc_hash::FxHashSet<RegisterIndex>) {
     for_each_operand_read(stmt, &mut |register| {
         reads.insert(register);
     });
@@ -502,7 +508,7 @@ pub fn collect_statement_reads(stmt: &Stmt, reads: &mut rustc_hash::FxHashSet<u1
 
 /// Calls `read` with each register [`collect_statement_reads`] gathers for
 /// `stmt`; one the statement reads in more than one way comes more than once.
-pub fn for_each_read(stmt: &Stmt, mut read: impl FnMut(u16)) {
+pub fn for_each_read(stmt: &Stmt, mut read: impl FnMut(RegisterIndex)) {
     for_each_operand_read(stmt, &mut read);
     if let StmtKind::Call(_) = &stmt.kind {
         for register in stmt.unnamed_call_reads() {
@@ -516,7 +522,7 @@ pub fn for_each_read(stmt: &Stmt, mut read: impl FnMut(u16)) {
 
 /// Whether `stmt` reads `register`: what [`statement_reads`] holds, asked of
 /// one register without building the set.
-pub fn statement_reads_register(stmt: &Stmt, register: u16) -> bool {
+pub fn statement_reads_register(stmt: &Stmt, register: RegisterIndex) -> bool {
     let mut found = false;
     for_each_read(stmt, |read| found |= read == register);
     found
@@ -524,7 +530,7 @@ pub fn statement_reads_register(stmt: &Stmt, register: u16) -> bool {
 
 /// The registers the expressions of `stmt` read, without what a call reads
 /// unnamed.
-fn for_each_operand_read(stmt: &Stmt, read: &mut impl FnMut(u16)) {
+fn for_each_operand_read(stmt: &Stmt, read: &mut impl FnMut(RegisterIndex)) {
     for operand in stmt.operands() {
         for_each_expr_read(operand, read);
     }
@@ -532,7 +538,7 @@ fn for_each_operand_read(stmt: &Stmt, read: &mut impl FnMut(u16)) {
 
 /// The temporaries no statement and no annotation of the function names,
 /// nor any with a fixed role, in ascending order.
-pub fn unused_temporaries(ir: &super::FunctionIr) -> Vec<u16> {
+pub fn unused_temporaries(ir: &super::FunctionIr) -> Vec<RegisterIndex> {
     let mut used = FxHashSet::default();
     used.extend(super::FLAG_OPERANDS);
     used.extend(super::FLAG_CARRIED);
@@ -610,7 +616,7 @@ pub fn faults(expr: &Expr) -> bool {
 }
 
 /// The registers `expr` uses other than as the address of a load.
-pub fn collect_used(expr: &Expr, out: &mut FxHashSet<u16>) {
+pub fn collect_used(expr: &Expr, out: &mut FxHashSet<RegisterIndex>) {
     match expr {
         Expr::Load { addr, .. } => match addr.as_ref() {
             Expr::Reg { .. } => {}

@@ -1,4 +1,5 @@
 use rustc_hash::FxHashMap;
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::visit::{children, children_mut, unused_temporaries};
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, RegRef, Stmt, StmtKind};
@@ -78,7 +79,7 @@ struct Sharing<'a, I> {
     available: I,
 }
 
-impl<I: Iterator<Item = u16>> Sharing<'_, I> {
+impl<I: Iterator<Item = RegisterIndex>> Sharing<'_, I> {
     /// Binds the repeated subtrees of `expr`, which is still `original`. `conditional`
     /// holds inside an arm of a select, which runs only when chosen; `outer` is how
     /// often the subtree being bound around `expr` occurs.

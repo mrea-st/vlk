@@ -3,6 +3,7 @@
 //! image's code, and the state Go code expects on entry.
 
 use super::{Convention, Setup, hash};
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_loader::loader::Image;
 use vlk_types::types::CType;
@@ -67,7 +68,7 @@ pub fn convention(image: &Image) -> Convention<'static> {
 pub fn setup<'a>(
     image: &Image,
     trial: u64,
-    registers: &'a [(u16, u64)],
+    registers: &'a [(RegisterIndex, u64)],
     memory: &'a [(u64, u64)],
 ) -> Setup<'a> {
     Setup {
@@ -81,7 +82,7 @@ pub fn setup<'a>(
 
 /// Argument registers for one trial. A third of the trials use small values,
 /// so loops over a count finish; the rest use boundary values or hashed ones.
-pub fn registers(image: &Image, trial: u64) -> Vec<(u16, u64)> {
+pub fn registers(image: &Image, trial: u64) -> Vec<(RegisterIndex, u64)> {
     convention(image)
         .arguments
         .iter()
@@ -107,7 +108,7 @@ pub fn registers(image: &Image, trial: u64) -> Vec<(u16, u64)> {
 
 /// The registers Go code expects set on entry: r14 or x28 holds the goroutine,
 /// and on x86-64 xmm15 is zero.
-pub fn entry_state(image: &Image) -> Vec<(u16, u64)> {
+pub fn entry_state(image: &Image) -> Vec<(RegisterIndex, u64)> {
     let goroutine = image.go.then_some((
         if image.isa == Isa::AArch64 { 28 } else { 14 },
         GO_GOROUTINE_ADDRESS,
@@ -126,7 +127,10 @@ pub fn entry_state(image: &Image) -> Vec<(u16, u64)> {
 /// registers: on ARM32 one of r0 to r3, on MIPS one of a0 to a3, on RV32
 /// one of a0 to a7, on PowerPC one of r3 to r10, on i386 eax or edx.
 #[must_use]
-pub fn register_pair(ir: &vlk_ir::ir::FunctionIr, param: &vlk_types::types::Param) -> Option<u16> {
+pub fn register_pair(
+    ir: &vlk_ir::ir::FunctionIr,
+    param: &vlk_types::types::Param,
+) -> Option<RegisterIndex> {
     let first = vlk_ir::ir::PARAMETER_BASE;
     let registers = match ir.isa {
         Isa::Arm32 => first..first + 4,
@@ -152,14 +156,14 @@ pub fn register_pair(ir: &vlk_ir::ir::FunctionIr, param: &vlk_types::types::Para
 pub fn shared_float_register(
     ir: &vlk_ir::ir::FunctionIr,
     param: &vlk_types::types::Param,
-) -> Option<(u16, u32)> {
+) -> Option<(RegisterIndex, u32)> {
     use vlk_arch::arch::arm32::D0;
     let first = vlk_ir::ir::SINGLE_PARAMETER_BASE;
     let single = param
         .index
         .checked_sub(first)
         .filter(|single| *single < 16)?;
-    (ir.isa == Isa::Arm32).then_some((D0 + single / 2, 32 * u32::from(single % 2)))
+    (ir.isa == Isa::Arm32).then_some((D0 + single / 2, 32 * (single % 2)))
 }
 
 /// Joins the physical input words of a logical integer parameter that begins
@@ -167,8 +171,8 @@ pub fn shared_float_register(
 #[must_use]
 pub fn pair_input(
     convention: vlk_types::types::Convention,
-    register: u16,
-    registers: &[(u16, u64)],
+    register: RegisterIndex,
+    registers: &[(RegisterIndex, u64)],
     seed: u64,
     high_first: bool,
 ) -> u64 {

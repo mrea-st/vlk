@@ -1,6 +1,7 @@
 //! Byte pointer arguments the code reads as C strings, and those it may write through.
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::{BinOp, Block, Call, Cond, Expr, Stmt, StmtKind, cfg};
 use vlk_types::types::CType;
 
@@ -10,17 +11,17 @@ use crate::types::pointer_return::CalleePrototypeLookup;
 #[derive(Default)]
 pub(super) struct Text {
     /// Arguments read as characters.
-    pub(super) strings: FxHashSet<u16>,
+    pub(super) strings: FxHashSet<RegisterIndex>,
     /// Arguments accessed more than one byte at a time.
-    pub(super) wide: FxHashSet<u16>,
+    pub(super) wide: FxHashSet<RegisterIndex>,
     /// Arguments stored through, or handed on where they may be.
-    pub(super) written: FxHashSet<u16>,
+    pub(super) written: FxHashSet<RegisterIndex>,
 }
 
 /// A byte loaded through an argument, plus a constant.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Byte {
-    param: u16,
+    param: RegisterIndex,
     delta: u64,
 }
 
@@ -28,7 +29,7 @@ struct Byte {
 #[derive(Clone, Copy)]
 enum Value {
     Byte(Byte),
-    Reg(u16, u64),
+    Reg(RegisterIndex, u64),
 }
 
 enum Use {
@@ -42,7 +43,7 @@ enum Use {
     },
     Copy {
         value: Option<Value>,
-        target: u16,
+        target: RegisterIndex,
     },
 }
 
@@ -57,7 +58,7 @@ struct Evidence {
 }
 
 /// A visit of a statement's block and position with the bytes held before it.
-type Visit<'a, V> = dyn FnMut(usize, usize, &FxHashMap<u16, V>) + 'a;
+type Visit<'a, V> = dyn FnMut(usize, usize, &FxHashMap<RegisterIndex, V>) + 'a;
 
 const PRINTABLE: std::ops::RangeInclusive<u64> = 0x20..=0x7e;
 
@@ -71,7 +72,7 @@ const PRINTABLE: std::ops::RangeInclusive<u64> = 0x20..=0x7e;
 pub(super) struct Collector<'a> {
     blocks: &'a [Block],
     callees: CalleePrototypeLookup<'a>,
-    sp: u16,
+    sp: RegisterIndex,
     pointer: u8,
     graph: cfg::Cfg,
     text: Text,
@@ -79,7 +80,7 @@ pub(super) struct Collector<'a> {
     assigned: Vec<Vec<(usize, Value)>>,
     uses: Vec<Vec<(usize, Use)>>,
     /// Stores of an argument to a slot that holds only it, with the argument.
-    spills: Vec<(usize, usize, u16)>,
+    spills: Vec<(usize, usize, RegisterIndex)>,
 }
 
 impl<'a> Collector<'a> {
@@ -107,7 +108,7 @@ impl<'a> Collector<'a> {
         block: usize,
         position: usize,
         stmt: &Stmt,
-        origin: &FxHashMap<u16, u16>,
+        origin: &FxHashMap<RegisterIndex, RegisterIndex>,
         origins: &Origins,
     ) {
         let in_loop = self.graph.loops()[block].is_some();
@@ -173,7 +174,7 @@ impl<'a> Collector<'a> {
             StmtKind::Call(Call {
                 args, convention, ..
             }) => {
-                let handed: Vec<Option<u16>> = match args {
+                let handed: Vec<Option<RegisterIndex>> = match args {
                     Some(args) => args.iter().map(&of).collect(),
                     None => convention
                         .arguments()
@@ -234,9 +235,9 @@ impl<'a> Collector<'a> {
         if uses.iter().all(Vec::is_empty) {
             return text;
         }
-        let mut evidence: FxHashMap<u16, Evidence> = FxHashMap::default();
-        let mut compared: Vec<(u16, u16)> = Vec::new();
-        let mut copied: Vec<(u16, u16)> = Vec::new();
+        let mut evidence: FxHashMap<RegisterIndex, Evidence> = FxHashMap::default();
+        let mut compared: Vec<(RegisterIndex, RegisterIndex)> = Vec::new();
+        let mut copied: Vec<(RegisterIndex, RegisterIndex)> = Vec::new();
         for_each_held(blocks, &graph, &assigned, &mut |block, position, held| {
             let at = &uses[block];
             let first = at.partition_point(|(used, _)| *used < position);
@@ -318,7 +319,7 @@ fn for_each_held(
     visit: &mut Visit<'_, Byte>,
 ) {
     let mut analysis = cfg::analysis(
-        |held: &mut FxHashMap<u16, Byte>, at: cfg::Place, stmt| match &stmt.kind {
+        |held: &mut FxHashMap<RegisterIndex, Byte>, at: cfg::Place, stmt| match &stmt.kind {
             StmtKind::Assign { dest, .. } => {
                 let values = &assigned[at.block];
                 let value = values
@@ -352,7 +353,7 @@ fn for_each_held(
     });
 }
 
-fn resolve(value: Option<Value>, held: &FxHashMap<u16, Byte>) -> Option<Byte> {
+fn resolve(value: Option<Value>, held: &FxHashMap<RegisterIndex, Byte>) -> Option<Byte> {
     match value? {
         Value::Byte(found) => Some(found),
         Value::Reg(register, delta) => held.get(&register).map(|found| Byte {
@@ -390,7 +391,7 @@ fn note(evidence: &mut Evidence, cond: Cond, delta: u64, constant: u64, exits: b
 
 /// A byte loaded through an argument or held in a register, under masks
 /// that keep its low byte, plus added constants.
-fn byte(expr: &Expr, of: &dyn Fn(&Expr) -> Option<u16>) -> Option<Value> {
+fn byte(expr: &Expr, of: &dyn Fn(&Expr) -> Option<RegisterIndex>) -> Option<Value> {
     match expr {
         Expr::Load { addr, width: 1, .. } => {
             of(addr).map(|param| Value::Byte(Byte { param, delta: 0 }))
@@ -434,10 +435,10 @@ fn byte(expr: &Expr, of: &dyn Fn(&Expr) -> Option<u16>) -> Option<Value> {
 fn frame_stores(
     blocks: &[Block],
     graph: &cfg::Cfg,
-    sp: u16,
+    sp: RegisterIndex,
     pointer: u8,
 ) -> Option<FxHashSet<(usize, usize)>> {
-    fn escapes(expr: &Expr, frame: &FxHashMap<u16, ()>) -> bool {
+    fn escapes(expr: &Expr, frame: &FxHashMap<RegisterIndex, ()>) -> bool {
         match expr {
             Expr::Reg { index, .. } => frame.contains_key(index),
             Expr::Load { addr, .. } => address_escapes(addr, frame),
@@ -446,16 +447,16 @@ fn frame_stores(
                 .any(|child| escapes(child, frame)),
         }
     }
-    fn address_escapes(addr: &Expr, frame: &FxHashMap<u16, ()>) -> bool {
+    fn address_escapes(addr: &Expr, frame: &FxHashMap<RegisterIndex, ()>) -> bool {
         match vlk_ir::ir::memory::split_offset(addr).0 {
             Expr::Reg { index, .. } if frame.contains_key(index) => false,
             _ => escapes(addr, frame),
         }
     }
-    let derived = |value: &Expr, frame: &FxHashMap<u16, ()>| {
+    let derived = |value: &Expr, frame: &FxHashMap<RegisterIndex, ()>| {
         base_register(value, pointer).is_some_and(|base| frame.contains_key(&base))
     };
-    let step = |frame: &mut FxHashMap<u16, ()>, _: cfg::Place, stmt: &Stmt| {
+    let step = |frame: &mut FxHashMap<RegisterIndex, ()>, _: cfg::Place, stmt: &Stmt| {
         if let StmtKind::Assign { dest, value, .. } = &stmt.kind
             && derived(value, frame)
         {
@@ -529,7 +530,11 @@ fn selections<'e>(expr: &'e Expr, out: &mut Vec<(Cond, &'e Expr, &'e Expr)>) {
     }
 }
 
-fn wide_loads(expr: &Expr, of: &dyn Fn(&Expr) -> Option<u16>, wide: &mut FxHashSet<u16>) {
+fn wide_loads(
+    expr: &Expr,
+    of: &dyn Fn(&Expr) -> Option<RegisterIndex>,
+    wide: &mut FxHashSet<RegisterIndex>,
+) {
     if let Expr::Load { addr, width, .. } = expr
         && *width != 1
         && let Some(param) = of(addr)
@@ -543,7 +548,11 @@ fn wide_loads(expr: &Expr, of: &dyn Fn(&Expr) -> Option<u16>, wide: &mut FxHashS
 
 /// The argument `expr` points into: through a register that holds it, or
 /// through a frame slot that holds only it, plus offsets.
-fn held_origin(expr: &Expr, origin: &FxHashMap<u16, u16>, origins: &Origins) -> Option<u16> {
+fn held_origin(
+    expr: &Expr,
+    origin: &FxHashMap<RegisterIndex, RegisterIndex>,
+    origins: &Origins,
+) -> Option<RegisterIndex> {
     base_origin(expr, origin, origins).or_else(|| origins.slot_origin(expr))
 }
 

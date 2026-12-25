@@ -3,6 +3,7 @@
 //! goes only where that count leads.
 
 use std::collections::BTreeSet;
+use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::FxHashMap;
 use vlk_ir::ir::cfg::Cfg;
@@ -29,7 +30,7 @@ pub(super) struct Counts<'a> {
 #[derive(Clone)]
 struct Known {
     count: Option<i64>,
-    registers: FxHashMap<u16, u64>,
+    registers: FxHashMap<RegisterIndex, u64>,
 }
 
 impl<'a> Counts<'a> {

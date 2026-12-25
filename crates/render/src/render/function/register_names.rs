@@ -2,12 +2,13 @@ use super::{CType, FunctionIr, FunctionSymbols, FxHashMap, Locals, declared, nam
 use crate::render::interface::Interface;
 use crate::render::names::{Names, vacant_name, variable_name};
 use crate::render::{SegmentBase, SegmentBaseRead};
+use vlk_arch::arch::RegisterIndex;
 
 /// Adds the names in the types the function is printed with.
 pub(super) fn add_types(
     taken: &mut Names<'_>,
     interface: &Interface,
-    variable_types: &std::collections::BTreeMap<u16, CType>,
+    variable_types: &std::collections::BTreeMap<RegisterIndex, CType>,
     locals: &Locals,
 ) {
     taken.add_types(
@@ -31,10 +32,10 @@ pub(super) fn add_types(
 pub(super) fn project_names(
     ir: &FunctionIr,
     symbols: &FunctionSymbols<'_>,
-    variable_types: &std::collections::BTreeMap<u16, CType>,
-    names: &FxHashMap<u16, &str>,
+    variable_types: &std::collections::BTreeMap<RegisterIndex, CType>,
+    names: &FxHashMap<RegisterIndex, &str>,
     reserved: &mut impl super::super::names::Taken,
-) -> Vec<(u16, String)> {
+) -> Vec<(RegisterIndex, String)> {
     symbols
         .variable_names
         .iter()
@@ -47,10 +48,10 @@ pub(super) fn project_names(
 
 pub(super) fn role_names(
     roles: &naming::roles::Roles,
-    variable_types: &std::collections::BTreeMap<u16, CType>,
-    names: &FxHashMap<u16, &str>,
+    variable_types: &std::collections::BTreeMap<RegisterIndex, CType>,
+    names: &FxHashMap<RegisterIndex, &str>,
     reserved: &mut impl super::super::names::Taken,
-) -> Vec<(u16, String)> {
+) -> Vec<(RegisterIndex, String)> {
     variable_types
         .keys()
         .copied()
@@ -83,7 +84,7 @@ pub(super) fn return_slot_provider(ir: &FunctionIr, reserved: &mut Names<'_>) ->
 /// reads it in the body, and the name of the external function called.
 /// A value a landing pad receives, which a function of the caller gives.
 pub(super) struct ReceivedValue {
-    pub(super) register: u16,
+    pub(super) register: RegisterIndex,
     pub(super) provider: String,
     /// The call that reads it.
     pub(super) read: String,
@@ -112,8 +113,8 @@ pub(super) fn entry_names<'a>(
     ir: &'a FunctionIr,
     interface: &'a Interface,
     incoming: Option<&'a stack_bytes::Plan>,
-) -> FxHashMap<u16, &'a str> {
-    let mut names: FxHashMap<u16, &str> = interface
+) -> FxHashMap<RegisterIndex, &'a str> {
+    let mut names: FxHashMap<RegisterIndex, &str> = interface
         .params
         .iter()
         .filter(|param| {
@@ -131,9 +132,9 @@ pub(super) fn entry_names<'a>(
 /// whose usual one is there already. With them, the name of the stack pointer.
 pub(super) fn variable_reservations(
     ir: &FunctionIr,
-    variable_types: &std::collections::BTreeMap<u16, CType>,
+    variable_types: &std::collections::BTreeMap<RegisterIndex, CType>,
     taken: &mut Names<'_>,
-) -> (Vec<(u16, String)>, String) {
+) -> (Vec<(RegisterIndex, String)>, String) {
     let stack_pointer = vlk_arch::arch::stack_pointer(ir.isa);
     let usual = |index| vlk_ir::ir::reg_name(ir.isa, index, 64);
     let (free, used): (Vec<_>, Vec<_>) = variable_types
@@ -161,10 +162,10 @@ pub(super) fn variable_reservations(
 pub(super) fn debug_register_names(
     ir: &FunctionIr,
     interface: &Interface,
-    variable_types: &std::collections::BTreeMap<u16, CType>,
-    names: &FxHashMap<u16, &str>,
+    variable_types: &std::collections::BTreeMap<RegisterIndex, CType>,
+    names: &FxHashMap<RegisterIndex, &str>,
     reserved: &mut Names<'_>,
-) -> Vec<(u16, String)> {
+) -> Vec<(RegisterIndex, String)> {
     let mut debug_names = Vec::new();
     for (register, source_name) in &ir.code.debug_registers {
         if interface
@@ -207,10 +208,10 @@ pub(super) fn machine_names(
     ir: &FunctionIr,
     symbols: &FunctionSymbols<'_>,
     roles: &naming::roles::Roles,
-    used_registers: std::collections::BTreeSet<u16>,
-    names: &FxHashMap<u16, &str>,
+    used_registers: std::collections::BTreeSet<RegisterIndex>,
+    names: &FxHashMap<RegisterIndex, &str>,
     reserved: &mut Names<'_>,
-) -> Vec<(u16, String)> {
+) -> Vec<(RegisterIndex, String)> {
     used_registers
         .into_iter()
         .filter(|index| !names.contains_key(index))
@@ -231,7 +232,7 @@ pub(super) fn machine_names(
 
 /// The base of an x86 segment as the function was entered.
 pub(super) struct SegmentValue {
-    pub(super) register: u16,
+    pub(super) register: RegisterIndex,
     pub(super) base: SegmentBaseRead,
     /// The variable that holds it.
     pub(super) name: String,
@@ -241,7 +242,7 @@ pub(super) struct SegmentValue {
 /// reads, and declares the register that holds it.
 pub(super) fn name_segment_bases(
     ir: &FunctionIr,
-    names: &FxHashMap<u16, &str>,
+    names: &FxHashMap<RegisterIndex, &str>,
     reserved: &mut Names<'_>,
     registers: &mut super::super::registers::Registers,
 ) -> Vec<SegmentValue> {

@@ -1,4 +1,5 @@
 use super::*;
+use vlk_arch::arch::RegisterIndex;
 
 /// Runs the unoptimized `source`'s printed `functions` next to the originals, and the
 /// interpreter where the IR makes no call, on successive wrapping 32-bit arguments from
@@ -67,7 +68,7 @@ fn check_against_original_on(
             let values: Vec<_> = (0..ir.declaration.params.len())
                 .map(|position| input.wrapping_add(position as u32))
                 .collect();
-            let registers: Vec<(u16, u64)> = ir
+            let registers: Vec<(RegisterIndex, u64)> = ir
                 .declaration
                 .params
                 .iter()

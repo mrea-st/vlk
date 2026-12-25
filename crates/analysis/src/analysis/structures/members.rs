@@ -2,6 +2,7 @@
 //! reach the elements of an array member, whose element size the scale gives.
 
 use std::collections::BTreeMap;
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_types::types::{CType, Structure};
 
@@ -68,7 +69,7 @@ impl Layout {
         &self,
         name: &str,
         size: Option<u64>,
-        elements: Vec<u16>,
+        elements: Vec<RegisterIndex>,
     ) -> (Structure, Vec<Structure>) {
         let mut fields = self.fields.clone();
         let mut inner = Vec::new();

@@ -1,4 +1,5 @@
 use rustc_hash::FxHashSet;
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::cfg::{Cfg, live_in, opaque};
 
@@ -29,7 +30,7 @@ pub fn fold_values_read_once(ir: &mut FunctionIr) {
 
 /// `fold_values_read_once` for the variables outside `declared`, whose values the
 /// printed declarations give.
-pub fn fold_values_read_once_except(ir: &mut FunctionIr, declared: &FxHashSet<u16>) {
+pub fn fold_values_read_once_except(ir: &mut FunctionIr, declared: &FxHashSet<RegisterIndex>) {
     crate::observer::checked("passes::read_once::fold_values_read_once", ir, |ir| {
         fold(ir, FrameLoads::Ordered, declared);
     });
@@ -41,7 +42,7 @@ enum FrameLoads {
     Disjoint,
 }
 
-fn allocated_frame_load(value: &Expr, ir: &FunctionIr, sp: u16) -> bool {
+fn allocated_frame_load(value: &Expr, ir: &FunctionIr, sp: RegisterIndex) -> bool {
     matches!(value, Expr::Load { addr, width, .. }
         if ir.frame.debug_locals.is_empty()
             && matches!(width, 1 | 2 | 4 | 8)
@@ -75,7 +76,7 @@ pub fn frame_load_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
     (remaining < statements).then_some(candidate)
 }
 
-fn fold(ir: &mut FunctionIr, frame_loads: FrameLoads, declared: &FxHashSet<u16>) {
+fn fold(ir: &mut FunctionIr, frame_loads: FrameLoads, declared: &FxHashSet<RegisterIndex>) {
     // Typed as the function was before anything is folded.
     let types = std::cell::OnceCell::new();
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
@@ -159,14 +160,14 @@ fn fold(ir: &mut FunctionIr, frame_loads: FrameLoads, declared: &FxHashSet<u16>)
 
 struct Paths<'a> {
     cfg: &'a Cfg,
-    live_in: &'a [FxHashSet<u16>],
+    live_in: &'a [FxHashSet<RegisterIndex>],
     moves: &'a Moves,
 }
 
 impl Paths<'_> {
     /// The one block after `block` where `register` still counts, when only
     /// `block` leads there.
-    fn next(&self, ir: &FunctionIr, block: usize, register: u16) -> Option<usize> {
+    fn next(&self, ir: &FunctionIr, block: usize, register: RegisterIndex) -> Option<usize> {
         let mut live = self.cfg.successors[block]
             .iter()
             .filter(|next| self.live_in[**next].contains(&register));
@@ -186,7 +187,7 @@ fn reader(
     ir: &FunctionIr,
     paths: &Paths<'_>,
     def: (usize, usize),
-    dest: u16,
+    dest: RegisterIndex,
     value: &Expr,
     frame_loads: FrameLoads,
 ) -> Option<(usize, usize)> {
@@ -257,7 +258,7 @@ fn reader(
 
 /// How many times the expressions of `stmt` that a value may move into read
 /// `dest`: not the address an indirect call goes through.
-fn count_operands(stmt: &Stmt, dest: u16) -> usize {
+fn count_operands(stmt: &Stmt, dest: RegisterIndex) -> usize {
     if stmt
         .preserved_output_sources()
         .iter()
@@ -297,7 +298,7 @@ fn count_operands(stmt: &Stmt, dest: u16) -> usize {
     }
 }
 
-fn readable(stmt: &Stmt, sp: u16) -> bool {
+fn readable(stmt: &Stmt, sp: RegisterIndex) -> bool {
     let operands = || stmt.operands().into_iter();
     let fits = operands()
         .all(|operand| size(operand, sp) <= OPERAND_NODES && depth(operand, sp) <= OPERAND_DEPTH);
@@ -311,7 +312,7 @@ fn readable(stmt: &Stmt, sp: u16) -> bool {
 
 /// The nodes of an expression as the output spells it: a stack slot reads
 /// as one name, and an address wrapped to 32 bits as the field it names.
-fn size(expr: &Expr, sp: u16) -> usize {
+fn size(expr: &Expr, sp: RegisterIndex) -> usize {
     if slot(expr, sp) {
         return 1;
     }
@@ -324,7 +325,7 @@ fn size(expr: &Expr, sp: u16) -> usize {
         .sum::<usize>()
 }
 
-fn depth(expr: &Expr, sp: u16) -> usize {
+fn depth(expr: &Expr, sp: RegisterIndex) -> usize {
     match expr {
         Expr::Reg { .. } | Expr::Const(..) => 0,
         _ if slot(expr, sp) => 0,
@@ -360,7 +361,7 @@ fn wrapped_address(expr: &Expr) -> Option<&Expr> {
     }
 }
 
-fn slot(expr: &Expr, sp: u16) -> bool {
+fn slot(expr: &Expr, sp: RegisterIndex) -> bool {
     matches!(expr, Expr::Load { addr, .. }
         if matches!(split_offset(addr).0, Expr::Reg { index, .. } if *index == sp))
 }

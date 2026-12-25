@@ -2,6 +2,7 @@
 //! wide, so C computes on it at that width without masks or casts.
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, Operation, StmtKind};
 
@@ -29,14 +30,14 @@ impl Narrow {
 /// addresses, a sum with which prints whole.
 pub fn narrow_variables(
     ir: &FunctionIr,
-    ints: &FxHashSet<u16>,
-    narrow: &FxHashSet<u16>,
-    pointers: &FxHashSet<u16>,
-) -> FxHashMap<u16, Narrow> {
+    ints: &FxHashSet<RegisterIndex>,
+    narrow: &FxHashSet<RegisterIndex>,
+    pointers: &FxHashSet<RegisterIndex>,
+) -> FxHashMap<RegisterIndex, Narrow> {
     let held = crate::types::value_width::value_bits(ir);
     let sign_extended = crate::types::value_width::sign_extended(ir);
     let saved = saved_casts(ir, &held);
-    let decide = |readers: &Readers| -> FxHashMap<u16, Narrow> {
+    let decide = |readers: &Readers| -> FxHashMap<RegisterIndex, Narrow> {
         ints.iter()
             .filter_map(|index| {
                 // A narrow variable saves a cast where the body reads a narrow
@@ -97,8 +98,15 @@ pub fn narrow_variables(
     FxHashMap::default()
 }
 
-fn saved_casts(ir: &FunctionIr, held: &FxHashMap<u16, u32>) -> FxHashMap<(u16, u32), usize> {
-    fn reads(expr: &Expr, held: &FxHashMap<u16, u32>, counts: &mut FxHashMap<(u16, u32), usize>) {
+fn saved_casts(
+    ir: &FunctionIr,
+    held: &FxHashMap<RegisterIndex, u32>,
+) -> FxHashMap<(RegisterIndex, u32), usize> {
+    fn reads(
+        expr: &Expr,
+        held: &FxHashMap<RegisterIndex, u32>,
+        counts: &mut FxHashMap<(RegisterIndex, u32), usize>,
+    ) {
         match expr {
             Expr::Reg { index, width }
                 if *width < 64 && held.get(index).is_none_or(|bits| *bits > u32::from(*width)) =>
@@ -147,19 +155,19 @@ fn saved_casts(ir: &FunctionIr, held: &FxHashMap<u16, u32>) -> FxHashMap<(u16, u
 
 #[derive(Default)]
 pub(crate) struct Readers {
-    pub(crate) bits: FxHashMap<u16, u32>,
+    pub(crate) bits: FxHashMap<RegisterIndex, u32>,
     /// Readers that would compute at 64 bits, as C does only after a cast: arithmetic or a
     /// left shift whose result is read beyond 32 bits.
-    pub(crate) widened: FxHashMap<u16, usize>,
-    pub(crate) extended: FxHashSet<(u16, u32)>,
+    pub(crate) widened: FxHashMap<RegisterIndex, usize>,
+    pub(crate) extended: FxHashSet<(RegisterIndex, u32)>,
 }
 
 pub(crate) fn read_bits(
     ir: &FunctionIr,
-    narrow: &FxHashMap<u16, Narrow>,
-    ints: &FxHashSet<u16>,
-    pointers: &FxHashSet<u16>,
-    held: &FxHashMap<u16, u32>,
+    narrow: &FxHashMap<RegisterIndex, Narrow>,
+    ints: &FxHashSet<RegisterIndex>,
+    pointers: &FxHashSet<RegisterIndex>,
+    held: &FxHashMap<RegisterIndex, u32>,
 ) -> Readers {
     let mut reads = Reads {
         readers: Readers::default(),
@@ -238,14 +246,14 @@ pub(crate) fn read_bits(
 
 struct Reads<'a> {
     readers: Readers,
-    ints: &'a FxHashSet<u16>,
-    pointers: &'a FxHashSet<u16>,
-    held: &'a FxHashMap<u16, u32>,
-    narrow_params: FxHashSet<u16>,
+    ints: &'a FxHashSet<RegisterIndex>,
+    pointers: &'a FxHashSet<RegisterIndex>,
+    held: &'a FxHashMap<RegisterIndex, u32>,
+    narrow_params: FxHashSet<RegisterIndex>,
 }
 
 impl Reads<'_> {
-    fn note(&mut self, index: u16, bits: u32) {
+    fn note(&mut self, index: RegisterIndex, bits: u32) {
         let entry = self.readers.bits.entry(index).or_insert(0);
         *entry = (*entry).max(bits);
     }
@@ -253,7 +261,7 @@ impl Reads<'_> {
     /// Counts a reader C computes at its operands' type when `other` gives no wider type;
     /// a register read narrower is cast whatever its type.
     fn widens(&mut self, expr: &Expr, other: Option<&Expr>, bits: u32) {
-        fn register(expr: &Expr) -> Option<u16> {
+        fn register(expr: &Expr) -> Option<RegisterIndex> {
             match expr {
                 Expr::Reg { index, width: 64 } => Some(*index),
                 Expr::Bin {
@@ -427,9 +435,9 @@ impl Reads<'_> {
 }
 
 /// The registers and variables that `ir` reads at no more than 32 bits.
-pub fn registers_read_narrow(ir: &FunctionIr) -> rustc_hash::FxHashSet<u16> {
-    let mut wide: rustc_hash::FxHashSet<u16> = rustc_hash::FxHashSet::default();
-    let mut seen: rustc_hash::FxHashSet<u16> = rustc_hash::FxHashSet::default();
+pub fn registers_read_narrow(ir: &FunctionIr) -> rustc_hash::FxHashSet<RegisterIndex> {
+    let mut wide: rustc_hash::FxHashSet<RegisterIndex> = rustc_hash::FxHashSet::default();
+    let mut seen: rustc_hash::FxHashSet<RegisterIndex> = rustc_hash::FxHashSet::default();
     for block in &ir.code.blocks {
         for stmt in &block.stmts {
             for operand in stmt.operands() {
@@ -438,7 +446,7 @@ pub fn registers_read_narrow(ir: &FunctionIr) -> rustc_hash::FxHashSet<u16> {
         }
     }
     // The x86 segment bases and xmm halves have no 32-bit names to take.
-    let named = |index: &u16| {
+    let named = |index: &RegisterIndex| {
         ir.isa != vlk_base::target::Isa::X86_64 || !(16..vlk_ir::ir::TEMP_BASE).contains(index)
     };
     seen.into_iter()
@@ -448,8 +456,8 @@ pub fn registers_read_narrow(ir: &FunctionIr) -> rustc_hash::FxHashSet<u16> {
 
 pub(crate) fn collect_register_read_widths(
     expr: &Expr,
-    seen: &mut rustc_hash::FxHashSet<u16>,
-    wide: &mut rustc_hash::FxHashSet<u16>,
+    seen: &mut rustc_hash::FxHashSet<RegisterIndex>,
+    wide: &mut rustc_hash::FxHashSet<RegisterIndex>,
 ) {
     match expr {
         Expr::Reg { index, width } => {

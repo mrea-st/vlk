@@ -1,9 +1,14 @@
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_eval::eval;
 use vlk_ir::ir::FunctionIr;
 use vlk_loader::loader::Image;
 
-fn execute_return_value(code: &[u8], registers: &[(u16, u64)], memory: &[(u64, u64)]) -> u32 {
+fn execute_return_value(
+    code: &[u8],
+    registers: &[(RegisterIndex, u64)],
+    memory: &[(u64, u64)],
+) -> u32 {
     let program = vlk_program::program::Program::new(Image::from_code(Isa::I386, 0, code.to_vec()));
     let blocks =
         crate::analysis::lifts::lift(&program, 0, code.len() as u64, &Default::default()).unwrap();

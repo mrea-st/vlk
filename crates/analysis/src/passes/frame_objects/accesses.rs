@@ -1,4 +1,5 @@
 use rustc_hash::FxHashMap;
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::frame::{Displacements, frame_slot};
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, StmtKind};
 
@@ -31,10 +32,15 @@ fn accessed(stmt: &Stmt) -> Option<(&Expr, u8)> {
 /// All memory accesses retain unknown frame origins as evidence against a global name.
 pub fn stack_arguments(
     ir: &FunctionIr,
-    sp: u16,
+    sp: RegisterIndex,
     frames: &Displacements,
 ) -> Vec<(Expr, Option<i64>, u8)> {
-    fn visit(expr: &Expr, frame: Option<i64>, sp: u16, out: &mut Vec<(Expr, Option<i64>, u8)>) {
+    fn visit(
+        expr: &Expr,
+        frame: Option<i64>,
+        sp: RegisterIndex,
+        out: &mut Vec<(Expr, Option<i64>, u8)>,
+    ) {
         if matches!(expr, Expr::Bin { .. })
             || matches!(expr, Expr::Reg { index, .. } if *index == sp)
         {
@@ -90,7 +96,7 @@ pub fn stack_arguments(
 
 /// Every local slot a value reads. Only negative slots are locals; a
 /// non-negative one is a stack argument and keeps its address.
-fn frame_loads(expr: &Expr, frame: i64, sp: u16, out: &mut Vec<(Expr, i64, u8, bool)>) {
+fn frame_loads(expr: &Expr, frame: i64, sp: RegisterIndex, out: &mut Vec<(Expr, i64, u8, bool)>) {
     match expr {
         Expr::Load {
             addr,
@@ -135,7 +141,7 @@ pub type FrameAccess = (Option<i64>, Expr, u8, Option<bool>);
 /// Also the element width read or written at an index into each buffer, when all agree.
 pub fn frame_accesses(
     ir: &FunctionIr,
-    sp: u16,
+    sp: RegisterIndex,
     frames: &Displacements,
 ) -> (Vec<FrameAccess>, FxHashMap<i64, Option<u8>>) {
     let mut accesses = Vec::new();
@@ -222,7 +228,7 @@ pub fn frame_accesses(
 
 /// A sum of the stack pointer, constants and other terms, split into the
 /// stack pointer plus the constants and the other terms.
-pub fn offset_local(expr: &Expr, sp: u16) -> Option<(Expr, Vec<Expr>)> {
+pub fn offset_local(expr: &Expr, sp: RegisterIndex) -> Option<(Expr, Vec<Expr>)> {
     fn terms(expr: &Expr, subtract: bool, out: &mut Vec<Expr>) {
         match expr {
             Expr::Bin {
@@ -291,7 +297,7 @@ pub fn offset_local(expr: &Expr, sp: u16) -> Option<(Expr, Vec<Expr>)> {
 fn frame_addresses(
     expr: &Expr,
     frame: i64,
-    sp: u16,
+    sp: RegisterIndex,
     access: Option<u8>,
     home: Option<(i64, i64)>,
     out: &mut Vec<(Expr, i64, bool, Option<u8>)>,
@@ -341,7 +347,7 @@ fn frame_addresses(
 fn comparison_addresses(
     expr: &Expr,
     frame: i64,
-    sp: u16,
+    sp: RegisterIndex,
     home: Option<(i64, i64)>,
     out: &mut Vec<(Expr, i64, bool, Option<u8>)>,
 ) {

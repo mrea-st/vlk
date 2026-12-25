@@ -1,4 +1,5 @@
 use rustc_hash::FxHashSet;
+use vlk_arch::arch::RegisterIndex;
 
 use super::{Machine, decode, text};
 use crate::lift::testing;
@@ -674,7 +675,7 @@ fn on_vectors(word: u32, [a, b, old]: [u128; 3]) -> u128 {
         .flat_map(|word| word.to_le_bytes());
     let ir = testing::lifted(Isa::PowerPc64, bytes.collect());
     let slots = |register| vlk_arch::arch::powerpc::doublewords(register);
-    let registers: Vec<(u16, u64)> = [(34, a), (35, b), (36, old)]
+    let registers: Vec<(RegisterIndex, u64)> = [(34, a), (35, b), (36, old)]
         .into_iter()
         .flat_map(|(register, value)| {
             let (high, low) = slots(register);

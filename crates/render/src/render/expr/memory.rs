@@ -2,6 +2,7 @@ use super::{ConstantUse, Ctx, pointer_cast, print, print_address, print_in, type
 use crate::render::globals::View;
 use crate::render::int::{ALL, Form, Int, Printed, Range};
 use crate::render::naming::{array_access, global_access, member_access, object_access};
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::{BinOp, Expr};
 use vlk_types::types::CType;
 
@@ -98,7 +99,7 @@ fn object_address(addr: &Expr, ctx: &Ctx<'_>) -> bool {
 }
 
 /// The register `p` of an address `p` or `p + k` that reads all of an address.
-fn address_base(addr: &Expr, ctx: &Ctx<'_>) -> Option<u16> {
+fn address_base(addr: &Expr, ctx: &Ctx<'_>) -> Option<RegisterIndex> {
     let base = match addr {
         Expr::Bin {
             op: BinOp::Add,

@@ -3,6 +3,7 @@
 //! names is left to the printer.
 
 use std::collections::BTreeMap;
+use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::FxHashSet;
 use vlk_base::target::Format;
@@ -25,7 +26,7 @@ pub struct Inputs<'a> {
     /// The parameter and result types of the functions the function calls.
     pub prototypes: &'a dyn Fn(&FunctionIr) -> Prototypes,
     /// The types the program gives the function's registers.
-    pub variable_types: Vec<(u16, CType)>,
+    pub variable_types: Vec<(RegisterIndex, CType)>,
     /// The name the program gives the function a call reaches.
     pub call_names: &'a dyn Fn(&Stmt) -> Option<String>,
 }
@@ -40,7 +41,7 @@ pub struct Prepared {
 pub struct Variant {
     pub ir: FunctionIr,
     /// The float parameters read as whole registers.
-    pub float_entries: FxHashSet<u16>,
+    pub float_entries: FxHashSet<RegisterIndex>,
     pub plan: Option<Plan>,
     pub incoming: Option<Incoming>,
     /// The objects the frame holds.
@@ -126,7 +127,7 @@ fn prepared(mut ir: FunctionIr, inputs: &Inputs<'_>, saves: &[(i64, i64)]) -> Va
     let ret = plan
         .as_ref()
         .map_or(&ir.declaration.ret_type, |plan| &plan.ret);
-    let mut types: BTreeMap<u16, CType> = crate::types::variables::variable_types(
+    let mut types: BTreeMap<RegisterIndex, CType> = crate::types::variables::variable_types(
         &ir,
         &crate::types::widths::registers_read_narrow(&ir),
         ret.held(ir.isa, ir.float_abi).precision(),

@@ -13,6 +13,7 @@
 //! enter the function as the frame's bytes do, alike on both sides.
 
 use std::collections::{BTreeMap, BTreeSet};
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::memory::{CallReach, call_reach, sp_offset};
 use vlk_ir::ir::semantics::mask;
@@ -28,7 +29,7 @@ use crate::registers_read;
 /// many bytes it holds.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Slot {
-    pub register: u16,
+    pub register: RegisterIndex,
     pub offset: i64,
     pub width: u8,
 }
@@ -314,7 +315,7 @@ fn keeping_apart(application: &Application, spills: Option<(i64, i64)>) -> Optio
 }
 
 /// `register` with its `bits` bits from `shift` on replaced by the low ones of `value`.
-fn inserted(register: u16, value: Expr, bits: u8, shift: u8) -> Expr {
+fn inserted(register: RegisterIndex, value: Expr, bits: u8, shift: u8) -> Expr {
     let part = mask(bits.into()) << shift;
     let kept = Expr::bin(BinOp::And, Expr::reg(register, 64), Expr::number(!part));
     let low = Expr::bin(BinOp::And, value, Expr::number(mask(bits.into())));
@@ -327,7 +328,7 @@ fn inserted(register: u16, value: Expr, bits: u8, shift: u8) -> Expr {
 fn in_registers(
     blocks: &[Block],
     entries: &[FrameAddresses],
-    (spills, sp): (Option<(i64, i64)>, u16),
+    (spills, sp): (Option<(i64, i64)>, RegisterIndex),
     slots: &[Slot],
     big_endian: bool,
 ) -> Vec<Block> {
@@ -443,7 +444,7 @@ pub fn spilled(ir: &FunctionIr) -> Option<Vec<Block>> {
 }
 
 /// The highest register `stmt` names.
-fn highest_register(stmt: &Stmt) -> u16 {
+fn highest_register(stmt: &Stmt) -> RegisterIndex {
     let mut named = BTreeSet::new();
     for expr in stmt.operands() {
         registers_read(expr, &mut named);

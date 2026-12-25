@@ -1,5 +1,6 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
+use vlk_arch::arch::RegisterIndex;
 
 use super::FrameAccess;
 use vlk_base::target::Isa;
@@ -9,7 +10,7 @@ use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Stmt, StmtKind};
 
 /// The registers that hold an address in the frame, each with the declared object it is
 /// the start of or was computed from.
-type Pointers = FxHashMap<u16, Option<i64>>;
+type Pointers = FxHashMap<RegisterIndex, Option<i64>>;
 
 /// An offset from an escaped frame pointer can cross any inferred slot boundary. One from
 /// where the debug information declares an array or structure, `declared` with its size,
@@ -17,7 +18,7 @@ type Pointers = FxHashMap<u16, Option<i64>>;
 pub(super) fn offsets_frame_pointer(
     ir: &FunctionIr,
     declared: &FxHashMap<i64, i64>,
-    sp: u16,
+    sp: RegisterIndex,
     frames: &Displacements,
 ) -> (bool, FxHashSet<i64>) {
     fn based(expr: &Expr, pointers: &Pointers) -> Option<Option<i64>> {
@@ -191,12 +192,12 @@ fn added(
 /// or one that differs from it by a constant. Code that counts an index up to more than the
 /// elements of an object does not count in that object.
 struct Compared {
-    numbers: FxHashMap<u16, i64>,
-    slots: FxHashMap<u16, i64>,
+    numbers: FxHashMap<RegisterIndex, i64>,
+    slots: FxHashMap<RegisterIndex, i64>,
 }
 
 impl Compared {
-    fn of(ir: &FunctionIr, sp: u16, frames: &Displacements) -> Self {
+    fn of(ir: &FunctionIr, sp: RegisterIndex, frames: &Displacements) -> Self {
         let mut found = Self {
             numbers: FxHashMap::default(),
             slots: FxHashMap::default(),
@@ -267,7 +268,7 @@ impl Compared {
 }
 
 /// Raises what is known of `register` to `most`, and says whether that changed it.
-fn raise(known: &mut FxHashMap<u16, i64>, register: u16, most: i64) -> bool {
+fn raise(known: &mut FxHashMap<RegisterIndex, i64>, register: RegisterIndex, most: i64) -> bool {
     let held = known.get(&register).copied();
     if held.is_some_and(|held| held >= most) {
         return false;
@@ -277,7 +278,7 @@ fn raise(known: &mut FxHashMap<u16, i64>, register: u16, most: i64) -> bool {
 }
 
 /// The register `value` is, or differs from by a constant.
-fn counted_from(value: &Expr) -> Option<u16> {
+fn counted_from(value: &Expr) -> Option<RegisterIndex> {
     match vlk_ir::ir::visit::low_word(value) {
         Expr::Bin {
             op: BinOp::Add | BinOp::Sub,
@@ -289,7 +290,7 @@ fn counted_from(value: &Expr) -> Option<u16> {
     }
 }
 
-fn index_register(expr: &Expr) -> Option<u16> {
+fn index_register(expr: &Expr) -> Option<RegisterIndex> {
     match vlk_ir::ir::visit::low_word(expr) {
         Expr::Reg { index, .. } => Some(*index),
         Expr::SignExtend { value, .. } => index_register(value),
@@ -301,7 +302,7 @@ fn index_register(expr: &Expr) -> Option<u16> {
 /// `object_end` gives, each with the address it is compared as one to lead to.
 pub(super) fn outgrown(
     ir: &FunctionIr,
-    sp: u16,
+    sp: RegisterIndex,
     frames: &Displacements,
     object_end: &dyn Fn(i64) -> i64,
 ) -> BTreeSet<(i64, i64)> {
@@ -338,7 +339,11 @@ pub(super) fn outgrown(
 
 /// The bytes below the top of the frame that unsigned tests like `p - &local < size` ask
 /// whether a pointer is into.
-pub(super) fn tested(ir: &FunctionIr, sp: u16, frames: &Displacements) -> BTreeSet<(i64, i64)> {
+pub(super) fn tested(
+    ir: &FunctionIr,
+    sp: RegisterIndex,
+    frames: &Displacements,
+) -> BTreeSet<(i64, i64)> {
     let mut found = BTreeSet::new();
     let mut test = |cond: Cond, lhs: &Expr, rhs: &Expr, frame: i64| {
         let size = match (cond, rhs) {
@@ -384,8 +389,12 @@ pub(super) fn tested(ir: &FunctionIr, sp: u16, frames: &Displacements) -> BTreeS
 /// frame the code adds the index to before the last of them. A compiler counts so from the
 /// start of the object the index is in, but also from an end of the frame. An address past
 /// the top of the frame is no place in it.
-pub(super) fn anchors(ir: &FunctionIr, sp: u16, frames: &Displacements) -> BTreeSet<(i64, i64)> {
-    fn anchor(expr: &Expr, frame: i64, sp: u16) -> Option<i64> {
+pub(super) fn anchors(
+    ir: &FunctionIr,
+    sp: RegisterIndex,
+    frames: &Displacements,
+) -> BTreeSet<(i64, i64)> {
+    fn anchor(expr: &Expr, frame: i64, sp: RegisterIndex) -> Option<i64> {
         frame_slot(expr, frame, sp).or_else(|| match vlk_ir::ir::visit::low_word(expr) {
             Expr::Bin {
                 op: BinOp::Add,
@@ -401,7 +410,7 @@ pub(super) fn anchors(ir: &FunctionIr, sp: u16, frames: &Displacements) -> BTree
             _ => None,
         })
     }
-    fn visit(expr: &Expr, frame: i64, sp: u16, found: &mut BTreeSet<(i64, i64)>) {
+    fn visit(expr: &Expr, frame: i64, sp: RegisterIndex, found: &mut BTreeSet<(i64, i64)>) {
         let Some((base, rest)) = super::offset_local(expr, sp) else {
             for child in vlk_ir::ir::visit::children(expr) {
                 visit(child, frame, sp, found);
@@ -447,7 +456,11 @@ struct Walk {
     descends: bool,
 }
 
-fn walks(ir: &FunctionIr, sp: u16, frames: &Displacements) -> BTreeMap<u16, Walk> {
+fn walks(
+    ir: &FunctionIr,
+    sp: RegisterIndex,
+    frames: &Displacements,
+) -> BTreeMap<RegisterIndex, Walk> {
     let mut walks = BTreeMap::new();
     let mut moved = FxHashSet::default();
     let mut invalid = FxHashSet::default();
@@ -520,7 +533,11 @@ fn walks(ir: &FunctionIr, sp: u16, frames: &Displacements) -> BTreeMap<u16, Walk
 
 /// The registers that start past the end of an object in the frame and only move down
 /// into it, with where they start.
-pub(super) fn descending(ir: &FunctionIr, sp: u16, frames: &Displacements) -> BTreeMap<u16, i64> {
+pub(super) fn descending(
+    ir: &FunctionIr,
+    sp: RegisterIndex,
+    frames: &Displacements,
+) -> BTreeMap<RegisterIndex, i64> {
     let walks = walks(ir, sp, frames).into_iter();
     walks
         .filter(|(_, walk)| walk.descends)
@@ -534,7 +551,7 @@ pub(super) fn descending(ir: &FunctionIr, sp: u16, frames: &Displacements) -> BT
 /// only moves down.
 pub(super) fn extend(
     ir: &FunctionIr,
-    sp: u16,
+    sp: RegisterIndex,
     frames: &Displacements,
     accesses: &mut Vec<FrameAccess>,
 ) {
@@ -557,7 +574,7 @@ pub(super) fn extend(
 
 /// Where the accesses at an index into each slot end, as far as the range of the index is
 /// proved, and the slots where it is for every access.
-pub(super) fn extents(ir: &FunctionIr, sp: u16) -> (FxHashMap<i64, i64>, FxHashSet<i64>) {
+pub(super) fn extents(ir: &FunctionIr, sp: RegisterIndex) -> (FxHashMap<i64, i64>, FxHashSet<i64>) {
     let mut extents = FxHashMap::default();
     let mut unproved = FxHashSet::default();
     let mut indexed = false;

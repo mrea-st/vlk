@@ -7,6 +7,7 @@
 //! of a register are known.
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_base::target::Isa;
 use vlk_ir::ir::cfg::{self, Cfg};
@@ -184,7 +185,7 @@ fn mode(isa: Isa) -> Option<u64> {
 #[derive(Clone)]
 struct State {
     control: Word,
-    registers: FxHashMap<u16, Word>,
+    registers: FxHashMap<RegisterIndex, Word>,
 }
 
 impl State {

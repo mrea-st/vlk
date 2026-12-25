@@ -2,6 +2,7 @@
 //! wrote, on every path, is the same value.
 
 use rustc_hash::FxHashMap;
+use vlk_arch::arch::RegisterIndex;
 
 use super::Ssa;
 use vlk_ir::ir::memory::{MayWrite, may_write};
@@ -12,12 +13,12 @@ use vlk_ir::ir::{BinOp, Block, Expr, Stmt, StmtKind, VALUE_BASE, cfg};
 /// space.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Sum {
-    terms: Vec<(u16, u64)>,
+    terms: Vec<(RegisterIndex, u64)>,
     constant: u64,
 }
 
 impl Sum {
-    fn value(value: u16) -> Self {
+    fn value(value: RegisterIndex) -> Self {
         Self {
             terms: vec![(value, 1)],
             constant: 0,
@@ -54,7 +55,7 @@ impl Sums {
     fn solve(ssa: &Ssa, values: usize, bits: u32) -> Self {
         let mut sums = Self {
             of: (0..values)
-                .map(|value| Some(Sum::value(VALUE_BASE + value as u16)))
+                .map(|value| Some(Sum::value(VALUE_BASE + value as RegisterIndex)))
                 .collect(),
             bits,
         };
@@ -66,7 +67,7 @@ impl Sums {
             })
             .chain(ssa.phis.iter().flatten().map(|phi| phi.value))
         {
-            sums.of[usize::from(value - VALUE_BASE)] = None;
+            sums.of[(value - VALUE_BASE) as usize] = None;
         }
         // A φ of values not all alike is a value of its own from then on, so this ends.
         loop {
@@ -107,15 +108,15 @@ impl Sums {
     }
 
     /// A value named since the sums were solved is its own.
-    fn get(&self, value: u16) -> Option<Sum> {
-        match self.of.get(usize::from(value.wrapping_sub(VALUE_BASE))) {
+    fn get(&self, value: RegisterIndex) -> Option<Sum> {
+        match self.of.get((value.wrapping_sub(VALUE_BASE)) as usize) {
             Some(sum) => sum.clone(),
             None => Some(Sum::value(value)),
         }
     }
 
-    fn set(&mut self, value: u16, sum: Sum) -> bool {
-        let slot = &mut self.of[usize::from(value - VALUE_BASE)];
+    fn set(&mut self, value: RegisterIndex, sum: Sum) -> bool {
+        let slot = &mut self.of[(value - VALUE_BASE) as usize];
         let changed = slot.as_ref() != Some(&sum);
         *slot = Some(sum);
         changed
@@ -195,13 +196,13 @@ pub struct Memory {
     bits: u32,
     big_endian: bool,
     /// The stack pointer on entry.
-    frame: Option<u16>,
+    frame: Option<RegisterIndex>,
     sums: Sums,
-    bases: Vec<Vec<(u16, u64)>>,
+    bases: Vec<Vec<(RegisterIndex, u64)>>,
     /// The value named for each load, by its block, statement and place in the statement.
-    named: FxHashMap<(usize, usize, usize), u16>,
+    named: FxHashMap<(usize, usize, usize), RegisterIndex>,
     values: usize,
-    reads: FxHashMap<u16, Read>,
+    reads: FxHashMap<RegisterIndex, Read>,
     writes: Vec<Write>,
     entry: Vec<Option<Held>>,
     /// The blocks with the loads that `ssa` has names for.
@@ -217,8 +218,8 @@ struct Site {
 
 impl Memory {
     /// Names what each load in `ssa` reads, and puts the names in place of the loads.
-    /// `bits` is the width of an address. None when the values run out.
-    pub fn name(ssa: &mut Ssa, bits: u32, big_endian: bool) -> Option<Self> {
+    /// `bits` is the width of an address.
+    pub fn name(ssa: &mut Ssa, bits: u32, big_endian: bool) -> Self {
         let stack = vlk_arch::arch::stack_pointer(ssa.ir.isa);
         let original = ssa.ir.code.blocks.clone();
         let mut memory = Self {
@@ -241,16 +242,13 @@ impl Memory {
             memory.bases.clear();
             memory.entry = memory.solve(ssa, &original);
             memory.replace(ssa, &original);
-            if memory.values > usize::from(u16::MAX - VALUE_BASE) {
-                return None;
-            }
             let sums = Sums::solve(ssa, memory.values, bits);
             let settled = sums.of == memory.sums.of;
             memory.sums = sums;
             if settled {
                 ssa.origin.resize(memory.values, stack);
                 memory.original = original;
-                return Some(memory);
+                return memory;
             }
         }
     }
@@ -399,13 +397,13 @@ impl Memory {
             .and_then(|(_, value)| low(value, place.width))
     }
 
-    fn fresh(&mut self, site: &mut Site) -> u16 {
+    fn fresh(&mut self, site: &mut Site) -> RegisterIndex {
         let key = (site.block, site.position, site.loads);
         site.loads += 1;
         let values = &mut self.values;
         *self.named.entry(key).or_insert_with(|| {
             *values += 1;
-            VALUE_BASE.wrapping_add((*values - 1) as u16)
+            VALUE_BASE + (*values - 1) as RegisterIndex
         })
     }
 
@@ -451,20 +449,20 @@ impl Memory {
 
     /// Whether `value` was read from the frame, which nothing outside the function changes
     /// or watches.
-    pub fn in_frame(&self, value: u16) -> bool {
+    pub fn in_frame(&self, value: RegisterIndex) -> bool {
         self.reads
             .get(&value)
             .is_some_and(|read| self.framed(read.place))
     }
 
     /// The load that gave `value`.
-    pub fn read_of(&self, value: u16) -> Option<&Read> {
+    pub fn read_of(&self, value: RegisterIndex) -> Option<&Read> {
         self.reads.get(&value)
     }
 
     /// Whether memory still holds `value` where the statement at `position` of `block`
     /// starts.
-    pub fn holds(&mut self, value: u16, block: usize, position: usize) -> bool {
+    pub fn holds(&mut self, value: RegisterIndex, block: usize, position: usize) -> bool {
         let Some(place) = self.reads.get(&value).map(|read| read.place) else {
             return false;
         };
@@ -481,7 +479,7 @@ impl Memory {
     /// The constant that `value` was read from a frame slot as: the only write to the slot,
     /// on every path to the read, where the slot ends below `given`, the lowest address in
     /// the frame that anything else may write from.
-    pub fn spilled(&self, ssa: &Ssa, value: u16, given: impl Fn() -> i64) -> Option<u64> {
+    pub fn spilled(&self, ssa: &Ssa, value: RegisterIndex, given: impl Fn() -> i64) -> Option<u64> {
         let read = self.reads.get(&value)?;
         if !self.framed(read.place) {
             return None;

@@ -1,6 +1,7 @@
 use super::*;
+use vlk_arch::arch::RegisterIndex;
 
-fn at(base: u16, offset: u64) -> Expr {
+fn at(base: RegisterIndex, offset: u64) -> Expr {
     Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::number(offset))
 }
 
@@ -749,7 +750,7 @@ fn an_integer_parameter_the_code_reaches_memory_through_is_a_pointer() {
     );
 }
 
-fn indexed(base: u16, index: u16, scale: u64, offset: u64) -> Expr {
+fn indexed(base: RegisterIndex, index: RegisterIndex, scale: u64, offset: u64) -> Expr {
     element(Expr::reg(base, 64), Expr::reg(index, 64), scale, offset)
 }
 

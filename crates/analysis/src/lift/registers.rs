@@ -1,6 +1,7 @@
 //! The general registers of the machines without 32-bit register names, whose
 //! 32-bit registers hold a word zero-extended.
 
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Expr};
 
@@ -36,7 +37,7 @@ pub(super) fn offset_by(value: Expr, offset: i64) -> Expr {
 
 /// What a register of `isa` holds: 32 bits of a 32-bit one, but the whole of
 /// the stack and frame pointers, which the stack analysis follows.
-pub(super) fn read(isa: Isa, index: u16) -> Expr {
+pub(super) fn read(isa: Isa, index: RegisterIndex) -> Expr {
     let whole = vlk_arch::arch::pointer_bytes(isa) == 8
         || vlk_arch::arch::frame_registers(isa).contains(&index);
     Expr::reg(index, if whole { 64 } else { 32 })
@@ -55,7 +56,7 @@ pub(super) fn operand(isa: Isa, value: Expr) -> Expr {
 
 /// What the register `index` keeps of `value`: on a 32-bit machine its low 32
 /// bits, or the whole of a frame address.
-pub(super) fn kept(isa: Isa, index: u16, value: Expr) -> Expr {
+pub(super) fn kept(isa: Isa, index: RegisterIndex, value: Expr) -> Expr {
     if vlk_arch::arch::pointer_bytes(isa) == 8 || is_frame_address(isa, index, &value) {
         value
     } else {
@@ -66,7 +67,7 @@ pub(super) fn kept(isa: Isa, index: u16, value: Expr) -> Expr {
 /// Whether `value`, written to a 32-bit register, is a frame address: one the
 /// stack or frame pointer gives the stack pointer, or the stack pointer gives
 /// the frame pointer.
-fn is_frame_address(isa: Isa, index: u16, value: &Expr) -> bool {
+fn is_frame_address(isa: Isa, index: RegisterIndex, value: &Expr) -> bool {
     let base = match value {
         Expr::Bin { lhs, .. } => lhs.as_ref(),
         value => value,

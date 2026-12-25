@@ -1,14 +1,15 @@
 use super::*;
 use crate::testing::assign;
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, RegRef};
 use vlk_types::types::{CType, Convention, Param};
 
-const X8: u16 = 8;
-const X19: u16 = 19;
-const SP: u16 = vlk_arch::arch::aarch64::SP;
+const X8: RegisterIndex = 8;
+const X19: RegisterIndex = 19;
+const SP: RegisterIndex = vlk_arch::arch::aarch64::SP;
 
-fn reg(index: u16) -> Expr {
+fn reg(index: RegisterIndex) -> Expr {
     Expr::reg(index, 64)
 }
 
@@ -196,7 +197,7 @@ fn a_callee_given_the_address_for_its_own_result_does_not_return_it() {
 
 /// A call of unknown arguments, whose result the function returns, after the
 /// address has moved to `kept`.
-fn returned_from_a_call_of_unknown_arguments(kept: u16) -> FunctionIr {
+fn returned_from_a_call_of_unknown_arguments(kept: RegisterIndex) -> FunctionIr {
     let mut called = call(0x200, Vec::new());
     if let StmtKind::Call(Call { args, outputs, .. }) = &mut called.kind {
         *args = None;

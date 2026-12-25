@@ -1,6 +1,7 @@
 use super::*;
+use vlk_arch::arch::RegisterIndex;
 
-fn reg(index: u16, width: u8) -> Expr {
+fn reg(index: RegisterIndex, width: u8) -> Expr {
     Expr::reg(index, width)
 }
 
@@ -19,7 +20,7 @@ fn sign_extend(value: Expr) -> Expr {
     }
 }
 
-fn select(negative: Expr, compare: u16, width: u8) -> Expr {
+fn select(negative: Expr, compare: RegisterIndex, width: u8) -> Expr {
     Expr::choice(
         Cond::Ge,
         reg(compare, width),
@@ -29,7 +30,7 @@ fn select(negative: Expr, compare: u16, width: u8) -> Expr {
     )
 }
 
-fn power(delta: u64, shift: u64, compare: u16, width: u8, remainder: bool) -> Vec<Stmt> {
+fn power(delta: u64, shift: u64, compare: RegisterIndex, width: u8, remainder: bool) -> Vec<Stmt> {
     let mut stmts = vec![
         assign(40, width, op(BinOp::Add, reg(7, width), constant(delta))),
         assign(41, width, select(reg(40, width), compare, width)),
@@ -70,7 +71,7 @@ fn unsigned(shift: u64, input_width: u8, product_width: u8) -> Vec<Stmt> {
     ]
 }
 
-fn signed_32_bit_division(sign: BinOp, sign_shift: u64, sum: u16) -> Vec<Stmt> {
+fn signed_32_bit_division(sign: BinOp, sign_shift: u64, sum: RegisterIndex) -> Vec<Stmt> {
     vec![
         assign(
             40,

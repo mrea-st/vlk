@@ -6,6 +6,7 @@
 use rustc_hash::FxHashSet;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
+use vlk_arch::arch::RegisterIndex;
 
 use vlk::ir::{Call, Expr, FunctionIr, Stmt, StmtKind, VALUE_BASE, VARIABLE_BASE};
 
@@ -40,14 +41,14 @@ fn root(parent: &mut [usize], mut value: usize) -> usize {
     value
 }
 
-fn join(parent: &mut [usize], a: u16, b: u16) {
-    let a = root(parent, usize::from(a - VALUE_BASE));
-    let b = root(parent, usize::from(b - VALUE_BASE));
+fn join(parent: &mut [usize], a: RegisterIndex, b: RegisterIndex) {
+    let a = root(parent, (a - VALUE_BASE) as usize);
+    let b = root(parent, (b - VALUE_BASE) as usize);
     parent[a] = b;
 }
 
 pub struct Webs {
-    pub unrelated: BTreeMap<u16, usize>,
+    pub unrelated: BTreeMap<RegisterIndex, usize>,
     pub phis: usize,
     pub bindings: usize,
     pub unknown_successor_variables: usize,
@@ -106,7 +107,7 @@ pub fn webs(ir: &FunctionIr) -> Webs {
             }
         }
     }
-    let mut definitions: BTreeMap<u16, BTreeSet<usize>> = BTreeMap::new();
+    let mut definitions: BTreeMap<RegisterIndex, BTreeSet<usize>> = BTreeMap::new();
     for stmt in ssa.ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         let mut stmt = stmt.clone();
         for dest in vlk::ir::visit::statement_destinations_mut(&mut stmt) {
@@ -119,7 +120,7 @@ pub fn webs(ir: &FunctionIr) -> Webs {
                 definitions
                     .entry(origin)
                     .or_default()
-                    .insert(root(&mut parent, usize::from(dest.index - VALUE_BASE)));
+                    .insert(root(&mut parent, (dest.index - VALUE_BASE) as usize));
             }
         }
     }
@@ -148,12 +149,12 @@ pub fn webs(ir: &FunctionIr) -> Webs {
                 .flat_map(Stmt::call_outputs)
                 .map(|output| output.dest.index),
         );
-    let mut bound: BTreeMap<u16, FxHashSet<usize>> = BTreeMap::new();
+    let mut bound: BTreeMap<RegisterIndex, FxHashSet<usize>> = BTreeMap::new();
     for value in bound_values {
         bound
             .entry(ssa.register_of(value))
             .or_default()
-            .insert(root(&mut parent, usize::from(value - VALUE_BASE)));
+            .insert(root(&mut parent, (value - VALUE_BASE) as usize));
     }
     let unknown_successors = ir
         .code
@@ -162,7 +163,7 @@ pub fn webs(ir: &FunctionIr) -> Webs {
         .flat_map(|block| &block.stmts)
         .any(|stmt| matches!(&stmt.kind, StmtKind::BrIndirect { .. }));
     let mut unrelated = BTreeMap::new();
-    let fixed: FxHashSet<u16> = ir
+    let fixed: FxHashSet<RegisterIndex> = ir
         .code
         .blocks
         .iter()
@@ -204,11 +205,11 @@ pub fn webs(ir: &FunctionIr) -> Webs {
     }
 }
 
-fn assign(index: u16, width: u8, value: Expr) -> Stmt {
+fn assign(index: RegisterIndex, width: u8, value: Expr) -> Stmt {
     Stmt::assign(vlk::ir::RegRef::new(index, width), value)
 }
 
-fn store(address: u16, value: u16) -> Stmt {
+fn store(address: RegisterIndex, value: RegisterIndex) -> Stmt {
     Stmt::store(Expr::reg(address, 64), Expr::reg(value, 64), 8)
 }
 

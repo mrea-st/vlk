@@ -1,11 +1,12 @@
 use vlk_analysis::ssa::ranges;
 use vlk_analysis::ssa::ranges::Fact;
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::{BinOp, Expr, RegRef};
 
 use super::{Runner, Stop};
 
 impl Runner<'_> {
-    pub(super) fn register_fact(&self, register: u16, bits: u32) -> Result<Fact, Stop> {
+    pub(super) fn register_fact(&self, register: RegisterIndex, bits: u32) -> Result<Fact, Stop> {
         let bits = if vlk_arch::arch::narrow_registers(self.program.image().isa).contains(&register)
         {
             bits.min(32)

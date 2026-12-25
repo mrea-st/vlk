@@ -1,3 +1,4 @@
+use vlk_arch::arch::RegisterIndex;
 use vlk_arch::arch::x86::{ST0, ZMM_UPPER};
 use vlk_ir::ir::visit::named_wide_x86_registers;
 use vlk_ir::ir::{Block, Expr, Operation, RegRef, Stmt, StmtKind};
@@ -28,7 +29,7 @@ pub(crate) fn clobber_wide_registers(blocks: &mut [Block]) {
     for block in blocks {
         let mut statements = Vec::with_capacity(block.stmts.len());
         for stmt in std::mem::take(&mut block.stmts) {
-            let returned: Option<Vec<u16>> = match &stmt.kind {
+            let returned: Option<Vec<RegisterIndex>> = match &stmt.kind {
                 StmtKind::Call(call) if call.kind != CallKind::Syscall => {
                     Some(call.outputs.iter().map(|output| output.register).collect())
                 }

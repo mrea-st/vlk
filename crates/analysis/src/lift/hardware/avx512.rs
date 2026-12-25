@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use vlk_arch::arch::RegisterIndex;
 
 use iced_x86::{
     Code, CpuidFeature, Encoder, EncodingKind, Instruction, OpCodeOperandKind, OpKind, Register,
@@ -28,7 +29,7 @@ const BUFFER: u64 = 0x6000_0000_0000;
 struct Case {
     code: Vec<u8>,
     instruction: Instruction,
-    registers: Vec<(u16, u64)>,
+    registers: Vec<(RegisterIndex, u64)>,
     memory: Vec<(u64, u64)>,
     ir: vlk_ir::ir::FunctionIr,
 }
@@ -229,7 +230,7 @@ fn cases() -> (Vec<Case>, Lifted) {
                     0x0f, 0x9a, 0xc6,
                 ]);
             }
-            let mut registers: Vec<(u16, u64)> = (0..16u16)
+            let mut registers: Vec<(RegisterIndex, u64)> = (0..16)
                 .filter(|index| !matches!(index, 4 | 15))
                 .map(|index| (index, value(seed, u64::from(index))))
                 .collect();
@@ -241,7 +242,7 @@ fn cases() -> (Vec<Case>, Lifted) {
                     .for_each(|(_, value)| *value = BUFFER + 64);
             }
             for number in 0..32 {
-                for part in 0..SLOTS_PER_VECTOR as u16 {
+                for part in 0..SLOTS_PER_VECTOR as RegisterIndex {
                     let slot = vector_slot(number, part).expect("a vector slot");
                     registers.push((slot, float_bits(seed, 1000 + u64::from(slot))));
                 }
@@ -297,15 +298,15 @@ fn state(case: &Case) -> Vec<u64> {
     words
 }
 
-fn word(index: u16) -> usize {
+fn word(index: RegisterIndex) -> usize {
     if index < 16 {
-        return usize::from(index);
+        return index as usize;
     }
     if index >= K0 {
-        return 17 + 32 * SLOTS_PER_VECTOR + usize::from(index - K0);
+        return 17 + 32 * SLOTS_PER_VECTOR + (index - K0) as usize;
     }
     let (number, part) = vector_part(index).expect("a vector slot");
-    17 + usize::from(number) * SLOTS_PER_VECTOR + usize::from(part)
+    17 + number as usize * SLOTS_PER_VECTOR + part as usize
 }
 
 fn runner() -> Option<PathBuf> {
@@ -577,8 +578,8 @@ fn a_mask_selects_what_is_read_and_written() {
 
 fn run_lifted(
     instructions: &[Instruction],
-    registers: &[(u16, u64)],
-) -> rustc_hash::FxHashMap<u16, u64> {
+    registers: &[(RegisterIndex, u64)],
+) -> rustc_hash::FxHashMap<RegisterIndex, u64> {
     let mut encoder = Encoder::new(64);
     for instruction in instructions {
         encoder
@@ -589,24 +590,24 @@ fn run_lifted(
     code.push(0xc3);
     let ir = lifted(Isa::X86_64, code).expect("lifted");
     assert!(unsupported(&ir).is_none(), "{}", ir.render());
-    let mut after: rustc_hash::FxHashMap<u16, u64> = registers.iter().copied().collect();
+    let mut after: rustc_hash::FxHashMap<RegisterIndex, u64> = registers.iter().copied().collect();
     after.extend(vlk_eval::eval::registers_after(&ir, &super::setup(registers)).expect("runs"));
     after
 }
 
-fn zmm(number: u16, parts: [u64; 8]) -> Vec<(u16, u64)> {
-    (0..8u16)
+fn zmm(number: RegisterIndex, parts: [u64; 8]) -> Vec<(RegisterIndex, u64)> {
+    (0..8)
         .map(|part| {
             (
                 vector_slot(number, part).expect("a slot"),
-                parts[usize::from(part)],
+                parts[part as usize],
             )
         })
         .collect()
 }
 
-fn slots(after: &rustc_hash::FxHashMap<u16, u64>, number: u16) -> [u64; 8] {
-    std::array::from_fn(|part| after[&vector_slot(number, part as u16).expect("a slot")])
+fn slots(after: &rustc_hash::FxHashMap<RegisterIndex, u64>, number: RegisterIndex) -> [u64; 8] {
+    std::array::from_fn(|part| after[&vector_slot(number, part as RegisterIndex).expect("a slot")])
 }
 
 fn bytes(f: impl Fn(u64) -> u64) -> [u64; 8] {
@@ -627,7 +628,7 @@ fn with_mask(mut instruction: Instruction, mask: Register, zeroing: bool) -> Ins
 /// whose comparison with a processor needs AVX-512.
 #[test]
 fn avx512_forms_give_the_documented_results() {
-    const MASK0: u16 = vlk_arch::arch::x86::K0;
+    const MASK0: RegisterIndex = vlk_arch::arch::x86::K0;
     use Register::*;
     let i3 = |code, a, b, c| Instruction::with3(code, a, b, c).expect("an instruction");
     let mut registers = zmm(1, bytes(|i| 63 - i));
@@ -1588,8 +1589,9 @@ fn bfloats_are_converted_as_documented() {
         assert!(unsupported(&ir).is_none(), "{}", ir.render());
         let after = vlk_eval::eval::registers_after(&ir, &setup).expect("runs");
         let slot = low | high << 32;
-        let slots: [u64; 4] =
-            std::array::from_fn(|part| after[&vector_slot(0, part as u16).expect("a slot")]);
+        let slots: [u64; 4] = std::array::from_fn(|part| {
+            after[&vector_slot(0, part as RegisterIndex).expect("a slot")]
+        });
         assert_eq!(slots, [slot; 4], "{instruction}");
     }
 }

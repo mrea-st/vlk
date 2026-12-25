@@ -1,4 +1,5 @@
 use super::*;
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{Cond, MachineInstruction};
 use vlk_types::types::Convention;
@@ -8,7 +9,7 @@ use crate::passes::va_list::tests::{
     set, value, variable,
 };
 
-const COUNTED: u16 = 9;
+const COUNTED: RegisterIndex = 9;
 
 fn low(expr: Expr) -> Expr {
     Expr::bin(BinOp::And, expr, Expr::number(0xffff_ffff))

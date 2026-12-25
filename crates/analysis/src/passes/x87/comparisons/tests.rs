@@ -1,5 +1,6 @@
 use super::settle_comparisons;
 use crate::testing::assign;
+use vlk_arch::arch::RegisterIndex;
 use vlk_arch::arch::x86::X87_STATUS;
 use vlk_base::target::Isa;
 use vlk_ir::ir::semantics::evaluate;
@@ -13,10 +14,10 @@ const TWO: [u64; 2] = [1 << 63, 0x4000];
 const NAN: [u64; 2] = [3 << 62, 0x7fff];
 
 /// Two registers for each value compared, and one the code computes in.
-const VALUES: [u16; 4] = [1, 2, 3, 6];
-const STORED: u16 = 0;
-const WORD: u16 = 7;
-const EARLIER: u16 = 8;
+const VALUES: [RegisterIndex; 4] = [1, 2, 3, 6];
+const STORED: RegisterIndex = 0;
+const WORD: RegisterIndex = 7;
+const EARLIER: RegisterIndex = 8;
 
 fn bits(op: BinOp, value: Expr, with: u64) -> Expr {
     Expr::bin(op, value, Expr::number(with))

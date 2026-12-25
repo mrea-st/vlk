@@ -6,6 +6,7 @@
 //! the code in between, whatever branches it took.
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::cfg::{self, Cfg, UnusedStarts};
 use vlk_ir::ir::frame::apart;
@@ -21,7 +22,7 @@ use super::{
 };
 
 /// The arguments of a region, from here down.
-const ARGUMENTS: u16 = u16::MAX - 5;
+const ARGUMENTS: RegisterIndex = RegisterIndex::MAX - 5;
 
 /// The constants and frame addresses that frame slots hold.
 pub(super) type Slots = FxHashMap<(i64, u8), Expr>;
@@ -37,12 +38,12 @@ struct Entry {
     slots: Slots,
     alike: Vec<Alike>,
     /// Registers with their values in terms of the list.
-    registers: Vec<(u16, Expr)>,
-    symbols: FxHashSet<u16>,
+    registers: Vec<(RegisterIndex, Expr)>,
+    symbols: FxHashSet<RegisterIndex>,
     bits: u32,
     /// Those of the registers that hold a field again as each turn of a loop
     /// ends.
-    fields: Vec<(u16, (i64, u8))>,
+    fields: Vec<(RegisterIndex, (i64, u8))>,
 }
 
 /// Where a run stands before a statement.
@@ -51,7 +52,7 @@ struct Point {
     at: (usize, usize),
     state: State,
     /// Where each register was set last, and how many bits of it.
-    origins: FxHashMap<u16, (Option<u64>, u8)>,
+    origins: FxHashMap<RegisterIndex, (Option<u64>, u8)>,
 }
 
 /// The registers of each class taken as a run starts, where it depends on them.
@@ -174,7 +175,7 @@ pub(super) fn recover(
     ir: &FunctionIr,
     lists: &[Vec<List>],
     frame: &Frame,
-    fresh: &mut FxHashSet<u16>,
+    fresh: &mut FxHashSet<RegisterIndex>,
 ) -> Option<FunctionIr> {
     let contents = frame.entries(ir);
     let searches: Vec<Search> = lists
@@ -328,7 +329,7 @@ pub(super) fn step_slots(known: &mut Slots, stmt: &Stmt, list: &List, big_endian
 
 /// The registers that hold a field of the list where control first enters
 /// the loop at `start`, and are read from there; none where it is no loop.
-fn held_at(ir: &FunctionIr, list: &List, start: usize) -> Option<Vec<(u16, (i64, u8))>> {
+fn held_at(ir: &FunctionIr, list: &List, start: usize) -> Option<Vec<(RegisterIndex, (i64, u8))>> {
     let cfg = Cfg::of(ir);
     let within = cfg.after([start]);
     if !within[start] {
@@ -347,13 +348,13 @@ fn held_at(ir: &FunctionIr, list: &List, start: usize) -> Option<Vec<(u16, (i64,
     );
     let leaving = cfg::leaving(&mut analysis, &ir.code.blocks, entry);
     let live = &cfg::live_in(ir)[start];
-    let mut held: Option<Vec<(u16, (i64, u8))>> = None;
+    let mut held: Option<Vec<(RegisterIndex, (i64, u8))>> = None;
     for &before in cfg.predecessors[start]
         .iter()
         .filter(|before| !within[**before])
     {
         let known = leaving[before].as_ref()?;
-        let holds = |(register, field): &(u16, (i64, u8))| {
+        let holds = |(register, field): &(RegisterIndex, (i64, u8))| {
             known
                 .get(&(*register, true))
                 .is_some_and(|held| held.past == 0 && held.field == *field)
@@ -372,7 +373,7 @@ fn held_at(ir: &FunctionIr, list: &List, start: usize) -> Option<Vec<(u16, (i64,
     held
 }
 
-fn field_value(state: &State, (offset, width): (i64, u8), sp: u16) -> Expr {
+fn field_value(state: &State, (offset, width): (i64, u8), sp: RegisterIndex) -> Expr {
     state.read(offset, width).unwrap_or(Expr::Load {
         addr: Box::new(address(sp, offset)),
         width,
@@ -420,7 +421,7 @@ fn before(ir: &FunctionIr, list: &List, entry: &Entry, counts: Taken) -> State {
     state
 }
 
-fn float_top(list: &List) -> u16 {
+fn float_top(list: &List) -> RegisterIndex {
     let [general, floating] = list.layout.list.descriptor().tops;
     if general == floating { TOP } else { FLOAT_TOP }
 }
@@ -856,7 +857,7 @@ fn commutes(
 }
 
 fn argument(read: usize) -> Expr {
-    Expr::reg(ARGUMENTS - read as u16, 64)
+    Expr::reg(ARGUMENTS - read as RegisterIndex, 64)
 }
 
 /// `expr` with each argument `run` loads named by its number.
@@ -908,14 +909,14 @@ fn agreed(
     let list = &classes[0];
     let first = &runs.first()?.here;
     let end = first.at;
-    let held = |register: u16| {
+    let held = |register: RegisterIndex| {
         entry
             .fields
             .iter()
             .find(|(held, _)| *held == register)
             .map(|(_, field)| *field)
     };
-    let seeded = |register: u16| {
+    let seeded = |register: RegisterIndex| {
         entry
             .registers
             .iter()
@@ -962,7 +963,7 @@ fn agreed(
             None => {}
         }
     }
-    let mut registers: Vec<u16> = runs
+    let mut registers: Vec<RegisterIndex> = runs
         .iter()
         .flat_map(|run| run.here.state.regs.keys().copied())
         .filter(|register| live.contains(*register) && !seeded(*register))
@@ -970,13 +971,13 @@ fn agreed(
     registers.sort_unstable();
     registers.dedup();
     // Whether each run ends with a field of the list in a register.
-    let holds = |register: u16, field: (i64, u8)| {
+    let holds = |register: RegisterIndex, field: (i64, u8)| {
         runs.iter()
             .map(|run| &run.here.state)
             .all(|state| state.regs.get(&register) == Some(&field_value(state, field, list.sp)))
     };
     // A field of another list that each run leaves in a register.
-    let of_another = |register: u16| {
+    let of_another = |register: RegisterIndex| {
         let loads = entry.alike.iter().flat_map(|((at, width), _)| {
             [false, true].map(|signed| Expr::Load {
                 addr: Box::new(address(list.sp, *at)),
@@ -993,7 +994,7 @@ fn agreed(
         })
     };
     let mut known = Known::default();
-    let mut hold = |register: u16, field: (i64, u8)| {
+    let mut hold = |register: RegisterIndex, field: (i64, u8)| {
         for exact in [false, true] {
             known.insert((register, exact), Held { field, past: 0 });
         }
@@ -1106,7 +1107,7 @@ fn agreed(
             let double = || {
                 leaves
                     .iter()
-                    .any(|stmt| reads_double(ir, stmt, ARGUMENTS - number as u16))
+                    .any(|stmt| reads_double(ir, stmt, ARGUMENTS - number as RegisterIndex))
             };
             let class = read.classes.iter().copied().find(|class| {
                 list.layout.has_register_area() || double() == classes[*class].floating
@@ -1176,8 +1177,8 @@ pub(super) fn read_past(
 
 /// Whether `stmt` uses an address inside `range` for more than one access
 /// there.
-fn keeps_address(stmt: &Stmt, sp: u16, range: (i64, u8)) -> bool {
-    fn keeps(expr: &Expr, sp: u16, range: (i64, u8)) -> bool {
+fn keeps_address(stmt: &Stmt, sp: RegisterIndex, range: (i64, u8)) -> bool {
+    fn keeps(expr: &Expr, sp: RegisterIndex, range: (i64, u8)) -> bool {
         match expr {
             Expr::Load { addr, .. } if slot(addr, sp).is_some() => false,
             expr if slot(expr, sp).is_some() => references_ranges(expr, sp, &[range]),
@@ -1197,7 +1198,7 @@ fn keeps_address(stmt: &Stmt, sp: u16, range: (i64, u8)) -> bool {
 }
 
 /// Whether `stmt` stores to every byte of `range`.
-fn replaces(stmt: &Stmt, sp: u16, (start, size): (i64, u8)) -> bool {
+fn replaces(stmt: &Stmt, sp: RegisterIndex, (start, size): (i64, u8)) -> bool {
     matches!(&stmt.kind, StmtKind::Store { addr, width, .. }
     if slot(addr, sp).is_some_and(|at| {
         at <= start && at + i64::from(*width) >= start + i64::from(size)
@@ -1216,12 +1217,12 @@ fn signedness(expr: &Expr, argument: &Expr) -> Option<bool> {
 /// What a region leaves a value in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Place {
-    Register(u16),
+    Register(RegisterIndex),
     Slot(i64, u8),
 }
 
 /// `values` so that no place is set before another value reads what it held.
-fn in_order(mut values: Vec<(Place, Expr)>, sp: u16) -> Option<Vec<(Place, Expr)>> {
+fn in_order(mut values: Vec<(Place, Expr)>, sp: RegisterIndex) -> Option<Vec<(Place, Expr)>> {
     let reads = |value: &Expr, place: Place| match place {
         Place::Register(register) => vlk_ir::ir::visit::reads_register(value, register),
         Place::Slot(offset, width) => reads_slots(value, sp, &[(offset, width)]),
@@ -1246,7 +1247,7 @@ fn replace(
     classes: &[List],
     entry: &Entry,
     region: Region,
-    fresh: &mut FxHashSet<u16>,
+    fresh: &mut FxHashSet<RegisterIndex>,
 ) -> Option<FunctionIr> {
     let list = &classes[0];
     let mut set = region.leaves;
@@ -1300,7 +1301,7 @@ fn replace(
     let mut kept = graph.reached().iter();
     replaced.code.blocks.retain(|_| kept.next() == Some(&true));
     join_only_successor(&mut replaced, target);
-    let held = |register: &u16| {
+    let held = |register: &RegisterIndex| {
         entry.fields.iter().any(|(held, _)| held == register)
             || entry.registers.iter().any(|(held, _)| held == register)
     };

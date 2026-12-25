@@ -3,6 +3,7 @@ use super::{
     render_with_dependencies, render_with_symbols,
 };
 use rustc_hash::FxHashMap;
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{
     BinOp, Call, Cond, Expr, FunctionIr, Operation, RegRef, ResultRegister, Stmt, StmtKind,
@@ -14,7 +15,7 @@ fn rendered(ir: &FunctionIr) -> String {
     render(ir, &[], &Symbols::default(), &[])
 }
 
-fn assign(index: u16, value: Expr) -> Stmt {
+fn assign(index: RegisterIndex, value: Expr) -> Stmt {
     Stmt::assign(RegRef::new(index, 64), value)
 }
 
@@ -402,8 +403,8 @@ fn scalar_stack_parameter_parts_reject_ambiguous_frame_addresses() {
 /// first assigns `copies` (variable, value).
 fn compared(
     isa: Isa,
-    params: &[(u16, CType)],
-    copies: &[(u16, Expr)],
+    params: &[(RegisterIndex, CType)],
+    copies: &[(RegisterIndex, Expr)],
     cond: vlk_ir::ir::Cond,
     lhs: Expr,
     rhs: Expr,
@@ -461,8 +462,8 @@ fn comparisons_read_operands_with_the_sign_and_width_of_the_test() {
     type Row<'a> = (
         &'a str,
         Isa,
-        &'a [(u16, CType)],
-        &'a [(u16, Expr)],
+        &'a [(RegisterIndex, CType)],
+        &'a [(RegisterIndex, Expr)],
         Cond,
         Expr,
         Expr,
@@ -1837,7 +1838,7 @@ fn an_array_of_structures_is_indexed_by_elements() {
 
 /// The function returning `value` from parameters `params` (register,
 /// type), printed whole.
-fn returning(params: &[(u16, CType)], ret_type: CType, value: Expr) -> String {
+fn returning(params: &[(RegisterIndex, CType)], ret_type: CType, value: Expr) -> String {
     let mut ir = FunctionIr::single_block(Isa::AArch64, vec![Stmt::ret(value)]);
     ir.declaration.ret_type = ret_type;
     ir.declaration.params = params
@@ -1848,7 +1849,7 @@ fn returning(params: &[(u16, CType)], ret_type: CType, value: Expr) -> String {
     rendered(&ir)
 }
 
-fn returned(params: &[(u16, CType)], ret_type: CType, value: Expr) -> String {
+fn returned(params: &[(RegisterIndex, CType)], ret_type: CType, value: Expr) -> String {
     let text = returning(params, ret_type, value);
     text.lines()
         .find_map(|line| line.trim().strip_prefix("return ")?.strip_suffix(';'))
@@ -1866,7 +1867,7 @@ fn returned_values_take_the_width_and_sign_their_bits_need() {
     let shift = || Expr::bin(BinOp::Shr, Expr::reg(0, 32), Expr::number(31));
     let low_sum = || mask(Expr::bin(BinOp::Add, low(1), low(0)), 0xffff_ffff);
     let two = |ty: CType| [(0, ty.clone()), (1, ty)];
-    type Row<'a> = (&'a str, &'a [(u16, CType)], CType, Expr, &'a str);
+    type Row<'a> = (&'a str, &'a [(RegisterIndex, CType)], CType, Expr, &'a str);
     let rows: [Row; 9] = [
         (
             "a logical shift of a signed value",

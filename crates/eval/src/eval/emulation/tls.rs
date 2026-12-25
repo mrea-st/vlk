@@ -1,9 +1,10 @@
 use crate::emulation::Memory;
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::addr::Word;
 use vlk_base::target::{Format, Isa};
 use vlk_loader::loader::Image;
 
-pub(crate) fn register(image: &Image) -> Option<u16> {
+pub(crate) fn register(image: &Image) -> Option<RegisterIndex> {
     if image.format == Format::Pe {
         match image.isa {
             Isa::X86_64 => return Some(vlk_arch::arch::x86::GS_BASE),

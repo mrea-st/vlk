@@ -2,6 +2,7 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
+use vlk_arch::arch::RegisterIndex;
 
 use crate::render::structure::node;
 use crate::render::{Ctx, InlineFunction, Node};
@@ -134,11 +135,11 @@ fn narrow(value: Expr, bits: u8) -> Expr {
 
 /// Registers with the value and the width last written to each. One without an entry holds
 /// what it did at the start.
-type Values = BTreeMap<u16, (Expr, u8)>;
+type Values = BTreeMap<RegisterIndex, (Expr, u8)>;
 
 /// The value of a register read at `width`; `None` where that is wider than a write that
 /// leaves the bits above it alone.
-fn read(values: &Values, index: u16, width: u8) -> Option<Expr> {
+fn read(values: &Values, index: RegisterIndex, width: u8) -> Option<Expr> {
     let Some((value, written)) = values.get(&index) else {
         return Some(narrow(Expr::reg(index, 64), width));
     };
@@ -324,8 +325,8 @@ struct State {
     tests: Vec<Test>,
     reads: Vec<Expr>,
     /// Registers read before the path writes them.
-    required: BTreeSet<u16>,
-    written: BTreeSet<u16>,
+    required: BTreeSet<RegisterIndex>,
+    written: BTreeSet<RegisterIndex>,
 }
 
 impl State {
@@ -570,10 +571,10 @@ fn related(value: &Expr, relation: &Relation, offset: Expr) -> Expr {
 
 /// The paths of any iteration, whose number the register `iteration` stands for, from the
 /// values before the loop.
-fn induction(node: &Node, before: &Values, iteration: u16) -> Option<Vec<Path>> {
+fn induction(node: &Node, before: &Values, iteration: RegisterIndex) -> Option<Vec<Path>> {
     let sample = step(node, before)?;
     let next = sample.iter().find(|path| path.flow == Flow::Continue)?;
-    let required: BTreeSet<u16> = sample
+    let required: BTreeSet<RegisterIndex> = sample
         .iter()
         .flat_map(|path| path.state.required.iter().copied())
         .collect();
@@ -853,7 +854,7 @@ impl Case<'_> {
 #[derive(Clone, PartialEq)]
 struct Exit {
     flow: Flow,
-    values: BTreeMap<u16, (Expr, u8)>,
+    values: BTreeMap<RegisterIndex, (Expr, u8)>,
 }
 
 type Exits = Vec<(Class, Exit)>;
@@ -863,8 +864,8 @@ struct Search<'a> {
     paths: Vec<Path>,
     /// What holds before the loop, and so before each iteration of the places it has reached.
     known: Vec<Test>,
-    live: &'a BTreeSet<u16>,
-    iteration: u16,
+    live: &'a BTreeSet<RegisterIndex>,
+    iteration: RegisterIndex,
 }
 
 impl Search<'_> {
@@ -1214,7 +1215,7 @@ fn condition(chosen: impl Fn(Class) -> bool, find: bool) -> Option<Cond> {
 }
 
 /// The value that is each of `values` for its class.
-fn chosen(model: &Model, values: &[(Class, Expr)], iteration: u16) -> Option<Expr> {
+fn chosen(model: &Model, values: &[(Class, Expr)], iteration: RegisterIndex) -> Option<Expr> {
     let (_, first) = values.first()?;
     let call = model.call();
     if values.iter().all(|(_, value)| value == first) {
@@ -1283,7 +1284,7 @@ fn chosen(model: &Model, values: &[(Class, Expr)], iteration: u16) -> Option<Exp
 }
 
 /// `value`, a sum, with `by` in place of a register.
-fn substituted(value: &Expr, register: u16, by: &Expr) -> Expr {
+fn substituted(value: &Expr, register: RegisterIndex, by: &Expr) -> Expr {
     let base = subtract(value.clone(), Expr::reg(register, 64));
     if vlk_ir::ir::visit::count_register(&base, register) != 0 {
         return value.clone();
@@ -1304,15 +1305,15 @@ fn substituted(value: &Expr, register: u16, by: &Expr) -> Expr {
 fn replacement(
     model: &Model,
     exits: &Exits,
-    iteration: u16,
+    iteration: RegisterIndex,
     branches: Option<(Vec<Node>, Vec<Node>)>,
     at: Option<u64>,
 ) -> Option<Vec<Node>> {
     let (_, any) = exits.first()?;
     let mut assigned: Vec<(RegRef, Expr)> = Vec::new();
     // A search for the end of a string gives the others from the first.
-    let mut length: Option<(u16, Expr)> = None;
-    let from_length = |value: Expr, length: &Option<(u16, Expr)>| match length {
+    let mut length: Option<(RegisterIndex, Expr)> = None;
+    let from_length = |value: Expr, length: &Option<(RegisterIndex, Expr)>| match length {
         Some((_, passed)) if vlk_ir::ir::visit::reads_register(&value, iteration) => {
             add(subtract(value, Expr::reg(iteration, 64)), passed.clone())
         }
@@ -1460,7 +1461,10 @@ fn replacement(
 
 /// The assignments, which all start from the same values, one after the other: `first`
 /// before those that read it, and each other register read before it is written.
-fn ordered(mut assigned: Vec<(RegRef, Expr)>, first: Option<u16>) -> Option<Vec<(RegRef, Expr)>> {
+fn ordered(
+    mut assigned: Vec<(RegRef, Expr)>,
+    first: Option<RegisterIndex>,
+) -> Option<Vec<(RegRef, Expr)>> {
     let mut ordered = Vec::new();
     if let Some(first) = first
         && let Some(at) = assigned.iter().position(|(dest, _)| dest.index == first)
@@ -1480,11 +1484,11 @@ fn ordered(mut assigned: Vec<(RegRef, Expr)>, first: Option<u16>) -> Option<Vec<
 
 struct Rewrite<'a, 'c> {
     ctx: &'a Ctx<'c>,
-    iteration: u16,
-    counts: FxHashMap<u16, usize>,
+    iteration: RegisterIndex,
+    counts: FxHashMap<RegisterIndex, usize>,
     calls: Vec<InlineFunction>,
     /// Registers the replaced code wrote or read, whose values may have no reader left.
-    replaced: FxHashSet<u16>,
+    replaced: FxHashSet<RegisterIndex>,
 }
 
 impl Rewrite<'_, '_> {
@@ -1665,7 +1669,7 @@ impl Rewrite<'_, '_> {
             _ => None,
         };
         let mut inside = node::read_counts(&nodes[..consumed]);
-        let read: Vec<u16> = inside.keys().copied().collect();
+        let read: Vec<RegisterIndex> = inside.keys().copied().collect();
         if let Some((then, els)) = &branches {
             for (register, count) in node::read_counts(then)
                 .into_iter()
@@ -1680,7 +1684,7 @@ impl Rewrite<'_, '_> {
         let returns = paths
             .iter()
             .all(|path| matches!(path.flow, Flow::Continue | Flow::Return(_)));
-        let live: BTreeSet<u16> = paths
+        let live: BTreeSet<RegisterIndex> = paths
             .iter()
             .filter(|_| !returns)
             .flat_map(|path| path.state.written.iter().copied())
@@ -1689,7 +1693,7 @@ impl Rewrite<'_, '_> {
                     > inside.get(register).copied().unwrap_or(0)
             })
             .collect();
-        let written: Vec<u16> = paths
+        let written: Vec<RegisterIndex> = paths
             .iter()
             .flat_map(|path| path.state.written.iter().copied())
             .collect();

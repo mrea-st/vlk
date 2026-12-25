@@ -1,5 +1,6 @@
 use super::*;
 use crate::ir::semantics::{evaluate, holds, mask, scalar};
+use vlk_arch::arch::RegisterIndex;
 
 const VALUES: [u64; 9] = [
     0,
@@ -13,7 +14,7 @@ const VALUES: [u64; 9] = [
     u64::MAX,
 ];
 
-fn operands(register: u16, value: u64) -> Vec<Expr> {
+fn operands(register: RegisterIndex, value: u64) -> Vec<Expr> {
     let reg = |width| Expr::reg(register, width);
     vec![
         Expr::number(value),
@@ -40,7 +41,7 @@ fn an_operation_computes_at_the_width_it_is_given() {
                     Shl | Shr | Sar => b & 7,
                     _ => b,
                 };
-                let given = |register| Some([a, b][usize::from(register)]);
+                let given = |register| Some([a, b][register as usize]);
                 for lhs in operands(0, a) {
                     for rhs in operands(1, b) {
                         let value = |expr: &Expr| evaluate(expr, &given).unwrap() & mask(bits);
@@ -78,7 +79,7 @@ fn a_comparison_is_made_at_the_width_it_is_given() {
                 .iter()
                 .flat_map(|a| VALUES.iter().map(move |b| (*a, *b)))
             {
-                let given = |register| Some([a, b][usize::from(register)]);
+                let given = |register| Some([a, b][register as usize]);
                 for lhs in operands(0, a) {
                     for rhs in operands(1, b) {
                         let value = |expr: &Expr| evaluate(expr, &given).unwrap();

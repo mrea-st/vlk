@@ -1,6 +1,7 @@
 //! Slots of the frame that hold one value at a time, turned into variables.
 
 use std::collections::BTreeMap;
+use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -205,7 +206,7 @@ fn promote(ir: &mut FunctionIr) -> bool {
         },
     );
     set.retain(|_, set| *set);
-    let registers: BTreeMap<Slot, u16> = set
+    let registers: BTreeMap<Slot, RegisterIndex> = set
         .keys()
         .copied()
         .zip(vlk_ir::ir::visit::unused_temporaries(ir))
@@ -257,11 +258,11 @@ fn promote(ir: &mut FunctionIr) -> bool {
             cursor.step(place, &original);
         }
     }
-    let mut split: Vec<u16> = registers.values().copied().collect();
+    let mut split: Vec<RegisterIndex> = registers.values().copied().collect();
     split.sort_unstable();
     crate::ssa::split_variables(ir, &split);
     if calls {
-        let bytes: FxHashMap<u16, u8> = registers
+        let bytes: FxHashMap<RegisterIndex, u8> = registers
             .iter()
             .map(|((_, bytes), register)| (*register, *bytes))
             .collect();
@@ -276,7 +277,7 @@ fn promote(ir: &mut FunctionIr) -> bool {
         }
     }
     // The first variable of a slot stands for the slot, which leaves the register free.
-    let mut first: FxHashMap<u16, u16> = FxHashMap::default();
+    let mut first: FxHashMap<RegisterIndex, RegisterIndex> = FxHashMap::default();
     for (variable, source) in &mut ir.code.variable_registers {
         if split.binary_search(source).is_ok() {
             *source = *first.entry(*source).or_insert(*variable);
@@ -285,7 +286,12 @@ fn promote(ir: &mut FunctionIr) -> bool {
     left
 }
 
-fn read(expr: &mut Expr, state: &State, registers: &BTreeMap<Slot, u16>, big_endian: bool) {
+fn read(
+    expr: &mut Expr,
+    state: &State,
+    registers: &BTreeMap<Slot, RegisterIndex>,
+    big_endian: bool,
+) {
     if let Expr::Load {
         addr,
         width,

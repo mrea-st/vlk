@@ -2,6 +2,7 @@ mod program;
 
 pub use program::callee_names;
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_arch::arch::RegisterIndex;
 
 #[derive(Clone)]
 pub struct FunctionSymbols<'symbols> {
@@ -40,8 +41,8 @@ pub struct Symbols {
     /// Functions in Thumb code, which a pointer reaches with the low bit set.
     pub thumb_functions: FxHashSet<u64>,
     pub original_functions: FxHashMap<u64, String>,
-    pub variable_names: FxHashMap<(u64, u16), String>,
-    pub variable_types: FxHashMap<(u64, u16), vlk_types::types::CType>,
+    pub variable_names: FxHashMap<(u64, RegisterIndex), String>,
+    pub variable_types: FxHashMap<(u64, RegisterIndex), vlk_types::types::CType>,
     pub stack_types: FxHashMap<(u64, i64), vlk_types::types::CType>,
     pub stack_names: FxHashMap<(u64, i64), String>,
     /// Named parameter counts for functions declared variadic in debug information.

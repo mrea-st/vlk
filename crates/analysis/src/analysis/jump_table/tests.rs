@@ -1,4 +1,5 @@
 use super::*;
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::{Call, Cond};
 
 #[test]
@@ -496,7 +497,7 @@ fn through(index: Expr) -> Stmt {
     )))
 }
 
-fn set(register: u16, value: Expr) -> Stmt {
+fn set(register: RegisterIndex, value: Expr) -> Stmt {
     Stmt::assign(vlk_ir::ir::RegRef::new(register, 64), value)
 }
 
@@ -784,7 +785,7 @@ fn what_a_check_read_from_memory_is_what_the_jump_reads_there() {
     };
     let program = table_of(6);
     assert!(!only(&program, bodies(Vec::new())).estimated);
-    let store = |register: u16, offset: u64| {
+    let store = |register: RegisterIndex, offset: u64| {
         Stmt::store(
             Expr::bin(BinOp::Add, Expr::reg(register, 64), Expr::number(offset)),
             Expr::number(1 << 40),
@@ -1120,7 +1121,7 @@ fn compute(program: &mut vlk_program::program::Program, address: u64) {
     *program = vlk_program::program::Program::new(Image::from_code(Isa::X86_64, START, bytes));
 }
 
-fn byte_at(register: u16) -> Expr {
+fn byte_at(register: RegisterIndex) -> Expr {
     Expr::load(Expr::reg(register, 64), 1)
 }
 

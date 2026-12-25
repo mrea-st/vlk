@@ -1,10 +1,11 @@
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_types::types::{CallKind, Convention};
 
 /// Where a function finds an argument that fills a word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Argument {
-    Register(u16),
+    Register(RegisterIndex),
     Stack(u64),
 }
 

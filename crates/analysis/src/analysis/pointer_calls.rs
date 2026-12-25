@@ -4,6 +4,7 @@
 use crate::analysis::word_calls;
 use crate::analysis::word_calls::Declared;
 use std::collections::BTreeSet;
+use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::FxHashMap;
 
@@ -26,7 +27,7 @@ enum Held {
 struct State {
     /// The stack pointer, from its value on entry.
     frame: Option<i64>,
-    registers: FxHashMap<u16, Held>,
+    registers: FxHashMap<RegisterIndex, Held>,
     stack: FxHashMap<i64, Held>,
     /// The words of the stack stored since the last call.
     stored: BTreeSet<i64>,

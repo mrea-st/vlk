@@ -2,6 +2,7 @@
 //! from each.
 
 use std::collections::BTreeMap;
+use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::pointer_bytes;
@@ -45,11 +46,11 @@ pub struct SlotTypes {
 pub fn slot_types<'p>(
     ir: &'p FunctionIr,
     frame: &Frame,
-    variables: &BTreeMap<u16, CType>,
+    variables: &BTreeMap<RegisterIndex, CType>,
     parameters: &dyn Fn(u64) -> Option<&'p [CType]>,
 ) -> SlotTypes {
     let pointer = pointer_bytes(ir.isa);
-    let typed = |index: u16| -> Option<CType> {
+    let typed = |index: RegisterIndex| -> Option<CType> {
         let param = || {
             ir.declaration
                 .params
@@ -335,7 +336,7 @@ fn signed_through_copies(signs: &FxHashMap<i64, bool>, copies: &[(Place, Place)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Place {
     Slot(i64),
-    Register(u16, u8),
+    Register(RegisterIndex, u8),
 }
 
 pub fn char_pointer(ty: &CType) -> bool {

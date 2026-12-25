@@ -23,6 +23,7 @@
 //! describes the value, and no caller extended a register because of it.
 
 use std::collections::BTreeMap;
+use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::FxHashMap;
 use vlk_ir::ir::frame::{Address, Frame, State, Value};
@@ -74,7 +75,7 @@ pub(super) fn apply(image: &Image, ir: &mut FunctionIr) {
 }
 
 /// Gives `register` the sign extension of its low bits.
-fn extend(register: u16, extension: Extension) -> Stmt {
+fn extend(register: RegisterIndex, extension: Extension) -> Stmt {
     let value = Expr::SignExtend {
         value: Box::new(Expr::reg(register, extension.bits)),
         width: extension.bits / 8,
@@ -118,7 +119,7 @@ impl Extended {
 
 /// The argument registers the debug information's declaration of the
 /// function in `ir` gives integer types it takes extended.
-fn entry(image: &Image, ir: &FunctionIr) -> BTreeMap<u16, Extended> {
+fn entry(image: &Image, ir: &FunctionIr) -> BTreeMap<RegisterIndex, Extended> {
     if taken(ir.declaration.convention, &SHORT).is_none() {
         return BTreeMap::new();
     }
@@ -352,7 +353,7 @@ fn through_parameters(image: &Image, ir: &FunctionIr, sites: &[u64]) -> BTreeMap
     let Some(types) = vlk_loader::loader::dwarf::function_types(image, ir.addr) else {
         return BTreeMap::new();
     };
-    let pointers: FxHashMap<u16, vlk_types::types::CType> =
+    let pointers: FxHashMap<RegisterIndex, vlk_types::types::CType> =
         super::typing::declared_parameters(&types, ir)
             .into_iter()
             .filter_map(|(position, param)| {
@@ -366,11 +367,11 @@ fn through_parameters(image: &Image, ir: &FunctionIr, sites: &[u64]) -> BTreeMap
     let Some(ssa) = crate::ssa::build(ir) else {
         return BTreeMap::new();
     };
-    let entered: FxHashMap<u16, &vlk_types::types::CType> = pointers
+    let entered: FxHashMap<RegisterIndex, &vlk_types::types::CType> = pointers
         .iter()
         .filter_map(|(register, result)| Some((*ssa.entry.get(register)?, result)))
         .collect();
-    let copies: FxHashMap<u16, u16> = ssa
+    let copies: FxHashMap<RegisterIndex, RegisterIndex> = ssa
         .ir
         .code
         .blocks

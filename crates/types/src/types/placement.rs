@@ -2,6 +2,7 @@
 //! result: the one description of each calling convention, from the types'
 //! layouts. The rules are those of the processor-specific ABI documents.
 
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::{FloatAbi, Format};
 
 use super::abi::{LayoutKind, TypeLayout, candidates, canonical, merge_ranges};
@@ -361,7 +362,13 @@ struct Role {
     variadic: bool,
 }
 
-fn register(index: u16, low: u8, object_offset: u64, bytes: u64, class: RegisterClass) -> AbiPiece {
+fn register(
+    index: RegisterIndex,
+    low: u8,
+    object_offset: u64,
+    bytes: u64,
+    class: RegisterClass,
+) -> AbiPiece {
     AbiPiece {
         location: AbiLocation::Register(index),
         low,
@@ -586,7 +593,7 @@ impl Abi {
     }
 
     /// The bytes of `shape` from `from` that one general register holds.
-    fn in_general(self, index: u16, shape: &Shape, from: u64) -> AbiPiece {
+    fn in_general(self, index: RegisterIndex, shape: &Shape, from: u64) -> AbiPiece {
         let bytes = (shape.size - from).min(self.word());
         let low = if self.big_endian && self.begins_at_start(shape) {
             self.word() - bytes
@@ -597,14 +604,19 @@ impl Abi {
     }
 
     /// Consecutive general registers for the whole value, from the next one.
-    fn all_general(self, shape: &Shape, registers: &[u16], first: usize) -> Option<Vec<AbiPiece>> {
+    fn all_general(
+        self,
+        shape: &Shape,
+        registers: &[RegisterIndex],
+        first: usize,
+    ) -> Option<Vec<AbiPiece>> {
         let words = usize::try_from(shape.size.div_ceil(self.word())).ok()?;
         let taken = registers.get(first..first.checked_add(words)?)?;
         Some(
             taken
                 .iter()
                 .zip(0..)
-                .map(|(index, word): (&u16, u64)| {
+                .map(|(index, word): (&RegisterIndex, u64)| {
                     self.in_general(*index, shape, word * self.word())
                 })
                 .collect(),
@@ -845,12 +857,18 @@ impl Abi {
         })
     }
 
-    fn float_piece(self, index: u16, low: u8, object_offset: u64, bytes: u64) -> AbiPiece {
+    fn float_piece(
+        self,
+        index: RegisterIndex,
+        low: u8,
+        object_offset: u64,
+        bytes: u64,
+    ) -> AbiPiece {
         register(index, low, object_offset, bytes, RegisterClass::Simd)
     }
 
     /// A 16-byte value in the two halves of a vector register.
-    fn vector(self, slot: u16, object_offset: u64) -> Vec<AbiPiece> {
+    fn vector(self, slot: RegisterIndex, object_offset: u64) -> Vec<AbiPiece> {
         // The first bytes are the high half on a big-endian target. PowerPC numbers the
         // doublewords from the high one.
         let (first, second) = if self.big_endian != (self.convention == Convention::Elfv2) {
@@ -865,7 +883,7 @@ impl Abi {
     }
 
     /// The whole of `shape`, a vector, in the lowest bytes of an x86-64 vector register.
-    fn wide_vector(self, slot: u16, shape: &Shape) -> Vec<AbiPiece> {
+    fn wide_vector(self, slot: RegisterIndex, shape: &Shape) -> Vec<AbiPiece> {
         vlk_arch::arch::vector_slots(vlk_base::target::Isa::X86_64, slot, shape.size)
             .into_iter()
             .zip((0..).step_by(8))
@@ -874,7 +892,7 @@ impl Abi {
     }
 
     /// `PowerPC`'s `long double`, the sum of two doubles, the larger first.
-    fn pair_of_doubles(self, first: u16) -> Vec<AbiPiece> {
+    fn pair_of_doubles(self, first: RegisterIndex) -> Vec<AbiPiece> {
         vec![
             self.float_piece(first, 0, 0, 8),
             self.float_piece(first + 1, 0, 8, 8),
@@ -882,7 +900,7 @@ impl Abi {
     }
 
     /// One register for each of the `count` floats of an aggregate.
-    fn members(self, kind: LeafKind, count: u64, registers: &[u16]) -> Vec<AbiPiece> {
+    fn members(self, kind: LeafKind, count: u64, registers: &[RegisterIndex]) -> Vec<AbiPiece> {
         (0..count)
             .zip(registers)
             .flat_map(|(member, index)| match kind {
@@ -1059,11 +1077,11 @@ impl Abi {
         Ok(piece)
     }
 
-    fn vfp(self, first: u16, count: u64, precision: Precision) -> Vec<AbiPiece> {
+    fn vfp(self, first: RegisterIndex, count: u64, precision: Precision) -> Vec<AbiPiece> {
         let singles = u16::from(precision.bits() / 32);
         let bytes = u64::from(precision.bits() / 8);
         (0..count)
-            .zip((first..).step_by(usize::from(singles)))
+            .zip((first..).step_by(singles as usize))
             .map(|(member, single)| {
                 self.float_piece(
                     64 + single / 2,
@@ -1118,14 +1136,14 @@ impl Abi {
         self,
         cursor: &mut Cursor,
         shape: &Shape,
-        registers: &[u16],
+        registers: &[RegisterIndex],
         alignment: u64,
     ) -> Result<Passing, AbiIssue> {
         let word = self.word();
         let mut pieces: Vec<_> = registers
             .iter()
             .zip(0..)
-            .map(|(index, at): (&u16, u64)| self.in_general(*index, shape, at * word))
+            .map(|(index, at): (&RegisterIndex, u64)| self.in_general(*index, shape, at * word))
             .collect();
         let taken = registers.len() as u64 * word;
         pieces.push(self.on_stack(cursor, shape, taken, alignment)?);
@@ -1171,8 +1189,8 @@ impl Abi {
         self,
         shape: &Shape,
         cursor: &mut Cursor,
-        integers: &[u16],
-        floats: &[u16],
+        integers: &[RegisterIndex],
+        floats: &[RegisterIndex],
     ) -> Option<Vec<AbiPiece>> {
         if !matches!(shape.leaves.len(), 1 | 2) || shape.leaves.iter().any(|leaf| leaf.shared) {
             return None;
@@ -1446,7 +1464,7 @@ impl Abi {
             let registers = if apple { 4 } else { 3 };
             if !role.variadic && cursor.vector < registers {
                 cursor.vector += 1;
-                let slot = 16 + 2 * cursor.vector as u16;
+                let slot = 16 + 2 * cursor.vector as RegisterIndex;
                 return Ok(Passing::Direct(self.vector(slot, 0)));
             }
             return match (self.windows(), role.variadic) {
@@ -1617,7 +1635,7 @@ impl Cursor {
     /// The first of the free VFP registers for `count` floats in a row, a multiple of
     /// `every` of them from the first register: a float may take one that a double's
     /// alignment left. Once one goes on the stack, all later ones do.
-    fn singles(&mut self, count: u64, precision: Precision, every: usize) -> Option<u16> {
+    fn singles(&mut self, count: u64, precision: Precision, every: usize) -> Option<RegisterIndex> {
         let size = u32::from(precision.bits() / 32);
         let singles = u32::try_from(count).ok()? * size;
         let mask = u16::try_from((1u32 << singles) - 1).ok()?;
@@ -1628,7 +1646,7 @@ impl Cursor {
             Some(first) => self.singles &= !(mask << first),
             None => self.singles = 0,
         }
-        first.map(|first| first as u16)
+        first.map(|first| first as RegisterIndex)
     }
 }
 
@@ -1701,7 +1719,7 @@ fn eightbytes(shape: &Shape) -> Option<[Option<Eightbyte>; 2]> {
 fn classed(
     shape: &Shape,
     classes: &[Option<Eightbyte>; 2],
-    mut next: impl FnMut(RegisterClass) -> u16,
+    mut next: impl FnMut(RegisterClass) -> RegisterIndex,
 ) -> Vec<AbiPiece> {
     let mut upper = None;
     (0u64..)

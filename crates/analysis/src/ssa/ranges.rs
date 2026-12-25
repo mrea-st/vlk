@@ -2,6 +2,7 @@
 //! As with constant propagation, only edges that can run carry values.
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_arch::arch::RegisterIndex;
 
 use super::{ENTRY, Ssa};
 use vlk_ir::ir::cfg::Cfg;
@@ -435,7 +436,7 @@ impl Fact {
 
 /// What `expr` may hold, given what each register read of a width may; None
 /// when it reads a value no path has defined yet.
-pub fn expression(expr: &Expr, read: &dyn Fn(u16, u32) -> Option<Fact>) -> Option<Fact> {
+pub fn expression(expr: &Expr, read: &dyn Fn(RegisterIndex, u32) -> Option<Fact>) -> Option<Fact> {
     Some(match expr {
         Expr::Reg { index, width } => match read(*index, u32::from(*width)) {
             Some(value) => value,
@@ -572,7 +573,11 @@ pub fn expression(expr: &Expr, read: &dyn Fn(u16, u32) -> Option<Fact>) -> Optio
 
 /// What the low `bits` of `expr` may hold. Those of a register are read as that part too,
 /// which a branch may have bounded where it bounds nothing of the whole.
-fn low_part(expr: &Expr, bits: u32, read: &dyn Fn(u16, u32) -> Option<Fact>) -> Option<Fact> {
+fn low_part(
+    expr: &Expr,
+    bits: u32,
+    read: &dyn Fn(RegisterIndex, u32) -> Option<Fact>,
+) -> Option<Fact> {
     let whole = expression(expr, read)?.truncate(bits);
     let (register, width) = match expr {
         Expr::Reg { index, width } => (*index, *width),
@@ -784,30 +789,30 @@ pub struct Ranges<'a> {
     edges: FxHashSet<(usize, usize)>,
     starts: FxHashMap<u64, usize>,
     pads: FxHashSet<usize>,
-    definitions: FxHashMap<u16, (&'a Expr, u32)>,
+    definitions: FxHashMap<RegisterIndex, (&'a Expr, u32)>,
     /// The blocks entered by one edge only whose branch narrows each value.
-    guards: FxHashMap<u16, Vec<usize>>,
+    guards: FxHashMap<RegisterIndex, Vec<usize>>,
     /// The values the ABI extends from their low bits.
-    extensions: FxHashMap<u16, vlk_types::types::Extension>,
-    changes: FxHashMap<u16, u8>,
+    extensions: FxHashMap<RegisterIndex, vlk_types::types::Extension>,
+    changes: FxHashMap<RegisterIndex, u8>,
     /// What each edge tells of each value, from the facts when first asked in this sweep.
     /// The last sweep changes nothing and a narrowing sweep only lowers facts, so a stale
     /// answer is looser, never wrong.
     told: std::cell::RefCell<FxHashMap<EdgeConstraintKey, Option<Constraints>>>,
     /// Asked for only once the facts are settled.
-    origins: std::cell::OnceCell<FxHashMap<u16, Origin>>,
+    origins: std::cell::OnceCell<FxHashMap<RegisterIndex, Origin>>,
 }
 
-type EdgeConstraintKey = (usize, usize, u16, usize);
+type EdgeConstraintKey = (usize, usize, RegisterIndex, usize);
 type Constraints = Vec<(u32, Fact)>;
 
 impl<'a> Ranges<'a> {
-    fn index(value: u16) -> Option<usize> {
-        value.checked_sub(VALUE_BASE).map(usize::from)
+    fn index(value: RegisterIndex) -> Option<usize> {
+        Some(value.checked_sub(VALUE_BASE)? as usize)
     }
 
     /// What `value` may be wherever it is defined; none when no path defines it.
-    pub(crate) fn fact(&self, value: u16) -> Option<Fact> {
+    pub(crate) fn fact(&self, value: RegisterIndex) -> Option<Fact> {
         match Self::index(value).and_then(|index| self.facts.get(index)) {
             Some(fact) => *fact,
             None => Some(Fact::TOP),
@@ -821,7 +826,13 @@ impl<'a> Ranges<'a> {
 
     /// What a read of `bits` of `value` may hold in `block`, narrowed by the
     /// branches on the way there.
-    pub fn read(&self, value: u16, bits: u32, block: usize, depth: usize) -> Option<Fact> {
+    pub fn read(
+        &self,
+        value: RegisterIndex,
+        bits: u32,
+        block: usize,
+        depth: usize,
+    ) -> Option<Fact> {
         let Some(fact) = self.fact(value) else {
             return None;
         };
@@ -870,7 +881,7 @@ impl<'a> Ranges<'a> {
     }
 
     /// Whether the ABI makes `value` the sign extension of its low `bits`.
-    fn sign_extended(&self, value: u16, bits: u32) -> bool {
+    fn sign_extended(&self, value: RegisterIndex, bits: u32) -> bool {
         self.extensions.get(&value).is_some_and(|extension| {
             extension.signed
                 && extension.width == 64
@@ -905,7 +916,13 @@ impl<'a> Ranges<'a> {
 
     /// What the edge from `from` to `to` tells of `value`: constraints, each
     /// on its low bits; None when the edge cannot be taken.
-    fn edge(&self, from: usize, to: usize, value: u16, depth: usize) -> Option<Constraints> {
+    fn edge(
+        &self,
+        from: usize,
+        to: usize,
+        value: RegisterIndex,
+        depth: usize,
+    ) -> Option<Constraints> {
         let key = (from, to, value, depth);
         if let Some(told) = self.told.borrow().get(&key) {
             return told.clone();
@@ -915,7 +932,13 @@ impl<'a> Ranges<'a> {
         told
     }
 
-    fn tell(&self, from: usize, to: usize, value: u16, depth: usize) -> Option<Constraints> {
+    fn tell(
+        &self,
+        from: usize,
+        to: usize,
+        value: RegisterIndex,
+        depth: usize,
+    ) -> Option<Constraints> {
         let mut out = Vec::new();
         if self.pads.contains(&to) {
             return Some(out);
@@ -1009,7 +1032,7 @@ impl<'a> Ranges<'a> {
         expr: &Expr,
         bits: u32,
         constraint: Fact,
-        value: u16,
+        value: RegisterIndex,
         definitions: usize,
         out: &mut Vec<(u32, Fact)>,
     ) -> Option<()> {
@@ -1204,7 +1227,12 @@ impl<'a> Ranges<'a> {
         }
     }
 
-    fn collect_constraint_values(&self, expr: &Expr, definitions: usize, out: &mut Vec<u16>) {
+    fn collect_constraint_values(
+        &self,
+        expr: &Expr,
+        definitions: usize,
+        out: &mut Vec<RegisterIndex>,
+    ) {
         match expr {
             Expr::Reg { index, .. } => {
                 out.push(*index);
@@ -1233,7 +1261,7 @@ impl<'a> Ranges<'a> {
         }
     }
 
-    fn set(&mut self, value: u16, fact: Fact, widen: Widening, narrowing: bool) -> bool {
+    fn set(&mut self, value: RegisterIndex, fact: Fact, widen: Widening, narrowing: bool) -> bool {
         let widen = matches!(widen, Widening::Enabled);
         let Some(index) = Self::index(value) else {
             return false;
@@ -1400,7 +1428,7 @@ impl<'a> Ranges<'a> {
         expression(expr, &|value, bits| self.incoming(from, to, value, bits))
     }
 
-    fn incoming(&self, from: usize, to: usize, arg: u16, bits: u32) -> Option<Fact> {
+    fn incoming(&self, from: usize, to: usize, arg: RegisterIndex, bits: u32) -> Option<Fact> {
         let Some(mut fact) = self.read(arg, bits, from, MAX_GUARD_DEPTH) else {
             return None;
         };
@@ -1513,12 +1541,12 @@ impl<'a> Ranges<'a> {
     }
 
     /// What `value` is assigned, of which it may keep the low bits alone.
-    pub(crate) fn assigned(&self, value: u16) -> Option<&'a Expr> {
+    pub(crate) fn assigned(&self, value: RegisterIndex) -> Option<&'a Expr> {
         self.definitions.get(&value).map(|(assigned, _)| *assigned)
     }
 
     /// The constant `value` is wherever it is defined.
-    pub fn constant(&self, value: u16) -> Option<u64> {
+    pub fn constant(&self, value: RegisterIndex) -> Option<u64> {
         self.fact(value)?.singleton()
     }
 
@@ -1534,7 +1562,7 @@ impl<'a> Ranges<'a> {
 
     /// Where `value`, which is `known` in `block`, has that from: what it is assigned, or
     /// the constant a branch on the way found it equal to.
-    fn origin(&self, value: u16, known: u64, block: usize) -> Origin {
+    fn origin(&self, value: RegisterIndex, known: u64, block: usize) -> Origin {
         if let Some(origin) = self.origins().get(&value) {
             return *origin;
         }
@@ -1560,12 +1588,12 @@ impl<'a> Ranges<'a> {
 
     /// Where each value that is one constant wherever it is defined has that from. A way
     /// round a loop that only brings a value back to itself adds nothing to it.
-    fn origins(&self) -> &FxHashMap<u16, Origin> {
+    fn origins(&self) -> &FxHashMap<RegisterIndex, Origin> {
         self.origins.get_or_init(|| {
-            let phis: FxHashMap<u16, &[u16]> = (self.ssa.phis.iter().flatten())
+            let phis: FxHashMap<RegisterIndex, &[RegisterIndex]> = (self.ssa.phis.iter().flatten())
                 .map(|phi| (phi.value, phi.args.as_slice()))
                 .collect();
-            let constants: Vec<(u16, u64)> = (VALUE_BASE..=u16::MAX)
+            let constants: Vec<(RegisterIndex, u64)> = (VALUE_BASE..)
                 .take(self.facts.len())
                 .filter_map(|value| Some((value, self.constant(value)?)))
                 .collect();
@@ -1602,7 +1630,12 @@ impl<'a> Ranges<'a> {
 
     /// Where the definition of `value` has the constant `known` from, by the `origins` of
     /// what it reads; none while one of them is still open.
-    fn computed(&self, value: u16, known: u64, origins: &FxHashMap<u16, Origin>) -> Option<Origin> {
+    fn computed(
+        &self,
+        value: RegisterIndex,
+        known: u64,
+        origins: &FxHashMap<RegisterIndex, Origin>,
+    ) -> Option<Origin> {
         let open = std::cell::Cell::new(false);
         let read = |value| {
             let known = self.constant(value)?;
@@ -1623,7 +1656,11 @@ impl<'a> Ranges<'a> {
 
     /// The edge nearest above `block` whose branch gives `value` the upper bound it has
     /// there.
-    pub(crate) fn bounding_edge(&self, value: u16, block: usize) -> Option<(usize, usize)> {
+    pub(crate) fn bounding_edge(
+        &self,
+        value: RegisterIndex,
+        block: usize,
+    ) -> Option<(usize, usize)> {
         let bounds = |to: usize| {
             self.edge(self.ssa.predecessors[to][0], to, value, MAX_GUARD_DEPTH - 1)
                 .into_iter()

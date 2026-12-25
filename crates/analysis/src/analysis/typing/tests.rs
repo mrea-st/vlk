@@ -1,4 +1,5 @@
 use super::{apply_partial_return_with, apply_void_return};
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::CType;
@@ -510,7 +511,7 @@ fn a_parameter_an_instruction_reads_or_writes_whole_is_64_bits() {
 
 fn apply_width_types(
     ir: &mut FunctionIr,
-    uniform_32: &rustc_hash::FxHashSet<u16>,
+    uniform_32: &rustc_hash::FxHashSet<RegisterIndex>,
     narrow_return: &dyn Fn(u64) -> bool,
 ) {
     let image = vlk_loader::loader::Image::from_code(ir.isa, 0, Vec::new());
@@ -534,11 +535,11 @@ fn pointer_case(stmts: Vec<Stmt>) -> FunctionIr {
     ir
 }
 
-fn pointer_copy(dest: u16, index: u16) -> Stmt {
+fn pointer_copy(dest: RegisterIndex, index: RegisterIndex) -> Stmt {
     Stmt::assign(vlk_ir::ir::RegRef::new(dest, 64), Expr::reg(index, 64))
 }
 
-fn pointer_import(dest: u16) -> Stmt {
+fn pointer_import(dest: RegisterIndex) -> Stmt {
     Stmt::from(Call {
         through: Some(Expr::load(Expr::number(0x1000), 8)),
         args: Some(vec![Expr::reg(0, 64), Expr::reg(1, 64), Expr::reg(2, 64)]),
@@ -944,7 +945,7 @@ fn a_return_of_only_the_low_byte_is_a_byte() {
 }
 
 fn returns_r15(whole: bool) -> FunctionIr {
-    const R15: u16 = 15;
+    const R15: RegisterIndex = 15;
     let one = if whole {
         Expr::number(0x100)
     } else {
@@ -1019,9 +1020,9 @@ fn a_byte_put_into_a_value_that_is_returned_leaves_the_return_whole() {
 #[test]
 fn a_byte_put_over_a_frame_address_is_all_that_is_returned() {
     use vlk_types::types::Convention;
-    const R14: u16 = 14;
-    const RSP: u16 = 4;
-    const RBP: u16 = 5;
+    const R14: RegisterIndex = 14;
+    const RSP: RegisterIndex = 4;
+    const RBP: RegisterIndex = 5;
     let set = |index, value| Stmt::assign(vlk_ir::ir::RegRef::new(index, 64), value);
     let returned = |kept: Expr, read_alone: &dyn Fn(bool) -> bool| {
         let merge = Expr::bin(
@@ -1086,7 +1087,7 @@ fn a_byte_put_over_a_frame_address_is_all_that_is_returned() {
 /// other bits are those of a frame address, or of a value computed as a whole.
 #[test]
 fn a_byte_cleared_over_a_frame_address_is_returned_through_a_copy() {
-    const RBX: u16 = 3;
+    const RBX: RegisterIndex = 3;
     let set = |index, value| Stmt::assign(vlk_ir::ir::RegRef::new(index, 64), value);
     let returned = |kept: Expr| {
         let masked = |mask| Expr::bin(BinOp::And, Expr::reg(RBX, 64), Expr::number(mask));
@@ -1112,8 +1113,8 @@ fn a_byte_cleared_over_a_frame_address_is_returned_through_a_copy() {
 /// or a copy it returns holds that.
 #[test]
 fn a_byte_put_over_a_frame_address_written_out_is_all_that_is_returned() {
-    const RBX: u16 = 3;
-    let returned = |base: u16, copied: bool| {
+    const RBX: RegisterIndex = 3;
+    let returned = |base: RegisterIndex, copied: bool| {
         let address = Expr::bin(BinOp::Sub, Expr::reg(base, 64), Expr::number(0x40));
         let merge = Expr::bin(
             BinOp::Or,
@@ -1143,7 +1144,7 @@ fn a_byte_put_over_a_frame_address_written_out_is_all_that_is_returned() {
 #[test]
 fn bytes_joined_over_what_a_register_held_on_entry_are_returned_as_a_byte() {
     use vlk_types::types::Convention;
-    let returned = |params: &[u16]| {
+    let returned = |params: &[RegisterIndex]| {
         let merge = |register, byte: i64| {
             Expr::bin(
                 BinOp::Or,
@@ -1183,7 +1184,7 @@ fn bytes_joined_over_what_a_register_held_on_entry_are_returned_as_a_byte() {
 /// As above on two paths, of which one alone has the frame address.
 #[test]
 fn a_frame_address_on_one_path_shows_the_width_on_the_others() {
-    const RBX: u16 = 3;
+    const RBX: RegisterIndex = 3;
     let set = |value| Stmt::assign(vlk_ir::ir::RegRef::new(RBX, 64), value);
     let ret = || {
         let masked = |mask| Expr::bin(BinOp::And, Expr::reg(RBX, 64), Expr::number(mask));
@@ -1525,7 +1526,7 @@ fn wide_return(stmts: Vec<Stmt>) -> bool {
         .is_some_and(|(bits, _)| bits == 64)
 }
 
-fn assign(index: u16, value: Expr) -> Stmt {
+fn assign(index: RegisterIndex, value: Expr) -> Stmt {
     Stmt::assign(vlk_ir::ir::RegRef::new(index, 64), value)
 }
 

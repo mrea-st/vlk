@@ -1,12 +1,13 @@
 use super::*;
 use crate::testing::assign;
+use vlk_arch::arch::RegisterIndex;
 
-const EAX: u16 = 0;
-const ECX: u16 = 1;
-const ESP: u16 = 4;
-const EBP: u16 = 5;
+const EAX: RegisterIndex = 0;
+const ECX: RegisterIndex = 1;
+const ESP: RegisterIndex = 4;
+const EBP: RegisterIndex = 5;
 
-fn reg(index: u16) -> Expr {
+fn reg(index: RegisterIndex) -> Expr {
     Expr::reg(index, 64)
 }
 
@@ -14,7 +15,7 @@ fn bin(op: BinOp, lhs: Expr, rhs: Expr) -> Expr {
     Expr::bin(op, lhs, rhs)
 }
 
-fn at(base: u16, offset: i64) -> Expr {
+fn at(base: RegisterIndex, offset: i64) -> Expr {
     bin(BinOp::Add, reg(base), Expr::number(offset as u64))
 }
 
@@ -133,7 +134,7 @@ fn what_either_of_two_locals_holds_is_no_address_kept_elsewhere() {
 #[test]
 fn the_stack_pointer_may_be_rounded_by_what_a_register_holds() {
     // r11, which passes nothing.
-    const R11: u16 = 8;
+    const R11: RegisterIndex = 8;
     let chosen = |code: Vec<Stmt>, result: Expr| {
         let sp = vlk_arch::arch::stack_pointer(Isa::PowerPc64);
         let mut stmts = vec![assign(30, reg(sp))];

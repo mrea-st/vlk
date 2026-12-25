@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -13,7 +14,7 @@ use super::results::left_alone_by_callers;
 
 /// The register the code of a function shows to return a float in. ARM code tells too
 /// little of a value's precision, and i386 code returns one on the x87 stack.
-pub(super) fn float_return_slot(image: &Image) -> Option<u16> {
+pub(super) fn float_return_slot(image: &Image) -> Option<RegisterIndex> {
     vlk_types::types::Convention::of(image.isa, image.format, false)
         .float_result()
         .filter(|_| !matches!(image.isa, Isa::Arm32 | Isa::I386))
@@ -80,7 +81,7 @@ fn serving(
     addr: u64,
     callee_float: &dyn Fn(u64) -> u8,
     results: CallResults,
-    integer_ignored: impl Fn(u16) -> bool,
+    integer_ignored: impl Fn(RegisterIndex) -> bool,
 ) -> Option<Returned> {
     let slot = float_return_slot(image)?;
     let integers = crate::lift::language_convention(image, addr).integer_results();
@@ -115,7 +116,7 @@ fn serving(
 fn read_after_calls(
     program: &Program,
     addr: u64,
-    register: u16,
+    register: RegisterIndex,
     seen: &mut FxHashSet<u64>,
 ) -> bool {
     seen.insert(addr)
@@ -226,8 +227,8 @@ pub(super) fn made_to_return(
     image: &Image,
     mut ir: vlk_ir::ir::FunctionIr,
     addr: u64,
-    registers: &[u16],
-    float_call: &dyn Fn(&Stmt) -> Option<Vec<u16>>,
+    registers: &[RegisterIndex],
+    float_call: &dyn Fn(&Stmt) -> Option<Vec<RegisterIndex>>,
 ) -> Option<Vec<Made>> {
     let results = registers.iter().map(|&register| Expr::reg(register, 64));
     super::lifted::set_returns(
@@ -238,19 +239,19 @@ pub(super) fn made_to_return(
     let at_stack = |addr: &Expr| matches!(addr, Expr::Reg { index, .. } if *index == sp);
     let pushed = pushes_result(&ir.code.blocks, sp);
     let ssa = crate::ssa::build(&ir)?;
-    let mut sources: FxHashMap<u16, Vec<u16>> = FxHashMap::default();
+    let mut sources: FxHashMap<RegisterIndex, Vec<RegisterIndex>> = FxHashMap::default();
     for phi in ssa.phis.iter().flatten() {
         sources.insert(phi.value, phi.args.clone());
     }
-    let joined: FxHashSet<u16> = sources.keys().copied().collect();
+    let joined: FxHashSet<RegisterIndex> = sources.keys().copied().collect();
     // The values the function makes, but the ones that free the stack.
-    let mut made: FxHashMap<u16, Made> = FxHashMap::default();
+    let mut made: FxHashMap<RegisterIndex, Made> = FxHashMap::default();
     // The values each instruction leaves in registers, and whether it only loads them.
-    let mut together: FxHashMap<(usize, u64), Vec<(u16, bool)>> = FxHashMap::default();
-    let mut held: FxHashMap<u16, &Expr> = FxHashMap::default();
+    let mut together: FxHashMap<(usize, u64), Vec<(RegisterIndex, bool)>> = FxHashMap::default();
+    let mut held: FxHashMap<RegisterIndex, &Expr> = FxHashMap::default();
     // The single in a temporary that a double holds the value of, as the instruction left both.
-    let mut kept: FxHashMap<u16, u16> = FxHashMap::default();
-    let mut returned: Vec<Vec<u16>> = vec![Vec::new(); registers.len()];
+    let mut kept: FxHashMap<RegisterIndex, RegisterIndex> = FxHashMap::default();
+    let mut returned: Vec<Vec<RegisterIndex>> = vec![Vec::new(); registers.len()];
     let mut pending = Vec::new();
     for (block, body) in ssa.ir.code.blocks.iter().enumerate() {
         for (position, stmt) in body.stmts.iter().enumerate() {
@@ -385,7 +386,7 @@ pub(super) fn made_to_return(
             }
         }
     }
-    let made_of = |mut pending: Vec<u16>| {
+    let made_of = |mut pending: Vec<RegisterIndex>| {
         let mut found = FxHashSet::default();
         while let Some(value) = pending.pop() {
             if found.insert(value) {
@@ -398,7 +399,7 @@ pub(super) fn made_to_return(
         pending.extend(case_addresses(block));
     }
     let used = made_of(pending);
-    let sources_of: Vec<FxHashSet<u16>> = returned.iter().cloned().map(made_of).collect();
+    let sources_of: Vec<FxHashSet<RegisterIndex>> = returned.iter().cloned().map(made_of).collect();
     for values in together.values().filter(|values| values.len() > 1) {
         for &(value, loaded) in values {
             let register = ssa.register_of(value);
@@ -408,14 +409,14 @@ pub(super) fn made_to_return(
             if loaded && half.is_none() {
                 continue;
             }
-            let serves = |other: u16| {
+            let serves = |other: RegisterIndex| {
                 let own = [register, ssa.register_of(other)];
                 let mut results = registers.iter().zip(&sources_of);
                 used.contains(&other)
                     || results
                         .any(|(result, sources)| !own.contains(result) && sources.contains(&other))
             };
-            let beside = |other: u16| {
+            let beside = |other: RegisterIndex| {
                 let other = ssa.register_of(other);
                 other != register && (!loaded || half == Some(other))
             };
@@ -427,8 +428,8 @@ pub(super) fn made_to_return(
             }
         }
     }
-    let maker = |(register, mut pending): (usize, Vec<u16>)| {
-        let serves_another = |value: u16| {
+    let maker = |(register, mut pending): (usize, Vec<RegisterIndex>)| {
+        let serves_another = |value: RegisterIndex| {
             let mut others = sources_of.iter().enumerate();
             others.any(|(other, sources)| other != register && sources.contains(&value))
         };
@@ -482,7 +483,7 @@ pub(crate) fn leaves_float_alone(image: &Image, addr: u64, blocks: &[Block]) -> 
 
 /// The entries of its table that a block ending in a switch still loads, and the addresses
 /// made of them.
-fn case_addresses(block: &Block) -> FxHashSet<u16> {
+fn case_addresses(block: &Block) -> FxHashSet<RegisterIndex> {
     let mut entries = FxHashSet::default();
     let Some(Stmt {
         kind: StmtKind::Switch { index, .. },
@@ -508,7 +509,8 @@ fn case_addresses(block: &Block) -> FxHashSet<u16> {
         }
     }
     for (dest, value, read) in assigned {
-        let from = |known: &FxHashSet<u16>| read.iter().any(|value| known.contains(value));
+        let from =
+            |known: &FxHashSet<RegisterIndex>| read.iter().any(|value| known.contains(value));
         let loads = || !vlk_ir::ir::visit::loads(value).is_empty();
         if from(&entries) || from(&place) && loads() {
             entries.insert(dest);
@@ -521,7 +523,7 @@ fn case_addresses(block: &Block) -> FxHashSet<u16> {
 
 /// Whether the function pushes the integer return register on entry, which
 /// only makes room on the stack.
-fn pushes_result(blocks: &[Block], sp: u16) -> bool {
+fn pushes_result(blocks: &[Block], sp: RegisterIndex) -> bool {
     blocks[0]
         .stmts
         .iter()
@@ -608,7 +610,7 @@ fn returned_precision(
 fn written_at_returns(
     blocks: &[Block],
     image: &Image,
-    slot: u16,
+    slot: RegisterIndex,
     returned: &dyn Fn(&Stmt) -> Option<Precision>,
 ) -> (Vec<Written>, bool) {
     use vlk_ir::ir::cfg;
@@ -722,7 +724,7 @@ fn precision_left(returns: &[Written]) -> Option<Precision> {
 pub(super) fn left_on_every_path(
     blocks: &[Block],
     image: &Image,
-    slot: u16,
+    slot: RegisterIndex,
     returned: &dyn Fn(&Stmt) -> Option<Precision>,
 ) -> Option<Option<Precision>> {
     if blocks.is_empty() {
@@ -804,7 +806,7 @@ const UPPER: u64 = !LOWER;
 
 /// The half of the register `slot` that a write of `value` leaves as it was, and what it puts
 /// in the other where that is not zero.
-fn half_kept(value: &Expr, slot: u16) -> Option<(u64, Option<&Expr>)> {
+fn half_kept(value: &Expr, slot: RegisterIndex) -> Option<(u64, Option<&Expr>)> {
     use vlk_ir::ir::BinOp;
     let half = |side: &Expr| match side {
         Expr::Bin {
@@ -839,7 +841,7 @@ fn half_kept(value: &Expr, slot: u16) -> Option<(u64, Option<&Expr>)> {
 
 /// The precision of the float that `value` writes to the register `slot`. The bits above a
 /// single are zero, all ones on RISC-V, or what the register held.
-pub(super) fn written_precision(value: &Expr, slot: u16) -> Option<Precision> {
+pub(super) fn written_precision(value: &Expr, slot: RegisterIndex) -> Option<Precision> {
     use vlk_ir::ir::BinOp;
     if let Some((kept, written)) = half_kept(value, slot) {
         return written

@@ -1,9 +1,10 @@
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, StmtKind, VARIABLE_BASE};
 
 #[cfg(test)]
 mod tests;
 
-fn whole(value: &Expr, register: u16, bits: u8) -> bool {
+fn whole(value: &Expr, register: RegisterIndex, bits: u8) -> bool {
     if let Expr::Reg { index, width } = value
         && *index == register
     {
@@ -14,7 +15,7 @@ fn whole(value: &Expr, register: u16, bits: u8) -> bool {
         .all(|child| whole(child, register, bits))
 }
 
-fn replace(value: &mut Expr, phases: &[(u16, u64)], bits: u8) {
+fn replace(value: &mut Expr, phases: &[(RegisterIndex, u64)], bits: u8) {
     if let Expr::Reg { index, width } = value
         && *width == bits
         && let Some((_, phase)) = phases.iter().find(|(register, _)| register == index)
@@ -38,7 +39,10 @@ fn replace(value: &mut Expr, phases: &[(u16, u64)], bits: u8) {
 
 /// Those of `phases` whose register the function can hold another value in: a variable
 /// that every statement reads and writes whole, and that has no value on entry.
-pub(super) fn movable(ir: &FunctionIr, phases: &[(u16, u64)]) -> Vec<(u16, u64)> {
+pub(super) fn movable(
+    ir: &FunctionIr,
+    phases: &[(RegisterIndex, u64)],
+) -> Vec<(RegisterIndex, u64)> {
     if phases.is_empty() {
         return Vec::new();
     }
@@ -65,7 +69,10 @@ pub(super) fn movable(ir: &FunctionIr, phases: &[(u16, u64)]) -> Vec<(u16, u64)>
 
 /// Makes each register of `phases` that is [`movable`] hold what lies its phase before,
 /// and returns those registers.
-pub(super) fn normalize(ir: &mut FunctionIr, phases: &[(u16, u64)]) -> Vec<u16> {
+pub(super) fn normalize(
+    ir: &mut FunctionIr,
+    phases: &[(RegisterIndex, u64)],
+) -> Vec<RegisterIndex> {
     let phases = movable(ir, phases);
     if phases.is_empty() {
         return Vec::new();

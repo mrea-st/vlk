@@ -4,6 +4,7 @@
 
 use rustc_hash::FxHashSet;
 use vlk_analysis::ssa::ranges;
+use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::visit::{children_mut, low_word, scaled};
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
 
@@ -15,8 +16,8 @@ mod tests;
 /// What holds an address of the host: pointers, and what is computed from one and an
 /// offset, known or not.
 pub(super) struct Addresses<'a> {
-    registers: FxHashSet<u16>,
-    stack: u16,
+    registers: FxHashSet<RegisterIndex>,
+    stack: RegisterIndex,
     /// The names of the words in the frame an address is stored in.
     words: FxHashSet<&'a str>,
     /// What an address in the frame is the place of.
@@ -37,7 +38,7 @@ impl<'a> Addresses<'a> {
     /// wider pointers, where every address has the bits of the host's.
     pub(super) fn of(
         ir: &FunctionIr,
-        pointers: impl IntoIterator<Item = u16>,
+        pointers: impl IntoIterator<Item = RegisterIndex>,
         slots: &'a dyn Fn(&Expr) -> Option<Slot<'a>>,
         data: &'a dyn Fn(u64) -> bool,
     ) -> Option<Self> {
@@ -77,7 +78,7 @@ impl<'a> Addresses<'a> {
         }
     }
 
-    pub(super) fn registers(&self) -> impl Iterator<Item = u16> + '_ {
+    pub(super) fn registers(&self) -> impl Iterator<Item = RegisterIndex> + '_ {
         self.registers.iter().copied()
     }
 

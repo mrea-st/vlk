@@ -1,4 +1,5 @@
 use gimli::{AttributeValue, Dwarf, EndianSlice, RunTimeEndian, SectionId, Unit};
+use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::FxHashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -146,7 +147,7 @@ pub struct FunctionTypes {
     /// Variables whose slot counts from the stack pointer as it is at the address, where
     /// only the code tells how far it has moved.
     pub locals_from_body: Vec<(u64, vlk_types::types::DebugLocal)>,
-    pub registers: Vec<(u16, String)>,
+    pub registers: Vec<(RegisterIndex, String)>,
     /// Parameter names and types; either may be absent from the debug info.
     pub params: Vec<(Option<String>, Option<CType>)>,
     /// For each parameter declared a pointer to a function, the type that

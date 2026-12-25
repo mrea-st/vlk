@@ -4,6 +4,7 @@
 //! whole a double.
 
 use std::collections::BTreeMap;
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_arch::arch::arm32::D0;
 use vlk_base::target::{FloatAbi, Isa};
@@ -13,7 +14,7 @@ use vlk_types::types::{CType, Precision};
 use crate::conventions::words::Location;
 
 /// The double register d0 to d7 that `index` names, by number.
-fn argument_double(index: u16) -> Option<u16> {
+fn argument_double(index: RegisterIndex) -> Option<RegisterIndex> {
     index.checked_sub(D0).filter(|number| *number < 8)
 }
 
@@ -61,7 +62,7 @@ pub(super) fn reads(expr: &Expr) -> (u16, u16) {
 /// The single registers of d0 to d7 an assignment of `value` to `register`
 /// writes, and the part of `value` that reads: writing one single, or a
 /// lane, keeps the rest of its double register, which is no read.
-pub(super) fn written(register: u16, value: &Expr) -> (u16, &Expr) {
+pub(super) fn written(register: RegisterIndex, value: &Expr) -> (u16, &Expr) {
     let Some(number) = argument_double(register) else {
         return (0, value);
     };
@@ -202,7 +203,7 @@ pub(super) fn parameters(
 mod tests {
     use super::*;
 
-    fn d(number: u16) -> Expr {
+    fn d(number: RegisterIndex) -> Expr {
         Expr::reg(D0 + number, 64)
     }
 

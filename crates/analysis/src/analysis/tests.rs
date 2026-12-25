@@ -1,4 +1,5 @@
 use rustc_hash::FxHashSet;
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_base::target::Isa;
 use vlk_ir::ir::{Call, Stmt, StmtKind};
@@ -103,7 +104,8 @@ fn a_register_read_after_a_call_is_one_the_call_keeps() {
             ..Call::new(CallKind::Invoke, Convention::O32)
         })
     };
-    let assign = |register: u16, value: Expr| Stmt::assign(RegRef::new(register, 64), value);
+    let assign =
+        |register: RegisterIndex, value: Expr| Stmt::assign(RegRef::new(register, 64), value);
     let ret = Stmt::ret(Expr::reg(0, 32));
     // The registers the first call of `after` a call is taken to
     // change, among a1 and a2.
@@ -159,8 +161,9 @@ fn a_register_read_after_a_call_is_one_the_call_keeps() {
 fn a_system_call_takes_its_operation_from_the_blocks_before() {
     use vlk_ir::ir::{Block, Cond, Expr, FunctionIr, RegRef};
     use vlk_types::types::{CallKind, Convention};
-    let assign =
-        |register: u16, value: u64| Stmt::assign(RegRef::new(register, 64), Expr::number(value));
+    let assign = |register: RegisterIndex, value: u64| {
+        Stmt::assign(RegRef::new(register, 64), Expr::number(value))
+    };
     // a1 = 129; if (a2 == 0) goto third; second: a1 = `other`;
     // third: v0 = futex; a2 = 1; syscall
     let arguments = |other: u64| {
@@ -303,7 +306,7 @@ fn mips_system_calls_take_the_registers_their_number_asks_for() {
             number,
             None,
         )
-        .map(<[u16]>::to_vec)
+        .map(<[RegisterIndex]>::to_vec)
     };
     let arguments = Convention::SyscallMips.arguments();
     // stat64(path, buffer), by its number under O32.
@@ -334,7 +337,7 @@ fn mips_system_calls_take_the_registers_their_number_asks_for() {
             4238,
             operation,
         )
-        .map(<[u16]>::len)
+        .map(<[RegisterIndex]>::len)
     };
     assert_eq!(futex(Some(129)), Some(3));
     assert_eq!(futex(Some(128)), Some(4));
@@ -346,7 +349,7 @@ fn mips_system_calls_take_the_registers_their_number_asks_for() {
             202,
             Some(1)
         )
-        .map(<[u16]>::len),
+        .map(<[RegisterIndex]>::len),
         Some(3)
     );
 }
@@ -810,7 +813,7 @@ fn known_float_forwarding_requires_the_fp_output_register() {
 fn a_register_written_for_a_statement_simplification_dropped_is_no_argument() {
     use vlk_ir::ir::{BinOp, Block, Expr, FunctionIr, RegRef};
     use vlk_types::types::{CallKind, Convention};
-    let assign = |register: u16, value: Expr, at: u64| Stmt {
+    let assign = |register: RegisterIndex, value: Expr, at: u64| Stmt {
         at: Some(at),
         kind: StmtKind::Assign {
             dest: RegRef::new(register, 64),
@@ -911,7 +914,7 @@ fn a_variadic_library_call_without_a_format_takes_its_fixed_arguments_and_more()
             },
         );
     }
-    let arguments = |kind: CallKind, target: u64, written: &[u16]| {
+    let arguments = |kind: CallKind, target: u64, written: &[RegisterIndex]| {
         let mut stmts: Vec<Stmt> = written
             .iter()
             .map(|register| Stmt::assign(RegRef::new(*register, 64), Expr::number(1)))
@@ -1380,7 +1383,7 @@ fn a_jump_to_a_function_returns_the_float_it_left() {
         };
         let mut read = FxHashSet::default();
         collect_reads(value, &mut read);
-        let written: FxHashSet<u16> = before.iter().flat_map(statement_writes).collect();
+        let written: FxHashSet<RegisterIndex> = before.iter().flat_map(statement_writes).collect();
         assert!(
             !read.is_empty() && read.is_subset(&written),
             "{isa:?}\n{}",
@@ -1429,7 +1432,7 @@ fn a_go_closure_is_the_last_argument_and_parameter_in_registers() {
         }];
         let params =
             super::signature::recover_with(&body, &[], isa, convention, true, &|_| None).params;
-        let registers: Vec<u16> = params.iter().map(|param| param.index).collect();
+        let registers: Vec<RegisterIndex> = params.iter().map(|param| param.index).collect();
         assert_eq!(registers, [first, closure]);
         assert_eq!(params[1].name, "closure");
     }

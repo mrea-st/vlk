@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::FxHashMap;
 
@@ -16,7 +17,11 @@ pub(crate) trait WholeProgram {
     fn declared_registers(&self, addr: u64) -> Option<Registers>;
 
     /// Which argument registers hold parameters of `function`, whose code is `blocks`.
-    fn register_parameters(&self, function: u64, blocks: &[Block]) -> FxHashMap<u16, bool>;
+    fn register_parameters(
+        &self,
+        function: u64,
+        blocks: &[Block],
+    ) -> FxHashMap<RegisterIndex, bool>;
 
     /// What the call at `at` of an import passes, where the calls of that differ in it.
     fn passed_of(&self, at: Option<u64>) -> Option<&Arc<Arguments>>;

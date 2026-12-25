@@ -2,6 +2,7 @@ use super::{
     CType, Frame, FrameAccess, FunctionIr, FxHashMap, Local, MemberIndex, SlotTypes, debug,
     slot_types,
 };
+use vlk_arch::arch::RegisterIndex;
 
 pub(super) fn declaration_order(
     accesses: &[FrameAccess],
@@ -37,7 +38,7 @@ pub(super) fn name_fields(slot_names: &mut FxHashMap<i64, Local>) {
 pub(super) fn type_storage(
     ir: &FunctionIr,
     frame: &Frame,
-    variables: &std::collections::BTreeMap<u16, CType>,
+    variables: &std::collections::BTreeMap<RegisterIndex, CType>,
     symbols: &super::super::Symbols,
     slot_names: &mut FxHashMap<i64, Local>,
 ) {

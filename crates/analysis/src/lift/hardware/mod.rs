@@ -27,6 +27,7 @@ mod x86_64;
 
 use rustc_hash::FxHashSet;
 use std::collections::BTreeMap;
+use vlk_arch::arch::RegisterIndex;
 
 use super::testing::setup;
 use crate::analysis::lifts::lift;
@@ -164,10 +165,10 @@ fn branches_on_unknown_flags(ir: &FunctionIr) -> bool {
 /// undefined.
 fn register_differences(
     ir: &FunctionIr,
-    registers: &[(u16, u64)],
-    processor: impl Fn(u16) -> u64,
-    name: impl Fn(u16) -> String,
-    same: impl Fn(u16, u64, u64) -> bool,
+    registers: &[(RegisterIndex, u64)],
+    processor: impl Fn(RegisterIndex) -> u64,
+    name: impl Fn(RegisterIndex) -> String,
+    same: impl Fn(RegisterIndex, u64, u64) -> bool,
 ) -> Option<String> {
     state_differences(ir, &setup(registers), &[], processor, name, same)
 }
@@ -178,9 +179,9 @@ fn state_differences(
     ir: &FunctionIr,
     setup: &eval::Setup<'_>,
     memory: &[(u64, u64)],
-    processor: impl Fn(u16) -> u64,
-    name: impl Fn(u16) -> String,
-    same: impl Fn(u16, u64, u64) -> bool,
+    processor: impl Fn(RegisterIndex) -> u64,
+    name: impl Fn(RegisterIndex) -> String,
+    same: impl Fn(RegisterIndex, u64, u64) -> bool,
 ) -> Option<String> {
     match eval::state_after(ir, setup) {
         Ok((after, written)) => {
@@ -209,7 +210,11 @@ fn state_differences(
     }
 }
 
-fn condition_differs(ir: &FunctionIr, registers: &[(u16, u64)], expected: bool) -> Option<String> {
+fn condition_differs(
+    ir: &FunctionIr,
+    registers: &[(RegisterIndex, u64)],
+    expected: bool,
+) -> Option<String> {
     match eval::run(ir, &setup(registers)) {
         eval::Outcome::Return { value, .. } if (value == 1) == expected => None,
         eval::Outcome::Unknown("division by zero") => None,

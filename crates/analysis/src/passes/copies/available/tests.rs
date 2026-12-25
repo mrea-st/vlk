@@ -1,4 +1,5 @@
 use super::*;
+use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Block, Cond, RegRef};
 use vlk_types::types::Param;
@@ -19,7 +20,7 @@ fn redundant_copy_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
     Some(candidate)
 }
 
-fn copy(dest: u16, source: u16) -> Stmt {
+fn copy(dest: RegisterIndex, source: RegisterIndex) -> Stmt {
     Stmt::assign(RegRef::new(dest, 64), Expr::reg(source, 64))
 }
 

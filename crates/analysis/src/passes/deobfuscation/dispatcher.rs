@@ -1,6 +1,7 @@
 //! Bypass decision blocks only when every incoming state is constant.
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::cfg::{Closure, UnusedStarts, closed};
 use vlk_ir::ir::{Block, Expr, FunctionIr, Stmt, StmtKind};
@@ -50,7 +51,7 @@ fn remove_unchecked(ir: &mut FunctionIr) -> usize {
     }
 }
 
-fn state_register(block: &Block) -> Option<u16> {
+fn state_register(block: &Block) -> Option<RegisterIndex> {
     if block.stmts.len() != 1 {
         return None;
     }
@@ -77,7 +78,7 @@ fn state_register(block: &Block) -> Option<u16> {
         .filter(|register| *register >= vlk_ir::ir::VARIABLE_BASE)
 }
 
-fn dispatcher_block(block: &Block, state: u16) -> bool {
+fn dispatcher_block(block: &Block, state: RegisterIndex) -> bool {
     block.stmts.is_empty()
         || matches!(
             block.stmts.as_slice(),
@@ -94,7 +95,7 @@ fn resolve(
     starts: &FxHashMap<u64, usize>,
     region: &FxHashSet<usize>,
     header: usize,
-    state: u16,
+    state: RegisterIndex,
     value: u64,
 ) -> Option<u64> {
     let known = |index| (index == state).then_some(value);
@@ -183,7 +184,7 @@ fn region(
     ir: &FunctionIr,
     successors: &[Vec<usize>],
     header: usize,
-    state: u16,
+    state: RegisterIndex,
 ) -> FxHashSet<usize> {
     let mut region = FxHashSet::default();
     let mut pending = vec![header];
@@ -225,7 +226,7 @@ fn prove_transitions(
     ir: &FunctionIr,
     successors: &[Vec<usize>],
     region: &FxHashSet<usize>,
-    state: u16,
+    state: RegisterIndex,
 ) -> Option<Transitions> {
     // Unknown state definitions anywhere in the function require the original CFG.
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
@@ -446,7 +447,7 @@ fn edit_blocks(ir: &FunctionIr, edits: &FxHashMap<usize, Transition>) -> Option<
     Some(blocks)
 }
 
-fn rewrite(ir: &mut FunctionIr, header: usize, state: u16) -> Option<usize> {
+fn rewrite(ir: &mut FunctionIr, header: usize, state: RegisterIndex) -> Option<usize> {
     let successors = vlk_ir::ir::cfg::Cfg::of(ir).successors;
     let region = region(ir, &successors, header, state);
     if region.contains(&0) {

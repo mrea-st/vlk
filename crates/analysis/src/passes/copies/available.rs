@@ -1,10 +1,11 @@
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::cfg::{self, Cfg, Forward, Place, common, forward};
 use vlk_ir::ir::{Expr, FunctionIr, Stmt, StmtKind, VARIABLE_BASE, visit};
 use vlk_types::types::CType;
 
-pub fn redundant_copy_renames(ir: &FunctionIr) -> Option<FxHashMap<u16, u16>> {
+pub fn redundant_copy_renames(ir: &FunctionIr) -> Option<FxHashMap<RegisterIndex, RegisterIndex>> {
     if ir.code.blocks.is_empty()
         || !ir.code.landing_pads.is_empty()
         || ir.code.blocks.iter().any(vlk_ir::ir::cfg::opaque)
@@ -61,7 +62,7 @@ pub fn redundant_copy_renames(ir: &FunctionIr) -> Option<FxHashMap<u16, u16>> {
         &Cfg::of(ir),
         [(0, FxHashSet::default())],
     );
-    let mut invalid: FxHashSet<u16> = FxHashSet::default();
+    let mut invalid: FxHashSet<RegisterIndex> = FxHashSet::default();
     cfg::visit(
         &mut available,
         &ir.code.blocks,
@@ -75,7 +76,7 @@ pub fn redundant_copy_renames(ir: &FunctionIr) -> Option<FxHashMap<u16, u16>> {
         },
     );
     // Unreachable code can have an entry outside the modeled graph.
-    let mut disconnected: FxHashSet<u16> = FxHashSet::default();
+    let mut disconnected: FxHashSet<RegisterIndex> = FxHashSet::default();
     for (block, _) in ir
         .code
         .blocks
@@ -97,20 +98,20 @@ pub fn redundant_copy_renames(ir: &FunctionIr) -> Option<FxHashMap<u16, u16>> {
     }
     // Keep dependent copies: removing them together could introduce source reads
     // after the source's own copy stopped being available.
-    let destinations: FxHashSet<u16> = copies.keys().copied().collect();
+    let destinations: FxHashSet<RegisterIndex> = copies.keys().copied().collect();
     copies.retain(|_, source| !destinations.contains(source));
     (!copies.is_empty()).then_some(copies)
 }
 
 /// The copies whose source and destination hold the same value.
 struct Available<'a> {
-    copies: &'a FxHashMap<u16, u16>,
+    copies: &'a FxHashMap<RegisterIndex, RegisterIndex>,
 }
 
 impl Forward for Available<'_> {
-    type State = FxHashSet<u16>;
+    type State = FxHashSet<RegisterIndex>;
 
-    fn step(&mut self, available: &mut FxHashSet<u16>, _: Place, stmt: &Stmt) {
+    fn step(&mut self, available: &mut FxHashSet<RegisterIndex>, _: Place, stmt: &Stmt) {
         visit::for_each_write(stmt, |written| {
             available.retain(|dest| *dest != written && self.copies[dest] != written);
         });
@@ -125,7 +126,12 @@ impl Forward for Available<'_> {
         }
     }
 
-    fn join(&self, available: &mut FxHashSet<u16>, other: &FxHashSet<u16>, _: usize) -> bool {
+    fn join(
+        &self,
+        available: &mut FxHashSet<RegisterIndex>,
+        other: &FxHashSet<RegisterIndex>,
+        _: usize,
+    ) -> bool {
         common(available, other)
     }
 }

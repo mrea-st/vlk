@@ -3,6 +3,7 @@
 //! test first, and steps that stay within the counter's type.
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_arch::arch::RegisterIndex;
 
 use super::counters::{ExactSteps, changes_by_itself, compared, exact_steps};
 use crate::ssa::ranges::{Ranges, decide};
@@ -77,8 +78,8 @@ pub(super) struct Values<'a> {
     pub(super) ranges: Ranges<'a>,
     starts: FxHashMap<u64, usize>,
     /// The block each value but those of the entry is defined in.
-    pub(super) blocks: FxHashMap<u16, usize>,
-    assigned: FxHashMap<u16, (&'a Expr, u8)>,
+    pub(super) blocks: FxHashMap<RegisterIndex, usize>,
+    assigned: FxHashMap<RegisterIndex, (&'a Expr, u8)>,
 }
 
 impl<'a> Values<'a> {

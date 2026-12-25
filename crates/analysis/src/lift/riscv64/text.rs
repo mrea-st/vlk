@@ -5,7 +5,7 @@ use crate::lift::hex;
 use vlk_arch::arch::riscv64;
 
 pub(crate) fn integer_name(register: u8) -> &'static str {
-    riscv64::slot(register).map_or("zero", |slot| riscv64::NAMES[usize::from(slot)])
+    riscv64::slot(register).map_or("zero", |slot| riscv64::NAMES[slot as usize])
 }
 
 pub(crate) fn float_name(register: u8) -> &'static str {
