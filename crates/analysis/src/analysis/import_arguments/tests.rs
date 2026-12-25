@@ -491,6 +491,16 @@ fn what_moves_an_object_through_a_vector_register_is_no_float() {
         ..moved[0].clone()
     }]);
     assert!(!taken);
+    // So is one with a value the code uses elsewhere.
+    assert!(!arguments_further(&[site(
+        [
+            Register::Set,
+            Register::Held,
+            Register::Held,
+            Register::Held
+        ],
+        [Register::Held; 3],
+    )]));
     // The rest of a register that holds a float is clear, or what it was.
     for high in [Expr::number(0), Expr::reg(slot + 3, 64)] {
         assert_eq!(vector(high)[0].floats[0], Register::Kept);

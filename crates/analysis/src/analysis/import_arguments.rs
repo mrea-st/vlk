@@ -346,8 +346,22 @@ fn arguments(sites: &[Site], convention: Convention, float_registers: &[u16]) ->
             integers.unwrap_or(0),
             floats.unwrap_or(0),
         ),
-        floats.is_none() && !sites.iter().any(|site| passes_no_float(site, convention)),
+        floats.is_none()
+            && sites.iter().any(|site| may_pass_floats(site, convention))
+            && !sites.iter().any(|site| passes_no_float(site, convention)),
     ))
+}
+
+/// Whether a floating-point register may pass an argument at `site`: the first one, unless
+/// each argument takes the register of its position.
+fn may_pass_floats(site: &Site, convention: Convention) -> bool {
+    let mut open =
+        (site.floats.iter()).map(|state| !matches!(state, Register::Held | Register::Lost));
+    if convention.counts_floats_with_integers() {
+        open.any(|open| open)
+    } else {
+        open.next().unwrap_or(true)
+    }
 }
 
 /// Whether the call at `site` shows that the import takes no float: the register of the first
