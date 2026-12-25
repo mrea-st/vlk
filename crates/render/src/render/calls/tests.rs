@@ -860,6 +860,61 @@ fn a_byte_result_of_a_wider_callee_keeps_its_variable() {
     assert!(!text.contains("(uint8_t)"), "{text}");
 }
 
+/// How many nodes are printed for `length` tests, each nested in the `else` of the one
+/// before it, of the low byte of a call that has to stay a statement of its own.
+fn nodes_printed_for_a_chain(length: u64) -> usize {
+    use vlk_ir::ir::{BinOp, Block, Cond};
+    let (missed, taken, end) = (length * 0x10, 0x1000, 0x2000);
+    let mut blocks = Vec::new();
+    for at in 0..length {
+        let result = VARIABLE_BASE + at as u16;
+        let mut first = call(0x3000, vec![]);
+        if let StmtKind::Call(Call { outputs, .. }) = &mut first.kind {
+            *outputs = vec![output(0, result, 64)];
+        }
+        let byte = Expr::bin(BinOp::And, Expr::reg(result, 64), Expr::number(0xff));
+        let test = Stmt::brif(Cond::Eq, byte, Expr::number(0), taken + at * 0x10);
+        blocks.push(Block {
+            start: at * 0x10,
+            stmts: vec![first, test],
+        });
+    }
+    let store = |value| Stmt::store(Expr::address(0x8000), Expr::number(value), 4);
+    blocks.push(Block {
+        start: missed,
+        stmts: vec![store(length), Stmt::branch(end)],
+    });
+    blocks.extend((0..length).map(|at| Block {
+        start: taken + at * 0x10,
+        stmts: vec![store(at), Stmt::branch(end)],
+    }));
+    // Too long to stand in each branch in place of a jump there.
+    let mut after: Vec<Stmt> = (0..20).map(store).collect();
+    after.push(Stmt::ret(Expr::number(0)));
+    blocks.push(Block {
+        start: end,
+        stmts: after,
+    });
+    let mut ir = FunctionIr::single_block(Isa::X86_64, vec![]);
+    ir.code.blocks = blocks;
+    let printed = &crate::render::body::PRINTED;
+    printed.set(0);
+    let text = crate::render::render(&ir, &[], &crate::render::Symbols::default(), &[]);
+    assert_eq!(text.matches("} else {").count() as u64, length, "{text}");
+    assert_eq!(
+        text.matches("= sub_3000();").count() as u64,
+        length,
+        "{text}"
+    );
+    printed.get()
+}
+
+#[test]
+fn a_call_refused_in_a_test_does_not_print_its_branches_twice() {
+    let [ten, twenty, forty] = [10, 20, 40].map(nodes_printed_for_a_chain);
+    assert_eq!(forty - twenty, 2 * (twenty - ten));
+}
+
 #[test]
 fn a_value_a_format_reads_is_passed_as_the_type_of_its_conversion() {
     const FORMAT: u64 = 0x2000;

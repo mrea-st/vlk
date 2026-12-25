@@ -552,6 +552,9 @@ pub(super) fn read_once(nodes: &[Node]) -> FxHashSet<u16> {
 
 /// `call` written into `next` when that is the one reader of its result. No other part
 /// of `next` reads memory, so the evaluation order C leaves open does not matter.
+///
+/// The head of an `if` alone decides: printing the branches for a refused call as well
+/// would double the work with each `if` nested in another.
 pub(super) fn call_in_reader(
     call: &Stmt,
     next: &Node,
@@ -670,18 +673,34 @@ pub(super) fn call_in_reader(
             .cast(declared.bits, declared.signed, ALL)
             .text
     });
-    let rendered = read_in(captured, dest, ctx, || {
+    let mut rendered = read_in(captured, dest, ctx, || {
         let mut rendered = Body::default();
-        super::render_node(next, depth, &mut rendered, ctx);
+        match next {
+            Node::If {
+                cond,
+                width,
+                lhs,
+                rhs,
+                at,
+                ..
+            } => {
+                let test = super::condition(*cond, *width, lhs, rhs, ctx);
+                rendered.line(depth, format!("if ({test}) {{"), *at);
+            }
+            _ => super::render_node(next, depth, &mut rendered, ctx),
+        }
         rendered
     });
     let first = rendered.lines.first()?.code.text();
     if !reads_once([first.as_ref()], &value, &ctx.register(dest, 64))
-        || (!condition && rendered.lines.len() > 1)
+        || rendered.lines.len() > 1
         || open::length(&first) > WIDTH
         || cast_text.is_some_and(|cast| first.contains(&cast))
     {
         return None;
+    }
+    if let Node::If { then, els, .. } = next {
+        super::body::render_branches(then, els, depth, &mut rendered, ctx);
     }
     Some(rendered)
 }

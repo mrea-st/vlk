@@ -442,7 +442,15 @@ pub(super) fn via_comment(stmt: &Stmt, ctx: &Ctx<'_>) -> String {
     comment
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many nodes the thread has printed.
+    pub(super) static PRINTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(super) fn render_node(node: &Node, depth: usize, out: &mut Body, ctx: &Ctx<'_>) {
+    #[cfg(test)]
+    PRINTED.set(PRINTED.get() + 1);
     match node {
         Node::Stmt(stmt) => {
             // A call's own line is the first: what else it returns follows.
@@ -479,43 +487,9 @@ pub(super) fn render_node(node: &Node, depth: usize, out: &mut Body, ctx: &Ctx<'
             at,
             ..
         } => {
-            out.line(
-                depth,
-                format!("if ({}) {{", condition(*cond, *width, lhs, rhs, ctx)),
-                *at,
-            );
-            render_nodes(then, depth + 1, out, ctx);
-            // An `else` holding only another `if` continues the chain.
-            let mut els = els;
-            while let [
-                Node::If {
-                    cond,
-                    width,
-                    lhs,
-                    rhs,
-                    then,
-                    els: rest,
-                    at,
-                    ..
-                },
-            ] = els.as_slice()
-            {
-                out.line(
-                    depth,
-                    format!(
-                        "}} else if ({}) {{",
-                        condition(*cond, *width, lhs, rhs, ctx)
-                    ),
-                    *at,
-                );
-                render_nodes(then, depth + 1, out, ctx);
-                els = rest;
-            }
-            if !els.is_empty() {
-                out.line(depth, "} else {", None);
-                render_nodes(els, depth + 1, out, ctx);
-            }
-            out.line(depth, "}", None);
+            let head = format!("if ({}) {{", condition(*cond, *width, lhs, rhs, ctx));
+            out.line(depth, head, *at);
+            render_branches(then, els, depth, out, ctx);
         }
         // A switch whose cases only leave it runs its default when the value
         // is none of them.
@@ -673,4 +647,45 @@ pub(super) fn render_node(node: &Node, depth: usize, out: &mut Body, ctx: &Ctx<'
             }
         }
     }
+}
+
+/// What follows the head of an `if`: its `then` side, `els` and the closing brace.
+pub(super) fn render_branches(
+    then: &[Node],
+    mut els: &[Node],
+    depth: usize,
+    out: &mut Body,
+    ctx: &Ctx<'_>,
+) {
+    render_nodes(then, depth + 1, out, ctx);
+    // An `else` holding only another `if` continues the chain.
+    while let [
+        Node::If {
+            cond,
+            width,
+            lhs,
+            rhs,
+            then,
+            els: rest,
+            at,
+            ..
+        },
+    ] = els
+    {
+        out.line(
+            depth,
+            format!(
+                "}} else if ({}) {{",
+                condition(*cond, *width, lhs, rhs, ctx)
+            ),
+            *at,
+        );
+        render_nodes(then, depth + 1, out, ctx);
+        els = rest;
+    }
+    if !els.is_empty() {
+        out.line(depth, "} else {", None);
+        render_nodes(els, depth + 1, out, ctx);
+    }
+    out.line(depth, "}", None);
 }
