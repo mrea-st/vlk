@@ -810,16 +810,19 @@ fn surplus(site: &Site, convention: Convention) -> Option<(usize, usize)> {
         .then_some((known, last + 1))
 }
 
-/// How many integer registers the call `stmt` of an import passes, where other calls show that
-/// what is in the next ones is no argument.
-pub(super) fn count_of(program: &Program, stmt: &Stmt) -> Option<usize> {
+/// How many integer registers the call `stmt` of an import passes: at least, where it sets them
+/// for nothing else, and at most, where other calls show that what is in the next ones is no
+/// argument.
+pub(super) fn counts_of(program: &Program, stmt: &Stmt) -> Option<(Option<usize>, Option<usize>)> {
     crate::lift::called(program.image(), stmt)
         .filter(|target| undeclared(program.image(), *target))?;
     let calls = program
         .facts()
         .import_arguments
         .get_or_init(|| all(program));
-    calls.counts.get(&stmt.at?).copied()
+    let at = stmt.at?;
+    let (least, most) = (calls.set.get(&at), calls.counts.get(&at));
+    (least.is_some() || most.is_some()).then_some((least.copied(), most.copied()))
 }
 
 /// Whether every one of `sites`, which show `count` arguments with floats among them, may
@@ -1079,6 +1082,15 @@ pub(crate) fn passed_of(program: &Program, at: Option<u64>) -> Option<&Arc<Argum
         .import_arguments
         .get_or_init(|| all(program));
     calls.passed.get(&at?)
+}
+
+/// How many integer registers the call at `at` of an import sets for nothing else.
+pub(crate) fn set_of(program: &Program, at: Option<u64>) -> Option<usize> {
+    let calls = program
+        .facts()
+        .import_arguments
+        .get_or_init(|| all(program));
+    calls.set.get(&at?).copied()
 }
 
 pub(super) fn may_pass_more<'a>(program: &'a Program, stmt: &Stmt) -> Option<&'a Undecided> {
@@ -1638,6 +1650,18 @@ fn all(program: &Program) -> ImportArguments {
                 found.counts.insert(*at, count);
             }
         }
+        if named.is_none() && !floats {
+            let least = (shown.as_ref()).map_or(0, |shown| shown.counted(convention));
+            for (at, place) in &calls {
+                let site = &different[*place];
+                if paired[*place].0 == Paired::default()
+                    && !(gives_floats_places(convention) && last_set(&site.floats).is_some())
+                    && let Some(set) = last_set(&site.integers).filter(|set| *set >= least)
+                {
+                    found.set.insert(*at, set);
+                }
+            }
+        }
         let undecided: Vec<Option<Undecided>> = different
             .iter()
             .enumerate()
@@ -1800,6 +1824,7 @@ pub(super) fn pass_floats(program: &Program, address: u64, blocks: &mut [Block])
         .facts()
         .pointer_calls
         .get_or(address, || Arc::new(pointer_calls(program, address)));
+    let given = given_floats(program, convention, blocks, &calls);
     for stmt in blocks.iter_mut().flat_map(|block| &mut block.stmts) {
         let Some(shown) = stmt.at.filter(|_| open(stmt)).and_then(|at| calls.get(&at)) else {
             continue;
@@ -1807,7 +1832,7 @@ pub(super) fn pass_floats(program: &Program, address: u64, blocks: &mut [Block])
         let StmtKind::Call(call) = &mut stmt.kind else {
             continue;
         };
-        call.undecided |= shown.undecided;
+        call.undecided |= shown.undecided || stmt.at.is_some_and(|at| given.contains(&at));
         if let Some(registers) = &shown.registers {
             let word =
                 |register| Expr::reg(register, vlk_arch::arch::register_bits(image.isa, register));
@@ -1817,6 +1842,38 @@ pub(super) fn pass_floats(program: &Program, address: u64, blocks: &mut [Block])
         }
     }
     listed
+}
+
+/// Which of `calls` may pass the float another call returned, now that `blocks` hold what is
+/// known of the callees.
+fn given_floats(
+    program: &Program,
+    convention: Convention,
+    blocks: &[Block],
+    calls: &FxHashMap<u64, PointerCall>,
+) -> FxHashSet<u64> {
+    let image = program.image();
+    let mut through = FxHashMap::default();
+    for (block, body) in blocks.iter().enumerate() {
+        for (position, stmt) in body.stmts.iter().enumerate() {
+            if through_pointer(image, convention, stmt).is_some()
+                && let Some(at) = stmt.at
+                && calls.get(&at).is_some_and(|call| call.given)
+            {
+                through.insert((block, position), !at);
+            }
+        }
+    }
+    if through.is_empty() {
+        return FxHashSet::default();
+    }
+    let targets = through.values().copied().collect();
+    let leaves = |stmt: &Stmt| given::left(program, stmt);
+    sites_of(image, blocks, convention, &targets, &through, &leaves)
+        .into_iter()
+        .filter(|site| site.floats.first() == Some(&Register::Given))
+        .map(|site| !site.target)
+        .collect()
 }
 
 /// Where `stmt`, a call under `convention` that lists nothing, goes through a pointer.
@@ -1880,9 +1937,8 @@ fn pointer_calls(program: &Program, address: u64) -> FxHashMap<u64, PointerCall>
             let mut states = sites.iter().flat_map(|site| &site.floats);
             PointerCall {
                 registers: None,
-                undecided: set
-                    || states.any(|state| state.in_place())
-                    || float_given(site, &sites, None, convention).is_some(),
+                undecided: set || states.any(|state| state.in_place()),
+                given: float_given(site, &sites, None, convention).is_some(),
             }
         } else if let Some(mut shown) = arguments(&sites, convention, floats) {
             let own = &passed_by_each(&sites, &mut shown, convention, floats)[0];
@@ -1902,11 +1958,13 @@ fn pointer_calls(program: &Program, address: u64) -> FxHashMap<u64, PointerCall>
             PointerCall {
                 registers: Some(registers),
                 undecided,
+                given: false,
             }
         } else {
             PointerCall {
                 registers: None,
                 undecided: true,
+                given: false,
             }
         };
         found.insert(!target, call);
@@ -2738,10 +2796,18 @@ fn sites_of(
         for (position, stmt) in blocks[block].stmts.iter().enumerate() {
             let call = matches!(&stmt.kind, StmtKind::Call(_));
             if let (Some(call), Some(integer)) = (returned, integer_result) {
-                if !matches!(&stmt.kind, StmtKind::Call(_))
-                    && vlk_ir::ir::visit::statement_reads_register(stmt, integer)
-                {
-                    floats_given.integer_read.insert(call);
+                if given::reads_itself(stmt, integer) {
+                    match &stmt.kind {
+                        StmtKind::Assign { dest, value, .. }
+                            if integers.contains(&dest.index) && is_register(value, integer) =>
+                        {
+                            let moves = floats_given.moved.entry(call).or_default();
+                            moves.push(((block, position), dest.index));
+                        }
+                        _ => {
+                            floats_given.integer_read.insert(call);
+                        }
+                    }
                 }
                 if vlk_ir::ir::visit::statement_writes_register(stmt, integer) {
                     returned = None;
@@ -2865,7 +2931,14 @@ fn sites_of(
         .into_iter()
         .map(|(target, origin, kind, at, mut sources)| {
             if let Some(float) = float_result {
-                sources[float] = floats_given.settled(&sources[float], blocks, convention, leaves);
+                let passes = |write: (usize, usize), register| {
+                    let place = registers.iter().position(|each| *each == register);
+                    let written = BTreeSet::from([Source::Write(write.0, write.1)]);
+                    readers.get(&write) == Some(&Reader::Call(at.0, at.1))
+                        && place.is_some_and(|place| sources[place] == written)
+                };
+                sources[float] =
+                    floats_given.settled(&sources[float], blocks, convention, leaves, &passes);
             }
             let mut shown: Vec<Register> = sources
                 .iter()

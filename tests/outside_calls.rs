@@ -393,6 +393,33 @@ fn arguments_after_the_floats_of_undeclared_functions_come_from_the_stack() {
     }
 }
 
+/// A chain of known functions that ends in one without a float returns none, however long,
+/// so that the next call, through a pointer, passes none.
+#[test]
+fn a_call_through_a_pointer_passes_no_float_after_a_known_function() {
+    let source = "struct file { long (*write)(void *, long); }; long total, far(long);\n\
+        #define FAR __attribute__((noinline)) long\n\
+        FAR last(long n) { total += n; return n * n + 5; }\n\
+        FAR second(long n) { return last(n + 1) * 3; }\n\
+        FAR first(long n) { return second(n * 7) + 2; }\n\
+        FAR wraps(long n) { far(n + 1); return total++; }\n\
+        long known(struct file *f, long n) { first(n); return f->write(f, 3) + 1; }\n\
+        long unknown(struct file *f, long n) { wraps(n); return f->write(f, 3) + 1; }\n";
+    const NOTE: &str = "/* unknown call arguments */ ";
+    for target in ["x86_64-linux-gnu", "aarch64-linux-gnu"] {
+        let flag = format!("--target={target}");
+        let flags = [flag.as_str(), "-O2"];
+        let Some(mut binary) = common::compiler::object("known-result", &flags, source) else {
+            continue;
+        };
+        for (function, noted) in [("known", false), ("unknown", true)] {
+            let address = binary.find(function).unwrap().addr;
+            let code = binary.decompile(address, None).unwrap();
+            assert_eq!(code.contains(NOTE), noted, "{target} {function}:\n{code}");
+        }
+    }
+}
+
 /// A structure of an integer and a float comes back in a register of either kind, and the
 /// float may go straight on to the next call.
 #[test]
@@ -914,9 +941,7 @@ fn a_call_that_leaves_the_next_register_untouched_is_noted() {
         int before(int a) { return untold(a + 1) + 1; }\n\
         int within(int a) { return settled(a + 1) + 1; }\n\
         int after(void) { return settled(other() + 2) + 1; }\n";
-    // On ARM and 32-bit PowerPC that register may hold the second word of a result. Where a
-    // structure of an integer and a float comes back in a register of either kind, the float may
-    // go on to the next call.
+    // On ARM and 32-bit PowerPC that register may hold the second word of a result.
     for (target, settled) in [
         ("x86_64-linux-gnu", true),
         ("x86_64-w64-mingw32", true),
@@ -932,11 +957,10 @@ fn a_call_that_leaves_the_next_register_untouched_is_noted() {
         let Some(mut binary) = common::compiler::object("next-register", &flags, source) else {
             continue;
         };
-        let mixed = ["x86_64-linux-gnu", "riscv64-linux-gnu"].contains(&target);
         for (name, callee, open) in [
             ("before", "untold", true),
             ("within", "settled", !settled),
-            ("after", "settled", mixed),
+            ("after", "settled", false),
         ] {
             let addr = binary.find(name).unwrap().addr;
             let code = binary.decompile(addr, None).unwrap();
@@ -1098,5 +1122,103 @@ fn a_double_handed_on_in_two_registers_is_what_the_format_asks_for() {
                 "{flags:?}: {call}"
             );
         }
+    }
+}
+
+/// An integer result that the code reads is no float that is left for the next call, whose
+/// arguments are all listed then. One that nothing reads may be, and is noted.
+#[test]
+fn a_call_after_one_whose_integer_result_is_read_passes_no_float() {
+    let source = "struct out { void *to; const struct calls *calls; };\n\
+        struct calls { int (*text)(void *, const char *, long); double (*level)(void *);\n\
+        void (*take)(void *, double); int (*(*find)(void *))(void *, int); };\n\
+        int found(struct out *o) { return o->calls->find(o->to)(o->to, 3) + 1; }\n\
+        int tested(struct out *o) { if (o->calls->text(o->to, \"a\", 1)) return 1;\n\
+        if (o->calls->text(o->to, \"bc\", 2)) return 1; return 5 + o->calls->text(o->to, \"d\", 1); }\n\
+        int passed(struct out *o) { o->calls->take(o->to, o->calls->level(o->to)); return 1; }\n\
+        __attribute__((noinline)) double keep(double *from, double *to) {\n\
+        double v = *from; *to = v; return v; }\n\
+        int kept(struct out *o, double *from, double *to) {\n\
+        o->calls->take(o->to, keep(from, to)); return 1; }\n";
+    const NOTE: &str = "/* unknown call arguments */ ";
+    for target in ["x86_64-linux-gnu", "aarch64-linux-gnu"] {
+        let flag = format!("--target={target}");
+        let flags = [flag.as_str(), "-O2"];
+        let Some(mut binary) = common::compiler::object("read-result", &flags, source) else {
+            continue;
+        };
+        for (function, noted) in [
+            ("found", false),
+            ("tested", false),
+            ("passed", true),
+            ("kept", true),
+        ] {
+            let address = binary.find(function).unwrap().addr;
+            let code = binary.decompile(address, None).unwrap();
+            assert_eq!(code.contains(NOTE), noted, "{target} {function}:\n{code}");
+        }
+    }
+}
+
+/// Paths that jump back to the end they share set what the call there passes, whether another
+/// call passes less or as much, and so does code that looks at a value before it passes it. A
+/// register that only the way out writes, or that other code reads too, is no argument.
+#[test]
+fn a_call_passes_what_every_path_sets_for_it() {
+    let function = |name: &str, body: &str| {
+        format!(
+            ".globl {name}\n.type {name}, @function\n{name}:\n push %rax\n{body} pop %rcx\n ret\n\
+             .size {name}, .-{name}\n"
+        )
+    };
+    let shared = |before: &str, call: &str, set: &str| {
+        format!(
+            "{before} test %edi, %edi\n jne 2f\n jmp 3f\n1: {call} mov %rax, kept(%rip)\n\
+             call other@PLT\n mov %rax, kept+8(%rip)\n jmp 4f\n\
+             2: mov $1, %edi\n mov $2, %esi\n mov $5, %eax\n{set} jmp 1b\n\
+             3: mov $3, %edi\n mov $4, %esi\n mov $6, %eax\n{set} jmp 1b\n4:\n"
+        )
+    };
+    let look = " call look@PLT\n";
+    let branch = " cmpl $0, last(%rip)\n je 5f\n mov $9, %esi\n call pair@PLT\n jmp 4f\n\
+                  5: xor %edi, %edi\n call pair@PLT\n";
+    let assembly = [
+        ".text\n",
+        &function("one", " call other@PLT\n mov $7, %edi\n call look@PLT\n"),
+        &function(
+            "two",
+            " call other@PLT\n mov $7, %edi\n mov $8, %esi\n call pair@PLT\n",
+        ),
+        &function("three", &shared("", look, " mov %eax, %edx\n")),
+        &function("popped", &shared(" push %rax\n", look, " pop %rdx\n")),
+        &function(
+            "stored",
+            &shared("", look, " mov %eax, %edx\n mov %edx, last(%rip)\n"),
+        ),
+        &function("equal", &shared("", branch, " mov %eax, %edx\n")),
+        &function(
+            "narrowed",
+            " call other@PLT\n lea 1(%rax), %edx\n sub %ecx, %edx\n mov kept(%rip), %rsi\n\
+             movslq %ecx, %rcx\n add %rcx, %rsi\n mov last(%rip), %edi\n call pair@PLT\n",
+        ),
+        ".comm last, 4, 4\n.comm kept, 24, 8\n.section .note.GNU-stack,\"\",@progbits\n",
+    ]
+    .concat();
+    let mut binary =
+        common::compiler::assembled("shared-end", "x86_64-unknown-linux-gnu", &assembly);
+    for (name, import, count) in [
+        ("one", "look(", 1),
+        ("two", "pair(", 2),
+        ("three", "look(", 3),
+        ("popped", "look(", 2),
+        ("stored", "look(", 2),
+        ("equal", "pair(", 2),
+        ("narrowed", "pair(", 3),
+    ] {
+        let address = binary.find(name).unwrap().addr;
+        let code = binary.decompile(address, None).unwrap();
+        let (_, call) = code.rsplit_once(import).unwrap();
+        let (passed, _) = call.split_once(';').unwrap();
+        assert_eq!(passed.split(", ").count(), count, "{name}:\n{code}");
     }
 }

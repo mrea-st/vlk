@@ -250,6 +250,9 @@ pub struct ImportArguments {
     /// How many integer registers a call passes, by address, where its own code leaves it open
     /// and other calls tell.
     pub counts: BTreeMap<u64, usize>,
+    /// How many integer registers a call passes, by address, up to the last that every path
+    /// sets for it alone, unless the import takes more at least.
+    pub set: BTreeMap<u64, usize>,
     /// The calls, by address, that pass values of two words in pairs of integer registers.
     pub paired: BTreeMap<u64, Paired>,
     /// The imports called with such a pair where a parameter of theirs would take a
@@ -310,6 +313,8 @@ pub struct PointerCall {
     /// The registers it passes them in, where one takes a float.
     pub registers: Option<Vec<u16>>,
     pub undecided: bool,
+    /// Whether it may pass the float another call returned.
+    pub given: bool,
 }
 
 /// A call that may pass more than it is known to.

@@ -494,7 +494,7 @@ struct vlk_results2 sub_e34(int64_t a0, int64_t a1, int32_t a2, struct S3 *a3) {
         }
         int64_t v11 = sub_10c4((uint64_t *)&g_82d8, (uint64_t *)&g_11f0);
         {
-            call_values[0] = /* unknown call arguments */ swift_allocObject(v11, v18 + 32, 7);
+            call_values[0] = swift_allocObject(v11, v18 + 32, 7);
             call_values[1] = v13; /* also returned by the call */
             a0 = call_values[0];
             a1 = call_values[1];
