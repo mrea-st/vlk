@@ -352,7 +352,7 @@ interface MemoryReadResult {
   values: unknown[];
   bytes: number;
 }
-/** An exact data signature or a complete group of decoded immediates. */
+/** An exact data signature or a complete group of numbers in one function's code. */
 interface DetectedConstant {
   name: string;
   addr: Addr;

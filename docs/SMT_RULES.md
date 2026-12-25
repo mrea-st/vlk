@@ -24,7 +24,7 @@ The rule checks are unit tests in the workspace crates, mostly `vlk-smt`, `vlk-a
 cargo test --release --workspace --lib -- --test-threads 3
 ```
 
-The checks in `vlk-smt` alone, and the integer predicate and dominating-guard checks, run with:
+The checks in `vlk-smt` alone, and the integer predicate checks, run with:
 
 ```sh
 cargo test --release -p vlk-smt --lib -- --test-threads 3 --nocapture
@@ -123,7 +123,7 @@ checked against those definitions.
 
 The constants and expression shapes in the templates form a finite corpus. An accepted obligation
 holds for all values of the symbolic registers, not for every constant, tree shape, surrounding
-program or renderer context. Each query is limited to 10,000,000 Z3 resource units rather than a
+program or renderer context. Each query is limited to 50,000,000 Z3 resource units rather than a
 wall-clock time, so a busy CPU does not shrink its proof budget. These checks do not verify every
 rule in the repository; [Open gaps and review order](#open-gaps-and-review-order) lists what
 remains.
@@ -760,20 +760,21 @@ them. Lane averages and high products are modeled at every width, and are proved
 inputs, to the formulas the printed helpers compute: halves plus their carry for the average, and
 the scalar high product for 64-bit lanes.
 
-Division by a constant is recognized in several steps, each checked against the real code:
+Division by a constant is recognized from the values that reach a statement: over the range of the
+dividend they are one quotient, whose divisor follows from its slope. The checks use the real code:
 
-- For every shift from 32 to 63, an integer proof shows that the condition `magic_divisor` accepts,
-  `2^shift <= magic * d <= 2^shift + 2^(shift-32)`, makes `(x * magic) >> shift` equal `x / d` for
-  every `x` below 2^32. This proves the arithmetic, not the matching in the simplifier.
-- Reciprocal tests prove the quotient intervals of the divisors the code accepts over a finite
-  corpus of multipliers, shifts and divisors. The emitted quotient and the integer certificate are
-  checked separately; the link between a high product and that certificate is not proved.
-- Full-width composition is proved only for powers of two.
-- Remainder recognition is checked from a given quotient for signed and unsigned 32- and 64-bit
-  dividends; the link to reciprocal recognition remains open.
-- Chains of signed power-of-two division are compared through the real pass.
+- Whether a multiplication, an addition and a shift give the quotient for a whole range is decided
+  from a few dividends. An integer proof over every dividend confirms each case accepted, for signed
+  and unsigned values of 8 to 64 bits, nine divisors and several multipliers, addends and shifts;
+  each case refused has a dividend that refutes it.
+- Quotients and remainders of signed powers of two, in the forms compilers give them, are compared
+  through the pass at 8 to 64 bits.
+- Remainder recognition from a given quotient is checked for signed and unsigned 32- and 64-bit
+  dividends.
+- The reduction of a function's statements to one quotient has no rule check of its own; the
+  validation of every applied rewrite covers it where it occurs.
 
-Integer predicates and conditions fixed by dominating guards are checked in `passes::deobfuscation`.
+Integer predicates are checked in `passes::deobfuscation`.
 
 ### Casts, widths and printed C
 
@@ -916,9 +917,9 @@ error changes the result, not a measured defect rate.
 
 | Priority and reason | Families |
 | --- | --- |
-| 1. Arithmetic, comparisons and flags: a wrong value or branch changes the result. | Integer and vector constant folding; Recover overwritten comparison operand; Carry arithmetic and flags; Remove conditions fixed by dominating guards |
+| 1. Arithmetic, comparisons and flags: a wrong value or branch changes the result. | Integer and vector constant folding; Recover overwritten comparison operand; Carry arithmetic and flags |
 | 2. Casts, extensions and demanded widths: signed interpretation and discarded bits affect C results. | Remove redundant low32 view; Specialize variables to32 and drop masks; Narrow variables of sign-extended words; Remove masks/extensions and replace singletons; Narrow to demanded low bits; Division/remainder casts; Omit integer/float conversion casts; Fit return/argument type; Narrow assignment spelling; Narrow printed locals |
 | 3. Shifts: carry supplies a result bit and the outgoing carry. | Rotate through carry |
-| 4. Division idioms: composition must connect the recognized chain to its certificate. | Unsigned reciprocal multiply/shift; Signed high-product quotient; Unsigned high-product quotient; Signed widening quotient; Named widening-product quotient; Multiply-back remainder chain; Following multiply/subtract remainder; Accept quotient equivalence; Accept remainder equivalence |
+| 4. Division by constants: the form a function's statements are reduced to must be the value they compute. | Reduce statements to one quotient; Quotients of high and widening products; Remainders by multiplying back |
 | 5. Address folding and memory: address arithmetic needs object, alias and frame facts. | Remove unsigned-load mask; Store-to-load forwarding; Fuse load/op/store; Forward spilled variables; Replace frame pointer; Scale pointer arithmetic and spell negative offsets; Select common type/casts; Fold byte pointer arithmetic; Replace raw load by named access; Promote saved parameters; Stack addresses to array offsets; ABI object access to local object; Fold structure scales/indexes; Read immutable literal bytes; Normalize word frame addresses and aliases; Known-bit extraction into stored bytes |
 | 6. Other effects, control flow and floating expressions: finite scalar templates do not establish these contexts. | Identical-operand sub/xor/and/or; Recursive expression substitution; Remove single-use definition; Inline local copy; Inline into only reader; Share repeated expression; Fold SSA assignments and branches; Remove floating mask; Drop update masks; Substitute returned copy; Inline values into structured nodes; Pair calls and results; Runtime division remainder; Find redundant copies across blocks; Replace redundant structured copies; Drop unused argument-register result bindings; Permute x86 scratch registers for signature matching |

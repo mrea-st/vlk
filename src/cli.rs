@@ -293,7 +293,7 @@ pub(super) struct Cli {
     /// Disable automatic string recovery in strings output and printed C.
     #[arg(long)]
     pub(super) no_string_decoding: bool,
-    /// Matching decoded instruction immediates, as JSON.
+    /// Uses of a constant in the code of functions, as JSON.
     #[arg(long, help_heading = "Operations (choose one)")]
     constants: bool,
     /// Search loaded sections for bytes, text or an integer, as JSON.

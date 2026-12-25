@@ -118,8 +118,8 @@ instruction set, such as where functions start in code without symbols, is in
   passed in r0. Calls to functions whose declarations the file holds pass and receive such values
   whole. Without a declaration, a function returns floats or doubles in VFP registers where
   every return leaves values there, and either it does not read them again or its callers
-  read them after the call, under a structure
-  `vlk_floatsN` or `vlk_doublesN` when there are more than one; how callers read the words of a
+  read them after the call, as a structure
+  such as `vlk_results_double_double` when there are more than one; how callers read the words of a
   register pair follows the byte order, which places the high word first on big-endian
   targets. Function address bits, `bx` / `blx`, and `$a` / `$t` / `$d` mapping symbols select code
   modes and data. A conditional instruction that only computes registers keeps its block, and
@@ -133,17 +133,16 @@ instruction set, such as where functions start in code without symbols, is in
   run with the register's defaults; after a write in the same block, VCVTR rounds as the
   written value says, and other arithmetic that the written rounding, flushing or NaN handling
   would change is unsupported. Some SIMD and system instructions are unsupported.
-- **RISC-V** handles RV64GC (the base integer instructions with the M, A, F, D and C extensions) in
-  ELF executables, shared objects, relocatable objects and raw code. Calls follow the LP64D
+- **RISC-V** handles RV64GC (the base integer instructions with the M, A, F, D and C extensions)
+  and the bit manipulation extensions Zba, Zbb and Zbs in ELF executables, shared objects, relocatable objects and raw code. Calls follow the LP64D
   convention: integers in `a0` to `a7`, floats in `fa0` to `fa7`, further arguments on the stack.
   `auipc` and `jalr` pairs resolve to the address they name, linkage stubs carry the names of their
   imports, and `gp` reads as the address of `__global_pointer$`. Accesses to control and status
   registers are printed as inline assembly. Float arithmetic whose instruction names a rounding
   other than to nearest, ties to even, calls a helper that sets the mode and restores it, or that
-  is inline assembly for ties away from zero, which C has no mode for. Other extensions (bit
-  manipulation, vectors) do not decode. Division by zero is left undefined as in C. Go's own
-  calling convention and aggregates passed by value are not modeled, and no library signatures are
-  bundled. RV32GC shares the decoder and lifter. Registers hold 32-bit values, and calls follow
+  is inline assembly for ties away from zero, which C has no mode for. Other extensions, such as
+  vectors, do not decode. Division by zero is left undefined as in C. Go's own calling convention is
+  not modeled, and no library signatures are bundled. RV32GC shares the decoder and lifter. Registers hold 32-bit values, and calls follow
   ILP32D: a 64-bit integer takes two registers in a row, or the last register and the first stack
   word, and is aligned to eight bytes on the stack.
 - **MIPS** handles MIPS32 release 2 integer and floating-point instructions in little- and
@@ -159,7 +158,7 @@ instruction set, such as where functions start in code without symbols, is in
   object out from 0x10000. The float control register is taken to hold its default, rounding to
   nearest, and reads or writes of it are printed as inline assembly. Other coprocessors'
   instructions are printed as `unsupported`, a trap on a zero divisor beside its division is left out, and additions that trap
-  on overflow are treated as wrapping. The solver's memory model is little-endian only. MIPS64
+  on overflow are treated as wrapping. MIPS64
   shares the decoder and lifter. Word operations sign-extend their results to 64 bits, and the float
   registers are 64 bits wide. Calls follow n64: eight arguments in `a0` to `a7` or, for a float, in
   `f12` to `f19` at the same position, the rest on the stack in doubleword slots, and results in
@@ -185,8 +184,8 @@ instruction set, such as where functions start in code without symbols, is in
   PowerPC, widened to 64 bits. Each vector-scalar register is two doubleword registers: the
   float registers are the first doublewords of `vs0` to `vs31`, and `v0` to `v31` are `vs32` to
   `vs63`. The scalar float, conversion, move, load and store instructions of the vector-scalar
-  set are lifted, as are the whole-register logical, merge, splat, permute, pack, lane integer
-  and double-precision arithmetic and compare instructions. Calls give each argument a
+  set are lifted, as are the whole-register logical, merge, splat, permute, pack, shift,
+  rotate, lane integer, double-precision and fused arithmetic and compare instructions. Calls give each argument a
   doubleword position: an integer goes in `r3` to `r10` by its position, a float in the next of
   `f1` to `f13`, and the rest on the stack from 96 bytes above the stack pointer; results are in
   `r3` and `r4` or `f1`. A call lands on a function's local entry, after the `addis r2, r12` and

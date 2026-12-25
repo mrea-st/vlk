@@ -321,14 +321,13 @@ Jump tables, PLT slots and value ranges:
 | Harness | Input domain and checked property |
 | --- | --- |
 | `case_values_name_the_checked_value` | Every width, constant, limit and bounds check; the values that pass are exactly the case positions. |
-| `table_entries_stay_in_the_address_space` | Every table address, position and entry size; entry addresses do not pass 2^64. |
-| `absolute32_entries_follow_32_bit_addresses` | Every table constant and positions 0–4095 of a 4-byte address table. |
 | `referenced_addresses_follow_the_encodings` | RIP-relative `lea` and every ADRP/ADD pair give the referenced address. |
 | `aarch64_slots_follow_adrp_and_ldr` | Every ADRP/LDR pair gives the slot address. |
 | `facts_keep_every_member`, `joins_and_meets_are_sound` | Value-range facts keep every value they describe through construction, joins and meets. |
 | `sums_are_sound`, `differences_are_sound`, `bitwise_operations_are_sound` | Sums, differences, AND, OR and XOR keep every possible result, including wrapping. |
 | `left_shifts_are_sound`, `right_shifts_are_sound`, `signed_right_shifts_are_sound` | The same for shifts. |
 | `remainders_are_sound`, `signed_remainders_are_sound`, `truncations_and_sign_extensions_are_sound` | The same for remainders, truncation and sign extension. |
+| `an_extended_value_keeps_every_member` | Facts about the low bits of an extended value keep every value the extension allows. |
 | `decided_comparisons_hold_for_every_member` | A comparison the facts decide has that outcome for every member. |
 | `*_refines_soundly` (eleven harnesses) | Refining a fact by a condition keeps every member that satisfies it. |
 | `swapped_and_inverted_comparisons_agree` | Swapping operands or inverting a condition keeps the outcome. |

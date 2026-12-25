@@ -157,8 +157,9 @@ impl Reader<'_> {
             }
             return Ok((json!(values), size));
         }
-        if name.starts_with("struct ") {
-            let tag = name.trim_start_matches("struct ");
+        if let Some(tag) = name.strip_prefix("struct ")
+            && !name.ends_with('*')
+        {
             let fields: Vec<Member> = self
                 .members
                 .iter()

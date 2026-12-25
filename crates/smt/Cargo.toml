@@ -2,6 +2,7 @@
 name = "vlk-smt"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Bit-vector translation of the IR of the vlk decompiler"

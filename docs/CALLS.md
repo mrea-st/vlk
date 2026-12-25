@@ -100,7 +100,8 @@ parameter nor a call argument.
 ## Several return values
 
 A Go function that returns several values in registers is printed as returning
-`struct vlk_resultsN`, with one `int64_t` member per value (`r0`, `r1`, ...). A direct call
+`struct vlk_resultsN`, with one `int64_t` member per value (`r0`, `r1`, ...). Where a value is of
+another type, the name lists the types instead, as in `struct vlk_results_double_double`. A direct call
 reads the members it uses, and a function that returns its callee's results returns the call.
 The summary's `return` is the type of the first value. The number of values is:
 
@@ -116,9 +117,9 @@ A register read past the count is assigned after the call with the comment
 `/* also returned by the call */`. Functions of Go's assembly convention return on the stack
 and keep `/* also returns ... */`.
 
-Under System V and AArch64, a two-word value such as a Rust slice comes back in two registers;
-a function without a declared return type is then printed as returning `struct vlk_results2`
-when a direct caller reads the second register after the call. A return type from debug
+Outside Go, a two-word value such as a Rust slice comes back in two registers where the convention
+has two for it; a function without a declared return type is then printed as returning such a
+structure when a direct caller reads the second register after the call. A return type from debug
 information or a library prototype is kept.
 
 ## Calls through pointers

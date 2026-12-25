@@ -1,5 +1,5 @@
 declare const vlk: {
-  /** Loads an ELF, PE/COFF or Mach-O file without decompiling every function.
+  /** Loads an ELF, PE/COFF, Mach-O or WebAssembly file without decompiling every function.
    * Embedded library sets are enabled unless defaultSignatures is false.
    * signatures adds JSON or gzip-compressed JSON databases; all enabled sets are matched together.
    * Reopening an unchanged file reuses cached analysis, even across scripts.
@@ -62,7 +62,8 @@ interface Binary {
   strings(opts?: { contains?: string; decode?: boolean }): StringsResult;
   /** Classifies URLs, domains, addresses, paths, registry keys, email addresses and user agents. */
   iocs(): IocResult;
-  /** Decoded immediate matches, excluding branch displacements; slice result.matches.
+  /** Uses of a number in the code of functions; an address only read, written or jumped to is
+   * left out. Slice result.matches.
    * Pass a hex string for integers larger than JavaScript's safe integer range. */
   constants(value: string | number): ConstantsResult;
   /** Searches loaded sections. Hex bytes accept ?? wildcards.
@@ -75,7 +76,7 @@ interface Binary {
    * u64 and pointers are hex strings; i64 is a decimal string. Other finite numbers are JSON numbers.
    * Nonfinite floats are strings. C strings must contain valid UTF-8; UTF-16 is strict. */
   readMemory(target: string | number, type: string, opts?: { count?: number }): MemoryReadResult;
-  /** Full exact byte signatures, and groups of decoded immediates in one function.
+  /** Full exact byte signatures, and groups of numbers in the code of one function.
    * Detection identifies constants, not an algorithm's purpose. Failures are navigation failures.
    * Slice matches before returning large results over MCP. */
   detectConstants(): DetectedConstantsResult;

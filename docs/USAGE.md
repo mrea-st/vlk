@@ -16,7 +16,7 @@ Every command names one operation, then the input file, then the operation's arg
 | `-c`, `--card` | Function card as JSON |
 | `--summary` | Compact function summary as JSON |
 | `--xrefs`, `--callers`, `--callees`, `--path` | References and call graph queries as JSON |
-| `--strings`, `--constants` | Strings and instruction immediates with references, as JSON |
+| `--strings`, `--constants` | Strings with references, and uses of a constant in code, as JSON |
 | `--search`, `--read-memory`, `--detect-constants` | [Memory queries](MEMORY.md) |
 | `--classes` | [C++ classes](CPP_CLASSES.md) as JSON |
 | `--iocs` | [Indicators](IOCS.md) |

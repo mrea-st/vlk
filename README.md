@@ -57,7 +57,7 @@ caches, kernel collections (also inside Image4 files) and UPX-packed files are a
 
 ## Installing
 
-vlk needs a recent stable Rust toolchain.
+vlk needs Rust 1.95 or later.
 
 ```bash
 cargo install vlk
@@ -66,7 +66,7 @@ cargo install vlk
 To build from the repository instead:
 
 ```bash
-git checkout v0.3.0    # latest release; omit to build the development branch
+git checkout v0.4.0    # latest release; omit to build the development branch
 cargo build --release --locked
 ```
 

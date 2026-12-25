@@ -93,6 +93,10 @@ fn text_integers_structs_arrays_and_global_names_are_visible() {
                 8
             }
         );
+        let structure = script(&format!(
+            "{prefix} b.readMemory('text_pointer','struct sample *').values"
+        ));
+        assert_eq!(structure, result["pointer"]["values"], "{arch}");
         let result = script(&format!("{prefix} b.readMemory('record','struct sample')"));
         assert_eq!(
             result["values"],

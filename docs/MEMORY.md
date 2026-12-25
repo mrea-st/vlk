@@ -58,9 +58,8 @@ contains `addr`, `type`, `values`, and the total `bytes` consumed.
 Unmapped addresses and reads crossing a section boundary fail with the address and requested
 size, and strings must end within their section. C strings require valid UTF-8, and UTF-16
 rejects malformed surrogate pairs. Limits are 65536 values including nested fields and
-elements, 16 nesting levels and 16 MiB. Debug type layouts are read only from little-endian
-images; ambiguous layouts, unions and plain `char` fields of unknown signedness are rejected,
-and bit-fields are omitted. Project annotations do not supply memory layouts.
+elements, 16 nesting levels and 16 MiB. Ambiguous debug type layouts, unions and plain `char`
+fields of unknown signedness are rejected, and bit-fields are omitted. Project annotations do not supply memory layouts.
 
 ## Detect constants
 

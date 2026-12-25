@@ -19,12 +19,11 @@ Scripts are plain synchronous JavaScript: no `await`, no imports, no file system
 The output is everything passed to `console.log`, followed by the value of the last expression.
 When several decompiled functions are logged as C text, their support definitions and declarations are collected into one marked prelude at the top of the output. Each `decompile()` result includes its own prelude for standalone use. Only functions logged exactly as `decompile()` returned them are collected: code a script changed is printed as it is, with its own prelude.
 The 16 binaries used last and their analysis stay cached between runs.
-Derived whole-image results also persist in `<binary>.vlk-cache`.
+JavaScript variables do not: each call evaluates in a fresh context. Reopen the
+same path at the start of every script. Derived whole-image results also persist in `<binary>.vlk-cache`.
 Use `vlk.open(path, {cache: "analysis.json"})` to choose a file or
 `vlk.open(path, {cache: false})` to disable persistence. Omission uses
-`VLK_CACHE` (a path or `off`), then the default sidecar.
-JavaScript variables do not: each call evaluates in a fresh context. Reopen the
-same path at the start of every script. `vlk.open()` discovers functions without
+`VLK_CACHE` (a path or `off`), then the default sidecar. `vlk.open()` discovers functions without
 decompiling all of them; `card()`, `decompile()` and other function operations
 analyze the selected function and a bounded neighborhood when needed.
 
@@ -50,9 +49,11 @@ A static library or ZIP file opens the member named by `{member: "lib/arm64-v8a/
 `member` names by its install path.
 Use an absolute binary path when the MCP client's working directory is unknown.
 
-MCP script responses default to 4,000 Unicode characters, including errors and any truncation notice.
+MCP script responses default to 4,000 Unicode characters, including errors and the closing notice.
 Set `max_output_chars` on `vlk_run_script` to request 256–20,000 characters.
-A truncation notice means the text is incomplete: filter, map selected fields, or slice a smaller range in the script before returning it.
+Longer output ends with a cursor: `vlk_next_page` returns the characters that follow. The server keeps the last 16 such outputs.
+It is often shorter to filter, map selected fields, or slice a smaller range in the script before returning it.
+An error message too long for the reply is cut and ends with a truncation notice.
 This display limit does not change the arrays the script works with or limit its analysis work.
 For a function summary use `card({budget})`; for selected instructions use `disasm({limit})`.
 Each disassembly record has `addr`, `instruction` and a nullable `comment`. Comments name
@@ -91,8 +92,8 @@ It throws on missing or ambiguous matches. `"*"` is not a function selector.
 For stripped binaries inspect `b.functions().slice(0, 10)` and `b.entry`; an entry
 point need not be a source-level `main`.
 
-To page long C without omitting lines, run these as separate calls, adjusting
-the line range and reducing it if the response still reports truncation:
+To page long C by lines rather than with `vlk_next_page`, run these as separate calls, adjusting
+the line range and reducing it if the response still ends with a cursor:
 
 ```js
 const b = vlk.open("/path/to/binary");
@@ -106,7 +107,7 @@ b.getFunction("main").decompile().split("\n").slice(40, 80).join("\n");
 
 For several functions select a small batch first; mapping `decompile()` over an
 entire function list still does all that work before the display limit applies.
-Truncated C is incomplete and cannot be compiled as is.
+C cut at that limit is incomplete and cannot be compiled as is.
 
 For parallel decompilation, use `b.decompile(selectedFunctions)` or `b.decompile()`
 for every function. Results are `{addr, code, error}` objects in the selected order;
@@ -205,13 +206,15 @@ String detection scans loaded non-executable sections for printable ASCII, UTF-8
 and UTF-16LE runs of at least four characters, including both UTF-16 alignments.
 These are heuristic candidates, not proof that the program uses text; string
 references come from the lifted IR. Scalar constants equal to mapped addresses
-can appear as address references. Constant search scans decoded immediates in
-executable sections, excludes branch displacements, and does not reconstruct
-values assembled by multiple instructions.
+can appear as address references. Constant search looks through the numbers the
+lifted statements of functions hold. A value that several instructions put
+together is found at the last of them; an address that is only read, written or
+jumped to is not among them.
 
 ## Library signatures
 
-Opening a binary applies embedded zlib checksum and xxHash instruction sets.
+Opening a binary applies the embedded instruction sets of common libraries, which
+[LIBRARY_SIGNATURES.md](https://github.com/mrea-st/vlk/blob/main/docs/LIBRARY_SIGNATURES.md) lists.
 `b.functions()` and `Func.library` expose candidate names, source sets and
 `exact`, `ambiguous` or `unconfirmed` certainty. Only exact matches supply names.
 Set `defaultSignatures: false` to disable the embedded sets. Add user databases
@@ -365,15 +368,14 @@ are decimal strings. C strings require UTF-8; UTF-16 strings reject invalid
 surrogates. Infinity and NaN are strings. Limits are 65536 values (including
 nested fields/elements), 16 nesting levels and 16 MiB per read.
 Debug structure reads require available, unambiguous layouts; unsupported
-layouts fail. Debug types on big-endian images are not currently loaded.
+layouts fail.
 
 `b.detectConstants()` returns `matches` and navigation `failures`. Matches name
-full exact data signatures, in either byte order, and complete groups of decoded
-instruction immediates within one function. Each match gives `name`, `addr`,
+full exact data signatures, in either byte order, and complete groups of the
+numbers one function's code holds. Each match gives `name`, `addr`,
 `size`, `kind`, `section`, `byteOrder` and referencing `functions` from xrefs.
 For immediates, the address is the first matched instruction, section and byte
-order are null, and functions contains the function with the group. Big-endian instruction immediates are not decoded. Instructions
-that construct a larger constant from pieces are not combined. The presence of
+order are null, and functions contains the function with the group. The presence of
 constants does not establish which algorithm a function implements.
 Exact data matches supply global names in printed C. A longer matching signature
 wins when signatures share the same starting address.
@@ -392,9 +394,9 @@ vlk --detect-constants BIN
 The same JavaScript methods are available through MCP's `vlk_run_script`.
 Slice `matches` or `values` before returning large results.
 Function summaries include `apiHashes`: name candidates from emulated export hash
-comparisons connected to indirect calls. Entries include block/statement positions,
-resolver and routine addresses, the constant hash, all candidates and a completion
-flag. Names do not prove which module is loaded. See [API_HASHES.md](https://github.com/mrea-st/vlk/blob/main/docs/API_HASHES.md) for limits.
+comparisons whose resulting address is called, stored or returned. Entries include
+block/statement positions, resolver and routine addresses, the constant hash, all
+candidates, a completion flag and the use of the address. Names do not prove which module is loaded. See [API_HASHES.md](https://github.com/mrea-st/vlk/blob/main/docs/API_HASHES.md) for limits.
 
 Run code with `b.emulate(nameOrAddress, options)` or `b.getFunction(name).emulate(options)`.
 The dedicated `vlk_emulate` MCP tool takes `{path, start, options}` and the options for opening a binary, and returns

@@ -2,6 +2,7 @@
 name = "vlk-sigs"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license = "MIT AND Apache-2.0 AND BSD-2-Clause AND ISC AND Zlib"
 repository.workspace = true
 description = "Library function signatures of the vlk decompiler"
