@@ -1,6 +1,8 @@
+use std::sync::Arc;
+
 use crate::analysis::Analysis;
-use crate::analysis::declarations::{import_argument_type, merge, recover, register_writes};
-use crate::analysis::sharing::{dependencies, share_parameters};
+use crate::analysis::declarations::{import_argument_type, merge, parameter_writes};
+use crate::analysis::sharing::dependencies;
 use crate::ir::{Call, Expr, FunctionIr, Passed, Stmt, StmtKind, Unread};
 use crate::loader::Image;
 use crate::render::{self, Symbols};
@@ -70,6 +72,29 @@ fn unread(functions: &[Analysis], address: u64) -> Option<&Unread> {
         .callee(address)?
         .unread
         .as_ref()
+}
+
+/// Lets `share` give each of `functions` what the others tell it.
+fn each(functions: &mut [Analysis], share: impl Fn(&mut [Arc<Analysis>], u64)) {
+    let mut shared: Vec<_> = functions.iter().cloned().map(Arc::new).collect();
+    for analysis in functions.iter() {
+        share(&mut shared, analysis.ir.addr);
+    }
+    for (analysis, shared) in functions.iter_mut().zip(shared) {
+        *analysis = Arc::unwrap_or_clone(shared);
+    }
+}
+
+fn recover(program: &crate::program::Program, functions: &mut [Analysis]) {
+    each(functions, |functions, root| {
+        crate::analysis::declarations::recover(program, functions, root);
+    });
+}
+
+fn share_parameters(functions: &mut [Analysis]) {
+    each(functions, |functions, root| {
+        crate::analysis::sharing::share_parameters(functions, root, &|_| false, &|_| false);
+    });
 }
 
 fn import_arguments(caller: &Analysis, address: u64) -> Option<&Vec<CType>> {
@@ -597,7 +622,7 @@ fn unknown_imports_reject_arguments_whose_conversion_is_uncertain() {
                 &image,
                 &function,
                 &Expr::reg(7, 64),
-                &register_writes(&function.ir),
+                &parameter_writes(&function.ir),
                 None
             ),
             None
@@ -609,7 +634,7 @@ fn unknown_imports_reject_arguments_whose_conversion_is_uncertain() {
             &image,
             &function,
             &Expr::reg(7, 64),
-            &register_writes(&function.ir),
+            &parameter_writes(&function.ir),
             None
         ),
         Some(CType::I32)
@@ -627,7 +652,7 @@ fn unknown_imports_reject_arguments_whose_conversion_is_uncertain() {
             &image,
             &function,
             &Expr::reg(7, 64),
-            &register_writes(&function.ir),
+            &parameter_writes(&function.ir),
             None
         ),
         None
@@ -650,7 +675,7 @@ fn a_negative_number_that_fills_the_register_is_as_wide_to_an_unknown_import() {
                 &image,
                 &function,
                 &Expr::number(-1i64 as u64),
-                &register_writes(&function.ir),
+                &parameter_writes(&function.ir),
                 None
             ),
             Some(expected),
@@ -1013,7 +1038,7 @@ fn recovered_parameters_changed_by_promotions_keep_prototypes() {
             ],
         );
         let mut functions = vec![callee, caller];
-        share_parameters(&mut functions, &|_| false, &|_| false);
+        share_parameters(&mut functions);
         assert_eq!(
             functions[1]
                 .ir
@@ -1061,7 +1086,7 @@ fn calls_take_the_type_their_definition_returns_in_the_same_register() {
             ],
         );
         let mut functions = vec![callee, caller];
-        share_parameters(&mut functions, &|_| false, &|_| false);
+        share_parameters(&mut functions);
         assert_eq!(
             functions[1]
                 .ir
@@ -1091,7 +1116,7 @@ fn calls_take_the_integer_type_returned_by_a_definition_whose_parameters_need_no
         ],
     );
     let mut functions = vec![callee, caller];
-    share_parameters(&mut functions, &|_| false, &|_| false);
+    share_parameters(&mut functions);
     assert_eq!(
         functions[1]
             .ir
@@ -1142,7 +1167,7 @@ fn pointer_parameters_the_debug_information_types_are_shared() {
         )
     };
     let mut functions = vec![callee(true), caller()];
-    share_parameters(&mut functions, &|_| false, &|_| false);
+    share_parameters(&mut functions);
     assert_eq!(
         functions[1]
             .ir
@@ -1153,7 +1178,7 @@ fn pointer_parameters_the_debug_information_types_are_shared() {
     // A recovered pointer type is the definition's own guess; calls keep
     // passing what they hold.
     let mut functions = vec![callee(false), caller()];
-    share_parameters(&mut functions, &|_| false, &|_| false);
+    share_parameters(&mut functions);
     assert_eq!(
         functions[1]
             .ir
@@ -1212,7 +1237,7 @@ fn a_call_gathers_the_words_of_a_structure_its_callee_takes() {
             ],
         );
         let mut functions = vec![callee, caller];
-        share_parameters(&mut functions, &|_| false, &|_| false);
+        share_parameters(&mut functions);
         let caller = &functions[1];
         assert_eq!(
             caller

@@ -1718,13 +1718,15 @@ fn what_a_call_returns_in_rax_stays_for_the_next_call_of_unknown_arguments() {
         ],
     );
     assert!(super::split::scratch_call_reads(&ir).is_empty());
+    let observed =
+        |ir: &FunctionIr| super::result_demands(ir, [u64::MAX, 0xffff_ffff]).unwrap()[&0x2000];
     // The branch compares the whole; the call reads al alone.
-    assert_eq!(super::result_demands(&ir, 0x2000, 0), Some(u64::MAX));
+    assert_eq!(observed(&ir), [u64::MAX; 2]);
     let StmtKind::Brif { lhs, .. } = &mut ir.blocks[0].stmts[1].kind else {
         unreachable!()
     };
     *lhs = Expr::bin(BinOp::And, Expr::reg(0, 64), Expr::number(1));
-    assert_eq!(super::result_demands(&ir, 0x2000, 0), Some(0xff));
+    assert_eq!(observed(&ir), [0xff; 2]);
     // Where that call leaves rax as it was, what reads it later counts too.
     let Some(second) = ir.blocks[1].stmts[0].call_mut() else {
         unreachable!()
@@ -1732,10 +1734,7 @@ fn what_a_call_returns_in_rax_stays_for_the_next_call_of_unknown_arguments() {
     second.outputs = vec![returned];
     second.clobbers = Some(std::iter::empty().collect());
     ir.blocks[1].stmts[1] = ret(Expr::reg(0, 64));
-    assert_eq!(
-        super::result_demands(&ir, 0x2000, 0xffff_ffff),
-        Some(0xffff_ffff)
-    );
+    assert_eq!(observed(&ir), [u64::MAX, 0xffff_ffff]);
 }
 
 /// A landing pad's reads are demands on the entry values that reach it,

@@ -63,16 +63,17 @@ pub(super) struct Registers {
 }
 
 impl Registers {
-    /// The registers the function's statements name and its stack pointer. An
-    /// unmodeled effect may read every register of the machine, so where one
-    /// is, those are included.
+    /// The registers the function's statements read and its stack pointer: no other is
+    /// live anywhere. An unmodeled effect may read every register of the machine, so where
+    /// one is, those are included, and all that the statements write.
     pub(super) fn of(ir: &FunctionIr) -> Self {
         let mut named = vec![0u64; usize::from(u16::MAX) / 64 + 1];
         let mut name = |register: u16| {
             named[usize::from(register) / 64] |= 1 << (register % 64);
         };
         name(vlk_arch::arch::stack_pointer(ir.isa));
-        if ir.blocks.iter().any(opaque) {
+        let every = ir.blocks.iter().any(opaque);
+        if every {
             vlk_arch::arch::machine_registers()
                 .filter(|register| !vlk_arch::arch::rarely_named_slot(ir.isa, *register))
                 .chain(crate::ir::FLAG_OPERANDS)
@@ -80,7 +81,13 @@ impl Registers {
                 .for_each(&mut name);
         }
         for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-            for_each_write(stmt, &mut name);
+            if every {
+                for_each_write(stmt, &mut name);
+            } else if let Some(goroutine) = ir.convention.goroutine()
+                && statement_writes_register(stmt, goroutine)
+            {
+                name(goroutine);
+            }
             for_each_read(stmt, &mut name);
         }
         let mut before = Vec::with_capacity(named.len());
@@ -138,6 +145,17 @@ fn add(held: &mut [u64], other: &[u64]) {
 /// Goes from what is live after `stmt` to what is live before it, where it
 /// does not unwind.
 fn step(registers: &Registers, implicit: Implicit, stmt: &Stmt, held: &mut [u64]) {
+    step_keeping(registers, implicit, stmt, held, &mut []);
+}
+
+/// As [`step`], and takes from `kept` what `stmt` writes.
+fn step_keeping(
+    registers: &Registers,
+    implicit: Implicit,
+    stmt: &Stmt,
+    held: &mut [u64],
+    kept: &mut [u64],
+) {
     if matches!(&stmt.kind, StmtKind::Unsupported { .. }) {
         held.fill(u64::MAX);
         return;
@@ -145,6 +163,9 @@ fn step(registers: &Registers, implicit: Implicit, stmt: &Stmt, held: &mut [u64]
     for_each_write(stmt, |written| {
         if let Some((word, bit)) = registers.place(written) {
             held[word] &= !bit;
+            if let Some(kept) = kept.get_mut(word) {
+                *kept &= !bit;
+            }
         }
     });
     let mut read = |register| {
@@ -236,7 +257,11 @@ impl Ends {
 
 impl Liveness {
     pub fn of(ir: &FunctionIr) -> Self {
-        let cfg = &Cfg::with_unknown_cases(ir);
+        Self::on(ir, &Cfg::with_unknown_cases(ir))
+    }
+
+    /// The registers live on the ways of `cfg`, a graph of `ir` with the unknown cases.
+    pub fn on(ir: &FunctionIr, cfg: &Cfg) -> Self {
         let registers = Registers::of(ir);
         let words = registers.ascending.len().div_ceil(64);
         let implicit = Implicit::of(ir);
@@ -256,8 +281,7 @@ impl Liveness {
                     let mut uses = vec![0; words];
                     let mut kept = vec![u64::MAX; words];
                     for stmt in block.stmts[start..end].iter().rev() {
-                        step(&registers, implicit, stmt, &mut uses);
-                        step(&registers, implicit, stmt, &mut kept);
+                        step_keeping(&registers, implicit, stmt, &mut uses, &mut kept);
                     }
                     stretches.push((uses, kept));
                     end = start;
@@ -305,6 +329,11 @@ impl Liveness {
         self.registers
             .place(register)
             .is_some_and(|(word, bit)| held[word] & bit != 0)
+    }
+
+    /// The registers live as `block` is entered, ascending.
+    pub fn entering(&self, block: usize) -> impl Iterator<Item = u16> {
+        self.registers.held(&self.entering[block])
     }
 
     /// Whether `register` is live as `block` is entered.

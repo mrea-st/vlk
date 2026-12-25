@@ -301,13 +301,9 @@ pub(super) fn registers_to_split(ir: &FunctionIr) -> Vec<u16> {
     let named: FxHashSet<u16> = if ir.isa == Isa::X86_64 {
         FxHashSet::default()
     } else {
-        ir.blocks
-            .iter()
-            .flat_map(|block| &block.stmts)
-            .flat_map(|stmt| {
-                let (writes, reads) = vlk_ir::ir::visit::statement_registers(stmt);
-                writes.into_iter().chain(reads)
-            })
+        let stmts = ir.blocks.iter().flat_map(|block| &block.stmts);
+        vlk_ir::ir::visit::statements_registers(stmts)
+            .into_iter()
             .filter(|register| vlk_arch::arch::rarely_named_slot(ir.isa, *register))
             .collect()
     };

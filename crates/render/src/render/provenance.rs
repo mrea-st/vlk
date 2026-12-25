@@ -234,7 +234,31 @@ pub(super) fn allocation_is_reallocated(name: &str) -> Option<bool> {
         .map(|allocation| allocation.reallocated)
 }
 
+/// Whether `expr` may be computed from what `register` holds, and not only loaded from there.
+fn computed_from(expr: &Expr, register: u16) -> bool {
+    match expr {
+        Expr::Load { .. } => false,
+        Expr::Reg { index, .. } => *index == register,
+        _ => vlk_ir::ir::visit::children(expr)
+            .into_iter()
+            .any(|child| computed_from(child, register)),
+    }
+}
+
 pub(super) fn frame_origins(ir: &vlk_ir::ir::FunctionIr) -> FxHashMap<u16, i64> {
+    use vlk_ir::ir::visit::{statement_reads_register, statement_writes_register};
+    let sp = vlk_arch::arch::stack_pointer(ir.isa);
+    let mut stmts = ir.blocks.iter().flat_map(|block| &block.stmts);
+    let alone = !stmts.clone().any(|stmt| {
+        statement_writes_register(stmt, sp)
+            || matches!(&stmt.kind, StmtKind::Assign { value, .. } | StmtKind::Store { value, .. }
+                if computed_from(value, sp))
+    });
+    // No other register gets an address in the frame.
+    if alone {
+        let read = stmts.any(|stmt| statement_reads_register(stmt, sp));
+        return read.then_some((sp, 0)).into_iter().collect();
+    }
     let mut found = FxHashMap::<u16, Option<i64>>::default();
     vlk_ir::ir::frame::Frame::of(ir).visit(&ir.blocks, |state, _, stmt| {
         for index in vlk_ir::ir::visit::statement_reads(stmt) {

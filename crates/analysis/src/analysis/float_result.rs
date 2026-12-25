@@ -1,9 +1,11 @@
+use std::sync::Arc;
+
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_base::target::Isa;
 use vlk_ir::ir::{Block, Call, Expr, Operation, Stmt, StmtKind};
 use vlk_loader::loader::Image;
-use vlk_program::program::Program;
+use vlk_program::program::{Program, ReadAfterCalls};
 use vlk_prototypes::prototypes;
 use vlk_types::types::{CType, Precision};
 
@@ -116,50 +118,66 @@ fn read_after_calls(
     register: u16,
     seen: &mut FxHashSet<u64>,
 ) -> bool {
-    use vlk_ir::ir::visit::{reads_register, statement_writes_register};
-    use vlk_types::types::CallKind;
     seen.insert(addr)
         && super::results::callers(program, addr)
             .iter()
             .any(|&caller| {
-                let Some(blocks) = super::results::body(program, caller) else {
-                    return false;
-                };
-                let mut ends_in_call = false;
-                let read = blocks.iter().any(|block| {
-                    let mut called = false;
-                    block.stmts.iter().any(|stmt| {
-                        if let StmtKind::Call(Call {
-                            kind,
-                            target,
-                            through,
-                            ..
-                        }) = &stmt.kind
-                        {
-                            let this = *target == Some(addr) && through.is_none();
-                            called = this && *kind == CallKind::Invoke;
-                            ends_in_call |= this && *kind == CallKind::Tail;
-                            return false;
-                        }
-                        if !called {
-                            return false;
-                        }
-                        // Every return names the integer register, whatever the function
-                        // returns: it hands on what the call left.
-                        if matches!(&stmt.kind, StmtKind::Ret { .. }) {
-                            ends_in_call = true;
-                            return false;
-                        }
-                        // A write of one half of the register reads the other only to keep it.
-                        called = !statement_writes_register(stmt, register);
-                        stmt.operands().into_iter().any(|operand| {
-                            super::import_arguments::used_as(operand, register).is_some()
-                                || called && reads_register(operand, register)
-                        })
-                    })
-                });
-                read || ends_in_call && read_after_calls(program, caller, register, seen)
+                let after = after_calls(program, caller);
+                after.read.contains(&(addr, register))
+                    || after.handed_on.contains(&(addr, register))
+                        && read_after_calls(program, caller, register, seen)
             })
+}
+
+/// What the function at `caller` does after its calls with the registers a result may be in.
+fn after_calls(program: &Program, caller: u64) -> Arc<ReadAfterCalls> {
+    use vlk_ir::ir::visit::{reads_register, statement_writes_register};
+    use vlk_types::types::CallKind;
+    program.facts().read_after_calls.get_or(caller, || {
+        let mut after = ReadAfterCalls::default();
+        let Some(blocks) = super::results::body(program, caller) else {
+            return Arc::new(after);
+        };
+        let slot = float_return_slot(program.image());
+        for register in slot.into_iter().chain([vlk_arch::arch::RETURN]) {
+            for block in blocks.iter() {
+                let mut called = None;
+                for stmt in &block.stmts {
+                    if let StmtKind::Call(call) = &stmt.kind {
+                        let target = call.target.filter(|_| call.through.is_none());
+                        called = target.filter(|_| call.kind == CallKind::Invoke);
+                        if call.kind == CallKind::Tail {
+                            after
+                                .handed_on
+                                .extend(target.map(|target| (target, register)));
+                        }
+                        continue;
+                    }
+                    let Some(callee) = called else {
+                        continue;
+                    };
+                    // Every return names the integer register, whatever the function
+                    // returns: it hands on what the call left.
+                    if matches!(&stmt.kind, StmtKind::Ret { .. }) {
+                        after.handed_on.insert((callee, register));
+                        continue;
+                    }
+                    // A write of one half of the register reads the other only to keep it.
+                    let written = statement_writes_register(stmt, register);
+                    if stmt.operands().into_iter().any(|operand| {
+                        super::import_arguments::used_as(operand, register).is_some()
+                            || !written && reads_register(operand, register)
+                    }) {
+                        after.read.insert((callee, register));
+                    }
+                    if written {
+                        called = None;
+                    }
+                }
+            }
+        }
+        Arc::new(after)
+    })
 }
 
 /// What the floats that the calls of a function return tell of its own result.

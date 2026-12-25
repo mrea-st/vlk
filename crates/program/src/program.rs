@@ -10,7 +10,7 @@ use vlk_loader::loader::Image;
 pub use arguments::{Arguments, Further, Source};
 pub use facts::{
     Facts, I386, I386Inputs, I386Scan, ImportArguments, Kinds, Outlined, Paired, PointerCall,
-    ResultUse, ResultsShown, Undecided, VirtualTables,
+    ReadAfterCalls, ResultUse, ResultsShown, Undecided, VirtualTables,
 };
 pub use lifts::{Body, Lifts};
 pub use memo::Memo;

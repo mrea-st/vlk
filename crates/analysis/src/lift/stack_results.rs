@@ -139,7 +139,7 @@ pub(super) fn take_stack_results(
     for (call, stored) in calls {
         // A block only a jump of unknown target leads to is followed alone.
         let entry = frame.entry(call.block);
-        let mut state = entry.cloned().unwrap_or_else(|| State::on_entry(rules, []));
+        let mut state = entry.unwrap_or_else(|| frame.start()).clone();
         let stmts = &mut blocks[call.block].stmts;
         for (position, stmt) in stmts.iter().enumerate().take(call.position + 1) {
             state.step(Place { position, ..call }, stmt);

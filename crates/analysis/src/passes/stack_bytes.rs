@@ -7,8 +7,8 @@ use std::collections::{BTreeSet, VecDeque};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_arch::arch::STACK_SPAN;
-use vlk_ir::ir::cfg::Place;
-use vlk_ir::ir::frame::{Frame, State};
+use vlk_ir::ir::cfg::{Cfg, Place};
+use vlk_ir::ir::frame::{Frame, Rules, State};
 use vlk_ir::ir::memory::address;
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 use vlk_types::types::CType;
@@ -195,7 +195,8 @@ impl Entry {
         let sp = vlk_arch::arch::stack_pointer(ir.isa);
         let word = vlk_arch::arch::pointer_bytes(ir.isa);
         let incoming = incoming_parameters(ir, start, word)?;
-        let frame = Frame::of(ir);
+        let variables = ir.variable_registers.keys().copied();
+        let frame = Frame::following(&ir.blocks, &Cfg::of(ir), Rules::of(ir), variables);
         reaches_arguments(ir, &frame, start).then_some(())?;
         Some(Self {
             area: Area {

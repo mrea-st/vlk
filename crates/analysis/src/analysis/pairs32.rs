@@ -2,7 +2,8 @@ use rustc_hash::FxHashSet;
 
 use crate::lift::pairs32::{self, Declared, Location, Placed, Word};
 use vlk_arch::arch::arm32::D0;
-use vlk_ir::ir::frame::{Address, Frame, State, Value};
+use vlk_ir::ir::cfg::Cfg;
+use vlk_ir::ir::frame::{Address, Frame, Rules, State, Value};
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 use vlk_loader::loader::dwarf::FunctionTypes;
 use vlk_types::types::{CType, Param, StackParam};
@@ -425,8 +426,8 @@ fn narrow_parameter_loads(ir: &mut FunctionIr) {
 /// and stores of it may reach the word, what the entry stores there.
 fn place_high_word(ir: &mut FunctionIr, offset: i64, parameter: u16) {
     let high = Expr::bin(BinOp::Shr, Expr::reg(parameter, 64), Expr::number(32));
-    let frame = Frame::of(ir);
     let variable = ir.unused_variable();
+    let frame = Frame::following(&ir.blocks, &Cfg::of(ir), Rules::of(ir), variable);
     let (Some(variable), Some(stored)) = (variable, whole_accesses(ir, &frame, offset)) else {
         let sp = vlk_arch::arch::stack_pointer(ir.isa);
         let place = Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset as u64));

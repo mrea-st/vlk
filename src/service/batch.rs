@@ -14,7 +14,7 @@ use crate::error::{Error, LiftError, Result};
 use crate::program::Program;
 use crate::render::Unit;
 
-type Analyses = FxHashMap<u64, Arc<Result<Analysis, LiftError>>>;
+type Analyses = FxHashMap<u64, Result<Arc<Analysis>, LiftError>>;
 
 /// The analyses a request holds while it renders, and for a large request
 /// how many of its functions still want each of them.
@@ -184,7 +184,7 @@ fn original(
     program: &Program,
     request: &Request<'_>,
     addr: u64,
-) -> Result<Arc<Result<Analysis, LiftError>>> {
+) -> Result<Result<Arc<Analysis>, LiftError>> {
     let image = program.image();
     let held = request.originals;
     passed(request.deadline)?;
@@ -194,7 +194,7 @@ fn original(
         .analyses
         .get(&addr)
     {
-        return Ok(Arc::clone(analysis));
+        return Ok(analysis.clone());
     }
     let analyzed = match request.spill.load(addr) {
         Some(Ok(analysis)) => analysis,
@@ -212,18 +212,14 @@ fn original(
     };
     let analyzed = analyzed.map(|mut analysis| {
         request.sharing.apply(&mut analysis.ir);
-        analysis
+        Arc::new(analysis)
     });
     passed(request.deadline)?;
     let mut held = held.lock().expect("analysis cache lock");
     if !held.keeps(addr) {
-        return Ok(Arc::new(analyzed));
+        return Ok(analyzed);
     }
-    Ok(Arc::clone(
-        held.analyses
-            .entry(addr)
-            .or_insert_with(|| Arc::new(analyzed)),
-    ))
+    Ok(held.analyses.entry(addr).or_insert(analyzed).clone())
 }
 
 impl Binary {
@@ -375,9 +371,11 @@ impl Binary {
     ) -> Result<(Option<Sharing>, Made)> {
         let image = self.program.image();
         let made = Mutex::new(Vec::new());
+        let started = AtomicUsize::new(0);
         let summarize =
             |addr: u64, around: bool, kept_here: bool| -> Result<(Option<Summary>, Vec<u64>)> {
                 passed(deadline)?;
+                self.drop_lifts(&started);
                 // An analysis to keep is in the spill of an interrupted pass, one that is not
                 // left its summary alone.
                 let stored = stored.filter(|_| kept_here);
@@ -488,6 +486,8 @@ impl Binary {
             keep(summaries);
             return Err(error);
         }
+        // Rendering asks little more of the bodies the analyses were made from.
+        self.program.facts().lifts.clear();
         let sharing = summarized.then(|| {
             Sharing::of(
                 &summaries
@@ -611,8 +611,9 @@ impl Binary {
             .collect())
     }
 
-    fn drop_lifts(&self, finished: &AtomicUsize) {
-        if finished.fetch_add(1, Ordering::Relaxed) % LIFTS_DROPPED_EVERY == LIFTS_DROPPED_EVERY - 1
+    fn drop_lifts(&self, functions: &AtomicUsize) {
+        if functions.fetch_add(1, Ordering::Relaxed) % LIFTS_DROPPED_EVERY
+            == LIFTS_DROPPED_EVERY - 1
         {
             self.program.facts().lifts.clear();
         }
@@ -621,14 +622,10 @@ impl Binary {
     /// The analysis of `addr` after it shared what it shares with the
     /// functions around it.
     fn shared_one(&self, addr: u64, request: &Request<'_>) -> Result<Analysis> {
-        let root = original(&self.program, request, addr)?;
-        let root = (*root).as_ref().map_err(|source| Error::Lift {
-            addr,
-            source: source.clone(),
-        })?;
-        shared(&self.program, root.clone(), |address| {
-            original(&self.program, request, address)
-                .map(|analysis| analysis.as_ref().as_ref().ok().cloned())
+        let root = original(&self.program, request, addr)?
+            .map_err(|source| Error::Lift { addr, source })?;
+        shared(&self.program, root, |address| {
+            original(&self.program, request, address).map(Result::ok)
         })
     }
 
@@ -676,7 +673,7 @@ mod tests {
         Held {
             analyses: requested
                 .iter()
-                .map(|&addr| (addr, Arc::new(Err(LiftError::NoInstructions))))
+                .map(|&addr| (addr, Err(LiftError::NoInstructions)))
                 .collect(),
             wanted: Some(wanted),
         }
@@ -743,9 +740,7 @@ mod tests {
     #[test]
     fn a_request_that_keeps_everything_drops_nothing() {
         let mut held = Held {
-            analyses: [(1, Arc::new(Err(LiftError::NoInstructions)))]
-                .into_iter()
-                .collect(),
+            analyses: [(1, Err(LiftError::NoInstructions))].into_iter().collect(),
             wanted: None,
         };
         held.rendered(1);

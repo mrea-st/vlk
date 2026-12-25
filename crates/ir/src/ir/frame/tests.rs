@@ -56,10 +56,11 @@ fn function(blocks: Vec<Vec<Stmt>>) -> FunctionIr {
     ir
 }
 
-/// What is known where the last block ends.
+/// What is known where the last block ends, of registers that no statement reads too.
 fn end(ir: &FunctionIr) -> State {
     let block = ir.blocks.len() - 1;
-    let mut state = Frame::of(ir).entry(block).expect("reached").clone();
+    let frame = Frame::following(&ir.blocks, &Cfg::of(ir), Rules::of(ir), 0..16);
+    let mut state = frame.entry(block).expect("reached").clone();
     for (position, stmt) in ir.blocks[block].stmts.iter().enumerate() {
         state.step(Place { block, position }, stmt);
     }
@@ -328,7 +329,7 @@ fn a_hidden_case_does_not_enter_between_a_push_and_its_pop() {
         vec![down(-8), jump(0x40)],
         vec![],
     ]);
-    let frame = Frame::of(&ir);
+    let frame = Frame::following(&ir.blocks, &Cfg::of(&ir), Rules::of(&ir), [3]);
     let height = |block| frame.entry(block).expect("reached").displacement();
     assert_eq!(height(3), Some(-0x28));
     assert_eq!(height(4), Some(-0x20));

@@ -72,6 +72,9 @@ impl<K: Copy + Eq + Hash, V> Remembered<K, V> {
 
     /// Forgets what `stmt` may change.
     pub fn step(&mut self, stmt: &Stmt) {
+        if self.entries.is_empty() {
+            return;
+        }
         for_each_write(stmt, |register| {
             for key in self.users.remove(&register).unwrap_or_default() {
                 self.remove(key);

@@ -7,6 +7,18 @@ use serde::{Deserialize, Serialize};
 use super::memo::{Memo, whole};
 use super::{Arguments, Lifts, ParameterKinds, Summary, pairs32};
 
+/// The bits observed of what each callee returns, for two ways the function's own is read.
+pub type ObservedResults = FxHashMap<u64, [u64; 2]>;
+
+/// What a function does right after its calls with the registers that may hold a result, by
+/// callee and register.
+#[derive(Debug, Default)]
+pub struct ReadAfterCalls {
+    pub read: FxHashSet<(u64, u16)>,
+    /// The function ends in the call, or returns after it before it writes the register.
+    pub handed_on: FxHashSet<(u64, u16)>,
+}
+
 /// What is derived from an image, each part on first use. The parts that are not saved
 /// are cheap to find again, or are needed only while a whole image is analyzed.
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -33,6 +45,14 @@ pub struct Facts {
     pub loops: Memo<u64, bool>,
     /// Whether some caller reads what the function returns.
     pub result_reads: Memo<(u64, u16), bool>,
+    /// The bits each function observes of what each callee returns, where all of its own
+    /// result is read and where only the bits of the mask are; none where its code does not
+    /// tell.
+    #[serde(skip)]
+    pub results_observed: Memo<(u64, u64), Option<Arc<ObservedResults>>>,
+    /// Which callees' results each function reads right after the call or hands on.
+    #[serde(skip)]
+    pub read_after_calls: Memo<u64, Arc<ReadAfterCalls>>,
     /// How many integer results past the first the callers of each Go
     /// function read, themselves or by returning them to theirs.
     pub further_results: Memo<u64, usize>,

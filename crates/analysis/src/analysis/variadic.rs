@@ -5,6 +5,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_ir::ir::cfg;
+use vlk_ir::ir::frame::{Address, Base, Frame, Value};
 use vlk_ir::ir::memory::split_offset;
 use vlk_ir::ir::visit::low_word;
 use vlk_ir::ir::{BinOp, Call, Cond, Expr, FunctionIr, Stmt, StmtKind};
@@ -607,6 +608,15 @@ pub(crate) fn further_arguments(
             block.stmts.clear();
         }
     }
+    if let Some((read, _)) = apple
+        && (read >= arguments.len() || !may_address_arguments(&ir))
+    {
+        return Further {
+            from: 0,
+            skips_integers: true,
+            skips_floats: true,
+        };
+    }
     crate::passes::va_list::keep(&mut ir);
     crate::passes::frame_slots::settle(&mut ir);
     if on_stack {
@@ -905,6 +915,35 @@ fn apple_arguments_from(ir: &FunctionIr, (read, stacked): (usize, bool), record:
     } else {
         0
     }
+}
+
+/// Whether the code may compute an address in the caller's part of the stack besides those it
+/// loads and stores through and the stack pointer.
+fn may_address_arguments(ir: &FunctionIr) -> bool {
+    let frame = Frame::of(ir);
+    if !crate::passes::frame_slots::followed(ir, &frame) {
+        return true;
+    }
+    let sp = vlk_arch::arch::stack_pointer(ir.isa);
+    let mut found = false;
+    frame.visit(&ir.blocks, |state, _, stmt| {
+        let addresses = |value: &Expr| match state.value(value) {
+            Value::At(Address {
+                base: Base::Stack,
+                offset,
+            }) => offset >= 0,
+            Value::At(Address { base, .. }) => matches!(base, Base::Moved { .. }),
+            // A register that one statement alone sets to an address is known wherever it is
+            // read, and no other is taken for one.
+            Value::MayPoint | Value::Outside => false,
+        };
+        found |= match &stmt.kind {
+            StmtKind::Assign { dest, value, .. } => dest.index != sp && addresses(value),
+            StmtKind::Store { value, .. } => addresses(value),
+            _ => stmt.operands().into_iter().any(addresses),
+        };
+    });
+    found
 }
 
 /// Whether the code computes an address in the frame besides those of the

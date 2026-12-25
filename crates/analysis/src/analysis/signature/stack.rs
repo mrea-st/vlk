@@ -131,7 +131,7 @@ pub(super) fn stack_arguments(
     }
     // A way back to the first block can make its frame unknown, but not what it
     // reads when it runs first.
-    let first = State::on_entry(rules, []);
+    let first = frame.start().clone();
     caller.scan(blocks, 0, first, [0; STACK_SLOTS], false, &mut uses);
     caller.arguments_and_results(&uses, convention.results().len())
 }

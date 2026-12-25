@@ -36,8 +36,16 @@ pub(super) fn resolve_exits(
     let exact = own.is_some_and(|function| function.size.is_some() && !function.size_estimated);
     let extent = own.and_then(|function| function.size).unwrap_or(0);
     let starts: FxHashSet<u64> = blocks.iter().map(|block| block.start).collect();
+    let known = crate::analysis::constant_branch_targets(blocks, program);
+    let leaves = |block: &Block| {
+        let mut targets = block.stmts.last().into_iter().flat_map(Stmt::targets);
+        targets.any(|target| !starts.contains(target))
+    };
+    if known.is_empty() && !blocks.iter().any(leaves) {
+        return ContinuedCode::new();
+    }
     let heights = stack_heights(blocks, image, function);
-    direct_jumps(program, blocks, &starts, &heights);
+    direct_jumps(image, blocks, &starts, &known, &heights);
     // The place each is reached from first.
     let mut exits: BTreeMap<u64, Option<u64>> = BTreeMap::new();
     let mut continued_code = ContinuedCode::new();
@@ -135,13 +143,12 @@ pub(super) fn resolve_exits(
 /// another function, as the code has it that a linker adds to reach one that is too far away or
 /// in the other mode.
 fn direct_jumps(
-    program: &Program,
+    image: &Image,
     blocks: &mut [Block],
     starts: &FxHashSet<u64>,
+    known: &FxHashMap<u64, u64>,
     heights: &[Option<i64>],
 ) {
-    let image = program.image();
-    let known = crate::analysis::constant_branch_targets(blocks, program);
     for (block, height) in blocks.iter_mut().zip(heights) {
         let Some(target) = known.get(&block.start).map(|at| image.code_address(*at)) else {
             continue;

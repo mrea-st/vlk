@@ -3,6 +3,7 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use vlk_ir::ir::{Call, Expr, Passed, StmtKind};
 use vlk_program::program::Program;
@@ -364,18 +365,19 @@ fn passing<'a>(
         .collect()
 }
 
-/// Shares with the calls between `functions` the parameter types a call
-/// cannot pass without knowing them: promoted integers, floats, and the
-/// pointers the debug information types, which a caller's buffer converts
-/// to only when the call knows its type, and to every call the type its
-/// definition returns where that is no float or structure, as a batch does.
+/// Shares with the calls that `root` makes to others of `functions` the parameter types a
+/// call cannot pass without knowing them: promoted integers, floats, and the pointers the
+/// debug information types, which a caller's buffer converts to only when the call knows its
+/// type, and to every call the type its definition returns where that is no float or
+/// structure, as a batch does.
 /// A function `left_out` names shares nothing: a linkage stub, whose
 /// import's own declaration types the calls, or a Go function, whose
 /// parameters Go's own metadata types.
 /// `as_declared` tells the functions whose calls list the arguments in the
 /// order of the declaration.
 pub fn share_parameters(
-    functions: &mut [Analysis],
+    functions: &mut [Arc<Analysis>],
+    root: u64,
     left_out: &dyn Fn(u64) -> bool,
     as_declared: &dyn Fn(u64) -> bool,
 ) {
@@ -404,17 +406,20 @@ pub fn share_parameters(
                 .map(|placed| (analysis.ir.addr, placed.clone()))
         })
         .collect();
-    for analysis in functions {
-        apply_parameters(analysis, &parameters);
-        apply_returns(analysis, &placed);
-        apply_pointers(analysis, &placed);
+    let root = functions
+        .iter_mut()
+        .find(|analysis| analysis.ir.addr == root);
+    if let Some(root) = root.map(Arc::make_mut) {
+        apply_parameters(root, &parameters);
+        apply_returns(root, &placed);
+        apply_pointers(root, &placed);
     }
 }
 
 /// The functions that size the results `root` and its callees return in
 /// memory the caller passes: the callees that take such memory, those they
 /// pass it on to, and the callers of each.
-fn result_dependencies(program: &Program, functions: &[Analysis], root: u64) -> Vec<u64> {
+fn result_dependencies(program: &Program, functions: &[Arc<Analysis>], root: u64) -> Vec<u64> {
     let image = program.image();
     if image.isa != vlk_base::target::Isa::AArch64 || image.go_code(root) {
         return Vec::new();
@@ -491,8 +496,8 @@ fn result_dependencies(program: &Program, functions: &[Analysis], root: u64) -> 
 /// binary shares.
 pub fn shared<E>(
     program: &Program,
-    root: Analysis,
-    mut other: impl FnMut(u64) -> Result<Option<Analysis>, E>,
+    root: Arc<Analysis>,
+    mut other: impl FnMut(u64) -> Result<Option<Arc<Analysis>>, E>,
 ) -> Result<Analysis, E> {
     let image = program.image();
     let addr = root.ir.addr;
@@ -528,6 +533,7 @@ pub fn shared<E>(
     super::indirect_result::settle(program, &mut functions, addr);
     share_parameters(
         &mut functions,
+        addr,
         &|address| {
             image.go_code(address)
                 || image
@@ -537,11 +543,13 @@ pub fn shared<E>(
         },
         &|address| crate::lift::pairs32::listed_as_declared(program, address),
     );
-    super::declarations::recover(program, &mut functions);
-    Ok(functions
+    super::declarations::recover(program, &mut functions, addr);
+    let root = functions
         .into_iter()
-        .find(|analysis| analysis.ir.addr == addr)
-        .expect("root belongs to its neighborhood"))
+        .find(|analysis| analysis.ir.addr == addr);
+    Ok(Arc::unwrap_or_clone(
+        root.expect("root belongs to its neighborhood"),
+    ))
 }
 
 fn direct_callees(ir: &vlk_ir::ir::FunctionIr) -> impl Iterator<Item = u64> + '_ {

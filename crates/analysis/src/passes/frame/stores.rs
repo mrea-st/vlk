@@ -35,6 +35,10 @@ struct Effect {
 }
 
 fn unchecked(ir: &mut FunctionIr) {
+    let mut stmts = ir.blocks.iter().flat_map(|block| &block.stmts);
+    if !stmts.any(|stmt| matches!(&stmt.kind, StmtKind::Store { .. })) {
+        return;
+    }
     let cfg = Cfg::of(ir);
     let frame = Frame::new(&ir.blocks, &cfg, Rules::of(ir));
     let spills = spill_range(ir);

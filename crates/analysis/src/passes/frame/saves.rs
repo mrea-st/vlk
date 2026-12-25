@@ -40,12 +40,16 @@ pub fn elide_callee_saves(ir: &mut FunctionIr) {
 
 fn elide(ir: &mut FunctionIr) {
     let unread = unread_assignments(ir);
-    let touches = touches(ir, &unread);
+    let frame = Frame::of(ir);
+    let touches = touches(ir, &frame, &unread);
     let mut slots: FxHashMap<Address, (u16, u8)> = FxHashMap::default();
     for touch in &touches {
         if let Use::Save(register) = touch.used {
             slots.insert(touch.address, (register, touch.bytes));
         }
+    }
+    if slots.is_empty() {
+        return;
     }
     // A call whose arguments are not known may read what was pushed for it.
     let passed = ir.blocks.iter().flat_map(|block| &block.stmts).all(|stmt| {
@@ -56,7 +60,7 @@ fn elide(ir: &mut FunctionIr) {
     });
     let mut dropped: FxHashSet<Place> = FxHashSet::default();
     let mut saved = Vec::new();
-    let popped = popped_elsewhere(ir);
+    let popped = popped_elsewhere(ir, &frame);
     for (address, (register, bytes)) in slots {
         let round_trip: Vec<&Touch> = touches
             .iter()
@@ -130,11 +134,11 @@ fn elide(ir: &mut FunctionIr) {
 /// comes back from another stack, the loads through one that is counted from there or points
 /// at no known place, with the register each sets. The stack pointer may point into the
 /// frame again there, and such a load is then the restore of a save.
-fn popped_elsewhere(ir: &FunctionIr) -> Vec<(Place, u16)> {
+fn popped_elsewhere(ir: &FunctionIr, frame: &Frame) -> Vec<(Place, u16)> {
     let sp = stack_pointer(ir.isa);
     let mut popped = Vec::new();
     let mut switches = FxHashSet::default();
-    Frame::of(ir).visit(&ir.blocks, |state, place, stmt| match &stmt.kind {
+    frame.visit(&ir.blocks, |state, place, stmt| match &stmt.kind {
         StmtKind::Assign { dest, value, .. } if dest.index == sp => {
             let mut framed = false;
             named(value, state, &mut |_| framed = true);
@@ -179,10 +183,10 @@ fn unread_assignments(ir: &FunctionIr) -> FxHashSet<Place> {
 }
 
 /// The places in the frame the function reads, writes or names.
-fn touches(ir: &FunctionIr, unread: &FxHashSet<Place>) -> Vec<Touch> {
+fn touches(ir: &FunctionIr, frame: &Frame, unread: &FxHashSet<Place>) -> Vec<Touch> {
     let sp = stack_pointer(ir.isa);
     let mut touches = Vec::new();
-    Frame::of(ir).visit(&ir.blocks, |state, place, stmt| {
+    frame.visit(&ir.blocks, |state, place, stmt| {
         let mut reach = |address: Address, bytes: u8, used: Use| {
             touches.push(Touch {
                 address,

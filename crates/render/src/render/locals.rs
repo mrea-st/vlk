@@ -139,6 +139,13 @@ impl Locals {
         ir: &FunctionIr,
         variable_types: &mut std::collections::BTreeMap<u16, CType>,
     ) {
+        let mut types = self
+            .declarations
+            .iter()
+            .filter_map(|local| local.ty.as_ref());
+        if !types.any(char_pointer) {
+            return;
+        }
         Frame::of(ir).visit(&ir.blocks, |state, _, stmt| {
             if let StmtKind::Assign {
                 dest,
@@ -212,6 +219,10 @@ fn slot_types(
 /// The type of what is stored at each address that means one slot of the frame.
 pub(super) fn stored_types(ir: &FunctionIr, symbols: &super::Symbols) -> FxHashMap<Key, CType> {
     let sp = stack_pointer(ir.isa);
+    let named = |stmt: &Stmt| matches!(&stmt.kind, StmtKind::Store { addr, .. } if places::key(addr, sp).is_some());
+    if !ir.blocks.iter().flat_map(|block| &block.stmts).any(named) {
+        return FxHashMap::default();
+    }
     let frame = Frame::of(ir);
     let mut stores = Vec::new();
     frame.visit(&ir.blocks, |state, _, stmt| {

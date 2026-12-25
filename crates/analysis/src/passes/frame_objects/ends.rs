@@ -125,6 +125,9 @@ fn written(ir: &mut FunctionIr, layout: &Layout, saves: &[(i64, i64)]) -> Vec<En
         .into_iter()
         .map(|(start, size)| (start, start.saturating_add(size as i64)))
         .collect();
+    if objects.is_empty() {
+        return Vec::new();
+    }
     let frame = Frame::of(ir);
     let mut kept = Kept::of(ir, &frame);
     let registers = kept.solve();

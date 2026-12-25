@@ -21,7 +21,7 @@ use std::borrow::Cow;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use crate::analysis::{self, Analysis};
@@ -552,7 +552,7 @@ impl Binary {
         let applied = |analysis: &Analysis| {
             let mut analysis = analysis.clone();
             sharing.apply(&mut analysis.ir);
-            analysis
+            Arc::new(analysis)
         };
         analyze_missing(analyses, program, wanted.iter().copied(), deadline)?;
         // Those around several of them are analyzed once.
@@ -647,17 +647,18 @@ impl Binary {
         let program = &self.program;
         let image = program.image();
         let analyses = &mut self.derived.analyses;
-        let analysis = crate::analysis::sharing::shared(program, root_analysis, |address| {
-            let Some(function) = image.functions.get(&address) else {
-                return Ok(None);
-            };
-            cached(analyses, program, function, deadline).map(|analysis| {
-                analysis.as_ref().ok().cloned().map(|mut analysis| {
-                    sharing.apply(&mut analysis.ir);
-                    analysis
+        let analysis =
+            crate::analysis::sharing::shared(program, Arc::new(root_analysis), |address| {
+                let Some(function) = image.functions.get(&address) else {
+                    return Ok(None);
+                };
+                cached(analyses, program, function, deadline).map(|analysis| {
+                    analysis.as_ref().ok().cloned().map(|mut analysis| {
+                        sharing.apply(&mut analysis.ir);
+                        Arc::new(analysis)
+                    })
                 })
-            })
-        })?;
+            })?;
         passed(deadline)?;
         self.derived.shared_analyses.insert(addr, Ok(analysis));
         Ok(())

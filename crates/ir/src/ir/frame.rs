@@ -3,15 +3,15 @@
 //! number, at each statement.
 
 use std::ops::Range;
+use std::sync::Arc;
 
-use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_base::target::Isa;
 use vlk_types::types::{Convention, EntryAlignment};
 
 use super::cfg::{Cfg, Forward, Place, forward, forward_on_known_ways, leaving, visit};
 use super::memory::{CallReach, NARROW_FRAME, call_reach};
 use super::semantics;
-use super::visit::{for_each_read, for_each_write};
+use super::visit::{for_each_read, statement_writes_register};
 use super::{BinOp, Block, Call, Expr, FunctionIr, Stmt, StmtKind};
 
 /// What an address is counted from.
@@ -333,13 +333,66 @@ struct Slot {
     value: Value,
 }
 
+/// How many registers a part of [`Values`] holds.
+const PART: usize = 16;
+
+/// What each register that is followed holds, by its position among them. The blocks of a
+/// function that set none of the registers of a part share it.
+#[derive(Clone, Debug, PartialEq)]
+struct Values(Vec<Arc<[Value; PART]>>);
+
+impl Values {
+    fn outside(count: usize) -> Self {
+        let part = Arc::new([Value::Outside; PART]);
+        let parts = (0..count.div_ceil(PART)).map(|_| Arc::clone(&part));
+        Self(parts.collect())
+    }
+
+    fn get(&self, at: usize) -> Value {
+        self.0[at / PART][at % PART]
+    }
+
+    fn set(&mut self, at: usize, value: Value) {
+        if self.get(at) != value {
+            Arc::make_mut(&mut self.0[at / PART])[at % PART] = value;
+        }
+    }
+
+    /// Keeps what both know, and tells whether that is less than was known.
+    fn join(&mut self, other: &Self) -> bool {
+        let mut changed = false;
+        for (part, other) in self.0.iter_mut().zip(&other.0) {
+            if Arc::ptr_eq(part, other) {
+                continue;
+            }
+            let joined = std::array::from_fn(|at| part[at].or(other[at]));
+            if joined != **part {
+                changed = true;
+                *part = if joined == **other {
+                    Arc::clone(other)
+                } else {
+                    Arc::new(joined)
+                };
+            }
+        }
+        changed
+    }
+}
+
 /// What is known at a point of a function.
 #[derive(Clone, Debug, PartialEq)]
 pub struct State {
     rules: Rules,
-    /// A register not held here is not known, and outside the frame.
-    registers: FxHashMap<u16, Value>,
-    slots: FxHashMap<Address, Slot>,
+    /// The registers that are followed, ascending: those that are read.
+    followed: Arc<[u16]>,
+    /// What each of them holds.
+    values: Values,
+    /// In the order of the addresses.
+    #[expect(
+        clippy::rc_buffer,
+        reason = "A state of its own changes them in place; the blocks they stay the same in share them."
+    )]
+    slots: Arc<Vec<(Address, Slot)>>,
     /// Whether memory may hold an address in the frame besides the slots known
     /// to.
     stored: bool,
@@ -348,30 +401,35 @@ pub struct State {
 }
 
 impl State {
-    /// What is known on entry of a function that reads `registers`.
+    /// What is known on entry of a function that reads `registers`: where the stack pointer
+    /// is.
     pub fn on_entry(rules: Rules, registers: impl IntoIterator<Item = u16>) -> Self {
-        let mut registers: FxHashMap<u16, Value> = registers
-            .into_iter()
-            .map(|register| {
-                let base = Base::Entry(register);
-                (register, Value::At(Address { base, offset: 0 }))
-            })
-            .collect();
-        registers.insert(rules.sp, Value::At(Address::stack(0)));
-        Self {
+        let mut followed: Vec<u16> = registers.into_iter().chain([rules.sp]).collect();
+        followed.sort_unstable();
+        followed.dedup();
+        let mut state = Self {
             rules,
-            registers,
-            slots: FxHashMap::default(),
+            values: Values::outside(followed.len()),
+            followed: followed.into(),
+            slots: Arc::default(),
             stored: false,
             escaped: false,
-        }
+        };
+        state.place_stack_pointer(0);
+        state
     }
 
+    /// Whether `register` is one of those that are followed.
+    pub fn follows(&self, register: u16) -> bool {
+        self.followed.binary_search(&register).is_ok()
+    }
+
+    /// What is known of `register`, one of those that are followed: a walk that asks about
+    /// one no statement reads names it to [`Frame::following`].
     pub fn register(&self, register: u16) -> Value {
-        self.registers
-            .get(&register)
-            .copied()
-            .unwrap_or(Value::Outside)
+        let at = self.followed.binary_search(&register);
+        debug_assert!(at.is_ok(), "register {register} is not followed");
+        at.map_or(Value::Outside, |at| self.values.get(at))
     }
 
     /// Where the stack pointer is, when known.
@@ -446,10 +504,12 @@ impl State {
 
     /// What `bytes` at `address` hold, where that was stored whole.
     pub fn slot(&self, address: Address, bytes: u8) -> Option<Value> {
-        self.slots
-            .get(&address)
-            .filter(|slot| slot.bytes == bytes)
-            .map(|slot| slot.value)
+        let at = self
+            .slots
+            .binary_search_by_key(&address, |(address, _)| *address)
+            .ok()?;
+        let (_, slot) = self.slots[at];
+        (slot.bytes == bytes).then_some(slot.value)
     }
 
     pub fn value(&self, expr: &Expr) -> Value {
@@ -550,10 +610,8 @@ impl State {
     }
 
     fn set(&mut self, register: u16, value: Value) {
-        if value == Value::Outside {
-            self.registers.remove(&register);
-        } else {
-            self.registers.insert(register, value);
+        if let Ok(at) = self.followed.binary_search(&register) {
+            self.values.set(at, value);
         }
     }
 
@@ -591,13 +649,15 @@ impl State {
                         (dest.width == 64).then(|| (dest.index, self.register(source)))
                     })
                     .collect();
-                let mut moved = false;
+                let written = |register: &u16| statement_writes_register(stmt, *register);
                 let read = self.stored && stmt.plain_machine_memory().is_some();
-                for_each_write(stmt, |register| {
-                    moved |= register == self.rules.sp;
-                    self.set(register, Value::unknown(self.escaped || read));
-                });
-                if moved {
+                let unknown = Value::unknown(self.escaped || read);
+                for (at, register) in self.followed.iter().enumerate() {
+                    if self.values.get(at) != unknown && written(register) {
+                        self.values.set(at, unknown);
+                    }
+                }
+                if written(&self.rules.sp) {
                     self.move_stack_pointer(at, Value::Outside, &Expr::number(0));
                 }
                 for (register, value) in kept {
@@ -639,11 +699,12 @@ impl State {
         // An address counted from where this statement set it before, in a loop,
         // is counted from elsewhere now.
         let stale = |value: &Value| matches!(value, Value::At(Address { base: Base::Moved { at: other, .. }, .. }) if *other == at);
-        for value in self.registers.values_mut().filter(|value| stale(value)) {
-            *value = Value::MayPoint;
+        for at in 0..self.followed.len() {
+            if stale(&self.values.get(at)) {
+                self.values.set(at, Value::MayPoint);
+            }
         }
-        self.slots
-            .retain(|address, slot| !stale(&Value::At(*address)) && !stale(&slot.value));
+        self.keep_slots(|(address, slot)| !stale(&Value::At(*address)) && !stale(&slot.value));
         self.set(
             sp,
             Value::At(Address {
@@ -660,21 +721,34 @@ impl State {
             // the function's own only through one into it.
             let reaches = addr == Value::MayPoint || self.escaped;
             let link = self.link();
-            self.slots.retain(|slot, held| {
+            self.keep_slots(|(slot, held)| {
                 !reaches && slot.below_entry(held.bytes) || Some(*slot) == link
             });
             return;
         };
-        self.slots
-            .retain(|slot, held| slot.apart(held.bytes, address, bytes));
+        self.keep_slots(|(slot, held)| slot.apart(held.bytes, address, bytes));
         let value = match value.number() {
             Some(number) => Value::of_number(number & semantics::mask(u32::from(bytes) * 8)),
             None if bytes == self.rules.pointer_bytes() => value,
             None => return,
         };
         if matches!(value, Value::At(_)) {
-            self.slots.insert(address, Slot { bytes, value });
+            // What the slot held before is gone, as it shared bytes with the store.
+            let at = self.slots.partition_point(|(slot, _)| *slot < address);
+            Arc::make_mut(&mut self.slots).insert(at, (address, Slot { bytes, value }));
         }
+    }
+
+    /// Forgets the slots that `keep` does not name, and tells whether there were any.
+    fn keep_slots(&mut self, keep: impl Fn(&(Address, Slot)) -> bool) -> bool {
+        let all = self.slots.iter().all(&keep);
+        if !all {
+            match Arc::get_mut(&mut self.slots) {
+                Some(slots) => slots.retain(keep),
+                None => self.slots = Arc::new(self.slots.iter().copied().filter(keep).collect()),
+            }
+        }
+        !all
     }
 
     /// Where the frame links to the caller's under the PowerPC ABIs: no code but the
@@ -694,7 +768,7 @@ impl State {
         if self.escaped {
             self.stored = true;
             let link = self.link();
-            self.slots.retain(|slot, _| Some(*slot) == link);
+            self.keep_slots(|(slot, _)| Some(*slot) == link);
             return;
         }
         if let Some((addr, accessed)) = stmt.plain_machine_memory()
@@ -702,7 +776,7 @@ impl State {
         {
             let addr = self.value(addr);
             let reaches = addr == Value::MayPoint;
-            self.slots.retain(|slot, held| match addr.in_frame() {
+            self.keep_slots(|(slot, held)| match addr.in_frame() {
                 Some(at) => slot.apart(held.bytes, at, accessed.bytes),
                 None => !reaches && slot.below_entry(held.bytes),
             });
@@ -718,7 +792,7 @@ impl State {
                 (addr.base == sp.base).then(|| addr.offset.checked_sub(sp.offset))?
             })
         });
-        self.slots.retain(|slot, held| {
+        self.keep_slots(|(slot, held)| {
             slot.below_entry(held.bytes)
                 && sp
                     .zip(reach)
@@ -752,25 +826,15 @@ impl State {
     }
 
     fn join(&mut self, other: &Self) -> bool {
-        let mut changed = false;
-        self.registers.retain(|register, value| {
-            let joined = value.or(other.register(*register));
-            changed |= joined != *value;
-            *value = joined;
-            joined != Value::Outside
-        });
-        for (register, value) in &other.registers {
-            if value.may_point() && !self.registers.contains_key(register) {
-                self.registers.insert(*register, Value::MayPoint);
-                changed = true;
+        let mut changed = self.values.join(&other.values);
+        if self.slots != other.slots {
+            changed |= self
+                .keep_slots(|(address, slot)| other.slot(*address, slot.bytes) == Some(slot.value));
+            if self.slots.len() == other.slots.len() {
+                self.slots = Arc::clone(&other.slots);
             }
         }
-        let slots = self.slots.len();
-        self.slots
-            .retain(|address, slot| other.slots.get(address) == Some(slot));
-        changed |= self.slots.len() != slots
-            || other.stored && !self.stored
-            || other.escaped && !self.escaped;
+        changed |= other.stored && !self.stored || other.escaped && !self.escaped;
         self.stored |= other.stored;
         self.escaped |= other.escaped;
         changed
@@ -809,9 +873,62 @@ impl Forward for Follow {
     }
 }
 
-/// What is known as each block of a function is entered.
+/// A set of registers and variables, one bit for each.
+#[derive(Default)]
+struct Bits(Vec<u64>);
+
+impl Bits {
+    fn insert(&mut self, register: u16) {
+        let word = usize::from(register / 64);
+        if self.0.len() <= word {
+            self.0.resize(word + 1, 0);
+        }
+        self.0[word] |= 1 << (register % 64);
+    }
+
+    fn contains(&self, register: u16) -> bool {
+        self.0
+            .get(usize::from(register / 64))
+            .is_some_and(|word| word & 1 << (register % 64) != 0)
+    }
+
+    fn iter(&self) -> impl Iterator<Item = u16> + '_ {
+        (0u16..).zip(&self.0).flat_map(|(at, word)| {
+            let left = |word: u64| (word != 0).then_some(word);
+            std::iter::successors(left(*word), move |word| left(word & (word - 1)))
+                .map(move |word| at * 64 + word.trailing_zeros() as u16)
+        })
+    }
+}
+
+/// The registers the statements of `blocks` read, and those that some block reads before it
+/// assigns them, and so maybe as the function was entered with them.
+fn registers_read(blocks: &[Block]) -> (Bits, Bits) {
+    let mut read = Bits::default();
+    let mut entered = Bits::default();
+    let mut assigned = Bits::default();
+    for block in blocks {
+        assigned.0.fill(0);
+        for stmt in &block.stmts {
+            for_each_read(stmt, |register| {
+                read.insert(register);
+                if !assigned.contains(register) {
+                    entered.insert(register);
+                }
+            });
+            if let StmtKind::Assign { dest, .. } = &stmt.kind {
+                assigned.insert(dest.index);
+            }
+        }
+    }
+    (read, entered)
+}
+
+/// What is known as each block of a function is entered: of the registers a statement reads,
+/// and that one holds what it did as the function was entered where a statement reads it.
 pub struct Frame {
     entries: Vec<Option<State>>,
+    start: State,
 }
 
 impl Frame {
@@ -820,22 +937,35 @@ impl Frame {
     }
 
     pub fn new(blocks: &[Block], cfg: &Cfg, rules: Rules) -> Self {
-        let mut read = FxHashSet::default();
-        for stmt in blocks.iter().flat_map(|block| &block.stmts) {
-            for_each_read(stmt, |register| {
-                read.insert(register);
-            });
+        Self::following(blocks, cfg, rules, [])
+    }
+
+    /// [`Self::new`] that knows of the registers in `also` too, which no statement needs
+    /// to read.
+    pub fn following(
+        blocks: &[Block],
+        cfg: &Cfg,
+        rules: Rules,
+        also: impl IntoIterator<Item = u16>,
+    ) -> Self {
+        let (read, unassigned) = registers_read(blocks);
+        let start = State::on_entry(rules, read.iter().chain(also));
+        let mut entered = start.clone();
+        for register in unassigned.iter().filter(|register| *register != rules.sp) {
+            let base = Base::Entry(register);
+            entered.set(register, Value::At(Address { base, offset: 0 }));
         }
-        let start = (!blocks.is_empty()).then(|| (0, State::on_entry(rules, read)));
+        let entered = (!blocks.is_empty()).then_some((0, entered));
         let mut follow = Follow::default();
         if blocks.iter().any(super::cfg::has_unknown_cases) {
-            follow.heights = forward_on_known_ways(&mut follow, blocks, cfg, start.clone())
+            follow.heights = forward_on_known_ways(&mut follow, blocks, cfg, entered.clone())
                 .into_iter()
                 .map(|state| state?.displacement())
                 .collect();
         }
         Self {
-            entries: forward(&mut follow, blocks, cfg, start),
+            entries: forward(&mut follow, blocks, cfg, entered),
+            start,
         }
     }
 
@@ -843,6 +973,11 @@ impl Frame {
     /// function's entry leads there.
     pub fn entry(&self, block: usize) -> Option<&State> {
         self.entries[block].as_ref()
+    }
+
+    /// What is known where the stack pointer alone is, at its value on entry.
+    pub fn start(&self) -> &State {
+        &self.start
     }
 
     /// Follows another walk over the blocks.
@@ -887,7 +1022,8 @@ impl Frame {
 /// entered only where a path from the function's entry leads.
 pub struct Cursor<'a> {
     frame: &'a Frame,
-    state: Option<State>,
+    /// What is known before the statement at the place.
+    state: Option<(Place, State)>,
 }
 
 impl Cursor<'_> {
@@ -899,15 +1035,20 @@ impl Cursor<'_> {
     /// Goes past `stmt`, the statement at `at`.
     pub fn step(&mut self, at: Place, stmt: &Stmt) {
         self.at(at).step(at, stmt);
+        if let Some((place, _)) = &mut self.state {
+            place.position += 1;
+        }
     }
 
     fn at(&mut self, at: Place) -> &mut State {
-        if at.position == 0 {
-            self.state = self.frame.entry(at.block).cloned();
+        if at.position == 0 && self.state.as_ref().is_none_or(|(place, _)| *place != at) {
+            self.state = self.frame.entry(at.block).map(|state| (at, state.clone()));
         }
-        self.state
+        let (_, state) = self
+            .state
             .as_mut()
-            .expect("a block that is entered has a frame")
+            .expect("a block that is entered has a frame");
+        state
     }
 }
 

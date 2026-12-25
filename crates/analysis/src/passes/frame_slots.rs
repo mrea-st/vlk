@@ -47,7 +47,7 @@ fn settle_unchecked(ir: &mut FunctionIr) {
 
 /// Whether the stack pointer is a known distance from its value on entry wherever a
 /// statement reads it, and wherever one sets it.
-fn followed(ir: &FunctionIr, frame: &Frame) -> bool {
+pub(crate) fn followed(ir: &FunctionIr, frame: &Frame) -> bool {
     let sp = stack_pointer(ir.isa);
     let names =
         |stmt: &Stmt| statement_reads_register(stmt, sp) || statement_writes_register(stmt, sp);

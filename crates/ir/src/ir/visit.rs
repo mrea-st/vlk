@@ -425,10 +425,7 @@ pub fn statement_writes_register(stmt: &Stmt, register: u16) -> bool {
         }) => {
             outputs.iter().any(|output| output.dest.index == register)
                 || (!outputs.iter().any(|output| output.register == register)
-                    && match clobbers {
-                        Some(known) => known.contains(register),
-                        None => convention.clobbered().contains(&register),
-                    })
+                    && convention.clobbers_register(*clobbers, register))
         }
         StmtKind::Unsupported { writes: named, .. } => match named {
             Some(named) => named.contains(&register),

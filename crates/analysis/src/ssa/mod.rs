@@ -18,7 +18,7 @@ pub mod ranges;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use vlk_ir::ir::cfg::{Cfg, live_in};
+use vlk_ir::ir::cfg::{Cfg, Liveness};
 use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind, VALUE_BASE};
 
 /// The predecessor standing for the call into the function.
@@ -201,7 +201,7 @@ pub fn build(ir: &FunctionIr) -> Option<Ssa> {
     if count > 0 {
         predecessors[0].insert(0, ENTRY);
     }
-    let live = live_in(ir);
+    let live = Liveness::on(ir, &cfg);
 
     // Only a register live into a block where paths meet can need a φ.
     let joined: FxHashSet<u16> = frontier
@@ -209,8 +209,7 @@ pub fn build(ir: &FunctionIr) -> Option<Ssa> {
         .flatten()
         .collect::<FxHashSet<_>>()
         .into_iter()
-        .flat_map(|join| &live[*join])
-        .copied()
+        .flat_map(|join| live.entering(*join))
         .collect();
     // The blocks defining each of those, ascending.
     let mut defining: FxHashMap<u16, Vec<usize>> = FxHashMap::default();
@@ -242,7 +241,7 @@ pub fn build(ir: &FunctionIr) -> Option<Ssa> {
         let mut placed: FxHashSet<usize> = FxHashSet::default();
         while let Some(block) = work.pop() {
             for join in &frontier[block] {
-                if live[*join].contains(register) && placed.insert(*join) {
+                if live.enters(*join, *register) && placed.insert(*join) {
                     phi_registers[*join].push(*register);
                     work.push(*join);
                 }

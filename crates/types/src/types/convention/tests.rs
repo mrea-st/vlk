@@ -467,3 +467,48 @@ fn only_apples_32_bit_arm_calls_change_r9() {
     expected.insert(9);
     assert_eq!(changed(Format::MachO), expected);
 }
+
+/// [`Convention::clobbers_register`] searches them by halves.
+#[test]
+fn the_registers_a_call_may_change_are_listed_in_order() {
+    for convention in [
+        Convention::Aapcs64,
+        Convention::AppleArm64,
+        Convention::Aapcs32,
+        Convention::AppleArm32,
+        Convention::Lp64,
+        Convention::Ilp32,
+        Convention::O32,
+        Convention::N64,
+        Convention::SysV,
+        Convention::Win64,
+        Convention::Cdecl,
+        Convention::Stdcall,
+        Convention::Fastcall,
+        Convention::Thiscall,
+        Convention::Regparm,
+        Convention::GoAmd64,
+        Convention::GoArm64,
+        Convention::SyscallX86,
+        Convention::SyscallI386,
+        Convention::SyscallArm,
+        Convention::SyscallMips,
+        Convention::SyscallMips64,
+        Convention::SyscallRiscv,
+        Convention::PowerPc,
+        Convention::SyscallPowerPc,
+        Convention::Elfv2,
+        Convention::SyscallPowerPc64,
+        Convention::GoWriteBarrier,
+        Convention::GoWriteBarrierArm64,
+        Convention::GoAbi0,
+        Convention::GoAbi0Arm64,
+        Convention::Wasm,
+        Convention::WindowsArm64,
+    ] {
+        assert!(
+            convention.clobbered().is_sorted_by(|one, next| one < next),
+            "{convention:?}"
+        );
+    }
+}

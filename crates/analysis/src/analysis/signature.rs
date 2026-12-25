@@ -1191,10 +1191,10 @@ fn parameter_types(
             exact,
         };
         origins.slots = origins.saved(blocks);
-        origins.settle(blocks);
-        origins
+        let entry = origins.settle(blocks);
+        (origins, entry)
     };
-    let origins = settle(false);
+    let (origins, entry) = settle(false);
 
     let mut vector_reads: FxHashMap<u16, Option<u8>> = FxHashMap::default();
     for stmt in blocks.iter().flat_map(|block| &block.stmts) {
@@ -1254,7 +1254,6 @@ fn parameter_types(
     let mut code_pointers: FxHashSet<u16> = FxHashSet::default();
     // Arguments stored through, which no prototype's const may claim.
     let mut stored: FxHashSet<u16> = FxHashSet::default();
-    let entry = origins.entries(blocks);
     origins.visit(blocks, &entry, &mut |_, _, stmt, origin| {
         if let StmtKind::Store { addr, .. } = &stmt.kind
             && let Some(target) =
@@ -1351,8 +1350,8 @@ fn parameter_types(
             param.ty = CType::pointer_to(CType::Void);
         }
     }
-    let copied = settle(true);
-    let offered = prototype_types(blocks, &copied, callees);
+    let (copied, copied_entry) = settle(true);
+    let offered = prototype_types(blocks, (&copied, &copied_entry), callees);
     for param in params.iter_mut() {
         if let Some(ty) = offered.get(&param.index) {
             crate::analysis::typing::settle_param(param, ty);
@@ -1982,7 +1981,11 @@ fn handed_on(
     bits_of: &dyn Fn(u64) -> u32,
 ) -> FxHashSet<u16> {
     let mut handed = FxHashSet::default();
-    if params.is_empty() {
+    let takes = |stmt: &Stmt| {
+        let target = stmt.call().and_then(|call| call.target);
+        target.is_some_and(|target| bits_of(target) != 0)
+    };
+    if params.is_empty() || !blocks.iter().flat_map(|block| &block.stmts).any(takes) {
         return handed;
     }
     let mut definitions: FxHashMap<u16, usize> = FxHashMap::default();
@@ -2008,8 +2011,8 @@ fn handed_on(
         pointer: vlk_arch::arch::pointer_bytes(isa),
         exact: true,
     };
-    origins.settle(blocks);
-    origins.walk(blocks, &mut |_, _, stmt, origin| {
+    let entry = origins.settle(blocks);
+    origins.visit(blocks, &entry, &mut |_, _, stmt, origin| {
         let StmtKind::Call(Call {
             target: Some(target),
             args,
@@ -2047,11 +2050,11 @@ fn handed_on(
 
 fn prototype_types(
     blocks: &[Block],
-    origins: &Origins,
+    (origins, entry): (&Origins, &[Option<FxHashMap<u16, u16>>]),
     callees: CalleePrototypeLookup<'_>,
 ) -> FxHashMap<u16, CType> {
     let mut offered: FxHashMap<u16, CType> = FxHashMap::default();
-    origins.walk(blocks, &mut |_, _, stmt, origin| {
+    origins.visit(blocks, entry, &mut |_, _, stmt, origin| {
         let StmtKind::Call(Call {
             args, convention, ..
         }) = &stmt.kind
@@ -2174,17 +2177,19 @@ struct Origins {
 }
 
 impl Origins {
-    /// Walks until the origins agree with what a walk finds.
+    /// Walks until the origins agree with what a walk finds, and gives them on entry to
+    /// each block.
     ///
     /// A walk finds no less from more, so walks that start from nothing only
     /// add. From the slots of [`saved`](Self::saved) they need not go one way: two
     /// slots stored from each other can lose and regain their argument in
     /// turn. What loses it twice stays without, which bounds the changes.
-    fn settle(&mut self, blocks: &[Block]) {
+    fn settle(&mut self, blocks: &[Block]) -> Vec<Option<FxHashMap<u16, u16>>> {
         let mut lost_registers = FxHashMap::default();
         let mut lost_slots = FxHashMap::default();
         loop {
-            let (mut global, mut slots) = self.walk(blocks, &mut |_, _, _, _| {});
+            let entry = self.entries(blocks);
+            let (mut global, mut slots) = self.walk(blocks, &entry);
             global.retain(|register, held| {
                 let before = self.global.get(register).copied();
                 !lost_twice(&mut lost_registers, register, before, Some(*held))
@@ -2196,7 +2201,7 @@ impl Origins {
                 }
             }
             if global == self.global && slots == self.slots {
-                return;
+                return entry;
             }
             self.global = global;
             self.slots = slots;
@@ -2242,14 +2247,6 @@ impl Origins {
         });
     }
 
-    fn walk(&self, blocks: &[Block], visit: &mut OriginVisit<'_>) -> FoundOrigins {
-        if blocks.is_empty() {
-            return (self.global.clone(), FxHashMap::default());
-        }
-        let entry = self.entries(blocks);
-        self.walk_from(blocks, &entry, visit)
-    }
-
     /// Visits each statement with its origins, without collecting what
     /// spills hold.
     fn visit(
@@ -2289,12 +2286,8 @@ impl Origins {
         )
     }
 
-    fn walk_from(
-        &self,
-        blocks: &[Block],
-        entry: &[Option<FxHashMap<u16, u16>>],
-        visit: &mut OriginVisit<'_>,
-    ) -> FoundOrigins {
+    /// What a walk from `entry` finds.
+    fn walk(&self, blocks: &[Block], entry: &[Option<FxHashMap<u16, u16>>]) -> FoundOrigins {
         let mut found = (self.global.clone(), FxHashMap::default());
         let mut analysis = vlk_ir::ir::cfg::analysis(
             |origin: &mut FxHashMap<u16, u16>, _, stmt| {
@@ -2302,9 +2295,7 @@ impl Origins {
             },
             vlk_ir::ir::cfg::agree,
         );
-        vlk_ir::ir::cfg::visit(&mut analysis, blocks, entry, |origin, at, stmt| {
-            visit(at.block, at.position, stmt, origin)
-        });
+        vlk_ir::ir::cfg::visit(&mut analysis, blocks, entry, |_, _, _| {});
         drop(analysis);
         // An instruction that writes memory where no store shows it leaves
         // only the private slots of a fixed frame as they were stored.

@@ -71,20 +71,18 @@ pub fn frame_load_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
 }
 
 fn fold(ir: &mut FunctionIr, frame_loads: FrameLoads, declared: &FxHashSet<u16>) {
-    let types = crate::analysis::variables::types(ir);
+    // Typed as the function was before anything is folded.
+    let types = std::cell::OnceCell::new();
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let mut live_in = live_in(ir);
     let volatile = volatile_registers(ir);
     let cfg = Cfg::of(ir);
     let moves = Moves::of(ir);
-    let kept = |index: u16, value: &Expr| {
-        !(VARIABLE_BASE..VALUE_BASE).contains(&index)
-            || types.get(&index).is_none_or(|ty| match ty {
-                CType::Pointer(_) => {
-                    ty.pointee_struct().is_some() && (reads_memory(value) || faults(value))
-                }
-                _ => ty.integer().is_none(),
-            })
+    let kept = |ty: &CType, value: &Expr| match ty {
+        CType::Pointer(_) => {
+            ty.pointee_struct().is_some() && (reads_memory(value) || faults(value))
+        }
+        _ => ty.integer().is_none(),
     };
     for block in 0..ir.blocks.len() {
         if opaque(&ir.blocks[block]) {
@@ -98,11 +96,12 @@ fn fold(ir: &mut FunctionIr, frame_loads: FrameLoads, declared: &FxHashSet<u16>)
             };
             if declared.contains(&dest.index)
                 || volatile.contains(&dest.index)
-                || kept(dest.index, value)
+                || !(VARIABLE_BASE..VALUE_BASE).contains(&dest.index)
             {
                 continue;
             }
-            let (dest, value) = (*dest, truncated(value, dest.width));
+            let (dest, assigned) = (*dest, value);
+            let value = truncated(value, dest.width);
             let Some((at, reader)) = reader(
                 ir,
                 &Paths {
@@ -117,6 +116,10 @@ fn fold(ir: &mut FunctionIr, frame_loads: FrameLoads, declared: &FxHashSet<u16>)
             ) else {
                 continue;
             };
+            let types = types.get_or_init(|| crate::analysis::variables::types(ir));
+            if types.get(&dest.index).is_none_or(|ty| kept(ty, assigned)) {
+                continue;
+            }
             if (at, reader) != (block, index + 1) {
                 let mut sources = FxHashSet::default();
                 collect_reads(&value, &mut sources);

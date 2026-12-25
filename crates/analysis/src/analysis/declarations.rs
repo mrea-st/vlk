@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
 
@@ -8,15 +9,25 @@ use vlk_loader::loader::Image;
 use vlk_program::program::Program;
 use vlk_types::types::CType;
 
-pub fn recover(program: &Program, functions: &mut [Analysis]) {
+/// Gives the function at `root` among `functions` what their calls tell of the parameters
+/// of the imports and the functions it mentions.
+pub fn recover(program: &Program, functions: &mut [Arc<Analysis>], root: u64) {
     let image = program.image();
+    let Some(at) = functions
+        .iter()
+        .position(|analysis| analysis.ir.addr == root)
+    else {
+        return;
+    };
+    let mentioned = super::sharing::mentioned(image, &functions[at].ir);
     let available: BTreeSet<_> = functions.iter().map(|analysis| analysis.ir.addr).collect();
-    let imports = import_arguments(program, functions, &available);
+    let imports = import_arguments(program, functions, &available, &mentioned);
     let targets: BTreeSet<_> = functions
         .iter()
         .filter_map(|analysis| {
             let ir = &analysis.ir;
-            (ir.params.is_empty()
+            (mentioned.contains(&ir.addr)
+                && ir.params.is_empty()
                 && !image.go_code(ir.addr)
                 && ir.stack_params.is_empty()
                 && !ir.variadic
@@ -68,16 +79,12 @@ pub fn recover(program: &Program, functions: &mut [Analysis]) {
             Some((target, Unread { params, ret }))
         })
         .collect();
-    for analysis in functions {
-        let ir = &mut analysis.ir;
-        for target in super::sharing::mentioned(image, ir) {
-            if let Some(types) = imports.get(&target) {
-                ir.callee_mut(target).import_arguments = Some(types.clone());
-            }
-            if let Some(unread) = unread.get(&target) {
-                ir.callee_mut(target).unread = Some(unread.clone());
-            }
-        }
+    let ir = &mut Arc::make_mut(&mut functions[at]).ir;
+    for (target, types) in imports {
+        ir.callee_mut(target).import_arguments = Some(types);
+    }
+    for (target, unread) in unread {
+        ir.callee_mut(target).unread = Some(unread);
     }
 }
 
@@ -97,14 +104,15 @@ pub fn unknown_import(image: &Image, target: u64) -> bool {
 
 fn import_arguments(
     program: &Program,
-    functions: &[Analysis],
+    functions: &[Arc<Analysis>],
     available: &BTreeSet<u64>,
+    mentioned: &BTreeSet<u64>,
 ) -> BTreeMap<u64, Vec<CType>> {
     let image = program.image();
     let mut found: BTreeMap<u64, Option<Vec<CType>>> = BTreeMap::new();
     let mut seen: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
     for analysis in functions {
-        // How many statements write each register, counted where a call of an import asks.
+        // How many statements write each parameter, counted where a call of an import asks.
         let writes = std::cell::OnceCell::new();
         for stmt in analysis.ir.blocks.iter().flat_map(|block| &block.stmts) {
             let Stmt {
@@ -121,7 +129,8 @@ fn import_arguments(
             else {
                 continue;
             };
-            if !unknown_import(image, *target)
+            if !mentioned.contains(target)
+                || !unknown_import(image, *target)
                 || analysis
                     .ir
                     .callee(*target)
@@ -133,7 +142,7 @@ fn import_arguments(
                 continue;
             }
             seen.entry(*target).or_default().insert(analysis.ir.addr);
-            let writes = writes.get_or_init(|| register_writes(&analysis.ir));
+            let writes = writes.get_or_init(|| parameter_writes(&analysis.ir));
             let types = args.as_ref().filter(|_| !undecided).and_then(|args| {
                 args.iter()
                     .map(|arg| import_argument_type(image, analysis, arg, writes, Some(stmt)))
@@ -164,18 +173,18 @@ fn import_arguments(
         .collect()
 }
 
-/// How many statements of the function write each register.
-pub fn register_writes(ir: &vlk_ir::ir::FunctionIr) -> FxHashMap<u16, usize> {
-    let mut writes = FxHashMap::default();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        let written: BTreeSet<u16> = vlk_ir::ir::visit::statement_writes(stmt)
-            .into_iter()
-            .collect();
-        for register in written {
-            *writes.entry(register).or_default() += 1;
-        }
-    }
-    writes
+/// How many statements of the function write the register of each parameter.
+pub fn parameter_writes(ir: &vlk_ir::ir::FunctionIr) -> FxHashMap<u16, usize> {
+    let writes = |register| {
+        let stmts = ir.blocks.iter().flat_map(|block| &block.stmts);
+        stmts
+            .filter(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, register))
+            .count()
+    };
+    ir.params
+        .iter()
+        .map(|param| (param.index, writes(param.index)))
+        .collect()
 }
 
 pub fn import_argument_type(

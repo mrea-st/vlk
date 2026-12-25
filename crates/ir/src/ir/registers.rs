@@ -49,8 +49,8 @@ impl FunctionIr {
             .for_each(&mut used);
         self.value_types.keys().copied().for_each(&mut used);
         for stmt in self.blocks.iter().flat_map(|block| &block.stmts) {
-            let (writes, reads) = super::visit::statement_registers(stmt);
-            writes.into_iter().chain(reads).for_each(&mut used);
+            super::visit::for_each_write(stmt, &mut used);
+            super::visit::for_each_read(stmt, &mut used);
         }
         next..VALUE_BASE
     }

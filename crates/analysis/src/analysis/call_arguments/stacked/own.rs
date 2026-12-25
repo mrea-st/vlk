@@ -112,7 +112,9 @@ impl Own {
                 .iter()
                 .filter_map(|next| code.frame.entry(*next))
             {
-                own.lost.extend(assigned.iter().filter_map(|register| {
+                // An address in a register that nothing reads is not lost.
+                let read = assigned.iter().filter(|register| state.follows(**register));
+                own.lost.extend(read.filter_map(|register| {
                     let left = state.register(*register).in_frame()?;
                     (next.register(*register) == Value::MayPoint).then_some((*register, left))
                 }));

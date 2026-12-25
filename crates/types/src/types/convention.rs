@@ -1027,7 +1027,10 @@ impl Convention {
     pub fn clobbers_register(self, known: Option<Registers>, register: u16) -> bool {
         match known {
             Some(known) => known.contains(register),
-            None => self.clobbered().contains(&register),
+            None => {
+                debug_assert!(self.clobbered().is_sorted());
+                self.clobbered().binary_search(&register).is_ok()
+            }
         }
     }
 
@@ -1104,8 +1107,15 @@ impl Convention {
             ],
             // And the GE and Q flags and the floating-point condition and
             // saturation flags.
-            Self::Aapcs32 => &ARM32_CLOBBERED[1..],
-            Self::AppleArm32 => &ARM32_CLOBBERED,
+            Self::Aapcs32 => &[
+                0, 1, 2, 3, 12, 14, 16, 17, 18, 19, 64, 65, 66, 67, 68, 69, 70, 71, 80, 81, 82, 83,
+                84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95,
+            ],
+            // And r9.
+            Self::AppleArm32 => &[
+                0, 1, 2, 3, 9, 12, 14, 16, 17, 18, 19, 64, 65, 66, 67, 68, 69, 70, 71, 80, 81, 82,
+                83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95,
+            ],
             // And xmm0 to xmm7, the x87 registers and the float a call returns there.
             Self::Cdecl | Self::Stdcall | Self::Fastcall | Self::Thiscall | Self::Regparm => &[
                 0, 1, 2, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 282, 283,
@@ -1179,12 +1189,6 @@ impl Convention {
         }
     }
 }
-
-/// The registers an ARM call may change: r9 only under Apple's convention.
-static ARM32_CLOBBERED: [u16; 35] = [
-    9, 0, 1, 2, 3, 12, 14, 16, 17, 18, 19, 64, 65, 66, 67, 68, 69, 70, 71, 80, 81, 82, 83, 84, 85,
-    86, 87, 88, 89, 90, 91, 92, 93, 94, 95,
-];
 
 /// How control reaches a callee, which decides what the transfer pushes
 /// on the stack before the callee's first instruction.

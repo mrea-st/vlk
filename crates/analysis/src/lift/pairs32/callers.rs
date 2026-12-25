@@ -803,7 +803,8 @@ fn lifted_calls(program: &Program, address: u64) -> Calls {
     let cfg = Cfg::normal(&blocks);
     let entered_again = cfg.successors.iter().flatten().any(|&next| next == 0);
     let convention = crate::lift::language_convention(image, function.addr);
-    let frame = Frame::new(&blocks, &cfg, Rules::new(image.isa, convention, None));
+    let rules = Rules::new(image.isa, convention, None);
+    let frame = Frame::following(&blocks, &cfg, rules, 0..convention.first_other_register());
     let vfp = image.isa == Isa::Arm32
         && crate::lift::soft_float::float_abi_at(image, function.addr).in_registers(8);
     let successors = vfp.then_some(&cfg.successors);

@@ -741,16 +741,18 @@ pub(super) fn read_past(program: &Program, addr: u64, low: u64, unknown: bool) -
     while let Some(callee) = pending.pop() {
         let itself = calls_itself(program, callee).then_some(&callee);
         for &caller in callers(program, callee).iter().chain(itself) {
-            let Some(blocks) = body(program, caller) else {
+            let observed = observed_of_results(program, caller, low);
+            let Some([whole, part]) = observed.map(|observed| {
+                let of = observed.get(&callee);
+                of.copied().unwrap_or_default()
+            }) else {
                 return true;
             };
-            let ir = super::summary::whole(program.image(), caller, &blocks);
-            let observed = |returned| crate::ssa::result_demands(&ir, callee, returned);
             // What it returns may be read whole, which can only show more.
-            if observed(u64::MAX).is_some_and(|bits| bits <= low) {
+            if whole <= low {
                 continue;
             }
-            if observed(low).is_none_or(|bits| bits > low) {
+            if part > low {
                 return true;
             }
             if seen.insert(caller) {
@@ -762,6 +764,20 @@ pub(super) fn read_past(program: &Program, addr: u64, low: u64, unknown: bool) -
         }
     }
     false
+}
+
+/// The bits the function at `addr` observes of what each callee returns, where all of its own
+/// result is read and where only the bits `low` are; none where its code does not tell.
+fn observed_of_results(
+    program: &Program,
+    addr: u64,
+    low: u64,
+) -> Option<std::sync::Arc<FxHashMap<u64, [u64; 2]>>> {
+    program.facts().results_observed.get_or((addr, low), || {
+        let blocks = body(program, addr)?;
+        let ir = super::summary::whole(program.image(), addr, &blocks);
+        crate::ssa::result_demands(&ir, [u64::MAX, low]).map(std::sync::Arc::new)
+    })
 }
 
 /// The functions the calls and jumps to `addr` lie in.

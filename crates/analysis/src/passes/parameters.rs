@@ -20,8 +20,11 @@ pub fn fold_saved_parameters(ir: &mut FunctionIr) {
     let held = parameter_variables(ir).len();
     super::checked("passes::parameters::keep_entry_values", ir, |ir| {
         let params: Vec<u16> = ir.params.iter().map(|param| param.index).collect();
+        let mut values = None;
         for param in params {
-            keep_entry_value(ir, param);
+            if keep_entry_value(ir, param, &mut values) {
+                values = None;
+            }
         }
     });
     // A value computed from a parameter before a call may now be read where
@@ -220,6 +223,9 @@ fn fold_parameter_copies(
 }
 
 fn fold_copies(ir: &mut FunctionIr, params: &FxHashSet<u16>, integer_types: IntegerTypes) -> bool {
+    if !copied(ir, params) {
+        return false;
+    }
     let values = EntryValues::of(ir);
     let mut copies = Copies::of(ir, &values, params, integer_types);
     // A call may change the parameter's register, while the C parameter keeps its value.
@@ -269,6 +275,22 @@ fn fold_copies(ir: &mut FunctionIr, params: &FxHashSet<u16>, integer_types: Inte
         set_on_entry(ir, holder, param);
     }
     true
+}
+
+/// Whether a register or memory is given what the register of a parameter in `params`
+/// holds, as every copy of one starts.
+fn copied(ir: &FunctionIr, params: &FxHashSet<u16>) -> bool {
+    let mut stmts = ir.blocks.iter().flat_map(|block| &block.stmts);
+    stmts.any(|stmt| match &stmt.kind {
+        StmtKind::Assign { value, .. } | StmtKind::Store { value, .. } => {
+            let mut value = value;
+            while let Expr::Bin { lhs, .. } = value {
+                value = lhs;
+            }
+            matches!(value, Expr::Reg { index, .. } if params.contains(index))
+        }
+        _ => false,
+    })
 }
 
 /// What a copy holds wherever the function reads it.
@@ -472,8 +494,9 @@ fn each_mut(expr: &mut Expr, edit: &mut impl FnMut(&mut Expr)) {
 /// A call or a write may change a parameter's register, while the C
 /// parameter keeps its value. A variable set from the register before any
 /// change and read where it may have happened reads it through a variable
-/// set from the register on entry, which nothing else writes.
-fn keep_entry_value(ir: &mut FunctionIr, param: u16) {
+/// set from the register on entry, which nothing else writes. Says whether there is any;
+/// `values` are those of `ir`, where they are known.
+fn keep_entry_value(ir: &mut FunctionIr, param: u16, values: &mut Option<EntryValues>) -> bool {
     if !ir
         .blocks
         .iter()
@@ -482,9 +505,9 @@ fn keep_entry_value(ir: &mut FunctionIr, param: u16) {
         || assigned(ir, param)
         || parameter_variables(ir).values().any(|held| *held == param)
     {
-        return;
+        return false;
     }
-    let values = EntryValues::of(ir);
+    let values = values.get_or_insert_with(|| EntryValues::of(ir));
     let changed = |state: &State| state.register(param).is_none();
     let mut copies: FxHashSet<u16> = FxHashSet::default();
     values.visit(&ir.blocks, |state, stmt| {
@@ -496,6 +519,9 @@ fn keep_entry_value(ir: &mut FunctionIr, param: u16) {
             copies.insert(dest.index);
         }
     });
+    if copies.is_empty() {
+        return false;
+    }
     let mut copy_read_after_change = false;
     values.visit(&ir.blocks, |state, stmt| {
         copy_read_after_change |= changed(state)
@@ -504,13 +530,13 @@ fn keep_entry_value(ir: &mut FunctionIr, param: u16) {
                 .any(|index| copies.contains(index));
     });
     if !copy_read_after_change {
-        return;
+        return false;
     }
     let Some(holder) = ir
         .unused_variable()
         .filter(|_| has_entry_variable(ir, param))
     else {
-        return;
+        return false;
     };
     let entry_value = FxHashMap::from_iter([(param, holder)]);
     values.edit(&mut ir.blocks, |state, stmt| {
@@ -521,6 +547,7 @@ fn keep_entry_value(ir: &mut FunctionIr, param: u16) {
         }
     });
     set_on_entry(ir, holder, param);
+    true
 }
 
 fn set_on_entry(ir: &mut FunctionIr, holder: u16, param: u16) {
@@ -643,11 +670,11 @@ fn has_entry_variable(ir: &FunctionIr, param: u16) -> bool {
         .iter()
         .find(|held| held.index == param)
         .is_some_and(|held| held.ty.is_pointer() || held.ty.integer().is_some());
-    let entered_once = ir
-        .blocks
-        .first()
-        .is_some_and(|entry| vlk_ir::ir::cfg::Cfg::of(ir).entries(entry.start) == 0);
-    scalar && entered_once
+    scalar
+        && ir
+            .blocks
+            .first()
+            .is_some_and(|entry| vlk_ir::ir::cfg::Cfg::of(ir).entries(entry.start) == 0)
 }
 
 #[cfg(test)]

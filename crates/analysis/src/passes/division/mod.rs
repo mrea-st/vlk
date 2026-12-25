@@ -10,10 +10,10 @@ mod smt_tests;
 #[cfg(test)]
 mod tests;
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_ir::ir::semantics::mask;
-use vlk_ir::ir::visit::{children, children_mut};
+use vlk_ir::ir::visit::{children, children_mut, collect_reads};
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 use vlk_types::types::Extension;
 
@@ -140,7 +140,13 @@ impl Values {
             returned: FxHashMap::default(),
         };
         let extensions = crate::ssa::extended_values(ssa);
-        for value in ssa.entry.values() {
+        // Nothing is computed from the others.
+        let mut read = FxHashSet::default();
+        let stmts = ssa.ir.blocks.iter().flat_map(|block| &block.stmts);
+        for operand in stmts.flat_map(Stmt::operands) {
+            collect_reads(operand, &mut read);
+        }
+        for value in ssa.entry.values().filter(|value| read.contains(value)) {
             let mut node = values.graph.leaf(64);
             if let Some(extension) = extensions.get(value) {
                 let (bits, width) = (u32::from(extension.bits), u32::from(extension.width));
@@ -166,7 +172,10 @@ impl Values {
             (1..ir.blocks.len()).filter(|block| !ssa.cfg.dominators().reachable(*block));
         let mut pending: Vec<usize> = unreachable.chain([0]).collect();
         while let Some(block) = pending.pop() {
-            for phi in &ssa.phis[block] {
+            for phi in ssa.phis[block]
+                .iter()
+                .filter(|phi| read.contains(&phi.value))
+            {
                 let node = values.graph.leaf(64);
                 values.define(phi.value, node, Definition::Start(block));
             }
@@ -197,7 +206,8 @@ impl Values {
                     }
                     _ => {
                         loaded.clear();
-                        for value in vlk_ir::ir::visit::statement_writes(renamed) {
+                        let written = vlk_ir::ir::visit::statement_writes(renamed).into_iter();
+                        for value in written.filter(|value| read.contains(value)) {
                             let node = values.graph.leaf(64);
                             values.define(value, node, Definition::At(place));
                         }

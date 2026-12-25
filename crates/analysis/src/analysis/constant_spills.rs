@@ -1,8 +1,10 @@
 //! Constant frame values kept across calls that cannot write the caller's memory.
 
+use rustc_hash::FxHashSet;
+
 use super::indirect::{Edges, closed_normal_flow};
 use crate::passes::frame_slots::{apart, frame_slot};
-use vlk_ir::ir::frame::{Address, VolatileSlots};
+use vlk_ir::ir::frame::{Address, Frame, VolatileSlots};
 use vlk_ir::ir::memory::call_reach;
 use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_loader::loader::Image;
@@ -34,7 +36,8 @@ pub(super) fn forward(ir: &mut FunctionIr, program: &Program) {
                 }
             )
         })
-    }) {
+    }) || !reads_back(ir)
+    {
         return;
     }
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
@@ -141,6 +144,21 @@ pub(super) fn forward(ir: &mut FunctionIr, program: &Program) {
         crate::passes::simplify::simplify(&mut normalized);
         *ir = normalized;
     }
+}
+
+/// Whether the function loads from its frame what one of its statements stores there.
+fn reads_back(ir: &FunctionIr) -> bool {
+    let mut stored = FxHashSet::default();
+    let mut loaded = FxHashSet::default();
+    Frame::of(ir).visit(&ir.blocks, |state, _, stmt| {
+        if let StmtKind::Store { addr, width, .. } = &stmt.kind {
+            stored.extend(state.value(addr).in_frame().map(|at| (at, *width)));
+        }
+        for (addr, width) in vlk_ir::ir::visit::statement_loads(stmt) {
+            loaded.extend(state.value(addr).in_frame().map(|at| (at, width)));
+        }
+    });
+    !stored.is_disjoint(&loaded)
 }
 
 /// A constant one statement alone keeps in the frame.

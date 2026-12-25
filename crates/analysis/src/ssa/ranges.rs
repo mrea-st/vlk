@@ -1352,12 +1352,12 @@ impl<'a> Ranges<'a> {
         }
     }
 
-    /// One pass over the blocks that can run; true when anything changed.
-    fn sweep(&mut self, narrowing: bool) -> bool {
+    /// One pass over those of `blocks` that can run; true when anything changed.
+    fn sweep(&mut self, blocks: &[usize], narrowing: bool) -> bool {
         let ssa = self.ssa;
         self.told.borrow_mut().clear();
         let mut changed = false;
-        for &block in ssa.cfg.order() {
+        for &block in blocks {
             if !self.executable[block] {
                 continue;
             }
@@ -1499,11 +1499,14 @@ impl<'a> Ranges<'a> {
         ranges.edges.insert((ENTRY, 0));
         // Facts only grow, and a φ that keeps growing soon has only known low bits left to
         // lose, so this ends.
-        while ranges.sweep(false) {}
+        ranges.sweep(ssa.cfg.order(), false);
+        // What is known before every loop is settled.
+        let looped = after_loops(ssa);
+        while ranges.sweep(&looped, false) {}
         // Jumping ahead may have overshot; recomputing from the settled
         // facts stays above every value that can occur.
         for _ in 0..2 {
-            ranges.sweep(true);
+            ranges.sweep(&looped, true);
         }
         ranges
     }
@@ -1647,6 +1650,23 @@ impl<'a> Ranges<'a> {
     pub fn executable(&self, block: usize) -> bool {
         self.executable[block]
     }
+}
+
+/// The blocks that a block after them in the order leads to, and all that those lead to, in
+/// the order.
+fn after_loops(ssa: &Ssa) -> Vec<usize> {
+    let mut passed = vec![false; ssa.predecessors.len()];
+    let mut looped = vec![false; ssa.predecessors.len()];
+    let mut found = Vec::new();
+    for &block in ssa.cfg.order() {
+        let mut entering = ssa.predecessors[block].iter();
+        if entering.any(|from| *from != ENTRY && (!passed[*from] || looped[*from])) {
+            looped[block] = true;
+            found.push(block);
+        }
+        passed[block] = true;
+    }
+    found
 }
 
 fn covered(fact: Fact, width: u8, cases: &[(i64, u64)]) -> bool {

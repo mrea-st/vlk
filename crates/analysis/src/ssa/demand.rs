@@ -465,22 +465,26 @@ pub fn entry_demands(ir: &FunctionIr, returns: &[u64]) -> Option<FxHashMap<u16, 
     )
 }
 
-/// The bits observed of what the direct calls of `callee` leave in the return register,
-/// where `returned` are those observed of a value the function itself returns.
-pub fn result_demands(ir: &FunctionIr, callee: u64, returned: u64) -> Option<u64> {
-    if !demands_known(ir, &[returned]) {
+/// The bits observed of what the direct calls of each callee leave in the return register,
+/// for each of the masks `returned` of the bits observed of a value the function itself
+/// returns.
+pub fn result_demands(ir: &FunctionIr, returned: [u64; 2]) -> Option<FxHashMap<u64, [u64; 2]>> {
+    if !demands_known(ir, &returned[..1]) {
         return None;
     }
     let stores = private_store_demands(ir).unwrap_or_default();
     let ssa = build(ir)?;
-    let demand = demanded_bits(&ssa, &[returned], &stores);
-    let mut observed = 0;
+    let demands = returned.map(|returned| demanded_bits(&ssa, &[returned], &stores));
+    let mut observed: FxHashMap<u64, [u64; 2]> = FxHashMap::default();
     for (block, body) in ssa.ir.blocks.iter().enumerate() {
         for (position, stmt) in body.stmts.iter().enumerate() {
-            if !matches!(&stmt.kind, StmtKind::Call(Call { target: Some(target), .. }) if *target == callee)
-            {
+            let StmtKind::Call(Call {
+                target: Some(target),
+                ..
+            }) = &stmt.kind
+            else {
                 continue;
-            }
+            };
             let left = ssa.implicit_writes.get(&(block, position));
             let values = (stmt.primary_call_output().map(|output| output.dest.index))
                 .into_iter()
@@ -490,8 +494,11 @@ pub fn result_demands(ir: &FunctionIr, callee: u64, returned: u64) -> Option<u64
                         .filter(|(register, _)| *register == vlk_arch::arch::RETURN)
                         .map(|(_, value)| *value),
                 );
+            let observed = observed.entry(*target).or_default();
             for value in values {
-                observed |= demand.get(&value).copied().unwrap_or(0);
+                for (observed, demand) in observed.iter_mut().zip(&demands) {
+                    *observed |= demand.get(&value).copied().unwrap_or(0);
+                }
             }
         }
     }

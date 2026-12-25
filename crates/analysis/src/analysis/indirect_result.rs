@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use vlk_ir::ir::frame::Frame;
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_program::program::Program;
@@ -305,14 +307,16 @@ fn read_from_register(ir: &FunctionIr, register: u16) -> Option<FunctionIr> {
             reload(child, slots, register);
         }
     }
+    let mut stmts = ir.blocks.iter().flat_map(|block| &block.stmts);
+    let saved = stmts.clone().any(|stmt| {
+        matches!(&stmt.kind, StmtKind::Store { value: Expr::Reg { index, .. }, .. }
+            if *index == register)
+    });
+    if !saved || stmts.any(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, register)) {
+        return None;
+    }
     let slots = super::structures::FrameSlots::of(ir);
-    if !slots.held.values().any(|held| *held == register)
-        || ir
-            .blocks
-            .iter()
-            .flat_map(|block| &block.stmts)
-            .any(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, register))
-    {
+    if !slots.held.values().any(|held| *held == register) {
         return None;
     }
     let mut ir = ir.clone();
@@ -399,6 +403,9 @@ fn derive(ir: &FunctionIr, stmt: &Stmt, state: &mut Derived) {
 /// callee's. The address is the last argument, a place in the caller's
 /// frame; reads stop at the first byte the caller writes past `from`.
 pub fn result_reads(ir: &FunctionIr, calls: &dyn Fn(&Stmt) -> bool, from: u64) -> u64 {
+    if !ir.blocks.iter().flat_map(|block| &block.stmts).any(calls) {
+        return 0;
+    }
     let mut buffers = Vec::new();
     let mut stored: Vec<(i64, i64)> = Vec::new();
     let mut read: Vec<(i64, i64)> = Vec::new();
@@ -654,7 +661,7 @@ fn result_memories(
 /// Gives each function of `memories` that leaves its result to a callee the structure
 /// that callee returns.
 fn lend_structures(
-    functions: &mut [crate::analysis::Analysis],
+    functions: &mut [Arc<crate::analysis::Analysis>],
     memories: &std::collections::BTreeMap<u64, ResultMemory>,
 ) {
     use vlk_types::types::CType;
@@ -702,7 +709,7 @@ fn lend_structures(
                 .map(|structure| structure.name.clone())
                 .filter(|name| callee.shared_structures.contains(name))
                 .collect();
-            let ir = &mut functions[at].ir;
+            let ir = &mut Arc::make_mut(&mut functions[at]).ir;
             for structure in structures {
                 ir.structures.retain(|other| other.name != structure.name);
                 ir.structures.push(vlk_types::types::Structure {
@@ -726,7 +733,7 @@ fn lend_structures(
 /// Where the memory is passed to a callee of unknown accesses, it spans what
 /// every caller has room for, and the address stays an argument if that is not
 /// known either.
-pub fn settle(program: &Program, functions: &mut [crate::analysis::Analysis], root: u64) {
+pub fn settle(program: &Program, functions: &mut [Arc<crate::analysis::Analysis>], root: u64) {
     let image = program.image();
     if image.isa != vlk_base::target::Isa::AArch64 {
         return;
@@ -744,6 +751,16 @@ pub fn settle(program: &Program, functions: &mut [crate::analysis::Analysis], ro
         .collect();
     let mut sizes = std::collections::BTreeMap::new();
     for (&addr, memory) in &memories {
+        let analysis = functions
+            .iter()
+            .find(|analysis| analysis.ir.addr == addr)
+            .expect("a function with result memory");
+        // A result none of whose fields is known reads no better as a value.
+        let Some(layout) = result_structure(&analysis.ir, memory.register)
+            .filter(|structure| !structure.fields.is_empty())
+        else {
+            continue;
+        };
         let callers = crate::analysis::results::callers(program, addr);
         let read = if callers.len() <= READ_CALLERS {
             functions
@@ -760,16 +777,6 @@ pub fn settle(program: &Program, functions: &mut [crate::analysis::Analysis], ro
                 .unwrap_or(0)
         } else {
             0
-        };
-        let analysis = functions
-            .iter()
-            .find(|analysis| analysis.ir.addr == addr)
-            .expect("a function with result memory");
-        // A result none of whose fields is known reads no better as a value.
-        let Some(layout) = result_structure(&analysis.ir, memory.register)
-            .filter(|structure| !structure.fields.is_empty())
-        else {
-            continue;
         };
         let bytes = memory.extent.max(read).max(structure_end(layout));
         let alignment = structure_alignment(layout);
@@ -796,12 +803,13 @@ pub fn settle(program: &Program, functions: &mut [crate::analysis::Analysis], ro
         sizes.insert(addr, (bytes, size));
     }
     for analysis in functions.iter_mut() {
-        let ir = &mut analysis.ir;
-        if let (Some(size), Some(memory)) = (sizes.get(&ir.addr), memories.get(&ir.addr)) {
-            return_by_value(ir, memory.register, size.1);
-        } else if let Some((register, ty)) = declared_memory_result(ir)
-            && result_memory(ir, &written).is_some()
+        let addr = analysis.ir.addr;
+        if let (Some(size), Some(memory)) = (sizes.get(&addr), memories.get(&addr)) {
+            return_by_value(&mut Arc::make_mut(analysis).ir, memory.register, size.1);
+        } else if let Some((register, ty)) = declared_memory_result(&analysis.ir)
+            && result_memory(&analysis.ir, &written).is_some()
         {
+            let ir = &mut Arc::make_mut(analysis).ir;
             if let Some(param) = ir.params.iter_mut().find(|param| param.index == register) {
                 param.ty = vlk_types::types::CType::pointer_to(ty.clone());
             }
@@ -851,7 +859,7 @@ pub fn settle(program: &Program, functions: &mut [crate::analysis::Analysis], ro
             carried(&callee.structures, &name),
         ));
     }
-    let ir = &mut functions[at].ir;
+    let ir = &mut Arc::make_mut(&mut functions[at]).ir;
     for (target, signature, structures) in declarations {
         for structure in structures {
             if !ir
