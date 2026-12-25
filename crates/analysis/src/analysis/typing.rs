@@ -144,9 +144,7 @@ fn call_output_entry_demands(
     ir: &FunctionIr,
     outputs: &LiveCallOutputs,
 ) -> Option<rustc_hash::FxHashMap<RegisterIndex, u64>> {
-    let Some(outputs) = outputs.as_ref() else {
-        return None;
-    };
+    let outputs = outputs.as_ref()?;
     let excluded = ir.code.blocks.iter().enumerate().any(|(block, body)| {
         body.stmts.iter().enumerate().any(|(position, stmt)| {
             stmt.call_outputs().iter().any(|output| {

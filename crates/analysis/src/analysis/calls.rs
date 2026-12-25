@@ -214,10 +214,7 @@ fn recover_named_parameters(program: &Program, target: u64) -> Option<Vec<CType>
 
 pub fn virtual_signature(program: &Program, address: u64) -> Option<DeclaredSignature> {
     let image = program.image();
-    let Some(types) = vlk_loader::loader::dwarf::virtual_calls::function_types(image, address)
-    else {
-        return None;
-    };
+    let types = vlk_loader::loader::dwarf::virtual_calls::function_types(image, address)?;
     let mut signature = crate::conventions::declared::callee_declaration(&types);
     for (_, ty) in &mut signature.params {
         if ty.is_pointer() {

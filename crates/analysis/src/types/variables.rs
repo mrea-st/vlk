@@ -597,28 +597,18 @@ fn derived_structure(ir: &FunctionIr, index: RegisterIndex) -> Option<CType> {
     if dest.width < 8 * pointer || assignments.next().is_some() {
         return None;
     }
-    let Some(source) = base(value) else {
-        return None;
-    };
-    let Some(param) = ir
+    let source = base(value)?;
+    let param = ir
         .declaration
         .params
         .iter()
-        .find(|param| param.index == source)
-    else {
-        return None;
-    };
-    let Some(name) = param.ty.pointee_struct() else {
-        return None;
-    };
-    let Some(definition) = ir
+        .find(|param| param.index == source)?;
+    let name = param.ty.pointee_struct()?;
+    let definition = ir
         .types
         .definitions
         .iter()
-        .find(|definition| definition.name.strip_prefix("struct ") == Some(name))
-    else {
-        return None;
-    };
+        .find(|definition| definition.name.strip_prefix("struct ") == Some(name))?;
     if ir
         .types
         .definitions
@@ -1493,9 +1483,7 @@ pub fn base(addr: &Expr) -> Option<RegisterIndex> {
         } => Some(*index),
         _ => None,
     });
-    let Some(register) = registers.next() else {
-        return None;
-    };
+    let register = registers.next()?;
     let rest_are_offsets = found.iter().all(|(term, _)| match term {
         Expr::Reg { index, .. } => *index == register,
         Expr::Const(..) => !term.is_address(),

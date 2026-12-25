@@ -195,9 +195,7 @@ fn indirect_jumps(
         ) {
             continue;
         }
-        let Some(original) = raw.iter().find(|other| other.start == block.start) else {
-            return None;
-        };
+        let original = raw.iter().find(|other| other.start == block.start)?;
         let Some(Stmt {
             kind: StmtKind::BrIndirect { target, .. },
             ..

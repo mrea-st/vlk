@@ -1194,9 +1194,7 @@ pub fn qualifies(ir: &FunctionIr, no_references: bool, mode: Mode) -> Result<(),
             | StmtKind::ExceptionReturn => {}
         }
         for operand in stmt.operands() {
-            if let Err(reason) = pure(operand, memory) {
-                return Err(reason);
-            }
+            pure(operand, memory)?;
         }
     }
     // The other pass takes what this one leaves to memory.
@@ -3065,15 +3063,10 @@ pub fn function_address_declarations(code: &str) -> Vec<FunctionAddressDeclarati
 pub fn defined_types(code: &str) -> Vec<String> {
     code.lines()
         .filter_map(|line| {
-            let Some((declaration, _)) = line.split_once(" {") else {
-                return None;
-            };
-            let Some(name) = declaration
+            let (declaration, _) = line.split_once(" {")?;
+            let name = declaration
                 .strip_prefix("struct ")
-                .or_else(|| declaration.strip_prefix("union "))
-            else {
-                return None;
-            };
+                .or_else(|| declaration.strip_prefix("union "))?;
             (!name.is_empty()
                 && name
                     .bytes()
@@ -3300,9 +3293,7 @@ pub fn physical_stack_signature(ir: &FunctionIr) -> Option<DeclaredSignature> {
     {
         return None;
     }
-    let Some(start) = ir.declaration.convention.stack_arguments() else {
-        return None;
-    };
+    let start = ir.declaration.convention.stack_arguments()?;
     // Each stack argument is a scalar of a slot, or a structure of two
     // slots, in the slots after the one before it.
     let pair = |param: &vlk::types::StackParam| {
@@ -3388,9 +3379,7 @@ pub fn physical_stack_signature(ir: &FunctionIr) -> Option<DeclaredSignature> {
 }
 
 pub fn physical_stack_call(ir: &FunctionIr, rows: usize) -> Option<AggregateCall> {
-    let Some(signature) = physical_stack_signature(ir) else {
-        return None;
-    };
+    let signature = physical_stack_signature(ir)?;
     let bytes = vlk::arch::pointer_bytes(ir.isa);
     Some(AggregateCall {
         signature,

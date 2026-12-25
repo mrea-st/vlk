@@ -30,9 +30,7 @@ pub(super) fn normalize(
         }
         *information += 4;
         last_end = offset + 4;
-        let Some(instruction) = arm32_instruction(&chunk, ArmMode::Arm, false) else {
-            return None;
-        };
+        let instruction = arm32_instruction(&chunk, ArmMode::Arm, false)?;
         terminal = instruction.ends();
         let target = addr
             .checked_add(offset as u64)

@@ -51,7 +51,6 @@ yaxpeax-arm = "0.5.0"
 # The lints of every member but the root package, which adds the two that
 # ask a published interface to be documented.
 [workspace.lints.clippy]
-question_mark = "allow"
 expect_used = "allow"
 unreadable_literal = "allow"
 exhaustive_enums = "allow"
@@ -151,7 +150,6 @@ path = "tests/validate.rs"
 required-features = ["validate"]
 
 [lints.clippy]
-question_mark = "allow"
 expect_used = "allow"
 unreadable_literal = "allow"
 exhaustive_enums = "allow"

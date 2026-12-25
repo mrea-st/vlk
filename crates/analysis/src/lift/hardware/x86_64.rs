@@ -119,9 +119,7 @@ fn runner() -> Option<Command> {
         }
         Some(binary)
     });
-    let Some(binary) = built.clone() else {
-        return None;
-    };
+    let binary = built.clone()?;
     Some(if translated {
         let mut command = Command::new("arch");
         command.arg("-x86_64").arg(binary);
@@ -476,17 +474,13 @@ struct Prepared {
 
 fn prepare_case(seed: u64, info: &mut InstructionInfoFactory) -> Option<Prepared> {
     let mut body = compare(seed);
-    let Some(decoded) = decode(&body) else {
-        return None;
-    };
+    let decoded = decode(&body)?;
     let mut instructions = vec![decoded];
     for (index, salt) in [0, 0x5eed].into_iter().enumerate() {
         if index == 1 && hash(seed, 7) & 1 == 0 {
             break;
         }
-        let Some((bytes, decoded)) = random_instruction(seed ^ salt, info) else {
-            return None;
-        };
+        let (bytes, decoded) = random_instruction(seed ^ salt, info)?;
         body.extend(bytes);
         instructions.push(decoded);
     }

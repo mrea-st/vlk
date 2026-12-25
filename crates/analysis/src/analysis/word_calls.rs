@@ -32,9 +32,7 @@ pub(crate) fn types(program: &Program, address: u64) -> Option<(Vec<CType>, CTyp
 
 pub(crate) fn definition_types(program: &Program, address: u64) -> Option<(Vec<CType>, CType)> {
     let image = program.image();
-    let Some(types) = types(program, address) else {
-        return None;
-    };
+    let types = types(program, address)?;
     if image
         .functions
         .get(&address)

@@ -178,9 +178,7 @@ fn leaving(image: &Image, function: u64, target: u64, at_entry: Option<bool>) ->
         .next_back()
         .filter(|(start, _)| **start != function)
         .and_then(|(start, function)| {
-            let Some(size) = function.size else {
-                return None;
-            };
+            let size = function.size?;
             Some(start + size)
         })
         .filter(|end| target < *end)

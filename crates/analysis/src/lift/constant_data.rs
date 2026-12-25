@@ -101,9 +101,7 @@ pub(crate) fn constant(image: &Image, address: u64, width: u8) -> Option<u64> {
     if !matches!(width, 1 | 2 | 4 | 8) {
         return None;
     }
-    let Some(end) = address.checked_add(u64::from(width)) else {
-        return None;
-    };
+    let end = address.checked_add(u64::from(width))?;
     let within = |sections: &[std::ops::Range<u64>]| {
         sections
             .iter()
@@ -118,9 +116,7 @@ pub(crate) fn constant(image: &Image, address: u64, width: u8) -> Option<u64> {
     if !fixed {
         return None;
     }
-    let Some(bytes) = image.read_vaddr(address, u64::from(width)) else {
-        return None;
-    };
+    let bytes = image.read_vaddr(address, u64::from(width))?;
     Some(image.value(bytes))
 }
 

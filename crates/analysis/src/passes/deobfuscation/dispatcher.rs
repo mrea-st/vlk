@@ -236,9 +236,7 @@ fn prove_transitions(
         }
         match &stmt.kind {
             StmtKind::Assign { dest, value, .. } if dest.width == 32 || dest.width == 64 => {
-                if constants(value).is_none() {
-                    return None;
-                }
+                constants(value)?;
             }
             _ => return None,
         }

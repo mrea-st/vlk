@@ -614,15 +614,11 @@ fn sized_string(
     }
     // Only read-only data holds string literals; a size passed with a count
     // could fall anywhere else.
-    let Some(section) = image.section_at(addr) else {
-        return None;
-    };
+    let section = image.section_at(addr)?;
     if section.executable || !section.read_only {
         return None;
     }
-    let Some(bytes) = image.read_vaddr(addr, length + u64::from(terminated)) else {
-        return None;
-    };
+    let bytes = image.read_vaddr(addr, length + u64::from(terminated))?;
     if terminated && bytes.last() != Some(&0) {
         return None;
     }

@@ -69,9 +69,7 @@ fn evaluate_boolean_assignment(expr: &Expr, registers: &[Expr], assignment: usiz
         Expr::Const(0, _) => Some(false),
         Expr::Const(u64::MAX, _) => Some(true),
         Expr::Reg { .. } => {
-            let Some(index) = registers.iter().position(|register| register == expr) else {
-                return None;
-            };
+            let index = registers.iter().position(|register| register == expr)?;
             Some(assignment & (1 << index) != 0)
         }
         Expr::Bin {
@@ -110,9 +108,7 @@ fn normalize(expr: &Expr, registers: &[Expr]) -> Option<Polynomial> {
         } => {
             let mut coefficients = Vec::new();
             for assignment in 0..(1 << registers.len()) {
-                let Some(value) = evaluate_boolean_assignment(expr, registers, assignment) else {
-                    return None;
-                };
+                let value = evaluate_boolean_assignment(expr, registers, assignment)?;
                 coefficients.push(u64::from(value));
             }
             // Integer Möbius inversion expresses each output bit as a sum of
@@ -141,9 +137,7 @@ fn normalize(expr: &Expr, registers: &[Expr]) -> Option<Polynomial> {
             let Expr::Const(shift, _) = rhs.as_ref() else {
                 return None;
             };
-            let Some(mut result) = normalize(lhs, registers) else {
-                return None;
-            };
+            let mut result = normalize(lhs, registers)?;
             for coefficient in result.values_mut() {
                 *coefficient = coefficient.wrapping_shl((*shift & 63) as u32);
             }
@@ -253,9 +247,7 @@ fn replacement(expr: &Expr) -> Option<Expr> {
     {
         return None;
     }
-    let Some(polynomial) = normalize(expr, &registers) else {
-        return None;
-    };
+    let polynomial = normalize(expr, &registers)?;
     // Expanding scaled complements loses the array index form used for
     // named structure fields. Retain it unless the arithmetic cancels.
     let combines_bits = has_nonconstant_bitwise_operands(expr);

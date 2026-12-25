@@ -183,9 +183,7 @@ fn decoration(function: &Function) -> Option<(Convention, u16)> {
         .iter()
         .chain(&function.aliases)
         .find_map(|name| {
-            let Some((prefix, bytes)) = name.rsplit_once('@') else {
-                return None;
-            };
+            let (prefix, bytes) = name.rsplit_once('@')?;
             let bytes = bytes.parse::<u16>().ok()?;
             if prefix.starts_with('@') {
                 Some((Convention::Fastcall, bytes))

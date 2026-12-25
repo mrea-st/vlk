@@ -105,11 +105,8 @@ pub fn receiver_type<'ir>(
             receiver_type(ir, value, depth - 1)
         }
         Expr::Load { addr, width, .. } if *width == vlk_arch::arch::pointer_bytes(ir.isa) => {
-            let Some(offset) =
-                vlk_ir::ir::frame::frame_slot(addr, 0, vlk_arch::arch::stack_pointer(ir.isa))
-            else {
-                return None;
-            };
+            let offset =
+                vlk_ir::ir::frame::frame_slot(addr, 0, vlk_arch::arch::stack_pointer(ir.isa))?;
             ir.declaration
                 .stack_params
                 .iter()
@@ -126,21 +123,15 @@ pub fn com_method<'ir>(
     offset: u64,
 ) -> Option<&'ir vlk_types::types::Member> {
     let ty = receiver_type(ir, receiver, 8);
-    let Some(interface) = ty.and_then(CType::pointee_struct) else {
-        return None;
-    };
+    let interface = ty.and_then(CType::pointee_struct)?;
     let mut tables = ir.types.members.iter().filter(|member| {
         member.structure == interface && member.offset == 0 && member.name == "lpVtbl"
     });
-    let Some(table) = tables.next() else {
-        return None;
-    };
+    let table = tables.next()?;
     if tables.next().is_some() {
         return None;
     }
-    let Some(table_name) = table.ty.pointee_struct() else {
-        return None;
-    };
+    let table_name = table.ty.pointee_struct()?;
     if table.width != u64::from(vlk_arch::arch::pointer_bytes(ir.isa))
         || table_name != format!("{interface}Vtbl")
     {
@@ -154,9 +145,7 @@ pub fn com_method<'ir>(
         .members
         .iter()
         .filter(|member| member.structure == table_name && member.offset == offset);
-    let Some(method) = methods.next() else {
-        return None;
-    };
+    let method = methods.next()?;
     if methods.next().is_some() || method.width != u64::from(vlk_arch::arch::pointer_bytes(ir.isa))
     {
         return None;

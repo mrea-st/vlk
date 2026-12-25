@@ -11,9 +11,7 @@ use vlk_types::types::{CType, Convention, Precision};
 use crate::analysis::lifted::lift_unpaired;
 
 pub(super) fn types(program: &Program, address: u64) -> Option<(Vec<CType>, CType)> {
-    let Some(Declaration { params, ret, .. }) = declaration(program, address, 2) else {
-        return None;
-    };
+    let Declaration { params, ret, .. } = declaration(program, address, 2)?;
     ret.map(|ret| (params, ret))
 }
 
@@ -26,9 +24,7 @@ pub(crate) fn declaration(program: &Program, address: u64, depth: u8) -> Option<
     if !vlk_arch::arch::register_pairs(image.isa) || image.go_code(address) {
         return None;
     }
-    let Some(function) = image.functions.get(&address) else {
-        return None;
-    };
+    let function = image.functions.get(&address)?;
     if function.is_import_stub() {
         let (params, ret) = crate::analysis::import_arguments::declared_by_calls(program, address)?;
         return Some(Declaration {
@@ -37,9 +33,7 @@ pub(crate) fn declaration(program: &Program, address: u64, depth: u8) -> Option<
             homogeneous: None,
         });
     }
-    let Some(size) = function.size else {
-        return None;
-    };
+    let size = function.size?;
     // An incomplete or unsupported declaration does not authorize a different scalar ABI.
     if vlk_loader::loader::dwarf::function_types(image, address).is_some() {
         return None;
@@ -1558,10 +1552,7 @@ impl Evidence {
         let abi = target.map_or(image.float_abi, |target| {
             crate::conventions::runtime::float_abi_at(image, target)
         });
-        let Some(locations) = super::call_locations(program, target, *convention, abi, &params)
-        else {
-            return None;
-        };
+        let locations = super::call_locations(program, target, *convention, abi, &params)?;
         let narrow = ret
             .as_ref()
             .is_some_and(|ret| ret.integer().is_some() && !crate::conventions::words::wide(ret))
@@ -1586,18 +1577,14 @@ impl Evidence {
                 }
                 crate::conventions::words::Location::Whole(_) => continue,
                 crate::conventions::words::Location::Split(register, offset) => {
-                    let Some(offset) = kind.stack_offset(image.isa, *convention, offset) else {
-                        return None;
-                    };
+                    let offset = kind.stack_offset(image.isa, *convention, offset)?;
                     (
                         state.registers.get(&register).copied().unwrap_or_default(),
                         self.eval(&super::stack_word(image.isa, offset), state),
                     )
                 }
                 crate::conventions::words::Location::Stack(offset) => {
-                    let Some(offset) = kind.stack_offset(image.isa, *convention, offset) else {
-                        return None;
-                    };
+                    let offset = kind.stack_offset(image.isa, *convention, offset)?;
                     let low = self.eval(&super::stack_word(image.isa, offset), state);
                     // A word argument reads no word past it.
                     let high = if pair {

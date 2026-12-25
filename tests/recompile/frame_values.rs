@@ -77,9 +77,7 @@ fn returns_frame_value(text: &str) -> bool {
     let names: Vec<_> = text
         .lines()
         .filter_map(|line| {
-            let Some((declaration, _)) = line.split_once("; /* [sp") else {
-                return None;
-            };
+            let (declaration, _) = line.split_once("; /* [sp")?;
             declaration
                 .rsplit([' ', '*'])
                 .next()

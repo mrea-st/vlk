@@ -16,12 +16,8 @@ pub fn count_variadic_arguments(ir: &mut FunctionIr, image: &Image) {
         let call = stmt.call()?;
         let name =
             vlk_prototypes::prototypes::called_name(image, call.target, call.through.as_ref())?;
-        let Some(prototype) = vlk_prototypes::prototypes::for_image(name, image) else {
-            return None;
-        };
-        if prototype.format.is_none() {
-            return None;
-        }
+        let prototype = vlk_prototypes::prototypes::for_image(name, image)?;
+        prototype.format?;
         Some(prototype)
     };
     let pending = ir

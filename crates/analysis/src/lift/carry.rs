@@ -195,12 +195,8 @@ pub(super) fn condition_values(flags: &flags::Flags, isa: Isa) -> Option<(Expr, 
         not_carry,
     );
     if matches!(isa, Isa::I386 | Isa::X86_64) {
-        let Some(parity) = bit(parity) else {
-            return None;
-        };
-        let Some(adjust) = bit(adjust) else {
-            return None;
-        };
+        let parity = bit(parity)?;
+        let adjust = bit(adjust)?;
         byte = Expr::bin(
             BinOp::Or,
             byte,

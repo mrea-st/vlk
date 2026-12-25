@@ -749,9 +749,7 @@ pub(super) fn float_result_read(
     ignored_by_callers: impl FnOnce() -> bool,
     serving: impl FnOnce(CallResults, bool) -> Option<Returned>,
 ) -> Option<Precision> {
-    let Some(slot) = float_return_slot(image) else {
-        return None;
-    };
+    let slot = float_return_slot(image)?;
     if blocks.is_empty() {
         return None;
     }

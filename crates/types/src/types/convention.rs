@@ -1275,9 +1275,7 @@ impl CallKind {
         if self == Self::Syscall && convention.stack_arguments().is_none() {
             return None;
         }
-        let Some(pushed) = self.push_bytes(isa, convention) else {
-            return None;
-        };
+        let pushed = self.push_bytes(isa, convention)?;
         callee_offset.checked_sub(pushed)
     }
 }

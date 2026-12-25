@@ -184,9 +184,7 @@ fn prepare_inner(ir: &mut FunctionIr, objects: &[Object]) -> Option<(Vec<Binding
             }
         }
         if let Source::Stack(offset) = object.source {
-            let Some(end) = offset.checked_add(object.size as i64) else {
-                return None;
-            };
+            let end = offset.checked_add(object.size as i64)?;
             if objects[..index].iter().any(|other| match other.source {
                 Source::Stack(start) => {
                     start < end && offset < start.saturating_add(other.size as i64)
@@ -202,13 +200,9 @@ fn prepare_inner(ir: &mut FunctionIr, objects: &[Object]) -> Option<(Vec<Binding
             entry.insert(*variable, Origin::Unknown);
         }
     }
-    let Some(entries) = block_entries(ir, &entry) else {
-        return None;
-    };
+    let entries = block_entries(ir, &entry)?;
     narrow_loads(ir, objects, &entries, &entry);
-    let Some(_) = validate_object_initialization(ir, objects, &entries, &entry) else {
-        return None;
-    };
+    validate_object_initialization(ir, objects, &entries, &entry)?;
     let mut variables = ir.unused_variables();
     let bindings: Vec<Binding> = objects
         .iter()
@@ -321,9 +315,7 @@ fn block_entries(ir: &FunctionIr, entry: &State) -> Option<Vec<Option<State>>> {
     entries[0] = Some(entry.clone());
     let mut pending = VecDeque::from([0]);
     while let Some(index) = pending.pop_front() {
-        let Some(mut state) = entries[index].clone() else {
-            return None;
-        };
+        let mut state = entries[index].clone()?;
         for stmt in &ir.code.blocks[index].stmts {
             if matches!(
                 &stmt.kind,
@@ -454,9 +446,7 @@ fn origin(expr: &Expr, state: &State) -> Option<Origin> {
             ..
         } => match (lhs.as_ref(), rhs.as_ref()) {
             (value, Expr::Const(offset, _)) | (Expr::Const(offset, _), value) => {
-                let Some(base_origin) = origin(value, state) else {
-                    return None;
-                };
+                let base_origin = origin(value, state)?;
                 offset_origin(base_origin, *offset as i64)
             }
             _ => None,
@@ -468,12 +458,8 @@ fn origin(expr: &Expr, state: &State) -> Option<Origin> {
             ..
         } => match rhs.as_ref() {
             Expr::Const(offset, _) => {
-                let Some(left_origin) = origin(lhs, state) else {
-                    return None;
-                };
-                let Some(negated) = (*offset as i64).checked_neg() else {
-                    return None;
-                };
+                let left_origin = origin(lhs, state)?;
+                let negated = (*offset as i64).checked_neg()?;
                 offset_origin(left_origin, negated)
             }
             _ => None,
@@ -494,9 +480,7 @@ fn offset_origin(value: Origin, offset: i64) -> Option<Origin> {
             wrap,
         },
         Origin::Stack(base) => {
-            let Some(sum) = base.checked_add(offset) else {
-                return None;
-            };
+            let sum = base.checked_add(offset)?;
             Origin::Stack(sum)
         }
         Origin::Unknown => Origin::Unknown,
@@ -531,9 +515,7 @@ fn rewrite_statement(
                 }
                 return Some(Rewritten::Gone);
             }
-            let Some(_) = rewrite_value(value, state, sp, objects, bindings) else {
-                return None;
-            };
+            rewrite_value(value, state, sp, objects, bindings)?;
         }
         StmtKind::Store {
             addr, value, width, ..
@@ -558,12 +540,8 @@ fn rewrite_statement(
                 rewrite_address(addr, *width, state, sp, objects, bindings)?;
                 return Some(Rewritten::Spill);
             }
-            let Some(_) = rewrite_address(addr, *width, state, sp, objects, bindings) else {
-                return None;
-            };
-            let Some(_) = rewrite_value(value, state, sp, objects, bindings) else {
-                return None;
-            };
+            rewrite_address(addr, *width, state, sp, objects, bindings)?;
+            rewrite_value(value, state, sp, objects, bindings)?;
         }
         StmtKind::Ret { value, .. } => {
             if let Some(Origin::Object {
@@ -575,9 +553,7 @@ fn rewrite_statement(
             {
                 *value = Expr::reg(bindings[index].register, 64);
             } else {
-                let Some(_) = rewrite_value(value, state, sp, objects, bindings) else {
-                    return None;
-                };
+                rewrite_value(value, state, sp, objects, bindings)?;
             }
         }
         // A call may take the address of the frame or of an object.
@@ -587,9 +563,7 @@ fn rewrite_statement(
             ..
         }) => {
             for value in args.iter_mut().chain(through.as_mut()) {
-                let Some(_) = rewrite_argument(value, state, sp, objects, bindings) else {
-                    return None;
-                };
+                rewrite_argument(value, state, sp, objects, bindings)?;
             }
         }
         // One whose arguments are unknown may read any register.
@@ -600,9 +574,7 @@ fn rewrite_statement(
         }
         _ => {
             for value in stmt.operands_mut() {
-                let Some(_) = rewrite_value(value, state, sp, objects, bindings) else {
-                    return None;
-                };
+                rewrite_value(value, state, sp, objects, bindings)?;
             }
         }
     }
@@ -662,9 +634,7 @@ fn rewrite_value(
         return None;
     }
     for child in vlk_ir::ir::visit::children_mut(expr) {
-        let Some(_) = rewrite_value(child, state, sp, objects, bindings) else {
-            return None;
-        };
+        rewrite_value(child, state, sp, objects, bindings)?;
     }
     Some(())
 }
@@ -677,10 +647,7 @@ fn rewrite_address(
     objects: &[Object],
     bindings: &[Binding],
 ) -> Option<()> {
-    if let Some((index, offset)) = match object_access(expr, width, state, objects) {
-        Some(value) => value,
-        None => return None,
-    } {
+    if let Some((index, offset)) = object_access(expr, width, state, objects)? {
         let register = bindings[index].register;
         let offset = offset as i64;
         *expr = match origin(expr, state) {
@@ -720,18 +687,13 @@ fn validate_object_initialization(
     entry: &State,
 ) -> Option<()> {
     for object in objects {
-        let Some(bits) = object.size.checked_mul(8) else {
-            return None;
-        };
+        let bits = object.size.checked_mul(8)?;
         let mut end = 0;
         for &(offset, count) in &object.defined_bits {
             if count == 0 || offset < end {
                 return None;
             }
-            end = match offset.checked_add(count) {
-                Some(value) => value,
-                None => return None,
-            };
+            end = offset.checked_add(count)?;
             if end > bits {
                 return None;
             }
@@ -743,16 +705,10 @@ fn validate_object_initialization(
     entries[0] = Some(empty.clone());
     let mut pending = VecDeque::from([0]);
     while let Some(index) = pending.pop_front() {
-        let Some(mut written) = entries[index].clone() else {
-            return None;
-        };
-        let Some(mut state) = origins[index].clone() else {
-            return None;
-        };
+        let mut written = entries[index].clone()?;
+        let mut state = origins[index].clone()?;
         for stmt in &ir.code.blocks[index].stmts {
-            let Some(_) = record_store(stmt, &state, objects, &mut written) else {
-                return None;
-            };
+            record_store(stmt, &state, objects, &mut written)?;
             transfer(stmt, &mut state);
         }
         for &successor in &successors[index] {
@@ -777,9 +733,7 @@ fn validate_object_initialization(
         let mut written = entries[index].clone().unwrap_or_else(|| empty.clone());
         for stmt in &block.stmts {
             for value in stmt.operands() {
-                let Some(_) = initialized_loads(value, &state, objects, &written) else {
-                    return None;
-                };
+                initialized_loads(value, &state, objects, &written)?;
             }
             if matches!(&stmt.kind, StmtKind::Ret { .. }) {
                 for (index, object) in objects
@@ -796,9 +750,7 @@ fn validate_object_initialization(
                     }
                 }
             }
-            let Some(_) = record_store(stmt, &state, objects, &mut written) else {
-                return None;
-            };
+            record_store(stmt, &state, objects, &mut written)?;
             transfer(stmt, &mut state);
         }
     }
@@ -812,14 +764,9 @@ fn initialized_loads(
     written: &WrittenBitRanges,
 ) -> Option<()> {
     if let Expr::Load { addr, width, .. } = expr
-        && let Some((index, offset)) = (match object_access(addr, *width, state, objects) {
-            Some(value) => value,
-            None => return None,
-        })
+        && let Some((index, offset)) = object_access(addr, *width, state, objects)?
     {
-        let Some(offset) = offset.checked_mul(8) else {
-            return None;
-        };
+        let offset = offset.checked_mul(8)?;
         let count = u64::from(*width) * 8;
         let object = &objects[index];
         // A caller's object has its padding too, which a copy by words reads.
@@ -833,9 +780,7 @@ fn initialized_loads(
         }
     }
     for child in vlk_ir::ir::visit::children(expr) {
-        let Some(_) = initialized_loads(child, state, objects, written) else {
-            return None;
-        };
+        initialized_loads(child, state, objects, written)?;
     }
     Some(())
 }
@@ -860,18 +805,11 @@ fn record_store(
         }
     }
     if let StmtKind::Store { addr, width, .. } = &stmt.kind
-        && let Some((index, offset)) = (match object_access(addr, *width, state, objects) {
-            Some(value) => value,
-            None => return None,
-        })
+        && let Some((index, offset)) = object_access(addr, *width, state, objects)?
         && objects[index].output
     {
-        let Some(start) = offset.checked_mul(8) else {
-            return None;
-        };
-        let Some(end) = start.checked_add(u64::from(*width) * 8) else {
-            return None;
-        };
+        let start = offset.checked_mul(8)?;
+        let end = start.checked_add(u64::from(*width) * 8)?;
         let ranges = &mut written[index];
         ranges.push((start, end - start));
         vlk_types::types::abi::merge_ranges(ranges);
@@ -919,29 +857,17 @@ fn object_access(
     let (index, offset) = match origin(expr, state) {
         Some(Origin::Object { index, offset, .. }) => (index, offset),
         Some(Origin::Stack(offset)) => {
-            let Some(end) = offset.checked_add(i64::from(width)) else {
-                return None;
-            };
+            let end = offset.checked_add(i64::from(width))?;
             let mut found = None;
             for (index, object) in objects.iter().enumerate() {
                 if let Source::Stack(start) = object.source
                     && start < end
-                    && offset
-                        < (match start.checked_add(object.size as i64) {
-                            Some(value) => value,
-                            None => return None,
-                        })
+                    && offset < start.checked_add(object.size as i64)?
                 {
                     if found.is_some() {
                         return None;
                     }
-                    found = Some((
-                        index,
-                        (match offset.checked_sub(start) {
-                            Some(value) => value,
-                            None => return None,
-                        }),
-                    ));
+                    found = Some((index, offset.checked_sub(start)?));
                 }
             }
             let Some(found) = found else {
@@ -954,10 +880,7 @@ fn object_access(
     };
     if !matches!(width, 1 | 2 | 4 | 8)
         || offset < 0
-        || (match (offset as u64).checked_add(u64::from(width)) {
-            Some(value) => value,
-            None => return None,
-        }) > objects[index].size
+        || (offset as u64).checked_add(u64::from(width))? > objects[index].size
     {
         return None;
     }

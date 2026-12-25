@@ -117,9 +117,7 @@ impl<'a> Addresses<'a> {
                 ..
             } => self.sum(value),
             Expr::Select { then, els, .. } => {
-                if self.address(then).or_else(|| self.address(els)).is_none() {
-                    return None;
-                }
+                self.address(then).or_else(|| self.address(els))?;
                 let mut choice = value.clone();
                 if let Expr::Select { then, els, .. } = &mut choice {
                     self.widen(then);

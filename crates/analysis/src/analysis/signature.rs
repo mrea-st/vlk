@@ -1457,9 +1457,7 @@ fn parameter_accesses(blocks: &[Block], params: &[Param], copied: &Origins) -> V
     params
         .iter()
         .filter_map(|param| {
-            let Some(fields) = offsets.get(&param.index) else {
-                return None;
-            };
+            let fields = offsets.get(&param.index)?;
             Some(Access {
                 register: param.index,
                 fields: fields

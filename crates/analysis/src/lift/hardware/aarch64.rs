@@ -726,9 +726,7 @@ fn memory_instruction(seed: u64) -> Option<(u32, a64::Instruction)> {
     ];
     if let Some(word) = structures.get(seed as usize) {
         let word = (word & !(31 << 5)) | (POINTERS[0] << 5);
-        let Some(decoded) = decode(word) else {
-            return None;
-        };
+        let decoded = decode(word)?;
         return buffer_access(&decoded).then_some((word, decoded));
     }
     // Loads and stores: bit 27 set and bit 25 clear, with a pointer register

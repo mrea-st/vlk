@@ -193,9 +193,7 @@ impl CallerFrame {
         if !matches!(width, 1 | 2 | 4 | 8) {
             return None;
         }
-        let Some(end) = at.checked_add(i64::from(width)) else {
-            return None;
-        };
+        let end = at.checked_add(i64::from(width))?;
         (end <= self.start + 8 * STACK_SLOTS as i64).then_some(at..end)
     }
 

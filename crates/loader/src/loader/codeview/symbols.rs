@@ -215,20 +215,14 @@ fn procedure_start(
     kind: u16,
     ids: bool,
 ) -> Option<PendingProcedure> {
-    if reader.take(12).is_none() {
-        return None;
-    }
+    reader.take(12)?;
     let size = reader.u32()?;
-    if reader.take(8).is_none() {
-        return None;
-    }
+    reader.take(8)?;
     let (Some(mut ty), Some(offset), Some(segment)) = (reader.u32(), reader.u32(), reader.u16())
     else {
         return None;
     };
-    if reader.take(1).is_none() {
-        return None;
-    }
+    reader.take(1)?;
     let text = reader.name()?;
     let (base, length) = section(sections, segment)?;
     if u64::from(offset).saturating_add(u64::from(size)) > length || size == 0 {

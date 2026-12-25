@@ -83,9 +83,7 @@ fn sysv_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
             && matches!(rhs.as_ref(), Expr::Const(0xff, _))
             && low_byte_on_entry(&ir.code.blocks[0].stmts, lhs) == Some(vlk_arch::arch::RETURN) =>
         {
-            let Some(slot) = index(*target) else {
-                return None;
-            };
+            let slot = index(*target)?;
             Some(slot)
         }
         _ => None,

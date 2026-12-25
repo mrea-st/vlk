@@ -373,11 +373,8 @@ pub(crate) fn local_plus_offset(value: &Expr, ctx: &Ctx<'_>) -> Option<String> {
 }
 
 pub(in crate::render) fn local_offset_integer(value: &Expr, ctx: &Ctx<'_>) -> Option<String> {
-    let Some((slot, rest)) =
-        crate::render::locals::offset_local(value, vlk_arch::arch::stack_pointer(ctx.isa))
-    else {
-        return None;
-    };
+    let (slot, rest) =
+        crate::render::locals::offset_local(value, vlk_arch::arch::stack_pointer(ctx.isa))?;
     let place = ctx.place(&slot)?;
     let address = place.address.clone().or_else(|| {
         let variable = place.variable.as_ref()?;

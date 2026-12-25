@@ -647,9 +647,7 @@ fn wide_division(signed: bool, bits: u32, args: &[u64]) -> Option<(u64, u64)> {
         let extend = |value: u128, width: u32| ((value << (128 - width)) as i128) >> (128 - width);
         let dividend = extend(dividend, 2 * bits);
         let divisor = extend(divisor, bits);
-        let Some(quotient) = dividend.checked_div(divisor) else {
-            return None;
-        };
+        let quotient = dividend.checked_div(divisor)?;
         let limit = 1i128 << (bits - 1);
         if quotient < -limit || quotient >= limit {
             return None;

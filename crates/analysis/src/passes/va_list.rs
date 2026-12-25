@@ -99,9 +99,7 @@ impl List {
     }
 
     fn offset(&self) -> Option<i64> {
-        let Some(offset) = self.layout.list.descriptor().offsets[usize::from(self.floating)] else {
-            return None;
-        };
+        let offset = self.layout.list.descriptor().offsets[usize::from(self.floating)]?;
         self.base.checked_add(offset)
     }
 
@@ -387,9 +385,7 @@ impl State {
         if !matches!(width, 1 | 2 | 4 | 8) {
             return None;
         }
-        let Some(end) = offset.checked_add(i64::from(width)) else {
-            return None;
-        };
+        let end = offset.checked_add(i64::from(width))?;
         self.memory.retain(|&(start, size), _| {
             start
                 .checked_add(i64::from(size))
@@ -433,12 +429,8 @@ impl State {
                 lhs,
                 rhs,
             } => {
-                let Some(lhs) = self.eval(lhs, list) else {
-                    return None;
-                };
-                let Some(rhs) = self.eval(rhs, list) else {
-                    return None;
-                };
+                let lhs = self.eval(lhs, list)?;
+                let rhs = self.eval(rhs, list)?;
                 if *op == BinOp::And && rhs == Expr::number(0xffff_ffff) {
                     return Some(list.cut_to_word(lhs));
                 }
@@ -486,9 +478,7 @@ impl State {
                 if !matches!(width, 1 | 2 | 4 | 8) {
                     return None;
                 }
-                let Some(value) = self.eval(value, list) else {
-                    return None;
-                };
+                let value = self.eval(value, list)?;
                 match value {
                     Expr::Const(value, _) => Some(Expr::number(
                         vlk_ir::ir::semantics::sign_extend(value, u32::from(*width) * 8) as u64,
@@ -507,9 +497,7 @@ impl State {
                 if !matches!(width, 1 | 2 | 4 | 8) {
                     return None;
                 }
-                let Some(addr) = self.eval(addr, list) else {
-                    return None;
-                };
+                let addr = self.eval(addr, list)?;
                 if let Some(offset) = slot(&addr, list.sp) {
                     let word = |value: &Expr| {
                         *width == 4
@@ -546,9 +534,7 @@ impl State {
             Expr::Apply { op, args } => {
                 let mut values = Vec::new();
                 for arg in args {
-                    let Some(value) = self.eval(arg, list) else {
-                        return None;
-                    };
+                    let value = self.eval(arg, list)?;
                     values.push(value);
                 }
                 Some(Expr::apply(*op, values))
@@ -1124,9 +1110,7 @@ fn read_registers_from_saves(
     sp: RegisterIndex,
     used: &mut FxHashSet<RegisterIndex>,
 ) -> Option<FunctionIr> {
-    let Some((area, word)) = layout.joined_saves() else {
-        return None;
-    };
+    let (area, word) = layout.joined_saves()?;
     let size = i64::from(word);
     let named = ir.declaration.params.len();
     let registers = ir.declaration.convention.arguments().get(named..)?;
@@ -2209,19 +2193,13 @@ fn initial_state(
                 StmtKind::Store {
                     addr, value, width, ..
                 } => {
-                    let Some(addr) = initial.eval(addr, &dummy) else {
-                        return None;
-                    };
-                    let Some(offset) = slot(&addr, sp) else {
-                        return None;
-                    };
+                    let addr = initial.eval(addr, &dummy)?;
+                    let offset = slot(&addr, sp)?;
                     let value = initial
                         .eval(value, &dummy)
                         .unwrap_or(Expr::reg(UNKNOWN, 64));
                     let value = initial.kept(value);
-                    if initial.store(offset, *width, value).is_none() {
-                        return None;
-                    }
+                    initial.store(offset, *width, value)?;
                 }
                 StmtKind::Brif { .. } | StmtKind::Br { .. } => {}
                 _ => return None,
@@ -2385,9 +2363,7 @@ fn canonical(expr: &Expr, bits: u32) -> Expr {
 /// read from the list.
 fn loop_seed(ir: &FunctionIr, list: &List, header: usize) -> Option<Seed> {
     use crate::passes::induction::{Affine, affine};
-    let Some((_, word)) = list.layout.joined_saves() else {
-        return None;
-    };
+    let (_, word) = list.layout.joined_saves()?;
     let bits = u32::from(word) * 8;
     let field = list.stack();
     let cfg = vlk_ir::ir::cfg::Cfg::of(ir);

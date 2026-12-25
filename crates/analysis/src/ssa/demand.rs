@@ -286,25 +286,17 @@ fn private_store_demands(ir: &FunctionIr) -> Option<FxHashMap<(usize, usize), u6
         if !(1..=8).contains(&width) {
             return None;
         }
-        let Some(start) = slot(addr, frame, sp) else {
-            return None;
-        };
-        let Some(end) = start.checked_add(i64::from(width)) else {
-            return None;
-        };
+        let start = slot(addr, frame, sp)?;
+        let end = start.checked_add(i64::from(width))?;
         Some((start, end))
     }
     fn loads(expr: &Expr, frame: i64, sp: RegisterIndex, read: &mut Vec<(i64, i64)>) -> Option<()> {
         if let Expr::Load { addr, width, .. } = expr {
-            let Some(range) = range(addr, *width, frame, sp) else {
-                return None;
-            };
+            let range = range(addr, *width, frame, sp)?;
             read.push(range);
         }
         for child in vlk_ir::ir::visit::children(expr) {
-            let Some(()) = loads(child, frame, sp, read) else {
-                return None;
-            };
+            loads(child, frame, sp, read)?;
         }
         Some(())
     }
@@ -319,9 +311,7 @@ fn private_store_demands(ir: &FunctionIr) -> Option<FxHashMap<(usize, usize), u6
                 continue;
             }
             if let StmtKind::Store { addr, width, .. } = &stmt.kind {
-                let Some((start, end)) = range(addr, *width, frame, sp) else {
-                    return None;
-                };
+                let (start, end) = range(addr, *width, frame, sp)?;
                 if start >= -(vlk_arch::arch::STACK_SPAN as i64)
                     && end <= 0
                     && !volatile.hold(Address::stack(start), *width)
@@ -330,9 +320,7 @@ fn private_store_demands(ir: &FunctionIr) -> Option<FxHashMap<(usize, usize), u6
                 }
             }
             for operand in stmt.operands() {
-                let Some(()) = loads(operand, frame, sp, &mut read) else {
-                    return None;
-                };
+                loads(operand, frame, sp, &mut read)?;
             }
             if let Some((addr, accessed)) = stmt.machine_memory()
                 && accessed.reads
@@ -464,9 +452,7 @@ pub fn entry_demands(ir: &FunctionIr, returns: &[u64]) -> Option<FxHashMap<Regis
         return None;
     }
     let stores = private_store_demands(ir).unwrap_or_default();
-    let Some(ssa) = build(ir) else {
-        return None;
-    };
+    let ssa = build(ir)?;
     let demand = demanded_bits(&ssa, returns, &stores);
     Some(
         ssa.entry

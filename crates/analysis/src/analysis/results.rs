@@ -645,9 +645,7 @@ enum Fate {
 )]
 pub(super) fn body(program: &Program, addr: u64) -> Option<std::sync::Arc<Vec<Block>>> {
     let image = program.image();
-    let Some(value) = image.functions.get(&addr) else {
-        return None;
-    };
+    let value = image.functions.get(&addr)?;
     if value.is_import_stub() {
         return None;
     }

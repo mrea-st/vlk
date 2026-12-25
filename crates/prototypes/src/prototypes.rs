@@ -461,9 +461,7 @@ pub fn pointer_slot(isa: vlk_base::target::Isa, through: &vlk_ir::ir::Expr) -> O
 }
 
 pub fn import_name<'a>(image: &'a Image, through: &vlk_ir::ir::Expr) -> Option<&'a str> {
-    let Some(slot) = pointer_slot(image.isa, through) else {
-        return None;
-    };
+    let slot = pointer_slot(image.isa, through)?;
     if image
         .import_addends
         .get(&slot)
@@ -499,15 +497,9 @@ pub fn called(image: &Image, stmt: &Stmt) -> Option<&'static Prototype> {
     if let Some(through) = through {
         return import_name(image, through).and_then(|name| for_image(name, image));
     }
-    let Some(target) = target else {
-        return None;
-    };
-    let Some(function) = image.functions.get(target) else {
-        return None;
-    };
-    let Some(name) = function.name.as_deref() else {
-        return None;
-    };
+    let target = target.as_ref()?;
+    let function = image.functions.get(target)?;
+    let name = function.name.as_deref()?;
     if function.is_import_stub() {
         for_image(name, image)
     } else if image.go_code(*target) && name.starts_with("runtime.") {

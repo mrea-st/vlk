@@ -98,9 +98,7 @@ pub fn integer_copy_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
         .params
         .iter()
         .filter_map(|param| {
-            let Some((bits, signed)) = param.ty.integer() else {
-                return None;
-            };
+            let (bits, signed) = param.ty.integer()?;
             ir.types
                 .value_types
                 .values()
@@ -138,9 +136,7 @@ pub fn mutable_copy_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
     {
         return None;
     }
-    let Some(entry) = ir.code.blocks.first() else {
-        return None;
-    };
+    let entry = ir.code.blocks.first()?;
     if vlk_ir::ir::cfg::Cfg::of(ir)
         .successors
         .iter()

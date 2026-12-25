@@ -64,13 +64,12 @@ pub fn narrow_variables(
                         bits,
                         extended: readers.extended.contains(&(*index, bits)),
                     }
-                } else if let Some(bits) = fits {
+                } else {
+                    let bits = fits?;
                     Narrow::Held {
                         bits,
                         signed: false,
                     }
-                } else {
-                    return None;
                 };
                 let widened = readers.widened.get(index).copied().unwrap_or(0);
                 let saved: usize = [8, 16, 32]

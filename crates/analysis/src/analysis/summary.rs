@@ -166,23 +166,15 @@ fn known_runtime_summary(program: &Program, addr: u64) -> Option<Summary> {
     if !image.go_code(addr) || image.isa != vlk_base::target::Isa::X86_64 {
         return None;
     }
-    let Some(function) = image.functions.get(&addr) else {
-        return None;
-    };
-    let Some(name) = function.name.as_deref() else {
-        return None;
-    };
+    let function = image.functions.get(&addr)?;
+    let name = function.name.as_deref()?;
     let convention = crate::lift::convention_of(program, addr);
     // Nearly every function calls this one, and from it all of the scheduler is reached: its
     // summary is given for not walking there.
     let (integers, floats, noreturn, narrow_return, stack) = if name == "runtime.morestack_noctxt" {
         let stack = if convention == vlk_types::types::Convention::GoAbi0 {
-            let Some(arg_size) = image.go_argument_sizes.get(&addr).copied() else {
-                return None;
-            };
-            let Some(bytes) = arg_size.checked_add(7) else {
-                return None;
-            };
+            let arg_size = image.go_argument_sizes.get(&addr).copied()?;
+            let bytes = arg_size.checked_add(7)?;
             let Ok(stack) = usize::try_from(bytes / 8) else {
                 return None;
             };
@@ -198,9 +190,7 @@ fn known_runtime_summary(program: &Program, addr: u64) -> Option<Summary> {
         match name {
             "runtime.panicdivide" => (0, 0, true, false, 0),
             _ if runtime_noreturn(name) => {
-                let Some(prototype) = super::runtime::declaration(program, addr) else {
-                    return None;
-                };
+                let prototype = super::runtime::declaration(program, addr)?;
                 (
                     prototype.fixed(),
                     prototype.floats(),
@@ -210,9 +200,7 @@ fn known_runtime_summary(program: &Program, addr: u64) -> Option<Summary> {
                 )
             }
             _ if name.starts_with("runtime.") => {
-                let Some(prototype) = super::runtime::declaration(program, addr) else {
-                    return None;
-                };
+                let prototype = super::runtime::declaration(program, addr)?;
                 (
                     prototype.fixed(),
                     prototype.floats(),
@@ -391,9 +379,7 @@ pub(super) fn body(
     summaries: crate::lift::Summaries<'_>,
 ) -> Option<Arc<Vec<Block>>> {
     let image = program.image();
-    let Some((size, mut starts)) = lifted_as(image, addr) else {
-        return None;
-    };
+    let (size, mut starts) = lifted_as(image, addr)?;
     let lift = |starts: &FxHashSet<u64>| {
         if starts.is_empty() {
             lift_shared(program, addr, size, summaries).ok()
@@ -460,9 +446,7 @@ pub(super) fn body(
 }
 
 pub(super) fn lifted_as(image: &Image, addr: u64) -> Option<(u64, FxHashSet<u64>)> {
-    let Some(function) = image.functions.get(&addr) else {
-        return None;
-    };
+    let function = image.functions.get(&addr)?;
     let size = size_of(image, function);
     let extent = addr..addr.saturating_add(size);
     let landing_pads = image.landing_pads_of(extent.clone());
@@ -985,15 +969,11 @@ fn own_body(
     summaries: crate::lift::Summaries<'_>,
 ) -> Option<Vec<Block>> {
     let image = program.image();
-    let Some(function) = image.functions.get(&addr) else {
-        return None;
-    };
+    let function = image.functions.get(&addr)?;
     if function.is_import_stub() {
         return None;
     }
-    let Some(blocks) = body(program, addr, summaries) else {
-        return None;
-    };
+    let blocks = body(program, addr, summaries)?;
     Some(without_stack_growth(image, addr, &blocks))
 }
 

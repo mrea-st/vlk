@@ -21,18 +21,14 @@ struct Variable<'a> {
 }
 
 pub fn variable(name: &str, image: &Image) -> Option<super::LibraryVariable> {
-    let Some(library) = image_library(image) else {
-        return None;
-    };
+    let library = image_library(image)?;
     let name = super::undecorated(name, image.format == Format::MachO);
     let name = if image.format == Format::MachO {
         name.strip_prefix('_').unwrap_or(name)
     } else {
         name
     };
-    let Some(variable) = library.variable(name) else {
-        return None;
-    };
+    let variable = library.variable(name)?;
     Some(super::LibraryVariable {
         name: name.to_owned(),
         ty: super::parse_type(variable.ty),
@@ -208,12 +204,8 @@ pub(super) fn headers(
 }
 
 pub(super) fn record(name: &str, image: &Image) -> Option<super::LibraryRecord> {
-    let Some(library) = image_library(image) else {
-        return None;
-    };
-    let Some(record) = library.record(name) else {
-        return None;
-    };
+    let library = image_library(image)?;
+    let record = library.record(name)?;
     let mut fields = Vec::new();
     for field in &record.fields {
         let ty = super::parse_type(field.ty);
@@ -264,9 +256,7 @@ pub(super) fn guid_at(image: &Image, address: u64) -> Option<super::LibraryGuid>
     if !matches!(image.format, Format::Pe | Format::Coff) {
         return None;
     }
-    let Some(section) = image.section_at(address) else {
-        return None;
-    };
+    let section = image.section_at(address)?;
     if section.executable || !section.read_only {
         return None;
     }
@@ -277,18 +267,12 @@ pub(super) fn guid_at(image: &Image, address: u64) -> Option<super::LibraryGuid>
     {
         return None;
     }
-    let Some(bytes) = image.read_vaddr(address, 16) else {
-        return None;
-    };
+    let bytes = image.read_vaddr(address, 16)?;
     let Ok(bytes) = <[u8; 16]>::try_from(bytes) else {
         return None;
     };
-    let Some(library) = image_library(image) else {
-        return None;
-    };
-    let Some(names) = library.guids.get(&bytes) else {
-        return None;
-    };
+    let library = image_library(image)?;
+    let names = library.guids.get(&bytes)?;
     let first = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
     let second = u16::from_le_bytes([bytes[4], bytes[5]]);
     let third = u16::from_le_bytes([bytes[6], bytes[7]]);
@@ -350,9 +334,7 @@ fn resolved_windows_import<'a>(
     target: &'a Library,
     qualified: &str,
 ) -> Option<(&'static str, &'a Prototype)> {
-    let Some(name) = windows_import_name(target, qualified) else {
-        return None;
-    };
+    let name = windows_import_name(target, qualified)?;
     target.prototype(name).map(|prototype| (name, prototype))
 }
 
@@ -385,15 +367,9 @@ pub fn i386_import(image: &Image, name: &str) -> Option<(vlk_types::types::Conve
     if image.format == Format::Elf && name == "___tls_get_addr" {
         return Some((vlk_types::types::Convention::Regparm, 0));
     }
-    let Some(qualified) = qualified_name(name, image) else {
-        return None;
-    };
-    let Some(target) = image_library(image) else {
-        return None;
-    };
-    let Some((name, prototype)) = resolved_windows_import(target, qualified) else {
-        return None;
-    };
+    let qualified = qualified_name(name, image)?;
+    let target = image_library(image)?;
+    let (name, prototype) = resolved_windows_import(target, qualified)?;
     let convention = match target.conventions.get(name).copied() {
         Some("c") => vlk_types::types::Convention::Cdecl,
         Some("stdcall") => vlk_types::types::Convention::Stdcall,
@@ -410,30 +386,23 @@ pub fn i386_import(image: &Image, name: &str) -> Option<(vlk_types::types::Conve
             CType::Named(name) if name == "float" => 4,
             CType::Named(name) if name == "double" => 8,
             _ => {
-                let Some((bits, _)) = ty.integer() else {
-                    return None;
-                };
+                let (bits, _) = ty.integer()?;
                 let Ok(bytes) = u16::try_from(bits / 8) else {
                     return None;
                 };
                 bytes
             }
         };
-        let Some(total) = size
+        let total = size
             .checked_add(3)
-            .and_then(|size| bytes.checked_add(size & !3))
-        else {
-            return None;
-        };
+            .and_then(|size| bytes.checked_add(size & !3))?;
         bytes = total;
     }
     Some((convention, bytes))
 }
 
 fn windows_import_name(target: &Library, name: &str) -> Option<&'static str> {
-    let Some((dll, function)) = name.split_once('!') else {
-        return None;
-    };
+    let (dll, function) = name.split_once('!')?;
     if function.starts_with('#') {
         return None;
     }

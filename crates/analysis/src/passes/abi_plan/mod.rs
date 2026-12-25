@@ -237,9 +237,7 @@ pub fn prints_declaration(ir: &FunctionIr) -> bool {
 }
 
 fn validate(ir: &FunctionIr) -> Option<ValidatedAbi<'_>> {
-    let Some(signature) = ir.declaration.signature.as_ref() else {
-        return None;
-    };
+    let signature = ir.declaration.signature.as_ref()?;
     let Ok(abi) = signature.abi.as_ref() else {
         return None;
     };
@@ -262,13 +260,10 @@ fn validate(ir: &FunctionIr) -> Option<ValidatedAbi<'_>> {
             return None;
         }
         if value.aggregate {
-            let Some(definition) =
+            let definition =
                 ir.types.definitions.iter().find(
                     |definition| matches!(ty, CType::Named(name) if *name == definition.name),
-                )
-            else {
-                return None;
-            };
+                )?;
             if definition.size != value.size
                 || definition.alignment != Some(value.alignment)
                 || !definition.compatible_with.contains(&abi.convention)
@@ -289,12 +284,9 @@ fn validate(ir: &FunctionIr) -> Option<ValidatedAbi<'_>> {
             Some((sanitize(name), ty))
         })
         .collect();
-    let Some(params) = params else { return None };
+    let params = params?;
     let ret = match &abi.result {
-        Some(value) => match logical_type(&signature.ret, value, true) {
-            Some(ty) => ty,
-            None => return None,
-        },
+        Some(value) => logical_type(&signature.ret, value, true)?,
         None => signature.ret.clone(),
     };
     if abi.result.as_ref().is_some_and(|value| matches!(&value.passing, Passing::Direct(pieces) if pieces.iter().any(|piece| !matches!(piece.location, AbiLocation::Register(_))))) {
@@ -314,9 +306,7 @@ fn validate(ir: &FunctionIr) -> Option<ValidatedAbi<'_>> {
             .collect(),
         _ => vec![0],
     };
-    let Some(demanded) = crate::ssa::entry_demands(ir, &return_masks) else {
-        return None;
-    };
+    let demanded = crate::ssa::entry_demands(ir, &return_masks)?;
     let mut captured = FxHashSet::default();
     let mut padded = FxHashSet::default();
     for value in &abi.arguments {
@@ -405,9 +395,7 @@ pub fn prepare(ir: &mut FunctionIr) -> Option<Plan> {
     } else {
         (parameter_storage(&abi.arguments)?, Vec::new(), Vec::new())
     };
-    let Some(result) = result_object(abi.result.as_ref(), &ret, &mut storage) else {
-        return None;
-    };
+    let result = result_object(abi.result.as_ref(), &ret, &mut storage)?;
     let Storage {
         mut objects,
         pointer_parameters,

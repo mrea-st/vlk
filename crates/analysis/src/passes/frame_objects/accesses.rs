@@ -278,17 +278,7 @@ pub fn offset_local(expr: &Expr, sp: RegisterIndex) -> Option<(Expr, Vec<Expr>)>
     if rest.is_empty() {
         return None;
     }
-    Some((
-        Expr::bin(
-            BinOp::Add,
-            match base {
-                Some(value) => value,
-                None => return None,
-            },
-            Expr::number(offset),
-        ),
-        rest,
-    ))
+    Some((Expr::bin(BinOp::Add, base?, Expr::number(offset)), rest))
 }
 
 /// The local slots an expression takes the address of as a value, not to

@@ -79,9 +79,7 @@ fn method(call: &Stmt, symbols: &Symbols) -> Option<Method> {
         signature = Some(source);
     }
     let signature = signature?;
-    let Some((name, _)) = signature.split_once('(') else {
-        return None;
-    };
+    let (name, _) = signature.split_once('(')?;
     if name.is_empty()
         || vlk_types::types::sanitize(name) != name
         || vlk_types::types::reserved_identifier(name)
@@ -280,18 +278,14 @@ impl Tables {
         call: &Stmt,
         ctx: &Ctx<'_>,
     ) -> Option<&'a vlk_types::types::DeclaredSignature> {
-        if self.callee(call, ctx).is_none() {
-            return None;
-        }
+        self.callee(call, ctx)?;
         let key = method(call, ctx.symbols)?;
         self.signatures.get(&key)
     }
 
     pub(super) fn callee(&self, call: &Stmt, ctx: &Ctx<'_>) -> Option<String> {
         let key = method(call, ctx.symbols)?;
-        let Some((table, object)) = self.views.get(&key) else {
-            return None;
-        };
+        let (table, object) = self.views.get(&key)?;
         if let Some(known) = self.signatures.get(&key)
             && signature(call, ctx.ir) != Some(known)
         {

@@ -810,16 +810,13 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
     let extent = function.addr..function.addr.saturating_add(size);
     let landing_pads = image.landing_pads_of(extent.clone());
     let starts = exception_starts(&landing_pads, extent.clone());
-    let (mut blocks, tables) = match lift_with_tables(
+    let (mut blocks, tables) = lift_with_tables(
         program,
         extent,
         starts,
         &|target| summary::summary(program, target),
         |starts| crate::analysis::lifts::lift(program, function.addr, size, starts),
-    ) {
-        Ok(lifted) => lifted,
-        Err(error) => return Err(error),
-    };
+    )?;
     let go = image.go_code(function.addr);
     if go {
         drop_stack_growth_check(&mut blocks, image);

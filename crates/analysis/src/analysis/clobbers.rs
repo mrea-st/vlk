@@ -1036,9 +1036,7 @@ pub(crate) fn clobbers_knowing(
         }
         if !block_terminated {
             // Code that runs off the end of what was lifted may go anywhere.
-            let Some(next) = blocks.get(index + 1) else {
-                return None;
-            };
+            let next = blocks.get(index + 1)?;
             enter(
                 &starts,
                 &mut entry_states,

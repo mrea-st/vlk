@@ -811,9 +811,7 @@ fn dead(
         if application.compared.contains_key(&sp) {
             return Err("the stack pointer's moves were removed though it does not come back");
         }
-        if let Err(reason) = unframed(blocks, &frame, &absent) {
-            return Err(reason);
-        }
+        unframed(blocks, &frame, &absent)?;
     }
     let mut reached = false;
     for &(block, position) in removed {
@@ -832,9 +830,7 @@ fn dead(
             if application.compared.contains_key(&register) {
                 return Err("a reload was removed of a register that does not come back");
             }
-            if let Err(reason) = unread(graph, &absent, (block, position), register) {
-                return Err(reason);
-            }
+            unread(graph, &absent, (block, position), register)?;
             if frame.escaped {
                 trusted.insert(Assumption::UnaddressedSaves);
             }

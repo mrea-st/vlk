@@ -193,9 +193,7 @@ pub(super) fn frame_register(prologue: &[u8]) -> Option<(u64, i64)> {
 
 /// The address x86-64 startup code passes to `__libc_start_main` as `main`.
 pub(super) fn startup_main_64(image: &Image) -> Option<u64> {
-    let Some(mut decoder) = entry_decoder(image, 64) else {
-        return None;
-    };
+    let mut decoder = entry_decoder(image, 64)?;
     let mut info = InstructionInfoFactory::new();
     let mut argument = None;
     let mut startup_arguments = 0u8;
@@ -274,9 +272,7 @@ pub(super) fn startup_main_64(image: &Image) -> Option<u64> {
 
 /// The address i386 startup code pushes for `__libc_start_main` as `main`.
 pub(super) fn startup_main_32(image: &Image) -> Option<u64> {
-    let Some(mut decoder) = entry_decoder(image, 32) else {
-        return None;
-    };
+    let mut decoder = entry_decoder(image, 32)?;
     let mut info = InstructionInfoFactory::new();
     let mut argument = None;
     let mut startup_arguments = 0u8;
@@ -345,15 +341,11 @@ pub(super) fn startup_main_32(image: &Image) -> Option<u64> {
 }
 
 fn entry_decoder(image: &Image, bitness: u32) -> Option<Decoder<'_>> {
-    let Some(entry) = image.entry else {
-        return None;
-    };
+    let entry = image.entry?;
     if !image.is_code(entry) {
         return None;
     }
-    let Some(bytes) = image.bytes_from(entry, u64::MAX) else {
-        return None;
-    };
+    let bytes = image.bytes_from(entry, u64::MAX)?;
     Some(Decoder::with_ip(
         bitness,
         bytes,

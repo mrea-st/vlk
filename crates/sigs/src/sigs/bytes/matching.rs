@@ -65,15 +65,11 @@ pub fn identify(
     let mut possible = BTreeMap::new();
     let mut evidence = BTreeMap::new();
     for result in found {
-        match result {
-            Ok(Some((addr, body))) => {
-                if body.name_eligible {
-                    evidence.insert(addr, (body.entries.clone(), Certainty::Unconfirmed));
-                }
-                possible.insert(addr, body);
+        if let Some((addr, body)) = result? {
+            if body.name_eligible {
+                evidence.insert(addr, (body.entries.clone(), Certainty::Unconfirmed));
             }
-            Ok(None) => {}
-            Err(error) => return Err(error),
+            possible.insert(addr, body);
         }
     }
     reject_unmatched_calls(image, &mut possible, deadline)?;

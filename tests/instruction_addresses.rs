@@ -16,12 +16,8 @@ const FUNCTIONS: &[&str] = &[
 ];
 
 fn comment(line: &str) -> Option<(&str, u64)> {
-    let Some((code, suffix)) = line.rsplit_once(" /* 0x") else {
-        return None;
-    };
-    let Some(digits) = suffix.strip_suffix(" */") else {
-        return None;
-    };
+    let (code, suffix) = line.rsplit_once(" /* 0x")?;
+    let digits = suffix.strip_suffix(" */")?;
     match u64::from_str_radix(digits, 16) {
         Ok(address) => Some((code.trim_end(), address)),
         Err(_) => None,

@@ -531,9 +531,7 @@ impl CType {
                 let bits = match words.as_slice() {
                     ["size_t" | "ssize_t" | "uintptr_t" | "intptr_t" | "ptrdiff_t"] => pointer,
                     _ => {
-                        let Some(size) = scalar_size(name, model) else {
-                            return None;
-                        };
+                        let size = scalar_size(name, model)?;
                         u32::from(size) * 8
                     }
                 };
@@ -732,18 +730,11 @@ fn scalar_size(name: &str, model: DataModel) -> Option<u8> {
         ["long", "long"] | ["long", "long", "int"] | ["double"] => 8,
         [] => 4,
         [other] => {
-            let Some(width_text) = other
+            let width_text = other
                 .strip_prefix("uint")
-                .or_else(|| other.strip_prefix("int"))
-            else {
-                return None;
-            };
-            let Some(digits) = width_text.strip_suffix("_t") else {
-                return None;
-            };
-            let Some(bits): Option<u8> = digits.parse().ok() else {
-                return None;
-            };
+                .or_else(|| other.strip_prefix("int"))?;
+            let digits = width_text.strip_suffix("_t")?;
+            let bits: u8 = digits.parse().ok()?;
             bits / 8
         }
         _ => return None,

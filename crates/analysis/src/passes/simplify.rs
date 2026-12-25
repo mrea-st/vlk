@@ -768,13 +768,10 @@ fn reassembled(expr: &Expr) -> Option<Expr> {
             _ => None,
         }
     };
-    let Some(fields) = terms
+    let fields = terms
         .into_iter()
         .map(field)
-        .collect::<Option<Vec<(Expr, u32, u32)>>>()
-    else {
-        return None;
-    };
+        .collect::<Option<Vec<(Expr, u32, u32)>>>()?;
     let source = fields[0].0.clone();
     if fields.iter().any(|(value, ..)| *value != source) {
         return None;

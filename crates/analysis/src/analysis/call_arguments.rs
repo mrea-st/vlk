@@ -93,15 +93,11 @@ fn carried_constant(
     block: usize,
     register: RegisterIndex,
 ) -> Option<u64> {
-    let Some((first, rest)) = entering[block].split_first() else {
-        return None;
-    };
+    let (first, rest) = entering[block].split_first()?;
     if block == 0 {
         return None;
     }
-    let Some(value) = left[*first].get(&register).copied() else {
-        return None;
-    };
+    let value = left[*first].get(&register).copied()?;
     rest.iter()
         .all(|other| left[*other].get(&register) == Some(&value))
         .then_some(value)

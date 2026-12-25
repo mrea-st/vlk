@@ -198,14 +198,11 @@ fn stack_offset(
     start: u64,
     end: u64,
 ) -> Option<Slot> {
-    let Some(crate::loader::unwind::Architecture {
+    let crate::loader::unwind::Architecture {
         stack: sp,
         entry_offset,
         ..
-    }) = crate::loader::unwind::architecture(image.isa)
-    else {
-        return None;
-    };
+    } = crate::loader::unwind::architecture(image.isa)?;
     let at_entry = image.stack_at_entry(start);
     match location {
         // The ABI says where it is on entry, also without an unwind table.

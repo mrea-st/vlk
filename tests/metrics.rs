@@ -448,9 +448,7 @@ fn truth(path: &Path) -> BTreeMap<u64, Truth> {
                 .and_then(|low| dwarf.attr_address(&unit, low).ok().flatten());
             let Some(addr) = addr else { continue };
             let name = symbols.get(&addr).cloned().or_else(|| {
-                let Some(value) = entry.attr_value(gimli::DW_AT_name) else {
-                    return None;
-                };
+                let value = entry.attr_value(gimli::DW_AT_name)?;
                 let Ok(name) = dwarf.attr_string(&unit, value) else {
                     return None;
                 };

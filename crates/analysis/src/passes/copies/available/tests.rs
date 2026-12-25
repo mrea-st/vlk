@@ -5,9 +5,7 @@ use vlk_ir::ir::{BinOp, Block, Cond, RegRef};
 use vlk_types::types::Param;
 
 fn redundant_copy_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
-    let Some(renamed) = redundant_copy_renames(ir) else {
-        return None;
-    };
+    let renamed = redundant_copy_renames(ir)?;
     let mut candidate = ir.clone();
     for block in &mut candidate.code.blocks {
         block.stmts.retain(

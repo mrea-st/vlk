@@ -438,19 +438,14 @@ impl Fact {
 /// when it reads a value no path has defined yet.
 pub fn expression(expr: &Expr, read: &dyn Fn(RegisterIndex, u32) -> Option<Fact>) -> Option<Fact> {
     Some(match expr {
-        Expr::Reg { index, width } => match read(*index, u32::from(*width)) {
-            Some(value) => value,
-            None => return None,
-        },
+        Expr::Reg { index, width } => read(*index, u32::from(*width))?,
         Expr::Const(value, origin) => Fact::constant(*value).from(*origin),
         Expr::Load {
             addr,
             width,
             signed,
         } => {
-            if expression(addr, read).is_none() {
-                return None;
-            }
+            expression(addr, read)?;
             let bits = u32::from(*width) * 8;
             if *signed {
                 Fact::TOP.sign_extend(bits)
@@ -472,19 +467,11 @@ pub fn expression(expr: &Expr, read: &dyn Fn(RegisterIndex, u32) -> Option<Fact>
             ..
         } => {
             let bits = u32::from(*width);
-            let Some(left) = expression(lhs, read) else {
-                return None;
-            };
-            let Some(right) = expression(rhs, read) else {
-                return None;
-            };
+            let left = expression(lhs, read)?;
+            let right = expression(rhs, read)?;
             let decided = decide(*cond, left, right, bits);
-            let Some(then_range) = expression(then, read) else {
-                return None;
-            };
-            let Some(else_range) = expression(els, read) else {
-                return None;
-            };
+            let then_range = expression(then, read)?;
+            let else_range = expression(els, read)?;
             match decided {
                 Some(true) => then_range,
                 Some(false) => else_range,
@@ -679,63 +666,43 @@ pub fn refine(cond: Cond, lhs: Fact, rhs: Fact, bits: u32) -> Option<Fact> {
         Cond::Ne => match b.singleton() {
             Some(value) if a.singleton() == Some(value) => None,
             Some(value) if a.lo == value => {
-                let Some(above_range) = Fact::range(value + 1, top) else {
-                    return None;
-                };
+                let above_range = Fact::range(value + 1, top)?;
                 a.meet(above_range)
             }
             Some(value) if a.hi == value => {
-                let Some(below_range) = Fact::range(0, value - 1) else {
-                    return None;
-                };
+                let below_range = Fact::range(0, value - 1)?;
                 a.meet(below_range)
             }
             _ => Some(a),
         },
         Cond::Cc => {
-            let Some(limit) = b.hi.checked_sub(1) else {
-                return None;
-            };
-            let Some(below_limit) = Fact::range(0, limit) else {
-                return None;
-            };
+            let limit = b.hi.checked_sub(1)?;
+            let below_limit = Fact::range(0, limit)?;
             a.meet(below_limit)
         }
         Cond::Ls => {
-            let Some(up_to) = Fact::range(0, b.hi) else {
-                return None;
-            };
+            let up_to = Fact::range(0, b.hi)?;
             a.meet(up_to)
         }
         Cond::Hi => {
-            let Some(first_above) = b.lo.checked_add(1) else {
-                return None;
-            };
-            let Some(above_range) = Fact::range(first_above, top) else {
-                return None;
-            };
+            let first_above = b.lo.checked_add(1)?;
+            let above_range = Fact::range(first_above, top)?;
             a.meet(above_range)
         }
         Cond::Cs => {
-            let Some(from_lo) = Fact::range(b.lo, top) else {
-                return None;
-            };
+            let from_lo = Fact::range(b.lo, top)?;
             a.meet(from_lo)
         }
         Cond::Lt | Cond::Le | Cond::Gt | Cond::Ge => {
             let ((mut lo, mut hi), (blo, bhi)) = (a.signed_bounds(bits), b.signed_bounds(bits));
             match cond {
                 Cond::Lt => {
-                    let Some(new_hi) = bhi.checked_sub(1) else {
-                        return None;
-                    };
+                    let new_hi = bhi.checked_sub(1)?;
                     hi = hi.min(new_hi)
                 }
                 Cond::Le => hi = hi.min(bhi),
                 Cond::Gt => {
-                    let Some(new_lo) = blo.checked_add(1) else {
-                        return None;
-                    };
+                    let new_lo = blo.checked_add(1)?;
                     lo = lo.max(new_lo)
                 }
                 _ => lo = lo.max(blo),
@@ -744,9 +711,7 @@ pub fn refine(cond: Cond, lhs: Fact, rhs: Fact, bits: u32) -> Option<Fact> {
                 return None;
             }
             if lo >= 0 || hi < 0 {
-                let Some(signed_range) = Fact::range(lo as u64 & top, hi as u64 & top) else {
-                    return None;
-                };
+                let signed_range = Fact::range(lo as u64 & top, hi as u64 & top)?;
                 a.meet(signed_range)
             } else {
                 Some(a)
@@ -764,11 +729,7 @@ fn constrained(fact: Fact, bits: u32, low: u32, constraint: Fact) -> Option<Fact
     } else if fact.hi <= mask(low) {
         fact.meet(constraint)
     } else {
-        let Some(constrained) =
-            Fact::bits(constraint.zeros & mask(low), constraint.ones & mask(low))
-        else {
-            return None;
-        };
+        let constrained = Fact::bits(constraint.zeros & mask(low), constraint.ones & mask(low))?;
         fact.meet(constrained)
     }
 }
@@ -833,9 +794,7 @@ impl<'a> Ranges<'a> {
         block: usize,
         depth: usize,
     ) -> Option<Fact> {
-        let Some(fact) = self.fact(value) else {
-            return None;
-        };
+        let fact = self.fact(value)?;
         let extension = self.extensions.get(&value).copied();
         let fact = extension.map_or(fact, |extension| fact.extended(extension));
         let mut fact = fact.truncate(bits);
@@ -847,9 +806,7 @@ impl<'a> Ranges<'a> {
                 continue;
             }
             let from = self.ssa.predecessors[*guard][0];
-            let Some(constraints) = self.edge(from, *guard, value, depth - 1) else {
-                return None;
-            };
+            let constraints = self.edge(from, *guard, value, depth - 1)?;
             for (low, constraint) in constraints {
                 // A value the ABI extends is the extension of any of its
                 // low bits that cover the extended ones.
@@ -868,9 +825,7 @@ impl<'a> Ranges<'a> {
                     }
                     _ => (low, constraint),
                 };
-                let Some(narrowed) = constrained(fact, bits, low, constraint) else {
-                    return None;
-                };
+                let narrowed = constrained(fact, bits, low, constraint)?;
                 fact = narrowed;
             }
         }
@@ -962,29 +917,13 @@ impl<'a> Ranges<'a> {
                 }
                 let cond = if taken { *cond } else { cond.invert() };
                 let bits = u32::from(*width);
-                let Some(a) = self.eval(lhs, from, depth) else {
-                    return None;
-                };
-                let Some(b) = self.eval(rhs, from, depth) else {
-                    return None;
-                };
-                let Some(left) = refine(cond, a, b, bits) else {
-                    return None;
-                };
-                let Some(()) =
-                    self.constrain(lhs, bits, left, value, MAX_DEFINITION_DEPTH, &mut out)
-                else {
-                    return None;
-                };
+                let a = self.eval(lhs, from, depth)?;
+                let b = self.eval(rhs, from, depth)?;
+                let left = refine(cond, a, b, bits)?;
+                self.constrain(lhs, bits, left, value, MAX_DEFINITION_DEPTH, &mut out)?;
                 if let Some(cond) = cond.swap() {
-                    let Some(right) = refine(cond, b, a, bits) else {
-                        return None;
-                    };
-                    let Some(()) =
-                        self.constrain(rhs, bits, right, value, MAX_DEFINITION_DEPTH, &mut out)
-                    else {
-                        return None;
-                    };
+                    let right = refine(cond, b, a, bits)?;
+                    self.constrain(rhs, bits, right, value, MAX_DEFINITION_DEPTH, &mut out)?;
                 }
             }
             Some(Stmt {
@@ -1008,16 +947,14 @@ impl<'a> Ranges<'a> {
                     .map(|(case, _)| Fact::constant(vlk_ir::ir::semantics::case(*case, *width)))
                     .reduce(Fact::join);
                 if let Some(fact) = fact {
-                    let Some(()) = self.constrain(
+                    self.constrain(
                         index,
                         u32::from(*width),
                         fact,
                         value,
                         MAX_DEFINITION_DEPTH,
                         &mut out,
-                    ) else {
-                        return None;
-                    };
+                    )?;
                 }
             }
             _ => {}
@@ -1039,9 +976,7 @@ impl<'a> Ranges<'a> {
         match expr {
             Expr::Reg { index, width } => {
                 let low = bits.min(u32::from(*width));
-                let Some(constraint) = constraint.meet(Fact::width(low)) else {
-                    return None;
-                };
+                let constraint = constraint.meet(Fact::width(low))?;
                 if *index == value {
                     out.push((low, constraint));
                 } else if definitions > 0
@@ -1049,11 +984,7 @@ impl<'a> Ranges<'a> {
                 {
                     let low = low.min(*assigned);
                     let constraint = constraint.truncate(low);
-                    let Some(()) =
-                        self.constrain(defined, low, constraint, value, definitions - 1, out)
-                    else {
-                        return None;
-                    };
+                    self.constrain(defined, low, constraint, value, definitions - 1, out)?;
                 }
             }
             Expr::Bin {
@@ -1068,21 +999,11 @@ impl<'a> Ranges<'a> {
                 let kept = kept & mask(bits);
                 if kept != 0 && kept.wrapping_add(1).is_power_of_two() {
                     let low = kept.count_ones();
-                    let Some(constraint) = constraint.meet(Fact::width(low)) else {
-                        return None;
-                    };
-                    let Some(()) = self.constrain(lhs, low, constraint, value, definitions, out)
-                    else {
-                        return None;
-                    };
+                    let constraint = constraint.meet(Fact::width(low))?;
+                    self.constrain(lhs, low, constraint, value, definitions, out)?;
                 } else {
-                    let Some(known) = Fact::bits(constraint.zeros & kept, constraint.ones & kept)
-                    else {
-                        return None;
-                    };
-                    let Some(()) = self.constrain(lhs, bits, known, value, definitions, out) else {
-                        return None;
-                    };
+                    let known = Fact::bits(constraint.zeros & kept, constraint.ones & kept)?;
+                    self.constrain(lhs, bits, known, value, definitions, out)?;
                 }
             }
             Expr::Bin {
@@ -1104,12 +1025,8 @@ impl<'a> Ranges<'a> {
                 };
                 let (lo, hi) = (back(constraint.lo), back(constraint.hi));
                 if lo <= hi && hi - lo == constraint.hi - constraint.lo {
-                    let Some(range) = Fact::range(lo, hi) else {
-                        return None;
-                    };
-                    let Some(()) = self.constrain(lhs, bits, range, value, definitions, out) else {
-                        return None;
-                    };
+                    let range = Fact::range(lo, hi)?;
+                    self.constrain(lhs, bits, range, value, definitions, out)?;
                 } else if let Some((inner, further, definitions)) =
                     self.offset(lhs, bits, definitions)
                 {
@@ -1146,11 +1063,7 @@ impl<'a> Ranges<'a> {
                         (None, None) => return None,
                     }
                 };
-                let Some(()) =
-                    self.constrain(inner, bits.min(low), constraint, value, definitions, out)
-                else {
-                    return None;
-                };
+                self.constrain(inner, bits.min(low), constraint, value, definitions, out)?;
             }
             // Which of its two values a select is tells how its comparison came out.
             Expr::Select {
@@ -1429,16 +1342,10 @@ impl<'a> Ranges<'a> {
     }
 
     fn incoming(&self, from: usize, to: usize, arg: RegisterIndex, bits: u32) -> Option<Fact> {
-        let Some(mut fact) = self.read(arg, bits, from, MAX_GUARD_DEPTH) else {
-            return None;
-        };
-        let Some(constraints) = self.edge(from, to, arg, MAX_GUARD_DEPTH - 1) else {
-            return None;
-        };
+        let mut fact = self.read(arg, bits, from, MAX_GUARD_DEPTH)?;
+        let constraints = self.edge(from, to, arg, MAX_GUARD_DEPTH - 1)?;
         for (low, constraint) in constraints {
-            let Some(narrowed) = constrained(fact, bits, low, constraint) else {
-                return None;
-            };
+            let narrowed = constrained(fact, bits, low, constraint)?;
             fact = narrowed;
         }
         Some(fact)

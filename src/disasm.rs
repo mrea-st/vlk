@@ -842,9 +842,7 @@ fn comment(
         .next()
         .map(|(_, name)| name);
     if image.relocatable {
-        if relocation.is_none() {
-            return None;
-        }
+        relocation?;
         return relocation.cloned();
     }
     // What a function decodes in place is read decoded.

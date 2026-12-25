@@ -71,7 +71,7 @@ pub(super) fn apply(
                         let mut offsets: Vec<_> = accesses
                             .iter()
                             .filter_map(|(slot, _, width, _)| {
-                                let Some(slot) = *slot else { return None };
+                                let slot = (*slot)?;
                                 let offset = slot.checked_sub(var.slot)?;
                                 (*width > 0
                                     && offset >= 0

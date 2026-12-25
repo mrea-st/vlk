@@ -148,9 +148,7 @@ impl Tracker<'_> {
     }
 
     fn returned(&self, target: u64, convention: Convention) -> Option<u64> {
-        let Some(returns) = self.returns.as_ref() else {
-            return None;
-        };
+        let returns = self.returns.as_ref()?;
         if crate::lift::convention_of(self.program, target) != convention {
             return None;
         }
@@ -601,9 +599,7 @@ pub(crate) fn constant_branch_targets(blocks: &[Block], program: &Program) -> Fx
 }
 
 fn read_only_word(image: &Image, addr: u64) -> Option<u64> {
-    let Some(section) = image.section_at(addr) else {
-        return None;
-    };
+    let section = image.section_at(addr)?;
     if !section.read_only {
         return crate::lift::constant_data::constant(image, addr, pointer_bytes(image) as u8);
     }
@@ -763,26 +759,14 @@ const MAX_ANALYZED_FUNCTION_SIZE: u64 = 512;
 
 fn find_installed_table(program: &Program, addr: u64) -> Option<u64> {
     let image = program.image();
-    let Some(function) = image.functions.get(&addr) else {
-        return None;
-    };
-    let Some(size) = function
+    let function = image.functions.get(&addr)?;
+    let size = function
         .size
-        .filter(|size| *size <= MAX_ANALYZED_FUNCTION_SIZE)
-    else {
-        return None;
-    };
-    let Some(blocks) =
-        crate::analysis::lifts::lift(program, addr, size, &FxHashSet::default()).ok()
-    else {
-        return None;
-    };
-    let Some(value) = crate::lift::convention_of(program, addr)
+        .filter(|size| *size <= MAX_ANALYZED_FUNCTION_SIZE)?;
+    let blocks = crate::analysis::lifts::lift(program, addr, size, &FxHashSet::default()).ok()?;
+    let value = crate::lift::convention_of(program, addr)
         .arguments()
-        .first()
-    else {
-        return None;
-    };
+        .first()?;
     let first = *value;
     let tracker = Tracker {
         program,
@@ -819,21 +803,14 @@ fn find_installed_table(program: &Program, addr: u64) -> Option<u64> {
 
 fn returned_by(program: &Program, addr: u64) -> Option<u64> {
     let image = program.image();
-    let Some(function) = image.functions.get(&addr) else {
-        return None;
-    };
+    let function = image.functions.get(&addr)?;
     if function.size_estimated {
         return None;
     }
-    let Some(size) = function
+    let size = function
         .size
-        .filter(|size| *size != 0 && *size <= MAX_ANALYZED_FUNCTION_SIZE)
-    else {
-        return None;
-    };
-    let Some(end) = addr.checked_add(size) else {
-        return None;
-    };
+        .filter(|size| *size != 0 && *size <= MAX_ANALYZED_FUNCTION_SIZE)?;
+    let end = addr.checked_add(size)?;
     let convention = crate::lift::convention_of(program, addr);
     if !matches!(
         convention,
@@ -849,15 +826,10 @@ fn returned_by(program: &Program, addr: u64) -> Option<u64> {
     ) {
         return None;
     }
-    let Some(value) = convention.results().first() else {
-        return None;
-    };
+    let value = convention.results().first()?;
     let primary = *value;
-    let Some(blocks) =
-        crate::analysis::lifts::lift_shared(program, addr, size, &|_| Default::default()).ok()
-    else {
-        return None;
-    };
+    let blocks =
+        crate::analysis::lifts::lift_shared(program, addr, size, &|_| Default::default()).ok()?;
     returned_from(program, addr, end, primary, &blocks)
 }
 
@@ -869,9 +841,7 @@ fn returned_from(
     blocks: &[Block],
 ) -> Option<u64> {
     let image = program.image();
-    let Some(first) = blocks.first() else {
-        return None;
-    };
+    let first = blocks.first()?;
     if first.start != addr
         || !closed_normal_flow(blocks, Edges::Forward)
         || blocks.iter().any(|block| {
@@ -900,9 +870,7 @@ fn returned_from(
     let entry = tracker.solve(blocks, &[]);
     let mut returned = None;
     for (index, block) in blocks.iter().enumerate() {
-        let Some(mut state) = entry[index].clone() else {
-            return None;
-        };
+        let mut state = entry[index].clone()?;
         for (position, stmt) in block.stmts.iter().enumerate() {
             if matches!(&stmt.kind, StmtKind::Ret { .. }) {
                 match (state.reg(primary), returned) {

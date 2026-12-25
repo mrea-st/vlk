@@ -324,9 +324,7 @@ fn member_access_anew(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Place> {
     if let Some((name, element, index)) = element_index(addr, ctx)
         && element == u64::from(width)
     {
-        let Some((_, _, _, _, base)) = element_terms(addr, ctx) else {
-            return None;
-        };
+        let (_, _, _, _, base) = element_terms(addr, ctx)?;
         let ty = pointer_target(base, ctx)?;
         let place = match index {
             Expr::Const(0, _) => Place::behind(&name, ty),
@@ -539,9 +537,7 @@ fn field_of<'c>(
 /// An address inside an element of an array of structures, as the field
 /// there, `p[i].f_8` or `p->f_8`, and the field's width.
 pub(crate) fn array_field(addr: &Expr, ctx: &Ctx<'_>) -> Option<(Place, u64)> {
-    let Some((name, _, index, offset, base)) = element_terms(addr, ctx) else {
-        return None;
-    };
+    let (name, _, index, offset, base) = element_terms(addr, ctx)?;
     let structure = pointee_of(base, ctx)?;
     if !ctx.arrays.contains_key(&structure) {
         return None;
@@ -775,9 +771,7 @@ fn size_of(ty: &CType, ctx: &Ctx<'_>) -> Option<u64> {
 pub(crate) fn element_pointer(expr: &Expr, ctx: &Ctx<'_>) -> Option<(String, u64)> {
     match expr {
         Expr::Const(address, _) => {
-            let Some((base, _)) = ctx.globals.containing(*address) else {
-                return None;
-            };
+            let (base, _) = ctx.globals.containing(*address)?;
             let target = ctx.globals.target(base)?;
             let size = size_of(&target, ctx)?;
             let name = ctx.globals.object_pointer(base)?;

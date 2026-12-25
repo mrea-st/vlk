@@ -8,16 +8,11 @@
 pub fn cell(group: &[(i64, u8)]) -> Option<u8> {
     let is_naturally_aligned =
         |offset: i64, width: u8| matches!(width, 1 | 2 | 4 | 8) && offset % i64::from(width) == 0;
-    let Some(start) = group.iter().map(|(offset, _)| *offset).min() else {
-        return None;
-    };
-    let Some(stop) = group
+    let start = group.iter().map(|(offset, _)| *offset).min()?;
+    let stop = group
         .iter()
         .map(|(offset, width)| offset.saturating_add(i64::from(*width)))
-        .max()
-    else {
-        return None;
-    };
+        .max()?;
     let Ok(size) = u8::try_from(stop - start) else {
         return None;
     };

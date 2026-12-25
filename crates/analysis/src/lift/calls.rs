@@ -1489,12 +1489,8 @@ pub(crate) fn arguments(
     count: Option<usize>,
     stack: usize,
 ) -> Option<Vec<Expr>> {
-    let Some(count) = count else {
-        return None;
-    };
-    if kind.push_bytes(isa, convention).is_none() {
-        return None;
-    }
+    let count = count?;
+    kind.push_bytes(isa, convention)?;
     let word = i64::from(vlk_arch::arch::pointer_bytes(isa));
     let stack = if isa == Isa::I386 {
         stack.max(count.saturating_sub(convention.arguments().len()))
@@ -1856,12 +1852,8 @@ pub(crate) fn call(
 /// `call [slot]`, where the slot holds a known function's address and neither the
 /// program nor its loader writes another there.
 pub(crate) fn pointer_target(image: &Image, through: &Expr) -> Option<u64> {
-    let Some(slot) = vlk_prototypes::prototypes::pointer_slot(image.isa, through) else {
-        return None;
-    };
-    let Some(section) = image.section_at(slot) else {
-        return None;
-    };
+    let slot = vlk_prototypes::prototypes::pointer_slot(image.isa, through)?;
+    let section = image.section_at(slot)?;
     if section.executable
         || !section.read_only
         || image.imports.contains_key(&slot)

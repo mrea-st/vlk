@@ -157,13 +157,10 @@ pub(super) fn render(nodes: &[Node], ctx: &Ctx<'_>) -> Option<(usize, String)> {
             return None;
         };
         let field = ctx.named_at(addr)?;
-        let Some(part) = layout
+        let part = layout
             .fields
             .iter()
-            .position(|entry| entry.name == *field && entry.width == *width)
-        else {
-            return None;
-        };
+            .position(|entry| entry.name == *field && entry.width == *width)?;
         // The range comparison below uses entry-frame coordinates. Refuse
         // addresses still relative to an adjusted stack pointer.
         if frame_offset(addr, ctx) != Some(layout.fields[part].slot) {

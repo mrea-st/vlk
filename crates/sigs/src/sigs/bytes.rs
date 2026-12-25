@@ -177,10 +177,8 @@ pub fn image_entries(image: &Image, deadline: Option<Instant>) -> Result<Vec<Ent
     });
     let mut entries = Vec::new();
     for result in found {
-        match result {
-            Ok(Some(entry)) => entries.push(entry),
-            Ok(None) => {}
-            Err(error) => return Err(error),
+        if let Some(entry) = result? {
+            entries.push(entry);
         }
     }
     Ok(entries)
