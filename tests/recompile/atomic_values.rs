@@ -48,7 +48,7 @@ fn printed_private_values_cross_atomics_without_moving_shared_loads() {
             vec![
                 Stmt::store(slot.clone(), Expr::reg(6, 64), 8),
                 atomic_add(ordering),
-                Stmt::ret(load(slot.clone())),
+                Stmt::ret(load(slot)),
             ],
         ));
         let code = vlk::render::render(&ir, &[], &Default::default(), &[]);

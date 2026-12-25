@@ -483,7 +483,7 @@ fn tests_of_another_width_stay_apart() {
             },
             Node::Stmt(Stmt::ret(Expr::reg(1, 64))),
         ];
-        let mut after = before.clone();
+        let mut after = before;
         super::undo_loop_inversion(&mut after);
         let inverted = after.iter().any(|node| matches!(node, Node::While { .. }));
         assert_eq!(

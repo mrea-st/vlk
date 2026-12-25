@@ -177,7 +177,7 @@ fn library_sets_agree_with_stripped_library_symbols() {
                     let binary = Binary::open_with(
                         &target,
                         &vlk::service::OpenOptions {
-                            signatures: options.clone(),
+                            signatures: options,
                             ..vlk::service::OpenOptions::default()
                         },
                     )

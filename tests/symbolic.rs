@@ -1262,7 +1262,7 @@ fn tail_calls_preserve_returns_and_require_exact_library_evidence() {
             let mut binary = Binary::open_with(
                 &path,
                 &vlk::service::OpenOptions {
-                    signatures: signatures.clone(),
+                    signatures,
                     ..vlk::service::OpenOptions::default()
                 },
             )
@@ -1313,7 +1313,10 @@ fn tail_calls_preserve_returns_and_require_exact_library_evidence() {
                 let bytes: Vec<_> = inputs.memory.values().copied().collect();
                 assert!(bytes[..3].iter().all(|byte| *byte != 0));
                 assert_eq!(bytes[3], 0);
-                assert!(native("native-calls", &[], &bytes).status.success());
+                // The program is assembled for Linux alone.
+                if cfg!(target_os = "linux") {
+                    assert!(native("native-calls", &[], &bytes).status.success());
+                }
             }
             if !ambiguous {
                 let options: Options = serde_json::from_value(json!({
@@ -1653,7 +1656,10 @@ fn tail_libc_models_read_stack_arguments_at_function_entry_offsets() {
         let inputs = report.inputs.expect("scan inputs");
         let bytes: Vec<_> = inputs.memory.values().copied().collect();
         assert!(bytes.iter().all(|byte| *byte != 0));
-        assert!(native("native-calls", &[], &bytes).status.success());
+        // The program is assembled for Linux alone.
+        if cfg!(target_os = "linux") {
+            assert!(native("native-calls", &[], &bytes).status.success());
+        }
     }
 }
 

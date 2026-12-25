@@ -730,12 +730,12 @@ fn values_landing_pads_find(ir: &FunctionIr, ssa: &Ssa) -> Vec<u16> {
     }
     let cfg = Cfg::of(ir);
     let live = live_in(ir);
-    for block in 0..cfg.len() {
+    for (block, body) in ir.blocks.iter().enumerate() {
         let pads = cfg.landing_pads(block);
         if pads.is_empty() {
             continue;
         }
-        let stmts = &ir.blocks[block].stmts;
+        let stmts = &body.stmts;
         let Some(first) = stmts.iter().position(|stmt| {
             matches!(&stmt.kind, StmtKind::Call(_) | StmtKind::Unsupported { .. })
         }) else {

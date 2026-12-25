@@ -5367,7 +5367,7 @@ fn a_load_past_a_store_through_another_register_reads_what_the_addresses_decide(
             Expr::number(0xffff_ffff),
         );
         let inside = select(Cond::Eq, r(5), plus(1, 4), half, load_of(r(5), 4));
-        assert_eq!(read(big_endian, 8, 4, inside.clone()), Verdict::Proved);
+        assert_eq!(read(big_endian, 8, 4, inside), Verdict::Proved);
         // A load wider than the store: the stored half, and memory past it.
         let low = Expr::unfolded(BinOp::And, r(2), Expr::number(0xffff_ffff));
         let (stored_half, kept_half) = if big_endian {

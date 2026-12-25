@@ -12,9 +12,9 @@ x-reference: &reference
     args:
       CLANG_MAJOR: "18"
       LLVM_MAJOR: "23"
-      RUST_VERSION: "1.99.1"
+      RUST_VERSION: "1.101.0"
       GO_VERSION: "1.23.4"
-  image: vlk-canonical:ubuntu24.04-llvm23-rust1.99-go1.23
+  image: vlk-canonical:ubuntu24.04-llvm23-rust1.101-go1.23
   platform: linux/amd64
   init: true
   working_dir: /work

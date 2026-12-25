@@ -19,7 +19,7 @@ ARG DEBIAN_FRONTEND=noninteractive
 # use, and which the reference image takes from apt.llvm.org.
 ARG CLANG_MAJOR=18
 ARG LLVM_MAJOR=23
-ARG RUST_VERSION=1.99.1
+ARG RUST_VERSION=1.101.0
 ARG GO_VERSION=1.23.4
 ARG SIGNATURE_BUILD=0
 

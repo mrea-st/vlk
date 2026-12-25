@@ -1601,7 +1601,7 @@ fn a_choice_of_widened_floats_is_made_between_the_floats() {
             wrong.function(name, &other, &after);
             // Halves chosen by different conditions are of no one float.
             let mixed = chosen(to, first, second, [Cond::Eq, Cond::Ne]);
-            let mut after = mixed.clone();
+            let mut after = mixed;
             vlk_analysis::passes::simplify::simplify(&mut after);
             let StmtKind::Ret { value, .. } = &after.blocks[0].stmts[0].kind else {
                 panic!("{after:?}");

@@ -83,7 +83,7 @@ fn a_comparison_is_made_at_the_width_it_is_given() {
                     for rhs in operands(1, b) {
                         let value = |expr: &Expr| evaluate(expr, &given).unwrap();
                         let wanted = holds(cond, value(&lhs), value(&rhs), u32::from(width));
-                        let built = Expr::holds(cond, width, lhs.clone(), rhs.clone());
+                        let built = Expr::holds(cond, width, lhs.clone(), rhs);
                         assert_eq!(value(&built), u64::from(wanted), "{cond:?} {width}");
                     }
                 }

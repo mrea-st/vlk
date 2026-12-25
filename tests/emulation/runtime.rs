@@ -218,7 +218,7 @@ fn symbolic_runtime_state() {
                 let replay = vlk::emulation::Options {
                     arguments,
                     time: parsed.time,
-                    anti_analysis: parsed.anti_analysis.clone(),
+                    anti_analysis: parsed.anti_analysis,
                     ..Default::default()
                 };
                 let actual =

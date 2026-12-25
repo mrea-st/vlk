@@ -211,7 +211,7 @@ impl Binary {
                 target,
                 DeclaredSignature {
                     params: parameters,
-                    ret: ir.ret_type.clone(),
+                    ret: ir.ret_type,
                     variadic: false,
                     abi: Err(crate::types::AbiIssue::UnsupportedType),
                 },

@@ -4,7 +4,7 @@
 #
 #   docker compose run --rm compilers
 
-ARG BASE=vlk-canonical:ubuntu24.04-llvm23-rust1.99-go1.23
+ARG BASE=vlk-canonical:ubuntu24.04-llvm23-rust1.101-go1.23
 
 # GCC: the official images, each the latest release of its major version. Their
 # compilers need glibc 2.38 at most, which Ubuntu 24.04 has.

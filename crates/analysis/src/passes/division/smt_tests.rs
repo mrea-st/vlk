@@ -52,7 +52,7 @@ fn signed_powers_of_two_are_equivalent() {
             let before = returned(
                 vec![
                     assign(1, bits, negative),
-                    assign(2, bits, masked(x.clone())),
+                    assign(2, bits, masked(x)),
                     assign(3, bits, masked(Expr::reg(1, bits))),
                     assign(
                         4,

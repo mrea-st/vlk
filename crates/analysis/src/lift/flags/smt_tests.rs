@@ -580,14 +580,14 @@ fn flags_of_several_instructions_are_equivalent() {
             format!("(ite (= {} {zero}) {other} {own})", smt::term(&count))
         };
         let carry = Flags::carry(bit.clone()).keeping(ALL & !CARRY, Some(&earlier));
-        let both = Flags::shift(bits, result.clone(), bit.clone())
+        let both = Flags::shift(bits, result, bit.clone())
             .keeping(OVERFLOW, Some(&Flags::overflow(Expr::reg(5, 1))));
         let overflow = format!("(not (= {} {zero}))", smt::term(&Expr::reg(5, 1)));
         let shifted = both
             .clone()
             .unless_zero(count.clone(), Some(&earlier))
             .expect("known flags");
-        let kept = Flags::carry(bit.clone()).keeping(ALL & !CARRY, Some(&shifted));
+        let kept = Flags::carry(bit).keeping(ALL & !CARRY, Some(&shifted));
         let of_shift = [
             counted(&negative, &n),
             counted(&is_zero, &z),
@@ -595,20 +595,11 @@ fn flags_of_several_instructions_are_equivalent() {
             counted(&overflow, &v),
         ];
         let cases = [
-            (
-                "carry",
-                carry,
-                [n.clone(), z.clone(), clear.clone(), v.clone()],
-            ),
+            ("carry", carry, [n, z, clear.clone(), v]),
             (
                 "overflow",
                 both,
-                [
-                    negative.clone(),
-                    is_zero.clone(),
-                    clear.clone(),
-                    overflow.clone(),
-                ],
+                [negative, is_zero, clear.clone(), overflow],
             ),
             ("count", shifted, of_shift.clone()),
             (
@@ -617,7 +608,7 @@ fn flags_of_several_instructions_are_equivalent() {
                 [
                     of_shift[0].clone(),
                     of_shift[1].clone(),
-                    clear.clone(),
+                    clear,
                     of_shift[3].clone(),
                 ],
             ),

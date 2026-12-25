@@ -1111,7 +1111,7 @@ fn sums_of_multiples_of_one_term_are_its_multiple() {
             times(x.clone(), 7)
         );
         let eleven = add(shl(x.clone(), 3), add(shl(x.clone(), 1), x.clone()));
-        assert_eq!(simplified(eleven), times(x.clone(), 11));
+        assert_eq!(simplified(eleven), times(x, 11));
     }
     // Each step wrapped to 32 bits, deep inside a sum only the low word of
     // which is read.
@@ -1362,7 +1362,7 @@ fn an_address_in_the_frame_of_a_32_bit_target_needs_no_mask() {
             // Only the low half of the sum is stored.
             (
                 Stmt::store(other.clone(), after_eight(word(any.clone())), 4),
-                Stmt::store(other.clone(), after_eight(any.clone()), 4),
+                Stmt::store(other, after_eight(any), 4),
             ),
         ];
         let unchanged = kept

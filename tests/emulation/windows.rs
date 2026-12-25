@@ -651,7 +651,7 @@ fn windows_registry() {
             let binary = Binary::open(&path).unwrap();
             for function in ["registry_values", "entry"] {
                 let settings = registry_options();
-                let report = matrix::run(&binary, function, settings.clone());
+                let report = matrix::run(&binary, function, settings);
                 if function == "entry" {
                     assert_eq!(report["reason"], "exit", "{report}");
                     assert_eq!(report["returnValue"], "0x25", "{report}");
@@ -699,7 +699,7 @@ fn windows_registry_parameter_checks() {
             }
             // Supply unterminated data directly instead of passing it to RegSetValueExW.
             let settings = registry_options();
-            let report = matrix::run(&binary, "registry_unterminated", settings.clone());
+            let report = matrix::run(&binary, "registry_unterminated", settings);
             assert_eq!(report["reason"], "return", "{report}");
             assert_eq!(report["returnValue"], "0x1", "{report}");
         }

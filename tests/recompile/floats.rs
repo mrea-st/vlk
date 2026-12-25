@@ -870,7 +870,7 @@ fn printed_nested_physical_floating_operations_preserve_grouping() {
                 ),
                 (
                     "rounded_right_sum",
-                    apply(add, a.clone(), apply(add, b.clone(), t.clone())),
+                    apply(add, a.clone(), apply(add, b.clone(), t)),
                     [large, -large, -1.0],
                     0.0,
                 ),
@@ -886,7 +886,7 @@ fn printed_nested_physical_floating_operations_preserve_grouping() {
                                 from: precision,
                                 to: other,
                             },
-                            vec![apply(sub, a.clone(), b.clone())],
+                            vec![apply(sub, a, b)],
                         )],
                     ),
                     [16.0, 8.0, 2.0],

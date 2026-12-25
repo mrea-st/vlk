@@ -210,7 +210,7 @@ fn rejects_effects_limits_and_incorrect_coefficients() {
                 width: 8,
                 signed: false,
             },
-            Expr::unfolded(BinOp::DivU, x.clone(), Expr::number(0)),
+            Expr::unfolded(BinOp::DivU, x, Expr::number(0)),
             Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new()),
         ] {
             let before = Expr::unfolded(
@@ -298,7 +298,7 @@ fn smt_coefficients_shifts_complements_and_width_contexts() {
         }
         let before = Expr::unfolded(
             BinOp::Sub,
-            Expr::unfolded(BinOp::Add, sum.clone(), registers[2].clone()),
+            Expr::unfolded(BinOp::Add, sum, registers[2].clone()),
             Expr::unfolded(BinOp::Add, registers[0].clone(), registers[2].clone()),
         );
         let after = replacement(&before).unwrap();

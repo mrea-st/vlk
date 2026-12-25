@@ -513,10 +513,7 @@ fn smt_the_counted_test_matches_the_pointer_test() {
         };
         // The pointer after `count` steps, as the original loop holds it.
         let count = reg(counter, width);
-        let pointer = add(
-            start.clone(),
-            Expr::bin(BinOp::Mul, count.clone(), constant(step)),
-        );
+        let pointer = add(start, Expr::bin(BinOp::Mul, count.clone(), constant(step)));
         let old = condition(cond, compared, &pointer, &end, &registers);
         let new = condition(cond, compared, &counted, &bound, &registers);
         let count_term = smt::value(&count, &registers).term;
@@ -539,7 +536,7 @@ fn smt_the_counted_test_matches_the_pointer_test() {
             "true",
         );
         // Off by one, the test would leave a pass early.
-        let early = Expr::bin(BinOp::Sub, bound.clone(), constant(1));
+        let early = Expr::bin(BinOp::Sub, bound, constant(1));
         proofs.counterexample(
             format!("{name}: a bound one lower differs"),
             &format!("(and {range} {old})"),

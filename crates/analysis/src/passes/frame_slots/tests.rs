@@ -63,7 +63,7 @@ fn a_slot_is_the_stack_pointer_and_constants() {
                     frame.checked_add(delta),
                 ),
                 (
-                    Expr::bin(BinOp::Sub, Expr::reg(sp, 64), constant.clone()),
+                    Expr::bin(BinOp::Sub, Expr::reg(sp, 64), constant),
                     frame.checked_sub(delta),
                 ),
             ] {

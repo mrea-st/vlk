@@ -85,7 +85,7 @@ fn wrapping_locals_keep_unsigned_bits_for_every_architecture() {
                 stmts: vec![Stmt::ret(Expr::reg(value, width))],
             },
         ];
-        let candidate = printed_candidate(ir, inputs.clone());
+        let candidate = printed_candidate(ir, inputs);
         // The wrapping value lives in a local or in the parameter it starts from.
         assert!(
             candidate.code.lines().any(|line| {

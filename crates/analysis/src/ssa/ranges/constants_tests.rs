@@ -342,7 +342,7 @@ fn a_proven_constant_keeps_where_it_comes_from() {
             ]
         };
         let kept = vec![
-            vec![assign(1, constant.clone())],
+            vec![assign(1, constant)],
             around(2, 7, 0x10),
             around(3, 8, 0x20),
             vec![Stmt::ret(Expr::reg(1, 64))],

@@ -118,7 +118,7 @@ impl Reader<'_> {
             'S' => return self.pointer("* const volatile"),
             'A' => return self.pointer("&"),
             'Y' => return self.array(),
-            'T' | 'U' | 'V' => return Some(Type::named(self.name()?)),
+            'T'..='V' => return Some(Type::named(self.name()?)),
             'W' => {
                 self.digit()?;
                 return Some(Type::named(self.name()?));

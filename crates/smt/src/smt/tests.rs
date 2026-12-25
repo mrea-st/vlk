@@ -427,7 +427,7 @@ fn assignment_rewrites_preserve_truncation() {
                         ));
                     }
                     // A subtree read twice is shared.
-                    let twice = Expr::unfolded(BinOp::Sar, reg.clone(), Expr::number(3));
+                    let twice = Expr::unfolded(BinOp::Sar, reg, Expr::number(3));
                     uses.push(Expr::unfolded(BinOp::Mul, twice.clone(), twice));
                     for (use_index, value) in uses.into_iter().enumerate() {
                         let before = FunctionIr::single_block(

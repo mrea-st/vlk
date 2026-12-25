@@ -154,7 +154,7 @@ impl Tables {
             );
             let table = super::vacant_name(&format!("{base}_vtable"), reserved);
             let object_base = if class.is_some() {
-                base.clone()
+                base
             } else {
                 format!("{base}_object")
             };

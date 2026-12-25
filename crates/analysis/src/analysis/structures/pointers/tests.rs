@@ -36,7 +36,7 @@ fn smt_normalized_pointers_preserve_assignments_and_addresses() {
                         },
                         before.clone(),
                     ),
-                    Stmt::store(before.clone(), Expr::number(0), 1),
+                    Stmt::store(before, Expr::number(0), 1),
                 ],
             }];
             let original = ir.blocks[0].stmts.clone();

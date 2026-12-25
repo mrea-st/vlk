@@ -429,7 +429,7 @@ fn printed_global_offsets_keep_the_data_address_separate() {
         let offset = Expr::reg(VARIABLE_BASE, 64);
         let address = Expr::bin(
             BinOp::Add,
-            Expr::bin(BinOp::Add, Expr::address(BASE), offset.clone()),
+            Expr::bin(BinOp::Add, Expr::address(BASE), offset),
             Expr::bin(BinOp::Mul, Expr::reg(6, 64), Expr::number(width.into())),
         );
         let address = Expr::bin(BinOp::Add, address, Expr::number(8));

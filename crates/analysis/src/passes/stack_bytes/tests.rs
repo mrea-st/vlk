@@ -114,7 +114,7 @@ fn held_scalar_parts_preserve_signed_extension_without_an_array() {
             memory: Default::default(),
         };
         assert_eq!(outcome(&original, u16::MAX), expected);
-        let mut normalized = original.clone();
+        let mut normalized = original;
         assert!(prepare(&mut normalized).is_none());
         assert_eq!(outcome(&normalized, u16::MAX), expected);
     }

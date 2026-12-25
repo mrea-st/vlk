@@ -643,7 +643,7 @@ fn a_literal_load_into_the_pc_changes_mode_by_bit_zero() {
         ("thumb to thumb", halves(&[0xf8df, 0xf000]), 9, true),
         ("thumb to arm", halves(&[0xf8df, 0xf000]), 8, false),
     ] {
-        let mut code = source.clone();
+        let mut code = source;
         code.extend(literal.to_le_bytes());
         code.extend(words(if target_thumb {
             &thumb_target

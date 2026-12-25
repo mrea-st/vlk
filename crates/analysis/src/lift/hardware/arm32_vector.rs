@@ -455,12 +455,12 @@ fn check(case: &Case, ir: &FunctionIr, output: &[u8], seed: u64) -> Option<Strin
             ));
         }
     }
-    for index in 0..CORE {
+    for (index, register) in case.registers.iter().enumerate().take(CORE) {
         let at = 256 + 4 * index;
         let processor = u32::from_le_bytes(output[at..at + 4].try_into().unwrap());
         let lifted = state
             .get(&(index as u16))
-            .map_or(case.registers[index], |value| *value as u32);
+            .map_or(*register, |value| *value as u32);
         if lifted != processor {
             differences.push(format!(
                 "r{index}: lifted {lifted:#x}, processor {processor:#x}"

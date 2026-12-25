@@ -97,7 +97,7 @@ fn all_call_outputs_keep_provenance_through_ssa_and_splitting() {
         let mut simplified = ir.clone();
         super::ranges::simplify(&mut simplified);
         assert_eq!(eval::run(&simplified, &setup), before);
-        let mut renamed = ir.clone();
+        let mut renamed = ir;
         super::split_variables(&mut renamed, &(0..64).collect::<Vec<_>>());
         assert_eq!(eval::run(&renamed, &setup), before);
         let rebuilt = build(&renamed).unwrap();

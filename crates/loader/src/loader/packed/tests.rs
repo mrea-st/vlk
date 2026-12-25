@@ -25,7 +25,7 @@ fn overwritten_magic_and_renamed_sections_still_decode_by_structure() {
             changed[offset..offset + 4].copy_from_slice(b"XXXX");
         }
         for offset in memchr::memmem::find_iter(&bytes, b"UPX") {
-            if matches!(changed.get(offset + 3), Some(b'0' | b'1' | b'2')) {
+            if matches!(changed.get(offset + 3), Some(b'0'..=b'2')) {
                 changed[offset..offset + 3].copy_from_slice(b"abc");
             }
         }

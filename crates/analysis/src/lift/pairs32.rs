@@ -1679,7 +1679,7 @@ mod tests {
             // Small composites take a word each, padding included.
             let three = composite(3, 1, None);
             assert_eq!(
-                composites(abi, false, "ss", &[three.clone(), three.clone()]),
+                composites(abi, false, "ss", &[three.clone(), three]),
                 ["r0", "r1"]
             );
         }
