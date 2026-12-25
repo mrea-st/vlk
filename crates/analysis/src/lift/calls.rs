@@ -1253,6 +1253,7 @@ fn count_further(
     };
     if import {
         let own = crate::analysis::import_arguments::passed_of(handed.program, at);
+        let paired = crate::analysis::import_arguments::passes_pairs(handed.program, at);
         let taken = own.cloned().unwrap_or(taken);
         let named = taken.counted(*convention);
         let float_registers = convention.float_arguments();
@@ -1273,11 +1274,14 @@ fn count_further(
                 let last = last_set(registers);
                 passed.extend(registers.get(from..last).unwrap_or_default());
             }
-            // Win64 passes a float that no prototype names in both registers of its position.
+            // Win64 and the PowerPC ELF v2 ABI pass a float that no prototype names in the
+            // integer register of its position too.
             let twin = |register| {
                 let position = registers.iter().position(|known| *known == register);
-                *convention == Convention::Win64
-                    && position.is_some_and(|at| passed.contains(&float_registers[at]))
+                matches!(convention, Convention::Win64 | Convention::Elfv2)
+                    && position
+                        .and_then(|at| passed.get(at))
+                        .is_some_and(|register| float_registers.contains(register))
             };
             if held.set.iter().all(|register| {
                 passed.contains(&register)
@@ -1300,7 +1304,7 @@ fn count_further(
                 );
                 *floats_named = true;
             }
-        } else if last_set(registers) <= named || floats != 0 {
+        } else if last_set(registers) <= named || floats != 0 || paired {
             let count = named.max(last_set(registers));
             *args = arguments(*kind, *convention, image.isa, Some(count), 0);
             let known = taken.further.is_none_or(|further| !further.floats);
@@ -1310,6 +1314,7 @@ fn count_further(
                 args.extend(address);
             }
         }
+        crate::analysis::import_arguments::join_doubles(handed.program, call);
         return;
     }
     if named == 0 {

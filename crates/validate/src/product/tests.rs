@@ -7465,6 +7465,13 @@ fn a_call_leaves_the_frame_until_an_address_of_it_is_handed_out() {
     assert_eq!(checked(vec![elsewhere()]), Verdict::Proved);
     assert!(not_proved(&checked(vec![handing(), elsewhere()])));
     assert!(not_proved(&checked(vec![stored, elsewhere()])));
+    // None is handed out by one the function keeps in its frame, until it is read from there.
+    let kept = store(plus(4, 0), plus(4, 16));
+    assert_eq!(checked(vec![kept.clone(), elsewhere()]), Verdict::Proved);
+    let read = acquired(plus(4, 0));
+    assert!(not_proved(&checked(vec![kept.clone(), read])));
+    let pointed = acquired(load_of(plus(4, 0), 8));
+    assert!(not_proved(&checked(vec![kept, pointed])));
 }
 
 #[test]

@@ -2,6 +2,7 @@ use super::*;
 use crate::testing::assign;
 
 const EAX: u16 = 0;
+const ECX: u16 = 1;
 const ESP: u16 = 4;
 const EBP: u16 = 5;
 
@@ -66,6 +67,19 @@ fn an_alignment_is_chosen_where_nothing_depends_on_it() {
         EAX,
         bin(BinOp::Sub, at(ESP, 8), reg(ESP))
     )]));
+}
+
+#[test]
+fn an_index_may_be_set_into_the_address_of_an_aligned_local() {
+    let index = |mask| assign(ECX, bin(BinOp::And, load(at(EBP, 8)), Expr::number(mask)));
+    let element = |op| assign(EAX, load(bin(op, reg(ESP), reg(ECX))));
+    // [esp | (i & 7)] and [esp + (i & 7)], in the eight bytes the rounding leaves clear.
+    assert!(chosen(vec![index(7), element(BinOp::Or)]));
+    assert!(chosen(vec![index(7), element(BinOp::Add)]));
+    assert!(chosen(vec![index(7), element(BinOp::Xor)]));
+    // A bit above them changes with what the rounding left.
+    assert!(!chosen(vec![index(15), element(BinOp::Or)]));
+    assert!(!chosen(vec![index(8), element(BinOp::Xor)]));
 }
 
 #[test]

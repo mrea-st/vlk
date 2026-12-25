@@ -127,7 +127,7 @@ pub(in crate::render) fn expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
     if let StmtKind::Call(Call {
         undecided: true, ..
     }) = &call.kind
-        && !text.contains(UNKNOWN_ARGUMENTS)
+        && !text.starts_with(UNKNOWN_ARGUMENTS)
     {
         format!("{UNKNOWN_ARGUMENTS} {text}")
     } else {

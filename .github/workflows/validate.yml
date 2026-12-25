@@ -263,14 +263,16 @@ jobs:
       # Only the files this run's shards wrote: one of another name holds the
       # replies of another solver, or checks undecided under other limits. Each
       # shard writes the replies its checks still ask, so their union replaces the
-      # older replies; the undecided checks carry over, and the proofs of a run that
-      # took those of any checks. Another run may have refuted what older checks proved.
+      # older replies, or, marked as carried, only those the older ones lack; the
+      # undecided checks carry over, and the proofs of a run that took those of any
+      # checks. Another run may have refuted what older checks proved.
       - run: |
           mkdir -p merged target/validate-kept-shared
           if [ -n "$RETRY" ]; then rm -f target/validate-kept-shared/undecided-*; fi
+          carried=$(find shards -mindepth 2 -maxdepth 2 -name carried)
           for name in $(find shards -mindepth 2 -maxdepth 2 -name '*.jsonl' -exec basename {} \; | sort -u); do
             older=target/validate-kept-shared/"$name"
-            case "$name" in replies-*) older= ;; proved-*) [ -n "$CHANGED" ] || older= ;; esac
+            case "$name" in replies-*) [ -n "$carried" ] || older= ;; proved-*) [ -n "$CHANGED" ] || older= ;; esac
             for file in shards/*/"$name" $older; do
               if [ -f "$file" ]; then awk 1 "$file"; fi
             done | grep '}$' | sort -u > merged/"$name"

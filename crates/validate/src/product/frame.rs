@@ -207,8 +207,12 @@ impl FrameAddresses {
     }
 
     /// Whether the callee of `stmt` may read one of the slots: where it may take arguments
-    /// from the stack that are not listed, or among those that are.
+    /// from the stack that are not listed, or among those that are. A machine instruction
+    /// that orders memory reads only where its operands point, as other threads do.
     fn passes(&self, stmt: &Stmt, sp: u16) -> bool {
+        if orders_memory(stmt) {
+            return false;
+        }
         let (Some(call), Some(at)) = (stmt.call(), self.bases.get(&sp)) else {
             return !self.slots.is_empty();
         };

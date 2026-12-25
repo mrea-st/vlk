@@ -1225,3 +1225,19 @@ fn a_branch_to_itself_in_an_object_leaves_only_where_the_linker_fills_it() {
         }
     }
 }
+
+#[test]
+fn a_vector_load_reads_each_doubleword_once() {
+    use object::Endianness::{Big, Little};
+    for order in [Little, Big] {
+        // ld1 {v0.4s}, [x0]; ret
+        let code = [0x4c40_7800, RET].map(u32::to_le_bytes).concat();
+        let mut image = Image::from_code(Isa::AArch64, 0, code);
+        image.set_byte_order(order);
+        let program = vlk_program::program::Program::new(image);
+        let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
+        ir.blocks = crate::lift::lift(&program, 0, 8, &FxHashSet::default()).expect("lift");
+        let text = ir.render();
+        assert_eq!(text.matches("load").count(), 2, "{order:?}\n{text}");
+    }
+}

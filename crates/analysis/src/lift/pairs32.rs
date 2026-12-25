@@ -442,7 +442,7 @@ pub(super) fn stack_first(isa: Isa) -> i64 {
 /// the registers those another follows where they hold more than single
 /// words; on RISC-V any register; any at all in ARM code that aligns none; elsewhere
 /// every second, as the stack's are aligned to eight.
-pub(super) fn pair_starts(isa: Isa, convention: Convention, floats: FloatAbi) -> u64 {
+pub(crate) fn pair_starts(isa: Isa, convention: Convention, floats: FloatAbi) -> u64 {
     match isa {
         Isa::Arm32 if convention.apcs(floats) => u64::MAX,
         Isa::I386 if convention == Convention::Regparm => !0b100,
@@ -879,6 +879,7 @@ pub(super) fn call(program: &Program, caller: u64, target: Option<u64>, stmt: &m
     } else if image.isa != Isa::I386 {
         return false;
     }
+    crate::analysis::import_arguments::join_doubles(program, stmt);
     let ret = ret.map(|ret| passed_as(&ret, abi));
     if ret.as_ref().is_some_and(wide) {
         logical_result(stmt, 64);

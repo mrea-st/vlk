@@ -153,12 +153,6 @@ pub const TARGETS: &[Target] = &[
 /// reason. One that comes right fails its test until its line is removed.
 const KNOWN: &[(&str, &[&str], &[&str], &str)] = &[
     (
-        "formats",
-        &["i386"],
-        &["many"],
-        "a parameter is copied to a local before it is passed",
-    ),
-    (
         "unread registers",
         &["x86_64"],
         &["call"],

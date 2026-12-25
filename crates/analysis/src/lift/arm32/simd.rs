@@ -1327,6 +1327,8 @@ impl Structures {
             lifter.load(at(lifter, offset), width, false)
         };
         let mut writes = Vec::new();
+        // What registers get from those a load has written, so that memory is read once.
+        let mut copied = Vec::new();
         let mut stores = Vec::new();
         match self.access {
             // With one element per structure a register's lanes are a
@@ -1336,7 +1338,8 @@ impl Structures {
                 for offset in 0..self.registers {
                     let register = self.register(0, offset);
                     if self.load {
-                        writes.push((register, order(load(lifter, 8 * u64::from(offset), 8))));
+                        writes.push((register, load(lifter, 8 * u64::from(offset), 8)));
+                        copied.push((register, order(half(register))));
                     } else {
                         stores.push((8 * u64::from(offset), order(half(register)), 8));
                     }
@@ -1401,13 +1404,20 @@ impl Structures {
                 for structure in 0..self.structures {
                     let value =
                         replicate(load(lifter, u64::from(structure * bytes), bytes), self.bits);
-                    for offset in 0..self.registers {
-                        writes.push((self.register(structure, offset), value.clone()));
+                    let first = self.register(structure, 0);
+                    writes.push((first, value));
+                    for offset in 1..self.registers {
+                        copied.push((self.register(structure, offset), half(first)));
                     }
                 }
             }
         }
         write(lifter, writes);
+        for (register, value) in copied {
+            if value != half(register) {
+                lifter.out.assign(D0 + u16::from(register), value);
+            }
+        }
         for (offset, value, width) in stores {
             let addr = at(lifter, offset);
             lifter.out.store(addr, value, width);

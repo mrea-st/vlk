@@ -417,6 +417,7 @@ fn what_callers_show_is_kept_for_the_next_open() {
     let call = crate::program::Undecided {
         known: 1,
         handed: vec![6, 2],
+        float: true,
     };
     let mut arguments = crate::program::ImportArguments::default();
     arguments.undecided.insert(address, call.clone());

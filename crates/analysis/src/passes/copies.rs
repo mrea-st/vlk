@@ -26,6 +26,9 @@ enum Moved {
     /// Copies, extensions and values of at most [`SMALL`] nodes.
     Small,
     Any,
+    /// Parameters on the stack that nothing writes, to however many reads: each is a name, as
+    /// one in a register is.
+    Parameters,
 }
 
 /// Folds a definition read in one place before its register is written again into that
@@ -41,6 +44,30 @@ pub fn inline_local_copies(ir: &mut FunctionIr) {
 pub fn copy_propagate(ir: &mut FunctionIr) {
     crate::passes::checked("passes::copies::copy_propagate", ir, |ir| {
         fold(ir, Moved::Small, |_, _| true);
+    });
+}
+
+/// Reads a parameter on the stack at each use in the statement that reads a copy of it, once
+/// no pass gathers the terms of a variable. A pointer keeps its variable, by which what
+/// functions share of the structure it points to is found.
+pub fn read_stack_parameters(ir: &mut FunctionIr) {
+    if ir.stack_params.is_empty() {
+        return;
+    }
+    crate::passes::checked("passes::copies::read_stack_parameters", ir, |ir| {
+        let mut pointers: FxHashSet<u16> = (ir.value_types.iter())
+            .filter(|(_, ty)| ty.is_pointer())
+            .map(|(index, _)| *index)
+            .collect();
+        for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+            for (addr, _) in statement_loads(stmt) {
+                collect_reads(addr, &mut pointers);
+            }
+            if let StmtKind::Store { addr, .. } = &stmt.kind {
+                collect_reads(addr, &mut pointers);
+            }
+        }
+        fold(ir, Moved::Parameters, |index, _| !pointers.contains(&index));
     });
 }
 
@@ -123,15 +150,26 @@ pub(crate) fn volatile_registers(ir: &FunctionIr) -> FxHashSet<u16> {
 fn fold(ir: &mut FunctionIr, moved: Moved, eligible: impl Fn(u16, &Expr) -> bool) {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let moves = Moves::of(ir);
+    let on_stack: FxHashSet<Expr> = if moved == Moved::Parameters && moves.private_frame {
+        let loads = crate::analysis::structures::parameter_loads(ir);
+        loads.into_keys().cloned().collect()
+    } else {
+        FxHashSet::default()
+    };
+    let parameter =
+        |value: &Expr| matches!(value, Expr::Load { addr, .. } if on_stack.contains(addr.as_ref()));
     let candidate = |stmt: &Stmt| match &stmt.kind {
         StmtKind::Assign { dest, value, .. } => {
             let small = match value {
                 Expr::Reg { .. } | Expr::SignExtend { .. } => true,
                 _ => expr_size(value) <= SMALL && !moves.volatile.reads(value),
             };
-            (small || moved == Moved::Any)
-                && !deeper_than(value, DEEPEST)
-                && eligible(dest.index, value)
+            let fits = match moved {
+                Moved::Small => small,
+                Moved::Any => true,
+                Moved::Parameters => parameter(value) && !moves.volatile.reads(value),
+            };
+            fits && !deeper_than(value, DEEPEST) && eligible(dest.index, value)
         }
         _ => false,
     };
@@ -180,6 +218,7 @@ fn fold(ir: &mut FunctionIr, moved: Moved, eligible: impl Fn(u16, &Expr) -> bool
                 || !between.copied().all(|at| moves.past(&value, &stmts[at]))
                 || !crosses_barrier(&value, &stmts[reader], sp, moves.private_frame)
                 || (reads_in_reader > 1
+                    && moved != Moved::Parameters
                     && !repeats(&value, &stmts[reader], dest.index, reads_in_reader))
                 || !further_result_moves(stmts, &uses, &params, index, reader)
                 || (dest.index == sp && matches!(&stmts[reader].kind, StmtKind::Call(_)))

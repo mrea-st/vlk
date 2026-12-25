@@ -1092,7 +1092,8 @@ impl Instruction {
                     Precision::Single => (register.read(), register.offset(1).read()),
                 };
                 lifter.assign(low, first);
-                lifter.assign(high, second);
+                // The upper half needs no mask, which would make it a read of one single.
+                lifter.out.assign(u16::from(high), second);
             }
             Self::CorePair {
                 register,

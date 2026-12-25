@@ -3,7 +3,9 @@
 //! call can read is there for that call; a register that merely still holds
 //! a value says nothing, unless a later one is set.
 
+mod given;
 mod named;
+mod pairs;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -15,7 +17,9 @@ use vlk_base::target::Isa;
 use vlk_ir::ir::cfg::{Cfg, Place, analysis, forward, visit};
 use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
 use vlk_loader::loader::Image;
-use vlk_program::program::{Arguments, Further, ImportArguments, Program, Summary, Undecided};
+use vlk_program::program::{
+    Arguments, Further, ImportArguments, Paired, Program, Summary, Undecided,
+};
 use vlk_types::types::{
     AbiLocation, AbiPiece, CType, CallKind, Convention, Passing, Precision, RegisterClass, ValueAbi,
 };
@@ -25,14 +29,19 @@ use vlk_types::types::{
 enum Source {
     /// The caller of the function.
     Entered,
-    /// The result of a call, or what unwinding leaves for a landing pad.
-    Given,
+    /// The result of the call at a place, or what unwinding leaves for a landing pad.
+    Given(Option<(usize, usize)>),
     /// A call or unknown code left it changed.
     Lost,
     Write(usize, usize),
 }
 
 type Sources = Vec<BTreeSet<Source>>;
+
+/// Whether a register holds the result of a call, whichever way the code came.
+fn given(sources: &BTreeSet<Source>) -> bool {
+    !sources.is_empty() && (sources.iter()).all(|source| matches!(source, Source::Given(_)))
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Reader {
@@ -84,6 +93,7 @@ struct Site {
     /// The integer registers, from the lowest bit, of parameters the function has no other
     /// use for than to hand them on.
     unused: u16,
+    doubles: pairs::Doubles,
 }
 
 /// Whether the calls of an import show that it returns its result in memory: the
@@ -336,8 +346,19 @@ fn arguments(sites: &[Site], convention: Convention, float_registers: &[u16]) ->
             integers.unwrap_or(0),
             floats.unwrap_or(0),
         ),
-        floats.is_none(),
+        floats.is_none() && !sites.iter().any(|site| passes_no_float(site, convention)),
     ))
+}
+
+/// Whether the call at `site` shows that the import takes no float: the register of the first
+/// one passes nothing, or each does where an argument takes the register of its position.
+fn passes_no_float(site: &Site, convention: Convention) -> bool {
+    let count = if convention.counts_floats_with_integers() {
+        site.floats.len()
+    } else {
+        1
+    };
+    (site.floats.iter().take(count)).all(|state| *state == Register::Lost)
 }
 
 /// What each call at `sites` passes, of which `shown` keeps what is the same in all.
@@ -395,6 +416,7 @@ fn passed(
     }
     if count_floats(shown) == 0 {
         return arguments(std::slice::from_ref(site), convention, float_registers)
+            .filter(|own| !shown.values.starts_with(&own.values))
             .unwrap_or_else(|| shown.clone());
     }
     let mut own = shown.clone();
@@ -406,15 +428,16 @@ fn passed(
 }
 
 /// Which of the arguments the call at `site` passes under the PowerPC ELF v2 ABI are floats.
-/// They are in the places that hold no integer, after those `shown`, unless the call leaves
-/// nothing where one of these is.
+/// They are in the places that hold no integer, after those `shown` up to one the call leaves
+/// nothing in.
 fn floats_in_order(site: &Site, shown: &Arguments) -> Vec<bool> {
     let known: Vec<bool> = shown.pieces().map(is_float).collect();
-    let fits = known.iter().zip(&site.integers).all(|(float, integer)| {
-        *float == (*integer != Register::Set)
-            || !float && !matches!(integer, Register::Held | Register::Lost)
-    });
-    let known = if fits { known } else { Vec::new() };
+    let fits = |(float, integer): &(&bool, &Register)| {
+        **float == (**integer != Register::Set)
+            || !**float && !matches!(integer, Register::Held | Register::Lost)
+    };
+    let fitting = known.iter().zip(&site.integers).take_while(fits).count();
+    let known = &known[..fitting.min(known.len())];
     let integers = last_set(&site.integers).unwrap_or(0).max(known.len());
     let mut left = last_set(&site.floats).unwrap_or(0);
     let mut floats = Vec::new();
@@ -553,7 +576,11 @@ fn undecided(
             })
             .copied()
             .collect();
-        return (between || more != 0).then_some(Undecided { known, handed });
+        return (between || more != 0).then_some(Undecided {
+            known,
+            handed,
+            float: false,
+        });
     }
     let floats = arguments
         .map_or(0, count_floats)
@@ -576,6 +603,7 @@ fn undecided(
         return (more + more_floats != 0).then(|| Undecided {
             known: floats + integers,
             handed: handed(integers, more, floats, more_floats),
+            float: false,
         });
     }
     // Only the first arguments go in floating-point registers, each of one or two words.
@@ -592,6 +620,7 @@ fn undecided(
         return (more != 0).then(|| Undecided {
             known,
             handed: handed(integers, more, 0, 0),
+            float: false,
         });
     }
     let undecided = more_floats != 0 || (floats..=2 * floats).any(|word| more_integers(word) != 0);
@@ -605,6 +634,7 @@ fn undecided(
         } else {
             Vec::new()
         },
+        float: false,
     })
 }
 
@@ -635,6 +665,7 @@ fn unshown(
         return Some(Undecided {
             known: arguments.registers().count(),
             handed: Vec::new(),
+            float: false,
         });
     }
     let sets = [&site.integers, &site.floats].map(|kind| last_set(kind)) != [None; 2];
@@ -647,19 +678,25 @@ fn unshown(
         && !sites.iter().any(|site| first(site) == Some(Register::Lost)))
     .then(|| Undecided {
         known: 0,
-        handed: convention
-            .arguments()
-            .iter()
-            .zip(&site.integers)
-            .take_while(|(_, state)| **state == Register::Kept)
-            .map(|(register, _)| *register)
-            .collect(),
+        handed: kept_from(0, site, convention),
+        float: false,
     })
 }
 
+/// The integer registers from the one at `position` on that hold what the function also keeps
+/// in its frame.
+fn kept_from(position: usize, site: &Site, convention: Convention) -> Vec<u16> {
+    (convention.arguments().iter().zip(&site.integers))
+        .skip(position)
+        .take_while(|(_, state)| **state == Register::Kept)
+        .map(|(register, _)| *register)
+        .collect()
+}
+
 /// The call at `site`, which passes `own`, where it may pass a parameter that nothing tells of:
-/// in the integer register after those, as its function was entered, unless another call shows
-/// that this passes nothing, or in the place of a float that another call has an integer in.
+/// in the integer register after those, as its function was entered or stored to the frame as
+/// well, which it then lists, unless another call shows that this passes nothing, or in the
+/// place of a float that another call has an integer in.
 fn untouched(
     site: &Site,
     sites: &[Site],
@@ -672,20 +709,69 @@ fn untouched(
         own.counted(convention)
     };
     let state = |site: &Site| site.integers.get(next).copied();
-    let after = state(site) == Some(Register::Entered)
+    let after = matches!(state(site), Some(Register::Entered | Register::Kept))
         && !sites.iter().any(|site| state(site) == Some(Register::Lost));
     let integers = |set, site| set | placed(site, convention).integers;
     let between = convention == Convention::Elfv2
         && placed(site, convention).unread & sites.iter().fold(0, integers) != 0;
     (after || between).then(|| Undecided {
         known: own.values.len(),
-        handed: Vec::new(),
+        handed: kept_from(next, site, convention),
+        float: false,
     })
 }
 
+/// The call at `site`, which passes `own` without a float, where the register of the first one
+/// still holds what another call may have returned, unless a call shows that the import takes
+/// none.
+fn float_given(
+    site: &Site,
+    sites: &[Site],
+    own: Option<&Arguments>,
+    convention: Convention,
+) -> Option<Undecided> {
+    let by_position = convention.counts_floats_with_integers() && convention != Convention::Elfv2;
+    (site.floats.first() == Some(&Register::Given)
+        && own.map_or(0, count_floats) == 0
+        && !(by_position && site.integers.first() == Some(&Register::Set))
+        && !sites.iter().any(|site| passes_no_float(site, convention)))
+    .then(|| Undecided {
+        known: own.map_or(0, |own| own.values.len()),
+        handed: Vec::new(),
+        float: true,
+    })
+}
+
+/// How many integer registers the call at `site` surely passes, and how many up to the last
+/// with the address of a local, where that comes after one that holds nothing for the call: the
+/// code may have reached the local through it and be done.
+fn surplus(site: &Site, convention: Convention) -> Option<(usize, usize)> {
+    if gives_floats_places(convention) && last_set(&site.floats).is_some() {
+        return None;
+    }
+    let known = last_set(&site.integers)?;
+    let last = (site.integers.iter()).rposition(|state| *state == Register::Shared)?;
+    let nothing = |state: &Register| matches!(state, Register::Held | Register::Lost);
+    (site.integers.get(known..last)?.iter())
+        .any(nothing)
+        .then_some((known, last + 1))
+}
+
+/// How many integer registers the call `stmt` of an import passes, where other calls show that
+/// what is in the next ones is no argument.
+pub(super) fn count_of(program: &Program, stmt: &Stmt) -> Option<usize> {
+    crate::lift::called(program.image(), stmt)
+        .filter(|target| undeclared(program.image(), *target))?;
+    let calls = program
+        .facts()
+        .import_arguments
+        .get_or_init(|| all(program));
+    calls.counts.get(&stmt.at?).copied()
+}
+
 /// Whether every one of `sites`, which show `count` arguments with floats among them, may
-/// pass an integer that its function was entered with, where nothing tells whether that is
-/// a parameter.
+/// pass an integer that its function was entered with or another call returned, where nothing
+/// tells whether that is an argument.
 fn beside_floats(sites: &[Site], count: usize, convention: Convention) -> bool {
     let entered = |site: &Site, at: usize| site.integers.get(at) == Some(&Register::Entered);
     match convention {
@@ -699,7 +785,10 @@ fn beside_floats(sites: &[Site], count: usize, convention: Convention) -> bool {
                 .iter()
                 .all(|site| entered(site, at) && site.floats.get(at) == Some(&Register::Entered))
         }),
-        _ => count == 0 && sites.iter().all(|site| entered(site, 0)),
+        _ => {
+            let given = |site: &Site| site.integers.first() == Some(&Register::Given);
+            count == 0 && sites.iter().all(|site| entered(site, 0) || given(site))
+        }
     }
 }
 
@@ -900,6 +989,35 @@ fn gives_floats_places(convention: Convention) -> bool {
     convention.counts_floats_with_integers() || convention == Convention::O32
 }
 
+/// Whether `arguments` with the integers of `further` words after them leave no place in a
+/// register for one more, where a float takes the place of integers.
+fn fills_places(arguments: &Arguments, further: usize, convention: Convention) -> bool {
+    gives_floats_places(convention)
+        && crate::lift::places_taken(arguments, convention) + further
+            >= convention.arguments().len()
+}
+
+/// Whether the call `stmt` of the import at `target`, which nothing declares, passes floats
+/// that leave none of the registers for a further integer.
+pub(super) fn floats_fill_places(program: &Program, stmt: &Stmt, target: u64) -> bool {
+    let StmtKind::Call(Call {
+        convention,
+        args: Some(args),
+        floats_named: true,
+        ..
+    }) = &stmt.kind
+    else {
+        return false;
+    };
+    let own = passed_of(program, stmt.at).cloned();
+    own.or_else(|| super::summary::summary(program, target).arguments)
+        .is_some_and(|taken| {
+            let further = args.len().checked_sub(taken.values.len());
+            count_floats(&taken) != 0
+                && further.is_some_and(|further| fills_places(&taken, further, *convention))
+        })
+}
+
 /// What the call at `at` of an import passes, where the calls of that differ in it and floats
 /// are among it.
 pub(crate) fn passed_of(program: &Program, at: Option<u64>) -> Option<&Arc<Arguments>> {
@@ -910,7 +1028,7 @@ pub(crate) fn passed_of(program: &Program, at: Option<u64>) -> Option<&Arc<Argum
     calls.passed.get(&at?)
 }
 
-fn may_pass_more<'a>(program: &'a Program, stmt: &Stmt) -> Option<&'a Undecided> {
+pub(super) fn may_pass_more<'a>(program: &'a Program, stmt: &Stmt) -> Option<&'a Undecided> {
     let Stmt {
         at: Some(at),
         kind: StmtKind::Call(_),
@@ -976,7 +1094,13 @@ pub(super) fn floats(
         .map_or_else(Vec::new, |named| named.precisions())
         .into_iter();
     let doubles = program.image().float_abi.in_registers(8);
-    let params = arguments
+    let count = count_floats(&arguments);
+    // Any after those that fill the registers of a kind are on the stack.
+    let filled = fills_places(&arguments, 0, convention)
+        || !gives_floats_places(convention)
+            && arguments.values.len() - count >= convention.arguments().len()
+        || convention.counts_floats_apart() && count >= convention.float_arguments().len();
+    let mut params = arguments
         .pieces()
         .map(|piece| {
             (piece.class == Some(RegisterClass::Simd)).then(|| {
@@ -988,6 +1112,7 @@ pub(super) fn floats(
             })
         })
         .collect::<Vec<_>>();
+    let mut counts: Vec<usize> = Vec::new();
     ir.blocks
         .iter()
         .flat_map(|block| &block.stmts)
@@ -1002,16 +1127,26 @@ pub(super) fn floats(
                 *floats_named
                     && args.as_ref().is_some_and(|args| {
                         let passed = args.len() - usize::from(indirect_result).min(args.len());
+                        if !counts.contains(&passed) {
+                            counts.push(passed);
+                        }
                         passed == params.len()
                             || passed == params.len() + handed
-                            || further && passed > params.len()
+                            || (further || filled) && passed > params.len()
                     })
             }
             _ => true,
         })
-        .then_some(vlk_ir::ir::FloatBits {
-            arguments: params,
-            result: None,
+        .then(|| {
+            if let [count] = counts[..]
+                && filled
+            {
+                params.resize(params.len().max(count), None);
+            }
+            vlk_ir::ir::FloatBits {
+                arguments: params,
+                result: None,
+            }
         })
 }
 
@@ -1030,12 +1165,18 @@ pub(super) fn parameter_types(
     if image.float_abi.in_registers(8) && !(o32 && single) {
         return None;
     }
+    let registers = (floats.arguments.len()).min(
+        super::summary::summary(program, addr)
+            .arguments?
+            .values
+            .len(),
+    );
     let decided = |caller: &u64| {
         super::results::body(program, *caller).is_some_and(|blocks| {
             let mut stmts = blocks.iter().flat_map(|block| &block.stmts);
             stmts.all(|stmt| {
                 let listed = |call: &Undecided| {
-                    call.handed.is_empty() && call.known >= floats.arguments.len()
+                    call.handed.is_empty() && call.known >= registers && !call.float
                 };
                 crate::lift::called(image, stmt) != Some(addr)
                     || may_pass_more(program, stmt).is_none_or(listed)
@@ -1108,6 +1249,75 @@ fn passed_of_elfv2(program: &Program, stmt: &Stmt, target: Option<u64>) -> Optio
         .or_else(|| super::summary::summary(program, target).arguments)
 }
 
+fn paired_at(program: &Program, at: Option<u64>) -> Option<Paired> {
+    let calls = program
+        .facts()
+        .import_arguments
+        .get_or_init(|| all(program));
+    calls.paired.get(&at?).copied()
+}
+
+/// The doubles the call `stmt` of an import passes in two integer registers.
+pub(super) fn paired_of(program: &Program, stmt: &Stmt) -> Option<Paired> {
+    crate::lift::called(program.image(), stmt)
+        .filter(|target| undeclared(program.image(), *target))?;
+    paired_at(program, stmt.at)
+}
+
+/// Whether the call at `at` of an import passes a double in two integer registers.
+pub(crate) fn passes_pairs(program: &Program, at: Option<u64>) -> bool {
+    paired_at(program, at).is_some()
+}
+
+/// Joins the registers that hold a double in the arguments of the call `stmt`, and drops those
+/// left out before one.
+pub(crate) fn join_doubles(program: &Program, stmt: &mut Stmt) {
+    let Some(paired) = paired_of(program, stmt) else {
+        return;
+    };
+    let StmtKind::Call(Call {
+        args: Some(args),
+        convention,
+        ..
+    }) = &mut stmt.kind
+    else {
+        return;
+    };
+    let registers = convention.arguments();
+    let is =
+        |arg: &Expr, register: &u16| matches!(arg, Expr::Reg { index, .. } if index == register);
+    let last = 16 - paired.pairs.leading_zeros() as usize;
+    let in_place = |args: &[Expr]| {
+        args.iter()
+            .zip(registers)
+            .all(|(arg, register)| is(arg, register))
+    };
+    if !args.get(..=last).is_some_and(in_place) {
+        return;
+    }
+    let mut words = std::mem::take(args).into_iter().enumerate();
+    while let Some((word, value)) = words.next() {
+        if paired.skips(word) {
+            continue;
+        }
+        let second = paired.starts(word).then(|| words.next()).flatten();
+        args.push(match second {
+            None => value,
+            Some((_, second)) if crate::lift::pairs32::high_first(program.image()) => {
+                crate::lift::pairs32::join(second, value)
+            }
+            Some((_, second)) => crate::lift::pairs32::join(value, second),
+        });
+    }
+}
+
+/// Whether the calls of the import at `addr` show that it takes further arguments after the
+/// first.
+pub(super) fn takes_further(program: &Program, addr: u64) -> bool {
+    let calls = &program.facts().import_arguments;
+    undeclared(program.image(), addr) && calls.get_or_init(|| all(program)).variadic.contains(&addr)
+}
+
 /// Marks the calls in `ir` of imports nothing declares that may pass more than is known,
 /// and the parameters they hand on in floating-point registers as doubles. So are the floats
 /// of a call that passes other arguments than others of its function do.
@@ -1154,7 +1364,7 @@ pub(super) fn mark_undecided(program: &Program, ir: &mut FunctionIr) {
         let listed = args.as_ref().map_or(0, Vec::len);
         let listed = listed - usize::from(address).min(listed);
         let all = call.known + call.handed.len();
-        *undecided |= listed <= all;
+        *undecided |= listed <= all || call.float;
         if listed == all {
             let doubles: Vec<usize> = (call.known..)
                 .zip(&call.handed)
@@ -1164,6 +1374,12 @@ pub(super) fn mark_undecided(program: &Program, ir: &mut FunctionIr) {
             if !doubles.is_empty() {
                 ir.double_arguments.entry(at).or_default().extend(doubles);
             }
+        }
+    }
+    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+        if let (Some(at), Some(paired)) = (stmt.at, paired_of(program, stmt)) {
+            let doubles = ir.double_arguments.entry(at).or_default();
+            doubles.extend(paired.positions());
         }
     }
     drop_doubled_floats(program, ir);
@@ -1203,6 +1419,18 @@ fn all(program: &Program) -> ImportArguments {
     let mut sites: FxHashMap<u64, Vec<(u64, Site)>> = FxHashMap::default();
     let mut results: FxHashMap<u64, BTreeSet<u8>> = FxHashMap::default();
     let mut read: FxHashMap<u64, Read> = FxHashMap::default();
+    let left = std::cell::RefCell::new(FxHashMap::default());
+    let leaves = |stmt: &Stmt| {
+        let Some(target) = crate::lift::called(image, stmt) else {
+            return given::left(program, stmt);
+        };
+        if let Some(known) = left.borrow().get(&target) {
+            return *known;
+        }
+        let found = given::left(program, stmt);
+        left.borrow_mut().insert(target, found);
+        found
+    };
     for &caller in &callers {
         let Some(blocks) = lifted(program, caller) else {
             continue;
@@ -1225,7 +1453,7 @@ fn all(program: &Program) -> ImportArguments {
         }
         read.insert(caller, Read::of(image, &blocks, convention));
         let through = super::indirect::register_calls(program, &blocks);
-        for site in sites_of(image, &blocks, convention, &targets, &through) {
+        for site in sites_of(image, &blocks, convention, &targets, &through, &leaves) {
             sites.entry(site.target).or_default().push((caller, site));
         }
     }
@@ -1264,6 +1492,12 @@ fn all(program: &Program) -> ImportArguments {
         }
     }
     parameters.find(&entered);
+    let aligned = !convention.apcs(image.float_abi);
+    let passes_floats_apart = image.float_abi.in_registers(8)
+        && matches!(
+            convention.platform(),
+            Convention::Aapcs32 | Convention::Ilp32
+        );
     let mut found = ImportArguments::default();
     for (target, sites) in sites {
         if !imports.contains(&target) {
@@ -1272,16 +1506,27 @@ fn all(program: &Program) -> ImportArguments {
         let indirect_result = returns_in_memory(sites.iter().map(|(_, site)| site));
         // Calls that show the same registers tell the same, however many there are.
         let mut different: Vec<Site> = Vec::new();
-        let mut places: FxHashMap<(Vec<Register>, Vec<Register>), usize> = FxHashMap::default();
+        let mut places = FxHashMap::default();
         let mut calls = Vec::new();
         for (caller, site) in sites {
             let site = parameters.resolved(caller, site);
             let place = *places
-                .entry((site.integers.clone(), site.floats.clone()))
+                .entry((site.integers.clone(), site.floats.clone(), site.doubles))
                 .or_insert(different.len());
             calls.extend(site.at.map(|at| (at, place)));
             if place == different.len() {
                 different.push(site);
+            }
+        }
+        // Were a double one of its parameters, it would be in a floating-point register.
+        let further = passes_floats_apart
+            && different
+                .iter()
+                .any(|site| pairs::paired(site, convention, aligned).0.pairs != 0);
+        if further {
+            found.variadic.insert(target);
+            for site in &mut different {
+                site.floats.fill(Register::Lost);
             }
         }
         let named = Named::of(image, target, convention)
@@ -1308,13 +1553,41 @@ fn all(program: &Program) -> ImportArguments {
                 .passed
                 .extend(calls.map(|(at, place)| (*at, own[*place].clone())));
         }
+        let paired: Vec<(Paired, bool)> = different
+            .iter()
+            .enumerate()
+            .map(|(place, site)| match own.get(place) {
+                Some(own) if count_floats(own) == 0 => pairs::paired(site, convention, aligned),
+                _ => Default::default(),
+            })
+            .collect();
+        for (at, place) in &calls {
+            let (paired, _) = paired[*place];
+            if paired != Paired::default() {
+                found.paired.insert(*at, paired);
+            }
+        }
+        // A register some call leaves changed is no argument a local's address may be left in.
+        let counts: Vec<Option<usize>> = different
+            .iter()
+            .map(|site| {
+                let (known, _) = surplus(site, convention)?;
+                let lost = |site: &Site| site.integers.get(known) == Some(&Register::Lost);
+                different.iter().any(lost).then_some(known)
+            })
+            .collect();
+        for (at, place) in &calls {
+            if let Some(count) = counts[*place] {
+                found.counts.insert(*at, count);
+            }
+        }
         let undecided: Vec<Option<Undecided>> = different
             .iter()
             .enumerate()
             .map(|(place, site)| {
                 let own = own.get(place).map(Arc::as_ref);
                 let open = || {
-                    undecided(
+                    let call = undecided(
                         site,
                         &different,
                         own.or(shown.as_ref()),
@@ -1323,11 +1596,38 @@ fn all(program: &Program) -> ImportArguments {
                     )
                     .or_else(|| unshown(site, &different, shown.as_ref(), convention))
                     .or_else(|| untouched(site, &different, own?, convention))
+                    .or_else(|| {
+                        let (_, listed) = surplus(site, convention)?;
+                        counts[place].is_none().then(|| Undecided {
+                            known: listed,
+                            handed: Vec::new(),
+                            float: false,
+                        })
+                    });
+                    let float = float_given(site, &different, own, convention);
+                    match (call, &float) {
+                        (Some(call), Some(_)) => Some(Undecided {
+                            float: true,
+                            ..call
+                        }),
+                        (call, _) => call.or(float),
+                    }
                 };
-                match &named {
+                let undecided = match &named {
                     Some(named) => named.undecided(site, convention, open),
                     None => open(),
-                }
+                };
+                let (paired, unknown) = paired[place];
+                let known = own.map_or(0, |own| own.counted(convention));
+                let undecided = undecided.or(unknown.then_some(Undecided {
+                    known,
+                    handed: Vec::new(),
+                    float: false,
+                }));
+                undecided.map(|call| Undecided {
+                    known: call.known.saturating_sub(paired.saved()),
+                    ..call
+                })
             })
             .collect();
         found.undecided.extend(
@@ -1411,7 +1711,9 @@ fn unset_by_callers(
         };
         let convention = crate::lift::convention_of(program, caller);
         let through = super::indirect::register_calls(program, &blocks);
-        for site in sites_of(image, &blocks, convention, &targets, &through) {
+        for site in sites_of(image, &blocks, convention, &targets, &through, &|stmt| {
+            given::left(program, stmt)
+        }) {
             let of = |registers: &[u16], states: &[Register]| {
                 let position = registers.iter().position(|other| *other == register)?;
                 Some(states[..=position].to_vec())
@@ -1694,7 +1996,8 @@ impl Parameters<'_> {
                 let read = Read::of(image, &blocks, convention).parameters;
                 let registers = argument_registers(image, convention);
                 let through = super::indirect::register_calls(self.program, &blocks);
-                for site in sites_of(image, &blocks, convention, &targets, &through) {
+                let leaves = |stmt: &Stmt| given::left(self.program, stmt);
+                for site in sites_of(image, &blocks, convention, &targets, &through, &leaves) {
                     let site = handing(site, &registers, &read);
                     self.calls.entry(site.target).or_default().push(site);
                 }
@@ -2115,7 +2418,7 @@ pub(super) fn at_pointer_calls(image: &Image, ir: &FunctionIr) -> FxHashMap<u64,
             {
                 let first = sources
                     .first()
-                    .filter(|first| only(first, Source::Entered) || only(first, Source::Given));
+                    .filter(|first| only(first, Source::Entered) || given(first));
                 let leading = |holds: &dyn Fn(&BTreeSet<Source>) -> bool| {
                     sources.iter().take_while(|sources| holds(sources)).count()
                 };
@@ -2132,13 +2435,15 @@ pub(super) fn at_pointer_calls(image: &Image, ir: &FunctionIr) -> FxHashMap<u64,
 }
 
 /// The calls to `targets` in a function's code, as it was lifted. `through` tells where
-/// the calls through registers go.
+/// the calls through registers go, and `leaves` what a call does to the register that passes
+/// the first float.
 fn sites_of(
     image: &Image,
     blocks: &[Block],
     convention: Convention,
     targets: &FxHashSet<u64>,
     through: &FxHashMap<(usize, usize), u64>,
+    leaves: &dyn Fn(&Stmt) -> given::Left,
 ) -> Vec<Site> {
     let integers = convention.arguments();
     let registers: Vec<u16> = integers
@@ -2151,6 +2456,9 @@ fn sites_of(
         return Vec::new();
     }
     let entries = entries(image, blocks, &registers);
+    let integer_result = convention.results().first().copied();
+    let float_result = (registers.iter())
+        .position(|register| float_registers(image, convention).first() == Some(register));
     let frame = frame_registers(blocks, image.isa);
     let doubles = crate::lift::pairs32::doubles_in_registers(image, convention, blocks);
     // Where floats have registers of their own, they may be what is on the stack.
@@ -2174,6 +2482,7 @@ fn sites_of(
     let mut copies: FxHashMap<(usize, usize), Vec<(usize, usize)>> = FxHashMap::default();
     let mut readers: FxHashMap<(usize, usize), Reader> = FxHashMap::default();
     let mut calls = Vec::new();
+    let mut floats_given = given::Floats::default();
     for (block, entry) in entries.into_iter().enumerate() {
         // Code nothing is seen to reach shows nothing.
         let Some(mut sources) = entry else {
@@ -2185,8 +2494,27 @@ fn sites_of(
             let start = blocks[block].start;
             calls.push((start, None, CallKind::Tail, at, sources.clone()));
         }
+        // The last call, while the integer result register holds what it returned.
+        let mut returned = None;
         for (position, stmt) in blocks[block].stmts.iter().enumerate() {
             let call = matches!(&stmt.kind, StmtKind::Call(_));
+            if let (Some(call), Some(integer)) = (returned, integer_result) {
+                if !matches!(&stmt.kind, StmtKind::Call(_))
+                    && vlk_ir::ir::visit::statement_reads_register(stmt, integer)
+                {
+                    floats_given.integer_read.insert(call);
+                }
+                if vlk_ir::ir::visit::statement_writes_register(stmt, integer) {
+                    returned = None;
+                }
+            }
+            if call {
+                returned = Some((block, position));
+                if let Some(float) = float_result {
+                    let before = sources[float].clone();
+                    floats_given.before.insert((block, position), before);
+                }
+            }
             for (register, sources) in registers.iter().zip(&sources) {
                 if !reads(stmt, *register, convention) {
                     continue;
@@ -2259,7 +2587,10 @@ fn sites_of(
     }
     calls
         .into_iter()
-        .map(|(target, origin, kind, at, sources)| {
+        .map(|(target, origin, kind, at, mut sources)| {
+            if let Some(float) = float_result {
+                sources[float] = floats_given.settled(&sources[float], blocks, convention, leaves);
+            }
             let mut shown: Vec<Register> = sources
                 .iter()
                 .map(|sources| {
@@ -2269,7 +2600,7 @@ fn sites_of(
                     if sources.iter().eq([&Source::Entered]) {
                         return Register::Entered;
                     }
-                    if sources.iter().eq([&Source::Given]) {
+                    if given(sources) {
                         return Register::Given;
                     }
                     let writes: Option<Vec<(usize, usize)>> = sources
@@ -2293,7 +2624,14 @@ fn sites_of(
                     if !alone {
                         Register::Held
                     } else if writes.iter().any(|write| kept.contains(write)) {
-                        Register::Kept
+                        if writes
+                            .iter()
+                            .all(|write| moves_vector(blocks, *write, image.isa, &frame))
+                        {
+                            Register::Lost
+                        } else {
+                            Register::Kept
+                        }
                     } else if writes
                         .iter()
                         .any(|write| locals.contains(write) || copies.contains_key(write))
@@ -2318,6 +2656,25 @@ fn sites_of(
                     shown[left] = Register::Lost;
                 }
             }
+            let doubles = blocks.get(at.0).map_or_else(Default::default, |block| {
+                pairs::Doubles::of(image, &block.stmts, at.1, convention)
+            });
+            // An instruction that moves a double to two registers writes each beside the other.
+            for word in (0..16).filter(|word| doubles.moved >> word & 1 != 0) {
+                let alone = |sources: &BTreeSet<Source>| {
+                    sources.iter().all(|source| {
+                        matches!(source, Source::Write(block, position)
+                            if readers.get(&(*block, *position)) == Some(&Reader::Call(at.0, at.1)))
+                    })
+                };
+                if sources[word..word + 2].iter().all(alone) {
+                    shown[word..word + 2].fill(Register::Set);
+                }
+            }
+            if let Some(block) = blocks.get(at.0) {
+                let (words, floats) = shown.split_at_mut(integers.len());
+                name_copied_floats(&block.stmts, at.1, convention, words, floats);
+            }
             let result_address = convention.indirect_result().and_then(|_| shown.pop());
             let floats = shown.split_off(integers.len());
             Site {
@@ -2328,9 +2685,70 @@ fn sites_of(
                 result_address,
                 full: full.contains(&at),
                 unused: 0,
+                doubles,
             }
         })
         .collect()
+}
+
+/// Takes the integer registers that hold a copy of a float from the arguments a call shows in
+/// `integers` and `floats`: Win64 and the PowerPC ELF v2 ABI pass a float that no prototype
+/// names in both, Win64 in those of one position. The other takes the floating-point registers
+/// in order, so the copy shows which arguments before it are integers.
+fn name_copied_floats(
+    stmts: &[Stmt],
+    call: usize,
+    convention: Convention,
+    integers: &mut [Register],
+    floats: &mut [Register],
+) {
+    let Some(before) = stmts.get(..call) else {
+        return;
+    };
+    if !matches!(convention, Convention::Win64 | Convention::Elfv2) {
+        return;
+    }
+    let (mut taken, mut next) = (0, 0);
+    for position in 0..integers.len() {
+        let place = if convention == Convention::Elfv2 {
+            taken
+        } else {
+            position
+        };
+        let (Some(float), Some(state)) = (
+            convention.float_arguments().get(place),
+            floats.get_mut(place),
+        ) else {
+            break;
+        };
+        let register = convention.arguments()[position];
+        if integers[position] == Register::Set && holds_copy(before, register, *float) {
+            if convention == Convention::Elfv2 {
+                for integer in &mut integers[next..position] {
+                    if *integer != Register::Lost {
+                        *integer = Register::Set;
+                    }
+                }
+            }
+            integers[position] = Register::Held;
+            *state = Register::Set;
+            taken += 1;
+            next = position + 1;
+        }
+    }
+}
+
+/// Whether `register` holds the whole of what `float` does after `stmts`.
+fn holds_copy(stmts: &[Stmt], register: u16, float: u16) -> bool {
+    let writes =
+        |register| move |stmt: &Stmt| vlk_ir::ir::visit::statement_writes_register(stmt, register);
+    let Some(at) = stmts.iter().rposition(writes(register)) else {
+        return false;
+    };
+    matches!(&stmts[at].kind, StmtKind::Assign {
+        value: Expr::Reg { index, width: 64 }, ..
+    } if *index == float)
+        && !stmts[at..].iter().any(writes(float))
 }
 
 /// The landing pads among `blocks`, with the code that unwinds to each.
@@ -2446,7 +2864,7 @@ fn pass(image: &Image, registers: &[u16], sources: &mut Sources, stmt: &Stmt, at
                     || convention.platform() == Convention::Aapcs32
                         && *register == vlk_arch::arch::arm32::D0;
                 if result {
-                    Source::Given
+                    Source::Given(Some(at))
                 } else if convention.clobbers_register(*clobbers, *register) {
                     Source::Lost
                 } else {
@@ -2485,7 +2903,11 @@ fn entries(image: &Image, blocks: &[Block], registers: &[u16]) -> Vec<Option<Sou
         .map(|register| {
             let given =
                 set.is_some_and(|(exception, selector)| [exception, selector].contains(register));
-            BTreeSet::from([if given { Source::Given } else { Source::Lost }])
+            BTreeSet::from([if given {
+                Source::Given(None)
+            } else {
+                Source::Lost
+            }])
         })
         .collect();
     let pads = blocks
@@ -2515,6 +2937,45 @@ fn is_target(register: u16, value: &Expr, call: &Call) -> bool {
         (None, Some(target)) => *value == Expr::number(target),
         (None, None) => false,
     }
+}
+
+/// Whether the write is of the low half of a vector whose high half is made there too and
+/// stored to the frame: a float leaves no value in that.
+fn moves_vector(
+    blocks: &[Block],
+    (block, position): (usize, usize),
+    isa: Isa,
+    frame: &[u16],
+) -> bool {
+    let stmts = &blocks[block].stmts;
+    let StmtKind::Assign { dest, .. } = &stmts[position].kind else {
+        return false;
+    };
+    let Some(high) = vlk_arch::arch::high_half(isa, dest.index) else {
+        return false;
+    };
+    let made = |stmt: &Stmt| match &stmt.kind {
+        StmtKind::Assign { dest, value } if dest.index == high => Some(match value {
+            Expr::Const(..) => false,
+            // A copy of the whole register, which may hold a float.
+            Expr::Reg { index, .. } => vlk_arch::arch::vector_half(isa, *index).is_none(),
+            _ => true,
+        }),
+        _ => None,
+    };
+    let at = stmts[position].at;
+    let first = stmts[..position]
+        .iter()
+        .rposition(|stmt| at.is_none() || stmt.at != at)
+        .map_or(0, |before| before + 1);
+    let mut whole = false;
+    for stmt in &stmts[first..] {
+        if whole && stores_to_frame(stmt, high, frame) {
+            return true;
+        }
+        whole = made(stmt).unwrap_or(whole);
+    }
+    false
 }
 
 /// Whether the write has no other purpose than to pass its value to `call`: the value is

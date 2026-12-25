@@ -603,7 +603,7 @@ fn declared_pointer_slots(ir: &FunctionIr) -> BTreeMap<i64, CType> {
 
 /// The loads of a whole stack parameter that the function never writes, each with the
 /// place of the parameter.
-fn parameter_loads(ir: &FunctionIr) -> FxHashMap<&Expr, usize> {
+pub(crate) fn parameter_loads(ir: &FunctionIr) -> FxHashMap<&Expr, usize> {
     if ir.stack_params.is_empty() {
         return FxHashMap::default();
     }

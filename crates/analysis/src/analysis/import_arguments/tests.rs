@@ -101,6 +101,7 @@ fn sites(blocks: Vec<Vec<Stmt>>) -> Vec<Site> {
         Convention::Aapcs64,
         &std::iter::once(IMPORT).collect(),
         &Default::default(),
+        &|_| super::given::Left::Float,
     )
 }
 
@@ -281,6 +282,7 @@ fn floating_point_arguments_take_the_positions_no_integer_does() {
         result_address: None,
         full: false,
         unused: 0,
+        doubles: Default::default(),
     };
     fn registers(count: usize, set: &[usize]) -> Vec<Register> {
         (0..count)
@@ -458,6 +460,147 @@ fn a_float_write_that_clears_the_rest_of_its_register_shows_an_argument() {
 }
 
 #[test]
+fn what_moves_an_object_through_a_vector_register_is_no_float() {
+    // ldr q0, [x19]; str q0, [sp, #8]
+    let slot = Convention::Aapcs64.float_arguments()[0];
+    let vector = |high: Expr| {
+        let part = |index, value| Stmt {
+            at: Some(0x4000),
+            kind: StmtKind::Assign {
+                dest: RegRef { index, width: 64 },
+                value,
+            },
+        };
+        let keep = |offset, register| {
+            let addr = Expr::bin(BinOp::Add, Expr::reg(SP, 64), Expr::number(offset));
+            Stmt::store(addr, Expr::reg(register, 64), 8)
+        };
+        sites(vec![vec![
+            part(slot, load(19)),
+            part(slot + 1, high),
+            keep(8, slot),
+            keep(16, slot + 1),
+            call(IMPORT),
+            ret(),
+        ]])
+    };
+    let moved = vector(load(20));
+    assert_eq!(moved[0].floats[0], Register::Lost);
+    let taken = arguments_further(&[Site {
+        integers: vec![Register::Set, Register::Held],
+        ..moved[0].clone()
+    }]);
+    assert!(!taken);
+    // The rest of a register that holds a float is clear, or what it was.
+    for high in [Expr::number(0), Expr::reg(slot + 3, 64)] {
+        assert_eq!(vector(high)[0].floats[0], Register::Kept);
+    }
+}
+
+/// Whether the calls at `sites` leave open that the import takes floats.
+fn arguments_further(sites: &[Site]) -> bool {
+    let further = arguments(sites, Convention::Aapcs64).further;
+    further.is_some_and(|further| further.floats)
+}
+
+#[test]
+fn a_call_whose_integer_result_is_read_leaves_no_float() {
+    let slot = Convention::Aapcs64.float_arguments()[0];
+    let state = |between: Vec<Stmt>| {
+        let mut stmts = vec![call(OTHER)];
+        stmts.extend(between);
+        stmts.extend([call(IMPORT), ret()]);
+        sites(vec![stmts])[0].floats[0]
+    };
+    let keep = |register| Stmt::store(Expr::reg(SP, 64), Expr::reg(register, 64), 8);
+    assert_eq!(state(vec![]), Register::Given);
+    assert_eq!(state(vec![keep(19)]), Register::Given);
+    assert_eq!(state(vec![keep(0)]), Register::Lost);
+    // What is read is no result once it is written again.
+    let written = assign(0, Expr::number(1));
+    assert_eq!(state(vec![written, keep(0)]), Register::Given);
+    assert_eq!(state(vec![assign(slot, load(19)), keep(0)]), Register::Set);
+}
+
+#[test]
+fn a_float_that_another_call_may_have_returned_is_open() {
+    use Register::{Entered, Given, Held, Lost, Set};
+    let open = |sites: &[Site], convention: Convention| {
+        let own = arguments(sites, convention);
+        super::float_given(&sites[0], sites, Some(&own), convention).is_some_and(|call| call.float)
+    };
+    let given = site([Set, Held, Held, Held], [Given, Held, Held]);
+    for convention in [Convention::SysV, Convention::Lp64, Convention::Aapcs64] {
+        assert!(
+            open(std::slice::from_ref(&given), convention),
+            "{convention:?}"
+        );
+        // Another call with nothing there shows that the import takes none.
+        let none = site([Set, Held, Held, Held], [Lost, Held, Held]);
+        assert!(!open(&[given.clone(), none], convention));
+        let entered = site([Set, Held, Held, Held], [Entered, Held, Held]);
+        assert!(!open(&[entered], convention));
+    }
+    // An integer is in the place of the first float.
+    assert!(!open(&[given], Convention::Win64));
+}
+
+#[test]
+fn a_float_beside_an_integer_result_is_kept_where_a_structure_returns_both() {
+    use super::Source::{Entered, Given, Lost, Write};
+    use super::given::{Floats, Left};
+    let blocks = [Block {
+        start: 0,
+        stmts: vec![call(OTHER)],
+    }];
+    let result = Given(Some((0, 0)));
+    let settled = |before, read: bool, convention, left| {
+        let mut floats = Floats::default();
+        floats.before.insert((0, 0), [before].into());
+        floats.integer_read.extend(read.then_some((0, 0)));
+        let found = floats.settled(&[result].into(), &blocks, convention, &|_| left);
+        Vec::from_iter(found)
+    };
+    // Without such structures an integer that is read is the whole result.
+    assert!(settled(Entered, true, Convention::Aapcs64, Left::Float) == [Lost]);
+    assert!(settled(Entered, false, Convention::Aapcs64, Left::Float) == [result]);
+    for convention in [Convention::SysV, Convention::Lp64, Convention::Ilp32] {
+        assert!(settled(Entered, true, convention, Left::Float) == [result]);
+        assert!(settled(Entered, true, convention, Left::Nothing) == [Lost]);
+        // What the callee leaves alone is what was there, or a member it was passed.
+        assert!(settled(Entered, true, convention, Left::Unchanged) == [Entered]);
+        assert!(settled(Write(0, 0), true, convention, Left::Unchanged) == [result]);
+    }
+}
+
+#[test]
+fn the_address_of_a_local_after_a_register_with_nothing_is_no_sure_argument() {
+    use Register::{Held, Lost, Set, Shared};
+    let surplus = |integers| super::surplus(&site(integers, [Held; 3]), Convention::SysV);
+    // read_list(count, list), after the list was copied through rdx by its address in rcx.
+    assert_eq!(surplus([Set, Set, Held, Shared]), Some((2, 4)));
+    assert_eq!(surplus([Set, Set, Lost, Shared]), Some((2, 4)));
+    assert_eq!(surplus([Set, Set, Shared, Held]), None);
+    assert_eq!(surplus([Set, Set, Held, Set]), None);
+}
+
+#[test]
+fn floats_that_fill_the_places_of_integers_leave_none() {
+    use Register::{Held, Set};
+    let fills = |floats: [Register; 3], integers, further, convention| {
+        let shown = arguments(&[site(integers, floats)], convention);
+        super::fills_places(&shown, further, convention)
+    };
+    // plot(1.0, x), and with an integer after a single double.
+    assert!(fills([Set, Set, Held], [Held; 4], 0, Convention::O32));
+    assert!(!fills([Set, Held, Held], [Held; 4], 0, Convention::O32));
+    assert!(!fills([Set, Held, Held], [Held; 4], 1, Convention::O32));
+    assert!(fills([Set, Held, Held], [Held; 4], 2, Convention::O32));
+    // Registers of their own leave those for integers free.
+    assert!(!fills([Set; 3], [Held; 4], 4, Convention::SysV));
+}
+
+#[test]
 fn a_register_also_kept_in_the_frame_counts_as_the_other_calls_show() {
     let keep = || {
         Stmt::store(
@@ -568,6 +711,7 @@ fn site(integers: [Register; 4], floats: [Register; 3]) -> Site {
         result_address: None,
         full: false,
         unused: 0,
+        doubles: Default::default(),
     }
 }
 
@@ -702,6 +846,7 @@ fn a_call_that_shows_no_argument_is_open_while_the_first_register_is_untouched()
             Some(super::Undecided {
                 known: 0,
                 handed: convention.arguments()[..2].to_vec(),
+                float: false,
             })
         );
         let held = site([Held; 4], [Held; 3]);
@@ -1042,7 +1187,7 @@ fn calls_agree_up_to_where_one_passes_an_integer_and_one_a_float() {
 
 #[test]
 fn a_call_is_open_while_the_register_after_its_arguments_is_untouched() {
-    use Register::{Entered, Held, Lost, Set};
+    use Register::{Entered, Held, Kept, Lost, Set};
     let open = |site: &Site, sites: &[Site], convention: Convention| {
         let floats = convention.float_arguments();
         let shown = arguments(sites, convention);
@@ -1050,6 +1195,7 @@ fn a_call_is_open_while_the_register_after_its_arguments_is_untouched() {
         super::untouched(site, sites, &own, convention).map(|call| (call.known, call.handed))
     };
     let call = site([Set, Entered, Entered, Entered], [Entered; 3]);
+    let kept = site([Set, Kept, Entered, Entered], [Entered; 3]);
     let changed = site([Set, Lost, Lost, Lost], [Lost; 3]);
     let more = site([Set, Set, Held, Held], [Held; 3]);
     for convention in [
@@ -1060,6 +1206,9 @@ fn a_call_is_open_while_the_register_after_its_arguments_is_untouched() {
     ] {
         let alone = std::slice::from_ref(&call);
         assert_eq!(open(&call, alone, convention), Some((1, vec![])));
+        let alone = std::slice::from_ref(&kept);
+        let second = convention.arguments()[1];
+        assert_eq!(open(&kept, alone, convention), Some((1, vec![second])));
         let settled = [call.clone(), changed.clone()];
         assert_eq!(open(&call, &settled, convention), None, "{convention:?}");
         assert_eq!(open(&more, std::slice::from_ref(&more), convention), None);
@@ -1075,4 +1224,164 @@ fn a_call_is_open_while_the_register_after_its_arguments_is_untouched() {
     );
     let alone = std::slice::from_ref(&sites[0]);
     assert_eq!(open(&sites[0], alone, Convention::Elfv2), None);
+}
+
+#[test]
+fn a_double_moved_to_two_registers_leaves_out_the_one_before() {
+    use Register::{Entered, Handed, Lost, Set};
+    use vlk_base::target::Isa;
+    const D16: u16 = 80;
+    let half = |high: bool| {
+        let whole = Expr::reg(D16, 64);
+        if high {
+            Expr::bin(BinOp::Shr, whole, Expr::number(32))
+        } else {
+            Expr::bin(BinOp::And, whole, Expr::number(0xffff_ffff))
+        }
+    };
+    let image = vlk_loader::loader::Image::from_code(Isa::Arm32, 0, Vec::new());
+    let doubles =
+        |stmts: &[Stmt]| super::pairs::Doubles::of(&image, stmts, stmts.len(), Convention::Aapcs32);
+    let moved = doubles(&[assign(2, half(false)), assign(3, half(true))]);
+    assert_eq!((moved.moved, moved.constant), (0b100, 0));
+    // The words of two values, and those in the wrong order.
+    let other = [
+        assign(2, half(false)),
+        assign(D16, load(SP)),
+        assign(3, half(true)),
+    ];
+    assert_eq!(doubles(&other).moved, 0);
+    assert_eq!(
+        doubles(&[assign(2, half(true)), assign(3, half(false))]).moved,
+        0
+    );
+    let number = doubles(&[
+        assign(2, Expr::number(0)),
+        assign(3, Expr::number(0x4004_0000)),
+    ]);
+    assert_eq!((number.moved, number.constant), (0, 0b100));
+    // No double is as small as two small integers make one.
+    let integers = doubles(&[assign(2, Expr::number(7)), assign(3, Expr::number(9))]);
+    assert_eq!(integers.constant, 0);
+
+    let paired = |second: Register, doubles| {
+        let call = Site {
+            doubles,
+            ..site([Set, second, Set, Set], [Entered; 3])
+        };
+        let (paired, open) = super::pairs::paired(&call, Convention::Aapcs32, true);
+        (paired.skipped, paired.pairs, open)
+    };
+    for doubles in [moved, number] {
+        assert_eq!(paired(Lost, doubles), (0b10, 0b100, false));
+        // It may be a parameter no code reads.
+        assert_eq!(paired(Entered, doubles), (0b10, 0b100, true));
+    }
+    // It is one, which the function may have another use for.
+    assert_eq!(paired(Handed, moved), (0, 0b100, true));
+    let handed = Site {
+        doubles: moved,
+        unused: 0b10,
+        ..site([Set, Handed, Set, Set], [Entered; 3])
+    };
+    let (_, open) = super::pairs::paired(&handed, Convention::Aapcs32, true);
+    assert!(!open);
+    // Two integers after an integer are as likely.
+    assert_eq!(paired(Set, number), (0, 0, false));
+    assert_eq!(paired(Entered, integers), (0, 0, true));
+}
+
+#[test]
+fn a_double_stored_to_the_frame_is_loaded_to_two_registers() {
+    use vlk_base::target::Isa;
+    let image = vlk_loader::loader::Image::from_code(Isa::RiscV32, 0, Vec::new());
+    let arguments = Convention::Ilp32.arguments();
+    let float = Convention::Ilp32.float_arguments()[0];
+    let sp = Expr::reg(vlk_arch::arch::stack_pointer(Isa::RiscV32), 64);
+    let slot = |offset| Expr::bin(BinOp::Add, sp.clone(), Expr::number(offset));
+    let word = |offset| Expr::Load {
+        addr: Box::new(slot(offset)),
+        width: 4,
+        signed: false,
+    };
+    let call = |between: Option<Stmt>| {
+        let mut stmts = vec![
+            Stmt::store(slot(8), Expr::reg(float, 64), 8),
+            assign(arguments[2], word(8)),
+            assign(arguments[3], word(12)),
+        ];
+        if let Some(stmt) = between {
+            stmts.insert(1, stmt);
+        }
+        super::pairs::Doubles::of(&image, &stmts, stmts.len(), Convention::Ilp32).moved
+    };
+    assert_eq!(call(None), 0b100);
+    let beside = Stmt::store(slot(16), Expr::number(1), 4);
+    assert_eq!(call(Some(beside)), 0b100);
+    let over = Stmt::store(slot(12), Expr::number(1), 4);
+    assert_eq!(call(Some(over)), 0);
+    let anywhere = Stmt::store(Expr::reg(arguments[0], 64), Expr::number(1), 4);
+    assert_eq!(call(Some(anywhere)), 0);
+}
+
+#[test]
+fn a_register_that_copies_the_float_of_its_position_passes_the_float() {
+    use Register::{Entered, Held, Lost, Set};
+    let passed = |convention: Convention, copied: u16| {
+        let integers = convention.arguments();
+        let floats = convention.float_arguments();
+        let stmts = [assign(integers[1], Expr::reg(copied, 64))];
+        let mut words = [Set, Set, Lost, Lost];
+        let mut held = [Held; 4];
+        super::name_copied_floats(&stmts, 1, convention, &mut words, &mut held);
+        let float = held.iter().position(|state| *state == Set);
+        assert_eq!(words[1], if float.is_some() { Held } else { Set });
+        float.map(|at| floats[at])
+    };
+    let win64 = Convention::Win64.float_arguments();
+    assert_eq!(passed(Convention::Win64, win64[1]), Some(win64[1]));
+    // The bits of another float are an integer.
+    assert_eq!(passed(Convention::Win64, win64[0]), None);
+    // This ABI takes the floating-point registers in order.
+    let elfv2 = Convention::Elfv2.float_arguments();
+    assert_eq!(passed(Convention::Elfv2, elfv2[0]), Some(elfv2[0]));
+    assert_eq!(passed(Convention::Elfv2, elfv2[1]), None);
+    // So the parameter left before the copy is an argument.
+    let copy = [assign(
+        Convention::Elfv2.arguments()[1],
+        Expr::reg(elfv2[0], 64),
+    )];
+    let mut words = [Entered, Set, Entered, Lost];
+    super::name_copied_floats(&copy, 1, Convention::Elfv2, &mut words, &mut [Held; 4]);
+    assert_eq!(words, [Set, Held, Entered, Lost]);
+}
+
+/// A call that also stores an argument to the frame passes what every call does.
+#[test]
+fn an_argument_kept_in_the_frame_is_passed_where_the_calls_show_it() {
+    use Register::{Entered, Kept, Set};
+    let sites = [
+        site([Set, Kept, Entered, Entered], [Entered; 3]),
+        site([Set, Set, Entered, Entered], [Entered; 3]),
+    ];
+    let convention = Convention::O32;
+    let shown = arguments(&sites, convention);
+    assert_eq!(shown.values.len(), 2);
+    let own = super::passed(&sites[0], &shown, convention, convention.float_arguments());
+    assert_eq!(own.values, shown.values);
+}
+
+/// A call may have more arguments than there are bits for the registers.
+#[test]
+fn an_argument_past_the_registers_is_part_of_no_double() {
+    let paired = vlk_program::program::Paired {
+        pairs: 0b100,
+        skipped: 0b10,
+    };
+    assert_eq!((paired.skips(1), paired.starts(2)), (true, true));
+    assert!(
+        ![17, 18, 33, 34]
+            .iter()
+            .any(|at| paired.skips(*at) || paired.starts(*at))
+    );
 }

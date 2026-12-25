@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use rustc_hash::FxHashSet;
 
-use vlk_ir::ir::{Call, Callee, FunctionIr, StmtKind};
+use vlk_ir::ir::{Call, Callee, Expr, FunctionIr, StmtKind};
 use vlk_loader::loader::dwarf;
 use vlk_program::program::Program;
 use vlk_types::types::{CType, Convention};
@@ -96,7 +96,17 @@ pub(super) fn record(ir: &mut FunctionIr, program: &Program) {
                     .functions
                     .get(&target)
                     .is_some_and(|function| !function.is_import_stub());
-            callee.named_parameters = calls::named_parameters(program, target);
+            callee.named_parameters = calls::named_parameters(program, target).or_else(|| {
+                let address = |arg: &Expr| {
+                    matches!(arg, Expr::Const(at, _) if image.section_at(*at).is_some())
+                };
+                let first = if args.iter().flatten().next().is_some_and(address) {
+                    CType::pointer_to(CType::Void)
+                } else {
+                    CType::U32
+                };
+                import_arguments::takes_further(program, target).then(|| vec![first])
+            });
             callee.untyped = calls::untyped_parameters(image, target);
             callee.wide = calls::wide_parameters(program, target, &summary);
         }

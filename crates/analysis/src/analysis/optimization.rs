@@ -518,6 +518,7 @@ fn settle_frame(
         passes::dce::dce(ir);
     }
     passes::read_once::fold_values_read_once(ir);
+    passes::copies::read_stack_parameters(ir);
     // The stores of a value's words leave their halves unread.
     if passes::simplify::join_words(ir) {
         passes::dce::dce(ir);

@@ -220,6 +220,57 @@ pub struct ImportArguments {
     /// What each call of an import passes, by address, where they differ in it and floats are
     /// among it.
     pub passed: BTreeMap<u64, Arc<Arguments>>,
+    /// How many integer registers a call passes, by address, where its own code leaves it open
+    /// and other calls tell.
+    pub counts: BTreeMap<u64, usize>,
+    /// The calls, by address, that pass doubles in pairs of integer registers.
+    pub paired: BTreeMap<u64, Paired>,
+    /// The imports called with such a pair where a parameter of theirs would take a
+    /// floating-point register: the double is one of their further arguments.
+    pub variadic: BTreeSet<u64>,
+}
+
+/// The integer argument registers of a call that take doubles, one bit for each from the first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Paired {
+    /// The first of the two of each.
+    pub pairs: u16,
+    /// Those before one that pass nothing.
+    pub skipped: u16,
+}
+
+impl Paired {
+    /// How many registers more it takes than arguments it passes.
+    #[must_use]
+    pub fn saved(self) -> usize {
+        (self.pairs.count_ones() + self.skipped.count_ones()) as usize
+    }
+
+    /// Whether the call leaves the argument register at `position` out before a double.
+    #[must_use]
+    pub fn skips(self, position: usize) -> bool {
+        position < 16 && self.skipped >> position & 1 != 0
+    }
+
+    /// Whether the register at `position` is the first of two that take a double.
+    #[must_use]
+    pub fn starts(self, position: usize) -> bool {
+        position < 16 && self.pairs >> position & 1 != 0
+    }
+
+    /// The positions of the doubles among the arguments.
+    pub fn positions(self) -> impl Iterator<Item = usize> {
+        (0..16)
+            .filter(move |word| self.starts(*word))
+            .map(move |word| {
+                let before = (1u16 << word) - 1;
+                let before = Self {
+                    pairs: self.pairs & before,
+                    skipped: self.skipped & before,
+                };
+                word - before.saved()
+            })
+    }
 }
 
 /// A call that may pass more than it is known to.
@@ -229,4 +280,6 @@ pub struct Undecided {
     /// The argument registers after the known ones that still hold parameters of the
     /// calling function, or what it keeps in its frame.
     pub handed: Vec<u16>,
+    /// Whether it may pass a float as well, which another call returned, that nothing lists.
+    pub float: bool,
 }

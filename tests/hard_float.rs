@@ -315,6 +315,21 @@ fn a_float_past_a_switch_over_every_value_keeps_its_place() {
     assert!(code.contains("shown(a0, 0.0)"), "{code}");
 }
 
+/// An instruction that moves a double to two core registers reads it whole, not two singles.
+#[test]
+fn a_double_moved_to_core_registers_is_one_parameter() {
+    let source = "int printf(const char *, ...);\n\
+        int say(double x) { return printf(\"%f\\n\", x) + 1; }\n";
+    let flags = ["--target=armv7-linux-gnueabihf", "-O2"];
+    let Some(mut binary) = common::compiler::object("moved-double", &flags, source) else {
+        return;
+    };
+    let addr = binary.find("say").unwrap().addr;
+    let code = binary.decompile(addr, None).unwrap();
+    assert!(code.contains("say(double a0)"), "{code}");
+    assert!(code.contains("\", a0)"), "{code}");
+}
+
 #[test]
 fn a_float_parameter_returned_untouched_on_one_path_is_the_result() {
     let text =

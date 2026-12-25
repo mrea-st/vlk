@@ -1,4 +1,4 @@
-use super::{copy_propagate, inline_local_copies, truncated};
+use super::{copy_propagate, inline_local_copies, read_stack_parameters, truncated};
 use vlk_base::target::Isa;
 use vlk_eval::eval::{self, Outcome};
 use vlk_ir::ir::{
@@ -953,4 +953,30 @@ fn a_division_that_may_fault_stays_before_what_is_seen_outside() {
         let first = &ir.blocks[0].stmts[0];
         assert_eq!(*first == between, moves, "{}", ir.render());
     }
+}
+
+#[test]
+fn a_parameter_on_the_stack_is_read_at_each_use_like_one_in_a_register() {
+    let v = || Expr::reg(VARIABLE_BASE, 32);
+    let twice = |value: Expr| Expr::bin(BinOp::Mul, value.clone(), value);
+    let folds = |param: bool, before: Option<Stmt>| {
+        let mut ir = with_copy(stack_load(4, false), 32, returns(twice(v())));
+        if param {
+            ir.stack_params = vec![vlk_types::types::StackParam {
+                offset: 8,
+                size: 4,
+                name: "x".into(),
+                ty: CType::I32,
+                position: 0,
+            }];
+        }
+        ir.blocks[0].stmts.splice(0..0, before);
+        read_stack_parameters(&mut ir);
+        ir.blocks[0].stmts.last() == Some(&returns(twice(stack_load(4, false))))
+    };
+    assert!(folds(true, None));
+    // A word of other memory would be read twice.
+    assert!(!folds(false, None));
+    let slot = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number(8));
+    assert!(!folds(true, Some(Stmt::store(slot, Expr::number(1), 4))));
 }

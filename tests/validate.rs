@@ -160,8 +160,8 @@ fn saved_at(
 /// The solver's replies, kept by [`validate::Replies`] under everything a reply depends
 /// on but z3 itself, in a file named by z3's version; and the applications proved, each
 /// with the source of the checks that did, and those left undecided, in files named by
-/// the solver and the limits. A run removes the other files, and writes the replies it used, with the
-/// others when it reuses proofs, so the store holds what the checks ask.
+/// the solver and the limits. A run removes the other files, and writes the replies it used,
+/// or, when it reuses proofs, those the shared store lacks.
 struct Kept {
     replies: std::sync::Arc<Replies>,
     /// The proofs this run takes, by application, and the file of them.
@@ -178,7 +178,10 @@ struct Kept {
     reused: [AtomicUsize; 3],
 }
 
-/// Each reply with whether this run used it, which then is in this run's file.
+/// The file of a run that leaves the shared replies out of its own.
+const CARRIED: &str = "carried";
+
+/// Each reply with whether it is filed: in this run's file, or in the shared one that is kept.
 struct Replies {
     replies: Mutex<FxHashMap<String, (String, bool)>>,
     file: Mutex<std::fs::File>,
@@ -245,21 +248,16 @@ impl Kept {
             [shared_directory.join(name), directory.join(name)]
                 .map(|path| std::fs::read_to_string(path).unwrap_or_default())
         };
-        let mut replies = FxHashMap::default();
-        // A line a run cut short does not parse and is passed over.
-        for line in read(&name).iter().flat_map(|lines| lines.lines()) {
-            let Ok(kept) = serde_json::from_str::<serde_json::Value>(line) else {
-                continue;
-            };
-            if let (Some(key), Some(reply)) = (kept["reply"].as_str(), kept["text"].as_str()) {
-                replies.insert(key.to_owned(), (reply.to_owned(), false));
-            }
-        }
+        let [shared, own] = read(&name).map(|lines| replies(&lines));
         let changed = std::env::var("VLK_VALIDATE_CHANGED").is_ok_and(|set| !set.is_empty());
-        let proved = proofs(
-            read(&proved_name).iter().flat_map(|lines| lines.lines()),
-            changed,
-        );
+        let lines = read(&proved_name);
+        let proved = proofs(lines.iter().flat_map(|lines| lines.lines()), changed);
+        // The workflow keeps the shared proofs after a run that takes those of any checks.
+        let filed = if changed {
+            proofs(lines[0].lines(), true)
+        } else {
+            FxHashMap::default()
+        };
         for entry in std::fs::read_dir(&directory)
             .expect("list target/validate-kept")
             .flatten()
@@ -269,20 +267,32 @@ impl Kept {
             }
         }
         let mut file = std::fs::File::create(directory.join(&name)).expect("open the kept replies");
-        // A run of the same checks does not ask again what they proved, so it keeps every
-        // reply for the run after a change to the checks; that run asks everything, and
-        // what it keeps is what the checks now ask.
-        if !proved.is_empty() {
-            for (key, (reply, used)) in &mut replies {
-                *used = true;
-                let line = serde_json::json!({ "reply": key, "text": reply });
-                std::io::Write::write_all(&mut file, format!("{line}\n").as_bytes())
-                    .expect("keep a reply");
+        // A run that takes proofs does not ask again what they rest on, so every reply is
+        // kept for the run after a change to the checks; that run asks everything, and
+        // what it keeps is what the checks now ask. The shared replies are not written
+        // again: `CARRIED` has the workflow keep them.
+        let carries = !proved.is_empty();
+        if carries {
+            std::fs::write(directory.join(CARRIED), "").expect("mark the replies as kept");
+            for (key, reply) in &own {
+                if shared.get(key) != Some(reply) {
+                    let line = serde_json::json!({ "reply": key, "text": reply });
+                    std::io::Write::write_all(&mut file, format!("{line}\n").as_bytes())
+                        .expect("keep a reply");
+                }
             }
         }
+        let replies = shared
+            .into_iter()
+            .chain(own)
+            .map(|(key, reply)| (key, (reply, carries)))
+            .collect();
         let mut proved_file =
             std::fs::File::create(directory.join(&proved_name)).expect("open the proved checks");
-        for (key, proof) in &proved {
+        let fresh = proved.iter().filter(|(key, proof)| {
+            (filed.get(*key)).is_none_or(|filed| filed.checks != proof.checks)
+        });
+        for (key, proof) in fresh {
             std::io::Write::write_all(&mut proved_file, proof.line(key).as_bytes())
                 .expect("keep a proved check");
         }
@@ -431,6 +441,19 @@ impl Kept {
             undecided.insert(hex(key), filed);
         }
     }
+}
+
+/// The solver's replies in the lines of a file.
+fn replies(lines: &str) -> FxHashMap<String, String> {
+    // A line a run cut short does not parse and is passed over.
+    let read = |line: &str| {
+        let kept: serde_json::Value = serde_json::from_str(line).ok()?;
+        Some((
+            kept["reply"].as_str()?.to_owned(),
+            kept["text"].as_str()?.to_owned(),
+        ))
+    };
+    lines.lines().filter_map(read).collect()
 }
 
 /// The whole checks filed apart from the source: those left undecided, and those

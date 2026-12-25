@@ -13,7 +13,7 @@ use vlk_types::types::{CType, CallKind, Convention};
 use own::Own;
 
 use crate::analysis::x87_result::EXTENDED_BYTES;
-use crate::analysis::{Program, variadic};
+use crate::analysis::{Program, import_arguments, variadic};
 
 /// A value stored since the last call.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -39,6 +39,8 @@ struct Shown {
     doubles_follow: bool,
     /// Whether registers are left, so that only what no register takes is on the stack.
     registers_left: bool,
+    /// Whether registers may hold more than the call names.
+    undecided: bool,
 }
 
 /// The arguments a call passes on the stack past its registers.
@@ -157,7 +159,14 @@ fn shown(program: &Program, stmt: &Stmt, stores_extended: bool) -> Option<Shown>
     };
     let further = variadic::of_program(program, callee);
     let (registers, floats) = (convention.arguments(), convention.float_arguments());
-    let integers = full(args, registers);
+    let undeclared = !further && import_arguments::undeclared(image, callee);
+    let paired = import_arguments::paired_of(program, stmt).unwrap_or_default();
+    let taken: Vec<u16> = (registers.iter().enumerate())
+        .filter(|(at, _)| !paired.skips(*at))
+        .map(|(_, register)| *register)
+        .collect();
+    let integers = full(args, &taken)
+        || undeclared && import_arguments::floats_fill_places(program, stmt, callee);
     let doubles = convention.counts_floats_apart() && full(args, floats);
     let stacked = convention
         .variadic()
@@ -165,9 +174,7 @@ fn shown(program: &Program, stmt: &Stmt, stores_extended: bool) -> Option<Shown>
     let more = if further {
         integers || doubles || stacked
     } else {
-        (integers || stores_extended)
-            && !registers.is_empty()
-            && crate::analysis::import_arguments::undeclared(image, callee)
+        (integers || doubles || stores_extended) && !registers.is_empty() && undeclared
     };
     if !more {
         return None;
@@ -194,8 +201,12 @@ fn shown(program: &Program, stmt: &Stmt, stores_extended: bool) -> Option<Shown>
         registers,
         words: count,
         pairs,
-        doubles_follow: further && doubles && !integers && !stacked,
-        registers_left: !further && !integers,
+        undecided: undeclared
+            && doubles
+            && !integers
+            && import_arguments::may_pass_more(program, stmt).is_some(),
+        doubles_follow: doubles && !integers && !(further && stacked),
+        registers_left: !further && !integers && !doubles,
     })
 }
 
@@ -476,7 +487,7 @@ pub(super) fn decide(ir: &mut FunctionIr, program: Option<&Program>) -> FxHashMa
                 .chain(address)
                 .collect(),
         );
-        call.undecided |= !passed.certain;
+        call.undecided |= !passed.certain || shown.undecided;
     }
     left
 }
@@ -533,6 +544,7 @@ pub(crate) fn place_stacked(
                     registers: Vec::new(),
                     words,
                     pairs: Vec::new(),
+                    undecided: false,
                     doubles_follow: false,
                     registers_left: false,
                 };

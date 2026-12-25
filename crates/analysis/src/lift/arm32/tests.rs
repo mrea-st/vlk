@@ -1703,3 +1703,24 @@ fn an_instruction_of_an_it_block_is_listed_with_its_condition() {
     let text: Vec<&str> = listed.iter().map(|line| line.text.as_str()).collect();
     assert_eq!(text[2..], ["bxlt lr", "movge r0, 0x1", "bx lr"]);
 }
+
+#[test]
+fn a_vector_load_reads_each_place_once() {
+    for (word, reads) in [
+        // vld1.32 {d0, d1}, [r0]; vld1.8 {d0[], d1[]}, [r0]
+        (0xf420_0a8f, 2),
+        (0xf4a0_0c2f, 1),
+    ] {
+        for order in [object::Endianness::Little, object::Endianness::Big] {
+            let mut image = Image::from_code(Isa::Arm32, 0, words(&[word, 0xe12f_ff1e]));
+            image.set_byte_order(order);
+            image.arm_be8 = order == object::Endianness::Big;
+            image.arm_modes.extend([(0, ArmMode::Arm)]);
+            let program = vlk_program::program::Program::new(image);
+            let mut ir = FunctionIr::single_block(Isa::Arm32, Vec::new());
+            ir.blocks = lift_all(&program, 8);
+            let text = ir.render();
+            assert_eq!(text.matches("load").count(), reads, "{order:?}\n{text}");
+        }
+    }
+}

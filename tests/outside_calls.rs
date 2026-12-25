@@ -358,6 +358,106 @@ fn floats_and_integers_of_undeclared_functions_keep_their_places() {
     }
 }
 
+/// Once floats have taken the places of integers, the next argument is on the stack.
+#[test]
+fn arguments_after_the_floats_of_undeclared_functions_come_from_the_stack() {
+    let source = "double plot(double, double, double);\n\
+         int six(double, double, double, double, double, double);\n\
+         int five(float, float, float, float, float);\n\
+         double three(double x) { return plot(1.0, x, x) + 2; }\n\
+         int most(double x) { return six(x, 1, 2, 3, 4, x) + 1; }\n\
+         int single(float x) { return five(x, 1, 2, 3, x) + 1; }\n";
+    const FOUR: &str = "0x4010000000000000, ";
+    for (target, calls) in [
+        (
+            "mips-linux-gnu",
+            &[
+                ("three", "plot(1.0, a0, "),
+                ("single", ", 0x40000000, 0x40400000, "),
+            ][..],
+        ),
+        ("x86_64-w64-mingw32", &[("most", FOUR)]),
+    ] {
+        for level in ["-O0", "-O2"] {
+            let flag = format!("--target={target}");
+            let flags = [flag.as_str(), level];
+            let Some(mut binary) = common::compiler::object("float-places", &flags, source) else {
+                continue;
+            };
+            for (function, call) in calls {
+                let address = binary.find(function).unwrap().addr;
+                let code = binary.decompile(address, None).unwrap();
+                assert!(code.contains(call), "{target} {level}: {call}\n{code}");
+            }
+        }
+    }
+}
+
+/// A structure of an integer and a float comes back in a register of either kind, and the
+/// float may go straight on to the next call.
+#[test]
+fn a_float_returned_beside_an_integer_is_not_lost_without_a_note() {
+    let source = "struct both { long n; double d; };\n\
+        __attribute__((noinline)) struct both make(long n) {\n\
+        struct both b = {n * 3, (double)n / 7}; return b; }\n\
+        __attribute__((noinline)) long whole(long n) { return n * n + 5; }\n\
+        struct both far(long);\n\
+        long take_own(long, double); long take_far(long, double); long take_int(long);\n\
+        long own(long n) { struct both b = make(n); return take_own(b.n, b.d) + 1; }\n\
+        long away(long n) { struct both b = far(n); return take_far(b.n, b.d) + 1; }\n\
+        long only(long n) { return take_int(whole(n)) + 1; }\n";
+    const NOTE: &str = "/* unknown call arguments */ ";
+    for (target, abi) in [
+        ("x86_64-linux-gnu", &[][..]),
+        ("riscv64-linux-gnu", &["-march=rv64gc", "-mabi=lp64d"]),
+        ("aarch64-linux-gnu", &[]),
+    ] {
+        let flag = format!("--target={target}");
+        let flags = [&[flag.as_str(), "-O2"], abi].concat();
+        let Some(mut binary) = common::compiler::object("mixed-result", &flags, source) else {
+            continue;
+        };
+        let mut code = |function: &str| {
+            let address = binary.find(function).unwrap().addr;
+            binary.decompile(address, None).unwrap()
+        };
+        for (function, call) in [("own", "take_own("), ("away", "take_far(")] {
+            let code = code(function);
+            assert!(code.contains(&format!("{NOTE}{call}")), "{target}:\n{code}");
+        }
+        // The code of the callee shows that it returns no float.
+        if target.starts_with("x86_64") {
+            let code = code("only");
+            assert!(!code.contains(NOTE), "{target}:\n{code}");
+        }
+    }
+}
+
+/// A list handed on by value, copied through vector registers that pass no float.
+#[test]
+fn a_list_copied_for_a_call_keeps_the_saved_registers() {
+    let source = "int read_list(int, __builtin_va_list);\n\
+        int both(int n, ...) { __builtin_va_list a, b; __builtin_va_start(a, n);\n\
+        __builtin_va_copy(b, a); int s = read_list(n, a);\n\
+        return s - read_list(n + 1, b); }\n";
+    for target in ["x86_64-linux-gnu", "aarch64-linux-gnu"] {
+        for level in ["-O0", "-O2"] {
+            let flag = format!("--target={target}");
+            let flags = [flag.as_str(), level];
+            let Some(mut binary) = common::compiler::object("handed-list", &flags, source) else {
+                continue;
+            };
+            let both = binary.find("both").unwrap().addr;
+            let code = binary.decompile(both, None).unwrap();
+            assert!(code.contains("va_start("), "{target} {level}:\n{code}");
+            assert!(
+                !code.contains("on entry */\n    uint64_t v"),
+                "{target} {level}:\n{code}"
+            );
+        }
+    }
+}
+
 /// An argument of 64 bits goes on the stack and may leave edx unused: the name tells the
 /// bytes of all arguments, the call how many of them the function removes.
 #[test]
@@ -759,10 +859,10 @@ fn calls_that_differ_in_where_a_float_goes_each_list_their_own_arguments() {
         ", 7",
         " + 1.0, 2.5e0",
     ];
-    let in_words = [
-        "0x40040000, 0)",
-        ", 7, 0x40040000, 0)",
-        "",
+    let after_integers = [
+        "2.5e0)",
+        ", 7, 2.5e0)",
+        " + a1, 9)",
         ", 7",
         " + 1.0, 2.5e0)",
     ];
@@ -773,7 +873,7 @@ fn calls_that_differ_in_where_a_float_goes_each_list_their_own_arguments() {
         ("powerpc64le-linux-gnu", by_position),
         ("armv7-linux-gnueabihf", apart),
         ("x86_64-linux-gnu", apart),
-        ("mips-linux-gnu", in_words),
+        ("mips-linux-gnu", after_integers),
     ] {
         let flag = format!("--target={target}");
         let flags = [flag.as_str(), "-O2", "-std=c89"];
@@ -814,7 +914,9 @@ fn a_call_that_leaves_the_next_register_untouched_is_noted() {
         int before(int a) { return untold(a + 1) + 1; }\n\
         int within(int a) { return settled(a + 1) + 1; }\n\
         int after(void) { return settled(other() + 2) + 1; }\n";
-    // On ARM and 32-bit PowerPC that register may hold the second word of a result.
+    // On ARM and 32-bit PowerPC that register may hold the second word of a result. Where a
+    // structure of an integer and a float comes back in a register of either kind, the float may
+    // go on to the next call.
     for (target, settled) in [
         ("x86_64-linux-gnu", true),
         ("x86_64-w64-mingw32", true),
@@ -830,15 +932,110 @@ fn a_call_that_leaves_the_next_register_untouched_is_noted() {
         let Some(mut binary) = common::compiler::object("next-register", &flags, source) else {
             continue;
         };
+        let mixed = ["x86_64-linux-gnu", "riscv64-linux-gnu"].contains(&target);
         for (name, callee, open) in [
             ("before", "untold", true),
             ("within", "settled", !settled),
-            ("after", "settled", false),
+            ("after", "settled", mixed),
         ] {
             let addr = binary.find(name).unwrap().addr;
             let code = binary.decompile(addr, None).unwrap();
             let note = code.contains(&format!("/* unknown call arguments */ {callee}("));
             assert_eq!(note, open, "{target} {name}:\n{code}");
+        }
+    }
+}
+
+/// A double no parameter names takes an even register and the next where the convention passes
+/// it in integer ones, and the register left out before it passes nothing.
+#[test]
+fn a_double_in_two_registers_is_one_argument() {
+    let source = "int log_all(int, ...); int text(const char *, ...);\n\
+        int one(int a) { return log_all(a + 1, 2.5) + 1; }\n\
+        int two(int a) { return log_all(a + 2, 7, 2.5) + 1; }\n\
+        int three(int a, double x) { return log_all(a + 3, x * 2, 9) + 1; }\n\
+        __attribute__((noinline)) int kept(int a, int b, double x) {\n\
+            return log_all(a + 3, b, x * 2) + 1; }\n\
+        int user(int a) { return kept(a, a * 3, 1.0); }\n\
+        int wide(int a) { return log_all(a + 1, 7LL) + 1; }\n";
+    for (target, variadic) in [
+        ("armv7-linux-gnueabihf", true),
+        ("armv7-linux-gnueabi", false),
+        ("riscv32-linux-gnu", true),
+        ("mips-linux-gnu", false),
+    ] {
+        let flag = format!("--target={target}");
+        let flags = [flag.as_str(), "-O2"];
+        let Some(mut binary) = common::compiler::object("paired-double", &flags, source) else {
+            continue;
+        };
+        let mut code = |name: &str| {
+            let addr = binary.find(name).unwrap().addr;
+            binary.decompile(addr, None).unwrap()
+        };
+        let one = code("one");
+        assert!(one.contains(" + 1, 2.5e0"), "{target}:\n{one}");
+        // The register left out may be a parameter.
+        assert!(
+            one.contains("/* unknown call arguments */ log_all("),
+            "{target}:\n{one}"
+        );
+        // Only a function that takes further arguments finds a double there.
+        assert_eq!(
+            one.contains("log_all(uint32_t, ...);"),
+            variadic,
+            "{target}:\n{one}"
+        );
+        // Here nothing tells the bits from two integers where they were made in place.
+        let two = code("two");
+        let either = [", 7, 2.5e0)", ", 7, 0, 0x40040000", ", 7, 0x40040000, 0"];
+        assert!(
+            either.iter().any(|list| two.contains(list)),
+            "{target}:\n{two}"
+        );
+        for (name, end) in [("three", ", 9)"), ("kept", ")")] {
+            let code = code(name);
+            let call = code.split("log_all(").last().unwrap();
+            let call = call.lines().next().unwrap();
+            assert!(
+                call.contains(end) && !call.contains(">> 32"),
+                "{target} {name}:\n{code}"
+            );
+        }
+        // Nor is there a number that these bits are.
+        let wide = code("wide");
+        assert!(
+            wide.contains("/* unknown call arguments */ log_all("),
+            "{target}:\n{wide}"
+        );
+    }
+}
+
+/// Win64 and the PowerPC ELF v2 ABI pass a float no prototype names in both kinds of register.
+#[test]
+fn a_float_copied_to_the_integer_register_of_its_position_is_one_argument() {
+    let source = "int log_all(int, ...); int other(int, ...);\n\
+        int one(int a) { return log_all(a + 1, 2.5) + 1; }\n\
+        int three(int a, double x) { return log_all(a + 3, x * 2, 9) + 1; }\n\
+        int last(int a, int b, double x) { return log_all(a + 3, b, x * 2) + 1; }\n\
+        int first(int a, double *p) { return other(a, *p) + 1; }\n\
+        int number(int a) { return other(a, 1.5) + 1; }\n";
+    for target in ["x86_64-w64-mingw32", "powerpc64le-linux-gnu"] {
+        let flag = format!("--target={target}");
+        let flags = [flag.as_str(), "-O2"];
+        let Some(mut binary) = common::compiler::object("copied-float", &flags, source) else {
+            continue;
+        };
+        for (name, list) in [
+            ("one", ", 2.5e0"),
+            ("three", " a1 + a1, 9"),
+            ("last", ", a1, a2 + a2"),
+            ("first", "other(a0, *"),
+            ("number", "other(a0, 1.5e0"),
+        ] {
+            let addr = binary.find(name).unwrap().addr;
+            let code = binary.decompile(addr, None).unwrap();
+            assert!(code.contains(list), "{target} {name}:\n{code}");
         }
     }
 }

@@ -12,6 +12,8 @@ use vlk_ir::ir::visit::{collect_reads, low_word, statement_writes_register, subs
 use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::{Convention, EntryAlignment};
 
+use crate::ssa::ranges::{self, Fact};
+
 /// The alignment that puts the arguments at a multiple of `rounded`, or of the 16 bytes
 /// compilers keep, past the return address where the stack holds one.
 fn chosen(isa: Isa, rounded: u32) -> EntryAlignment {
@@ -232,9 +234,14 @@ impl Held {
     }
 
     fn moved(self, by: Option<i64>) -> Self {
+        self.spread(by.map(|by| (by, by)))
+    }
+
+    /// Moved by a number within `by`.
+    fn spread(self, by: Option<Span>) -> Self {
         let moved = |at: Option<Span>| {
-            let ((first, last), by) = (at?, by?);
-            Some((first.checked_add(by)?, last.checked_add(by)?))
+            let ((first, last), (least, most)) = (at?, by?);
+            Some((first.checked_add(least)?, last.checked_add(most)?))
         };
         match self {
             Self::Entry(at) => Self::Entry(moved(at)),
@@ -256,7 +263,27 @@ impl Held {
     }
 }
 
-type Registers = FxHashMap<u16, Held>;
+/// What is known of the registers at a point.
+#[derive(Clone, Default, PartialEq)]
+struct Registers {
+    held: FxHashMap<u16, Held>,
+    /// What each holds as a number, where that is not just any.
+    numbers: FxHashMap<u16, Fact>,
+}
+
+impl Registers {
+    fn held(&self, register: u16) -> Held {
+        self.held.get(&register).copied().unwrap_or(Held::Other)
+    }
+
+    fn number(&self, expr: &Expr) -> Fact {
+        let read = |register, bits| {
+            let known = self.numbers.get(&register).copied();
+            Some(known.unwrap_or(Fact::TOP).truncate(bits))
+        };
+        ranges::expression(expr, &read).unwrap_or(Fact::TOP)
+    }
+}
 
 /// The words of the stack that hold one of its addresses at some point.
 #[derive(Default, PartialEq, Clone)]
@@ -349,6 +376,36 @@ impl Follow {
         mask >= 0 && mask < i64::from(self.multiple)
     }
 
+    /// The distance `expr` adds to an address, where it takes the address up.
+    fn distance(&self, expr: &Expr, registers: &Registers) -> Option<Span> {
+        if let Some(constant) = self.constant(expr) {
+            return Some((constant, constant));
+        }
+        let number = registers.number(expr);
+        let last = i32::try_from(number.hi).ok()?;
+        Some((number.lo as i64, i64::from(last)))
+    }
+
+    /// What `op`, one of the bitwise operations, makes of an address `at` from the rounded one
+    /// with `bits`; None where that depends on the rounding.
+    fn with_bits(
+        &self,
+        op: BinOp,
+        at: Option<Span>,
+        bits: &Expr,
+        known: &Registers,
+    ) -> Option<Held> {
+        let low = i64::from(self.multiple) - 1;
+        let changed = match (op, self.constant(bits)) {
+            // The bits the rounding clears are known.
+            (BinOp::And, Some(mask)) if self.cleared(mask) => return Some(Held::Other),
+            (BinOp::And, Some(mask)) => self.cleared(!mask),
+            (BinOp::Or | BinOp::Xor, _) => known.number(bits).hi <= low as u64,
+            _ => false,
+        };
+        changed.then(|| Held::Rounded(at.map(|(first, last)| (first & !low, last | low))))
+    }
+
     /// What `expr` holds; None where it depends on the rounding.
     fn value(&self, expr: &Expr, registers: &Registers) -> Option<Held> {
         self.number(expr, registers).filter(|held| !held.observes())
@@ -358,7 +415,7 @@ impl Follow {
     fn number(&self, expr: &Expr, registers: &Registers) -> Option<Held> {
         let value = |expr: &Expr| self.value(expr, registers);
         Some(match expr {
-            Expr::Reg { index, .. } => registers.get(index).copied().unwrap_or(Held::Other),
+            Expr::Reg { index, .. } => registers.held(*index),
             Expr::Const(..) => Held::Other,
             Expr::Load { addr, .. } => self.saved.at(value(addr)?),
             Expr::Bin { op, lhs, rhs, .. } => {
@@ -385,15 +442,15 @@ impl Follow {
                     }
                     (_, a, b) if a.observes() || b.observes() => return None,
                     (_, Held::Other, Held::Other) => Held::Other,
-                    (BinOp::Add, held, Held::Other) => held.moved(constant),
-                    (BinOp::Add, Held::Other, held) => held.moved(None),
+                    (BinOp::Add, held, Held::Other) => held.spread(self.distance(rhs, registers)),
+                    (BinOp::Add, Held::Other, held) => held.spread(self.distance(lhs, registers)),
                     (BinOp::Sub, held, Held::Other) => held.moved(constant.map(i64::wrapping_neg)),
                     (BinOp::Sub, a, b) if a != Held::Other && a.comparable(b) => Held::Other,
-                    // The bits the rounding clears are known.
-                    (BinOp::And, Held::Rounded(_), Held::Other)
-                        if constant.is_some_and(|mask| self.cleared(mask)) =>
-                    {
-                        Held::Other
+                    (op, Held::Rounded(at), Held::Other) => {
+                        self.with_bits(*op, at, rhs, registers)?
+                    }
+                    (op, Held::Other, Held::Rounded(at)) => {
+                        self.with_bits(*op, at, lhs, registers)?
                     }
                     _ => return None,
                 }
@@ -445,11 +502,17 @@ impl Follow {
             && convention
                 .arguments()
                 .iter()
-                .any(|register| registers.get(register).is_some_and(|held| held.observes()))
+                .any(|register| registers.held(*register).observes())
         {
             return None;
         }
         let mut assigned = None;
+        let number = match &stmt.kind {
+            StmtKind::Assign { dest, value } => {
+                registers.number(value).truncate(u32::from(dest.width))
+            }
+            _ => Fact::TOP,
+        };
         match stmt {
             Stmt {
                 kind: StmtKind::Assign { dest, .. },
@@ -505,12 +568,15 @@ impl Follow {
             }
         }
         vlk_ir::ir::visit::for_each_write(stmt, |register| {
-            registers.remove(&register);
+            registers.held.remove(&register);
+            registers.numbers.remove(&register);
         });
-        if let Some((register, held)) = assigned
-            && held != Held::Other
-        {
-            registers.insert(register, held);
+        if let Some((register, held)) = assigned {
+            if held != Held::Other {
+                registers.held.insert(register, held);
+            } else if number != Fact::TOP {
+                registers.numbers.insert(register, number);
+            }
         }
         Some(())
     }
@@ -522,22 +588,26 @@ impl Follow {
         loop {
             let before = self.saved.clone();
             let mut observed = false;
-            let start = Registers::from_iter([(self.sp, Held::Entry(Some((0, 0))))]);
+            let start = Registers {
+                held: [(self.sp, Held::Entry(Some((0, 0))))].into_iter().collect(),
+                ..Registers::default()
+            };
             let step = |registers: &mut Registers, place, stmt: &Stmt| {
                 observed |= self.step(stmt, place, convention, registers).is_none();
             };
             let join = |known: &mut Registers, other: &Registers| {
-                let held =
-                    |of: &Registers, register| of.get(register).copied().unwrap_or(Held::Other);
-                let joined = known
+                let held = known
+                    .held
                     .keys()
-                    .chain(other.keys())
+                    .chain(other.held.keys())
                     .map(|register| {
-                        let joined = held(known, register).joined(held(other, register));
+                        let joined = known.held(*register).joined(other.held(*register));
                         (*register, joined)
                     })
                     .collect();
-                replace(known, joined)
+                let mut numbers = known.numbers.clone();
+                numbers.retain(|register, number| other.numbers.get(register) == Some(number));
+                replace(known, Registers { held, numbers })
             };
             forward(&mut analysis(step, join), blocks, cfg, [(0, start)]);
             if observed {

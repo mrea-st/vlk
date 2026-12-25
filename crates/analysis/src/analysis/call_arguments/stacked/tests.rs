@@ -334,6 +334,7 @@ fn doubles_past_the_registers_are_read_whole() {
             pairs: Vec::new(),
             doubles_follow: doubles,
             registers_left: false,
+            undecided: false,
         };
         let passed = super::passed(&code, &stored, entry, call, Some(&shown));
         let widths = passed.places.iter().map(|(_, width)| *width);

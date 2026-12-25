@@ -95,9 +95,15 @@ pub(super) fn lift(
                     lifter.out.store(part_at(part), value, 8);
                 }
             } else {
-                let half =
-                    |part| lanes_in_memory(memory::load(part_at(part), 8, false), bits, image);
+                let half = |part| memory::load(part_at(part), 8, false);
                 lifter.write_vector(Vector { slot, full, bits }, half(0), half(1));
+                for index in slot..slot + parts {
+                    let loaded = Expr::reg(index, 64);
+                    let value = lanes_in_memory(loaded.clone(), bits, image);
+                    if value != loaded {
+                        lifter.assign(RegRef { index, width: 64 }, value);
+                    }
+                }
             }
         } else if replicate {
             let value = lifter.hold(load(offset));

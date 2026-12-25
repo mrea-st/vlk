@@ -6,7 +6,7 @@ use vlk_types::types::abi::LayoutKind;
 use vlk_types::types::{CType, CallKind, Convention, Registers};
 
 use super::abi;
-use super::import_arguments::{AtPointerCall, at_pointer_calls};
+use super::import_arguments::{AtPointerCall, at_pointer_calls, count_of};
 
 mod closure;
 mod stacked;
@@ -222,6 +222,9 @@ pub(super) struct Consumed {
     /// The address each call that does not tell its arguments passes for a result in
     /// memory, by the address of the call.
     result_addresses: FxHashMap<u64, Expr>,
+    /// How many integer registers a call of an import passes, by the address of the call,
+    /// where the other calls of it tell.
+    counts: FxHashMap<u64, usize>,
     /// The registers of the parameters the function is declared with, read or not.
     declared: Registers,
 }
@@ -291,6 +294,13 @@ pub(super) fn consumed_writes(
         }),
         result_addresses: program
             .map_or_else(FxHashMap::default, |program| result_addresses(program, ir)),
+        counts: program.map_or_else(FxHashMap::default, |program| {
+            let stmts = ir.blocks.iter().flat_map(|block| &block.stmts);
+            stmts
+                .filter(|stmt| matches!(&stmt.kind, StmtKind::Call(Call { args: None, .. })))
+                .filter_map(|stmt| Some((stmt.at?, count_of(program, stmt)?)))
+                .collect()
+        }),
         declared: program
             .and_then(|program| super::summary::declared_registers(program, ir.addr))
             .unwrap_or_default(),
@@ -540,7 +550,9 @@ pub(super) fn set_up_arguments(
                     .rposition(|register| shows(register) && written.contains(register));
                 last.map(|last| last + 1)
             };
-            let set = last(registers, &|_| true);
+            let count = at.and_then(|at| consumed.counts.get(&at));
+            let set =
+                last(registers, &|_| true).map(|set| count.map_or(set, |count| set.min(*count)));
             // Every path to a call sets its arguments: none lies after a register that a
             // call left changed, unless the code sets it for nothing but the call.
             let known = at
