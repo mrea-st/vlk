@@ -2929,8 +2929,9 @@ fn sites_of(
                     shown[left] = Register::Lost;
                 }
             }
-            let doubles = blocks.get(at.0).map_or_else(Default::default, |block| {
-                pairs::Doubles::of(image, &block.stmts, at.1, convention)
+            let mut doubles = blocks.get(at.0).map_or_else(Default::default, |block| {
+                let called = |position| through.get(&(at.0, position)).copied();
+                pairs::Doubles::of(image, &block.stmts, at.1, convention, &called)
             });
             // An instruction that moves a double to two registers writes each beside the other.
             for word in (0..16).filter(|word| doubles.moved >> word & 1 != 0) {
@@ -2943,6 +2944,9 @@ fn sites_of(
                 if sources[word..word + 2].iter().all(alone) {
                     shown[word..word + 2].fill(Register::Set);
                 }
+            }
+            if !convention.apcs(image.float_abi) {
+                doubles.pass_over(&mut shown[..integers.len()]);
             }
             if let Some(block) = blocks.get(at.0) {
                 let (words, floats) = shown.split_at_mut(integers.len());

@@ -958,20 +958,41 @@ fn a_double_in_two_registers_is_one_argument() {
             return log_all(a + 3, b, x * 2) + 1; }\n\
         int user(int a) { return kept(a, a * 3, 1.0); }\n\
         int wide(int a) { return log_all(a + 1, 7LL) + 1; }\n";
-    for (target, variadic) in [
-        ("armv7-linux-gnueabihf", true),
-        ("armv7-linux-gnueabi", false),
-        ("riscv32-linux-gnu", true),
-        ("mips-linux-gnu", false),
+    let softfp = ["-mfloat-abi=softfp", "-mfpu=vfpv3-d16"];
+    let soft_riscv = ["-march=rv32imac", "-mabi=ilp32"];
+    for (target, options, variadic) in [
+        ("armv7-linux-gnueabihf", &[][..], Some(true)),
+        ("armv7-linux-gnueabi", &softfp, Some(false)),
+        ("riscv32-linux-gnu", &[], Some(true)),
+        ("mips-linux-gnu", &[], Some(false)),
+        // Here run-time functions return the doubles in two integer registers.
+        ("armv7-linux-gnueabi", &["-mfloat-abi=soft"], None),
+        ("armebv7-linux-gnueabi", &["-mfloat-abi=soft"], None),
+        ("riscv32-linux-gnu", &soft_riscv, None),
+        ("mips-linux-gnu", &["-msoft-float"], None),
+        ("mipsel-linux-gnu", &["-msoft-float"], None),
+        ("powerpc-linux-gnu", &["-msoft-float"], None),
     ] {
         let flag = format!("--target={target}");
-        let flags = [flag.as_str(), "-O2"];
+        let flags = [&[flag.as_str(), "-O2"], options].concat();
         let Some(mut binary) = common::compiler::object("paired-double", &flags, source) else {
             continue;
         };
         let mut code = |name: &str| {
             let addr = binary.find(name).unwrap().addr;
             binary.decompile(addr, None).unwrap()
+        };
+        for (name, end) in [("three", ", 9)"), ("kept", ")")] {
+            let code = code(name);
+            let call = code.split("log_all(").last().unwrap();
+            let call = call.lines().next().unwrap();
+            assert!(
+                call.contains(end) && !call.contains(">> 32") && !call.contains(".bits"),
+                "{flags:?} {name}:\n{code}"
+            );
+        }
+        let Some(variadic) = variadic else {
+            continue;
         };
         let one = code("one");
         assert!(one.contains(" + 1, 2.5e0"), "{target}:\n{one}");
@@ -993,15 +1014,6 @@ fn a_double_in_two_registers_is_one_argument() {
             either.iter().any(|list| two.contains(list)),
             "{target}:\n{two}"
         );
-        for (name, end) in [("three", ", 9)"), ("kept", ")")] {
-            let code = code(name);
-            let call = code.split("log_all(").last().unwrap();
-            let call = call.lines().next().unwrap();
-            assert!(
-                call.contains(end) && !call.contains(">> 32"),
-                "{target} {name}:\n{code}"
-            );
-        }
         // Nor is there a number that these bits are.
         let wide = code("wide");
         assert!(

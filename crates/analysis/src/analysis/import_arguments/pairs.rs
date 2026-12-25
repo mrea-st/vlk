@@ -5,16 +5,19 @@ use rustc_hash::FxHashMap;
 
 use super::{Register, Site, last_set};
 use vlk_ir::ir::visit::{low_word, statement_writes, statement_writes_register};
-use vlk_ir::ir::{BinOp, Expr, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Call, Expr, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_program::program::Paired;
-use vlk_types::types::Convention;
+use vlk_types::types::{Convention, Precision};
 
 /// The argument words of a call that begin two which hold a double, one bit for each.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(super) struct Doubles {
-    /// Those moved from a floating-point register.
+    /// Those moved from a floating-point register or returned by a call.
     pub(super) moved: u16,
+    /// The words outside of these that are as an earlier call left them, which pass nothing
+    /// before a double.
+    pub(super) left: u16,
     /// Those that hold the bits of a number, which may be two integers as well.
     pub(super) constant: u16,
     /// What the conversions of a format that a register holds the address of take in the
@@ -23,12 +26,27 @@ pub(super) struct Doubles {
 }
 
 impl Doubles {
-    /// Those of the call at `position` among `stmts`.
+    /// Tells of a word that a call left changed, where a double starts at the even one after
+    /// it, that it passes nothing: it does not contradict the calls that pass something there.
+    pub(super) fn pass_over(&mut self, words: &mut [Register]) {
+        for word in (1..words.len().saturating_sub(2)).step_by(2) {
+            if self.moved >> (word + 1) & 1 != 0
+                && words[word..word + 3] == [Register::Lost, Register::Set, Register::Set]
+            {
+                words[word] = Register::Given;
+                self.left |= 1 << word;
+            }
+        }
+    }
+
+    /// Those of the call at `position` among `stmts`, where `called` tells the callees of the
+    /// ones through registers.
     pub(super) fn of(
         image: &Image,
         stmts: &[Stmt],
         position: usize,
         convention: Convention,
+        called: &dyn Fn(usize) -> Option<u64>,
     ) -> Self {
         let mut doubles = Self::default();
         let Some(stmts) = stmts.get(..position) else {
@@ -44,8 +62,20 @@ impl Doubles {
         let address = |word| word != 0 && image.section_at(word).is_some();
         for word in (0..registers.len().saturating_sub(1)).filter(|word| starts >> word & 1 != 0) {
             let [low, high] = in_order([registers[word], registers[word + 1]], high_first);
-            if moved(image, stmts, low, high, high_first) {
+            let returned = returned(image, stmts, low, high, called);
+            if returned.is_some() || moved(image, stmts, low, high, high_first) {
                 doubles.moved |= 1 << word;
+            }
+            if let Some(call) = returned {
+                let written = |register: u16| {
+                    stmts[call + 1..]
+                        .iter()
+                        .any(|stmt| statement_writes_register(stmt, register))
+                };
+                for other in (0..registers.len()).filter(|other| !(word..word + 2).contains(other))
+                {
+                    doubles.left |= u16::from(!written(registers[other])) << other;
+                }
             }
             if let (Some(low), Some(high)) = (constants.get(&low), constants.get(&high))
                 && f64::from_bits(high << 32 | low & 0xffff_ffff).is_normal()
@@ -142,13 +172,29 @@ fn constants(image: &Image, stmts: &[Stmt]) -> FxHashMap<u16, u64> {
     known
 }
 
+/// Which of `stmts` is the call that returned the double whose words they leave in `low` and
+/// `high`.
+fn returned(
+    image: &Image,
+    stmts: &[Stmt],
+    low: u16,
+    high: u16,
+    called: &dyn Fn(usize) -> Option<u64>,
+) -> Option<usize> {
+    let (call, low) = origin(image, stmts, low)?;
+    let (other, high) = origin(image, stmts, high)?;
+    (call == other
+        && (low, high) == crate::lift::pairs32::result_registers(image)
+        && returns_double(image, &stmts[call], called(call)))
+    .then_some(call)
+}
+
 /// Whether `stmts` leave the two words of one floating-point register in `low` and `high`:
 /// moved from it, or loaded from where it was stored.
 fn moved(image: &Image, stmts: &[Stmt], low: u16, high: u16, high_first: bool) -> bool {
+    let sp = vlk_arch::arch::stack_pointer(image.isa);
     let written = |register| {
-        let at = stmts
-            .iter()
-            .rposition(|stmt| statement_writes_register(stmt, register))?;
+        let (at, _) = origin(image, stmts, register)?;
         match &stmts[at].kind {
             StmtKind::Assign { value, .. } => Some((at, low_word(value))),
             _ => None,
@@ -188,22 +234,86 @@ fn moved(image: &Image, stmts: &[Stmt], low: u16, high: u16, high_first: bool) -
                 ..
             },
         ) => {
-            let sp = vlk_arch::arch::stack_pointer(image.isa);
             let offset = |addr| vlk_ir::ir::memory::sp_offset(addr, sp);
             let (Some(low), Some(high)) = (offset(low), offset(high)) else {
                 return false;
             };
             let [start, second] = in_order([low, high], high_first);
             start.checked_add(4) == Some(second)
-                && stored_float(&stmts[..last], start, sp, &float).is_some_and(|at| at < first)
+                && stored(&stmts[..last], start, 8, sp).is_some_and(|(at, value)| {
+                    at < first && matches!(value, Expr::Reg { index, .. } if float(*index))
+                })
         }
         _ => false,
     }
 }
 
-/// Which of `stmts` stores a floating-point register at `start` from the stack pointer, where
-/// nothing after may write its eight bytes.
-fn stored_float(stmts: &[Stmt], start: i64, sp: u16, float: &dyn Fn(u16) -> bool) -> Option<usize> {
+/// Which of `stmts` makes the word they leave in `register`, and the register it makes it in:
+/// before it was copied to others or to the stack.
+fn origin(image: &Image, stmts: &[Stmt], mut register: u16) -> Option<(usize, u16)> {
+    let sp = vlk_arch::arch::stack_pointer(image.isa);
+    let mut end = stmts.len();
+    loop {
+        let writes = |stmt: &Stmt| statement_writes_register(stmt, register);
+        let at = stmts[..end].iter().rposition(writes)?;
+        let made = Some((at, register));
+        let StmtKind::Assign { value, .. } = &stmts[at].kind else {
+            return made;
+        };
+        let (before, from) = match low_word(value) {
+            Expr::Load { addr, width: 4, .. } => {
+                let start = vlk_ir::ir::memory::sp_offset(addr, sp);
+                match start.and_then(|start| stored(&stmts[..at], start, 4, sp)) {
+                    Some((store, value)) => (store, low_word(value)),
+                    None => return made,
+                }
+            }
+            value => (at, value),
+        };
+        let Expr::Reg { index, .. } = from else {
+            return made;
+        };
+        let writes = |stmt: &Stmt| statement_writes_register(stmt, *index);
+        if vlk_arch::arch::register_bits(image.isa, *index) != 32
+            || !stmts[..before].iter().any(writes)
+        {
+            return made;
+        }
+        (end, register) = (before, *index);
+    }
+}
+
+/// Whether the call `stmt`, of `known` where that is known, leaves a double it returns in the
+/// registers of an integer result.
+fn returns_double(image: &Image, stmt: &Stmt, known: Option<u64>) -> bool {
+    use crate::lift::soft_float::{declared_float_abi, imported_float_abi};
+    let Some(call) = stmt.call() else {
+        return false;
+    };
+    let direct = known.map(|target| Stmt::from(Call::to(target, call.convention)));
+    let stmt = direct.as_ref().unwrap_or(stmt);
+    let target = crate::lift::called(image, stmt);
+    let prototype = vlk_prototypes::prototypes::called(image, stmt).or_else(|| {
+        vlk_prototypes::prototypes::for_image(image.imports.get(target.as_ref()?)?, image)
+    });
+    let declared = match prototype {
+        Some(prototype) => Some((prototype.ret.clone(), prototype.variadic)),
+        None => target
+            .and_then(|target| vlk_loader::loader::dwarf::function_types(image, target))
+            .and_then(|types| Some((types.ret.clone()?, types.variadic))),
+    };
+    declared.is_some_and(|(ty, variadic)| {
+        let abi = match target {
+            Some(target) => declared_float_abi(image, target, variadic),
+            None => imported_float_abi(image, variadic),
+        };
+        ty.precision() == Some(Precision::Double) && !abi.in_registers(8)
+    })
+}
+
+/// Which of `stmts` stores `bytes` bytes at `start` from the stack pointer, and what, where
+/// nothing after may write them.
+fn stored(stmts: &[Stmt], start: i64, bytes: u8, sp: u16) -> Option<(usize, &Expr)> {
     for (at, stmt) in stmts.iter().enumerate().rev() {
         match &stmt.kind {
             StmtKind::Assign { dest, .. } if dest.index != sp => {}
@@ -211,11 +321,12 @@ fn stored_float(stmts: &[Stmt], start: i64, sp: u16, float: &dyn Fn(u16) -> bool
                 addr, value, width, ..
             } => {
                 let to = vlk_ir::ir::memory::sp_offset(addr, sp)?;
-                if to == start && *width == 8 {
-                    let stored = matches!(value, Expr::Reg { index, .. } if float(*index));
-                    return stored.then_some(at);
+                if to == start && *width == bytes {
+                    return Some((at, value));
                 }
-                if to < start.checked_add(8)? && start < to.checked_add(i64::from(*width))? {
+                if to < start.checked_add(i64::from(bytes))?
+                    && start < to.checked_add(i64::from(*width))?
+                {
                     return None;
                 }
             }
@@ -258,11 +369,15 @@ pub(super) fn paired(site: &Site, convention: Convention, aligned: bool) -> (Pai
             && word + 2 < count
             && site.integers[word + 1..word + 3] == [Register::Set; 2];
         let double = has(site.doubles.moved | site.doubles.constant, word + 1);
+        let returned = has(site.doubles.left, word);
         // What the call did not set may be there for another use of the function, unless that
         // is a parameter with none.
-        let left = !matches!(state, Register::Set | Register::Lost) && site.unused >> word & 1 == 0;
+        let left = !matches!(state, Register::Set | Register::Lost)
+            && !returned
+            && site.unused >> word & 1 == 0;
         open |= u16::from(before_two && left) << word;
-        if before_two && double && matches!(state, Register::Entered | Register::Lost) {
+        let nothing = returned || matches!(state, Register::Entered | Register::Lost);
+        if before_two && double && nothing {
             paired.skipped |= 1 << word;
             paired.doubles |= 1 << (word + 1);
             word += 3;

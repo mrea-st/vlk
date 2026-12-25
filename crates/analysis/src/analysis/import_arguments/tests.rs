@@ -1264,8 +1264,9 @@ fn a_double_moved_to_two_registers_leaves_out_the_one_before() {
         }
     };
     let image = vlk_loader::loader::Image::from_code(Isa::Arm32, 0, Vec::new());
-    let doubles =
-        |stmts: &[Stmt]| super::pairs::Doubles::of(&image, stmts, stmts.len(), Convention::Aapcs32);
+    let doubles = |stmts: &[Stmt]| {
+        super::pairs::Doubles::of(&image, stmts, stmts.len(), Convention::Aapcs32, &|_| None)
+    };
     let moved = doubles(&[assign(2, half(false)), assign(3, half(true))]);
     assert_eq!((moved.moved, moved.constant), (0b100, 0));
     // The words of two values, and those in the wrong order.
@@ -1344,7 +1345,7 @@ fn a_double_stored_to_the_frame_is_loaded_to_two_registers() {
         if let Some(stmt) = between {
             stmts.insert(1, stmt);
         }
-        super::pairs::Doubles::of(&image, &stmts, stmts.len(), Convention::Ilp32).moved
+        super::pairs::Doubles::of(&image, &stmts, stmts.len(), Convention::Ilp32, &|_| None).moved
     };
     assert_eq!(call(None), 0b100);
     let beside = Stmt::store(slot(16), Expr::number(1), 4);
@@ -1353,6 +1354,95 @@ fn a_double_stored_to_the_frame_is_loaded_to_two_registers() {
     assert_eq!(call(Some(over)), 0);
     let anywhere = Stmt::store(Expr::reg(arguments[0], 64), Expr::number(1), 4);
     assert_eq!(call(Some(anywhere)), 0);
+}
+
+/// A run-time function returns a double in two integer registers where no float register passes
+/// one.
+#[test]
+fn a_double_returned_in_two_registers_is_copied_to_two() {
+    use vlk_base::target::{FloatAbi, Isa};
+    for (isa, convention, big) in [
+        (Isa::Arm32, Convention::Aapcs32, false),
+        (Isa::Arm32, Convention::Aapcs32, true),
+        (Isa::Mips32, Convention::O32, false),
+        (Isa::Mips32, Convention::O32, true),
+        (Isa::PowerPc, Convention::PowerPc, true),
+        (Isa::RiscV32, Convention::Ilp32, false),
+    ] {
+        let mut image = vlk_loader::loader::Image::from_code(isa, 0, Vec::new());
+        image.set_byte_order(if big {
+            object::Endianness::Big
+        } else {
+            object::Endianness::Little
+        });
+        image.float_abi = FloatAbi::Soft;
+        let mut name = |addr: u64, name: &str| {
+            let function = vlk_loader::loader::Function {
+                addr,
+                size: None,
+                size_estimated: false,
+                name: Some(name.into()),
+                aliases: Vec::new(),
+                library: None,
+                sources: Vec::new(),
+            };
+            image.functions.insert(addr, function);
+        };
+        name(0x100, "__adddf3");
+        name(0x200, "__muldi3");
+        let registers = convention.arguments();
+        let (low, high) = crate::lift::pairs32::result_registers(&image);
+        let [first, second] = if big { [high, low] } else { [low, high] };
+        let copy = |to: u16, from: u16| assign(to, Expr::reg(from, 32));
+        let sp = Expr::reg(vlk_arch::arch::stack_pointer(isa), 32);
+        let slot = |offset| Expr::bin(BinOp::Add, sp.clone(), Expr::number(offset));
+        let load = |offset| Expr::Load {
+            addr: Box::new(slot(offset)),
+            width: 4,
+            signed: false,
+        };
+        let doubles = |helper: u64, after: &[Stmt]| {
+            let call = Stmt::from(Call::to(helper, convention));
+            let stmts = [&[call], after].concat();
+            let doubles =
+                super::pairs::Doubles::of(&image, &stmts, stmts.len(), convention, &|_| None);
+            (doubles.moved, doubles.left)
+        };
+        let (third, fourth) = (registers[2], registers[3]);
+        let zero = assign(registers[0], Expr::number(0));
+        let copied = [copy(third, first), zero.clone(), copy(fourth, second)];
+        let left = (4..registers.len()).fold(0b10, |left, word| left | 1 << word);
+        assert_eq!(doubles(0x100, &copied), (0b100, left), "{isa:?} {big}");
+        let spilled = [
+            Stmt::store(slot(8), Expr::reg(second, 32), 4),
+            Stmt::store(slot(16), Expr::reg(first, 32), 4),
+            zero.clone(),
+            assign(third, load(16)),
+            assign(fourth, load(8)),
+        ];
+        assert_eq!(doubles(0x100, &spilled).0, 0b100, "{isa:?} {big}");
+        // An integer of two words, the words in the wrong order, and one of them.
+        assert_eq!(doubles(0x200, &copied).0 & 0b100, 0, "{isa:?} {big}");
+        let turned = [copy(fourth, first), copy(third, second), zero.clone()];
+        assert_eq!(doubles(0x100, &turned).0 & 0b100, 0, "{isa:?} {big}");
+        let one = [copy(third, first), copy(fourth, first), zero];
+        assert_eq!(doubles(0x100, &one).0 & 0b100, 0, "{isa:?} {big}");
+    }
+}
+
+/// What a call leaves in the register before an aligned double contradicts no other call.
+#[test]
+fn a_changed_register_before_a_double_is_no_contradiction() {
+    use Register::{Entered, Given, Lost, Set};
+    let mut call = site([Set, Lost, Set, Set], [Entered; 3]);
+    let count = |site: &Site| super::count([site.integers.as_slice()].into_iter());
+    call.doubles.pass_over(&mut call.integers);
+    assert_eq!((call.integers[1], count(&call)), (Lost, None));
+    call.doubles.moved = 0b100;
+    call.doubles.pass_over(&mut call.integers);
+    assert_eq!((call.integers[1], count(&call)), (Given, Some(4)));
+    let (paired, open) = super::pairs::paired(&call, Convention::Aapcs32, true);
+    assert_eq!((paired.skipped, paired.doubles, open), (0b10, 0b100, 0));
 }
 
 #[test]
@@ -1427,7 +1517,7 @@ fn a_format_tells_the_values_of_two_words() {
         let bytes = [format.as_bytes(), &[0]].concat();
         let image = vlk_loader::loader::Image::from_code(Isa::Arm32, 0x1000, bytes);
         let stmts = [assign(0, Expr::number(0x1000))];
-        let doubles = super::pairs::Doubles::of(&image, &stmts, 1, Convention::Aapcs32);
+        let doubles = super::pairs::Doubles::of(&image, &stmts, 1, Convention::Aapcs32, &|_| None);
         let call = Site {
             doubles,
             ..site(states, [Register::Entered; 3])
