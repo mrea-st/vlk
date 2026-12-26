@@ -988,6 +988,28 @@ fn decided_branches(application: &Application, push: &mut impl FnMut(Candidate))
         );
         push((low, Expr::number(value)));
     }
+    // What the compared registers get, from others too, may set only some low bits.
+    let mut sources = compared.clone();
+    loop {
+        let known = sources.len();
+        for stmt in stmts() {
+            if let StmtKind::Assign { dest, value, .. } = &stmt.kind
+                && sources.contains(&dest.index)
+            {
+                bits_of(value, &mut sources);
+            }
+        }
+        if sources.len() == known {
+            break;
+        }
+    }
+    let mut within = settable_on_entry(application);
+    within.retain(|(register, _)| sources.contains(register));
+    for (register, bits) in within {
+        let bits = Expr::number(u64::from(64 - bits.leading_zeros()));
+        let high = Expr::bin(BinOp::Shr, Expr::reg(register, 64), bits);
+        push((high, Expr::number(0)));
+    }
     // An earlier branch may have compared the register one of these is a copy of, or another
     // copy of it.
     loop {
@@ -1139,22 +1161,26 @@ fn bits_entered_with(application: &Application) -> BTreeSet<(RegisterIndex, u32)
     if masked.is_empty() {
         return BTreeSet::new();
     }
-    let graph = Graph {
-        blocks: &application.before,
-        landing_pads: &application.landing_pads,
-        index: &vlk_ir::ir::cfg::index(&application.before),
-    };
-    let Ok(entries) = walk(&mut SettableBits, graph, (0, 0), BTreeMap::new());
-    entries
+    settable_on_entry(application)
         .into_iter()
-        .flatten()
-        .flatten()
         .filter(|&(register, bits)| {
             let mut masks = masked.range((register, 0)..=(register, u64::MAX));
             masks.any(|&(_, mask)| bits & !mask == 0 && bits != mask)
         })
         .map(|(register, bits)| (register, 64 - bits.leading_zeros()))
         .collect()
+}
+
+/// The registers that can hold only some low bits where a block of the original is entered,
+/// each with those bits.
+fn settable_on_entry(application: &Application) -> BTreeSet<(RegisterIndex, u64)> {
+    let graph = Graph {
+        blocks: &application.before,
+        landing_pads: &application.landing_pads,
+        index: &vlk_ir::ir::cfg::index(&application.before),
+    };
+    let Ok(entries) = walk(&mut SettableBits, graph, (0, 0), BTreeMap::new());
+    entries.into_iter().flatten().flatten().collect()
 }
 
 /// Follows the low bits each register can hold, of those that hold only some.
@@ -1310,6 +1336,7 @@ fn settable(expr: &Expr, bounds: &BTreeMap<RegisterIndex, u64>) -> u64 {
             rhs,
             ..
         } => settable(lhs, bounds) & settable(rhs, bounds),
+        Expr::Select { then, els, .. } => settable(then, bounds) | settable(els, bounds),
         Expr::Bin {
             op: BinOp::Mul,
             lhs,

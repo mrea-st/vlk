@@ -7679,6 +7679,36 @@ fn a_branch_is_left_out_by_the_low_bits_a_loop_keeps_of_its_counter() {
 }
 
 #[test]
+fn a_branch_is_left_out_by_the_few_values_each_way_into_it_sets() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    // r6 is one bit of memory or `chosen` or zero, copied to r10, whose low byte is compared.
+    let function = |chosen: u64, folded: bool| {
+        let branch = if folded {
+            when(Cond::Ne, Expr::number(0), 0, 0x50)
+        } else {
+            when(Cond::Cs, r(11), 2, 0x50)
+        };
+        let masked = |value, mask| Expr::unfolded(BinOp::And, value, Expr::number(mask));
+        let zero = || Expr::number(0);
+        let flag = Expr::select(Cond::Ne, 64, r(2), zero(), Expr::number(chosen), zero());
+        vec![
+            block(0, vec![when(Cond::Eq, r(1), 0, 0x20)]),
+            block(0x10, vec![assign(6, masked(load_of(r(3), 1), 1)), br(0x30)]),
+            block(0x20, vec![assign(6, flag)]),
+            block(0x30, vec![assign(10, r(6)), assign(6, r(5))]),
+            block(0x38, vec![assign(11, masked(r(10), 0xff)), branch]),
+            block(0x40, vec![store(r(3), r(11))]),
+            block(0x50, vec![ret(r(1))]),
+        ]
+    };
+    let agrees = |chosen| verdict(function(chosen, false), function(chosen, true));
+    assert_eq!(agrees(1), Verdict::Proved);
+    assert!(not_proved(&agrees(2)));
+}
+
+#[test]
 fn arguments_a_call_names_past_its_registers_are_the_words_its_callee_reads() {
     if !vlk_smt::smt::z3_available("product validation") {
         return;
