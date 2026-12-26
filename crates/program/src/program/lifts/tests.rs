@@ -34,14 +34,16 @@ fn forgetting_a_function_drops_all_its_lifts_and_its_body() {
     lifts.keep_body(
         0x1000,
         Body {
-            lifts: vec![(targets(&[]), Arc::downgrade(&lifted))],
+            lift: Arc::downgrade(&lifted),
+            tables: Arc::default(),
             blocks: lifted.clone(),
         },
     );
     lifts.keep_body(
         0x2000,
         Body {
-            lifts: Vec::new(),
+            lift: Arc::downgrade(&lifted),
+            tables: Arc::default(),
             blocks: lifted,
         },
     );

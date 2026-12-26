@@ -8,7 +8,7 @@ use vlk_base::target::Isa;
 use vlk_ir::ir::semantics::mask;
 use vlk_ir::ir::{BinOp, Block, Expr, Stmt, StmtKind};
 use vlk_loader::loader::{ArmMode, Image};
-use vlk_program::program::Program;
+use vlk_program::program::{JumpTable, Program};
 
 use crate::ssa::ranges::{Fact, Ranges};
 use address::{Indexed, Jump};
@@ -16,30 +16,6 @@ use graph::{ANYWHERE_START, Graph, Known};
 
 mod address;
 mod graph;
-
-#[derive(Debug, Clone)]
-pub struct Recovered {
-    pub block_start: u64,
-    pub index: Expr,
-    /// The low bits of the index the cases are compared with.
-    pub width: u8,
-    /// Where in the block the index has to be read, when not at its end.
-    pub read_at: Option<usize>,
-    pub cases: Vec<(i64, u64)>,
-    pub default: Option<u64>,
-    pub table: (u64, u64),
-    /// Nothing limits the index, so the length is where the entries seem to end and the
-    /// jump may take entries past it.
-    pub estimated: bool,
-}
-
-impl Recovered {
-    pub fn targets(&self) -> Vec<u64> {
-        let mut targets: Vec<u64> = self.cases.iter().map(|(_, target)| *target).collect();
-        targets.extend(self.default);
-        targets
-    }
-}
 
 /// The jumps in `blocks` through tables of addresses or offsets the image holds. An index
 /// takes the values the branches before the jump and its own computation leave it; where
@@ -51,7 +27,7 @@ pub fn recover(
     program: &Program,
     extent: std::ops::Range<u64>,
     between: &FxHashSet<u64>,
-) -> Vec<Recovered> {
+) -> Vec<JumpTable> {
     let mut known = Known::default();
     // A table's cases may bring other values to the next jump, or be the way to it. A jump
     // leads nowhere until its table is found: what it brings to the code of its own cases
@@ -94,7 +70,7 @@ pub fn recover(
 }
 
 /// Whether `block` ends in a jump to an address it computes.
-fn ends_in_jump(block: &Block) -> bool {
+pub(super) fn ends_in_jump(block: &Block) -> bool {
     matches!(
         block.stmts.last(),
         Some(Stmt {
@@ -119,7 +95,7 @@ struct Entries {
 }
 
 impl Tables<'_> {
-    fn recover(&self, blocks: &[Block]) -> Vec<Recovered> {
+    fn recover(&self, blocks: &[Block]) -> Vec<JumpTable> {
         if !blocks.iter().any(ends_in_jump) {
             return Vec::new();
         }
@@ -160,7 +136,7 @@ impl Tables<'_> {
                         Some((shifted, read, entries, default))
                     })?;
                 let (_, offset, bits) = shifted.unwrap_or((Expr::number(0), 0, 64));
-                Some(Recovered {
+                Some(JumpTable {
                     block_start: blocks[own].start,
                     index,
                     width,
@@ -406,7 +382,7 @@ fn low_bits(expr: Expr, bits: u32) -> Expr {
 
 /// Puts a switch in the place of each jump, and gives the blocks that held one to the
 /// address in a register, with that register.
-pub fn apply(blocks: &mut [Block], recovered: &[Recovered]) -> Vec<(usize, RegisterIndex)> {
+pub fn apply(blocks: &mut [Block], recovered: &[JumpTable]) -> Vec<(usize, RegisterIndex)> {
     let mut held = Vec::new();
     for entry in recovered {
         let Some(position) = blocks
@@ -465,7 +441,7 @@ pub fn apply(blocks: &mut [Block], recovered: &[Recovered]) -> Vec<(usize, Regis
 /// reaches them. An unresolved jump may still enter them, so keeps them.
 pub(super) fn drop_data(
     blocks: &mut Vec<Block>,
-    recovered: &[Recovered],
+    recovered: &[JumpTable],
     landing_pads: &[(u64, Vec<(u64, u64)>)],
 ) {
     if recovered.is_empty() {

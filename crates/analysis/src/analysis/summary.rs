@@ -7,17 +7,19 @@ use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 use vlk_arch::arch::RegisterIndex;
 
+use super::jump_table::ends_in_jump;
+use super::lifted::{Searched, apply_tables, known_tables, search_tables};
 use super::results::left::{Left, left};
 use super::signature::{self, Typing};
 use super::size_of;
-use crate::analysis::lifts::lift_shared;
+use crate::analysis::lifts::{lift_shared, lift_shared_with_targets};
 use crate::conventions::named::{by_name, import, runtime_noreturn};
 use vlk_base::deadline::passed;
 use vlk_base::error::{Error, Result};
 use vlk_ir::ir::{Block, Call, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_program::program::{
-    Arguments, Further, Kinds, ParameterKinds, Program, Returned, Source, Summary,
+    Arguments, Body, Further, Kinds, ParameterKinds, Program, Returned, Source, Summary,
 };
 use vlk_types::types::{
     AbiLocation, Convention, Passing, Precision, RegisterClass, Registers, ValueAbi,
@@ -379,66 +381,50 @@ pub(super) fn body(
     summaries: crate::lift::Summaries<'_>,
 ) -> Option<Arc<Vec<Block>>> {
     let image = program.image();
-    let (size, mut starts) = lifted_as(image, addr)?;
-    let lift = |starts: &FxHashSet<u64>| {
-        if starts.is_empty() {
-            lift_shared(program, addr, size, summaries).ok()
-        } else {
-            crate::analysis::lifts::lift_shared_with_targets(program, addr, size, starts, summaries)
-                .ok()
+    let (size, starts) = lifted_as(image, addr)?;
+    let lift = |starts: &_, summaries: crate::lift::Summaries<'_>| {
+        lift_shared_with_targets(program, addr, size, starts, summaries)
+    };
+    let searched = Searched {
+        addr,
+        size,
+        starts: &starts,
+        unpaired: false,
+    };
+    // The blocks a jump table reaches read what the function reads too, as
+    // its full lift finds them.
+    let tables = match known_tables(program, searched, summaries) {
+        Some(tables) => tables,
+        None => {
+            let blocks = lift(&starts, summaries).ok()?;
+            if !blocks.iter().any(ends_in_jump) {
+                return Some(blocks);
+            }
+            let owned = |starts: &_, summaries: crate::lift::Summaries<'_>| {
+                lift(starts, summaries).map(|blocks| blocks.as_ref().clone())
+            };
+            search_tables(program, searched, summaries, &owned).ok()?.1
         }
     };
-    let blocks = lift(&starts)?;
-    if !blocks.iter().any(|block| {
-        matches!(
-            block.stmts.last(),
-            Some(Stmt {
-                kind: StmtKind::BrIndirect { .. },
-                ..
-            })
-        )
-    }) {
-        return Some(blocks);
+    let lifted = lift(&tables.starts, summaries).ok()?;
+    if tables.found.is_empty() {
+        return Some(lifted);
     }
-    if let Some(kept) = program.facts().lifts.body(addr)
-        && kept.lifts[0].0 == starts
-        && kept
-            .lifts
-            .iter()
-            .enumerate()
-            .all(|(step, (starts, lifted))| {
-                let current = if step == 0 {
-                    Some(blocks.clone())
-                } else {
-                    lift(starts)
-                };
-                current.is_some_and(|current| std::ptr::eq(Arc::as_ptr(&current), lifted.as_ptr()))
-            })
+    let lifts = &program.facts().lifts;
+    if let Some(kept) = lifts.body(addr)
+        && Arc::ptr_eq(&kept.tables, &tables)
+        && std::ptr::eq(kept.lift.as_ptr(), Arc::as_ptr(&lifted))
     {
         return Some(kept.blocks.clone());
     }
-    // The blocks a jump table reaches read what the function reads too, as
-    // its full lift finds them.
-    let extent = addr..addr.saturating_add(size);
-    let mut lifts = vec![(starts.clone(), Arc::downgrade(&blocks))];
-    let (blocks, _) = super::lifted::tables_of(
-        program,
-        extent,
-        &mut starts,
-        blocks.as_ref().clone(),
-        summaries,
-        |starts| {
-            let lifted = lift(starts).ok_or(())?;
-            lifts.push((starts.clone(), Arc::downgrade(&lifted)));
-            Ok::<_, ()>(lifted.as_ref().clone())
-        },
-    )
-    .ok()?;
+    let mut blocks = lifted.as_ref().clone();
+    apply_tables(program, addr, summaries, &mut blocks, &tables.found);
     let blocks = Arc::new(blocks);
-    program.facts().lifts.keep_body(
+    lifts.keep_body(
         addr,
-        vlk_program::program::Body {
-            lifts,
+        Body {
+            lift: Arc::downgrade(&lifted),
+            tables,
             blocks: blocks.clone(),
         },
     );

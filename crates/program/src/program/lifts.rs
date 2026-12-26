@@ -2,7 +2,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::{Arc, Mutex, Weak};
 
 use vlk_base::error::LiftError;
-use vlk_ir::ir::Block;
+use vlk_ir::ir::{Block, Expr};
 
 use super::Summary;
 
@@ -14,6 +14,7 @@ type Lifted = Result<Arc<Vec<Block>>, LiftError>;
 pub struct Lifts {
     kept: Mutex<FxHashMap<u64, KeptLifts>>,
     bodies: Mutex<FxHashMap<u64, Arc<Body>>>,
+    tables: Mutex<FxHashMap<u64, KeptTables>>,
 }
 
 /// The size of the function and the block starts asked for.
@@ -28,14 +29,56 @@ struct CachedLift {
     blocks: Lifted,
 }
 
-/// A function's blocks with its jump tables applied, and the lifts they
-/// were found from, each with the block starts it was asked for. The same
-/// lifts give the same blocks.
+/// A function's blocks with its jump tables applied, and the lift and the
+/// tables they were made from.
 #[derive(Debug)]
 pub struct Body {
-    pub lifts: Vec<(FxHashSet<u64>, Weak<Vec<Block>>)>,
+    pub lift: Weak<Vec<Block>>,
+    pub tables: Arc<JumpTables>,
     pub blocks: Arc<Vec<Block>>,
 }
+
+/// The table of a jump through a register or through memory.
+#[derive(Debug, Clone)]
+pub struct JumpTable {
+    pub block_start: u64,
+    pub index: Expr,
+    /// The low bits of the index the cases are compared with.
+    pub width: u8,
+    /// Where in the block the index has to be read, when not at its end.
+    pub read_at: Option<usize>,
+    pub cases: Vec<(i64, u64)>,
+    pub default: Option<u64>,
+    pub table: (u64, u64),
+    /// Nothing limits the index, so the length is where the entries seem to end and the
+    /// jump may take entries past it.
+    pub estimated: bool,
+}
+
+impl JumpTable {
+    #[must_use]
+    pub fn targets(&self) -> Vec<u64> {
+        let mut targets: Vec<u64> = self.cases.iter().map(|(_, target)| *target).collect();
+        targets.extend(self.default);
+        targets
+    }
+}
+
+/// The jump tables found in a function by lifting it again from their cases.
+#[derive(Debug, Default)]
+pub struct JumpTables {
+    /// What each callee answered those lifts.
+    pub answers: Vec<(u64, Summary)>,
+    /// The block starts the last of them was asked for, which holds the tables.
+    pub starts: FxHashSet<u64>,
+    pub found: Vec<JumpTable>,
+}
+
+/// What a search for tables began from, and whether in code whose 64-bit values are still
+/// in pairs of registers.
+type TablesKey = (LiftKey, bool);
+
+type KeptTables = Vec<(TablesKey, Arc<JumpTables>)>;
 
 /// A lift without callee summaries is kept alongside the recent ones made
 /// with them.
@@ -152,6 +195,50 @@ impl Lifts {
             .lock()
             .expect("bodies lock")
             .insert(addr, Arc::new(body));
+    }
+
+    /// The tables of the function a search from `starts` found whose every recorded
+    /// answer `same` accepts: it would find them again. They are few, so forgetting the
+    /// lifts leaves them.
+    pub fn tables(
+        &self,
+        addr: u64,
+        size: u64,
+        starts: &FxHashSet<u64>,
+        unpaired: bool,
+        same: impl Fn(u64, &Summary) -> bool,
+    ) -> Option<Arc<JumpTables>> {
+        let kept = self
+            .tables
+            .lock()
+            .expect("tables lock")
+            .get(&addr)
+            .cloned()?;
+        let key = (key(size, starts), unpaired);
+        kept.into_iter()
+            .filter(|(searched, _)| *searched == key)
+            .map(|(_, tables)| tables)
+            .find(|tables| {
+                let mut answers = tables.answers.iter();
+                answers.all(|(target, summary)| same(*target, summary))
+            })
+    }
+
+    /// Keeps the tables a search from `starts` found.
+    pub fn keep_tables(
+        &self,
+        addr: u64,
+        size: u64,
+        starts: &FxHashSet<u64>,
+        unpaired: bool,
+        tables: Arc<JumpTables>,
+    ) {
+        let mut all = self.tables.lock().expect("tables lock");
+        let kept = all.entry(addr).or_default();
+        if kept.len() == KEPT_LIFTS {
+            kept.remove(0);
+        }
+        kept.push(((key(size, starts), unpaired), tables));
     }
 }
 

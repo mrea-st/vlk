@@ -12,7 +12,7 @@ pub use facts::{
     Facts, I386, I386Inputs, I386Scan, ImportArguments, Kinds, Outlined, Paired, PointerCall,
     ReadAfterCalls, ResultUse, ResultsShown, Undecided, VirtualTables,
 };
-pub use lifts::{Body, Lifts};
+pub use lifts::{Body, JumpTable, JumpTables, Lifts};
 pub use memo::Memo;
 pub use summary::{ParameterKinds, Returned, Summary, UpperUse, WideValues};
 

@@ -1,11 +1,14 @@
-use rustc_hash::FxHashSet;
+use std::cell::RefCell;
+use std::sync::Arc;
+
+use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::RegisterIndex;
 
 use vlk_base::error::LiftError;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{Block, Call, Expr, FunctionIr, Operation, ResultRegister, Stmt, StmtKind};
 use vlk_loader::loader::{Function, Image};
-use vlk_program::program::Program;
+use vlk_program::program::{JumpTable, JumpTables, Program, Summary};
 use vlk_types::types::{
     AbiLocation, CType, Convention, DebugLocal, Passing, Precision, SignatureAbi, StackParam,
     Structure, ValueAbi,
@@ -54,7 +57,7 @@ pub fn absorb_jump_table_cases(
                 function.addr,
                 size,
                 &FxHashSet::default(),
-                &|_| vlk_program::program::Summary::default(),
+                &|_| Summary::default(),
             ) else {
                 return Ok(cases);
             };
@@ -206,18 +209,41 @@ fn leads_inside(image: &Image, addr: u64, entry: &Expr) -> bool {
         })
 }
 
-/// The blocks lifted from `starts`, lifted again from the targets of the jump tables
-/// they hold until no new one turns up, with a switch for the jump through each table,
-/// and those tables.
+/// How a function is lifted: from which block starts, and with what its callees answer.
+pub(super) type Lift<'a, E> =
+    &'a dyn Fn(&FxHashSet<u64>, lift::Summaries<'_>) -> Result<Vec<Block>, E>;
+
+/// The code a search for jump tables begins with.
+#[derive(Clone, Copy)]
+pub(super) struct Searched<'a> {
+    pub(super) addr: u64,
+    pub(super) size: u64,
+    pub(super) starts: &'a FxHashSet<u64>,
+    /// Whether its 64-bit values are still in pairs of registers.
+    pub(super) unpaired: bool,
+}
+
+/// The blocks lifted from the starts of `searched`, lifted again from the targets of the
+/// jump tables they hold until no new one turns up, with a switch for the jump through each
+/// table, and those tables.
 pub(super) fn lift_with_tables<E>(
     program: &Program,
-    extent: std::ops::Range<u64>,
-    mut starts: FxHashSet<u64>,
+    searched: Searched<'_>,
     summaries: lift::Summaries<'_>,
-    mut lift: impl FnMut(&FxHashSet<u64>) -> Result<Vec<Block>, E>,
-) -> Result<(Vec<Block>, Vec<jump_table::Recovered>), E> {
-    let blocks = lift(&starts)?;
-    tables_of(program, extent, &mut starts, blocks, summaries, lift)
+    lift: Lift<'_, E>,
+) -> Result<(Vec<Block>, Arc<JumpTables>), E> {
+    let (mut blocks, tables) = match known_tables(program, searched, summaries) {
+        Some(tables) => (lift(&tables.starts, summaries)?, tables),
+        None => search_tables(program, searched, summaries, lift)?,
+    };
+    apply_tables(
+        program,
+        searched.addr,
+        summaries,
+        &mut blocks,
+        &tables.found,
+    );
+    Ok((blocks, tables))
 }
 
 /// The code of a function with the switches it holds, before 64-bit values are found in
@@ -229,25 +255,92 @@ pub(crate) fn lift_unpaired(
     starts: FxHashSet<u64>,
     summaries: lift::Summaries<'_>,
 ) -> Result<Vec<Block>, LiftError> {
-    let extent = addr..addr.saturating_add(size);
-    let lift = |starts: &_| lift::lift_unpaired(program, addr, size, starts, summaries);
-    let (mut blocks, tables) = lift_with_tables(program, extent, starts, summaries, lift)?;
-    jump_table::drop_data(&mut blocks, &tables, &[]);
+    let searched = Searched {
+        addr,
+        size,
+        starts: &starts,
+        unpaired: true,
+    };
+    let lift = |starts: &_, summaries: lift::Summaries<'_>| {
+        lift::lift_unpaired(program, addr, size, starts, summaries)
+    };
+    let (mut blocks, tables) = lift_with_tables(program, searched, summaries, &lift)?;
+    jump_table::drop_data(&mut blocks, &tables.found, &[]);
     Ok(blocks)
 }
 
-/// As `lift_with_tables`, from the blocks already lifted from `starts`.
-pub(super) fn tables_of<E>(
+/// The tables an earlier search found, where one with `summaries` would find the same.
+pub(super) fn known_tables(
+    program: &Program,
+    searched: Searched<'_>,
+    summaries: lift::Summaries<'_>,
+) -> Option<Arc<JumpTables>> {
+    let Searched {
+        addr,
+        size,
+        starts,
+        unpaired,
+    } = searched;
+    let isa = program.image().isa;
+    let same = |target, answer: &Summary| lift::call_summary(isa, summaries(target)) == *answer;
+    let lifts = &program.facts().lifts;
+    lifts.tables(addr, size, starts, unpaired, same)
+}
+
+/// The tables the function holds, with its blocks lifted from all their targets.
+pub(super) fn search_tables<E>(
+    program: &Program,
+    searched: Searched<'_>,
+    summaries: lift::Summaries<'_>,
+    lift: Lift<'_, E>,
+) -> Result<(Vec<Block>, Arc<JumpTables>), E> {
+    let Searched {
+        addr,
+        size,
+        starts: begun,
+        unpaired,
+    } = searched;
+    let isa = program.image().isa;
+    let answers = RefCell::new(FxHashMap::default());
+    let asked = |target| {
+        let summary = summaries(target);
+        let mut answers = answers.borrow_mut();
+        answers
+            .entry(target)
+            .or_insert_with(|| lift::call_summary(isa, summary.clone()));
+        summary
+    };
+    let mut starts = begun.clone();
+    let mut blocks = lift(&starts, &asked)?;
+    if !blocks.iter().any(jump_table::ends_in_jump) {
+        return Ok((blocks, Arc::default()));
+    }
+    let extent = addr..addr.saturating_add(size);
+    let found = find_tables(program, extent, &mut starts, &mut blocks, |starts| {
+        lift(starts, &asked)
+    })?;
+    let tables = Arc::new(JumpTables {
+        answers: answers.into_inner().into_iter().collect(),
+        starts,
+        found,
+    });
+    let lifts = &program.facts().lifts;
+    lifts.keep_tables(addr, size, begun, unpaired, Arc::clone(&tables));
+    Ok((blocks, tables))
+}
+
+/// The tables in `blocks`, which are lifted again from their targets until no new one turns
+/// up. `starts` become the block starts of the last lift.
+pub(super) fn find_tables<E>(
     program: &Program,
     extent: std::ops::Range<u64>,
     starts: &mut FxHashSet<u64>,
-    mut blocks: Vec<Block>,
-    summaries: lift::Summaries<'_>,
-    mut lift: impl FnMut(&FxHashSet<u64>) -> Result<Vec<Block>, E>,
-) -> Result<(Vec<Block>, Vec<jump_table::Recovered>), E> {
+    blocks: &mut Vec<Block>,
+    lift: impl Fn(&FxHashSet<u64>) -> Result<Vec<Block>, E>,
+) -> Result<Vec<JumpTable>, E> {
     let known = starts.clone();
     let mut between = FxHashSet::default();
-    let tables = loop {
+    loop {
         let begun: FxHashSet<u64> = blocks.iter().map(|block| block.start).collect();
         let refused = between.len();
         between.extend(
@@ -261,24 +354,31 @@ pub(super) fn tables_of<E>(
         if again {
             starts.clone_from(&known);
         }
-        let tables = jump_table::recover(&blocks, program, extent.clone(), &between);
-        let found: FxHashSet<u64> = tables
-            .iter()
-            .flat_map(jump_table::Recovered::targets)
-            .collect();
+        let tables = jump_table::recover(blocks, program, extent.clone(), &between);
+        let found: FxHashSet<u64> = tables.iter().flat_map(JumpTable::targets).collect();
         if !again && found.is_subset(starts) {
-            break tables;
+            return Ok(tables);
         }
         starts.extend(found);
-        blocks = lift(starts)?;
-    };
-    let held = jump_table::apply(&mut blocks, &tables);
-    results::forget_jump_targets(program.image(), &mut blocks, &held);
-    if !tables.is_empty() {
-        // The stack in the cases is only known now.
-        lift::place_stack_arguments(program, summaries, extent.start, &mut blocks);
+        *blocks = lift(starts)?;
     }
-    Ok((blocks, tables))
+}
+
+/// Puts a switch in the place of the jump through each of `tables`.
+pub(super) fn apply_tables(
+    program: &Program,
+    addr: u64,
+    summaries: lift::Summaries<'_>,
+    blocks: &mut [Block],
+    tables: &[JumpTable],
+) {
+    if tables.is_empty() {
+        return;
+    }
+    let held = jump_table::apply(blocks, tables);
+    results::forget_jump_targets(program.image(), blocks, &held);
+    // The stack in the cases is only known now.
+    lift::place_stack_arguments(program, summaries, addr, blocks);
 }
 
 pub(super) fn set_returns(blocks: &mut [Block], returned: &Expr) {
@@ -809,13 +909,19 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
     let size = size_of(image, function);
     let extent = function.addr..function.addr.saturating_add(size);
     let landing_pads = image.landing_pads_of(extent.clone());
-    let starts = exception_starts(&landing_pads, extent.clone());
+    let searched = Searched {
+        addr: function.addr,
+        size,
+        starts: &exception_starts(&landing_pads, extent),
+        unpaired: false,
+    };
     let (mut blocks, tables) = lift_with_tables(
         program,
-        extent,
-        starts,
+        searched,
         &|target| summary::summary(program, target),
-        |starts| crate::analysis::lifts::lift(program, function.addr, size, starts),
+        &|starts, summaries| {
+            crate::analysis::lifts::lift_knowing(program, function.addr, size, starts, summaries)
+        },
     )?;
     let go = image.go_code(function.addr);
     if go {
@@ -904,7 +1010,7 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
     super::wide_calls::hand_on_upper(program, function.addr, &mut blocks);
     let floats = super::import_arguments::pass_floats(program, function.addr, &mut blocks);
     super::wide_values::halves::pass(program, function.addr, &mut blocks, 1);
-    jump_table::drop_data(&mut blocks, &tables, &landing_pads);
+    jump_table::drop_data(&mut blocks, &tables.found, &landing_pads);
     if matches!(image.isa, Isa::I386 | Isa::X86_64) {
         crate::passes::x87::drop_unread(&mut blocks);
     }

@@ -23,11 +23,23 @@ pub fn lift(
     size: u64,
     extra_targets: &FxHashSet<u64>,
 ) -> Result<Vec<Block>, LiftError> {
-    let summaries = |target| super::summary(program, target);
+    lift_knowing(program, addr, size, extra_targets, &|target| {
+        super::summary(program, target)
+    })
+}
+
+/// `lift` with what `summaries` tells of the callees.
+pub(super) fn lift_knowing(
+    program: &Program,
+    addr: u64,
+    size: u64,
+    extra_targets: &FxHashSet<u64>,
+    summaries: Summaries<'_>,
+) -> Result<Vec<Block>, LiftError> {
     if extra_targets.is_empty() {
-        return lift_shared(program, addr, size, &summaries).map(Arc::unwrap_or_clone);
+        return lift_shared(program, addr, size, summaries).map(Arc::unwrap_or_clone);
     }
-    lift_with(program, addr, size, extra_targets, &summaries)
+    lift_with(program, addr, size, extra_targets, summaries)
 }
 
 /// `lift_with` and no extra block starts, sharing the lift with every other

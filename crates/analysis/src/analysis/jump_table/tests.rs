@@ -360,7 +360,7 @@ fn direct_control_flow_does_not_scan_table_addresses() {
 
 #[test]
 fn table_data_keeps_normal_exceptional_and_unknown_entries() {
-    let table = Recovered {
+    let table = JumpTable {
         block_start: 0,
         index: Expr::number(0),
         width: 64,
@@ -521,7 +521,7 @@ fn blocks_of(bodies: Vec<Vec<Stmt>>) -> Vec<Block> {
         .collect()
 }
 
-fn only(program: &vlk_program::program::Program, bodies: Vec<Vec<Stmt>>) -> Recovered {
+fn only(program: &vlk_program::program::Program, bodies: Vec<Vec<Stmt>>) -> JumpTable {
     let recovered = recover(
         &blocks_of(bodies),
         program,
@@ -534,7 +534,7 @@ fn only(program: &vlk_program::program::Program, bodies: Vec<Vec<Stmt>>) -> Reco
     table.clone()
 }
 
-fn labels(table: &Recovered) -> Vec<i64> {
+fn labels(table: &JumpTable) -> Vec<i64> {
     table.cases.iter().map(|(value, _)| *value).collect()
 }
 
@@ -555,7 +555,7 @@ fn a_check_of_another_value_does_not_bound_the_table() {
 #[test]
 fn a_check_bounds_the_table_wherever_it_lies_before_the_jump() {
     let program = table_of(6);
-    let bounded = |table: Recovered| {
+    let bounded = |table: JumpTable| {
         assert_eq!(labels(&table), [0, 1, 2, 3]);
         assert_eq!(table.default, Some(START + 8));
         assert!(!table.estimated);
@@ -767,7 +767,7 @@ fn tables_reached_only_through_others_are_found() {
         START..TABLE,
         &FxHashSet::default(),
     );
-    let targets: Vec<u64> = recovered.iter().flat_map(Recovered::targets).collect();
+    let targets: Vec<u64> = recovered.iter().flat_map(JumpTable::targets).collect();
     assert_eq!(targets, (0..count).map(next).collect::<Vec<_>>());
 }
 
@@ -1269,13 +1269,12 @@ fn a_table_ends_at_an_entry_that_leads_between_two_instructions() {
         }));
         Ok::<_, ()>(blocks)
     };
-    let blocks = lift(&starts).expect("it lifts");
-    let (_, tables) = super::super::lifted::tables_of(
+    let mut blocks = lift(&starts).expect("it lifts");
+    let tables = super::super::lifted::find_tables(
         &table_of(6),
         START..TABLE,
         &mut starts,
-        blocks,
-        &|_| vlk_program::program::Summary::default(),
+        &mut blocks,
         lift,
     )
     .expect("it lifts");
