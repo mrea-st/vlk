@@ -1,10 +1,13 @@
 //! Known bits and unsigned ranges, joined at φs and narrowed on the edge a branch takes.
 //! As with constant propagation, only edges that can run carry values.
 
+mod inputs;
+
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::RegisterIndex;
 
 use super::{ENTRY, Ssa};
+use inputs::{Evaluated, Inputs, Progress};
 use vlk_ir::ir::cfg::Cfg;
 use vlk_ir::ir::semantics::{self, Constant, mask, sign_extend, width};
 use vlk_ir::ir::{
@@ -759,7 +762,8 @@ pub struct Ranges<'a> {
     guards: Vec<Vec<usize>>,
     /// The values the ABI extends from their low bits.
     extensions: FxHashMap<RegisterIndex, vlk_types::types::Extension>,
-    changes: Vec<u8>,
+    /// Only while the facts are not settled.
+    progress: Progress,
     /// What each edge tells of each value, from the facts when first asked in this sweep.
     /// The last sweep changes nothing and a narrowing sweep only lowers facts, so a stale
     /// answer is looser, never wrong.
@@ -892,10 +896,7 @@ impl<'a> Ranges<'a> {
         depth: usize,
     ) -> Option<Constraints> {
         // Only a choice between ways tells anything.
-        let last = self.ssa.ir.code.blocks[from].stmts.last();
-        if !last.is_some_and(|stmt| {
-            matches!(&stmt.kind, StmtKind::Brif { .. } | StmtKind::Switch { .. })
-        }) {
+        if !inputs::chooses(self.ssa, from) {
             return Some(Vec::new());
         }
         let key = (from, to, value, depth);
@@ -1161,19 +1162,16 @@ impl<'a> Ranges<'a> {
         }
     }
 
-    fn collect_constraint_values(
-        &self,
-        expr: &Expr,
-        definitions: usize,
-        out: &mut Vec<RegisterIndex>,
-    ) {
+    /// Gives `see` each part of `expr`, and of what its registers are assigned, that
+    /// [`Self::constrain`] may follow a constraint to.
+    fn visit_constrained(&self, expr: &Expr, definitions: usize, see: &mut dyn FnMut(&Expr)) {
+        see(expr);
         match expr {
             Expr::Reg { index, .. } => {
-                out.push(*index);
                 if definitions > 0
                     && let Some((defined, _)) = self.definition(*index)
                 {
-                    self.collect_constraint_values(defined, definitions - 1, out);
+                    self.visit_constrained(defined, definitions - 1, see);
                 }
             }
             Expr::Bin {
@@ -1182,35 +1180,36 @@ impl<'a> Ranges<'a> {
                 rhs,
                 ..
             } if matches!(rhs.as_ref(), Expr::Const(..)) => {
-                self.collect_constraint_values(lhs, definitions, out);
+                self.visit_constrained(lhs, definitions, see);
             }
             Expr::SignExtend { value, .. } => {
-                self.collect_constraint_values(value, definitions, out);
+                self.visit_constrained(value, definitions, see);
             }
             Expr::Select(select) => {
-                self.collect_constraint_values(&select.lhs, definitions, out);
-                self.collect_constraint_values(&select.rhs, definitions, out);
+                self.visit_constrained(&select.lhs, definitions, see);
+                self.visit_constrained(&select.rhs, definitions, see);
             }
             _ => {}
         }
     }
 
-    fn set(&mut self, value: RegisterIndex, fact: Fact, widen: Widening, narrowing: bool) -> bool {
+    fn set(&mut self, value: RegisterIndex, fact: Fact, widen: Widening, narrowing: bool) {
         let widen = matches!(widen, Widening::Enabled);
         let Some(index) = Self::index(value) else {
-            return false;
+            return;
         };
         let old = self.facts[index];
         let mut new = match (old, narrowing) {
             (Some(old), false) => old.join(fact),
             _ => fact,
         };
+        let moved = old != Some(new);
         if widen
             && !narrowing
             && let Some(old) = old
-            && new != old
+            && moved
         {
-            let count = &mut self.changes[index];
+            let count = &mut self.progress.moves[index];
             *count += 1;
             if *count >= 2 * WIDEN_AFTER_CHANGES {
                 new = new.low_bits();
@@ -1228,23 +1227,22 @@ impl<'a> Ranges<'a> {
                     .from(new.origin);
             }
         }
-        if old == Some(new) {
-            return false;
+        let current = &mut self.progress.current;
+        current.exact &= new == fact;
+        current.settled &= !moved || new.join(fact) == new;
+        if old != Some(new) {
+            self.facts[index] = Some(new);
+            self.progress.time += 1;
+            self.progress.changed[index] = self.progress.time;
         }
-        self.facts[index] = Some(new);
-        true
     }
 
-    fn mark(&mut self, from: usize, to: usize, narrowing: bool) -> bool {
-        if narrowing {
-            return false;
-        }
-        let mut changed = self.edges.insert((from, to));
-        if !self.executable[to] {
+    fn mark(&mut self, from: usize, to: usize) {
+        if self.edges.insert((from, to)) {
             self.executable[to] = true;
-            changed = true;
+            self.progress.time += 1;
+            self.progress.entered[to] = self.progress.time;
         }
-        changed
     }
 
     fn live_successors(&self, block: usize) -> Vec<usize> {
@@ -1314,47 +1312,85 @@ impl<'a> Ranges<'a> {
         }
     }
 
-    /// One pass over those of `blocks` that can run; true when anything changed.
-    fn sweep(&mut self, blocks: &[usize], narrowing: bool) -> bool {
-        let ssa = self.ssa;
+    /// One pass over those of `blocks` that can run; true when anything changed. Given the
+    /// `inputs` of the blocks, it leaves out those that would come out as they are.
+    fn sweep(&mut self, blocks: &[usize], inputs: Option<&Inputs>, narrowing: bool) -> bool {
         self.told.borrow_mut().clear();
-        let mut changed = false;
+        let before = self.progress.time;
         for &block in blocks {
             if !self.executable[block] {
                 continue;
             }
-            for phi in &ssa.phis[block] {
-                let mut joined: Option<Fact> = None;
-                for (predecessor, arg) in ssa.predecessors[block].iter().zip(&phi.args) {
-                    if !self.edges.contains(&(*predecessor, block)) {
-                        continue;
-                    }
-                    let incoming = if *predecessor == ENTRY {
-                        self.fact(*arg)
-                    } else {
-                        self.incoming(*predecessor, block, *arg, 64)
-                    };
-                    if let Some(incoming) = incoming {
-                        joined = Some(joined.map_or(incoming, |fact| fact.join(incoming)));
-                    }
-                }
-                if let Some(joined) = joined {
-                    changed |= self.set(phi.value, joined, Widening::Enabled, narrowing);
-                }
+            let early = inputs.is_some_and(|inputs| inputs.early[block]);
+            if early {
+                self.join_phis(block, narrowing);
             }
-            for stmt in &ssa.ir.code.blocks[block].stmts {
-                if let StmtKind::Assign { dest, value, .. } = &stmt.kind
-                    && let Some(fact) = self.eval(value, block, MAX_GUARD_DEPTH)
-                {
-                    let fact = fact.truncate(u32::from(dest.width));
-                    changed |= self.set(dest.index, fact, Widening::Disabled, narrowing);
+            if inputs.is_none_or(|inputs| !self.progress.stays(block, inputs, narrowing)) {
+                self.progress.current = Evaluated {
+                    settled: true,
+                    exact: true,
+                    ..Evaluated::default()
+                };
+                let begun = self.progress.time;
+                if !early {
+                    self.join_phis(block, narrowing);
                 }
+                self.evaluate(block, narrowing);
+                let done = self.progress.time;
+                self.progress.evaluated[block] = Evaluated {
+                    begun,
+                    done,
+                    // No edge back into a loop runs yet in the first pass.
+                    asked: inputs.map_or(done, |_| before),
+                    ..self.progress.current
+                };
             }
-            for next in self.live_successors(block) {
-                changed |= self.mark(block, next, narrowing);
+            if let Some(inputs) = inputs {
+                self.progress.pass(block, inputs);
             }
         }
-        changed
+        self.progress.time != before
+    }
+
+    fn join_phis(&mut self, block: usize, narrowing: bool) {
+        let ssa = self.ssa;
+        for phi in &ssa.phis[block] {
+            let mut joined: Option<Fact> = None;
+            for (predecessor, arg) in ssa.predecessors[block].iter().zip(&phi.args) {
+                if !self.edges.contains(&(*predecessor, block)) {
+                    continue;
+                }
+                let incoming = if *predecessor == ENTRY {
+                    self.fact(*arg)
+                } else {
+                    self.incoming(*predecessor, block, *arg, 64)
+                };
+                if let Some(incoming) = incoming {
+                    joined = Some(joined.map_or(incoming, |fact| fact.join(incoming)));
+                }
+            }
+            if let Some(joined) = joined {
+                self.set(phi.value, joined, Widening::Enabled, narrowing);
+            }
+        }
+    }
+
+    /// Finds what the assignments of `block` give and which of its successors can run.
+    fn evaluate(&mut self, block: usize, narrowing: bool) {
+        let ssa = self.ssa;
+        for stmt in &ssa.ir.code.blocks[block].stmts {
+            if let StmtKind::Assign { dest, value, .. } = &stmt.kind
+                && let Some(fact) = self.eval(value, block, MAX_GUARD_DEPTH)
+            {
+                let fact = fact.truncate(u32::from(dest.width));
+                self.set(dest.index, fact, Widening::Disabled, narrowing);
+            }
+        }
+        if !narrowing {
+            for next in self.live_successors(block) {
+                self.mark(block, next);
+            }
+        }
     }
 
     /// What `expr` may be on the edge from `from` to `to`.
@@ -1409,7 +1445,7 @@ impl<'a> Ranges<'a> {
             definitions,
             guards: vec![Vec::new(); values],
             extensions: super::extended_values(ssa),
-            changes: vec![0; values],
+            progress: Progress::new(count, values),
             told: std::cell::RefCell::new(FxHashMap::default()),
             origins: std::cell::OnceCell::new(),
         };
@@ -1421,19 +1457,24 @@ impl<'a> Ranges<'a> {
                 continue;
             }
             let mut narrowed = Vec::new();
+            let mut see = |expr: &Expr| {
+                if let Expr::Reg { index, .. } = expr {
+                    narrowed.push(*index);
+                }
+            };
             match ssa.ir.code.blocks[from].stmts.last() {
                 Some(Stmt {
                     kind: StmtKind::Brif { lhs, rhs, .. },
                     ..
                 }) => {
-                    ranges.collect_constraint_values(lhs, MAX_DEFINITION_DEPTH, &mut narrowed);
-                    ranges.collect_constraint_values(rhs, MAX_DEFINITION_DEPTH, &mut narrowed);
+                    ranges.visit_constrained(lhs, MAX_DEFINITION_DEPTH, &mut see);
+                    ranges.visit_constrained(rhs, MAX_DEFINITION_DEPTH, &mut see);
                 }
                 Some(Stmt {
                     kind: StmtKind::Switch { index, .. },
                     ..
                 }) => {
-                    ranges.collect_constraint_values(index, MAX_DEFINITION_DEPTH, &mut narrowed);
+                    ranges.visit_constrained(index, MAX_DEFINITION_DEPTH, &mut see);
                 }
                 _ => {}
             }
@@ -1451,15 +1492,21 @@ impl<'a> Ranges<'a> {
         ranges.edges.insert((ENTRY, 0));
         // Facts only grow, and a φ that keeps growing soon has only known low bits left to
         // lose, so this ends.
-        ranges.sweep(ssa.cfg.order(), false);
+        ranges.sweep(ssa.cfg.order(), None, false);
         // What is known before every loop is settled.
-        let looped = after_loops(ssa);
-        while ranges.sweep(&looped, false) {}
+        let mut positions = vec![usize::MAX; count];
+        for (position, block) in ssa.cfg.order().iter().enumerate() {
+            positions[*block] = position;
+        }
+        let looped = after_loops(ssa, &positions);
+        let inputs = Inputs::of(&ranges, &looped, &positions);
+        while ranges.sweep(&looped, Some(&inputs), false) {}
         // Jumping ahead may have overshot; recomputing from the settled
         // facts stays above every value that can occur.
         for _ in 0..2 {
-            ranges.sweep(&looped, true);
+            ranges.sweep(&looped, Some(&inputs), true);
         }
+        ranges.progress = Progress::default();
         ranges
     }
 
@@ -1614,18 +1661,18 @@ impl<'a> Ranges<'a> {
 }
 
 /// The blocks that a block after them in the order leads to, and all that those lead to, in
-/// the order.
-fn after_loops(ssa: &Ssa) -> Vec<usize> {
-    let mut passed = vec![false; ssa.predecessors.len()];
-    let mut looped = vec![false; ssa.predecessors.len()];
+/// the order. `positions` are those of the blocks in it.
+fn after_loops(ssa: &Ssa, positions: &[usize]) -> Vec<usize> {
+    let mut looped = vec![false; positions.len()];
     let mut found = Vec::new();
     for &block in ssa.cfg.order() {
         let mut entering = ssa.predecessors[block].iter();
-        if entering.any(|from| *from != ENTRY && (!passed[*from] || looped[*from])) {
+        if entering
+            .any(|from| *from != ENTRY && (positions[*from] >= positions[block] || looped[*from]))
+        {
             looped[block] = true;
             found.push(block);
         }
-        passed[block] = true;
     }
     found
 }
