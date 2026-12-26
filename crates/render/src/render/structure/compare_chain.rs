@@ -162,7 +162,7 @@ fn test(ir: &FunctionIr, block: usize) -> Option<Test> {
 /// The values that come to `head`, where the only branch to it tested the same value.
 fn arriving(ir: &FunctionIr, graph: &Cfg, head: usize, first: &Test) -> Values {
     let all = vec![(0, mask(u32::from(first.width)))];
-    let [before] = graph.predecessors[head].as_slice() else {
+    let [before] = &graph.predecessors[head] else {
         return all;
     };
     let Some(before) = test(ir, *before) else {

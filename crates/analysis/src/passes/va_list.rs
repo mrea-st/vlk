@@ -654,7 +654,7 @@ fn recover_reads(ir: &FunctionIr, layout: Variadic, facts: &Facts<'_>) -> Option
         return None;
     }
     if init_blocks == 3 {
-        let mut first = cfg.successors[0].clone();
+        let mut first = cfg.successors[0].to_vec();
         first.sort_unstable();
         if first != [1, 2]
             || cfg.successors[1] != [2]
@@ -2549,9 +2549,9 @@ fn loop_blocks(
     header: usize,
 ) -> (FxHashSet<usize>, Vec<usize>, Vec<usize>) {
     let (successors, predecessors) = (&cfg.successors, &cfg.predecessors);
-    let reach = |edges: &[Vec<usize>]| {
+    let reach = |edges: &vlk_ir::ir::cfg::Lists<usize>| {
         let mut seen = FxHashSet::default();
-        let mut pending = edges[header].clone();
+        let mut pending = edges[header].to_vec();
         while let Some(block) = pending.pop() {
             if seen.insert(block) {
                 pending.extend(edges[block].iter().copied());

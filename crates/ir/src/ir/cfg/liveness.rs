@@ -4,7 +4,7 @@ use vlk_arch::arch::RegisterIndex;
 use rustc_hash::FxHashSet;
 
 use super::flow::Pending;
-use super::{Cfg, Place, has_unknown_cases, opaque};
+use super::{Cfg, Lists, Place, has_unknown_cases, opaque};
 use crate::ir::registers::by_word::{ByWord, bits};
 use crate::ir::visit::{
     for_each_read, for_each_write, statement_reads_register, statement_writes,
@@ -21,7 +21,7 @@ pub struct Liveness {
     entering: Rows,
     leaving: Rows,
     /// The landing pads each block's calls unwind into.
-    unwinds: Vec<Vec<super::Unwind>>,
+    unwinds: Lists<super::Unwind>,
 }
 
 /// A set of the registers liveness is asked of for each block, all of as many words.
@@ -320,7 +320,7 @@ impl Liveness {
         // what they keep: a pair for each such stretch, the last of a block first.
         let mut stretches: Vec<u64> = Vec::new();
         let mut begins = Vec::with_capacity(ir.code.blocks.len() + 1);
-        for (block, unwinds) in ir.code.blocks.iter().zip(&cfg.unwinds) {
+        for (block, unwinds) in ir.code.blocks.iter().zip(cfg.unwinds.iter()) {
             begins.push(stretches.len());
             let mut end = block.stmts.len();
             let mut unwinds = unwinds.iter().rev().map(|unwind| unwind.position);

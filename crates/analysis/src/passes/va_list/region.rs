@@ -1328,7 +1328,7 @@ pub(super) fn join_only_successor(ir: &mut FunctionIr, start: u64) {
     let Some(&block) = cfg.index.get(&start) else {
         return;
     };
-    let [before] = cfg.predecessors[block].as_slice() else {
+    let [before] = &cfg.predecessors[block] else {
         return;
     };
     let before = *before;

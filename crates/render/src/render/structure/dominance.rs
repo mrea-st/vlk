@@ -5,7 +5,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::node::{self, NESTING, Node, continues_out};
-use vlk_ir::ir::cfg::{Cfg, Dominators, predecessors, reverse_postorder};
+use vlk_ir::ir::cfg::{Cfg, Dominators, Lists, reverse_postorder};
 use vlk_ir::ir::{Block, Cond, Expr, FunctionIr, Stmt, StmtKind};
 
 /// The natural loops, each named by its header.
@@ -22,7 +22,7 @@ impl Loops {
     /// A loop is what reaches a branch back to its header without passing the header.
     pub(super) fn new(
         by_order: &[usize],
-        predecessors: &[Vec<usize>],
+        predecessors: &Lists<usize>,
         dominates: impl Fn(usize, usize) -> bool,
     ) -> Loops {
         let count = predecessors.len();
@@ -112,8 +112,8 @@ impl Loops {
 struct Graph<'a> {
     blocks: &'a [Block],
     index: FxHashMap<u64, usize>,
-    successors: Vec<Vec<usize>>,
-    predecessors: Vec<Vec<usize>>,
+    successors: Lists<usize>,
+    predecessors: Lists<usize>,
     /// Reverse-postorder number of each block.
     order: Vec<usize>,
     /// The blocks nothing dominates but the entry: exception handlers and
@@ -143,10 +143,10 @@ struct Graph<'a> {
 }
 
 /// The graph with a root of its own that leads to `tops`, where block `b` is `b + 1`.
-fn below_root(successors: &[Vec<usize>], tops: &[usize]) -> Vec<Vec<usize>> {
+fn below_root(successors: &Lists<usize>, tops: &[usize]) -> Lists<usize> {
     std::iter::once(tops)
-        .chain(successors.iter().map(Vec::as_slice))
-        .map(|next| next.iter().map(|block| block + 1).collect())
+        .chain(successors.iter())
+        .map(|next| next.iter().map(|block| block + 1))
         .collect()
 }
 
@@ -154,8 +154,8 @@ fn below_root(successors: &[Vec<usize>], tops: &[usize]) -> Vec<Vec<usize>> {
 /// where every path from `a` that returns comes to `b`.
 pub(super) fn returning(
     blocks: &[Block],
-    successors: &[Vec<usize>],
-    predecessors: &[Vec<usize>],
+    successors: &Lists<usize>,
+    predecessors: &Lists<usize>,
 ) -> Dominators {
     let returns: Vec<usize> = (0..blocks.len())
         .filter(|block| {
@@ -170,7 +170,7 @@ pub(super) fn returning(
         })
         .collect();
     let returning = below_root(predecessors, &returns);
-    Dominators::new(&returning, &self::predecessors(&returning))
+    Dominators::new(&returning, &returning.reversed())
 }
 
 /// The entry, and each block that neither it nor one before reaches; and for each block
@@ -204,14 +204,19 @@ impl<'a> Graph<'a> {
         let count = blocks.len();
         let cfg = Cfg::normal(blocks);
         let (tops, above) = tops(&cfg);
-        let mut successors = cfg.successors.clone();
+        let mut successors = Lists::with_capacity(count);
         // Several edges from one block, as switch values sharing a case, enter
         // their target once.
-        for (block, next) in successors.iter_mut().enumerate() {
+        for (block, next) in cfg.successors.iter().enumerate() {
             let mut seen = FxHashSet::default();
-            next.retain(|successor| above[*successor] == above[block] && seen.insert(*successor));
+            let within = next.iter().copied();
+            successors.push(
+                within.filter(|successor| {
+                    above[*successor] == above[block] && seen.insert(*successor)
+                }),
+            );
         }
-        let predecessors = predecessors(&successors);
+        let predecessors = successors.reversed();
         let rooted = below_root(&successors, &tops);
         let by_order: Vec<usize> = reverse_postorder(&rooted)
             .into_iter()
@@ -221,7 +226,7 @@ impl<'a> Graph<'a> {
         for (number, block) in by_order.iter().enumerate() {
             order[*block] = number;
         }
-        let forest = Dominators::new(&rooted, &self::predecessors(&rooted));
+        let forest = Dominators::new(&rooted, &rooted.reversed());
         let returning = returning(blocks, &successors, &predecessors);
         let mut children = vec![Vec::new(); count];
         for block in &by_order {

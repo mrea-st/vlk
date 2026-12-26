@@ -587,8 +587,8 @@ fn unthreaded(ir: &FunctionIr) -> Option<FunctionIr> {
     for exit in exits.iter().filter(|exit| exit.taken != exit.otherwise) {
         for (arm, holds) in [(exit.taken, true), (exit.otherwise, false)] {
             if let Some(arm) = graph.index.get(&arm).copied()
-                && let [_] = graph.predecessors[arm].as_slice()
-                && let [next] = graph.successors[arm].as_slice()
+                && let [_] = &graph.predecessors[arm]
+                && let [next] = &graph.successors[arm]
                 && keeps(&ir.code.blocks[arm], exit)
             {
                 let place = ends.of(ir.code.blocks[*next].start);
@@ -851,7 +851,7 @@ fn with_one_entry(ir: &FunctionIr) -> Option<FunctionIr> {
                 })
                 .min()
         {
-            let mut from = graph.predecessors[code[0]].clone();
+            let mut from = graph.predecessors[code[0]].to_vec();
             from.retain(|from| !inside[*from]);
             copied.entry(code[0]).or_insert((code, from));
         }
@@ -900,7 +900,7 @@ fn with_one_start(ir: &FunctionIr) -> Option<FunctionIr> {
     };
     let mut copied = Vec::new();
     for outer in graph.order().iter().copied() {
-        let [inner] = graph.successors[outer].as_slice() else {
+        let [inner] = &graph.successors[outer] else {
             continue;
         };
         let stmts = &ir.code.blocks[outer].stmts;
@@ -913,7 +913,7 @@ fn with_one_start(ir: &FunctionIr) -> Option<FunctionIr> {
             && super::node::repeats_well(stmts.len(), 1)
             && leaves_both(outer, *inner);
         if joined {
-            let mut from = graph.predecessors[outer].clone();
+            let mut from = graph.predecessors[outer].to_vec();
             from.retain(|from| loops.contains(outer, *from));
             copied.push((vec![outer], from));
         }
@@ -1003,14 +1003,14 @@ fn with_shared_lines_made_again(ir: &FunctionIr, done: &mut FxHashSet<u64>) -> O
         // The ways that pass the lines by.
         let mut passing: Vec<usize> = Vec::new();
         // Lines that others pass by on the way to the same place are made again without it.
-        let passed = match graph.successors[shared].as_slice() {
+        let passed = match &graph.successors[shared] {
             [next] => {
                 let next = ends.of(ir.code.blocks[*next].start);
                 let Some(next) = graph.index.get(&next) else {
                     continue;
                 };
                 goes_on = Some(*next);
-                passing = graph.predecessors[*next].clone();
+                passing = graph.predecessors[*next].to_vec();
                 passing.retain(|other| {
                     *other != shared
                         && number[*other] < number[*next]
@@ -1098,7 +1098,7 @@ fn with_shared_lines_made_again(ir: &FunctionIr, done: &mut FxHashSet<u64>) -> O
         }
         if !later.contains(&shared) {
             let onward = |start: usize| -> Vec<usize> {
-                let next = |block: &usize| match graph.successors[*block].as_slice() {
+                let next = |block: &usize| match &graph.successors[*block] {
                     [next] => Some(*next),
                     _ => None,
                 };
@@ -1194,7 +1194,7 @@ fn giving_the_result(
                 ..
             }]
         );
-        match graph.predecessors[*block].as_slice() {
+        match &graph.predecessors[*block] {
             [before] if jumps => Some(*before),
             _ => None,
         }

@@ -9,6 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use vlk_arch::arch::RegisterIndex;
+use vlk_ir::ir::cfg::Lists;
 
 use super::Candidate;
 use super::candidates::kept;
@@ -43,11 +44,13 @@ impl Side {
 }
 
 /// The blocks each block branches to, and those that branch to it.
-fn predecessors(blocks: &[Block]) -> (Vec<Vec<usize>>, Vec<Vec<usize>>) {
+fn predecessors(blocks: &[Block]) -> (Lists<usize>, Lists<usize>) {
     let successors = vlk_ir::ir::cfg::Cfg::normal(blocks).successors;
-    let mut predecessors = vlk_ir::ir::cfg::predecessors(&successors);
-    for entering in &mut predecessors {
+    let mut predecessors = Lists::with_capacity(blocks.len());
+    for entering in successors.reversed().iter() {
+        let mut entering = entering.to_vec();
         entering.dedup();
+        predecessors.push(entering);
     }
     (successors, predecessors)
 }

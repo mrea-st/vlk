@@ -1565,7 +1565,7 @@ fn register_inputs(
         Vec::new()
     };
     let needed = needed_assignments(blocks, &cfg, &registers, isa, convention);
-    let path_writes = if known_inputs && cfg.unwinds.iter().all(Vec::is_empty) {
+    let path_writes = if known_inputs && cfg.unwinds.items().is_empty() {
         definite_path_writes(blocks, float_arguments, go)
     } else {
         None

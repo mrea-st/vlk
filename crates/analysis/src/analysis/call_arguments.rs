@@ -88,7 +88,7 @@ fn constants_left(blocks: &[Block]) -> Vec<Constants> {
 }
 
 fn carried_constant(
-    entering: &[Vec<usize>],
+    entering: &vlk_ir::ir::cfg::Lists<usize>,
     left: &[Constants],
     block: usize,
     register: RegisterIndex,

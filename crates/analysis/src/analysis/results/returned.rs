@@ -371,7 +371,7 @@ fn instructions_read(
         return true;
     }
     let mut seen = vec![false; blocks.len()];
-    let mut pending = cfg.successors[from.0].clone();
+    let mut pending = cfg.successors[from.0].to_vec();
     while let Some(index) = pending.pop() {
         if !std::mem::replace(&mut seen[index], true) {
             let Block { start, stmts } = &blocks[index];

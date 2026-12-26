@@ -94,7 +94,7 @@ pub(super) fn definite_writes(blocks: &[Block], writes: &[Vec<Registers>]) -> Op
             .filter(|(register, _)| guards.contains(register))
             .collect();
         key.sort_unstable();
-        let mut successors = normal[index].clone();
+        let mut successors = normal[index].to_vec();
         if let Some(Stmt {
             kind: StmtKind::Brif { target, .. },
             ..

@@ -247,7 +247,7 @@ fn read_later(blocks: &[Block], cfg: &Cfg, frame: &Frame, from: usize, field: &F
         return true;
     }
     let mut seen = vec![false; blocks.len()];
-    let mut work = cfg.successors[from].clone();
+    let mut work = cfg.successors[from].to_vec();
     'blocks: while let Some(block) = work.pop() {
         if std::mem::replace(&mut seen[block], true) {
             continue;

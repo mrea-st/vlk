@@ -182,7 +182,7 @@ struct Transitions {
 
 fn region(
     ir: &FunctionIr,
-    successors: &[Vec<usize>],
+    successors: &vlk_ir::ir::cfg::Lists<usize>,
     header: usize,
     state: RegisterIndex,
 ) -> FxHashSet<usize> {
@@ -196,7 +196,14 @@ fn region(
     // Empty return-to-dispatcher blocks are shared by the case bodies.
     loop {
         let mut added = false;
-        for (at, (block, next)) in ir.code.blocks.iter().zip(successors).enumerate().skip(1) {
+        for (at, (block, next)) in ir
+            .code
+            .blocks
+            .iter()
+            .zip(successors.iter())
+            .enumerate()
+            .skip(1)
+        {
             if region.contains(&at)
                 || !matches!(
                     block.stmts.as_slice(),
@@ -224,7 +231,7 @@ fn region(
 
 fn prove_transitions(
     ir: &FunctionIr,
-    successors: &[Vec<usize>],
+    successors: &vlk_ir::ir::cfg::Lists<usize>,
     region: &FxHashSet<usize>,
     state: RegisterIndex,
 ) -> Option<Transitions> {
@@ -241,7 +248,7 @@ fn prove_transitions(
             _ => return None,
         }
     }
-    let predecessors = vlk_ir::ir::cfg::predecessors(successors);
+    let predecessors = successors.reversed();
     let starts = vlk_ir::ir::cfg::index(&ir.code.blocks);
     let mut edits = FxHashMap::default();
     let mut states = FxHashSet::default();
@@ -320,7 +327,7 @@ fn prove_transitions(
             if predecessors[from].len() != 1 {
                 return None;
             }
-            let [previous] = predecessors[from].as_slice() else {
+            let [previous] = &predecessors[from] else {
                 return None;
             };
             if region.contains(previous) {

@@ -155,7 +155,7 @@ struct Found<'a> {
     /// Whether a literal of the code's language ends at a zero byte, where the language
     /// is known.
     literals: Option<bool>,
-    predecessors: Vec<Vec<usize>>,
+    predecessors: vlk_ir::ir::cfg::Lists<usize>,
     references: Vec<Reference>,
     /// Strings not guessed: a prototype declares them C strings, or a call
     /// passes them with their length.
@@ -496,7 +496,7 @@ fn note_sized_string(
 /// receive on one path to the call.
 fn constant_pairs(
     ir: &FunctionIr,
-    predecessors: &[Vec<usize>],
+    predecessors: &vlk_ir::ir::cfg::Lists<usize>,
     block: usize,
     index: usize,
     pointer: &Expr,
@@ -546,7 +546,7 @@ fn constant_pairs(
 /// have been written, and collects the constants a path writes to both.
 fn reaching_pairs(
     ir: &FunctionIr,
-    predecessors: &[Vec<usize>],
+    predecessors: &vlk_ir::ir::cfg::Lists<usize>,
     at: (usize, usize),
     registers: [RegisterIndex; 2],
 ) -> Vec<(u64, u64)> {

@@ -1,18 +1,20 @@
 use std::cell::OnceCell;
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use vlk_types::types::CallKind;
 
 use crate::ir::{Block, Call, Expr, FunctionIr, Stmt, StmtKind};
 
 mod dominators;
 mod flow;
+mod lists;
 mod liveness;
 pub use dominators::{Dominators, reverse_postorder};
 pub use flow::{
     Forward, Place, agree, analysis, backward, common, forward, forward_on_known_ways, leaving,
     replace, visit,
 };
+pub use lists::Lists;
 pub use liveness::{Live, Liveness, holds_nothing, live_in, unneeded, unneeded_on};
 
 /// The landing pads of a function, each with the ranges of code whose calls
@@ -22,7 +24,7 @@ pub type LandingPads = [(u64, Vec<(u64, u64)>)];
 /// The block at each start. Where blocks repeat a start, the first one is
 /// the block every branch to that address enters.
 pub fn index(blocks: &[Block]) -> FxHashMap<u64, usize> {
-    let mut index = FxHashMap::default();
+    let mut index = FxHashMap::with_capacity_and_hasher(blocks.len(), FxBuildHasher);
     for (position, block) in blocks.iter().enumerate() {
         index.entry(block.start).or_insert(position);
     }
@@ -87,17 +89,6 @@ impl JumpEnds {
     }
 }
 
-/// The blocks each block is entered from, in block order, one entry per edge.
-pub fn predecessors(successors: &[Vec<usize>]) -> Vec<Vec<usize>> {
-    let mut predecessors = vec![Vec::new(); successors.len()];
-    for (block, next) in successors.iter().enumerate() {
-        for successor in next {
-            predecessors[*successor].push(block);
-        }
-    }
-    predecessors
-}
-
 /// A call that may leave its block for a landing pad.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Unwind {
@@ -115,12 +106,12 @@ pub struct Cfg {
     pub index: FxHashMap<u64, usize>,
     /// The blocks each block leads to: those its last statement names, in its
     /// order and as often as it names them, then its landing pads, each once.
-    pub successors: Vec<Vec<usize>>,
+    pub successors: Lists<usize>,
     /// The blocks each block is entered from, in block order, one for each edge.
-    pub predecessors: Vec<Vec<usize>>,
+    pub predecessors: Lists<usize>,
     /// The calls of each block that unwind into a landing pad, in order.
     /// In [`Cfg::open`], a branch before the last statement of a block is one too.
-    pub unwinds: Vec<Vec<Unwind>>,
+    pub unwinds: Lists<Unwind>,
     /// The last block of [`Cfg::open`], which is none of the function: where control
     /// may go anywhere it goes there, and from there to each block. None where no
     /// such way is.
@@ -153,15 +144,15 @@ impl Cfg {
             .iter()
             .map(|(pad, _)| index.get(pad).copied())
             .collect();
-        let mut successors = Vec::with_capacity(blocks.len());
+        let mut successors = Lists::with_capacity(blocks.len());
         let mut branches = Vec::with_capacity(blocks.len());
-        let mut unwinds = Vec::with_capacity(blocks.len());
+        let mut unwinds = Lists::with_capacity(blocks.len());
         let mut leaves = Vec::with_capacity(blocks.len());
         let anywhere = blocks.len();
         let mut strays = false;
+        let mut next = Vec::new();
+        let mut unwinding = Vec::new();
         for (block, code) in blocks.iter().enumerate() {
-            let mut next = Vec::new();
-            let mut unwinding = Vec::new();
             let mut outside = matches!(
                 code.stmts.last(),
                 Some(Stmt {
@@ -210,18 +201,18 @@ impl Cfg {
                 }
             }
             strays |= next.contains(&anywhere);
-            successors.push(next);
-            unwinds.push(unwinding);
+            successors.push(next.drain(..));
+            unwinds.push(unwinding.drain(..));
             leaves.push(outside);
         }
         if strays {
             branches.push(blocks.len());
-            successors.push((0..blocks.len()).collect());
-            unwinds.push(Vec::new());
+            successors.push(0..blocks.len());
+            unwinds.push([]);
             leaves.push(false);
         }
         Cfg {
-            predecessors: predecessors(&successors),
+            predecessors: successors.reversed(),
             index,
             successors,
             unwinds,
@@ -253,26 +244,22 @@ impl Cfg {
     /// not show to every block such a case may lead to.
     pub fn with_unknown_cases(ir: &FunctionIr) -> Cfg {
         let mut cfg = Cfg::of(ir);
-        let open: Vec<usize> = (0..ir.code.blocks.len())
-            .filter(|block| has_unknown_cases(&ir.code.blocks[*block]))
-            .collect();
-        if open.is_empty() {
+        if !ir.code.blocks.iter().any(has_unknown_cases) {
             return cfg;
         }
-        let further: Vec<Vec<usize>> = open
-            .iter()
-            .map(|block| {
-                cfg.unknown_cases(*block)
-                    .filter(|next| !cfg.successors[*block].contains(next))
-                    .collect()
-            })
-            .collect();
-        for (block, further) in open.into_iter().zip(further) {
-            let end = cfg.branches[block];
-            cfg.branches[block] += further.len();
-            cfg.successors[block].splice(end..end, further);
+        let mut successors = Lists::with_capacity(cfg.len());
+        let mut branches = Vec::with_capacity(cfg.len());
+        for (block, next) in cfg.successors.iter().enumerate() {
+            let mut known = cfg.branches(block).to_vec();
+            if has_unknown_cases(&ir.code.blocks[block]) {
+                known.extend(cfg.unknown_cases(block).filter(|case| !next.contains(case)));
+            }
+            branches.push(known.len());
+            successors.push(known.iter().chain(cfg.landing_pads(block)).copied());
         }
-        cfg.predecessors = predecessors(&cfg.successors);
+        cfg.predecessors = successors.reversed();
+        cfg.successors = successors;
+        cfg.branches = branches;
         cfg
     }
 
@@ -543,7 +530,7 @@ pub fn closed(blocks: &[Block], landing_pads: &LandingPads, closure: Closure) ->
 
 /// The loop each block belongs to, numbering the strongly connected parts of the
 /// graph; `None` for a block on no cycle.
-fn loop_components(successors: &[Vec<usize>], predecessors: &[Vec<usize>]) -> Vec<Option<usize>> {
+fn loop_components(successors: &Lists<usize>, predecessors: &Lists<usize>) -> Vec<Option<usize>> {
     let count = successors.len();
     // Kosaraju: finishing order on the graph, then the reversed graph.
     let mut finished = Vec::with_capacity(count);

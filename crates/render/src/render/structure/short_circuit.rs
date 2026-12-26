@@ -190,7 +190,7 @@ pub(super) fn short_circuited(ir: &FunctionIr) -> Option<FunctionIr> {
     let graph = Cfg::of(ir);
     let index = &graph.index;
     let ends = JumpEnds::new(&ir.code.blocks, index);
-    let mut entries: Vec<usize> = graph.predecessors.iter().map(Vec::len).collect();
+    let mut entries: Vec<usize> = graph.predecessors.iter().map(<[_]>::len).collect();
     let mut joined: Option<FunctionIr> = None;
     let mut following: Vec<usize> = (1..=ir.code.blocks.len()).collect();
     let mut taken_in = vec![false; ir.code.blocks.len()];

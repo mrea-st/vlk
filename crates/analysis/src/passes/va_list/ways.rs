@@ -49,7 +49,7 @@ fn drop_branch(ir: &mut FunctionIr, sp: RegisterIndex, fields: &[(i64, u8)]) -> 
 /// arguments in blocks cut at other places.
 fn join_chains(ir: &mut FunctionIr) {
     let cfg = Cfg::of(ir);
-    let follows = |block: &usize| match cfg.predecessors[*block].as_slice() {
+    let follows = |block: &usize| match &cfg.predecessors[*block] {
         [before] => cfg.successors[*before] == [*block],
         _ => false,
     };

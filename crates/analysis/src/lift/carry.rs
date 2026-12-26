@@ -309,7 +309,7 @@ pub(super) fn flags(
 }
 
 /// Normal predecessors in block and successor order, including repeated edges.
-pub(super) fn flag_predecessors(blocks: &[Block]) -> Vec<Vec<usize>> {
+pub(super) fn flag_predecessors(blocks: &[Block]) -> vlk_ir::ir::cfg::Lists<usize> {
     vlk_ir::ir::cfg::Cfg::normal(blocks).predecessors
 }
 
@@ -356,7 +356,7 @@ fn arriving(
     blocks: &[Block],
     left: &[Leaves],
     extra_targets: &FxHashSet<u64>,
-    predecessors: &[Vec<usize>],
+    predecessors: &vlk_ir::ir::cfg::Lists<usize>,
 ) -> Vec<Leaves> {
     let mut entry: Vec<Leaves> = blocks
         .iter()
@@ -408,8 +408,12 @@ fn unsupported(block: &Block) -> bool {
 
 /// The blocks that set the flags block `index` begins with: those reached
 /// backwards from it through blocks that leave the flags alone.
-fn setters(left: &[Leaves], predecessors: &[Vec<usize>], index: usize) -> Vec<usize> {
-    let mut work = predecessors[index].clone();
+fn setters(
+    left: &[Leaves],
+    predecessors: &vlk_ir::ir::cfg::Lists<usize>,
+    index: usize,
+) -> Vec<usize> {
+    let mut work = predecessors[index].to_vec();
     let mut seen = FxHashSet::default();
     let mut found = Vec::new();
     while let Some(before) = work.pop() {

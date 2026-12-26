@@ -1293,7 +1293,7 @@ impl<'a> Ranges<'a> {
                     return Vec::new();
                 };
                 if *open && !covered(fact, *width, cases) {
-                    return successors.clone();
+                    return successors.to_vec();
                 }
                 let mut live: Vec<usize> = cases
                     .iter()
@@ -1306,7 +1306,7 @@ impl<'a> Ranges<'a> {
                 live.extend(successors.iter().filter(|next| self.pads.contains(next)));
                 live
             }
-            _ => successors.clone(),
+            _ => successors.to_vec(),
         }
     }
 

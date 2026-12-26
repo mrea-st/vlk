@@ -264,14 +264,10 @@ fn saves(application: &Application, frame: &Frame, at: (usize, usize), sp: Regis
     if blocks[at.0].stmts[..at.1].iter().any(writes) {
         return false;
     }
-    let unwound = vlk_ir::ir::cfg::Cfg::new(blocks, &application.landing_pads).successors;
-    let mut successors = vlk_ir::ir::cfg::Cfg::normal(blocks).successors;
-    for (normal, all) in successors.iter_mut().zip(unwound) {
-        normal.extend(all);
-    }
-    let predecessors = vlk_ir::ir::cfg::predecessors(&successors);
+    // The normal edges are among those with the landing pads.
+    let predecessors = vlk_ir::ir::cfg::Cfg::new(blocks, &application.landing_pads).predecessors;
     let mut before = vec![false; blocks.len()];
-    let mut pending = predecessors[at.0].clone();
+    let mut pending = predecessors[at.0].to_vec();
     while let Some(block) = pending.pop() {
         if !std::mem::replace(&mut before[block], true) {
             pending.extend(&predecessors[block]);

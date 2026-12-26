@@ -502,7 +502,7 @@ fn argument_pairs(
 /// passes them on to a call or to the return of `caller`.
 fn float_reads(
     blocks: &[vlk_ir::ir::Block],
-    successors: &[Vec<usize>],
+    successors: &vlk_ir::ir::cfg::Lists<usize>,
     at: (usize, usize),
     caller: u64,
     reads: &mut vlk_program::program::pairs32::FloatReads,

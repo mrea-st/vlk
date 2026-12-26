@@ -279,7 +279,7 @@ fn further_uses(image: &Image, blocks: &[Block]) -> BTreeMap<u64, ResultUse> {
 fn follow(
     image: &Image,
     blocks: &[Block],
-    successors: &[Vec<usize>],
+    successors: &vlk_ir::ir::cfg::Lists<usize>,
     from: (usize, usize),
     registers: &[RegisterIndex],
     uses: &mut ResultUse,
@@ -968,7 +968,7 @@ fn handed(
 /// called with that value in its first argument register does with it.
 fn fate(
     blocks: &[Block],
-    successors: &[Vec<usize>],
+    successors: &vlk_ir::ir::cfg::Lists<usize>,
     from: (usize, usize),
     result: Followed,
     handed: &mut dyn FnMut(&Stmt) -> Fate,

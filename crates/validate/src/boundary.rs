@@ -733,7 +733,7 @@ fn operands(expr: &Expr, Read { bits, sure }: Read, pointer: u32, wanted: &mut W
 /// `blocks` with each select on what the only branch into its block tells by the value it
 /// then gives: `bsf` keeps its destination where the source is zero, which code that
 /// tested the source does not read.
-fn decided(blocks: &[Block], predecessors: &[Vec<usize>]) -> Vec<Block> {
+fn decided(blocks: &[Block], predecessors: &vlk_ir::ir::cfg::Lists<usize>) -> Vec<Block> {
     let mut decided = blocks.to_vec();
     for (index, block) in decided.iter_mut().enumerate().skip(1) {
         let &[from] = &predecessors[index][..] else {

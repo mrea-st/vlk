@@ -67,11 +67,8 @@ fn cyclic_blocks_are_those_a_path_leads_back_to() {
 
 #[test]
 fn each_last_statement_leads_where_it_says() {
-    let next = |last: Option<Stmt>| {
-        graph(&[(0, last), (8, None), (16, None)])
-            .successors
-            .swap_remove(0)
-    };
+    let next =
+        |last: Option<Stmt>| graph(&[(0, last), (8, None), (16, None)]).successors[0].to_vec();
     assert_eq!(next(None), [1]);
     assert_eq!(next(Some(jump(16))), [2]);
     assert_eq!(next(Some(jump(99))), [0; 0]);
@@ -237,7 +234,7 @@ fn a_repeated_start_names_its_first_block() {
         .collect();
     let index = super::index(&blocks);
     assert_eq!((index[&8], index[&0]), (0, 1));
-    assert_eq!(Cfg::normal(&blocks).successors, vec![vec![0]; 3]);
+    assert!(Cfg::normal(&blocks).successors.iter().eq([[0]; 3]));
 }
 
 fn ret() -> Stmt {
@@ -539,8 +536,15 @@ fn an_open_graph_leads_from_a_jump_through_one_block_to_every_other() {
     ];
     let cfg = Cfg::open(&blocks, &[]);
     assert_eq!(cfg.anywhere, Some(3));
-    assert_eq!(cfg.successors, [vec![2], vec![], vec![3], vec![0, 1, 2]]);
-    assert_eq!(cfg.predecessors, [vec![3], vec![3], vec![0, 3], vec![2]]);
+    let lists = |edges: &super::Lists<usize>| edges.iter().map(<[_]>::to_vec).collect::<Vec<_>>();
+    assert_eq!(
+        lists(&cfg.successors),
+        [vec![2], vec![], vec![3], vec![0, 1, 2]]
+    );
+    assert_eq!(
+        lists(&cfg.predecessors),
+        [vec![3], vec![3], vec![0, 3], vec![2]]
+    );
 
     // An unwinding call leaves before what follows it has run.
     let call = Stmt::unsupported("may unwind").with_origin(Some(0));
@@ -550,15 +554,13 @@ fn an_open_graph_leads_from_a_jump_through_one_block_to_every_other() {
     }];
     let cfg = Cfg::open(&blocks, &[(0x100, vec![(0, 4)])]);
     assert_eq!(
-        cfg.unwinds,
-        [
-            vec![super::Unwind {
-                position: 0,
-                pad: 1
-            }],
-            Vec::new()
-        ]
+        cfg.unwinds[0],
+        [super::Unwind {
+            position: 0,
+            pad: 1
+        }]
     );
+    assert!(cfg.unwinds[1].is_empty());
     assert!(cfg.branches(0).is_empty());
 }
 
@@ -571,7 +573,6 @@ fn an_open_graph_grows_with_the_jumps_and_not_with_their_square() {
         })
         .collect();
     let cfg = Cfg::open(&blocks, &[]);
-    let edges: usize = cfg.successors.iter().map(Vec::len).sum();
-    assert_eq!(edges, 200);
+    assert_eq!(cfg.successors.items().len(), 200);
     assert!(cfg.reached().iter().all(|reached| *reached));
 }

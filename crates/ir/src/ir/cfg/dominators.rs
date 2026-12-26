@@ -1,26 +1,24 @@
 //! Dominators and dominance frontiers over a graph of blocks entered at block
 //! 0, by the iterative algorithm on reverse postorder.
 
+use super::Lists;
+
 /// The immediate dominator of each block the entry reaches, and the tree
 /// they form.
 #[derive(Clone, Debug)]
 pub struct Dominators {
     /// `None` for the entry and for blocks the entry does not reach.
     pub idom: Vec<Option<usize>>,
-    children: Vec<Vec<usize>>,
+    children: Lists<usize>,
     /// When a walk of the tree enters and leaves each block it reaches.
     intervals: Vec<Option<(u32, u32)>>,
 }
 
 impl Dominators {
-    pub fn new(successors: &[Vec<usize>], predecessors: &[Vec<usize>]) -> Dominators {
+    pub fn new(successors: &Lists<usize>, predecessors: &Lists<usize>) -> Dominators {
         let idom = immediate_dominators(successors, predecessors);
-        let mut children = vec![Vec::new(); idom.len()];
-        for (block, parent) in idom.iter().enumerate() {
-            if let Some(parent) = parent {
-                children[*parent].push(block);
-            }
-        }
+        let parents: Lists<usize> = idom.iter().copied().collect();
+        let children = parents.reversed();
         let mut intervals = vec![None; idom.len()];
         if !idom.is_empty() {
             let mut clock = 0u32;
@@ -68,7 +66,7 @@ impl Dominators {
     }
 
     /// The dominance frontier of each block the entry reaches.
-    pub fn frontiers(&self, predecessors: &[Vec<usize>]) -> Vec<Vec<usize>> {
+    pub fn frontiers(&self, predecessors: &Lists<usize>) -> Vec<Vec<usize>> {
         let mut frontier = vec![Vec::new(); predecessors.len()];
         for (block, from) in predecessors.iter().enumerate() {
             if !self.reachable(block) {
@@ -103,7 +101,7 @@ impl Dominators {
 
 /// The blocks the entry reaches, each before those it leads to but where the
 /// edge closes a loop.
-pub fn reverse_postorder(successors: &[Vec<usize>]) -> Vec<usize> {
+pub fn reverse_postorder(successors: &Lists<usize>) -> Vec<usize> {
     let mut order = Vec::with_capacity(successors.len());
     let mut visited = vec![false; successors.len()];
     // An explicit stack, so deep graphs do not overflow.
@@ -129,8 +127,8 @@ pub fn reverse_postorder(successors: &[Vec<usize>]) -> Vec<usize> {
 }
 
 fn immediate_dominators(
-    successors: &[Vec<usize>],
-    predecessors: &[Vec<usize>],
+    successors: &Lists<usize>,
+    predecessors: &Lists<usize>,
 ) -> Vec<Option<usize>> {
     let count = successors.len();
     if count == 0 {

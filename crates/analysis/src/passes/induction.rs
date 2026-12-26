@@ -227,8 +227,8 @@ struct Loop {
 }
 
 struct Graph {
-    successors: Vec<Vec<usize>>,
-    predecessors: Vec<Vec<usize>>,
+    successors: vlk_ir::ir::cfg::Lists<usize>,
+    predecessors: vlk_ir::ir::cfg::Lists<usize>,
     dominators: Dominators,
 }
 
@@ -793,7 +793,7 @@ impl Context<'_> {
             return false;
         }
         let mut seen: FxHashSet<usize> = FxHashSet::default();
-        let mut pending: Vec<usize> = self.graph.successors[at.0].clone();
+        let mut pending: Vec<usize> = self.graph.successors[at.0].to_vec();
         while let Some(block) = pending.pop() {
             if block == self.found.header || block == at.0 || !seen.insert(block) {
                 continue;

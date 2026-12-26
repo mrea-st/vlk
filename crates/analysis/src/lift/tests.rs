@@ -32,7 +32,7 @@ fn normal_predecessors_keep_repeated_edges_and_entry_backedges() {
         },
     ];
     let predecessors = vlk_ir::ir::cfg::Cfg::normal(&blocks).predecessors;
-    assert_eq!(predecessors, vec![vec![1, 2], vec![0, 0], vec![0, 1]]);
+    assert!(predecessors.iter().eq([[1, 2], [0, 0], [0, 1]]));
     let flags = super::flags::Flags::logic(64, Expr::reg(7, 64));
     let exits: FxHashMap<_, _> = blocks
         .iter()

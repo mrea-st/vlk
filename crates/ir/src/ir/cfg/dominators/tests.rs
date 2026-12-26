@@ -1,8 +1,13 @@
 use super::Dominators;
-use crate::ir::cfg::predecessors;
+use crate::ir::cfg::Lists;
+
+fn lists(successors: &[Vec<usize>]) -> Lists<usize> {
+    successors.iter().cloned().collect()
+}
 
 fn of(successors: &[Vec<usize>]) -> Dominators {
-    Dominators::new(successors, &predecessors(successors))
+    let successors = lists(successors);
+    Dominators::new(&successors, &successors.reversed())
 }
 
 #[test]
@@ -43,7 +48,7 @@ fn dominators_and_frontiers_follow_the_edges() {
         let dominators = of(&successors);
         assert_eq!(dominators.idom, idom, "{name}");
         assert_eq!(
-            dominators.frontiers(&predecessors(&successors)),
+            dominators.frontiers(&lists(&successors).reversed()),
             frontier,
             "{name}"
         );
@@ -87,5 +92,5 @@ fn dominance_follows_the_idom_chain_and_leaves_out_unreached_blocks() {
 fn an_empty_graph_has_no_dominators() {
     let dominators = of(&[]);
     assert!(dominators.idom.is_empty());
-    assert!(dominators.frontiers(&[]).is_empty());
+    assert!(dominators.frontiers(&Lists::with_capacity(0)).is_empty());
 }

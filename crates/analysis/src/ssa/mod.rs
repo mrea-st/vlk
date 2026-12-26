@@ -44,7 +44,7 @@ pub struct Ssa {
     pub ir: FunctionIr,
     /// The blocks each block is entered from; the entry block's list starts
     /// with `ENTRY`, the call into the function.
-    pub predecessors: Vec<Vec<usize>>,
+    pub predecessors: vlk_ir::ir::cfg::Lists<usize>,
     /// The graph, in which a switch with unknown cases leads to every block after it.
     pub cfg: Cfg,
     pub phis: Vec<Vec<Phi>>,
@@ -274,10 +274,15 @@ fn of(mut ir: FunctionIr) -> Ssa {
     let cfg = Cfg::with_unknown_cases(&ir);
     let dominators = cfg.dominators();
     let frontier = dominators.frontiers(&cfg.predecessors);
-    let mut predecessors = cfg.predecessors.clone();
-    if count > 0 {
-        predecessors[0].insert(0, ENTRY);
-    }
+    let predecessors: vlk_ir::ir::cfg::Lists<usize> = cfg
+        .predecessors
+        .iter()
+        .enumerate()
+        .map(|(block, from)| {
+            let entry = (block == 0).then_some(ENTRY);
+            entry.into_iter().chain(from.iter().copied())
+        })
+        .collect();
     let live = Liveness::on(&ir, &cfg);
 
     // Only a register live into a block where paths meet can need a φ.

@@ -112,7 +112,7 @@ impl<'a> Counts<'a> {
             };
             return next.into_iter().collect();
         }
-        cfg.successors[block].clone()
+        cfg.successors[block].to_vec()
     }
 
     fn run(&self, block: usize, until: usize, count: i64) -> Known {

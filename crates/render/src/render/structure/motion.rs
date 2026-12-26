@@ -75,12 +75,14 @@ pub(super) fn share_assignments(ir: &FunctionIr) -> Option<FunctionIr> {
     }
     let mut out = ir.clone();
     let mut changed = false;
-    let mut edges = vlk_ir::ir::cfg::Cfg::of(ir).successors;
-    for next in &mut edges {
+    let mut edges = vlk_ir::ir::cfg::Lists::with_capacity(ir.code.blocks.len());
+    for next in vlk_ir::ir::cfg::Cfg::of(ir).successors.iter() {
+        let mut next = next.to_vec();
         next.sort_unstable();
         next.dedup();
+        edges.push(next);
     }
-    let incoming = vlk_ir::ir::cfg::predecessors(&edges);
+    let incoming = edges.reversed();
     let later_incoming = incoming.iter().enumerate().skip(1);
     for (join, predecessors) in later_incoming {
         if predecessors.len() < 2

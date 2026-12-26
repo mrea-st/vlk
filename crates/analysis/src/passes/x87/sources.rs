@@ -35,7 +35,7 @@ pub(super) struct Sources {
     /// Those written with words of the unit's own only.
     pub(super) words: FxHashSet<RegisterIndex>,
     moves: Moves,
-    predecessors: Vec<Vec<usize>>,
+    predecessors: vlk_ir::ir::cfg::Lists<usize>,
 }
 
 impl Sources {
