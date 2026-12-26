@@ -164,7 +164,7 @@ impl<'a> Collector<'a> {
                 if let Some(escaped) = of(value) {
                     // A spill to a frame slot that holds only this argument,
                     // or a pointer into it, is followed through its reloads.
-                    if origins.slots.get(addr) == Some(&Some(escaped)) {
+                    if origins.slots.get(addr) == Some(&escaped) {
                         self.spills.push((block, position, escaped));
                     } else {
                         text.written.insert(escaped);

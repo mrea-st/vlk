@@ -2213,7 +2213,7 @@ struct Origins {
     pointer: u8,
     entry: Held,
     global: Held,
-    slots: FxHashMap<Expr, Option<RegisterIndex>>,
+    slots: FxHashMap<Expr, RegisterIndex>,
     /// How often each register is written; a call counts twice.
     definitions: FxHashMap<RegisterIndex, usize>,
     /// Only copies of an argument hold it, not values offset from it.
@@ -2233,17 +2233,19 @@ impl Origins {
         let mut lost_slots = FxHashMap::default();
         loop {
             let entry = self.entries(blocks, cfg);
-            let (mut global, mut slots) = self.walk(blocks, &entry);
+            let (mut global, slots) = self.walk(blocks, &entry);
             global.retain(|register, held| {
                 let before = self.global.get(register);
                 !lost_twice(&mut lost_registers, &register, before, Some(held))
             });
-            for (slot, held) in &mut slots {
-                let before = self.slots.get(slot).copied().flatten();
-                if lost_twice(&mut lost_slots, slot, before, *held) {
-                    *held = None;
-                }
-            }
+            let slots = slots
+                .into_iter()
+                .filter_map(|(slot, held)| {
+                    let before = self.slots.get(&slot).copied();
+                    let lost = lost_twice(&mut lost_slots, &slot, before, held);
+                    Some((slot, held.filter(|_| !lost)?))
+                })
+                .collect();
             if global == self.global && slots == self.slots {
                 return entry;
             }
@@ -2259,7 +2261,7 @@ impl Origins {
         &self,
         blocks: &[Block],
         cfg: &vlk_ir::ir::cfg::Cfg,
-    ) -> FxHashMap<Expr, Option<RegisterIndex>> {
+    ) -> FxHashMap<Expr, RegisterIndex> {
         let mut saved = FxHashMap::default();
         self.visit_on_some_way(blocks, cfg, &mut |_, _, stmt, origin| {
             if let StmtKind::Store {
@@ -2269,7 +2271,7 @@ impl Origins {
                 && let Some(index) = register_of(unwrapped(value, self.pointer))
                 && let Some(param) = origin.get(index)
             {
-                saved.entry(addr.clone()).or_insert(Some(param));
+                saved.entry(addr.clone()).or_insert(param);
             }
         });
         saved
@@ -2374,7 +2376,7 @@ impl Origins {
     fn held_in_slot(&self, expr: &Expr) -> Option<RegisterIndex> {
         match expr {
             Expr::Load { addr, width, .. } if *width == self.pointer => {
-                self.slots.get(addr.as_ref()).copied().flatten()
+                self.slots.get(addr.as_ref()).copied()
             }
             _ => None,
         }
@@ -2443,7 +2445,7 @@ impl Origins {
                             && matches!(lhs.as_ref(), Expr::Load { addr: held, width, .. }
                                 if **held == *addr && *width == self.pointer) =>
                         {
-                            self.slots.get(addr).copied().flatten()
+                            self.slots.get(addr).copied()
                         }
                         _ => None,
                     };
