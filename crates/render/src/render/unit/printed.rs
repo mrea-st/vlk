@@ -88,6 +88,13 @@ mod tests {
     }
 
     #[test]
+    fn the_pieces_of_a_program_are_its_text() {
+        let units = vec![function("f", 1), function("g", 3)];
+        let joined = crate::render::join(&units);
+        assert_eq!(crate::render::pieces(units).collect::<String>(), joined);
+    }
+
+    #[test]
     fn functions_among_other_text_share_what_they_need() {
         let mut printed = Printed::default();
         let units = [function("f", 1), function("f", 2), function("g", 3)];

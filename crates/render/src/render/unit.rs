@@ -194,7 +194,7 @@ pub fn join<'u>(units: impl IntoIterator<Item = &'u Unit>) -> String {
     let program = Program::of(&units);
     let mut text = program.declarations();
     for (unit, code) in units.iter().zip(&program.closed) {
-        text.push_str(&program.function(unit, code));
+        text.push_str(&written(&program.globals, unit, code));
     }
     text
 }
@@ -208,9 +208,32 @@ pub fn joined<'u>(units: impl IntoIterator<Item = &'u Unit>) -> Joined {
     Joined {
         declarations: program.declarations(),
         functions: functions
-            .map(|(unit, code)| program.function(unit, code))
+            .map(|(unit, code)| written(&program.globals, unit, code))
             .collect(),
     }
+}
+
+/// The program `units` make up, piece by piece. A unit goes once its function is given, so that
+/// a large program is never whole in memory.
+pub fn pieces(units: Vec<Unit>) -> impl Iterator<Item = String> {
+    let program = Program::of(&units.iter().collect::<Vec<_>>());
+    let declarations = program.declarations();
+    let Program {
+        closed, globals, ..
+    } = program;
+    // Only code with open parts is another once they are closed.
+    let closed: Vec<Option<String>> = closed
+        .into_iter()
+        .map(|code| match code {
+            Cow::Owned(code) => Some(code),
+            Cow::Borrowed(_) => None,
+        })
+        .collect();
+    let functions = units
+        .into_iter()
+        .zip(closed)
+        .map(move |(unit, code)| written(&globals, &unit, code.as_deref().unwrap_or(&unit.code)));
+    std::iter::once(declarations).chain(functions)
 }
 
 /// What the functions of a program need declared, and their code with its open parts closed.
@@ -281,14 +304,15 @@ impl<'u> Program<'u> {
         }
         format!("{START}{}{END}", self.declarations)
     }
+}
 
-    /// The function `unit`, whose code is `closed`.
-    fn function(&self, unit: &Unit, closed: &str) -> String {
-        let written = self.globals.written(&unit.globals, closed);
-        let written = match &unit.origins {
-            Some(origins) => super::lines::with_addresses(&written, origins),
-            None => written,
-        };
-        format!("{}{written}{}", unit.before, unit.after)
-    }
+/// The function `unit`, whose code is `closed`, with the data it names as `globals` declares
+/// them.
+fn written(globals: &Shared, unit: &Unit, closed: &str) -> String {
+    let written = globals.written(&unit.globals, closed);
+    let written = match &unit.origins {
+        Some(origins) => super::lines::with_addresses(&written, origins),
+        None => written,
+    };
+    format!("{}{written}{}", unit.before, unit.after)
 }

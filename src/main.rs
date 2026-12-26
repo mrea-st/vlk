@@ -240,11 +240,16 @@ fn decompile_functions(
             }
         }
     }
-    let code = if units.is_empty() {
-        String::new()
-    } else {
-        vlk::render::join(&units)
-    };
+    // With every function failed there is no code to frame; the errors above say why.
+    if units.is_empty() && !json {
+        return status;
+    }
+    let pieces = vlk::render::pieces(units);
+    if !json && !Terminal::stdout().interactive() {
+        pieces.for_each(|piece| print!("{piece}"));
+        return status;
+    }
+    let code: String = pieces.collect();
     let addr = addresses.first().copied().unwrap_or(0);
     if json {
         println!(
@@ -254,9 +259,7 @@ fn decompile_functions(
                 "code": code,
             })
         );
-    } else if !code.is_empty() {
-        // With every function failed there is no code to frame; the errors
-        // above say why.
+    } else {
         cli_output::print_code(binary, addr, title, &code, Language::C);
     }
     status

@@ -60,7 +60,7 @@ pub use function::{
 use names::{vacant_name, variable_name};
 use stmt::{argument, conformed, narrow_write, render_stmt, returned};
 pub use symbols::{FunctionSymbols, Symbols, callee_names};
-pub use unit::{Common, Joined, Printed, Unit, join, joined};
+pub use unit::{Common, Joined, Printed, Unit, join, joined, pieces};
 
 /// An x86 segment base supplied by the target execution context.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
