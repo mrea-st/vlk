@@ -324,7 +324,7 @@ fn search(
     if image.go_code(ir.addr) {
         return Vec::new();
     }
-    // Comparing the hashes of names takes a loop.
+    // Comparing the hashes of names takes a loop, and the address found is a result.
     let may_resolve = ir
         .code
         .blocks
@@ -332,8 +332,9 @@ fn search(
         .flat_map(|block| &block.stmts)
         .any(|stmt| {
             matches!(&stmt.kind,
-            StmtKind::Call(Call { target: Some(target), args: Some(args), .. })
+            StmtKind::Call(Call { target: Some(target), args: Some(args), outputs, .. })
                 if !args.is_empty()
+                    && outputs.iter().any(|output| output.register == crate::arch::RETURN)
                     && repeats(program, *target)
                     && !matches!(resolvers.get(*target), Some(None)))
         });
