@@ -1,4 +1,4 @@
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::RegisterIndex;
 
 use vlk_arch::arch::aarch64::LR;
@@ -6,6 +6,7 @@ use vlk_base::target::{Format, Isa};
 use vlk_ir::ir::visit::for_each_write;
 use vlk_ir::ir::{Block, Call, Expr, Operation, RegRef, Stmt, StmtKind, semantics};
 use vlk_loader::loader::Image;
+use vlk_program::program::Program;
 
 /// The functions that probe the stack for a large frame, by platform.
 const STACK_PROBES: [(Format, Isa, &str); 3] = [
@@ -14,14 +15,37 @@ const STACK_PROBES: [(Format, Isa, &str); 3] = [
     (Format::Pe, Isa::X86_64, "__chkstk"),
 ];
 
+/// Where the image has the probe of its platform.
+fn probes_of(image: &Image) -> FxHashSet<u64> {
+    let probe = |address: &u64| {
+        crate::conventions::runtime::callee_name(image, *address).is_some_and(|(name, outside)| {
+            outside && STACK_PROBES.contains(&(image.format, image.isa, name))
+        })
+    };
+    let entries = image.functions.keys().chain(image.imports.keys());
+    entries.copied().filter(probe).collect()
+}
+
 /// The stack probe touches each page the frame will cover and keeps the registers around
 /// it, the arguments included, which a call would leave unknown.
-pub(crate) fn drop_stack_probes(blocks: &mut [Block], image: &Image) {
-    if !matches!(image.format, Format::MachO | Format::Pe) {
+pub(crate) fn drop_stack_probes(blocks: &mut [Block], program: &Program) {
+    let image = program.image();
+    let known = &program.facts().stack_probes;
+    let known = known.get_or_init(|| probes_of(image));
+    if known.is_empty() {
         return;
     }
     let sp = vlk_arch::arch::stack_pointer(image.isa);
     for block in blocks {
+        let may_probe = |stmt: &Stmt| {
+            stmt.call().is_some_and(|call| {
+                matches!(call.through, Some(Expr::Reg { .. }))
+                    || super::called(image, stmt).is_some_and(|callee| known.contains(&callee))
+            })
+        };
+        if !block.stmts.iter().any(may_probe) {
+            continue;
+        }
         let mut slots: FxHashMap<RegisterIndex, u64> = FxHashMap::default();
         let mut addresses: FxHashMap<RegisterIndex, semantics::Constant> = FxHashMap::default();
         let mut probes = Vec::new();
@@ -37,17 +61,10 @@ pub(crate) fn drop_stack_probes(blocks: &mut [Block], image: &Image) {
                 }
                 _ => super::called(image, stmt),
             };
-            let name = callee
-                .and_then(|callee| crate::conventions::runtime::callee_name(image, callee))
-                .filter(|(_, outside)| *outside)
-                .map(|(name, _)| name);
-            let probe = STACK_PROBES.iter().any(|probe| {
-                (image.format, image.isa) == (probe.0, probe.1) && name == Some(probe.2)
-            });
-            if probe {
+            if callee.is_some_and(|callee| known.contains(&callee)) {
                 probes.push(position);
             }
-            let known = |expr: &Expr| {
+            let constant = |expr: &Expr| {
                 let register = |index| addresses.get(&index).copied();
                 semantics::constant(expr, &register, &|_| None)
             };
@@ -58,13 +75,13 @@ pub(crate) fn drop_stack_probes(blocks: &mut [Block], image: &Image) {
             {
                 match value {
                     Expr::Load { addr, width: 8, .. } => {
-                        slot = known(addr)
+                        slot = constant(addr)
                             .map(|(slot, _)| slot)
                             .filter(|slot| image.imports.contains_key(slot))
                             .map(|slot| (dest.index, slot));
                     }
                     value => {
-                        address = known(value).map(|value| (dest.index, value));
+                        address = constant(value).map(|value| (dest.index, value));
                     }
                 }
             }

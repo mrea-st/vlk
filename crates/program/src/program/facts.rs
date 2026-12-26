@@ -118,6 +118,13 @@ pub struct Facts {
     /// decode.
     #[serde(skip)]
     pub written_tables: OnceLock<Option<BTreeSet<u32>>>,
+    /// The functions each function computes with what they leave in a register after its
+    /// calls of them.
+    #[serde(skip)]
+    pub read_after_calls: Memo<(u64, RegisterIndex), Arc<FxHashSet<u64>>>,
+    /// Where the image has the function that probes the stack for a large frame.
+    #[serde(skip)]
+    pub stack_probes: OnceLock<FxHashSet<u64>>,
     #[serde(skip)]
     pub i386: I386,
     pub virtual_tables: VirtualTables,

@@ -132,7 +132,7 @@ pub fn lift_with(
                 composites::call(program, stmt, summaries);
             }
         }
-        drop_stack_probes(&mut blocks, image);
+        drop_stack_probes(&mut blocks, program);
         if image.isa == Isa::X86_64 {
             clobber_wide_registers(&mut blocks);
         }
