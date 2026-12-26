@@ -9,21 +9,19 @@ use vlk_arch::arch::RETURN;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{Block, Call, Expr, Operation, Stmt, StmtKind, is_temp};
 use vlk_loader::loader::Image;
-use vlk_program::program::{Memo, Program, ResultUse, ResultsShown};
+use vlk_program::program::{BodyShown, Memo, Program, ResultFate as Fate, ResultUse};
 
+use super::body_shown;
 use crate::lift::transfers::{callers, calls_itself};
 
 pub(crate) fn ignored_by_callers(program: &Program, addr: u64) -> bool {
-    let Some(shown) = shown(program, addr) else {
+    let Some(shown) = body_shown::of_code(program, addr) else {
         return false;
     };
     if shown.returns_value || callers(program, addr).is_empty() {
         return false;
     }
-    let result = Followed {
-        register: RETURN,
-        instead: super::float_result::float_return_slot(program.image()),
-    };
+    let result = Followed::integer(program.image());
     !reads(program, addr, result, &mut FxHashSet::default()).0
 }
 
@@ -43,12 +41,21 @@ pub(super) fn left_alone_by_callers(
 }
 
 /// A register a function returns a value in.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Followed {
     register: RegisterIndex,
     /// Where a function writes this one last and does not read it again, that is what it
     /// returns.
     instead: Option<RegisterIndex>,
+}
+
+impl Followed {
+    fn integer(image: &Image) -> Self {
+        Self {
+            register: RETURN,
+            instead: super::float_result::float_return_slot(image),
+        }
+    }
 }
 
 /// What the callers of a function do with the results that decide how many it returns.
@@ -234,18 +241,51 @@ fn integers_taken(
         .map_or(0, |arguments| arguments.count_in(convention.arguments()))
 }
 
-fn shown(program: &Program, addr: u64) -> Option<std::sync::Arc<ResultsShown>> {
-    program.facts().results_shown.get_or(addr, || {
-        let blocks = body(program, addr)?;
-        Some(std::sync::Arc::new(shown_by(program.image(), &blocks)))
-    })
+/// What `blocks` show of results.
+pub(super) fn shown_by(image: &Image, blocks: &[Block]) -> BodyShown {
+    BodyShown {
+        returns_value: returns_value(image.isa, blocks),
+        writes_result: writes_result(blocks),
+        results: result_fates(image, blocks),
+        further_results: further_uses(image, blocks),
+        ..BodyShown::default()
+    }
 }
 
-pub(super) fn shown_by(image: &Image, blocks: &[Block]) -> ResultsShown {
-    ResultsShown {
-        returns_value: returns_value(image.isa, blocks),
-        further: further_uses(image, blocks),
+/// What `blocks` do with the result of each function they call; none where that depends on a
+/// function they hand it to.
+fn result_fates(image: &Image, blocks: &[Block]) -> BTreeMap<u64, Option<Fate>> {
+    let result = Followed::integer(image);
+    let mut found = BTreeMap::new();
+    let mut successors = None;
+    for (index, block) in blocks.iter().enumerate() {
+        for (at, stmt) in block.stmts.iter().enumerate() {
+            let StmtKind::Call(Call {
+                target: Some(target),
+                ..
+            }) = &stmt.kind
+            else {
+                continue;
+            };
+            let known = found.entry(*target).or_insert(Some(Fate::Unused));
+            if *known == Some(Fate::Read) {
+                continue;
+            }
+            let successors =
+                successors.get_or_insert_with(|| vlk_ir::ir::cfg::Cfg::normal(blocks).successors);
+            let mut handed = false;
+            let fate = fate(blocks, successors, (index, at + 1), result, &mut |_| {
+                handed = true;
+                Fate::Unused
+            });
+            *known = match (fate, *known) {
+                (Fate::Read, _) => Some(Fate::Read),
+                (fate, Some(known)) if !handed => Some(fate.max(known)),
+                _ => None,
+            };
+        }
     }
+    found
 }
 
 /// The result registers that a function uses after its calls of each function, on some
@@ -377,7 +417,10 @@ fn uses_by_callers(program: &Program, addr: u64) -> Vec<(u64, ResultUse)> {
     callers(program, addr)
         .iter()
         .chain([&addr])
-        .filter_map(|&caller| Some((caller, shown(program, caller)?.further.get(&addr)?.clone())))
+        .filter_map(|&caller| {
+            let shown = body_shown::of_code(program, caller)?;
+            Some((caller, shown.further_results.get(&addr)?.clone()))
+        })
         .collect()
 }
 
@@ -627,13 +670,6 @@ pub(crate) fn returns_unset(
     ) == 0
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Fate {
-    Unused,
-    Returned,
-    Read,
-}
-
 /// The body without its callees' summaries, which would take lifting
 /// everything they reach: a call then names no arguments.
 #[expect(
@@ -664,40 +700,47 @@ fn reads(
         .facts()
         .result_reads
         .decide((addr, result.register), active, false, |active| {
+            let callers = callers(program, addr);
+            let callers = || callers.iter().copied().chain([addr]);
+            // Most callers show what they do with it without their bodies lifted again.
+            let followed = result == Followed::integer(program.image());
+            let shows = |caller| {
+                followed
+                    .then(|| body_shown::of_code(program, caller))
+                    .flatten()
+            };
+            let fate_in = |shown: &BodyShown| shown.results.get(&addr).copied();
+            if callers()
+                .filter_map(shows)
+                .any(|shown| fate_in(&shown) == Some(Some(Fate::Read)))
+            {
+                return (true, false);
+            }
             let mut provisional = false;
             let mut read = false;
             let mut called = false;
             let mut known = FxHashMap::default();
-            for &caller in callers(program, addr).iter().chain([&addr]) {
-                let Some(blocks) = body(program, caller) else {
+            for caller in callers() {
+                let shown = shows(caller);
+                let fate = match shown.as_deref().map(fate_in) {
+                    Some(None) => None,
+                    Some(Some(Some(fate))) => Some(fate),
+                    _ => {
+                        let Some(blocks) = body(program, caller) else {
+                            read = true;
+                            break;
+                        };
+                        fate_after(&blocks, addr, result, &mut |call| {
+                            handed(program, call, result, &mut known)
+                        })
+                    }
+                };
+                called |= fate.is_some() && caller != addr;
+                if fate == Some(Fate::Read) {
                     read = true;
                     break;
-                };
-                let successors = vlk_ir::ir::cfg::Cfg::normal(&blocks).successors;
-                let mut returned = false;
-                for (index, block) in blocks.iter().enumerate() {
-                    for (position, stmt) in block.stmts.iter().enumerate() {
-                        if let StmtKind::Call(Call {
-                            target: Some(target),
-                            ..
-                        }) = &stmt.kind
-                            && *target == addr
-                        {
-                            called |= caller != addr;
-                            let from = (index, position + 1);
-                            match fate(&blocks, &successors, from, result, &mut |call| {
-                                handed(program, call, result, &mut known)
-                            }) {
-                                Fate::Read => read = true,
-                                Fate::Returned => returned = true,
-                                Fate::Unused => {}
-                            }
-                        }
-                    }
                 }
-                if read {
-                    break;
-                }
+                let returned = fate == Some(Fate::Returned);
                 // A result passed on to the caller's return is read when the caller
                 // returns a value: an explicit assignment, one its own callers read,
                 // or, without callers, any value its body leaves in the register.
@@ -711,12 +754,12 @@ fn reads(
                                 || ret.precision().is_some() == (result.register == RETURN)
                         });
                 if returned && caller != addr && !declared_other {
-                    let own =
-                        result.register == RETURN && returns_value(program.image().isa, &blocks);
-                    let returns_value = if own {
+                    let shown =
+                        body_shown::of_code(program, caller).filter(|_| result.register == RETURN);
+                    let returns_value = if shown.as_ref().is_some_and(|shown| shown.returns_value) {
                         true
-                    } else if callers(program, caller).is_empty() {
-                        result.register != RETURN || writes_result(&blocks)
+                    } else if self::callers(program, caller).is_empty() {
+                        shown.is_none_or(|shown| shown.writes_result)
                     } else {
                         let (value, leaned) = reads(program, caller, result, active);
                         provisional |= leaned;
@@ -968,6 +1011,29 @@ fn handed(
     });
     known.insert(target, Some(fate));
     fate
+}
+
+/// The most that `blocks` do with what the function at `addr` leaves in the register of
+/// `result`, where they call it.
+fn fate_after(
+    blocks: &[Block],
+    addr: u64,
+    result: Followed,
+    handed: &mut dyn FnMut(&Stmt) -> Fate,
+) -> Option<Fate> {
+    let successors = vlk_ir::ir::cfg::Cfg::normal(blocks).successors;
+    let mut worst = None;
+    for (index, block) in blocks.iter().enumerate() {
+        for (position, stmt) in block.stmts.iter().enumerate() {
+            if matches!(&stmt.kind, StmtKind::Call(Call { target: Some(target), .. })
+                if *target == addr)
+            {
+                let from = (index, position + 1);
+                worst = worst.max(Some(fate(blocks, &successors, from, result, handed)));
+            }
+        }
+    }
+    worst
 }
 
 /// The most that is done with the value in the register of `result` on the paths from

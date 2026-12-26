@@ -1,7 +1,6 @@
-use std::cell::RefCell;
 use std::sync::Arc;
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 use vlk_arch::arch::RegisterIndex;
 
 use vlk_base::error::LiftError;
@@ -300,27 +299,24 @@ pub(super) fn search_tables<E>(
         starts: begun,
         unpaired,
     } = searched;
-    let isa = program.image().isa;
-    let answers = RefCell::new(FxHashMap::default());
-    let asked = |target| {
-        let summary = summaries(target);
-        let mut answers = answers.borrow_mut();
-        answers
-            .entry(target)
-            .or_insert_with(|| lift::call_summary(isa, summary.clone()));
-        summary
-    };
-    let mut starts = begun.clone();
-    let mut blocks = lift(&starts, &asked)?;
-    if !blocks.iter().any(jump_table::ends_in_jump) {
+    let (found, answers) = super::lifts::answered(program.image().isa, summaries, |asked| {
+        let mut starts = begun.clone();
+        let mut blocks = lift(&starts, asked)?;
+        if !blocks.iter().any(jump_table::ends_in_jump) {
+            return Ok((blocks, None));
+        }
+        let extent = addr..addr.saturating_add(size);
+        let found = find_tables(program, extent, &mut starts, &mut blocks, |starts| {
+            lift(starts, asked)
+        })?;
+        Ok((blocks, Some((starts, found))))
+    });
+    let (blocks, tables) = found?;
+    let Some((starts, found)) = tables else {
         return Ok((blocks, Arc::default()));
-    }
-    let extent = addr..addr.saturating_add(size);
-    let found = find_tables(program, extent, &mut starts, &mut blocks, |starts| {
-        lift(starts, &asked)
-    })?;
+    };
     let tables = Arc::new(JumpTables {
-        answers: answers.into_inner().into_iter().collect(),
+        answers,
         starts,
         found,
     });
@@ -614,14 +610,10 @@ fn recover_signature(
     landing_pads: &[(u64, Vec<(u64, u64)>)],
 ) -> signature::Signature {
     let image = program.image();
-    let mut signature = signature::recover_for(
-        program,
-        function,
-        blocks,
-        landing_pads,
-        signature::Typing::Typed,
-        &|target| super::summary::summary(program, target),
-    );
+    let mut signature =
+        signature::recover_for(program, function, blocks, landing_pads, &|target| {
+            super::summary::summary(program, target)
+        });
     // Go lists the registers that pass a function's arguments: one read
     // past them, as one handed on to a callee is, is no parameter.
     if let Some(listed) = vlk_loader::loader::go::argument_registers(image, function.addr) {

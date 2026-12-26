@@ -186,14 +186,12 @@ fn returns_pointer(
 }
 
 /// What the function at `function`, lifted as `blocks`, leaves in the return register.
-/// `summary` is the rest of what is known of it, and `typed` gives its parameters with
-/// the types the body shows, which `signature` may lack.
+/// `summary` is the rest of what is known of it.
 pub(crate) fn left(
     program: &Program,
     function: &Function,
     blocks: &[Block],
     signature: &Signature,
-    typed: impl FnOnce() -> Vec<Param>,
     summary: &Summary,
 ) -> Left {
     let image = program.image();
@@ -287,12 +285,11 @@ pub(crate) fn left(
     } else if summary.narrow_return {
         Returned::Integer(4)
     } else if values().all(|value| may_be_pointer(value, frame))
-        && let params = typed()
-        && (params.iter().any(|param| param.ty.is_pointer())
+        && (signature.params.iter().any(|param| param.ty.is_pointer())
             || sources
                 .iter()
                 .any(|source| matches!(source, Source::Call(_))))
-        && returns_pointer(program, function, blocks, &params)
+        && returns_pointer(program, function, blocks, &signature.params)
     {
         Returned::Pointer
     } else if values().count() == sources.len() && values().all(|value| small_number(image, value))

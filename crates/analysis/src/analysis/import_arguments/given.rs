@@ -6,7 +6,7 @@ use vlk_arch::arch::RegisterIndex;
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_ir::ir::visit::{for_each_expr_read, statement_reads_register, statement_writes_register};
 use vlk_ir::ir::{Block, Call, Stmt, StmtKind};
-use vlk_program::program::Program;
+use vlk_program::program::{FloatLeft, Program};
 use vlk_types::types::{CType, CallKind, Convention};
 
 use super::entries::{Entries, Places};
@@ -17,47 +17,43 @@ const PASSED_ON: u8 = 2;
 
 type At = (usize, usize);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Left {
-    /// A float it returns.
-    Float,
-    /// A float it may return: nothing tells what it does.
-    Open,
-    /// What was there before.
-    Unchanged,
-    Nothing,
-}
-
 /// What `stmt`, a call, leaves in that register, by what its callee is declared to return or
 /// else by the code of that.
-pub(super) fn left(program: &Program, stmt: &Stmt) -> Left {
+pub(super) fn left(program: &Program, stmt: &Stmt) -> FloatLeft {
     left_within(program, stmt, PASSED_ON)
 }
 
-fn left_within(program: &Program, stmt: &Stmt, passes: u8) -> Left {
+fn left_within(program: &Program, stmt: &Stmt, passes: u8) -> FloatLeft {
     let image = program.image();
     if let Some(prototype) = vlk_prototypes::prototypes::called(image, stmt) {
         return declared(&prototype.ret);
     }
     let Some(target) = crate::lift::called(image, stmt) else {
-        return Left::Open;
+        return FloatLeft::Open;
     };
     if undeclared(image, target) {
-        return Left::Open;
+        return FloatLeft::Open;
     }
     if let Ok(Some(declaration)) = crate::analysis::calls::declaration(image, target) {
         return declared(&declaration.signature.ret);
     }
     let Some(passes) = passes.checked_sub(1) else {
-        return Left::Open;
+        return FloatLeft::Open;
     };
+    let left = &program.facts().float_left;
+    left.get_or((target, passes), || left_by(program, target, passes))
+}
+
+/// What the function at `target` leaves in that register, by its code.
+fn left_by(program: &Program, target: u64, passes: u8) -> FloatLeft {
+    let image = program.image();
     let convention = crate::lift::convention_of(program, target);
     let (Some(blocks), Some(&register)) = (
         // The pairs a full lift makes are inferred from what this is asked for.
         lifted(program, target),
         convention.float_arguments().first(),
     ) else {
-        return Left::Open;
+        return FloatLeft::Open;
     };
     let mut returned = BTreeSet::new();
     let mut integer_read = FxHashSet::default();
@@ -99,24 +95,24 @@ fn left_within(program: &Program, stmt: &Stmt, passes: u8) -> Left {
     for source in returned {
         match source {
             // A float it returned would be there on every way out.
-            Source::Lost => return Left::Nothing,
+            Source::Lost => return FloatLeft::Nothing,
             Source::Entered => unchanged = true,
             Source::Given(Some(call)) => {
                 match left_within(program, &blocks[call.0].stmts[call.1], passes) {
-                    Left::Nothing => return Left::Nothing,
-                    Left::Open if integer_read.contains(&call) => return Left::Nothing,
-                    Left::Open => open = true,
-                    Left::Float | Left::Unchanged => float = true,
+                    FloatLeft::Nothing => return FloatLeft::Nothing,
+                    FloatLeft::Open if integer_read.contains(&call) => return FloatLeft::Nothing,
+                    FloatLeft::Open => open = true,
+                    FloatLeft::Float | FloatLeft::Unchanged => float = true,
                 }
             }
             Source::Given(None) | Source::Write(..) => float = true,
         }
     }
     match (float, open, unchanged) {
-        (true, ..) => Left::Float,
-        (false, true, _) => Left::Open,
-        (false, false, true) => Left::Unchanged,
-        (false, false, false) => Left::Nothing,
+        (true, ..) => FloatLeft::Float,
+        (false, true, _) => FloatLeft::Open,
+        (false, false, true) => FloatLeft::Unchanged,
+        (false, false, false) => FloatLeft::Nothing,
     }
 }
 
@@ -135,11 +131,11 @@ pub(super) fn reads_itself(stmt: &Stmt, register: RegisterIndex) -> bool {
 }
 
 /// By the type a function is declared to return: a structure may hold a float.
-fn declared(ty: &CType) -> Left {
+fn declared(ty: &CType) -> FloatLeft {
     if *ty == CType::Void || ty.is_pointer() || ty.integer().is_some() {
-        Left::Nothing
+        FloatLeft::Nothing
     } else {
-        Left::Float
+        FloatLeft::Float
     }
 }
 
@@ -165,7 +161,7 @@ impl Floats {
         sources: &BTreeSet<Source>,
         blocks: &[Block],
         convention: Convention,
-        leaves: &dyn Fn(&Stmt) -> Left,
+        leaves: &dyn Fn(&Stmt) -> FloatLeft,
         passes: &dyn Fn(At, RegisterIndex) -> bool,
     ) -> BTreeSet<Source> {
         let mut found = BTreeSet::new();
@@ -185,20 +181,20 @@ impl Floats {
                 .any(|(write, register)| passes(*write, *register));
             let read = self.integer_read.contains(&call) || moved.count() != 0 && !handed;
             let left = if !convention.mixed_results() && (read || handed) {
-                Left::Nothing
+                FloatLeft::Nothing
             } else {
                 match leaves(&blocks[call.0].stmts[call.1]) {
-                    Left::Open if read => Left::Nothing,
+                    FloatLeft::Open if read => FloatLeft::Nothing,
                     left => left,
                 }
             };
             let before = self.before.get(&call);
             match (left, before) {
-                (Left::Nothing, _) => {
+                (FloatLeft::Nothing, _) => {
                     found.insert(Source::Lost);
                 }
                 // One it was passed may be a member of what it returns.
-                (Left::Unchanged, Some(before))
+                (FloatLeft::Unchanged, Some(before))
                     if !before
                         .iter()
                         .any(|source| matches!(source, Source::Write(..))) =>
@@ -221,7 +217,7 @@ mod tests {
     use vlk_loader::loader::{Function, Image};
 
     /// What a call of the function at 0 of x86-64 `code`, which has others at `starts`, leaves.
-    fn left_by(code: &[u8], starts: &[u64]) -> Left {
+    fn left_by(code: &[u8], starts: &[u64]) -> FloatLeft {
         let mut image = Image::from_code(Isa::X86_64, 0, code.to_vec());
         let ends = starts.iter().skip(1).copied().chain([code.len() as u64]);
         for (&addr, end) in starts.iter().zip(ends) {
@@ -251,18 +247,18 @@ mod tests {
     fn the_code_of_a_function_tells_whether_it_may_return_a_float() {
         // cvtsi2sd xmm0, rdi; lea rax, [rdi + 1]; ret: a structure of both
         let both = [0xf2, 0x48, 0x0f, 0x2a, 0xc7, 0x48, 0x8d, 0x47, 0x01, 0xc3];
-        assert_eq!(left_by(&both, &[0]), Left::Float);
+        assert_eq!(left_by(&both, &[0]), FloatLeft::Float);
         // lea rax, [rdi + 1]; ret
-        assert_eq!(left_by(&both[5..], &[0]), Left::Unchanged);
+        assert_eq!(left_by(&both[5..], &[0]), FloatLeft::Unchanged);
         // jmp to the one, and to the other
         let to = |code: &[u8]| [&[0xe9, 0, 0, 0, 0], code].concat();
-        assert_eq!(left_by(&to(&both), &[0, 5]), Left::Float);
+        assert_eq!(left_by(&to(&both), &[0, 5]), FloatLeft::Float);
         // test edi, edi; je +4; cvtsi2sd xmm0, edi; ret: set on one way only
         let some = [0x85, 0xff, 0x74, 0x04, 0xf2, 0x0f, 0x2a, 0xc7, 0xc3];
-        assert_eq!(left_by(&some, &[0]), Left::Float);
+        assert_eq!(left_by(&some, &[0]), FloatLeft::Float);
         // movsd xmm0, [rdi]; movsd [rsi], xmm0; ret: stored, too
         let stored = [0xf2, 0x0f, 0x10, 0x07, 0xf2, 0x0f, 0x11, 0x06, 0xc3];
-        assert_eq!(left_by(&stored, &[0]), Left::Float);
+        assert_eq!(left_by(&stored, &[0]), FloatLeft::Float);
     }
 
     #[test]
@@ -272,9 +268,9 @@ mod tests {
             0x48, 0x83, 0xec, 0x08, 0xff, 0x17, 0x84, 0xc0, 0x0f, 0x94, 0xc0, 0x48, 0x83, 0xc4,
             0x08, 0xc3,
         ];
-        assert_eq!(left_by(&tested, &[0]), Left::Nothing);
+        assert_eq!(left_by(&tested, &[0]), FloatLeft::Nothing);
         // The same without a look at the result
         let kept = [&tested[..6], &tested[11..]].concat();
-        assert_eq!(left_by(&kept, &[0]), Left::Open);
+        assert_eq!(left_by(&kept, &[0]), FloatLeft::Open);
     }
 }

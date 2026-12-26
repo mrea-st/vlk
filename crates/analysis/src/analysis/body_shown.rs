@@ -1,0 +1,61 @@
+//! What the body of each function shows by itself. A body is lifted without what is known of
+//! the functions it calls once, all of this is read of it, and the lift need not be kept.
+
+use std::sync::Arc;
+
+use vlk_ir::ir::visit::for_each_write;
+use vlk_ir::ir::{Block, Call, StmtKind};
+use vlk_loader::loader::Image;
+use vlk_program::program::{BodyShown, Callees, Program, Summary};
+use vlk_types::types::Registers;
+
+pub(super) fn of(program: &Program, addr: u64) -> Option<Arc<BodyShown>> {
+    program.facts().bodies.get_or(addr, || {
+        let blocks = super::summary::body(program, addr, &|_| Summary::default())?;
+        Some(Arc::new(shown(program.image(), addr, &blocks)))
+    })
+}
+
+/// The same, but none for a linkage stub, whose code tells nothing of the function it leads to.
+pub(super) fn of_code(program: &Program, addr: u64) -> Option<Arc<BodyShown>> {
+    let function = program.image().functions.get(&addr)?;
+    of(program, addr).filter(|_| !function.is_import_stub())
+}
+
+fn shown(image: &Image, addr: u64, blocks: &[Block]) -> BodyShown {
+    let mut written = Registers::default();
+    for stmt in blocks.iter().flat_map(|block| &block.stmts) {
+        for_each_write(stmt, |register| written.insert(register));
+    }
+    BodyShown {
+        callees: callees(image, addr, blocks),
+        written,
+        floats: super::results::registers::floats_shown(image, addr, blocks, written),
+        after_calls: super::float_result::after_calls(image, blocks),
+        vectors: super::wide_values::uses_vectors(image.isa, blocks),
+        ..super::results::shown_by(image, blocks)
+    }
+}
+
+fn callees(image: &Image, addr: u64, blocks: &[Block]) -> Callees {
+    let targets = blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .filter_map(|stmt| match &stmt.kind {
+            StmtKind::Call(Call { target, .. }) => *target,
+            _ => None,
+        });
+    let (mut others, mut interior): (Vec<u64>, Vec<u64>) =
+        targets.partition(|target| image.functions.contains_key(target));
+    others.sort_unstable();
+    others.dedup();
+    interior.sort_unstable();
+    interior.dedup();
+    let itself = others.contains(&addr);
+    others.retain(|target| *target != addr);
+    Callees {
+        others,
+        itself,
+        interior,
+    }
+}

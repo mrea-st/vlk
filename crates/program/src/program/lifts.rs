@@ -24,9 +24,39 @@ type KeptLifts = FxHashMap<LiftKey, Vec<Arc<CachedLift>>>;
 
 #[derive(Debug)]
 struct CachedLift {
-    answers: Vec<(u64, Summary)>,
-    without_summaries: bool,
+    answers: Answers,
     blocks: Lifted,
+}
+
+/// What each callee answered a lift, ascending by its address, none where nothing was known
+/// of it: what every callee answers the lifts most often made and kept longest.
+#[derive(Debug, Default, PartialEq)]
+pub struct Answers(Box<[(u64, Option<Box<Summary>>)]>);
+
+impl Answers {
+    fn unknown(&self) -> bool {
+        self.0.iter().all(|(_, answer)| answer.is_none())
+    }
+
+    /// Whether `same` accepts every answer.
+    fn all(&self, same: impl Fn(u64, &Summary) -> bool) -> bool {
+        let unknown = Summary::default();
+        let mut answers = self.0.iter();
+        answers.all(|(target, answer)| same(*target, answer.as_deref().unwrap_or(&unknown)))
+    }
+}
+
+impl FromIterator<(u64, Summary)> for Answers {
+    fn from_iter<T: IntoIterator<Item = (u64, Summary)>>(answers: T) -> Self {
+        let unknown = Summary::default();
+        let known = |answer| (answer != unknown).then(|| Box::new(answer));
+        let mut answers: Vec<_> = answers
+            .into_iter()
+            .map(|(target, answer)| (target, known(answer)))
+            .collect();
+        answers.sort_unstable_by_key(|(target, _)| *target);
+        Self(answers.into())
+    }
 }
 
 /// A function's blocks with its jump tables applied, and the lift and the
@@ -68,7 +98,7 @@ impl JumpTable {
 #[derive(Debug, Default)]
 pub struct JumpTables {
     /// What each callee answered those lifts.
-    pub answers: Vec<(u64, Summary)>,
+    pub answers: Answers,
     /// The block starts the last of them was asked for, which holds the tables.
     pub starts: FxHashSet<u64>,
     pub found: Vec<JumpTable>,
@@ -110,11 +140,7 @@ impl Lifts {
             .cloned()
             .unwrap_or_default();
         kept.iter()
-            .find(|lift| {
-                lift.answers
-                    .iter()
-                    .all(|(target, summary)| same(*target, summary))
-            })
+            .find(|lift| lift.answers.all(&same))
             .map(|lift| lift.blocks.clone())
     }
 
@@ -125,8 +151,7 @@ impl Lifts {
         addr: u64,
         size: u64,
         targets: &FxHashSet<u64>,
-        answers: Vec<(u64, Summary)>,
-        without_summaries: bool,
+        answers: Answers,
         blocks: Lifted,
     ) -> Lifted {
         let mut lifts = self.kept.lock().expect("lifts lock");
@@ -141,29 +166,15 @@ impl Lifts {
         if kept.len() == KEPT_LIFTS {
             let oldest = kept
                 .iter()
-                .position(|lift| lift.without_summaries == without_summaries)
+                .position(|lift| lift.answers.unknown() == answers.unknown())
                 .unwrap_or(0);
             kept.remove(oldest);
         }
         kept.push(Arc::new(CachedLift {
             answers,
-            without_summaries,
             blocks: blocks.clone(),
         }));
         blocks
-    }
-
-    /// Drops the lifts of one function made with callee summaries. What
-    /// asks for one again lifts again.
-    pub fn forget_summarized(&self, addr: u64, size: u64, targets: &FxHashSet<u64>) {
-        let mut lifts = self.kept.lock().expect("lifts lock");
-        if let Some(kept) = lifts
-            .get_mut(&addr)
-            .and_then(|kept| kept.get_mut(&key(size, targets)))
-        {
-            kept.retain(|lift| lift.without_summaries);
-        }
-        self.bodies.lock().expect("bodies lock").remove(&addr);
     }
 
     pub fn forget(&self, addr: u64, size: u64, targets: &FxHashSet<u64>) {
@@ -218,10 +229,7 @@ impl Lifts {
         kept.into_iter()
             .filter(|(searched, _)| *searched == key)
             .map(|(_, tables)| tables)
-            .find(|tables| {
-                let mut answers = tables.answers.iter();
-                answers.all(|(target, summary)| same(*target, summary))
-            })
+            .find(|tables| tables.answers.all(&same))
     }
 
     /// Keeps the tables a search from `starts` found.

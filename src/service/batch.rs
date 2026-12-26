@@ -355,11 +355,7 @@ impl Binary {
     /// share the work.
     fn prepare_summaries(&self, deadline: Option<Instant>) -> Result<()> {
         if crate::parallel::threads() > 1 {
-            return analysis::summary::prepare(
-                &self.program,
-                deadline,
-                analysis::summary::Bodies::Dropped,
-            );
+            return analysis::summary::prepare(&self.program, deadline);
         }
         Ok(())
     }

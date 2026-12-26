@@ -1,4 +1,5 @@
 mod arguments;
+mod body_shown;
 mod facts;
 mod lifts;
 mod memo;
@@ -8,11 +9,15 @@ mod summary;
 use vlk_loader::loader::Image;
 
 pub use arguments::{Arguments, Further, Source};
-pub use facts::{
-    Facts, I386, I386Inputs, I386Scan, ImportArguments, Kinds, Outlined, Paired, PointerCall,
-    ReadAfterCalls, ResultUse, ResultsShown, Undecided, VirtualTables,
+pub use body_shown::{
+    BodyShown, Callees, FloatHeld, FloatOfCall, FloatReturned, FloatsShown, ReadAfterCalls,
+    ResultFate, ResultUse,
 };
-pub use lifts::{Body, JumpTable, JumpTables, Lifts};
+pub use facts::{
+    Facts, FloatLeft, FloatReads, I386, I386Inputs, I386Scan, ImportArguments, Outlined, Paired,
+    PointerCall, Undecided, VirtualTables,
+};
+pub use lifts::{Answers, Body, JumpTable, JumpTables, Lifts};
 pub use memo::Memo;
 pub use summary::{ParameterKinds, Returned, Summary, UpperUse, WideValues};
 

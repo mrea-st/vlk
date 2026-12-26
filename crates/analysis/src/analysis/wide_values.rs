@@ -16,7 +16,7 @@ use vlk_arch::arch::RegisterIndex;
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_base::target::Isa;
 use vlk_ir::ir::visit::{for_each_expr_read, reads_memory};
-use vlk_ir::ir::{BinOp, Call, CallOutput, Expr, Operation, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Block, Call, CallOutput, Expr, Operation, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_program::program::{Program, Returned, Summary, WideValues};
 use vlk_types::types::abi::TypeLayout;
@@ -46,6 +46,9 @@ fn found(program: &Program, address: u64, passes: u8) -> Option<Arc<WideValues>>
         return None;
     }
     program.facts().wide_values.get_or((address, passes), || {
+        if none_shown(program, address, passes) {
+            return None;
+        }
         if let Some(fewer) = passes.checked_sub(1)
             && same_with(program, address, fewer)
         {
@@ -66,27 +69,58 @@ fn same_with(program: &Program, address: u64, fewer: u8) -> bool {
     if fewer == 0 && program.image().isa == Isa::X86_64 {
         return false;
     }
-    let Some(blocks) = super::results::body(program, address) else {
+    let shown = super::body_shown::of_code(program, address);
+    shown
+        .iter()
+        .flat_map(|shown| shown.callees.functions(address))
+        .all(|target| {
+            if super::abi::composite_call(program, target).is_some() {
+                return true;
+            }
+            let few = || found(program, target, fewer.checked_sub(1)?);
+            match (found(program, target, fewer), few()) {
+                (None, None) => true,
+                (Some(values), Some(few)) => Arc::ptr_eq(&values, &few),
+                _ => false,
+            }
+        })
+}
+
+/// Whether the code of the function uses no vector in a register, nor does any function it
+/// calls take or return one there. On x86 any function that touches an xmm register may.
+fn none_shown(program: &Program, address: u64, passes: u8) -> bool {
+    let Some(shown) = super::body_shown::of_code(program, address) else {
         return true;
     };
-    let mut calls = blocks
-        .iter()
-        .flat_map(|block| &block.stmts)
-        .filter_map(Stmt::call);
-    calls.all(|call| {
-        let Some(target) = call.target.filter(|_| call.through.is_none()) else {
-            return true;
-        };
-        if super::abi::composite_call(program, target).is_some() {
-            return true;
-        }
-        let few = || found(program, target, fewer.checked_sub(1)?);
-        match (found(program, target, fewer), few()) {
-            (None, None) => true,
-            (Some(values), Some(few)) => Arc::ptr_eq(&values, &few),
-            _ => false,
-        }
-    })
+    let none = |target| {
+        super::abi::composite_call(program, target).is_none()
+            && passes
+                .checked_sub(1)
+                .is_none_or(|fewer| found(program, target, fewer).is_none())
+    };
+    !shown.vectors
+        && shown.callees.interior.iter().copied().all(none)
+        && shown.callees.functions(address).all(none)
+}
+
+/// Whether `blocks` may use a vector in a register, apart from what their calls pass and
+/// return.
+pub(super) fn uses_vectors(isa: Isa, blocks: &[Block]) -> bool {
+    isa == Isa::X86_64
+        || blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .any(|stmt| uses_vector(isa, stmt))
+}
+
+fn uses_vector(isa: Isa, stmt: &Stmt) -> bool {
+    let alone = |register| vector_alone(isa, register);
+    matches!(&stmt.kind, StmtKind::Assign { dest, value, .. }
+        if alone(dest.index) && (isa.powerpc() || !matches!(value, Expr::Const(..) | Expr::Apply { op: Operation::Undefined, .. })))
+        || stmt
+            .operands()
+            .into_iter()
+            .any(|operand| vlk_ir::ir::visit::reads_any(operand, alone))
 }
 
 /// The vectors of more than 16 bytes that the Go function at `address`, which only assembly
@@ -318,14 +352,6 @@ fn read(program: &Program, address: u64, passes: u8) -> Option<WideValues> {
     }
     let alone = |register| vector_alone(isa, register);
     let stmts = || ir.code.blocks.iter().flat_map(|block| &block.stmts);
-    let touched = |stmt: &Stmt| {
-        matches!(&stmt.kind, StmtKind::Assign { dest, value, .. }
-            if alone(dest.index) && (isa.powerpc() || !matches!(value, Expr::Const(..) | Expr::Apply { op: Operation::Undefined, .. })))
-            || stmt
-                .operands()
-                .into_iter()
-                .any(|operand| vlk_ir::ir::visit::reads_any(operand, alone))
-    };
     let read = |register| super::results::read_by_callers(program, address, register);
     // Where each result may be: the slots of its register.
     let go = image.go_code(address);
@@ -372,7 +398,7 @@ fn read(program: &Program, address: u64, passes: u8) -> Option<WideValues> {
                 && !read(vlk_arch::arch::RETURN)
     };
     if calls.is_empty()
-        && !stmts().any(touched)
+        && !stmts().any(|stmt| uses_vector(isa, stmt))
         && !(halves && (returning.iter().flatten().any(set) || crosses()))
     {
         return None;

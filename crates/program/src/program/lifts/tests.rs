@@ -19,7 +19,7 @@ fn forgetting_a_function_drops_all_its_lifts_and_its_body() {
         (0x1000, &[0x1010, 0x1020]),
         (0x2000, &[]),
     ] {
-        let recorded = lifts.record(addr, 0x40, &targets(starts), Vec::new(), true, blocks());
+        let recorded = lifts.record(addr, 0x40, &targets(starts), Answers::default(), blocks());
         assert!(recorded.is_ok(), "recorded lift of {addr:#x}");
     }
     let kept = |addr, starts: &[u64]| {
@@ -73,16 +73,9 @@ fn few_lifts_of_a_function_are_kept_and_the_one_without_summaries_among_them() {
     };
     let record = |arity: Option<usize>| {
         let summary = taking(arity);
-        let answers = vec![(0x2000, summary)];
+        let answers = Answers::from_iter([(0x2000, summary)]);
         lifts
-            .record(
-                0x1000,
-                0x40,
-                &targets(&[]),
-                answers,
-                arity.is_none(),
-                blocks(),
-            )
+            .record(0x1000, 0x40, &targets(&[]), answers, blocks())
             .expect("lifted blocks")
     };
     let plain = record(None);

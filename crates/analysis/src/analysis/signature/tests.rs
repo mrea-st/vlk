@@ -1814,7 +1814,6 @@ fn a_result_register_only_returned_is_no_register_parameter() {
             Convention::Win64,
             &|_| None,
             Default::default(),
-            super::Typing::Untyped,
         );
         let takes_rax = signature.params.iter().any(|param| param.index == 0);
         assert_eq!(takes_rax, takes);

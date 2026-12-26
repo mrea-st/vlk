@@ -1,14 +1,15 @@
 //! The code of a function as lifted, with its calls completed by what the analysis knows of the
 //! functions they reach.
 
+use std::cell::RefCell;
 use std::sync::Arc;
 
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_base::error::LiftError;
 use vlk_base::target::Isa;
 use vlk_ir::ir::Block;
-use vlk_program::program::{Program, Summary};
+use vlk_program::program::{Answers, Program};
 
 use super::{composites, word_calls};
 use crate::lift::{
@@ -74,34 +75,36 @@ pub(crate) fn lift_shared_with_targets(
     {
         return found;
     }
-    let answers = std::cell::RefCell::new(Vec::new());
-    let blocks = lift_with(program, addr, size, extra_targets, &|target| {
-        let summary = summaries(target);
-        answers
-            .borrow_mut()
-            .push((target, call_summary(isa, summary.clone())));
-        summary
-    })
-    .map(|mut blocks| {
+    let (blocks, answers) = answered(isa, summaries, |summaries| {
+        lift_with(program, addr, size, extra_targets, summaries)
+    });
+    let blocks = blocks.map(|mut blocks| {
         for block in &mut blocks {
             block.stmts.shrink_to_fit();
         }
         blocks.shrink_to_fit();
         Arc::new(blocks)
     });
-    let mut answers = answers.into_inner();
-    answers.sort_unstable_by_key(|(target, _)| *target);
-    answers.dedup_by_key(|(target, _)| *target);
-    let unknown = call_summary(isa, Summary::default());
-    let without_summaries = answers.iter().all(|(_, answer)| *answer == unknown);
-    program.facts().lifts.record(
-        addr,
-        size,
-        extra_targets,
-        answers,
-        without_summaries,
-        blocks,
-    )
+    let lifts = &program.facts().lifts;
+    lifts.record(addr, size, extra_targets, answers, blocks)
+}
+
+/// What `lift` finds with `summaries`, and what each callee answered it.
+pub(super) fn answered<T>(
+    isa: Isa,
+    summaries: Summaries<'_>,
+    lift: impl FnOnce(Summaries<'_>) -> T,
+) -> (T, Answers) {
+    let answers = RefCell::new(FxHashMap::default());
+    let found = lift(&|target| {
+        let summary = summaries(target);
+        let mut answers = answers.borrow_mut();
+        answers
+            .entry(target)
+            .or_insert_with(|| call_summary(isa, summary.clone()));
+        summary
+    });
+    (found, answers.into_inner().into_iter().collect())
 }
 
 pub fn lift_with(

@@ -64,9 +64,12 @@ impl<K: Copy + Eq + Hash, V: Clone> Memo<K, V> {
         self.0.write().expect("memo lock").extend(found);
     }
 
-    pub fn count(&self, counted: impl Fn(&V) -> bool) -> usize {
-        let answers = self.0.read().expect("memo lock");
-        answers.values().filter(|answer| counted(answer)).count()
+    #[expect(
+        clippy::len_without_is_empty,
+        reason = "Only the count of answers is asked."
+    )]
+    pub fn len(&self) -> usize {
+        self.0.read().expect("memo lock").len()
     }
 
     /// Every answer found so far, in the order of the keys.

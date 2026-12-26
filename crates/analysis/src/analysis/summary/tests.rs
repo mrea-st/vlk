@@ -78,16 +78,9 @@ fn an_argument_passed_on_to_a_function_that_does_not_read_it_is_not_read() {
 fn a_signature_is_kept_where_the_lift_is_the_same() {
     let program = vlk_program::program::Program::new(image(&[0xf940_0001, 0xd61f_0020]));
     let again = |seen: Option<&super::CachedSignature>| {
-        super::compute(
-            &program,
-            0,
-            &|_| Summary::default(),
-            seen,
-            false,
-            super::Typing::Typed,
-        )
-        .2
-        .expect("recovered signature")
+        super::compute(&program, 0, &|_| Summary::default(), seen, false)
+            .2
+            .expect("recovered signature")
     };
     let first = again(None);
     assert!(!Arc::ptr_eq(&first.lifted, &first.blocks));
@@ -119,20 +112,12 @@ fn summary_body_splits_exception_boundaries_and_agrees_with_main_stack_recovery(
             ..
         })
     ));
-    let (summary, _, seen) =
-        super::compute(&program, 0, &summaries, None, false, super::Typing::Typed);
+    let (summary, _, seen) = super::compute(&program, 0, &summaries, None, false);
     let seen = seen.expect("recovered summary");
     let signature = &seen.signature;
     let repeated = super::body(&program, 0, &summaries).expect("cached exception body");
     assert!(Arc::ptr_eq(&blocks, &repeated));
-    let (_, _, repeated_seen) = super::compute(
-        &program,
-        0,
-        &summaries,
-        Some(&seen),
-        false,
-        super::Typing::Typed,
-    );
+    let (_, _, repeated_seen) = super::compute(&program, 0, &summaries, Some(&seen), false);
     assert!(Arc::ptr_eq(
         signature,
         &repeated_seen.expect("cached signature").signature
@@ -218,20 +203,11 @@ fn summaries_prepared_together_are_those_asked_for_one_by_one() {
                 .map(|(addr, _)| (addr, super::parameter_kinds(program, addr)))
                 .collect::<Vec<_>>()
         };
-        // Batches drop the bodies, which the one-function-at-a-time
-        // integration test compares in printed form on the other two.
-        let modes: &[super::Bodies] = if fixture == "calls_a64.elf" {
-            &[super::Bodies::Kept, super::Bodies::Dropped]
-        } else {
-            &[super::Bodies::Kept]
-        };
-        for &bodies in modes {
-            let together = vlk::service::Binary::open(&path).expect("fixture");
-            super::prepare(together.program(), None, bodies).expect("no deadline");
-            assert!(!summaries(&together).is_empty(), "{fixture}");
-            assert_eq!(summaries(&together), summaries(&one_by_one), "{fixture}");
-            assert_eq!(kinds(&together), kinds(&one_by_one), "{fixture}");
-        }
+        let together = vlk::service::Binary::open(&path).expect("fixture");
+        super::prepare(together.program(), None).expect("no deadline");
+        assert!(!summaries(&together).is_empty(), "{fixture}");
+        assert_eq!(summaries(&together), summaries(&one_by_one), "{fixture}");
+        assert_eq!(kinds(&together), kinds(&one_by_one), "{fixture}");
     }
 }
 
@@ -280,14 +256,7 @@ fn main_and_summary_keep_metadata_for_an_outside_landing_pad() {
         super::super::exceptions::exception_starts(&pads, 0..24),
         rustc_hash::FxHashSet::from_iter([4])
     );
-    let (_, _, seen) = super::compute(
-        &program,
-        0,
-        &|_| Summary::default(),
-        None,
-        false,
-        super::Typing::Typed,
-    );
+    let (_, _, seen) = super::compute(&program, 0, &|_| Summary::default(), None, false);
     let signature = seen.expect("summary with missing pad").signature;
     assert_eq!(signature.stack, vec![0]);
     let main = super::super::lift_function(&program, &program.image().functions[&0])
@@ -311,8 +280,7 @@ fn a_protected_range_changed_in_the_image_changes_the_signature() {
     ]));
     let signature = |program: &vlk_program::program::Program| {
         let summaries = |_| Summary::default();
-        let (_, _, seen) =
-            super::compute(program, 0, &summaries, None, false, super::Typing::Typed);
+        let (_, _, seen) = super::compute(program, 0, &summaries, None, false);
         seen.expect("a function with a body").signature
     };
     program.image_mut().set_landing_pad(20, vec![(12, 16)]);
@@ -519,13 +487,19 @@ fn a_call_into_the_middle_of_a_function_is_summarized_alike_whether_asked_for_fi
         [0, 0x10, entry].map(|addr| summaries.get(addr))
     };
     let cold = program();
-    super::prepare(&cold, None, super::Bodies::Dropped).expect("no deadline");
+    super::prepare(&cold, None).expect("no deadline");
     super::summary(&cold, entry);
     let asked = program();
-    assert_eq!(super::callees(&asked, 0).2, [entry]);
+    assert_eq!(
+        super::body_shown::of(&asked, 0)
+            .expect("body")
+            .callees
+            .interior,
+        [entry]
+    );
     let clobbers = super::summary(&asked, entry).clobbers.expect("followed");
     assert!(clobbers.contains(0) && clobbers.contains(9) && !clobbers.contains(3));
-    super::prepare(&asked, None, super::Bodies::Dropped).expect("no deadline");
+    super::prepare(&asked, None).expect("no deadline");
     assert_eq!(summaries(&cold), summaries(&asked));
 }
 

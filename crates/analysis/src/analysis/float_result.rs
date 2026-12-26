@@ -1,12 +1,15 @@
-use std::sync::Arc;
+use std::collections::BTreeSet;
 use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_base::target::Isa;
+use vlk_ir::ir::cfg::{Cfg, Place, analysis, forward_on_known_ways, replace, visit};
 use vlk_ir::ir::{Block, Call, Expr, Operation, Stmt, StmtKind};
 use vlk_loader::loader::Image;
-use vlk_program::program::{Program, ReadAfterCalls};
+use vlk_program::program::{
+    FloatHeld, FloatOfCall, FloatReturned, FloatsShown, Program, ReadAfterCalls,
+};
 use vlk_prototypes::prototypes;
 use vlk_types::types::{CType, Precision};
 
@@ -123,62 +126,60 @@ fn read_after_calls(
         && crate::lift::transfers::callers(program, addr)
             .iter()
             .any(|&caller| {
-                let after = after_calls(program, caller);
+                let Some(shown) = super::body_shown::of_code(program, caller) else {
+                    return false;
+                };
+                let after = &shown.after_calls;
                 after.read.contains(&(addr, register))
                     || after.handed_on.contains(&(addr, register))
                         && read_after_calls(program, caller, register, seen)
             })
 }
 
-/// What the function at `caller` does after its calls with the registers a result may be in.
-fn after_calls(program: &Program, caller: u64) -> Arc<ReadAfterCalls> {
+/// What `blocks` do after their calls with the registers a result may be in.
+pub(super) fn after_calls(image: &Image, blocks: &[Block]) -> ReadAfterCalls {
     use vlk_ir::ir::visit::{reads_register, statement_writes_register};
     use vlk_types::types::CallKind;
-    program.facts().read_after_calls.get_or(caller, || {
-        let mut after = ReadAfterCalls::default();
-        let Some(blocks) = super::results::body(program, caller) else {
-            return Arc::new(after);
-        };
-        let slot = float_return_slot(program.image());
-        for register in slot.into_iter().chain([vlk_arch::arch::RETURN]) {
-            for block in blocks.iter() {
-                let mut called = None;
-                for stmt in &block.stmts {
-                    if let StmtKind::Call(call) = &stmt.kind {
-                        let target = call.target.filter(|_| call.through.is_none());
-                        called = target.filter(|_| call.kind == CallKind::Invoke);
-                        if call.kind == CallKind::Tail {
-                            after
-                                .handed_on
-                                .extend(target.map(|target| (target, register)));
-                        }
-                        continue;
+    let mut after = ReadAfterCalls::default();
+    let slot = float_return_slot(image);
+    for register in slot.into_iter().chain([vlk_arch::arch::RETURN]) {
+        for block in blocks {
+            let mut called = None;
+            for stmt in &block.stmts {
+                if let StmtKind::Call(call) = &stmt.kind {
+                    let target = call.target.filter(|_| call.through.is_none());
+                    called = target.filter(|_| call.kind == CallKind::Invoke);
+                    if call.kind == CallKind::Tail {
+                        after
+                            .handed_on
+                            .extend(target.map(|target| (target, register)));
                     }
-                    let Some(callee) = called else {
-                        continue;
-                    };
-                    // Every return names the integer register, whatever the function
-                    // returns: it hands on what the call left.
-                    if matches!(&stmt.kind, StmtKind::Ret { .. }) {
-                        after.handed_on.insert((callee, register));
-                        continue;
-                    }
-                    // A write of one half of the register reads the other only to keep it.
-                    let written = statement_writes_register(stmt, register);
-                    if stmt.operands().into_iter().any(|operand| {
-                        super::import_arguments::used_as(operand, register).is_some()
-                            || !written && reads_register(operand, register)
-                    }) {
-                        after.read.insert((callee, register));
-                    }
-                    if written {
-                        called = None;
-                    }
+                    continue;
+                }
+                let Some(callee) = called else {
+                    continue;
+                };
+                // Every return names the integer register, whatever the function
+                // returns: it hands on what the call left.
+                if matches!(&stmt.kind, StmtKind::Ret { .. }) {
+                    after.handed_on.insert((callee, register));
+                    continue;
+                }
+                // A write of one half of the register reads the other only to keep it.
+                let written = statement_writes_register(stmt, register);
+                if stmt.operands().into_iter().any(|operand| {
+                    super::import_arguments::used_as(operand, register).is_some()
+                        || !written && reads_register(operand, register)
+                }) {
+                    after.read.insert((callee, register));
+                }
+                if written {
+                    called = None;
                 }
             }
         }
-        Arc::new(after)
-    })
+    }
+    after
 }
 
 /// What the floats that the calls of a function return tell of its own result.
@@ -538,33 +539,7 @@ fn pushes_result(blocks: &[Block], sp: RegisterIndex) -> bool {
         })
 }
 
-/// What the float return register holds.
-#[derive(Clone, Copy, Default, PartialEq)]
-enum Held {
-    #[default]
-    Unknown,
-    /// Zero, or what the caller passed: a value of either precision.
-    Either,
-    /// The upper half was written by itself, as only a double is.
-    Upper,
-    Float(Precision),
-}
-
-impl Held {
-    fn of(precision: Option<Precision>) -> Self {
-        precision.map_or(Held::Unknown, Held::Float)
-    }
-
-    fn join(self, other: Self) -> Self {
-        match (self, other) {
-            (Held::Either, held) | (held, Held::Either) => held,
-            _ if self == other => self,
-            _ => Held::Unknown,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 struct Written {
     float: bool,
     int: bool,
@@ -572,12 +547,18 @@ struct Written {
     float_last: Option<bool>,
     /// Some path leaves the float register as the caller passed it.
     entered: bool,
-    held: Held,
+    held: FloatHeld,
+    /// The calls that may have left what the float register holds. `float` and `held` tell
+    /// of the other paths.
+    calls: BTreeSet<Place>,
+    /// Those of them after which nothing wrote the integer register. `float_last` tells of
+    /// the other paths.
+    calls_last: BTreeSet<Place>,
 }
 
 impl Written {
-    fn join(self, other: Self) -> Self {
-        Written {
+    fn join(&mut self, other: &Self) -> bool {
+        let joined = Written {
             float: self.float && other.float,
             int: self.int && other.int,
             float_last: match (self.float_last, other.float_last) {
@@ -586,7 +567,25 @@ impl Written {
             },
             entered: self.entered || other.entered,
             held: self.held.join(other.held),
+            calls: self.calls.union(&other.calls).copied().collect(),
+            calls_last: self.calls_last.union(&other.calls_last).copied().collect(),
+        };
+        replace(self, joined)
+    }
+
+    /// What is written where `returned` tells the float each call leaves in the register.
+    fn after_calls(mut self, returned: impl Fn(Place) -> Option<Precision>) -> Self {
+        for call in std::mem::take(&mut self.calls) {
+            let left = returned(call);
+            self.float &= left.is_some();
+            self.held = self
+                .held
+                .join(left.map_or(FloatHeld::Unknown, FloatHeld::Float));
+            if self.calls_last.contains(&call) {
+                self.float_last = self.float_last.map(|last| last && left.is_some());
+            }
         }
+        self
     }
 }
 
@@ -611,16 +610,14 @@ fn written_at_returns(
     blocks: &[Block],
     image: &Image,
     slot: RegisterIndex,
-    returned: &dyn Fn(&Stmt) -> Option<Precision>,
 ) -> (Vec<Written>, bool) {
-    use vlk_ir::ir::cfg;
     // A push of the integer return register on entry, which only aligns
     // the stack: the pop that undoes it gives the register what it had.
     let sp = vlk_arch::arch::stack_pointer(image.isa);
     let at_stack = |addr: &Expr| matches!(addr, Expr::Reg { index, .. } if *index == sp);
     let pushed = pushes_result(blocks, sp);
-    let mut analysis = cfg::analysis(
-        |state: &mut Written, _, stmt| match &stmt.kind {
+    let mut analysis = analysis(
+        |state: &mut Written, at, stmt| match &stmt.kind {
             StmtKind::Assign {
                 dest,
                 value: Expr::Load { addr, width: 8, .. },
@@ -629,65 +626,62 @@ fn written_at_returns(
             StmtKind::Assign { dest, .. } if dest.index == vlk_arch::arch::RETURN => {
                 state.int = true;
                 state.float_last = Some(false);
+                state.calls_last.clear();
             }
             StmtKind::Assign { dest, value, .. } if dest.index == slot => {
+                let upper = state.held == FloatHeld::Upper && state.calls.is_empty();
                 state.float = true;
                 state.float_last = Some(true);
                 state.entered = false;
+                state.calls.clear();
+                state.calls_last.clear();
                 state.held = match (half_kept(value, slot), value) {
-                    (Some((LOWER, _)), _) => Held::Upper,
+                    (Some((LOWER, _)), _) => FloatHeld::Upper,
                     // A word beside it is the other half, but no result of arithmetic is.
                     (Some((_, written)), _)
-                        if state.held == Held::Upper
-                            && !matches!(written, Some(Expr::Apply { .. })) =>
+                        if upper && !matches!(written, Some(Expr::Apply { .. })) =>
                     {
-                        Held::Upper
+                        FloatHeld::Upper
                     }
-                    (_, Expr::Const(0, _)) => Held::Either,
-                    _ => Held::of(written_precision(value, slot)),
+                    (_, Expr::Const(0, _)) => FloatHeld::Either,
+                    _ => {
+                        written_precision(value, slot).map_or(FloatHeld::Unknown, FloatHeld::Float)
+                    }
                 };
             }
             StmtKind::Call(_) => {
                 let written = vlk_ir::ir::visit::statement_writes(stmt);
-                if written.contains(&slot) {
-                    state.float = false;
-                    state.float_last = Some(false);
-                    state.entered = false;
-                    state.held = Held::Unknown;
-                }
                 if written.contains(&vlk_arch::arch::RETURN) {
                     state.int = true;
                     state.float_last = Some(false);
+                    state.calls_last.clear();
                 }
-                if written.contains(&slot)
-                    && let Some(precision) = returned(stmt)
-                {
+                if written.contains(&slot) {
                     state.float = true;
                     state.float_last = Some(true);
-                    state.held = Held::Float(precision);
+                    state.entered = false;
+                    state.held = FloatHeld::Either;
+                    state.calls = BTreeSet::from([at]);
+                    state.calls_last.clone_from(&state.calls);
                 }
             }
             _ => {}
         },
-        |known, other| cfg::replace(known, known.join(*other)),
+        Written::join,
     );
     let passed = Written {
         float: true,
         entered: true,
-        held: Held::Either,
+        held: FloatHeld::Either,
         ..Written::default()
     };
-    let entries = cfg::forward_on_known_ways(
-        &mut analysis,
-        blocks,
-        &cfg::Cfg::normal(blocks),
-        [(0, passed)],
-    );
+    let cfg = Cfg::normal(blocks);
+    let entries = forward_on_known_ways(&mut analysis, blocks, &cfg, [(0, passed)]);
     let mut returns = Vec::new();
     let mut parameter = false;
-    cfg::visit(&mut analysis, blocks, &entries, |state, _, stmt| {
+    visit(&mut analysis, blocks, &entries, |state, _, stmt| {
         if matches!(&stmt.kind, StmtKind::Ret { .. }) {
-            returns.push(*state);
+            returns.push(state.clone());
         } else if state.entered {
             // A write of one half of the register reads the other only to keep it.
             let merges = matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == slot);
@@ -706,12 +700,8 @@ fn always_left(returns: &[Written]) -> bool {
 }
 
 /// The precision of the value left, where the code tells one.
-fn precision_left(returns: &[Written]) -> Option<Precision> {
-    let holds = |precision| {
-        returns
-            .iter()
-            .any(|state| state.held == Held::Float(precision))
-    };
+fn precision_left(held: impl Iterator<Item = FloatHeld> + Clone) -> Option<Precision> {
+    let holds = |precision| held.clone().any(|held| held == FloatHeld::Float(precision));
     if holds(Precision::Double) {
         Some(Precision::Double)
     } else {
@@ -719,19 +709,51 @@ fn precision_left(returns: &[Written]) -> Option<Precision> {
     }
 }
 
-/// Whether the code leaves a float in the register `slot` on every path to a return, with
-/// its precision where the code tells one. `returned` is the one a call leaves there.
-pub(super) fn left_on_every_path(
-    blocks: &[Block],
+/// What `blocks`, the body of a function, leave in each of `registers`, which return floats,
+/// up to the first that some path to a return leaves without one whatever the calls return.
+pub(super) fn floats_shown(
     image: &Image,
-    slot: RegisterIndex,
-    returned: &dyn Fn(&Stmt) -> Option<Precision>,
-) -> Option<Option<Precision>> {
+    blocks: &[Block],
+    registers: &[RegisterIndex],
+) -> FloatsShown {
     if blocks.is_empty() {
-        return None;
+        return Vec::new();
     }
-    let (returns, told) = written_at_returns(blocks, image, slot, returned);
-    (told && always_left(&returns)).then(|| precision_left(&returns))
+    let shown = |(position, &register)| {
+        let (returns, told) = written_at_returns(blocks, image, register);
+        let called = |at: Place| {
+            let stmt = &blocks[at.block].stmts[at.position];
+            let stated = prototypes::called(image, stmt).filter(|_| position == 0);
+            match (stated, crate::lift::called(image, stmt)) {
+                (Some(prototype), _) => FloatOfCall::Stated(prototype.ret.precision()),
+                (None, Some(callee)) => FloatOfCall::Of(callee),
+                (None, None) => FloatOfCall::Stated(None),
+            }
+        };
+        (told && always_left(&returns)).then(|| {
+            let returns = returns.into_iter().map(|state| FloatReturned {
+                held: state.held,
+                calls: state.calls.into_iter().map(called).collect(),
+            });
+            returns.collect()
+        })
+    };
+    registers.iter().enumerate().map_while(shown).collect()
+}
+
+/// Whether every path leaves a float where `returns` tell what each does and `of_call` what a
+/// call does, with its precision where the code tells one.
+pub(super) fn left_on_every_path(
+    returns: &[FloatReturned],
+    of_call: impl Fn(&FloatOfCall) -> Option<Precision>,
+) -> Option<Option<Precision>> {
+    let held = |returned: &FloatReturned| {
+        returned.calls.iter().try_fold(returned.held, |held, call| {
+            Some(held.join(FloatHeld::Float(of_call(call)?)))
+        })
+    };
+    let held: Vec<FloatHeld> = returns.iter().map(held).collect::<Option<_>>()?;
+    Some(precision_left(held.into_iter()))
 }
 
 /// Every path to a return writes the float return register, and some path leaves
@@ -753,11 +775,20 @@ pub(super) fn float_result_read(
     if blocks.is_empty() {
         return None;
     }
-    let (returns, told) = written_at_returns(blocks, image, slot, &|stmt| {
-        returned_precision(image, stmt, callee_float)
-    });
+    let (returns, told) = written_at_returns(blocks, image, slot);
+    let returned = |call: Place| {
+        returned_precision(
+            image,
+            &blocks[call.block].stmts[call.position],
+            callee_float,
+        )
+    };
+    let returns: Vec<Written> = returns
+        .into_iter()
+        .map(|state| state.after_calls(returned))
+        .collect();
     // A float the function itself puts there for nothing else shows a parameter as well.
-    let made = || returns.iter().any(|state| state.held != Held::Either);
+    let made = || returns.iter().any(|state| state.held != FloatHeld::Either);
     let floats = always_left(&returns) && (told || made());
     let integer_unwritten_or_float_last = returns
         .iter()
@@ -786,7 +817,7 @@ pub(super) fn float_result_read(
         let computed_last = deciding.peek().is_some()
             && deciding.all(|state| {
                 (state.float_last == Some(true) || !state.entered && !state.int)
-                    && matches!(state.held, Held::Float(_))
+                    && matches!(state.held, FloatHeld::Float(_))
             });
         if integer_unwritten_or_float_last && !ignored {
             // A float written last may only be stored, and the integer be the result.
@@ -796,7 +827,9 @@ pub(super) fn float_result_read(
             serving(results, computed_last) == Some(Returned::Float)
         }
     };
-    (returned || left()).then(|| precision_left(&returns).unwrap_or(Precision::Double))
+    (returned || left()).then(|| {
+        precision_left(returns.iter().map(|state| state.held)).unwrap_or(Precision::Double)
+    })
 }
 
 const LOWER: u64 = 0xffff_ffff;

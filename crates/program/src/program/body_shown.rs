@@ -1,0 +1,115 @@
+use std::collections::BTreeMap;
+
+use rustc_hash::FxHashSet;
+use vlk_arch::arch::RegisterIndex;
+use vlk_types::types::{Convention, Precision, Registers};
+
+/// What the body of a function shows without the summaries of the functions it calls.
+#[derive(Debug, Default)]
+pub struct BodyShown {
+    pub callees: Callees,
+    /// The machine registers it writes, calls included.
+    pub written: Registers,
+    /// Whether it returns a value of its own.
+    pub returns_value: bool,
+    /// Whether it assigns the return register or calls anything.
+    pub writes_result: bool,
+    /// What it does with the result of each function it calls; none where that depends on a
+    /// function it hands it to.
+    pub results: BTreeMap<u64, Option<ResultFate>>,
+    /// What it does with the results past the first integer one of the functions it calls,
+    /// by their addresses.
+    pub further_results: BTreeMap<u64, ResultUse>,
+    pub after_calls: ReadAfterCalls,
+    pub floats: FloatsShown,
+    /// Whether it may use a vector in a register, apart from what its calls pass and return.
+    pub vectors: bool,
+}
+
+/// The functions a function calls, ascending.
+#[derive(Debug, Default)]
+pub struct Callees {
+    pub others: Vec<u64>,
+    pub itself: bool,
+    /// Where it calls into the middle of a function.
+    pub interior: Vec<u64>,
+}
+
+impl Callees {
+    /// All of them for the function at `addr`, itself included.
+    pub fn functions(&self, addr: u64) -> impl Iterator<Item = u64> {
+        let itself = self.itself.then_some(addr);
+        self.others.iter().copied().chain(itself)
+    }
+}
+
+/// What becomes of a value a call leaves in the return register, the most of all paths.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ResultFate {
+    Unused,
+    Returned,
+    Read,
+}
+
+/// A bit for each result register past the first integer one, from the lowest up, and
+/// outside Go one more for that.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ResultUse {
+    pub read: u32,
+    /// Those it returns with as the call left them.
+    pub returned: u32,
+    /// Those another call finds as this one left them, with its callee and convention.
+    pub handed: Vec<(u64, Convention, u32)>,
+}
+
+/// What a function does right after its calls with the registers that may hold a result, by
+/// callee and register.
+#[derive(Debug, Default)]
+pub struct ReadAfterCalls {
+    pub read: FxHashSet<(u64, RegisterIndex)>,
+    /// The function ends in the call, or returns after it before it writes the register.
+    pub handed_on: FxHashSet<(u64, RegisterIndex)>,
+}
+
+/// What a function leaves in the registers that return floats, each as every return finds it,
+/// up to the first that some path leaves without one.
+pub type FloatsShown = Vec<Vec<FloatReturned>>;
+
+#[derive(Debug)]
+pub struct FloatReturned {
+    /// What the register holds on the paths where no call left it.
+    pub held: FloatHeld,
+    /// What the calls return there that may have left it.
+    pub calls: Vec<FloatOfCall>,
+}
+
+/// What a register that returns a float holds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FloatHeld {
+    #[default]
+    Unknown,
+    /// Zero, or what the caller passed: a value of either precision.
+    Either,
+    /// The upper half was written by itself, as only a double is.
+    Upper,
+    Float(Precision),
+}
+
+impl FloatHeld {
+    #[must_use]
+    pub fn join(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Either, held) | (held, Self::Either) => held,
+            _ if self == other => self,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum FloatOfCall {
+    /// What the prototype of the function states.
+    Stated(Option<Precision>),
+    /// What the function at this address leaves.
+    Of(u64),
+}

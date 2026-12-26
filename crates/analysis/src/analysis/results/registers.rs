@@ -5,14 +5,14 @@
 use rustc_hash::FxHashSet;
 use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::{FloatAbi, Isa};
-use vlk_ir::ir::visit::statement_writes;
-use vlk_ir::ir::{ResultRegister, Stmt, StmtKind};
+use vlk_ir::ir::{Block, ResultRegister, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_loader::loader::dwarf::go_results;
-use vlk_program::program::Program;
-use vlk_types::types::{CType, Convention, Precision};
+use vlk_program::program::{FloatOfCall, FloatsShown, Program};
+use vlk_types::types::{CType, Convention, Precision, Registers};
 
-use super::super::float_result::{Made, left_on_every_path, made_to_return};
+use super::super::body_shown;
+use super::super::float_result::{self, Made, left_on_every_path, made_to_return};
 use super::super::import_arguments::{results_of, undeclared};
 use super::{Uses, furthest};
 
@@ -157,10 +157,8 @@ fn first_integer_used(program: &Program, addr: u64) -> bool {
     let convention = crate::lift::language_convention(image, addr);
     let first = 1 << (followed_registers(convention).len() - 1);
     let written = || {
-        super::body(program, addr).is_some_and(|blocks| {
-            let mut stmts = blocks.iter().flat_map(|block| &block.stmts);
-            stmts.any(|stmt| statement_writes(stmt).contains(&convention.integer_results()[0]))
-        })
+        body_shown::of_code(program, addr)
+            .is_some_and(|shown| shown.written.contains(convention.integer_results()[0]))
     };
     let handed_on = || {
         super::uses_by_callers(program, addr)
@@ -311,42 +309,43 @@ fn floats_left(program: &Program, addr: u64, passes: u8) -> Vec<Option<Precision
         if !go && undeclared(image, addr) {
             return floats_read(program, addr);
         }
-        let Some(blocks) = super::body(program, addr) else {
-            return Vec::new();
-        };
-        let floats = float_registers(convention);
-        let written = |register: &RegisterIndex| {
-            let mut stmts = blocks.iter().flat_map(|block| &block.stmts);
-            stmts.any(|stmt| statement_writes(stmt).contains(register))
-        };
-        let count = if go {
-            floats.len()
-        } else {
-            floats.iter().rposition(written).map_or(0, |last| last + 1)
-        };
-        let left_by_call = |stmt: &Stmt, at: usize| {
-            if at == 0
-                && let Some(prototype) = vlk_prototypes::prototypes::called(image, stmt)
-            {
-                return prototype.ret.precision();
-            }
-            let callee = crate::lift::called(image, stmt)?;
+        let shown = body_shown::of_code(program, addr);
+        let left_by_call = |call: &FloatOfCall, at: usize| match *call {
+            FloatOfCall::Stated(precision) => precision,
             // A path that returns the function's own floats adds none to the others.
-            if callee == addr {
-                return Some(Precision::Double);
-            }
-            let left = floats_left(program, callee, passes.checked_sub(1)?);
-            left.get(at)
-                .map(|precision| precision.unwrap_or(Precision::Double))
+            FloatOfCall::Of(callee) if callee == addr => Some(Precision::Double),
+            FloatOfCall::Of(callee) => floats_left(program, callee, passes.checked_sub(1)?)
+                .get(at)
+                .map(|precision| precision.unwrap_or(Precision::Double)),
         };
-        floats[..count]
+        shown
             .iter()
-            .enumerate()
-            .map_while(|(at, &register)| {
-                left_on_every_path(&blocks, image, register, &|stmt| left_by_call(stmt, at))
-            })
+            .flat_map(|shown| shown.floats.iter().enumerate())
+            .map_while(|(at, returns)| left_on_every_path(returns, |call| left_by_call(call, at)))
             .collect()
     })
+}
+
+/// What `blocks`, the body of the function at `addr` without the summaries of its callees,
+/// show of the floats it may return. Outside Go they are none past the last of the registers
+/// `written`, which it writes.
+pub(in crate::analysis) fn floats_shown(
+    image: &Image,
+    addr: u64,
+    blocks: &[Block],
+    written: Registers,
+) -> FloatsShown {
+    let convention = crate::lift::language_convention(image, addr);
+    let floats = float_registers(convention);
+    let count = if convention.go_registers() {
+        floats.len()
+    } else {
+        let last = floats
+            .iter()
+            .rposition(|register| written.contains(*register));
+        last.map_or(0, |last| last + 1)
+    };
+    float_result::floats_shown(image, blocks, &floats[..count])
 }
 
 /// The floats that the callers of the import at `addr` read after a call, those before the

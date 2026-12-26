@@ -4,21 +4,13 @@ use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
+use vlk_types::types::Precision;
 
 use super::memo::{Memo, whole};
-use super::{Arguments, Lifts, ParameterKinds, Summary, pairs32};
+use super::{Arguments, BodyShown, Lifts, ParameterKinds, Summary, pairs32};
 
 /// The bits observed of what each callee returns, for two ways the function's own is read.
 pub type ObservedResults = FxHashMap<u64, [u64; 2]>;
-
-/// What a function does right after its calls with the registers that may hold a result, by
-/// callee and register.
-#[derive(Debug, Default)]
-pub struct ReadAfterCalls {
-    pub read: FxHashSet<(u64, RegisterIndex)>,
-    /// The function ends in the call, or returns after it before it writes the register.
-    pub handed_on: FxHashSet<(u64, RegisterIndex)>,
-}
 
 /// What is derived from an image, each part on first use. The parts that are not saved
 /// are cheap to find again, or are needed only while a whole image is analyzed.
@@ -26,7 +18,7 @@ pub struct ReadAfterCalls {
 #[serde(default)]
 pub struct Facts {
     pub summaries: Memo<u64, Summary>,
-    pub parameter_kinds: Memo<u64, Kinds>,
+    pub parameter_kinds: Memo<u64, ParameterKinds>,
     /// The types of the parameters a variadic function of the program names.
     #[serde(skip)]
     pub named_parameters: Memo<u64, Option<Vec<vlk_types::types::CType>>>,
@@ -41,6 +33,9 @@ pub struct Facts {
     /// where a table begins.
     #[serde(with = "whole")]
     pub addressed: OnceLock<BTreeSet<u64>>,
+    /// What the body of each function shows by itself; none where it has no body to lift.
+    #[serde(skip)]
+    pub bodies: Memo<u64, Option<Arc<BodyShown>>>,
     /// Whether the code of a function repeats.
     #[serde(skip)]
     pub loops: Memo<u64, bool>,
@@ -51,16 +46,9 @@ pub struct Facts {
     /// tell.
     #[serde(skip)]
     pub results_observed: Memo<(u64, u64), Option<Arc<ObservedResults>>>,
-    /// Which callees' results each function reads right after the call or hands on.
-    #[serde(skip)]
-    pub read_after_calls: Memo<u64, Arc<ReadAfterCalls>>,
     /// How many integer results past the first the callers of each Go
     /// function read, themselves or by returning them to theirs.
     pub further_results: Memo<u64, usize>,
-    /// What the body of each function shows of results; none where it has no body to
-    /// lift.
-    #[serde(skip)]
-    pub results_shown: Memo<u64, Option<Arc<ResultsShown>>>,
     /// How many result registers each function sets on every path to its
     /// returns, by its own code and what its callees return; none where its
     /// code does not tell.
@@ -70,7 +58,7 @@ pub struct Facts {
     /// returns, with the precision where the code tells it, for each number of calls in a
     /// row whose floats it may return.
     #[serde(skip)]
-    pub floats_left: Memo<(u64, u8), Vec<Option<vlk_types::types::Precision>>>,
+    pub floats_left: Memo<(u64, u8), Vec<Option<Precision>>>,
     /// How many floats the code of each function shows it to return in a structure, for
     /// each such number of calls.
     #[serde(skip)]
@@ -79,6 +67,13 @@ pub struct Facts {
     /// its return, for each such number of calls.
     #[serde(skip)]
     pub second_left: Memo<(u64, u8), bool>,
+    /// What each function leaves in the register that passes the first float, for each number
+    /// of calls in a row that may leave one there.
+    #[serde(skip)]
+    pub float_left: Memo<(u64, u8), FloatLeft>,
+    /// What the callers of each function do with the float it returns.
+    #[serde(skip)]
+    pub float_reads: Memo<u64, Arc<FloatReads>>,
     /// How many floats each function returns.
     #[serde(skip)]
     pub float_results: Memo<u64, usize>,
@@ -128,6 +123,26 @@ pub struct Facts {
     pub repeated_prefixes: OnceLock<FxHashSet<String>>,
 }
 
+/// What a function leaves in the register that passes the first float.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FloatLeft {
+    /// A float it returns.
+    Float,
+    /// A float it may return: nothing tells what it does.
+    Open,
+    /// What was there before.
+    Unchanged,
+    Nothing,
+}
+
+#[derive(Debug, Default)]
+pub struct FloatReads {
+    /// The sizes a function is declared to return or its callers read.
+    pub sizes: BTreeSet<u8>,
+    /// The callers that return it in turn.
+    pub returned_by: Vec<u64>,
+}
+
 /// Whether a call of a function runs its code as a part of the caller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outlined {
@@ -138,45 +153,21 @@ pub enum Outlined {
 }
 
 impl Facts {
-    /// How many answers the parts that are saved hold. Answers are only added, and an
-    /// unknown one is only settled, so an equal count means equal answers.
+    /// How many answers the parts that are saved hold. Answers are only added, so an equal
+    /// count means equal answers.
     #[must_use]
     pub fn found(&self) -> usize {
-        self.summaries.count(|_| true)
-            + self.parameter_kinds.count(|_| true)
-            + self
-                .parameter_kinds
-                .count(|kinds| matches!(kinds, Kinds::Known(_)))
-            + self.result_reads.count(|_| true)
-            + self.further_results.count(|_| true)
-            + self.word_pairs.callers.count(|_| true)
+        self.summaries.len()
+            + self.parameter_kinds.len()
+            + self.result_reads.len()
+            + self.further_results.len()
+            + self.word_pairs.callers.len()
             + usize::from(self.branches_to.get().is_some())
             + usize::from(self.addressed.get().is_some())
             + usize::from(self.import_arguments.get().is_some())
             + usize::from(self.go_assembly.get().is_some())
             + usize::from(self.virtual_tables.points.get().is_some())
     }
-}
-
-/// What the body of a function, without the summaries of its callees, shows of results.
-#[derive(Debug, Default)]
-pub struct ResultsShown {
-    /// Whether it returns a value of its own.
-    pub returns_value: bool,
-    /// What it does with the results past the first integer one of the functions it calls,
-    /// by their addresses.
-    pub further: BTreeMap<u64, ResultUse>,
-}
-
-/// A bit for each result register past the first integer one, from the lowest up, and
-/// outside Go one more for that.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ResultUse {
-    pub read: u32,
-    /// Those it returns with as the call left them.
-    pub returned: u32,
-    /// Those another call finds as this one left them, with its callee and convention.
-    pub handed: Vec<(u64, vlk_types::types::Convention, u32)>,
 }
 
 /// What tells the conventions of i386 functions.
@@ -225,16 +216,6 @@ pub struct VirtualTables {
     /// The functions each slot holds in the tables, the smallest first.
     #[serde(skip)]
     pub slots: Memo<u64, Arc<[u64]>>,
-}
-
-/// The parameter kinds of a function, found with its summary where that takes no more
-/// work.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum Kinds {
-    Known(ParameterKinds),
-    /// Left until something asks: the call targets the summary was computed without a
-    /// summary of.
-    Unknown(Vec<u64>),
 }
 
 /// What the calls of the imports that nothing declares show, by the address of the

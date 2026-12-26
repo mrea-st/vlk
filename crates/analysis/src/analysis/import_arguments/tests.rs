@@ -98,7 +98,7 @@ fn sites(blocks: Vec<Vec<Stmt>>) -> Vec<Site> {
         Convention::Aapcs64,
         &std::iter::once(IMPORT).collect(),
         &Default::default(),
-        &|_| super::given::Left::Float,
+        &|_| vlk_program::program::FloatLeft::Float,
     )
 }
 
@@ -569,7 +569,8 @@ fn a_float_that_another_call_may_have_returned_is_open() {
 #[test]
 fn a_float_beside_an_integer_result_is_kept_where_a_structure_returns_both() {
     use super::Source::{Entered, Given, Lost, Write};
-    use super::given::{Floats, Left};
+    use super::given::Floats;
+    use vlk_program::program::FloatLeft as Left;
     let blocks = [Block {
         start: 0,
         stmts: vec![call(OTHER)],

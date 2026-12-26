@@ -263,8 +263,7 @@ later requests on the same binary: summaries by address in
 - The summary of each function it calls. A summary comes from that function's lift, which reads
   the summaries of its own callees, so this covers every function reached through direct calls
   ([summary.rs](../crates/analysis/src/analysis/summary.rs)). Which parameters take pointers or
-  strings is read only by the analysis of a caller, so it is found only for the functions an
-  analyzed function calls, outside cycles of calls, where it gathers over the passes.
+  strings is read only by the analysis of a caller, and is found with the summary.
 - The analyses of at most eight neighbors it shares structure layouts and parameter types with:
   callees it passes pointers to and, when it takes pointer parameters, its callers
   ([batch.rs](../src/service/batch.rs)). A request of several functions keeps each analysis in a
@@ -274,7 +273,8 @@ later requests on the same binary: summaries by address in
   candidates names none ([indirect.rs](../crates/analysis/src/analysis/indirect.rs)).
 - Whether callers read a result register
   ([results.rs](../crates/analysis/src/analysis/results.rs)): the bodies of the function's
-  callers, lifted without callee summaries, and where a caller returns the result as it got it,
+  callers, lifted without callee summaries and read once for all that later questions ask of
+  them ([body_shown.rs](../crates/analysis/src/analysis/body_shown.rs)), and where a caller returns the result as it got it,
   that caller's callers; for the registers past the first, through at most two such returns.
   Outside Go, the summary of a function asked about those registers, unless already computed, is
   computed only once a caller is found reading one. The registers past the first are asked about

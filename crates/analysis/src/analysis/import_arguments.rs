@@ -22,7 +22,8 @@ use vlk_ir::ir::cfg::{Cfg, Place, analysis, forward, visit};
 use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_program::program::{
-    Arguments, Further, ImportArguments, Paired, PointerCall, Program, Summary, Undecided,
+    Arguments, FloatLeft, FloatReads, Further, ImportArguments, Paired, PointerCall, Program,
+    Summary, Undecided,
 };
 use vlk_types::types::{
     AbiLocation, AbiPiece, CType, CallKind, Convention, Passing, Precision, RegisterClass, ValueAbi,
@@ -1536,7 +1537,7 @@ fn all(program: &Program) -> ImportArguments {
             }
             let returned = returned_results(image, &blocks, slot, &imports);
             if !returned.is_empty() {
-                let sizes = float_sizes_read(program, caller, slot, &mut FxHashSet::default());
+                let sizes = float_sizes_read(program, caller, slot);
                 for target in returned {
                     results.entry(target).or_default().extend(&sizes);
                 }
@@ -1546,6 +1547,12 @@ fn all(program: &Program) -> ImportArguments {
         let through = super::indirect::register_calls(program, &blocks);
         for site in sites_of(image, &blocks, convention, &targets, &through, &leaves) {
             sites.entry(site.target).or_default().push((caller, site));
+        }
+        if !vlk_arch::arch::register_pairs(image.isa) {
+            // There may be very many callers. What the summaries ask of the lift is read now,
+            // so that it need not be kept for them.
+            super::body_shown::of(program, caller);
+            program.facts().lifts.forget_function(caller);
         }
     }
     let mut parameters = Parameters {
@@ -2571,21 +2578,29 @@ fn returned_results(
 
 /// The sizes of the floats that the function at `addr` returns in the register `slot`, as its
 /// declaration or what its callers read there tells.
-fn float_sizes_read(
-    program: &Program,
-    addr: u64,
-    slot: RegisterIndex,
-    seen: &mut FxHashSet<u64>,
-) -> BTreeSet<u8> {
+fn float_sizes_read(program: &Program, addr: u64, slot: RegisterIndex) -> BTreeSet<u8> {
     let mut found = BTreeSet::new();
-    if !seen.insert(addr) {
-        return found;
+    let mut seen = FxHashSet::default();
+    let mut pending = vec![addr];
+    while let Some(addr) = pending.pop() {
+        if seen.insert(addr) {
+            let reads = &program.facts().float_reads;
+            let read = reads.get_or(addr, || Arc::new(float_reads(program, addr, slot)));
+            found.extend(&read.sizes);
+            pending.extend(&read.returned_by);
+        }
     }
+    found
+}
+
+fn float_reads(program: &Program, addr: u64, slot: RegisterIndex) -> FloatReads {
+    let mut found = FloatReads::default();
     let image = program.image();
     if let Some(ret) =
         vlk_loader::loader::dwarf::function_types(image, addr).and_then(|types| types.ret.clone())
     {
-        found.extend(ret.precision().map(|precision| precision.bits() / 8));
+        let size = ret.precision().map(|precision| precision.bits() / 8);
+        found.sizes.extend(size);
         return found;
     }
     let targets = FxHashSet::from_iter([addr]);
@@ -2594,9 +2609,10 @@ fn float_sizes_read(
             continue;
         };
         let read = results_of(image, &blocks, slot, &targets);
-        found.extend(read.iter().map(|(_, precision)| precision.bits() / 8));
+        let sizes = read.iter().map(|(_, precision)| precision.bits() / 8);
+        found.sizes.extend(sizes);
         if !returned_results(image, &blocks, slot, &targets).is_empty() {
-            found.extend(float_sizes_read(program, caller, slot, seen));
+            found.returned_by.push(caller);
         }
     }
     found
@@ -2782,7 +2798,7 @@ fn sites_of(
     convention: Convention,
     targets: &FxHashSet<u64>,
     through: &FxHashMap<(usize, usize), u64>,
-    leaves: &dyn Fn(&Stmt) -> given::Left,
+    leaves: &dyn Fn(&Stmt) -> FloatLeft,
 ) -> Vec<Site> {
     let integers = convention.arguments();
     let registers: Vec<RegisterIndex> = integers

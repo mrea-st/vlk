@@ -999,37 +999,6 @@ fn shared_target_lifts_recheck_callees_outside_the_cache_lock() {
 }
 
 #[test]
-fn forgetting_summarized_lifts_keeps_the_one_without_summaries() {
-    let code = vec![0xe8, 0x1b, 0, 0, 0, 0xc3];
-    let size = code.len() as u64;
-    let program = vlk_program::program::Program::new(Image::from_code(Isa::X86_64, 0, code));
-    let unknown = |_| vlk_program::program::Summary::default();
-    let summaries = |_| vlk_program::program::Summary {
-        arguments: Some(
-            vlk_program::program::Arguments::leading(vlk_types::types::Convention::SysV, 2, 0)
-                .into(),
-        ),
-        ..Default::default()
-    };
-    let plain = crate::analysis::lifts::lift_shared(&program, 0, size, &unknown).unwrap();
-    let summarized = crate::analysis::lifts::lift_shared(&program, 0, size, &summaries).unwrap();
-    program
-        .facts()
-        .lifts
-        .forget_summarized(0, size, &FxHashSet::default());
-    let plain_again = crate::analysis::lifts::lift_shared(&program, 0, size, &unknown).unwrap();
-    assert!(std::sync::Arc::ptr_eq(&plain, &plain_again));
-    let summarized_again =
-        crate::analysis::lifts::lift_shared(&program, 0, size, &summaries).unwrap();
-    assert!(!std::sync::Arc::ptr_eq(&summarized, &summarized_again));
-    assert_eq!(format!("{summarized:?}"), format!("{summarized_again:?}"));
-    program.facts().lifts.clear();
-    let plain_anew = crate::analysis::lifts::lift_shared(&program, 0, size, &unknown).unwrap();
-    assert!(!std::sync::Arc::ptr_eq(&plain, &plain_anew));
-    assert_eq!(format!("{plain:?}"), format!("{plain_anew:?}"));
-}
-
-#[test]
 fn forgetting_a_function_drops_the_lift_without_summaries_too() {
     let code = vec![0xe8, 0x1b, 0, 0, 0, 0xc3];
     let size = code.len() as u64;

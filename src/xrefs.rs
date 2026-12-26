@@ -285,11 +285,7 @@ impl Index {
     pub(crate) fn build(program: &Program, deadline: Option<Instant>) -> Result<Self> {
         let image = program.image();
         if crate::parallel::threads() > 1 {
-            crate::analysis::summary::prepare(
-                program,
-                deadline,
-                crate::analysis::summary::Bodies::Kept,
-            )?;
+            crate::analysis::summary::prepare(program, deadline)?;
         }
         let mut import_slots = FxHashMap::<&str, Vec<u64>>::default();
         for (slot, name) in &image.imports {
