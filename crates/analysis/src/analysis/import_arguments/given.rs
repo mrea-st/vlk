@@ -148,7 +148,7 @@ pub(super) struct Floats {
     /// Those where it is, with the places of the moves and the registers.
     pub(super) moved: FxHashMap<At, Vec<(At, RegisterIndex)>>,
     /// Where the register comes from before each.
-    pub(super) before: FxHashMap<At, BTreeSet<Source>>,
+    pub(super) before: FxHashMap<At, Vec<Source>>,
 }
 
 impl Floats {
@@ -158,15 +158,15 @@ impl Floats {
     /// whose integer result the call `passes`, as a write of an argument register tells.
     pub(super) fn settled(
         &self,
-        sources: &BTreeSet<Source>,
+        sources: &[Source],
         blocks: &[Block],
         convention: Convention,
         leaves: &dyn Fn(&Stmt) -> FloatLeft,
         passes: &dyn Fn(At, RegisterIndex) -> bool,
-    ) -> BTreeSet<Source> {
+    ) -> Vec<Source> {
         let mut found = BTreeSet::new();
         let mut seen = FxHashSet::default();
-        let mut open: Vec<Source> = sources.iter().copied().collect();
+        let mut open = sources.to_vec();
         while let Some(source) = open.pop() {
             let Source::Given(Some(call)) = source else {
                 found.insert(source);
@@ -206,7 +206,7 @@ impl Floats {
                 }
             }
         }
-        found
+        found.into_iter().collect()
     }
 }
 

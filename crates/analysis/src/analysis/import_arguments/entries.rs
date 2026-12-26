@@ -1,7 +1,5 @@
 //! Where the values in the argument registers come from as each block of a function starts.
 
-use std::collections::BTreeSet;
-
 use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::cfg::{Cfg, Place, analysis, forward};
 use vlk_ir::ir::{Block, Stmt};
@@ -43,7 +41,7 @@ impl Known {
         state[self.start + bit / 64] |= 1 << (bit % 64);
     }
 
-    fn of(&self, state: &[u64]) -> BTreeSet<Source> {
+    fn of(&self, state: &[u64]) -> Vec<Source> {
         let holds = |bit: &usize| state[self.start + bit / 64] >> (bit % 64) & 1 != 0;
         let held = (0..self.sources.len()).filter(holds);
         held.map(|bit| self.sources[bit]).collect()

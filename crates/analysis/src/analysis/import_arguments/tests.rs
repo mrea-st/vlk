@@ -580,10 +580,7 @@ fn a_float_beside_an_integer_result_is_kept_where_a_structure_returns_both() {
         let mut floats = Floats::default();
         floats.before.insert((0, 0), [before].into());
         floats.integer_read.extend(read.then_some((0, 0)));
-        let found = floats.settled(&[result].into(), &blocks, convention, &|_| left, &|_, _| {
-            false
-        });
-        Vec::from_iter(found)
+        floats.settled(&[result], &blocks, convention, &|_| left, &|_, _| false)
     };
     // Without such structures an integer that is read is the whole result.
     assert!(settled(Entered, true, Convention::Aapcs64, Left::Float) == [Lost]);
@@ -605,8 +602,7 @@ fn a_float_beside_an_integer_result_is_kept_where_a_structure_returns_both() {
         floats.moved.insert((0, 0), vec![((0, 1), 7)]);
         let open = |_: &Stmt| Left::Open;
         let passes = |write, register| passed && (write, register) == ((0, 1), 7);
-        let found = floats.settled(&[result].into(), &blocks, Convention::SysV, &open, &passes);
-        Vec::from_iter(found)
+        floats.settled(&[result], &blocks, Convention::SysV, &open, &passes)
     };
     assert!(handed(true) == [result]);
     assert!(handed(false) == [Lost]);

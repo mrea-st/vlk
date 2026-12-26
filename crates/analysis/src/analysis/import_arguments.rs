@@ -41,10 +41,11 @@ enum Source {
     Write(usize, usize),
 }
 
-type Sources = Vec<BTreeSet<Source>>;
+/// For each register, where its value may come from, ascending.
+type Sources = Vec<Vec<Source>>;
 
 /// Whether a register holds the result of a call, whichever way the code came.
-fn given(sources: &BTreeSet<Source>) -> bool {
+fn given(sources: &[Source]) -> bool {
     !sources.is_empty() && (sources.iter()).all(|source| matches!(source, Source::Given(_)))
 }
 
@@ -938,7 +939,7 @@ pub(crate) fn handed_unseen(
             let handed: Vec<RegisterIndex> = registers
                 .iter()
                 .zip(&sources)
-                .take_while(|(_, sources)| sources.iter().eq([&Source::Entered]))
+                .take_while(|(_, sources)| **sources == [Source::Entered])
                 .map(|(register, _)| *register)
                 .collect();
             let count = if let Some(open) = open(stmt) {
@@ -2138,7 +2139,7 @@ fn entry_reads<'a>(
                 }
             }
             for (register, sources) in registers.iter().zip(&sources) {
-                if used.contains(register) && sources.iter().eq([&Source::Entered]) {
+                if used.contains(register) && **sources == [Source::Entered] {
                     found.entry(*register).or_default().push(stmt);
                 }
             }
@@ -2798,14 +2799,14 @@ pub(super) fn at_pointer_calls(image: &Image, ir: &FunctionIr) -> FxHashMap<u64,
             continue;
         };
         for stmt in &block.stmts {
-            let only = |sources: &BTreeSet<Source>, source| sources.iter().eq([&source]);
+            let only = |sources: &[Source], source| *sources == [source];
             if through_pointer(stmt)
                 && let Some(at) = stmt.at
             {
                 let first = sources
                     .first()
                     .filter(|first| only(first, Source::Entered) || given(first));
-                let leading = |holds: &dyn Fn(&BTreeSet<Source>) -> bool| {
+                let leading = |holds: &dyn Fn(&[Source]) -> bool| {
                     sources.iter().take_while(|sources| holds(sources)).count()
                 };
                 let call = AtPointerCall {
@@ -3033,9 +3034,9 @@ fn sites_of(
             if let Some(float) = float_result {
                 let passes = |write: (usize, usize), register| {
                     let place = registers.iter().position(|each| *each == register);
-                    let written = BTreeSet::from([Source::Write(write.0, write.1)]);
+                    let written = Source::Write(write.0, write.1);
                     readers.get(&write) == Some(&Reader::Call(at.0, at.1))
-                        && place.is_some_and(|place| sources[place] == written)
+                        && place.is_some_and(|place| sources[place] == [written])
                 };
                 sources[float] =
                     floats_given.settled(&sources[float], blocks, convention, leaves, &passes);
@@ -3046,7 +3047,7 @@ fn sites_of(
                     if sources.contains(&Source::Lost) {
                         return Register::Lost;
                     }
-                    if sources.iter().eq([&Source::Entered]) {
+                    if *sources == [Source::Entered] {
                         return Register::Entered;
                     }
                     if given(sources) {
@@ -3117,7 +3118,7 @@ fn sites_of(
             });
             // An instruction that moves a double to two registers writes each beside the other.
             for word in (0..16).filter(|word| doubles.moved >> word & 1 != 0) {
-                let alone = |sources: &BTreeSet<Source>| {
+                let alone = |sources: &Vec<Source>| {
                     sources.iter().all(|source| {
                         matches!(source, Source::Write(block, position)
                             if readers.get(&(*block, *position)) == Some(&Reader::Call(at.0, at.1)))
@@ -3312,7 +3313,8 @@ fn pass(
     at: (usize, usize),
 ) {
     for_each_source(image, registers, stmt, at, |register, source| {
-        sources[register] = BTreeSet::from([source]);
+        sources[register].clear();
+        sources[register].push(source);
     });
 }
 
@@ -3325,43 +3327,47 @@ fn for_each_source(
     at: (usize, usize),
     mut see: impl FnMut(usize, Source),
 ) {
+    let call = match &stmt.kind {
+        StmtKind::Call(call) => call,
+        StmtKind::Unsupported { .. } => {
+            (0..registers.len()).for_each(|index| see(index, Source::Lost));
+            return;
+        }
+        _ => {
+            vlk_ir::ir::visit::for_each_write(stmt, |written| {
+                for (index, _) in
+                    (registers.iter().enumerate()).filter(|(_, register)| **register == written)
+                {
+                    see(index, Source::Write(at.0, at.1));
+                }
+            });
+            return;
+        }
+    };
+    let convention = call.convention;
     let nothing = vlk_prototypes::prototypes::called(image, stmt)
         .is_some_and(|prototype| prototype.ret == CType::Void);
+    // A second result register is seldom one, but where a result of 64 bits takes two.
+    let results = convention.results();
+    let words = 1 + usize::from(convention.splits_wide_arguments());
+    let results = &results[..words.min(results.len())];
+    let clobbered = convention.clobbered_by(call.clobbers);
     for (index, register) in registers.iter().enumerate() {
-        let source = match &stmt.kind {
-            StmtKind::Call(Call {
-                convention,
-                clobbers,
-                kind,
-                outputs,
-                ..
-            }) => {
-                // A second result register is seldom one, but where a result of 64 bits
-                // takes two.
-                let results = convention.results();
-                let words = 1 + usize::from(convention.splits_wide_arguments());
-                let result = !nothing
-                    && *kind != CallKind::Syscall
-                    && (results[..words.min(results.len())].contains(register)
-                        || convention.float_arguments().first() == Some(register))
-                    && outputs.iter().any(|output| output.register == *register)
-                    || convention.platform() == Convention::Aapcs32
-                        && *register == vlk_arch::arch::arm32::D0;
-                if result {
-                    Source::Given(Some(at))
-                } else if convention.clobbers_register(*clobbers, *register) {
-                    Source::Lost
-                } else {
-                    continue;
-                }
-            }
-            StmtKind::Unsupported { .. } => Source::Lost,
-            _ if vlk_ir::ir::visit::statement_writes_register(stmt, *register) => {
-                Source::Write(at.0, at.1)
-            }
-            _ => continue,
-        };
-        see(index, source);
+        let result = !nothing
+            && call.kind != CallKind::Syscall
+            && (results.contains(register)
+                || convention.float_arguments().first() == Some(register))
+            && call
+                .outputs
+                .iter()
+                .any(|output| output.register == *register)
+            || convention.platform() == Convention::Aapcs32
+                && *register == vlk_arch::arch::arm32::D0;
+        if result {
+            see(index, Source::Given(Some(at)));
+        } else if clobbered.contains(*register) {
+            see(index, Source::Lost);
+        }
     }
 }
 
