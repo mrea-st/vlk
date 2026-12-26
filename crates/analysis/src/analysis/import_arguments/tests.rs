@@ -352,7 +352,7 @@ fn a_float_used_right_after_the_call_is_its_result() {
             start: 0x1000,
             stmts,
         };
-        results_of(&image(), &[block], slot, &std::iter::once(IMPORT).collect())
+        results_of(&image(), &[block], slot, &|target| target == IMPORT, true)
     };
     let found = vec![(IMPORT, Precision::Double)];
     assert_eq!(results(vec![call(IMPORT), sum(slot), ret()]), found);

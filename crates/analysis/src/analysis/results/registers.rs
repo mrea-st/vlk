@@ -2,7 +2,6 @@
 //! integers and the floats registers of their own, in the order of the results. Elsewhere
 //! they are the members of a structure, whose floats come back in float registers.
 
-use rustc_hash::FxHashSet;
 use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::{FloatAbi, Isa};
 use vlk_ir::ir::{Block, ResultRegister, Stmt, StmtKind};
@@ -358,14 +357,14 @@ fn floats_read(program: &Program, addr: u64) -> Vec<Option<Precision>> {
         .iter()
         .map(|(_, uses)| furthest(of_floats(convention, uses.read)));
     let count = read.max().unwrap_or(0);
-    let import = FxHashSet::from_iter([addr]);
+    let import = |target| target == addr;
     float_registers(convention)[..count]
         .iter()
         .map(|&register| {
             let mut read = callers
                 .iter()
                 .filter_map(|(caller, _)| super::body(program, *caller))
-                .flat_map(|blocks| results_of(image, &blocks, register, &import))
+                .flat_map(|blocks| results_of(image, &blocks, register, &import, true))
                 .map(|(_, precision)| precision);
             let first = read.next()?;
             read.all(|precision| precision == first).then_some(first)

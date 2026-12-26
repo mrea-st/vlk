@@ -23,7 +23,7 @@ use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, Operation, Stmt, StmtKind
 use vlk_loader::loader::Image;
 use vlk_program::program::{
     Arguments, FloatLeft, FloatReads, Further, ImportArguments, Paired, PointerCall, Program,
-    Summary, Undecided,
+    Summary, Undecided, UsedFloats,
 };
 use vlk_types::types::{
     AbiLocation, AbiPiece, CType, CallKind, Convention, Passing, Precision, RegisterClass, ValueAbi,
@@ -1510,6 +1510,7 @@ fn all(program: &Program) -> ImportArguments {
     let convention = Convention::of(image.isa, image.format, false);
     let mut sites: FxHashMap<u64, Vec<(u64, Site)>> = FxHashMap::default();
     let mut results: FxHashMap<u64, BTreeSet<u8>> = FxHashMap::default();
+    let mut returned = Vec::new();
     let mut read: FxHashMap<u64, Read> = FxHashMap::default();
     let left = std::cell::RefCell::new(FxHashMap::default());
     let leaves = |stmt: &Stmt| {
@@ -1529,30 +1530,32 @@ fn all(program: &Program) -> ImportArguments {
         };
         let convention = crate::lift::convention_of(program, caller);
         if let Some(slot) = float_result_register(image) {
-            for (target, precision) in results_of(image, &blocks, slot, &imports) {
+            let import = |target| imports.contains(&target);
+            for (target, precision) in results_of(image, &blocks, slot, &import, false) {
                 results
                     .entry(target)
                     .or_default()
                     .insert(precision.bits() / 8);
             }
-            let returned = returned_results(image, &blocks, slot, &imports);
-            if !returned.is_empty() {
-                let sizes = float_sizes_read(program, caller, slot);
-                for target in returned {
-                    results.entry(target).or_default().extend(&sizes);
-                }
+            let import = returned_results(image, &blocks, slot, &import, false);
+            if !import.is_empty() {
+                returned.push((caller, slot, import));
             }
+            // Asked of the callers of those that return one.
+            let of_caller = &program.facts().used_floats;
+            of_caller.get_or(caller, || Arc::new(used_floats(image, &blocks, slot)));
         }
         read.insert(caller, Read::of(image, &blocks, convention));
         let through = super::indirect::register_calls(program, &blocks);
         for site in sites_of(image, &blocks, convention, &targets, &through, &leaves) {
             sites.entry(site.target).or_default().push((caller, site));
         }
-        if !vlk_arch::arch::register_pairs(image.isa) {
-            // There may be very many callers. What the summaries ask of the lift is read now,
-            // so that it need not be kept for them.
-            super::body_shown::of(program, caller);
-            program.facts().lifts.forget_function(caller);
+        drop_lift(program, caller);
+    }
+    for (caller, slot, imports) in returned {
+        let sizes = float_sizes_read(program, caller, slot);
+        for import in imports {
+            results.entry(import).or_default().extend(&sizes);
         }
     }
     let mut parameters = Parameters {
@@ -2090,6 +2093,15 @@ fn lifted(program: &Program, addr: u64) -> Option<Vec<Block>> {
     Some(blocks)
 }
 
+/// Drops the lift of the function at `addr`, one of very many that are asked something. What
+/// the summaries ask of it is read first, so that it need not be kept for them.
+fn drop_lift(program: &Program, addr: u64) {
+    if !vlk_arch::arch::register_pairs(program.image().isa) {
+        super::body_shown::of(program, addr);
+        program.facts().lifts.forget_function(addr);
+    }
+}
+
 /// The argument registers whose value on entry is read otherwise than as the argument of a
 /// call, each with the statements that do.
 fn entry_reads<'a>(
@@ -2477,12 +2489,14 @@ fn argument_registers(image: &Image, convention: Convention) -> Vec<RegisterInde
 
 /// The calls to `targets` whose result, left in the register `slot` or copied from it,
 /// their block uses as a float before anything writes it. Calls leave the register
-/// changed, so it holds the result.
+/// changed, so it holds the result. Of the results one statement uses, those of each target
+/// are found when they are told `apart`, and otherwise only the first.
 pub(super) fn results_of(
     image: &Image,
     blocks: &[Block],
     slot: RegisterIndex,
-    targets: &FxHashSet<u64>,
+    targets: &dyn Fn(u64) -> bool,
+    apart: bool,
 ) -> Vec<(u64, Precision)> {
     let mut found = Vec::new();
     for block in blocks {
@@ -2500,19 +2514,22 @@ pub(super) fn results_of(
                 });
                 if let Some(target) = crate::lift::called(image, stmt)
                     && *kind == CallKind::Invoke
-                    && targets.contains(&target)
+                    && targets(target)
                 {
                     held.push((target, slot));
                 }
                 continue;
             }
-            if let Some((target, precision)) = held
-                .iter()
-                .find_map(|(target, register)| Some((*target, float_read(stmt, *register)?)))
-            {
-                found.push((target, precision));
-                held.retain(|(other, _)| *other != target);
+            let mut read: Vec<(u64, Precision)> = Vec::new();
+            for &(target, register) in &held {
+                if read.iter().all(|(other, _)| apart && *other != target)
+                    && let Some(precision) = float_read(stmt, register)
+                {
+                    read.push((target, precision));
+                }
             }
+            held.retain(|(target, _)| read.iter().all(|(other, _)| other != target));
+            found.extend(read);
             let copied = match &stmt.kind {
                 StmtKind::Assign { dest, value, .. } => held
                     .iter()
@@ -2530,12 +2547,14 @@ pub(super) fn results_of(
 }
 
 /// The functions among `targets` whose result in the register `slot` the function returns as
-/// the call left it, on some path.
+/// the call left it, on some path. A call to one of them that keeps the register leaves
+/// there what others left only when the targets are told `apart`.
 fn returned_results(
     image: &Image,
     blocks: &[Block],
     slot: RegisterIndex,
-    targets: &FxHashSet<u64>,
+    targets: &dyn Fn(u64) -> bool,
+    apart: bool,
 ) -> BTreeSet<u64> {
     let step = |held: &mut BTreeSet<u64>, _: Place, stmt: &Stmt| {
         if let StmtKind::Call(Call {
@@ -2544,11 +2563,11 @@ fn returned_results(
             ..
         }) = &stmt.kind
         {
-            let target = crate::lift::called(image, stmt).filter(|target| targets.contains(target));
-            if target.is_some() || convention.clobbers_register(*clobbers, slot) {
+            let target = crate::lift::called(image, stmt).filter(|target| targets(*target));
+            if target.is_some() && !apart || convention.clobbers_register(*clobbers, slot) {
                 held.clear();
-                held.extend(target);
             }
+            held.extend(target);
         } else if vlk_ir::ir::visit::statement_writes_register(stmt, slot) {
             held.clear();
         }
@@ -2569,8 +2588,7 @@ fn returned_results(
     });
     for stmt in blocks.iter().flat_map(|block| &block.stmts) {
         if matches!(&stmt.kind, StmtKind::Call(call) if call.kind == CallKind::Tail) {
-            found
-                .extend(crate::lift::called(image, stmt).filter(|target| targets.contains(target)));
+            found.extend(crate::lift::called(image, stmt).filter(|target| targets(*target)));
         }
     }
     found
@@ -2603,19 +2621,32 @@ fn float_reads(program: &Program, addr: u64, slot: RegisterIndex) -> FloatReads 
         found.sizes.extend(size);
         return found;
     }
-    let targets = FxHashSet::from_iter([addr]);
     for &caller in crate::lift::transfers::callers(program, addr).iter() {
-        let Some(blocks) = lifted(program, caller) else {
-            continue;
-        };
-        let read = results_of(image, &blocks, slot, &targets);
-        let sizes = read.iter().map(|(_, precision)| precision.bits() / 8);
-        found.sizes.extend(sizes);
-        if !returned_results(image, &blocks, slot, &targets).is_empty() {
+        let results = program.facts().used_floats.get_or(caller, || {
+            let results = lifted(program, caller)
+                .map(|blocks| used_floats(image, &blocks, slot))
+                .unwrap_or_default();
+            drop_lift(program, caller);
+            Arc::new(results)
+        });
+        let read = results.read.range((addr, 0)..=(addr, u8::MAX));
+        found.sizes.extend(read.map(|(_, size)| *size));
+        if results.returned.contains(&addr) {
             found.returned_by.push(caller);
         }
     }
     found
+}
+
+fn used_floats(image: &Image, blocks: &[Block], slot: RegisterIndex) -> UsedFloats {
+    let read = results_of(image, blocks, slot, &|_| true, true);
+    UsedFloats {
+        read: read
+            .into_iter()
+            .map(|(target, precision)| (target, precision.bits() / 8))
+            .collect(),
+        returned: returned_results(image, blocks, slot, &|_| true, true),
+    }
 }
 
 /// The registers a call passes floats in. ARM's hold two singles each, both of which

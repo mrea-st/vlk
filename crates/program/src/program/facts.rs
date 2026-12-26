@@ -74,6 +74,9 @@ pub struct Facts {
     /// What the callers of each function do with the float it returns.
     #[serde(skip)]
     pub float_reads: Memo<u64, Arc<FloatReads>>,
+    /// What each function does with the floats its calls return.
+    #[serde(skip)]
+    pub used_floats: Memo<u64, Arc<UsedFloats>>,
     /// How many floats each function returns.
     #[serde(skip)]
     pub float_results: Memo<u64, usize>,
@@ -141,6 +144,14 @@ pub struct FloatReads {
     pub sizes: BTreeSet<u8>,
     /// The callers that return it in turn.
     pub returned_by: Vec<u64>,
+}
+
+#[derive(Debug, Default)]
+pub struct UsedFloats {
+    /// The functions whose float results it reads, with their sizes.
+    pub read: BTreeSet<(u64, u8)>,
+    /// Those whose result it returns.
+    pub returned: BTreeSet<u64>,
 }
 
 /// Whether a call of a function runs its code as a part of the caller.
