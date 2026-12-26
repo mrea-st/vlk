@@ -419,20 +419,11 @@ fn derive(ir: &FunctionIr, stmt: &Stmt, state: &mut Derived) {
 /// that `calls` picks, where it never writes them itself: those are the
 /// callee's. The address is the last argument, a place in the caller's
 /// frame; reads stop at the first byte the caller writes past `from`.
-pub fn result_reads(ir: &FunctionIr, calls: &dyn Fn(&Stmt) -> bool, from: u64) -> u64 {
-    if !ir
-        .code
-        .blocks
-        .iter()
-        .flat_map(|block| &block.stmts)
-        .any(calls)
-    {
-        return 0;
-    }
+fn result_reads(ir: &FunctionIr, frame: &Frame, calls: &dyn Fn(&Stmt) -> bool, from: u64) -> u64 {
     let mut buffers = Vec::new();
     let mut stored: Vec<(i64, i64)> = Vec::new();
     let mut read: Vec<(i64, i64)> = Vec::new();
-    Frame::of(ir).visit(&ir.code.blocks, |state, _, stmt| {
+    frame.visit(&ir.code.blocks, |state, _, stmt| {
         if let StmtKind::Call(Call {
             args: Some(args), ..
         }) = &stmt.kind
@@ -492,7 +483,7 @@ pub fn result_reads(ir: &FunctionIr, calls: &dyn Fn(&Stmt) -> bool, from: u64) -
 /// frame of their function: those from its place to the next saved register, or
 /// to the end of the frame. None where the function puts anything else there,
 /// which could as well be a part of the result it sets itself.
-fn result_room(ir: &FunctionIr, calls: &dyn Fn(&Stmt) -> bool) -> Option<u64> {
+fn result_room(ir: &FunctionIr, frame: &Frame, calls: &dyn Fn(&Stmt) -> bool) -> Option<u64> {
     fn unplaced(expr: &Expr, known: &dyn Fn(&Expr) -> bool) -> bool {
         !known(expr)
             && vlk_ir::ir::visit::children(expr)
@@ -505,7 +496,7 @@ fn result_room(ir: &FunctionIr, calls: &dyn Fn(&Stmt) -> bool) -> Option<u64> {
     let mut results = Vec::new();
     let mut others = Vec::new();
     let mut unknown = false;
-    Frame::of(ir).visit(&ir.code.blocks, |state, _, stmt| {
+    frame.visit(&ir.code.blocks, |state, _, stmt| {
         let known = |expr: &Expr| state.stack(expr).is_some();
         unknown |= stmt
             .operands()
@@ -578,26 +569,34 @@ fn written(image: &vlk_loader::loader::Image, stmt: &Stmt, position: usize) -> O
     }
 }
 
+/// What [`memory_through`] found for functions, by their address and the register.
+pub(super) type Given = std::collections::BTreeMap<(u64, RegisterIndex), Option<ResultMemory>>;
+
 /// The calls through which `ir` hands on the address it is given in
 /// `register`: each callee, with the position of the argument.
 pub(super) fn handed_on(
     program: &Program,
     ir: &FunctionIr,
     register: RegisterIndex,
+    given: &mut Given,
 ) -> Vec<(u64, usize)> {
     let written = |stmt: &Stmt, position: usize| written(program.image(), stmt, position);
-    let memory = memory_through(ir, register, &written);
-    let passed = memory.into_iter().flat_map(|memory| memory.passed);
+    let memory = given
+        .entry((ir.addr, register))
+        .or_insert_with(|| memory_through(ir, register, &written));
+    let passed = memory.iter().flat_map(|memory| &memory.passed);
     passed
-        .map(|(target, position, _)| (target, position))
+        .map(|&(target, position, _)| (target, position))
         .collect()
 }
 
 /// The result memory of each function of `bodies` that is given one, spanning also
 /// what the callees reach that it hands the address on to. That of one that hands
 /// it to a callee whose accesses are not known is open, and spans at least as much.
+/// `given` holds what is found of the bodies already.
 fn result_memories(
     bodies: &std::collections::BTreeMap<u64, &FunctionIr>,
+    mut given: Given,
     written: &dyn Fn(&Stmt, usize) -> Option<u64>,
 ) -> std::collections::BTreeMap<u64, ResultMemory> {
     use std::collections::BTreeMap;
@@ -616,7 +615,7 @@ fn result_memories(
         .filter(|(_, ir)| declared(ir).is_none())
         .filter_map(|(addr, ir)| Some((*addr, ir.declaration.convention.indirect_result()?)))
         .collect();
-    let mut found: BTreeMap<(u64, RegisterIndex), Option<ResultMemory>> = BTreeMap::new();
+    let mut found = Given::new();
     let mut pending = own.clone();
     while let Some(key @ (addr, register)) = pending.pop() {
         if found.contains_key(&key) {
@@ -632,7 +631,9 @@ fn result_memories(
                     passed: Vec::new(),
                     open: false,
                 }),
-                None => memory_through(ir, register, written),
+                None => given
+                    .remove(&key)
+                    .unwrap_or_else(|| memory_through(ir, register, written)),
             }
         });
         let passed = memory.iter().flat_map(|memory| &memory.passed);
@@ -770,8 +771,13 @@ fn lend_structures(
 /// to reach, and what every caller reads of it that it never writes itself.
 /// Where the memory is passed to a callee of unknown accesses, it spans what
 /// every caller has room for, and the address stays an argument if that is not
-/// known either.
-pub fn settle(program: &Program, functions: &mut [Arc<crate::analysis::Analysis>], root: u64) {
+/// known either. `given` holds what is found of the functions already.
+pub(super) fn settle(
+    program: &Program,
+    functions: &mut [Arc<crate::analysis::Analysis>],
+    root: u64,
+    given: Given,
+) {
     let image = program.image();
     if image.isa != vlk_base::target::Isa::AArch64 {
         return;
@@ -781,12 +787,13 @@ pub fn settle(program: &Program, functions: &mut [Arc<crate::analysis::Analysis>
         .iter()
         .map(|analysis| (analysis.ir.addr, &analysis.ir))
         .collect();
-    let memories = result_memories(&bodies, &written);
+    let memories = result_memories(&bodies, given, &written);
     lend_structures(functions, &memories);
     let parameters: std::collections::BTreeMap<u64, usize> = functions
         .iter()
         .map(|analysis| (analysis.ir.addr, analysis.ir.declaration.params.len()))
         .collect();
+    let mut frames = std::collections::BTreeMap::new();
     let mut sizes = std::collections::BTreeMap::new();
     for (&addr, memory) in &memories {
         let analysis = functions
@@ -800,16 +807,19 @@ pub fn settle(program: &Program, functions: &mut [Arc<crate::analysis::Analysis>
             continue;
         };
         let callers = crate::lift::transfers::callers(program, addr);
+        let calls = |stmt: &Stmt| calls_with_result(stmt, addr, parameters[&addr]);
         let read = if callers.len() <= READ_CALLERS {
             functions
                 .iter()
-                .filter(|analysis| callers.contains(&analysis.ir.addr))
-                .map(|analysis| {
-                    result_reads(
-                        &analysis.ir,
-                        &|stmt| calls_with_result(stmt, addr, parameters[&addr]),
-                        memory.extent,
-                    )
+                .map(|analysis| &analysis.ir)
+                .filter(|ir| callers.contains(&ir.addr))
+                .filter(|ir| {
+                    let mut stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
+                    stmts.any(calls)
+                })
+                .map(|ir| {
+                    let frame = frames.entry(ir.addr).or_insert_with(|| Frame::of(ir));
+                    result_reads(ir, frame, &calls, memory.extent)
                 })
                 .max()
                 .unwrap_or(0)
@@ -823,10 +833,10 @@ pub fn settle(program: &Program, functions: &mut [Arc<crate::analysis::Analysis>
             if callers.is_empty() || callers.len() > READ_CALLERS {
                 continue;
             }
-            let calls = |stmt: &Stmt| calls_with_result(stmt, addr, parameters[&addr]);
             let rooms = callers.iter().map(|caller| {
-                let analysis = functions.iter().find(|other| other.ir.addr == *caller)?;
-                result_room(&analysis.ir, &calls)
+                let ir = &functions.iter().find(|other| other.ir.addr == *caller)?.ir;
+                let frame = frames.entry(*caller).or_insert_with(|| Frame::of(ir));
+                result_room(ir, frame, &calls)
             });
             let Some(room) = rooms
                 .collect::<Option<Vec<u64>>>()

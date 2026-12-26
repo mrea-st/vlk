@@ -434,8 +434,13 @@ pub fn share_parameters(
 
 /// The functions that size the results `root` and its callees return in
 /// memory the caller passes: the callees that take such memory, those they
-/// pass it on to, and the callers of each.
-fn result_dependencies(program: &Program, functions: &[Arc<Analysis>], root: u64) -> Vec<u64> {
+/// pass it on to, and the callers of each. `given` gathers what is found of `functions`.
+fn result_dependencies(
+    program: &Program,
+    functions: &[Arc<Analysis>],
+    root: u64,
+    given: &mut super::indirect_result::Given,
+) -> Vec<u64> {
     let image = program.image();
     if image.isa != vlk_base::target::Isa::AArch64 || image.go_code(root) {
         return Vec::new();
@@ -487,8 +492,8 @@ fn result_dependencies(program: &Program, functions: &[Arc<Analysis>], root: u64
                 ir.declaration.convention.indirect_result()
             }
         };
-        let handed =
-            register.map(|register| super::indirect_result::handed_on(program, ir, register));
+        let handed = register
+            .map(|register| super::indirect_result::handed_on(program, ir, register, given));
         chain.extend(
             handed
                 .into_iter()
@@ -531,8 +536,9 @@ pub fn shared<E>(
         functions.extend(other(address)?);
     }
     let mut asked = FxHashSet::default();
+    let mut given = super::indirect_result::Given::new();
     loop {
-        let wanted: Vec<u64> = result_dependencies(program, &functions, addr)
+        let wanted: Vec<u64> = result_dependencies(program, &functions, addr, &mut given)
             .into_iter()
             .filter(|address| asked.insert(*address))
             .collect();
@@ -546,7 +552,7 @@ pub fn shared<E>(
             functions.extend(other(address)?);
         }
     }
-    super::indirect_result::settle(program, &mut functions, addr);
+    super::indirect_result::settle(program, &mut functions, addr, given);
     share_parameters(
         &mut functions,
         addr,

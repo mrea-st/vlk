@@ -65,7 +65,7 @@ fn spanned(stmts: Vec<Stmt>, others: &[(u64, FunctionIr)]) -> Option<u64> {
     let mut bodies: std::collections::BTreeMap<u64, &FunctionIr> =
         others.iter().map(|(addr, ir)| (*addr, ir)).collect();
     bodies.insert(0x1000, &ir);
-    let memories = result_memories(&bodies, &memset);
+    let memories = result_memories(&bodies, Given::new(), &memset);
     let memory = memories.get(&0x1000)?;
     (!memory.open).then_some(memory.extent)
 }
@@ -276,7 +276,7 @@ fn a_caller_reads_of_result_bytes_it_never_writes_count() {
             })
         )
     };
-    assert_eq!(result_reads(&ir, &calls, 8), 0x10);
+    assert_eq!(result_reads(&ir, &Frame::of(&ir), &calls, 8), 0x10);
 }
 
 #[test]
@@ -298,7 +298,7 @@ fn a_result_has_the_room_its_caller_leaves_below_the_saved_registers() {
                 })
             )
         };
-        result_room(&ir, &calls)
+        result_room(&ir, &Frame::of(&ir), &calls)
     };
     assert_eq!(room(Vec::new()), Some(0x30));
     assert_eq!(room(vec![store(place(-0x48), reg(0), 8)]), Some(0x30));
