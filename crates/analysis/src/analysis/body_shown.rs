@@ -12,7 +12,13 @@ use vlk_types::types::Registers;
 pub(super) fn of(program: &Program, addr: u64) -> Option<Arc<BodyShown>> {
     program.facts().bodies.get_or(addr, || {
         let blocks = super::summary::body(program, addr, &|_| Summary::default())?;
-        Some(Arc::new(shown(program, addr, &blocks)))
+        let shown = shown(program, addr, &blocks);
+        // Only the body of a function that calls nothing is kept: the others are lifted
+        // again once their callees are summarized.
+        if shown.callees.itself || !shown.callees.others.is_empty() {
+            program.facts().lifts.forget_function(addr);
+        }
+        Some(Arc::new(shown))
     })
 }
 

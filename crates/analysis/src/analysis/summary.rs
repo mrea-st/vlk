@@ -374,13 +374,7 @@ fn call_graph(
     while !round.is_empty() {
         let found = vlk_base::parallel::map(&round, |addr| {
             passed(deadline)?;
-            let shown = body_shown::of(program, *addr).unwrap_or_default();
-            // Only the body of a function that calls nothing is kept: the others are
-            // lifted again once their callees are summarized.
-            if shown.callees.itself || !shown.callees.others.is_empty() {
-                program.facts().lifts.forget_function(*addr);
-            }
-            Ok(shown)
+            Ok(body_shown::of(program, *addr).unwrap_or_default())
         });
         let mut next = Vec::new();
         for (addr, found) in round.into_iter().zip(found) {
