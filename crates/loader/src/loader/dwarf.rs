@@ -566,16 +566,31 @@ pub fn unit_types(image: &Image, types: &FunctionTypes) -> Arc<UnitTypes> {
         .clone()
 }
 
+/// Whether the debug information declares a parameter of the function at `addr` that a call
+/// without a prototype passes as another type.
+///
+/// # Panics
+///
+/// Panics if the promoted parameters lock was poisoned by another thread.
 pub fn has_promoted_parameters(image: &Image, addr: u64) -> bool {
-    let types = image
-        .codeview
-        .function_types(addr)
-        .or_else(|| read_function_types(image, addr, TypeDetails::Parameters));
-    types.is_some_and(|types| {
-        types.params.iter().any(|(_, ty)| {
-            ty.as_ref()
-                .is_some_and(vlk_types::types::promoted_parameter)
-        })
+    let promoted = || {
+        let promoted = &image.function_types.promoted;
+        promoted.lock().expect("promoted parameters lock")
+    };
+    let known = promoted().get(&addr).copied();
+    known.unwrap_or_else(|| {
+        let types = image
+            .codeview
+            .function_types(addr)
+            .or_else(|| read_function_types(image, addr, TypeDetails::Parameters));
+        let found = types.is_some_and(|types| {
+            types.params.iter().any(|(_, ty)| {
+                ty.as_ref()
+                    .is_some_and(vlk_types::types::promoted_parameter)
+            })
+        });
+        promoted().insert(addr, found);
+        found
     })
 }
 
@@ -800,7 +815,7 @@ fn read_function_types(image: &Image, addr: u64, details: TypeDetails) -> Option
         let ty = stated(gimli::DW_AT_type);
         // A unit made for line numbers alone describes no type: there
         // a subprogram without one says nothing of what it returns.
-        if ty.is_none() && !describes_types(&unit) {
+        if ty.is_none() && !image.function_types.describes_types(&unit) {
             return None;
         }
         let of_origin = |found: &dyn Fn(gimli::UnitOffset<usize>) -> bool| {
@@ -935,11 +950,22 @@ impl UnitTypes {
 #[derive(Debug, Default)]
 pub struct TypeCache {
     functions: Mutex<FxHashMap<u64, Option<Arc<FunctionTypes>>>>,
+    /// Whether each function has a parameter that is promoted.
+    promoted: Mutex<FxHashMap<u64, bool>>,
     units: Mutex<FxHashMap<(u64, bool), UnitCell>>,
     prologues: Mutex<FxHashMap<usize, Vec<u64>>>,
+    /// Whether each unit describes any type.
+    typed: Mutex<FxHashMap<usize, bool>>,
 }
 
 impl TypeCache {
+    fn describes_types(&self, unit: &Unit<Reader<'_>>) -> bool {
+        let mut typed = self.typed.lock().expect("typed units lock");
+        *typed
+            .entry(unit_offset(&unit.header))
+            .or_insert_with(|| describes_types(unit))
+    }
+
     /// Where the line table of `unit` ends the prologue of the function in `start..end`.
     fn prologue_end(&self, unit: &Unit<Reader<'_>>, start: u64, end: u64) -> Option<u64> {
         let key = unit.header.debug_info_offset()?.0;
