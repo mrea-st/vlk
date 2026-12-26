@@ -218,7 +218,7 @@ pub fn variable_types(
             _ => {}
         }
         for value in stmt.operands() {
-            uses.walk(value);
+            uses.walk(value, false);
         }
     }
     let dependencies = std::mem::take(&mut uses.dependencies);
@@ -1387,10 +1387,14 @@ impl Uses {
         }
     }
 
-    fn walk(&mut self, expr: &Expr) {
+    /// Notes how `expr` uses what it reads, all of which is `wrapping` where a sum or a
+    /// product around it is.
+    fn walk(&mut self, expr: &Expr, mut wrapping: bool) {
         match expr {
             Expr::Reg { index, .. } => {
-                self.of(*index).seen = true;
+                let used = self.of(*index);
+                used.seen = true;
+                used.wrapping |= wrapping;
             }
             Expr::Load {
                 addr,
@@ -1403,11 +1407,7 @@ impl Uses {
                 }
             }
             Expr::Bin { op, lhs, rhs, .. } => {
-                if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) {
-                    for side in [lhs, rhs] {
-                        for_each_expr_read(side, &mut |index| self.of(index).wrapping = true);
-                    }
-                }
+                wrapping |= matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul);
                 let upper = match (op, rhs.as_ref()) {
                     (BinOp::Shr | BinOp::Sar, Expr::Const(shift, _)) => (32..64).contains(shift),
                     (BinOp::And, Expr::Const(mask, _)) => *mask >> 32 != 0,
@@ -1453,7 +1453,7 @@ impl Uses {
             _ => {}
         }
         for child in vlk_ir::ir::visit::children(expr) {
-            self.walk(child);
+            self.walk(child, wrapping);
         }
     }
 }
