@@ -1,5 +1,5 @@
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -7,90 +7,12 @@ use std::time::Instant;
 use super::spill::Spill;
 use super::{Binary, settled};
 use crate::analysis::shared_structures::{Sharing, Summary};
-use crate::analysis::sharing::{NEIGHBORS, Placed, defined_callees, definition, neighbors, shared};
+use crate::analysis::sharing::{Placed, defined_callees, definition, neighbors, shared};
 use crate::analysis::{self, Analysis};
 use crate::deadline::passed;
 use crate::error::{Error, LiftError, Result};
 use crate::program::Program;
 use crate::render::{self, Unit};
-
-type Analyses = FxHashMap<u64, Result<Arc<Analysis>, LiftError>>;
-
-/// The analyses a request holds while it renders, and for a large request
-/// how many of its functions still want each of them.
-struct Held {
-    analyses: Analyses,
-    /// For each requested function, how many requested functions not yet
-    /// rendered may ask for its analysis. None when every analysis is kept
-    /// until the request ends.
-    wanted: Option<Wanted>,
-}
-
-struct Wanted {
-    counts: FxHashMap<u64, usize>,
-    /// The requested functions each requested function may ask for: its
-    /// callees and the callers `neighbors` can reach.
-    asked: FxHashMap<u64, Vec<u64>>,
-}
-
-impl Wanted {
-    fn new(requested: impl Iterator<Item = u64>, callers: impl Fn(u64) -> Arc<[u64]>) -> Self {
-        let mut asked: FxHashMap<u64, Vec<u64>> =
-            requested.map(|addr| (addr, Vec::new())).collect();
-        let requested: Vec<u64> = asked.keys().copied().collect();
-        for &callee in &requested {
-            let callers = callers(callee);
-            // `neighbors` takes the lowest addresses among callers and
-            // callees, so no caller after that many.
-            let near = callers.iter().take(NEIGHBORS).copied();
-            asked.get_mut(&callee).expect("requested").extend(near);
-            for caller in callers.iter() {
-                if let Some(asked) = asked.get_mut(caller) {
-                    asked.push(callee);
-                }
-            }
-        }
-        let mut counts: FxHashMap<u64, usize> = requested.iter().map(|&addr| (addr, 1)).collect();
-        for (addr, others) in &mut asked {
-            others.sort_unstable();
-            others.dedup();
-            others.retain(|other| other != addr && counts.contains_key(other));
-            for other in others.iter() {
-                *counts.get_mut(other).expect("requested") += 1;
-            }
-        }
-        Self { counts, asked }
-    }
-}
-
-impl Held {
-    /// Drops the analyses no function left to render is expected to ask
-    /// for, now that `addr` is rendered. One asked for all the same is made
-    /// again.
-    fn rendered(&mut self, addr: u64) {
-        let Some(wanted) = &mut self.wanted else {
-            return;
-        };
-        let Some(asked) = wanted.asked.remove(&addr) else {
-            return;
-        };
-        for other in std::iter::once(addr).chain(asked) {
-            if let Some(count) = wanted.counts.get_mut(&other) {
-                *count -= 1;
-                if *count == 0 {
-                    self.analyses.remove(&other);
-                }
-            }
-        }
-    }
-
-    fn keeps(&self, addr: u64) -> bool {
-        self.wanted
-            .as_ref()
-            .and_then(|wanted| wanted.counts.get(&addr))
-            .is_none_or(|count| *count != 0)
-    }
-}
 
 /// The positions of `functions`, each after those it calls where no cycle prevents it, so
 /// that few wait for the definitions of their callees and few analyses are held.
@@ -139,6 +61,10 @@ const KEPT_ANALYSES: usize = 256;
 /// to answer what its callers ask of it before then, or after.
 const LIFTS_DROPPED_EVERY: usize = 512;
 
+/// How many analyses read back last are kept for the functions rendered next, which
+/// often call or are called by the same ones.
+const RECENT: usize = 64;
+
 type Rendered = Result<Unit>;
 
 /// The analyses a request made, as made, by address.
@@ -146,7 +72,8 @@ type Made = Vec<(u64, Result<Analysis, LiftError>)>;
 
 /// What every function of one request renders with.
 struct Request<'a> {
-    originals: &'a Mutex<Held>,
+    /// The analyses `original` gave last, the latest at the end.
+    recent: Mutex<VecDeque<(u64, Arc<Analysis>)>>,
     spill: &'a Spill,
     sharing: &'a Sharing,
     overrides: &'a std::collections::BTreeMap<u64, crate::types::DeclaredSignature>,
@@ -214,36 +141,35 @@ impl<T> Pending<T> {
     }
 }
 
-/// The analysis of `addr` with the structures the request shares: kept while
-/// functions still to render ask for it, read back from where the request
-/// stored it, or made now for a function the request did not store.
+/// The analysis of `addr` with the structures the request shares, read back from where the
+/// request stored it. One it did not store is made now and stored.
 fn original(
     program: &Program,
     request: &Request<'_>,
     addr: u64,
 ) -> Result<Result<Arc<Analysis>, LiftError>> {
-    let image = program.image();
-    let held = request.originals;
     passed(request.deadline)?;
-    if let Some(analysis) = held
-        .lock()
-        .expect("analysis cache lock")
-        .analyses
-        .get(&addr)
-    {
-        return Ok(analysis.clone());
+    let recent = || request.recent.lock().expect("analyses lock");
+    let known = {
+        let mut recent = recent();
+        let at = recent.iter().position(|(known, _)| *known == addr);
+        at.and_then(|at| recent.remove(at))
+            .inspect(|known| recent.push_back(known.clone()))
+    };
+    if let Some((_, analysis)) = known {
+        return Ok(Ok(analysis));
     }
     let analyzed = match request.spill.load(addr) {
-        Some(Ok(analysis)) => analysis,
-        Some(Err(error)) => return Err(error),
+        Some(analysis) => analysis?,
         None => {
-            let Some(function) = image.functions.get(&addr) else {
+            let Some(function) = program.image().functions.get(&addr) else {
                 return Err(Error::NoFunctionAt(addr));
             };
             let analyzed = settled(analysis::analyze(program, function, request.deadline))?;
             // What asks for the function from here on reads its analysis; the few
             // questions callers still ask of its body lift it again.
             program.facts().lifts.forget_function(addr);
+            request.spill.store(addr, &analyzed)?;
             analyzed
         }
     };
@@ -252,11 +178,14 @@ fn original(
         Arc::new(analysis)
     });
     passed(request.deadline)?;
-    let mut held = held.lock().expect("analysis cache lock");
-    if !held.keeps(addr) {
-        return Ok(analyzed);
+    if let Ok(analysis) = &analyzed {
+        let mut recent = recent();
+        if recent.len() == RECENT {
+            recent.pop_front();
+        }
+        recent.push_back((addr, Arc::clone(analysis)));
     }
-    Ok(held.analyses.entry(addr).or_insert(analyzed).clone())
+    Ok(analyzed)
 }
 
 impl Binary {
@@ -322,27 +251,14 @@ impl Binary {
                 sharing
             }
         };
-        let originals = Mutex::new(Held {
-            analyses: Analyses::default(),
-            wanted: (!kept).then(|| {
-                Wanted::new(
-                    addresses
-                        .iter()
-                        .map(|&addr| self.program.image().code_address(addr)),
-                    |addr| crate::lift::transfers::callers(&self.program, addr),
-                )
-            }),
-        });
-        let results = {
-            let request = Request {
-                originals: &originals,
-                spill,
-                sharing: &sharing,
-                overrides,
-                deadline,
-            };
-            self.render_program(addresses, &request)?
+        let request = Request {
+            recent: Mutex::default(),
+            spill,
+            sharing: &sharing,
+            overrides,
+            deadline,
         };
+        let results = self.render_program(addresses, &request)?;
         // The analyses as made, before the request shared its structures, serve
         // later requests; what the request shared is its own.
         for (addr, analysis) in made {
@@ -557,11 +473,6 @@ impl Binary {
                 unit.share(&mut common.lock().expect("common declarations lock"));
             }
             results.lock().expect("results lock")[position] = Some(result);
-            request
-                .originals
-                .lock()
-                .expect("analysis cache lock")
-                .rendered(code[position]);
         };
         // The analysis of a function, or why it alone has none.
         let analysis = |addr: u64| -> Result<Result<Analysis>> {
@@ -701,91 +612,6 @@ impl Binary {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn held(requested: &[u64], calls: &[(u64, u64)]) -> Held {
-        let wanted = Wanted::new(requested.iter().copied(), |callee| {
-            calls
-                .iter()
-                .filter(|(_, to)| *to == callee)
-                .map(|(from, _)| *from)
-                .collect()
-        });
-        Held {
-            analyses: requested
-                .iter()
-                .map(|&addr| (addr, Err(LiftError::NoInstructions)))
-                .collect(),
-            wanted: Some(wanted),
-        }
-    }
-
-    fn left(held: &Held) -> Vec<u64> {
-        let mut left: Vec<u64> = held.analyses.keys().copied().collect();
-        left.sort_unstable();
-        left
-    }
-
-    #[test]
-    fn an_analysis_is_dropped_once_it_and_its_callers_are_rendered() {
-        // 1 and 2 call 3; 3 calls 4; 5 is alone and 9 was not requested.
-        let mut held = held(&[1, 2, 3, 4, 5], &[(1, 3), (2, 3), (3, 4), (9, 4)]);
-        held.rendered(5);
-        assert_eq!(left(&held), [1, 2, 3, 4]);
-        // 3 may still ask for its caller 1.
-        held.rendered(1);
-        assert_eq!(left(&held), [1, 2, 3, 4]);
-        held.rendered(3);
-        assert_eq!(left(&held), [2, 3, 4]);
-        assert!(!held.keeps(1) && held.keeps(3));
-        // 4 may still ask for its caller 3.
-        held.rendered(2);
-        assert_eq!(left(&held), [3, 4]);
-        assert!(held.keeps(9));
-        held.rendered(4);
-        assert!(left(&held).is_empty());
-    }
-
-    #[test]
-    fn a_function_rendered_twice_or_calling_itself_counts_once() {
-        let mut held = held(&[1, 2, 1], &[(1, 1), (1, 2)]);
-        held.rendered(1);
-        assert_eq!(left(&held), [1, 2]);
-        held.rendered(1);
-        assert_eq!(left(&held), [1, 2]);
-        held.rendered(2);
-        assert!(left(&held).is_empty());
-    }
-
-    #[test]
-    fn a_callee_asks_for_no_more_callers_than_share_with_it() {
-        // 100 is called by 1..=20: only its lowest callers wait for it.
-        let callers: Vec<u64> = (1..=20).collect();
-        let calls: Vec<(u64, u64)> = callers.iter().map(|&from| (from, 100)).collect();
-        let requested: Vec<u64> = callers.iter().copied().chain([100]).collect();
-        let mut held = held(&requested, &calls);
-        for &caller in &callers[NEIGHBORS..] {
-            held.rendered(caller);
-        }
-        let mut expected: Vec<u64> = callers[..NEIGHBORS].to_vec();
-        expected.push(100);
-        assert_eq!(left(&held), expected);
-        held.rendered(100);
-        assert_eq!(left(&held), expected);
-        for &caller in &callers[..NEIGHBORS] {
-            held.rendered(caller);
-        }
-        assert!(left(&held).is_empty());
-    }
-
-    #[test]
-    fn a_request_that_keeps_everything_drops_nothing() {
-        let mut held = Held {
-            analyses: [(1, Err(LiftError::NoInstructions))].into_iter().collect(),
-            wanted: None,
-        };
-        held.rendered(1);
-        assert!(held.keeps(1) && left(&held) == [1]);
-    }
 
     #[test]
     fn callees_come_before_their_callers_and_every_function_once() {
