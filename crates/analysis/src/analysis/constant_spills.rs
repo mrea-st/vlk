@@ -151,19 +151,56 @@ pub(super) fn forward(ir: &mut FunctionIr, program: &Program) {
     }
 }
 
-/// Whether the function loads from its frame what one of its statements stores there.
+/// Whether the function loads from its frame what one of its statements stores there, and
+/// some of what may be a constant.
 fn reads_back(ir: &FunctionIr) -> bool {
+    let blocks = &ir.code.blocks;
+    let frame = Frame::of(ir);
     let mut stored = FxHashSet::default();
     let mut loaded = FxHashSet::default();
-    Frame::of(ir).visit(&ir.code.blocks, |state, _, stmt| {
-        if let StmtKind::Store { addr, width, .. } = &stmt.kind {
-            stored.extend(state.value(addr).in_frame().map(|at| (at, *width)));
+    let mut constants = Vec::new();
+    frame.visit(blocks, |state, place, stmt| {
+        if let StmtKind::Store {
+            addr, value, width, ..
+        } = &stmt.kind
+            && let Some(at) = state.value(addr).in_frame()
+        {
+            stored.insert((at, *width));
+            if may_be_constant(value, &blocks[place.block].stmts[..place.position]) {
+                constants.push((at, *width));
+            }
         }
         for (addr, width) in vlk_ir::ir::visit::statement_loads(stmt) {
             loaded.extend(state.value(addr).in_frame().map(|at| (at, width)));
         }
     });
-    !stored.is_disjoint(&loaded)
+    let unreached = blocks.iter().enumerate().any(|(index, block)| {
+        let stores = |stmt: &Stmt| matches!(&stmt.kind, StmtKind::Store { .. });
+        frame.entry(index).is_none() && block.stmts.iter().any(stores)
+    });
+    let read = |(at, width): &(Address, u8)| {
+        let mut loaded = loaded.iter();
+        loaded.any(|(from, bytes)| !at.apart(*width, *from, *bytes))
+    };
+    !stored.is_disjoint(&loaded) && (unreached || constants.iter().any(read))
+}
+
+/// Whether `value`, which a statement after `before` in its block stores, may be a constant
+/// once the frame is settled. That moves values within a block only, so what a register
+/// holds from another block, from memory or from a call is none.
+fn may_be_constant(value: &Expr, before: &[Stmt]) -> bool {
+    match value {
+        Expr::Reg { index, .. } => {
+            let writes = |stmt: &Stmt| vlk_ir::ir::visit::statement_writes_register(stmt, *index);
+            before.iter().rposition(writes).is_some_and(|last| {
+                matches!(&before[last].kind, StmtKind::Assign { value, .. }
+                    if may_be_constant(value, &before[..last]))
+            })
+        }
+        Expr::Load { .. } => false,
+        Expr::SignExtend { value, .. } => may_be_constant(value, before),
+        _ => true,
+    }
 }
 
 /// A constant one statement alone keeps in the frame.
