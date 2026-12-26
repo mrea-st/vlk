@@ -149,6 +149,10 @@ pub fn drop_unread_state(ir: &mut FunctionIr) {
 /// Drops the assignments that leave a register without a value where no read is seen to
 /// follow. A case a switch does not show may lead to one, which finds nothing either way.
 pub fn drop_unset(ir: &mut FunctionIr) {
+    let mut stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
+    if !stmts.any(holds_nothing) {
+        return;
+    }
     crate::observer::checked("passes::dce::drop_unset", ir, |ir| {
         let dropped = unneeded_on(ir, &Cfg::of(ir), holds_nothing);
         remove(ir, &dropped);

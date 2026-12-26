@@ -67,18 +67,29 @@ pub(super) fn drop_dead_constant_reads(ir: &mut FunctionIr, image: &Image) {
             .section_at(address)
             .is_some_and(vlk_loader::loader::Section::fixed)
     };
-    drop_dead(ir, &mut |_, value| {
-        loads(value).iter().all(|(addr, width)| {
-            !volatile.holds(addr, *width) || based_at(addr, &|_| None).is_some_and(fixed)
-        })
-    });
     let mut unknown = Vec::new();
+    let mut dropped = false;
     drop_dead(ir, &mut |at, value| {
-        if !loads(value).is_empty() {
+        let harmless = loads(value).iter().all(|(addr, width)| {
+            !volatile.holds(addr, *width) || based_at(addr, &|_| None).is_some_and(fixed)
+        });
+        if harmless {
+            dropped = true;
+        } else {
             unknown.push(at);
         }
-        false
+        harmless
     });
+    // Without those that are gone, more may be unread.
+    if dropped {
+        unknown.clear();
+        drop_dead(ir, &mut |at, value| {
+            if !loads(value).is_empty() {
+                unknown.push(at);
+            }
+            false
+        });
+    }
     if unknown.is_empty() {
         return;
     }
