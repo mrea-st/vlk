@@ -548,29 +548,32 @@ struct Written {
     /// Some path leaves the float register as the caller passed it.
     entered: bool,
     held: FloatHeld,
-    /// The calls that may have left what the float register holds. `float` and `held` tell
-    /// of the other paths.
-    calls: BTreeSet<Place>,
+    /// The calls that may have left what the float register holds, ascending. `float` and
+    /// `held` tell of the other paths.
+    calls: Vec<Place>,
     /// Those of them after which nothing wrote the integer register. `float_last` tells of
     /// the other paths.
-    calls_last: BTreeSet<Place>,
+    calls_last: Vec<Place>,
 }
 
 impl Written {
     fn join(&mut self, other: &Self) -> bool {
-        let joined = Written {
-            float: self.float && other.float,
-            int: self.int && other.int,
-            float_last: match (self.float_last, other.float_last) {
-                (Some(one), Some(other)) => Some(one && other),
-                (one, other) => one.or(other),
-            },
-            entered: self.entered || other.entered,
-            held: self.held.join(other.held),
-            calls: self.calls.union(&other.calls).copied().collect(),
-            calls_last: self.calls_last.union(&other.calls_last).copied().collect(),
+        let float_last = match (self.float_last, other.float_last) {
+            (Some(one), Some(other)) => Some(one && other),
+            (one, other) => one.or(other),
         };
-        replace(self, joined)
+        let float = self.float && other.float;
+        let int = self.int && other.int;
+        let entered = self.entered || other.entered;
+        let held = self.held.join(other.held);
+        let mut changed = replace(&mut self.float, float);
+        changed |= replace(&mut self.int, int);
+        changed |= replace(&mut self.float_last, float_last);
+        changed |= replace(&mut self.entered, entered);
+        changed |= replace(&mut self.held, held);
+        changed |= unite(&mut self.calls, &other.calls);
+        changed |= unite(&mut self.calls_last, &other.calls_last);
+        changed
     }
 
     /// What is written where `returned` tells the float each call leaves in the register.
@@ -581,12 +584,24 @@ impl Written {
             self.held = self
                 .held
                 .join(left.map_or(FloatHeld::Unknown, FloatHeld::Float));
-            if self.calls_last.contains(&call) {
+            if self.calls_last.binary_search(&call).is_ok() {
                 self.float_last = self.float_last.map(|last| last && left.is_some());
             }
         }
         self
     }
+}
+
+/// Adds `others` to `calls`, both ascending, and tells whether that changed anything.
+fn unite(calls: &mut Vec<Place>, others: &[Place]) -> bool {
+    if others.iter().all(|call| calls.binary_search(call).is_ok()) {
+        return false;
+    }
+    calls.extend(others);
+    calls.sort();
+    calls.dedup();
+    calls.shrink_to_fit();
+    true
 }
 
 fn returned_precision(
@@ -661,7 +676,7 @@ fn written_at_returns(
                     state.float_last = Some(true);
                     state.entered = false;
                     state.held = FloatHeld::Either;
-                    state.calls = BTreeSet::from([at]);
+                    state.calls = vec![at];
                     state.calls_last.clone_from(&state.calls);
                 }
             }
