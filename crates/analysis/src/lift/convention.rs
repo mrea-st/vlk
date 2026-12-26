@@ -12,8 +12,10 @@ pub fn convention_of(program: &Program, addr: u64) -> vlk_types::types::Conventi
     if image.isa == Isa::I386 {
         return i386::properties(program, addr).0;
     }
-    if image.go_code(addr)
-        && matches!(image.isa, Isa::X86_64 | Isa::AArch64)
+    if !image.go_code(addr) {
+        return vlk_types::types::Convention::of(image.isa, image.format, false);
+    }
+    if matches!(image.isa, Isa::X86_64 | Isa::AArch64)
         && program
             .facts()
             .go_assembly
@@ -33,7 +35,7 @@ pub fn convention_of(program: &Program, addr: u64) -> vlk_types::types::Conventi
             vlk_types::types::Convention::GoWriteBarrier
         };
     }
-    language_convention(image, addr)
+    vlk_types::types::Convention::of(image.isa, image.format, true)
 }
 
 /// The registers the function at `addr` takes its arguments in, if it is a write barrier
@@ -44,26 +46,24 @@ pub(crate) fn write_barrier_arguments(
     image: &Image,
     addr: u64,
 ) -> Option<&'static [RegisterIndex]> {
-    if !image.go_code(addr) {
-        return None;
-    }
     let name = image.functions.get(&addr)?.name.as_deref()?;
     let end = name.strip_prefix("runtime.gcWriteBarrier");
-    match (image.isa, end) {
-        (Isa::X86_64, None) if name == "gcWriteBarrier" => Some(&[11]),
-        (Isa::AArch64, None) if name == "gcWriteBarrier" => Some(&[25]),
-        (Isa::X86_64, Some("")) => Some(&[7, 0]),
-        (Isa::X86_64, Some("CX")) => Some(&[7, 1]),
-        (Isa::X86_64, Some("DX")) => Some(&[7, 2]),
-        (Isa::X86_64, Some("BX")) => Some(&[7, 3]),
-        (Isa::X86_64, Some("BP")) => Some(&[7, 5]),
-        (Isa::X86_64, Some("SI")) => Some(&[7, 6]),
-        (Isa::X86_64, Some("R8")) => Some(&[7, 8]),
-        (Isa::X86_64, Some("R9")) => Some(&[7, 9]),
-        (Isa::AArch64, Some("")) => Some(&[2, 3]),
-        (Isa::X86_64 | Isa::AArch64, Some(_)) => Some(&[]),
-        _ => None,
-    }
+    let registers: &'static [RegisterIndex] = match (image.isa, end) {
+        (Isa::X86_64, None) if name == "gcWriteBarrier" => &[11],
+        (Isa::AArch64, None) if name == "gcWriteBarrier" => &[25],
+        (Isa::X86_64, Some("")) => &[7, 0],
+        (Isa::X86_64, Some("CX")) => &[7, 1],
+        (Isa::X86_64, Some("DX")) => &[7, 2],
+        (Isa::X86_64, Some("BX")) => &[7, 3],
+        (Isa::X86_64, Some("BP")) => &[7, 5],
+        (Isa::X86_64, Some("SI")) => &[7, 6],
+        (Isa::X86_64, Some("R8")) => &[7, 8],
+        (Isa::X86_64, Some("R9")) => &[7, 9],
+        (Isa::AArch64, Some("")) => &[2, 3],
+        (Isa::X86_64 | Isa::AArch64, Some(_)) => &[],
+        _ => return None,
+    };
+    image.go_code(addr).then_some(registers)
 }
 
 /// The register the function at `addr` returns a buffer in, if it is a write barrier of Go
