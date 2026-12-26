@@ -476,7 +476,7 @@ fn read(program: &Program, address: u64, passes: u8) -> Option<WideValues> {
     let returned = Expr::apply(Operation::Results, returned.collect());
     super::lifted::set_returns(&mut ir.code.blocks, &returned);
     super::wide_calls::hand_on(program, &mut ir.code.blocks);
-    let ssa = crate::ssa::build(&ir)?;
+    let ssa = crate::ssa::take(&mut ir)?;
     let mut values = Values::of(&ssa, &calls, &lows);
     let mut open = None;
     // A constant put in the result register for nothing else is what the function returns.
@@ -567,17 +567,10 @@ fn read(program: &Program, address: u64, passes: u8) -> Option<WideValues> {
                     if let Some(args) = &call.args
                         && let Some(passed) = calls.get(&(block, position)) =>
                 {
-                    let Some(Call {
-                        args: Some(registers),
-                        ..
-                    }) = ir.code.blocks[block].stmts[position].call()
-                    else {
-                        continue;
-                    };
-                    for (arg, register) in args.iter().zip(registers) {
+                    for arg in args {
                         let wide = passed.params.iter().find(|(low, ty)| {
-                            matches!(register, Expr::Reg { index, .. }
-                                if slots(isa, *low, ty)[1..].contains(index))
+                            matches!(arg, Expr::Reg { index, .. }
+                                if slots(isa, *low, ty)[1..].contains(&ssa.register_of(*index)))
                         });
                         let ty = wide.map(|(_, ty)| ty);
                         for_each_expr_read(arg, &mut |value| taken.at(value, ty, false));
