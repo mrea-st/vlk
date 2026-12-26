@@ -386,15 +386,21 @@ fn second_left_within(program: &Program, addr: u64, passes: u8) -> bool {
         let &[first, second, ..] = convention.integer_results() else {
             return false;
         };
-        let Some(blocks) = super::body(program, addr) else {
+        let Some(shown) = body_shown::of_code(program, addr) else {
             return false;
         };
         // What a call left counts only where its callee leaves more than a constant, which
         // hand-written code may leave as well.
-        let constants = passes == PASSED_ON;
-        if super::returned::leaves_unread(program, &blocks, second, constants) {
+        let [other, constant] = shown.leaves_second;
+        if other || constant && passes == PASSED_ON {
             return true;
         }
+        if !crate::lift::transfers::callers(program, addr).is_empty() {
+            return false;
+        }
+        let Some(blocks) = super::body(program, addr) else {
+            return false;
+        };
         let of_call = |stmt: &Stmt| {
             let (Some(callee), Some(passes)) =
                 (crate::lift::called(image, stmt), passes.checked_sub(1))
@@ -407,8 +413,7 @@ fn second_left_within(program: &Program, addr: u64, passes: u8) -> bool {
             }
             !super::declared(image, callee) && second_left_within(program, callee, passes)
         };
-        crate::lift::transfers::callers(program, addr).is_empty()
-            && blocks.iter().flat_map(|block| &block.stmts).any(of_call)
+        blocks.iter().flat_map(|block| &block.stmts).any(of_call)
             && made_to_return(
                 image,
                 super::super::summary::whole(image, addr, &blocks),

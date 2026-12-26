@@ -87,7 +87,8 @@ fn same_with(program: &Program, address: u64, fewer: u8) -> bool {
 }
 
 /// Whether the code of the function uses no vector in a register, nor does any function it
-/// calls take or return one there. On x86 any function that touches an xmm register may.
+/// calls take or return one there, nor do its callers read more than a scalar of the xmm
+/// register that returns one, which a call may have left there.
 fn none_shown(program: &Program, address: u64, passes: u8) -> bool {
     let Some(shown) = super::body_shown::of_code(program, address) else {
         return true;
@@ -98,19 +99,33 @@ fn none_shown(program: &Program, address: u64, passes: u8) -> bool {
                 .checked_sub(1)
                 .is_none_or(|fewer| found(program, target, fewer).is_none())
     };
+    let isa = program.image().isa;
+    let returning = match isa {
+        Isa::X86_64 => whole_register(isa, vlk_arch::arch::x86::XMM0),
+        _ => Vec::new(),
+    };
+    let left = |register: &RegisterIndex| {
+        vector_alone(isa, *register)
+            && shown.written.contains(*register)
+            && super::results::read_by_callers(program, address, *register)
+    };
     !shown.vectors
         && shown.callees.interior.iter().copied().all(none)
         && shown.callees.functions(address).all(none)
+        && !returning.iter().any(left)
 }
 
-/// Whether `blocks` may use a vector in a register, apart from what their calls pass and
-/// return.
-pub(super) fn uses_vectors(isa: Isa, blocks: &[Block]) -> bool {
-    isa == Isa::X86_64
-        || blocks
-            .iter()
-            .flat_map(|block| &block.stmts)
-            .any(|stmt| uses_vector(isa, stmt))
+/// Whether `blocks` may use a vector in a register, apart from what the functions they call
+/// take and return. On x86 the upper half of an xmm register may be part of one, and what a
+/// function passes on to an unknown one.
+pub(super) fn uses_vectors(program: &Program, blocks: &[Block]) -> bool {
+    let isa = program.image().isa;
+    let mut stmts = blocks.iter().flat_map(|block| &block.stmts);
+    stmts.any(|stmt| {
+        uses_vector(isa, stmt)
+            || isa == Isa::X86_64
+                && (halves::uses_upper(stmt) || super::wide_calls::unknown(program, stmt))
+    })
 }
 
 fn uses_vector(isa: Isa, stmt: &Stmt) -> bool {

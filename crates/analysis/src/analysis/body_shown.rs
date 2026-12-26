@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use vlk_ir::ir::visit::for_each_write;
+use vlk_ir::ir::visit::{for_each_read, for_each_write};
 use vlk_ir::ir::{Block, Call, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_program::program::{BodyShown, Callees, Program, Summary};
@@ -12,7 +12,7 @@ use vlk_types::types::Registers;
 pub(super) fn of(program: &Program, addr: u64) -> Option<Arc<BodyShown>> {
     program.facts().bodies.get_or(addr, || {
         let blocks = super::summary::body(program, addr, &|_| Summary::default())?;
-        Some(Arc::new(shown(program.image(), addr, &blocks)))
+        Some(Arc::new(shown(program, addr, &blocks)))
     })
 }
 
@@ -22,17 +22,27 @@ pub(super) fn of_code(program: &Program, addr: u64) -> Option<Arc<BodyShown>> {
     of(program, addr).filter(|_| !function.is_import_stub())
 }
 
-fn shown(image: &Image, addr: u64, blocks: &[Block]) -> BodyShown {
+fn shown(program: &Program, addr: u64, blocks: &[Block]) -> BodyShown {
+    let image = program.image();
+    let mut read = Registers::default();
     let mut written = Registers::default();
     for stmt in blocks.iter().flat_map(|block| &block.stmts) {
+        for_each_read(stmt, |register| read.insert(register));
         for_each_write(stmt, |register| written.insert(register));
     }
+    let results = crate::lift::language_convention(image, addr).integer_results();
+    let leaves_second = [false, true].map(|constants| {
+        let second = results.get(1);
+        second.is_some_and(|second| super::results::leaves(program, blocks, *second, constants))
+    });
     BodyShown {
         callees: callees(image, addr, blocks),
+        read,
         written,
+        leaves_second,
         floats: super::results::registers::floats_shown(image, addr, blocks, written),
         after_calls: super::float_result::after_calls(image, blocks),
-        vectors: super::wide_values::uses_vectors(image.isa, blocks),
+        vectors: super::wide_values::uses_vectors(program, blocks),
         ..super::results::shown_by(image, blocks)
     }
 }

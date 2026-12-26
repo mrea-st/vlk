@@ -31,21 +31,34 @@ pub(crate) fn leaves_unread(
     register: RegisterIndex,
     constants: bool,
 ) -> bool {
-    leaves(program, blocks, register, false, &|_| true)
-        || constants && leaves(program, blocks, register, true, &|_| true)
+    leaves(program, blocks, register, false) || constants && leaves(program, blocks, register, true)
 }
 
-/// As [`leaves_unread`], of constants or of other values that are `counted`. With registers of 32
-/// bits a constant or the sign of a word may be copied to the first result register right away:
-/// code that returns one word sets it there at once, unless other paths leave the word in this
-/// register too.
-fn leaves(
+/// As [`leaves_unread`], of constants or of other values.
+pub(crate) fn leaves(
+    program: &Program,
+    blocks: &[Block],
+    register: RegisterIndex,
+    constants: bool,
+) -> bool {
+    leaves_counted(program, blocks, register, constants, &|_| true)
+}
+
+/// As [`leaves`], of the values that are `counted`. With registers of 32 bits a constant or the
+/// sign of a word may be copied to the first result register right away: code that returns one
+/// word sets it there at once, unless other paths leave the word in this register too.
+fn leaves_counted(
     program: &Program,
     blocks: &[Block],
     register: RegisterIndex,
     constants: bool,
     counted: &dyn Fn(&Expr) -> bool,
 ) -> bool {
+    let assigns =
+        |stmt: &Stmt| matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == register);
+    if !blocks.iter().flat_map(|block| &block.stmts).any(assigns) {
+        return false;
+    }
     let isa = program.image().isa;
     let cfg = Cfg::normal(blocks);
     let mut copies: Vec<(&Stmt, bool)> = Vec::new();
@@ -248,8 +261,8 @@ pub(crate) fn leaves_extension(
     blocks: &[Block],
     register: RegisterIndex,
 ) -> bool {
-    leaves(program, blocks, register, true, &|_| true)
-        || leaves(program, blocks, register, false, &sign)
+    leaves(program, blocks, register, true)
+        || leaves_counted(program, blocks, register, false, &sign)
 }
 
 /// Whether a return finds in `register` what it held on entry, or a value made of that, as a

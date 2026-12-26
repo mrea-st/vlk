@@ -47,6 +47,22 @@ fn names_upper(stmt: &Stmt) -> bool {
     names
 }
 
+/// Whether `stmt` reads the upper half of an xmm register or sets one to something.
+pub(super) fn uses_upper(stmt: &Stmt) -> bool {
+    let undefined = |value: &Expr| {
+        matches!(
+            value,
+            Expr::Apply {
+                op: Operation::Undefined,
+                ..
+            }
+        )
+    };
+    names_upper(stmt)
+        || matches!(&stmt.kind, StmtKind::Assign { dest, value }
+            if part(dest.index) == Some(1) && !undefined(value))
+}
+
 /// Where values that a function did not make itself, or makes for another, are in the upper
 /// halves of registers.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]

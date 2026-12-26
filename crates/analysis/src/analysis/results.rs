@@ -915,7 +915,9 @@ pub(super) fn returns_value(isa: Isa, blocks: &[Block]) -> bool {
 /// Neither passing nor returning it on tells that, for a caller may leave it by accident.
 pub(super) fn read_by_callers(program: &Program, addr: u64, register: RegisterIndex) -> bool {
     callers(program, addr).iter().chain([&addr]).any(|&caller| {
-        let Some(blocks) = body(program, caller) else {
+        let reads = body_shown::of_code(program, caller)
+            .is_some_and(|shown| shown.read.contains(register));
+        let Some(blocks) = reads.then(|| body(program, caller)).flatten() else {
             return false;
         };
         let mut calls = Vec::new();
@@ -1212,7 +1214,8 @@ pub(crate) mod registers;
 pub(crate) use registers::{first_integer_read, float_members, result_registers};
 mod returned;
 pub(crate) use returned::{
-    Beside, addresses_memory, leaves_extension, leaves_unread, left_beside, reaches, returns_entry,
+    Beside, addresses_memory, leaves, leaves_extension, leaves_unread, left_beside, reaches,
+    returns_entry,
 };
 
 #[cfg(test)]

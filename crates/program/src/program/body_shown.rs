@@ -8,12 +8,17 @@ use vlk_types::types::{Convention, Precision, Registers};
 #[derive(Debug, Default)]
 pub struct BodyShown {
     pub callees: Callees,
+    /// The machine registers its statements read.
+    pub read: Registers,
     /// The machine registers it writes, calls included.
     pub written: Registers,
     /// Whether it returns a value of its own.
     pub returns_value: bool,
     /// Whether it assigns the return register or calls anything.
     pub writes_result: bool,
+    /// Whether it leaves a value in the second integer result register for nothing but its
+    /// return, and whether it leaves a constant so.
+    pub leaves_second: [bool; 2],
     /// What it does with the result of each function it calls; none where that depends on a
     /// function it hands it to.
     pub results: BTreeMap<u64, Option<ResultFate>>,
@@ -22,7 +27,8 @@ pub struct BodyShown {
     pub further_results: BTreeMap<u64, ResultUse>,
     pub after_calls: ReadAfterCalls,
     pub floats: FloatsShown,
-    /// Whether it may use a vector in a register, apart from what its calls pass and return.
+    /// Whether it may use a vector in a register, apart from what the functions it calls take
+    /// and return.
     pub vectors: bool,
 }
 
