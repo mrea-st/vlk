@@ -915,20 +915,31 @@ pub(super) fn read_by_callers(program: &Program, addr: u64, register: RegisterIn
     callers(program, addr).iter().chain([&addr]).any(|&caller| {
         let reads =
             body_shown::of_code(program, caller).is_some_and(|shown| shown.read.contains(register));
-        let Some(blocks) = reads.then(|| body(program, caller)).flatten() else {
-            return false;
-        };
-        let mut calls = Vec::new();
-        for (index, block) in blocks.iter().enumerate() {
-            for (position, stmt) in block.stmts.iter().enumerate() {
-                if matches!(stmt.call(), Some(Call { target: Some(target), .. }) if *target == addr)
-                {
-                    calls.push((index, position));
-                }
+        reads
+            && program
+                .facts()
+                .read_after_calls
+                .get_or((caller, register), || {
+                    let found = body(program, caller).map(|blocks| read_of(&blocks, register));
+                    std::sync::Arc::new(found.unwrap_or_default())
+                })
+                .contains(&addr)
+    })
+}
+
+/// The functions `blocks` call and compute with what they leave in `register`.
+fn read_of(blocks: &[Block], register: RegisterIndex) -> FxHashSet<u64> {
+    let mut calls: FxHashMap<u64, Vec<(usize, usize)>> = FxHashMap::default();
+    for (index, block) in blocks.iter().enumerate() {
+        for (position, stmt) in block.stmts.iter().enumerate() {
+            if let Some(target) = stmt.call().and_then(|call| call.target) {
+                calls.entry(target).or_default().push((index, position));
             }
         }
-        read_after(&blocks, calls, register)
-    })
+    }
+    let successors = vlk_ir::ir::cfg::Cfg::normal(blocks).successors;
+    calls.retain(|_, calls| reads_after(blocks, &successors, calls, register));
+    calls.into_keys().collect()
 }
 
 /// Whether the code computes with what one of `calls`, each at a statement of a block, leaves
@@ -938,12 +949,18 @@ pub(super) fn read_after(
     calls: Vec<(usize, usize)>,
     register: RegisterIndex,
 ) -> bool {
-    if calls.is_empty() {
-        return false;
-    }
-    let after = calls.into_iter();
-    let mut pending: Vec<_> = after.map(|(index, call)| (index, call + 1)).collect();
     let successors = vlk_ir::ir::cfg::Cfg::normal(blocks).successors;
+    reads_after(blocks, &successors, &calls, register)
+}
+
+fn reads_after(
+    blocks: &[Block],
+    successors: &vlk_ir::ir::cfg::Lists<usize>,
+    calls: &[(usize, usize)],
+    register: RegisterIndex,
+) -> bool {
+    let after = calls.iter();
+    let mut pending: Vec<_> = after.map(|&(index, call)| (index, call + 1)).collect();
     let mut seen = FxHashSet::default();
     while let Some((index, position)) = pending.pop() {
         let fate = blocks[index].stmts[position..].iter().find_map(|stmt| {
