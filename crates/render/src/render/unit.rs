@@ -144,8 +144,9 @@ impl Unit {
         self.definitions.defines(tag)
     }
 
-    /// Keeps what `common` has as well only once in memory.
+    /// Keeps what `common` has as well only once in memory, and no room for more comments.
     pub fn share(&mut self, common: &mut Common) {
+        self.before.shrink_to_fit();
         self.definitions.share(&mut common.definitions);
         self.open.share(&mut common.parts);
     }

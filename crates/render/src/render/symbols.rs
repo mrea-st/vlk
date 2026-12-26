@@ -97,7 +97,8 @@ pub struct SharedNames {
     sanitized: std::sync::OnceLock<Shared>,
     globals: std::sync::OnceLock<std::sync::Arc<super::globals::Base>>,
     method_owners: std::sync::OnceLock<MethodOwners>,
-    addresses: std::sync::OnceLock<FxHashMap<String, Vec<u64>>>,
+    /// Each name printed, with a function or an import slot it is printed for, in order.
+    addresses: std::sync::OnceLock<Box<[(String, u64)]>>,
 }
 
 /// The class whose main table has each function in each slot, `None` for several classes.
@@ -198,23 +199,20 @@ impl Symbols {
         let named = self.shared.addresses.get_or_init(|| {
             let slots = self.import_slots.keys();
             let slots = slots.filter_map(|slot| Some((*slot, self.import_name(slot)?)));
-            let mut named: FxHashMap<String, Vec<u64>> = FxHashMap::default();
-            for (address, name) in self
-                .functions
-                .iter()
+            let functions = self.functions.iter();
+            let mut named: Box<[(String, u64)]> = functions
                 .map(|(address, name)| (*address, name))
                 .chain(slots)
-            {
-                let name = vlk_types::types::sanitize(name);
-                named.entry(name).or_default().push(address);
-            }
-            for addresses in named.values_mut() {
-                addresses.sort_unstable();
-            }
+                .map(|(address, name)| (vlk_types::types::sanitize(name), address))
+                .collect();
+            named.sort_unstable();
             named
         });
-        if let Some(addresses) = named.get(name) {
-            return addresses.clone();
+        let first = named.partition_point(|(known, _)| known.as_str() < name);
+        let same = named[first..].iter().take_while(|(known, _)| known == name);
+        let addresses: Vec<u64> = same.map(|(_, address)| *address).collect();
+        if !addresses.is_empty() {
+            return addresses;
         }
         name.strip_prefix("sub_")
             .and_then(|digits| u64::from_str_radix(digits, 16).ok())
