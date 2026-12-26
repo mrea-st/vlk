@@ -244,16 +244,19 @@ pub(super) fn flags(
         return carried;
     }
     let predecessors = flag_predecessors(blocks);
-    let forms: Vec<(Form, Vec<Leaves>, Vec<Leaves>)> = Form::ALL
+    let mut forms: Vec<Passing<'_>> = Form::ALL
         .into_iter()
         .filter(|form| form.serves(isa))
-        .map(|form| {
-            let left: Vec<Leaves> = blocks
-                .iter()
-                .map(|block| leaves(isa, form, block, exits, &last.tried))
-                .collect();
-            let arriving = arriving(form, blocks, &left, extra_targets, &predecessors);
-            (form, left, arriving)
+        .map(|form| Passing {
+            isa,
+            form,
+            blocks,
+            exits,
+            tried: &last.tried,
+            extra_targets,
+            predecessors: &predecessors,
+            left: vec![None; blocks.len()],
+            arriving: vec![None; blocks.len()],
         })
         .collect();
     let mut seen: FxHashSet<usize> = readers.iter().copied().collect();
@@ -269,21 +272,22 @@ pub(super) fn flags(
                         || *last == form && (held == flags || form == Form::Known && fewer)
                 })
         };
-        let found = forms.iter().find_map(|(form, left, arriving)| {
-            let Leaves::Known(flags) = &arriving[index] else {
+        let found = forms.iter_mut().find_map(|passing| {
+            let form = passing.form;
+            let Leaves::Known(flags) = passing.arriving(index) else {
                 return None;
             };
             // The zero flag alone passes in its own form.
             let supplied = wanted[index] & !flags.unknown();
             let zero = supplied == flags::ZERO && Form::Zero.serves(isa);
-            let useful = *form != Form::Known || supplied != 0 && !zero;
-            (useful && allowed(*form, flags)).then_some((*form, left, flags))
+            let useful = form != Form::Known || supplied != 0 && !zero;
+            (useful && allowed(form, flags)).then(|| (form, (**flags).clone()))
         });
-        let Some((form, left, flags)) = found else {
+        let Some((form, flags)) = found else {
             continue;
         };
-        carried.entry.insert(start, (form, (**flags).clone()));
-        for setter in setters(left, &predecessors, index) {
+        carried.entry.insert(start, (form, flags));
+        for setter in setters(blocks, exits, &predecessors, index) {
             let start = blocks[setter].start;
             let forms = carried.exporters.entry(start).or_default();
             if !forms.contains(&form) {
@@ -323,79 +327,106 @@ enum Leaves {
     Unknown,
 }
 
-fn leaves(
-    isa: Isa,
-    form: Form,
-    block: &Block,
-    exits: &FxHashMap<u64, Exit>,
-    tried: &FxHashSet<u64>,
-) -> Leaves {
-    let Some(exit) = exits.get(&block.start) else {
-        return Leaves::Unknown;
-    };
-    if !exit.touched {
-        return Leaves::Passed;
-    }
-    let passed = exit.flags.as_ref().and_then(|flags| form.pass(flags, isa));
-    // An instruction left unsupported may set flags in a way not known here.
-    let decided = !matches!(form, Form::Condition | Form::Known) || !unsupported(block);
-    let flags = match passed {
-        Some((flags, _)) if decided => Some(flags),
-        Some(_) if exit.wanted == 0 => None,
-        _ if tried.contains(&block.start) => None,
-        _ => form.values(),
-    };
-    flags.map_or(Leaves::Unknown, |flags| Leaves::Known(Box::new(flags)))
+/// Whether `block` leaves the flags as they came in.
+fn passes(block: &Block, exits: &FxHashMap<u64, Exit>) -> bool {
+    exits.get(&block.start).is_some_and(|exit| !exit.touched)
 }
 
-/// A forward pass: a join keeps flags only where every block before it
-/// leaves the same, or those that each of them knows. A jump-table case may
-/// be entered by a jump the blocks do not show, so it never takes flags.
-fn arriving(
+/// The flags that pass between the blocks in one form, found for the blocks asked about and
+/// those they come through.
+struct Passing<'a> {
+    isa: Isa,
     form: Form,
-    blocks: &[Block],
-    left: &[Leaves],
-    extra_targets: &FxHashSet<u64>,
-    predecessors: &vlk_ir::ir::cfg::Lists<usize>,
-) -> Vec<Leaves> {
-    let mut entry: Vec<Leaves> = blocks
-        .iter()
-        .enumerate()
-        .map(|(index, block)| {
-            if index == 0 || extra_targets.contains(&block.start) || predecessors[index].is_empty()
-            {
-                Leaves::Unknown
-            } else {
-                Leaves::Passed
-            }
-        })
-        .collect();
-    loop {
-        let mut changed = false;
-        for index in 0..blocks.len() {
-            if entry[index] == Leaves::Unknown {
+    blocks: &'a [Block],
+    exits: &'a FxHashMap<u64, Exit>,
+    tried: &'a FxHashSet<u64>,
+    extra_targets: &'a FxHashSet<u64>,
+    predecessors: &'a vlk_ir::ir::cfg::Lists<usize>,
+    left: Vec<Option<Leaves>>,
+    arriving: Vec<Option<Leaves>>,
+}
+
+impl Passing<'_> {
+    fn leaves(&self, block: &Block) -> Leaves {
+        let form = self.form;
+        let Some(exit) = self.exits.get(&block.start) else {
+            return Leaves::Unknown;
+        };
+        if !exit.touched {
+            return Leaves::Passed;
+        }
+        let passed = (exit.flags.as_ref()).and_then(|flags| form.pass(flags, self.isa));
+        // An instruction left unsupported may set flags in a way not known here.
+        let decided = !matches!(form, Form::Condition | Form::Known) || !unsupported(block);
+        let flags = match passed {
+            Some((flags, _)) if decided => Some(flags),
+            Some(_) if exit.wanted == 0 => None,
+            _ if self.tried.contains(&block.start) => None,
+            _ => form.values(),
+        };
+        flags.map_or(Leaves::Unknown, |flags| Leaves::Known(Box::new(flags)))
+    }
+
+    /// What reaches block `index`, by a forward pass over the blocks it comes through: a join
+    /// keeps flags only where every block before it leaves the same, or those that each of
+    /// them knows. A jump-table case may be entered by a jump the blocks do not show, so it
+    /// never takes flags.
+    fn arriving(&mut self, index: usize) -> &Leaves {
+        let mut through = Vec::new();
+        let mut pending = vec![index];
+        while let Some(index) = pending.pop() {
+            if self.arriving[index].is_some() {
                 continue;
             }
-            let mut merged = Leaves::Passed;
-            for &before in &predecessors[index] {
-                let leaves = match &left[before] {
-                    Leaves::Passed => &entry[before],
-                    leaves => leaves,
-                };
-                if merged == Leaves::Passed {
-                    merged = leaves.clone();
-                } else if *leaves != Leaves::Passed {
-                    merged = form.meet(&merged, leaves);
+            let before = &self.predecessors[index];
+            let open = index == 0
+                || self.extra_targets.contains(&self.blocks[index].start)
+                || before.is_empty();
+            if open {
+                self.arriving[index] = Some(Leaves::Unknown);
+                continue;
+            }
+            self.arriving[index] = Some(Leaves::Passed);
+            through.push(index);
+            for &before in before {
+                if self.left[before].is_none() {
+                    self.left[before] = Some(self.leaves(&self.blocks[before]));
+                }
+                if self.left[before] == Some(Leaves::Passed) {
+                    pending.push(before);
                 }
             }
-            if merged != entry[index] {
-                entry[index] = merged;
-                changed = true;
+        }
+        through.sort_unstable();
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for &index in &through {
+                let merged = self.merged(index);
+                if self.arriving[index].as_ref() != Some(&merged) {
+                    self.arriving[index] = Some(merged);
+                    changed = true;
+                }
             }
         }
-        if !changed {
-            return entry;
+        self.arriving[index].as_ref().expect("a block just found")
+    }
+
+    fn merged(&self, index: usize) -> Leaves {
+        let mut merged = Leaves::Passed;
+        for &before in &self.predecessors[index] {
+            let leaves = match &self.left[before] {
+                Some(Leaves::Passed) => &self.arriving[before],
+                leaves => leaves,
+            };
+            let leaves = leaves.as_ref().expect("a block flags come through");
+            if merged == Leaves::Passed {
+                merged = leaves.clone();
+            } else if *leaves != Leaves::Passed {
+                merged = self.form.meet(&merged, leaves);
+            }
         }
+        merged
     }
 }
 
@@ -409,7 +440,8 @@ fn unsupported(block: &Block) -> bool {
 /// The blocks that set the flags block `index` begins with: those reached
 /// backwards from it through blocks that leave the flags alone.
 fn setters(
-    left: &[Leaves],
+    blocks: &[Block],
+    exits: &FxHashMap<u64, Exit>,
     predecessors: &vlk_ir::ir::cfg::Lists<usize>,
     index: usize,
 ) -> Vec<usize> {
@@ -420,7 +452,7 @@ fn setters(
         if !seen.insert(before) {
             continue;
         }
-        if left[before] == Leaves::Passed {
+        if passes(&blocks[before], exits) {
             work.extend(predecessors[before].iter().copied());
         } else {
             found.push(before);
