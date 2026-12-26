@@ -317,11 +317,11 @@ fn a_register_keeps_its_value_where_an_output_takes_what_the_call_changes() {
     // the change, and does not when none does.
     let routed = |outputs: Vec<vlk_ir::ir::CallOutput>| {
         let mut changing = call();
-        if let StmtKind::Call(Call {
+        if let Some(Call {
             outputs: taken,
             clobbers,
             ..
-        }) = &mut changing.kind
+        }) = changing.call_mut()
         {
             *taken = outputs;
             let mut changed = vlk_types::types::Registers::default();
@@ -540,7 +540,7 @@ fn a_frame_slot_is_kept_past_a_call_but_for_its_arguments() {
     let kept = |private: bool, offset: u64, args: usize| {
         let slot = Expr::unfolded(BinOp::Add, r(4), Expr::number(offset));
         let mut calling = call();
-        if let StmtKind::Call(Call { args: taken, .. }) = &mut calling.kind {
+        if let Some(Call { args: taken, .. }) = calling.call_mut() {
             *taken = Some(vec![Expr::number(0); args]);
         }
         let store = Stmt::store(slot.clone(), Expr::number(7), 8);
@@ -583,11 +583,11 @@ fn a_settled_frame_keeps_its_slot_past_a_call() {
         let load = |offset| Expr::load(slot(offset), 8);
         let store = |offset| Stmt::store(slot(offset), Expr::number(7), 8);
         let mut calling = call();
-        if let StmtKind::Call(Call { args, .. }) = &mut calling.kind {
+        if let Some(Call { args, .. }) = calling.call_mut() {
             *args = Some(vec![Expr::number(0); 3]);
         }
         let mut lowered = calling.clone();
-        if let StmtKind::Call(Call { stack_depth, .. }) = &mut lowered.kind {
+        if let Some(Call { stack_depth, .. }) = lowered.call_mut() {
             *stack_depth = 32;
         }
         let mut application = application(
@@ -627,7 +627,7 @@ fn a_settled_call_records_how_far_down_it_was_made() {
         let load = |offset| Expr::load(slot(offset), 8);
         let store = |offset| Stmt::store(slot(offset), Expr::number(7), 8);
         let mut settled = call();
-        if let StmtKind::Call(Call { stack_depth, .. }) = &mut settled.kind {
+        if let Some(Call { stack_depth, .. }) = settled.call_mut() {
             *stack_depth = depth;
         }
         let reloaded = vec![block(
@@ -729,9 +729,9 @@ fn a_slot_among_the_arguments_of_a_register_convention_is_the_callees() {
         let slot = Expr::unfolded(BinOp::Add, r(sp), Expr::number(16));
         let address = if through { r(5) } else { slot.clone() };
         let mut calling = call();
-        if let StmtKind::Call(Call {
+        if let Some(Call {
             args, convention, ..
-        }) = &mut calling.kind
+        }) = calling.call_mut()
         {
             *args = Some(vec![Expr::number(0); count]);
             *convention = callee;
@@ -836,9 +836,9 @@ fn a_call_of_unknown_arguments_leaves_what_the_standard_puts_past_them() {
         let sp = 31;
         let address = Expr::unfolded(BinOp::Add, r(sp), Expr::number(slot));
         let mut calling = call();
-        if let StmtKind::Call(Call {
+        if let Some(Call {
             args, convention, ..
-        }) = &mut calling.kind
+        }) = calling.call_mut()
         {
             *args = None;
             *convention = Convention::Aapcs64;
@@ -1075,7 +1075,7 @@ fn a_callee_that_returns_a_narrow_value_clears_the_rest() {
     }
     let result = |narrow: BTreeSet<u64>| {
         let mut calling = call();
-        if let StmtKind::Call(Call { outputs, .. }) = &mut calling.kind {
+        if let Some(Call { outputs, .. }) = calling.call_mut() {
             *outputs = vec![vlk_ir::ir::CallOutput {
                 register: 0,
                 dest: RegRef::new(10, 64),
@@ -1569,7 +1569,7 @@ fn a_call_named_on_one_side_hands_out_the_frame_on_both() {
                 assign(register, plus(4, 8)),
                 Stmt {
                     at: Some(0x1008),
-                    kind: StmtKind::Call(call),
+                    kind: StmtKind::Call(Box::new(call)),
                 },
                 store(plus(4, 16), r(9)),
                 ret(result),
@@ -2714,7 +2714,7 @@ fn a_frame_store_something_may_read_stays_unproved() {
         vec![assign(5, plus(4, 8)), assign(0, read_through)]
     )));
     let mut unknown = call();
-    if let StmtKind::Call(Call { args, .. }) = &mut unknown.kind {
+    if let Some(Call { args, .. }) = unknown.call_mut() {
         *args = None;
     }
     assert_eq!(
@@ -3643,7 +3643,7 @@ fn the_moves_of_the_stack_pointer_may_go_with_the_saves_they_made_room_for() {
     // The store is to another address once the stack pointer does not move.
     assert!(refuted(&moved(vec![store(plus(4, 16), r(1))])));
     let mut unknown = call();
-    if let StmtKind::Call(Call { args, .. }) = &mut unknown.kind {
+    if let Some(Call { args, .. }) = unknown.call_mut() {
         *args = None;
     }
     assert!(matches!(checked(vec![unknown]), Verdict::Unchecked(_)));
@@ -3673,7 +3673,7 @@ fn the_moves_of_the_stack_pointer_may_go_with_the_saves_they_made_room_for() {
 /// register: the tests' stack pointer is x4 here.
 fn aapcs_call() -> Stmt {
     let mut call = call_of(Convention::Aapcs64, Some(Vec::new()));
-    if let StmtKind::Call(Call { clobbers, .. }) = &mut call.kind {
+    if let Some(Call { clobbers, .. }) = call.call_mut() {
         *clobbers = Some(Default::default());
     }
     call
@@ -6104,7 +6104,7 @@ fn a_call_through_a_declared_pointer_leaves_its_result_extended() {
     }
     let call = Stmt {
         at: Some(0x40),
-        kind: StmtKind::Call(Call {
+        kind: StmtKind::Call(Box::new(Call {
             through: Some(r(5)),
             args: Some(Vec::new()),
             outputs: vec![vlk_ir::ir::CallOutput {
@@ -6112,7 +6112,7 @@ fn a_call_through_a_declared_pointer_leaves_its_result_extended() {
                 dest: RegRef::new(0, 64),
             }],
             ..Call::new(vlk_types::types::CallKind::Invoke, Convention::Lp64)
-        }),
+        })),
     };
     let before = vec![block(0, vec![call.clone(), ret(r(0))])];
     let after = vec![block(0, vec![call, ret(sign_extended_word(0))])];
@@ -6242,7 +6242,7 @@ fn a_loop_counted_to_an_extended_argument_walks_as_its_pointer_does() {
 /// A call of the `SysV` convention leaving its result, in rax, in `dest`.
 fn call_into(dest: RegisterIndex, args: Option<Vec<Expr>>) -> Stmt {
     let mut call = call_of(Convention::SysV, args);
-    if let StmtKind::Call(Call { outputs, .. }) = &mut call.kind {
+    if let Some(Call { outputs, .. }) = call.call_mut() {
         outputs.push(vlk_ir::ir::CallOutput {
             register: 0,
             dest: RegRef::new(dest, 64),
@@ -6788,13 +6788,9 @@ fn a_landing_pad_starts_with_the_arguments_pushed_for_the_call_taken_off() {
     let moves = |by: i64| assign(4, Expr::unfolded(BinOp::Add, r(4), Expr::number(by as u64)));
     let invoke = |pushed: u64| {
         let mut call = call();
-        if let Stmt {
-            at,
-            kind: StmtKind::Call(Call { pushed_args, .. }),
-        } = &mut call
-        {
-            *at = Some(0x10);
-            *pushed_args = pushed;
+        call.at = Some(0x10);
+        if let Some(call) = call.call_mut() {
+            call.pushed_args = pushed;
         }
         call
     };
@@ -6827,7 +6823,7 @@ fn a_landing_pad_starts_with_the_arguments_pushed_for_the_call_taken_off() {
                 store(plus(4, -0x30), r(3)),
                 {
                     let mut settled = invoke(0);
-                    if let StmtKind::Call(Call { stack_depth, .. }) = &mut settled.kind {
+                    if let Some(Call { stack_depth, .. }) = settled.call_mut() {
                         *stack_depth = 0x30;
                     }
                     settled
@@ -6984,11 +6980,11 @@ fn a_result_address_register_the_call_names_or_goes_through_is_no_unnamed_read()
                 vec![r(0), r(register)]
             }),
         );
-        if let StmtKind::Call(Call {
+        if let Some(Call {
             through: by,
             target,
             ..
-        }) = &mut call.kind
+        }) = call.call_mut()
             && through
         {
             *by = Some(r(register));
@@ -7059,7 +7055,7 @@ fn a_slot_a_callee_of_unknown_arguments_may_read_leaves_the_check_unsure() {
     };
     let unknown = || {
         let mut call = aapcs_call();
-        if let StmtKind::Call(Call { args, .. }) = &mut call.kind {
+        if let Some(Call { args, .. }) = call.call_mut() {
             *args = None;
         }
         call
@@ -7141,7 +7137,7 @@ fn a_callee_writes_the_slots_the_original_has_below_its_stack_pointer() {
     };
     let settled = |stored: i64| {
         let mut call = call();
-        if let StmtKind::Call(Call { stack_depth, .. }) = &mut call.kind {
+        if let Some(Call { stack_depth, .. }) = call.call_mut() {
             *stack_depth = 32;
         }
         vec![block(
@@ -7157,7 +7153,7 @@ fn a_callee_writes_the_slots_the_original_has_below_its_stack_pointer() {
     // The frame bases place the stack pointer at the call where the stack offsets the
     // memory both sides share takes are not followed, as with exclusive accesses.
     let mut deep = call();
-    if let StmtKind::Call(Call { stack_depth, .. }) = &mut deep.kind {
+    if let Some(Call { stack_depth, .. }) = deep.call_mut() {
         *stack_depth = 32;
     }
     let promoted = vec![block(0, vec![deep, ret(r(3))])];
@@ -8253,7 +8249,7 @@ fn a_go_callee_leaves_what_its_abi_keeps_of_the_caller_stack() {
         };
         let slot = Expr::unfolded(BinOp::Add, r(sp), Expr::number(offset as u64));
         let mut calling = call_of(callee, Some(Vec::new()));
-        if let StmtKind::Call(Call { argument_bytes, .. }) = &mut calling.kind {
+        if let Some(Call { argument_bytes, .. }) = calling.call_mut() {
             *argument_bytes = bytes;
         }
         let store = Stmt::store(slot.clone(), Expr::number(7), 8);
@@ -8297,7 +8293,7 @@ fn a_frame_pointer_kept_across_a_loop_reads_as_the_settled_stack_pointer() {
     // through it; settled, the call takes it from the stack pointer.
     let looped = |argument: Expr, depth: u64| {
         let mut call = call_of(Convention::SysV, Some(vec![argument]));
-        if let StmtKind::Call(Call { stack_depth, .. }) = &mut call.kind {
+        if let Some(Call { stack_depth, .. }) = call.call_mut() {
             *stack_depth = depth;
         }
         vec![
@@ -8543,7 +8539,7 @@ fn a_run_with_overlapping_pointers_breaks_what_holds_only_while_they_are_apart()
 fn a_run_follows_a_call_whose_result_the_rewrite_takes_into_another_register() {
     let calling = |dest: RegisterIndex| {
         let mut calling = call();
-        if let StmtKind::Call(Call { outputs, .. }) = &mut calling.kind {
+        if let Some(Call { outputs, .. }) = calling.call_mut() {
             *outputs = vec![vlk_ir::ir::CallOutput {
                 register: 0,
                 dest: RegRef::new(dest, 64),
@@ -8563,7 +8559,7 @@ fn a_run_follows_a_call_whose_result_the_rewrite_takes_into_another_register() {
     let broken = samples::broken(&application, &[(r(10), r(11)), (r(10), Expr::number(5))]);
     assert_eq!(broken[1], BTreeSet::from([1]));
     let mut moved = blocks(10);
-    if let StmtKind::Call(Call { outputs, .. }) = &mut moved[0].stmts[0].kind {
+    if let Some(Call { outputs, .. }) = moved[0].stmts[0].call_mut() {
         outputs[0].register = 1;
     }
     assert!(!samples::runnable(&super::Application {
@@ -9266,11 +9262,11 @@ fn a_call_of_unknown_arguments_takes_no_saved_register_on_an_assumption() {
     }
     let unknown = |pushed: u64, bytes: Option<u32>| {
         let mut call = call_of(Convention::SysV, None);
-        if let StmtKind::Call(Call {
+        if let Some(Call {
             pushed_args,
             argument_bytes,
             ..
-        }) = &mut call.kind
+        }) = call.call_mut()
         {
             (*pushed_args, *argument_bytes) = (pushed, bytes);
         }
@@ -9746,13 +9742,9 @@ fn a_landing_pad_finds_the_removed_store_past_the_arguments_pushed_for_the_call(
     // without: its stack pointer is 8 above the one at the call, so its slot 0
     // is the call's slot 8.
     let mut call = call_of(Convention::SysV, Some(Vec::new()));
-    if let Stmt {
-        at,
-        kind: StmtKind::Call(Call { pushed_args, .. }),
-    } = &mut call
-    {
-        *at = Some(0x10);
-        *pushed_args = 8;
+    call.at = Some(0x10);
+    if let Some(call) = call.call_mut() {
+        call.pushed_args = 8;
     }
     let function = |stored: bool, pad_read: i64| {
         let mut entry = vec![assign(4, plus(4, -16))];
@@ -9791,13 +9783,9 @@ fn a_scratch_register_holding_a_frame_address_is_not_read_in_a_landing_pad() {
     // normal return; unwinding gives no such promise for a register the caller does
     // not keep.
     let mut call = call_of(Convention::SysV, Some(Vec::new()));
-    if let Stmt {
-        at,
-        kind: StmtKind::Call(Call { clobbers, .. }),
-    } = &mut call
-    {
-        *at = Some(0x10);
-        *clobbers = Some(vlk_types::types::Registers::default());
+    call.at = Some(0x10);
+    if let Some(call) = call.call_mut() {
+        call.clobbers = Some(vlk_types::types::Registers::default());
     }
     let through_rsi = Expr::load(plus(6, 8), 8);
     let function = |stored: bool| {
@@ -10331,7 +10319,7 @@ fn an_output_a_call_loses_is_read_by_nothing_after_it() {
     }
     let called = |registers: &[RegisterIndex]| {
         let mut call = call();
-        if let StmtKind::Call(Call { outputs, .. }) = &mut call.kind {
+        if let Some(Call { outputs, .. }) = call.call_mut() {
             *outputs = registers
                 .iter()
                 .map(|&register| vlk_ir::ir::CallOutput {
@@ -10419,11 +10407,11 @@ fn a_lost_output_the_callee_preserves_is_what_its_register_held() {
     let checked = |clobbers: &[RegisterIndex], returned: Expr| {
         let side = |registers: &[(RegisterIndex, RegisterIndex)], value: Expr| {
             let mut stmt = call();
-            if let StmtKind::Call(Call {
+            if let Some(Call {
                 outputs,
                 clobbers: changed,
                 ..
-            }) = &mut stmt.kind
+            }) = stmt.call_mut()
             {
                 *changed = Some(clobbers.iter().copied().collect());
                 *outputs = registers

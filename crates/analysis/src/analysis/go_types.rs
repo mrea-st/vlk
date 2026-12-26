@@ -2,7 +2,7 @@ use rustc_hash::FxHashMap;
 use std::collections::BTreeMap;
 use vlk_arch::arch::RegisterIndex;
 
-use vlk_ir::ir::{Call, Expr, FunctionIr, StmtKind};
+use vlk_ir::ir::{Call, Expr, FunctionIr};
 use vlk_loader::loader::Image;
 use vlk_types::types::CType;
 
@@ -21,11 +21,11 @@ pub(super) fn apply(ir: &mut FunctionIr, image: &Image) {
     }
     let mut layouts = BTreeMap::new();
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
-        let StmtKind::Call(Call {
+        let Some(Call {
             target: Some(target),
             args: Some(args),
             ..
-        }) = &stmt.kind
+        }) = stmt.call()
         else {
             continue;
         };

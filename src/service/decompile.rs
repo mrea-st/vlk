@@ -241,12 +241,12 @@ fn apply_overrides(
     overrides: &BTreeMap<u64, DeclaredSignature>,
 ) -> Result<()> {
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
-        if let crate::ir::StmtKind::Call(crate::ir::Call {
+        if let Some(crate::ir::Call {
             target: Some(target),
             through: None,
             args,
             ..
-        }) = &stmt.kind
+        }) = stmt.call()
             && let Some(signature) = overrides.get(target)
             && args
                 .as_ref()

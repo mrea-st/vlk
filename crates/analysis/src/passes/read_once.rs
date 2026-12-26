@@ -269,11 +269,13 @@ fn count_operands(stmt: &Stmt, dest: RegisterIndex) -> usize {
         return 0;
     }
     match &stmt.kind {
-        StmtKind::Call(Call {
-            args: Some(args),
-            through,
-            ..
-        }) => {
+        StmtKind::Call(call)
+            if let Call {
+                args: Some(args),
+                through,
+                ..
+            } = &**call =>
+        {
             let through = through
                 .as_ref()
                 .map_or(0, |through| count_register(through, dest));

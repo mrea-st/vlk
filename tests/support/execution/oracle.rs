@@ -1392,17 +1392,14 @@ fn case(
     };
     let mut sites = BTreeMap::new();
     for stmt in optimized.code.blocks.iter().flat_map(|block| &block.stmts) {
-        if let Stmt {
-            at: Some(at),
-            kind:
-                StmtKind::Call(Call {
-                    target,
-                    args: Some(args),
-                    floats_named,
-                    convention,
-                    ..
-                }),
-        } = stmt
+        if let Some(at) = &stmt.at
+            && let Some(Call {
+                target,
+                args: Some(args),
+                floats_named,
+                convention,
+                ..
+            }) = stmt.call()
         {
             let callee = target.and_then(|target| optimized.callee(target));
             let addressed = callee.is_some_and(|callee| callee.result_address);

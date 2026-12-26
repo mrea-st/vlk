@@ -7,7 +7,7 @@ use super::super::int::{ALL, Form, Int, Printed, ValueKind};
 use super::super::naming::whole;
 use super::super::stmt::value_precision;
 use super::super::{argument, conformed, variadic};
-use super::{Call, Ctx, Expr, Stmt, StmtKind};
+use super::{Call, Ctx, Expr, Stmt};
 use vlk_prototypes::prototypes::{Conversion, Prototype};
 use vlk_types::types::{CType, Convention, Precision};
 
@@ -70,13 +70,13 @@ pub(super) fn arguments<'a>(
     declared: Option<&[&'a CType]>,
     ctx: &'a Ctx<'_>,
 ) -> Vec<Argument<'a>> {
-    let StmtKind::Call(Call {
+    let Some(Call {
         target,
         through,
         args: Some(values),
         convention,
         ..
-    }) = &call.kind
+    }) = call.call()
     else {
         return Vec::new();
     };
@@ -175,12 +175,10 @@ fn precision_of_bits(value: &Expr, ctx: &Ctx<'_>) -> Option<Precision> {
 /// For each value of a call, the precision of the number whose bits it passes.
 fn numbers(call: &Stmt, values: &[Expr], ctx: &Ctx<'_>) -> Vec<Option<Precision>> {
     let mut numbers = vec![None; values.len()];
-    let Stmt {
-        at,
-        kind: StmtKind::Call(Call {
-            target, through, ..
-        }),
-    } = call
+    let at = &call.at;
+    let Some(Call {
+        target, through, ..
+    }) = call.call()
     else {
         return numbers;
     };

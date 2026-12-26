@@ -38,12 +38,12 @@ fn call(isa: Isa, target: u64, args: Vec<Expr>) -> Stmt {
     let convention = crate::types::Convention::of(isa, crate::target::Format::Elf, false);
     Stmt {
         at: None,
-        kind: StmtKind::Call(Call {
+        kind: StmtKind::Call(Box::new(Call {
             target: Some(target),
             args: Some(args),
             outputs: crate::ir::fallback_call_outputs(convention, isa, None),
             ..Call::new(CallKind::Invoke, convention)
-        }),
+        })),
     }
 }
 
@@ -784,11 +784,11 @@ fn win64_unknown_imports_keep_the_promoted_argument() {
     program.image_mut().format = crate::target::Format::Pe;
     add_import(program.image_mut(), "external_value");
     let mut call = call(Isa::X86_64, 0x5000, vec![Expr::number(7)]);
-    if let StmtKind::Call(Call {
+    if let Some(Call {
         convention,
         outputs,
         ..
-    }) = &mut call.kind
+    }) = call.call_mut()
     {
         *convention = crate::types::Convention::Win64;
         *outputs = crate::ir::fallback_call_outputs(*convention, Isa::X86_64, None);

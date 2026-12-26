@@ -75,7 +75,7 @@ fn a_call_through_a_register_with_a_known_address_is_direct() {
         &mut stmts
     ));
     assert!(
-        matches!(&stmts[1].kind, StmtKind::Call(Call { target: Some(CALLEE), through: None, via: Some(via), .. })
+        matches!(stmts[1].call(), Some(Call { target: Some(CALLEE), through: None, via: Some(via), .. })
             if via.table == Table::Register),
         "{stmts:?}"
     );
@@ -83,8 +83,8 @@ fn a_call_through_a_register_with_a_known_address_is_direct() {
     settle(&program, Rules::default(), Summary::default(), &mut stmts);
     assert!(
         matches!(
-            &stmts[0].kind,
-            StmtKind::Call(Call {
+            stmts[0].call(),
+            Some(Call {
                 target: None,
                 through: Some(_),
                 ..
@@ -101,8 +101,8 @@ fn a_call_through_a_register_with_a_known_address_is_direct() {
     settle(&program, mips(), Summary::default(), &mut stmts);
     assert!(
         matches!(
-            &stmts[1].kind,
-            StmtKind::Call(Call {
+            stmts[1].call(),
+            Some(Call {
                 target: Some(CALLEE),
                 via: None,
                 ..
@@ -185,8 +185,8 @@ fn a_jump_to_a_function_ends_as_the_function_does() {
     assert!(!settle(&program, mips(), Summary::default(), &mut stmts));
     assert!(
         matches!(
-            &stmts[1].kind,
-            StmtKind::Call(Call {
+            stmts[1].call(),
+            Some(Call {
                 kind: CallKind::Tail,
                 target: Some(CALLEE),
                 ..
@@ -270,15 +270,12 @@ fn a_call_passes_the_result_address_last_to_a_callee_that_reads_it() {
         };
         let mut stmts = vec![bare(CallKind::Invoke, &program, Some(CALLEE))];
         settle(&program, Rules::default(), summary, &mut stmts);
-        let [
-            Stmt {
-                kind:
-                    StmtKind::Call(Call {
-                        args: Some(args), ..
-                    }),
-                ..
-            },
-        ] = stmts.as_slice()
+        let [call] = stmts.as_slice() else {
+            panic!("{stmts:?}");
+        };
+        let Some(Call {
+            args: Some(args), ..
+        }) = call.call()
         else {
             panic!("{stmts:?}");
         };
@@ -293,7 +290,7 @@ fn a_call_passes_the_result_address_last_to_a_callee_that_reads_it() {
 fn i386_call() -> Stmt {
     let program = program(Isa::I386);
     let mut call = bare(CallKind::Invoke, &program, Some(CALLEE));
-    if let StmtKind::Call(Call { convention, .. }) = &mut call.kind {
+    if let Some(Call { convention, .. }) = call.call_mut() {
         *convention = Convention::Cdecl;
     }
     call
@@ -331,11 +328,15 @@ fn guessed(stmts: Vec<Stmt>) -> Option<usize> {
         &mut blocks,
     );
     blocks[0].stmts.iter().find_map(|stmt| match &stmt.kind {
-        StmtKind::Call(Call {
-            target: Some(CALLEE),
-            args,
-            ..
-        }) => Some(args.as_ref().map(Vec::len)),
+        StmtKind::Call(call)
+            if let Call {
+                target: Some(CALLEE),
+                args,
+                ..
+            } = &**call =>
+        {
+            Some(args.as_ref().map(Vec::len))
+        }
         _ => None,
     })?
 }
@@ -621,7 +622,7 @@ fn a_stack_call_passes_at_least_what_its_callee_names() {
         None,
         &mut blocks,
     );
-    let StmtKind::Call(Call { args, .. }) = &blocks[0].stmts[0].kind else {
+    let Some(Call { args, .. }) = blocks[0].stmts[0].call() else {
         panic!("a call");
     };
     assert_eq!(args.as_ref().map(Vec::len), Some(2));
@@ -642,9 +643,9 @@ fn counted(isa: Isa, text: &[u8], set: &[usize]) -> Option<Vec<Expr>> {
         Some(CALLEE),
         START,
     );
-    let StmtKind::Call(Call {
+    let Some(Call {
         convention, args, ..
-    }) = &call.kind
+    }) = call.call()
     else {
         panic!("a call");
     };
@@ -667,10 +668,10 @@ fn counted(isa: Isa, text: &[u8], set: &[usize]) -> Option<Vec<Expr>> {
         &handed,
         |register| (register == registers[0]).then_some(START + 64),
     );
-    let StmtKind::Call(Call { args, .. }) = call.kind else {
+    let StmtKind::Call(call) = call.kind else {
         unreachable!()
     };
-    args
+    call.args
 }
 
 #[test]
@@ -736,12 +737,16 @@ fn a_call_with_further_arguments_passes_what_its_caller_sets_or_was_entered_with
             .iter()
             .flat_map(|block| &block.stmts)
             .find_map(|stmt| match &stmt.kind {
-                StmtKind::Call(Call {
-                    target: Some(CALLEE),
-                    args: Some(args),
-                    undecided,
-                    ..
-                }) => Some((args.len(), *undecided)),
+                StmtKind::Call(call)
+                    if let Call {
+                        target: Some(CALLEE),
+                        args: Some(args),
+                        undecided,
+                        ..
+                    } = &**call =>
+                {
+                    Some((args.len(), *undecided))
+                }
                 _ => None,
             })
     };
@@ -804,12 +809,9 @@ fn a_system_v_call_passes_the_vector_registers_it_counts() {
             &Default::default(),
             &mut blocks,
         );
-        let Some(Stmt {
-            kind: StmtKind::Call(Call {
-                args: Some(args), ..
-            }),
-            ..
-        }) = blocks[0].stmts.last()
+        let Some(Call {
+            args: Some(args), ..
+        }) = blocks[0].stmts.last().and_then(Stmt::call)
         else {
             panic!("a counted call");
         };
@@ -909,7 +911,7 @@ fn a_call_of_an_import_passes_at_least_what_every_call_shows() {
         };
         let handed = super::Handed::new(&program, &blocks);
         super::count_further(&|_| summary.clone(), &mut call, &held, &handed, |_| None);
-        let StmtKind::Call(Call { args, .. }) = &call.kind else {
+        let Some(Call { args, .. }) = call.call() else {
             unreachable!()
         };
         args.as_ref().map(Vec::len)
@@ -982,10 +984,10 @@ fn passed(isa: Isa, summary: Summary, blocks: Vec<Vec<Stmt>>) -> Vec<Expr> {
         .enumerate()
         .map(|(index, mut stmts)| {
             for stmt in &mut stmts {
-                if let StmtKind::Call(Call {
+                if let Some(Call {
                     target: Some(CALLEE),
                     ..
-                }) = &mut stmt.kind
+                }) = stmt.call_mut()
                 {
                     *stmt = super::call(CallKind::Invoke, &program, &summaries, Some(CALLEE), 0);
                 }
@@ -1008,11 +1010,7 @@ fn passed(isa: Isa, summary: Summary, blocks: Vec<Vec<Stmt>>) -> Vec<Expr> {
         .into_iter()
         .flat_map(|block| block.stmts)
         .find_map(|stmt| match stmt.kind {
-            StmtKind::Call(Call {
-                target: Some(CALLEE),
-                args,
-                ..
-            }) => args,
+            StmtKind::Call(call) if call.target == Some(CALLEE) => call.args,
             _ => None,
         })
         .expect("a call with known arguments")
@@ -1123,8 +1121,8 @@ fn variadic_stack_arguments_follow_the_call_kind() {
         crate::passes::format_arguments::count_variadic_arguments(&mut ir, &image);
         assert!(
             matches!(
-                &ir.code.blocks[0].stmts[1].kind,
-                StmtKind::Call(Call { args: None, .. })
+                ir.code.blocks[0].stmts[1].call(),
+                Some(Call { args: None, .. })
             ),
             "{kind:?}"
         );

@@ -8,7 +8,7 @@ use crate::ssa::Ssa;
 use crate::ssa::ranges::{Fact, expression};
 use vlk_base::target::Isa;
 use vlk_ir::ir::semantics::{evaluate, mask, width};
-use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, StmtKind};
+use vlk_ir::ir::{BinOp, Expr, FunctionIr, StmtKind};
 use vlk_program::program::Program;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -211,7 +211,7 @@ fn reaching<'a>(ssa: &'a Ssa, narrow_return: &dyn Fn(u64) -> bool) -> Reaching<'
                 StmtKind::Assign { dest, value, .. } => {
                     all.insert(dest.index, Definition::Assigned(value, dest.width));
                 }
-                StmtKind::Call(Call { target, .. }) => {
+                StmtKind::Call(call) => {
                     let result = stmt.primary_call_output().map(|output| output.dest.index);
                     let left = ssa
                         .implicit_writes
@@ -221,7 +221,7 @@ fn reaching<'a>(ssa: &'a Ssa, narrow_return: &dyn Fn(u64) -> bool) -> Reaching<'
                         .find(|(register, _)| *register == vlk_arch::arch::RETURN)
                         .map(|(_, value)| *value);
                     if let Some(result) = result.or(left) {
-                        let definition = if target.is_some_and(narrow_return) {
+                        let definition = if call.target.is_some_and(narrow_return) {
                             Definition::Word
                         } else {
                             Definition::Left(block, position)

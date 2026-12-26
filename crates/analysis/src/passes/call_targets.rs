@@ -171,11 +171,11 @@ pub fn inline_com_tables(ir: &mut FunctionIr, format: Option<Format>) {
     crate::observer::checked("passes::call_targets::inline_com_tables", ir, |ir| {
         let width = vlk_arch::arch::pointer_bytes(ir.isa);
         inline_loads(ir, |ir, call, receiver| {
-            let StmtKind::Call(Call {
+            let Some(Call {
                 through: Some(through),
                 args: Some(args),
                 ..
-            }) = &call.kind
+            }) = call.call()
             else {
                 return false;
             };
@@ -220,16 +220,16 @@ fn inline_loads(ir: &mut FunctionIr, joins: impl Fn(&FunctionIr, &Stmt, &Expr) -
                         },
                     ..
                 },
-                call @ Stmt {
-                    kind:
-                        StmtKind::Call(Call {
-                            target: None,
-                            through: Some(through),
-                            ..
-                        }),
-                    ..
-                },
+                call,
             ] = pair
+            else {
+                continue;
+            };
+            let Some(Call {
+                target: None,
+                through: Some(through),
+                ..
+            }) = call.call()
             else {
                 continue;
             };
@@ -241,7 +241,7 @@ fn inline_loads(ir: &mut FunctionIr, joins: impl Fn(&FunctionIr, &Stmt, &Expr) -
                 continue;
             }
             let mut without_target = call.clone();
-            if let StmtKind::Call(Call { through, .. }) = &mut without_target.kind {
+            if let Some(Call { through, .. }) = without_target.call_mut() {
                 *through = None;
             }
             let overwritten = call
@@ -262,7 +262,7 @@ fn inline_loads(ir: &mut FunctionIr, joins: impl Fn(&FunctionIr, &Stmt, &Expr) -
     }
     for (block, position, replacement) in pairs.into_iter().rev() {
         let stmts = &mut ir.code.blocks[block].stmts;
-        if let StmtKind::Call(Call { through, .. }) = &mut stmts[position + 1].kind
+        if let Some(Call { through, .. }) = stmts[position + 1].call_mut()
             && let Some(target) = through.take()
         {
             *through = Some(vlk_ir::ir::visit::substitute_values(target, &[replacement]));

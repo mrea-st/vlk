@@ -5,9 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::cfg::{Cfg, Dominators, live_in};
 use vlk_ir::ir::visit::{assignment, children, statement_destinations, statement_loads};
-use vlk_ir::ir::{
-    BinOp, Call, Expr, FunctionIr, Operation, Stmt, StmtKind, VALUE_BASE, VARIABLE_BASE,
-};
+use vlk_ir::ir::{BinOp, Expr, FunctionIr, Operation, Stmt, StmtKind, VALUE_BASE, VARIABLE_BASE};
 
 #[derive(Clone, Copy)]
 enum UpdateScope {
@@ -378,9 +376,10 @@ fn unnamed_reads(ssa: &Ssa, needed: &RegisterSet) -> (RegisterSet, ScratchReads<
         let stmt = &ssa.ir.code.blocks[block].stmts[position];
         let preserved: Vec<_> = stmt.preserved_output_sources().collect();
         let (floats, extra) = match &stmt.kind {
-            StmtKind::Call(Call { convention, .. }) => {
-                (convention.float_arguments(), convention.call_extra())
-            }
+            StmtKind::Call(call) => (
+                call.convention.float_arguments(),
+                call.convention.call_extra(),
+            ),
             _ => (&[][..], &[][..]),
         };
         for (register, value) in reads {

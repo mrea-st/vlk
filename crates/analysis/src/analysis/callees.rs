@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use rustc_hash::FxHashSet;
 
-use vlk_ir::ir::{Call, Callee, Expr, FunctionIr, StmtKind};
+use vlk_ir::ir::{Call, Callee, Expr, FunctionIr};
 use vlk_loader::loader::dwarf;
 use vlk_program::program::Program;
 use vlk_types::types::{CType, Convention};
@@ -23,7 +23,7 @@ pub(super) fn record(ir: &mut FunctionIr, program: &Program) {
     let mut asked = FxHashSet::default();
     let mut methods = FxHashSet::default();
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
-        let StmtKind::Call(Call {
+        let Some(Call {
             target,
             through,
             args,
@@ -31,7 +31,7 @@ pub(super) fn record(ir: &mut FunctionIr, program: &Program) {
             floats_named,
             via,
             ..
-        }) = &stmt.kind
+        }) = stmt.call()
         else {
             continue;
         };

@@ -156,8 +156,7 @@ fn call_output_width_follows_the_reads_of_the_high_half() {
         (
             "x1 preserved by the call",
             call_width_case(|ir| {
-                let StmtKind::Call(Call { clobbers, .. }) = &mut ir.code.blocks[0].stmts[0].kind
-                else {
+                let Some(Call { clobbers, .. }) = ir.code.blocks[0].stmts[0].call_mut() else {
                     unreachable!()
                 };
                 *clobbers = Some([0].into_iter().collect());
@@ -168,8 +167,7 @@ fn call_output_width_follows_the_reads_of_the_high_half() {
         (
             "x1 preserved by the call and stored after it",
             call_width_case(|ir| {
-                let StmtKind::Call(Call { clobbers, .. }) = &mut ir.code.blocks[0].stmts[0].kind
-                else {
+                let Some(Call { clobbers, .. }) = ir.code.blocks[0].stmts[0].call_mut() else {
                     unreachable!()
                 };
                 *clobbers = Some([0].into_iter().collect());
@@ -243,8 +241,7 @@ fn call_output_width_follows_the_reads_of_the_high_half() {
         (
             "x1 returned from the call",
             call_width_case(|ir| {
-                let StmtKind::Call(Call { outputs, .. }) = &mut ir.code.blocks[0].stmts[0].kind
-                else {
+                let Some(Call { outputs, .. }) = ir.code.blocks[0].stmts[0].call_mut() else {
                     unreachable!()
                 };
                 outputs.retain(|output| output.register == 1);
@@ -701,9 +698,9 @@ fn pointer_return_inference_does_not_reuse_an_overwritten_type() {
         .insert(variable, CType::pointer_to(CType::Void));
     check_pointer_return(ir, CType::I64);
     let mut unknown = pointer_import(variable);
-    let StmtKind::Call(Call {
+    let Some(Call {
         through, target, ..
-    }) = &mut unknown.kind
+    }) = unknown.call_mut()
     else {
         unreachable!()
     };
@@ -837,13 +834,13 @@ fn inferred_pointer_returns_keep_local_pointer_types_in_generated_c() {
     let variable = vlk_ir::ir::VARIABLE_BASE;
     let saved = variable + 1;
     let mut other = pointer_import(variable + 2);
-    let StmtKind::Call(Call {
+    let Some(Call {
         through,
         args,
         outputs,
         clobbers,
         ..
-    }) = &mut other.kind
+    }) = other.call_mut()
     else {
         unreachable!()
     };
@@ -1408,7 +1405,7 @@ fn library_prototypes_type_the_arguments_at_their_positions() {
         &image,
         Expr::load(Expr::number(0x1000), 8),
     );
-    let StmtKind::Call(Call { args, .. }) = &mut call.kind else {
+    let Some(Call { args, .. }) = call.call_mut() else {
         unreachable!()
     };
     *args = Some(vec![Expr::reg(VARIABLE_BASE, 64)]);
@@ -1433,7 +1430,7 @@ fn format_argument_written_by_body_is_mutable() {
             &image,
             Expr::load(Expr::number(0x1000), 8),
         );
-        if let StmtKind::Call(Call { args, .. }) = &mut call.kind {
+        if let Some(Call { args, .. }) = call.call_mut() {
             *args = Some(vec![Expr::number(0x2000), Expr::reg(7, 64)]);
         }
         let mut statements = vec![call];
@@ -1466,7 +1463,7 @@ fn a_local_string_the_body_writes_through_is_mutable() {
             &image,
             Expr::load(Expr::number(0x1000), 8),
         );
-        if let StmtKind::Call(Call { args, .. }) = &mut call.kind {
+        if let Some(Call { args, .. }) = call.call_mut() {
             *args = Some(vec![Expr::reg(local, 64)]);
         }
         let mut statements = vec![call];
@@ -1965,7 +1962,7 @@ fn a_format_types_the_pair_and_stack_parameters_passed_on() {
             &image,
             Expr::load(Expr::number(0x1000), 4),
         );
-        if let StmtKind::Call(Call { args, .. }) = &mut call.kind {
+        if let Some(Call { args, .. }) = call.call_mut() {
             *args = Some(vec![
                 Expr::number(0x2000),
                 Expr::reg(4, 64),
@@ -2016,7 +2013,7 @@ fn a_stack_parameter_written_first_is_not_typed_by_the_format() {
         &image,
         Expr::load(Expr::number(0x1000), 4),
     );
-    if let StmtKind::Call(Call { args, .. }) = &mut call.kind {
+    if let Some(Call { args, .. }) = call.call_mut() {
         *args = Some(vec![Expr::number(0x2000), Expr::load(slot.clone(), 4)]);
     }
     let store = Stmt::store(slot, Expr::number(7), 4);
@@ -2051,7 +2048,7 @@ fn a_stack_parameter_read_only_to_be_passed_on_takes_the_parameter_type() {
             &image,
             Expr::load(Expr::number(0x1000), 4),
         );
-        let StmtKind::Call(Call { args, .. }) = &mut call.kind else {
+        let Some(Call { args, .. }) = call.call_mut() else {
             unreachable!()
         };
         *args = Some(vec![slot.clone()]);

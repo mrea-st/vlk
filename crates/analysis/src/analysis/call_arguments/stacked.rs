@@ -150,13 +150,13 @@ fn full(args: &[Expr], registers: &[RegisterIndex]) -> bool {
 fn shown(program: &Program, stmt: &Stmt, stores_extended: bool) -> Option<Shown> {
     let image = program.image();
     let callee = crate::lift::called(image, stmt);
-    let StmtKind::Call(Call {
+    let Some(Call {
         convention,
         args: Some(args),
         through,
         floats_named,
         ..
-    }) = &stmt.kind
+    }) = stmt.call()
     else {
         return None;
     };
@@ -232,12 +232,12 @@ fn on_stack(arg: &Expr) -> bool {
 /// The positions of the doubles `call` passes in registers to a variadic
 /// function of the program.
 fn doubles_in_registers(program: &Program, stmt: &Stmt) -> Vec<usize> {
-    let StmtKind::Call(Call {
+    let Some(Call {
         convention,
         args: Some(args),
         floats_named: true,
         ..
-    }) = &stmt.kind
+    }) = stmt.call()
     else {
         return Vec::new();
     };
@@ -515,13 +515,13 @@ pub(crate) fn place_stacked(
     let mut least = FxHashMap::default();
     for (block, body) in blocks.iter().enumerate() {
         for (position, stmt) in body.stmts.iter().enumerate() {
-            if let StmtKind::Call(Call {
+            if let Some(Call {
                 kind: kind @ (CallKind::Invoke | CallKind::Tail),
                 target,
                 convention,
                 args: None,
                 ..
-            }) = &stmt.kind
+            }) = stmt.call()
                 && convention.arguments().is_empty()
                 && convention.stack_arguments().is_some()
                 && let Some(words) = named(*target)

@@ -529,11 +529,11 @@ fn single_arguments(
 ) -> BTreeMap<u64, BTreeSet<(usize, RegisterIndex)>> {
     let mut found: BTreeMap<u64, BTreeSet<(usize, RegisterIndex)>> = BTreeMap::new();
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
-        let StmtKind::Call(vlk_ir::ir::Call {
+        let Some(vlk_ir::ir::Call {
             target: Some(target),
             args: Some(args),
             ..
-        }) = &stmt.kind
+        }) = stmt.call()
         else {
             continue;
         };

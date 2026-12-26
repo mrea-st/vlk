@@ -286,14 +286,14 @@ pub(in crate::render) fn infer_with_nodes(
         if let StmtKind::Ret { value: expr, .. } = &stmt.kind {
             returned.push(named_place(expr));
         }
-        let StmtKind::Call(Call {
+        let Some(Call {
             target,
             through,
             args,
             outputs,
             convention,
             ..
-        }) = &stmt.kind
+        }) = stmt.call()
         else {
             continue;
         };
@@ -453,11 +453,16 @@ pub(in crate::render) fn reserved<'symbols>(
             .iter()
             .flat_map(|block| &block.stmts)
             .filter_map(|stmt| match &stmt.kind {
-                StmtKind::Call(Call {
-                    target: Some(target),
-                    through: None,
-                    ..
-                }) if !symbols.functions.contains_key(target) => Some(format!("sub_{target:x}")),
+                StmtKind::Call(call)
+                    if let Call {
+                        target: Some(target),
+                        through: None,
+                        ..
+                    } = &**call
+                        && !symbols.functions.contains_key(target) =>
+                {
+                    Some(format!("sub_{target:x}"))
+                }
                 _ => None,
             }),
     );

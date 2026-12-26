@@ -1321,7 +1321,7 @@ fn passed_unread(
 ) -> Registers {
     let unread = |register: RegisterIndex, (block, position): (usize, usize)| {
         let call = &blocks[block].stmts[position];
-        let through = matches!(&call.kind, StmtKind::Call(Call { through: Some(through), .. })
+        let through = matches!(call.call(), Some(Call { through: Some(through), .. })
             if vlk_ir::ir::visit::reads_register(through, register));
         !through
             && crate::lift::unread_arguments(image, summaries, call)

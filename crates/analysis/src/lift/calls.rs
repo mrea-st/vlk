@@ -33,7 +33,7 @@ pub(super) fn bare(
     let image = program.image();
     Stmt {
         at: None,
-        kind: StmtKind::Call(Call {
+        kind: StmtKind::Call(Box::new(Call {
             target,
             ..Call::new(
                 kind,
@@ -41,7 +41,7 @@ pub(super) fn bare(
                     crate::lift::convention_of(program, target)
                 }),
             )
-        }),
+        })),
     }
 }
 
@@ -69,13 +69,13 @@ pub(super) fn bare_through(
 pub(super) fn syscall(convention: Convention, isa: Isa, args: Option<Vec<Expr>>) -> Stmt {
     Stmt {
         at: None,
-        kind: StmtKind::Call(Call {
+        kind: StmtKind::Call(Box::new(Call {
             args,
             // The kernel reads no floating-point register.
             floats_named: true,
             outputs: vlk_ir::ir::fallback_call_outputs(convention, isa, None),
             ..Call::new(CallKind::Syscall, convention)
-        }),
+        })),
     }
 }
 
@@ -220,14 +220,9 @@ impl Calls {
                     }
                 }
             }
-            StmtKind::Call(Call {
-                through: Some(through),
-                ..
-            })
-            | StmtKind::BrIndirect {
-                target: through, ..
-            } => {
-                if let Expr::Reg { index, .. } = through
+            StmtKind::Call(_) | StmtKind::BrIndirect { .. } => {
+                if let Some(through) = stmt.through_mut()
+                    && let Expr::Reg { index, .. } = through
                     && let Some(slot) = self.loaded.get(index)
                 {
                     *through = slot_word(*slot, image.isa);
@@ -281,16 +276,9 @@ impl Calls {
         }
         let origin = stmts[index].at;
         let (routine, pointer) = match &stmts[index].kind {
-            StmtKind::Call(Call {
-                target: Some(target),
-                ..
-            })
-            | StmtKind::Br { target } => (Some(*target), false),
-            StmtKind::Call(Call {
-                through: Some(through),
-                ..
-            })
-            | StmtKind::BrIndirect { target: through } => {
+            StmtKind::Br { target } => (Some(*target), false),
+            StmtKind::Call(call) if call.target.is_some() => (call.target, false),
+            _ if let Some(through) = stmts[index].through() => {
                 let routine = value(&self.known, through, image, &self.rules);
                 (routine.map(|(address, _)| address), true)
             }
@@ -304,9 +292,9 @@ impl Calls {
                 stmts.remove(index);
                 return true;
             }
-            (Some(Guard::Dispatch), StmtKind::Call(Call { kind, .. })) => {
+            (Some(Guard::Dispatch), StmtKind::Call(call)) => {
                 let convention = crate::lift::language_convention(image, self.start);
-                super::call_through_as(*kind, image, target, convention)
+                super::call_through_as(call.kind, image, target, convention)
             }
             (Some(Guard::Dispatch), _) => Stmt {
                 at: None,
@@ -329,12 +317,12 @@ impl Calls {
         index: usize,
     ) -> Option<usize> {
         let image = program.image();
-        let StmtKind::Call(Call {
+        let Some(Call {
             kind,
             target,
             through,
             ..
-        }) = &stmts[index].kind
+        }) = stmts[index].call()
         else {
             return Some(index + 1);
         };
@@ -373,21 +361,12 @@ impl Calls {
         if leaves_extended(&stmts[index]) {
             leave_extended(&mut call);
         }
-        if let (
-            true,
-            Some(_),
-            false,
-            Stmt {
-                kind: StmtKind::Call(Call { via, .. }),
-                ..
-            },
-        ) = (
-            through_known,
-            target,
-            self.rules.calls_through_registers,
-            &mut call,
-        ) {
-            *via = Some(Box::new(Via {
+        if through_known
+            && target.is_some()
+            && !self.rules.calls_through_registers
+            && let Some(call) = call.call_mut()
+        {
+            call.via = Some(Box::new(Via {
                 table: Table::Register,
                 slot: 0,
                 candidates: Vec::new(),
@@ -466,12 +445,12 @@ impl Calls {
             }
             // The words it reads on the stack are parameters of a function
             // that does not store them.
-            if let StmtKind::Call(Call {
+            if let Some(Call {
                 kind: CallKind::Syscall,
                 convention,
                 args: args @ None,
                 ..
-            }) = &mut stmts[index].kind
+            }) = stmts[index].call_mut()
                 && convention.stack_arguments().is_some()
             {
                 *args = crate::lift::system_calls::system_call_with(
@@ -485,9 +464,9 @@ impl Calls {
             }
             match &stmts[index] {
                 Stmt {
-                    kind: StmtKind::Call(Call { kind, .. }),
+                    kind: StmtKind::Call(call),
                     ..
-                } if *kind != CallKind::Syscall => {
+                } if call.kind != CallKind::Syscall => {
                     match self.complete(program, summaries, stmts, index) {
                         Some(next) => index = next,
                         None => return true,
@@ -571,8 +550,8 @@ pub(super) fn count_formats(
             .as_ref()
             .zip(holds.as_ref().map(|holds| holds[position]));
         for stmt in &mut block.stmts {
-            let through = match &mut stmt.kind {
-                StmtKind::Call(Call {
+            let through = match stmt.call() {
+                Some(Call {
                     through: Some(Expr::Reg { index, .. }),
                     ..
                 }) => loaded.get(index).cloned(),
@@ -703,8 +682,8 @@ fn keep_registers_over_thread_locals(
 ) {
     let through_slot = |stmt: &Stmt| {
         matches!(
-            &stmt.kind,
-            StmtKind::Call(Call {
+            stmt.call(),
+            Some(Call {
                 through: Some(Expr::Reg { .. } | Expr::Load { .. }),
                 clobbers: None,
                 ..
@@ -738,7 +717,7 @@ fn keep_registers_over_thread_locals(
                         .map(|(value, _)| value)
                         .or_else(|| entry_loaded(image, loaded, expr))
                 };
-                if let StmtKind::Call(Call {
+                if let Some(Call {
                     through: Some(through),
                     clobbers: clobbers @ None,
                     convention,
@@ -746,7 +725,7 @@ fn keep_registers_over_thread_locals(
                     floats_named,
                     outputs,
                     ..
-                }) = &mut stmt.kind
+                }) = stmt.call_mut()
                 {
                     let slot = match through {
                         Expr::Reg { index, .. } => loaded.get(index).cloned(),
@@ -855,7 +834,7 @@ pub(crate) fn first_part(addr: &Expr) -> Option<RegisterIndex> {
 
 impl Held {
     fn pass(&mut self, stmt: &Stmt, counts: Option<RegisterIndex>) {
-        if matches!(&stmt.kind, StmtKind::Call(Call { kind, .. }) if *kind != CallKind::Syscall) {
+        if matches!(stmt.call(), Some(Call { kind, .. }) if *kind != CallKind::Syscall) {
             *self = Self::default();
             return;
         }
@@ -971,7 +950,7 @@ impl Held {
 
 /// Whether the arguments of the call `stmt` are still to be counted.
 fn takes_further(image: &Image, summaries: Summaries<'_>, stmt: &Stmt) -> bool {
-    matches!(&stmt.kind, StmtKind::Call(Call { args: None, .. }))
+    matches!(stmt.call(), Some(Call { args: None, .. }))
         && crate::lift::called(image, stmt)
             .and_then(|callee| summaries(callee).arguments)
             .is_some_and(|arguments| arguments.counted_by_call())
@@ -1040,35 +1019,40 @@ pub(crate) fn unread_arguments<'a>(
     call: &'a Stmt,
 ) -> impl Iterator<Item = Unread> + 'a {
     let found = match &call.kind {
-        StmtKind::Call(Call {
-            target: Some(target),
-            convention,
-            args: Some(args),
-            ..
-        }) if !named_variadic(image, *target) => summaries(*target).arguments.and_then(|taken| {
-            let read = taken.read?;
-            let declared = taken.source == Source::Declared;
-            let places = [convention.arguments(), convention.float_arguments()];
-            Some(
-                args.iter()
-                    .enumerate()
-                    .filter_map(move |(position, arg)| match arg {
-                        Expr::Reg { index, .. }
-                            if places.iter().any(|registers| registers.contains(index))
-                                && !read.contains(*index)
-                                && taken.registers().any(|register| register == *index) =>
-                        {
-                            Some(Unread {
-                                position,
-                                register: *index,
-                                declared,
-                                single: taken.singles().any(|single| single == *index),
-                            })
-                        }
-                        _ => None,
-                    }),
-            )
-        }),
+        StmtKind::Call(call)
+            if let Call {
+                target: Some(target),
+                convention,
+                args: Some(args),
+                ..
+            } = &**call
+                && !named_variadic(image, *target) =>
+        {
+            summaries(*target).arguments.and_then(|taken| {
+                let read = taken.read?;
+                let declared = taken.source == Source::Declared;
+                let places = [convention.arguments(), convention.float_arguments()];
+                Some(
+                    args.iter()
+                        .enumerate()
+                        .filter_map(move |(position, arg)| match arg {
+                            Expr::Reg { index, .. }
+                                if places.iter().any(|registers| registers.contains(index))
+                                    && !read.contains(*index)
+                                    && taken.registers().any(|register| register == *index) =>
+                            {
+                                Some(Unread {
+                                    position,
+                                    register: *index,
+                                    declared,
+                                    single: taken.singles().any(|single| single == *index),
+                                })
+                            }
+                            _ => None,
+                        }),
+                )
+            })
+        }
         _ => None,
     };
     found.into_iter().flatten()
@@ -1090,9 +1074,9 @@ fn drop_unset(summaries: Summaries<'_>, call: &mut Stmt, held: &Held, handed: &H
         .filter(|argument| !passed(argument))
         .map(|argument| argument.position)
         .collect();
-    if let StmtKind::Call(Call {
+    if let Some(Call {
         args: Some(args), ..
-    }) = &mut call.kind
+    }) = call.call_mut()
     {
         for position in unset {
             args[position] = Expr::number(0);
@@ -1232,14 +1216,14 @@ fn count_further(
         return;
     };
     let at = call.at;
-    let StmtKind::Call(Call {
+    let Some(Call {
         kind,
         convention,
         args: args @ None,
         floats_named,
         undecided,
         ..
-    }) = &mut call.kind
+    }) = call.call_mut()
     else {
         return;
     };
@@ -1436,13 +1420,13 @@ fn format_call_lifted(
     let Some(prototype) = format_prototype(image, call, through) else {
         return;
     };
-    let StmtKind::Call(Call {
+    let Some(Call {
         kind,
         convention,
         args: args @ None,
         floats_named,
         ..
-    }) = &mut call.kind
+    }) = call.call_mut()
     else {
         return;
     };
@@ -1786,7 +1770,7 @@ pub(crate) fn call(
         });
         return Stmt {
             at: None,
-            kind: StmtKind::Call(Call {
+            kind: StmtKind::Call(Box::new(Call {
                 target,
                 args: Some(
                     registers
@@ -1797,7 +1781,7 @@ pub(crate) fn call(
                 outputs: vlk_ir::ir::fallback_call_outputs(convention, image.isa, clobbers),
                 clobbers,
                 ..Call::new(kind, convention)
-            }),
+            })),
         };
     }
     let variadic = target.is_some_and(|target| named_variadic(image, target));

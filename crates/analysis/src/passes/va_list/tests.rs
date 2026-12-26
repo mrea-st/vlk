@@ -1494,7 +1494,7 @@ fn a_call_takes_the_list_past_the_arguments_read_before() {
             Some(0x1000),
             0,
         );
-        if let StmtKind::Call(Call { args, .. }) = &mut call.kind {
+        if let Some(Call { args, .. }) = call.call_mut() {
             *args = Some(vec![value(1, 8), field(taken)]);
         }
         let stmts = vec![
@@ -1509,7 +1509,7 @@ fn a_call_takes_the_list_past_the_arguments_read_before() {
     };
     let taken = |split: &FunctionIr| {
         split.code.blocks[1].stmts.iter().any(|stmt| {
-            matches!(&stmt.kind, StmtKind::Call(Call { args: Some(args), .. })
+            matches!(stmt.call(), Some(Call { args: Some(args), .. })
                 if matches!(&args[1], Expr::Load { addr, .. }
                     if slot(addr, LIST).is_some_and(|at| at < 0)))
         })

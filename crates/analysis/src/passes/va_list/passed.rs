@@ -251,9 +251,7 @@ impl Search<'_> {
     /// The argument of `stmt` that is a `va_list`, and the frame address it
     /// passes there.
     fn argument(&self, held: &Held, stmt: &Stmt) -> Option<(usize, Option<i64>)> {
-        let StmtKind::Call(Call { args, .. }) = &stmt.kind else {
-            return None;
-        };
+        let Call { args, .. } = stmt.call()?;
         let args = args.as_deref().unwrap_or_default();
         let given = |arg: &Expr| {
             let taken = value(held, arg, self.frame())?;
@@ -521,9 +519,9 @@ pub(super) fn hand_on(
         let mut position = 0;
         while position < ir.code.blocks[block].stmts.len() {
             let stmts = &ir.code.blocks[block].stmts;
-            let StmtKind::Call(Call {
+            let Some(Call {
                 args: Some(args), ..
-            }) = &stmts[position].kind
+            }) = stmts[position].call()
             else {
                 position += 1;
                 continue;
@@ -565,9 +563,9 @@ pub(super) fn hand_on(
                 }
             }
             let stmts = &mut ir.code.blocks[block].stmts;
-            if let StmtKind::Call(Call {
+            if let Some(Call {
                 args: Some(args), ..
-            }) = &mut stmts[position].kind
+            }) = stmts[position].call_mut()
             {
                 for (argument, op, taken) in named {
                     args[argument] = Expr::apply(op, vec![taken]);
@@ -684,7 +682,7 @@ pub(super) fn settle(ir: &mut FunctionIr, facts: &Facts<'_>) -> Option<()> {
             used.extend(calls.filter_map(|call| Some((*call, slot(&list, sp)?))));
         }
         if let Some(position) = (facts.takes_list)(stmt) {
-            taken &= matches!(&stmt.kind, StmtKind::Call(Call { args: Some(args), .. })
+            taken &= matches!(stmt.call(), Some(Call { args: Some(args), .. })
                 if args.get(position).and_then(given).is_some());
         }
     });
@@ -840,9 +838,9 @@ pub(super) fn recover(ir: &FunctionIr, layout: Variadic, facts: &Facts<'_>) -> O
         }
     };
     for ((block, position), argument) in passed.calls.iter().zip(&passed.arguments) {
-        if let StmtKind::Call(Call {
+        if let Some(Call {
             args: Some(args), ..
-        }) = &mut found.code.blocks[*block].stmts[*position].kind
+        }) = found.code.blocks[*block].stmts[*position].call_mut()
         {
             args[*argument] = Expr::apply(Operation::VaList, vec![taken.clone()]);
         }

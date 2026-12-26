@@ -555,15 +555,16 @@ impl Interpreter<'_> {
                         };
                         break;
                     }
-                    StmtKind::Call(ir::Call {
-                        target,
-                        through,
-                        args,
-                        outputs,
-                        convention,
-                        clobbers,
-                        ..
-                    }) => {
+                    StmtKind::Call(call) => {
+                        let ir::Call {
+                            target,
+                            through,
+                            args,
+                            outputs,
+                            convention,
+                            clobbers,
+                            ..
+                        } = &**call;
                         let target = match through {
                             Some(through) => Some(self.machine.eval(through)?),
                             None => *target,

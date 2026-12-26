@@ -413,10 +413,10 @@ fn tail_calls_do_not_propagate_addresses_to_the_next_block() {
                 ),
                 Stmt {
                     at: None,
-                    kind: StmtKind::Call(Call {
+                    kind: StmtKind::Call(Box::new(Call {
                         target: Some(0x2000),
                         ..Call::new(CallKind::Tail, Convention::SysV)
-                    }),
+                    })),
                 },
                 Stmt::ret(Expr::reg(crate::arch::RETURN, 64)),
             ],

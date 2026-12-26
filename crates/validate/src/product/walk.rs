@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use rustc_hash::FxHashMap;
-use vlk_ir::ir::{Block, Call, Stmt, StmtKind, cfg};
+use vlk_ir::ir::{Block, Call, Stmt, cfg};
 use vlk_types::types::CallKind;
 
 /// The blocks a walk goes through, with the places their starts have among them.
@@ -74,7 +74,7 @@ pub(crate) fn unwinds<'a>(
     stmt: &Stmt,
 ) -> impl Iterator<Item = u64> + use<'a> {
     let at = stmt.at;
-    let calls = matches!(&stmt.kind, StmtKind::Call(Call { kind, .. }) if *kind != CallKind::Tail);
+    let calls = matches!(stmt.call(), Some(Call { kind, .. }) if *kind != CallKind::Tail);
     landing_pads
         .iter()
         .filter(move |(_, sites)| calls && cfg::unwinds_into(blocks, block, at, sites))

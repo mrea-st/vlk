@@ -171,9 +171,10 @@ impl<'a> Collector<'a> {
                     }
                 }
             }
-            StmtKind::Call(Call {
-                args, convention, ..
-            }) => {
+            StmtKind::Call(call) => {
+                let Call {
+                    args, convention, ..
+                } = &**call;
                 let handed: Vec<Option<RegisterIndex>> = match args {
                     Some(args) => args.iter().map(&of).collect(),
                     None => convention
@@ -490,15 +491,10 @@ fn frame_stores(
                 escapes(value, frame) || address_escapes(addr, frame)
             }
             Stmt {
-                kind:
-                    StmtKind::Call(Call {
-                        args: None,
-                        convention,
-                        ..
-                    }),
+                kind: StmtKind::Call(call),
                 ..
-            } => {
-                convention
+            } if call.args.is_none() => {
+                call.convention
                     .arguments()
                     .iter()
                     .any(|register| frame.contains_key(register))

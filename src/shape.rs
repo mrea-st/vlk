@@ -1,4 +1,4 @@
-use crate::ir::{BinOp, Call, Expr, FunctionIr, MachineInstruction, StmtKind};
+use crate::ir::{BinOp, Expr, FunctionIr, MachineInstruction, StmtKind};
 
 /// A digest of the operations of a function, without its registers, constants and addresses.
 #[must_use]
@@ -30,11 +30,11 @@ fn tokens(ir: &FunctionIr) -> Vec<String> {
                     expr_tokens(index, &mut out);
                     out.push(format!("switch:{}", cases.len()));
                 }
-                StmtKind::Call(Call { args, .. }) => {
-                    for arg in args.iter().flatten() {
+                StmtKind::Call(call) => {
+                    for arg in call.args.iter().flatten() {
                         expr_tokens(arg, &mut out);
                     }
-                    out.push(format!("call:{}", args.as_ref().map_or(0, Vec::len)));
+                    out.push(format!("call:{}", call.args.as_ref().map_or(0, Vec::len)));
                 }
                 // The returned value separates two functions that both end
                 // in a single return.

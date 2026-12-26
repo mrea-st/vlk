@@ -484,15 +484,19 @@ fn a_consumer_that_redefines_the_copy_takes_it_whatever_reads_its_own_value() {
     );
     ir.code.blocks[0].stmts.push(Stmt::ret(Expr::reg(v, 64)));
     copy_propagate(&mut ir);
-    assert!(
-        matches!(
-            ir.code.blocks[0].stmts.as_slice(),
-            [Stmt { kind: StmtKind::Call(Call { args: Some(args), .. }), .. }, Stmt { kind: StmtKind::Ret { .. }, .. }]
-                if args[0] == Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(1))
-        ),
-        "{}",
-        ir.render()
-    );
+    let [
+        call,
+        Stmt {
+            kind: StmtKind::Ret { .. },
+            ..
+        },
+    ] = ir.code.blocks[0].stmts.as_slice()
+    else {
+        panic!("{}", ir.render());
+    };
+    let args = call.call().and_then(|call| call.args.as_ref());
+    let sum = Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(1));
+    assert!(args.is_some_and(|args| args[0] == sum), "{}", ir.render());
 }
 
 #[test]

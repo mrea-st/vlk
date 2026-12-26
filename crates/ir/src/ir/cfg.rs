@@ -3,7 +3,7 @@ use std::cell::OnceCell;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use vlk_types::types::CallKind;
 
-use crate::ir::{Block, Call, Expr, FunctionIr, Stmt, StmtKind};
+use crate::ir::{Block, Expr, FunctionIr, Stmt, StmtKind};
 
 mod dominators;
 mod flow;
@@ -421,7 +421,7 @@ pub fn runs_on(terminator: Option<&Stmt>) -> bool {
 /// effects. The callee of a tail call unwinds into the caller.
 fn may_unwind(stmt: &Stmt) -> bool {
     match &stmt.kind {
-        StmtKind::Call(Call { kind, .. }) => *kind != CallKind::Tail,
+        StmtKind::Call(call) => call.kind != CallKind::Tail,
         StmtKind::Unsupported { .. } => true,
         _ => false,
     }

@@ -223,15 +223,18 @@ impl Tracker<'_> {
                     && self.names_frame(state, value)
             }
             StmtKind::Store { value, .. } => self.names_frame(state, value),
-            StmtKind::Call(Call {
-                args, convention, ..
-            }) => match args {
-                Some(args) => args.iter().any(|arg| self.names_frame(state, arg)),
-                None => convention
-                    .arguments()
-                    .iter()
-                    .any(|register| self.on_stack(state.reg(*register))),
-            },
+            StmtKind::Call(call) => {
+                let Call {
+                    args, convention, ..
+                } = &**call;
+                match args {
+                    Some(args) => args.iter().any(|arg| self.names_frame(state, arg)),
+                    None => convention
+                        .arguments()
+                        .iter()
+                        .any(|register| self.on_stack(state.reg(*register))),
+                }
+            }
             StmtKind::Machine { .. } => stmt
                 .operands()
                 .into_iter()
@@ -472,12 +475,13 @@ impl Tracker<'_> {
                     state.memory.insert((addr.key(), *width), value);
                 }
             }
-            StmtKind::Call(Call {
-                target,
-                through,
-                convention,
-                ..
-            }) => {
+            StmtKind::Call(call) => {
+                let Call {
+                    target,
+                    through,
+                    convention,
+                    ..
+                } = &**call;
                 let image = self.program.image();
                 let reached = target.or_else(|| {
                     match self.eval(state, through.as_ref()?, site, &mut loads) {
@@ -979,7 +983,7 @@ pub(super) fn closed_normal_flow(blocks: &[Block], edges: Edges) -> bool {
 pub(crate) fn resolve(blocks: &mut [Block], pads: &[(u64, Vec<(u64, u64)>)], program: &Program) {
     let image = program.image();
     let indirect = |stmt: &Stmt| {
-        matches!(&stmt.kind, StmtKind::Call(Call { target: None, through: Some(through), convention, .. })
+        matches!(stmt.call(), Some(Call { target: None, through: Some(through), convention, .. })
             if !convention.is_system_call()
                 && vlk_prototypes::prototypes::import_name(image, through).is_none())
     };
@@ -1009,10 +1013,10 @@ pub(crate) fn resolve(blocks: &mut [Block], pads: &[(u64, Vec<(u64, u64)>)], pro
         for (position, stmt) in block.stmts.iter().enumerate() {
             let site = (index as u32, position as u32);
             if indirect(stmt)
-                && let StmtKind::Call(Call {
+                && let Some(Call {
                     through: Some(through),
                     ..
-                }) = &stmt.kind
+                }) = stmt.call()
                 && let Some(decision) = decide(&tracker, &state, through, site, types.as_deref())
             {
                 decisions.push((index, position, decision));
@@ -1026,14 +1030,14 @@ pub(crate) fn resolve(blocks: &mut [Block], pads: &[(u64, Vec<(u64, u64)>)], pro
         .is_some_and(|block| image.go_code(block.start));
     for (index, position, decision) in decisions.into_iter().rev() {
         let stmts = &mut blocks[index].stmts;
-        let StmtKind::Call(Call {
+        let Some(Call {
             kind,
             through: Some(through),
             convention,
             args,
             floats_named,
             ..
-        }) = &stmts[position].kind
+        }) = stmts[position].call()
         else {
             continue;
         };
@@ -1046,14 +1050,10 @@ pub(crate) fn resolve(blocks: &mut [Block], pads: &[(u64, Vec<(u64, u64)>)], pro
         let keep_placed = |call: &mut Stmt| {
             if let (
                 Some((placed, named)),
-                Stmt {
-                    kind:
-                        StmtKind::Call(Call {
-                            args, floats_named, ..
-                        }),
-                    ..
-                },
-            ) = (&placed, call)
+                Some(Call {
+                    args, floats_named, ..
+                }),
+            ) = (&placed, call.call_mut())
             {
                 *args = Some(placed.clone());
                 *floats_named = *named;
@@ -1064,7 +1064,7 @@ pub(crate) fn resolve(blocks: &mut [Block], pads: &[(u64, Vec<(u64, u64)>)], pro
                 let mut call = crate::lift::call(kind, program, &summaries, Some(target), target);
                 keep_placed(&mut call);
                 call.at = at;
-                if let StmtKind::Call(Call { via, .. }) = &mut call.kind {
+                if let Some(Call { via, .. }) = call.call_mut() {
                     *via = Some(Box::new(self::via(program, found, go)));
                 }
                 stmts[position] = call;
@@ -1096,12 +1096,12 @@ pub(crate) fn resolve(blocks: &mut [Block], pads: &[(u64, Vec<(u64, u64)>)], pro
                 let arity = (found.table != Table::Variable)
                     .then_some(&found.candidates)
                     .and_then(|candidates| common_arity(program, &summaries, candidates));
-                if let StmtKind::Call(Call {
+                if let Some(Call {
                     via,
                     args,
                     convention,
                     ..
-                }) = &mut stmts[position].kind
+                }) = stmts[position].call_mut()
                 {
                     if args.is_none() && arity.is_some() {
                         *args = crate::lift::arguments(kind, *convention, image.isa, arity, 0);
@@ -1162,12 +1162,16 @@ pub(super) fn register_calls(
     let image = program.image();
     fn through_register(stmt: &Stmt) -> Option<&Expr> {
         match &stmt.kind {
-            StmtKind::Call(Call {
-                target: None,
-                through: Some(through),
-                ..
-            }) => matches!(vlk_ir::ir::visit::untruncated(through), Expr::Reg { .. })
-                .then_some(through),
+            StmtKind::Call(call)
+                if let Call {
+                    target: None,
+                    through: Some(through),
+                    ..
+                } = &**call =>
+            {
+                matches!(vlk_ir::ir::visit::untruncated(through), Expr::Reg { .. })
+                    .then_some(through)
+            }
             _ => None,
         }
     }
@@ -1210,13 +1214,18 @@ pub(super) fn taken_by_first(
 ) -> FxHashMap<(usize, usize), usize> {
     fn unnamed(stmt: &Stmt) -> Option<&Expr> {
         match &stmt.kind {
-            StmtKind::Call(Call {
-                target: None,
-                through: Some(through),
-                args: None,
-                convention,
-                ..
-            }) if !convention.arguments().is_empty() => Some(through),
+            StmtKind::Call(call)
+                if let Call {
+                    target: None,
+                    through: Some(through),
+                    args: None,
+                    convention,
+                    ..
+                } = &**call
+                    && !convention.arguments().is_empty() =>
+            {
+                Some(through)
+            }
             _ => None,
         }
     }
@@ -1259,10 +1268,7 @@ fn remove_call_target_assignments(stmts: &mut Vec<Stmt>, mut position: usize, th
         vlk_ir::ir::visit::collect_reads(expr, &mut registers);
         registers
     };
-    let unnamed = matches!(
-        &stmts[position].kind,
-        StmtKind::Call(Call { args: None, .. })
-    );
+    let unnamed = matches!(stmts[position].call(), Some(Call { args: None, .. }));
     let target = match vlk_ir::ir::visit::untruncated(through) {
         Expr::Reg { index, .. } if unnamed => Some(*index),
         _ => None,

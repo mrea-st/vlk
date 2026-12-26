@@ -531,8 +531,8 @@ fn float_reads(
             reads.doubles |= found.1 as u8 & left;
             left &= !(written as u8);
             match &stmt.kind {
-                StmtKind::Call(Call { target, .. }) => {
-                    if let Some(target) = target
+                StmtKind::Call(call) => {
+                    if let Some(target) = &call.target
                         && left != 0
                     {
                         reads.passed.push((*target, left));
@@ -868,15 +868,15 @@ fn lifted_calls(program: &Program, address: u64) -> Calls {
                     state.store(address, value, *width);
                 }
                 Stmt {
-                    kind:
-                        StmtKind::Call(Call {
-                            target,
-                            kind,
-                            convention,
-                            ..
-                        }),
+                    kind: StmtKind::Call(call),
                     ..
                 } => {
+                    let Call {
+                        target,
+                        kind,
+                        convention,
+                        ..
+                    } = &**call;
                     let Some(target) = target else {
                         state = unknown.clone();
                         continue;

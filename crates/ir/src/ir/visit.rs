@@ -362,9 +362,11 @@ pub fn statement_destinations_mut(stmt: &mut Stmt) -> Vec<&mut super::RegRef> {
     match &mut stmt.kind {
         StmtKind::Machine { outputs, .. } => outputs.iter_mut().collect(),
         StmtKind::Assign { dest, .. } => vec![dest],
-        StmtKind::Call(Call { outputs, .. }) => {
-            outputs.iter_mut().map(|output| &mut output.dest).collect()
-        }
+        StmtKind::Call(call) => call
+            .outputs
+            .iter_mut()
+            .map(|output| &mut output.dest)
+            .collect(),
         _ => Vec::new(),
     }
 }
@@ -475,12 +477,13 @@ pub fn statement_writes_register(stmt: &Stmt, register: RegisterIndex) -> bool {
     match &stmt.kind {
         StmtKind::Machine { outputs, .. } => outputs.iter().any(|dest| dest.index == register),
         StmtKind::Assign { dest, .. } => dest.index == register,
-        StmtKind::Call(Call {
-            outputs,
-            convention,
-            clobbers,
-            ..
-        }) => {
+        StmtKind::Call(call) => {
+            let Call {
+                outputs,
+                convention,
+                clobbers,
+                ..
+            } = &**call;
             outputs.iter().any(|output| output.dest.index == register)
                 || (!outputs.iter().any(|output| output.register == register)
                     && convention.clobbers_register(*clobbers, register))

@@ -647,11 +647,11 @@ impl Walk for Addresses<'_> {
 
     fn unwind(&self, _: &Self::State, after: &Self::State, call: &Stmt) -> Self::State {
         let mut state = after.clone()?;
-        if let StmtKind::Call(Call {
+        if let Some(Call {
             pushed_args,
             convention,
             ..
-        }) = &call.kind
+        }) = call.call()
         {
             state.unwind(*convention, self.sp);
             if let Some(at) = state.bases.get_mut(&self.sp) {
@@ -694,12 +694,12 @@ pub(super) fn named(old: &Stmt, new: &Stmt) -> Option<Stmt> {
     };
     Some(Stmt {
         at: old.at,
-        kind: StmtKind::Call(Call {
+        kind: StmtKind::Call(Box::new(Call {
             args,
             closure,
             undecided: new.undecided,
             ..call.clone()
-        }),
+        })),
     })
 }
 

@@ -4,7 +4,7 @@ use vlk_arch::arch::RegisterIndex;
 use crate::analysis::lifts::lift;
 use vlk_base::target::Isa;
 use vlk_eval::eval;
-use vlk_ir::ir::{Block, Call, FunctionIr, StmtKind};
+use vlk_ir::ir::{Block, FunctionIr, StmtKind};
 use vlk_loader::loader::{Function, Image};
 
 fn image(isa: Isa, code: Vec<u8>, functions: &[(u64, u64)]) -> Image {
@@ -36,7 +36,7 @@ fn calls(blocks: &[Block]) -> Vec<Option<u64>> {
         .iter()
         .flat_map(|block| &block.stmts)
         .filter_map(|stmt| match &stmt.kind {
-            StmtKind::Call(Call { target, .. }) => Some(*target),
+            StmtKind::Call(call) => Some(call.target),
             _ => None,
         })
         .collect()

@@ -63,7 +63,7 @@ pub(crate) fn call(
         .collect();
     Stmt {
         at: None,
-        kind: StmtKind::Call(Call {
+        kind: StmtKind::Call(Box::new(Call {
             target,
             through,
             args: Some(args),
@@ -71,7 +71,7 @@ pub(crate) fn call(
             outputs,
             clobbers: clobbers.or_else(|| Some((0..transferred).collect())),
             ..Call::new(kind, Convention::Wasm)
-        }),
+        })),
     }
 }
 

@@ -5,7 +5,7 @@ use vlk_arch::arch::RegisterIndex;
 use rustc_hash::FxHashMap;
 
 use crate::analysis::Analysis;
-use vlk_ir::ir::{Call, Expr, Stmt, StmtKind, Unread};
+use vlk_ir::ir::{Call, Expr, Stmt, Unread};
 use vlk_loader::loader::Image;
 use vlk_program::program::Program;
 use vlk_types::types::CType;
@@ -52,12 +52,12 @@ pub fn recover(program: &Program, functions: &mut [Arc<Analysis>], root: u64) {
             .iter()
             .flat_map(|block| &block.stmts)
         {
-            let StmtKind::Call(Call {
+            let Some(Call {
                 target: Some(target),
                 through: None,
                 args: Some(args),
                 ..
-            }) = &stmt.kind
+            }) = stmt.call()
             else {
                 continue;
             };
@@ -128,17 +128,13 @@ fn import_arguments(
             .iter()
             .flat_map(|block| &block.stmts)
         {
-            let Stmt {
-                kind:
-                    StmtKind::Call(Call {
-                        target: Some(target),
-                        through: None,
-                        args,
-                        undecided,
-                        ..
-                    }),
+            let Some(Call {
+                target: Some(target),
+                through: None,
+                args,
+                undecided,
                 ..
-            } = stmt
+            }) = stmt.call()
             else {
                 continue;
             };

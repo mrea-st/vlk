@@ -119,12 +119,16 @@ pub fn collect(ir: &FunctionIr, program: &Program) -> Vec<Reference> {
     for (block, contents) in ir.code.blocks.iter().enumerate() {
         for (index, stmt) in contents.stmts.iter().enumerate() {
             match &stmt.kind {
-                StmtKind::Call(Call {
-                    args: Some(args),
-                    target,
-                    through,
-                    ..
-                }) => found.call((block, index), *target, through.as_ref(), args),
+                StmtKind::Call(call)
+                    if let Call {
+                        args: Some(args),
+                        target,
+                        through,
+                        ..
+                    } = &**call =>
+                {
+                    found.call((block, index), *target, through.as_ref(), args)
+                }
                 // A string among the values a function returns is a pointer and a
                 // length too, as Go returns one.
                 StmtKind::Ret {

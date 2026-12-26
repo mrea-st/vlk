@@ -89,13 +89,13 @@ fn call(args: Vec<Expr>) -> Stmt {
     let convention = vlk_types::types::Convention::SysV;
     Stmt {
         at: None,
-        kind: StmtKind::Call(Call {
+        kind: StmtKind::Call(Box::new(Call {
             target: Some(0x1000),
             args: Some(args),
             // Below the slots the tests use.
             stack_depth: 64,
             ..Call::new(vlk_types::types::CallKind::Invoke, convention)
-        }),
+        })),
     }
 }
 

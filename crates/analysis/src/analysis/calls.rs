@@ -35,13 +35,13 @@ pub(crate) fn printable_signatures(
     let mut found = std::collections::BTreeMap::new();
     let mut refused = FxHashSet::default();
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
-        let vlk_ir::ir::StmtKind::Call(vlk_ir::ir::Call {
+        let Some(vlk_ir::ir::Call {
             target: Some(target),
             through: None,
             convention,
             args,
             ..
-        }) = &stmt.kind
+        }) = stmt.call()
         else {
             continue;
         };

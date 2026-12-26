@@ -115,9 +115,9 @@ pub(super) fn unknown(program: &Program, stmt: &Stmt) -> bool {
 
 /// The slots of the vectors `stmt` returns, where it is a call after which `live` are read.
 fn returned(program: &Program, stmt: &Stmt, live: Registers) -> Vec<RegisterIndex> {
-    let StmtKind::Call(Call {
+    let Some(Call {
         convention, target, ..
-    }) = &stmt.kind
+    }) = stmt.call()
     else {
         return Vec::new();
     };

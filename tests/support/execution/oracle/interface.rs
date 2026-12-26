@@ -253,10 +253,10 @@ impl Program {
         let mut callers: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
         for (address, ir) in &lifted {
             for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
-                if let StmtKind::Call(Call {
+                if let Some(Call {
                     target: Some(target),
                     ..
-                }) = &stmt.kind
+                }) = stmt.call()
                     && target != address
                 {
                     callers.entry(*target).or_default().insert(*address);

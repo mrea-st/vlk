@@ -1020,15 +1020,16 @@ impl Runner<'_> {
             StmtKind::Ret { value, instruction } => {
                 return self.return_statement(value, instruction.as_deref(), depth);
             }
-            StmtKind::Call(Call {
-                kind,
-                target,
-                through,
-                convention,
-                outputs,
-                next,
-                ..
-            }) => {
+            StmtKind::Call(call) => {
+                let Call {
+                    kind,
+                    target,
+                    through,
+                    convention,
+                    outputs,
+                    next,
+                    ..
+                } = &**call;
                 self.next = *next;
                 self.call_statement(
                     *kind,

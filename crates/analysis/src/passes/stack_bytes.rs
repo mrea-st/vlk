@@ -11,7 +11,7 @@ use vlk_arch::arch::STACK_SPAN;
 use vlk_ir::ir::cfg::{Cfg, Place};
 use vlk_ir::ir::frame::{Frame, Rules, State};
 use vlk_ir::ir::memory::address;
-use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, RegRef, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 use vlk_types::types::CType;
 
 /// Where the stack arguments are, from the stack pointer on entry.
@@ -318,7 +318,7 @@ fn prepare_inner(ir: &mut FunctionIr, entry: Entry) -> Option<Option<Incoming>> 
                             accesses.push((offset, *width, true));
                         }
                     }
-                    StmtKind::Call(Call { args: None, .. }) => return None,
+                    StmtKind::Call(call) if call.args.is_none() => return None,
                     StmtKind::Unsupported { .. } | StmtKind::BrIndirect { .. } => return None,
                     StmtKind::Call(_) => {
                         for value in stmt.operands_mut() {

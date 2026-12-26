@@ -8,7 +8,7 @@ use vlk_types::types::{CType, Param};
 fn passed_on_under_a_landing_pad(argument: Expr) -> FunctionIr {
     let call = Stmt {
         at: Some(0x0),
-        kind: StmtKind::Call(Call {
+        kind: StmtKind::Call(Box::new(Call {
             target: Some(0x2000),
             args: Some(vec![argument]),
             floats_named: true,
@@ -16,7 +16,7 @@ fn passed_on_under_a_landing_pad(argument: Expr) -> FunctionIr {
                 vlk_types::types::CallKind::Invoke,
                 vlk_types::types::Convention::Aapcs64,
             )
-        }),
+        })),
     };
     let returned = |at: u64| Stmt {
         at: Some(at),
@@ -46,7 +46,7 @@ fn a_float_parameter_read_as_a_float_stays_one_under_a_landing_pad() {
 #[test]
 fn a_float_parameter_no_call_names_stays_one() {
     let mut ir = passed_on_under_a_landing_pad(Expr::number(1));
-    let StmtKind::Call(Call { floats_named, .. }) = &mut ir.code.blocks[0].stmts[0].kind else {
+    let Some(Call { floats_named, .. }) = ir.code.blocks[0].stmts[0].call_mut() else {
         unreachable!("the function begins with its call");
     };
     *floats_named = false;
@@ -73,7 +73,7 @@ fn a_float_passed_on_whole_to_a_callee_taking_a_float_stays_one() {
     let kept = |parameters: Vec<CType>, position: usize| {
         let mut ir = passed_on_under_a_landing_pad(Expr::reg(V0, 64));
         ir.declaration.params[0].ty = float();
-        let StmtKind::Call(Call { args, .. }) = &mut ir.code.blocks[0].stmts[0].kind else {
+        let Some(Call { args, .. }) = ir.code.blocks[0].stmts[0].call_mut() else {
             unreachable!("the function begins with its call");
         };
         *args = Some(
@@ -125,7 +125,7 @@ fn a_float_written_into_the_register_of_a_parameter_is_passed_alone() {
     prototypes.parameters.insert(0x2000, vec![float()]);
     super::physical_float_parameters(&mut ir, &prototypes);
     assert_eq!(ir.declaration.params[0].ty, float());
-    let StmtKind::Call(Call { args, .. }) = &ir.code.blocks[0].stmts[0].kind else {
+    let Some(Call { args, .. }) = ir.code.blocks[0].stmts[0].call() else {
         unreachable!("the function begins with its call");
     };
     assert_eq!(*args, Some(vec![converted.low(32)]));

@@ -419,13 +419,14 @@ fn render_stmt(stmt: &Stmt, isa: Isa) -> String {
                 if *open { ", open" } else { "" }
             )
         }
-        StmtKind::Call(Call {
-            target,
-            through,
-            args,
-            outputs,
-            ..
-        }) => {
+        StmtKind::Call(call) => {
+            let Call {
+                target,
+                through,
+                args,
+                outputs,
+                ..
+            } = &**call;
             let assigned = render_call_outputs(isa, outputs);
             let call = match (target, through) {
                 (Some(target), _) => format!("call 0x{target:x}"),

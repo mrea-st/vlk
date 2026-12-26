@@ -349,15 +349,15 @@ pub(super) fn apply(known: &mut Facts, stmt: &Stmt, image: &Image, rules: &Rules
             None => {}
         },
         Stmt {
-            kind:
-                StmtKind::Call(Call {
-                    convention,
-                    clobbers,
-                    outputs,
-                    ..
-                }),
+            kind: StmtKind::Call(call),
             ..
         } => {
+            let Call {
+                convention,
+                clobbers,
+                outputs,
+                ..
+            } = &**call;
             known.registers.retain(|register, _| {
                 rules.fixed.contains(register)
                     || !(convention.clobbers_register(*clobbers, *register)

@@ -231,18 +231,14 @@ pub(crate) fn left(
         let mut left = Left::own(Returned::Never);
         let word = vlk_arch::arch::pointer_bytes(image.isa);
         for call in calls {
-            let own = match (vlk_prototypes::prototypes::called(image, call), call) {
+            let own = match (vlk_prototypes::prototypes::called(image, call), call.call()) {
                 (Some(prototype), _) => of_type(&prototype.ret),
                 (
                     None,
-                    Stmt {
-                        kind:
-                            StmtKind::Call(Call {
-                                target: Some(target),
-                                ..
-                            }),
+                    Some(Call {
+                        target: Some(target),
                         ..
-                    },
+                    }),
                 ) => {
                     left.passed_on.push(*target);
                     continue;
@@ -267,10 +263,7 @@ pub(crate) fn left(
     let sometimes = sources
         .iter()
         .filter_map(|source| match source {
-            Source::Call(Stmt {
-                kind: StmtKind::Call(Call { target, .. }),
-                ..
-            }) => *target,
+            Source::Call(stmt) => stmt.call()?.target,
             _ => None,
         })
         .collect();

@@ -912,7 +912,7 @@ fn precise_calls(ir: &mut FunctionIr, changed: &[RegisterIndex]) {
         registers.insert(*register);
     }
     for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
-        if let StmtKind::Call(Call { clobbers, .. }) = &mut stmt.kind {
+        if let Some(Call { clobbers, .. }) = stmt.call_mut() {
             *clobbers = Some(registers);
         }
     }

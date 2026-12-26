@@ -285,8 +285,9 @@ fn unplaced(objects: &FrameObjects, state: &FrameAddresses, stmt: &Stmt) -> Opti
         }
         Stmt {
             at,
-            kind: StmtKind::Call(Call { args, .. }),
-        } => args
+            kind: StmtKind::Call(call),
+        } => call
+            .args
             .iter()
             .flatten()
             .enumerate()
@@ -384,12 +385,12 @@ fn outside(
 
 /// The arguments a call reaches memory through, each with the bytes it reaches.
 fn given<'s>(objects: &FrameObjects, stmt: &'s Stmt) -> Vec<(&'s Expr, u64)> {
-    let Stmt {
-        at: Some(at),
-        kind: StmtKind::Call(Call {
+    let (
+        Some(at),
+        Some(Call {
             args: Some(args), ..
         }),
-    } = stmt
+    ) = (&stmt.at, stmt.call())
     else {
         return Vec::new();
     };

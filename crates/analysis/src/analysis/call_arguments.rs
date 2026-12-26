@@ -145,10 +145,10 @@ pub(super) fn consumed_writes(
             let mut reads = FxHashSet::default();
             match stmt {
                 Stmt {
-                    kind: StmtKind::Call(Call { through, .. }),
+                    kind: StmtKind::Call(call),
                     ..
                 } => {
-                    if let Some(through) = through {
+                    if let Some(through) = &call.through {
                         collect_used_by_target(through, &mut reads);
                     }
                 }
@@ -196,7 +196,7 @@ pub(super) fn consumed_writes(
         counts: program.map_or_else(FxHashMap::default, |program| {
             let stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
             stmts
-                .filter(|stmt| matches!(&stmt.kind, StmtKind::Call(Call { args: None, .. })))
+                .filter(|stmt| matches!(stmt.call(), Some(Call { args: None, .. })))
                 .filter_map(|stmt| Some((stmt.at?, counts_of(program, stmt)?)))
                 .collect()
         }),
@@ -208,11 +208,11 @@ pub(super) fn consumed_writes(
 
 fn result_addresses(program: &crate::analysis::Program, ir: &FunctionIr) -> FxHashMap<u64, Expr> {
     let address = |stmt: &Stmt| {
-        let StmtKind::Call(Call {
+        let Some(Call {
             args: None,
             convention,
             ..
-        }) = &stmt.kind
+        }) = stmt.call()
         else {
             return None;
         };
@@ -347,19 +347,16 @@ pub(super) fn set_up_arguments(
                 image.and_then(|image| vlk_prototypes::prototypes::called(image, stmt)),
             );
             let result_address = stmt.at.and_then(|at| consumed.result_addresses.get(&at));
-            let Stmt {
-                at,
-                kind:
-                    StmtKind::Call(Call {
-                        kind,
-                        convention,
-                        args,
-                        closure,
-                        through,
-                        undecided,
-                        ..
-                    }),
-            } = stmt
+            let at = stmt.at;
+            let Some(Call {
+                kind,
+                convention,
+                args,
+                closure,
+                through,
+                undecided,
+                ..
+            }) = stmt.call_mut()
             else {
                 let mut reads = FxHashSet::default();
                 for operand in stmt.operands() {
@@ -525,7 +522,7 @@ pub(super) fn set_up_arguments(
                 // unless the code put it back in its register for nothing else.
                 let entered = at.and_then(|at| consumed.at_pointer_calls.get(&at)?.untouched);
                 let set = last
-                    .zip(*at)
+                    .zip(at)
                     .and_then(|(last, at)| consumed.set.get(&(at, registers[last])));
                 let called = last.filter(|last| {
                     holder == Some(registers[*last])

@@ -1174,11 +1174,11 @@ pub(crate) fn apply_prototypes(ir: &mut FunctionIr, image: &vlk_loader::loader::
     let mut named_stack = std::collections::BTreeMap::new();
     let mut passed = std::collections::BTreeMap::<usize, usize>::new();
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
-        let StmtKind::Call(Call {
+        let Some(Call {
             args: Some(args),
             convention,
             ..
-        }) = &stmt.kind
+        }) = stmt.call()
         else {
             continue;
         };

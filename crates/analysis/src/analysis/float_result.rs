@@ -353,7 +353,7 @@ pub(super) fn made_to_return(
                     } else {
                         pending.extend(read);
                     }
-                    let itself = matches!(&stmt.kind, StmtKind::Call(Call { target: Some(target), .. })
+                    let itself = matches!(stmt.call(), Some(Call { target: Some(target), .. })
                         if *target == addr);
                     let written = ssa.implicit_writes.get(&(block, position));
                     if itself {

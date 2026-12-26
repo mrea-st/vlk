@@ -159,13 +159,14 @@ impl Own {
                     stores: true,
                 }));
             }
-            StmtKind::Call(Call {
-                args,
-                through,
-                target,
-                convention,
-                ..
-            }) => {
+            StmtKind::Call(call) => {
+                let Call {
+                    args,
+                    through,
+                    target,
+                    convention,
+                    ..
+                } = &**call;
                 // The words a call passes on the stack are its own.
                 let args = args.iter().flatten();
                 for expr in args.filter(|arg| !super::on_stack(arg)).chain(through) {

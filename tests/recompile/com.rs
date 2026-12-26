@@ -24,16 +24,15 @@ fn com_method_printing_refuses_unsupported_uses_and_preserves_saved_tables() {
         match variant {
             0 => ir.declaration.params[0].ty = CType::pointer_to(CType::Void),
             1 => {
-                if let StmtKind::Call(Call { convention, .. }) =
-                    &mut ir.code.blocks[0].stmts[position].kind
+                if let Some(Call { convention, .. }) = ir.code.blocks[0].stmts[position].call_mut()
                 {
                     *convention = Convention::SysV;
                 }
             }
             2 => {
-                if let StmtKind::Call(Call {
+                if let Some(Call {
                     args: Some(args), ..
-                }) = &mut ir.code.blocks[0].stmts[position].kind
+                }) = ir.code.blocks[0].stmts[position].call_mut()
                 {
                     args.clear();
                 }
@@ -48,10 +47,10 @@ fn com_method_printing_refuses_unsupported_uses_and_preserves_saved_tables() {
             _ => {
                 let object = Expr::reg(ir.declaration.params[0].index, 64);
                 let table = vlk::ir::RegRef::new(vlk::ir::VARIABLE_BASE + 100, 64);
-                let StmtKind::Call(Call {
+                let Some(Call {
                     through: Some(Expr::Load { addr, .. }),
                     ..
-                }) = &mut ir.code.blocks[0].stmts[position].kind
+                }) = ir.code.blocks[0].stmts[position].call_mut()
                 else {
                     panic!("the method is called through its table");
                 };

@@ -40,12 +40,12 @@ fn statement(
     strings: &FxHashMap<u64, &str>,
     held: &mut FxHashMap<RegisterIndex, u64>,
 ) {
-    if let StmtKind::Call(Call {
+    if let Some(Call {
         target: Some(target),
         convention: convention @ (Convention::O32 | Convention::N64),
         args: Some(args),
         ..
-    }) = &mut stmt.kind
+    }) = stmt.call_mut()
         && let Some(named) = ir.callee(*target).and_then(|callee| callee.named_arguments)
         && let Some(format) = args.get(usize::from(named) - 1)
         && let Some(address) = match format {
@@ -91,7 +91,7 @@ mod tests {
     use super::trim;
     use crate::render::structure::Node;
     use vlk_base::target::Isa;
-    use vlk_ir::ir::{Call, Cond, Expr, FunctionIr, RegRef, Stmt, StmtKind};
+    use vlk_ir::ir::{Call, Cond, Expr, FunctionIr, RegRef, Stmt};
     use vlk_types::types::Convention;
 
     const CALLEE: u64 = 0x2000;
@@ -114,13 +114,13 @@ mod tests {
 
     fn arguments(node: &Node) -> usize {
         match node {
-            Node::Stmt(Stmt {
-                kind:
-                    StmtKind::Call(Call {
-                        args: Some(args), ..
-                    }),
-                ..
-            }) => args.len(),
+            Node::Stmt(stmt)
+                if let Some(Call {
+                    args: Some(args), ..
+                }) = stmt.call() =>
+            {
+                args.len()
+            }
             other => panic!("{other:?}"),
         }
     }

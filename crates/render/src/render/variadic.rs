@@ -126,12 +126,9 @@ pub(super) fn takes_list(
     isa: vlk_base::target::Isa,
     symbols: &super::FunctionSymbols<'_>,
 ) -> Option<usize> {
-    let StmtKind::Call(Call {
+    let Call {
         target, through, ..
-    }) = &call.kind
-    else {
-        return None;
-    };
+    } = call.call()?;
     let name = match (through, target) {
         (Some(through), _) => {
             let slot = vlk_prototypes::prototypes::pointer_slot(isa, through)?;

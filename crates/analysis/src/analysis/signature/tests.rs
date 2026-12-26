@@ -305,10 +305,10 @@ fn a_landing_pad_reads_what_the_call_keeps() {
                 stack_assign(3, Expr::reg(7, 64)),
                 Stmt {
                     at: Some(4),
-                    kind: StmtKind::Call(Call {
+                    kind: StmtKind::Call(Box::new(Call {
                         clobbers: Some(vlk_types::types::Registers::default()),
                         ..Call::to(0x1000, convention).with_args(Vec::new())
-                    }),
+                    })),
                 },
                 stack_assign(3, Expr::number(0)),
             ],
@@ -1005,9 +1005,9 @@ fn stack_slot_reads() {
     for preserved in [false, true] {
         let destination = vlk_ir::ir::VARIABLE_BASE;
         let mut call = test_call();
-        let StmtKind::Call(Call {
+        let Some(Call {
             outputs, clobbers, ..
-        }) = &mut call.kind
+        }) = call.call_mut()
         else {
             unreachable!()
         };
@@ -1903,7 +1903,7 @@ fn a_register_stored_whole_with_the_ones_before_it_is_no_argument() {
     let all = [0, 1, 2, 3].map(vector).to_vec();
     assert!(params(&[&set(2), &whole, &done]).is_empty());
     let mut call = test_call();
-    if let StmtKind::Call(Call { args, .. }) = &mut call.kind {
+    if let Some(Call { args, .. }) = call.call_mut() {
         *args = None;
     }
     assert!(params(&[&set(2), &whole, &[call], &done]).is_empty());

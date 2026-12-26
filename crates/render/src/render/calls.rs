@@ -98,8 +98,8 @@ impl Outputs {
             .flat_map(|block| &block.stmts)
             .any(|stmt| {
                 matches!(
-                    &stmt.kind,
-                    StmtKind::Call(Call {
+                    stmt.call(),
+                    Some(Call {
                         target: None,
                         through: None,
                         ..
@@ -252,15 +252,12 @@ pub(super) fn scalar_output<'a>(call: &'a Stmt, ctx: &Ctx<'_>) -> Option<&'a Cal
 /// The function type the debug information declares for the pointer `call`
 /// goes through.
 fn pointer_type<'a>(call: &Stmt, ctx: &'a Ctx<'_>) -> Option<&'a vlk_types::types::CType> {
-    let Stmt {
-        at,
-        kind:
-            StmtKind::Call(Call {
-                through: Some(through),
-                args,
-                ..
-            }),
-    } = call
+    let at = call.at;
+    let Some(Call {
+        through: Some(through),
+        args,
+        ..
+    }) = call.call()
     else {
         return None;
     };
@@ -313,12 +310,9 @@ fn pointer_function<'a>(
 
 /// The function `call` names: its address, or the slot that holds it.
 pub(super) fn named_address(call: &Stmt, isa: vlk_base::target::Isa) -> Option<u64> {
-    let StmtKind::Call(Call {
+    let Call {
         target, through, ..
-    }) = &call.kind
-    else {
-        return None;
-    };
+    } = call.call()?;
     match through {
         None => *target,
         Some(through) => pointer_slot(isa, through),
@@ -394,12 +388,9 @@ fn return_type<'a>(call: &Stmt, ctx: &'a Ctx<'_>) -> Option<&'a vlk_types::types
 }
 
 fn declared_return<'a>(call: &Stmt, ctx: &'a Ctx<'_>) -> Option<&'a vlk_types::types::CType> {
-    let StmtKind::Call(Call {
+    let Call {
         target, through, ..
-    }) = &call.kind
-    else {
-        return None;
-    };
+    } = call.call()?;
     if let Some(signature) = ctx.virtual_tables.signature(call, ctx) {
         return Some(&signature.ret);
     }
@@ -558,7 +549,7 @@ pub(super) fn call_in_reader(
     depth: usize,
     ctx: &Ctx<'_>,
 ) -> Option<Body> {
-    if !matches!(&call.kind, StmtKind::Call(Call { args: Some(_), .. })) {
+    if !matches!(call.call(), Some(Call { args: Some(_), .. })) {
         return None;
     }
     let result = scalar_fusion(call, ctx)?;
@@ -599,15 +590,13 @@ pub(super) fn call_in_reader(
     let reads_result =
         |expr: &Expr| vlk_ir::ir::visit::count_register(expr, dest) == 1 && arithmetic(expr);
     let condition = match next {
-        Node::Stmt(Stmt {
-            kind:
-                StmtKind::Call(Call {
-                    through,
-                    args: Some(args),
-                    ..
-                }),
-            ..
-        }) => {
+        Node::Stmt(stmt)
+            if let Some(Call {
+                through,
+                args: Some(args),
+                ..
+            }) = stmt.call() =>
+        {
             let at = args.iter().position(is_result_or_masked_result)?;
             let others: Vec<&Expr> = through
                 .iter()

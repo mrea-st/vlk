@@ -33,7 +33,7 @@ fn jump(target: u64) -> Node {
 fn call(outputs: Option<Registers>) -> Node {
     Node::Stmt(Stmt {
         at: None,
-        kind: StmtKind::Call(Call {
+        kind: StmtKind::Call(Box::new(Call {
             target: Some(0x5000),
             args: Some(Vec::new()),
             outputs: vlk_ir::ir::fallback_call_outputs(
@@ -43,7 +43,7 @@ fn call(outputs: Option<Registers>) -> Node {
             ),
             clobbers: Some(Registers::default()),
             ..Call::new(CallKind::Invoke, Convention::SysV)
-        }),
+        })),
     })
 }
 

@@ -30,7 +30,7 @@ fn call(isa: Isa, target: u64, args: Vec<Expr>) -> Stmt {
         Some(target),
         0,
     );
-    if let StmtKind::Call(Call { args: passed, .. }) = &mut call.kind {
+    if let Some(Call { args: passed, .. }) = call.call_mut() {
         *passed = Some(args);
     }
     call
@@ -80,7 +80,8 @@ fn after_recovery(ir: &FunctionIr) -> (bool, FunctionIr) {
         format: Some(Format::Elf),
         declared_variadic: false,
         takes_list: &|stmt| {
-            matches!(&stmt.kind, StmtKind::Call(Call { target: Some(target), .. }) if *target == PRINT).then_some(1)
+            matches!(stmt.call(), Some(Call { target: Some(target), .. }) if *target == PRINT)
+                .then_some(1)
         },
     };
     let mut after = ir.clone();
@@ -170,7 +171,7 @@ fn a_pointer_list_is_handed_on_when_nothing_else_sees_it() {
         .stmts
         .iter()
         .filter_map(|stmt| match &stmt.kind {
-            StmtKind::Call(Call { args, .. }) => args.clone()?.pop(),
+            StmtKind::Call(call) => call.args.clone()?.pop(),
             _ => None,
         });
     let expected = [
@@ -421,8 +422,8 @@ fn a_list_used_after_a_call_is_given_by_its_address() {
         declared_variadic: false,
         takes_list: &|stmt| {
             matches!(
-                &stmt.kind,
-                StmtKind::Call(Call {
+                stmt.call(),
+                Some(Call {
                     target: Some(PRINT),
                     ..
                 })
@@ -441,7 +442,7 @@ fn a_list_used_after_a_call_is_given_by_its_address() {
             .stmts
             .iter()
             .filter_map(|stmt| match &stmt.kind {
-                StmtKind::Call(Call { args, .. }) => args.clone()?.pop(),
+                StmtKind::Call(call) => call.args.clone()?.pop(),
                 _ => None,
             });
         Some(calls.collect::<Vec<Expr>>())

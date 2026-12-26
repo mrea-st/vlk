@@ -1,7 +1,7 @@
 use super::arguments::{Argument, ParameterTypes, Parameters, arguments, declared_argument};
 use super::{
-    Call, Ctx, Expr, Stmt, StmtKind, pointer_function, pointer_slot, pointer_type, results,
-    return_type, returns_used,
+    Call, Ctx, Expr, Stmt, pointer_function, pointer_slot, pointer_type, results, return_type,
+    returns_used,
 };
 use vlk_ir::ir::Passed;
 use vlk_types::types::CType;
@@ -11,12 +11,12 @@ fn callee_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
     if let Some(callee) = ctx.virtual_tables.callee(call, ctx) {
         return callee;
     }
-    let StmtKind::Call(Call {
+    let Some(Call {
         target,
         through,
         convention,
         ..
-    }) = &call.kind
+    }) = call.call()
     else {
         unreachable!("a call expression requires a call");
     };
@@ -82,12 +82,12 @@ fn callee_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
 /// Whether the call prints as a cast to a function returning a machine word, which
 /// is its result's type when no other is known.
 pub(super) fn returns_word(call: &Stmt, ctx: &Ctx<'_>) -> bool {
-    let StmtKind::Call(Call {
+    let Some(Call {
         target,
         through,
         convention,
         ..
-    }) = &call.kind
+    }) = call.call()
     else {
         return false;
     };
@@ -124,9 +124,9 @@ const UNKNOWN_ARGUMENTS: &str = "/* unknown call arguments */";
 
 pub(in crate::render) fn expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
     let text = typed_expression(call, ctx);
-    if let StmtKind::Call(Call {
+    if let Some(Call {
         undecided: true, ..
-    }) = &call.kind
+    }) = call.call()
         && !text.starts_with(UNKNOWN_ARGUMENTS)
     {
         format!("{UNKNOWN_ARGUMENTS} {text}")
@@ -139,13 +139,13 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
     if let Some(expression) = super::super::com_calls::expression(call, ctx) {
         return expression;
     }
-    let StmtKind::Call(Call {
+    let Some(Call {
         target,
         through,
         args,
         convention,
         ..
-    }) = &call.kind
+    }) = call.call()
     else {
         unreachable!("a call expression requires a call");
     };

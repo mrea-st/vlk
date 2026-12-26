@@ -419,12 +419,13 @@ fn unassigned_reads(ir: &FunctionIr, isa: Isa) -> FxHashSet<RegisterIndex> {
             StmtKind::Ret { value, .. } if ir.declaration.ret_type != CType::Void => {
                 visit::collect_reads(value, &mut read)
             }
-            StmtKind::Call(Call {
-                through,
-                args,
-                outputs,
-                ..
-            }) => {
+            StmtKind::Call(call) => {
+                let Call {
+                    through,
+                    args,
+                    outputs,
+                    ..
+                } = &**call;
                 written.extend(outputs.iter().map(|output| output.dest.index));
                 written.extend(
                     stmt.call_clobbers().into_iter().filter(|register| {

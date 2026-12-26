@@ -1,6 +1,6 @@
 use vlk_analysis::passes::call_targets::{com_method, receiver_type, same_pointer, slot};
 use vlk_base::target::Format;
-use vlk_ir::ir::{Call, Expr, Stmt, StmtKind};
+use vlk_ir::ir::{Call, Expr, Stmt};
 use vlk_types::types::CType;
 
 use super::expr::Ctx;
@@ -9,13 +9,13 @@ pub(super) fn expression(call: &Stmt, ctx: &Ctx<'_>) -> Option<String> {
     if !matches!(ctx.symbols.target_format, Some(Format::Pe | Format::Coff)) {
         return None;
     }
-    let StmtKind::Call(Call {
+    let Some(Call {
         target: None,
         through: Some(through),
         args: Some(args),
         convention,
         ..
-    }) = &call.kind
+    }) = call.call()
     else {
         return None;
     };

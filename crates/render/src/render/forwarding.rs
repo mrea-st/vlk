@@ -12,21 +12,21 @@ pub(super) fn render(ir: &FunctionIr, symbols: &Symbols) -> Option<(Definitions,
         return None;
     };
     let [
-        Stmt {
-            kind:
-                StmtKind::Call(Call {
-                    kind: CallKind::Tail,
-                    through: Some(through),
-                    args: None,
-                    ..
-                }),
-            ..
-        },
+        call,
         Stmt {
             kind: StmtKind::Ret { .. },
             ..
         },
     ] = block.stmts.as_slice()
+    else {
+        return None;
+    };
+    let Some(Call {
+        kind: CallKind::Tail,
+        through: Some(through),
+        args: None,
+        ..
+    }) = call.call()
     else {
         return None;
     };

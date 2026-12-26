@@ -9,7 +9,7 @@ pub(super) fn drop_stack_protector(ir: &mut FunctionIr, image: &Image) {
     use vlk_ir::ir::{BinOp, Expr};
     let fails = |block: &vlk_ir::ir::Block| {
         block.stmts.iter().any(|stmt| {
-            matches!(&stmt.kind, StmtKind::Call(Call { target: Some(target), .. })
+            matches!(stmt.call(), Some(Call { target: Some(target), .. })
                 if image.functions.get(target).and_then(|function| function.name.as_deref())
                     .is_some_and(|name| matches!(name.trim_start_matches('_'),
                         "stack_chk_fail" | "stack_chk_fail_local")))

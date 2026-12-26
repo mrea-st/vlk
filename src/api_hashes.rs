@@ -74,13 +74,15 @@ impl<'a> Flow<'a> {
                 StmtKind::Assign { dest, value, .. } => {
                     flow.assignments.insert(dest.index, (value, dest.width));
                 }
-                StmtKind::Call(Call {
-                    target: Some(target),
-                    args: Some(args),
-                    outputs,
-                    through: None,
-                    ..
-                }) => {
+                StmtKind::Call(call)
+                    if let Call {
+                        target: Some(target),
+                        args: Some(args),
+                        outputs,
+                        through: None,
+                        ..
+                    } = &**call =>
+                {
                     for output in outputs {
                         if output.register == crate::arch::RETURN {
                             flow.calls.insert(output.dest.index, (*target, args));
@@ -155,11 +157,15 @@ impl<'a> Flow<'a> {
         let mut usages = FxHashMap::default();
         for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
             let (value, usage) = match &stmt.kind {
-                StmtKind::Call(Call {
-                    target: None,
-                    through: Some(through),
-                    ..
-                }) => (through, Usage::Called),
+                StmtKind::Call(call)
+                    if let Call {
+                        target: None,
+                        through: Some(through),
+                        ..
+                    } = &**call =>
+                {
+                    (through, Usage::Called)
+                }
                 StmtKind::Store { value, width, .. }
                     if usize::from(*width) == usize::from(crate::arch::pointer_bytes(ir.isa)) =>
                 {
@@ -363,25 +369,33 @@ fn search(
             .map(|(position, _)| position);
         for (stmt, statement) in block.stmts.iter().filter(is_call).zip(positions) {
             let (resolver, arguments, usage) = match &stmt.kind {
-                StmtKind::Call(Call {
-                    target: None,
-                    through: Some(through),
-                    ..
-                }) => {
+                StmtKind::Call(call)
+                    if let Call {
+                        target: None,
+                        through: Some(through),
+                        ..
+                    } = &**call =>
+                {
                     let Some((resolver, arguments)) = flow.address_from_call(through, ir.isa)
                     else {
                         continue;
                     };
                     (resolver, arguments, Usage::Called)
                 }
-                StmtKind::Call(Call {
-                    target: Some(target),
-                    args: Some(args),
-                    ..
-                }) => match usages.get(&args.as_ptr()) {
-                    Some(usage) if *usage != Usage::Called => (*target, args.as_slice(), *usage),
-                    _ => continue,
-                },
+                StmtKind::Call(call)
+                    if let Call {
+                        target: Some(target),
+                        args: Some(args),
+                        ..
+                    } = &**call =>
+                {
+                    match usages.get(&args.as_ptr()) {
+                        Some(usage) if *usage != Usage::Called => {
+                            (*target, args.as_slice(), *usage)
+                        }
+                        _ => continue,
+                    }
+                }
                 _ => continue,
             };
             if crate::deadline::passed(deadline).is_err() {
@@ -801,11 +815,11 @@ fn raw_call_arguments(
     let mut found = None;
     for block in &blocks {
         for (position, stmt) in block.stmts.iter().enumerate() {
-            let StmtKind::Call(Call {
+            let Some(Call {
                 target: Some(called),
                 args: Some(arguments),
                 ..
-            }) = &stmt.kind
+            }) = stmt.call()
             else {
                 continue;
             };

@@ -12,9 +12,9 @@ fn void_call_outputs_keep_identity_values_and_define_other_destinations() {
         for width in [32, 64] {
             for preserved in [false, true] {
                 let mut call = call(0x1000, vec![]);
-                if let StmtKind::Call(Call {
+                if let Some(Call {
                     outputs, clobbers, ..
-                }) = &mut call.kind
+                }) = call.call_mut()
                 {
                     *outputs = vec![output(0, dest, width)];
                     if preserved {
@@ -146,7 +146,7 @@ fn output(register: RegisterIndex, dest: RegisterIndex, width: u8) -> vlk_ir::ir
 fn reordered_outputs_keep_the_primary_and_narrow_secondary_destinations() {
     let (first, second) = (VARIABLE_BASE, VARIABLE_BASE + 1);
     let mut call = call(0x1000, vec![]);
-    if let StmtKind::Call(Call { outputs, .. }) = &mut call.kind {
+    if let Some(Call { outputs, .. }) = call.call_mut() {
         *outputs = vec![output(2, second, 32), output(0, first, 64)];
     }
     let ir = FunctionIr::single_block(
@@ -191,9 +191,9 @@ fn reordered_outputs_keep_the_primary_and_narrow_secondary_destinations() {
 #[test]
 fn preserved_output_swaps_snapshot_every_source_before_destination_writes() {
     let mut call = call(0x1000, vec![Expr::reg(7, 64), Expr::reg(6, 64)]);
-    if let StmtKind::Call(Call {
+    if let Some(Call {
         outputs, clobbers, ..
-    }) = &mut call.kind
+    }) = call.call_mut()
     {
         *outputs = vec![output(7, 6, 64), output(6, 7, 64)];
         *clobbers = Some(vlk_types::types::Registers::default());
@@ -297,7 +297,7 @@ fn a_float_register_holds_the_call_value_only_when_the_callee_is_known_to_return
     ] {
         let float = VARIABLE_BASE + RegisterIndex::from(integer_output);
         let mut call = call(0x1000, vec![]);
-        if let StmtKind::Call(Call { outputs, .. }) = &mut call.kind {
+        if let Some(Call { outputs, .. }) = call.call_mut() {
             *outputs = vec![output(vlk_arch::arch::x86::XMM0, float, 64)];
             if integer_output {
                 outputs.insert(0, output(0, VARIABLE_BASE, 64));
@@ -411,11 +411,11 @@ fn a_parameter_named_after_a_register_the_call_writes_keeps_its_own_value() {
             vec![]
         };
         let mut call = call(0x1000, args);
-        if let StmtKind::Call(Call {
+        if let Some(Call {
             outputs: written,
             clobbers,
             ..
-        }) = &mut call.kind
+        }) = call.call_mut()
         {
             if let Some(outputs) = outputs {
                 *written = outputs;
@@ -447,7 +447,7 @@ fn a_parameter_named_after_a_register_the_call_writes_keeps_its_own_value() {
 fn narrow_call_outputs_keep_truncation_when_returned_as_u64() {
     let make = |width| {
         let mut call = call(0x1000, vec![]);
-        if let StmtKind::Call(Call { outputs, .. }) = &mut call.kind {
+        if let Some(Call { outputs, .. }) = call.call_mut() {
             *outputs = vec![output(0, VARIABLE_BASE, width)];
         }
         let mut ir = FunctionIr::single_block(
@@ -527,12 +527,12 @@ fn full_width_self_copies_disappear_but_narrow_copies_keep_their_effect() {
 fn copies_of_one_call_share_the_results_that_are_read() {
     for (at, argument, shared) in [(0x20, 1, false), (0x10, 2, true), (0x10, 1, true)] {
         let mut first = call(0x1000, vec![Expr::number(1)]);
-        if let StmtKind::Call(Call { outputs, .. }) = &mut first.kind {
+        if let Some(Call { outputs, .. }) = first.call_mut() {
             *outputs = vec![output(2, 2, 64)];
         }
         first.at = Some(0x10);
         let mut second = first.clone().with_origin(Some(at));
-        if let StmtKind::Call(Call { args, .. }) = &mut second.kind {
+        if let Some(Call { args, .. }) = second.call_mut() {
             *args = Some(vec![Expr::number(argument)]);
         }
         let ir = FunctionIr::single_block(
@@ -560,7 +560,7 @@ fn a_call_that_stands_for_two_gives_only_the_results_that_are_read() {
     // if (a0) sub_3000(); then on either path *0x5000 = sub_1000(); return 0;
     let ends = |at| {
         let mut call = call(0x1000, vec![]).with_origin(Some(at));
-        if let StmtKind::Call(Call { outputs, .. }) = &mut call.kind {
+        if let Some(Call { outputs, .. }) = call.call_mut() {
             *outputs = vec![output(0, 0, 64), output(2, 2, 64), output(1, 1, 64)];
         }
         [
@@ -600,7 +600,7 @@ fn a_call_that_stands_for_two_gives_only_the_results_that_are_read() {
 fn canonical_physical_outputs_keep_definitions_without_identity_moves() {
     for width in [32, 64] {
         let mut call = call(0x1000, vec![]);
-        if let StmtKind::Call(Call { outputs, .. }) = &mut call.kind {
+        if let Some(Call { outputs, .. }) = call.call_mut() {
             *outputs = vec![output(2, 2, width)];
         }
         let ir = FunctionIr::single_block(Isa::X86_64, vec![call, Stmt::ret(Expr::reg(2, 64))]);
@@ -622,7 +622,7 @@ fn canonical_physical_outputs_keep_definitions_without_identity_moves() {
 fn projected_call_returns_keep_low_bits_and_natural_signed_return_widths() {
     for ty in [CType::I32, CType::U32, CType::I64, CType::U64] {
         let mut call = call(0x1000, vec![]);
-        if let StmtKind::Call(Call { outputs, .. }) = &mut call.kind {
+        if let Some(Call { outputs, .. }) = call.call_mut() {
             *outputs = vec![output(0, VARIABLE_BASE, 32)];
         }
         let mut ir = FunctionIr::single_block(
@@ -699,7 +699,7 @@ fn a_narrow_call_result_returned_from_several_sites_is_returned_directly() {
         let mut first = call(0x1000, vec![]);
         let mut second = call(0x2000, vec![]);
         for call in [&mut first, &mut second] {
-            if let StmtKind::Call(Call { outputs, .. }) = &mut call.kind {
+            if let Some(Call { outputs, .. }) = call.call_mut() {
                 *outputs = vec![output(0, VARIABLE_BASE, 64)];
             }
         }
@@ -732,7 +732,7 @@ fn a_narrow_call_result_returned_from_several_sites_is_returned_directly() {
 /// byte and tested only against zero.
 fn byte_result_tested_against_zero(symbols: &crate::render::Symbols) -> String {
     let mut first = call(0x1000, vec![]);
-    if let StmtKind::Call(Call { outputs, .. }) = &mut first.kind {
+    if let Some(Call { outputs, .. }) = first.call_mut() {
         *outputs = vec![output(0, VARIABLE_BASE, 64)];
     }
     let mut ir = FunctionIr::single_block(
@@ -790,7 +790,7 @@ fn nodes_printed_for_a_chain(length: u64) -> usize {
     for at in 0..length {
         let result = VARIABLE_BASE + at as RegisterIndex;
         let mut first = call(0x3000, vec![]);
-        if let StmtKind::Call(Call { outputs, .. }) = &mut first.kind {
+        if let Some(Call { outputs, .. }) = first.call_mut() {
             *outputs = vec![output(0, result, 64)];
         }
         let byte = Expr::bin(BinOp::And, Expr::reg(result, 64), Expr::number(0xff));
@@ -949,11 +949,11 @@ fn an_undeclared_callee_returns_one_register_unless_a_call_takes_two_as_one_valu
         (Isa::X86_64, Convention::SysV, 64, "uint64_t sub_1000("),
     ] {
         let mut call = call(0x1000, vec![]);
-        if let StmtKind::Call(Call {
+        if let Some(Call {
             outputs,
             convention: called,
             ..
-        }) = &mut call.kind
+        }) = call.call_mut()
         {
             *outputs = vec![output(0, VARIABLE_BASE, width)];
             *called = convention;
@@ -969,11 +969,11 @@ fn an_undeclared_callee_returns_one_register_unless_a_call_takes_two_as_one_valu
 #[test]
 fn a_callee_that_returns_the_bits_of_a_float_is_declared_to_return_it() {
     let mut call = call(0x1000, vec![]);
-    if let StmtKind::Call(Call {
+    if let Some(Call {
         outputs,
         convention,
         ..
-    }) = &mut call.kind
+    }) = call.call_mut()
     {
         *outputs = vec![output(0, VARIABLE_BASE, 64)];
         *convention = Convention::Aapcs32;

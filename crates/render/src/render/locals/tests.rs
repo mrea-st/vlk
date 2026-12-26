@@ -446,10 +446,10 @@ fn an_import_called_through_a_slot_has_its_name_on_every_target() {
         ..Default::default()
     };
     for (isa, width) in [(Isa::I386, 4), (Isa::X86_64, 8)] {
-        let call = Stmt::from(StmtKind::Call(Call {
+        let call = Stmt::from(StmtKind::Call(Box::new(Call {
             through: Some(Expr::load(Expr::number(0x80), width)),
             ..Call::new(vlk_types::types::CallKind::Invoke, Convention::SysV)
-        }));
+        })));
         let name = super::call_names(isa, &symbols)(&call);
         assert_eq!(name.as_deref(), Some("read"), "{isa:?}");
     }

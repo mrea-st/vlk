@@ -138,12 +138,12 @@ pub fn slot_types<'p>(
                     }
                 }
                 StmtKind::Brif { cond, lhs, rhs, .. } => walk.compare(*cond, &[lhs, rhs]),
-                StmtKind::Call(Call {
+                StmtKind::Call(call) if let Call {
                     target: Some(target),
                     through: None,
                     args: Some(args),
                     ..
-                }) => {
+                } = &**call => {
                     let parameters: Option<Vec<&CType>> = ir
                         .callee_signature(*target)
                         .map(|signature| signature.params.iter().map(|(_, ty)| ty).collect())
@@ -173,11 +173,11 @@ pub fn slot_types<'p>(
                         }
                     }
                 }
-                StmtKind::Call(Call {
+                StmtKind::Call(call) if let Call {
                     through: Some(_),
                     args: Some(args),
                     ..
-                }) => {
+                } = &**call => {
                     for arg in args {
                         walk.integer_use(arg);
                     }

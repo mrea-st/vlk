@@ -321,8 +321,8 @@ fn call_with_reader(nodes: &[Node], depth: usize, out: &mut Body, ctx: &Ctx<'_>)
                 at: None,
                 kind: StmtKind::Ret { .. },
             } if matches!(
-                &call.kind,
-                StmtKind::Call(Call {
+                call.call(),
+                Some(Call {
                     kind: vlk_types::types::CallKind::Tail,
                     ..
                 })
@@ -407,13 +407,12 @@ fn fused_call(call: &Stmt, next: &Stmt, ctx: &Ctx<'_>) -> Option<Code> {
 /// as a comment after it.
 pub(super) fn via_comment(stmt: &Stmt, ctx: &Ctx<'_>) -> String {
     let mut comment = match &stmt.kind {
-        StmtKind::Call(Call {
-            target: Some(target),
-            ..
-        }) if ctx
-            .ir
-            .callee(*target)
-            .is_some_and(|callee| callee.result_address && callee.composite.is_none()) =>
+        StmtKind::Call(call)
+            if let Some(target) = &call.target
+                && ctx
+                    .ir
+                    .callee(*target)
+                    .is_some_and(|callee| callee.result_address && callee.composite.is_none()) =>
         {
             " /* last argument: result address */".to_owned()
         }
@@ -426,11 +425,11 @@ pub(super) fn via_comment(stmt: &Stmt, ctx: &Ctx<'_>) -> String {
     for text in own.into_iter().flatten() {
         comment.push_str(&format!(" /* {text} */"));
     }
-    let StmtKind::Call(Call {
+    let Some(Call {
         target,
         via: Some(via),
         ..
-    }) = &stmt.kind
+    }) = stmt.call()
     else {
         return comment;
     };

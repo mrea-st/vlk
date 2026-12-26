@@ -25,14 +25,11 @@ fn virtual_target_substitution_smt() {
             let mut statements = Vec::new();
             for stmt in &ir.code.blocks[0].stmts {
                 match stmt {
-                    Stmt {
-                        kind:
-                            StmtKind::Call(Call {
-                                through: Some(through),
-                                ..
-                            }),
+                    stmt if let Some(Call {
+                        through: Some(through),
                         ..
-                    } => {
+                    }) = stmt.call() =>
+                    {
                         statements.push(Stmt::ret(through.clone()));
                         break;
                     }

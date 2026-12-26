@@ -162,11 +162,11 @@ pub(super) fn tail_calls_through_pointers(
         let at = block.stmts.pop().and_then(|stmt| stmt.at);
         block.stmts.push(Stmt {
             at,
-            kind: StmtKind::Call(Call {
+            kind: StmtKind::Call(Box::new(Call {
                 through: Some(through),
                 outputs: vlk_ir::ir::fallback_call_outputs(convention, image.isa, None),
                 ..Call::new(vlk_types::types::CallKind::Tail, convention)
-            }),
+            })),
         });
         block
             .stmts
@@ -928,12 +928,10 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
     );
     if !landing_pads.is_empty() {
         for stmt in blocks.iter_mut().flat_map(|block| &mut block.stmts) {
-            if let Stmt {
-                at: Some(at),
-                kind: StmtKind::Call(Call { pushed_args, .. }),
-            } = stmt
+            if let Some(at) = stmt.at
+                && let Some(call) = stmt.call_mut()
             {
-                *pushed_args = image.arguments_pushed_at(*at);
+                call.pushed_args = image.arguments_pushed_at(at);
             }
         }
     }

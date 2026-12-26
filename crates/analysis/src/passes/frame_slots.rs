@@ -101,11 +101,11 @@ fn rename(ir: &mut FunctionIr, frame: &Frame, settled: bool) {
             }
             if settled
                 && let Some(moved) = displacement
-                && let StmtKind::Call(Call {
+                && let Some(Call {
                     pushed_args,
                     stack_depth,
                     ..
-                }) = &mut stmt.kind
+                }) = stmt.call_mut()
             {
                 // The stack pointer no longer moves for the arguments or the frame; the
                 // call keeps how far below the entry it was made.

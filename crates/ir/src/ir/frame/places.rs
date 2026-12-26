@@ -4,7 +4,7 @@ use vlk_arch::arch::stack_pointer;
 use super::{Address, Frame, VolatileSlots};
 use crate::ir::cfg::Place;
 use crate::ir::visit::{children, low_word, statement_writes_register};
-use crate::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
+use crate::ir::{BinOp, Expr, FunctionIr, Stmt, StmtKind};
 
 pub fn frame_address(sp: RegisterIndex, offset: i64) -> Expr {
     if offset == 0 {
@@ -22,7 +22,7 @@ pub fn displacements(ir: &FunctionIr) -> Displacements {
     let sp = stack_pointer(ir.isa);
     let moves = |stmt: &Stmt| match &stmt.kind {
         StmtKind::Unsupported { .. } => true,
-        StmtKind::Call(Call { pushed_args, .. }) if *pushed_args != 0 => true,
+        StmtKind::Call(call) if call.pushed_args != 0 => true,
         _ => statement_writes_register(stmt, sp),
     };
     if !ir

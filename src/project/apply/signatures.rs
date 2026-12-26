@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 use super::{scalar_convention, scalar_parameters};
 use crate::error::Result;
-use crate::ir::{Call, FunctionIr, StmtKind};
+use crate::ir::{Call, FunctionIr};
 use crate::project::error;
 use crate::project::types::Types;
 use crate::render::Symbols;
@@ -70,13 +70,13 @@ pub(super) fn apply(
     }
     let statements = ir.code.blocks.iter().flat_map(|block| &block.stmts);
     for stmt in statements {
-        if let StmtKind::Call(Call {
+        if let Some(Call {
             target: Some(target),
             through: None,
             args,
             convention,
             ..
-        }) = &stmt.kind
+        }) = stmt.call()
             && target == function
             && (args
                 .as_ref()

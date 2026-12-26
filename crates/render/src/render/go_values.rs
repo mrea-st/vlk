@@ -5,7 +5,7 @@ use vlk_arch::arch::RegisterIndex;
 use super::Symbols;
 use super::names::vacant_name;
 use super::places::Variable;
-use vlk_ir::ir::{Call, Expr, FunctionIr, StmtKind};
+use vlk_ir::ir::{Call, Expr, FunctionIr};
 use vlk_types::types::{CType, Convention};
 
 /// The longest name taken from the types of an interface table as it is: a longer one is
@@ -128,11 +128,11 @@ pub(super) fn groups(
         ));
     }
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
-        if let StmtKind::Call(Call {
+        if let Some(Call {
             target: Some(target),
             args: Some(args),
             ..
-        }) = &stmt.kind
+        }) = stmt.call()
             && let Some(ty) = symbols.go_value_shapes.get(target)
             && let Some(ty) = shape(ty)
         {

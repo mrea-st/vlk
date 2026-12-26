@@ -66,11 +66,13 @@ fn only_counts(register: RegisterIndex, rest: &[Node]) -> bool {
             return false;
         };
         match &stmt.kind {
-            StmtKind::Call(Call {
-                args: Some(_),
-                convention,
-                ..
-            }) => {
+            StmtKind::Call(call)
+                if let Call {
+                    args: Some(_),
+                    convention,
+                    ..
+                } = &**call =>
+            {
                 return convention.call_extra().contains(&register)
                     && !stmt
                         .operands()

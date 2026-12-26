@@ -615,11 +615,15 @@ fn an_argument_the_callee_does_not_read_keeps_its_place() {
             .iter()
             .flat_map(|block| &block.stmts)
             .find_map(|stmt| match &stmt.kind {
-                StmtKind::Call(Call {
-                    target: Some(0x1010),
-                    args: Some(args),
-                    ..
-                }) => Some(args.clone()),
+                StmtKind::Call(call)
+                    if let Call {
+                        target: Some(0x1010),
+                        args: Some(args),
+                        ..
+                    } = &**call =>
+                {
+                    Some(args.clone())
+                }
                 _ => None,
             })
             .unwrap()
@@ -670,12 +674,16 @@ fn format_call(words: &[u32], size: u64) -> Option<(CallKind, usize)> {
         .iter()
         .flat_map(|block| &block.stmts)
         .find_map(|stmt| match &stmt.kind {
-            StmtKind::Call(Call {
-                kind,
-                target: Some(0x1040),
-                args: Some(args),
-                ..
-            }) => Some((*kind, args.len())),
+            StmtKind::Call(call)
+                if let Call {
+                    kind,
+                    target: Some(0x1040),
+                    args: Some(args),
+                    ..
+                } = &**call =>
+            {
+                Some((*kind, args.len()))
+            }
             _ => None,
         })
 }
@@ -742,8 +750,8 @@ fn a_call_whose_address_is_set_across_a_block_start_names_its_callee() {
     let direct = |stmts: &[Stmt]| {
         stmts.iter().any(|stmt| {
             matches!(
-                &stmt.kind,
-                StmtKind::Call(Call {
+                stmt.call(),
+                Some(Call {
                     target: Some(0x1028),
                     ..
                 })
@@ -846,7 +854,7 @@ fn a_system_call_reads_its_further_arguments_on_the_stack() {
         .stmts
         .iter()
         .find_map(|stmt| match &stmt.kind {
-            StmtKind::Call(Call { args, .. }) => args.clone(),
+            StmtKind::Call(call) => call.args.clone(),
             _ => None,
         })
         .expect("arguments");

@@ -6,7 +6,7 @@ use rustc_hash::FxHashSet;
 use vlk_analysis::ssa::ranges;
 use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::visit::{children_mut, low_word, scaled};
-use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, StmtKind};
 
 use super::structure::node::{Node, for_each_mut};
 
@@ -212,9 +212,11 @@ impl<'a> Addresses<'a> {
                 self.widen(addr);
                 self.widen(value);
             }
-            StmtKind::Call(Call {
-                args: Some(args), ..
-            }) => args.iter_mut().for_each(|arg| self.widen(arg)),
+            StmtKind::Call(call) => {
+                for arg in call.args.iter_mut().flatten() {
+                    self.widen(arg);
+                }
+            }
             StmtKind::Ret { value, .. } => self.widen(value),
             _ => {}
         }

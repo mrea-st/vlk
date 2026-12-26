@@ -3,7 +3,7 @@ use crate::testing::assign;
 use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_eval::eval;
-use vlk_ir::ir::{BinOp, Block};
+use vlk_ir::ir::{BinOp, Block, Call};
 use vlk_types::types::{Convention, StackParam};
 
 fn at(register: RegisterIndex, offset: i64) -> Expr {

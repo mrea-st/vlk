@@ -147,13 +147,17 @@ pub(crate) fn call_summary(isa: Isa, summary: Summary) -> Summary {
 /// entry of an import, the entry, which stands for what it names.
 pub(crate) fn called(image: &vlk_loader::loader::Image, stmt: &Stmt) -> Option<u64> {
     match &stmt.kind {
-        StmtKind::Call(Call {
-            target: None,
-            through: Some(through),
-            ..
-        }) => vlk_prototypes::prototypes::pointer_slot(image.isa, through)
-            .filter(|slot| image.imports.contains_key(slot)),
-        StmtKind::Call(Call { target, .. }) => *target,
+        StmtKind::Call(call)
+            if let Call {
+                target: None,
+                through: Some(through),
+                ..
+            } = &**call =>
+        {
+            vlk_prototypes::prototypes::pointer_slot(image.isa, through)
+                .filter(|slot| image.imports.contains_key(slot))
+        }
+        StmtKind::Call(call) => call.target,
         _ => None,
     }
 }

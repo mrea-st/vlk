@@ -72,7 +72,7 @@ fn drop_unused_parameter_outputs(ir: &mut FunctionIr) {
     for (index, block) in ir.code.blocks.iter_mut().enumerate() {
         let mut live = liveness.at_end(index);
         for (position, stmt) in block.stmts.iter_mut().enumerate().rev() {
-            if let StmtKind::Call(Call { outputs, .. }) = &mut stmt.kind {
+            if let Some(Call { outputs, .. }) = stmt.call_mut() {
                 outputs.retain(|output| !in_place(output) || live.contains(output.dest.index));
             }
             live.before(position, stmt);
@@ -688,7 +688,7 @@ pub fn replaced(
         let mut live = liveness.at_end(index);
         for (position, stmt) in block.stmts.iter().enumerate().rev() {
             for register in vlk_ir::ir::visit::statement_writes(stmt) {
-                let unnamed = matches!(&stmt.kind, StmtKind::Call(Call { outputs, .. })
+                let unnamed = matches!(stmt.call(), Some(Call { outputs, .. })
                     if outputs.iter().all(|output| output.dest.index != register));
                 if parameters.contains(&register) && (!unnamed || live.contains(register)) {
                     found.insert(register);
@@ -715,7 +715,7 @@ fn given(stmt: &Stmt) -> impl Iterator<Item = RegisterIndex> {
     let (dests, results): (&[RegRef], &[CallOutput]) = match &stmt.kind {
         StmtKind::Assign { dest, .. } => (std::slice::from_ref(dest), &[]),
         StmtKind::Machine { outputs, .. } => (outputs, &[]),
-        StmtKind::Call(Call { outputs, .. }) => (&[], outputs),
+        StmtKind::Call(call) => (&[], &call.outputs),
         _ => (&[], &[]),
     };
     let dests = dests.iter().map(|dest| dest.index);

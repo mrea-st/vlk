@@ -1,7 +1,7 @@
 use crate::testing::assign;
 use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{BinOp, Block, Call, Cond, Expr, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Block, Call, Cond, Expr, Stmt};
 use vlk_types::types::{CallKind, Convention};
 
 const SP: RegisterIndex = 31;
@@ -39,11 +39,11 @@ fn call(args: Vec<Expr>) -> Stmt {
         Some(0x1000),
         0,
     );
-    if let StmtKind::Call(Call {
+    if let Some(Call {
         args: arguments,
         floats_named,
         ..
-    }) = &mut call.kind
+    }) = call.call_mut()
     {
         *arguments = Some(args);
         *floats_named = true;

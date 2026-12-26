@@ -138,19 +138,15 @@ fn stack_offsets_follow_constant_moves_and_copies_until_written() {
 fn stack_offsets_enter_a_landing_pad_with_the_arguments_pushed_for_the_call_taken_off() {
     let invoke = |at: u64, pushed_args: u64| {
         let mut invoke = call(Convention::SysV, values(0));
-        if let Stmt {
-            at: call_at,
-            kind:
-                StmtKind::Call(Call {
-                    pushed_args: pushed,
-                    stack_depth: 0,
-                    argument_bytes: None,
-                    undecided: false,
-                    ..
-                }),
-        } = &mut invoke
+        invoke.at = Some(at);
+        if let Some(Call {
+            pushed_args: pushed,
+            stack_depth: 0,
+            argument_bytes: None,
+            undecided: false,
+            ..
+        }) = invoke.call_mut()
         {
-            *call_at = Some(at);
             *pushed = pushed_args;
         }
         invoke

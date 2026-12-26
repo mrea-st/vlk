@@ -5,7 +5,7 @@ use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_ir::ir::visit::{for_each_expr_read, statement_reads_register, statement_writes_register};
-use vlk_ir::ir::{Block, Call, Stmt, StmtKind};
+use vlk_ir::ir::{Block, Stmt, StmtKind};
 use vlk_program::program::{FloatLeft, Program};
 use vlk_types::types::{CType, CallKind, Convention};
 
@@ -81,7 +81,7 @@ fn left_by(program: &Program, target: u64, passes: u8) -> FloatLeft {
             pass(image, &[register], &mut sources, stmt, (index, position));
             let leaves = match &stmt.kind {
                 StmtKind::Ret { .. } => true,
-                StmtKind::Call(Call { kind, .. }) => *kind == CallKind::Tail,
+                StmtKind::Call(call) => call.kind == CallKind::Tail,
                 _ => false,
             };
             if leaves {

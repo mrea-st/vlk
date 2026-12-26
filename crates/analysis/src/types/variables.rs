@@ -80,9 +80,7 @@ pub fn variable_types(
                     uses.of(index).signed = true;
                 }
             }
-            StmtKind::Call(Call {
-                args: Some(args), ..
-            }) => {
+            StmtKind::Call(call) if let Some(args) = &call.args => {
                 for argument in args {
                     if let Some(index) = copied(argument) {
                         uses.of(index).signed = true;
@@ -810,11 +808,13 @@ pub fn field_pointers(ir: &FunctionIr, types: &BTreeMap<RegisterIndex, CType>) -
                     note(key, Some(ty));
                 }
             }
-            StmtKind::Call(Call {
-                target: Some(target),
-                args: Some(args),
-                ..
-            }) => {
+            StmtKind::Call(call)
+                if let Call {
+                    target: Some(target),
+                    args: Some(args),
+                    ..
+                } = &**call =>
+            {
                 let Some(signature) = ir.callee_signature(*target) else {
                     continue;
                 };

@@ -512,10 +512,10 @@ pub fn result_demands(ir: &FunctionIr, returned: [u64; 2]) -> Option<FxHashMap<u
     let mut observed: FxHashMap<u64, [u64; 2]> = FxHashMap::default();
     for (block, body) in ssa.ir.code.blocks.iter().enumerate() {
         for (position, stmt) in body.stmts.iter().enumerate() {
-            let StmtKind::Call(Call {
+            let Some(Call {
                 target: Some(target),
                 ..
-            }) = &stmt.kind
+            }) = stmt.call()
             else {
                 continue;
             };

@@ -18,7 +18,7 @@ fn store(offset: i64, width: u8) -> Stmt {
 fn call(args: Vec<Expr>) -> Stmt {
     Stmt {
         at: Some(0x1004),
-        kind: StmtKind::Call(Call::to(0x2000, Convention::SysV).with_args(args)),
+        kind: StmtKind::Call(Box::new(Call::to(0x2000, Convention::SysV).with_args(args))),
     }
 }
 
@@ -153,7 +153,7 @@ fn an_address_a_callee_may_find_otherwise_than_by_an_argument_does_not_hold() {
     let assign = |index: RegisterIndex, value: Expr| Stmt::assign(RegRef::new(index, 64), value);
     let unknown = || {
         let mut unknown = call(Vec::new());
-        if let StmtKind::Call(Call { args, .. }) = &mut unknown.kind {
+        if let Some(Call { args, .. }) = unknown.call_mut() {
             *args = None;
         }
         unknown

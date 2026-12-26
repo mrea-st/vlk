@@ -5,7 +5,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_base::target::Isa;
 use vlk_ir::ir::cfg::{self, Cfg};
 use vlk_ir::ir::visit::for_each_write;
-use vlk_ir::ir::{BinOp, Block, Call, Expr, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Block, Expr, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_program::program::{Program, Summary};
 
@@ -69,12 +69,7 @@ fn called_in(blocks: &[Block], entries: &BTreeMap<u64, String>, found: &mut FxHa
     for (block, held) in blocks.iter().zip(held) {
         let mut held = held.unwrap_or_default();
         for stmt in &block.stmts {
-            if let StmtKind::Call(Call {
-                through: Some(target),
-                ..
-            })
-            | StmtKind::BrIndirect { target, .. } = &stmt.kind
-            {
+            if let Some(target) = stmt.through() {
                 found.extend(held.entry(target, entries));
             }
             held.step(stmt, entries);

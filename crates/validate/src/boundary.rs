@@ -987,15 +987,15 @@ fn before(stmt: &Stmt, pointer: u32, wanted: &mut Wanted, found: &mut BTreeMap<u
             ..
         } => operands(target, sure(pointer), pointer, wanted),
         Stmt {
-            kind:
-                StmtKind::Call(Call {
-                    target,
-                    through,
-                    convention,
-                    ..
-                }),
+            kind: StmtKind::Call(call),
             ..
         } => {
+            let Call {
+                target,
+                through,
+                convention,
+                ..
+            } = &**call;
             let outputs: Vec<(RegisterIndex, RegisterIndex)> = stmt
                 .call_outputs()
                 .iter()

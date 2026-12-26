@@ -60,7 +60,7 @@ fn arm64_assembly_functions_that_reach_the_callers_frame_take_the_assembly_abi()
     let analysis = crate::analysis::analyze(&program, send, None).unwrap();
     let stored = analysis.ir.code.blocks.iter().any(|block| {
         let Some(call) = block.stmts.iter().position(|stmt| {
-            matches!(&stmt.kind, vlk_ir::ir::StmtKind::Call(vlk_ir::ir::Call { target: Some(target), .. }) if *target == nanotime)
+            matches!(stmt.call(), Some(vlk_ir::ir::Call { target: Some(target), .. }) if *target == nanotime)
         }) else {
             return false;
         };
@@ -93,7 +93,7 @@ fn arm64_assembly_functions_that_reach_the_callers_frame_take_the_assembly_abi()
         .iter()
         .flat_map(|block| &block.stmts)
         .find(|stmt| {
-            matches!(&stmt.kind, vlk_ir::ir::StmtKind::Call(vlk_ir::ir::Call { target: Some(target), .. }) if *target == find)
+            matches!(stmt.call(), Some(vlk_ir::ir::Call { target: Some(target), .. }) if *target == find)
         })
         .unwrap()
         .call_outputs()
@@ -117,11 +117,15 @@ fn arm64_assembly_functions_that_reach_the_callers_frame_take_the_assembly_abi()
         .iter()
         .flat_map(|block| &block.stmts)
         .filter_map(|stmt| match &stmt.kind {
-            vlk_ir::ir::StmtKind::Call(vlk_ir::ir::Call {
-                through: Some(_),
-                convention,
-                ..
-            }) => Some(*convention),
+            vlk_ir::ir::StmtKind::Call(call)
+                if let vlk_ir::ir::Call {
+                    through: Some(_),
+                    convention,
+                    ..
+                } = &**call =>
+            {
+                Some(*convention)
+            }
             _ => None,
         })
         .collect();
@@ -295,7 +299,7 @@ fn barrier_calls(
     caller: &str,
     callee: &str,
 ) -> Vec<(Vec<RegisterIndex>, Vec<RegisterIndex>)> {
-    use vlk_ir::ir::{Call, Expr, StmtKind};
+    use vlk_ir::ir::{Call, Expr};
     let functions = &program.image().functions;
     let named = |name: &str| {
         let mut all = functions.values();
@@ -308,12 +312,12 @@ fn barrier_calls(
         crate::analysis::lifts::lift(program, caller.addr, size, &Default::default()).unwrap();
     let mut calls = Vec::new();
     for stmt in blocks.iter().flat_map(|block| &block.stmts) {
-        let StmtKind::Call(Call {
+        let Some(Call {
             target: Some(target),
             args: Some(args),
             outputs,
             ..
-        }) = &stmt.kind
+        }) = stmt.call()
         else {
             continue;
         };

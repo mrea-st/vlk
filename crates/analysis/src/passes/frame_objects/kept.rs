@@ -302,9 +302,7 @@ impl<'a> Solved<'a> {
         self.kept
             .walk(&self.registers, |_, stmt, state, registers| {
                 let values = match &stmt.kind {
-                    StmtKind::Call(Call {
-                        args: Some(args), ..
-                    }) => args.as_slice(),
+                    StmtKind::Call(call) if let Some(args) = &call.args => args.as_slice(),
                     StmtKind::Store { addr, value, .. } if state.stack(addr).is_none() => {
                         std::slice::from_ref(value)
                     }
@@ -373,9 +371,9 @@ impl<'a> Solved<'a> {
                 }
                 _ => {}
             }
-            if let StmtKind::Call(Call {
+            if let Some(Call {
                 args: Some(args), ..
-            }) = &stmt.kind
+            }) = stmt.call()
             {
                 for (argument, arg) in args.iter().enumerate() {
                     let held = kept.held(arg, state, registers);

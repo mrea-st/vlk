@@ -573,14 +573,10 @@ impl Walk for Saved<'_> {
     type Stop = ();
 
     fn step(&mut self, written: &mut bool, at: (usize, usize), stmt: &Stmt) -> Result<Way, ()> {
-        let returns = matches!(
-            &stmt.kind,
-            StmtKind::Ret { .. }
-                | StmtKind::Call(Call {
-                    kind: vlk_types::types::CallKind::Tail,
-                    ..
-                })
-        );
+        let returns = matches!(&stmt.kind, StmtKind::Ret { .. })
+            || stmt
+                .call()
+                .is_some_and(|call| call.kind == vlk_types::types::CallKind::Tail);
         if returns && *written {
             return Err(());
         }
@@ -606,15 +602,12 @@ impl Walk for Saved<'_> {
 /// going by where it is made and the bytes of stack arguments known of it: nothing, or what it
 /// is passed there; none where nothing is known.
 fn passed(frame: &Frame, stmt: &Stmt, at: (usize, usize), start: i64, width: u8) -> Option<bool> {
-    let StmtKind::Call(Call {
+    let Call {
         pushed_args,
         stack_depth,
         argument_bytes,
         ..
-    }) = &stmt.kind
-    else {
-        return None;
-    };
+    } = stmt.call()?;
     let sp = frame.states[at.0][at.1].bases.get(&frame.sp)?;
     let bottom = sp.checked_sub_unsigned(*stack_depth)?;
     if start + i64::from(width) <= bottom {
@@ -1219,7 +1212,7 @@ fn unframed(
             }
             // A callee whose arguments are not known may take some from
             // the stack, which it finds from the stack pointer.
-            if matches!(&stmt.kind, StmtKind::Call(Call { args: None, .. })) {
+            if matches!(stmt.call(), Some(Call { args: None, .. })) {
                 return Err(
                     "the stack pointer's moves were removed before a call of unknown arguments",
                 );

@@ -568,17 +568,22 @@ pub(crate) fn set_on_every_path(
             value: Expr::Const(value, _),
             ..
         } => Some(*value) != leftover,
-        StmtKind::Call(Call {
-            target: Some(target),
-            convention,
-            ..
-        }) if !convention.go_write_barrier() => known
-            .entry(*target)
-            .or_insert_with(|| callee(stmt))
-            .is_none_or(|results| position < results),
-        StmtKind::Call(Call {
-            through: Some(_), ..
-        }) => callee(stmt).is_none_or(|results| position < results),
+        StmtKind::Call(call)
+            if let Call {
+                target: Some(target),
+                convention,
+                ..
+            } = &**call
+                && !convention.go_write_barrier() =>
+        {
+            known
+                .entry(*target)
+                .or_insert_with(|| callee(stmt))
+                .is_none_or(|results| position < results)
+        }
+        StmtKind::Call(call) if call.through.is_some() => {
+            callee(stmt).is_none_or(|results| position < results)
+        }
         _ => true,
     };
     (0..registers.len())
@@ -765,12 +770,12 @@ pub(crate) fn integer_results_of(
     active: &mut FxHashSet<u64>,
 ) -> (Option<usize>, bool) {
     let image = program.image();
-    let target = match &call.kind {
-        StmtKind::Call(Call {
+    let target = match call.call() {
+        Some(Call {
             target: Some(target),
             ..
         }) => *target,
-        StmtKind::Call(Call {
+        Some(Call {
             through: Some(_), ..
         }) => {
             // Only an import's slot names what the call reaches.

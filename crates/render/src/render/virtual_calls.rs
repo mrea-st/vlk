@@ -2,7 +2,7 @@ use super::unit::Definition;
 use rustc_hash::FxHashSet;
 use std::collections::BTreeMap;
 
-use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind, Table};
+use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, Table};
 
 use super::expr::Ctx;
 use super::{FunctionSymbols, Symbols};
@@ -18,12 +18,12 @@ struct Method {
 }
 
 fn method(call: &Stmt, symbols: &Symbols) -> Option<Method> {
-    let StmtKind::Call(Call {
+    let Some(Call {
         target: None,
         through: Some(_),
         via: Some(via),
         ..
-    }) = &call.kind
+    }) = call.call()
     else {
         return None;
     };
@@ -96,7 +96,7 @@ fn method(call: &Stmt, symbols: &Symbols) -> Option<Method> {
 /// Whether a call keeps the load of its target: one with a comment of its
 /// own, or printed as a method view, which needs the arguments.
 pub(super) fn keeps_target(call: &Stmt, symbols: &FunctionSymbols<'_>) -> bool {
-    let StmtKind::Call(Call { through, args, .. }) = &call.kind else {
+    let Some(Call { through, args, .. }) = call.call() else {
         return false;
     };
     (args.is_none() && method(call, symbols).is_some())
@@ -291,10 +291,10 @@ impl Tables {
         {
             return None;
         }
-        let StmtKind::Call(Call {
+        let Some(Call {
             through: Some(Expr::Load { addr, width, .. }),
             ..
-        }) = &call.kind
+        }) = call.call()
         else {
             return None;
         };
@@ -328,11 +328,11 @@ fn signature<'a>(
     call: &Stmt,
     ir: &'a FunctionIr,
 ) -> Option<&'a vlk_types::types::DeclaredSignature> {
-    let StmtKind::Call(Call {
+    let Some(Call {
         via: Some(via),
         args: Some(args),
         ..
-    }) = &call.kind
+    }) = call.call()
     else {
         return None;
     };

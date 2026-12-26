@@ -49,16 +49,13 @@ pub(crate) fn lower_calls(ir: &mut vlk_ir::ir::FunctionIr, program: &Program) {
 /// Replaces a call to a soft-float helper whose result IEEE 754 fixes by the
 /// operation it performs.
 pub(crate) fn lower(image: &Image, target: Option<u64>, stmt: &mut Stmt) {
-    let Stmt {
-        at,
-        kind:
-            StmtKind::Call(Call {
-                args: Some(args),
-                outputs,
-                convention,
-                ..
-            }),
-    } = stmt
+    let at = stmt.at;
+    let Some(Call {
+        args: Some(args),
+        outputs,
+        convention,
+        ..
+    }) = stmt.call_mut()
     else {
         return;
     };
@@ -89,7 +86,7 @@ pub(crate) fn lower(image: &Image, target: Option<u64>, stmt: &mut Stmt) {
         _ => value,
     };
     *stmt = Stmt {
-        at: *at,
+        at,
         kind: StmtKind::Assign {
             dest: output.dest,
             value,

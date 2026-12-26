@@ -28,29 +28,21 @@ fn call_inputs(
     singles: &BTreeMap<u64, BTreeSet<(usize, RegisterIndex)>>,
 ) -> Result<(Vec<Input>, Vec<RegisterIndex>), &'static str> {
     let (
-        Stmt {
-            kind:
-                StmtKind::Call(Call {
-                    target,
-                    through: old_through,
-                    args: old_args,
-                    closure: old_closure,
-                    convention,
-                    ..
-                }),
+        Some(Call {
+            target,
+            through: old_through,
+            args: old_args,
+            closure: old_closure,
+            convention,
             ..
-        },
-        Stmt {
-            kind:
-                StmtKind::Call(Call {
-                    through: new_through,
-                    args: new_args,
-                    closure: new_closure,
-                    ..
-                }),
+        }),
+        Some(Call {
+            through: new_through,
+            args: new_args,
+            closure: new_closure,
             ..
-        },
-    ) = (old, new)
+        }),
+    ) = (old.call(), new.call())
     else {
         return Ok((Vec::new(), Vec::new()));
     };
@@ -144,12 +136,9 @@ fn stack_words(
     unnaming: &Stmt,
     (sp, pointer_bits, big_endian): (RegisterIndex, u32, bool),
 ) -> Option<Vec<Input>> {
-    let StmtKind::Call(Call {
+    let Call {
         kind, convention, ..
-    }) = &unnaming.kind
-    else {
-        return None;
-    };
+    } = unnaming.call()?;
     let pushed = match kind {
         vlk_types::types::CallKind::Invoke => convention.pushed_by_call(),
         vlk_types::types::CallKind::Tail => 0,
@@ -188,7 +177,7 @@ fn stack_words(
 /// How far below the stack pointer a call was made, where the frame is settled.
 fn stack_depth(stmt: &Stmt) -> i64 {
     match &stmt.kind {
-        StmtKind::Call(Call { stack_depth, .. }) => *stack_depth as i64,
+        StmtKind::Call(call) => call.stack_depth as i64,
         _ => 0,
     }
 }
@@ -294,7 +283,7 @@ impl Execution<'_> {
         pads: &[u64],
     ) -> Result<(), &'static str> {
         let (masked, sp, pointer_bits) = (self.masked, self.sp, self.pointer_bits);
-        let StmtKind::Call(Call { convention, .. }) = &old_stmt.kind else {
+        let Some(Call { convention, .. }) = old_stmt.call() else {
             unreachable!("a call");
         };
         // A summary says what a callee changes until it returns. The unwinder
@@ -324,7 +313,7 @@ impl Execution<'_> {
             }
             // The unwinder takes the arguments pushed for the call off the
             // stack before it enters the landing pad.
-            if let StmtKind::Call(Call { pushed_args, .. }) = &stmt.kind
+            if let Some(Call { pushed_args, .. }) = stmt.call()
                 && *pushed_args != 0
             {
                 let stack = Expr::reg(sp, pointer_bits);
@@ -451,13 +440,13 @@ impl Execution<'_> {
         // A callee whose summary takes no result address does not read the register that
         // would carry one; nor does one through a pointer that is known to keep it, as the
         // function that gives the address of a thread-local variable is.
-        if let StmtKind::Call(Call {
+        if let Some(Call {
             target,
             args: Some(_),
             convention,
             clobbers,
             ..
-        }) = &old_stmt.kind
+        }) = old_stmt.call()
             && let Some(address) = convention.indirect_result()
             && target.map_or_else(
                 || clobbers.is_some_and(|clobbers| !clobbers.contains(address)),
@@ -474,7 +463,7 @@ impl Execution<'_> {
             .get(&(application.before[index].start, at_old))
         {
             let vectors = match &old_stmt.kind {
-                StmtKind::Call(Call { convention, .. }) => convention.float_arguments(),
+                StmtKind::Call(call) => call.convention.float_arguments(),
                 _ => &[],
             };
             read.retain(|register| {
@@ -532,10 +521,10 @@ impl Execution<'_> {
             .iter()
             .map(|register| (register, self.script.havoc(BITS)))
             .collect();
-        if let StmtKind::Call(Call {
+        if let Some(Call {
             target: Some(target),
             ..
-        }) = &old_stmt.kind
+        }) = old_stmt.call()
             && application.narrow_results.contains(target)
             && let Some(primary) = old_stmt.primary_call_output()
             && let Some(value) = fresh.get_mut(&primary.register)

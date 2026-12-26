@@ -242,7 +242,7 @@ fn a_go_assembly_callee_writes_the_arguments_and_results_its_function_table_give
         (Convention::GoAbi0, 0, 8),
     ] {
         let mut assembly = call(convention, values(1));
-        if let StmtKind::Call(Call { argument_bytes, .. }) = &mut assembly.kind {
+        if let Some(Call { argument_bytes, .. }) = assembly.call_mut() {
             *argument_bytes = Some(bytes);
         }
         assert_eq!(
@@ -257,7 +257,7 @@ fn a_go_assembly_callee_writes_the_arguments_and_results_its_function_table_give
         8,
     );
     let mut assembly = call(Convention::GoAbi0, Some(vec![kept]));
-    if let StmtKind::Call(Call { argument_bytes, .. }) = &mut assembly.kind {
+    if let Some(Call { argument_bytes, .. }) = assembly.call_mut() {
         *argument_bytes = Some(8);
     }
     let reach = call_reach(&assembly, Convention::GoAmd64, |addr| sp_offset(addr, SP))
@@ -363,7 +363,7 @@ fn call_reach_is_from_where_the_stack_pointer_stands_when_the_call_was_made_lowe
     // with no argument, only below the call's stack pointer.
     let past_sp = |addr: &Expr| sp_offset(addr, SP);
     let mut settled = call(Convention::Cdecl, Some(vec![load(sp_plus(-20), 4)]));
-    if let StmtKind::Call(Call { stack_depth, .. }) = &mut settled.kind {
+    if let Some(Call { stack_depth, .. }) = settled.call_mut() {
         *stack_depth = 24;
     }
     assert_eq!(
@@ -373,7 +373,7 @@ fn call_reach_is_from_where_the_stack_pointer_stands_when_the_call_was_made_lowe
             kept: (-24, -24)
         })
     );
-    if let StmtKind::Call(Call { args, .. }) = &mut settled.kind {
+    if let Some(Call { args, .. }) = settled.call_mut() {
         *args = values(0);
     }
     assert_eq!(

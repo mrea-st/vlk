@@ -72,8 +72,8 @@ pub(super) fn x87_result(program: &Program, addr: u64, blocks: &[Block]) -> Opti
             // The callee's result is the function's own.
             let call = before.iter().rev().find(|stmt| {
                 matches!(
-                    &stmt.kind,
-                    StmtKind::Call(Call {
+                    stmt.call(),
+                    Some(Call {
                         kind: CallKind::Tail,
                         ..
                     })
@@ -116,8 +116,8 @@ pub(super) fn left_by_calls(blocks: &[Block]) -> Vec<bool> {
     let mut analysis = cfg::analysis(
         |(left, putting): &mut (bool, usize), _, stmt| {
             let returns = !matches!(
-                &stmt.kind,
-                StmtKind::Call(Call {
+                stmt.call(),
+                Some(Call {
                     kind: CallKind::Tail,
                     ..
                 })

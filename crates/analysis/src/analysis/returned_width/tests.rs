@@ -47,7 +47,7 @@ fn two_outputs() -> Stmt {
 #[test]
 fn a_secondary_only_call_is_not_a_narrow_primary() {
     let mut call = two_outputs();
-    if let StmtKind::Call(Call { outputs, .. }) = &mut call.kind {
+    if let Some(Call { outputs, .. }) = call.call_mut() {
         outputs.retain(|output| output.register == 1);
     }
     let stmts = vec![call, ret(Expr::reg(VARIABLE_BASE + 1, 64))];

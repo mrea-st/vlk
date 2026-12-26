@@ -163,9 +163,9 @@ fn unknown_indirect_calls_and_offset_arguments_do_not_connect_types() {
                 Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(8))
             },
         );
-        if let StmtKind::Call(Call {
+        if let Some(Call {
             target, through, ..
-        }) = &mut stmt.kind
+        }) = stmt.call_mut()
             && indirect
         {
             *target = None;
@@ -189,7 +189,7 @@ fn a_function_declared_to_return_any_pointer_takes_no_type_from_its_callers() {
         first.code.blocks[0].stmts.push(Stmt::ret(Expr::reg(7, 64)));
         let mut second = function(2, &[]);
         let mut stmt = call(1, Expr::reg(7, 64));
-        if let StmtKind::Call(Call { outputs, .. }) = &mut stmt.kind {
+        if let Some(Call { outputs, .. }) = stmt.call_mut() {
             outputs.push(CallOutput {
                 register: 0,
                 dest: RegRef::new(VARIABLE_BASE, 64),
@@ -231,7 +231,7 @@ fn returned_pointers_and_same_global_connect_types() {
             first.declaration.ret_type = first.declaration.params[0].ty.clone();
             first.code.blocks[0].stmts.push(Stmt::ret(Expr::reg(7, 64)));
             let mut stmt = call(1, Expr::reg(7, 64));
-            if let StmtKind::Call(Call { outputs, .. }) = &mut stmt.kind {
+            if let Some(Call { outputs, .. }) = stmt.call_mut() {
                 outputs.push(CallOutput {
                     register: 0,
                     dest: RegRef::new(variable, 64),
@@ -277,14 +277,14 @@ fn pointer_tail_returns_reach_the_callers_layout() {
     let mut wrapper = function(2, &[]);
     wrapper.declaration.ret_type = CType::pointer_to(CType::Void);
     let mut tail = call(1, Expr::reg(7, 64));
-    if let StmtKind::Call(Call { kind, .. }) = &mut tail.kind {
+    if let Some(Call { kind, .. }) = tail.call_mut() {
         *kind = CallKind::Tail;
     }
     wrapper.code.blocks[0].stmts.push(tail);
     let mut caller = function(3, &[]);
     let variable = VARIABLE_BASE;
     let mut invoke = call(2, Expr::reg(7, 64));
-    if let StmtKind::Call(Call { outputs, .. }) = &mut invoke.kind {
+    if let Some(Call { outputs, .. }) = invoke.call_mut() {
         outputs.push(CallOutput {
             register: 0,
             dest: RegRef::new(variable, 64),
@@ -513,10 +513,10 @@ fn partial_array_layouts_follow_x86_64_and_aarch64_argument_registers() {
                 for value in stmt.operands_mut() {
                     vlk_ir::ir::visit::rename_registers(value, &renamed);
                 }
-                if let StmtKind::Call(Call {
+                if let Some(Call {
                     convention: current,
                     ..
-                }) = &mut stmt.kind
+                }) = stmt.call_mut()
                 {
                     *current = convention;
                 }
@@ -1020,7 +1020,7 @@ fn a_result_or_parameter_whose_callers_conflict_takes_no_structure() {
                 let mut caller = function(addr, &[]);
                 let variable = VARIABLE_BASE;
                 let mut invoke = call(1, Expr::reg(7, 64));
-                if let StmtKind::Call(Call { outputs, .. }) = &mut invoke.kind {
+                if let Some(Call { outputs, .. }) = invoke.call_mut() {
                     outputs.push(CallOutput {
                         register: 0,
                         dest: RegRef::new(variable, 64),
@@ -1088,7 +1088,7 @@ fn functions_share_a_structure_where_pointers_have_32_bits() {
     let mut caller = function(1, [4, 12]);
     let mut callee = function(2, [8, 16]);
     let mut handed_on = call(2, Expr::reg(0, 32));
-    if let StmtKind::Call(Call { convention, .. }) = &mut handed_on.kind {
+    if let Some(Call { convention, .. }) = handed_on.call_mut() {
         *convention = caller.declaration.convention;
     }
     caller.code.blocks[0].stmts.push(handed_on);

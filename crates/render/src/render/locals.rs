@@ -193,9 +193,7 @@ pub(super) fn call_names(
     symbols: &super::Symbols,
 ) -> impl Fn(&Stmt) -> Option<String> + '_ {
     move |stmt| {
-        let StmtKind::Call(Call { through, .. }) = &stmt.kind else {
-            return None;
-        };
+        let Call { through, .. } = stmt.call()?;
         let address = super::calls::named_address(stmt, isa)?;
         let name = match through {
             Some(_) => symbols.import_name(&address),

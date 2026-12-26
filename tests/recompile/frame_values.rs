@@ -635,9 +635,9 @@ fn printed_promoted_slots_execute_joins_loops_and_alias_fallbacks() {
 fn printed_promoted_slots_survive_recursive_calls() {
     let sp = vlk::arch::stack_pointer(Isa::X86_64);
     let mut invocation = unknown_call();
-    if let StmtKind::Call(Call {
+    if let Some(Call {
         args, floats_named, ..
-    }) = &mut invocation.kind
+    }) = invocation.call_mut()
     {
         *args = Some(vec![Expr::bin(
             BinOp::Sub,
@@ -712,9 +712,9 @@ fn printed_call_slot_promotion_excludes_argument_and_escaping_slots() {
         "narrow_sp",
     ] {
         let mut invocation = unknown_call();
-        if let StmtKind::Call(Call {
+        if let Some(Call {
             args, convention, ..
-        }) = &mut invocation.kind
+        }) = invocation.call_mut()
         {
             *args = Some(Vec::new());
             match case {
@@ -779,9 +779,9 @@ fn printed_call_slots_execute_stack_arguments_and_address_writes() {
     text.push_str("static uint64_t frame_write(int64_t *p) { *p = 19; return 3; }\nstatic uint64_t frame_seven(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f, uint64_t g) { return a + b + c + d + e + f + g; }\n");
     for passes_address in [false, true] {
         let mut invocation = unknown_call();
-        if let StmtKind::Call(Call {
+        if let Some(Call {
             args, floats_named, ..
-        }) = &mut invocation.kind
+        }) = invocation.call_mut()
         {
             *args = Some(if passes_address {
                 vec![slot(16)]

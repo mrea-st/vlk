@@ -2,7 +2,7 @@ use std::sync::OnceLock;
 
 use super::*;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt};
 use vlk_loader::loader::dwarf::calls::CallIndex;
 use vlk_program::program::{Program, Summary};
 use vlk_types::types::Convention;
@@ -103,7 +103,7 @@ fn a_shared_prototype_requires_every_call_to_fit() {
         Some(vec![Expr::number(1), Expr::number(2)]),
     ] {
         let mut bad = good.clone();
-        if let StmtKind::Call(Call { args: values, .. }) = &mut bad.kind {
+        if let Some(Call { args: values, .. }) = bad.call_mut() {
             *values = args;
         }
         for stmts in [vec![good.clone(), bad.clone()], vec![bad, good.clone()]] {

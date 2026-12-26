@@ -170,11 +170,15 @@ fn value(call: &Stmt, text: &str, ctx: &Ctx<'_>) -> Printed {
         return crate::render::expr::float_bits(Printed::float(text, precision, 13), precision);
     }
     let callee = match &call.kind {
-        StmtKind::Call(Call {
-            target: Some(target),
-            through: None,
-            ..
-        }) => ctx.ir.callee(*target),
+        StmtKind::Call(call)
+            if let Call {
+                target: Some(target),
+                through: None,
+                ..
+            } = &**call =>
+        {
+            ctx.ir.callee(*target)
+        }
         _ => None,
     };
     let narrow = callee.is_some_and(|callee| callee.word);
@@ -189,9 +193,9 @@ fn value(call: &Stmt, text: &str, ctx: &Ctx<'_>) -> Printed {
         || Some(CType::int(undeclared, false)),
         |ty| (ty.is_pointer() || ty.integer().is_some()).then(|| ty.clone()),
     );
-    let text = match (&call.kind, read) {
+    let text = match (call.call(), read) {
         (
-            StmtKind::Call(Call {
+            Some(Call {
                 target: Some(target),
                 through: None,
                 ..
@@ -215,9 +219,7 @@ fn value(call: &Stmt, text: &str, ctx: &Ctx<'_>) -> Printed {
     // A callee printed here leaves the whole register, of which its signed
     // type says the low half, unless its convention has it extend the word by the type.
     let zero_extended = ctx.virtual_tables.signature(call, ctx).is_some()
-        || matches!(
-            &call.kind,
-            StmtKind::Call(Call { target: Some(target), through: None, .. })
+        || matches!(call.call(), Some(Call { target: Some(target), through: None, .. })
                 if *target == ctx.ir.addr
                     || ctx.ir.callee(*target).is_some_and(|callee| {
                         callee.signature.is_some()

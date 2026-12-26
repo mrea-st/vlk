@@ -776,8 +776,8 @@ fn a_link_to_the_next_instruction_only_sets_the_link_register() {
             .iter()
             .flat_map(|block| &block.stmts)
             .any(|stmt| matches!(
-                &stmt.kind,
-                StmtKind::Call(Call {
+                stmt.call(),
+                Some(Call {
                     target: Some(4),
                     ..
                 })

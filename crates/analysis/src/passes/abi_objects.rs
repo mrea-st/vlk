@@ -557,18 +557,15 @@ fn rewrite_statement(
             }
         }
         // A call may take the address of the frame or of an object.
-        StmtKind::Call(Call {
-            args: Some(args),
-            through,
-            ..
-        }) => {
-            for value in args.iter_mut().chain(through.as_mut()) {
+        StmtKind::Call(call) if call.args.is_some() => {
+            let Call { args, through, .. } = &mut **call;
+            for value in args.iter_mut().flatten().chain(through.as_mut()) {
                 rewrite_argument(value, state, sp, objects, bindings)?;
             }
         }
         // One whose arguments are unknown may read any register.
-        StmtKind::Call(Call { args: None, .. }) if state.keys().all(|register| *register == sp) => {
-        }
+        StmtKind::Call(call)
+            if call.args.is_none() && state.keys().all(|register| *register == sp) => {}
         StmtKind::Call(_) | StmtKind::Unsupported { .. } | StmtKind::BrIndirect { .. } => {
             return None;
         }
@@ -792,9 +789,9 @@ fn record_store(
     written: &mut WrittenBitRanges,
 ) -> Option<()> {
     // A callee fills the output whose address it is given.
-    if let StmtKind::Call(Call {
+    if let Some(Call {
         args: Some(args), ..
-    }) = &stmt.kind
+    }) = stmt.call()
     {
         for value in args {
             if let Some(Origin::Object { index, .. }) = origin(value, state)

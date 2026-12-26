@@ -191,12 +191,12 @@ pub(super) fn lowest_frame(frames: &Displacements) -> i64 {
 /// The bytes a call writes at the result address it passes last, to a
 /// callee returning a structure in memory: those of the structure it defines.
 fn returned_bytes(ir: &FunctionIr, stmt: &Stmt) -> Option<i64> {
-    let StmtKind::Call(Call {
+    let Some(Call {
         target: Some(target),
         through: None,
         convention,
         ..
-    }) = &stmt.kind
+    }) = stmt.call()
     else {
         return None;
     };
@@ -253,13 +253,10 @@ pub(super) fn buffer_extents(
         };
         let mut loaded: FxHashMap<RegisterIndex, i64> = FxHashMap::default();
         for (position, stmt) in code.stmts.iter().enumerate() {
-            if let Stmt {
-                at,
-                kind:
-                    StmtKind::Call(Call {
-                        args: Some(args), ..
-                    }),
-            } = stmt
+            let at = &stmt.at;
+            if let Some(Call {
+                args: Some(args), ..
+            }) = stmt.call()
             {
                 let name = call_names(stmt);
                 let buffer = name

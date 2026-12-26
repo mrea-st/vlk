@@ -67,10 +67,8 @@ fn elide(ir: &mut FunctionIr) {
         .iter()
         .flat_map(|block| &block.stmts)
         .all(|stmt| {
-            !matches!(
-                &stmt.kind,
-                StmtKind::Call(Call { args: None, .. }) | StmtKind::Unsupported { .. }
-            )
+            !matches!(stmt.call(), Some(Call { args: None, .. }))
+                && !matches!(&stmt.kind, StmtKind::Unsupported { .. })
         });
     let mut dropped: FxHashSet<Place> = FxHashSet::default();
     let mut saved = Vec::new();
@@ -379,8 +377,8 @@ fn returns_through(ir: &FunctionIr, restore: Place, register: RegisterIndex) -> 
         )
         && rest.iter().all(|stmt| {
             matches!(
-                &stmt.kind,
-                StmtKind::Call(Call {
+                stmt.call(),
+                Some(Call {
                     kind: CallKind::Tail,
                     ..
                 })

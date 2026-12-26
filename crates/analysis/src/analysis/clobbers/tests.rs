@@ -52,7 +52,7 @@ fn a_float_register_saved_and_restored_as_two_words_is_kept() {
     let load = |offset: u64| Expr::load(slot(offset), 4);
     let call = Stmt {
         at: None,
-        kind: StmtKind::Call(Call {
+        kind: StmtKind::Call(Box::new(Call {
             target: Some(0x2000),
             // The address of a local goes to the callee, which may write
             // the object there and what lies above it.
@@ -63,7 +63,7 @@ fn a_float_register_saved_and_restored_as_two_words_is_kept() {
                 None,
             ),
             ..Call::new(vlk_types::types::CallKind::Invoke, Convention::O32)
-        }),
+        })),
     };
     // addiu $sp, $sp, -32; swc1 $f20, 16($sp); swc1 $f21, 20($sp);
     // $f20 = 1.0; call; lwc1 $f20, 16($sp); ...; lwc1 $f21, 20($sp);
@@ -452,7 +452,7 @@ fn atomic_add(addr: Expr) -> Stmt {
 fn writes_that_may_reach_a_save_slot_change_the_register() {
     let called = |args: Option<Vec<Expr>>| {
         let mut called = call();
-        if let StmtKind::Call(Call { args: values, .. }) = &mut called.kind {
+        if let Some(Call { args: values, .. }) = called.call_mut() {
             *values = args;
         }
         called
@@ -584,7 +584,7 @@ fn an_exposed_address_reaches_the_rest_of_its_object() {
     // gets: it may change them all.
     let at = |offset: u64| Expr::bin(BinOp::Add, reg(RSP), Expr::number(offset));
     let mut called = call();
-    if let StmtKind::Call(Call { args, .. }) = &mut called.kind {
+    if let Some(Call { args, .. }) = called.call_mut() {
         *args = Some(vec![at(8)]);
     }
     let stmts = vec![
@@ -706,7 +706,7 @@ fn a_frame_pointer_stored_in_the_frame_leaves_its_save_alone() {
         stmts.push(assign(RSP, below(0x20)));
         stmts.extend(stored);
         let mut called = call();
-        if let StmtKind::Call(Call { args: passed, .. }) = &mut called.kind {
+        if let Some(Call { args: passed, .. }) = called.call_mut() {
             *passed = Some(args);
         }
         stmts.push(called);
@@ -765,9 +765,9 @@ fn precise_callee_effects_override_stale_fallback_outputs() {
 #[test]
 fn named_outputs_do_not_hide_physical_callee_effects() {
     let mut called = call();
-    let StmtKind::Call(Call {
+    let Some(Call {
         outputs, clobbers, ..
-    }) = &mut called.kind
+    }) = called.call_mut()
     else {
         unreachable!()
     };
@@ -784,9 +784,9 @@ fn named_outputs_do_not_hide_physical_callee_effects() {
 #[test]
 fn preserved_output_destinations_use_one_pre_call_snapshot() {
     let mut called = call();
-    let StmtKind::Call(Call {
+    let Some(Call {
         outputs, clobbers, ..
-    }) = &mut called.kind
+    }) = called.call_mut()
     else {
         unreachable!()
     };
@@ -879,7 +879,7 @@ fn an_address_stepping_down_from_below_a_save_never_reaches_it() {
             Stmt::brif(vlk_ir::ir::Cond::Ne, reg(0), Expr::number(0), 0x1010),
         ];
         let mut called = call();
-        if let StmtKind::Call(Call { args, .. }) = &mut called.kind {
+        if let Some(Call { args, .. }) = called.call_mut() {
             *args = Some(vec![reg(8)]);
         }
         let mut exit = vec![

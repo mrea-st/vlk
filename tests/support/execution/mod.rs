@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 use vlk_arch::arch::RegisterIndex;
 
 use vlk::eval::{self, Outcome, trials};
-use vlk::ir::{BinOp, Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
+use vlk::ir::{BinOp, Expr, FunctionIr, Operation, Stmt, StmtKind};
 use vlk::loader::Image;
 use vlk::render::{EntryRead, EntryState, Global, Rendered, SegmentBase, SegmentBaseRead};
 use vlk::service::Binary;
@@ -1065,7 +1065,7 @@ pub fn calls(program: &vlk::program::Program, function: &vlk::loader::Function) 
         .iter()
         .flat_map(|block| &block.stmts)
         .any(|stmt| match &stmt.kind {
-            StmtKind::Call(Call { target, .. }) => !target.is_some_and(|target| {
+            StmtKind::Call(call) => !call.target.is_some_and(|target| {
                 program
                     .image()
                     .functions

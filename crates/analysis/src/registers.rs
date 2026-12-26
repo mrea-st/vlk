@@ -178,11 +178,13 @@ pub(crate) fn for_each_wanted_write(
     mut write: impl FnMut(RegisterIndex),
 ) {
     match &stmt.kind {
-        StmtKind::Call(Call {
-            outputs,
-            clobbers: Some(clobbers),
-            ..
-        }) => {
+        StmtKind::Call(call)
+            if let Call {
+                outputs,
+                clobbers: Some(clobbers),
+                ..
+            } = &**call =>
+        {
             let mut changed = clobbers.intersection(machine);
             for output in outputs {
                 changed.remove(output.register);

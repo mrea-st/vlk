@@ -87,9 +87,9 @@ fn call(named: Convention, code: &[&[u8]]) -> (Convention, Option<Vec<Expr>>, u6
         .iter()
         .position(|stmt| matches!(&stmt.kind, StmtKind::Call(_)))
         .expect("a call");
-    let StmtKind::Call(Call {
+    let Some(Call {
         convention, args, ..
-    }) = &stmts[at].kind
+    }) = stmts[at].call()
     else {
         unreachable!();
     };
@@ -194,7 +194,10 @@ fn a_64_bit_value_takes_two_registers_of_a_call_through_a_pointer() {
     let (args, outputs) = stmts
         .iter()
         .find_map(|stmt| match &stmt.kind {
-            StmtKind::Call(Call { args, outputs, .. }) => Some((args.clone(), outputs)),
+            StmtKind::Call(call) => {
+                let Call { args, outputs, .. } = &**call;
+                Some((args.clone(), outputs))
+            }
             _ => None,
         })
         .expect("a call");
@@ -236,7 +239,7 @@ fn a_method_of_a_library_interface_takes_what_its_header_declares() {
             .iter()
             .flat_map(|block| &block.stmts)
             .filter(|stmt| {
-                matches!(&stmt.kind, StmtKind::Call(Call { convention: Convention::Stdcall, args: Some(args), .. })
+                matches!(stmt.call(), Some(Call { convention: Convention::Stdcall, args: Some(args), .. })
                     if args.len() == 1)
             })
             .count()

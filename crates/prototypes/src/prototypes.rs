@@ -6,7 +6,7 @@ use rustc_hash::FxHashMap;
 use std::sync::{LazyLock, OnceLock};
 
 use vlk_base::target::LongDouble;
-use vlk_ir::ir::{Call, Stmt, StmtKind};
+use vlk_ir::ir::{Call, Stmt};
 use vlk_loader::loader::Image;
 use vlk_types::types::{CType, Convention};
 
@@ -488,12 +488,9 @@ pub fn called_name<'a>(
 /// The prototype of the function a call reaches: an import, through its
 /// linkage stub or its slot, or a runtime function the binary defines.
 pub fn called(image: &Image, stmt: &Stmt) -> Option<&'static Prototype> {
-    let StmtKind::Call(Call {
+    let Call {
         target, through, ..
-    }) = &stmt.kind
-    else {
-        return None;
-    };
+    } = stmt.call()?;
     if let Some(through) = through {
         return import_name(image, through).and_then(|name| for_image(name, image));
     }
@@ -511,9 +508,7 @@ pub fn called(image: &Image, stmt: &Stmt) -> Option<&'static Prototype> {
 
 pub fn scalar_call_output<'a>(stmt: &'a Stmt, ret: &CType) -> Option<&'a vlk_ir::ir::CallOutput> {
     if ret.is_sse_float() {
-        let StmtKind::Call(Call { convention, .. }) = &stmt.kind else {
-            return None;
-        };
+        let Call { convention, .. } = stmt.call()?;
         let register = convention.float_result()?;
         stmt.call_outputs()
             .iter()

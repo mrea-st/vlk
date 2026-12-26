@@ -48,11 +48,11 @@ pub(super) fn split_shared_calls(
         );
         // The first call of the block whose format the block does not set.
         let call = shared.stmts.iter().enumerate().find_map(|(at, stmt)| {
-            let StmtKind::Call(Call {
+            let Some(Call {
                 target: Some(target),
                 convention,
                 ..
-            }) = &stmt.kind
+            }) = stmt.call()
             else {
                 return None;
             };
@@ -114,7 +114,7 @@ mod tests {
     use rustc_hash::FxHashSet;
 
     use vlk_base::target::Isa;
-    use vlk_ir::ir::{Block, Call, Cond, Expr, RegRef, Stmt, StmtKind};
+    use vlk_ir::ir::{Block, Cond, Expr, RegRef, Stmt, StmtKind};
     use vlk_loader::loader::Image;
     use vlk_program::program::{Arguments, Further, Summary};
     use vlk_types::types::{CallKind, Convention};
@@ -193,9 +193,7 @@ mod tests {
             .stmts
             .iter()
             .find_map(|stmt| match &stmt.kind {
-                StmtKind::Call(Call {
-                    args: Some(args), ..
-                }) => Some(args.len()),
+                StmtKind::Call(call) if let Some(args) = &call.args => Some(args.len()),
                 _ => None,
             })
             .unwrap_or_else(|| panic!("{block:?}"))

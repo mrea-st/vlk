@@ -1269,7 +1269,7 @@ fn a_trap_after_a_call_is_left_out_and_one_alone_is_kept() {
 fn a_trap_instruction_after_a_call_that_may_return_is_kept() {
     let call = |at| Stmt {
         at,
-        kind: StmtKind::Call(Call {
+        kind: StmtKind::Call(Box::new(Call {
             target: Some(0x1000),
             args: Some(Vec::new()),
             outputs: vlk_ir::ir::fallback_call_outputs(
@@ -1281,7 +1281,7 @@ fn a_trap_instruction_after_a_call_that_may_return_is_kept() {
                 vlk_types::types::CallKind::Invoke,
                 vlk_types::types::Convention::SysV,
             )
-        }),
+        })),
     };
     for (trap, kept) in [(0x10, false), (0x15, true)] {
         let mut ir = FunctionIr::single_block(
@@ -1600,9 +1600,9 @@ fn a_call_through_a_pointer_returns_as_many_values_as_are_read_after_it() {
     let returned = Stmt::ret(Expr::number(0));
     let through_pointer = |ir: &mut FunctionIr| {
         for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
-            if let StmtKind::Call(Call {
+            if let Some(Call {
                 target, through, ..
-            }) = &mut stmt.kind
+            }) = stmt.call_mut()
             {
                 *target = None;
                 *through = Some(Expr::load(Expr::number(0x3000), 8));
@@ -3281,8 +3281,8 @@ pub(super) fn with_table_loaded_apart(mut ir: FunctionIr) -> FunctionIr {
     let (position, load) = stmts
         .iter_mut()
         .enumerate()
-        .find_map(|(position, stmt)| match &mut stmt.kind {
-            StmtKind::Call(Call {
+        .find_map(|(position, stmt)| match stmt.call_mut() {
+            Some(Call {
                 through: Some(Expr::Load { addr, .. }),
                 ..
             }) => Some((position, take(addr, Expr::reg(table.index, 64))?)),
@@ -3919,7 +3919,7 @@ fn a_vector_result_assigned_to_a_float_variable_is_reinterpreted() {
 fn a_call_given_the_address_of_its_result_says_so() {
     let call = Stmt {
         at: Some(0),
-        kind: StmtKind::Call(Call {
+        kind: StmtKind::Call(Box::new(Call {
             target: Some(0x2000),
             args: Some(vec![Expr::number(1), Expr::number(0x5000)]),
             floats_named: true,
@@ -3927,7 +3927,7 @@ fn a_call_given_the_address_of_its_result_says_so() {
                 vlk_types::types::CallKind::Invoke,
                 vlk_types::types::Convention::Aapcs64,
             )
-        }),
+        })),
     };
     let ret = Stmt {
         at: Some(4),
@@ -3965,14 +3965,14 @@ fn a_call_leaves_the_address_of_its_result_only_where_the_abi_says_so() {
         let output = Expr::reg(20, 64);
         let call = Stmt {
             at: Some(0),
-            kind: StmtKind::Call(Call {
+            kind: StmtKind::Call(Box::new(Call {
                 floats_named: true,
                 outputs: vec![vlk_ir::ir::CallOutput {
                     register: 0,
                     dest: RegRef::new(20, 64),
                 }],
                 ..Call::to(0x2000, convention).with_args(vec![Expr::number(0x5000)])
-            }),
+            })),
         };
         let ret = Stmt {
             at: Some(4),
@@ -4015,14 +4015,14 @@ fn a_call_leaves_the_address_of_its_result_only_where_the_abi_says_so() {
 fn a_comment_of_a_call_that_is_not_printed_follows_the_function() {
     let call = Stmt {
         at: Some(0x10),
-        kind: StmtKind::Call(Call {
+        kind: StmtKind::Call(Box::new(Call {
             target: Some(0x2000),
             args: Some(vec![Expr::number(1)]),
             ..Call::new(
                 vlk_types::types::CallKind::Invoke,
                 vlk_types::types::Convention::SysV,
             )
-        }),
+        })),
     };
     let ir = FunctionIr::single_block(Isa::X86_64, vec![call, Stmt::ret(Expr::number(0))]);
     let symbols = Symbols::default();

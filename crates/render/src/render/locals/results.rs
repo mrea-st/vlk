@@ -15,9 +15,7 @@ pub(super) fn apply(
     let mut results: FxHashMap<i64, Option<&Structure>> = FxHashMap::default();
     let mut written = Vec::new();
     frame.visit(&ir.code.blocks, |state, _, stmt| match &stmt.kind {
-        StmtKind::Call(Call {
-            args: Some(args), ..
-        }) => {
+        StmtKind::Call(call) if let Some(args) = &call.args => {
             let result = returned(ir, stmt);
             for (index, arg) in args.iter().enumerate() {
                 let Some(slot) = state.stack(arg) else {
@@ -112,12 +110,12 @@ pub(super) fn apply(
 /// The structure a call returns in the memory it passes last, if it calls
 /// a function the program declares so.
 fn returned<'a>(ir: &'a FunctionIr, stmt: &Stmt) -> Option<&'a Structure> {
-    let StmtKind::Call(Call {
+    let Some(Call {
         target: Some(target),
         through: None,
         convention,
         ..
-    }) = &stmt.kind
+    }) = stmt.call()
     else {
         return None;
     };

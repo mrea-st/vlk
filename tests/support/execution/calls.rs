@@ -76,12 +76,12 @@ pub fn noting_goroutine(ir: &FunctionIr) -> Option<FunctionIr> {
             .flat_map(|stmt| {
                 let note = sets(&stmt).then(|| Stmt {
                     at: stmt.at,
-                    kind: StmtKind::Call(Call {
+                    kind: StmtKind::Call(Box::new(Call {
                         target: Some(GOROUTINE_SET),
                         args: Some(vec![Expr::reg(register, 64)]),
                         clobbers: Some(Registers::default()),
                         ..Call::new(CallKind::Invoke, ir.declaration.convention)
-                    }),
+                    })),
                 });
                 std::iter::once(stmt).chain(note)
             })
@@ -154,11 +154,11 @@ impl Answer {
         let float = CType::Named(ty.to_owned()).precision();
         let mut registers = Vec::new();
         for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
-            if let StmtKind::Call(Call {
+            if let Some(Call {
                 outputs,
                 convention,
                 ..
-            }) = &stmt.kind
+            }) = stmt.call()
                 && target(ir, stmt) == Some(address)
             {
                 let floats = convention.float_arguments();
@@ -222,11 +222,15 @@ impl Answer {
 /// Where a direct call goes.
 fn target(ir: &FunctionIr, stmt: &Stmt) -> Option<u64> {
     match &stmt.kind {
-        StmtKind::Call(Call {
-            target: Some(target),
-            through: None,
-            ..
-        }) => Some(vlk::arch::code_address(ir.isa, *target)),
+        StmtKind::Call(call)
+            if let Call {
+                target: Some(target),
+                through: None,
+                ..
+            } = &**call =>
+        {
+            Some(vlk::arch::code_address(ir.isa, *target))
+        }
         _ => None,
     }
 }
@@ -258,7 +262,7 @@ pub fn callees(
     let mut callees = BTreeMap::new();
     let names = identifiers(code);
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
-        let StmtKind::Call(Call { args, .. }) = &stmt.kind else {
+        let Some(Call { args, .. }) = stmt.call() else {
             continue;
         };
         let Some(address) = target(ir, stmt) else {
@@ -371,13 +375,10 @@ impl<'a> Noted<'a> {
     pub fn new(candidate: &'a Candidate, ir: &'a FunctionIr, seed: u64) -> Self {
         let mut widths: BTreeMap<Option<u64>, Vec<u32>> = BTreeMap::new();
         for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
-            let Stmt {
-                at,
-                kind:
-                    StmtKind::Call(Call {
-                        args: Some(args), ..
-                    }),
-            } = stmt
+            let at = &stmt.at;
+            let Some(Call {
+                args: Some(args), ..
+            }) = stmt.call()
             else {
                 continue;
             };

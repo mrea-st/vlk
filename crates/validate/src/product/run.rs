@@ -175,14 +175,14 @@ pub(super) fn instantiate(
 pub(super) fn same_kind(old: &Stmt, new: &Stmt) -> bool {
     fn kind(stmt: &Stmt) -> Stmt {
         let mut kind = stmt.clone();
-        if let StmtKind::Call(Call {
+        if let Some(Call {
             args,
             closure,
             outputs,
             pushed_args,
             stack_depth,
             ..
-        }) = &mut kind.kind
+        }) = kind.call_mut()
         {
             *args = None;
             *closure = None;
@@ -1627,7 +1627,7 @@ impl Walk for Held {
 
     fn unwind(&self, _: &Self::State, after: &Self::State, call: &Stmt) -> Self::State {
         let mut state = after.clone();
-        if let StmtKind::Call(Call { convention, .. }) = &call.kind {
+        if let Some(Call { convention, .. }) = call.call() {
             for register in convention.clobbered() {
                 state.remove(&register);
             }

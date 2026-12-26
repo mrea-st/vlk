@@ -544,13 +544,14 @@ fn read(program: &Program, address: u64, passes: u8) -> Option<WideValues> {
                     value: Expr::Reg { index, .. },
                     ..
                 } => taken.at(*index, None, true),
-                StmtKind::Call(Call {
-                    args: Some(args), ..
-                }) if let Some(passed) = calls.get(&(block, position)) => {
-                    let StmtKind::Call(Call {
+                StmtKind::Call(call)
+                    if let Some(args) = &call.args
+                        && let Some(passed) = calls.get(&(block, position)) =>
+                {
+                    let Some(Call {
                         args: Some(registers),
                         ..
-                    }) = &ir.code.blocks[block].stmts[position].kind
+                    }) = ir.code.blocks[block].stmts[position].call()
                     else {
                         continue;
                     };
@@ -595,9 +596,7 @@ fn read(program: &Program, address: u64, passes: u8) -> Option<WideValues> {
 /// The vectors a call passes and returns in registers. It reads no other upper half, whatever
 /// else it passes; of the rest only the integers are kept.
 fn called(program: &Program, stmt: &mut Stmt, passes: u8) -> Option<Arc<WideValues>> {
-    let StmtKind::Call(call) = &mut stmt.kind else {
-        return None;
-    };
+    let call = stmt.call_mut()?;
     let Call {
         target,
         through,

@@ -181,7 +181,7 @@ fn a_landing_pad_resumes_the_exception_rather_than_the_argument_of_the_call() {
 
 #[test]
 fn named_class_views_preserve_virtual_dispatch_and_base_offsets() {
-    use vlk::ir::{Call, Expr, StmtKind};
+    use vlk::ir::{Call, Expr};
 
     let mut binary = Binary::open(&common::fixtures_dir().join("cpp/rtti.debug.elf")).unwrap();
     let address = binary.find("dispatch").unwrap().addr;
@@ -204,12 +204,12 @@ fn named_class_views_preserve_virtual_dispatch_and_base_offsets() {
             .address;
         let parameter = ir.declaration.params[0].index;
         for statement in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
-            if let StmtKind::Call(Call {
+            if let Some(Call {
                 via: Some(via),
                 args,
                 through,
                 ..
-            }) = &mut statement.kind
+            }) = statement.call_mut()
             {
                 via.candidates = vec![candidate];
                 *through = Some(Expr::load(Expr::load(Expr::reg(parameter, 64), 8), 8));
@@ -267,7 +267,7 @@ fn rtti_discovers_pe_virtual_methods_without_symbols_or_unwind_frames() {
 
 #[test]
 fn msvc_virtual_base_thunks_forward_the_adjusted_object_in_printed_c() {
-    use vlk::ir::{Call, StmtKind};
+    use vlk::ir::Call;
     use vlk::types::CallKind;
 
     let mut binary = Binary::open(&common::fixtures_dir().join("cpp/rtti.stripped.dll")).unwrap();
@@ -285,12 +285,12 @@ fn msvc_virtual_base_thunks_forward_the_adjusted_object_in_printed_c() {
         .iter()
         .flat_map(|block| &block.stmts)
         .find_map(|statement| {
-            if let StmtKind::Call(Call {
+            if let Some(Call {
                 kind: CallKind::Tail,
                 target: Some(target),
                 args: Some(args),
                 ..
-            }) = &statement.kind
+            }) = statement.call()
             {
                 assert_eq!(args.len(), 1);
                 Some(*target)
@@ -358,7 +358,7 @@ fn classes_and_offsets_use_the_32_bit_abi_in_debug_and_stripped_images() {
 
 #[test]
 fn recovered_virtual_prototypes_preserve_full_register_results() {
-    use vlk::ir::{Call, StmtKind};
+    use vlk::ir::Call;
     use vlk::types::CType;
 
     for format in ["elf", "dll"] {
@@ -388,7 +388,7 @@ fn recovered_virtual_prototypes_preserve_full_register_results() {
         ir.types.definitions.clear();
         ir.declaration.params[0].ty = CType::pointer_to(CType::U64);
         for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
-            if let StmtKind::Call(Call { via: Some(via), .. }) = &mut stmt.kind {
+            if let Some(Call { via: Some(via), .. }) = stmt.call_mut() {
                 via.candidates = vec![target];
             }
         }
@@ -426,7 +426,7 @@ int main(void) {
 
 #[test]
 fn virtual_call_targets_match_recovered_slots() {
-    use vlk::ir::{Call, StmtKind, Table};
+    use vlk::ir::{Call, Table};
 
     let mut fixtures = Vec::new();
     for format in FORMATS {
@@ -469,11 +469,11 @@ fn virtual_call_targets_match_recovered_slots() {
         for address in addresses {
             let ir = binary.analysis(address, None).unwrap().ir.clone();
             for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
-                let StmtKind::Call(Call {
+                let Some(Call {
                     target,
                     via: Some(via),
                     ..
-                }) = &stmt.kind
+                }) = stmt.call()
                 else {
                     continue;
                 };

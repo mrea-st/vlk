@@ -316,7 +316,7 @@ fn a_conditional_call_goes_to_its_whole_64_bit_target() {
     let blocks = crate::analysis::lifts::lift(&program, base, size, &FxHashSet::default()).unwrap();
     assert!(
         blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
-            matches!(&stmt.kind, StmtKind::Call(Call { target, .. }) if *target == Some(0x1_0000_1010))
+            matches!(stmt.call(), Some(Call { target, .. }) if *target == Some(0x1_0000_1010))
         }),
         "{blocks:?}"
     );

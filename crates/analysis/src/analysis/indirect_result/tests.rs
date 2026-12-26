@@ -47,14 +47,19 @@ fn memory(ir: &FunctionIr) -> Option<ResultMemory> {
 /// What the `memset` at 0x100 writes.
 fn memset(stmt: &Stmt, position: usize) -> Option<u64> {
     match &stmt.kind {
-        StmtKind::Call(Call {
-            target: Some(0x100),
-            args: Some(args),
-            ..
-        }) if position == 0 => match args.get(2) {
-            Some(Expr::Const(size, _)) => Some(*size),
-            _ => None,
-        },
+        StmtKind::Call(call)
+            if let Call {
+                target: Some(0x100),
+                args: Some(args),
+                ..
+            } = &**call
+                && position == 0 =>
+        {
+            match args.get(2) {
+                Some(Expr::Const(size, _)) => Some(*size),
+                _ => None,
+            }
+        }
         _ => None,
     }
 }
@@ -166,7 +171,7 @@ fn an_address_passed_to_memset_spans_what_it_fills() {
 #[test]
 fn a_call_result_given_the_address_may_be_it() {
     let mut called = call(0x100, vec![reg(X8), Expr::number(0), Expr::number(9)]);
-    if let StmtKind::Call(Call { outputs, .. }) = &mut called.kind {
+    if let Some(Call { outputs, .. }) = called.call_mut() {
         outputs.push(vlk_ir::ir::CallOutput {
             register: 0,
             dest: RegRef::new(0, 64),
@@ -180,7 +185,7 @@ fn a_call_result_given_the_address_may_be_it() {
 fn a_callee_given_the_address_for_its_own_result_does_not_return_it() {
     let given = |args: Vec<Expr>| {
         let mut called = call(0x200, args);
-        if let StmtKind::Call(Call { outputs, .. }) = &mut called.kind {
+        if let Some(Call { outputs, .. }) = called.call_mut() {
             outputs.push(vlk_ir::ir::CallOutput {
                 register: 0,
                 dest: RegRef::new(0, 64),
@@ -199,7 +204,7 @@ fn a_callee_given_the_address_for_its_own_result_does_not_return_it() {
 /// address has moved to `kept`.
 fn returned_from_a_call_of_unknown_arguments(kept: RegisterIndex) -> FunctionIr {
     let mut called = call(0x200, Vec::new());
-    if let StmtKind::Call(Call { args, outputs, .. }) = &mut called.kind {
+    if let Some(Call { args, outputs, .. }) = called.call_mut() {
         *args = None;
         outputs.push(vlk_ir::ir::CallOutput {
             register: 0,
@@ -269,8 +274,8 @@ fn a_caller_reads_of_result_bytes_it_never_writes_count() {
     );
     let calls = |stmt: &Stmt| {
         matches!(
-            &stmt.kind,
-            StmtKind::Call(Call {
+            stmt.call(),
+            Some(Call {
                 target: Some(0x300),
                 ..
             })
@@ -291,8 +296,8 @@ fn a_result_has_the_room_its_caller_leaves_below_the_saved_registers() {
         ir.frame.saved_slots = vec![-0x8, -0x10];
         let calls = |stmt: &Stmt| {
             matches!(
-                &stmt.kind,
-                StmtKind::Call(Call {
+                stmt.call(),
+                Some(Call {
                     target: Some(0x300),
                     ..
                 })

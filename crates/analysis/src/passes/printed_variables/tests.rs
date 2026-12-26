@@ -4,7 +4,7 @@ use vlk_ir::ir::{Block, Call, Expr, FunctionIr, Stmt, StmtKind};
 fn call(at: u64) -> Stmt {
     Stmt {
         at: Some(at),
-        kind: StmtKind::Call(Call {
+        kind: StmtKind::Call(Box::new(Call {
             target: Some(0x30),
             args: Some(Vec::new()),
             floats_named: true,
@@ -12,7 +12,7 @@ fn call(at: u64) -> Stmt {
                 vlk_types::types::CallKind::Invoke,
                 vlk_types::types::Convention::SysV,
             )
-        }),
+        })),
     }
 }
 

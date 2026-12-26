@@ -2,7 +2,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::memory::{NARROW_FRAME, split_offset};
-use vlk_ir::ir::{BinOp, Call, Cond, Expr, FunctionIr, Operation, Origin, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Operation, Origin, Stmt, StmtKind};
 
 mod words;
 
@@ -111,8 +111,8 @@ fn unmask_frame_addresses(stmt: &mut Stmt, sp: RegisterIndex) {
             unmask_frame_address(value, sp, *width <= 4);
         }
         StmtKind::Assign { dest, value, .. } => unmask_frame_address(value, sp, dest.width <= 32),
-        StmtKind::Call(Call { args, .. }) => {
-            for arg in args.iter_mut().flatten() {
+        StmtKind::Call(call) => {
+            for arg in call.args.iter_mut().flatten() {
                 unmask_frame_address(arg, sp, false);
             }
         }

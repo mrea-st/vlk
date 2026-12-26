@@ -269,8 +269,8 @@ fn build_carrying<M: Machine>(
             // register is left that they may resolve.
             let through = |stmt: &Stmt| {
                 matches!(
-                    &stmt.kind,
-                    StmtKind::Call(Call {
+                    stmt.call(),
+                    Some(Call {
                         target: None,
                         through: Some(_),
                         ..

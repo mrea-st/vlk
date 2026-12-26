@@ -117,7 +117,7 @@ fn a_register_read_after_a_call_is_one_the_call_keeps() {
             stmts,
         }];
         super::mips_calls::keep_registers_read_after_calls(&mut blocks);
-        let StmtKind::Call(Call { clobbers, .. }) = &blocks[0].stmts[0].kind else {
+        let Some(Call { clobbers, .. }) = blocks[0].stmts[0].call() else {
             panic!("a call");
         };
         let set = Convention::O32.clobbered_by(*clobbers);
@@ -152,8 +152,8 @@ fn a_register_read_after_a_call_is_one_the_call_keeps() {
     }];
     super::mips_calls::keep_registers_read_after_calls(&mut blocks);
     assert!(matches!(
-        &blocks[0].stmts[0].kind,
-        StmtKind::Call(Call { clobbers: None, .. })
+        blocks[0].stmts[0].call(),
+        Some(Call { clobbers: None, .. })
     ));
 }
 
@@ -199,9 +199,9 @@ fn a_system_call_takes_its_operation_from_the_blocks_before() {
             },
         ];
         super::call_arguments::set_up_arguments(&mut ir, None, None, &Default::default());
-        let StmtKind::Call(Call {
+        let Some(Call {
             args: Some(args), ..
-        }) = &ir.code.blocks[2].stmts[2].kind
+        }) = ir.code.blocks[2].stmts[2].call()
         else {
             panic!("arguments");
         };
@@ -239,7 +239,7 @@ fn a_virtual_call_is_given_the_object_its_table_is_loaded_from() {
             ],
         );
         super::call_arguments::set_up_arguments(&mut ir, None, None, &Default::default());
-        let StmtKind::Call(Call { args, .. }) = &ir.code.blocks[0].stmts[1].kind else {
+        let Some(Call { args, .. }) = ir.code.blocks[0].stmts[1].call() else {
             panic!("a call");
         };
         assert_eq!(args.as_ref().map(Vec::len), given, "{through:?}");
@@ -274,11 +274,11 @@ fn system_call_arguments_are_as_wide_as_the_registers_of_the_instruction_set() {
             ],
         );
         super::call_arguments::set_up_arguments(&mut ir, None, None, &Default::default());
-        let StmtKind::Call(Call {
+        let Some(Call {
             args: Some(args),
             outputs,
             ..
-        }) = &ir.code.blocks[0].stmts[1].kind
+        }) = ir.code.blocks[0].stmts[1].call()
         else {
             panic!("{isa:?}: arguments");
         };
@@ -822,7 +822,7 @@ fn a_register_written_for_a_statement_simplification_dropped_is_no_argument() {
     };
     let call = Stmt {
         at: Some(0x100c),
-        kind: StmtKind::Call(Call {
+        kind: StmtKind::Call(Box::new(Call {
             through: Some(Expr::reg(0, 64)),
             outputs: vlk_ir::ir::fallback_call_outputs(
                 Convention::SysV,
@@ -830,7 +830,7 @@ fn a_register_written_for_a_statement_simplification_dropped_is_no_argument() {
                 None,
             ),
             ..Call::new(CallKind::Invoke, Convention::SysV)
-        }),
+        })),
     };
     // rdi = 1; rsi = 2; [sp + 8] = rsi; call *rax: the store reads rsi, so
     // the call takes rdi alone. Once the store is gone as dead, only the
@@ -846,13 +846,11 @@ fn a_register_written_for_a_statement_simplification_dropped_is_no_argument() {
             ir.code.blocks[0].stmts.remove(*index);
         }
         super::call_arguments::set_up_arguments(&mut ir, None, None, &consumed);
-        let Some(Stmt {
-            kind: StmtKind::Call(Call { args, .. }),
-            ..
-        }) = ir.code.blocks[0]
+        let Some(Call { args, .. }) = ir.code.blocks[0]
             .stmts
             .iter()
             .find(|stmt| matches!(&stmt.kind, StmtKind::Call(_)))
+            .and_then(Stmt::call)
         else {
             panic!("a call");
         };
@@ -889,7 +887,7 @@ fn a_register_written_for_a_statement_simplification_dropped_is_no_argument() {
     // Under a convention that passes every argument on the stack, the
     // registers tell nothing.
     let mut cdecl = call;
-    if let StmtKind::Call(Call { convention, .. }) = &mut cdecl.kind {
+    if let Some(Call { convention, .. }) = cdecl.call_mut() {
         *convention = Convention::Cdecl;
     }
     assert_eq!(arguments(vec![rsi, store, cdecl], &[1]), None);
@@ -934,11 +932,7 @@ fn a_variadic_library_call_without_a_format_takes_its_fixed_arguments_and_more()
             stmts,
         }];
         super::call_arguments::set_up_arguments(&mut ir, Some(&image), None, &Default::default());
-        let Some(Stmt {
-            kind: StmtKind::Call(Call { args, .. }),
-            ..
-        }) = ir.code.blocks[0].stmts.last()
-        else {
+        let Some(Call { args, .. }) = ir.code.blocks[0].stmts.last().and_then(Stmt::call) else {
             panic!("a call");
         };
         args.as_ref().map(Vec::len)

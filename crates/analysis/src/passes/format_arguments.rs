@@ -1,7 +1,7 @@
 //! The arguments of calls to variadic library functions, from the format string each passes.
 
 use crate::ssa::ranges::Ranges;
-use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind};
+use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt};
 use vlk_loader::loader::Image;
 
 /// Gives each call to a variadic library function the arguments its format
@@ -26,8 +26,7 @@ pub fn count_variadic_arguments(ir: &mut FunctionIr, image: &Image) {
         .iter()
         .flat_map(|block| &block.stmts)
         .any(|stmt| {
-            matches!(&stmt.kind, StmtKind::Call(Call { args: None, .. }))
-                && variadic(stmt).is_some()
+            matches!(stmt.call(), Some(Call { args: None, .. })) && variadic(stmt).is_some()
         });
     if !pending {
         return;
@@ -41,12 +40,12 @@ pub fn count_variadic_arguments(ir: &mut FunctionIr, image: &Image) {
             let Some(prototype) = variadic(stmt) else {
                 continue;
             };
-            let StmtKind::Call(Call {
+            let Some(Call {
                 kind,
                 args: args @ None,
                 convention,
                 ..
-            }) = &mut stmt.kind
+            }) = stmt.call_mut()
             else {
                 continue;
             };
@@ -104,12 +103,12 @@ fn recover_i386_arguments(ir: &mut FunctionIr, image: &Image) {
     // What each call finds in the words of its named arguments.
     let mut named = ir.clone();
     for (block, position, _, prototype) in &pending {
-        if let StmtKind::Call(Call {
+        if let Some(Call {
             kind,
             convention,
             args,
             ..
-        }) = &mut named.code.blocks[*block].stmts[*position].kind
+        }) = named.code.blocks[*block].stmts[*position].call_mut()
         {
             *args = crate::lift::arguments(*kind, *convention, ir.isa, Some(prototype.fixed()), 0);
         }
@@ -120,9 +119,9 @@ fn recover_i386_arguments(ir: &mut FunctionIr, image: &Image) {
     crate::ssa::memory::Memory::name(&mut ssa, 32, false);
     let ranges = Ranges::solve(&ssa);
     for (block, position, format, prototype) in pending {
-        let StmtKind::Call(Call {
+        let Some(Call {
             args: Some(args), ..
-        }) = &ssa.ir.code.blocks[block].stmts[position].kind
+        }) = ssa.ir.code.blocks[block].stmts[position].call()
         else {
             continue;
         };
@@ -135,12 +134,12 @@ fn recover_i386_arguments(ir: &mut FunctionIr, image: &Image) {
         };
         let model = vlk_arch::arch::DataModel::of(image.isa, image.format);
         let named: Vec<_> = prototype.integer_params().cloned().collect();
-        let StmtKind::Call(Call {
+        let Some(Call {
             kind,
             convention,
             args,
             ..
-        }) = &mut ir.code.blocks[block].stmts[position].kind
+        }) = ir.code.blocks[block].stmts[position].call_mut()
         else {
             continue;
         };
@@ -211,9 +210,7 @@ mod tests {
             .iter()
             .flat_map(|block| &block.stmts)
             .find_map(|stmt| match &stmt.kind {
-                vlk_ir::ir::StmtKind::Call(vlk_ir::ir::Call { args, .. }) => {
-                    Some(args.as_ref().map(Vec::len))
-                }
+                vlk_ir::ir::StmtKind::Call(call) => Some(call.args.as_ref().map(Vec::len)),
                 _ => None,
             })
             .flatten()

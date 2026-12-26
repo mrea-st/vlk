@@ -866,7 +866,7 @@ pub(super) fn hands_on(program: &Program, blocks: &[Block]) -> bool {
 /// Whether `stmt` calls code the image does not have, as a weak function no library
 /// defined, and names no argument.
 fn calls_absent(image: &Image, stmt: &Stmt) -> bool {
-    matches!(&stmt.kind, StmtKind::Call(Call {
+    matches!(stmt.call(), Some(Call {
         target: Some(target), through: None, args: None, kind, ..
     }) if *kind != CallKind::Syscall
         && !image.functions.contains_key(target)
@@ -877,15 +877,17 @@ fn calls_absent(image: &Image, stmt: &Stmt) -> bool {
 /// language's and the call names no argument: only assembly makes one.
 fn leaves_go(image: &Image, function: u64, stmt: &Stmt) -> Option<Convention> {
     match &stmt.kind {
-        StmtKind::Call(Call {
-            kind,
-            through: Some(_),
-            args: None,
-            convention,
-            ..
-        }) if *kind != CallKind::Syscall
-            && !convention.go_registers()
-            && image.go_code(function) =>
+        StmtKind::Call(call)
+            if let Call {
+                kind,
+                through: Some(_),
+                args: None,
+                convention,
+                ..
+            } = &**call
+                && *kind != CallKind::Syscall
+                && !convention.go_registers()
+                && image.go_code(function) =>
         {
             Some(*convention)
         }
@@ -978,10 +980,10 @@ fn target_writes(stmts: &[Stmt]) -> FxHashSet<usize> {
     let Some((call, before)) = stmts.split_last() else {
         return found;
     };
-    if let StmtKind::Call(Call {
+    if let Some(Call {
         through: Some(through),
         ..
-    }) = &call.kind
+    }) = call.call()
     {
         vlk_ir::ir::visit::collect_reads(through, &mut read);
     }
@@ -1005,7 +1007,7 @@ fn target_writes(stmts: &[Stmt]) -> FxHashSet<usize> {
 pub(crate) fn hand_on(program: &Program, unseen: Handed, blocks: &mut [Block]) {
     let image = program.image();
     for ((block, position), handed) in unseen {
-        if let StmtKind::Call(Call { args, .. }) = &mut blocks[block].stmts[position].kind {
+        if let Some(Call { args, .. }) = blocks[block].stmts[position].call_mut() {
             let width = |register| vlk_arch::arch::register_bits(image.isa, register);
             let handed = handed.into_iter();
             *args = Some(
@@ -1019,9 +1021,9 @@ pub(crate) fn hand_on(program: &Program, unseen: Handed, blocks: &mut [Block]) {
         let Some(call) = may_pass_more(program, stmt) else {
             continue;
         };
-        let StmtKind::Call(Call {
+        let Some(Call {
             args, convention, ..
-        }) = &mut stmt.kind
+        }) = stmt.call_mut()
         else {
             continue;
         };
@@ -1066,12 +1068,12 @@ fn fills_places(arguments: &Arguments, further: usize, convention: Convention) -
 /// Whether the call `stmt` of the import at `target`, which nothing declares, passes floats
 /// that leave none of the registers for a further integer.
 pub(super) fn floats_fill_places(program: &Program, stmt: &Stmt, target: Option<u64>) -> bool {
-    let StmtKind::Call(Call {
+    let Some(Call {
         convention,
         args: Some(args),
         floats_named: true,
         ..
-    }) = &stmt.kind
+    }) = stmt.call()
     else {
         return false;
     };
@@ -1196,9 +1198,10 @@ pub(super) fn floats(
         .iter()
         .flat_map(|block| &block.stmts)
         .all(|stmt| match &stmt.kind {
-            StmtKind::Call(Call {
-                args, floats_named, ..
-            }) if crate::lift::called(program.image(), stmt) == Some(addr) => {
+            StmtKind::Call(call) if crate::lift::called(program.image(), stmt) == Some(addr) => {
+                let Call {
+                    args, floats_named, ..
+                } = &**call;
                 let handed = may_pass_more(program, stmt).map_or(0, |call| call.handed.len());
                 // The further ones come after where a float takes the place of an integer.
                 let further =
@@ -1292,10 +1295,10 @@ fn drop_doubled_floats(program: &Program, ir: &mut FunctionIr) {
         let (
             Some(at),
             Some(passed),
-            StmtKind::Call(Call {
+            Some(Call {
                 args: Some(args), ..
             }),
-        ) = (stmt.at, own, &mut stmt.kind)
+        ) = (stmt.at, own, stmt.call_mut())
         else {
             continue;
         };
@@ -1320,11 +1323,11 @@ fn drop_doubled_floats(program: &Program, ir: &mut FunctionIr) {
 
 /// What the call `stmt` of the import at `target` passes under the PowerPC ELF v2 ABI.
 fn passed_of_elfv2(program: &Program, stmt: &Stmt, target: Option<u64>) -> Option<Arc<Arguments>> {
-    let StmtKind::Call(Call {
+    let Some(Call {
         convention: Convention::Elfv2,
         floats_named: true,
         ..
-    }) = &stmt.kind
+    }) = stmt.call()
     else {
         return None;
     };
@@ -1360,11 +1363,11 @@ pub(crate) fn join_doubles(program: &Program, stmt: &mut Stmt) {
     let Some(paired) = paired_of(program, stmt) else {
         return;
     };
-    let StmtKind::Call(Call {
+    let Some(Call {
         args: Some(args),
         convention,
         ..
-    }) = &mut stmt.kind
+    }) = stmt.call_mut()
     else {
         return;
     };
@@ -1407,15 +1410,12 @@ pub(super) fn takes_further(program: &Program, addr: u64) -> bool {
 /// that an ARM call passes otherwise than others of its function do.
 pub(super) fn mark_undecided(program: &Program, ir: &mut FunctionIr) {
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
-        if let Stmt {
-            at: Some(at),
-            kind:
-                StmtKind::Call(Call {
-                    args: Some(args),
-                    convention: Convention::Aapcs32,
-                    ..
-                }),
-        } = stmt
+        if let Some(at) = &stmt.at
+            && let Some(Call {
+                args: Some(args),
+                convention: Convention::Aapcs32,
+                ..
+            }) = stmt.call()
             && let Some(passed) = passed_of(program, stmt.at)
             && args.len() >= passed.values.len()
         {
@@ -1437,13 +1437,13 @@ pub(super) fn mark_undecided(program: &Program, ir: &mut FunctionIr) {
             .is_some_and(|target| super::summary::summary(program, target).indirect_result);
         let (
             Some(at),
-            StmtKind::Call(Call {
+            Some(Call {
                 args,
                 convention,
                 undecided,
                 ..
             }),
-        ) = (stmt.at, &mut stmt.kind)
+        ) = (stmt.at, stmt.call_mut())
         else {
             continue;
         };
@@ -2017,10 +2017,11 @@ pub(super) fn pass_shown(program: &Program, blocks: &mut [Block]) {
     let image = program.image();
     for stmt in blocks.iter_mut().flat_map(|block| &mut block.stmts) {
         let target = crate::lift::called(image, stmt).filter(|target| undeclared(image, *target));
+        let at = stmt.at;
         if let Some(target) = target
-            && let StmtKind::Call(call @ Call { args: None, .. }) = &mut stmt.kind
+            && let Some(call @ Call { args: None, .. }) = stmt.call_mut()
         {
-            let own = passed_of(program, stmt.at).cloned();
+            let own = passed_of(program, at).cloned();
             let taken = own.or_else(|| super::summary::summary(program, target).arguments);
             let registers = taken.iter().flat_map(|taken| taken.registers());
             let word =
@@ -2075,8 +2076,8 @@ fn lifted(program: &Program, addr: u64) -> Option<Vec<Block>> {
         for block in &mut blocks {
             let ends = block.stmts.iter().position(|stmt| {
                 matches!(
-                    &stmt.kind,
-                    StmtKind::Call(Call {
+                    stmt.call(),
+                    Some(Call {
                         kind: CallKind::Invoke | CallKind::Tail,
                         ..
                     })
@@ -2127,8 +2128,8 @@ fn entry_reads<'a>(
                     let source = super::signature::assigned_source(value, dest.index);
                     vlk_ir::ir::visit::collect_reads(source, &mut used);
                 }
-                StmtKind::Call(Call { through, .. }) => {
-                    if let Some(through) = through {
+                StmtKind::Call(call) => {
+                    if let Some(through) = &call.through {
                         vlk_ir::ir::visit::collect_reads(through, &mut used);
                     }
                 }
@@ -2503,12 +2504,12 @@ pub(super) fn results_of(
     for block in blocks {
         let mut held: Vec<(u64, RegisterIndex)> = Vec::new();
         for stmt in &block.stmts {
-            if let StmtKind::Call(Call {
+            if let Some(Call {
                 kind,
                 convention,
                 clobbers,
                 ..
-            }) = &stmt.kind
+            }) = stmt.call()
             {
                 held.retain(|(_, register)| {
                     *register != slot && !convention.clobbers_register(*clobbers, *register)
@@ -2558,11 +2559,11 @@ fn returned_results(
     apart: bool,
 ) -> BTreeSet<u64> {
     let step = |held: &mut BTreeSet<u64>, _: Place, stmt: &Stmt| {
-        if let StmtKind::Call(Call {
+        if let Some(Call {
             convention,
             clobbers,
             ..
-        }) = &stmt.kind
+        }) = stmt.call()
         {
             let target = crate::lift::called(image, stmt).filter(|target| targets(*target));
             if target.is_some() && !apart || convention.clobbers_register(*clobbers, slot) {
@@ -2778,7 +2779,7 @@ pub(super) struct AtPointerCall {
 /// address.
 pub(super) fn at_pointer_calls(image: &Image, ir: &FunctionIr) -> FxHashMap<u64, AtPointerCall> {
     let through_pointer = |stmt: &Stmt| {
-        matches!(&stmt.kind, StmtKind::Call(Call { through: Some(_), args: None, kind, .. })
+        matches!(stmt.call(), Some(Call { through: Some(_), args: None, kind, .. })
             if *kind != CallKind::Syscall)
             && crate::lift::called(image, stmt).is_none()
     };
@@ -3012,18 +3013,14 @@ fn sites_of(
                     }
                 }
             }
-            if let Stmt {
-                at,
-                kind:
-                    StmtKind::Call(Call {
-                        args: None, kind, ..
-                    }),
-            } = stmt
+            if let Some(Call {
+                args: None, kind, ..
+            }) = stmt.call()
                 && let Some(target) = crate::lift::called(image, stmt)
                     .or_else(|| through.get(&(block, position)).copied())
                     .filter(|target| targets.contains(target))
             {
-                calls.push((target, *at, *kind, (block, position), sources.clone()));
+                calls.push((target, stmt.at, *kind, (block, position), sources.clone()));
             }
             pass(image, &registers, &mut sources, stmt, (block, position));
         }
@@ -3294,8 +3291,9 @@ fn may_read(
         // Where it goes is not known, nor what the code there reads.
         StmtKind::BrIndirect { .. } | StmtKind::Unsupported { .. } => true,
         // The IR lists no floating-point register among those an ARM call reads.
-        StmtKind::Call(Call { args: None, .. })
-            if convention.platform() == Convention::Aapcs32
+        StmtKind::Call(call)
+            if call.args.is_none()
+                && convention.platform() == Convention::Aapcs32
                 && register >= vlk_arch::arch::arm32::D0 =>
         {
             true

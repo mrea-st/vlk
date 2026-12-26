@@ -14,14 +14,14 @@ const KEPT: [RegisterIndex; 2] = [3, 12];
 fn call(at: u64) -> Stmt {
     Stmt {
         at: Some(at),
-        kind: StmtKind::Call(Call {
+        kind: StmtKind::Call(Box::new(Call {
             clobbers: Some(Registers::from_iter([0])),
             outputs: vec![CallOutput {
                 register: 0,
                 dest: RegRef::new(0, 64),
             }],
             ..Call::to(0x9000, Convention::SysV).with_args(Vec::new())
-        }),
+        })),
     }
 }
 

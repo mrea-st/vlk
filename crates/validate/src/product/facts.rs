@@ -507,11 +507,11 @@ pub fn scratch_reads(
     let pads: BTreeSet<u64> = landing_pads.iter().map(|(pad, _)| *pad).collect();
     for (index, block) in blocks.iter().enumerate() {
         for (position, stmt) in block.stmts.iter().enumerate() {
-            let StmtKind::Call(Call {
+            let Some(Call {
                 convention,
                 floats_named,
                 ..
-            }) = &stmt.kind
+            }) = stmt.call()
             else {
                 continue;
             };

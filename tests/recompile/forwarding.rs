@@ -128,7 +128,7 @@ fn variadic_import_thunks_forward_fixed_and_variable_arguments_on_each_architect
 #[test]
 fn tail_calls_with_explicit_arguments_are_not_forwarding_thunks() {
     let (mut ir, symbols) = thunk(Isa::X86_64, "printf");
-    let StmtKind::Call(Call { args, .. }) = &mut ir.code.blocks[0].stmts[0].kind else {
+    let Some(Call { args, .. }) = ir.code.blocks[0].stmts[0].call_mut() else {
         panic!("the test body starts with a call");
     };
     *args = Some(vec![Expr::number(0x3000), Expr::number(7)]);

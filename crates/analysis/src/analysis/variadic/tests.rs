@@ -220,9 +220,9 @@ fn a_call_that_reads_only_the_named_argument_keeps_the_saves_variadic() {
         Some(0x1000),
         0,
     );
-    let StmtKind::Call(Call {
+    let Some(Call {
         args, floats_named, ..
-    }) = &mut call.kind
+    }) = call.call_mut()
     else {
         unreachable!()
     };
@@ -1040,9 +1040,9 @@ fn a_local_a_landing_pad_passes_on_is_no_apple_list() {
     let moved = |offset: i64| Stmt::assign(RegRef::new(sp, 64), slot(offset));
     let call = |at: u64| Stmt {
         at: Some(at),
-        kind: StmtKind::Call(
+        kind: StmtKind::Call(Box::new(
             Call::to(0x1000, Convention::Aapcs64).with_args(vec![Expr::reg(sp, 64)]),
-        ),
+        )),
     };
     let blocks = [
         Block {

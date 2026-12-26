@@ -42,12 +42,12 @@ fn a_table_pointer_dead_after_its_call_moves_into_the_target() {
     let stmts = &ir.code.blocks[0].stmts;
     assert_eq!(stmts.len(), 4, "{stmts:?}");
     assert!(
-        matches!(&stmts[0].kind, StmtKind::Call(Call { through: Some(through), .. })
+        matches!(stmts[0].call(), Some(Call { through: Some(through), .. })
         if *through == table_entry(8))
     );
     assert!(matches!(&stmts[1].kind, StmtKind::Assign { .. }));
     assert!(
-        matches!(&stmts[2].kind, StmtKind::Call(Call { through: Some(through), .. })
+        matches!(stmts[2].call(), Some(Call { through: Some(through), .. })
         if *through == Expr::reg(slot, 64))
     );
 }
@@ -75,7 +75,7 @@ fn a_table_pointer_of_32_bits_moves_into_the_target() {
     inline_target_loads(&mut ir, |_, _| false);
     let stmts = &ir.code.blocks[0].stmts;
     assert!(
-        matches!(&stmts[0].kind, StmtKind::Call(Call { through: Some(through), .. })
+        matches!(stmts[0].call(), Some(Call { through: Some(through), .. })
         if *through == method(load(object()))),
         "{stmts:?}"
     );

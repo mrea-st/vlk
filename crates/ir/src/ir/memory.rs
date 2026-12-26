@@ -54,16 +54,13 @@ pub fn call_reach(
     past_sp: impl Fn(&Expr) -> Option<i64>,
 ) -> Option<CallReach> {
     use vlk_types::types::Convention;
-    let StmtKind::Call(Call {
+    let Call {
         args,
         convention,
         stack_depth,
         argument_bytes,
         ..
-    }) = &call.kind
-    else {
-        return None;
-    };
+    } = call.call()?;
     let depth = i64::try_from(*stack_depth).ok()?;
     let Some(args) = args else {
         let aapcs64 = caller == *convention

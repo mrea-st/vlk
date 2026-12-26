@@ -42,13 +42,10 @@ pub(super) fn apply_call_return(ir: &mut FunctionIr, program: &Program) {
             },
             _ => return,
         };
-        let Some(
-            call @ Stmt {
-                kind: StmtKind::Call(Call { target, .. }),
-                ..
-            },
-        ) = returning_call(ir, block, register)
-        else {
+        let Some(call) = returning_call(ir, block, register) else {
+            return;
+        };
+        let Some(Call { target, .. }) = call.call() else {
             return;
         };
         let prototype = prototypes::called(image, call);

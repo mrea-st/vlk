@@ -120,10 +120,10 @@ fn saved_virtual_target_is_not_reloaded_after_a_store() {
         .iter()
         .position(|stmt| matches!(&stmt.kind, StmtKind::Call(_)))
         .unwrap();
-    let StmtKind::Call(Call {
+    let Some(Call {
         through: Some(Expr::Load { addr: entry, .. }),
         ..
-    }) = &mut block.stmts[position].kind
+    }) = block.stmts[position].call_mut()
     else {
         panic!("a call through a table");
     };
@@ -182,7 +182,7 @@ fn constructor_vtable_stores_resolve_calls_without_symbols() {
             for binary in [&mut named, &mut stripped] {
                 let ir = &binary.analysis(address, None).unwrap().ir;
                 assert!(ir.code.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
-                    matches!(&stmt.kind, StmtKind::Call(Call { target: Some(found), via: Some(via), .. })
+                    matches!(stmt.call(), Some(Call { target: Some(found), via: Some(via), .. })
                         if *found == target && via.table == vlk::ir::Table::Vtable && via.slot == slot)
                 }), "{arch}: {caller}");
             }

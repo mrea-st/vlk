@@ -211,7 +211,7 @@ fn call_arguments_results_and_implicit_reads_stay_separate() {
     assert_separate(ir);
     let mut ir = pointers();
     let mut result = call(Some(Vec::new()));
-    if let StmtKind::Call(Call { outputs, .. }) = &mut result.kind {
+    if let Some(Call { outputs, .. }) = result.call_mut() {
         outputs.push(vlk_ir::ir::CallOutput {
             register: 9,
             dest: RegRef::new(SECOND, 64),

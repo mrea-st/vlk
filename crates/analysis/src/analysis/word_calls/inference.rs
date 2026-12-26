@@ -1487,12 +1487,9 @@ impl Evidence {
         depth: u8,
     ) -> Option<(bool, bool)> {
         let image = program.image();
-        let StmtKind::Call(Call {
+        let Call {
             kind, convention, ..
-        }) = &stmt.kind
-        else {
-            return None;
-        };
+        } = stmt.call()?;
         let target = crate::lift::called(image, stmt);
         self.hand_on(
             crate::analysis::import_arguments::handed_registers(program, stmt),

@@ -12,7 +12,7 @@ use crate::analysis::Analysis;
 use crate::api_hashes::ApiHash;
 use crate::error::{Error, Result};
 use crate::ir;
-use crate::ir::{Expr, FunctionIr, Stmt, StmtKind};
+use crate::ir::{Expr, FunctionIr, StmtKind};
 use crate::passes::deobfuscation::Simplification;
 use crate::project::Target;
 use crate::xrefs::{Failure, ReferencedString};
@@ -181,14 +181,14 @@ fn calls(ir: &FunctionIr) -> Vec<Call> {
     let mut calls = Vec::new();
     for block in &ir.code.blocks {
         for (statement, stmt) in block.stmts.iter().enumerate() {
-            let StmtKind::Call(ir::Call {
+            let Some(ir::Call {
                 target,
                 through,
                 convention,
                 args,
                 via,
                 ..
-            }) = &stmt.kind
+            }) = stmt.call()
             else {
                 continue;
             };
@@ -474,15 +474,12 @@ impl Binary {
         };
         let mut sites = Vec::new();
         for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
-            if let Stmt {
-                at,
-                kind:
-                    StmtKind::Call(ir::Call {
-                        target: Some(called),
-                        args,
-                        ..
-                    }),
-            } = stmt
+            let at = &stmt.at;
+            if let Some(ir::Call {
+                target: Some(called),
+                args,
+                ..
+            }) = stmt.call()
                 && *called == target
             {
                 sites.push(CallSite {

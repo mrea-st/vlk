@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_analysis::passes::memory::{private_slot, spill_range};
-use vlk_ir::ir::{Call, Expr, FunctionIr, StmtKind};
+use vlk_ir::ir::{Expr, FunctionIr, StmtKind};
 use vlk_types::types::{CType, type_of};
 
 use super::{Layout, Local, scalar_storage_size, stack_pointer};
@@ -57,7 +57,7 @@ pub(super) fn places(
         .iter()
         .flat_map(|block| &block.stmts)
         .filter_map(|stmt| match &stmt.kind {
-            StmtKind::Call(Call { args, .. }) => args.as_ref(),
+            StmtKind::Call(call) => call.args.as_ref(),
             _ => None,
         })
         .flatten()

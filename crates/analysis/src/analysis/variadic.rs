@@ -201,7 +201,7 @@ fn skipped(ir: &FunctionIr, saves: &RegisterSaves) -> (bool, bool) {
         })
         .collect();
     // What such a call reads is not known.
-    let calls = stmts().any(|stmt| matches!(&stmt.kind, StmtKind::Call(Call { args: None, .. })));
+    let calls = stmts().any(|stmt| matches!(stmt.call(), Some(Call { args: None, .. })));
     for stmt in stmts() {
         match stmt {
             // What reads the register reads the address.
@@ -331,9 +331,7 @@ fn apple_arguments_from(ir: &FunctionIr, (read, stacked): (usize, bool), record:
     let kept = |value: &Expr| slot(value, sp).filter(|at| (*at as i64) >= 0);
     let taken = stmts().any(|stmt| match &stmt.kind {
         StmtKind::Store { value, .. } => kept(value).is_some_and(|at| record || at > 0),
-        StmtKind::Call(Call { args, .. }) => {
-            record && args.iter().flatten().any(|arg| kept(arg).is_some())
-        }
+        StmtKind::Call(call) => record && call.args.iter().flatten().any(|arg| kept(arg).is_some()),
         _ => false,
     });
     let mut slots: FxHashMap<u64, u64> = FxHashMap::default();

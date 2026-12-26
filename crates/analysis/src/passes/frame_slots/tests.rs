@@ -248,11 +248,11 @@ fn invoke(isa: Isa, at: u64, pushed_args: u64) -> Stmt {
     };
     Stmt {
         at: Some(at),
-        kind: StmtKind::Call(Call {
+        kind: StmtKind::Call(Box::new(Call {
             outputs: vlk_ir::ir::fallback_call_outputs(convention, isa, None),
             pushed_args,
             ..Call::to(0x1000, convention).with_args(Vec::new())
-        }),
+        })),
     }
 }
 
@@ -307,7 +307,7 @@ fn a_landing_pad_takes_the_frame_of_every_call_less_the_arguments_pushed_for_it(
     // A tail call after the frame is taken down unwinds to the caller.
     let mut tail = function(0x10);
     let mut jump = invoke(Isa::X86_64, 0x12, 0);
-    if let StmtKind::Call(Call { kind, .. }) = &mut jump.kind {
+    if let Some(Call { kind, .. }) = jump.call_mut() {
         *kind = vlk_types::types::CallKind::Tail;
     }
     tail.code.blocks[0].stmts.insert(6, moves(0x20, 0x11));
@@ -319,11 +319,11 @@ fn a_landing_pad_takes_the_frame_of_every_call_less_the_arguments_pushed_for_it(
     settle(&mut settled);
     let mut depths = Vec::new();
     for stmt in settled.code.blocks.iter().flat_map(|block| &block.stmts) {
-        if let StmtKind::Call(Call {
+        if let Some(Call {
             pushed_args,
             stack_depth,
             ..
-        }) = &stmt.kind
+        }) = stmt.call()
         {
             assert_eq!(*pushed_args, 0, "{}", settled.render());
             depths.push(*stack_depth);

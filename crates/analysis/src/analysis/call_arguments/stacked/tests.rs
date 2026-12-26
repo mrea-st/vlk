@@ -42,13 +42,9 @@ fn decided(before: Vec<Stmt>, after: Vec<Stmt>) -> (Vec<Expr>, bool) {
         Some(0x1000),
         0,
     );
-    if let Stmt {
-        at,
-        kind: StmtKind::Call(Call { args, .. }),
-    } = &mut call
-    {
-        *args = None;
-        *at = Some(0x20);
+    call.at = Some(0x20);
+    if let Some(call) = call.call_mut() {
+        call.args = None;
     }
     let mut stmts = before;
     stmts.push(call);
@@ -61,9 +57,12 @@ fn decided(before: Vec<Stmt>, after: Vec<Stmt>) -> (Vec<Expr>, bool) {
         .stmts
         .iter()
         .find_map(|stmt| match &stmt.kind {
-            StmtKind::Call(Call {
-                args, undecided, ..
-            }) => Some((args.clone().unwrap_or_default(), !undecided)),
+            StmtKind::Call(call) => {
+                let Call {
+                    args, undecided, ..
+                } = &**call;
+                Some((args.clone().unwrap_or_default(), !undecided))
+            }
             _ => None,
         })
         .expect("a call")
@@ -237,7 +236,7 @@ fn a_wide_argument_of_a_later_call_is_no_load_of_the_functions_own() {
         Some(0x2000),
         0,
     );
-    let StmtKind::Call(Call { args, .. }) = &mut later.kind else {
+    let Some(Call { args, .. }) = later.call_mut() else {
         unreachable!("a call");
     };
     *args = Some(vec![crate::conventions::words::join(word(0), word(4))]);

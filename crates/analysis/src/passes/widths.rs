@@ -4,7 +4,7 @@ use vlk_arch::arch::RegisterIndex;
 use crate::types::value_width::address;
 use vlk_ir::ir::semantics::value_width_in;
 use vlk_ir::ir::visit::children_mut;
-use vlk_ir::ir::{Call, Expr, FunctionIr, StmtKind};
+use vlk_ir::ir::{Expr, FunctionIr, StmtKind};
 
 pub type NarrowReturn<'a> = &'a dyn Fn(u64) -> bool;
 
@@ -21,10 +21,10 @@ fn narrow_writes(
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         let result = match &stmt.kind {
             StmtKind::Assign { dest, value } if dest.width <= 32 || fits(value) => Some(dest.index),
-            StmtKind::Call(Call {
-                target: Some(target),
-                ..
-            }) if narrow_return(*target) => {
+            StmtKind::Call(call)
+                if let Some(target) = &call.target
+                    && narrow_return(*target) =>
+            {
                 stmt.primary_call_output().map(|output| output.dest.index)
             }
             _ => None,

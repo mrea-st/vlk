@@ -10,7 +10,7 @@ use std::sync::Arc;
 use vlk_arch::arch::RegisterIndex;
 
 use vlk_base::target::{FloatAbi, Isa};
-use vlk_ir::ir::{BinOp, Call, Expr, SINGLE_PARAMETER_BASE, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Call, Expr, SINGLE_PARAMETER_BASE, Stmt};
 use vlk_loader::loader::Image;
 use vlk_loader::loader::dwarf::{self, FunctionTypes, UnitTypes};
 use vlk_program::program::Program;
@@ -234,15 +234,12 @@ pub(crate) fn declared_call(
     ret: &CType,
 ) -> Option<Vec<Stmt>> {
     let (locations, removed) = declared_places(image.isa, convention, abi, params, ret)?;
-    let StmtKind::Call(Call {
+    let Call {
         kind,
         convention: called,
         args,
         ..
-    }) = &mut stmt.kind
-    else {
-        return None;
-    };
+    } = stmt.call_mut()?;
     let values: Option<Vec<Expr>> = locations
         .into_iter()
         .map(|(location, pair)| location_value(image, *kind, convention, location, pair))
@@ -313,13 +310,13 @@ pub(super) fn call(program: &Program, caller: u64, target: Option<u64>, stmt: &m
         },
     };
     let abi = crate::conventions::runtime::float_abi_at(image, target);
-    let StmtKind::Call(Call {
+    let Some(Call {
         kind,
         convention,
         args,
         floats_named,
         ..
-    }) = &mut stmt.kind
+    }) = stmt.call_mut()
     else {
         return false;
     };
@@ -404,7 +401,7 @@ fn composite_call(image: &Image, target: u64, types: &FunctionTypes, stmt: &mut 
     let Ok(signature) = crate::conventions::declared::declared_with(types, abi).abi else {
         return false;
     };
-    let StmtKind::Call(Call {
+    let Some(Call {
         kind,
         convention,
         args,
@@ -412,7 +409,7 @@ fn composite_call(image: &Image, target: u64, types: &FunctionTypes, stmt: &mut 
         clobbers,
         floats_named,
         ..
-    }) = &mut stmt.kind
+    }) = stmt.call_mut()
     else {
         return false;
     };
@@ -533,15 +530,12 @@ pub(crate) fn format_types(
     stmt: &vlk_ir::ir::Stmt,
     held: impl FnOnce(&Expr) -> Option<u64>,
 ) -> Option<(Vec<CType>, CType)> {
-    let vlk_ir::ir::StmtKind::Call(vlk_ir::ir::Call {
+    let vlk_ir::ir::Call {
         target,
         kind,
         convention,
         ..
-    }) = &stmt.kind
-    else {
-        return None;
-    };
+    } = stmt.call()?;
     let prototype = match target {
         Some(target) => callee_name(image, *target)
             .filter(|(_, outside)| *outside)
@@ -678,9 +672,9 @@ fn float_argument(first: u8, double: bool) -> Expr {
 /// low half, the rest of which the call may leave any value: the call leaves
 /// that and no core register's result.
 fn float_result(stmt: &mut Stmt, precision: Precision) {
-    let StmtKind::Call(Call {
+    let Some(Call {
         outputs, clobbers, ..
-    }) = &mut stmt.kind
+    }) = stmt.call_mut()
     else {
         return;
     };
@@ -722,9 +716,9 @@ pub(crate) fn stack_word(isa: Isa, offset: i64) -> Expr {
 }
 
 fn logical_result(stmt: &mut Stmt, width: u8) {
-    let StmtKind::Call(Call {
+    let Some(Call {
         outputs, clobbers, ..
-    }) = &mut stmt.kind
+    }) = stmt.call_mut()
     else {
         return;
     };
@@ -817,9 +811,9 @@ fn split_pair(value: RegisterIndex, (low, high): (RegisterIndex, RegisterIndex))
 
 /// Keeps the operands of a division in temporaries, for the remainder.
 pub(super) fn remainder_arguments(stmt: &mut Stmt) -> Option<[Stmt; 2]> {
-    let StmtKind::Call(Call {
+    let Some(Call {
         args: Some(args), ..
-    }) = &mut stmt.kind
+    }) = stmt.call_mut()
     else {
         return None;
     };

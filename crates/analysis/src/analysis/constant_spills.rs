@@ -124,11 +124,13 @@ pub(super) fn forward(ir: &mut FunctionIr, program: &Program) {
                         });
                     }
                 }
-                StmtKind::Call(Call {
-                    target: Some(target),
-                    kind: vlk_types::types::CallKind::Invoke,
-                    ..
-                }) => {
+                StmtKind::Call(call)
+                    if let Call {
+                        target: Some(target),
+                        kind: vlk_types::types::CallKind::Invoke,
+                        ..
+                    } = &**call =>
+                {
                     // Prove preservation only if a later load needs a stored value.
                     if !pending.is_empty() {
                         calls.push(*target);

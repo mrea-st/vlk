@@ -112,11 +112,14 @@ pub(super) fn take_stack_results(
                 .iter()
                 .enumerate()
                 .filter_map(move |(position, stmt)| match &stmt.kind {
-                    StmtKind::Call(Call {
-                        target: Some(target),
-                        convention,
-                        ..
-                    }) if convention.go_assembly() => {
+                    StmtKind::Call(call)
+                        if let Call {
+                            target: Some(target),
+                            convention,
+                            ..
+                        } = &**call
+                            && convention.go_assembly() =>
+                    {
                         let stored = stored_stack_results(program, summaries, *target).len();
                         (stored != 0).then_some((Place { block, position }, stored))
                     }

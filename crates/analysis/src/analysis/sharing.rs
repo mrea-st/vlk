@@ -35,13 +35,13 @@ pub fn neighbors(program: &Program, analysis: &Analysis) -> Vec<u64> {
     let mut neighbors = BTreeSet::new();
     let statements = ir.code.blocks.iter().flat_map(|block| &block.stmts);
     for stmt in statements {
-        let vlk_ir::ir::StmtKind::Call(vlk_ir::ir::Call {
+        let Some(vlk_ir::ir::Call {
             target: Some(target),
             through: None,
             args: Some(args),
             outputs,
             ..
-        }) = &stmt.kind
+        }) = stmt.call()
         else {
             continue;
         };
@@ -243,12 +243,16 @@ pub fn calls(ir: &vlk_ir::ir::FunctionIr) -> impl Iterator<Item = u64> + '_ {
         .iter()
         .flat_map(|block| &block.stmts)
         .filter_map(|stmt| match &stmt.kind {
-            vlk_ir::ir::StmtKind::Call(vlk_ir::ir::Call {
-                target: Some(target),
-                through: None,
-                args: Some(_),
-                ..
-            }) => Some(*target),
+            vlk_ir::ir::StmtKind::Call(call)
+                if let vlk_ir::ir::Call {
+                    target: Some(target),
+                    through: None,
+                    args: Some(_),
+                    ..
+                } = &**call =>
+            {
+                Some(*target)
+            }
             _ => None,
         })
 }
@@ -361,21 +365,25 @@ fn passing<'a>(
         .iter()
         .flat_map(|block| &block.stmts)
         .filter_map(|stmt| match &stmt.kind {
-            StmtKind::Call(Call {
-                target: Some(target),
-                through: None,
-                args: Some(args),
-                convention,
-                ..
-            }) => placed
-                .get(target)
-                .filter(|placed| {
-                    *convention == placed.convention
-                        && args.len() == placed.types.len()
-                        && placed.pointers.is_empty()
-                })
-                .filter(|_| seen.insert(*target))
-                .map(|placed| (*target, placed)),
+            StmtKind::Call(call)
+                if let Call {
+                    target: Some(target),
+                    through: None,
+                    args: Some(args),
+                    convention,
+                    ..
+                } = &**call =>
+            {
+                placed
+                    .get(target)
+                    .filter(|placed| {
+                        *convention == placed.convention
+                            && args.len() == placed.types.len()
+                            && placed.pointers.is_empty()
+                    })
+                    .filter(|_| seen.insert(*target))
+                    .map(|placed| (*target, placed))
+            }
             _ => None,
         })
         .collect()
@@ -580,11 +588,15 @@ fn direct_callees(ir: &vlk_ir::ir::FunctionIr) -> impl Iterator<Item = u64> + '_
         .iter()
         .flat_map(|block| &block.stmts)
         .filter_map(|stmt| match &stmt.kind {
-            StmtKind::Call(Call {
-                target: Some(target),
-                through: None,
-                ..
-            }) => Some(*target),
+            StmtKind::Call(call)
+                if let Call {
+                    target: Some(target),
+                    through: None,
+                    ..
+                } = &**call =>
+            {
+                Some(*target)
+            }
             _ => None,
         })
 }

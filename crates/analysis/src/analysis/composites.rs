@@ -6,7 +6,7 @@
 //! code shows whole.
 
 use vlk_arch::arch::RegisterIndex;
-use vlk_ir::ir::{BinOp, Call, CallOutput, Expr, RegRef, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Call, CallOutput, Expr, RegRef, Stmt};
 use vlk_loader::loader::Image;
 use vlk_program::program::{Program, Summary, WideValues};
 use vlk_types::types::{
@@ -16,7 +16,7 @@ use vlk_types::types::{
 use crate::analysis::wide_values;
 
 pub(super) fn call(program: &Program, stmt: &mut Stmt, summaries: crate::lift::Summaries<'_>) {
-    let StmtKind::Call(call) = &mut stmt.kind else {
+    let Some(call) = stmt.call_mut() else {
         return;
     };
     let Call {

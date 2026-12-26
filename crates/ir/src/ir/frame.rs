@@ -825,11 +825,11 @@ impl State {
     /// the stack pointer is where it was, less the arguments pushed for the
     /// call, and the registers the convention keeps are restored.
     fn unwind(&mut self, at: Place, stmt: &Stmt) {
-        let StmtKind::Call(Call {
+        let Some(Call {
             pushed_args,
             convention,
             ..
-        }) = &stmt.kind
+        }) = stmt.call()
         else {
             self.step(at, stmt);
             return;

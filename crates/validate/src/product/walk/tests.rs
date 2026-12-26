@@ -37,7 +37,7 @@ fn block(start: u64, stmts: Vec<Stmt>) -> Block {
 }
 
 fn call(kind: CallKind) -> Stmt {
-    StmtKind::Call(Call::new(kind, Convention::SysV)).into()
+    Call::new(kind, Convention::SysV).into()
 }
 
 /// Statements, each by its block and its place there.

@@ -283,15 +283,17 @@ impl Summary {
                         edges.push(Edge::Flow(field, from));
                     }
                 }
-                StmtKind::Call(Call {
-                    kind: kind @ (CallKind::Invoke | CallKind::Tail),
-                    target: Some(target),
-                    through: None,
-                    args: Some(args),
-                    outputs,
-                    convention,
-                    ..
-                }) => {
+                StmtKind::Call(call)
+                    if let Call {
+                        kind: kind @ (CallKind::Invoke | CallKind::Tail),
+                        target: Some(target),
+                        through: None,
+                        args: Some(args),
+                        outputs,
+                        convention,
+                        ..
+                    } = &**call =>
+                {
                     for (arg, register) in args.iter().zip(convention.arguments()) {
                         if let Some(from) = node(arg) {
                             edges.push(Edge::Argument(from, *target, *register));

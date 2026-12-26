@@ -114,7 +114,8 @@ pub(super) fn arguments(
                     uses.walk(addr, Use::Other, &held);
                     uses.walk(value, Use::Copy, &held);
                 }
-                StmtKind::Call(Call { through, args, .. }) => {
+                StmtKind::Call(call) => {
+                    let Call { through, args, .. } = &**call;
                     if let Some(target) = through {
                         uses.walk(target, Use::Other, &held);
                     }
@@ -160,9 +161,9 @@ fn kept_in_variables(mut ir: FunctionIr) -> FunctionIr {
     // where a function may keep a double it was given. As values of two words, of which the
     // conventions pass that many in registers.
     for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
-        if let StmtKind::Call(Call {
+        if let Some(Call {
             args, convention, ..
-        }) = &mut stmt.kind
+        }) = stmt.call_mut()
         {
             args.get_or_insert_with(|| {
                 let (pairs, _) = convention.arguments().as_chunks();

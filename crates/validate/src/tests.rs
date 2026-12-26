@@ -1678,14 +1678,14 @@ fn a_store_from_outside_misses_the_frame_of_a_function_with_landing_pads() {
     let load = |addr| Expr::load(addr, 8);
     let call = Stmt {
         at: Some(0x10),
-        kind: StmtKind::Call(vlk_ir::ir::Call {
+        kind: StmtKind::Call(Box::new(vlk_ir::ir::Call {
             target: Some(0x2000),
             args: Some(Vec::new()),
             ..vlk_ir::ir::Call::new(
                 vlk_types::types::CallKind::Invoke,
                 vlk_types::types::Convention::SysV,
             )
-        }),
+        })),
     };
     let leave = || [assign(4, 64, plus(4, 32)), Stmt::ret(Expr::number(0))];
     let function = |slot: Expr, stored: Expr| {

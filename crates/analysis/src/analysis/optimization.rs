@@ -254,13 +254,13 @@ fn may_promote_frame_slots(ir: &FunctionIr, image: &vlk_loader::loader::Image) -
         .iter()
         .flat_map(|block| &block.stmts)
         .all(|stmt| {
-            let StmtKind::Call(Call {
+            let Some(Call {
                 kind,
                 target,
                 through,
                 args,
                 ..
-            }) = &stmt.kind
+            }) = stmt.call()
             else {
                 return true;
             };
@@ -576,11 +576,11 @@ fn pointer_arguments(ir: &FunctionIr, program: &Program) -> Vec<RegisterIndex> {
     let pointer = 8 * vlk_arch::arch::pointer_bytes(ir.isa);
     let mut pointer_values = Vec::new();
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
-        if let StmtKind::Call(Call {
+        if let Some(Call {
             target: Some(target),
             args: Some(args),
             ..
-        }) = &stmt.kind
+        }) = stmt.call()
         {
             let pointers = summary::parameter_kinds(program, *target).pointers;
             let first_arguments = args.iter().enumerate().take(32);
@@ -700,10 +700,10 @@ fn cleanup_after_types(ir: &mut FunctionIr, deadline: Option<Instant>) -> Result
 fn callees(ir: &FunctionIr, program: &Program) -> crate::observer::Callees {
     let mut callees = crate::observer::Callees::default();
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
-        if let StmtKind::Call(Call {
+        if let Some(Call {
             target: Some(target),
             ..
-        }) = &stmt.kind
+        }) = stmt.call()
         {
             let summary = summary::summary(program, *target);
             if summary.narrow_return {

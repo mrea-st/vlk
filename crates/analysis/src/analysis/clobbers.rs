@@ -786,12 +786,12 @@ impl State {
     /// `known` is what is known of the registers the callee changes, in place of what
     /// the call holds.
     fn call(&mut self, stmt: &Stmt, known: Option<Option<Registers>>, clobbered: Registers) {
-        let StmtKind::Call(Call {
+        let Some(Call {
             convention,
             outputs,
             clobbers,
             ..
-        }) = &stmt.kind
+        }) = stmt.call()
         else {
             return;
         };
@@ -947,8 +947,8 @@ pub(crate) fn clobbers_knowing(
                         _ => state.write_through(addr, *width, clobbered),
                     }
                 }
-                StmtKind::Call(Call { target, .. }) => {
-                    state.call(stmt, target.and_then(known), clobbered);
+                StmtKind::Call(call) => {
+                    state.call(stmt, call.target.and_then(known), clobbered);
                 }
                 StmtKind::Unsupported { writes, .. } => {
                     state.lost = true;

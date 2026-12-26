@@ -284,13 +284,13 @@ impl Pointers<'_> {
     /// The declared function `call` reaches, with the convention it is
     /// called under and the bytes it removes from the stack.
     fn declared(&self, call: &Stmt, state: &State) -> Option<(CType, Convention, u16)> {
-        let StmtKind::Call(Call {
+        let Some(Call {
             target: None,
             through: Some(through),
             args: None,
             kind,
             ..
-        }) = &call.kind
+        }) = call.call()
         else {
             return None;
         };
@@ -376,12 +376,12 @@ impl Pointers<'_> {
                 let (address, value) = (self.eval(addr, state), self.eval(value, state));
                 state.store(address, *width, value);
             }
-            StmtKind::Call(Call { convention, .. }) => {
+            StmtKind::Call(call) => {
                 let declared = self.declared(stmt, state);
                 if let (Some((_, _, removed)), Some(frame)) = (&declared, &mut state.frame) {
                     *frame += i64::from(*removed);
                 }
-                for register in convention.clobbered() {
+                for register in call.convention.clobbered() {
                     state.registers.remove(&register);
                 }
                 // The callee may change the words of its arguments.
@@ -458,8 +458,8 @@ pub(super) fn place_arguments(ir: &mut FunctionIr, image: &Image, declared: Opti
     };
     let through_pointer = |stmt: &Stmt| {
         matches!(
-            &stmt.kind,
-            StmtKind::Call(Call {
+            stmt.call(),
+            Some(Call {
                 through: Some(_),
                 args: None,
                 ..

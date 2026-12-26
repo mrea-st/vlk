@@ -4,7 +4,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, ResultRegister, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, ResultRegister, Stmt};
 use vlk_types::types::{CType, Precision};
 
 use super::import_arguments::float_read;
@@ -186,7 +186,7 @@ fn shifted(value: &Expr, index: RegisterIndex) -> bool {
 /// elsewhere the number is itself an estimate.
 fn read_after(ir: &FunctionIr) -> Vec<(&Stmt, FxHashSet<RegisterIndex>)> {
     let through_pointer = |stmt: &Stmt| {
-        matches!(&stmt.kind, StmtKind::Call(Call { target, through, convention, .. })
+        matches!(stmt.call(), Some(Call { target, through, convention, .. })
             if (convention.several_values() || !convention.float_results().is_empty())
                 && (through.is_some() || target.is_none()))
     };
@@ -202,12 +202,12 @@ fn read_after(ir: &FunctionIr) -> Vec<(&Stmt, FxHashSet<RegisterIndex>)> {
     }
     let step = |stmt: &Stmt, live: &mut FxHashSet<RegisterIndex>| {
         let (writes, mut reads) = vlk_ir::ir::visit::statement_registers(stmt);
-        if let StmtKind::Call(Call {
+        if let Some(Call {
             target,
             through,
             args,
             ..
-        }) = &stmt.kind
+        }) = stmt.call()
         {
             reads.clear();
             if let Some(through) = through {

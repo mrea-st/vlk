@@ -81,10 +81,9 @@ pub(super) fn drop_stack_growth_check(blocks: &mut Vec<Block>, image: &Image) {
         let Some(growth) = blocks.iter().position(|block| block.start == target) else {
             continue;
         };
-        let calls_growth = blocks[growth]
-            .stmts
-            .iter()
-            .any(|stmt| matches!(&stmt.kind, StmtKind::Call(Call { target: Some(callee), .. }) if grows(*callee)));
+        let calls_growth = blocks[growth].stmts.iter().any(
+            |stmt| matches!(stmt.call(), Some(Call { target: Some(callee), .. }) if grows(*callee)),
+        );
         let Some(next) = blocks.get(index + 1).map(|block| block.start) else {
             continue;
         };

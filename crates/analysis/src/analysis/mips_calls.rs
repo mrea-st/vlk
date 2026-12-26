@@ -15,8 +15,8 @@ pub(super) fn keep_registers_read_after_calls(blocks: &mut [vlk_ir::ir::Block]) 
         .collect();
     let unknown = |stmt: &Stmt| {
         matches!(
-            &stmt.kind,
-            StmtKind::Call(Call {
+            stmt.call(),
+            Some(Call {
                 kind: CallKind::Invoke,
                 convention: Convention::O32 | Convention::N64,
                 ..
@@ -78,11 +78,11 @@ pub(super) fn keep_registers_read_after_calls(blocks: &mut [vlk_ir::ir::Block]) 
             for stmt in block.stmts.iter_mut().rev() {
                 if unknown(stmt)
                     && !live.is_empty()
-                    && let StmtKind::Call(Call {
+                    && let Some(Call {
                         convention,
                         clobbers,
                         ..
-                    }) = &mut stmt.kind
+                    }) = stmt.call_mut()
                 {
                     let changed = convention.clobbered_by(*clobbers);
                     if !changed.intersection(live).is_empty() {

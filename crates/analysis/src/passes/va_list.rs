@@ -1053,10 +1053,9 @@ fn leaves_frame_open(ir: &FunctionIr, sp: RegisterIndex) -> bool {
         .iter()
         .flat_map(|block| &block.stmts)
         .any(|stmt| {
-            matches!(
-                &stmt.kind,
-                StmtKind::Unsupported { .. } | StmtKind::Call(Call { args: None, .. })
-            ) || vlk_ir::ir::visit::statement_writes_register(stmt, sp)
+            matches!(&stmt.kind, StmtKind::Unsupported { .. })
+                || matches!(stmt.call(), Some(Call { args: None, .. }))
+                || vlk_ir::ir::visit::statement_writes_register(stmt, sp)
         })
 }
 
@@ -1421,9 +1420,9 @@ fn split_setups(
     {
         let mut split = whole.clone();
         for ((block, position), argument) in &order.passed {
-            if let StmtKind::Call(Call {
+            if let Some(Call {
                 args: Some(args), ..
-            }) = &mut split.code.blocks[*block].stmts[*position].kind
+            }) = split.code.blocks[*block].stmts[*position].call_mut()
             {
                 args[*argument] = Expr::Load {
                     addr: Box::new(address(sp, at)),
@@ -1464,9 +1463,9 @@ fn pass_stored_lists(stmts: &mut [Stmt], pointer: u8, sp: RegisterIndex) {
     };
     let mut held: FxHashMap<(i64, u8), Expr> = FxHashMap::default();
     for stmt in stmts {
-        if let StmtKind::Call(Call {
+        if let Some(Call {
             args: Some(args), ..
-        }) = &mut stmt.kind
+        }) = stmt.call_mut()
         {
             for arg in args {
                 if let Some(value) = read(arg).and_then(|place| held.get(&place)) {
@@ -1628,11 +1627,13 @@ fn taken_by(
         StmtKind::Assign { value, .. } if slot(value, sp).is_some() => {}
         StmtKind::Store { addr, value, .. }
             if slot(addr, sp).is_some_and(|at| at < first) && slot(value, sp).is_some() => {}
-        StmtKind::Call(Call {
-            args: Some(args),
-            through,
-            ..
-        }) => {
+        StmtKind::Call(call)
+            if let Call {
+                args: Some(args),
+                through,
+                ..
+            } = &**call =>
+        {
             for (argument, expr) in args.iter().enumerate() {
                 match slot(expr, sp) {
                     Some(at) if at >= first && passed.is_none() && takes(stmt, argument) => {

@@ -139,12 +139,12 @@ fn canonical_call_aliases_preserve_both_readers_and_unnamed_inputs() {
             ir.declaration.convention = vlk_types::types::Convention::Aapcs64;
             if unnamed {
                 let mut call = output_call(&[], &[]);
-                let StmtKind::Call(Call {
+                let Some(Call {
                     args,
                     floats_named,
                     target,
                     ..
-                }) = &mut call.kind
+                }) = call.call_mut()
                 else {
                     unreachable!()
                 };
@@ -194,8 +194,8 @@ fn canonical_call_aliases_preserve_both_readers_and_unnamed_inputs() {
                 .iter()
                 .position(|stmt| {
                     matches!(
-                        &stmt.kind,
-                        StmtKind::Call(Call {
+                        stmt.call(),
+                        Some(Call {
                             target: Some(0x1000),
                             ..
                         })
@@ -215,8 +215,8 @@ fn canonical_call_aliases_preserve_both_readers_and_unnamed_inputs() {
                     .iter()
                     .position(|stmt| {
                         matches!(
-                            &stmt.kind,
-                            StmtKind::Call(Call {
+                            stmt.call(),
+                            Some(Call {
                                 target: Some(0x2000),
                                 ..
                             })
@@ -254,9 +254,9 @@ fn preserved_call_outputs_transfer_only_demanded_bits_to_the_prevalue() {
         let ssa = build(&ir).unwrap();
         verify(&ssa).unwrap();
         assert!(ssa.implicit_reads[&(0, 0)].contains(&(38, ssa.entry[&38])));
-        let StmtKind::Call(Call {
+        let Some(Call {
             args, floats_named, ..
-        }) = &mut ir.code.blocks[0].stmts[0].kind
+        }) = ir.code.blocks[0].stmts[0].call_mut()
         else {
             unreachable!()
         };
@@ -458,7 +458,7 @@ fn entry_demands_cover_every_bit_the_function_reads() {
     });
     let with_args = |arguments: Option<Vec<Expr>>| {
         let mut changed = call.clone();
-        if let StmtKind::Call(Call { args, .. }) = &mut changed.kind {
+        if let Some(Call { args, .. }) = changed.call_mut() {
             *args = arguments;
         }
         changed
@@ -1513,14 +1513,14 @@ fn a_register_a_landing_pad_takes_from_a_throwing_call_keeps_its_name() {
     // unwinder leaves it, not f's result.
     let call = Stmt {
         at: Some(0x4),
-        kind: StmtKind::Call(Call {
+        kind: StmtKind::Call(Box::new(Call {
             floats_named: true,
             outputs: vec![vlk_ir::ir::CallOutput {
                 register: 0,
                 dest: RegRef::new(0, 64),
             }],
             ..Call::to(0x2000, vlk_types::types::Convention::Aapcs64).with_args(vec![])
-        }),
+        })),
     };
     let returned = |at: u64| Stmt {
         at: Some(at),
@@ -1586,10 +1586,10 @@ fn a_call_through_rax_reads_it_as_scratch_once_a_variable_holds_the_address() {
         Some(&[0].into_iter().collect())
     );
     super::split::split_variables(&mut ir, &[0]);
-    assert!(matches!(
-        &ir.code.blocks[0].stmts[1].kind,
-        StmtKind::Call(Call { through: Some(Expr::Reg { index, .. }), .. }) if *index != 0
-    ));
+    assert!(
+        matches!(ir.code.blocks[0].stmts[1].call(), Some(Call { through: Some(Expr::Reg { index, .. }), .. }) if *index != 0
+        )
+    );
 }
 
 #[test]
@@ -1685,10 +1685,10 @@ fn what_a_call_returns_in_rax_stays_for_the_next_call_of_unknown_arguments() {
 fn entry_demands_count_the_reads_of_landing_pads() {
     let call = Stmt {
         at: Some(0x4),
-        kind: StmtKind::Call(Call {
+        kind: StmtKind::Call(Box::new(Call {
             floats_named: true,
             ..Call::to(0x2000, vlk_types::types::Convention::Aapcs64).with_args(vec![])
-        }),
+        })),
     };
     let returned = |value: Expr, at: u64| Stmt {
         at: Some(at),

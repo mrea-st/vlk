@@ -260,10 +260,10 @@ fn result_fates(image: &Image, blocks: &[Block]) -> BTreeMap<u64, Option<Fate>> 
     let mut successors = None;
     for (index, block) in blocks.iter().enumerate() {
         for (at, stmt) in block.stmts.iter().enumerate() {
-            let StmtKind::Call(Call {
+            let Some(Call {
                 target: Some(target),
                 ..
-            }) = &stmt.kind
+            }) = stmt.call()
             else {
                 continue;
             };
@@ -296,7 +296,7 @@ fn further_uses(image: &Image, blocks: &[Block]) -> BTreeMap<u64, ResultUse> {
     let mut successors = None;
     for (index, block) in blocks.iter().enumerate() {
         for (at, stmt) in block.stmts.iter().enumerate() {
-            if let StmtKind::Call(Call { convention, .. }) = &stmt.kind
+            if let Some(Call { convention, .. }) = stmt.call()
                 && convention.several_values()
                 && let Some(target) = crate::lift::called(image, stmt)
                 && let returned = crate::lift::language_convention(image, target)
@@ -338,9 +338,7 @@ fn follow(
     while let Some((index, from, mut pending)) = work.pop() {
         for stmt in &blocks[index].stmts[from..] {
             // A write barrier writes only where it leaves its buffer.
-            let barrier = matches!(
-                &stmt.kind,
-                StmtKind::Call(Call { convention, .. }) if convention.go_write_barrier()
+            let barrier = matches!(stmt.call(), Some(Call { convention, .. }) if convention.go_write_barrier()
             );
             match &stmt.kind {
                 StmtKind::Call(_) if barrier => {}
@@ -915,15 +913,15 @@ pub(super) fn returns_value(isa: Isa, blocks: &[Block]) -> bool {
 /// Neither passing nor returning it on tells that, for a caller may leave it by accident.
 pub(super) fn read_by_callers(program: &Program, addr: u64, register: RegisterIndex) -> bool {
     callers(program, addr).iter().chain([&addr]).any(|&caller| {
-        let reads = body_shown::of_code(program, caller)
-            .is_some_and(|shown| shown.read.contains(register));
+        let reads =
+            body_shown::of_code(program, caller).is_some_and(|shown| shown.read.contains(register));
         let Some(blocks) = reads.then(|| body(program, caller)).flatten() else {
             return false;
         };
         let mut calls = Vec::new();
         for (index, block) in blocks.iter().enumerate() {
             for (position, stmt) in block.stmts.iter().enumerate() {
-                if matches!(&stmt.kind, StmtKind::Call(Call { target: Some(target), .. }) if *target == addr)
+                if matches!(stmt.call(), Some(Call { target: Some(target), .. }) if *target == addr)
                 {
                     calls.push((index, position));
                 }
@@ -1027,7 +1025,7 @@ fn fate_after(
     let mut worst = None;
     for (index, block) in blocks.iter().enumerate() {
         for (position, stmt) in block.stmts.iter().enumerate() {
-            if matches!(&stmt.kind, StmtKind::Call(Call { target: Some(target), .. })
+            if matches!(stmt.call(), Some(Call { target: Some(target), .. })
                 if *target == addr)
             {
                 let from = (index, position + 1);
@@ -1100,8 +1098,8 @@ pub(super) fn forget_jump_targets(
         };
         // A call that counts the floats it passes there sets the count itself.
         let mut handed = |call: &Stmt| match &call.kind {
-            StmtKind::Call(Call { convention, .. })
-                if crate::lift::counts_floats_in(*convention) == Some(register) =>
+            StmtKind::Call(call)
+                if crate::lift::counts_floats_in(call.convention) == Some(register) =>
             {
                 Fate::Unused
             }
@@ -1130,7 +1128,7 @@ pub(super) fn forget_jump_targets(
 /// Whether `register` is an argument register of a call, or where it counts the floats it
 /// passes; and whether it is the first of its kind or that count.
 fn passed_in(stmt: &Stmt, register: RegisterIndex) -> (bool, bool) {
-    let StmtKind::Call(Call { convention, .. }) = &stmt.kind else {
+    let Some(Call { convention, .. }) = stmt.call() else {
         return (false, false);
     };
     let counts = crate::lift::counts_floats_in(*convention) == Some(register);
@@ -1182,9 +1180,9 @@ fn event(
         // A call whose arguments are unknown may take the result as one,
         // where the register also passes one.
         Stmt {
-            kind: StmtKind::Call(Call { args: None, .. }),
+            kind: StmtKind::Call(call),
             ..
-        } if passed_in(stmt, register).0 => match handed(stmt) {
+        } if call.args.is_none() && passed_in(stmt, register).0 => match handed(stmt) {
             // It leaves the value where it was.
             Fate::Returned => None,
             fate => Some(fate),

@@ -120,7 +120,7 @@ fn scratch_a_call_passes_by_is_found_from_the_convention() {
     assert!(scratch_reads(&counted, &[], vlk_base::target::Isa::X86_64).is_empty());
     // AArch64's x8 the call names as an argument, as the result address passed last.
     let mut named = call(Some(vec![r(0), r(8)]));
-    if let StmtKind::Call(Call { convention, .. }) = &mut named.kind {
+    if let Some(Call { convention, .. }) = named.call_mut() {
         *convention = Convention::Aapcs64;
     }
     let blocks = one(vec![assign(8, frame(8)), named, ret()]);
@@ -219,7 +219,7 @@ fn what_a_call_leaves_in_a_float_argument_register_is_no_float_argument() {
     );
     // One that returns a value in it hands that on.
     let mut returning = call(Some(Vec::new()));
-    if let StmtKind::Call(Call { outputs, .. }) = &mut returning.kind {
+    if let Some(Call { outputs, .. }) = returning.call_mut() {
         outputs.push(vlk_ir::ir::CallOutput {
             register: 18,
             dest: vlk_ir::ir::RegRef::new(18, 64),

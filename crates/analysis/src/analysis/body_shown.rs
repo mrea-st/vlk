@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use vlk_ir::ir::visit::{for_each_read, for_each_write};
-use vlk_ir::ir::{Block, Call, StmtKind};
+use vlk_ir::ir::{Block, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_program::program::{BodyShown, Callees, Program, Summary};
 use vlk_types::types::Registers;
@@ -52,7 +52,7 @@ fn callees(image: &Image, addr: u64, blocks: &[Block]) -> Callees {
         .iter()
         .flat_map(|block| &block.stmts)
         .filter_map(|stmt| match &stmt.kind {
-            StmtKind::Call(Call { target, .. }) => *target,
+            StmtKind::Call(call) => call.target,
             _ => None,
         });
     let (mut others, mut interior): (Vec<u64>, Vec<u64>) =

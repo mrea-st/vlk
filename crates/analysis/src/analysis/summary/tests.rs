@@ -322,11 +322,16 @@ fn raw_stack_summary_agrees_with_callee_and_caller_inputs() {
             .iter()
             .flat_map(|block| &block.stmts)
             .find_map(|stmt| match &stmt.kind {
-                StmtKind::Call(Call {
-                    target: Some(target),
-                    args: Some(args),
-                    ..
-                }) if *target == callee => Some(args),
+                StmtKind::Call(call)
+                    if let Call {
+                        target: Some(target),
+                        args: Some(args),
+                        ..
+                    } = &**call
+                        && *target == callee =>
+                {
+                    Some(args)
+                }
                 _ => None,
             })
             .expect("call arguments");
@@ -353,11 +358,16 @@ fn raw_stack_summary_agrees_with_callee_and_caller_inputs() {
         .iter()
         .flat_map(|block| &block.stmts)
         .find_map(|stmt| match &stmt.kind {
-            StmtKind::Call(Call {
-                target: Some(target),
-                args: Some(args),
-                ..
-            }) if *target == callee => Some(args),
+            StmtKind::Call(call)
+                if let Call {
+                    target: Some(target),
+                    args: Some(args),
+                    ..
+                } = &**call
+                    && *target == callee =>
+            {
+                Some(args)
+            }
             _ => None,
         })
         .expect("analyzed call arguments");

@@ -55,8 +55,7 @@ fn printed_atomic_layouts_preserve_adjacent_and_overlapping_fields() {
     let mut ir = binary.analysis(caller, None).unwrap().ir.clone();
     ir.name = Some("atomic_caller".into());
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
-        if matches!(&stmt.kind, StmtKind::Call(Call { target: Some(target), .. }) if *target == callee)
-        {
+        if matches!(stmt.call(), Some(Call { target: Some(target), .. }) if *target == callee) {
             assert!(!stmt.call_clobbers().contains(5), "{}", ir.render());
         }
     }

@@ -31,7 +31,7 @@ fn ret() -> Stmt {
 fn call(target: u64) -> Stmt {
     Stmt {
         at: Some(0x10),
-        kind: StmtKind::Call(Call::to(target, Convention::SysV)),
+        kind: StmtKind::Call(Box::new(Call::to(target, Convention::SysV))),
     }
 }
 

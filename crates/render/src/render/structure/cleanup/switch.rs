@@ -112,40 +112,32 @@ fn starts_at(body: &[Node], target: u64) -> bool {
 }
 
 fn same_call(left: &Stmt, right: &Stmt) -> bool {
-    match (left, right) {
+    match (left.call(), right.call()) {
         (
-            Stmt {
-                kind:
-                    StmtKind::Call(Call {
-                        kind,
-                        target,
-                        through,
-                        convention,
-                        args,
-                        floats_named,
-                        outputs,
-                        clobbers,
-                        via,
-                        ..
-                    }),
+            Some(Call {
+                kind,
+                target,
+                through,
+                convention,
+                args,
+                floats_named,
+                outputs,
+                clobbers,
+                via,
                 ..
-            },
-            Stmt {
-                kind:
-                    StmtKind::Call(Call {
-                        kind: other_kind,
-                        target: other_target,
-                        through: other_through,
-                        convention: other_convention,
-                        args: other_args,
-                        floats_named: other_floats_named,
-                        outputs: other_outputs,
-                        clobbers: other_clobbers,
-                        via: other_via,
-                        ..
-                    }),
+            }),
+            Some(Call {
+                kind: other_kind,
+                target: other_target,
+                through: other_through,
+                convention: other_convention,
+                args: other_args,
+                floats_named: other_floats_named,
+                outputs: other_outputs,
+                clobbers: other_clobbers,
+                via: other_via,
                 ..
-            },
+            }),
         ) => {
             (
                 kind,

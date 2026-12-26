@@ -1609,7 +1609,7 @@ pub enum StmtKind {
         /// end of its table is estimated.
         open: bool,
     },
-    Call(Call),
+    Call(Box<Call>),
     Ret {
         value: Expr,
         /// Noted in the lift for a run alone; none there too where nothing but the link
@@ -1783,7 +1783,7 @@ impl From<StmtKind> for Stmt {
 
 impl From<Call> for Stmt {
     fn from(call: Call) -> Self {
-        StmtKind::Call(call).into()
+        StmtKind::Call(Box::new(call)).into()
     }
 }
 
@@ -1868,6 +1868,24 @@ impl Stmt {
     pub fn call_mut(&mut self) -> Option<&mut Call> {
         match &mut self.kind {
             StmtKind::Call(call) => Some(call),
+            _ => None,
+        }
+    }
+
+    /// What computes the address the statement calls or jumps to, where something does.
+    #[must_use]
+    pub fn through(&self) -> Option<&Expr> {
+        match &self.kind {
+            StmtKind::Call(call) => call.through.as_ref(),
+            StmtKind::BrIndirect { target } => Some(target),
+            _ => None,
+        }
+    }
+
+    pub fn through_mut(&mut self) -> Option<&mut Expr> {
+        match &mut self.kind {
+            StmtKind::Call(call) => call.through.as_mut(),
+            StmtKind::BrIndirect { target } => Some(target),
             _ => None,
         }
     }

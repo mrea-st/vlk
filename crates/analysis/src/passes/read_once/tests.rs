@@ -411,16 +411,16 @@ fn a_load_moves_into_call_arguments_but_not_into_the_call_address() {
     let register = RegRef::new(7, 64);
     let mut unattached = call(vec![Expr::reg(7, 64)]);
     assert_eq!(super::count_operands(&unattached, 7), 1);
-    if let StmtKind::Call(Call { through, .. }) = &mut unattached.kind {
+    if let Some(Call { through, .. }) = unattached.call_mut() {
         *through = Some(Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::reg(7, 64)));
     }
     assert_eq!(super::count_operands(&unattached, 7), 0);
-    if let StmtKind::Call(Call { through, .. }) = &mut unattached.kind {
+    if let Some(Call { through, .. }) = unattached.call_mut() {
         *through = None;
     }
     assert!(super::substitute(&mut unattached, register, &field(6, 8)));
     assert!(
-        matches!(&unattached.kind, StmtKind::Call(Call { args: Some(args), .. }) if *args == [field(6, 8)])
+        matches!(unattached.call(), Some(Call { args: Some(args), .. }) if *args == [field(6, 8)])
     );
 }
 

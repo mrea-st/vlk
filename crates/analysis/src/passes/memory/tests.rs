@@ -1116,7 +1116,7 @@ fn a_landing_pad_loads_what_a_register_held_that_the_unwinder_does_not_restore()
                 store(8, Expr::reg(register, 64), 8),
                 Stmt {
                     at: Some(4),
-                    kind: StmtKind::Call(call),
+                    kind: StmtKind::Call(Box::new(call)),
                 },
                 Stmt::ret(load(8, 8)),
             ],
@@ -1150,7 +1150,7 @@ fn a_slot_becomes_a_variable_unless_code_after_an_exception_reads_it() {
             Stmt::store(slot(16), Expr::reg(1, 64), 8),
             Stmt {
                 at: Some(4),
-                kind: StmtKind::Call(call),
+                kind: StmtKind::Call(Box::new(call)),
             },
             Stmt::store(slot(16), Expr::number(0), 8),
             Stmt::ret(Expr::bin(BinOp::Add, load(24), load(16))),

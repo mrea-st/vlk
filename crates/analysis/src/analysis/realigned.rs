@@ -553,9 +553,10 @@ impl Follow {
                 }
             }
             Stmt {
-                kind: StmtKind::Call(Call { through, args, .. }),
+                kind: StmtKind::Call(call),
                 ..
             } => {
+                let Call { through, args, .. } = &**call;
                 for value in through.iter().chain(args.iter().flatten()) {
                     self.value(value, registers)?;
                 }

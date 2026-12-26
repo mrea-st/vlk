@@ -9,18 +9,18 @@ use crate::render::lines::Body;
 use crate::render::stmt::Assignment;
 use vlk_analysis::types::layouts::Leaf;
 use vlk_arch::arch::RegisterIndex;
-use vlk_ir::ir::{Call, CallOutput, Expr, Operation, Stmt, StmtKind};
+use vlk_ir::ir::{Call, CallOutput, Expr, Operation, Stmt};
 use vlk_types::types::{
     Abi, AbiLocation, AbiPiece, CType, Convention, DeclaredSignature, Passing, Precision,
     RegisterClass, ValueAbi, type_of,
 };
 
 pub(super) fn signature<'a>(call: &Stmt, ctx: &'a Ctx<'_>) -> Option<&'a DeclaredSignature> {
-    let StmtKind::Call(Call {
+    let Some(Call {
         target: Some(target),
         through: None,
         ..
-    }) = &call.kind
+    }) = call.call()
     else {
         return None;
     };
@@ -30,9 +30,7 @@ pub(super) fn signature<'a>(call: &Stmt, ctx: &'a Ctx<'_>) -> Option<&'a Declare
 /// The declaration of the function a call reaches through a pointer whose type says that it
 /// returns a vector, as far as its result.
 pub(super) fn pointed_vector(call: &Stmt, ctx: &Ctx<'_>) -> Option<DeclaredSignature> {
-    let StmtKind::Call(Call { convention, .. }) = &call.kind else {
-        return None;
-    };
+    let Call { convention, .. } = call.call()?;
     let (_, ret) = super::pointer_function(call, ctx)?;
     ret.vector_bytes()?;
     let layout = vlk_analysis::conventions::undescribed::value_layout(ret, ctx.isa)?;
@@ -106,11 +104,11 @@ pub(super) fn arguments<'a>(
     scalar: &dyn Fn(usize, &Expr, &CType) -> String,
     ctx: &Ctx<'_>,
 ) -> Option<(Option<&'a Expr>, Vec<String>)> {
-    let StmtKind::Call(Call {
+    let Some(Call {
         args: Some(values),
         convention,
         ..
-    }) = &call.kind
+    }) = call.call()
     else {
         return None;
     };
@@ -333,11 +331,11 @@ pub(super) fn returned(
         returned_pointer,
     } = &result.passing
     {
-        let StmtKind::Call(Call {
+        let Some(Call {
             args: Some(values),
             convention,
             ..
-        }) = &call.kind
+        }) = call.call()
         else {
             return None;
         };

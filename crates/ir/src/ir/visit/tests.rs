@@ -27,7 +27,7 @@ fn asking_about_one_register_agrees_with_the_set_of_writes() {
     }
     let renamed = {
         let mut stmt = call(vlk_types::types::Convention::Aapcs64, None);
-        if let StmtKind::Call(Call { outputs, .. }) = &mut stmt.kind {
+        if let Some(Call { outputs, .. }) = stmt.call_mut() {
             for output in outputs {
                 output.dest.index = crate::ir::VALUE_BASE + output.register;
             }

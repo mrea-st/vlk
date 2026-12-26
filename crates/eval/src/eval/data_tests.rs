@@ -115,13 +115,13 @@ fn the_observer_sees_each_call_as_it_is_made() {
     let data = data();
     let call = Stmt {
         at: Some(0x10),
-        kind: StmtKind::Call(vlk_ir::ir::Call {
+        kind: StmtKind::Call(Box::new(vlk_ir::ir::Call {
             outputs: vec![vlk_ir::ir::CallOutput {
                 register: 0,
                 dest: RegRef::new(0, 64),
             }],
             ..vlk_ir::ir::Call::to(0x4000, CallingConvention::Lp64)
-        }),
+        })),
     };
     let ir = FunctionIr::single_block(
         ISA,

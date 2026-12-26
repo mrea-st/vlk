@@ -27,10 +27,14 @@ pub(crate) fn drop_stack_probes(blocks: &mut [Block], image: &Image) {
         let mut probes = Vec::new();
         for (position, stmt) in block.stmts.iter().enumerate() {
             let callee = match &stmt.kind {
-                StmtKind::Call(Call {
-                    through: Some(Expr::Reg { index, width: 64 }),
-                    ..
-                }) => slots.get(index).copied(),
+                StmtKind::Call(call)
+                    if let Call {
+                        through: Some(Expr::Reg { index, width: 64 }),
+                        ..
+                    } = &**call =>
+                {
+                    slots.get(index).copied()
+                }
                 _ => super::called(image, stmt),
             };
             let name = callee

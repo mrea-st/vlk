@@ -1089,13 +1089,13 @@ impl State {
                 start: target,
                 stmts: vec![Stmt {
                     at: None,
-                    kind: StmtKind::Call(Call {
+                    kind: StmtKind::Call(Box::new(Call {
                         target: Some(target),
                         ..Call::new(
                             CallKind::Tail,
                             vlk_analysis::lift::convention_of(binary.program(), target),
                         )
-                    }),
+                    })),
                 }],
             }]))
         } else {
@@ -1344,15 +1344,16 @@ impl State {
                 let target = self.resolve(evaluated)?;
                 self.jump(binary, target)?;
             }
-            StmtKind::Call(Call {
-                kind,
-                target,
-                through,
-                convention,
-                outputs,
-                next,
-                ..
-            }) => {
+            StmtKind::Call(call) => {
+                let Call {
+                    kind,
+                    target,
+                    through,
+                    convention,
+                    outputs,
+                    next,
+                    ..
+                } = &**call;
                 if *kind == CallKind::Syscall {
                     return match self.syscall(binary, *convention, outputs)? {
                         true => Ok(Some(Step::Stopped(Stop::Exit))),

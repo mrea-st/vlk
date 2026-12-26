@@ -3,7 +3,7 @@
 
 use crate::render::support::guarded;
 use crate::render::unit::Definition;
-use vlk_ir::ir::{Call, ResultRegister, Stmt, StmtKind};
+use vlk_ir::ir::{ResultRegister, Stmt, StmtKind};
 use vlk_types::types::Convention;
 
 const RESULT: &str = "vlk_syscall_result";
@@ -11,7 +11,7 @@ pub(in crate::render) const RESULTS: &str = "vlk_syscall_results";
 
 fn convention(call: &Stmt) -> Option<Convention> {
     match &call.kind {
-        StmtKind::Call(Call { convention, .. }) if convention.is_system_call() => Some(*convention),
+        StmtKind::Call(call) if call.convention.is_system_call() => Some(call.convention),
         _ => None,
     }
 }

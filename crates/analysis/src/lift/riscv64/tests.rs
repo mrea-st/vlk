@@ -236,8 +236,8 @@ fn a_far_call_names_its_target() {
     let ir = lifted(code(&[0x0000_0097, 0x0100_80e7, RET]));
     assert!(
         ir.code.blocks[0].stmts.iter().any(|stmt| matches!(
-            &stmt.kind,
-            StmtKind::Call(Call {
+            stmt.call(),
+            Some(Call {
                 target: Some(0x1010),
                 ..
             })

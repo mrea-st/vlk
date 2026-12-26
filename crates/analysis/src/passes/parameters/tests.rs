@@ -226,7 +226,7 @@ fn a_landing_pad_reads_no_parameter_in_a_register_the_unwinder_does_not_restore(
             Stmt::assign(RegRef::new(copy, 64), Expr::reg(7, 64)),
             Stmt {
                 at: Some(4),
-                kind: StmtKind::Call(call),
+                kind: StmtKind::Call(Box::new(call)),
             },
             Stmt::ret(Expr::reg(copy, 64)),
         ],
@@ -311,10 +311,7 @@ fn a_parameter_folded_across_a_call_is_kept_by_the_call() {
             ..
         },
         _,
-        Stmt {
-            kind: StmtKind::Call(Call { clobbers: None, .. }),
-            ..
-        },
+        call,
         Stmt {
             kind: StmtKind::Ret { value, .. },
             ..
@@ -323,6 +320,11 @@ fn a_parameter_folded_across_a_call_is_kept_by_the_call() {
     else {
         panic!("{}", ir.render());
     };
+    assert!(
+        matches!(call.call(), Some(Call { clobbers: None, .. })),
+        "{}",
+        ir.render()
+    );
     assert!(
         dest.index >= VARIABLE_BASE && dest.width == 64,
         "{}",
@@ -522,11 +524,11 @@ const PASSED: RegisterIndex = vlk_arch::arch::x86::XMM0 + 2;
 fn passed_on(outputs: Vec<CallOutput>, value: Expr) -> FunctionIr {
     let call = Stmt {
         at: Some(0),
-        kind: StmtKind::Call(Call {
+        kind: StmtKind::Call(Box::new(Call {
             floats_named: true,
             outputs,
             ..Call::to(0x2000, Convention::SysV).with_args(vec![Expr::reg(PASSED, 64)])
-        }),
+        })),
     };
     FunctionIr::single_block(
         Isa::X86_64,
@@ -596,10 +598,10 @@ fn a_parameter_reloaded_in_a_loop_is_read_through_its_entry_variable_there() {
         block(
             0x10,
             vec![
-                Stmt::from(StmtKind::Call(Call {
+                Stmt::from(StmtKind::Call(Box::new(Call {
                     floats_named: true,
                     ..Call::to(0x100, Convention::SysV).with_args(vec![low])
-                })),
+                }))),
                 Stmt::assign(RegRef::new(PASSED, 64), Expr::load(above(8), 4)),
                 Stmt::brif(
                     vlk_ir::ir::Cond::Ne,

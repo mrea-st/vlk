@@ -225,12 +225,12 @@ pub fn physical_float_parameters(
 fn single_arguments(ir: &FunctionIr, prototypes: &Prototypes) -> BTreeMap<u64, Vec<usize>> {
     let mut found: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
-        let StmtKind::Call(Call {
+        let Some(Call {
             target: Some(target),
             through: None,
             args: Some(args),
             ..
-        }) = &stmt.kind
+        }) = stmt.call()
         else {
             continue;
         };
@@ -285,12 +285,12 @@ fn narrow_single_arguments(ir: &mut FunctionIr, singles: &BTreeMap<u64, Vec<usiz
         .filter(|index| vlk_arch::arch::vector_half(isa, *index).is_some())
         .collect();
     for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
-        let StmtKind::Call(Call {
+        let Some(Call {
             target: Some(target),
             through: None,
             args: Some(args),
             ..
-        }) = &mut stmt.kind
+        }) = stmt.call_mut()
         else {
             continue;
         };
@@ -338,11 +338,11 @@ fn float_parameters(
         .iter_mut()
         .flat_map(|block| &mut block.stmts)
     {
-        if let StmtKind::Call(Call {
+        if let Some(Call {
             args: Some(_),
             floats_named,
             ..
-        }) = &mut stmt.kind
+        }) = stmt.call_mut()
         {
             *floats_named = true;
         }
@@ -398,12 +398,12 @@ fn pointer_types(ir: &mut FunctionIr, prototypes: &Prototypes) {
             copies.push((dest.index, *index));
             accepted.insert(*index);
         }
-        if let StmtKind::Call(Call {
+        if let Some(Call {
             target: Some(target),
             through: None,
             args: Some(args),
             ..
-        }) = &stmt.kind
+        }) = stmt.call()
         {
             let parameters: Option<Vec<&CType>> = match ir.callee_signature(*target) {
                 Some(signature) => Some(signature.params.iter().map(|(_, ty)| ty).collect()),
@@ -428,11 +428,11 @@ fn pointer_types(ir: &mut FunctionIr, prototypes: &Prototypes) {
                 }
             }
         }
-        if let StmtKind::Call(Call {
+        if let Some(Call {
             target: Some(target),
             through: None,
             ..
-        }) = &stmt.kind
+        }) = stmt.call()
             && let Some(output) = stmt.primary_call_output()
             && output.dest.width == 64
             && let Some(ty) = ir

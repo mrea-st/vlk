@@ -1,5 +1,5 @@
 use super::function::mentioned_names;
-use vlk_ir::ir::{Call, FunctionIr, StmtKind};
+use vlk_ir::ir::{Call, FunctionIr};
 
 /// The parameter and result types the symbols give the functions `ir`
 /// calls directly.
@@ -11,11 +11,11 @@ pub(super) fn prototypes(
     // by that prints the address of a string and not the string.
     let mut prototypes = vlk_analysis::passes::signature::Prototypes::default();
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
-        let StmtKind::Call(Call {
+        let Some(Call {
             target: Some(target),
             through: None,
             ..
-        }) = &stmt.kind
+        }) = stmt.call()
         else {
             continue;
         };

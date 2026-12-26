@@ -167,7 +167,7 @@ fn protected_ranges_cover_each_call_block_and_have_half_open_ends() {
 fn a_call_unwinds_from_where_it_is() {
     let at = |address: Option<u64>, kind: vlk_types::types::CallKind| {
         let mut call = call().with_origin(address);
-        let StmtKind::Call(Call { kind: own, .. }) = &mut call.kind else {
+        let Some(Call { kind: own, .. }) = call.call_mut() else {
             unreachable!()
         };
         *own = kind;

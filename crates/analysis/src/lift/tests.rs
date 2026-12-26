@@ -1083,13 +1083,11 @@ fn first_call(
     );
     let blocks =
         crate::analysis::lifts::lift_shared(&program, 0, len, &|_| summary.clone()).unwrap();
-    let Some(Stmt {
-        kind: StmtKind::Call(Call { kind, args, .. }),
-        ..
-    }) = blocks
+    let Some(Call { kind, args, .. }) = blocks
         .iter()
         .flat_map(|block| &block.stmts)
         .find(|stmt| matches!(&stmt.kind, StmtKind::Call(_)))
+        .and_then(Stmt::call)
     else {
         panic!("a call");
     };

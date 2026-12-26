@@ -292,16 +292,13 @@ fn results(image: &Image, ir: &FunctionIr) -> (ResultExtensions, ResultExtension
     let mut seen = rustc_hash::FxHashSet::default();
     let mut through_registers = Vec::new();
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
-        let Stmt {
-            at,
-            kind:
-                StmtKind::Call(Call {
-                    target,
-                    through,
-                    convention,
-                    ..
-                }),
-        } = stmt
+        let at = &stmt.at;
+        let Some(Call {
+            target,
+            through,
+            convention,
+            ..
+        }) = stmt.call()
         else {
             continue;
         };
@@ -390,15 +387,14 @@ fn through_parameters(image: &Image, ir: &FunctionIr, sites: &[u64]) -> BTreeMap
         .collect();
     let mut found = BTreeMap::new();
     for stmt in ssa.ir.code.blocks.iter().flat_map(|block| &block.stmts) {
-        let Stmt {
-            at: Some(at),
-            kind:
-                StmtKind::Call(Call {
-                    through: Some(Expr::Reg { index, width }),
-                    convention,
-                    ..
-                }),
-        } = stmt
+        let (
+            Some(at),
+            Some(Call {
+                through: Some(Expr::Reg { index, width }),
+                convention,
+                ..
+            }),
+        ) = (&stmt.at, stmt.call())
         else {
             continue;
         };

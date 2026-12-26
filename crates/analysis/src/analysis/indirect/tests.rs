@@ -113,8 +113,8 @@ fn stored_code_addresses_use_the_target_pointer_width() {
                     .unwrap();
                 assert_eq!(
                     matches!(
-                        &call.kind,
-                        StmtKind::Call(Call {
+                        call.call(),
+                        Some(Call {
                             target: Some(0x80),
                             through: None,
                             ..
@@ -272,7 +272,7 @@ fn resolved(program: &Program, mut blocks: Vec<Block>) -> Option<u64> {
         .flat_map(|block| &block.stmts)
         .rev()
         .find_map(|stmt| match &stmt.kind {
-            StmtKind::Call(Call { target, .. }) => Some(*target),
+            StmtKind::Call(call) => Some(call.target),
             _ => None,
         })
         .expect("a call")
@@ -382,21 +382,19 @@ fn overflowing_vtable_symbols_are_ignored() {
 fn a_resolved_tail_call_stays_a_tail_call() {
     let (program, mut blocks) =
         pointer_factory(Isa::X86_64, false, constant_factory(Isa::X86_64, 0x80));
-    let Some(Stmt {
-        kind: StmtKind::Call(Call { kind, .. }),
-        ..
-    }) = blocks
+    let Some(Call { kind, .. }) = blocks
         .iter_mut()
         .flat_map(|block| &mut block.stmts)
         .find(|stmt| {
             matches!(
-                &stmt.kind,
-                StmtKind::Call(Call {
+                stmt.call(),
+                Some(Call {
                     through: Some(_),
                     ..
                 })
             )
         })
+        .and_then(Stmt::call_mut)
     else {
         panic!("an indirect call");
     };
@@ -406,11 +404,15 @@ fn a_resolved_tail_call_stays_a_tail_call() {
         .iter()
         .flat_map(|block| &block.stmts)
         .find_map(|stmt| match &stmt.kind {
-            StmtKind::Call(Call {
-                kind,
-                target: Some(0x80),
-                ..
-            }) => Some(*kind),
+            StmtKind::Call(call)
+                if let Call {
+                    kind,
+                    target: Some(0x80),
+                    ..
+                } = &**call =>
+            {
+                Some(*kind)
+            }
             _ => None,
         });
     assert_eq!(resolved, Some(vlk_types::types::CallKind::Tail));
@@ -427,8 +429,8 @@ fn returned_pointer_factories_resolve_their_exact_callee() {
                 .flat_map(|block| &block.stmts)
                 .find(|stmt| {
                     matches!(
-                        &stmt.kind,
-                        StmtKind::Call(Call {
+                        stmt.call(),
+                        Some(Call {
                             target: Some(0x40),
                             ..
                         })
@@ -444,11 +446,11 @@ fn returned_pointer_factories_resolve_their_exact_callee() {
                 .collect();
             assert_eq!(calls.len(), 2);
             assert_eq!(format!("{:?}", calls[0]), factory_before);
-            let StmtKind::Call(Call {
+            let Some(Call {
                 target: Some(0x80),
                 via: Some(via),
                 ..
-            }) = &calls[1].kind
+            }) = calls[1].call()
             else {
                 panic!("{isa:?}: {calls:?}");
             };
@@ -486,12 +488,12 @@ fn go_function_value_factories_keep_the_existing_table_provenance() {
         .filter(|stmt| matches!(&stmt.kind, StmtKind::Call(_)))
         .collect();
     assert_eq!(calls.len(), 2);
-    let StmtKind::Call(Call {
+    let Some(Call {
         target: Some(0x80),
         convention: Convention::GoAmd64,
         via: Some(via),
         ..
-    }) = &calls[1].kind
+    }) = calls[1].call()
     else {
         panic!("{calls:?}");
     };
@@ -659,8 +661,8 @@ fn a_factory_returns_a_constant_only_where_every_path_agrees_on_immutable_data()
         resolve(&mut caller, &[], &program);
         let resolved = caller.iter().flat_map(|block| &block.stmts).any(|stmt| {
             matches!(
-                &stmt.kind,
-                StmtKind::Call(Call {
+                stmt.call(),
+                Some(Call {
                     target: Some(0x80),
                     through: None,
                     ..
@@ -799,7 +801,7 @@ fn constant_return_outputs_use_provenance_and_simultaneous_sources() {
             state.reg(VARIABLE_BASE),
             Value::Sym(Base::Def(0, 0, u32::MAX - 2), 0)
         );
-        let StmtKind::Call(Call { outputs, .. }) = &mut call.kind else {
+        let Some(Call { outputs, .. }) = call.call_mut() else {
             unreachable!()
         };
         outputs.reverse();
@@ -814,9 +816,9 @@ fn constant_return_outputs_use_provenance_and_simultaneous_sources() {
     let mut state = State::entry();
     tracker.step(&mut state, &call, (0, 0));
     assert_eq!(state.reg(VARIABLE_BASE + 1), Value::Unknown);
-    let StmtKind::Call(Call {
+    let Some(Call {
         outputs, clobbers, ..
-    }) = &mut call.kind
+    }) = call.call_mut()
     else {
         unreachable!()
     };
@@ -830,11 +832,11 @@ fn constant_return_outputs_use_provenance_and_simultaneous_sources() {
     state.set(0, Value::Const(0x3456, None));
     tracker.step(&mut state, &call, (0, 1));
     assert_eq!(state.reg(VARIABLE_BASE + 1), Value::Const(0x3456, None));
-    let StmtKind::Call(Call {
+    let Some(Call {
         convention,
         clobbers,
         ..
-    }) = &mut call.kind
+    }) = call.call_mut()
     else {
         unreachable!()
     };
@@ -953,8 +955,8 @@ fn returned_pointer_facts_require_a_closed_caller_cfg() {
         assert!(!closed_normal_flow(&caller, Edges::Any));
         resolve(&mut caller, &[], &program);
         assert!(matches!(
-            &caller[3].stmts[0].kind,
-            StmtKind::Call(Call {
+            caller[3].stmts[0].call(),
+            Some(Call {
                 target: None,
                 through: Some(_),
                 ..
@@ -966,8 +968,8 @@ fn returned_pointer_facts_require_a_closed_caller_cfg() {
     assert!(closed_normal_flow(&known_join, Edges::Any));
     resolve(&mut known_join, &[], &program);
     assert!(matches!(
-        &known_join[3].stmts[0].kind,
-        StmtKind::Call(Call {
+        known_join[3].stmts[0].call(),
+        Some(Call {
             target: None,
             through: Some(_),
             ..
@@ -991,8 +993,8 @@ fn returned_pointer_facts_require_a_closed_caller_cfg() {
     assert!(closed_normal_flow(&looped, Edges::Any));
     resolve(&mut looped, &[], &program);
     assert!(matches!(
-        &looped[2].stmts[0].kind,
-        StmtKind::Call(Call {
+        looped[2].stmts[0].call(),
+        Some(Call {
             target: Some(0x80),
             ..
         })
@@ -1064,8 +1066,8 @@ fn returned_pointer_facts_do_not_flow_through_exception_edges() {
     assert!(closed_normal_flow(&blocks, Edges::Any));
     resolve(&mut blocks, &pads, &program);
     assert!(matches!(
-        &blocks[1].stmts[0].kind,
-        StmtKind::Call(Call {
+        blocks[1].stmts[0].call(),
+        Some(Call {
             target: None,
             through: Some(_),
             ..
@@ -1078,8 +1080,8 @@ fn returned_pointer_facts_do_not_flow_through_exception_edges() {
     );
     resolve(&mut blocks, &pads, &program);
     assert!(matches!(
-        &blocks[1].stmts[0].kind,
-        StmtKind::Call(Call {
+        blocks[1].stmts[0].call(),
+        Some(Call {
             target: Some(0x80),
             ..
         })
@@ -1119,7 +1121,7 @@ fn indirect_tracking_uses_output_provenance_and_preserved_snapshots() {
         Value::Sym(Base::Def(0, 3, u32::MAX - 2), 0)
     );
 
-    let StmtKind::Call(Call { outputs, .. }) = &mut call.kind else {
+    let Some(Call { outputs, .. }) = call.call_mut() else {
         unreachable!()
     };
     *outputs = vec![
@@ -1152,8 +1154,8 @@ fn code_after_a_resolved_call_that_does_not_return_is_dropped() {
         .find(|block| {
             block.stmts.iter().any(|stmt| {
                 matches!(
-                    &stmt.kind,
-                    StmtKind::Call(Call {
+                    stmt.call(),
+                    Some(Call {
                         target: Some(0x80),
                         ..
                     })
@@ -1172,8 +1174,8 @@ fn code_after_a_resolved_call_that_does_not_return_is_dropped() {
         panic!("a call and a trap");
     };
     assert!(matches!(
-        &call.kind,
-        StmtKind::Call(Call {
+        call.call(),
+        Some(Call {
             target: Some(0x80),
             ..
         })
@@ -1243,8 +1245,8 @@ fn every_call_block_of_a_protected_range_flows_into_its_landing_pad() {
     resolve(&mut blocks, &pads, &program);
     assert!(
         matches!(
-            &blocks[2].stmts[0].kind,
-            StmtKind::Call(Call {
+            blocks[2].stmts[0].call(),
+            Some(Call {
                 target: None,
                 through: Some(_),
                 ..
@@ -1363,7 +1365,7 @@ fn virtual_call_candidates_follow_the_functions_added_and_removed() {
             .into_iter()
             .flat_map(|block| block.stmts)
             .find_map(|stmt| match stmt.kind {
-                StmtKind::Call(Call { via: Some(via), .. }) => Some(via.candidates),
+                StmtKind::Call(call) => call.via.map(|via| via.candidates),
                 _ => None,
             })
             .expect("a virtual call")

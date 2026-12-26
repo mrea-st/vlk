@@ -440,13 +440,13 @@ fn add_call_references(
     values: &FxHashMap<RegisterIndex, Expr>,
     add: &mut impl FnMut(u64, Kind),
 ) {
-    let StmtKind::Call(Call {
+    let Some(Call {
         target,
         kind,
         through,
         via,
         ..
-    }) = &stmt.kind
+    }) = stmt.call()
     else {
         return;
     };

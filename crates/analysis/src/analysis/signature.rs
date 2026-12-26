@@ -425,9 +425,9 @@ pub(super) fn recover_for(
 ) -> Signature {
     let image = program.image();
     let takes_single = |stmt: &Stmt, register: RegisterIndex| {
-        let StmtKind::Call(Call {
+        let Some(Call {
             target, through, ..
-        }) = &stmt.kind
+        }) = stmt.call()
         else {
             return false;
         };
@@ -1001,9 +1001,7 @@ fn recover_in(
         .iter()
         .flat_map(|block| &block.stmts)
         .filter_map(|stmt| match &stmt.kind {
-            StmtKind::Call(Call {
-                args: Some(args), ..
-            }) => Some(args),
+            StmtKind::Call(call) if let Some(args) = &call.args => Some(args),
             _ => None,
         })
         .flatten()
@@ -1401,15 +1399,10 @@ fn parameter_types(
                 note_integer_loads(value, origin, &mut pointer_elements);
             }
             // An argument the code calls or jumps through points at code.
-            StmtKind::Call(Call {
-                through: Some(Expr::Reg { index, .. }),
-                ..
-            })
-            | StmtKind::BrIndirect {
-                target: Expr::Reg { index, .. },
-                ..
-            } => {
-                if let Some(param) = origin.get(index) {
+            StmtKind::Call(_) | StmtKind::BrIndirect { .. } => {
+                if let Some(Expr::Reg { index, .. }) = stmt.through()
+                    && let Some(param) = origin.get(index)
+                {
                     code_pointers.insert(*param);
                 }
             }
@@ -1714,13 +1707,14 @@ fn register_inputs(
                     }
                 }
                 StmtKind::Ret { .. } => {}
-                StmtKind::Call(Call {
-                    kind,
-                    convention: called,
-                    through,
-                    args,
-                    ..
-                }) => {
+                StmtKind::Call(call) => {
+                    let Call {
+                        kind,
+                        convention: called,
+                        through,
+                        args,
+                        ..
+                    } = &**call;
                     for value in through.iter().chain(args.iter().flatten()) {
                         vlk_ir::ir::visit::collect_reads(value, &mut used);
                     }
@@ -1816,7 +1810,7 @@ fn call_writes(stmt: &Stmt, go: bool) -> Registers {
     // A compiler that knows the callee leaves arguments in the registers it keeps, also
     // those the convention lets it change. Go's does not.
     let mut written = Registers::default();
-    let StmtKind::Call(Call { convention, .. }) = &stmt.kind else {
+    let Some(Call { convention, .. }) = stmt.call() else {
         return written;
     };
     vlk_ir::ir::visit::for_each_write(stmt, |register| written.insert(register));
@@ -2056,12 +2050,12 @@ fn handed_on(
     };
     let entry = origins.settle(blocks);
     origins.visit(blocks, &entry, &mut |_, _, stmt, origin| {
-        let StmtKind::Call(Call {
+        let Some(Call {
             target: Some(target),
             args,
             convention,
             ..
-        }) = &stmt.kind
+        }) = stmt.call()
         else {
             return;
         };
@@ -2098,9 +2092,9 @@ fn prototype_types(
 ) -> FxHashMap<RegisterIndex, CType> {
     let mut offered: FxHashMap<RegisterIndex, CType> = FxHashMap::default();
     origins.visit(blocks, entry, &mut |_, _, stmt, origin| {
-        let StmtKind::Call(Call {
+        let Some(Call {
             args, convention, ..
-        }) = &stmt.kind
+        }) = stmt.call()
         else {
             return;
         };

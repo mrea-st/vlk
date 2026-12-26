@@ -71,19 +71,27 @@ pub(super) fn drop_unread_indirect_result(ir: &mut FunctionIr, program: &Program
         {
             true
         }
-        StmtKind::Call(Call {
-            target: Some(target),
-            args: Some(_),
-            ..
-        }) if !summary::summary(program, *target).indirect_result => {
+        StmtKind::Call(call)
+            if let Call {
+                target: Some(target),
+                args: Some(_),
+                ..
+            } = &**call
+                && !summary::summary(program, *target).indirect_result =>
+        {
             after && !stmt.call_clobbers().contains(INDIRECT)
         }
-        StmtKind::Call(Call {
-            target: None,
-            through: Some(through),
-            args: Some(_),
-            ..
-        }) if declared(through) => after && !stmt.call_clobbers().contains(INDIRECT),
+        StmtKind::Call(call)
+            if let Call {
+                target: None,
+                through: Some(through),
+                args: Some(_),
+                ..
+            } = &**call
+                && declared(through) =>
+        {
+            after && !stmt.call_clobbers().contains(INDIRECT)
+        }
         _ => {
             vlk_ir::ir::visit::statement_reads_register(stmt, INDIRECT)
                 || (after && !vlk_ir::ir::visit::statement_writes_register(stmt, INDIRECT))
@@ -266,11 +274,13 @@ fn memory_through(
                         reach(offset?, u64::from(*width))?;
                     }
                 }
-                StmtKind::Call(Call {
-                    target,
-                    args: Some(args),
-                    ..
-                }) => {
+                StmtKind::Call(call)
+                    if let Call {
+                        target,
+                        args: Some(args),
+                        ..
+                    } = &**call =>
+                {
                     for (position, arg) in args.iter().enumerate() {
                         match (origin(arg, &state), written(stmt, position), target) {
                             (None, ..) => open |= contains_origin(arg, &state),
@@ -283,7 +293,7 @@ fn memory_through(
                         }
                     }
                 }
-                StmtKind::Call(Call { args: None, .. }) => {
+                StmtKind::Call(call) if call.args.is_none() => {
                     open |= stmt
                         .unnamed_call_reads()
                         .any(|register| state.contains_key(&register));
@@ -422,9 +432,9 @@ fn result_reads(ir: &FunctionIr, frame: &Frame, calls: &dyn Fn(&Stmt) -> bool, f
     let mut stored: Vec<(i64, i64)> = Vec::new();
     let mut read: Vec<(i64, i64)> = Vec::new();
     frame.visit(&ir.code.blocks, |state, _, stmt| {
-        if let StmtKind::Call(Call {
+        if let Some(Call {
             args: Some(args), ..
-        }) = &stmt.kind
+        }) = stmt.call()
         {
             let result = args.len().checked_sub(1).filter(|_| calls(stmt));
             for (position, arg) in args.iter().enumerate() {
@@ -501,9 +511,7 @@ fn result_room(ir: &FunctionIr, frame: &Frame, calls: &dyn Fn(&Stmt) -> bool) ->
             .into_iter()
             .any(|operand| unplaced(operand, &known));
         match &stmt.kind {
-            StmtKind::Call(Call {
-                args: Some(args), ..
-            }) => {
+            StmtKind::Call(call) if let Some(args) = &call.args => {
                 let result = args.len().checked_sub(1).filter(|_| calls(stmt));
                 for (position, arg) in args.iter().enumerate() {
                     match state.stack(arg) {
@@ -881,11 +889,11 @@ pub(super) fn settle(
         .iter()
         .flat_map(|block| &block.stmts)
     {
-        let StmtKind::Call(Call {
+        let Some(Call {
             target: Some(target),
             through: None,
             ..
-        }) = &stmt.kind
+        }) = stmt.call()
         else {
             continue;
         };
@@ -948,7 +956,7 @@ fn declared_memory_result(ir: &FunctionIr) -> Option<(RegisterIndex, vlk_types::
 /// Whether `stmt` calls `target` with the result address as its last
 /// argument, which a call passes after the `count - 1` others.
 fn calls_with_result(stmt: &Stmt, target: u64, count: usize) -> bool {
-    matches!(&stmt.kind, StmtKind::Call(Call {
+    matches!(stmt.call(), Some(Call {
         target: Some(called),
         through: None,
         args: Some(args),

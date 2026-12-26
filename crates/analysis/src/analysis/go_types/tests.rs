@@ -1,6 +1,6 @@
 use super::*;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{CallOutput, RegRef, Stmt, VARIABLE_BASE};
+use vlk_ir::ir::{CallOutput, RegRef, Stmt, StmtKind, VARIABLE_BASE};
 use vlk_types::types::Convention;
 
 fn allocation(target: u64, descriptor: u64) -> Stmt {

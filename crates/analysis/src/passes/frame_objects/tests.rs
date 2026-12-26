@@ -80,14 +80,14 @@ fn filled(isa: Isa, bytes: i64) -> super::Layout {
     let clear = |offset| Stmt::store(at(offset), Expr::number(0), 1);
     let call = Stmt {
         at: Some(0x200),
-        kind: StmtKind::Call(Call {
+        kind: StmtKind::Call(Box::new(Call {
             target: Some(0x100),
             args: Some(vec![at(-16), Expr::number(0), Expr::number(bytes as u64)]),
             ..Call::new(
                 vlk_types::types::CallKind::Invoke,
                 vlk_types::types::Convention::Aapcs64,
             )
-        }),
+        })),
     };
     let ir = FunctionIr::single_block(
         isa,
@@ -95,8 +95,8 @@ fn filled(isa: Isa, bytes: i64) -> super::Layout {
     );
     let named = |stmt: &Stmt| {
         matches!(
-            &stmt.kind,
-            StmtKind::Call(Call {
+            stmt.call(),
+            Some(Call {
                 target: Some(0x100),
                 ..
             })
@@ -112,14 +112,14 @@ fn filled(isa: Isa, bytes: i64) -> super::Layout {
 fn an_index_from_a_base_beside_an_array_is_in_the_object_of_the_array() {
     let call = |argument| Stmt {
         at: Some(0x200),
-        kind: StmtKind::Call(Call {
+        kind: StmtKind::Call(Box::new(Call {
             target: Some(0x100),
             args: Some(vec![argument]),
             ..Call::new(
                 vlk_types::types::CallKind::Invoke,
                 vlk_types::types::Convention::Aapcs64,
             )
-        }),
+        })),
     };
     let indexed = |base, index| Expr::bin(BinOp::Add, slot(base), index);
     let any = || Expr::reg(1, 64);
@@ -156,14 +156,14 @@ fn an_index_from_a_base_beside_an_array_is_in_the_object_of_the_array() {
 fn an_index_counted_from_below_a_scalar_is_in_the_object_of_the_array() {
     let call = |argument| Stmt {
         at: Some(0x200),
-        kind: StmtKind::Call(Call {
+        kind: StmtKind::Call(Box::new(Call {
             target: Some(0x100),
             args: Some(vec![argument]),
             ..Call::new(
                 vlk_types::types::CallKind::Invoke,
                 vlk_types::types::Convention::Aapcs64,
             )
-        }),
+        })),
     };
     let stmts = vec![
         call(slot(-48)),
@@ -284,14 +284,14 @@ fn an_address_a_pointer_is_compared_with_ends_the_object_the_pointer_is_in() {
         let pointer = || Expr::load(slot(-40), 8);
         let call = |argument| Stmt {
             at: Some(0x200),
-            kind: StmtKind::Call(Call {
+            kind: StmtKind::Call(Box::new(Call {
                 target: Some(0x100),
                 args: Some(vec![argument]),
                 ..Call::new(
                     vlk_types::types::CallKind::Invoke,
                     vlk_types::types::Convention::Aapcs64,
                 )
-            }),
+            })),
         };
         let block = |start, stmts| vlk_ir::ir::Block { start, stmts };
         let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
@@ -430,14 +430,14 @@ fn an_index_that_may_be_of_the_next_array_joins_both() {
     use vlk_ir::ir::RegRef;
     let passed = |offset| Stmt {
         at: Some(0x200),
-        kind: StmtKind::Call(Call {
+        kind: StmtKind::Call(Box::new(Call {
             target: Some(0x100),
             args: Some(vec![slot(offset)]),
             ..Call::new(
                 vlk_types::types::CallKind::Invoke,
                 vlk_types::types::Convention::Aapcs64,
             )
-        }),
+        })),
     };
     let bin = |op, lhs, number| Expr::bin(op, lhs, Expr::number(number));
     let any = || bin(BinOp::Shl, Expr::reg(1, 64), 2);
@@ -506,14 +506,14 @@ fn an_index_that_may_be_of_the_next_array_joins_both() {
 fn slots_above_an_address_handed_out_are_in_its_object() {
     let call = |target, argument: Expr| Stmt {
         at: Some(0x200),
-        kind: StmtKind::Call(Call {
+        kind: StmtKind::Call(Box::new(Call {
             target: Some(target),
             args: Some(vec![argument, Expr::number(0), Expr::number(4)]),
             ..Call::new(
                 vlk_types::types::CallKind::Invoke,
                 vlk_types::types::Convention::Aapcs64,
             )
-        }),
+        })),
     };
     let placed = |stmts: Vec<Stmt>, above: i64| {
         let element = Expr::choice(
@@ -567,14 +567,14 @@ fn slots_above_an_address_handed_out_are_in_its_object() {
 fn an_index_added_where_no_object_starts_may_be_of_any_above() {
     let use_of = |argument: Expr| Stmt {
         at: Some(0x200),
-        kind: StmtKind::Call(Call {
+        kind: StmtKind::Call(Box::new(Call {
             target: Some(0x300),
             args: Some(vec![argument]),
             ..Call::new(
                 vlk_types::types::CallKind::Invoke,
                 vlk_types::types::Convention::Aapcs64,
             )
-        }),
+        })),
     };
     let index = Expr::bin(BinOp::Mul, Expr::reg(0, 64), Expr::number(4));
     let joined = |before: Vec<Stmt>| {

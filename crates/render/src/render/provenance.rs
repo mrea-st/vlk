@@ -78,13 +78,13 @@ impl Facts {
                 }
                 Node::Stmt(
                     stmt @ Stmt {
-                        kind:
-                            StmtKind::Call(Call {
-                                target, via, args, ..
-                            }),
+                        kind: StmtKind::Call(call),
                         ..
                     },
                 ) => {
+                    let Call {
+                        target, via, args, ..
+                    } = &**call;
                     let name = target
                         .and_then(|target| {
                             ctx.symbols

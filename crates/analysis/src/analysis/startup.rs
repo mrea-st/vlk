@@ -1,7 +1,7 @@
 //! The `main` that the code at the entry of a program passes to the C runtime.
 
 use vlk_base::target::{Format, Isa};
-use vlk_ir::ir::{Call, Expr, StmtKind};
+use vlk_ir::ir::{Call, Expr};
 use vlk_loader::loader::{Image, discover};
 use vlk_program::program::Program;
 
@@ -41,9 +41,9 @@ fn passed_main(program: &Program) -> Option<u64> {
         .iter()
         .flat_map(|block| &block.stmts)
         .find_map(|stmt| {
-            let StmtKind::Call(Call {
+            let Some(Call {
                 args: Some(args), ..
-            }) = &stmt.kind
+            }) = stmt.call()
             else {
                 return None;
             };

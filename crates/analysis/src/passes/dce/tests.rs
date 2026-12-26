@@ -54,7 +54,7 @@ fn a_switch_keeps_what_one_of_its_cases_reads_and_drops_what_none_does() {
 #[test]
 fn a_goroutine_set_for_a_callee_stays() {
     let left = |callee, register| {
-        let call = Stmt::from(StmtKind::Call(Call::to(0x40, callee).with_args(Vec::new())));
+        let call = Stmt::from(Call::to(0x40, callee).with_args(Vec::new()));
         let mut ir = FunctionIr::single_block(
             Isa::AArch64,
             vec![copy(register, 6), call, ret(Expr::reg(0, 64))],

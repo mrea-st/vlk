@@ -26,10 +26,7 @@ fn after_call(rest: Vec<Stmt>) -> Fate {
 
 fn target_of(call: &Stmt) -> u64 {
     match &call.kind {
-        StmtKind::Call(Call {
-            target: Some(target),
-            ..
-        }) => *target,
+        StmtKind::Call(call) if let Some(target) = &call.target => *target,
         _ => 0,
     }
 }
@@ -119,11 +116,11 @@ fn a_call_through_the_second_result_reads_it() {
     let image =
         vlk_loader::loader::Image::from_code(vlk_base::target::Isa::X86_64, 0x1000, Vec::new());
     let call = |target, through| {
-        Stmt::from(StmtKind::Call(Call {
+        Stmt::from(StmtKind::Call(Box::new(Call {
             target,
             through,
             ..Call::new(CallKind::Invoke, Convention::SysV)
-        }))
+        })))
     };
     for (table, read) in [(RDX, 1), (RCX, 0)] {
         let method = Expr::load(
@@ -331,9 +328,9 @@ fn result_liveness_distinguishes_preserving_calls_and_named_destinations() {
         )
     });
     assert_eq!(super::event(&call, 0, &mut |_| Fate::Read), None);
-    let StmtKind::Call(Call {
+    let Some(Call {
         outputs, clobbers, ..
-    }) = &mut call.kind
+    }) = call.call_mut()
     else {
         unreachable!()
     };
@@ -346,9 +343,9 @@ fn result_liveness_distinguishes_preserving_calls_and_named_destinations() {
         super::event(&call, 0, &mut |_| Fate::Read),
         Some(Fate::Unused)
     );
-    let StmtKind::Call(Call {
+    let Some(Call {
         outputs, clobbers, ..
-    }) = &mut call.kind
+    }) = call.call_mut()
     else {
         unreachable!()
     };

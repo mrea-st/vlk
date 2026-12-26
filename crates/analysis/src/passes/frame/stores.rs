@@ -181,13 +181,13 @@ fn add(live: &mut Bytes, other: &Bytes) {
 /// Whether each byte of the caller's frame is one of those Go's function table gives a
 /// callee of its assembly for arguments, past the ones the call names.
 fn unnamed_arguments(state: &State, stmt: &Stmt) -> Option<impl Fn(Address) -> bool + use<>> {
-    let StmtKind::Call(Call {
+    let Some(Call {
         args: Some(args),
         convention,
         argument_bytes: Some(bytes),
         stack_depth,
         ..
-    }) = &stmt.kind
+    }) = stmt.call()
     else {
         return None;
     };
@@ -215,10 +215,8 @@ impl Effect {
         // code that has an address in the frame reads what it likes.
         let mut effect = Self {
             reads_all: is_list_access(stmt)
-                || matches!(
-                    &stmt.kind,
-                    StmtKind::Unsupported { .. } | StmtKind::Call(Call { args: None, .. })
-                )
+                || matches!(&stmt.kind, StmtKind::Unsupported { .. })
+                || matches!(stmt.call(), Some(Call { args: None, .. }))
                 || matches!(&stmt.kind, StmtKind::Call(_) | StmtKind::Machine { .. })
                     && state.escaped_after(stmt),
             ..Self::default()
