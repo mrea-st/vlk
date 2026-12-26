@@ -414,46 +414,67 @@ fn search(
 }
 
 /// The functions `ir` calls directly with arguments whose results it may use as addresses:
-/// it calls, stores, returns or assigns something that reads all bits of one.
+/// it calls, stores or returns what may be all bits of one.
 fn results_used_whole(ir: &FunctionIr) -> FxHashSet<u64> {
     let statements = || ir.code.blocks.iter().flat_map(|block| &block.stmts);
-    let mut results: FxHashMap<RegisterIndex, Vec<u64>> = FxHashMap::default();
+    let mut results: Vec<(RegisterIndex, u64)> = Vec::new();
     for call in statements().filter_map(Stmt::call) {
         if let (Some(target), Some(args)) = (call.target, &call.args)
             && !args.is_empty()
         {
-            for output in &call.outputs {
-                if output.register == crate::arch::RETURN {
-                    results.entry(output.dest.index).or_default().push(target);
-                }
-            }
+            let returned = call.outputs.iter();
+            let returned = returned.filter(|output| output.register == crate::arch::RETURN);
+            results.extend(returned.map(|output| (output.dest.index, target)));
         }
     }
-    let mut used = FxHashSet::default();
+    if results.is_empty() {
+        return FxHashSet::default();
+    }
+    let bits = crate::arch::pointer_bits(ir.isa);
+    let mut used: FxHashSet<RegisterIndex> = FxHashSet::default();
     for stmt in statements() {
-        if results.is_empty() {
-            break;
-        }
         let value = match &stmt.kind {
-            StmtKind::Assign { value, .. }
-            | StmtKind::Store { value, .. }
-            | StmtKind::Ret { value, .. } => Some(value),
+            StmtKind::Store { value, .. } | StmtKind::Ret { value, .. } => Some(value),
             StmtKind::Call(call) => call.through.as_ref(),
             _ => None,
         };
         if let Some(value) = value {
-            for_each_whole(value, crate::arch::pointer_bits(ir.isa), &mut |register| {
-                used.extend(results.remove(&register).into_iter().flatten());
+            for_each_whole(value, bits, &mut |register| {
+                used.insert(register);
             });
         }
     }
-    used
+    // And what those registers are given.
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for block in ir.code.blocks.iter().rev() {
+            for stmt in block.stmts.iter().rev() {
+                if let StmtKind::Assign { dest, value } = &stmt.kind
+                    && used.contains(&dest.index)
+                {
+                    for_each_whole(value, bits, &mut |register| {
+                        changed |= used.insert(register);
+                    });
+                }
+                for (output, source) in stmt.preserved_output_sources() {
+                    if used.contains(&stmt.call_outputs()[output].dest.index) {
+                        changed |= used.insert(source);
+                    }
+                }
+            }
+        }
+    }
+    results.retain(|(register, _)| used.contains(register));
+    results.into_iter().map(|(_, target)| target).collect()
 }
 
-/// Visits the registers `value` reads at `bits` bits or more.
+/// Visits the registers of which `value` may hold all of `bits` bits or more.
 fn for_each_whole(value: &Expr, bits: u8, visit: &mut impl FnMut(RegisterIndex)) {
     match value {
         Expr::Reg { index, width } if *width >= bits => visit(*index),
+        // What is loaded from an address is not that address.
+        Expr::Load { .. } => {}
         _ => {
             for child in crate::ir::visit::children(value) {
                 for_each_whole(child, bits, visit);
