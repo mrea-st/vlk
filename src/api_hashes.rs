@@ -1,4 +1,5 @@
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::sync::Arc;
 use std::time::Instant;
 use vlk_arch::arch::RegisterIndex;
 
@@ -7,7 +8,8 @@ use serde::Serialize;
 use crate::addr::Word;
 use crate::emulation::{Memory, MemoryWrite, Options};
 use crate::ir::{BinOp, Call, Cond, Expr, FunctionIr, Stmt, StmtKind};
-use crate::program::Program;
+use crate::program::{Memo, Program};
+
 use crate::ssa::Ssa;
 use crate::types::CType;
 
@@ -287,22 +289,37 @@ impl<'a> Flow<'a> {
     }
 }
 
+/// The functions so far whose results are used as addresses, with the code of those that
+/// may look them up by a hash: none where no loop compares anything with a parameter.
+pub(crate) type Resolvers = Memo<u64, Option<Arc<FunctionIr>>>;
+
+/// The code of a function as analyzed before, where that is kept.
+pub(crate) type Kept<'a> = &'a dyn Fn(u64) -> Option<FunctionIr>;
+
 /// The hashed imports `ir` resolves, or an error when `deadline` passed
 /// before the search finished: a search the deadline cut short would miss
 /// candidates without saying so.
 pub(crate) fn recover(
     program: &Program,
+    resolvers: &Resolvers,
+    kept: Kept<'_>,
     ir: &FunctionIr,
     deadline: Option<Instant>,
 ) -> crate::error::Result<Vec<ApiHash>> {
-    let hashes = search(program, ir, deadline);
+    let hashes = search(program, resolvers, kept, ir, deadline);
     // The deadline only moves closer, so if it has not passed now, it
     // stopped nothing during the search.
     crate::deadline::passed(deadline)?;
     Ok(hashes)
 }
 
-fn search(program: &Program, ir: &FunctionIr, deadline: Option<Instant>) -> Vec<ApiHash> {
+fn search(
+    program: &Program,
+    resolvers: &Resolvers,
+    kept: Kept<'_>,
+    ir: &FunctionIr,
+    deadline: Option<Instant>,
+) -> Vec<ApiHash> {
     let image = program.image();
     if image.go_code(ir.addr) {
         return Vec::new();
@@ -316,7 +333,9 @@ fn search(program: &Program, ir: &FunctionIr, deadline: Option<Instant>) -> Vec<
         .any(|stmt| {
             matches!(&stmt.kind,
             StmtKind::Call(Call { target: Some(target), args: Some(args), .. })
-                if !args.is_empty() && repeats(program, *target))
+                if !args.is_empty()
+                    && repeats(program, *target)
+                    && !matches!(resolvers.get(*target), Some(None)))
         });
     if !may_resolve {
         return Vec::new();
@@ -328,6 +347,8 @@ fn search(program: &Program, ir: &FunctionIr, deadline: Option<Instant>) -> Vec<
     let usages = flow.usages(&ssa.ir);
     let mut search = Search {
         program,
+        resolvers,
+        kept,
         caller: ir,
         flow: &flow,
         deadline,
@@ -395,6 +416,8 @@ fn low_bytes(width: u8) -> u64 {
 
 struct Search<'a> {
     program: &'a Program,
+    resolvers: &'a Resolvers,
+    kept: Kept<'a>,
     caller: &'a FunctionIr,
     flow: &'a Flow<'a>,
     deadline: Option<Instant>,
@@ -427,75 +450,97 @@ struct Comparison<'a> {
     mask: u64,
 }
 
+/// The comparisons for equality in the loops of `resolver` of something with a parameter.
+fn comparisons<'a>(resolver: &Resolver<'a>) -> Vec<Comparison<'a>> {
+    let Resolver { ir, ssa, flow, .. } = *resolver;
+    let cfg = crate::ir::cfg::Cfg::normal(&ssa.ir.code.blocks);
+    let repeated = std::iter::zip(&ssa.ir.code.blocks, cfg.loops())
+        .filter(|(_, header)| header.is_some())
+        .flat_map(|(block, _)| &block.stmts);
+    let mut found = Vec::new();
+    for stmt in repeated {
+        let StmtKind::Brif {
+            cond: Cond::Eq | Cond::Ne,
+            lhs,
+            rhs,
+            ..
+        } = &stmt.kind
+        else {
+            continue;
+        };
+        for (hashed, wanted) in [(lhs, rhs), (rhs, lhs)] {
+            let (hashed, hashed_mask) = flow.comparison_source_and_mask(hashed);
+            let (wanted, wanted_mask) = flow.comparison_source_and_mask(wanted);
+            let Some(parameter) =
+                parameter_position(wanted, resolver).filter(|_| !matches!(hashed, Expr::Const(..)))
+            else {
+                continue;
+            };
+            let declared = ir
+                .declaration
+                .params
+                .get(parameter)
+                .and_then(|param| param.ty.integer())
+                .map_or(u64::MAX, |(bits, _)| u64::MAX >> (64 - bits.clamp(1, 64)));
+            let mask = hashed_mask & wanted_mask & declared;
+            if mask != 0 {
+                found.push(Comparison {
+                    hashed,
+                    parameter,
+                    mask,
+                });
+            }
+        }
+    }
+    found
+}
+
 impl Search<'_> {
     fn resolve(&mut self, call: &LookupCall<'_>) {
-        let program = self.program;
-        let Some(function) = program.image().functions.get(&call.resolver) else {
+        let Some(ir) = self.resolver(call.resolver) else {
             return;
         };
-        if !repeats(program, call.resolver) {
-            return;
-        }
-        let Ok(analysis) = crate::analysis::analyze(program, function, self.deadline) else {
-            return;
-        };
-        let Some(ssa) = prepare_ssa(&analysis.ir) else {
+        let Some(ssa) = prepare_ssa(&ir) else {
             return;
         };
         let flow = Flow::new(&ssa);
         let resolver = Resolver {
             addr: call.resolver,
-            ir: &analysis.ir,
+            ir: &ir,
             ssa: &ssa,
             flow: &flow,
         };
-        let cfg = crate::ir::cfg::Cfg::normal(&ssa.ir.code.blocks);
-        let repeated = std::iter::zip(&ssa.ir.code.blocks, cfg.loops())
-            .filter(|(_, header)| header.is_some())
-            .flat_map(|(block, _)| &block.stmts);
-        for stmt in repeated {
-            let StmtKind::Brif {
-                cond: Cond::Eq | Cond::Ne,
-                lhs,
-                rhs,
-                ..
-            } = &stmt.kind
-            else {
-                continue;
-            };
-            for (hashed, wanted) in [(lhs, rhs), (rhs, lhs)] {
-                let (hashed, hashed_mask) = flow.comparison_source_and_mask(hashed);
-                let (wanted, wanted_mask) = flow.comparison_source_and_mask(wanted);
-                let Some(parameter) = parameter_position(wanted, &resolver)
-                    .filter(|_| !matches!(hashed, Expr::Const(..)))
-                else {
-                    continue;
-                };
-                let declared = analysis
-                    .ir
-                    .declaration
-                    .params
-                    .get(parameter)
-                    .and_then(|param| param.ty.integer())
-                    .map_or(u64::MAX, |(bits, _)| u64::MAX >> (64 - bits.clamp(1, 64)));
-                let mask = hashed_mask & wanted_mask & declared;
-                if mask == 0 {
-                    continue;
-                }
-                let comparison = Comparison {
-                    hashed,
-                    parameter,
-                    mask,
-                };
-                let found = match flow.call(hashed) {
-                    Some((routine, arguments)) => {
-                        self.hashed_by(call, &resolver, &comparison, routine, arguments)
-                    }
-                    None => self.emulated(call, &resolver, &comparison),
-                };
-                self.results.extend(found);
-            }
+        let comparisons = comparisons(&resolver);
+        if comparisons.is_empty() {
+            self.resolvers.insert(call.resolver, None);
         }
+        for comparison in comparisons {
+            let found = match flow.call(comparison.hashed) {
+                Some((routine, arguments)) => {
+                    self.hashed_by(call, &resolver, &comparison, routine, arguments)
+                }
+                None => self.emulated(call, &resolver, &comparison),
+            };
+            self.results.extend(found);
+        }
+    }
+
+    /// The code of the function at `addr`, where it may look an address up by a hash.
+    fn resolver(&self, addr: u64) -> Option<Arc<FunctionIr>> {
+        if let Some(known) = self.resolvers.get(addr) {
+            return known;
+        }
+        let function = self.program.image().functions.get(&addr)?;
+        if !repeats(self.program, addr) {
+            return None;
+        }
+        let analyzed = || {
+            let analysis = crate::analysis::analyze(self.program, function, self.deadline);
+            Some(analysis.ok()?.ir)
+        };
+        let ir = Arc::new((self.kept)(addr).or_else(analyzed)?);
+        self.resolvers.insert(addr, Some(Arc::clone(&ir)));
+        Some(ir)
     }
 
     /// The names whose hashes, as `routine` computes them, are the one looked for.

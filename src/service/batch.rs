@@ -652,6 +652,7 @@ impl Binary {
                 &analysis,
                 request.overrides,
                 &decoded_strings,
+                &|addr| Some(request.spill.load(addr)?.ok()?.ok()?.ir),
                 request.deadline,
             )?
             .0)

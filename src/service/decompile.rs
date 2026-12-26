@@ -61,7 +61,11 @@ impl Binary {
             })
             .collect();
         crate::analysis::sharing::apply(&mut analysis, &parameters);
-        self.render_analysis(&analysis, &overrides, &decoded_strings, deadline)
+        let kept = |addr| {
+            let analysis = self.derived.analyses.get(&addr)?.as_ref().ok()?;
+            Some(analysis.ir.clone())
+        };
+        self.render_analysis(&analysis, &overrides, &decoded_strings, &kept, deadline)
     }
 
     pub(super) fn render_analysis(
@@ -69,6 +73,7 @@ impl Binary {
         analysis: &Analysis,
         overrides: &BTreeMap<u64, DeclaredSignature>,
         decoded_strings: &[crate::eval::emulation::DecodedString],
+        kept: crate::api_hashes::Kept<'_>,
         deadline: Option<Instant>,
     ) -> Result<(render::Unit, Vec<ApiHash>)> {
         passed(deadline)?;
@@ -85,7 +90,13 @@ impl Binary {
             project.apply(prepared, ir.to_mut(), &mut symbols)?;
             apply_overrides(ir.to_mut(), overrides)?;
         }
-        let api_hashes = crate::api_hashes::recover(&self.program, &ir, deadline)?;
+        let api_hashes = crate::api_hashes::recover(
+            &self.program,
+            &self.derived.resolvers,
+            kept,
+            &ir,
+            deadline,
+        )?;
         let mut function_symbols = render::FunctionSymbols::new(&symbols);
         function_symbols.addresses = self.printing.instruction_addresses;
         let decoded = decoded_strings

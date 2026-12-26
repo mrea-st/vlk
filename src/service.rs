@@ -130,6 +130,7 @@ struct Derived {
     decoded_strings: FxHashMap<u64, Vec<crate::eval::emulation::DecodedString>>,
     navigation: Option<crate::xrefs::Index>,
     similarity: Option<crate::similar::Index>,
+    resolvers: crate::api_hashes::Resolvers,
     analyses: FxHashMap<u64, Result<Analysis, LiftError>>,
     shared_analyses: FxHashMap<u64, Result<Analysis, LiftError>>,
     /// The structures every function of the binary shares, and whether the
