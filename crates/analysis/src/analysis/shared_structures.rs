@@ -108,9 +108,10 @@ struct Facts {
 pub struct Summary {
     addr: u64,
     pointer: u8,
-    edges: Vec<Edge>,
-    seeds: BTreeMap<Node, Seed>,
-    facts: BTreeMap<Node, Facts>,
+    edges: Box<[Edge]>,
+    seeds: Box<[(Node, Seed)]>,
+    /// What its nodes show, in their order.
+    facts: Box<[(Node, Facts)]>,
     /// The parameters a call's pointer arguments can reach.
     pointer_params: BTreeSet<RegisterIndex>,
     returns_pointer: bool,
@@ -341,7 +342,7 @@ impl Summary {
             matches!(node, Node::Register(..) | Node::Slot(..)) && !seeds.contains_key(node)
         });
         let facts = if asked.is_empty() {
-            BTreeMap::new()
+            Box::default()
         } else {
             let accesses = Accesses::with(ir, frame, copies, settings);
             asked
@@ -358,8 +359,8 @@ impl Summary {
         Summary {
             addr: ir.addr,
             pointer,
-            edges,
-            seeds,
+            edges: edges.into(),
+            seeds: seeds.into_iter().collect(),
             facts,
             pointer_params,
             returns_pointer,
@@ -600,7 +601,9 @@ struct Unifier<'a, 's> {
 impl Unifier<'_, '_> {
     fn facts(&self, node: usize) -> Option<&Facts> {
         let node = self.flow.nodes[node];
-        self.summaries[node.function()?].facts.get(&node.of(0))
+        let facts = &self.summaries[node.function()?].facts;
+        let at = facts.binary_search_by_key(&node.of(0), |(node, _)| *node);
+        at.ok().map(|at| &facts[at].1)
     }
 
     /// The element size the node's own accesses or recovered layout show.
