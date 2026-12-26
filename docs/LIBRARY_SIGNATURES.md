@@ -166,7 +166,7 @@ musl `memcmp` and zlib Adler-32 computes the library's results. Counts and cover
 under `target/library-signatures/`, never into the repository.
 
 Most library functions are not named: with the full database, the measured runs named between
-about 1 and 12 percent of each library's functions, depending on the library, with no wrong
+about 1 and 15 percent of each library's functions, depending on the library, with no wrong
 names. The usual reasons are a function start the loader did not find, a body too short
 to name, PC-relative data that cannot be compared, a call graph that does not confirm, and a
 function absent from or excluded by the sets.

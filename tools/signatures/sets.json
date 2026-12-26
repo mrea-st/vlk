@@ -67,7 +67,7 @@
       "provenance": "library_sources.json",
       "source_commit": "60b751cd14418fae2d17e6f1003e43622b3e5a25",
       "license": "ISC",
-      "entries": 938,
+      "entries": 940,
       "set_ids": [
         "libsodium.arm32.O0.0"
       ]
@@ -79,7 +79,7 @@
       "provenance": "library_sources.json",
       "source_commit": "60b751cd14418fae2d17e6f1003e43622b3e5a25",
       "license": "ISC",
-      "entries": 602,
+      "entries": 684,
       "set_ids": [
         "libsodium.arm32.O1.0"
       ]
@@ -91,7 +91,7 @@
       "provenance": "library_sources.json",
       "source_commit": "60b751cd14418fae2d17e6f1003e43622b3e5a25",
       "license": "ISC",
-      "entries": 513,
+      "entries": 545,
       "set_ids": [
         "libsodium.arm32.O2.0"
       ]
@@ -103,7 +103,7 @@
       "provenance": "library_sources.json",
       "source_commit": "60b751cd14418fae2d17e6f1003e43622b3e5a25",
       "license": "ISC",
-      "entries": 504,
+      "entries": 530,
       "set_ids": [
         "libsodium.arm32.O3.0"
       ]
@@ -115,7 +115,7 @@
       "provenance": "library_sources.json",
       "source_commit": "60b751cd14418fae2d17e6f1003e43622b3e5a25",
       "license": "ISC",
-      "entries": 579,
+      "entries": 613,
       "set_ids": [
         "libsodium.arm32.Os.0"
       ]
@@ -317,7 +317,7 @@
       "provenance": "library_sources.json",
       "source_commit": "cac9589a97fb9d07a115b42fa10523bc226b5180",
       "license": "Apache-2.0",
-      "entries": 1490,
+      "entries": 1493,
       "set_ids": [
         "mbedtls.arm32.O0.0",
         "mbedtls.arm32.O0.1",
@@ -331,7 +331,7 @@
       "provenance": "library_sources.json",
       "source_commit": "cac9589a97fb9d07a115b42fa10523bc226b5180",
       "license": "Apache-2.0",
-      "entries": 697,
+      "entries": 785,
       "set_ids": [
         "mbedtls.arm32.O1.0",
         "mbedtls.arm32.O1.1",
@@ -345,7 +345,7 @@
       "provenance": "library_sources.json",
       "source_commit": "cac9589a97fb9d07a115b42fa10523bc226b5180",
       "license": "Apache-2.0",
-      "entries": 646,
+      "entries": 719,
       "set_ids": [
         "mbedtls.arm32.O2.0",
         "mbedtls.arm32.O2.1",
@@ -359,7 +359,7 @@
       "provenance": "library_sources.json",
       "source_commit": "cac9589a97fb9d07a115b42fa10523bc226b5180",
       "license": "Apache-2.0",
-      "entries": 646,
+      "entries": 702,
       "set_ids": [
         "mbedtls.arm32.O3.0",
         "mbedtls.arm32.O3.1",
@@ -373,7 +373,7 @@
       "provenance": "library_sources.json",
       "source_commit": "cac9589a97fb9d07a115b42fa10523bc226b5180",
       "license": "Apache-2.0",
-      "entries": 654,
+      "entries": 715,
       "set_ids": [
         "mbedtls.arm32.Os.0",
         "mbedtls.arm32.Os.1",
@@ -587,7 +587,7 @@
       "provenance": "library_sources.json",
       "source_commit": "7813e9119eb5fe681b6750b8a033a0490bca0941",
       "license": "MIT; additional permissive notices retained",
-      "entries": 1070,
+      "entries": 2653,
       "set_ids": [
         "musl.arm32.O0.0"
       ]
@@ -599,7 +599,7 @@
       "provenance": "library_sources.json",
       "source_commit": "7813e9119eb5fe681b6750b8a033a0490bca0941",
       "license": "MIT; additional permissive notices retained",
-      "entries": 1276,
+      "entries": 1632,
       "set_ids": [
         "musl.arm32.O1.0"
       ]
@@ -611,7 +611,7 @@
       "provenance": "library_sources.json",
       "source_commit": "7813e9119eb5fe681b6750b8a033a0490bca0941",
       "license": "MIT; additional permissive notices retained",
-      "entries": 1104,
+      "entries": 1451,
       "set_ids": [
         "musl.arm32.O2.0"
       ]
@@ -623,7 +623,7 @@
       "provenance": "library_sources.json",
       "source_commit": "7813e9119eb5fe681b6750b8a033a0490bca0941",
       "license": "MIT; additional permissive notices retained",
-      "entries": 1091,
+      "entries": 1436,
       "set_ids": [
         "musl.arm32.O3.0"
       ]
@@ -635,7 +635,7 @@
       "provenance": "library_sources.json",
       "source_commit": "7813e9119eb5fe681b6750b8a033a0490bca0941",
       "license": "MIT; additional permissive notices retained",
-      "entries": 1121,
+      "entries": 1403,
       "set_ids": [
         "musl.arm32.Os.0"
       ]
@@ -827,7 +827,7 @@
       "provenance": "library_sources.json",
       "source_commit": "828c39a508fb7f59af38508b242119b714b9c497",
       "license": "Apache-2.0",
-      "entries": 10092,
+      "entries": 10150,
       "set_ids": [
         "openssl.arm32.O0.0"
       ]
@@ -839,7 +839,7 @@
       "provenance": "library_sources.json",
       "source_commit": "828c39a508fb7f59af38508b242119b714b9c497",
       "license": "Apache-2.0",
-      "entries": 5177,
+      "entries": 5808,
       "set_ids": [
         "openssl.arm32.O1.0"
       ]
@@ -851,7 +851,7 @@
       "provenance": "library_sources.json",
       "source_commit": "828c39a508fb7f59af38508b242119b714b9c497",
       "license": "Apache-2.0",
-      "entries": 4610,
+      "entries": 5276,
       "set_ids": [
         "openssl.arm32.O2.0"
       ]
@@ -863,7 +863,7 @@
       "provenance": "library_sources.json",
       "source_commit": "828c39a508fb7f59af38508b242119b714b9c497",
       "license": "Apache-2.0",
-      "entries": 4172,
+      "entries": 4671,
       "set_ids": [
         "openssl.arm32.O3.0"
       ]
@@ -875,7 +875,7 @@
       "provenance": "library_sources.json",
       "source_commit": "828c39a508fb7f59af38508b242119b714b9c497",
       "license": "Apache-2.0",
-      "entries": 4854,
+      "entries": 5381,
       "set_ids": [
         "openssl.arm32.Os.0"
       ]
@@ -1007,7 +1007,7 @@
       "provenance": "library_sources.json",
       "source_commit": "58cf8f9c35b355199727627d07ae34a4e2846d67",
       "license": "MIT OR Apache-2.0",
-      "entries": 67,
+      "entries": 72,
       "set_ids": [
         "rust.aarch64.O0"
       ]
@@ -1019,7 +1019,7 @@
       "provenance": "library_sources.json",
       "source_commit": "58cf8f9c35b355199727627d07ae34a4e2846d67",
       "license": "MIT OR Apache-2.0",
-      "entries": 38,
+      "entries": 42,
       "set_ids": [
         "rust.aarch64.O1"
       ]
@@ -1031,7 +1031,7 @@
       "provenance": "library_sources.json",
       "source_commit": "58cf8f9c35b355199727627d07ae34a4e2846d67",
       "license": "MIT OR Apache-2.0",
-      "entries": 37,
+      "entries": 41,
       "set_ids": [
         "rust.aarch64.O2"
       ]
@@ -1043,7 +1043,7 @@
       "provenance": "library_sources.json",
       "source_commit": "58cf8f9c35b355199727627d07ae34a4e2846d67",
       "license": "MIT OR Apache-2.0",
-      "entries": 36,
+      "entries": 40,
       "set_ids": [
         "rust.aarch64.O3"
       ]
@@ -1055,7 +1055,7 @@
       "provenance": "library_sources.json",
       "source_commit": "58cf8f9c35b355199727627d07ae34a4e2846d67",
       "license": "MIT OR Apache-2.0",
-      "entries": 38,
+      "entries": 42,
       "set_ids": [
         "rust.aarch64.Os"
       ]
@@ -1067,7 +1067,7 @@
       "provenance": "library_sources.json",
       "source_commit": "58cf8f9c35b355199727627d07ae34a4e2846d67",
       "license": "MIT OR Apache-2.0",
-      "entries": 60,
+      "entries": 68,
       "set_ids": [
         "rust.arm32.O0"
       ]
@@ -1079,7 +1079,7 @@
       "provenance": "library_sources.json",
       "source_commit": "58cf8f9c35b355199727627d07ae34a4e2846d67",
       "license": "MIT OR Apache-2.0",
-      "entries": 30,
+      "entries": 35,
       "set_ids": [
         "rust.arm32.O1"
       ]
@@ -1091,7 +1091,7 @@
       "provenance": "library_sources.json",
       "source_commit": "58cf8f9c35b355199727627d07ae34a4e2846d67",
       "license": "MIT OR Apache-2.0",
-      "entries": 30,
+      "entries": 35,
       "set_ids": [
         "rust.arm32.O2"
       ]
@@ -1103,7 +1103,7 @@
       "provenance": "library_sources.json",
       "source_commit": "58cf8f9c35b355199727627d07ae34a4e2846d67",
       "license": "MIT OR Apache-2.0",
-      "entries": 29,
+      "entries": 34,
       "set_ids": [
         "rust.arm32.O3"
       ]
@@ -1115,7 +1115,7 @@
       "provenance": "library_sources.json",
       "source_commit": "58cf8f9c35b355199727627d07ae34a4e2846d67",
       "license": "MIT OR Apache-2.0",
-      "entries": 31,
+      "entries": 36,
       "set_ids": [
         "rust.arm32.Os"
       ]
@@ -1187,7 +1187,7 @@
       "provenance": "library_sources.json",
       "source_commit": "58cf8f9c35b355199727627d07ae34a4e2846d67",
       "license": "MIT OR Apache-2.0",
-      "entries": 72,
+      "entries": 73,
       "set_ids": [
         "rust.x86_64.O0"
       ]
@@ -1244,23 +1244,23 @@
   "embedded": {
     "x86_64": {
       "entries": 32105,
-      "compressed_bytes": 1163797,
-      "uncompressed_bytes": 5812317
+      "compressed_bytes": 1163798,
+      "uncompressed_bytes": 5812316
     },
     "aarch64": {
       "entries": 28856,
-      "compressed_bytes": 908637,
-      "uncompressed_bytes": 4462438
+      "compressed_bytes": 908636,
+      "uncompressed_bytes": 4462437
     },
     "i386": {
       "entries": 141,
-      "compressed_bytes": 8795,
-      "uncompressed_bytes": 34113
+      "compressed_bytes": 8794,
+      "uncompressed_bytes": 34112
     },
     "arm32": {
-      "entries": 813,
-      "compressed_bytes": 11802,
-      "uncompressed_bytes": 73885
+      "entries": 827,
+      "compressed_bytes": 13114,
+      "uncompressed_bytes": 80041
     }
   }
 }

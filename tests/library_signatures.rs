@@ -88,7 +88,7 @@ fn default_sets_agree_with_all_library_symbols() {
             }
         }
     }
-    for (library, expected) in [("zlib", 26), ("xxhash", 117)] {
+    for (library, expected) in [("zlib", 30), ("xxhash", 120)] {
         let mut correct = 0;
         for row in &measurements {
             if row["library"] == library {
@@ -351,15 +351,17 @@ fn recovered_musl_name_compiles_and_computes_the_source_result() {
     let address = binary.find("memcmp").unwrap().addr;
     let code = binary.decompile(address, None).unwrap();
     assert!(code.contains("/* identified: memcmp; musl.x86_64.O0.0; exact */"));
-    assert!(code.contains("int32_t memcmp("));
-    let code = code.replacen("int32_t memcmp(", "int32_t recovered_memcmp(", 1);
+    // A definition with the name of a library function carries its address.
+    let printed = format!("int32_t memcmp_{address:x}(");
+    assert!(code.contains(&printed), "{code}");
+    let code = code.replacen(&printed, "int32_t recovered_memcmp(", 1);
 
     common::compiler::run_c_with(
         "recovered-musl-name",
         &[
             "-Werror",
             "-Dmemcmp=reference_memcmp",
-            "target/library-signatures/sources/references/memcmp.c",
+            "target/library-signatures/sources/references/musl/memcmp.c",
         ],
         &format!(
             r#"{code}
