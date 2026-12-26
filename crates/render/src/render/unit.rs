@@ -1,5 +1,7 @@
 //! A printed function in parts, and the program such functions are joined into.
 
+use std::borrow::Cow;
+
 use rustc_hash::FxHashMap;
 use vlk_prototypes::prototypes::headers::Platform;
 use vlk_types::types::CType;
@@ -141,6 +143,11 @@ impl Unit {
         self.definitions.defines(tag)
     }
 
+    /// Keeps the declarations that `common` has as well only once in memory.
+    pub fn share(&mut self, common: &mut Common) {
+        self.definitions.share(&mut common.0);
+    }
+
     pub(super) fn cost(&self) -> super::cost::Cost {
         let code = self.code();
         super::cost::Cost {
@@ -168,6 +175,10 @@ impl Unit {
     }
 }
 
+/// The declarations that several units need.
+#[derive(Default)]
+pub struct Common(Definitions);
+
 /// Functions that make up a program.
 pub struct Joined {
     /// What they need declared, each thing once.
@@ -179,9 +190,12 @@ pub struct Joined {
 /// The program `units` make up, each thing they need declared once before them.
 #[must_use]
 pub fn join<'u>(units: impl IntoIterator<Item = &'u Unit>) -> String {
-    let program = joined(units);
-    let mut text = program.declarations;
-    text.extend(program.functions);
+    let units: Vec<&Unit> = units.into_iter().collect();
+    let program = Program::of(&units);
+    let mut text = program.declarations();
+    for (unit, code) in units.iter().zip(&program.closed) {
+        text.push_str(&program.function(unit, code));
+    }
     text
 }
 
@@ -189,70 +203,92 @@ pub fn join<'u>(units: impl IntoIterator<Item = &'u Unit>) -> String {
 #[must_use]
 pub fn joined<'u>(units: impl IntoIterator<Item = &'u Unit>) -> Joined {
     let units: Vec<&Unit> = units.into_iter().collect();
-    let mut prototypes: FxHashMap<&str, &Prototype> = units
-        .iter()
-        .filter_map(|unit| unit.prototype.as_ref())
-        .map(|(name, prototype)| (name.as_str(), prototype))
-        .collect();
-    let mut definitions = Definitions::default();
-    for unit in &units {
-        definitions.join(&unit.definitions);
+    let program = Program::of(&units);
+    let functions = units.iter().zip(&program.closed);
+    Joined {
+        declarations: program.declarations(),
+        functions: functions
+            .map(|(unit, code)| program.function(unit, code))
+            .collect(),
     }
-    let reconciled = definitions.reconciled(&prototypes);
-    prototypes.extend(
-        reconciled
+}
+
+/// What the functions of a program need declared, and their code with its open parts closed.
+struct Program<'u> {
+    declarations: String,
+    closed: Vec<Cow<'u, str>>,
+    globals: Shared,
+}
+
+impl<'u> Program<'u> {
+    fn of(units: &[&'u Unit]) -> Self {
+        let mut prototypes: FxHashMap<&str, &Prototype> = units
             .iter()
-            .map(|(name, prototype)| (name.as_str(), prototype)),
-    );
-    let closed: Vec<String> = units
-        .iter()
-        .map(|unit| {
-            let signatures = unit.definitions.signatures();
-            unit.open.closed(&unit.code, &signatures, &prototypes)
-        })
-        .collect();
-    let globals = Shared::of(
-        units
+            .filter_map(|unit| unit.prototype.as_ref())
+            .map(|(name, prototype)| (name.as_str(), prototype))
+            .collect();
+        let mut definitions = Definitions::default();
+        for unit in units {
+            definitions.join(&unit.definitions);
+        }
+        let reconciled = definitions.reconciled(&prototypes);
+        prototypes.extend(
+            reconciled
+                .iter()
+                .map(|(name, prototype)| (name.as_str(), prototype)),
+        );
+        let closed: Vec<Cow<'_, str>> = units
             .iter()
-            .zip(&closed)
-            .map(|(unit, code)| (&unit.globals, code.as_str())),
-    );
-    let functions = units
-        .iter()
-        .zip(&closed)
-        .map(|(unit, code)| {
-            let written = globals.written(&unit.globals, code);
-            let written = match &unit.origins {
-                Some(origins) => super::lines::with_addresses(&written, origins),
-                None => written,
-            };
-            format!("{}{written}{}", unit.before, unit.after)
-        })
-        .collect();
-    definitions.extend(globals.into_declarations());
-    definitions.declare_as(&prototypes);
-    for (ty, definition) in [
-        (CType::quad(), Definition::quad()),
-        (CType::pair_of_doubles(), Definition::pair_of_doubles()),
-    ]
-    .into_iter()
-    .chain(CType::VECTOR_SIZES.map(|bytes| (CType::vector(bytes), Definition::vector(bytes))))
-    {
-        let named = |text: &str| super::function::code_mentions(text, &ty.to_string());
-        if named(&definitions.texts()) || units.iter().any(|unit| named(&unit.code)) {
-            definitions.add(definition);
+            .map(|unit| {
+                let signatures = unit.definitions.signatures();
+                unit.open.closed(&unit.code, &signatures, &prototypes)
+            })
+            .collect();
+        let mut globals = Shared::of(
+            units
+                .iter()
+                .zip(&closed)
+                .map(|(unit, code)| (&unit.globals, code.as_ref())),
+        );
+        definitions.extend(std::mem::take(&mut globals.declarations));
+        definitions.declare_as(&prototypes);
+        let texts = definitions.texts();
+        for (ty, definition) in [
+            (CType::quad(), Definition::quad()),
+            (CType::pair_of_doubles(), Definition::pair_of_doubles()),
+        ]
+        .into_iter()
+        .chain(CType::VECTOR_SIZES.map(|bytes| (CType::vector(bytes), Definition::vector(bytes))))
+        {
+            let named = |text: &str| super::function::code_mentions(text, &ty.to_string());
+            if named(&texts) || units.iter().any(|unit| named(&unit.code)) {
+                definitions.add(definition);
+            }
+        }
+        let platform = units
+            .first()
+            .map_or_else(Platform::default, |unit| unit.platform);
+        Self {
+            declarations: definitions.print(platform),
+            closed,
+            globals,
         }
     }
-    let platform = units
-        .first()
-        .map_or_else(Platform::default, |unit| unit.platform);
-    let declarations = definitions.print(platform);
-    Joined {
-        declarations: if declarations.is_empty() {
-            declarations
-        } else {
-            format!("{START}{declarations}{END}")
-        },
-        functions,
+
+    fn declarations(&self) -> String {
+        if self.declarations.is_empty() {
+            return String::new();
+        }
+        format!("{START}{}{END}", self.declarations)
+    }
+
+    /// The function `unit`, whose code is `closed`.
+    fn function(&self, unit: &Unit, closed: &str) -> String {
+        let written = self.globals.written(&unit.globals, closed);
+        let written = match &unit.origins {
+            Some(origins) => super::lines::with_addresses(&written, origins),
+            None => written,
+        };
+        format!("{}{written}{}", unit.before, unit.after)
     }
 }

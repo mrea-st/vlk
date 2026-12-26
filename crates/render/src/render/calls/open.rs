@@ -1,6 +1,7 @@
 //! What the calls of a function printed before its callees' definitions are known leave
 //! open: the types those declare.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::sync::Arc;
 
@@ -19,23 +20,29 @@ const FIRST: u32 = 0xf_0000;
 /// The part of a call whose type its callee's definition tells.
 #[derive(Clone, Debug, PartialEq)]
 struct Part {
-    callee: String,
+    callee: Arc<str>,
     place: Place,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 enum Place {
     /// Its name, where the call passes `count` arguments and may read the result.
-    Callee { count: usize, read: bool },
-    Argument {
-        position: usize,
-        /// The argument but for its text, with the pointer it was converted from.
-        value: Printed,
-        /// The callee whose own result is passed.
-        result: Option<String>,
+    Callee {
+        count: usize,
+        read: bool,
     },
+    Argument(Box<Argument>),
     /// The result, read as an integer or a pointer of this type.
     Result(CType),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Argument {
+    position: usize,
+    /// The argument but for its text, with the pointer it was converted from.
+    value: Printed,
+    /// The callee whose own result is passed.
+    result: Option<Arc<str>>,
 }
 
 /// The open parts of a function's calls, by number.
@@ -46,7 +53,7 @@ pub(in crate::render) struct Parts(Vec<Part>);
 pub(in crate::render) struct Opened {
     parts: Parts,
     /// The numbers of the parts of each callee.
-    numbers: FxHashMap<String, Vec<usize>>,
+    numbers: FxHashMap<Arc<str>, Vec<usize>>,
 }
 
 /// `value`, the argument at `position` of a call to `callee`, written `text` there.
@@ -57,7 +64,7 @@ pub(super) fn argument(
     text: String,
     opened: &RefCell<Opened>,
 ) -> String {
-    let result = opened.borrow().result_of(&text).map(str::to_owned);
+    let result = opened.borrow().result_of(&text).cloned();
     let value = match &value.kind {
         _ if result.is_some() => Printed::new(String::new(), Int::INT, ALL, 12),
         ValueKind::Integer if value.text == "0" => return text,
@@ -73,11 +80,11 @@ pub(super) fn argument(
         },
         ValueKind::Float(_) | ValueKind::Opaque => return text,
     };
-    let place = Place::Argument {
+    let place = Place::Argument(Box::new(Argument {
         position,
         value,
         result,
-    };
+    }));
     opened.borrow_mut().mark(callee, place, text)
 }
 
@@ -106,11 +113,10 @@ pub(super) fn length(text: &str) -> usize {
 
 impl Opened {
     fn mark(&mut self, callee: &str, place: Place, text: String) -> String {
-        let part = Part {
-            callee: callee.to_owned(),
-            place,
-        };
-        let numbers = self.numbers.entry(part.callee.clone()).or_default();
+        let known = self.numbers.get_key_value(callee);
+        let callee = known.map_or_else(|| callee.into(), |(known, _)| Arc::clone(known));
+        let numbers = self.numbers.entry(Arc::clone(&callee)).or_default();
+        let part = Part { callee, place };
         let known = numbers
             .iter()
             .copied()
@@ -130,7 +136,7 @@ impl Opened {
     }
 
     /// The callee when all of `text` is one call whose result is open, read as an integer.
-    fn result_of(&self, text: &str) -> Option<&str> {
+    fn result_of(&self, text: &str) -> Option<&Arc<str>> {
         let (part, rest) = self.parts.of(text.strip_prefix(OPEN)?)?;
         let mut depth = 1usize;
         let end = rest.find(|c| {
@@ -140,7 +146,7 @@ impl Opened {
         });
         (matches!(&part.place, Place::Result(ty) if !ty.is_pointer())
             && end == rest.len().checked_sub(CLOSE.len_utf8()))
-        .then_some(part.callee.as_str())
+        .then_some(&part.callee)
     }
 
     pub(in crate::render) fn starts(&self) -> impl Iterator<Item = &str> {
@@ -148,7 +154,9 @@ impl Opened {
     }
 
     pub(in crate::render) fn take(&mut self) -> Parts {
-        std::mem::take(&mut self.parts)
+        let mut parts = std::mem::take(&mut self.parts);
+        parts.0.shrink_to_fit();
+        parts
     }
 }
 
@@ -164,7 +172,7 @@ impl Parts {
     /// write in place of the argument.
     pub(in crate::render) fn starts(&self) -> impl Iterator<Item = &str> {
         self.0.iter().filter_map(|part| match &part.place {
-            Place::Argument { value, .. } => match &value.form {
+            Place::Argument(argument) => match &argument.value.form {
                 Form::Converted(start) => Some(start.text.as_str()),
                 _ => None,
             },
@@ -175,14 +183,14 @@ impl Parts {
     /// `code`, printed with the callees `declared` as given, with each open part converted
     /// to what the definition of its callee declares; one no definition is known of stays
     /// as it is.
-    pub(in crate::render) fn closed(
+    pub(in crate::render) fn closed<'c>(
         &self,
-        code: &str,
+        code: &'c str,
         declared: &FxHashMap<&str, &Signature>,
         prototypes: &FxHashMap<&str, &Prototype>,
-    ) -> String {
+    ) -> Cow<'c, str> {
         if self.0.is_empty() {
-            return code.to_owned();
+            return code.into();
         }
         let mut output = String::with_capacity(code.len());
         let mut within = Vec::new();
@@ -204,7 +212,7 @@ impl Parts {
             }
         }
         output.push_str(rest);
-        output
+        output.into()
     }
 }
 
@@ -217,14 +225,14 @@ impl Part {
         prototypes: &FxHashMap<&str, &Prototype>,
     ) -> Printed {
         let open = |text| Printed::opaque(text, 13);
-        let Some(prototype) = prototypes.get(self.callee.as_str()) else {
+        let Some(prototype) = prototypes.get(self.callee.as_ref()) else {
             return open(text);
         };
         match &self.place {
             // C calls a function with other arguments than it takes, or for another kind of
             // value than it returns, as machine code may, only through a pointer.
             Place::Callee { count, read } => {
-                let declared = declared.get(self.callee.as_str());
+                let declared = declared.get(self.callee.as_ref());
                 let other = declared
                     .filter(|declared| *read && !returned_alike(&declared.ret, &prototype.ret));
                 if other.is_none() && prototype.takes.is_none_or(|takes| takes == *count) {
@@ -237,11 +245,12 @@ impl Part {
                 let pointer = crate::render::declaration(ret, &format!("(*)({params})"));
                 open(format!("(({pointer}){text})"))
             }
-            Place::Argument {
-                position,
-                value,
-                result,
-            } => {
+            Place::Argument(argument) => {
+                let Argument {
+                    position,
+                    value,
+                    result,
+                } = argument.as_ref();
                 let returned = result
                     .as_deref()
                     .and_then(|callee| Some(&prototypes.get(callee)?.ret));
@@ -253,7 +262,7 @@ impl Part {
                 };
                 let form = match &value.form {
                     Form::Converted(start) => {
-                        let text = parts.closed(&start.text, declared, prototypes);
+                        let text = parts.closed(&start.text, declared, prototypes).into_owned();
                         Form::Converted(Arc::new(Printed {
                             text,
                             ..start.as_ref().clone()
@@ -409,11 +418,12 @@ mod tests {
             let signature = Signature::new(read, params);
             let prototype = Prototype::new("f", ret, params);
             let parts = opened.borrow_mut().take();
-            parts.closed(
+            let closed = parts.closed(
                 &code,
                 &[("f", &signature)].into_iter().collect(),
                 &[("f", &prototype)].into_iter().collect(),
-            )
+            );
+            closed.into_owned()
         };
         for (read, params, ret, text) in [
             (

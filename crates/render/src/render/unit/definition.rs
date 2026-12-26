@@ -1,6 +1,8 @@
 //! What stands before the functions so that their code compiles.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_prototypes::prototypes::headers::{self, Declared, Platform};
@@ -38,7 +40,7 @@ enum Group {
 /// A definition or declaration, as printed, with what it declares.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Definition {
-    text: String,
+    text: Arc<str>,
     group: Group,
     /// The header it includes.
     header: Option<String>,
@@ -135,7 +137,7 @@ pub(in crate::render) fn returned_alike(read: &CType, ret: &CType) -> bool {
 impl Definition {
     fn of(group: Group, text: impl Into<String>) -> Self {
         Self {
-            text: text.into(),
+            text: text.into().into(),
             group,
             header: None,
             library: None,
@@ -269,6 +271,10 @@ impl Definition {
         }
     }
 
+    fn key(&self) -> (Group, Arc<str>) {
+        (self.group, Arc::clone(&self.text))
+    }
+
     /// The same, which holds values of `types`.
     pub(in crate::render) fn holding<'a>(
         mut self,
@@ -370,7 +376,7 @@ pub(in crate::render) fn held(ty: &CType) -> BTreeSet<String> {
 #[derive(Clone, Debug, Default)]
 pub(in crate::render) struct Definitions {
     /// By group and text, the order they are printed in where none needs another.
-    known: BTreeMap<(Group, String), Definition>,
+    known: BTreeMap<(Group, Arc<str>), Arc<Definition>>,
     /// The records the parameters of the functions themselves name.
     named: BTreeSet<String>,
 }
@@ -393,11 +399,36 @@ impl Extend<Definition> for Definitions {
 
 impl Definitions {
     pub(in crate::render) fn add(&mut self, definition: Definition) {
-        let noreturn = definition.noreturn;
-        self.known
-            .entry((definition.group, definition.text.clone()))
-            .or_insert(definition)
-            .noreturn |= noreturn;
+        self.insert(Arc::new(definition));
+    }
+
+    fn insert(&mut self, definition: Arc<Definition>) {
+        match self.known.entry(definition.key()) {
+            Entry::Vacant(entry) => {
+                entry.insert(definition);
+            }
+            Entry::Occupied(mut entry) => {
+                if definition.noreturn && !entry.get().noreturn {
+                    Arc::make_mut(entry.get_mut()).noreturn = true;
+                }
+            }
+        }
+    }
+
+    /// Keeps those that `common` has as well only once in memory, and adds the others to it.
+    pub(in crate::render) fn share(&mut self, common: &mut Self) {
+        self.known = std::mem::take(&mut self.known)
+            .into_iter()
+            .map(|(key, own)| {
+                let known = common.known.entry(key).or_insert_with(|| Arc::clone(&own));
+                let definition = if *known == own {
+                    Arc::clone(known)
+                } else {
+                    own
+                };
+                (definition.key(), definition)
+            })
+            .collect();
     }
 
     pub(in crate::render) fn texts(&self) -> String {
@@ -410,12 +441,8 @@ impl Definitions {
     }
 
     pub(in crate::render) fn join(&mut self, other: &Self) {
-        for (key, definition) in &other.known {
-            if let Some(known) = self.known.get_mut(key) {
-                known.noreturn |= definition.noreturn;
-            } else {
-                self.known.insert(key.clone(), definition.clone());
-            }
+        for definition in other.known.values() {
+            self.insert(Arc::clone(definition));
         }
         self.named.extend(other.named.iter().cloned());
     }
@@ -494,7 +521,7 @@ impl Definitions {
                 Some((
                     name.to_owned(),
                     super::Prototype {
-                        definition: definition.clone(),
+                        definition: Definition::clone(definition),
                         params: Vec::new(),
                         takes: None,
                         ret: ret.clone(),
@@ -586,7 +613,7 @@ impl Definitions {
     /// The definitions on `platform`, a record after those it holds by value.
     pub(in crate::render) fn print(self, platform: Platform) -> String {
         let settled = self.settled(platform);
-        let definitions: Vec<&Definition> = settled.known.values().collect();
+        let definitions: Vec<&Definition> = settled.known.values().map(Arc::as_ref).collect();
         let mut records: FxHashMap<&str, Vec<usize>> = FxHashMap::default();
         for (at, definition) in definitions.iter().enumerate() {
             if let Some(record) = definition.defines() {

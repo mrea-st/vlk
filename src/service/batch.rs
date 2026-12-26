@@ -12,7 +12,7 @@ use crate::analysis::{self, Analysis};
 use crate::deadline::passed;
 use crate::error::{Error, LiftError, Result};
 use crate::program::Program;
-use crate::render::Unit;
+use crate::render::{self, Unit};
 
 type Analyses = FxHashMap<u64, Result<Arc<Analysis>, LiftError>>;
 
@@ -518,7 +518,11 @@ impl Binary {
         let results: Mutex<Vec<Option<Rendered>>> =
             Mutex::new((0..code.len()).map(|_| None).collect());
         let failed = Mutex::new(None);
-        let finish = |position: usize, result| {
+        let common = Mutex::new(render::Common::default());
+        let finish = |position: usize, mut result: Rendered| {
+            if let Ok(unit) = &mut result {
+                unit.share(&mut common.lock().expect("common declarations lock"));
+            }
             results.lock().expect("results lock")[position] = Some(result);
             request
                 .originals

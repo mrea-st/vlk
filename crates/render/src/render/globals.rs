@@ -650,7 +650,7 @@ mod tests {
         let shared = Shared::of([(&uses, code)].into_iter());
         let written = shared.written(&uses, code);
         let declarations: super::super::unit::Definitions =
-            shared.into_declarations().into_iter().collect();
+            shared.declarations.into_iter().collect();
         (declarations.texts(), written)
     }
 

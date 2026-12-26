@@ -101,7 +101,7 @@ struct Group {
 /// The declarations of what several functions name, and how each view is written under
 /// them.
 pub(in crate::render) struct Shared {
-    declarations: Vec<Definition>,
+    pub(in crate::render) declarations: Vec<Definition>,
     /// Those `declarations` leaves to be defined.
     pub(in crate::render) globals: Vec<Global>,
     written: FxHashMap<(u64, u8), Written>,
@@ -335,10 +335,6 @@ impl Shared {
         }
         output
     }
-
-    pub(in crate::render) fn into_declarations(self) -> Vec<Definition> {
-        self.declarations
-    }
 }
 
 fn groups(
@@ -478,7 +474,7 @@ mod tests {
     fn declarations(functions: &[&Uses]) -> Vec<String> {
         let code = format!("{OPEN}g_b50{CLOSE}[a0]");
         Shared::of(functions.iter().map(|uses| (*uses, code.as_str())))
-            .into_declarations()
+            .declarations
             .into_iter()
             .map(|definition| definition.text().to_owned())
             .collect()
@@ -571,10 +567,7 @@ mod tests {
             };
             let code = format!("*{OPEN}g_2028{CLOSE} = {OPEN}g0{CLOSE}[a0];");
             let shared = Shared::of([(&uses, code.as_str())].into_iter());
-            (
-                shared.written(&uses, &code),
-                shared.into_declarations().len(),
-            )
+            (shared.written(&uses, &code), shared.declarations.len())
         };
         assert_eq!(
             written(0x2000..0x2100),
