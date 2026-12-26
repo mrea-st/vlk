@@ -2,7 +2,7 @@ use rustc_hash::FxHashMap;
 use vlk_arch::arch::RegisterIndex;
 
 use vlk_base::target::Isa;
-use vlk_ir::ir::cfg::{Cfg, Place, analysis, forward_on_known_ways, replace};
+use vlk_ir::ir::cfg::{Cfg, Place, analysis, forward_on_known_ways, has_unknown_cases, replace};
 use vlk_ir::ir::frame::{Address, Base, Frame, Rules, State, Value};
 use vlk_ir::ir::memory::sp_offset;
 use vlk_ir::ir::{Block, Expr, Stmt, StmtKind};
@@ -58,6 +58,8 @@ struct FrameUses {
     beyond: bool,
     /// Something may reach the caller's frame at a place not known.
     lost: bool,
+    /// The body writes the slot of an argument.
+    overwrites: bool,
 }
 
 /// Arguments are loads from the caller's frame up to the last one read, or the first
@@ -102,33 +104,20 @@ pub(super) fn stack_arguments(
     let cfg = Cfg::open(blocks, landing_pads);
     let rules = Rules::new(isa, convention, convention.entry_alignment());
     let frame = Frame::new(blocks, &cfg, rules);
-    let mut stores: FxHashMap<Place, std::ops::Range<i64>> = FxHashMap::default();
-    frame.visit(blocks, |state, at, stmt| {
-        if let Some(bytes) = caller.stored(stmt, state) {
-            stores.insert(at, bytes);
+    let scanned = |written: &dyn Fn(usize) -> Option<Written>| {
+        let mut uses = FrameUses::default();
+        for block in 0..blocks.len() {
+            if let (Some(state), Some(written)) = (frame.entry(block), written(block)) {
+                caller.scan(blocks, block, state.clone(), written, true, &mut uses);
+            }
         }
-    });
-    let written = forward_on_known_ways(
-        &mut analysis(
-            |written: &mut Written, at, _| {
-                if let Some(bytes) = stores.get(&at) {
-                    caller.write(written, bytes.clone());
-                }
-            },
-            |known, other| {
-                let both = std::array::from_fn(|slot| known[slot] & other[slot]);
-                replace(known, both)
-            },
-        ),
-        blocks,
-        &cfg,
-        [(0, [0; STACK_SLOTS])],
-    );
-    let mut uses = FrameUses::default();
-    for (block, written) in written.into_iter().enumerate() {
-        if let (Some(state), Some(written)) = (frame.entry(block), written) {
-            caller.scan(blocks, block, state.clone(), written, true, &mut uses);
-        }
+        uses
+    };
+    // Most bodies write no slot of an argument: then no block is entered with one written.
+    let mut uses = scanned(&|_| Some([0; STACK_SLOTS]));
+    if uses.overwrites || blocks.iter().any(has_unknown_cases) {
+        let written = caller.written(blocks, &cfg, &frame);
+        uses = scanned(&|block| written[block]);
     }
     // A way back to the first block can make its frame unknown, but not what it
     // reads when it runs first.
@@ -205,6 +194,33 @@ impl CallerFrame {
             }
             _ => None,
         }
+    }
+
+    /// The bytes of the arguments the body has written wherever each block is entered, none
+    /// for one no known way leads to.
+    fn written(&self, blocks: &[Block], cfg: &Cfg, frame: &Frame) -> Vec<Option<Written>> {
+        let mut stores: FxHashMap<Place, std::ops::Range<i64>> = FxHashMap::default();
+        frame.visit(blocks, |state, at, stmt| {
+            if let Some(bytes) = self.stored(stmt, state) {
+                stores.insert(at, bytes);
+            }
+        });
+        forward_on_known_ways(
+            &mut analysis(
+                |written: &mut Written, at, _| {
+                    if let Some(bytes) = stores.get(&at) {
+                        self.write(written, bytes.clone());
+                    }
+                },
+                |known, other| {
+                    let both = std::array::from_fn(|slot| known[slot] & other[slot]);
+                    replace(known, both)
+                },
+            ),
+            blocks,
+            cfg,
+            [(0, [0; STACK_SLOTS])],
+        )
     }
 
     fn write(&self, written: &mut Written, bytes: std::ops::Range<i64>) {
@@ -309,6 +325,7 @@ impl CallerFrame {
                 _ => {}
             }
             if let Some(bytes) = self.stored(stmt, &state) {
+                uses.overwrites = true;
                 self.write(&mut initialized, bytes);
             }
             state.step(Place { block, position }, stmt);
