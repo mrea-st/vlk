@@ -5,6 +5,7 @@ pub(super) mod extended;
 mod memo;
 mod memory;
 pub(super) mod operation;
+pub(in crate::render) use context::Scales;
 pub(crate) use context::{Ctx, Declared};
 
 use crate::render::globals::View;

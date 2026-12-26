@@ -72,6 +72,7 @@ pub(crate) struct Ctx<'a> {
     pub(in crate::render) read_once: rustc_hash::FxHashSet<RegisterIndex>,
     /// What is known of the loops, once asked for.
     pub(in crate::render) loops: std::cell::OnceCell<vlk_analysis::analysis::loop_tests::Loops>,
+    pub(in crate::render) scales: Scales<'a>,
     pub(in crate::render) transfer_values: rustc_hash::FxHashSet<(RegisterIndex, Expr)>,
     /// For each variable of the IR that holds the significand of a `long double`,
     /// the one that holds its sign and exponent, which names it.
@@ -85,6 +86,28 @@ pub(crate) struct Ctx<'a> {
     pub(in crate::render) memo: Memo,
     /// A call printed where the variable it is assigned to is read.
     pub(in crate::render) fused: std::cell::RefCell<Option<(RegisterIndex, Printed)>>,
+}
+
+/// What the variables of the function as it was typed are multiples of, once asked for.
+pub(in crate::render) struct Scales<'a> {
+    ir: &'a vlk_ir::ir::FunctionIr,
+    known: std::cell::OnceCell<FxHashMap<RegisterIndex, u64>>,
+}
+
+impl<'a> Scales<'a> {
+    pub(in crate::render) fn new(ir: &'a vlk_ir::ir::FunctionIr) -> Self {
+        Self {
+            ir,
+            known: std::cell::OnceCell::new(),
+        }
+    }
+
+    pub(in crate::render) fn of(&self, variable: RegisterIndex) -> Option<u64> {
+        self.known
+            .get_or_init(|| vlk_analysis::types::scales::address_register_scales(self.ir))
+            .get(&variable)
+            .copied()
+    }
 }
 
 impl Ctx<'_> {

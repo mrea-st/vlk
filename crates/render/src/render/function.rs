@@ -7,6 +7,7 @@ mod register_names;
 mod signature;
 mod types;
 
+use super::expr::Scales;
 use super::host_addresses::{Addresses, Slot};
 use super::names::Names;
 use super::unit::{Definition, Unit};
@@ -598,9 +599,6 @@ fn render_with(
     ) {
         registers.at(index).bound = true;
     }
-    for (index, scale) in vlk_analysis::types::scales::address_register_scales(ir) {
-        registers.at(index).offset_scale = Some(scale);
-    }
     let StructureMembers {
         members,
         member_views,
@@ -724,6 +722,7 @@ fn render_with(
     locals.hold_addresses(&holding);
     let argument_slots = locals.argument_slots;
     let caller_argument = locals.caller_argument;
+    let scales = Scales::new(ir);
     let ir = widened.as_ref().unwrap_or(ir);
     for index in vlk_analysis::ssa::needed_as_words(ir, wrapping) {
         registers.at(index).wraps = true;
@@ -781,6 +780,7 @@ fn render_with(
         sign_extended,
         read_once: Default::default(),
         loops: Default::default(),
+        scales,
         transfer_values: super::transfers::single_use_loads(ir),
         extended_values: Default::default(),
         taken: Default::default(),

@@ -869,8 +869,8 @@ fn element_terms<'e>(addr: &'e Expr, ctx: &Ctx<'_>) -> Option<(String, u64, Expr
                     if let Expr::Reg { index, width } = other
                         && ctx.whole_address(*width)
                         && ctx
-                            .known(*index)
-                            .offset_scale
+                            .scales
+                            .of(*index)
                             .is_some_and(|scale| scale.is_multiple_of(size))
                     {
                         add(Expr::op(
