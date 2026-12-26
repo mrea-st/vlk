@@ -750,12 +750,13 @@ pub struct Ranges<'a> {
     edges: FxHashSet<(usize, usize)>,
     starts: FxHashMap<u64, usize>,
     pads: FxHashSet<usize>,
-    definitions: FxHashMap<RegisterIndex, (&'a Expr, u32)>,
+    /// What each value is assigned, and at what width.
+    definitions: Vec<Option<(&'a Expr, u32)>>,
     /// The blocks entered by one edge only whose branch narrows each value.
-    guards: FxHashMap<RegisterIndex, Vec<usize>>,
+    guards: Vec<Vec<usize>>,
     /// The values the ABI extends from their low bits.
     extensions: FxHashMap<RegisterIndex, vlk_types::types::Extension>,
-    changes: FxHashMap<RegisterIndex, u8>,
+    changes: Vec<u8>,
     /// What each edge tells of each value, from the facts when first asked in this sweep.
     /// The last sweep changes nothing and a narrowing sweep only lowers facts, so a stale
     /// answer is looser, never wrong.
@@ -780,6 +781,15 @@ impl<'a> Ranges<'a> {
         }
     }
 
+    fn definition(&self, value: RegisterIndex) -> Option<(&'a Expr, u32)> {
+        *self.definitions.get(Self::index(value)?)?
+    }
+
+    fn guards(&self, value: RegisterIndex) -> &[usize] {
+        let guards = Self::index(value).and_then(|index| self.guards.get(index));
+        guards.map_or(&[], Vec::as_slice)
+    }
+
     fn dominates(&self, a: usize, b: usize) -> bool {
         let dominators = self.ssa.cfg.dominators();
         dominators.reachable(b) && dominators.dominates(a, b)
@@ -801,7 +811,7 @@ impl<'a> Ranges<'a> {
         if depth == 0 {
             return Some(fact);
         }
-        for guard in self.guards.get(&value).into_iter().flatten() {
+        for guard in self.guards(value) {
             if !self.dominates(*guard, block) {
                 continue;
             }
@@ -878,6 +888,13 @@ impl<'a> Ranges<'a> {
         value: RegisterIndex,
         depth: usize,
     ) -> Option<Constraints> {
+        // Only a choice between ways tells anything.
+        let last = self.ssa.ir.code.blocks[from].stmts.last();
+        if !last.is_some_and(|stmt| {
+            matches!(&stmt.kind, StmtKind::Brif { .. } | StmtKind::Switch { .. })
+        }) {
+            return Some(Vec::new());
+        }
         let key = (from, to, value, depth);
         if let Some(told) = self.told.borrow().get(&key) {
             return told.clone();
@@ -980,9 +997,9 @@ impl<'a> Ranges<'a> {
                 if *index == value {
                     out.push((low, constraint));
                 } else if definitions > 0
-                    && let Some((defined, assigned)) = self.definitions.get(index)
+                    && let Some((defined, assigned)) = self.definition(*index)
                 {
-                    let low = low.min(*assigned);
+                    let low = low.min(assigned);
                     let constraint = constraint.truncate(low);
                     self.constrain(defined, low, constraint, value, definitions - 1, out)?;
                 }
@@ -1124,8 +1141,8 @@ impl<'a> Ranges<'a> {
             match vlk_ir::ir::visit::unmasked(expr, bits) {
                 Expr::Reg { index, width } if u32::from(*width) >= bits => {
                     definitions = definitions.checked_sub(1)?;
-                    let (defined, assigned) = self.definitions.get(index)?;
-                    expr = (*assigned >= bits).then_some(*defined)?;
+                    let (defined, assigned) = self.definition(*index)?;
+                    expr = (assigned >= bits).then_some(defined)?;
                 }
                 Expr::Bin { op, lhs, rhs, .. } if let Expr::Const(by, _) = rhs.as_ref() => {
                     let by = match op {
@@ -1150,7 +1167,7 @@ impl<'a> Ranges<'a> {
             Expr::Reg { index, .. } => {
                 out.push(*index);
                 if definitions > 0
-                    && let Some((defined, _)) = self.definitions.get(index)
+                    && let Some((defined, _)) = self.definition(*index)
                 {
                     self.collect_constraint_values(defined, definitions - 1, out);
                 }
@@ -1189,7 +1206,7 @@ impl<'a> Ranges<'a> {
             && let Some(old) = old
             && new != old
         {
-            let count = self.changes.entry(value).or_insert(0);
+            let count = &mut self.changes[index];
             *count += 1;
             if *count >= 2 * WIDEN_AFTER_CHANGES {
                 new = new.low_bits();
@@ -1355,27 +1372,20 @@ impl<'a> Ranges<'a> {
     #[must_use]
     pub fn solve(ssa: &'a Ssa) -> Ranges<'a> {
         let count = ssa.ir.code.blocks.len();
-        let mut facts = vec![Some(Fact::TOP); ssa.origin.len()];
-        let mut definitions = FxHashMap::default();
+        let values = ssa.origin.len();
+        let mut facts = vec![Some(Fact::TOP); values];
+        let mut definitions = vec![None; values];
+        // Values assigned or chosen by a φ start undefined; any other, as a call's result,
+        // what it clobbers or what the function is entered with, may hold anything.
         for stmt in ssa.ir.code.blocks.iter().flat_map(|block| &block.stmts) {
             if let StmtKind::Assign { dest, value, .. } = &stmt.kind {
-                definitions.insert(dest.index, (value, u32::from(dest.width)));
-            }
-        }
-        // Values assigned or chosen by a φ start undefined; any other, as a
-        // call's result or what it clobbers, may hold anything.
-        for value in definitions
-            .keys()
-            .chain(ssa.phis.iter().flatten().map(|phi| &phi.value))
-        {
-            if let Some(index) = Self::index(*value) {
+                let index = (dest.index - VALUE_BASE) as usize;
+                definitions[index] = Some((value, u32::from(dest.width)));
                 facts[index] = None;
             }
         }
-        for value in ssa.entry.values() {
-            if let Some(index) = Self::index(*value) {
-                facts[index] = Some(Fact::TOP);
-            }
+        for phi in ssa.phis.iter().flatten() {
+            facts[(phi.value - VALUE_BASE) as usize] = None;
         }
         let starts = vlk_ir::ir::cfg::index(&ssa.ir.code.blocks);
         let pads = ssa
@@ -1393,9 +1403,9 @@ impl<'a> Ranges<'a> {
             starts,
             pads,
             definitions,
-            guards: FxHashMap::default(),
+            guards: vec![Vec::new(); values],
             extensions: super::extended_values(ssa),
-            changes: FxHashMap::default(),
+            changes: vec![0; values],
             told: std::cell::RefCell::new(FxHashMap::default()),
             origins: std::cell::OnceCell::new(),
         };
@@ -1406,27 +1416,29 @@ impl<'a> Ranges<'a> {
             if from == ENTRY || ranges.pads.contains(&block) {
                 continue;
             }
-            let mut values = Vec::new();
+            let mut narrowed = Vec::new();
             match ssa.ir.code.blocks[from].stmts.last() {
                 Some(Stmt {
                     kind: StmtKind::Brif { lhs, rhs, .. },
                     ..
                 }) => {
-                    ranges.collect_constraint_values(lhs, MAX_DEFINITION_DEPTH, &mut values);
-                    ranges.collect_constraint_values(rhs, MAX_DEFINITION_DEPTH, &mut values);
+                    ranges.collect_constraint_values(lhs, MAX_DEFINITION_DEPTH, &mut narrowed);
+                    ranges.collect_constraint_values(rhs, MAX_DEFINITION_DEPTH, &mut narrowed);
                 }
                 Some(Stmt {
                     kind: StmtKind::Switch { index, .. },
                     ..
                 }) => {
-                    ranges.collect_constraint_values(index, MAX_DEFINITION_DEPTH, &mut values);
+                    ranges.collect_constraint_values(index, MAX_DEFINITION_DEPTH, &mut narrowed);
                 }
                 _ => {}
             }
-            values.sort_unstable();
-            values.dedup();
-            for value in values {
-                ranges.guards.entry(value).or_default().push(block);
+            narrowed.sort_unstable();
+            narrowed.dedup();
+            for value in narrowed {
+                if let Some(guards) = Self::index(value).and_then(|at| ranges.guards.get_mut(at)) {
+                    guards.push(block);
+                }
             }
         }
         if let Some(entry) = ranges.executable.first_mut() {
@@ -1449,7 +1461,7 @@ impl<'a> Ranges<'a> {
 
     /// What `value` is assigned, of which it may keep the low bits alone.
     pub(crate) fn assigned(&self, value: RegisterIndex) -> Option<&'a Expr> {
-        self.definitions.get(&value).map(|(assigned, _)| *assigned)
+        self.definition(value).map(|(assigned, _)| assigned)
     }
 
     /// The constant `value` is wherever it is defined.
@@ -1473,7 +1485,7 @@ impl<'a> Ranges<'a> {
         if let Some(origin) = self.origins().get(&value) {
             return *origin;
         }
-        let guards = self.guards.get(&value).into_iter().flatten();
+        let guards = self.guards(value).iter();
         guards
             .filter(|guard| self.dominates(**guard, block))
             .find_map(|guard| {
@@ -1551,8 +1563,7 @@ impl<'a> Ranges<'a> {
             Some((known, origin?))
         };
         let defined = self
-            .definitions
-            .get(&value)
+            .definition(value)
             .and_then(|(defined, _)| semantics::constant(defined, &read, &|_| None));
         match defined {
             Some((defined, origin)) if defined == known => Some(origin),
@@ -1579,8 +1590,7 @@ impl<'a> Ranges<'a> {
                             .is_some_and(|fact| fact.hi == constraint.hi)
                 })
         };
-        self.guards
-            .get(&value)?
+        self.guards(value)
             .iter()
             .copied()
             .filter(|to| self.dominates(*to, block) && bounds(*to))
@@ -1650,7 +1660,7 @@ pub fn simplify(ir: &mut FunctionIr) -> Changes {
 }
 
 fn simplify_unchecked(ir: &mut FunctionIr) -> Changes {
-    let Some(mut ssa) = super::build(ir) else {
+    let Some(mut ssa) = super::take(ir) else {
         return Changes::default();
     };
     let ranges = Ranges::solve(&ssa);
@@ -1660,16 +1670,16 @@ fn simplify_unchecked(ir: &mut FunctionIr) -> Changes {
         if !ranges.executable(block) {
             continue;
         }
+        let before = changes;
         let mut stmts = ssa.ir.code.blocks[block].stmts.clone();
         let next = ssa.ir.code.blocks.get(block + 1).map(|next| next.start);
         for stmt in &mut stmts {
             rewrite_stmt(stmt, &ranges, block, &mut changes);
         }
         terminate(&mut stmts, &ranges, block, next, &mut changes);
-        rewritten.push((block, stmts));
-    }
-    if !changes.any() {
-        return changes;
+        if changes != before {
+            rewritten.push((block, stmts));
+        }
     }
     for (block, stmts) in rewritten {
         ssa.ir.code.blocks[block].stmts = stmts;
