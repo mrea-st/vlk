@@ -26,6 +26,7 @@ use vlk_types::types::{
 };
 
 use crate::analysis::word_calls;
+use crate::registers::{RegisterMap, RegisterSet};
 use crate::ssa::Ssa;
 
 /// How many calls in a row may each pass such a value on.
@@ -529,8 +530,8 @@ fn read(program: &Program, address: u64, passes: u8) -> Option<WideValues> {
     let observed = match result {
         Some(_) if results.len() > 1 => {
             let members = members.iter().flatten();
-            members.fold(FxHashSet::default(), |mut observed, at| {
-                observed.extend(values.observed(*at..at + 1));
+            members.fold(RegisterSet::default(), |mut observed, at| {
+                observed.extend(values.observed(*at..at + 1).iter());
                 observed
             })
         }
@@ -538,7 +539,7 @@ fn read(program: &Program, address: u64, passes: u8) -> Option<WideValues> {
         None => {
             let mut observed = values.observed(scalars);
             if scalar {
-                observed.extend(values.observed_bits(0..1, values.returned_bits()));
+                observed.extend(values.observed_bits(0..1, values.returned_bits()).iter());
             }
             observed
         }
@@ -552,7 +553,7 @@ fn read(program: &Program, address: u64, passes: u8) -> Option<WideValues> {
     let integer = convention.arguments().first().copied();
     let unread = integer.filter(|register| {
         let entered = ssa.entry.get(register);
-        entered.is_none_or(|value| !observed.contains(value))
+        entered.is_none_or(|value| !observed.contains(*value))
     });
     for (block, body) in ssa.ir.code.blocks.iter().enumerate() {
         for (position, stmt) in body.stmts.iter().enumerate() {
@@ -800,11 +801,11 @@ struct Values<'a> {
     /// The low halves of the registers the function takes vectors in.
     arguments: &'a [RegisterIndex],
     /// The values that serve anything but a return.
-    used: FxHashSet<RegisterIndex>,
-    entered: FxHashMap<RegisterIndex, RegisterIndex>,
-    made: FxHashMap<RegisterIndex, Made<'a>>,
+    used: RegisterSet,
+    entered: RegisterMap<RegisterIndex>,
+    made: RegisterMap<Made<'a>>,
     /// The address of the instruction that sets each value.
-    placed: FxHashMap<RegisterIndex, u64>,
+    placed: RegisterMap<u64>,
     /// The φ-functions, by their values, with those of their operands that are left out: what a
     /// call left in the register, where nothing tells that it is a value.
     unsure: FxHashSet<(RegisterIndex, RegisterIndex)>,
@@ -820,8 +821,8 @@ impl<'a> Values<'a> {
         calls: &'a FxHashMap<(usize, usize), Arc<WideValues>>,
         arguments: &'a [RegisterIndex],
     ) -> Self {
-        let mut made = FxHashMap::default();
-        let mut placed = FxHashMap::default();
+        let mut made = RegisterMap::for_values(ssa.origin.len());
+        let mut placed = RegisterMap::default();
         for phi in ssa.phis.iter().flatten() {
             made.insert(phi.value, Made::Joined(&phi.args));
         }
@@ -829,7 +830,9 @@ impl<'a> Values<'a> {
             for (position, stmt) in body.stmts.iter().enumerate() {
                 if let StmtKind::Assign { dest, value, .. } = &stmt.kind {
                     made.insert(dest.index, Made::Computed(value));
-                    placed.extend(stmt.at.map(|at| (dest.index, at)));
+                    if let Some(at) = stmt.at {
+                        placed.insert(dest.index, at);
+                    }
                 }
                 let results = calls.get(&(block, position)).into_iter();
                 let known: Vec<_> = results
@@ -854,14 +857,15 @@ impl<'a> Values<'a> {
                 }
             }
         }
-        let entered = ssa.entry.iter();
+        let mut entered = RegisterMap::default();
+        for (register, value) in &ssa.entry {
+            entered.insert(*value, *register);
+        }
         let mut values = Self {
             ssa,
             arguments,
-            used: FxHashSet::default(),
-            entered: entered
-                .map(|(register, value)| (*value, *register))
-                .collect(),
+            used: RegisterSet::default(),
+            entered,
             made,
             placed,
             unsure: FxHashSet::default(),
@@ -913,9 +917,9 @@ impl<'a> Values<'a> {
             if !seen.insert((value, masked)) {
                 continue;
             }
-            match self.made.get(&value) {
+            match self.made.get(value) {
                 None => {
-                    let entered = self.entered.get(&value);
+                    let entered = self.entered.get(value);
                     found.extend(entered.map(|register| (value, Origin::Entry(*register))));
                 }
                 Some(Made::Joined(args)) => {
@@ -950,7 +954,7 @@ impl<'a> Values<'a> {
             if !seen.insert(value) {
                 continue;
             }
-            match self.made.get(&value) {
+            match self.made.get(value) {
                 Some(Made::Computed(expr)) if !reads_memory(expr) => {
                     for_each_expr_read(expr, &mut |value| pending.push(value));
                 }
@@ -1033,7 +1037,7 @@ impl<'a> Values<'a> {
             let origins = origins(at);
             !origins.is_empty()
                 && origins.iter().all(|(value, origin)| match origin {
-                    Origin::Made(_) | Origin::Called => read || !self.used.contains(value),
+                    Origin::Made(_) | Origin::Called => read || !self.used.contains(*value),
                     Origin::Entry(register) => self.arguments.contains(&(register - 1)),
                     Origin::Constant => read,
                     Origin::Unset => false,
@@ -1045,12 +1049,12 @@ impl<'a> Values<'a> {
                 return false;
             }
             let alone = || {
-                let mut others = FxHashSet::default();
+                let mut others = RegisterSet::default();
                 for at in (0..scalars.end + further.len()).filter(|at| !places[last].contains(at)) {
-                    others.extend(self.observed(at..at + 1));
+                    others.extend(self.observed(at..at + 1).iter());
                 }
                 origins(last).iter().any(|(value, origin)| {
-                    matches!(origin, Origin::Made(_) | Origin::Called) && !others.contains(value)
+                    matches!(origin, Origin::Made(_) | Origin::Called) && !others.contains(*value)
                 })
             };
             read || alone()
@@ -1079,7 +1083,7 @@ impl<'a> Values<'a> {
             // What a call returned shows only where the function uses it.
             let made = |(value, origin): &(RegisterIndex, Origin<'_>)| match origin {
                 Origin::Made(_) => counts(*value),
-                Origin::Called => self.used.contains(value) && counts(*value),
+                Origin::Called => self.used.contains(*value) && counts(*value),
                 _ => false,
             };
             let set = |(_, origin): &(RegisterIndex, Origin<'_>)| {
@@ -1111,7 +1115,7 @@ impl<'a> Values<'a> {
         let width = registers.first().map_or(0, Vec::len);
         let integer = registers.len() * width;
         let places = (0..registers.len()).map(|at| at * width..(at + 1) * width);
-        let behind: Vec<FxHashSet<RegisterIndex>> = places
+        let behind: Vec<RegisterSet> = places
             .clone()
             .map(|place| self.behind(self.returned(place).collect()))
             .collect();
@@ -1119,10 +1123,10 @@ impl<'a> Values<'a> {
             places.map(|place| self.returned(place).collect()).collect();
         let part_of = |one: usize, other: usize| {
             let mut values = returned[one].iter();
-            values.any(|value| self.made.contains_key(value) && behind[other].contains(value))
+            values.any(|value| self.made.get(*value).is_some() && behind[other].contains(*value))
         };
         let served = |at: usize| {
-            returned[at].iter().any(|value| self.used.contains(value))
+            returned[at].iter().any(|value| self.used.contains(*value))
                 || (0..registers.len())
                     .any(|other| other != at && part_of(at, other) && !part_of(other, at))
         };
@@ -1137,7 +1141,7 @@ impl<'a> Values<'a> {
         let made = |value: RegisterIndex| {
             let made =
                 |(_, origin): &(RegisterIndex, Origin<'_>)| matches!(origin, Origin::Made(_));
-            self.origins(value).iter().any(made) && !self.used.contains(&value)
+            self.origins(value).iter().any(made) && !self.used.contains(value)
         };
         if !found.is_empty()
             && (read(vlk_arch::arch::RETURN) || self.returned(integer..integer + 1).any(made))
@@ -1173,7 +1177,7 @@ impl<'a> Values<'a> {
         let made = |at| {
             let mut made = self.returned(at).flat_map(|value| self.origins(value));
             made.any(|(value, origin)| {
-                matches!(origin, Origin::Made(_)) && !otherwise.contains(&value)
+                matches!(origin, Origin::Made(_)) && !otherwise.contains(value)
             })
         };
         let served = self.observed(scalars.clone());
@@ -1185,9 +1189,9 @@ impl<'a> Values<'a> {
         let vector = self.returned(shown).flat_map(|value| self.origins(value));
         let mut computed = false;
         for (value, origin) in vector {
-            let called = matches!(origin, Origin::Called) && self.used.contains(&value);
+            let called = matches!(origin, Origin::Called) && self.used.contains(value);
             if called || matches!(origin, Origin::Made(_)) {
-                if served.contains(&value) && self.ssa.ir.isa != Isa::X86_64 {
+                if served.contains(value) && self.ssa.ir.isa != Isa::X86_64 {
                     return false;
                 }
                 computed = true;
@@ -1197,18 +1201,18 @@ impl<'a> Values<'a> {
             return !made(scalars);
         }
         self.returned(scalars)
-            .all(|value| self.entered.contains_key(&value))
+            .all(|value| self.entered.get(value).is_some())
             && !stmts().any(|stmt| matches!(stmt.kind, StmtKind::Store { .. } | StmtKind::Call(_)))
     }
 
     /// The values of `pending` and all that those are made of.
-    fn behind(&self, mut pending: Vec<RegisterIndex>) -> FxHashSet<RegisterIndex> {
-        let mut found = FxHashSet::default();
+    fn behind(&self, mut pending: Vec<RegisterIndex>) -> RegisterSet {
+        let mut found = RegisterSet::default();
         while let Some(value) = pending.pop() {
             if !found.insert(value) {
                 continue;
             }
-            match self.made.get(&value) {
+            match self.made.get(value) {
                 Some(Made::Joined(args)) => {
                     let args = args.iter().copied();
                     pending.extend(args.filter(|arg| !self.unsure.contains(&(value, *arg))));
@@ -1224,12 +1228,12 @@ impl<'a> Values<'a> {
 
     /// The values that serve an effect of the function or the registers `returned` of those
     /// a return lists.
-    fn observed(&self, returned: Range<usize>) -> FxHashSet<RegisterIndex> {
+    fn observed(&self, returned: Range<usize>) -> RegisterSet {
         self.observed_bits(returned, u64::MAX)
     }
 
     /// The same where only `bits` of each of the registers are returned.
-    fn observed_bits(&self, returned: Range<usize>, bits: u64) -> FxHashSet<RegisterIndex> {
+    fn observed_bits(&self, returned: Range<usize>, bits: u64) -> RegisterSet {
         let masks: Vec<u64> = (0..returned.end.max(1))
             .map(|at| if returned.contains(&at) { bits } else { 0 })
             .collect();
@@ -1256,11 +1260,11 @@ impl<'a> Values<'a> {
                 );
             }
         }
-        let mut observed = self.behind(pending);
+        let observed = self.behind(pending);
         // Of a register an instruction writes in part, the rest may be read by nothing.
         let bits = crate::ssa::demanded_bits(self.ssa, &masks, &FxHashMap::default());
-        observed.retain(|value| bits.get(*value).is_some_and(|bits| *bits != 0));
-        observed
+        let read = |value: &RegisterIndex| bits.get(*value).is_some_and(|bits| *bits != 0);
+        observed.iter().filter(read).collect()
     }
 }
 
@@ -1269,7 +1273,7 @@ impl<'a> Values<'a> {
 struct Taken<'a> {
     values: &'a Values<'a>,
     /// The values the function does anything with.
-    observed: &'a FxHashSet<RegisterIndex>,
+    observed: &'a RegisterSet,
     /// The low halves of the argument registers.
     arguments: &'a [RegisterIndex],
     params: BTreeMap<RegisterIndex, (CType, bool)>,
@@ -1282,7 +1286,7 @@ impl Taken<'_> {
             let Origin::Entry(register) = origin else {
                 continue;
             };
-            if !self.observed.contains(&value) {
+            if !self.observed.contains(value) {
                 continue;
             }
             let part = |low: RegisterIndex| {

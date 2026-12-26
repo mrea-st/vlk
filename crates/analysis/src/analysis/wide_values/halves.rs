@@ -18,6 +18,7 @@ use vlk_program::program::{Program, UpperUse};
 use vlk_types::types::{CType, CallKind, Convention, Precision};
 
 use super::{Made, Origin, Values};
+use crate::registers::{RegisterMap, RegisterSet};
 
 const LOW: RegisterIndex = XMM0;
 const HIGH: RegisterIndex = XMM0 + 1;
@@ -365,7 +366,7 @@ pub(crate) fn uses(program: &Program, addr: u64, blocks: &[Block], returns: bool
         let stmt = &ssa.ir.code.blocks[block].stmts[position];
         let uses = |register| {
             let mut outputs = stmt.call_outputs().iter();
-            outputs.any(|output| output.register == register && used.contains(&output.dest.index))
+            outputs.any(|output| output.register == register && used.contains(output.dest.index))
         };
         let found = UpperUse {
             at: stmt.at?,
@@ -641,7 +642,7 @@ impl Values<'_> {
             if !seen.insert(value) {
                 continue;
             }
-            match self.made.get(&value) {
+            match self.made.get(value) {
                 Some(Made::Joined(args)) => pending.extend(*args),
                 Some(Made::Computed(Expr::Reg { index, .. })) => pending.push(*index),
                 _ => found.push(value),
@@ -660,7 +661,7 @@ impl Values<'_> {
             if self.part_of(value) == Some(1) {
                 return true;
             }
-            match self.made.get(&value) {
+            match self.made.get(value) {
                 Some(Made::Computed(expr)) => match lowest(expr) {
                     Some((_, at)) if at != 0 => return true,
                     Some((from, _)) => value = from,
@@ -683,7 +684,7 @@ impl Values<'_> {
         let masks = |value: RegisterIndex| {
             let mut seen = FxHashSet::default();
             let mut pending = Vec::new();
-            let made = |value| match self.made.get(&value) {
+            let made = |value| match self.made.get(value) {
                 Some(Made::Computed(expr)) => Some(*expr),
                 _ => None,
             };
@@ -732,20 +733,20 @@ impl Values<'_> {
 
     /// Whether `value` is made of nothing but upper halves the low one is made of too, as
     /// where the lanes of a vector are summed.
-    fn of_uppers(&self, value: RegisterIndex, low: &FxHashSet<RegisterIndex>) -> bool {
+    fn of_uppers(&self, value: RegisterIndex, low: &RegisterSet) -> bool {
         let mut seen = FxHashSet::default();
         let mut pending = vec![value];
         while let Some(value) = pending.pop() {
             if !seen.insert(value) {
                 continue;
             }
-            if low.contains(&value) {
+            if low.contains(value) {
                 if self.part_of(value) == Some(0) {
                     return false;
                 }
                 continue;
             }
-            match self.made.get(&value) {
+            match self.made.get(value) {
                 Some(Made::Computed(expr)) if !vlk_ir::ir::visit::reads_memory(expr) => {
                     vlk_ir::ir::visit::for_each_expr_read(expr, &mut |value| pending.push(value));
                 }
@@ -759,7 +760,7 @@ impl Values<'_> {
     /// only those.
     pub(super) fn returned_bits(&self) -> u64 {
         let keeps_rest = |value: &RegisterIndex| {
-            matches!(self.made.get(value), Some(Made::Computed(Expr::Bin { op: BinOp::Or, lhs, rhs, .. }))
+            matches!(self.made.get(*value), Some(Made::Computed(Expr::Bin { op: BinOp::Or, lhs, rhs, .. }))
             if [lhs, rhs].into_iter().any(|side| {
                 matches!(side.as_ref(), Expr::Bin { op: BinOp::And, rhs, .. }
                     if matches!(**rhs, Expr::Const(0xffff_ffff_0000_0000, _)))
@@ -794,10 +795,10 @@ impl Values<'_> {
             Caller(RegisterIndex),
             Others,
         }
-        let mut from = FxHashMap::default();
-        for (value, register) in &self.entered {
+        let mut from = RegisterMap::for_values(self.ssa.origin.len());
+        for (value, register) in self.entered.iter() {
             if upper(self.ssa.ir.isa, *register) {
-                from.insert(*value, From::Caller(*register));
+                from.insert(value, From::Caller(*register));
             }
         }
         for stmt in self
@@ -809,38 +810,38 @@ impl Values<'_> {
             .flat_map(|block| &block.stmts)
         {
             let callee = From::Callee(crate::lift::called(program.image(), stmt));
-            from.extend(
-                stmt.call_outputs()
-                    .iter()
-                    .map(|output| (output.dest.index, callee)),
-            );
+            for output in stmt.call_outputs() {
+                from.insert(output.dest.index, callee);
+            }
         }
         let phis = || self.ssa.phis.iter().flatten();
         let copies = || {
             self.made.iter().filter_map(|(value, made)| match made {
-                Made::Computed(Expr::Reg { index, .. }) => Some((*value, *index)),
+                Made::Computed(Expr::Reg { index, .. }) => Some((value, *index)),
                 _ => None,
             })
         };
-        let mut readers: FxHashMap<RegisterIndex, Vec<RegisterIndex>> = FxHashMap::default();
+        let mut readers: RegisterMap<Vec<RegisterIndex>> = RegisterMap::default();
         for (value, source) in phis()
             .flat_map(|phi| phi.args.iter().map(|arg| (phi.value, *arg)))
             .chain(copies())
         {
-            readers.entry(source).or_default().push(value);
+            readers.or_default(source).push(value);
             let copies = matches!(
-                self.made.get(&source),
+                self.made.get(source),
                 Some(Made::Joined(_) | Made::Computed(Expr::Reg { .. }))
             );
             if !copies {
-                from.entry(source).or_insert(From::Others);
+                from.or_insert_with(source, || From::Others);
             }
         }
-        let mut pending: Vec<RegisterIndex> = from.keys().copied().collect();
+        let mut pending: Vec<RegisterIndex> = from.iter().map(|(value, _)| value).collect();
         while let Some(source) = pending.pop() {
-            let reached = from[&source];
-            for value in readers.get(&source).into_iter().flatten() {
-                let known = from.get(value).copied();
+            let Some(&reached) = from.get(source) else {
+                continue;
+            };
+            for value in readers.get(source).into_iter().flatten() {
+                let known = from.get(*value).copied();
                 let joined = match known {
                     Some(known) if known != reached => From::Others,
                     _ => reached,
@@ -851,14 +852,14 @@ impl Values<'_> {
                 }
             }
         }
-        let one = |value: &RegisterIndex| !matches!(from.get(value), None | Some(From::Others));
+        let one = |value: &RegisterIndex| !matches!(from.get(*value), None | Some(From::Others));
         let worked_on = self.worked_on(returned);
         phis()
             .filter(|phi| !one(&phi.value))
             .flat_map(|phi| phi.args.iter().map(|arg| (phi.value, *arg)))
-            .filter(|(value, arg)| match from.get(arg) {
+            .filter(|(value, arg)| match from.get(*arg) {
                 Some(From::Callee(_)) => true,
-                Some(From::Caller(_)) => !worked_on.contains(value),
+                Some(From::Caller(_)) => !worked_on.contains(*value),
                 _ => false,
             })
             .collect()
@@ -866,7 +867,7 @@ impl Values<'_> {
 
     /// The values that an operation, or one of the registers `returned` of those a return
     /// lists, has the bits of.
-    fn worked_on(&self, returned: std::ops::Range<usize>) -> FxHashSet<RegisterIndex> {
+    fn worked_on(&self, returned: std::ops::Range<usize>) -> RegisterSet {
         let mut pending: Vec<RegisterIndex> = self.returned(returned).collect();
         for stmt in self
             .ssa
@@ -887,12 +888,12 @@ impl Values<'_> {
                 }
             }
         }
-        let mut found = FxHashSet::default();
+        let mut found = RegisterSet::default();
         while let Some(value) = pending.pop() {
             if !found.insert(value) {
                 continue;
             }
-            match self.made.get(&value) {
+            match self.made.get(value) {
                 Some(Made::Joined(args)) => pending.extend(*args),
                 Some(Made::Computed(expr)) => {
                     let kept = self.kept(expr);
@@ -906,7 +907,7 @@ impl Values<'_> {
 
     /// Whether `low` is loaded from past where `high` is.
     fn loads_past(&self, low: RegisterIndex, high: RegisterIndex) -> bool {
-        let loaded = |value: RegisterIndex| match self.made.get(&value) {
+        let loaded = |value: RegisterIndex| match self.made.get(value) {
             Some(Made::Computed(Expr::Load { addr, .. })) => {
                 Some(vlk_ir::ir::memory::split_offset(addr))
             }
@@ -927,7 +928,7 @@ impl Values<'_> {
             if !seen.insert((value, operand)) {
                 continue;
             }
-            if let Some(Made::Computed(expr)) = self.made.get(&value)
+            if let Some(Made::Computed(expr)) = self.made.get(value)
                 && self.shows_whole(expr, operand, low, &mut pending)
             {
                 return true;
@@ -1015,15 +1016,15 @@ impl Values<'_> {
                 part(*register).is_none() && !arguments.contains(register)
             };
             self.ssa.register_of(*value) >= VARIABLE_BASE
-                || self.entered.get(value).is_some_and(scratch)
+                || self.entered.get(*value).is_some_and(scratch)
         };
         let mut seen = FxHashSet::default();
         let mut pending: Vec<RegisterIndex> = self.returned(scalars).collect();
         while let Some(value) = pending.pop() {
-            if !seen.insert(value) || otherwise.contains(&value) {
+            if !seen.insert(value) || otherwise.contains(value) {
                 continue;
             }
-            match self.made.get(&value) {
+            match self.made.get(value) {
                 Some(Made::Joined(args)) => pending.extend(*args),
                 Some(Made::Computed(Expr::Apply {
                     op: Operation::Undefined,
@@ -1109,7 +1110,7 @@ impl Values<'_> {
         }
         // Around a loop it adds nothing.
         seen.insert(value, Some(Masked::Constant));
-        let masked = match self.made.get(&value) {
+        let masked = match self.made.get(value) {
             Some(Made::Computed(expr)) => self.masked(expr, seen),
             Some(Made::Joined(args)) => {
                 let mut found = Some(Masked::Constant);
@@ -1188,7 +1189,7 @@ impl Values<'_> {
         }
         highs.retain(|(value, _)| {
             matches!(
-                self.made.get(value),
+                self.made.get(*value),
                 Some(Made::Computed(Expr::Load { .. }))
             ) || !matches!(
                 self.masked_value(*value, &mut FxHashMap::default()),
@@ -1201,18 +1202,18 @@ impl Values<'_> {
             .collect();
         // What another half or an effect is made of is no sign of a result.
         let behind = self.behind(lows.clone());
-        let definition = |value: RegisterIndex| match self.made.get(&value) {
+        let definition = |value: RegisterIndex| match self.made.get(value) {
             Some(Made::Computed(expr)) => Some(*expr),
             _ => None,
         };
         let made: Vec<&Expr> = behind
             .iter()
             .filter(|value| !lows.contains(value))
-            .filter_map(|value| definition(*value))
+            .filter_map(definition)
             .collect();
-        let served = |value: &RegisterIndex| self.used.contains(value);
+        let served = |value: &RegisterIndex| self.used.contains(*value);
         highs.retain(|(high, _)| {
-            (!behind.contains(high) || lows.contains(high) && !self.moved(*high))
+            (!behind.contains(*high) || lows.contains(high) && !self.moved(*high))
                 && !served(high)
                 && definition(*high).is_none_or(|expr| !made.iter().any(|low| alike(expr, low)))
         });
@@ -1224,15 +1225,15 @@ impl Values<'_> {
                 return true;
             }
             let copied = self.copied(high);
-            let at = self.placed.get(&high);
+            let at = self.placed.get(high);
             // An instruction that leaves the low half alone serves the upper one. Another
             // makes both, and is the last to make the low one.
             let beside = self
                 .placed
                 .iter()
-                .filter(|(value, place)| Some(*place) == at && self.part_of(**value) == Some(0));
+                .filter(|(value, place)| Some(*place) == at && self.part_of(*value) == Some(0));
             let mut beside = beside.peekable();
-            let last = beside.peek().is_none() || beside.any(|(value, _)| lows.contains(value));
+            let last = beside.peek().is_none() || beside.any(|(value, _)| lows.contains(&value));
             let twice = |low: &RegisterIndex| {
                 let made = definition(*low).zip(definition(high));
                 copied.contains(low) || made.is_some_and(|(low, high)| alike(low, high))
@@ -1256,8 +1257,8 @@ impl Values<'_> {
             if !seen.insert((value, put)) {
                 continue;
             }
-            let scalar = match self.made.get(&value) {
-                None => put && self.entered.contains_key(&value),
+            let scalar = match self.made.get(value) {
+                None => put && self.entered.get(value).is_some(),
                 Some(Made::Returned(_)) => false,
                 Some(Made::Joined(args)) => {
                     pending.extend(args.iter().map(|value| (*value, put)));
@@ -1321,7 +1322,7 @@ impl Values<'_> {
         if aarch64 {
             // An instruction on a scalar clears the upper half, but the lowest lane of a
             // vector that serves otherwise is a scalar as well.
-            if made.iter().any(|value| self.used.contains(value)) {
+            if made.iter().any(|value| self.used.contains(*value)) {
                 return Err(Undecided);
             }
             return Ok(vector.filter(|_| !made.is_empty()));
@@ -1338,7 +1339,7 @@ impl Values<'_> {
         let behind = self.behind(self.returned(1..2).collect());
         let entered = |low: &RegisterIndex| {
             let value = self.ssa.entry.get(&(low + 1));
-            value.is_some_and(|value| behind.contains(value))
+            value.is_some_and(|value| behind.contains(*value))
         };
         self.arguments.iter().copied().filter(entered).collect()
     }

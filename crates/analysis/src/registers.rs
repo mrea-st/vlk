@@ -87,6 +87,17 @@ impl<T> RegisterMap<T> {
         &mut self.entries[*position as usize - 1].1
     }
 
+    pub fn insert(&mut self, register: RegisterIndex, value: T) {
+        let (part, at) = place(register);
+        match self.position(register) {
+            Some(position) => self.entries[position].1 = value,
+            None => {
+                self.entries.push((register, value));
+                *self.places.at(part, at) = self.entries.len() as u32;
+            }
+        }
+    }
+
     pub fn or_default(&mut self, register: RegisterIndex) -> &mut T
     where
         T: Default,
