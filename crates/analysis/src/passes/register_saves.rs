@@ -586,7 +586,6 @@ pub(crate) fn saves_made_direct(ir: &mut FunctionIr) -> Option<RegisterSaves> {
 /// passes the argument on may save it from a copy. None when that changes nothing.
 pub(crate) fn with_saves_first(ir: &FunctionIr) -> Option<FunctionIr> {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
-    let mut direct = ir.clone();
     // The registers that hold an argument as it came in: which, and how many of its bits.
     let mut held: FxHashMap<RegisterIndex, (RegisterIndex, u8)> = ir
         .declaration
@@ -595,59 +594,67 @@ pub(crate) fn with_saves_first(ir: &FunctionIr) -> Option<FunctionIr> {
         .iter()
         .map(|register| (*register, (*register, 64)))
         .collect();
-    // The bytes of the frame that what stays before the next save reads or writes; none
-    // where that is not known.
-    let mut touched = Some(Vec::new());
-    let (mut saves, mut rest) = (Vec::new(), Vec::new());
+    // The bytes of the frame that what stays before the next save reads or writes.
+    let mut touched: Vec<(i64, u8)> = Vec::new();
+    // Where the saves are, each with the argument it saves.
+    let mut saves: Vec<(usize, RegisterIndex)> = Vec::new();
     let mut found = false;
-    for mut stmt in std::mem::take(&mut direct.code.blocks.first_mut()?.stmts) {
+    for (position, stmt) in ir.code.blocks.first()?.stmts.iter().enumerate() {
         if let StmtKind::Store {
             addr, value, width, ..
-        } = &mut stmt.kind
+        } = &stmt.kind
             && let Some(at) = slot(addr, sp)
             && let Expr::Reg { index, .. } = value
             && let Some((argument, bits)) = held.get(index)
             && *bits >= 8 * *width
-            && touched.as_ref().is_some_and(|touched: &Vec<(i64, u8)>| {
-                let save = (at as i64, *width);
-                touched
-                    .iter()
-                    .all(|range| vlk_ir::ir::frame::apart(*range, save))
-            })
+            && touched
+                .iter()
+                .all(|range| vlk_ir::ir::frame::apart(*range, (at as i64, *width)))
         {
-            found |= index != argument || !rest.is_empty();
-            *index = *argument;
-            saves.push(stmt);
+            found |= index != argument || position != saves.len();
+            saves.push((position, *argument));
             continue;
         }
-        let mut touch = |addr: &Expr, width: u8| match (slot(addr, sp), &mut touched) {
-            (Some(at), Some(touched)) => touched.push((at as i64, width)),
-            _ => touched = None,
+        let store = match &stmt.kind {
+            StmtKind::Store { addr, width, .. } => Some((addr, *width)),
+            StmtKind::Assign { .. } => None,
+            _ => break,
         };
-        for (addr, width) in vlk_ir::ir::visit::statement_loads(&stmt) {
-            touch(addr, width);
-        }
-        let mut copy = None;
-        match &stmt.kind {
-            StmtKind::Store { addr, width, .. } => touch(addr, *width),
-            StmtKind::Assign { dest, value, .. } => {
-                let word = low_word(value);
-                if let Expr::Reg { index, width } = word
-                    && let Some((argument, bits)) = held.get(index)
-                {
+        let reached: Option<Vec<(i64, u8)>> = vlk_ir::ir::visit::statement_loads(stmt)
+            .into_iter()
+            .chain(store)
+            .map(|(addr, width)| Some((slot(addr, sp)? as i64, width)))
+            .collect();
+        // No save can go before what may read or write any byte.
+        let Some(reached) = reached else { break };
+        touched.extend(reached);
+        if let StmtKind::Assign { dest, value, .. } = &stmt.kind {
+            let word = low_word(value);
+            let copy = match word {
+                Expr::Reg { index, width } => held.get(index).map(|(argument, bits)| {
                     let whole = if word == value { *width } else { 32 };
-                    copy = Some((dest.index, (*argument, dest.width.min(whole).min(*bits))));
-                }
-            }
-            _ => touched = None,
+                    (*argument, dest.width.min(whole).min(*bits))
+                }),
+                _ => None,
+            };
+            held.remove(&dest.index);
+            held.extend(copy.map(|copy| (dest.index, copy)));
         }
-        for register in vlk_ir::ir::visit::statement_writes(&stmt) {
-            held.remove(&register);
-        }
-        held.extend(copy);
-        rest.push(stmt);
     }
-    saves.extend(rest);
-    direct.code.blocks[0].stmts = saves;
-    found.then_some(direct)
+    if !found {
+        return None;
+    }
+    let mut direct = ir.clone();
+    let stmts = &mut direct.code.blocks[0].stmts;
+    for (to, (from, argument)) in saves.into_iter().enumerate() {
+        if let StmtKind::Store {
+            value: Expr::Reg { index, .. },
+            ..
+        } = &mut stmts[from].kind
+        {
+            *index = argument;
+        }
+        stmts[to..=from].rotate_right(1);
+    }
+    Some(direct)
 }
