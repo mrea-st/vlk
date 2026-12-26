@@ -279,26 +279,43 @@ fn an_exception_return_ends_the_function_as_the_instruction() {
 #[test]
 fn arm64e_hardware_validates_authenticated_returns_calls_and_loads() {
     let directory = common::scratch("arm64e-hardware");
-    let executable = directory.join("hardware");
-    let result = std::process::Command::new("clang")
-        .args(["-arch", "arm64e"])
-        .arg(common::root().join("tests/arm64e_hardware.c"))
-        .arg(common::fixtures_dir().join("arm64e.o"))
-        .arg("-o")
-        .arg(&executable)
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    let status = std::process::Command::new(executable).status().unwrap();
-    // The system of a virtual machine ends such a program before it starts.
-    if std::os::unix::process::ExitStatusExt::signal(&status) == Some(9) {
+    let run = |name: &str, sources: &[&std::path::Path]| {
+        let executable = directory.join(name);
+        let result = std::process::Command::new("clang")
+            .args(["-arch", "arm64e"])
+            .args(sources)
+            .arg("-o")
+            .arg(&executable)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        std::process::Command::new(executable).status().unwrap()
+    };
+    // The compiler signs the function pointer. In a virtual machine the system or the
+    // processor may end such a program.
+    let call = directory.join("call.c");
+    std::fs::write(
+        &call,
+        "static int zero(void) { return 0; }\n\
+         int (*volatile function)(void) = zero;\n\
+         int main(void) { return function(); }\n",
+    )
+    .unwrap();
+    if !run("call", &[&call]).success() {
         vlk_base::skip_test("this system runs no arm64e programs");
         return;
     }
+    let status = run(
+        "hardware",
+        &[
+            &common::root().join("tests/arm64e_hardware.c"),
+            &common::fixtures_dir().join("arm64e.o"),
+        ],
+    );
     assert!(status.success(), "{status}");
 }
 

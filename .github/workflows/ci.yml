@@ -342,7 +342,7 @@ jobs:
           save-if: ${{ matrix.partition == 1 }}
       - if: inputs.host == 'macos'
         run: |
-          brew install z3 llvm lld
+          brew install z3 llvm lld uv
           echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
           echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
       - if: inputs.host == 'linux-arm'
