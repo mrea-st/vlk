@@ -67,13 +67,12 @@ pub(super) fn movable(
         .collect()
 }
 
-/// Makes each register of `phases` that is [`movable`] hold what lies its phase before,
+/// Makes each register of `phases`, all of them [`movable`], hold what lies its phase before,
 /// and returns those registers.
 pub(super) fn normalize(
     ir: &mut FunctionIr,
-    phases: &[(RegisterIndex, u64)],
+    phases: Vec<(RegisterIndex, u64)>,
 ) -> Vec<RegisterIndex> {
-    let phases = movable(ir, phases);
     if phases.is_empty() {
         return Vec::new();
     }

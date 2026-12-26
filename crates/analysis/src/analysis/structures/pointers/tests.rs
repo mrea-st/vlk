@@ -3,6 +3,11 @@ use super::*;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{RegRef, Stmt};
 
+fn normalize(ir: &mut FunctionIr, phases: &[(RegisterIndex, u64)]) -> Vec<RegisterIndex> {
+    let phases = movable(ir, phases);
+    super::normalize(ir, phases)
+}
+
 #[test]
 fn smt_normalized_pointers_preserve_assignments_and_addresses() {
     use vlk_smt::smt::Proofs;

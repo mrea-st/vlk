@@ -1050,13 +1050,13 @@ impl Accesses {
                     size: Some(array.size),
                     copies: array.elements,
                 };
-                (pointed, array.phases)
+                (pointed, pointers::movable(ir, &array.phases))
             }
             None if held == Held::Throughout => self.fixed(ir, register)?,
             None => return None,
         };
         let mut pointed = pointed;
-        let moved = pointers::normalize(ir, &offsets);
+        let moved = pointers::normalize(ir, offsets);
         if changed || !moved.is_empty() {
             *self = Accesses::of(ir);
         }
