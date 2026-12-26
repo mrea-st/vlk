@@ -2,7 +2,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_base::error::LiftError;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{Block, Call, Expr, Stmt, StmtKind, visit};
+use vlk_ir::ir::{Block, Expr, Stmt, StmtKind, visit};
 use vlk_loader::loader::Image;
 use vlk_program::program::Program;
 
@@ -264,29 +264,25 @@ fn build_carrying<M: Machine>(
         }
         let blocks = &built.blocks;
         let mut next = carry::flags(image.isa, blocks, &built.exits, extra_targets, &carried);
+        let mut news = false;
         if first {
             // Constants matter to a second lift only where a call through a
             // register is left that they may resolve.
-            let through = |stmt: &Stmt| {
-                matches!(
-                    stmt.call(),
-                    Some(Call {
-                        target: None,
-                        through: Some(_),
-                        ..
-                    })
-                )
-            };
             let rules = machine().rules();
-            if rules.folds || blocks.iter().any(|block| block.stmts.iter().any(through)) {
+            if rules.folds || calls::may_be_settled(image, blocks, &rules) {
                 next.constants = constants::entries(image, blocks, extra_targets, &rules);
+                news = if rules.folds {
+                    !next.constants.is_empty()
+                } else {
+                    calls::settled_by(&next.constants, image, blocks, &rules)
+                };
             }
             next.controls = rounding::controls(image.isa, blocks, extra_targets);
+            news |= !next.controls.is_empty();
         } else {
             next.constants = std::mem::take(&mut carried.constants);
             next.controls = std::mem::take(&mut carried.controls);
         }
-        let news = first && !(next.constants.is_empty() && next.controls.is_empty());
         if next.passes_as(&carried) && !news {
             return Ok(built);
         }

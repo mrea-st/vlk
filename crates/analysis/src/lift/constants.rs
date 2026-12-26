@@ -452,6 +452,9 @@ pub(super) fn entries(
         kept: &kept,
     };
     let begins = solve(&mut analysis, blocks, &cfg, extra_targets);
+    if rules.fixed.is_empty() && !rules.folds {
+        return by_start(blocks, begins, &kept);
+    }
     let ends = leaving(&mut analysis, blocks, begins.clone());
     for register in rules.fixed {
         let mut values = ends
@@ -519,6 +522,12 @@ pub(super) fn entries(
         };
         solve(&mut analysis, blocks, &cfg, extra_targets)
     };
+    by_start(blocks, begins, &kept)
+}
+
+/// The facts that tell anything by the start of their block, with `kept` in one no branch
+/// was followed into.
+fn by_start(blocks: &[Block], begins: Vec<Option<Facts>>, kept: &Facts) -> FxHashMap<u64, Facts> {
     blocks
         .iter()
         .zip(begins)

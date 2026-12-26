@@ -123,6 +123,37 @@ pub(super) struct Calls {
     loaded: FxHashMap<RegisterIndex, u64>,
 }
 
+/// Whether [`Calls`] would complete a call in `blocks` otherwise if each began with what
+/// `begins` knows, under rules that do not fold.
+pub(super) fn settled_by(
+    begins: &FxHashMap<u64, Facts>,
+    image: &Image,
+    blocks: &[vlk_ir::ir::Block],
+    rules: &Rules,
+) -> bool {
+    let settled = |known: &Facts, stmt: &Stmt| match &stmt.kind {
+        StmtKind::Call(call) if call.kind == CallKind::Syscall => {
+            call.convention.stack_arguments().is_some()
+        }
+        StmtKind::Call(call) => call
+            .through
+            .as_ref()
+            .is_some_and(|through| value(known, through, image, rules).is_some()),
+        StmtKind::BrIndirect { target, .. } => value(known, target, image, rules).is_some(),
+        _ => false,
+    };
+    blocks.iter().any(|block| {
+        let Some(mut known) = begins.get(&block.start).cloned() else {
+            return false;
+        };
+        block.stmts.iter().any(|stmt| {
+            let settled = settled(&known, stmt);
+            apply(&mut known, stmt, image, rules);
+            settled
+        })
+    })
+}
+
 fn slot_word(slot: u64, isa: Isa) -> Expr {
     Expr::Load {
         addr: Box::new(Expr::address(slot)),
@@ -520,50 +551,59 @@ pub(super) fn count_formats(
     }
     keep_registers_over_thread_locals(image, rules, extra_targets, blocks);
     let holds = Held::before_calls(program, summaries, convention, blocks);
-    let formatted = |stmt: &Stmt| {
-        stmt.call().is_some_and(|call| {
-            call.args.is_none()
-                && (matches!(call.through, Some(Expr::Reg { .. }))
-                    || format_prototype(image, stmt, None).is_some())
-        })
-    };
     // Only a format, the slot a call goes through and further arguments ask for constants.
-    if !blocks
+    let asks: Vec<bool> = blocks
         .iter()
-        .flat_map(|block| &block.stmts)
-        .any(|stmt| formatted(stmt) || takes_further(image, summaries, stmt))
-    {
-        if let Some(holds) = holds {
-            settle_arguments(program, summaries, convention, blocks, holds);
-        }
-        return;
-    }
+        .map(|block| {
+            let mut settled = Settled::new(image, rules);
+            block.stmts.iter().any(|stmt| {
+                let formatted = stmt.call().is_some_and(|call| {
+                    call.args.is_none()
+                        && (matches!(call.through, Some(Expr::Reg { index, .. })
+                            if settled.may_hold_slot(index))
+                            || format_prototype(image, stmt, None).is_some())
+                });
+                settled.pass(stmt);
+                formatted || takes_further(image, summaries, stmt)
+            })
+        })
+        .collect();
     let counts = counts_floats_in(convention);
-    let handed = holds.is_some().then(|| Handed::new(program, blocks));
-    let begins = super::constants::entries(image, blocks, extra_targets, rules);
-    for (position, block) in blocks.iter_mut().enumerate() {
+    let handed = Handed::new(program, blocks);
+    let mut calls = Vec::new();
+    if let Some(holds) = &holds {
+        settle_arguments(summaries, holds, &handed, counts, &asks, &mut calls);
+    }
+    let begins = if asks.contains(&true) {
+        super::constants::entries(image, blocks, extra_targets, rules)
+    } else {
+        FxHashMap::default()
+    };
+    for (index, block) in blocks.iter().enumerate().filter(|(index, _)| asks[*index]) {
         let mut known = begins.get(&block.start).cloned().unwrap_or_default();
         // The slots whose words registers were loaded from, where the
         // address is known: a call through one reaches what the slot holds.
-        let mut loaded = rustc_hash::FxHashMap::<RegisterIndex, Expr>::default();
-        let mut passed = handed
-            .as_ref()
-            .zip(holds.as_ref().map(|holds| holds[position]));
-        for stmt in &mut block.stmts {
-            let through = match stmt.call() {
-                Some(Call {
-                    through: Some(Expr::Reg { index, .. }),
-                    ..
-                }) => loaded.get(index).cloned(),
-                _ => None,
-            };
-            format_call_lifted(image, stmt, through.as_ref(), |expr| {
-                super::constants::value(&known, expr, image, rules).map(|(value, _)| value)
-            });
-            if let Some((handed, held)) = &mut passed {
-                drop_unset(summaries, stmt, held, handed);
-                let constant = |register| known.registers.get(&register).map(|(value, _)| *value);
-                count_further(summaries, stmt, held, handed, constant);
+        let mut loaded = FxHashMap::<RegisterIndex, Expr>::default();
+        let mut held = holds.as_ref().map(|holds| holds.entries[index]);
+        for (position, stmt) in block.stmts.iter().enumerate() {
+            if let Some(call) = stmt.call() {
+                let through = match &call.through {
+                    Some(Expr::Reg { index, .. }) => loaded.get(index).cloned(),
+                    _ => None,
+                };
+                let mut call = stmt.clone();
+                format_call_lifted(image, &mut call, through.as_ref(), |expr| {
+                    super::constants::value(&known, expr, image, rules).map(|(value, _)| value)
+                });
+                if let Some(held) = &held {
+                    let constant =
+                        |register| known.registers.get(&register).map(|(value, _)| *value);
+                    drop_unset(summaries, &mut call, held, &handed);
+                    count_further(summaries, &mut call, held, &handed, constant);
+                }
+                calls.push(((index, position), call));
+            }
+            if let Some(held) = &mut held {
                 held.pass(stmt, counts);
             }
             note_loaded(&mut loaded, stmt, |_, expr| {
@@ -572,6 +612,108 @@ pub(super) fn count_formats(
             apply(&mut known, stmt, image, rules);
         }
     }
+    place(blocks, calls);
+}
+
+/// Calls to stand in the place of those at their blocks and positions.
+type Placed = Vec<((usize, usize), Stmt)>;
+
+fn place(blocks: &mut [vlk_ir::ir::Block], calls: Placed) {
+    for ((block, position), call) in calls {
+        blocks[block].stmts[position] = call;
+    }
+}
+
+/// What a block itself settles of the registers it writes, whatever the blocks before it
+/// leave known.
+struct Settled<'a> {
+    rules: &'a Rules,
+    /// Whether what a load gives is never known.
+    opaque: bool,
+    /// Those that hold what no constants tell.
+    unknown: Registers,
+    /// Those loaded from an address that constants may tell.
+    slots: Registers,
+}
+
+impl<'a> Settled<'a> {
+    fn new(image: &Image, rules: &'a Rules) -> Self {
+        Self {
+            rules,
+            opaque: !rules.folds && image.guards.is_empty(),
+            unknown: Registers::default(),
+            slots: Registers::default(),
+        }
+    }
+
+    /// Whether constants from the blocks before may tell what `expr` is.
+    fn may_know(&self, expr: &Expr) -> bool {
+        match expr {
+            Expr::Reg { index, .. } => !self.unknown.contains(*index),
+            Expr::Load { .. } => !self.opaque,
+            Expr::SignExtend { value, .. } => self.may_know(value),
+            Expr::Bin { lhs, rhs, .. } => self.may_know(lhs) && self.may_know(rhs),
+            _ => true,
+        }
+    }
+
+    /// Whether `register` may hold what a slot at a known address does.
+    fn may_hold_slot(&self, register: RegisterIndex) -> bool {
+        register >= Registers::LIMIT || self.slots.contains(register)
+    }
+
+    fn pass(&mut self, stmt: &Stmt) {
+        let assigned = match &stmt.kind {
+            StmtKind::Assign { dest, value, .. } => {
+                let slot = matches!(value, Expr::Load { addr, .. } if self.may_know(addr));
+                let unknown = !self.rules.fixed.contains(&dest.index) && !self.may_know(value);
+                Some((dest.index, slot, unknown))
+            }
+            _ => None,
+        };
+        vlk_ir::ir::visit::for_each_write(stmt, |register| {
+            self.unknown.remove(register);
+            self.slots.remove(register);
+        });
+        if let Some((register, slot, unknown)) = assigned {
+            if slot {
+                self.slots.insert(register);
+            }
+            if unknown {
+                self.unknown.insert(register);
+            }
+        }
+    }
+}
+
+/// Whether constants from the blocks before may complete otherwise a call that [`Calls`]
+/// left in `blocks` as it is, under rules that do not fold.
+pub(super) fn may_be_settled(image: &Image, blocks: &[vlk_ir::ir::Block], rules: &Rules) -> bool {
+    let mut through = false;
+    let mut system = false;
+    for block in blocks {
+        let mut settled = Settled::new(image, rules);
+        for stmt in &block.stmts {
+            match stmt.call() {
+                Some(call) if call.kind == CallKind::Syscall => {
+                    system |= call.convention.stack_arguments().is_some();
+                }
+                Some(Call {
+                    target: None,
+                    through: Some(pointer),
+                    ..
+                }) => {
+                    if settled.may_know(pointer) {
+                        return true;
+                    }
+                    through = true;
+                }
+                _ => {}
+            }
+            settled.pass(stmt);
+        }
+    }
+    through && system
 }
 
 /// Notes in `loaded` the slot at a known address that `stmt` loads a register from.
@@ -832,6 +974,13 @@ pub(crate) fn first_part(addr: &Expr) -> Option<RegisterIndex> {
     }
 }
 
+/// What the blocks start with.
+struct Holds {
+    entries: Vec<Held>,
+    /// Whether each has a call whose arguments that settles.
+    settles: Vec<bool>,
+}
+
 impl Held {
     fn pass(&mut self, stmt: &Stmt, counts: Option<RegisterIndex>) {
         if matches!(stmt.call(), Some(Call { kind, .. }) if *kind != CallKind::Syscall) {
@@ -840,8 +989,8 @@ impl Held {
         }
         let mut read = rustc_hash::FxHashSet::default();
         for operand in stmt.operands() {
-            if self.set.is_empty() {
-                break;
+            if !vlk_ir::ir::visit::reads_any(operand, |register| self.set.contains(register)) {
+                continue;
             }
             vlk_ir::ir::visit::collect_used(operand, &mut read);
             read.extend(
@@ -884,16 +1033,20 @@ impl Held {
         summaries: Summaries<'_>,
         convention: Convention,
         blocks: &[vlk_ir::ir::Block],
-    ) -> Option<Vec<Self>> {
+    ) -> Option<Holds> {
         let image = program.image();
-        blocks
+        let settles = |stmt: &Stmt| {
+            takes_further(image, summaries, stmt)
+                || unread_arguments(image, summaries, stmt).next().is_some()
+        };
+        let settles: Vec<bool> = blocks
             .iter()
-            .flat_map(|block| &block.stmts)
-            .any(|stmt| {
-                takes_further(image, summaries, stmt)
-                    || unread_arguments(image, summaries, stmt).next().is_some()
-            })
-            .then(|| Self::at_entries(program, summaries, convention, blocks))
+            .map(|block| block.stmts.iter().any(settles))
+            .collect();
+        settles.contains(&true).then(|| Holds {
+            entries: Self::at_entries(program, summaries, convention, blocks),
+            settles,
+        })
     }
 
     /// What each block starts with. A block no path reaches holds nothing.
@@ -966,26 +1119,38 @@ pub(crate) fn count_further_arguments(
     blocks: &mut [vlk_ir::ir::Block],
 ) {
     if let Some(holds) = Held::before_calls(program, summaries, convention, blocks) {
-        settle_arguments(program, summaries, convention, blocks, holds);
+        let handed = Handed::new(program, blocks);
+        let counts = counts_floats_in(convention);
+        let mut calls = Vec::new();
+        settle_arguments(summaries, &holds, &handed, counts, &[], &mut calls);
+        place(blocks, calls);
     }
 }
 
-/// The same where `holds` is what each block starts with.
+/// The same for the blocks of `handed` that `apart` does not name, into `calls`.
 fn settle_arguments(
-    program: &vlk_program::program::Program,
     summaries: Summaries<'_>,
-    convention: Convention,
-    blocks: &mut [vlk_ir::ir::Block],
-    holds: Vec<Held>,
+    holds: &Holds,
+    handed: &Handed<'_>,
+    counts: Option<RegisterIndex>,
+    apart: &[bool],
+    calls: &mut Placed,
 ) {
-    let counts = counts_floats_in(convention);
-    let handed = Handed::new(program, blocks);
-    for (block, mut held) in blocks.iter_mut().zip(holds) {
+    for (index, block) in handed.blocks.iter().enumerate() {
+        if !holds.settles[index] || apart.get(index) == Some(&true) {
+            continue;
+        }
+        let mut held = holds.entries[index];
         let mut constants = FxHashMap::<RegisterIndex, u64>::default();
-        for stmt in &mut block.stmts {
-            let constant = |register| constants.get(&register).copied();
-            drop_unset(summaries, stmt, &held, &handed);
-            count_further(summaries, stmt, &held, &handed, constant);
+        for (position, stmt) in block.stmts.iter().enumerate() {
+            if stmt.call().is_some() {
+                let mut call = stmt.clone();
+                drop_unset(summaries, &mut call, &held, handed);
+                count_further(summaries, &mut call, &held, handed, |register| {
+                    constants.get(&register).copied()
+                });
+                calls.push(((index, position), call));
+            }
             held.pass(stmt, counts);
             vlk_ir::ir::visit::for_each_write(stmt, |register| {
                 constants.remove(&register);
@@ -993,8 +1158,7 @@ fn settle_arguments(
             if let StmtKind::Assign {
                 dest,
                 value: Expr::Const(value, _),
-                ..
-            } = &mut stmt.kind
+            } = &stmt.kind
             {
                 constants.insert(dest.index, *value);
             }
@@ -1100,17 +1264,21 @@ fn own_arguments(
     for (block, held) in blocks.iter().zip(entries) {
         let mut held = *held;
         for stmt in &block.stmts {
-            let unread: Registers = unread_arguments(image, summaries, stmt)
-                .map(|argument| argument.register)
-                .collect();
-            let mut read = rustc_hash::FxHashSet::default();
-            for operand in stmt.operands() {
-                vlk_ir::ir::visit::collect_reads(operand, &mut read);
+            if held.entered.is_empty() {
+                break;
             }
-            for register in read {
-                if held.entered.contains(register) && !unread.contains(register) {
-                    own.insert(register);
+            let mut read = Registers::default();
+            for operand in stmt.operands() {
+                vlk_ir::ir::visit::for_each_expr_read(operand, &mut |register| {
+                    read.insert(register);
+                });
+            }
+            let mut read = read.intersection(held.entered);
+            if !read.is_empty() {
+                for argument in unread_arguments(image, summaries, stmt) {
+                    read.remove(argument.register);
                 }
+                own = own.union(read);
             }
             held.pass(stmt, None);
         }
@@ -1128,18 +1296,15 @@ fn own_arguments(
 /// Which registers a call hands the parameters of its function on in, where it sets none.
 struct Handed<'a> {
     program: &'a vlk_program::program::Program,
-    function: u64,
-    /// The code before any of its calls is given its arguments.
-    code: Vec<vlk_ir::ir::Block>,
+    blocks: &'a [vlk_ir::ir::Block],
     parameters: std::cell::OnceCell<FxHashMap<RegisterIndex, bool>>,
 }
 
 impl<'a> Handed<'a> {
-    fn new(program: &'a vlk_program::program::Program, blocks: &[vlk_ir::ir::Block]) -> Self {
+    fn new(program: &'a vlk_program::program::Program, blocks: &'a [vlk_ir::ir::Block]) -> Self {
         Self {
             program,
-            function: blocks[0].start,
-            code: blocks.to_vec(),
+            blocks,
             parameters: std::cell::OnceCell::new(),
         }
     }
@@ -1150,9 +1315,10 @@ impl<'a> Handed<'a> {
         if held.own.contains(register) {
             return Some(true);
         }
-        let parameters = self
-            .parameters
-            .get_or_init(|| self.program.register_parameters(self.function, &self.code));
+        let parameters = self.parameters.get_or_init(|| {
+            self.program
+                .register_parameters(self.blocks[0].start, self.blocks)
+        });
         parameters.get(&register).copied()
     }
 
