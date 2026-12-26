@@ -394,6 +394,18 @@ impl Emitter {
     /// load more than once a single time, together with the pending flags where the
     /// instruction uses `flags`.
     pub(super) fn read_once(&mut self, from: usize, flags: bool) {
+        let mut count: usize = self.stmts[from..]
+            .iter()
+            .flat_map(Stmt::operands)
+            .map(loads)
+            .sum();
+        if let Some(pending) = self.flags.pending.as_mut().filter(|_| flags && count == 1) {
+            let operands = pending.operands_mut().into_iter();
+            count += operands.map(|(operand, _)| loads(operand)).sum::<usize>();
+        }
+        if count < 2 {
+            return;
+        }
         let mut found = Vec::new();
         for operand in self.stmts[from..].iter().flat_map(Stmt::operands) {
             outermost_loads(operand, &mut found);
@@ -473,18 +485,16 @@ impl Emitter {
             Write::Register(index, _) => reads_register(expr, index),
             Write::Memory => reads_memory(expr),
         };
-        for position in 0..FLAG_OPERANDS.len() {
-            let Some(flags) = &mut self.flags.pending else {
+        let mut passed = 0;
+        while let Some(flags) = &mut self.flags.pending {
+            let operands = flags.operands_mut().into_iter().enumerate();
+            let mut left = operands.take(FLAG_OPERANDS.len()).skip(passed);
+            let Some((position, (operand, width))) =
+                left.find(|(_, (operand, _))| clobbered(operand))
+            else {
                 return;
             };
-            let mut operands = flags.operands_mut();
-            let Some((operand, width)) = operands.get_mut(position) else {
-                return;
-            };
-            let (operand, width) = (&mut **operand, *width);
-            if !clobbered(operand) {
-                continue;
-            }
+            passed = position + 1;
             if let Write::Register(index, Some(value)) = write
                 && !self.conditional
             {
@@ -500,6 +510,11 @@ impl Emitter {
             self.save_operand(position);
         }
     }
+}
+
+fn loads(expr: &Expr) -> usize {
+    let within: usize = children(expr).into_iter().map(loads).sum();
+    within + usize::from(matches!(expr, Expr::Load { .. }))
 }
 
 /// The loads of `expr` that lie in no other's address, each once.
