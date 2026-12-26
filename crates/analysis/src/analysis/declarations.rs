@@ -5,7 +5,7 @@ use vlk_arch::arch::RegisterIndex;
 use rustc_hash::FxHashMap;
 
 use crate::analysis::Analysis;
-use vlk_ir::ir::{Call, Expr, Stmt, Unread};
+use vlk_ir::ir::{Call, Expr, Select, Stmt, Unread};
 use vlk_loader::loader::Image;
 use vlk_program::program::Program;
 use vlk_types::types::CType;
@@ -329,7 +329,7 @@ fn unused_argument_type(image: &Image, analysis: &Analysis, value: &Expr) -> CTy
             return ty;
         }
     }
-    if let Expr::Select { then, els, .. } = value {
+    if let Some(Select { then, els, .. }) = value.as_select() {
         return merge(
             &unused_argument_type(image, analysis, then),
             &unused_argument_type(image, analysis, els),

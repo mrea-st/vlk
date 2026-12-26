@@ -4,7 +4,7 @@ use std::io::BufReader;
 use std::process::{Command, Stdio};
 use vlk_arch::arch::RegisterIndex;
 
-use vlk_ir::ir::{BinOp, Cond, Expr, LaneOp, Operation, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Cond, Expr, LaneOp, Operation, Select, Stmt, StmtKind};
 
 use term::{Sort, Term, Terms};
 
@@ -470,15 +470,16 @@ impl Reading<'_> {
                 }
                 term
             }
-            Expr::Select {
-                cond,
-                width,
-                lhs,
-                rhs,
-                then,
-                els,
-                ..
-            } => {
+            Expr::Select(select) => {
+                let Select {
+                    cond,
+                    width,
+                    lhs,
+                    rhs,
+                    then,
+                    els,
+                    ..
+                } = &**select;
                 let [a, b] = [lhs, rhs].map(|operand| self.part(operand, &mut defined));
                 let test = holds(t, *cond, a, b, u32::from(*width));
                 let [then, els] = [then, els].map(|arm| self.meaning(arm));

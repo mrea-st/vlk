@@ -309,7 +309,7 @@ fn accesses_at(stmt: &Stmt, register: RegisterIndex) -> usize {
 }
 
 fn chooses(value: &Expr) -> bool {
-    matches!(value, Expr::Select { .. }) || children(value).into_iter().any(chooses)
+    matches!(value, Expr::Select(_)) || children(value).into_iter().any(chooses)
 }
 
 /// Where the statements of a block read and write each register that an assignment there

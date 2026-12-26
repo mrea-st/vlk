@@ -12,7 +12,7 @@ use super::walk::unwinds;
 use super::{Application, Candidate};
 use crate::Script;
 use vlk_ir::ir::cfg::{self, Cfg};
-use vlk_ir::ir::{BinOp, Cond, Expr, Operation, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Cond, Expr, Operation, Select, Stmt, StmtKind};
 use vlk_smt::smt::holds;
 use vlk_smt::smt::term::{Term, Terms};
 
@@ -210,14 +210,17 @@ impl Masks<'_> {
                 lhs,
                 rhs,
             } => self.operation(*op, (lhs, rhs), u32::from(*width), bits)?,
-            Expr::Select {
-                cond,
-                width,
-                lhs,
-                rhs,
-                then,
-                els,
-            } => self.choice((*cond, *width), [lhs, rhs], [then, els], bits)?,
+            Expr::Select(select) => {
+                let Select {
+                    cond,
+                    width,
+                    lhs,
+                    rhs,
+                    then,
+                    els,
+                } = &**select;
+                self.choice((*cond, *width), [lhs, rhs], [then, els], bits)?
+            }
             _ => return None,
         };
         Some(self.script.define(mask))

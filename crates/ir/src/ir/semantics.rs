@@ -13,7 +13,7 @@ use vlk_arch::arch::RegisterIndex;
 
 use super::{
     BinOp, Cond, Estimated, Expr, ExtendedOp, LaneOp, Operation, Origin, RoundedOperation,
-    Rounding, StringFunction,
+    Rounding, Select, StringFunction,
 };
 use rustc_hash::FxHashMap;
 use vlk_types::types::Precision;
@@ -64,7 +64,7 @@ pub fn width(expr: &Expr) -> u32 {
             width: bits @ ..64, ..
         } => u32::from(*bits),
         Expr::Bin { lhs, rhs, .. } => width(lhs).max(width(rhs)),
-        Expr::Select { then, els, .. } => width(then).max(width(els)),
+        Expr::Select(select) => width(&select.then).max(width(&select.els)),
         Expr::Apply { op, args } => match op {
             _ if let Some(precision) = op.result_precision() => u32::from(precision.bits()),
             Operation::FloatToInt { bits, .. } => u32::from(*bits),
@@ -188,7 +188,7 @@ pub fn value_width_in(expr: &Expr, known: &FxHashMap<RegisterIndex, u32>) -> u32
             BinOp::Sub | BinOp::MulHigh | BinOp::MulHighS => 64,
         }
         .min(u32::from(*width)),
-        Expr::Select { then, els, .. } => bits(then).max(bits(els)),
+        Expr::Select(select) => bits(&select.then).max(bits(&select.els)),
         // A comparison of strings is a signed `int`.
         Expr::Apply {
             op: Operation::String(_),
@@ -342,14 +342,15 @@ fn computed(
             let same = extended == narrow;
             Some((extended, if same { origin } else { Origin::Number }))
         }
-        Expr::Select {
-            cond,
-            width,
-            lhs,
-            rhs,
-            then,
-            els,
-        } => {
+        Expr::Select(select) => {
+            let Select {
+                cond,
+                width,
+                lhs,
+                rhs,
+                then,
+                els,
+            } = &**select;
             let taken = holds(*cond, value(lhs)?.0, value(rhs)?.0, u32::from(*width));
             value(if taken { then } else { els })
         }

@@ -634,14 +634,14 @@ fn pointer_target_anew(expr: &Expr, ctx: &Ctx<'_>) -> Option<CType> {
             let (base, _) = ctx.globals.containing(*address)?;
             ctx.globals.target(base)
         }
-        Expr::Select { then, els, .. } => {
-            let target = match (then.as_ref(), els.as_ref()) {
+        Expr::Select(select) => {
+            let target = match (&select.then, &select.els) {
                 (Expr::Const(0, _), other) | (other, Expr::Const(0, _)) => {
                     return pointer_target(other, ctx);
                 }
-                _ => pointer_target(then, ctx),
+                _ => pointer_target(&select.then, ctx),
             };
-            if target == pointer_target(els, ctx) {
+            if target == pointer_target(&select.els, ctx) {
                 target
             } else {
                 None

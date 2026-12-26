@@ -1,7 +1,7 @@
 use super::simplify;
 use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, RegRef, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Expr, FunctionIr, RegRef, Select, Stmt, StmtKind};
 
 #[test]
 fn result_groups_keep_every_value_when_their_children_fold() {
@@ -806,12 +806,7 @@ fn a_difference_compared_with_zero_compares_its_sides() {
         Stmt {
             kind:
                 StmtKind::Ret {
-                    value:
-                        Expr::Select {
-                            lhs: chosen,
-                            rhs: by,
-                            ..
-                        },
+                    value: Expr::Select(select),
                     ..
                 },
             ..
@@ -820,7 +815,7 @@ fn a_difference_compared_with_zero_compares_its_sides() {
     else {
         panic!("{}", ir.render());
     };
-    for (lhs, rhs) in [(lhs, rhs), (&**chosen, &**by)] {
+    for (lhs, rhs) in [(lhs, rhs), (&select.lhs, &select.rhs)] {
         assert_eq!(*lhs, Expr::reg(1, 32), "{}", ir.render());
         assert_eq!(*rhs, Expr::number(3), "{}", ir.render());
     }
@@ -844,14 +839,14 @@ fn a_select_on_a_shifted_bit_tests_it_in_place() {
     let before = ir.clone();
     simplify(&mut ir);
     let StmtKind::Ret {
-        value: Expr::Select { lhs, .. },
+        value: Expr::Select(select),
         ..
     } = &ir.code.blocks[0].stmts[0].kind
     else {
         panic!("{}", ir.render());
     };
     assert_eq!(
-        **lhs,
+        select.lhs,
         Expr::bin(BinOp::And, Expr::reg(0, 32), Expr::number(0x200)),
         "{}",
         ir.render()
@@ -1483,13 +1478,13 @@ fn a_term_added_and_taken_away_leaves_any_comparison() {
             panic!("a branch");
         };
         let StmtKind::Ret {
-            value: Expr::Select { lhs: chosen, .. },
+            value: Expr::Select(select),
             ..
         } = last(Stmt::ret(choice)).kind
         else {
             panic!("a choice");
         };
-        assert_eq!(*chosen, lhs);
+        assert_eq!(select.lhs, lhs);
         lhs
     };
     for side in [
@@ -1560,7 +1555,7 @@ fn a_computed_comparison_keeps_the_address_it_is_with() {
     ] {
         let found = simplified(computed.clone());
         assert_eq!(found, Expr::holds(cond, 64, x(), place()), "{computed:?}");
-        let Expr::Select { rhs, .. } = &found else {
+        let Some(Select { rhs, .. }) = found.as_select() else {
             panic!("{found:?}");
         };
         assert!(rhs.is_address(), "{found:?}");
@@ -1591,8 +1586,8 @@ fn a_mask_made_of_a_comparison_chooses() {
     ] {
         let computed = Expr::unfolded(BinOp::And, mask, value.clone());
         let found = simplified(computed.clone());
-        assert_eq!(matches!(found, Expr::Select { .. }), chosen, "{found:?}");
-        if let Expr::Select { then, els, .. } = &found {
+        assert_eq!(matches!(found, Expr::Select(_)), chosen, "{found:?}");
+        if let Some(Select { then, els, .. }) = found.as_select() {
             assert_eq!(then.is_address() || els.is_address(), value.is_address());
         }
         for (one, other) in [(1, 2), (2, 1)] {

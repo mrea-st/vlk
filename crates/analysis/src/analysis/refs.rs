@@ -429,9 +429,9 @@ pub fn functions(ir: &FunctionIr, image: &Image) -> BTreeSet<u64> {
     fn whole(value: &Expr, out: &mut Vec<u64>) {
         match value {
             Expr::Const(..) => out.extend(value.place()),
-            Expr::Select { then, els, .. } => {
-                whole(then, out);
-                whole(els, out);
+            Expr::Select(select) => {
+                whole(&select.then, out);
+                whole(&select.els, out);
             }
             _ => {}
         }
@@ -512,33 +512,15 @@ fn constant_pairs(
             .map(|pointer| (pointer, *length))
             .into_iter()
             .collect(),
-        (
-            Expr::Select {
-                cond,
-                width,
-                lhs,
-                rhs,
-                then,
-                els,
-            },
-            Expr::Select {
-                cond: length_cond,
-                width: length_width,
-                lhs: length_lhs,
-                rhs: length_rhs,
-                then: length_then,
-                els: length_els,
-            },
-        ) if (cond, width, lhs, rhs) == (length_cond, length_width, length_lhs, length_rhs) => [
-            (then.as_ref(), length_then.as_ref()),
-            (els.as_ref(), length_els.as_ref()),
-        ]
-        .into_iter()
-        .filter_map(|pair| match pair {
-            (pointer, Expr::Const(length, _)) => Some((pointer.place()?, *length)),
-            _ => None,
-        })
-        .collect(),
+        (Expr::Select(pointer), Expr::Select(length)) if pointer.chooses_as(length) => {
+            [(&pointer.then, &length.then), (&pointer.els, &length.els)]
+                .into_iter()
+                .filter_map(|pair| match pair {
+                    (pointer, Expr::Const(length, _)) => Some((pointer.place()?, *length)),
+                    _ => None,
+                })
+                .collect()
+        }
         (Expr::Reg { index: pointer, .. }, Expr::Reg { index: length, .. }) => {
             reaching_pairs(ir, predecessors, (block, index), [*pointer, *length])
         }

@@ -129,7 +129,7 @@ fn upper(expr: &Expr, of: &dyn Fn(RegisterIndex) -> Upper) -> Upper {
             };
         }
         Expr::Reg { index, width } if *width > 32 => return of(*index),
-        Expr::Select { then, els, .. } => return upper(then, of).join(upper(els, of)),
+        Expr::Select(select) => return upper(&select.then, of).join(upper(&select.els, of)),
         _ => {}
     }
     let most = fact(expr);

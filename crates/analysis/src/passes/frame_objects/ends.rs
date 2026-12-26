@@ -64,8 +64,8 @@ fn sides(expr: &mut Expr) -> Option<[&mut Expr; 2]> {
             lhs,
             rhs,
             ..
-        }
-        | Expr::Select { lhs, rhs, .. } => Some([lhs, rhs]),
+        } => Some([lhs, rhs]),
+        Expr::Select(select) => Some([&mut select.lhs, &mut select.rhs]),
         _ => None,
     }
 }
@@ -79,8 +79,8 @@ fn compares(stmt: &Stmt, is: &impl Fn(&Expr) -> bool) -> bool {
                 lhs,
                 rhs,
                 ..
-            }
-            | Expr::Select { lhs, rhs, .. } => is(lhs) || is(rhs),
+            } => is(lhs) || is(rhs),
+            Expr::Select(select) => is(&select.lhs) || is(&select.rhs),
             _ => false,
         };
         compared

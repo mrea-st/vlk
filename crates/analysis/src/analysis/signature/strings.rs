@@ -2,7 +2,7 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::RegisterIndex;
-use vlk_ir::ir::{BinOp, Block, Call, Cond, Expr, Stmt, StmtKind, cfg};
+use vlk_ir::ir::{BinOp, Block, Call, Cond, Expr, Select, Stmt, StmtKind, cfg};
 use vlk_types::types::CType;
 
 use super::{Held, Origins, base_origin, base_register};
@@ -518,7 +518,7 @@ fn frame_stores(
 
 /// The comparisons that select values within a branch condition.
 fn selections<'e>(expr: &'e Expr, out: &mut Vec<(Cond, &'e Expr, &'e Expr)>) {
-    if let Expr::Select { cond, lhs, rhs, .. } = expr {
+    if let Some(Select { cond, lhs, rhs, .. }) = expr.as_select() {
         out.push((*cond, lhs, rhs));
     }
     for child in vlk_ir::ir::visit::children(expr) {

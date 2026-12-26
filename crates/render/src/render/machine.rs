@@ -83,7 +83,7 @@ pub(super) fn render(
     let word = |index| render_word(&inputs[index], ctx);
     let address = || match &inputs[0] {
         // Keep fixed memory addresses even when they name strings or functions.
-        Expr::Const(..) | Expr::Select { .. } => input(0),
+        Expr::Const(..) | Expr::Select(_) => input(0),
         _ => super::expr::render_value_at(&inputs[0], ctx, 64, false),
     };
     let output = |index: usize| ctx.register(outputs[index].index, outputs[index].width);

@@ -558,7 +558,7 @@ impl State {
                     None => Value::unknown(held.may_point()),
                 }
             }
-            Expr::Select { then, els, .. } => self.value(then).or(self.value(els)),
+            Expr::Select(select) => self.value(&select.then).or(self.value(&select.els)),
             Expr::Bin {
                 op,
                 width,

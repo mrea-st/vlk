@@ -33,7 +33,7 @@ use crate::render::int::{
 };
 use vlk_base::target::Isa;
 use vlk_ir::ir::frame::frame_slot;
-use vlk_ir::ir::{BinOp, Cond, Expr, reg_name};
+use vlk_ir::ir::{BinOp, Cond, Expr, Select, reg_name};
 use vlk_types::types::{CType, Member, Precision, sanitize};
 
 pub(crate) fn operator(op: BinOp) -> &'static str {
@@ -135,16 +135,18 @@ fn value_at(value: &Expr, ctx: &Ctx<'_>, bits: u32, integer: bool) -> Printed {
         // arithmetic can coincidentally equal a function address.
         Expr::Const(..) if let Some(function) = function_at(value, ctx) => function,
         // Each arm of a choice between addresses is a value of its own.
-        Expr::Select {
-            cond,
-            width,
-            lhs,
-            rhs,
-            then,
-            els,
-        } if matches!(then.as_ref(), Expr::Const(..))
-            && matches!(els.as_ref(), Expr::Const(..))
-            && !condition::is_logic(value) =>
+        Expr::Select(select)
+            if let Select {
+                cond,
+                width,
+                lhs,
+                rhs,
+                then,
+                els,
+            } = &**select
+                && matches!(then, Expr::Const(..))
+                && matches!(els, Expr::Const(..))
+                && !condition::is_logic(value) =>
         {
             selected(
                 (*cond, *width, lhs, rhs),
@@ -778,7 +780,7 @@ fn unfitted(value: &Expr, ctx: &Ctx<'_>, bits: u32, usage: ConstantUse) -> Print
                 .ranging(Range::Signed(from))
             }
         }
-        Expr::Select { .. } if let Some((text, joined)) = logic(value, false, ctx) => Printed::new(
+        Expr::Select(_) if let Some((text, joined)) = logic(value, false, ctx) => Printed::new(
             text,
             Int::INT,
             ALL,
@@ -789,14 +791,15 @@ fn unfitted(value: &Expr, ctx: &Ctx<'_>, bits: u32, usage: ConstantUse) -> Print
             },
         )
         .ranging(Range::Unsigned(1)),
-        Expr::Select {
-            cond,
-            width,
-            lhs,
-            rhs,
-            then,
-            els,
-        } => {
+        Expr::Select(select) => {
+            let Select {
+                cond,
+                width,
+                lhs,
+                rhs,
+                then,
+                els,
+            } = &**select;
             // An arm is no part of an address a local is looked up by.
             let arm = |arm: &Expr| {
                 if !matches!(arm, Expr::Bin { .. }) {

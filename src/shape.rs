@@ -1,4 +1,4 @@
-use crate::ir::{BinOp, Expr, FunctionIr, MachineInstruction, StmtKind};
+use crate::ir::{BinOp, Expr, FunctionIr, MachineInstruction, Select, StmtKind};
 
 /// A digest of the operations of a function, without its registers, constants and addresses.
 #[must_use]
@@ -71,14 +71,15 @@ fn expr_tokens(expr: &Expr, out: &mut Vec<String>) {
             expr_tokens(value, out);
             out.push(format!("sext{}", width * 8));
         }
-        Expr::Select {
-            cond,
-            lhs,
-            rhs,
-            then,
-            els,
-            ..
-        } => {
+        Expr::Select(select) => {
+            let Select {
+                cond,
+                lhs,
+                rhs,
+                then,
+                els,
+                ..
+            } = &**select;
             expr_tokens(lhs, out);
             expr_tokens(rhs, out);
             expr_tokens(then, out);

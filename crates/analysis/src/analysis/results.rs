@@ -7,7 +7,7 @@ use vlk_arch::arch::RegisterIndex;
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::RETURN;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{Block, Call, Expr, Operation, Stmt, StmtKind, is_temp};
+use vlk_ir::ir::{Block, Call, Expr, Operation, Select, Stmt, StmtKind, is_temp};
 use vlk_loader::loader::Image;
 use vlk_program::program::{BodyShown, Memo, Program, ResultFate as Fate, ResultUse};
 
@@ -585,13 +585,16 @@ fn value_reads(expr: &Expr, into: &mut FxHashSet<RegisterIndex>) {
         Expr::Reg { index, .. } => {
             into.insert(*index);
         }
-        Expr::Select {
-            lhs,
-            rhs,
-            then,
-            els,
-            ..
-        } if lhs == rhs => {
+        Expr::Select(select)
+            if let Select {
+                lhs,
+                rhs,
+                then,
+                els,
+                ..
+            } = &**select
+                && lhs == rhs =>
+        {
             value_reads(then, into);
             value_reads(els, into);
         }

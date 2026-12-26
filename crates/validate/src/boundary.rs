@@ -10,7 +10,8 @@ use crate::product::slots;
 use crate::product::walk::{self, Graph, Way};
 use vlk_ir::ir::cfg::{Cfg, backward};
 use vlk_ir::ir::{
-    BinOp, Block, Call, EXCEPTION, Expr, FunctionIr, Operation, SELECTOR, Stmt, StmtKind, TEMP_BASE,
+    BinOp, Block, Call, EXCEPTION, Expr, FunctionIr, Operation, SELECTOR, Select, Stmt, StmtKind,
+    TEMP_BASE,
 };
 use vlk_types::types::Convention;
 
@@ -704,14 +705,15 @@ fn operands(expr: &Expr, Read { bits, sure }: Read, pointer: u32, wanted: &mut W
         }
         Expr::Load { addr, .. } => read(addr, pointer),
         Expr::SignExtend { value, width } => read(value, bits.min(u32::from(*width) * 8)),
-        Expr::Select {
-            width,
-            lhs,
-            rhs,
-            then,
-            els,
-            ..
-        } => {
+        Expr::Select(select) => {
+            let Select {
+                width,
+                lhs,
+                rhs,
+                then,
+                els,
+                ..
+            } = &**select;
             let whole = u32::from(*width);
             read(lhs, whole);
             read(rhs, whole);
@@ -802,20 +804,20 @@ fn replaced(stmts: &mut [Stmt]) {
         };
         let StmtKind::Assign {
             dest: replacing,
-            value:
-                Expr::Select {
-                    cond,
-                    width,
-                    lhs,
-                    rhs,
-                    then,
-                    els,
-                },
+            value: Expr::Select(select),
             ..
         } = &rest[next].kind
         else {
             continue;
         };
+        let Select {
+            cond,
+            width,
+            lhs,
+            rhs,
+            then,
+            els,
+        } = &**select;
         let keeps = [then, els].map(|value| reads_register(value, register));
         let mut compared = BTreeSet::new();
         crate::registers_read(lhs, &mut compared);
@@ -823,7 +825,7 @@ fn replaced(stmts: &mut [Stmt]) {
         if replacing.index != register
             || keeps[0] == keeps[1]
             || compared.contains(&register)
-            || [lhs, rhs].into_iter().any(|side| reads_memory(side))
+            || [lhs, rhs].into_iter().any(reads_memory)
             || rest[..next].iter().any(|stmt| {
                 compared
                     .iter()
@@ -842,15 +844,15 @@ fn choose(expr: &mut Expr, known: (vlk_ir::ir::Cond, u8, &Expr, &Expr)) {
     for child in vlk_ir::ir::visit::children_mut(expr) {
         choose(child, known);
     }
-    if let Expr::Select {
+    if let Some(Select {
         cond,
         width,
         lhs,
         rhs,
         then,
         els,
-    } = expr
-        && (*width, &**lhs, &**rhs) == (known.1, known.2, known.3)
+    }) = expr.as_select()
+        && (*width, lhs, rhs) == (known.1, known.2, known.3)
     {
         let chosen = if *cond == known.0 {
             then
@@ -859,7 +861,7 @@ fn choose(expr: &mut Expr, known: (vlk_ir::ir::Cond, u8, &Expr, &Expr)) {
         } else {
             return;
         };
-        *expr = (**chosen).clone();
+        *expr = chosen.clone();
     }
 }
 

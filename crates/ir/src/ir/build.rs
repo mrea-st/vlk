@@ -2,7 +2,7 @@
 //! at, every constant where it comes from.
 
 use super::{
-    BinOp, Call, Cond, Expr, FunctionIr, MachineInstruction, RegRef, Stmt, StmtKind, Trap,
+    BinOp, Call, Cond, Expr, FunctionIr, MachineInstruction, RegRef, Select, Stmt, StmtKind, Trap,
     fallback_call_outputs, semantics, visit,
 };
 use vlk_types::types::{CallKind, Convention};
@@ -161,14 +161,14 @@ impl Expr {
     /// `then` where `cond` holds of the low `width` bits of `lhs` and `rhs`, else `els`.
     #[must_use]
     pub fn select(cond: Cond, width: u8, lhs: Expr, rhs: Expr, then: Expr, els: Expr) -> Self {
-        Expr::Select {
+        Expr::Select(Box::new(Select {
             cond,
             width,
-            lhs: Box::new(lhs),
-            rhs: Box::new(rhs),
-            then: Box::new(then),
-            els: Box::new(els),
-        }
+            lhs,
+            rhs,
+            then,
+            els,
+        }))
     }
 
     /// One where `cond` holds of the low `width` bits of `lhs` and `rhs`, else zero.

@@ -89,7 +89,7 @@ fn may_divide(expr: &Expr) -> bool {
                 | BinOp::DivU
                 | BinOp::DivS,
             ..
-        } | Expr::Select { .. }
+        } | Expr::Select(_)
     ) || is_sign(expr)
         || children(expr).into_iter().any(may_divide)
 }
@@ -301,9 +301,9 @@ impl Values {
             }
             Expr::SignExtend { width, .. } => graph.signed(inner[0], u32::from(*width) * 8),
             Expr::Bin { op, width, .. } => graph.bin(*op, u32::from(*width), inner[0], inner[1]),
-            Expr::Select { cond, width, .. } => graph.select(
-                *cond,
-                u32::from(*width),
+            Expr::Select(select) => graph.select(
+                select.cond,
+                u32::from(select.width),
                 [inner[0], inner[1]],
                 [inner[2], inner[3]],
             ),

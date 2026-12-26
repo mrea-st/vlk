@@ -10,7 +10,7 @@ use vlk_ir::ir::visit::{
     children, faults, reads_memory, statement_loads, statement_reads_register,
     statement_writes_register,
 };
-use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Select, Stmt, StmtKind};
 use vlk_types::types::CallKind;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -279,15 +279,18 @@ fn named(expr: &Expr, state: &State, see: &mut impl FnMut(Address)) {
     }
     match expr {
         Expr::Load { addr, .. } if state.value(addr).in_frame().is_some() => {}
-        Expr::Select {
-            lhs,
-            rhs,
-            then,
-            els,
-            ..
-        } => compared([lhs, rhs], state)
-            .chain([then.as_ref(), els.as_ref()])
-            .for_each(|part| named(part, state, see)),
+        Expr::Select(select) => {
+            let Select {
+                lhs,
+                rhs,
+                then,
+                els,
+                ..
+            } = &**select;
+            compared([lhs, rhs], state)
+                .chain([then, els])
+                .for_each(|part| named(part, state, see))
+        }
         Expr::Bin {
             op: BinOp::Add | BinOp::Sub,
             ..

@@ -9,7 +9,7 @@ use crate::ssa::ranges::{Fact, MAX_GUARD_DEPTH};
 
 use vlk_ir::ir::semantics::{mask, sign_extend};
 use vlk_ir::ir::visit::{collect_reads, reads_memory, unmasked};
-use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Operation, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Operation, Select, Stmt, StmtKind};
 
 /// The steps of a function that never leave the values of a signed type: by the instruction
 /// each comes from, the register and the width of the type, what it adds.
@@ -344,7 +344,7 @@ pub(super) fn compared<'e>(
     lhs: &'e Expr,
     rhs: &'e Expr,
 ) -> Option<(Cond, u8, &'e Expr, &'e Expr)> {
-    let Expr::Select {
+    let Some(Select {
         cond: inner,
         width: inner_width,
         lhs: left,
@@ -352,11 +352,11 @@ pub(super) fn compared<'e>(
         then,
         els,
         ..
-    } = lhs
+    }) = lhs.as_select()
     else {
         return Some((cond, width, lhs, rhs));
     };
-    let holds = match (then.as_ref(), els.as_ref(), rhs, cond) {
+    let holds = match (then, els, rhs, cond) {
         (Expr::Const(1, _), Expr::Const(0, _), Expr::Const(0, _), Cond::Ne)
         | (Expr::Const(0, _), Expr::Const(1, _), Expr::Const(0, _), Cond::Eq) => true,
         (Expr::Const(1, _), Expr::Const(0, _), Expr::Const(0, _), Cond::Eq)

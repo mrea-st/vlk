@@ -6,7 +6,7 @@ use rustc_hash::FxHashMap;
 
 use super::Node;
 use vlk_ir::ir::cfg::{Cfg, JumpEnds};
-use vlk_ir::ir::{Cond, Expr, FunctionIr, Stmt, StmtKind};
+use vlk_ir::ir::{Cond, Expr, FunctionIr, Select, Stmt, StmtKind};
 
 const MAX_TESTS: usize = 4;
 
@@ -426,16 +426,17 @@ fn truth(cond: Cond, width: u8, lhs: &Expr, rhs: &Expr) -> Expr {
 
 fn is_truth(expr: &Expr) -> bool {
     match expr {
-        Expr::Select { then, els, .. } => [then, els]
+        Expr::Select(select) => [&select.then, &select.els]
             .into_iter()
-            .all(|value| matches!(value.as_ref(), Expr::Const(0 | 1, _)) || is_truth(value)),
+            .all(|value| matches!(value, Expr::Const(0 | 1, _)) || is_truth(value)),
         _ => false,
     }
 }
 
 fn comparison_count(expr: &Expr) -> usize {
     match expr {
-        Expr::Select { lhs, then, els, .. } => {
+        Expr::Select(select) => {
+            let Select { lhs, then, els, .. } = &**select;
             let own = if is_truth(lhs) {
                 comparison_count(lhs)
             } else {

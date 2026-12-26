@@ -482,7 +482,7 @@ fn flags_read(isa: Isa, blocks: &[Block], cfg: &Cfg, from: (usize, usize)) -> bo
         return false;
     };
     // A conditional move reads flags and sets none.
-    if !matches!(isa, Isa::X86_64 | Isa::I386) || matches!(low_word(whole), Expr::Select { .. }) {
+    if !matches!(isa, Isa::X86_64 | Isa::I386) || matches!(low_word(whole), Expr::Select(_)) {
         return false;
     }
     let before = stmts[..position].iter().rev();

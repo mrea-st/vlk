@@ -905,19 +905,32 @@ pub enum Expr {
         value: Box<Expr>,
         width: u8,
     },
-    /// `then` where `cond` holds of the low `width` bits of `lhs` and `rhs`, else `els`.
-    Select {
-        cond: Cond,
-        width: u8,
-        lhs: Box<Expr>,
-        rhs: Box<Expr>,
-        then: Box<Expr>,
-        els: Box<Expr>,
-    },
+    Select(Box<Select>),
     Apply {
         op: Operation,
         args: Vec<Expr>,
     },
+}
+
+/// `then` where `cond` holds of the low `width` bits of `lhs` and `rhs`, else `els`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct Select {
+    pub cond: Cond,
+    pub width: u8,
+    pub lhs: Expr,
+    pub rhs: Expr,
+    pub then: Expr,
+    pub els: Expr,
+}
+
+impl Select {
+    /// Whether `other` chooses by the same condition.
+    #[must_use]
+    pub fn chooses_as(&self, other: &Self) -> bool {
+        (self.cond, self.width) == (other.cond, other.width)
+            && self.lhs == other.lhs
+            && self.rhs == other.rhs
+    }
 }
 
 impl PartialEq for Expr {
@@ -950,6 +963,21 @@ pub enum Parts {
 
 impl Expr {
     #[must_use]
+    pub fn as_select(&self) -> Option<&Select> {
+        match self {
+            Expr::Select(select) => Some(select),
+            _ => None,
+        }
+    }
+
+    pub fn as_select_mut(&mut self) -> Option<&mut Select> {
+        match self {
+            Expr::Select(select) => Some(select),
+            _ => None,
+        }
+    }
+
+    #[must_use]
     pub fn parts(&self) -> Parts {
         match *self {
             Expr::Reg { index, width } => Parts::Reg(index, width),
@@ -957,7 +985,7 @@ impl Expr {
             Expr::Bin { op, width, .. } => Parts::Bin(op, width),
             Expr::Load { width, signed, .. } => Parts::Load(width, signed),
             Expr::SignExtend { width, .. } => Parts::SignExtend(width),
-            Expr::Select { cond, width, .. } => Parts::Select(cond, width),
+            Expr::Select(ref select) => Parts::Select(select.cond, select.width),
             Expr::Apply { op, .. } => Parts::Apply(op),
         }
     }

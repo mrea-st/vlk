@@ -2,7 +2,7 @@ use rustc_hash::FxHashSet;
 use vlk_arch::arch::RegisterIndex;
 use vlk_types::types::Registers;
 
-use crate::ir::{BinOp, Call, Expr, Stmt, StmtKind};
+use crate::ir::{BinOp, Call, Expr, Select, Stmt, StmtKind};
 
 /// The ordered terms of a sum, splitting subtraction only of constants, each with whether
 /// it is subtracted.
@@ -61,13 +61,16 @@ pub fn children(expr: &Expr) -> impl IntoIterator<Item = &Expr> {
     let none = &Expr::Const(0, super::Origin::Number);
     let (operands, count, args): ([&Expr; 4], usize, &[Expr]) = match expr {
         Expr::Bin { lhs, rhs, .. } => ([lhs, rhs, none, none], 2, &[]),
-        Expr::Select {
-            lhs,
-            rhs,
-            then,
-            els,
-            ..
-        } => ([lhs, rhs, then, els], 4, &[]),
+        Expr::Select(select) => {
+            let Select {
+                lhs,
+                rhs,
+                then,
+                els,
+                ..
+            } = &**select;
+            ([lhs, rhs, then, els], 4, &[])
+        }
         Expr::Load { addr: value, .. } | Expr::SignExtend { value, .. } => {
             ([value, none, none, none], 1, &[])
         }
@@ -211,13 +214,16 @@ pub fn rename_registers(
 pub fn children_mut(expr: &mut Expr) -> impl IntoIterator<Item = &mut Expr> {
     let (operands, args): ([Option<&mut Expr>; 4], &mut [Expr]) = match expr {
         Expr::Bin { lhs, rhs, .. } => ([Some(lhs), Some(rhs), None, None], &mut []),
-        Expr::Select {
-            lhs,
-            rhs,
-            then,
-            els,
-            ..
-        } => ([Some(lhs), Some(rhs), Some(then), Some(els)], &mut []),
+        Expr::Select(select) => {
+            let Select {
+                lhs,
+                rhs,
+                then,
+                els,
+                ..
+            } = &mut **select;
+            ([Some(lhs), Some(rhs), Some(then), Some(els)], &mut [])
+        }
         Expr::Load { addr: value, .. } | Expr::SignExtend { value, .. } => {
             ([Some(value), None, None, None], &mut [])
         }
@@ -246,7 +252,7 @@ pub fn for_each_expr_read(expr: &Expr, read: &mut impl FnMut(RegisterIndex)) {
             for_each_expr_read(lhs, read);
             for_each_expr_read(rhs, read);
         }
-        Expr::Select { .. } | Expr::Apply { .. } => {
+        Expr::Select(_) | Expr::Apply { .. } => {
             for child in children(expr) {
                 for_each_expr_read(child, read);
             }
@@ -312,21 +318,24 @@ pub fn substitute_values(expr: Expr, values: &[(RegisterIndex, Expr)]) -> Expr {
             value: Box::new(substitute_values(*value, values)),
             width,
         },
-        Expr::Select {
-            cond,
-            width,
-            lhs,
-            rhs,
-            then,
-            els,
-        } => Expr::select(
-            cond,
-            width,
-            substitute_values(*lhs, values),
-            substitute_values(*rhs, values),
-            substitute_values(*then, values),
-            substitute_values(*els, values),
-        ),
+        Expr::Select(select) => {
+            let Select {
+                cond,
+                width,
+                lhs,
+                rhs,
+                then,
+                els,
+            } = *select;
+            Expr::select(
+                cond,
+                width,
+                substitute_values(lhs, values),
+                substitute_values(rhs, values),
+                substitute_values(then, values),
+                substitute_values(els, values),
+            )
+        }
         Expr::Apply { op, args } => Expr::Apply {
             op,
             args: args

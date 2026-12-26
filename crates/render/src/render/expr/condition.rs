@@ -1,7 +1,7 @@
 use super::operation::{is_comparison, operation};
 use super::{Ctx, load, print};
 use crate::render::int::{ALL, Int, Printed, converted, value_width};
-use vlk_ir::ir::{BinOp, Cond, Expr};
+use vlk_ir::ir::{BinOp, Cond, Expr, Select};
 use vlk_types::types::CType;
 
 pub(crate) fn condition(cond: Cond, width: u8, lhs: &Expr, rhs: &Expr, ctx: &Ctx<'_>) -> String {
@@ -381,7 +381,7 @@ fn truth(value: &Expr) -> Option<bool> {
 
 /// Whether `expr` is a choice [`logic`] prints.
 pub(super) fn is_logic(expr: &Expr) -> bool {
-    let Expr::Select { then, els, .. } = expr else {
+    let Some(Select { then, els, .. }) = expr.as_select() else {
         return false;
     };
     match (truth(then), truth(els)) {
@@ -395,7 +395,7 @@ pub(super) fn is_logic(expr: &Expr) -> bool {
 /// A choice between truth values (one or zero) as `&&` and `||` of its
 /// conditions, negated when `negate` is set; None for any other expression.
 pub(super) fn logic(expr: &Expr, negate: bool, ctx: &Ctx<'_>) -> Option<(String, Joined)> {
-    let Expr::Select {
+    let Select {
         cond,
         width,
         lhs,
@@ -403,10 +403,7 @@ pub(super) fn logic(expr: &Expr, negate: bool, ctx: &Ctx<'_>) -> Option<(String,
         then,
         els,
         ..
-    } = expr
-    else {
-        return None;
-    };
+    } = expr.as_select()?;
     // Decided before anything is printed: whoever gets nothing prints the condition itself.
     if !is_logic(expr) {
         return None;
@@ -415,12 +412,12 @@ pub(super) fn logic(expr: &Expr, negate: bool, ctx: &Ctx<'_>) -> Option<(String,
     // The select's own condition, itself perhaps a truth value against zero.
     let test = |holds: bool| -> (String, Joined) {
         let cond = if holds { *cond } else { cond.invert() };
-        let (lhs, rhs) =
-            if matches!(cond, Cond::Eq | Cond::Ne) && matches!(lhs.as_ref(), Expr::Const(0, _)) {
-                (rhs.as_ref(), lhs.as_ref())
-            } else {
-                (lhs.as_ref(), rhs.as_ref())
-            };
+        let (lhs, rhs) = if matches!(cond, Cond::Eq | Cond::Ne) && matches!(lhs, Expr::Const(0, _))
+        {
+            (rhs, lhs)
+        } else {
+            (lhs, rhs)
+        };
         if let (Cond::Ne | Cond::Eq, Expr::Const(0, _)) = (cond, rhs)
             && let Some(joined) = logic(lhs, cond == Cond::Eq, ctx)
         {

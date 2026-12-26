@@ -140,7 +140,7 @@ pub(crate) fn address(expr: &Expr, addresses: &std::collections::BTreeSet<u64>) 
     match expr {
         _ if expr.is_address() => true,
         Expr::Const(..) => expr.place().is_some_and(|value| addresses.contains(&value)),
-        Expr::Select { then, els, .. } => address(then, addresses) || address(els, addresses),
+        Expr::Select(select) => address(&select.then, addresses) || address(&select.els, addresses),
         Expr::Bin {
             op: BinOp::Add | BinOp::Sub,
             lhs,

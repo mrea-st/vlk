@@ -130,7 +130,7 @@ impl FrameAddresses {
                             None => self.slots.is_empty() || self.outside(addr),
                         }
             }
-            Expr::Select { then, els, .. } => self.outside(then) && self.outside(els),
+            Expr::Select(select) => self.outside(&select.then) && self.outside(&select.els),
             _ => visit::children(value)
                 .into_iter()
                 .all(|child| self.outside(child)),

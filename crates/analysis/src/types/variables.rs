@@ -8,7 +8,7 @@ use crate::types::widths::Narrow;
 use vlk_ir::ir::visit::{
     for_each_expr_read, low_word, scaled, statement_writes_register, sum_terms,
 };
-use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Operation, Select, Stmt, StmtKind};
 use vlk_types::types::{CType, Precision};
 
 /// Keep layout inference untyped; choose byte pointers only for the final expressions.
@@ -164,7 +164,7 @@ pub fn variable_types(
                 if let Some(source) = copied(value) {
                     uses.copies.push((dest.index, source));
                 }
-                if let Expr::Select { then, els, .. } = value {
+                if let Some(Select { then, els, .. }) = value.as_select() {
                     for branch in [then, els] {
                         if let Some(source) = copied(branch) {
                             uses.copies.push((dest.index, source));
@@ -499,7 +499,7 @@ fn compared_pointers(
         }
     };
     fn choices(expr: &Expr, found: &mut FxHashMap<RegisterIndex, Found>, compare: &Compare<'_>) {
-        if let Expr::Select { cond, lhs, rhs, .. } = expr {
+        if let Some(Select { cond, lhs, rhs, .. }) = expr.as_select() {
             compare(*cond, lhs, rhs, found);
         }
         for child in vlk_ir::ir::visit::children(expr) {

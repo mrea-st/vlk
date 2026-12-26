@@ -180,8 +180,8 @@ fn outgrown(ir: &FunctionIr, param: &Param) -> bool {
 fn fits(expr: &Expr, register: RegisterIndex, bits: u32, signed: bool) -> bool {
     match expr {
         Expr::Reg { index, .. } if *index == register => true,
-        Expr::Select { then, els, .. } => {
-            fits(then, register, bits, signed) && fits(els, register, bits, signed)
+        Expr::Select(select) => {
+            fits(&select.then, register, bits, signed) && fits(&select.els, register, bits, signed)
         }
         _ => {
             let width = vlk_ir::ir::semantics::value_width_in(expr, &FxHashMap::default());

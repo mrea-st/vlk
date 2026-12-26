@@ -76,7 +76,7 @@ pub(crate) fn operand_demand(expr: &Expr, needed: u64) -> Needs {
             }
         }
         Expr::SignExtend { width, .. } => ([mask(u32::from(*width) * 8); 2], 0),
-        Expr::Select { width, .. } => ([mask(u32::from(*width)); 2], needed),
+        Expr::Select(select) => ([mask(u32::from(select.width)); 2], needed),
         Expr::Apply { op, .. } => {
             let bits = match needed {
                 0 => 0,

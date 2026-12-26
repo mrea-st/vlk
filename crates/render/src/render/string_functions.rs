@@ -8,7 +8,8 @@ use crate::render::structure::node;
 use crate::render::{Ctx, InlineFunction, Node};
 use vlk_ir::ir::semantics::{self, Constant, difference};
 use vlk_ir::ir::{
-    BinOp, Cond, Expr, FunctionIr, Operation, Origin, RegRef, Stmt, StmtKind, StringFunction,
+    BinOp, Cond, Expr, FunctionIr, Operation, Origin, RegRef, Select, Stmt, StmtKind,
+    StringFunction,
 };
 
 /// How many statements a loop and the code it leaves to may take, on all paths together.
@@ -183,15 +184,16 @@ fn evaluate(value: &Expr, values: &Values, reads: &mut Vec<Expr>) -> Option<Expr
             reads.push(addr.clone());
             load(addr)
         }
-        Expr::Select {
-            cond,
-            width,
-            lhs,
-            rhs,
-            then,
-            els,
-            ..
-        } => {
+        Expr::Select(select) => {
+            let Select {
+                cond,
+                width,
+                lhs,
+                rhs,
+                then,
+                els,
+                ..
+            } = &**select;
             let test = Test::of(*cond, *width, lhs, rhs, values, reads)?;
             Expr::select(
                 *cond,
@@ -268,30 +270,23 @@ impl Test {
     /// was not chosen, and the other one gave it.
     fn parts(self) -> Vec<Self> {
         if matches!(self.cond, Cond::Eq | Cond::Ne)
-            && let (
-                Expr::Select {
-                    cond,
-                    lhs,
-                    rhs,
-                    then,
-                    els,
-                    ..
-                },
-                Expr::Const(expected, _),
-            ) = (&self.lhs, &self.rhs)
+            && let (Expr::Select(select), Expr::Const(expected, _)) = (&self.lhs, &self.rhs)
         {
-            for (ruled_out, chosen, holds) in [(then, els, false), (els, then, true)] {
-                if let Expr::Const(value, _) = **ruled_out
+            for (ruled_out, chosen, holds) in [
+                (&select.then, &select.els, false),
+                (&select.els, &select.then, true),
+            ] {
+                if let Expr::Const(value, _) = *ruled_out
                     && ((value == *expected) == (self.cond == Cond::Eq)) != self.holds
                 {
                     let choice = Self {
-                        cond: *cond,
-                        lhs: *lhs.clone(),
-                        rhs: *rhs.clone(),
+                        cond: select.cond,
+                        lhs: select.lhs.clone(),
+                        rhs: select.rhs.clone(),
                         holds,
                     };
                     let rest = Self {
-                        lhs: *chosen.clone(),
+                        lhs: chosen.clone(),
                         ..self.clone()
                     };
                     return [choice, rest].into_iter().flat_map(Self::parts).collect();
@@ -304,7 +299,7 @@ impl Test {
     /// The sides of the condition and of those by which its sides choose a value.
     fn comparisons(&self) -> Vec<[&Expr; 2]> {
         fn choices<'e>(value: &'e Expr, found: &mut Vec<[&'e Expr; 2]>) {
-            if let Expr::Select { lhs, rhs, .. } = value {
+            if let Some(Select { lhs, rhs, .. }) = value.as_select() {
                 found.push([lhs, rhs]);
             }
             for child in vlk_ir::ir::visit::children(value) {
@@ -793,18 +788,21 @@ impl Case<'_> {
     fn constant(&self, value: &Expr) -> Option<u64> {
         match value {
             Expr::Const(value, _) => Some(*value),
-            Expr::Select {
-                cond,
-                lhs,
-                rhs,
-                then,
-                els,
-                ..
-            } => self.constant(if self.predicate(*cond, lhs, rhs)? {
-                then
-            } else {
-                els
-            }),
+            Expr::Select(select) => {
+                let Select {
+                    cond,
+                    lhs,
+                    rhs,
+                    then,
+                    els,
+                    ..
+                } = &**select;
+                self.constant(if self.predicate(*cond, lhs, rhs)? {
+                    then
+                } else {
+                    els
+                })
+            }
             Expr::Bin {
                 op,
                 width,

@@ -9,7 +9,7 @@ use vlk_arch::arch::RegisterIndex;
 use vlk_base::random;
 use vlk_ir::ir::semantics::{case_taken, faults, fold, holds, mask, scalar, sign_extend};
 use vlk_ir::ir::visit::{loads, reads_memory, statement_loads};
-use vlk_ir::ir::{Block, Expr, Operation, RegRef, Stmt, StmtKind};
+use vlk_ir::ir::{Block, Expr, Operation, RegRef, Select, Stmt, StmtKind};
 
 use super::frame::FrameAddresses;
 use super::{Application, Candidate, entry};
@@ -385,15 +385,16 @@ impl State {
                 self.evaluate(rhs, undefined)?,
                 u32::from(*width),
             )?,
-            Expr::Select {
-                cond,
-                width,
-                lhs,
-                rhs,
-                then,
-                els,
-                ..
-            } => {
+            Expr::Select(select) => {
+                let Select {
+                    cond,
+                    width,
+                    lhs,
+                    rhs,
+                    then,
+                    els,
+                    ..
+                } = &**select;
                 let a = self.evaluate(lhs, undefined)?;
                 let b = self.evaluate(rhs, undefined)?;
                 if holds(*cond, a, b, u32::from(*width)) {

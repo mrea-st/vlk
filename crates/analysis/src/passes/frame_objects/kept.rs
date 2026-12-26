@@ -112,9 +112,9 @@ impl<'a> Kept<'a> {
             } if self.pointer == 4 && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _)) => {
                 self.held(lhs, state, registers)
             }
-            Expr::Select { then, els, .. } => {
-                let mut held = self.held(then, state, registers);
-                merge(&mut held, &self.held(els, state, registers));
+            Expr::Select(select) => {
+                let mut held = self.held(&select.then, state, registers);
+                merge(&mut held, &self.held(&select.els, state, registers));
                 held
             }
             _ => Held::new(),

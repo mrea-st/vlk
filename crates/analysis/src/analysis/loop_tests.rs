@@ -9,7 +9,7 @@ use super::counters::{ExactSteps, changes_by_itself, compared, exact_steps};
 use crate::ssa::ranges::{Ranges, decide};
 use crate::ssa::{ENTRY, Ssa};
 use vlk_ir::ir::semantics::mask;
-use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, StmtKind};
+use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Select, StmtKind};
 
 /// A branch taken where `cond` holds of the low `width` bits of its operands.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -311,17 +311,14 @@ impl<'a> Values<'a> {
 /// Where `test` compares a choice with zero and only one arm can meet it: the comparison
 /// that chooses that arm, and `test` of the arm.
 fn chosen(test: &Test) -> Option<(Test, Test)> {
-    let Expr::Select {
+    let Select {
         cond,
         width,
         lhs,
         rhs,
         then,
         els,
-    } = &test.lhs
-    else {
-        return None;
-    };
+    } = test.lhs.as_select()?;
     if !matches!(test.cond, Cond::Eq | Cond::Ne) || !matches!(test.rhs, Expr::Const(0, _)) {
         return None;
     }
@@ -340,11 +337,11 @@ fn chosen(test: &Test) -> Option<(Test, Test)> {
         at: None,
         cond,
         width: *width,
-        lhs: lhs.as_ref().clone(),
-        rhs: rhs.as_ref().clone(),
+        lhs: lhs.clone(),
+        rhs: rhs.clone(),
     };
     let arm = Test {
-        lhs: arm.as_ref().clone(),
+        lhs: arm.clone(),
         ..test.clone()
     };
     Some((compared, arm))

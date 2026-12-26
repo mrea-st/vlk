@@ -368,43 +368,22 @@ pub fn on_floats(expr: &Expr) -> Option<Expr> {
     match *op {
         Operation::RoundExtended(to) => match args.as_slice() {
             // A choice between floats is made after rounding each.
-            [
-                Expr::Select {
-                    cond,
-                    width,
-                    lhs,
-                    rhs,
-                    then,
-                    els,
-                    ..
-                },
-                Expr::Select {
-                    cond: other,
-                    width: same_width,
-                    lhs: same_lhs,
-                    rhs: same_rhs,
-                    then: top_then,
-                    els: top_els,
-                    ..
-                },
-            ] if cond == other
-                && width == same_width
-                && lhs == same_lhs
-                && rhs == same_rhs
-                && narrowed(then, top_then).is_some()
-                && narrowed(els, top_els).is_some() =>
+            [Expr::Select(low), Expr::Select(high)]
+                if low.chooses_as(high)
+                    && narrowed(&low.then, &high.then).is_some()
+                    && narrowed(&low.els, &high.els).is_some() =>
             {
                 let rounded = |significand: &Expr, top: &Expr| {
                     let args = vec![significand.clone(), top.clone()];
-                    Box::new(Expr::apply(Operation::RoundExtended(to), args))
+                    Expr::apply(Operation::RoundExtended(to), args)
                 };
                 Some(Expr::select(
-                    *cond,
-                    *width,
-                    *lhs.clone(),
-                    *rhs.clone(),
-                    *rounded(then, top_then),
-                    *rounded(els, top_els),
+                    low.cond,
+                    low.width,
+                    low.lhs.clone(),
+                    low.rhs.clone(),
+                    rounded(&low.then, &high.then),
+                    rounded(&low.els, &high.els),
                 ))
             }
             [

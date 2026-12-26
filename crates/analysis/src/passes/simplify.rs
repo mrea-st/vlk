@@ -2,7 +2,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::memory::{NARROW_FRAME, split_offset};
-use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Operation, Origin, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Operation, Origin, Select, Stmt, StmtKind};
 
 mod words;
 
@@ -386,17 +386,14 @@ fn tests_zero(cond: Cond, lhs: &Expr, rhs: &Expr) -> Option<Cond> {
 /// The comparison that a choice between two constants makes, or its opposite, where which of
 /// them it gave is what a comparison with a third tells.
 fn tests_choice(cond: Cond, width: u8, lhs: &Expr, rhs: &Expr) -> Option<(Cond, u8, Expr, Expr)> {
-    let Expr::Select {
+    let Select {
         cond: inner,
         width: read,
         lhs,
         rhs: by,
         then,
         els,
-    } = vlk_ir::ir::visit::unmasked(lhs, u32::from(width))
-    else {
-        return None;
-    };
+    } = vlk_ir::ir::visit::unmasked(lhs, u32::from(width)).as_select()?;
     let holds = |arm: &Expr| match (arm, rhs) {
         (Expr::Const(arm, _), Expr::Const(value, _)) => Some(vlk_ir::ir::semantics::holds(
             cond,
@@ -411,15 +408,15 @@ fn tests_choice(cond: Cond, width: u8, lhs: &Expr, rhs: &Expr) -> Option<(Cond, 
         (false, true) => inner.invert(),
         _ => return None,
     };
-    Some((inner, *read, lhs.as_ref().clone(), by.as_ref().clone()))
+    Some((inner, *read, lhs.clone(), by.clone()))
 }
 
 /// Drops from both sides of each comparison in `stmt` what they add and take away.
 pub(crate) fn cancel_in_comparisons(stmt: &mut Stmt) {
     fn within(expr: &mut Expr) {
-        if let Expr::Select {
+        if let Some(Select {
             width, lhs, rhs, ..
-        } = expr
+        }) = expr.as_select_mut()
         {
             cancel_terms(lhs, *width);
             cancel_terms(rhs, *width);
@@ -607,21 +604,22 @@ fn simplify_expr(expr: &mut Expr, constants: &FxHashMap<RegisterIndex, Expr>) {
             simplify_expr(value, constants);
             read_in(value, vlk_ir::ir::semantics::mask(u32::from(*width) * 8));
         }
-        Expr::Select {
-            cond,
-            width,
-            lhs,
-            rhs,
-            then,
-            els,
-            ..
-        } => {
+        Expr::Select(select) => {
+            let Select {
+                cond,
+                width,
+                lhs,
+                rhs,
+                then,
+                els,
+                ..
+            } = &mut **select;
             for part in [&mut *lhs, &mut *rhs, &mut *then, &mut *els] {
                 simplify_expr(part, constants);
             }
             simplify_comparison(cond, width, lhs, rhs);
             let bits = u32::from(*width);
-            let known = match (lhs.as_ref(), rhs.as_ref()) {
+            let known = match (&*lhs, &*rhs) {
                 (Expr::Const(a, _), Expr::Const(b, _)) => {
                     Some(vlk_ir::ir::semantics::holds(*cond, *a, *b, bits))
                 }
@@ -635,7 +633,7 @@ fn simplify_expr(expr: &mut Expr, constants: &FxHashMap<RegisterIndex, Expr>) {
                 return;
             }
             for (alternative, holds) in [(then, true), (els, false)] {
-                **alternative =
+                *alternative =
                     decided_alternative(*cond, *width, lhs, rhs, taken(alternative), holds);
             }
         }
@@ -1274,17 +1272,14 @@ fn kept_or_none(mask: &Expr, value: &Expr) -> Option<Expr> {
         },
         choice => (choice, 1, 0),
     };
-    let Expr::Select {
+    let Select {
         cond,
         width,
         lhs,
         rhs,
         then,
         els,
-    } = choice
-    else {
-        return None;
-    };
+    } = choice.as_select()?;
     let all = vlk_ir::ir::semantics::mask(bits);
     let arm = |arm: &Expr| match arm {
         Expr::Const(arm, _) => match arm.wrapping_mul(sign).wrapping_add(offset) & all {
@@ -1297,8 +1292,8 @@ fn kept_or_none(mask: &Expr, value: &Expr) -> Option<Expr> {
     Some(Expr::select(
         *cond,
         *width,
-        lhs.as_ref().clone(),
-        rhs.as_ref().clone(),
+        lhs.clone(),
+        rhs.clone(),
         arm(then)?,
         arm(els)?,
     ))
@@ -1450,20 +1445,18 @@ fn decided_alternative(
     holds: bool,
 ) -> Expr {
     match alternative {
-        Expr::Select {
-            cond: inner,
-            width: inner_width,
-            lhs: inner_lhs,
-            rhs: inner_rhs,
-            then,
-            els,
-        } if inner_width == width
-            && *inner_lhs == *lhs
-            && *inner_rhs == *rhs
-            && (inner == cond || inner == cond.invert()) =>
+        Expr::Select(select)
+            if select.width == width
+                && select.lhs == *lhs
+                && select.rhs == *rhs
+                && (select.cond == cond || select.cond == cond.invert()) =>
         {
-            let taken = if holds == (inner == cond) { then } else { els };
-            decided_alternative(cond, width, lhs, rhs, *taken, holds)
+            let taken = if holds == (select.cond == cond) {
+                select.then
+            } else {
+                select.els
+            };
+            decided_alternative(cond, width, lhs, rhs, taken, holds)
         }
         // Where the sides are equal, the one is the constant it was compared with.
         Expr::Reg { width: read, .. }

@@ -1308,13 +1308,13 @@ fn plain_char_zero_tests_preserve_both_char_signs() {
             for comparison in [Cond::Eq, Cond::Ne] {
                 let mut ir = ir.clone();
                 if let StmtKind::Ret {
-                    value: Expr::Select { cond, lhs, .. },
+                    value: Expr::Select(select),
                     ..
                 } = &mut ir.code.blocks[0].stmts[1].kind
                 {
-                    *cond = comparison;
+                    select.cond = comparison;
                     if let Some(mask) = mask {
-                        **lhs = Expr::bin(BinOp::And, lhs.as_ref().clone(), Expr::number(mask));
+                        select.lhs = Expr::bin(BinOp::And, select.lhs.clone(), Expr::number(mask));
                     }
                 }
                 let candidate =

@@ -8,7 +8,7 @@ use vlk_arch::arch::RegisterIndex;
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_ir::ir::cfg::{self, Cfg, Dominators, JumpEnds, UnusedStarts};
 use vlk_ir::ir::visit;
-use vlk_ir::ir::{BinOp, Block, Cond, Expr, FunctionIr, Stmt, StmtKind, semantics};
+use vlk_ir::ir::{BinOp, Block, Cond, Expr, FunctionIr, Select, Stmt, StmtKind, semantics};
 
 /// The function with every rewrite made that reads better.
 pub(super) fn settled(ir: &FunctionIr) -> Cow<'_, FunctionIr> {
@@ -78,20 +78,17 @@ fn compared(ir: &FunctionIr) -> Option<FunctionIr> {
         };
         let (mut cond, mut width, mut lhs, mut rhs) = (*cond, *width, lhs, rhs);
         let mut found = false;
-        while let (
-            Cond::Eq | Cond::Ne,
-            Expr::Select {
+        while let (Cond::Eq | Cond::Ne, Expr::Select(select), Expr::Const(0, _)) = (cond, lhs, rhs)
+        {
+            let Select {
                 cond: inner,
                 width: at,
                 lhs: left,
                 rhs: right,
                 then,
                 els,
-            },
-            Expr::Const(0, _),
-        ) = (cond, lhs, rhs)
-        {
-            let holds = match (then.as_ref(), els.as_ref()) {
+            } = &**select;
+            let holds = match (then, els) {
                 (Expr::Const(1, _), Expr::Const(0, _)) => true,
                 (Expr::Const(0, _), Expr::Const(1, _)) => false,
                 _ => break,
@@ -1434,18 +1431,18 @@ fn implied(fact: Fact<'_>, test: Test<'_>) -> Option<bool> {
 
 /// Replaces each selection on the fact's comparison with the side it takes.
 fn decide(expr: &mut Expr, fact: Fact<'_>) {
-    if let Expr::Select {
+    if let Some(Select {
         cond,
         width,
         lhs,
         rhs,
         then,
         els,
-    } = expr
+    }) = expr.as_select_mut()
         && let Some(outcome) = same_comparison(fact, (*cond, *width, lhs, rhs))
     {
         let side = if outcome { then } else { els };
-        *expr = std::mem::replace(side.as_mut(), Expr::number(0));
+        *expr = std::mem::replace(side, Expr::number(0));
         decide(expr, fact);
         return;
     }

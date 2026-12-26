@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 use vlk_arch::arch::RegisterIndex;
 
 use vlk::eval::{self, Outcome, trials};
-use vlk::ir::{BinOp, Expr, FunctionIr, Operation, Stmt, StmtKind};
+use vlk::ir::{BinOp, Expr, FunctionIr, Operation, Select, Stmt, StmtKind};
 use vlk::loader::Image;
 use vlk::render::{EntryRead, EntryState, Global, Rendered, SegmentBase, SegmentBaseRead};
 use vlk::service::Binary;
@@ -1218,13 +1218,16 @@ pub fn touches_memory(stmt: &Stmt) -> bool {
             Expr::Reg { .. } | Expr::Const(..) => false,
             Expr::Bin { lhs, rhs, .. } => loads(lhs) || loads(rhs),
             Expr::SignExtend { value, .. } => loads(value),
-            Expr::Select {
-                lhs,
-                rhs,
-                then,
-                els,
-                ..
-            } => loads(lhs) || loads(rhs) || loads(then) || loads(els),
+            Expr::Select(select) => {
+                let Select {
+                    lhs,
+                    rhs,
+                    then,
+                    els,
+                    ..
+                } = &**select;
+                loads(lhs) || loads(rhs) || loads(then) || loads(els)
+            }
             Expr::Apply { args, .. } => args.iter().any(loads),
         }
     }
@@ -1246,16 +1249,19 @@ pub fn pure(expr: &Expr, memory: bool) -> Result<(), &'static str> {
         Expr::Load { .. } => Err("accesses memory"),
         Expr::Bin { lhs, rhs, .. } => pure(lhs, memory).and(pure(rhs, memory)),
         Expr::SignExtend { value, .. } => pure(value, memory),
-        Expr::Select {
-            lhs,
-            rhs,
-            then,
-            els,
-            ..
-        } => pure(lhs, memory)
-            .and(pure(rhs, memory))
-            .and(pure(then, memory))
-            .and(pure(els, memory)),
+        Expr::Select(select) => {
+            let Select {
+                lhs,
+                rhs,
+                then,
+                els,
+                ..
+            } = &**select;
+            pure(lhs, memory)
+                .and(pure(rhs, memory))
+                .and(pure(then, memory))
+                .and(pure(els, memory))
+        }
         Expr::Apply { op, args } => match op {
             Operation::LongDouble
             | Operation::ExtendSignificand { .. }

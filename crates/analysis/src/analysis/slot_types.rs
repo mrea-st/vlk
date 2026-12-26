@@ -8,7 +8,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::pointer_bytes;
 use vlk_ir::ir::frame::{Frame, State};
 use vlk_ir::ir::visit::{children, low_word, sum_terms};
-use vlk_ir::ir::{BinOp, Call, Cond, Expr, FunctionIr, MachineInstruction, StmtKind};
+use vlk_ir::ir::{BinOp, Call, Cond, Expr, FunctionIr, MachineInstruction, Select, StmtKind};
 use vlk_types::types::{CType, Precision};
 
 use crate::passes::frame_objects::frame_operands;
@@ -491,7 +491,10 @@ impl Walk<'_> {
                 }
             },
             Expr::SignExtend { value, .. } => self.sign(true, &[value]),
-            Expr::Select { cond, lhs, rhs, .. } => self.compare(*cond, &[lhs, rhs]),
+            Expr::Select(select) => {
+                let Select { cond, lhs, rhs, .. } = &**select;
+                self.compare(*cond, &[lhs, rhs])
+            }
             _ => {}
         }
         for child in children(expr) {

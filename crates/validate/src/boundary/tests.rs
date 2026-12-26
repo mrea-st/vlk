@@ -1,7 +1,7 @@
 use super::*;
 use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{Cond, RegRef};
+use vlk_ir::ir::{Cond, RegRef, Select};
 use vlk_types::types::Convention;
 
 fn r(index: RegisterIndex) -> Expr {
@@ -215,14 +215,14 @@ fn a_caller_reads_of_a_result_what_the_code_after_the_call_depends_on() {
         stored(Expr::bin(BinOp::Mul, r(0), Expr::number(24))),
         BTreeMap::from([(0, sure(61))])
     );
-    let either = Expr::Select {
+    let either = Expr::Select(Box::new(Select {
         cond: vlk_ir::ir::Cond::Eq,
         width: 64,
-        lhs: Box::new(r(7)),
-        rhs: Box::new(Expr::number(0)),
-        then: Box::new(r(0)),
-        els: Box::new(Expr::number(1)),
-    };
+        lhs: (r(7)),
+        rhs: (Expr::number(0)),
+        then: (r(0)),
+        els: (Expr::number(1)),
+    }));
     assert_eq!(stored(either), BTreeMap::from([(0, sure(64))]));
     // A second result, and a register another call leaves.
     assert_eq!(

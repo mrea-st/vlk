@@ -4,7 +4,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::cfg::{Closure, UnusedStarts, closed};
-use vlk_ir::ir::{Block, Expr, FunctionIr, Stmt, StmtKind};
+use vlk_ir::ir::{Block, Expr, FunctionIr, Select, Stmt, StmtKind};
 
 pub(super) fn remove(ir: &mut FunctionIr) -> usize {
     crate::observer::checked("passes::deobfuscation::dispatcher", ir, remove_unchecked)
@@ -156,16 +156,22 @@ fn resolve(
 fn constants(expr: &Expr) -> Option<Vec<u64>> {
     match expr {
         Expr::Const(value, _) => Some(vec![*value]),
-        Expr::Select {
-            then,
-            els,
-            lhs,
-            rhs,
-            ..
-        } if super::total(lhs) && super::total(rhs) => match (then.as_ref(), els.as_ref()) {
-            (Expr::Const(a, _), Expr::Const(b, _)) => Some(vec![*a, *b]),
-            _ => None,
-        },
+        Expr::Select(select)
+            if let Select {
+                then,
+                els,
+                lhs,
+                rhs,
+                ..
+            } = &**select
+                && super::total(lhs)
+                && super::total(rhs) =>
+        {
+            match (then, els) {
+                (Expr::Const(a, _), Expr::Const(b, _)) => Some(vec![*a, *b]),
+                _ => None,
+            }
+        }
         _ => None,
     }
 }
@@ -287,13 +293,14 @@ fn prove_transitions(
                 let mask = vlk_ir::ir::semantics::mask(u32::from(dest.width));
                 match &mut value {
                     Expr::Const(value, _) => *value &= mask,
-                    Expr::Select {
-                        then,
-                        els,
-                        lhs,
-                        rhs,
-                        ..
-                    } => {
+                    Expr::Select(select) => {
+                        let Select {
+                            then,
+                            els,
+                            lhs,
+                            rhs,
+                            ..
+                        } = &mut **select;
                         // Reusing the condition is valid only while its operands
                         // still have the values read by the state assignment.
                         let mut reads = FxHashSet::default();
@@ -314,7 +321,7 @@ fn prove_transitions(
                             return None;
                         }
                         for arm in [then, els] {
-                            let Expr::Const(value, _) = arm.as_mut() else {
+                            let Expr::Const(value, _) = arm else {
                                 return None;
                             };
                             *value &= mask;
@@ -365,13 +372,13 @@ fn edit_blocks(ir: &FunctionIr, edits: &FxHashMap<usize, Transition>) -> Option<
     for (at, original) in ir.code.blocks.iter().enumerate() {
         let mut block = original.clone();
         if let Some(Transition { value, targets }) = edits.get(&at) {
-            if let Expr::Select {
+            if let Some(Select {
                 cond,
                 width,
                 lhs,
                 rhs,
                 ..
-            } = value
+            }) = value.as_select()
             {
                 let resolved = targets.values().next()?;
                 if matches!(
@@ -386,8 +393,8 @@ fn edit_blocks(ir: &FunctionIr, edits: &FxHashMap<usize, Transition>) -> Option<
                 block.stmts.push(Stmt::branch_if(
                     *cond,
                     *width,
-                    lhs.as_ref().clone(),
-                    rhs.as_ref().clone(),
+                    lhs.clone(),
+                    rhs.clone(),
                     resolved[0],
                 ));
                 blocks.push(block);

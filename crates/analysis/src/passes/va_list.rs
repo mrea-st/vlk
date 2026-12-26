@@ -12,7 +12,7 @@ use crate::passes::register_saves::RegisterSaves;
 use vlk_base::target::{Format, Isa};
 use vlk_ir::ir::va_list::{Arg, Start};
 use vlk_ir::ir::{
-    BinOp, Call, Expr, FunctionIr, MachineInstruction, Origin, RegRef, Stmt, StmtKind,
+    BinOp, Call, Expr, FunctionIr, MachineInstruction, Origin, RegRef, Select, Stmt, StmtKind,
 };
 use vlk_types::types::variadic::{ListLayout, Variadic};
 use vlk_types::types::{CType, Convention};
@@ -451,15 +451,16 @@ impl State {
                     },
                 )
             }
-            Expr::Select {
-                cond,
-                width,
-                lhs,
-                rhs,
-                then,
-                els,
-                ..
-            } => {
+            Expr::Select(select) => {
+                let Select {
+                    cond,
+                    width,
+                    lhs,
+                    rhs,
+                    then,
+                    els,
+                    ..
+                } = &**select;
                 let bits = u32::from(*width);
                 let Some(Expr::Const(left, _)) = self.eval(lhs, list) else {
                     return None;
@@ -1908,7 +1909,7 @@ fn start(
                 return false;
             };
             let value = match value {
-                Expr::Select { els, .. } if guard.is_some() => els.as_ref(),
+                Expr::Select(select) if guard.is_some() => &select.els,
                 value => value,
             };
             slot(addr, list.sp)

@@ -313,7 +313,7 @@ fn expression(root: &Expr, operations: &mut Bag) {
             Expr::Apply { op, .. } => increment(operations, format!("apply:{op:?}")),
             Expr::Load { .. } => increment(operations, "load"),
             Expr::SignExtend { .. } => increment(operations, "signExtend"),
-            Expr::Select { .. } => increment(operations, "select"),
+            Expr::Select(_) => increment(operations, "select"),
             Expr::Const(..) | Expr::Reg { .. } => {}
         }
         pending.extend(crate::ir::visit::children(expression));

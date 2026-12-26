@@ -53,8 +53,11 @@ fn bounds(expr: &Expr, precision: Precision, ctx: &Ctx<'_>) -> Option<(u64, u64)
             let bits = bits & mask(u32::from(precision.bits()));
             (!number(bits, precision).is_nan()).then_some((bits, bits))
         }
-        Expr::Select { then, els, .. } => {
-            let (a, b) = (bounds(then, precision, ctx)?, bounds(els, precision, ctx)?);
+        Expr::Select(select) => {
+            let (a, b) = (
+                bounds(&select.then, precision, ctx)?,
+                bounds(&select.els, precision, ctx)?,
+            );
             Some((ordered(a.0, b.0).0, ordered(a.1, b.1).1))
         }
         Expr::Apply { op, args } if op.result_precision() == Some(precision) => {

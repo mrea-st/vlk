@@ -6,7 +6,7 @@ use super::FrameAccess;
 use vlk_base::target::Isa;
 use vlk_ir::ir::cfg::{self, Cfg, Place};
 use vlk_ir::ir::frame::{Displacements, displacements, frame_slot};
-use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Select, Stmt, StmtKind};
 
 /// The registers that hold an address in the frame, each with the declared object it is
 /// the start of or was computed from.
@@ -227,9 +227,9 @@ impl Compared {
             }
             let mut pending: Vec<&Expr> = stmt.operands().into_iter().collect();
             while let Some(value) = pending.pop() {
-                if let Expr::Select {
+                if let Some(Select {
                     width, lhs, rhs, ..
-                } = value
+                }) = value.as_select()
                 {
                     found.compare(lhs, rhs, *width);
                 }
@@ -375,7 +375,7 @@ pub(super) fn tested(
             }
             let mut pending = super::frame_operands(stmt);
             while let Some(value) = pending.pop() {
-                if let Expr::Select { cond, lhs, rhs, .. } = value {
+                if let Some(Select { cond, lhs, rhs, .. }) = value.as_select() {
                     test(*cond, lhs, rhs, frame);
                 }
                 pending.extend(vlk_ir::ir::visit::children(value));

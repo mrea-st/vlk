@@ -9,7 +9,9 @@ use super::sources::{Place, Sources};
 use crate::passes::copies::DEEPEST;
 use vlk_ir::ir::semantics::{evaluate, holds, mask};
 use vlk_ir::ir::visit::{children, children_mut};
-use vlk_ir::ir::{BinOp, Cond, Expr, ExtendedOp, FunctionIr, Operation, RELATIONS, StmtKind};
+use vlk_ir::ir::{
+    BinOp, Cond, Expr, ExtendedOp, FunctionIr, Operation, RELATIONS, Select, StmtKind,
+};
 
 pub fn settle_comparisons(ir: &mut FunctionIr) {
     if vlk_arch::arch::x87_registers(ir.isa).is_empty() || !compares(ir) {
@@ -71,13 +73,13 @@ fn settle(ir: &mut FunctionIr) {
 }
 
 fn selects(expr: &mut Expr, test: &mut impl FnMut(&mut Cond, &mut u8, &mut Expr, &mut Expr)) {
-    if let Expr::Select {
+    if let Some(Select {
         cond,
         width,
         lhs,
         rhs,
         ..
-    } = expr
+    }) = expr.as_select_mut()
     {
         test(cond, width, lhs, rhs);
     }

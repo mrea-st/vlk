@@ -7,7 +7,9 @@ use vlk_arch::arch::RegisterIndex;
 use super::{ENTRY, Ssa};
 use vlk_ir::ir::cfg::Cfg;
 use vlk_ir::ir::semantics::{self, Constant, mask, sign_extend, width};
-use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Operation, Origin, Stmt, StmtKind, VALUE_BASE};
+use vlk_ir::ir::{
+    BinOp, Cond, Expr, FunctionIr, Operation, Origin, Select, Stmt, StmtKind, VALUE_BASE,
+};
 use vlk_types::types::Precision;
 
 /// What is known of a 64-bit value: the bits known clear, the bits known
@@ -457,15 +459,16 @@ pub fn expression(expr: &Expr, read: &dyn Fn(RegisterIndex, u32) -> Option<Fact>
             let bits = u32::from(*width) * 8;
             low_part(value, bits, read)?.sign_extend(bits)
         }
-        Expr::Select {
-            cond,
-            width,
-            lhs,
-            rhs,
-            then,
-            els,
-            ..
-        } => {
+        Expr::Select(select) => {
+            let Select {
+                cond,
+                width,
+                lhs,
+                rhs,
+                then,
+                els,
+                ..
+            } = &**select;
             let bits = u32::from(*width);
             let left = expression(lhs, read)?;
             let right = expression(rhs, read)?;
@@ -1083,14 +1086,15 @@ impl<'a> Ranges<'a> {
                 self.constrain(inner, bits.min(low), constraint, value, definitions, out)?;
             }
             // Which of its two values a select is tells how its comparison came out.
-            Expr::Select {
-                cond,
-                width,
-                lhs,
-                rhs,
-                then,
-                els,
-            } => {
+            Expr::Select(select) => {
+                let Select {
+                    cond,
+                    width,
+                    lhs,
+                    rhs,
+                    then,
+                    els,
+                } = &**select;
                 let may = |arm: &Expr| match arm {
                     Expr::Const(arm, _) => constraint.contains(arm & mask(bits)),
                     _ => true,
@@ -1183,9 +1187,9 @@ impl<'a> Ranges<'a> {
             Expr::SignExtend { value, .. } => {
                 self.collect_constraint_values(value, definitions, out);
             }
-            Expr::Select { lhs, rhs, .. } => {
-                self.collect_constraint_values(lhs, definitions, out);
-                self.collect_constraint_values(rhs, definitions, out);
+            Expr::Select(select) => {
+                self.collect_constraint_values(&select.lhs, definitions, out);
+                self.collect_constraint_values(&select.rhs, definitions, out);
             }
             _ => {}
         }
@@ -2002,15 +2006,16 @@ fn rewrite(expr: &mut Expr, ranges: &Ranges, block: usize, context: Width, chang
                 changes.shifts += 1;
             }
         }
-        Expr::Select {
-            cond,
-            width,
-            lhs,
-            rhs,
-            then,
-            els,
-            ..
-        } => {
+        Expr::Select(select) => {
+            let Select {
+                cond,
+                width,
+                lhs,
+                rhs,
+                then,
+                els,
+                ..
+            } = &mut **select;
             rewrite(lhs, ranges, block, Width::Free, changes);
             rewrite(rhs, ranges, block, Width::Free, changes);
             rewrite(then, ranges, block, context, changes);
@@ -2023,7 +2028,7 @@ fn rewrite(expr: &mut Expr, ranges: &Ranges, block: usize, context: Width, chang
             ) && let Some(holds) = decide(*cond, a, b, u32::from(*width))
             {
                 let chosen = if holds { then } else { els };
-                *expr = (**chosen).clone();
+                *expr = chosen.clone();
                 changes.branches += 1;
             }
         }

@@ -4,7 +4,7 @@ use super::{Ctx, binary, integral, print, signed_constant, type_of};
 use crate::render::float_conversions::rounding_function;
 use crate::render::int::{ALL, Form, Int, Printed, Range, ValueKind};
 use std::sync::Arc;
-use vlk_ir::ir::{BinOp, Expr, Operation, RoundedOperation, StringFunction};
+use vlk_ir::ir::{BinOp, Expr, Operation, RoundedOperation, Select, StringFunction};
 use vlk_types::types::{CType, Precision};
 
 pub(super) fn unmasked_float(expr: &Expr, precision: Precision) -> Option<&Expr> {
@@ -109,17 +109,19 @@ pub(crate) fn float(expr: &Expr, precision: Precision, ctx: &Ctx<'_>) -> Printed
         Expr::Load { addr, width, .. } if u32::from(*width) * 8 == u32::from(precision.bits()) => {
             loaded(addr, *width, precision, ctx)
         }
-        Expr::Select {
-            cond,
-            width,
-            lhs,
-            rhs,
-            then,
-            els,
-            ..
-        } if [then, els]
-            .into_iter()
-            .any(|arm| is_float(arm, precision, ctx)) =>
+        Expr::Select(select)
+            if let Select {
+                cond,
+                width,
+                lhs,
+                rhs,
+                then,
+                els,
+                ..
+            } = &**select
+                && [then, els]
+                    .into_iter()
+                    .any(|arm| is_float(arm, precision, ctx)) =>
         {
             value(
                 format!(
@@ -183,8 +185,8 @@ fn is_float(expr: &Expr, precision: Precision, ctx: &Ctx<'_>) -> bool {
         }
         Expr::Load { width, .. } => u32::from(*width) * 8 == u32::from(precision.bits()),
         Expr::Apply { op, .. } => op.result_precision() == Some(precision),
-        Expr::Select { then, els, .. } => {
-            is_float(then, precision, ctx) || is_float(els, precision, ctx)
+        Expr::Select(select) => {
+            is_float(&select.then, precision, ctx) || is_float(&select.els, precision, ctx)
         }
         _ => false,
     }

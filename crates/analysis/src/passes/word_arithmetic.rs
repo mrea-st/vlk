@@ -7,7 +7,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::memory::{disjoint, loads_avoid};
-use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Select, Stmt, StmtKind};
 
 const WORD: u64 = 0xffff_ffff;
 
@@ -846,25 +846,28 @@ impl Search<'_> {
                     ones -= one;
                     subtracted.extend(self.terms(lhs, !term.negative));
                 }
-                Expr::Select {
-                    cond: cond @ (Cond::Cs | Cond::Ls),
-                    width,
-                    lhs,
-                    rhs,
-                    then,
-                    els,
-                    ..
-                } if (then.as_ref(), els.as_ref()) == (&Expr::number(1), &Expr::number(0)) => {
+                Expr::Select(select)
+                    if let Select {
+                        cond: cond @ (Cond::Cs | Cond::Ls),
+                        width,
+                        lhs,
+                        rhs,
+                        then,
+                        els,
+                        ..
+                    } = &**select
+                        && (then, els) == (&Expr::number(1), &Expr::number(0)) =>
+                {
                     ones += one;
                     subtracted.push(Term {
                         negative: !term.negative,
                         expr: Expr::select(
                             cond.invert(),
                             *width,
-                            *lhs.clone(),
-                            *rhs.clone(),
-                            *then.clone(),
-                            *els.clone(),
+                            lhs.clone(),
+                            rhs.clone(),
+                            then.clone(),
+                            els.clone(),
                         ),
                     });
                 }
@@ -1043,7 +1046,7 @@ impl Search<'_> {
         result: &Expr,
         difference: bool,
     ) -> bool {
-        let Expr::Select {
+        let Some(Select {
             cond,
             width,
             lhs,
@@ -1051,7 +1054,7 @@ impl Search<'_> {
             then,
             els,
             ..
-        } = self.words.view(term)
+        }) = self.words.view(term).as_select()
         else {
             return false;
         };
@@ -1061,7 +1064,7 @@ impl Search<'_> {
         let width = u32::from(*width);
         if width < 32
             || (width > 32 && !(word(lhs) && word(rhs)))
-            || (then.as_ref(), els.as_ref()) != (&Expr::number(1), &Expr::number(0))
+            || (then, els) != (&Expr::number(1), &Expr::number(0))
         {
             return false;
         }
@@ -1345,14 +1348,12 @@ impl Search<'_> {
 }
 
 fn truth(expr: &Expr) -> bool {
-    matches!(
-        expr,
-        Expr::Select { then, els, .. }
-            if matches!(
-                (then.as_ref(), els.as_ref()),
-                (Expr::Const(0 | 1, _), Expr::Const(0 | 1, _))
-            )
-    )
+    expr.as_select().is_some_and(|select| {
+        matches!(
+            (&select.then, &select.els),
+            (Expr::Const(0 | 1, _), Expr::Const(0 | 1, _))
+        )
+    })
 }
 
 /// Whether the low word of the operation's result depends only on the low

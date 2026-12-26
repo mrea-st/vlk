@@ -11,7 +11,7 @@ use super::go_entry::{GOROUTINE, goroutine_slot};
 use super::sorted::Sorted;
 use vlk_ir::ir::frame::{Address, Rules};
 use vlk_ir::ir::{
-    BinOp, Block, Call, Expr, MachineAccess, MachineInstruction, RegRef, Stmt, StmtKind,
+    BinOp, Block, Call, Expr, MachineAccess, MachineInstruction, RegRef, Select, Stmt, StmtKind,
 };
 use vlk_types::types::{Convention, Registers};
 
@@ -571,13 +571,13 @@ impl State {
     }
 
     fn expose(&mut self, expr: &Expr) {
-        if let Expr::Select {
+        if let Some(Select {
             lhs,
             rhs,
             then,
             els,
             ..
-        } = expr
+        }) = expr.as_select()
         {
             self.lost |= self.involves_frame(lhs) || self.involves_frame(rhs);
             self.expose(then);
@@ -712,7 +712,7 @@ impl State {
     }
 
     fn assign(&mut self, dest: RegRef, value: &Expr) {
-        let computed = if dest.width == 64 && !matches!(value, Expr::Select { .. }) {
+        let computed = if dest.width == 64 && !matches!(value, Expr::Select(_)) {
             self.value(value)
         } else {
             self.expose(value);

@@ -1,7 +1,7 @@
 use vlk_analysis::ssa::ranges;
 use vlk_analysis::ssa::ranges::Fact;
 use vlk_arch::arch::RegisterIndex;
-use vlk_ir::ir::{BinOp, Expr, RegRef};
+use vlk_ir::ir::{BinOp, Expr, RegRef, Select};
 
 use super::{Runner, Stop};
 
@@ -68,15 +68,16 @@ impl Runner<'_> {
             Expr::SignExtend { value, width } => {
                 Ok(self.value_fact(value)?.sign_extend(u32::from(*width) * 8))
             }
-            Expr::Select {
-                cond,
-                width,
-                lhs,
-                rhs,
-                then,
-                els,
-                ..
-            } => {
+            Expr::Select(select) => {
+                let Select {
+                    cond,
+                    width,
+                    lhs,
+                    rhs,
+                    then,
+                    els,
+                    ..
+                } = &**select;
                 let left = self.eval(lhs)?;
                 let right = self.eval(rhs)?;
                 if crate::eval::holds(*cond, left, right, u32::from(*width)) {

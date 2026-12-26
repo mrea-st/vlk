@@ -1176,7 +1176,7 @@ fn fixed_holds(cond: Cond, nzcv: u8) -> bool {
 fn is_truth(expr: &Expr) -> bool {
     match expr {
         Expr::Const(0 | 1, _) => true,
-        Expr::Select { then, els, .. } => is_truth(then) && is_truth(els),
+        Expr::Select(select) => is_truth(&select.then) && is_truth(&select.els),
         _ => false,
     }
 }

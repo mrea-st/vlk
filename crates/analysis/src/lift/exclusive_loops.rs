@@ -16,7 +16,8 @@ use vlk_ir::ir::cfg::{self, Cfg, Place};
 use vlk_ir::ir::semantics::{mask, value_width_in};
 use vlk_ir::ir::visit::{children_mut, count_register, reads_memory};
 use vlk_ir::ir::{
-    AtomicOp, BinOp, Block, Cond, Expr, MachineInstruction, Ordering, RegRef, Stmt, StmtKind,
+    AtomicOp, BinOp, Block, Cond, Expr, MachineInstruction, Ordering, RegRef, Select, Stmt,
+    StmtKind,
 };
 
 /// The largest expression followed from the load to the store.
@@ -547,22 +548,22 @@ fn retries(stmts: &[Stmt], status: RegisterIndex, start: u64) -> bool {
 fn test(cond: Cond, lhs: Expr, rhs: Expr) -> (Cond, Expr, Expr) {
     if rhs == Expr::number(0)
         && matches!(cond, Cond::Eq | Cond::Ne)
-        && let Expr::Select {
+        && let Some(Select {
             cond: inner,
             lhs: left,
             rhs: right,
             then,
             els,
             ..
-        } = low(&lhs, 1)
-        && (then.as_ref(), els.as_ref()) == (&Expr::number(1), &Expr::number(0))
+        }) = low(&lhs, 1).as_select()
+        && (then, els) == (&Expr::number(1), &Expr::number(0))
     {
         let inner = if cond == Cond::Ne {
             *inner
         } else {
             inner.invert()
         };
-        return test(inner, left.as_ref().clone(), right.as_ref().clone());
+        return test(inner, left.clone(), right.clone());
     }
     (cond, lhs, rhs)
 }

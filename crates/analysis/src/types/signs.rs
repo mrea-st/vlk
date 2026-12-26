@@ -2,7 +2,7 @@
 
 use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::semantics::mask;
-use vlk_ir::ir::{BinOp, Expr, FunctionIr};
+use vlk_ir::ir::{BinOp, Expr, FunctionIr, Select};
 use vlk_types::types::CType;
 
 #[derive(Default)]
@@ -241,14 +241,14 @@ impl SignEvidence {
     /// as in a field taken from the top of a word, tells nothing.
     pub(crate) fn walk_demanded(&mut self, expr: &vlk_ir::ir::Expr, demanded: u64) {
         use vlk_ir::ir::{BinOp, Expr};
-        if let Expr::Select {
+        if let Some(Select {
             cond,
             lhs,
             rhs,
             then,
             els,
             ..
-        } = expr
+        }) = expr.as_select()
         {
             self.compare(*cond, lhs, rhs);
             self.walk(then);

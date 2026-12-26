@@ -4,7 +4,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::cfg::{Cfg, Forward, Place};
-use vlk_ir::ir::{Block, Call, Expr, Operation, Stmt, StmtKind};
+use vlk_ir::ir::{Block, Call, Expr, Operation, Select, Stmt, StmtKind};
 use vlk_prototypes::prototypes::preferred;
 use vlk_types::types::{Access, CType, Convention, Param, Registers};
 
@@ -80,21 +80,21 @@ pub(super) fn scan_source(value: &Expr, register: RegisterIndex) -> Option<&Expr
             _ => false,
         }
     }
-    let Expr::Select {
+    let Some(Select {
         cond: vlk_ir::ir::Cond::Eq,
         lhs,
         rhs,
         then,
         els,
         ..
-    } = value
+    }) = value.as_select()
     else {
         return None;
     };
-    (matches!(rhs.as_ref(), Expr::Const(0, _))
-        && matches!(then.as_ref(), Expr::Reg { index, .. } if *index == register)
+    (matches!(rhs, Expr::Const(0, _))
+        && matches!(then, Expr::Reg { index, .. } if *index == register)
         && scans(els, lhs))
-    .then_some(els.as_ref())
+    .then_some(els)
 }
 
 /// What an assignment of `value` to `dest` reads. A write of part of a register, and
@@ -139,14 +139,15 @@ fn signed_in_expr(expr: &Expr, signed: &mut FxHashSet<RegisterIndex>) {
         }
         Expr::Load { addr, .. } => signed_in_expr(addr, signed),
         Expr::SignExtend { value, .. } => signed_in_expr(value, signed),
-        Expr::Select {
-            cond,
-            lhs,
-            rhs,
-            then,
-            els,
-            ..
-        } => {
+        Expr::Select(select) => {
+            let Select {
+                cond,
+                lhs,
+                rhs,
+                then,
+                els,
+                ..
+            } = &**select;
             note_signed_cond(*cond, &[lhs, rhs], signed);
             signed_in_expr(lhs, signed);
             signed_in_expr(rhs, signed);
@@ -2157,7 +2158,7 @@ fn expression_type(expr: &Expr) -> CType {
             lhs,
             ..
         } => expression_type(lhs),
-        Expr::Select { then, .. } => expression_type(then),
+        Expr::Select(select) => expression_type(&select.then),
         _ => CType::U64,
     }
 }
@@ -2540,8 +2541,8 @@ fn register_of(expr: &Expr) -> Option<RegisterIndex> {
 
 fn base_origin(expr: &Expr, origin: &Held, origins: &Origins) -> Option<RegisterIndex> {
     match unwrapped(expr, origins.pointer) {
-        Expr::Select { then, els, .. } => base_origin(then, origin, origins)
-            .filter(|param| base_origin(els, origin, origins) == Some(*param)),
+        Expr::Select(select) => base_origin(&select.then, origin, origins)
+            .filter(|param| base_origin(&select.els, origin, origins) == Some(*param)),
         expr if origins.counts_from_table(expr, origin) => None,
         expr => base_register(expr, origins.pointer).and_then(|index| origin.get(index)),
     }

@@ -19,7 +19,7 @@ use crate::symbolic::{Inputs, Options, Report, Solver, invalid};
 use vlk_base::error::{Error, Result};
 use vlk_base::target::Isa;
 use vlk_ir::ir::semantics;
-use vlk_ir::ir::{Block, Call, CallOutput, Cond, Expr, ReturnInstruction, Stmt, StmtKind};
+use vlk_ir::ir::{Block, Call, CallOutput, Cond, Expr, ReturnInstruction, Select, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_program::program::Program;
 use vlk_smt::smt;
@@ -928,15 +928,16 @@ impl State {
                 value.defined = defined;
                 return Ok(value);
             }
-            Expr::Select {
-                cond,
-                width,
-                lhs,
-                rhs,
-                then,
-                els,
-                ..
-            } => {
+            Expr::Select(select) => {
+                let Select {
+                    cond,
+                    width,
+                    lhs,
+                    rhs,
+                    then,
+                    els,
+                    ..
+                } = &**select;
                 let a = self.eval(binary, lhs)?;
                 let b = self.eval(binary, rhs)?;
                 let bits = u32::from(*width);

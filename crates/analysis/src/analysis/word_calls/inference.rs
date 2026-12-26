@@ -3,7 +3,7 @@ use vlk_arch::arch::RegisterIndex;
 
 use vlk_base::target::Isa;
 use vlk_ir::ir::visit::reads_register;
-use vlk_ir::ir::{BinOp, Call, Cond, Expr, MachineAccess, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Call, Cond, Expr, MachineAccess, Select, Stmt, StmtKind};
 use vlk_program::program::pairs32::Declaration;
 use vlk_program::program::{Program, Summary};
 use vlk_types::types::{CType, Convention, Precision};
@@ -136,21 +136,18 @@ impl Sum {
     /// operands alone: `a + b` carries where `a > ~b`, and `a - b` borrows
     /// where `a < b`.
     fn carried_by(carry: &Expr, state: &State) -> Option<Self> {
-        let Expr::Select {
+        let Select {
             cond,
             lhs,
             rhs,
             then,
             els,
             ..
-        } = word_of(carry)
-        else {
-            return None;
-        };
-        if (then.as_ref(), els.as_ref()) != (&Expr::number(1), &Expr::number(0)) {
+        } = word_of(carry).as_select()?;
+        if (then, els) != (&Expr::number(1), &Expr::number(0)) {
             return None;
         }
-        let (op, rhs) = match (cond, rhs.as_ref()) {
+        let (op, rhs) = match (cond, rhs) {
             (
                 Cond::Hi,
                 Expr::Bin {
@@ -983,14 +980,15 @@ impl Evidence {
                 }
                 value
             }
-            Expr::Select {
-                cond,
-                lhs,
-                rhs,
-                then,
-                els,
-                ..
-            } => {
+            Expr::Select(select) => {
+                let Select {
+                    cond,
+                    lhs,
+                    rhs,
+                    then,
+                    els,
+                    ..
+                } = &**select;
                 let a = self.eval(lhs, state);
                 let b = self.eval(rhs, state);
                 let yes = self.eval(then, state);
@@ -1001,7 +999,7 @@ impl Evidence {
                 // it was made from tells its carry out.
                 value.carry_of = [lhs, rhs]
                     .into_iter()
-                    .flat_map(|side| match side.as_ref() {
+                    .flat_map(|side| match side {
                         Expr::Bin {
                             op: BinOp::Add | BinOp::Sub,
                             lhs,
@@ -1033,7 +1031,7 @@ impl Evidence {
                             | vlk_ir::ir::Cond::Ls
                     )
                     && matches!(
-                        (then.as_ref(), els.as_ref()),
+                        (then, els),
                         (Expr::Const(1, _), Expr::Const(0, _))
                             | (Expr::Const(0, _), Expr::Const(1, _))
                     )
@@ -1305,18 +1303,22 @@ impl Evidence {
         // A sum of one more is zero where it carries, and one less borrows
         // from zero.
         let wrapped = match word_of(value) {
-            Expr::Select {
-                cond: Cond::Eq,
-                lhs,
-                ..
-            } => carried.as_ref().and_then(|sum| {
-                let low_of = self.eval(lhs, state).low_of;
-                state.sums.iter().find(|(known, id)| {
-                    known.is(sum)
-                        || Some(*id) == low_of
-                            && known.added().is_some_and(|(_, constant)| constant == 1)
+            Expr::Select(select)
+                if let Select {
+                    cond: Cond::Eq,
+                    lhs,
+                    ..
+                } = &**select =>
+            {
+                carried.as_ref().and_then(|sum| {
+                    let low_of = self.eval(lhs, state).low_of;
+                    state.sums.iter().find(|(known, id)| {
+                        known.is(sum)
+                            || Some(*id) == low_of
+                                && known.added().is_some_and(|(_, constant)| constant == 1)
+                    })
                 })
-            }),
+            }
             _ => None,
         }
         .map(|(_, id)| *id);

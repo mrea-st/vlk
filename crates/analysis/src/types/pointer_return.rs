@@ -36,9 +36,10 @@ pub(crate) fn apply_pointer_return_with(ir: &mut FunctionIr, callees: CalleeProt
         match value {
             Expr::Const(0, _) => Some(None),
             Expr::Reg { index, width } if *width == bits => types.get(index).cloned(),
-            Expr::Select { then, els, .. } => {
-                joined(known(then, types, bits)?, known(els, types, bits)?)
-            }
+            Expr::Select(select) => joined(
+                known(&select.then, types, bits)?,
+                known(&select.els, types, bits)?,
+            ),
             _ => None,
         }
     }

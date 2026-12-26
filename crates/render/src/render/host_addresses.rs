@@ -116,12 +116,13 @@ impl<'a> Addresses<'a> {
                 op: BinOp::Add | BinOp::Sub,
                 ..
             } => self.sum(value),
-            Expr::Select { then, els, .. } => {
-                self.address(then).or_else(|| self.address(els))?;
+            Expr::Select(select) => {
+                self.address(&select.then)
+                    .or_else(|| self.address(&select.els))?;
                 let mut choice = value.clone();
-                if let Expr::Select { then, els, .. } = &mut choice {
-                    self.widen(then);
-                    self.widen(els);
+                if let Some(choice) = choice.as_select_mut() {
+                    self.widen(&mut choice.then);
+                    self.widen(&mut choice.els);
                 }
                 Some(choice)
             }

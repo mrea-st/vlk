@@ -1,7 +1,7 @@
 use rustc_hash::FxHashMap;
 use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::frame::{Displacements, frame_slot};
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Expr, FunctionIr, Select, Stmt, StmtKind};
 
 use super::indexed;
 
@@ -112,13 +112,14 @@ fn frame_loads(expr: &Expr, frame: i64, sp: RegisterIndex, out: &mut Vec<(Expr, 
             frame_loads(rhs, frame, sp, out);
         }
         Expr::SignExtend { value, .. } => frame_loads(value, frame, sp, out),
-        Expr::Select {
-            lhs,
-            rhs,
-            then,
-            els,
-            ..
-        } => {
+        Expr::Select(select) => {
+            let Select {
+                lhs,
+                rhs,
+                then,
+                els,
+                ..
+            } = &**select;
             frame_loads(lhs, frame, sp, out);
             frame_loads(rhs, frame, sp, out);
             frame_loads(then, frame, sp, out);
@@ -316,13 +317,14 @@ fn frame_addresses(
         return;
     }
     match expr {
-        Expr::Select {
-            lhs,
-            rhs,
-            then,
-            els,
-            ..
-        } => {
+        Expr::Select(select) => {
+            let Select {
+                lhs,
+                rhs,
+                then,
+                els,
+                ..
+            } = &**select;
             comparison_addresses(lhs, frame, sp, home, out);
             comparison_addresses(rhs, frame, sp, home, out);
             frame_addresses(then, frame, sp, None, home, out);

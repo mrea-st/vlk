@@ -5,7 +5,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeSet;
 use vlk_arch::arch::RegisterIndex;
 
-use vlk_ir::ir::{BinOp, Block, Call, Expr, Stmt, StmtKind, Table, Via, cfg};
+use vlk_ir::ir::{BinOp, Block, Call, Expr, Select, Stmt, StmtKind, Table, Via, cfg};
 use vlk_loader::loader::Image;
 use vlk_program::program::Program;
 use vlk_types::types::{AbiLocation, CType, Convention, Passing};
@@ -196,8 +196,8 @@ impl Tracker<'_> {
         match expr {
             Expr::Reg { index, .. } => self.on_stack(state.reg(*index)),
             Expr::Load { .. } => false,
-            Expr::Select { then, els, .. } => {
-                self.names_frame(state, then) || self.names_frame(state, els)
+            Expr::Select(select) => {
+                self.names_frame(state, &select.then) || self.names_frame(state, &select.els)
             }
             other => vlk_ir::ir::visit::children(other)
                 .into_iter()
@@ -314,15 +314,16 @@ impl Tracker<'_> {
                     _ => Value::Unknown,
                 }
             }
-            Expr::Select {
-                cond,
-                width,
-                lhs,
-                rhs,
-                then,
-                els,
-                ..
-            } => {
+            Expr::Select(select) => {
+                let Select {
+                    cond,
+                    width,
+                    lhs,
+                    rhs,
+                    then,
+                    els,
+                    ..
+                } = &**select;
                 match (
                     self.eval(state, lhs, site, loads),
                     self.eval(state, rhs, site, loads),

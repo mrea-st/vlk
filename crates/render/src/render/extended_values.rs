@@ -74,7 +74,7 @@ fn gather(nodes: &mut [Node]) {
         let Some((first, half)) = assigned(&nodes[at]) else {
             continue;
         };
-        if !matches!(half, Expr::Apply { .. } | Expr::Select { .. }) {
+        if !matches!(half, Expr::Apply { .. } | Expr::Select(_)) {
             continue;
         }
         let mut set = vec![first];
@@ -193,14 +193,9 @@ fn extended(significand: &Expr, top: &Expr) -> bool {
                     _ => false,
                 }
         }
-        (
-            Expr::Select { then, els, .. },
-            Expr::Select {
-                then: top_then,
-                els: top_els,
-                ..
-            },
-        ) => extended(then, top_then) && extended(els, top_els),
+        (Expr::Select(low), Expr::Select(high)) => {
+            extended(&low.then, &high.then) && extended(&low.els, &high.els)
+        }
         (
             _,
             Expr::Bin {
@@ -400,16 +395,9 @@ fn read_as_pair(significand: &Expr, top: &Expr, found: &mut Vec<[RegisterIndex; 
         (Expr::Reg { index: low, .. }, Expr::Reg { index: high, .. }) => {
             found.push([*low, *high]);
         }
-        (
-            Expr::Select { then, els, .. },
-            Expr::Select {
-                then: top_then,
-                els: top_els,
-                ..
-            },
-        ) => {
-            read_as_pair(then, top_then, found);
-            read_as_pair(els, top_els, found);
+        (Expr::Select(low), Expr::Select(high)) => {
+            read_as_pair(&low.then, &high.then, found);
+            read_as_pair(&low.els, &high.els, found);
         }
         (
             _,
@@ -500,30 +488,11 @@ impl Uses<'_> {
                     ..
                 },
             ) if matches!(rhs.as_ref(), Expr::Const(0x7fff, _)) => self.pair(significand, lhs),
-            (
-                Expr::Select {
-                    cond,
-                    width,
-                    lhs,
-                    rhs,
-                    then,
-                    els,
-                    ..
-                },
-                Expr::Select {
-                    cond: other,
-                    width: same_width,
-                    lhs: same_lhs,
-                    rhs: same_rhs,
-                    then: top_then,
-                    els: top_els,
-                    ..
-                },
-            ) if cond == other && width == same_width && lhs == same_lhs && rhs == same_rhs => {
-                self.expression(lhs);
-                self.expression(rhs);
-                self.pair(then, top_then);
-                self.pair(els, top_els);
+            (Expr::Select(low), Expr::Select(high)) if low.chooses_as(high) => {
+                self.expression(&low.lhs);
+                self.expression(&low.rhs);
+                self.pair(&low.then, &high.then);
+                self.pair(&low.els, &high.els);
             }
             _ => {
                 self.expression(significand);

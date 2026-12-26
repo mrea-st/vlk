@@ -3,7 +3,9 @@ use crate::testing::assign;
 use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_eval::eval::{self, Outcome, Setup};
-use vlk_ir::ir::{BinOp, Block, Call, Cond, Expr, FunctionIr, Operation, RegRef, Stmt, StmtKind};
+use vlk_ir::ir::{
+    BinOp, Block, Call, Cond, Expr, FunctionIr, Operation, RegRef, Select, Stmt, StmtKind,
+};
 use vlk_types::types::Precision;
 
 fn setup<'a>(seed: u64, registers: &'a [(RegisterIndex, u64)]) -> Setup<'a> {
@@ -1817,14 +1819,14 @@ fn an_operation_on_32_bits_reads_the_low_half_of_a_register() {
         rhs: Box::new(Expr::number(3)),
         width: 32,
     };
-    let compared = Expr::Select {
+    let compared = Expr::Select(Box::new(Select {
         cond: Cond::Cc,
-        lhs: Box::new(x0()),
-        rhs: Box::new(Expr::number(3)),
-        then: Box::new(Expr::number(1)),
-        els: Box::new(Expr::number(0)),
+        lhs: (x0()),
+        rhs: (Expr::number(3)),
+        then: (Expr::number(1)),
+        els: (Expr::number(0)),
         width: 32,
-    };
+    }));
     let float = Expr::Apply {
         op: Operation::IntToFloat {
             to: Precision::Double,

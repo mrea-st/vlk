@@ -1347,7 +1347,7 @@ fn size_from_parts(expr: &Expr, parts: &[usize]) -> usize {
     match expr {
         Expr::Load { width, .. } => sum.saturating_mul(usize::from(*width)),
         // The comparison is written again in the condition of being defined.
-        Expr::Select { .. } | Expr::Apply { .. } => sum.saturating_mul(2),
+        Expr::Select(_) | Expr::Apply { .. } => sum.saturating_mul(2),
         _ => sum,
     }
 }

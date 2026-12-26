@@ -4,7 +4,7 @@ use vlk_arch::arch::RegisterIndex;
 use crate::types::value_width::address;
 use vlk_ir::ir::semantics::value_width_in;
 use vlk_ir::ir::visit::children_mut;
-use vlk_ir::ir::{Expr, FunctionIr, StmtKind};
+use vlk_ir::ir::{Expr, FunctionIr, Select, StmtKind};
 
 pub type NarrowReturn<'a> = &'a dyn Fn(u64) -> bool;
 
@@ -192,7 +192,9 @@ fn extended_word(value: &Expr, words: &rustc_hash::FxHashSet<RegisterIndex>) -> 
         Expr::Const(value, _) => *value as i64 == i64::from(*value as i32),
         Expr::Load { width, signed, .. } => (*signed && *width <= 4) || *width <= 2,
         Expr::Reg { index, width: 64 } => words.contains(index),
-        Expr::Select { then, els, .. } => extended_word(then, words) && extended_word(els, words),
+        Expr::Select(select) => {
+            extended_word(&select.then, words) && extended_word(&select.els, words)
+        }
         Expr::Bin {
             op: BinOp::And,
             rhs,
@@ -246,9 +248,9 @@ fn drop_extensions(value: &mut Expr) {
             rhs,
             ..
         } if matches!(rhs.as_ref(), Expr::Const(count, _) if *count < 32) => drop_extensions(lhs),
-        Expr::Select { then, els, .. } => {
-            drop_extensions(then);
-            drop_extensions(els);
+        Expr::Select(select) => {
+            drop_extensions(&mut select.then);
+            drop_extensions(&mut select.els);
         }
         _ => {}
     }
@@ -304,13 +306,16 @@ fn rewrite_words(expr: &mut Expr, words: &rustc_hash::FxHashSet<RegisterIndex>) 
             };
         }
         Expr::SignExtend { value, width: 4 } => drop_extensions(value),
-        Expr::Select {
-            cond,
-            width,
-            lhs,
-            rhs,
-            ..
-        } => compare_words(*cond, width, lhs, rhs),
+        Expr::Select(select) => {
+            let Select {
+                cond,
+                width,
+                lhs,
+                rhs,
+                ..
+            } = &mut **select;
+            compare_words(*cond, width, lhs, rhs)
+        }
         _ => {}
     }
 }

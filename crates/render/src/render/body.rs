@@ -155,20 +155,23 @@ fn compare_exchange(nodes: &[Node], depth: usize, out: &mut Body, ctx: &Ctx<'_>)
                 StmtKind::Store {
                     addr: stored,
                     width: stored_width,
-                    value:
-                        Expr::Select {
-                            cond: vlk_ir::ir::Cond::Eq,
-                            width: compared,
-                            lhs,
-                            rhs: expected,
-                            then: replacement,
-                            els,
-                        },
+                    value: Expr::Select(select),
                     ..
                 },
             ..
         })),
     ) = (nodes.first(), nodes.get(1))
+    else {
+        return None;
+    };
+    let vlk_ir::ir::Select {
+        cond: vlk_ir::ir::Cond::Eq,
+        width: compared,
+        lhs,
+        rhs: expected,
+        then: replacement,
+        els,
+    } = &**select
     else {
         return None;
     };

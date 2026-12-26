@@ -1,6 +1,6 @@
 use super::{
     AesRound, BinOp, Call, CallOutput, ChosenSign, Estimated, Expr, ExtendedArithmetic, ExtendedOp,
-    FunctionIr, LaneOp, Limit, Operation, Rounding, SignificandInterval, Stmt, StmtKind,
+    FunctionIr, LaneOp, Limit, Operation, Rounding, Select, SignificandInterval, Stmt, StmtKind,
     StringFunction, Unrepresentable, reg_name,
 };
 use vlk_base::target::Isa;
@@ -515,22 +515,25 @@ impl Expr {
             Expr::SignExtend { value, width } => {
                 format!("sext{}({})", width * 8, value.render(isa))
             }
-            Expr::Select {
-                cond,
-                width,
-                lhs,
-                rhs,
-                then,
-                els,
-            } => format!(
-                "select{} {} {}, {} ? {}, {}",
-                narrow(*width),
-                cond.text(),
-                lhs.render(isa),
-                rhs.render(isa),
-                then.render(isa),
-                els.render(isa)
-            ),
+            Expr::Select(select) => {
+                let Select {
+                    cond,
+                    width,
+                    lhs,
+                    rhs,
+                    then,
+                    els,
+                } = &**select;
+                format!(
+                    "select{} {} {}, {} ? {}, {}",
+                    narrow(*width),
+                    cond.text(),
+                    lhs.render(isa),
+                    rhs.render(isa),
+                    then.render(isa),
+                    els.render(isa)
+                )
+            }
             Expr::Apply { op, args } => format!(
                 "{}({})",
                 operation_name(*op),

@@ -143,7 +143,9 @@ fn partial<'a>(values: impl Iterator<Item = &'a Expr>) -> Option<u8> {
 fn may_be_pointer(value: &Expr, frame: [RegisterIndex; 2]) -> bool {
     match value {
         Expr::Reg { .. } | Expr::Const(0, _) => true,
-        Expr::Select { then, els, .. } => may_be_pointer(then, frame) && may_be_pointer(els, frame),
+        Expr::Select(select) => {
+            may_be_pointer(&select.then, frame) && may_be_pointer(&select.els, frame)
+        }
         Expr::Load { addr, .. } => matches!(
             vlk_ir::ir::memory::split_offset(addr).0,
             Expr::Reg { index, .. } if frame.contains(index)
@@ -159,7 +161,9 @@ fn small_number(image: &Image, value: &Expr) -> bool {
         Expr::Const(0..=0x7fff_ffff, _) => value
             .place()
             .is_none_or(|place| image.section_at(place).is_none()),
-        Expr::Select { then, els, .. } => small_number(image, then) && small_number(image, els),
+        Expr::Select(select) => {
+            small_number(image, &select.then) && small_number(image, &select.els)
+        }
         _ => false,
     }
 }

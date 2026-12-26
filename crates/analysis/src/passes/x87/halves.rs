@@ -6,7 +6,7 @@ use crate::passes::copies::{DEEPEST, expr_size, nodes};
 use rustc_hash::FxHashMap;
 use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::visit::{self, children, children_mut};
-use vlk_ir::ir::{BinOp, Expr, ExtendedOp, FunctionIr, Operation, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Expr, ExtendedOp, FunctionIr, Operation, Select, Stmt, StmtKind};
 
 pub fn join_halves(ir: &mut FunctionIr) {
     if vlk_arch::arch::x87_registers(ir.isa).is_empty()
@@ -63,22 +63,25 @@ fn other(half: &Expr) -> Option<Expr> {
             };
             Some(Expr::apply(op, args.clone()))
         }
-        Expr::Select {
-            cond,
-            width,
-            lhs,
-            rhs,
-            then,
-            els,
-            ..
-        } => Some(Expr::select(
-            *cond,
-            *width,
-            *lhs.clone(),
-            *rhs.clone(),
-            other(then)?,
-            other(els)?,
-        )),
+        Expr::Select(select) => {
+            let Select {
+                cond,
+                width,
+                lhs,
+                rhs,
+                then,
+                els,
+                ..
+            } = &**select;
+            Some(Expr::select(
+                *cond,
+                *width,
+                lhs.clone(),
+                rhs.clone(),
+                other(then)?,
+                other(els)?,
+            ))
+        }
         _ => None,
     }
 }

@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::semantics::{self, holds, mask, sign_extend};
-use vlk_ir::ir::{BinOp, Cond, Expr, RegRef};
+use vlk_ir::ir::{BinOp, Cond, Expr, RegRef, Select};
 
 /// What lies under the registers and the bytes that a run has written.
 pub(super) trait Space {
@@ -369,15 +369,16 @@ impl<S: Space> Machine<S> {
             Expr::SignExtend { value, width } => {
                 sign_extend(self.eval_resolved(value, resolved)?, u32::from(*width) * 8) as u64
             }
-            Expr::Select {
-                cond,
-                width,
-                lhs,
-                rhs,
-                then,
-                els,
-                ..
-            } => {
+            Expr::Select(select) => {
+                let Select {
+                    cond,
+                    width,
+                    lhs,
+                    rhs,
+                    then,
+                    els,
+                    ..
+                } = &**select;
                 let bits = u32::from(*width);
                 if holds(
                     *cond,

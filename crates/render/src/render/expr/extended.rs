@@ -131,36 +131,15 @@ pub(super) fn known(significand: &Expr, top: &Expr, ctx: &Ctx<'_>) -> Option<Pri
         {
             Some(Printed::opaque(ctx.register(*high, 64), 13))
         }
-        (
-            Expr::Select {
-                cond,
-                width,
-                lhs,
-                rhs,
-                then,
-                els,
-                ..
-            },
-            Expr::Select {
-                cond: other,
-                width: same_width,
-                lhs: same_lhs,
-                rhs: same_rhs,
-                then: top_then,
-                els: top_els,
-                ..
-            },
-        ) if cond == other && width == same_width && lhs == same_lhs && rhs == same_rhs => {
-            Some(Printed::opaque(
-                format!(
-                    "{} ? {} : {}",
-                    super::condition(*cond, *width, lhs, rhs, ctx),
-                    any(then, top_then, ctx).text,
-                    any(els, top_els, ctx).within(1, false).text
-                ),
-                1,
-            ))
-        }
+        (Expr::Select(low), Expr::Select(high)) if low.chooses_as(high) => Some(Printed::opaque(
+            format!(
+                "{} ? {} : {}",
+                super::condition(low.cond, low.width, &low.lhs, &low.rhs, ctx),
+                any(&low.then, &high.then, ctx).text,
+                any(&low.els, &high.els, ctx).within(1, false).text
+            ),
+            1,
+        )),
         (Expr::Const(significand, _), Expr::Const(top, _)) => literal(*significand, *top),
         (
             Expr::Apply {

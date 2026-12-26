@@ -8,7 +8,7 @@ use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::FxHashMap;
 use vlk_ir::ir::cfg::{self, Cfg, Forward, Place};
-use vlk_ir::ir::{BinOp, Block, Expr, Parts, Stmt, StmtKind, TEMP_BASE, visit};
+use vlk_ir::ir::{BinOp, Block, Expr, Parts, Select, Stmt, StmtKind, TEMP_BASE, visit};
 
 use super::dead_stores::{Frame, unused};
 use super::{Application, Verdict};
@@ -188,8 +188,8 @@ fn elsewhere(application: &Application, named: &[Named; 2], graph: &Cfg) -> Plac
 
 /// Whether `expr` has a select that loads on both of its arms.
 fn chooses(expr: &Expr) -> bool {
-    matches!(expr, Expr::Select { then, els, .. }
-        if visit::reads_memory(then) && visit::reads_memory(els))
+    expr.as_select()
+        .is_some_and(|select| visit::reads_memory(&select.then) && visit::reads_memory(&select.els))
         || visit::children(expr).into_iter().any(chooses)
 }
 
@@ -834,13 +834,14 @@ fn loads<'a>(
                 found.push((addr, *width));
             }
         }
-        Expr::Select {
-            lhs,
-            rhs,
-            then,
-            els,
-            ..
-        } => {
+        Expr::Select(select) => {
+            let Select {
+                lhs,
+                rhs,
+                then,
+                els,
+                ..
+            } = &**select;
             loads(lhs, None, counted, fields, found);
             loads(rhs, None, counted, fields, found);
             let before = fields.read.clone();

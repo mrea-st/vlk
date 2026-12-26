@@ -773,9 +773,9 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
             };
             let sources: Vec<RegisterIndex> = match value {
                 Expr::Reg { index, width: 64 } => vec![*index],
-                Expr::Select { then, els, .. } => [then, els]
+                Expr::Select(select) => [&select.then, &select.els]
                     .into_iter()
-                    .filter_map(|arm| match arm.as_ref() {
+                    .filter_map(|arm| match arm {
                         Expr::Reg { index, width: 64 } => Some(*index),
                         _ => None,
                     })
@@ -1340,7 +1340,7 @@ fn settable(expr: &Expr, bounds: &BTreeMap<RegisterIndex, u64>) -> u64 {
             rhs,
             ..
         } => settable(lhs, bounds) & settable(rhs, bounds),
-        Expr::Select { then, els, .. } => settable(then, bounds) | settable(els, bounds),
+        Expr::Select(select) => settable(&select.then, bounds) | settable(&select.els, bounds),
         Expr::Bin {
             op: BinOp::Mul,
             lhs,
@@ -1407,9 +1407,9 @@ fn bits_of(expr: &Expr, found: &mut BTreeSet<RegisterIndex>) {
         Expr::Reg { index, .. } => {
             found.insert(*index);
         }
-        Expr::Select { then, els, .. } => {
-            bits_of(then, found);
-            bits_of(els, found);
+        Expr::Select(select) => {
+            bits_of(&select.then, found);
+            bits_of(&select.els, found);
         }
         Expr::Bin {
             op: BinOp::And | BinOp::Or | BinOp::Xor,

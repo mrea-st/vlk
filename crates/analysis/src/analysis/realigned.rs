@@ -10,7 +10,7 @@ use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::cfg::{Cfg, Place, analysis, forward, replace};
 use vlk_ir::ir::visit::{collect_reads, low_word, statement_writes_register, substitute_values};
-use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, Select, Stmt, StmtKind};
 use vlk_types::types::{Convention, EntryAlignment};
 
 use crate::ssa::ranges::{self, Fact};
@@ -458,13 +458,14 @@ impl Follow {
                     _ => return None,
                 }
             }
-            Expr::Select {
-                lhs,
-                rhs,
-                then,
-                els,
-                ..
-            } => {
+            Expr::Select(select) => {
+                let Select {
+                    lhs,
+                    rhs,
+                    then,
+                    els,
+                    ..
+                } = &**select;
                 if !value(lhs)?.comparable(value(rhs)?) {
                     return None;
                 }

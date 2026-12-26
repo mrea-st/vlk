@@ -2,7 +2,7 @@ use rustc_hash::FxHashMap;
 use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::visit::{children, children_mut, unused_temporaries};
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, RegRef, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Expr, FunctionIr, RegRef, Select, Stmt, StmtKind};
 
 #[cfg(test)]
 mod tests;
@@ -95,7 +95,7 @@ impl<I: Iterator<Item = RegisterIndex>> Sharing<'_, I> {
         // A binding runs before the statement, whichever arm a select chooses.
         let binds = width.is_some() && (!conditional || safe_to_speculate(original));
         let enclosing = if binds { count } else { outer };
-        let select = matches!(original, Expr::Select { .. });
+        let select = matches!(original, Expr::Select(_));
         let pairs = children_mut(expr).into_iter().zip(children(original));
         for (at, (child, original)) in pairs.enumerate() {
             // The two compared values come before the arms.
@@ -145,9 +145,7 @@ fn has_operator(expr: &Expr) -> bool {
             !matches!(lhs.as_ref(), Expr::Reg { .. })
                 || !matches!(rhs.as_ref(), Expr::Const(0xff | 0xffff | 0xffff_ffff, _))
         }
-        Expr::Bin { .. } | Expr::Select { .. } | Expr::SignExtend { .. } | Expr::Apply { .. } => {
-            true
-        }
+        Expr::Bin { .. } | Expr::Select(_) | Expr::SignExtend { .. } | Expr::Apply { .. } => true,
         Expr::Reg { .. } | Expr::Const(..) | Expr::Load { .. } => false,
     }
 }
@@ -192,15 +190,16 @@ fn safe_to_speculate(expr: &Expr) -> bool {
             rhs,
             ..
         } => safe_to_speculate(lhs) && safe_to_speculate(rhs),
-        Expr::Select {
-            lhs,
-            rhs,
-            then,
-            els,
-            ..
-        } => [lhs, rhs, then, els]
-            .into_iter()
-            .all(|value| safe_to_speculate(value)),
+        Expr::Select(select) => {
+            let Select {
+                lhs,
+                rhs,
+                then,
+                els,
+                ..
+            } = &**select;
+            [lhs, rhs, then, els].into_iter().all(safe_to_speculate)
+        }
         _ => false,
     }
 }

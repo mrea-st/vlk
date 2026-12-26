@@ -9,7 +9,7 @@ use vlk_base::target::Isa;
 use vlk_ir::ir::cfg::{Cfg, Forward, Place, analysis, forward};
 use vlk_ir::ir::frame::{Frame, State};
 use vlk_ir::ir::visit::{children, children_mut, for_each_write, statement_writes_register};
-use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, Operation, Select, Stmt, StmtKind};
 use vlk_types::types::{Convention, Precision};
 
 /// Bytes of the stack, by how far they are past the stack pointer on entry.
@@ -445,7 +445,10 @@ fn moved(expr: &Expr, held: &Copies) -> Option<Halves> {
                 Some([false, true].map(|high| Half::Made(Precision::Double, high)))
             }
         },
-        Expr::Select { then, els, .. } => Some(one_of(moved(then, held)?, moved(els, held)?)),
+        Expr::Select(select) => Some(one_of(
+            moved(&select.then, held)?,
+            moved(&select.els, held)?,
+        )),
         Expr::Bin { op, lhs, rhs, .. } => {
             let left = moved(lhs, held).unwrap_or([Half::Unknown; 2]);
             match (op, rhs.as_ref()) {
@@ -509,13 +512,14 @@ impl Uses {
                 Use::Float(_) => Use::Copy,
                 used => used,
             },
-            Expr::Select {
-                lhs,
-                rhs,
-                then,
-                els,
-                ..
-            } => {
+            Expr::Select(select) => {
+                let Select {
+                    lhs,
+                    rhs,
+                    then,
+                    els,
+                    ..
+                } = &**select;
                 self.walk(lhs, Use::Other, held);
                 self.walk(rhs, Use::Other, held);
                 self.walk(then, used, held);

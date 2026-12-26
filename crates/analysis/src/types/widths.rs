@@ -4,7 +4,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::RegisterIndex;
 
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, Operation, StmtKind};
+use vlk_ir::ir::{BinOp, Expr, FunctionIr, Operation, Select, StmtKind};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Narrow {
@@ -204,7 +204,7 @@ pub(crate) fn read_bits(
             // which reads its values whole.
             StmtKind::Store {
                 addr,
-                value: value @ Expr::Select { .. },
+                value: value @ Expr::Select(_),
                 ..
             } => {
                 reads.read_expression(addr, 64);
@@ -309,14 +309,15 @@ impl Reads<'_> {
             Expr::Const(..) => {}
             Expr::Load { addr, .. } => self.read_expression(addr, 64),
             Expr::SignExtend { value, width } => self.read_expression(value, u32::from(*width) * 8),
-            Expr::Select {
-                width,
-                lhs,
-                rhs,
-                then,
-                els,
-                ..
-            } => {
+            Expr::Select(select) => {
+                let Select {
+                    width,
+                    lhs,
+                    rhs,
+                    then,
+                    els,
+                    ..
+                } = &**select;
                 self.compared(u32::from(*width), lhs, rhs);
                 self.read_expression(then, bits);
                 self.read_expression(els, bits);

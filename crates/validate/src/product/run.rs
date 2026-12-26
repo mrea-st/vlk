@@ -1451,14 +1451,7 @@ fn same_node(a: &Expr, b: &Expr) -> bool {
             },
         ) => a == b && a_signed == b_signed,
         (Expr::SignExtend { width: a, .. }, Expr::SignExtend { width: b, .. }) => a == b,
-        (
-            Expr::Select {
-                cond: a, width: at, ..
-            },
-            Expr::Select {
-                cond: b, width: bt, ..
-            },
-        ) => (a, at) == (b, bt),
+        (Expr::Select(a), Expr::Select(b)) => (a.cond, a.width) == (b.cond, b.width),
         (
             Expr::Apply {
                 op: a,
