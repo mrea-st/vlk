@@ -9,7 +9,8 @@ use vlk_ir::ir::{Block, Call, Stmt, StmtKind};
 use vlk_program::program::Program;
 use vlk_types::types::{CType, CallKind, Convention};
 
-use super::{Source, entries, lifted, pass, undeclared};
+use super::entries::{Entries, Places};
+use super::{Source, lifted, pass, undeclared};
 
 /// How many calls in a row may each return the float of the next.
 const PASSED_ON: u8 = 2;
@@ -61,12 +62,9 @@ fn left_within(program: &Program, stmt: &Stmt, passes: u8) -> Left {
     let mut returned = BTreeSet::new();
     let mut integer_read = FxHashSet::default();
     let integer = convention.results().first().copied();
-    for (index, (block, entry)) in blocks
-        .iter()
-        .zip(entries(image, &blocks, &[register]))
-        .enumerate()
-    {
-        let Some(mut sources) = entry else {
+    let entries = Entries::of(image, &blocks, &[register], Places::Each);
+    for (index, block) in blocks.iter().enumerate() {
+        let Some(mut sources) = entries.sources(index) else {
             continue;
         };
         let mut last = None;

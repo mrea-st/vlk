@@ -3,6 +3,7 @@
 //! call can read is there for that call; a register that merely still holds
 //! a value says nothing, unless a later one is set.
 
+mod entries;
 mod given;
 mod named;
 mod pairs;
@@ -13,6 +14,7 @@ use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use entries::{Entries, Places};
 use named::Named;
 use vlk_arch::arch::vector_half;
 use vlk_base::target::Isa;
@@ -926,9 +928,12 @@ pub(crate) fn handed_unseen(
     }
     let known = register_parameters(program, function, blocks);
     let mut found = Vec::new();
-    for (index, entry) in entries(image, blocks, registers).into_iter().enumerate() {
-        let Some(mut sources) = entry else { continue };
-        for (position, stmt) in blocks[index].stmts.iter().enumerate() {
+    let entries = Entries::of(image, blocks, registers, Places::Each);
+    for (index, block) in blocks.iter().enumerate() {
+        let Some(mut sources) = entries.sources(index) else {
+            continue;
+        };
+        for (position, stmt) in block.stmts.iter().enumerate() {
             let handed: Vec<RegisterIndex> = registers
                 .iter()
                 .zip(&sources)
@@ -2090,8 +2095,9 @@ fn entry_reads<'a>(
     if blocks.is_empty() {
         return found;
     }
-    for (block, entry) in blocks.iter().zip(entries(image, blocks, &registers)) {
-        let Some(mut sources) = entry else {
+    let entries = Entries::of(image, blocks, &registers, Places::One);
+    for (index, block) in blocks.iter().enumerate() {
+        let Some(mut sources) = entries.sources(index) else {
             continue;
         };
         for stmt in &block.stmts {
@@ -2739,13 +2745,11 @@ pub(super) fn at_pointer_calls(image: &Image, ir: &FunctionIr) -> FxHashMap<u64,
         return found;
     }
     let registers = ir.declaration.convention.arguments();
-    for (block, entry) in ir
-        .code
-        .blocks
-        .iter()
-        .zip(entries(image, &ir.code.blocks, registers))
-    {
-        let Some(mut sources) = entry else { continue };
+    let entries = Entries::of(image, &ir.code.blocks, registers, Places::One);
+    for (index, block) in ir.code.blocks.iter().enumerate() {
+        let Some(mut sources) = entries.sources(index) else {
+            continue;
+        };
         for stmt in &block.stmts {
             let only = |sources: &BTreeSet<Source>, source| sources.iter().eq([&source]);
             if through_pointer(stmt)
@@ -2790,7 +2794,7 @@ fn sites_of(
     if blocks.is_empty() || registers.is_empty() {
         return Vec::new();
     }
-    let entries = entries(image, blocks, &registers);
+    let entries = Entries::of(image, blocks, &registers, Places::Each);
     let integer_result = convention.results().first().copied();
     let float_result = (registers.iter())
         .position(|register| float_registers(image, convention).first() == Some(register));
@@ -2818,9 +2822,10 @@ fn sites_of(
     let mut readers: FxHashMap<(usize, usize), Reader> = FxHashMap::default();
     let mut calls = Vec::new();
     let mut floats_given = given::Floats::default();
-    for (block, entry) in entries.into_iter().enumerate() {
+    let mut read = Vec::new();
+    for block in 0..blocks.len() {
         // Code nothing is seen to reach shows nothing.
-        let Some(mut sources) = entry else {
+        let Some(mut sources) = entries.sources(block) else {
             continue;
         };
         // A function jumped to as the last call may have its code lifted in place.
@@ -2858,13 +2863,15 @@ fn sites_of(
                     floats_given.before.insert((block, position), before);
                 }
             }
+            read.clear();
+            vlk_ir::ir::visit::for_each_read(stmt, |register| read.push(register));
             for (register, sources) in registers.iter().zip(&sources) {
-                if !reads(stmt, *register, convention) {
+                if !may_read(stmt, *register, &read, convention) {
                     // What takes the upper half of a vector is not the call.
                     if vector_half(image.isa, *register) == Some(false)
                         && vector_half(image.isa, *register + 1) == Some(true)
                         && !call
-                        && vlk_ir::ir::visit::statement_reads_register(stmt, *register + 1)
+                        && read.contains(&(*register + 1))
                         && !stores_to_frame(stmt, *register + 1, &frame)
                     {
                         let before = sources.iter().filter_map(|source| match source {
@@ -3228,8 +3235,13 @@ fn only_addressed(stmt: &Stmt, register: RegisterIndex) -> bool {
     }
 }
 
-/// Whether `stmt` may read `register`, the registers it reads unnamed too.
-fn reads(stmt: &Stmt, register: RegisterIndex, convention: Convention) -> bool {
+/// Whether `stmt`, which reads the registers in `read`, may read `register`.
+fn may_read(
+    stmt: &Stmt,
+    register: RegisterIndex,
+    read: &[RegisterIndex],
+    convention: Convention,
+) -> bool {
     match &stmt.kind {
         // Where it goes is not known, nor what the code there reads.
         StmtKind::BrIndirect { .. } | StmtKind::Unsupported { .. } => true,
@@ -3241,7 +3253,7 @@ fn reads(stmt: &Stmt, register: RegisterIndex, convention: Convention) -> bool {
             true
         }
         StmtKind::Ret { .. } if convention.results().contains(&register) => true,
-        _ => vlk_ir::ir::visit::statement_reads_register(stmt, register),
+        _ => read.contains(&register),
     }
 }
 
@@ -3252,9 +3264,23 @@ fn pass(
     stmt: &Stmt,
     at: (usize, usize),
 ) {
+    for_each_source(image, registers, stmt, at, |register, source| {
+        sources[register] = BTreeSet::from([source]);
+    });
+}
+
+/// Gives `see` each of `registers`, by its index there, that `stmt`, the statement at `at`,
+/// may leave changed, with where its value then comes from.
+fn for_each_source(
+    image: &Image,
+    registers: &[RegisterIndex],
+    stmt: &Stmt,
+    at: (usize, usize),
+    mut see: impl FnMut(usize, Source),
+) {
     let nothing = vlk_prototypes::prototypes::called(image, stmt)
         .is_some_and(|prototype| prototype.ret == CType::Void);
-    for (register, sources) in registers.iter().zip(sources) {
+    for (index, register) in registers.iter().enumerate() {
         let source = match &stmt.kind {
             StmtKind::Call(Call {
                 convention,
@@ -3288,51 +3314,8 @@ fn pass(
             }
             _ => continue,
         };
-        *sources = BTreeSet::from([source]);
+        see(index, source);
     }
-}
-
-/// What each block starts with, or none where no path is seen to reach it. A
-/// landing pad starts with the exception and its selector, and nothing else that was in
-/// the argument registers before.
-fn entries(image: &Image, blocks: &[Block], registers: &[RegisterIndex]) -> Vec<Option<Sources>> {
-    let step = |sources: &mut Sources, at: Place, stmt: &Stmt| {
-        pass(image, registers, sources, stmt, (at.block, at.position));
-    };
-    let join = |known: &mut Sources, other: &Sources| {
-        let count = |sources: &Sources| sources.iter().map(BTreeSet::len).sum::<usize>();
-        let before = count(known);
-        for (known, other) in known.iter_mut().zip(other) {
-            known.extend(other);
-        }
-        count(known) != before
-    };
-    let all = |source| vec![BTreeSet::from([source]); registers.len()];
-    let set = Convention::of(image.isa, image.format, image.go).landing_pad_registers();
-    let thrown: Sources = registers
-        .iter()
-        .map(|register| {
-            let given =
-                set.is_some_and(|(exception, selector)| [exception, selector].contains(register));
-            BTreeSet::from([if given {
-                Source::Given(None)
-            } else {
-                Source::Lost
-            }])
-        })
-        .collect();
-    let pads = blocks
-        .iter()
-        .enumerate()
-        .filter(|(_, block)| image.landing_pads.contains_key(&block.start))
-        .map(|(index, _)| (index, thrown.clone()));
-    let seeds = std::iter::once((0, all(Source::Entered))).chain(pads);
-    forward(
-        &mut analysis(step, join),
-        blocks,
-        &Cfg::normal(blocks),
-        seeds,
-    )
 }
 
 /// Whether `register`, which holds `value`, holds where `call` goes, so that it is no
