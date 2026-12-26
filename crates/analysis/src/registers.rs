@@ -130,6 +130,27 @@ impl RegisterSet {
         *word |= 1 << (at % 64);
         *word != before
     }
+
+    pub fn remove(&mut self, register: RegisterIndex) {
+        let (part, at) = place(register);
+        if let Some(word) = self.held.0[part].get_mut(at / 64) {
+            *word &= !(1 << (at % 64));
+        }
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = RegisterIndex> {
+        let bases = [0, TEMP_BASE, VALUE_BASE];
+        self.held.0.iter().zip(bases).flat_map(|(words, base)| {
+            words
+                .iter()
+                .zip((base..).step_by(64))
+                .flat_map(|(word, first)| {
+                    (0..64)
+                        .filter(move |bit| word >> bit & 1 != 0)
+                        .map(move |bit| first + bit)
+                })
+        })
+    }
 }
 
 impl Extend<RegisterIndex> for RegisterSet {
