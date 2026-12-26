@@ -1260,6 +1260,27 @@ fn compute(
             further,
         )
     };
+    // One returning on the stack leaves nothing in the return register.
+    let narrow_return = go_runtime.map_or_else(
+        || {
+            !wide_return
+                && !vlk_arch::arch::narrow_registers(image.isa).contains(&vlk_arch::arch::RETURN)
+                && signature.stack_results.is_empty()
+                && {
+                    let narrow_return = |target| summaries(target).narrow_return;
+                    ssa.as_ref().is_some_and(|ssa| {
+                        let returned = super::returned_width::returned_width(ssa, &narrow_return);
+                        let returned =
+                            super::returned_width::with_words(program, &ir, ssa, addr, returned);
+                        returned.width == super::returned_width::Width::Word
+                            && returned.entered.is_empty()
+                    })
+                }
+        },
+        vlk_prototypes::prototypes::Prototype::narrow_return,
+    );
+    drop(ssa);
+    drop(ir);
     let summary = Summary {
         arguments: (!unknown).then(|| Arc::new(arguments)),
         noreturn: named.noreturn
@@ -1279,28 +1300,7 @@ fn compute(
         }),
         stack_bytes: signature.stack_bytes,
         indirect_result: signature.indirect_result,
-        // One returning on the stack leaves nothing in the return register.
-        narrow_return: go_runtime.map_or_else(
-            || {
-                !wide_return
-                    && !vlk_arch::arch::narrow_registers(image.isa)
-                        .contains(&vlk_arch::arch::RETURN)
-                    && signature.stack_results.is_empty()
-                    && {
-                        let narrow_return = |target| summaries(target).narrow_return;
-                        ssa.as_ref().is_some_and(|ssa| {
-                            let returned =
-                                super::returned_width::returned_width(ssa, &narrow_return);
-                            let returned = super::returned_width::with_words(
-                                program, &ir, ssa, addr, returned,
-                            );
-                            returned.width == super::returned_width::Width::Word
-                                && returned.entered.is_empty()
-                        })
-                    }
-            },
-            vlk_prototypes::prototypes::Prototype::narrow_return,
-        ),
+        narrow_return,
         // One returning on the stack leaves no float either.
         float_return: if signature.stack_results.is_empty() {
             float_return
