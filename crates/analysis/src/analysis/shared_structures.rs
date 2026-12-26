@@ -1,6 +1,7 @@
 use rustc_hash::FxHashMap;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind};
@@ -563,7 +564,7 @@ struct Classes {
     /// A node nearer to the one that stands for its set; that one names itself.
     root: Vec<usize>,
     /// By the node that stands for the set, once it is started.
-    of: Vec<Option<Class>>,
+    of: Vec<Option<Rc<Class>>>,
 }
 
 impl Classes {
@@ -593,13 +594,14 @@ struct Unifier<'a, 's> {
     pointer: u8,
     flow: &'a Flow<'s>,
     summaries: &'a [&'s Summary],
-    /// The evidence of each node for the array element sizes asked about.
+    /// The evidence of each node for the array element sizes asked about, where its
+    /// facts do not hold it as it is.
     evidence: Vec<Vec<(Option<u64>, Evidence)>>,
     classes: Classes,
 }
 
-impl Unifier<'_, '_> {
-    fn facts(&self, node: usize) -> Option<&Facts> {
+impl<'s> Unifier<'_, 's> {
+    fn facts(&self, node: usize) -> Option<&'s Facts> {
         let node = self.flow.nodes[node];
         let facts = &self.summaries[node.function()?].facts;
         let at = facts.binary_search_by_key(&node.of(0), |(node, _)| *node);
@@ -615,6 +617,10 @@ impl Unifier<'_, '_> {
     }
 
     fn evidence(&mut self, node: usize, size: Option<u64>) -> &Evidence {
+        if size.is_none() && self.flow.seeds[node].is_none() {
+            let facts = self.facts(node);
+            return facts.map_or(&Evidence::Nothing, |facts| &facts.anywhere);
+        }
         let known = self.evidence[node].iter().position(|(of, _)| *of == size);
         let at = known.unwrap_or_else(|| {
             let found = self.evidence_anew(node, size);
@@ -680,7 +686,7 @@ impl Unifier<'_, '_> {
 
     fn start(&mut self, node: usize) {
         if !self.classes.started(node) {
-            self.classes.of[node] = Some(self.alone(node));
+            self.classes.of[node] = Some(Rc::new(self.alone(node)));
         }
     }
 
@@ -710,8 +716,7 @@ impl Unifier<'_, '_> {
         if a == b {
             return false;
         }
-        let (Some(mut first), Some(second)) =
-            (self.classes.of[a].take(), self.classes.of[b].take())
+        let (Some(first), Some(second)) = (self.classes.of[a].take(), self.classes.of[b].take())
         else {
             return false;
         };
@@ -721,19 +726,22 @@ impl Unifier<'_, '_> {
             return false;
         };
         let (size, seeded, accessed) = (shown.size, shown.seeded, shown.accessed);
-        if let Cow::Owned(layout) = shown.layout {
-            first.layout = layout;
-        }
-        first.nodes.extend(second.nodes);
+        let layout = match shown.layout {
+            Cow::Owned(layout) => Some(layout),
+            Cow::Borrowed(_) => None,
+        };
+        let mut first = Rc::unwrap_or_clone(first);
+        first.layout = layout.unwrap_or(first.layout);
+        first.nodes.extend(&second.nodes);
         let (keep, gone) = (a.min(b), a.max(b));
         self.classes.root[gone] = keep;
-        self.classes.of[keep] = Some(Class {
+        self.classes.of[keep] = Some(Rc::new(Class {
             size,
             seeded,
             accessed,
             agrees: true,
             ..first
-        });
+        }));
         true
     }
 
@@ -867,7 +875,9 @@ fn unify(flow: &Flow<'_>, summaries: &[&Summary]) -> Vec<Class> {
             break;
         }
     }
-    unifier.classes.of.into_iter().flatten().collect()
+    drop(within);
+    let classes = unifier.classes.of.into_iter().flatten();
+    classes.map(Rc::unwrap_or_clone).collect()
 }
 
 /// The size and layout of a structure a function declares under some tag.
