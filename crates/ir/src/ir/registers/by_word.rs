@@ -2,12 +2,14 @@ use std::collections::BTreeMap;
 
 use vlk_arch::arch::RegisterIndex;
 
+use vlk_types::types::Registers;
+
 use super::VALUE_BASE;
 
 /// Something for each 64 registers in turn, by the first of them. The registers of the
 /// machine, the temporaries and the variables are dense; what is numbered from
 /// [`VALUE_BASE`] need not be.
-#[derive(Default)]
+#[derive(Debug, Default, PartialEq)]
 pub struct ByWord<T> {
     dense: Vec<T>,
     others: BTreeMap<RegisterIndex, T>,
@@ -40,11 +42,6 @@ impl<T: Clone + Default> ByWord<T> {
         let others = self.others.iter().map(|(first, held)| (*first, held));
         (0..).step_by(64).zip(&self.dense).chain(others)
     }
-
-    pub fn iter_mut(&mut self) -> impl Iterator<Item = (RegisterIndex, &mut T)> {
-        let others = self.others.iter_mut().map(|(first, held)| (*first, held));
-        (0..).step_by(64).zip(&mut self.dense).chain(others)
-    }
 }
 
 /// A set of registers.
@@ -68,11 +65,60 @@ impl RegisterSet {
         self.0.others.clear();
     }
 
+    /// Which of each 64 registers in turn are in the set, by the first of them, where some
+    /// are.
+    pub fn words(&self) -> impl Iterator<Item = (RegisterIndex, u64)> {
+        let words = self.0.iter().map(|(first, word)| (first, *word));
+        words.filter(|(_, word)| *word != 0)
+    }
+
     /// Those in the set, ascending.
     pub fn iter(&self) -> impl Iterator<Item = RegisterIndex> {
-        self.0
-            .iter()
-            .flat_map(|(first, word)| bits(*word).map(move |bit| first + bit))
+        self.words()
+            .flat_map(|(first, word)| bits(word).map(move |bit| first + bit))
+    }
+}
+
+/// Registers by their position among them, which the bits of those below give.
+#[derive(Debug, PartialEq)]
+pub struct Numbered {
+    /// Which of 64 registers are among them, and how many lower ones are.
+    words: ByWord<(u64, usize)>,
+    ascending: Vec<RegisterIndex>,
+}
+
+impl From<RegisterSet> for Numbered {
+    fn from(set: RegisterSet) -> Self {
+        let mut words = ByWord::default();
+        let mut ascending = Vec::new();
+        for (first, word) in set.words() {
+            *words.get_mut(first) = (word, ascending.len());
+            ascending.extend(bits(word).map(|bit| first + bit));
+        }
+        Self { words, ascending }
+    }
+}
+
+impl Numbered {
+    pub fn ascending(&self) -> &[RegisterIndex] {
+        &self.ascending
+    }
+
+    #[inline]
+    pub fn position(&self, register: RegisterIndex) -> Option<usize> {
+        let (word, before) = *self.words.get(register)?;
+        let bit = 1 << (register % 64);
+        (word & bit != 0).then(|| before + (word & (bit - 1)).count_ones() as usize)
+    }
+
+    /// The positions of those that are in `registers` too.
+    pub fn among(&self, registers: Registers) -> impl Iterator<Item = usize> {
+        let words = (0..).step_by(64).zip(registers.words());
+        words.flat_map(|(first, among)| {
+            let (word, before) = self.words.get(first).copied().unwrap_or_default();
+            bits(word & among)
+                .map(move |bit| before + (word & ((1 << bit) - 1)).count_ones() as usize)
+        })
     }
 }
 

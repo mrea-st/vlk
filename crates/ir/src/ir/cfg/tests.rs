@@ -365,8 +365,7 @@ fn live_registers_flow_back_through_writes_calls_and_opaque_blocks() {
         .map(|block| liveness.at_end(block).registers().collect())
         .collect();
     let everything: FxHashSet<RegisterIndex> = super::liveness::Registers::of(&ir)
-        .ascending
-        .into_iter()
+        .held(&[u64::MAX; 64])
         .collect();
     // An opaque block reads every register, and only those.
     assert_eq!(live[1], everything);

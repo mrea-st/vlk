@@ -5,7 +5,7 @@ use rustc_hash::FxHashSet;
 
 use super::flow::Pending;
 use super::{Cfg, Lists, Place, has_unknown_cases, opaque};
-use crate::ir::registers::by_word::{ByWord, bits};
+use crate::ir::registers::by_word::{ByWord, RegisterSet, bits};
 use crate::ir::visit::{
     for_each_read, for_each_write, statement_reads_register, statement_writes,
     statement_writes_register,
@@ -81,11 +81,13 @@ pub struct Live<'a> {
     held: Vec<u64>,
 }
 
-/// The registers liveness is asked of, ascending: the words of a set of them in the
-/// order of the registers, each with how many registers the words before hold.
+/// The registers liveness is asked of. A set of them has a word for each 64 registers in
+/// turn that some of these are among.
 pub(super) struct Registers {
-    named: ByWord<(u64, usize)>,
-    pub(super) ascending: Vec<RegisterIndex>,
+    /// Which of the 64 are of these, and the word they have in a set.
+    words: ByWord<(u64, usize)>,
+    /// The first register of each word, and which of the 64 are of these.
+    named: Vec<(RegisterIndex, u64)>,
 }
 
 impl Registers {
@@ -93,10 +95,8 @@ impl Registers {
     /// live anywhere. An unmodeled effect may read every register of the machine, so where
     /// one is, those are included, and all that the statements write.
     pub(super) fn of(ir: &FunctionIr) -> Self {
-        let mut named: ByWord<(u64, usize)> = ByWord::default();
-        let mut name = |register: RegisterIndex| {
-            named.get_mut(register).0 |= 1 << (register % 64);
-        };
+        let mut named = RegisterSet::default();
+        let mut name = |register| named.insert(register);
         name(vlk_arch::arch::stack_pointer(ir.isa));
         let every = ir.code.blocks.iter().any(opaque);
         if every {
@@ -117,31 +117,28 @@ impl Registers {
             }
             for_each_read(stmt, &mut name);
         }
-        let mut ascending = Vec::new();
-        for (first, (held, before)) in named.iter_mut() {
-            *before = ascending.len();
-            ascending.extend(bits(*held).map(|bit| first + bit));
+        let named: Vec<(RegisterIndex, u64)> = named.words().collect();
+        let mut words = ByWord::default();
+        for (word, (first, among)) in named.iter().enumerate() {
+            *words.get_mut(*first) = (*among, word);
         }
-        Self { named, ascending }
+        Self { words, named }
     }
 
     /// How many words a set over these takes.
     fn words(&self) -> usize {
-        self.ascending.len().div_ceil(64)
+        self.named.len()
     }
 
     /// Where the bit of `register` is in a set over these: its word and mask.
     fn place(&self, register: RegisterIndex) -> Option<(usize, u64)> {
-        let (named, before) = self.named.get(register)?;
-        let bit = register % 64;
-        if named >> bit & 1 == 0 {
-            return None;
-        }
-        let at = before + (named & ((1 << bit) - 1)).count_ones() as usize;
-        Some((at / 64, 1 << (at % 64)))
+        let (among, word) = *self.words.get(register)?;
+        let bit = 1 << (register % 64);
+        (among & bit != 0).then_some((word, bit))
     }
 
-    /// Calls `see` with the [`Self::place`] of each of these that `stmt` writes.
+    /// Calls `see` with each word of a set that holds some of these that `stmt` writes, and
+    /// their bits.
     fn for_each_write(&self, stmt: &Stmt, mut see: impl FnMut(usize, u64)) {
         let mut write = |register| {
             if let Some((word, bit)) = self.place(register) {
@@ -152,20 +149,21 @@ impl Registers {
             return write(dest.index);
         }
         let writes = statement_writes(stmt);
-        for (first, written) in (0..).step_by(64).zip(writes.machine.words()) {
-            let named = self.named.get(first).map_or(0, |(named, _)| *named);
-            bits(written & named).for_each(|bit| write(first + bit));
-        }
         writes.others().for_each(write);
+        for (first, written) in (0..).step_by(64).zip(writes.machine.words()) {
+            if let Some((among, word)) = self.words.get(first)
+                && among & written != 0
+            {
+                see(*word, among & written);
+            }
+        }
     }
 
     /// The registers of the set `held`, ascending.
-    fn held(&self, held: &[u64]) -> impl Iterator<Item = RegisterIndex> {
-        // An opaque block sets the bits past the last register too.
-        held.iter()
-            .enumerate()
-            .flat_map(|(word, &held)| bits(held).map(move |bit| word * 64 + bit as usize))
-            .map_while(|at| self.ascending.get(at).copied())
+    pub(super) fn held(&self, held: &[u64]) -> impl Iterator<Item = RegisterIndex> {
+        // An opaque block sets the bits of other registers too.
+        let words = held.iter().zip(&self.named);
+        words.flat_map(|(held, (first, among))| bits(held & among).map(move |bit| first + bit))
     }
 }
 
@@ -237,15 +235,11 @@ struct Ends {
 
 impl Ends {
     fn of(ir: &FunctionIr, registers: &Registers) -> Self {
-        let mut machine = vec![0; registers.words()];
-        for (at, _) in registers
-            .ascending
+        let machine: Vec<u64> = registers
+            .named
             .iter()
-            .enumerate()
-            .take_while(|(_, register)| **register < TEMP_BASE)
-        {
-            machine[at / 64] |= 1 << (at % 64);
-        }
+            .map(|(first, among)| if *first < TEMP_BASE { *among } else { 0 })
+            .collect();
         let held = |block: &Block| {
             let mut held = machine.clone();
             for stmt in &block.stmts {

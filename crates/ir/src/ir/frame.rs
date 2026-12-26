@@ -14,11 +14,11 @@ use std::sync::Arc;
 use vlk_arch::arch::RegisterIndex;
 
 use vlk_base::target::Isa;
-use vlk_types::types::{Convention, EntryAlignment, Registers};
+use vlk_types::types::{Convention, EntryAlignment};
 
 use super::cfg::{Cfg, Forward, Place, forward, forward_on_known_ways, leaving, visit};
 use super::memory::{CallReach, NARROW_FRAME, call_reach};
-use super::registers::by_word::RegisterSet;
+use super::registers::by_word::{Numbered, RegisterSet};
 use super::visit::{for_each_read, statement_writes};
 use super::{BinOp, Block, Call, Expr, FunctionIr, Stmt, StmtKind, semantics};
 
@@ -392,8 +392,8 @@ impl Values {
 #[derive(Clone, Debug, PartialEq)]
 pub struct State {
     rules: Rules,
-    /// The registers that are followed, ascending: those that are read.
-    followed: Arc<[RegisterIndex]>,
+    /// The registers that are followed: those that are read.
+    followed: Arc<Numbered>,
     /// What each of them holds.
     values: Values,
     /// In the order of the addresses.
@@ -413,13 +413,20 @@ impl State {
     /// What is known on entry of a function that reads `registers`: where the stack pointer
     /// is.
     pub fn on_entry(rules: Rules, registers: impl IntoIterator<Item = RegisterIndex>) -> Self {
-        let mut followed: Vec<RegisterIndex> = registers.into_iter().chain([rules.sp]).collect();
-        followed.sort_unstable();
-        followed.dedup();
+        let mut followed = RegisterSet::default();
+        for register in registers.into_iter().chain([rules.sp]) {
+            followed.insert(register);
+        }
+        Self::following(rules, followed)
+    }
+
+    /// [`Self::on_entry`] of a function that reads `registers`, the stack pointer among them.
+    fn following(rules: Rules, registers: RegisterSet) -> Self {
+        let followed = Numbered::from(registers);
         let mut state = Self {
             rules,
-            values: Values::outside(followed.len()),
-            followed: followed.into(),
+            values: Values::outside(followed.ascending().len()),
+            followed: Arc::new(followed),
             slots: Arc::default(),
             stored: false,
             escaped: false,
@@ -430,14 +437,14 @@ impl State {
 
     /// Whether `register` is one of those that are followed.
     pub fn follows(&self, register: RegisterIndex) -> bool {
-        self.followed.binary_search(&register).is_ok()
+        self.followed.position(register).is_some()
     }
 
     /// What is known of `register`, one of those that are followed: a walk that asks about
     /// one no statement reads names it to [`Frame::following`].
     pub fn register(&self, register: RegisterIndex) -> Value {
-        let at = self.followed.binary_search(&register);
-        debug_assert!(at.is_ok(), "register {register} is not followed");
+        let at = self.followed.position(register);
+        debug_assert!(at.is_some(), "register {register} is not followed");
         at.map_or(Value::Outside, |at| self.values.get(at))
     }
 
@@ -621,7 +628,7 @@ impl State {
     }
 
     fn set(&mut self, register: RegisterIndex, value: Value) {
-        if let Ok(at) = self.followed.binary_search(&register) {
+        if let Some(at) = self.followed.position(register) {
             self.values.set(at, value);
         }
     }
@@ -630,6 +637,9 @@ impl State {
     pub fn step(&mut self, at: Place, stmt: &Stmt) {
         match &stmt.kind {
             StmtKind::Assign { dest, value, .. } => {
+                let Some(followed) = self.followed.position(dest.index) else {
+                    return;
+                };
                 let known = self.value(value);
                 let whole = dest.width == 64 || self.rules.narrow && dest.width == 32;
                 let known = if whole {
@@ -640,7 +650,7 @@ impl State {
                 if dest.index == self.rules.sp {
                     self.move_stack_pointer(at, known, value);
                 } else {
-                    self.set(dest.index, known);
+                    self.values.set(followed, known);
                 }
             }
             StmtKind::Store {
@@ -662,13 +672,8 @@ impl State {
                 let written = statement_writes(stmt);
                 let read = self.stored && stmt.plain_machine_memory().is_some();
                 let unknown = Value::unknown(self.escaped || read);
-                let machine = self
-                    .followed
-                    .partition_point(|register| *register < Registers::LIMIT);
-                for at in 0..machine {
-                    if written.machine.contains(self.followed[at]) {
-                        self.values.set(at, unknown);
-                    }
+                for at in self.followed.among(written.machine) {
+                    self.values.set(at, unknown);
                 }
                 for register in written.others() {
                     self.set(register, unknown);
@@ -715,7 +720,7 @@ impl State {
         // An address counted from where this statement set it before, in a loop,
         // is counted from elsewhere now.
         let stale = |value: &Value| matches!(value, Value::At(Address { base: Base::Moved { at: other, .. }, .. }) if *other == at);
-        for at in 0..self.followed.len() {
+        for at in 0..self.followed.ascending().len() {
             if stale(&self.values.get(at)) {
                 self.values.set(at, Value::MayPoint);
             }
@@ -831,12 +836,12 @@ impl State {
         };
         self.leave(stmt);
         let unknown = Value::unknown(self.escaped);
-        for register in convention.clobbered() {
-            if register != self.rules.sp {
-                self.set(register, unknown);
-            }
+        let sp = self.register(self.rules.sp);
+        for at in self.followed.among(convention.clobbered()) {
+            self.values.set(at, unknown);
         }
-        if let Some(sp) = self.register(self.rules.sp).in_frame() {
+        self.set(self.rules.sp, sp);
+        if let Some(sp) = sp.in_frame() {
             let offset = sp.offset.checked_add_unsigned(*pushed_args);
             self.set(self.rules.sp, self.rules.at(sp.base, offset));
         }
@@ -937,8 +942,11 @@ impl Frame {
         rules: Rules,
         also: impl IntoIterator<Item = RegisterIndex>,
     ) -> Self {
-        let (read, unassigned) = registers_read(blocks);
-        let start = State::on_entry(rules, read.iter().chain(also));
+        let (mut read, unassigned) = registers_read(blocks);
+        for register in also.into_iter().chain([rules.sp]) {
+            read.insert(register);
+        }
+        let start = State::following(rules, read);
         let mut entered = start.clone();
         for register in unassigned.iter().filter(|register| *register != rules.sp) {
             let base = Base::Entry(register);

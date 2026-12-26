@@ -55,6 +55,7 @@ pub fn scaled(term: &Expr) -> (&Expr, u64) {
     }
 }
 
+#[inline]
 pub fn children(expr: &Expr) -> impl IntoIterator<Item = &Expr> {
     // Unused places of the array.
     let none = &Expr::Const(0, super::Origin::Number);
@@ -235,11 +236,21 @@ pub fn collect_reads(expr: &Expr, out: &mut rustc_hash::FxHashSet<RegisterIndex>
 /// Calls `read` with each register `expr` reads, once for each time it
 /// names the register.
 pub fn for_each_expr_read(expr: &Expr, read: &mut impl FnMut(RegisterIndex)) {
-    if let Expr::Reg { index, .. } = expr {
-        read(*index);
-    }
-    for child in children(expr) {
-        for_each_expr_read(child, read);
+    match expr {
+        Expr::Reg { index, .. } => read(*index),
+        Expr::Const(..) => {}
+        Expr::Load { addr: value, .. } | Expr::SignExtend { value, .. } => {
+            for_each_expr_read(value, read);
+        }
+        Expr::Bin { lhs, rhs, .. } => {
+            for_each_expr_read(lhs, read);
+            for_each_expr_read(rhs, read);
+        }
+        Expr::Select { .. } | Expr::Apply { .. } => {
+            for child in children(expr) {
+                for_each_expr_read(child, read);
+            }
+        }
     }
 }
 
@@ -511,7 +522,6 @@ pub fn named_wide_x86_registers<'a>(
 ) -> std::collections::BTreeSet<RegisterIndex> {
     let wide = vlk_arch::arch::x86::ZMM_UPPER..vlk_arch::arch::x86::ST0;
     let mut named = std::collections::BTreeSet::new();
-    let mut reads = FxHashSet::default();
     for stmt in stmts {
         if !matches!(
             &stmt.kind,
@@ -523,14 +533,11 @@ pub fn named_wide_x86_registers<'a>(
                 }
             });
         }
-        reads.clear();
-        collect_statement_reads(stmt, &mut reads);
-        named.extend(
-            reads
-                .iter()
-                .copied()
-                .filter(|register| wide.contains(register)),
-        );
+        for_each_read(stmt, |register| {
+            if wide.contains(&register) {
+                named.insert(register);
+            }
+        });
     }
     named
 }

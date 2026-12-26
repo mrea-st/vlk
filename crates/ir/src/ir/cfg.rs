@@ -175,6 +175,10 @@ impl Cfg {
             outside |= has_unknown_cases(code);
             branches.push(next.len());
             for (position, stmt) in code.stmts.iter().enumerate() {
+                // Most statements neither branch nor unwind.
+                if matches!(&stmt.kind, StmtKind::Assign { .. } | StmtKind::Store { .. }) {
+                    continue;
+                }
                 // The edges are those of the last statement.
                 if position + 1 < code.stmts.len() && stmt.targets().next().is_some() {
                     outside = true;

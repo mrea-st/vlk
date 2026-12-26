@@ -1127,12 +1127,13 @@ pub fn fallback_call_outputs(
     isa: vlk_base::target::Isa,
     clobbers: Option<Registers>,
 ) -> Vec<CallOutput> {
+    let clobbered = convention.clobbered_by(clobbers);
     convention
         .integer_results()
         .iter()
         .chain(convention.float_results())
         .copied()
-        .filter(|register| convention.clobbers_register(clobbers, *register))
+        .filter(|register| clobbered.contains(*register))
         .map(|register| CallOutput {
             register,
             dest: RegRef {
@@ -1722,12 +1723,12 @@ impl Call {
 
     /// The outputs, by position, that are left in a register the call keeps.
     pub fn preserved_output_sources(&self) -> impl Iterator<Item = (usize, RegisterIndex)> {
-        let clobbered = |register| self.convention.clobbers_register(self.clobbers, register);
+        let clobbered = self.clobbered();
         self.outputs
             .iter()
             .enumerate()
             .map(|(index, output)| (index, output.register))
-            .filter(move |(_, register)| !clobbered(*register))
+            .filter(move |(_, register)| !clobbered.contains(*register))
     }
 
     /// Whether the call may pass arguments that `args` does not list.
@@ -1901,6 +1902,7 @@ impl Stmt {
     }
 
     /// The expressions the statement evaluates, in order.
+    #[inline]
     pub fn operands(&self) -> impl IntoIterator<Item = &Expr> {
         let (named, listed): ([Option<&Expr>; 2], &[Expr]) = match &self.kind {
             StmtKind::Machine { inputs, .. } => ([None, None], inputs),
@@ -1932,6 +1934,7 @@ impl Stmt {
     }
 
     /// The addresses the statement may jump to.
+    #[inline]
     pub fn targets(&self) -> impl Iterator<Item = &u64> {
         let (named, cases): (_, &[(i64, u64)]) = match &self.kind {
             StmtKind::Br { target }
