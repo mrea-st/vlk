@@ -22,6 +22,9 @@ enum Use {
     Other,
 }
 
+/// The slots registers are saved in, each with the register and the bytes stored.
+type Slots = FxHashMap<Address, (RegisterIndex, u8)>;
+
 struct Touch {
     address: Address,
     bytes: u8,
@@ -48,18 +51,13 @@ fn elide(ir: &mut FunctionIr) {
     }) {
         return;
     }
-    let unread = unread_assignments(ir);
     let frame = Frame::of(ir);
-    let touches = touches(ir, &frame, &unread);
-    let mut slots: FxHashMap<Address, (RegisterIndex, u8)> = FxHashMap::default();
-    for touch in &touches {
-        if let Use::Save(register) = touch.used {
-            slots.insert(touch.address, (register, touch.bytes));
-        }
-    }
+    let (slots, popped) = saved_and_popped(ir, &frame);
     if slots.is_empty() {
         return;
     }
+    let unread = unread_assignments(ir);
+    let touches = touches(ir, &frame, &unread);
     // A call whose arguments are not known may read what was pushed for it.
     let passed = ir
         .code
@@ -72,7 +70,6 @@ fn elide(ir: &mut FunctionIr) {
         });
     let mut dropped: FxHashSet<Place> = FxHashSet::default();
     let mut saved = Vec::new();
-    let popped = popped_elsewhere(ir, &frame);
     for (address, (register, bytes)) in slots {
         let round_trip: Vec<&Touch> = touches
             .iter()
@@ -146,12 +143,15 @@ fn elide(ir: &mut FunctionIr) {
     }
 }
 
+/// The slots registers are saved in, and the restores that name none.
+///
 /// Where the function takes its stack pointer from elsewhere than its frame, as when it
-/// comes back from another stack, the loads through one that is counted from there or points
-/// at no known place, with the register each sets. The stack pointer may point into the
-/// frame again there, and such a load is then the restore of a save.
-fn popped_elsewhere(ir: &FunctionIr, frame: &Frame) -> Vec<(Place, RegisterIndex)> {
+/// comes back from another stack, those are the loads through one that is counted from there
+/// or points at no known place, with the register each sets. The stack pointer may point into
+/// the frame again there, and such a load is then the restore of a save.
+fn saved_and_popped(ir: &FunctionIr, frame: &Frame) -> (Slots, Vec<(Place, RegisterIndex)>) {
     let sp = stack_pointer(ir.isa);
+    let mut slots = Slots::default();
     let mut popped = Vec::new();
     let mut switches = FxHashSet::default();
     frame.visit(&ir.code.blocks, |state, place, stmt| match &stmt.kind {
@@ -169,9 +169,18 @@ fn popped_elsewhere(ir: &FunctionIr, frame: &Frame) -> Vec<(Place, RegisterIndex
         } if matches!(addr.as_ref(), Expr::Reg { index, .. } if *index == sp) => {
             popped.push((place, dest.index, state.value(addr).in_frame()));
         }
+        StmtKind::Store {
+            addr, value, width, ..
+        } => {
+            if let Some(register) = saved(value, sp, state)
+                && let Some(address) = state.value(addr).in_frame()
+            {
+                slots.insert(address, (register, *width));
+            }
+        }
         _ => {}
     });
-    popped
+    let popped = popped
         .into_iter()
         .filter(|(_, _, from)| match from.map(|address| address.base) {
             Some(Base::Moved { at, .. }) => switches.contains(&at),
@@ -179,7 +188,8 @@ fn popped_elsewhere(ir: &FunctionIr, frame: &Frame) -> Vec<(Place, RegisterIndex
             None => !switches.is_empty(),
         })
         .map(|(place, register, _)| (place, register))
-        .collect()
+        .collect();
+    (slots, popped)
 }
 
 /// The assignments to registers that nothing reads before they are set again.
