@@ -22,7 +22,10 @@ pub fn fold_saved_parameters(ir: &mut FunctionIr) {
         .iter()
         .map(|param| param.index)
         .collect();
-    fold_parameter_copies(ir, &params, IntegerTypes::Exact);
+    let mut values = None;
+    if fold_parameter_copies(ir, &params, IntegerTypes::Exact, &mut values) {
+        values = None;
+    }
     let held = parameter_variables(ir).len();
     crate::observer::checked("passes::parameters::keep_entry_values", ir, |ir| {
         let params: Vec<RegisterIndex> = ir
@@ -31,7 +34,6 @@ pub fn fold_saved_parameters(ir: &mut FunctionIr) {
             .iter()
             .map(|param| param.index)
             .collect();
-        let mut values = None;
         for param in params {
             if keep_entry_value(ir, param, &mut values) {
                 values = None;
@@ -114,7 +116,7 @@ pub fn integer_copy_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
     }
     let mut candidate = ir.clone();
     let before: usize = ir.code.blocks.iter().map(|block| block.stmts.len()).sum();
-    if !fold_parameter_copies(&mut candidate, &params, IntegerTypes::SameWidth) {
+    if !fold_parameter_copies(&mut candidate, &params, IntegerTypes::SameWidth, &mut None) {
         return None;
     }
     let after: usize = candidate
@@ -237,14 +239,15 @@ pub fn mutable_copy_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
 
 /// Reads each copy of a parameter in `params` as the parameter, where every read of the
 /// copy finds what the parameter was on entry, and drops the copies. Says whether there
-/// was any.
+/// was any; `values` are those of `ir` as it was given.
 fn fold_parameter_copies(
     ir: &mut FunctionIr,
     params: &FxHashSet<RegisterIndex>,
     integer_types: IntegerTypes,
+    values: &mut Option<EntryValues>,
 ) -> bool {
     let folded = crate::observer::checked("passes::parameters::fold_parameter_copies", ir, |ir| {
-        fold_copies(ir, params, integer_types)
+        fold_copies(ir, params, integer_types, values)
     });
     if folded {
         super::frame::drop_dead_frame_stores(ir);
@@ -257,12 +260,13 @@ fn fold_copies(
     ir: &mut FunctionIr,
     params: &FxHashSet<RegisterIndex>,
     integer_types: IntegerTypes,
+    values: &mut Option<EntryValues>,
 ) -> bool {
     if !copied(ir, params) {
         return false;
     }
-    let values = EntryValues::of(ir);
-    let mut copies = Copies::of(ir, &values, params, integer_types);
+    let values = values.insert(EntryValues::of(ir));
+    let mut copies = Copies::of(ir, values, params, integer_types);
     // A call may change the parameter's register, while the C parameter keeps its value.
     // A copy read where that may have happened reads a variable set from the register on
     // entry, which nothing else writes.
@@ -555,14 +559,20 @@ fn keep_entry_value(
     {
         return false;
     }
+    let copies_param = |stmt: &Stmt| {
+        matches!(&stmt.kind, StmtKind::Assign { dest, value }
+            if dest.index >= VARIABLE_BASE && vlk_ir::ir::visit::reads_register(value, param))
+    };
+    if !(ir.code.blocks.iter()).any(|block| block.stmts.iter().any(copies_param)) {
+        return false;
+    }
     let values = values.get_or_insert_with(|| EntryValues::of(ir));
     let changed = |state: &State| state.register(param).is_none();
     let mut copies: FxHashSet<RegisterIndex> = FxHashSet::default();
     values.visit(&ir.code.blocks, |state, stmt| {
-        if let StmtKind::Assign { dest, value } = &stmt.kind
+        if let StmtKind::Assign { dest, .. } = &stmt.kind
             && !changed(state)
-            && dest.index >= VARIABLE_BASE
-            && vlk_ir::ir::visit::reads_register(value, param)
+            && copies_param(stmt)
         {
             copies.insert(dest.index);
         }
