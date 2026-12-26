@@ -1,4 +1,4 @@
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use std::cell::OnceCell;
 use std::collections::BTreeSet;
 use vlk_arch::arch::RegisterIndex;
@@ -9,6 +9,7 @@ use vlk_ir::ir::semantics::mask;
 use vlk_ir::ir::{BinOp, Block, Expr, FunctionIr, MachineInstruction, RegRef, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 
+use crate::registers::RegisterSet;
 use crate::ssa::Ssa;
 use crate::ssa::memory::Memory;
 
@@ -143,11 +144,11 @@ fn slice(blocks: Vec<Block>, jumps: &[usize]) -> (Vec<Block>, Vec<Vec<usize>>) {
     }
     let live = vlk_ir::ir::cfg::backward(
         &cfg,
-        &FxHashSet::default(),
-        |block, entries, live: &mut FxHashSet<RegisterIndex>| {
+        &RegisterSet::default(),
+        |block, entries, live: &mut RegisterSet| {
             if leads[block] {
                 for next in &cfg.successors[block] {
-                    live.extend(&entries[*next]);
+                    live.unite(&entries[*next]);
                 }
                 for stmt in blocks[block].stmts.iter().rev() {
                     needed(stmt, live);
@@ -169,9 +170,9 @@ fn slice(blocks: Vec<Block>, jumps: &[usize]) -> (Vec<Block>, Vec<Vec<usize>>) {
                     vec![0],
                 );
             }
-            let mut after = FxHashSet::default();
+            let mut after = RegisterSet::default();
             for next in &cfg.successors[index] {
-                after.extend(&live[*next]);
+                after.unite(&live[*next]);
             }
             let (mut kept, stmts): (Vec<usize>, Vec<Stmt>) = block
                 .stmts
@@ -266,15 +267,16 @@ fn opaque(stmt: &Stmt) -> bool {
 
 /// The registers in `live` that `stmt` writes, unless it is not needed where they are read
 /// after it; `live` becomes those read before it.
-fn needed(stmt: &Stmt, live: &mut FxHashSet<RegisterIndex>) -> Option<Vec<RegRef>> {
+fn needed(stmt: &Stmt, live: &mut RegisterSet) -> Option<Vec<RegRef>> {
     if let StmtKind::Assign { dest, .. } = &stmt.kind
-        && !live.contains(&dest.index)
+        && !live.contains(dest.index)
     {
         return None;
     }
     let mut written = Vec::new();
     vlk_ir::ir::visit::for_each_write(stmt, |register| {
-        if live.remove(&register) {
+        if live.contains(register) {
+            live.remove(register);
             written.push(RegRef {
                 index: register,
                 width: 64,
@@ -283,7 +285,9 @@ fn needed(stmt: &Stmt, live: &mut FxHashSet<RegisterIndex>) -> Option<Vec<RegRef
     });
     if !opaque(stmt) {
         for operand in stmt.operands() {
-            vlk_ir::ir::visit::collect_reads(operand, live);
+            vlk_ir::ir::visit::for_each_expr_read(operand, &mut |register| {
+                live.insert(register);
+            });
         }
     }
     Some(written)

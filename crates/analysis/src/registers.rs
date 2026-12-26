@@ -128,6 +128,20 @@ impl<T> RegisterMap<T> {
     }
 }
 
+impl PartialEq for RegisterSet {
+    fn eq(&self, other: &Self) -> bool {
+        self.held.0.iter().zip(&other.held.0).all(|(one, other)| {
+            let (short, long) = if one.len() < other.len() {
+                (one, other)
+            } else {
+                (other, one)
+            };
+            let (same, more) = long.split_at(short.len());
+            same == short && more.iter().all(|word| *word == 0)
+        })
+    }
+}
+
 /// A set of registers.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct RegisterSet {
@@ -147,6 +161,18 @@ impl RegisterSet {
         let before = *word;
         *word |= 1 << (at % 64);
         *word != before
+    }
+
+    /// Adds the registers of `other`.
+    pub fn unite(&mut self, other: &Self) {
+        for (words, others) in self.held.0.iter_mut().zip(&other.held.0) {
+            if words.len() < others.len() {
+                words.resize(others.len(), 0);
+            }
+            for (word, other) in words.iter_mut().zip(others) {
+                *word |= other;
+            }
+        }
     }
 
     pub fn remove(&mut self, register: RegisterIndex) {
@@ -216,6 +242,21 @@ mod tests {
         assert_eq!(map.get(VALUE_BASE + 1000), None);
         map.clear();
         assert!(SOME.into_iter().all(|register| map.get(register).is_none()));
+    }
+
+    #[test]
+    fn sets_with_the_same_registers_are_equal_whatever_they_held() {
+        let (one, other) = (RegisterSet::from_iter(SOME), RegisterSet::from_iter([1]));
+        let mut both = other.clone();
+        both.unite(&one);
+        assert!(both != one && both != other);
+        both.remove(1);
+        assert!(both == one);
+        for register in SOME {
+            assert!(both != RegisterSet::default());
+            both.remove(register);
+        }
+        assert!(both == RegisterSet::default());
     }
 
     #[test]
