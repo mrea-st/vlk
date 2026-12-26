@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
@@ -172,96 +174,178 @@ fn signed_in_expr(expr: &Expr, signed: &mut FxHashSet<RegisterIndex>) {
     }
 }
 
-/// Assignments whose values can reach an observable use. Unresolved control
-/// flow, exception entries and vector values stay conservative: undeclared
-/// aggregate results can use further vector registers.
+/// What a statement does to the registers that are needed after it.
+struct Effects {
+    /// Where [`Flow::registers`] holds those it writes and those it reads.
+    writes: Range<usize>,
+    reads: Range<usize>,
+    returns: bool,
+    /// Whether it only sets a register, which may be needed for nothing.
+    sets: bool,
+    /// Whether nothing reads what it stores.
+    overwritten: bool,
+}
+
+/// The effects of the statements of each block on the registers some statement reads or
+/// the convention returns results in, each a number.
+struct Flow {
+    effects: Vec<Vec<Effects>>,
+    registers: Vec<usize>,
+    results: Vec<usize>,
+    /// How many words a set of the registers takes, a bit for each.
+    words: usize,
+}
+
+impl Flow {
+    fn of(blocks: &[Block], isa: Isa, convention: Convention) -> Self {
+        let mut numbers: FxHashMap<RegisterIndex, usize> = FxHashMap::default();
+        let mut number = |register: RegisterIndex| {
+            let next = numbers.len();
+            *numbers.entry(register).or_insert(next)
+        };
+        let results = convention.results().iter().copied().map(&mut number);
+        let results = results.collect();
+        for stmt in blocks.iter().flat_map(|block| &block.stmts) {
+            vlk_ir::ir::visit::for_each_read(stmt, |register| {
+                number(register);
+            });
+        }
+        let vector = |register| vlk_arch::arch::vector_half(isa, register).is_some();
+        let mut registers = Vec::new();
+        let mut effects_of = |stmts: &[Stmt], position: usize| {
+            let stmt = &stmts[position];
+            let start = registers.len();
+            let mut vectors = false;
+            vlk_ir::ir::visit::for_each_write(stmt, |register| {
+                vectors |= vector(register);
+                registers.extend(numbers.get(&register));
+            });
+            let written = registers.len();
+            vlk_ir::ir::visit::for_each_read(stmt, |register| {
+                vectors |= vector(register);
+                registers.push(numbers[&register]);
+            });
+            Effects {
+                writes: start..written,
+                reads: written..registers.len(),
+                returns: matches!(&stmt.kind, StmtKind::Ret { .. }),
+                sets: matches!(&stmt.kind, StmtKind::Assign { value, .. }
+                if !vectors
+                    && !vlk_ir::ir::frame::reads_outside_frame(
+                        value,
+                        vlk_arch::arch::stack_pointer(isa),
+                    )),
+                overwritten: overwritten(stmts, position),
+            }
+        };
+        let effects = blocks
+            .iter()
+            .map(|block| {
+                (0..block.stmts.len())
+                    .map(|position| effects_of(&block.stmts, position))
+                    .collect()
+            })
+            .collect();
+        Self {
+            effects,
+            registers,
+            results,
+            words: numbers.len().div_ceil(64),
+        }
+    }
+
+    /// Goes from after a statement to before it, and tells whether it is needed.
+    /// `unwound` are the sets its landing pads need.
+    fn step<'a>(
+        &self,
+        effects: &Effects,
+        unwound: impl Iterator<Item = &'a Vec<u64>>,
+        live: &mut [u64],
+    ) -> bool {
+        let place = |register: usize| (register / 64, 1u64 << (register % 64));
+        // The raw return may name only the first integer result.
+        if effects.returns {
+            for (word, bit) in self.results.iter().copied().map(place) {
+                live[word] |= bit;
+            }
+        }
+        let written = || self.registers[effects.writes.clone()].iter().copied();
+        let unread = effects.sets
+            && !written()
+                .map(place)
+                .any(|(word, bit)| live[word] & bit != 0);
+        if unread || effects.overwritten {
+            return false;
+        }
+        for entry in unwound {
+            join(live, entry);
+        }
+        for (word, bit) in written().map(place) {
+            live[word] &= !bit;
+        }
+        let read = self.registers[effects.reads.clone()].iter().copied();
+        for (word, bit) in read.map(place) {
+            live[word] |= bit;
+        }
+        true
+    }
+}
+
+fn join(held: &mut [u64], other: &[u64]) {
+    for (held, other) in held.iter_mut().zip(other) {
+        *held |= other;
+    }
+}
+
+/// Assignments whose values can reach an observable use, none where every one is taken
+/// to. Unresolved control flow, exception entries and vector values stay conservative:
+/// undeclared aggregate results can use further vector registers.
 fn needed_assignments(
     blocks: &[Block],
     cfg: &Cfg,
-    registers: &[Vec<(
-        vlk_ir::ir::visit::Writes,
-        rustc_hash::FxHashSet<RegisterIndex>,
-    )>],
     isa: Isa,
     convention: Convention,
-) -> Vec<Vec<bool>> {
-    if registers.is_empty()
-        || !matches!(
-            convention,
-            Convention::SysV
-                | Convention::Win64
-                | Convention::Aapcs64
-                | Convention::AppleArm64
-                | Convention::WindowsArm64
-                | Convention::Lp64
-                | Convention::Ilp32
-                | Convention::N64
-        )
-    {
-        return blocks
-            .iter()
-            .map(|block| vec![true; block.stmts.len()])
-            .collect();
+) -> Option<Vec<Vec<bool>>> {
+    if !matches!(
+        convention,
+        Convention::SysV
+            | Convention::Win64
+            | Convention::Aapcs64
+            | Convention::AppleArm64
+            | Convention::WindowsArm64
+            | Convention::Lp64
+            | Convention::Ilp32
+            | Convention::N64
+    ) {
+        return None;
     }
-    // Goes from after a statement to before it, and tells whether it is needed.
-    let step = |entries: &[FxHashSet<RegisterIndex>],
-                index: usize,
-                position: usize,
-                live: &mut FxHashSet<RegisterIndex>| {
-        let stmts = &blocks[index].stmts;
-        let stmt = &stmts[position];
-        let (writes, reads) = &registers[index][position];
-        // The raw return may name only the first integer result.
-        if matches!(&stmt.kind, StmtKind::Ret { .. }) {
-            live.extend(convention.results());
-        }
-        let unread = matches!(&stmt.kind, StmtKind::Assign { dest, value, .. }
-            if !live.contains(&dest.index)
-                && !vlk_ir::ir::frame::reads_outside_frame(
-                    value,
-                    vlk_arch::arch::stack_pointer(isa),
-                )
-                && !writes
-                    .iter()
-                    .chain(reads.iter().copied())
-                    .any(|register| vlk_arch::arch::vector_half(isa, register).is_some()));
-        if unread || overwritten(stmts, position) {
-            return false;
-        }
-        for unwind in &cfg.unwinds[index] {
-            if unwind.position == position {
-                live.extend(&entries[unwind.pad]);
-            }
-        }
-        live.retain(|register| !writes.contains(register));
-        live.extend(reads.iter().copied());
-        true
-    };
-    let leaving = |entries: &[FxHashSet<RegisterIndex>],
-                   index: usize,
-                   live: &mut FxHashSet<RegisterIndex>| {
+    let flow = Flow::of(blocks, isa, convention);
+    // Goes from the end of a block to its start, and shows whether each statement is needed.
+    let walk = |entries: &[Vec<u64>], index: usize, live: &mut [u64], see: &mut dyn FnMut(bool)| {
         for next in cfg.branches(index) {
-            live.extend(&entries[*next]);
+            join(live, &entries[*next]);
+        }
+        for (position, effects) in flow.effects[index].iter().enumerate().rev() {
+            let unwound = cfg.unwinds[index]
+                .iter()
+                .filter(|unwind| unwind.position == position)
+                .map(|unwind| &entries[unwind.pad]);
+            see(flow.step(effects, unwound, live));
         }
     };
-    let entries = vlk_ir::ir::cfg::backward(cfg, &FxHashSet::default(), |index, known, live| {
-        leaving(known, index, live);
-        for position in (0..blocks[index].stmts.len()).rev() {
-            step(known, index, position, live);
-        }
+    let none = vec![0; flow.words];
+    let entries = vlk_ir::ir::cfg::backward(cfg, &none, |index, known, live| {
+        walk(known, index, live, &mut |_| {});
     });
-    (0..blocks.len())
-        .map(|index| {
-            let mut live = FxHashSet::default();
-            leaving(&entries, index, &mut live);
-            let mut needed: Vec<bool> = (0..blocks[index].stmts.len())
-                .rev()
-                .map(|position| step(&entries, index, position, &mut live))
-                .collect();
-            needed.reverse();
-            needed
-        })
-        .collect()
+    let needed = (0..blocks.len()).map(|index| {
+        let mut needed = Vec::with_capacity(blocks[index].stmts.len());
+        walk(&entries, index, &mut none.clone(), &mut |each| {
+            needed.push(each)
+        });
+        needed.reverse();
+        needed
+    });
+    Some(needed.collect())
 }
 
 /// Whether the store at `position` is stored over again before anything
@@ -1550,23 +1634,11 @@ fn register_inputs(
     .into_iter()
     .map(|entry| entry.unwrap_or(universe))
     .collect();
-    let registers: Vec<Vec<_>> = if known_inputs {
-        blocks
-            .iter()
-            .map(|block| {
-                block
-                    .stmts
-                    .iter()
-                    .map(vlk_ir::ir::visit::statement_registers)
-                    .collect()
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let needed = needed_assignments(blocks, &cfg, &registers, isa, convention);
+    let needed = known_inputs
+        .then(|| needed_assignments(blocks, &cfg, isa, convention))
+        .flatten();
     let path_writes = if known_inputs && cfg.unwinds.items().is_empty() {
-        definite_path_writes(blocks, float_arguments, go)
+        paths::definite_writes(blocks, &|stmt| written_by(stmt, float_arguments, go))
     } else {
         None
     };
@@ -1591,12 +1663,13 @@ fn register_inputs(
                     }
                 }
             }
-            if known_inputs && needed[index][position] && !left_by_call {
-                for register in &registers[index][position].1 {
-                    if !written.contains(*register) {
-                        incoming.insert(*register);
+            let needed = needed.as_ref().is_none_or(|needed| needed[index][position]);
+            if known_inputs && needed && !left_by_call {
+                vlk_ir::ir::visit::for_each_read(stmt, |register| {
+                    if !written.contains(register) {
+                        incoming.insert(register);
                     }
-                }
+                });
             }
             used.clear();
             match &stmt.kind {
@@ -1609,7 +1682,7 @@ fn register_inputs(
                     }
                 }
                 StmtKind::Assign { dest, value, .. } => {
-                    if needed[index][position] {
+                    if needed {
                         vlk_ir::ir::visit::collect_reads(
                             assigned_source(value, dest.index),
                             &mut used,
@@ -1617,7 +1690,7 @@ fn register_inputs(
                     }
                 }
                 StmtKind::Store { addr, value, .. } => {
-                    if needed[index][position] {
+                    if needed {
                         vlk_ir::ir::visit::collect_reads(addr, &mut used);
                         vlk_ir::ir::visit::collect_reads(value, &mut used);
                     }
@@ -1828,24 +1901,6 @@ impl Forward for Writes<'_> {
     fn unwind(&mut self, written: &mut Registers, _: Place, _: &Stmt) {
         *written = written.union(self.lost);
     }
-}
-
-fn definite_path_writes(
-    blocks: &[Block],
-    float_arguments: &[RegisterIndex],
-    go: bool,
-) -> Option<Vec<Vec<Option<Registers>>>> {
-    let writes: Vec<Vec<_>> = blocks
-        .iter()
-        .map(|block| {
-            block
-                .stmts
-                .iter()
-                .map(|stmt| written_by(stmt, float_arguments, go))
-                .collect()
-        })
-        .collect();
-    paths::definite_writes(blocks, &writes)
 }
 
 fn inherited_call_arguments(

@@ -12,7 +12,11 @@ type Entries = BTreeMap<Vec<(RegisterIndex, u64)>, Registers>;
 /// Keeps boolean assignments separate at joins so a guarded read does not
 /// require an entry value when every path enabling it first writes it.
 /// Exceeding the state budget leaves the ordinary analysis in use.
-pub(super) fn definite_writes(blocks: &[Block], writes: &[Vec<Registers>]) -> Option<Writes> {
+/// `written_by` gives what a statement writes.
+pub(super) fn definite_writes(
+    blocks: &[Block],
+    written_by: &dyn Fn(&Stmt) -> Registers,
+) -> Option<Writes> {
     let mut guards = FxHashSet::default();
     for stmt in blocks.iter().flat_map(|block| &block.stmts) {
         if let StmtKind::Assign {
@@ -27,6 +31,10 @@ pub(super) fn definite_writes(blocks: &[Block], writes: &[Vec<Registers>]) -> Op
     if guards.is_empty() || guards.len() > 6 || blocks.is_empty() {
         return None;
     }
+    let writes: Vec<Vec<Registers>> = blocks
+        .iter()
+        .map(|block| block.stmts.iter().map(written_by).collect())
+        .collect();
     let normal = vlk_ir::ir::cfg::Cfg::normal(blocks).successors;
     let starts = vlk_ir::ir::cfg::index(blocks);
     let mut entering: Vec<Entries> = vec![BTreeMap::new(); blocks.len()];
