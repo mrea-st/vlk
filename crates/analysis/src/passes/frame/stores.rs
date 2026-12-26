@@ -236,9 +236,8 @@ impl Effect {
             match at.in_frame() {
                 Some(at) => {
                     let named = bytes(at, width).filter_map(|byte| numbers.get(&byte));
-                    let other = numbers
-                        .iter()
-                        .filter(|(byte, _)| mixed && !byte.apart(1, at, width))
+                    let other = (mixed.then_some(numbers).into_iter().flatten())
+                        .filter(|(byte, _)| !byte.apart(1, at, width))
                         .map(|(_, number)| number);
                     effect.reads.extend(named.chain(other));
                 }
