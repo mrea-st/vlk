@@ -36,7 +36,7 @@ pub fn recover_divisions(ir: &mut FunctionIr) -> bool {
 }
 
 fn recover_divisions_unchecked(ir: &mut FunctionIr) -> bool {
-    if !may_have_divisions(ir) {
+    if !rounds(ir) || !may_have_divisions(ir) {
         return false;
     }
     let Some(ssa) = crate::ssa::build(ir) else {
@@ -44,10 +44,44 @@ fn recover_divisions_unchecked(ir: &mut FunctionIr) -> bool {
     };
     let values = Values::of(ir, &ssa);
     let found = recognize::find(&values.graph);
+    if found.is_empty() {
+        return false;
+    }
     let edits = Rewrite::new(ir, &ssa, &values, &found).edits();
     let any = !edits.replaced.is_empty();
     edits.apply(ir, &values);
     any
+}
+
+/// Whether anything in the function is rounded: a part of a value taken other than its low 32
+/// bits, or an operation that takes one. Without that [`Graph::may_divide`] finds nothing.
+fn rounds(ir: &FunctionIr) -> bool {
+    fn cut(bits: u32) -> bool {
+        bits < 64 && bits != 32
+    }
+    fn cuts(expr: &Expr) -> bool {
+        let own = match expr {
+            Expr::Reg { width, .. } => cut(u32::from(*width)),
+            Expr::SignExtend { width, .. } => cut(u32::from(*width) * 8),
+            Expr::Select(select) => cut(u32::from(select.width)),
+            Expr::Bin { op, rhs, .. } => match op {
+                BinOp::And => !matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _)),
+                // Of what is shifted by a multiple of 8, a narrower integer may be left.
+                BinOp::Shl => !matches!(rhs.as_ref(), Expr::Const(count, _) if count % 8 != 0),
+                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Or | BinOp::Xor => false,
+                _ => true,
+            },
+            Expr::Const(..) | Expr::Load { .. } | Expr::Apply { .. } => false,
+        };
+        own || (children(expr).into_iter()).any(cuts)
+    }
+    let mut extensions = ir.declaration.entry_extensions.values();
+    extensions.any(|extension| cut(u32::from(extension.bits)))
+        || (ir.declaration.ret_type.integer()).is_some_and(|(bits, _)| cut(bits))
+        || (ir.code.blocks.iter().flat_map(|block| &block.stmts)).any(|stmt| {
+            matches!(&stmt.kind, StmtKind::Assign { dest, .. } if cut(u32::from(dest.width)))
+                || (stmt.operands().into_iter()).any(cuts)
+        })
 }
 
 /// Whether the function has the operations a quotient cannot be computed without: one that
