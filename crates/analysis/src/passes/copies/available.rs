@@ -25,16 +25,11 @@ pub fn redundant_copy_renames(ir: &FunctionIr) -> Option<FxHashMap<RegisterIndex
     if !stmts.any(|stmt| copied(stmt).is_some()) {
         return None;
     }
-    let types = crate::types::variables::types(ir);
     let mut copies = FxHashMap::default();
     let mut excluded = FxHashSet::default();
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         let (writes, reads) = visit::statement_registers(stmt);
-        let copy = copied(stmt).filter(|(dest, source)| {
-            let source = types.get(source);
-            source == types.get(dest)
-                && source.is_some_and(|ty| matches!(ty, CType::Int { .. } | CType::Pointer(_)))
-        });
+        let copy = copied(stmt);
         for written in writes {
             if let Some((dest, source)) = copy
                 && dest == written
@@ -53,6 +48,15 @@ pub fn redundant_copy_renames(ir: &FunctionIr) -> Option<FxHashMap<RegisterIndex
         excluded.extend(stmt.preserved_output_sources().map(|(_, source)| source));
     }
     copies.retain(|dest, _| !excluded.contains(dest));
+    if copies.is_empty() {
+        return None;
+    }
+    let types = crate::types::variables::types(ir);
+    copies.retain(|dest, source| {
+        let source = types.get(source);
+        source == types.get(dest)
+            && source.is_some_and(|ty| matches!(ty, CType::Int { .. } | CType::Pointer(_)))
+    });
     if copies.is_empty() {
         return None;
     }
