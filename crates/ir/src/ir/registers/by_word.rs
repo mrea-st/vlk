@@ -54,6 +54,11 @@ impl RegisterSet {
         *self.0.get_mut(register) |= 1 << (register % 64);
     }
 
+    /// Inserts those of the 64 registers `first` is one of that `among` has a bit for.
+    pub fn insert_word(&mut self, first: RegisterIndex, among: u64) {
+        *self.0.get_mut(first) |= among;
+    }
+
     #[inline]
     pub fn contains(&self, register: RegisterIndex) -> bool {
         let word = self.0.get(register);

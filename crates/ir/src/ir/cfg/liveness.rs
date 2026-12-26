@@ -90,22 +90,25 @@ pub(super) struct Registers {
     named: Vec<(RegisterIndex, u64)>,
 }
 
+impl From<&RegisterSet> for Registers {
+    fn from(named: &RegisterSet) -> Self {
+        let named: Vec<(RegisterIndex, u64)> = named.words().collect();
+        let mut words = ByWord::default();
+        for (word, (first, among)) in named.iter().enumerate() {
+            *words.get_mut(*first) = (*among, word);
+        }
+        Self { words, named }
+    }
+}
+
 impl Registers {
     /// The registers the function's statements read and its stack pointer: no other is
     /// live anywhere. An unmodeled effect may read every register of the machine, so where
     /// one is, those are included, and all that the statements write.
     pub(super) fn of(ir: &FunctionIr) -> Self {
-        let mut named = RegisterSet::default();
-        let mut name = |register| named.insert(register);
-        name(vlk_arch::arch::stack_pointer(ir.isa));
         let every = ir.code.blocks.iter().any(opaque);
-        if every {
-            vlk_arch::arch::machine_registers()
-                .filter(|register| !vlk_arch::arch::rarely_named_slot(ir.isa, *register))
-                .chain(crate::ir::FLAG_OPERANDS)
-                .chain([crate::ir::EXCHANGE])
-                .for_each(&mut name);
-        }
+        let mut named = Self::unwritten(ir, every);
+        let mut name = |register| named.insert(register);
         let goroutine = ir.declaration.convention.goroutine();
         for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
             if every {
@@ -117,12 +120,22 @@ impl Registers {
             }
             for_each_read(stmt, &mut name);
         }
-        let named: Vec<(RegisterIndex, u64)> = named.words().collect();
-        let mut words = ByWord::default();
-        for (word, (first, among)) in named.iter().enumerate() {
-            *words.get_mut(*first) = (*among, word);
+        Self::from(&named)
+    }
+
+    /// Those of [`Self::of`] that no statement has to name, where `every` tells whether the
+    /// function has an unmodeled effect.
+    fn unwritten(ir: &FunctionIr, every: bool) -> RegisterSet {
+        let mut named = RegisterSet::default();
+        named.insert(vlk_arch::arch::stack_pointer(ir.isa));
+        if every {
+            vlk_arch::arch::machine_registers()
+                .filter(|register| !vlk_arch::arch::rarely_named_slot(ir.isa, *register))
+                .chain(crate::ir::FLAG_OPERANDS)
+                .chain([crate::ir::EXCHANGE])
+                .for_each(|register| named.insert(register));
         }
-        Self { words, named }
+        named
     }
 
     /// How many words a set over these takes.
@@ -177,27 +190,11 @@ fn add(held: &mut [u64], other: &[u64]) {
 /// Goes from what is live after `stmt` to what is live before it, where it
 /// does not unwind.
 fn step(registers: &Registers, implicit: Implicit, stmt: &Stmt, held: &mut [u64]) {
-    step_keeping(registers, implicit, stmt, held, &mut []);
-}
-
-/// As [`step`], and takes from `kept` what `stmt` writes.
-fn step_keeping(
-    registers: &Registers,
-    implicit: Implicit,
-    stmt: &Stmt,
-    held: &mut [u64],
-    kept: &mut [u64],
-) {
     if matches!(&stmt.kind, StmtKind::Unsupported { .. }) {
         held.fill(u64::MAX);
         return;
     }
-    registers.for_each_write(stmt, |word, bit| {
-        held[word] &= !bit;
-        if let Some(kept) = kept.get_mut(word) {
-            *kept &= !bit;
-        }
-    });
+    registers.for_each_write(stmt, |word, bit| held[word] &= !bit);
     let mut read = |register| {
         if let Some((word, bit)) = registers.place(register) {
             held[word] |= bit;
@@ -206,6 +203,149 @@ fn step_keeping(
     for_each_read(stmt, &mut read);
     if let Some(register) = implicit.read_by(stmt) {
         read(register);
+    }
+}
+
+/// What the statements between two calls that unwind do to 64 registers in turn.
+struct Effect {
+    /// The first of the registers.
+    first: RegisterIndex,
+    /// Those that are read before they are written.
+    used: u64,
+    /// Those that are not written.
+    kept: u64,
+}
+
+/// The statements between two calls that unwind.
+struct Stretch {
+    /// Where the effects of the stretch after this one begin.
+    end: usize,
+    /// Whether one of them may read every register, also those without an effect.
+    opaque: bool,
+}
+
+/// The effects of the stretches of a function, the last of a block first, and the registers
+/// they name, from one walk over the statements.
+struct Effects {
+    implicit: Implicit,
+    /// Whether the function has an unmodeled effect.
+    every: bool,
+    effects: Vec<Effect>,
+    stretches: Vec<Stretch>,
+    named: RegisterSet,
+    /// One past the last effect on the registers.
+    last: ByWord<usize>,
+    /// Where the effects of the stretch looked at begin.
+    begin: usize,
+    /// Whether a later statement of it may read every register.
+    opaque: bool,
+}
+
+impl Effects {
+    fn of(ir: &FunctionIr, cfg: &Cfg) -> (Self, Vec<usize>) {
+        let every = ir.code.blocks.iter().any(opaque);
+        let mut found = Self {
+            implicit: Implicit::of(ir),
+            every,
+            effects: Vec::new(),
+            stretches: Vec::with_capacity(ir.code.blocks.len()),
+            named: Registers::unwritten(ir, every),
+            last: ByWord::default(),
+            begin: 0,
+            opaque: false,
+        };
+        let mut begins = Vec::with_capacity(ir.code.blocks.len() + 1);
+        for (block, unwinds) in ir.code.blocks.iter().zip(cfg.unwinds.iter()) {
+            begins.push(found.stretches.len());
+            let mut end = block.stmts.len();
+            let mut unwinds = unwinds.iter().rev().map(|unwind| unwind.position);
+            let mut next = unwinds.next();
+            loop {
+                let start = next.unwrap_or(0);
+                found.add(&block.stmts[start..end]);
+                if next.is_none() {
+                    break;
+                }
+                end = start;
+                next = unwinds.find(|position| *position != start);
+            }
+        }
+        begins.push(found.stretches.len());
+        (found, begins)
+    }
+
+    fn add(&mut self, stmts: &[Stmt]) {
+        self.begin = self.effects.len();
+        self.opaque = false;
+        for stmt in stmts.iter().rev() {
+            if matches!(&stmt.kind, StmtKind::Unsupported { .. }) {
+                self.opaque = true;
+                for effect in &mut self.effects[self.begin..] {
+                    effect.used = u64::MAX;
+                }
+                for_each_write(stmt, |register| self.named.insert(register));
+                continue;
+            }
+            if let StmtKind::Assign { dest, .. } = &stmt.kind {
+                self.write(dest.index, 1 << (dest.index % 64));
+            } else {
+                let writes = statement_writes(stmt);
+                for register in writes.others() {
+                    self.write(register, 1 << (register % 64));
+                }
+                for (first, written) in (0..).step_by(64).zip(writes.machine.words()) {
+                    if written != 0 {
+                        self.write(first, written);
+                    }
+                }
+            }
+            for_each_read(stmt, |register| {
+                self.named.insert(register);
+                self.read(register);
+            });
+            if let Some(register) = self.implicit.read_by(stmt) {
+                self.read(register);
+            }
+        }
+        self.stretches.push(Stretch {
+            end: self.effects.len(),
+            opaque: self.opaque,
+        });
+    }
+
+    fn read(&mut self, register: RegisterIndex) {
+        self.effect(register).used |= 1 << (register % 64);
+    }
+
+    /// Notes that those of the 64 registers `register` is one of are written that `written`
+    /// has a bit for.
+    fn write(&mut self, register: RegisterIndex, written: u64) {
+        let effect = self.effect(register);
+        effect.used &= !written;
+        effect.kept &= !written;
+        match self.implicit.goroutine {
+            _ if self.every => self.named.insert_word(register, written),
+            Some(goroutine)
+                if goroutine / 64 == register / 64 && written & 1 << (goroutine % 64) != 0 =>
+            {
+                self.named.insert(goroutine);
+            }
+            _ => {}
+        }
+    }
+
+    /// The effect of the stretch looked at on the 64 registers `register` is one of.
+    fn effect(&mut self, register: RegisterIndex) -> &mut Effect {
+        let last = self.last.get_mut(register);
+        if *last <= self.begin {
+            self.effects.push(Effect {
+                first: register / 64 * 64,
+                used: if self.opaque { u64::MAX } else { 0 },
+                kept: u64::MAX,
+            });
+            *last = self.effects.len();
+        }
+        &mut self.effects[*last - 1]
     }
 }
 
@@ -307,35 +447,9 @@ impl Liveness {
 
     /// The registers live on the ways of `cfg`, a graph of `ir` with the unknown cases.
     pub fn on(ir: &FunctionIr, cfg: &Cfg) -> Self {
-        let registers = Registers::of(ir);
+        let (found, begins) = Effects::of(ir, cfg);
+        let registers = Registers::from(&found.named);
         let words = registers.words();
-        let implicit = Implicit::of(ir);
-        // What the statements between two calls that unwind read before they write it, and
-        // what they keep: a pair for each such stretch, the last of a block first.
-        let mut stretches: Vec<u64> = Vec::new();
-        let mut begins = Vec::with_capacity(ir.code.blocks.len() + 1);
-        for (block, unwinds) in ir.code.blocks.iter().zip(cfg.unwinds.iter()) {
-            begins.push(stretches.len());
-            let mut end = block.stmts.len();
-            let mut unwinds = unwinds.iter().rev().map(|unwind| unwind.position);
-            let mut next = unwinds.next();
-            loop {
-                let start = next.unwrap_or(0);
-                let begin = stretches.len();
-                stretches.resize(begin + words, 0);
-                stretches.resize(begin + 2 * words, u64::MAX);
-                let (uses, kept) = stretches[begin..].split_at_mut(words);
-                for stmt in block.stmts[start..end].iter().rev() {
-                    step_keeping(&registers, implicit, stmt, uses, kept);
-                }
-                if next.is_none() {
-                    break;
-                }
-                end = start;
-                next = unwinds.find(|position| *position != start);
-            }
-        }
-        begins.push(stretches.len());
         let ends = Ends::of(ir, &registers);
         let entering = entering(cfg, words, |block, entering, live| {
             ends.live(cfg, block, entering, live);
@@ -343,11 +457,24 @@ impl Liveness {
                 return;
             }
             let mut unwinds = cfg.unwinds[block].iter().rev().peekable();
-            for stretch in stretches[begins[block]..begins[block + 1]].chunks_exact(2 * words) {
-                let (uses, kept) = stretch.split_at(words);
-                for ((word, used), kept) in live.iter_mut().zip(uses).zip(kept) {
-                    *word = used | (*word & kept);
+            let stretches = begins[block]..begins[block + 1];
+            let mut begin = match stretches.start.checked_sub(1) {
+                Some(before) => found.stretches[before].end,
+                None => 0,
+            };
+            for stretch in &found.stretches[stretches] {
+                if stretch.opaque {
+                    live.fill(u64::MAX);
                 }
+                for effect in &found.effects[begin..stretch.end] {
+                    // No other registers are asked of.
+                    if let Some((among, word)) = registers.words.get(effect.first)
+                        && *among != 0
+                    {
+                        live[*word] = effect.used | (live[*word] & effect.kept);
+                    }
+                }
+                begin = stretch.end;
                 // The stretch began with a call: what its landing pads read is
                 // live as it is made.
                 if let Some(position) = unwinds.peek().map(|unwind| unwind.position) {
@@ -363,7 +490,7 @@ impl Liveness {
         }
         Self {
             registers,
-            implicit,
+            implicit: found.implicit,
             entering,
             leaving,
             unwinds: cfg.unwinds.clone(),
