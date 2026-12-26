@@ -154,9 +154,9 @@ pub(crate) fn run(
     deadline: Option<Instant>,
 ) -> Result<Report> {
     let limit = time_limit(options.time_limit_ms, deadline)?;
-    let report = run_with_recovery(program, start, options, limit, None, None);
+    let report = run_with_recovery(program, start, options, limit, None, None).map(Run::report);
     vlk_base::deadline::passed(deadline)?;
-    report.map(|(report, _)| report)
+    report
 }
 
 pub fn run_bounded(
@@ -165,7 +165,7 @@ pub fn run_bounded(
     options: &Options,
     deadline: Option<Instant>,
 ) -> Result<Report> {
-    run_with_recovery(program, start, options, deadline, None, None).map(|(report, _)| report)
+    run_with_recovery(program, start, options, deadline, None, None).map(Run::report)
 }
 
 pub(crate) fn run_for_unpack(
@@ -175,7 +175,7 @@ pub(crate) fn run_for_unpack(
     unpack: &crate::unpack::Options,
 ) -> Result<Report> {
     let limit = time_limit(unpack.time_limit_ms, None)?;
-    run_with_recovery(program, start, options, limit, None, Some(unpack)).map(|(report, _)| report)
+    run_with_recovery(program, start, options, limit, None, Some(unpack)).map(Run::report)
 }
 
 /// The earlier of `deadline` and the end of a requested time limit.
@@ -189,14 +189,23 @@ fn time_limit(milliseconds: Option<u64>, deadline: Option<Instant>) -> Result<Op
     Ok(Some(deadline.map_or(limit, |end| end.min(limit))))
 }
 
-fn run_with_recovery(
-    program: &Program,
+/// A run that stopped, with what it started from.
+struct Run<'a> {
+    runner: Runner<'a>,
+    stopped: Stop,
+    before: FxHashMap<u64, u8>,
+    stack: u64,
+    physical: Vec<RegisterIndex>,
+}
+
+fn run_with_recovery<'a>(
+    program: &'a Program,
     start: u64,
-    options: &Options,
+    options: &'a Options,
     deadline: Option<Instant>,
     recovery: Option<strings::Recovery>,
     unpack: Option<&crate::unpack::Options>,
-) -> Result<(Report, Option<strings::Recovery>)> {
+) -> Result<Run<'a>> {
     let image = program.image();
     if image.isa == Isa::Unsupported {
         return Err(invalid("execution requires a supported architecture"));
@@ -326,7 +335,26 @@ fn run_with_recovery(
         Ok(()) => runner.execute(start, 0),
         Err(stop) => stop,
     };
-    Ok(runner.report(stopped, &before, stack, &physical))
+    Ok(Run {
+        runner,
+        stopped,
+        before,
+        stack,
+        physical,
+    })
+}
+
+impl Run<'_> {
+    fn report(self) -> Report {
+        let Run {
+            runner,
+            stopped,
+            before,
+            stack,
+            physical,
+        } = self;
+        runner.report(stopped, &before, stack, &physical)
+    }
 }
 
 fn reserved_heap_end(
@@ -560,7 +588,7 @@ impl Runner<'_> {
         before: &FxHashMap<u64, u8>,
         stack: u64,
         physical: &[RegisterIndex],
-    ) -> (Report, Option<strings::Recovery>) {
+    ) -> Report {
         let observed = self.machine.space.observed_reads.borrow().clone();
         self.anti_analysis.extend(observed);
         let (mut reason, mut error) = match stopped {
@@ -655,7 +683,7 @@ impl Runner<'_> {
         }
         let windows_exports = self.windows_exports();
         let mapped_program = self.windows_mapped_program(self.address);
-        let report = Report {
+        Report {
             files,
             stdout: String::from_utf8_lossy(&self.console.stdout).into_owned(),
             stderr: String::from_utf8_lossy(&self.console.stderr).into_owned(),
@@ -681,8 +709,7 @@ impl Runner<'_> {
             executed_addresses,
             windows_exports,
             mapped_program,
-        };
-        (report, self.recovery)
+        }
     }
 
     fn check_deadline(&self) -> std::result::Result<(), Stop> {

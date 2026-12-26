@@ -78,10 +78,8 @@ pub fn recover_strings(
     };
     let run = super::run_with_recovery(program, function, &options, deadline, Some(recovery), None);
     vlk_base::deadline::passed(deadline)?;
-    match run {
-        Ok((_, Some(recovery))) => Ok(recovery.results),
-        _ => Ok(Vec::new()),
-    }
+    let recovery = run.ok().and_then(|run| run.runner.recovery);
+    Ok(recovery.map_or_else(Vec::new, |recovery| recovery.results))
 }
 
 impl Runner<'_> {
