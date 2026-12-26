@@ -7679,6 +7679,38 @@ fn a_branch_is_left_out_by_the_low_bits_a_loop_keeps_of_its_counter() {
 }
 
 #[test]
+fn a_branch_is_left_out_by_the_limit_of_a_difference_of_32_bits() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    // One less than r2 is at most 43 in 32 bits, as a switch over 1 to 44 is entered.
+    let function = |limit: u64, folded: bool| {
+        let branch = if folded {
+            when(Cond::Ne, Expr::number(0), 0, 0x30)
+        } else {
+            when(Cond::Hi, r(2), limit, 0x30)
+        };
+        let less = Expr::unfolded(BinOp::And, plus(2, -1), Expr::number(0xffff_ffff));
+        vec![
+            block(
+                0,
+                vec![
+                    assign(2, load_of(r(3), 2)),
+                    assign(5, less),
+                    when(Cond::Hi, r(5), 43, 0x30),
+                ],
+            ),
+            block(0x10, vec![assign(5, load_of(r(5), 8)), branch]),
+            block(0x20, vec![store(r(3), r(2))]),
+            block(0x30, vec![ret(r(1))]),
+        ]
+    };
+    let agrees = |limit| verdict(function(limit, false), function(limit, true));
+    assert_eq!(agrees(44), Verdict::Proved);
+    assert!(not_proved(&agrees(43)));
+}
+
+#[test]
 fn a_branch_is_left_out_by_the_few_values_each_way_into_it_sets() {
     if !vlk_smt::smt::z3_available("product validation") {
         return;

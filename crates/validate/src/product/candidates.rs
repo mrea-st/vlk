@@ -1041,12 +1041,13 @@ fn decided_branches(application: &Application, push: &mut impl FnMut(Candidate))
         }
         if let StmtKind::Assign { dest, value, .. } = &stmt.kind
             && dest.width == 64
+            && let sum = vlk_ir::ir::visit::unmasked(value, 32)
             && let Expr::Bin {
                 op: op @ (BinOp::Add | BinOp::Sub),
                 lhs,
                 rhs,
                 ..
-            } = value
+            } = sum
             && let (Expr::Reg { index, width: 64 }, Expr::Const(by, _)) =
                 (lhs.as_ref(), rhs.as_ref())
             && *index != dest.index
@@ -1059,7 +1060,10 @@ fn decided_branches(application: &Application, push: &mut impl FnMut(Candidate))
             } else {
                 by.wrapping_neg()
             };
-            moved.push((*index, dest.index, by));
+            // One of 32 bits may wrap, which moves a limit elsewhere.
+            if std::ptr::eq(sum, value) {
+                moved.push((*index, dest.index, by));
+            }
             push((Expr::reg(dest.index, 64), value.clone()));
         }
     }
