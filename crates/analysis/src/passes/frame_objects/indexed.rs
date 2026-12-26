@@ -39,19 +39,26 @@ pub(super) fn offsets_frame_pointer(
             _ => None,
         }
     }
+    let slot = |at: Place, value: &Expr| {
+        let frame = frames[at.block].get(at.position).copied().flatten()?;
+        frame_slot(value, frame, sp).filter(|slot| *slot < 0)
+    };
+    let pointed = ir.code.blocks.iter().enumerate().any(|(block, body)| {
+        (body.stmts.iter().enumerate()).any(|(position, stmt)| {
+            matches!(&stmt.kind, StmtKind::Assign { dest, value }
+                if dest.index != sp && slot(Place { block, position }, value).is_some())
+        })
+    });
+    if !pointed {
+        return Default::default();
+    }
     let cfg = Cfg::of(ir);
     let mut analysis = cfg::analysis(
         |pointers: &mut Pointers, at: Place, stmt| {
-            let frame = frames[at.block].get(at.position).copied().flatten();
             let assigned = match &stmt.kind {
-                StmtKind::Assign { dest, value, .. } if dest.index != sp => {
-                    let slot = frame
-                        .and_then(|frame| frame_slot(value, frame, sp))
-                        .filter(|slot| *slot < 0);
-                    based(value, pointers)
-                        .or(slot.map(|slot| declared.contains_key(&slot).then_some(slot)))
-                        .map(|object| (dest.index, object))
-                }
+                StmtKind::Assign { dest, value, .. } if dest.index != sp => based(value, pointers)
+                    .or(slot(at, value).map(|slot| declared.contains_key(&slot).then_some(slot)))
+                    .map(|object| (dest.index, object)),
                 _ => None,
             };
             vlk_ir::ir::visit::for_each_write(stmt, |register| {

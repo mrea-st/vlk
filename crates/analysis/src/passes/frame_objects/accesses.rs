@@ -69,10 +69,11 @@ pub fn stack_arguments(
     // A jump to an unknown place in the function may find the stack pointer anywhere it
     // ever is.
     let still = frames.iter().flatten().all(|frame| *frame == Some(0));
-    let mut consistent = true;
-    let cfg = vlk_ir::ir::cfg::Cfg::of(ir);
-    for (index, (block, frames)) in ir.code.blocks.iter().zip(frames).enumerate() {
-        consistent &= still || !cfg.leaves(index);
+    let consistent = still || {
+        let cfg = vlk_ir::ir::cfg::Cfg::of(ir);
+        !(0..ir.code.blocks.len()).any(|block| cfg.leaves(block))
+    };
+    for (block, frames) in ir.code.blocks.iter().zip(frames) {
         for (stmt, frame) in block.stmts.iter().zip(frames) {
             if let Some((addr, width)) = accessed(stmt) {
                 out.push((
