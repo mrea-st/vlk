@@ -10,7 +10,6 @@ use crate::emulation::{Memory, MemoryWrite, Options};
 use crate::ir::{BinOp, Call, Cond, Expr, FunctionIr, Stmt, StmtKind};
 use crate::program::{Memo, Program};
 
-use crate::ssa::Ssa;
 use crate::types::CType;
 
 const EXPORT_NAMES: &str = include_str!("api_hashes/exports.txt");
@@ -61,15 +60,15 @@ struct Flow<'a> {
 }
 
 impl<'a> Flow<'a> {
-    fn new(ssa: &'a Ssa) -> Self {
+    fn new(ir: &'a FunctionIr) -> Self {
         let mut flow = Self {
             assignments: FxHashMap::default(),
             calls: FxHashMap::default(),
             slots: FxHashMap::default(),
-            stack_pointer: crate::arch::stack_pointer(ssa.ir.isa),
+            stack_pointer: crate::arch::stack_pointer(ir.isa),
         };
         let mut stores: FxHashMap<i64, Vec<(&Expr, u8)>> = FxHashMap::default();
-        for stmt in ssa.ir.code.blocks.iter().flat_map(|block| &block.stmts) {
+        for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
             match &stmt.kind {
                 StmtKind::Assign { dest, value, .. } => {
                     flow.assignments.insert(dest.index, (value, dest.width));
@@ -295,9 +294,10 @@ impl<'a> Flow<'a> {
     }
 }
 
-/// The functions so far whose results are used as addresses, with the code of those that
-/// may look them up by a hash: none where no loop compares anything with a parameter.
-pub(crate) type Resolvers = Memo<u64, Option<Arc<FunctionIr>>>;
+/// The functions so far whose results are used as addresses, with the prepared code of
+/// those that may look them up by a hash: none where no loop compares anything with a
+/// parameter.
+pub(crate) type Resolvers = Memo<u64, Option<Arc<Prepared>>>;
 
 /// The code of a function as analyzed before, where that is kept.
 pub(crate) type Kept<'a> = &'a dyn Fn(u64) -> Option<FunctionIr>;
@@ -336,11 +336,11 @@ fn search(
     if !results_used_whole(ir).into_iter().any(may_resolve) {
         return Vec::new();
     }
-    let Some(ssa) = prepare_ssa(ir) else {
+    let Some(prepared) = prepare(ir.clone()) else {
         return Vec::new();
     };
-    let flow = Flow::new(&ssa);
-    let usages = flow.usages(&ssa.ir);
+    let flow = Flow::new(&prepared.ir);
+    let usages = flow.usages(&prepared.ir);
     let mut search = Search {
         program,
         resolvers,
@@ -351,7 +351,7 @@ fn search(
         budget: 2_000_000,
         results: Vec::new(),
     };
-    for block in &ssa.ir.code.blocks {
+    for block in &prepared.ir.code.blocks {
         let Some(original) = ir
             .code
             .blocks
@@ -511,8 +511,7 @@ struct LookupCall<'a> {
 /// The function a call asks for an address.
 struct Resolver<'a> {
     addr: u64,
-    ir: &'a FunctionIr,
-    ssa: &'a Ssa,
+    prepared: &'a Prepared,
     flow: &'a Flow<'a>,
 }
 
@@ -526,9 +525,10 @@ struct Comparison<'a> {
 
 /// The comparisons for equality in the loops of `resolver` of something with a parameter.
 fn comparisons<'a>(resolver: &Resolver<'a>) -> Vec<Comparison<'a>> {
-    let Resolver { ir, ssa, flow, .. } = *resolver;
-    let cfg = crate::ir::cfg::Cfg::normal(&ssa.ir.code.blocks);
-    let repeated = std::iter::zip(&ssa.ir.code.blocks, cfg.loops())
+    let Resolver { prepared, flow, .. } = *resolver;
+    let ir = &prepared.ir;
+    let cfg = crate::ir::cfg::Cfg::normal(&ir.code.blocks);
+    let repeated = std::iter::zip(&ir.code.blocks, cfg.loops())
         .filter(|(_, header)| header.is_some())
         .flat_map(|(block, _)| &block.stmts);
     let mut found = Vec::new();
@@ -571,17 +571,13 @@ fn comparisons<'a>(resolver: &Resolver<'a>) -> Vec<Comparison<'a>> {
 
 impl Search<'_> {
     fn resolve(&mut self, call: &LookupCall<'_>) {
-        let Some(ir) = self.resolver(call.resolver) else {
+        let Some(prepared) = self.resolver(call.resolver) else {
             return;
         };
-        let Some(ssa) = prepare_ssa(&ir) else {
-            return;
-        };
-        let flow = Flow::new(&ssa);
+        let flow = Flow::new(&prepared.ir);
         let resolver = Resolver {
             addr: call.resolver,
-            ir: &ir,
-            ssa: &ssa,
+            prepared: &prepared,
             flow: &flow,
         };
         let comparisons = comparisons(&resolver);
@@ -599,8 +595,8 @@ impl Search<'_> {
         }
     }
 
-    /// The code of the function at `addr`, where it may look an address up by a hash.
-    fn resolver(&self, addr: u64) -> Option<Arc<FunctionIr>> {
+    /// The prepared code of the function at `addr`, where it may look an address up by a hash.
+    fn resolver(&self, addr: u64) -> Option<Arc<Prepared>> {
         if let Some(known) = self.resolvers.get(addr) {
             return known;
         }
@@ -612,9 +608,9 @@ impl Search<'_> {
             let analysis = crate::analysis::analyze(self.program, function, self.deadline);
             Some(analysis.ok()?.ir)
         };
-        let ir = Arc::new((self.kept)(addr).or_else(analyzed)?);
-        self.resolvers.insert(addr, Some(Arc::clone(&ir)));
-        Some(ir)
+        let prepared = prepare((self.kept)(addr).or_else(analyzed)?).map(Arc::new);
+        self.resolvers.insert(addr, prepared.clone());
+        prepared
     }
 
     /// The names whose hashes, as `routine` computes them, are the one looked for.
@@ -676,17 +672,17 @@ impl Search<'_> {
         resolver: &Resolver<'_>,
         comparison: &Comparison<'_>,
     ) -> Option<ApiHash> {
-        if !has_load(&resolver.ssa.ir) {
+        if !has_load(&resolver.prepared.ir) {
             return None;
         }
-        let arguments = constant_call_arguments(call.arguments, resolver.ir, self.flow)
+        let arguments = constant_call_arguments(call.arguments, &resolver.prepared.ir, self.flow)
             .filter(|values| values.get(comparison.parameter).is_some())
             .or_else(|| {
                 raw_call_arguments(
                     self.program,
                     self.caller,
                     resolver.addr,
-                    resolver.ir,
+                    &resolver.prepared.ir,
                     self.deadline,
                 )
             })?;
@@ -740,16 +736,15 @@ fn repeats(program: &Program, addr: u64) -> bool {
 }
 
 fn parameter_position(value: &Expr, resolver: &Resolver<'_>) -> Option<usize> {
-    let Resolver { ir, ssa, flow, .. } = resolver;
+    let Resolver { prepared, flow, .. } = resolver;
+    let declaration = &prepared.ir.declaration;
     match flow.root(value) {
-        Expr::Reg { index, .. } => {
-            ir.declaration.params.iter().position(|param| {
-                param.index == *index || ssa.entry.get(&param.index) == Some(index)
-            })
-        }
+        Expr::Reg { index, .. } => declaration.params.iter().position(|param| {
+            param.index == *index || prepared.entry.get(&param.index) == Some(index)
+        }),
         Expr::Load { addr, .. } => {
             let offset = flow.frame_slot(addr);
-            ir.declaration
+            declaration
                 .stack_params
                 .iter()
                 .find(|param| Some(param.offset) == offset)
@@ -1009,13 +1004,19 @@ fn wide_routine(program: &Program, routine: u64, deadline: Option<Instant>) -> b
         })
 }
 
-fn prepare_ssa(ir: &FunctionIr) -> Option<Ssa> {
-    let mut normalized = ir.clone();
-    crate::passes::frame::drop_dead_frame_stores(&mut normalized);
-    crate::passes::memory::promote_frame_slots(&mut normalized);
-    crate::passes::memory::forward_stored_values(&mut normalized);
-    let mut ssa = crate::ssa::build(&normalized)?;
-    let sp = crate::arch::stack_pointer(ir.isa);
+/// The code of a function in SSA form, with what its frame keeps read from where it was set.
+pub(crate) struct Prepared {
+    ir: FunctionIr,
+    /// The value each register has on entry.
+    entry: FxHashMap<RegisterIndex, RegisterIndex>,
+}
+
+fn prepare(mut ir: FunctionIr) -> Option<Prepared> {
+    crate::passes::frame::drop_dead_frame_stores(&mut ir);
+    crate::passes::memory::promote_frame_slots(&mut ir);
+    crate::passes::memory::forward_stored_values(&mut ir);
+    let mut ssa = crate::ssa::build(&ir)?;
+    let sp = crate::arch::stack_pointer(ssa.ir.isa);
     if let Some(entry) = ssa.entry.get(&sp).copied() {
         let values = [(entry, Expr::reg(sp, 64))];
         for block in &mut ssa.ir.code.blocks {
@@ -1025,7 +1026,7 @@ fn prepare_ssa(ir: &FunctionIr) -> Option<Ssa> {
         }
     }
     let mut inputs = Vec::new();
-    for param in &ir.declaration.params {
+    for param in &ssa.ir.declaration.params {
         if let Some(entry) = ssa.entry.get(&param.index).copied() {
             inputs.push(Stmt::assign(
                 crate::ir::RegRef {
@@ -1041,7 +1042,10 @@ fn prepare_ssa(ir: &FunctionIr) -> Option<Ssa> {
         block.stmts = inputs;
     }
     crate::passes::memory::forward_stored_values(&mut ssa.ir);
-    Some(ssa)
+    Some(Prepared {
+        ir: ssa.ir,
+        entry: ssa.entry,
+    })
 }
 
 struct Evaluation {
