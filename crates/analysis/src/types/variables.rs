@@ -714,6 +714,9 @@ pub fn pointer_fields(ir: &mut FunctionIr, types: &BTreeMap<RegisterIndex, CType
 /// unrelated values is one variable for each web of them only once they are split, so
 /// this types the variables of split code.
 pub fn field_value_types(ir: &mut FunctionIr, types: &BTreeMap<RegisterIndex, CType>) -> bool {
+    if ir.types.shared_structures.is_empty() {
+        return false;
+    }
     let held_values: Vec<(RegisterIndex, CType)> = held_fields(ir, &field_of(ir, types))
         .into_iter()
         .filter_map(|(index, key)| {
@@ -927,37 +930,40 @@ fn held_fields(
         Field((String, u64)),
         Copy(RegisterIndex),
         Null,
-        Other,
     }
     let pointer = vlk_arch::arch::pointer_bytes(ir.isa);
+    let mut values: FxHashMap<RegisterIndex, Vec<Value>> = FxHashMap::default();
     // A parameter holds its entry value too.
-    let mut values: FxHashMap<RegisterIndex, Vec<Value>> = ir
+    let mut others: FxHashSet<RegisterIndex> = ir
         .declaration
         .params
         .iter()
-        .map(|param| (param.index, vec![Value::Other]))
+        .map(|param| param.index)
         .collect();
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
-        for register in vlk_ir::ir::visit::statement_writes(stmt) {
-            let value = match &stmt.kind {
-                StmtKind::Assign { dest, value, .. }
-                    if dest.index == register && dest.width >= 8 * pointer =>
-                {
-                    if matches!(value, Expr::Const(0, _)) {
-                        Value::Null
-                    } else if let Some(index) = whole_register(value, pointer) {
-                        Value::Copy(index)
-                    } else {
-                        pointer_load(value, pointer)
-                            .and_then(field)
-                            .map_or(Value::Other, Value::Field)
-                    }
+        let value = match &stmt.kind {
+            StmtKind::Assign { dest, value, .. } if dest.width >= 8 * pointer => {
+                if matches!(value, Expr::Const(0, _)) {
+                    Some(Value::Null)
+                } else if let Some(index) = whole_register(value, pointer) {
+                    Some(Value::Copy(index))
+                } else {
+                    pointer_load(value, pointer)
+                        .and_then(field)
+                        .map(Value::Field)
                 }
-                _ => Value::Other,
-            };
-            values.entry(register).or_default().push(value);
+                .map(|value| (dest.index, value))
+            }
+            _ => None,
+        };
+        match value {
+            Some((register, value)) => values.entry(register).or_default().push(value),
+            None => vlk_ir::ir::visit::for_each_write(stmt, |register| {
+                others.insert(register);
+            }),
         }
     }
+    values.retain(|register, _| !others.contains(register));
     // None while only nulls are known to reach a register, then the one field, then
     // Some(None) once two fields or anything else do.
     let mut held: FxHashMap<RegisterIndex, Option<Option<(String, u64)>>> =
@@ -972,7 +978,6 @@ fn held_fields(
                     Value::Field(key) => Some(Some(key.clone())),
                     Value::Copy(from) => held.get(from).cloned().unwrap_or(Some(None)),
                     Value::Null => None,
-                    Value::Other => Some(None),
                 };
                 found = match (found, key) {
                     (found, None) => found,
