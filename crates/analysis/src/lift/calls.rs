@@ -554,15 +554,18 @@ pub(super) fn count_formats(
     let asks: Vec<bool> = blocks
         .iter()
         .map(|block| {
+            let last = last_through(block);
             let mut settled = Settled::new(image, rules);
-            block.stmts.iter().any(|stmt| {
+            block.stmts.iter().enumerate().any(|(position, stmt)| {
                 let formatted = stmt.call().is_some_and(|call| {
                     call.args.is_none()
                         && (matches!(call.through, Some(Expr::Reg { index, .. })
                             if settled.may_hold_slot(index))
                             || format_prototype(image, stmt, None).is_some())
                 });
-                settled.pass(stmt);
+                if Some(position) < last {
+                    settled.pass(stmt);
+                }
                 formatted || takes_further(image, summaries, stmt)
             })
         })
@@ -685,14 +688,21 @@ impl<'a> Settled<'a> {
     }
 }
 
+/// Where the last call through a pointer is, past which nobody asks what [`Settled`] holds.
+fn last_through(block: &vlk_ir::ir::Block) -> Option<usize> {
+    let through = |stmt: &Stmt| stmt.call().is_some_and(|call| call.through.is_some());
+    block.stmts.iter().rposition(through)
+}
+
 /// Whether constants from the blocks before may complete otherwise a call that [`Calls`]
 /// left in `blocks` as it is, under rules that do not fold.
 pub(super) fn may_be_settled(image: &Image, blocks: &[vlk_ir::ir::Block], rules: &Rules) -> bool {
     let mut through = false;
     let mut system = false;
     for block in blocks {
+        let last = last_through(block);
         let mut settled = Settled::new(image, rules);
-        for stmt in &block.stmts {
+        for (position, stmt) in block.stmts.iter().enumerate() {
             match stmt.call() {
                 Some(call) if call.kind == CallKind::Syscall => {
                     system |= call.convention.stack_arguments().is_some();
@@ -709,7 +719,9 @@ pub(super) fn may_be_settled(image: &Image, blocks: &[vlk_ir::ir::Block], rules:
                 }
                 _ => {}
             }
-            settled.pass(stmt);
+            if Some(position) < last {
+                settled.pass(stmt);
+            }
         }
     }
     through && system
