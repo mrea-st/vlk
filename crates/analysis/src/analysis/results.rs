@@ -246,8 +246,8 @@ pub(super) fn shown_by(image: &Image, blocks: &[Block]) -> BodyShown {
     BodyShown {
         returns_value: returns_value(image.isa, blocks),
         writes_result: writes_result(blocks),
-        results: result_fates(image, blocks),
-        further_results: further_uses(image, blocks),
+        results: result_fates(image, blocks).into(),
+        further_results: further_uses(image, blocks).into(),
         ..BodyShown::default()
     }
 }
@@ -417,7 +417,7 @@ fn uses_by_callers(program: &Program, addr: u64) -> Vec<(u64, ResultUse)> {
         .chain([&addr])
         .filter_map(|&caller| {
             let shown = body_shown::of_code(program, caller)?;
-            Some((caller, shown.further_results.get(&addr)?.clone()))
+            Some((caller, shown.further_results.get(addr)?.clone()))
         })
         .collect()
 }
@@ -707,7 +707,7 @@ fn reads(
                     .then(|| body_shown::of_code(program, caller))
                     .flatten()
             };
-            let fate_in = |shown: &BodyShown| shown.results.get(&addr).copied();
+            let fate_in = |shown: &BodyShown| shown.results.get(addr).copied();
             if callers()
                 .filter_map(shows)
                 .any(|shown| fate_in(&shown) == Some(Some(Fate::Read)))

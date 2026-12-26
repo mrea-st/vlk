@@ -64,8 +64,8 @@ fn callees(image: &Image, addr: u64, blocks: &[Block]) -> Callees {
     let itself = others.contains(&addr);
     others.retain(|target| *target != addr);
     Callees {
-        others,
+        others: others.into(),
         itself,
-        interior,
+        interior: interior.into(),
     }
 }

@@ -130,8 +130,8 @@ fn read_after_calls(
                     return false;
                 };
                 let after = &shown.after_calls;
-                after.read.contains(&(addr, register))
-                    || after.handed_on.contains(&(addr, register))
+                after.read.binary_search(&(addr, register)).is_ok()
+                    || after.handed_on.binary_search(&(addr, register)).is_ok()
                         && read_after_calls(program, caller, register, seen)
             })
 }
@@ -140,7 +140,8 @@ fn read_after_calls(
 pub(super) fn after_calls(image: &Image, blocks: &[Block]) -> ReadAfterCalls {
     use vlk_ir::ir::visit::{reads_register, statement_writes_register};
     use vlk_types::types::CallKind;
-    let mut after = ReadAfterCalls::default();
+    let mut read = BTreeSet::new();
+    let mut handed_on = BTreeSet::new();
     let slot = float_return_slot(image);
     for register in slot.into_iter().chain([vlk_arch::arch::RETURN]) {
         for block in blocks {
@@ -150,9 +151,7 @@ pub(super) fn after_calls(image: &Image, blocks: &[Block]) -> ReadAfterCalls {
                     let target = call.target.filter(|_| call.through.is_none());
                     called = target.filter(|_| call.kind == CallKind::Invoke);
                     if call.kind == CallKind::Tail {
-                        after
-                            .handed_on
-                            .extend(target.map(|target| (target, register)));
+                        handed_on.extend(target.map(|target| (target, register)));
                     }
                     continue;
                 }
@@ -162,7 +161,7 @@ pub(super) fn after_calls(image: &Image, blocks: &[Block]) -> ReadAfterCalls {
                 // Every return names the integer register, whatever the function
                 // returns: it hands on what the call left.
                 if matches!(&stmt.kind, StmtKind::Ret { .. }) {
-                    after.handed_on.insert((callee, register));
+                    handed_on.insert((callee, register));
                     continue;
                 }
                 // A write of one half of the register reads the other only to keep it.
@@ -171,7 +170,7 @@ pub(super) fn after_calls(image: &Image, blocks: &[Block]) -> ReadAfterCalls {
                     super::import_arguments::used_as(operand, register).is_some()
                         || !written && reads_register(operand, register)
                 }) {
-                    after.read.insert((callee, register));
+                    read.insert((callee, register));
                 }
                 if written {
                     called = None;
@@ -179,7 +178,10 @@ pub(super) fn after_calls(image: &Image, blocks: &[Block]) -> ReadAfterCalls {
             }
         }
     }
-    after
+    ReadAfterCalls {
+        read: read.into_iter().collect(),
+        handed_on: handed_on.into_iter().collect(),
+    }
 }
 
 /// What the floats that the calls of a function return tell of its own result.

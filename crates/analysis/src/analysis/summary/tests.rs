@@ -505,7 +505,7 @@ fn a_call_into_the_middle_of_a_function_is_summarized_alike_whether_asked_for_fi
             .expect("body")
             .callees
             .interior,
-        [entry]
+        [entry].into()
     );
     let clobbers = super::summary(&asked, entry).clobbers.expect("followed");
     assert!(clobbers.contains(0) && clobbers.contains(9) && !clobbers.contains(3));

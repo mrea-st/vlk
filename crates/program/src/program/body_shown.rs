@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 
-use rustc_hash::FxHashSet;
 use vlk_arch::arch::RegisterIndex;
 use vlk_types::types::{Convention, Precision, Registers};
 
@@ -21,10 +20,10 @@ pub struct BodyShown {
     pub leaves_second: [bool; 2],
     /// What it does with the result of each function it calls; none where that depends on a
     /// function it hands it to.
-    pub results: BTreeMap<u64, Option<ResultFate>>,
+    pub results: ByCallee<Option<ResultFate>>,
     /// What it does with the results past the first integer one of the functions it calls,
     /// by their addresses.
-    pub further_results: BTreeMap<u64, ResultUse>,
+    pub further_results: ByCallee<ResultUse>,
     pub after_calls: ReadAfterCalls,
     pub floats: FloatsShown,
     /// Whether it may use a vector in a register, apart from what the functions it calls take
@@ -32,13 +31,31 @@ pub struct BodyShown {
     pub vectors: bool,
 }
 
+/// Something for each of some functions called, by ascending address.
+#[derive(Debug, Default)]
+pub struct ByCallee<T>(Box<[(u64, T)]>);
+
+impl<T> ByCallee<T> {
+    #[must_use]
+    pub fn get(&self, callee: u64) -> Option<&T> {
+        let found = self.0.binary_search_by_key(&callee, |(callee, _)| *callee);
+        found.ok().map(|at| &self.0[at].1)
+    }
+}
+
+impl<T> From<BTreeMap<u64, T>> for ByCallee<T> {
+    fn from(found: BTreeMap<u64, T>) -> Self {
+        Self(found.into_iter().collect())
+    }
+}
+
 /// The functions a function calls, ascending.
 #[derive(Debug, Default)]
 pub struct Callees {
-    pub others: Vec<u64>,
+    pub others: Box<[u64]>,
     pub itself: bool,
     /// Where it calls into the middle of a function.
-    pub interior: Vec<u64>,
+    pub interior: Box<[u64]>,
 }
 
 impl Callees {
@@ -69,24 +86,24 @@ pub struct ResultUse {
 }
 
 /// What a function does right after its calls with the registers that may hold a result, by
-/// callee and register.
+/// callee and register, ascending.
 #[derive(Debug, Default)]
 pub struct ReadAfterCalls {
-    pub read: FxHashSet<(u64, RegisterIndex)>,
+    pub read: Box<[(u64, RegisterIndex)]>,
     /// The function ends in the call, or returns after it before it writes the register.
-    pub handed_on: FxHashSet<(u64, RegisterIndex)>,
+    pub handed_on: Box<[(u64, RegisterIndex)]>,
 }
 
 /// What a function leaves in the registers that return floats, each as every return finds it,
 /// up to the first that some path leaves without one.
-pub type FloatsShown = Vec<Vec<FloatReturned>>;
+pub type FloatsShown = Vec<Box<[FloatReturned]>>;
 
 #[derive(Debug)]
 pub struct FloatReturned {
     /// What the register holds on the paths where no call left it.
     pub held: FloatHeld,
     /// What the calls return there that may have left it.
-    pub calls: Vec<FloatOfCall>,
+    pub calls: Box<[FloatOfCall]>,
 }
 
 /// What a register that returns a float holds.
