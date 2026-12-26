@@ -1293,6 +1293,30 @@ fn held_first(tracker: &Tracker<'_>, name: Base) -> Option<(u64, u64)> {
         .then_some((slot, first))
 }
 
+/// Where a call goes that names neither its target nor an argument.
+fn unnamed(stmt: &Stmt) -> Option<&Expr> {
+    match &stmt.kind {
+        StmtKind::Call(call)
+            if let Call {
+                target: None,
+                through: Some(through),
+                args: None,
+                convention,
+                ..
+            } = &**call
+                && !convention.arguments().is_empty() =>
+        {
+            Some(through)
+        }
+        _ => None,
+    }
+}
+
+/// Whether [`taken_by_first`] may tell of `stmt`.
+pub(super) fn calls_unnamed(stmt: &Stmt) -> bool {
+    unnamed(stmt).is_some()
+}
+
 /// How many arguments the function takes that a variable holds first, for each call in
 /// `blocks` through one that names none, by its block and position.
 pub(super) fn taken_by_first(
@@ -1300,23 +1324,6 @@ pub(super) fn taken_by_first(
     summaries: Summaries<'_>,
     blocks: &[Block],
 ) -> FxHashMap<(usize, usize), usize> {
-    fn unnamed(stmt: &Stmt) -> Option<&Expr> {
-        match &stmt.kind {
-            StmtKind::Call(call)
-                if let Call {
-                    target: None,
-                    through: Some(through),
-                    args: None,
-                    convention,
-                    ..
-                } = &**call
-                    && !convention.arguments().is_empty() =>
-            {
-                Some(through)
-            }
-            _ => None,
-        }
-    }
     let mut found = FxHashMap::default();
     trace(program, blocks, unnamed, |at, tracker, value| {
         if let Value::Sym(name, 0) = value

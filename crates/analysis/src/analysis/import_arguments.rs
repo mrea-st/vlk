@@ -926,7 +926,24 @@ pub(crate) fn handed_unseen(
             .count();
         (shared != 0).then_some(shared)
     };
-    let first = super::indirect::taken_by_first(program, summaries, blocks);
+    // Where a block sets the first argument before its calls, none of them hands on anything.
+    let hands_on = |(index, block): (usize, &Block)| {
+        let mut stmts = block.stmts.iter();
+        let Some(call) = stmts.position(super::indirect::calls_unnamed) else {
+            return false;
+        };
+        let mut kept = true;
+        for (position, stmt) in block.stmts[..call].iter().enumerate() {
+            let at = (index, position);
+            for_each_source(image, &registers[..1], stmt, at, |_, _| kept = false);
+        }
+        kept
+    };
+    let first = if !registers.is_empty() && blocks.iter().enumerate().any(hands_on) {
+        super::indirect::taken_by_first(program, summaries, blocks)
+    } else {
+        FxHashMap::default()
+    };
     let mut stmts = blocks.iter().flat_map(|block| &block.stmts);
     if first.is_empty() && !stmts.any(|stmt| open(stmt).is_some()) {
         return Vec::new();
