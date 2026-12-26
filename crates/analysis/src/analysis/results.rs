@@ -571,11 +571,8 @@ fn value_reads(expr: &Expr, into: &mut FxHashSet<RegisterIndex>) {
 /// Whether `value`, written to `register`, keeps some of its bits and reads it for
 /// nothing else.
 fn partial_write_of(value: &Expr, register: RegisterIndex) -> bool {
-    partial_write(value, register).is_some_and(|(_, written)| {
-        let mut reads = FxHashSet::default();
-        vlk_ir::ir::visit::collect_reads(written, &mut reads);
-        !reads.contains(&register)
-    })
+    partial_write(value, register)
+        .is_some_and(|(_, written)| !vlk_ir::ir::visit::reads_register(written, register))
 }
 
 /// The bits of `register` that `value` keeps, and what it puts into the others.
@@ -817,9 +814,16 @@ pub(super) fn returns_value(isa: Isa, blocks: &[Block]) -> bool {
     for block in blocks {
         let mut set = FxHashSet::default();
         for stmt in &block.stmts {
-            let (written, read) = vlk_ir::ir::visit::statement_registers(stmt);
-            handed_on.extend(read.difference(&set).copied().filter(|of| is_temp(*of)));
-            set.extend(written);
+            vlk_ir::ir::visit::for_each_read(stmt, |register| {
+                if is_temp(register) && !set.contains(&register) {
+                    handed_on.insert(register);
+                }
+            });
+            vlk_ir::ir::visit::for_each_write(stmt, |register| {
+                if is_temp(register) {
+                    set.insert(register);
+                }
+            });
         }
     }
     let mut seen = FxHashSet::default();
@@ -838,8 +842,7 @@ pub(super) fn returns_value(isa: Isa, blocks: &[Block]) -> bool {
             {
                 continue;
             }
-            let (written, read) = vlk_ir::ir::visit::statement_registers(stmt);
-            if written.contains(&RETURN) {
+            if vlk_ir::ir::visit::statement_writes_register(stmt, RETURN) {
                 if matches!(&stmt.kind, StmtKind::Assign { value, .. }
                     if !used || matches!(value, Expr::Const(value, _)
                         if vlk_arch::arch::stores_constant(isa, *value)))
@@ -849,8 +852,12 @@ pub(super) fn returns_value(isa: Isa, blocks: &[Block]) -> bool {
                 defined = true;
                 break;
             }
-            used |= read.contains(&RETURN);
-            needed.extend(read);
+            vlk_ir::ir::visit::for_each_read(stmt, |register| {
+                used |= register == RETURN;
+                if is_temp(register) {
+                    needed.insert(register);
+                }
+            });
         }
         if !defined {
             for previous in &predecessors[index] {
@@ -1072,11 +1079,7 @@ fn event(
     register: RegisterIndex,
     handed: &mut dyn FnMut(&Stmt) -> Fate,
 ) -> Option<Fate> {
-    let reads = |expr: &Expr| {
-        let mut read = rustc_hash::FxHashSet::default();
-        vlk_ir::ir::visit::collect_reads(expr, &mut read);
-        read.contains(&register)
-    };
+    let reads = |expr: &Expr| vlk_ir::ir::visit::reads_register(expr, register);
     match stmt {
         Stmt {
             kind: StmtKind::Assign { dest, value, .. },
@@ -1122,10 +1125,9 @@ fn event(
             kind: StmtKind::Call(_),
             ..
         } => {
-            let (written, read) = vlk_ir::ir::visit::statement_registers(stmt);
-            if read.contains(&register) {
+            if vlk_ir::ir::visit::statement_reads_register(stmt, register) {
                 Some(Fate::Read)
-            } else if written.contains(&register) {
+            } else if vlk_ir::ir::visit::statement_writes_register(stmt, register) {
                 Some(Fate::Unused)
             } else {
                 None

@@ -510,11 +510,11 @@ fn assigned_together(mut values: Vec<(RegisterIndex, Expr)>) -> Vec<Stmt> {
 pub(super) fn drop_unread_compare_operands(blocks: &mut [Block]) {
     let mut read = FxHashSet::default();
     for stmt in blocks.iter().flat_map(|block| &block.stmts) {
-        read.extend(
-            vlk_ir::ir::visit::statement_reads(stmt)
-                .into_iter()
-                .filter(|register| FLAG_OPERANDS.contains(register)),
-        );
+        vlk_ir::ir::visit::for_each_read(stmt, |register| {
+            if FLAG_OPERANDS.contains(&register) {
+                read.insert(register);
+            }
+        });
     }
     for block in blocks.iter_mut() {
         block.stmts.retain(|stmt| {
@@ -531,13 +531,13 @@ pub(super) fn drop_unread_compare_operands(blocks: &mut [Block]) {
     ) {
         return;
     }
-    let bits = |contains: &dyn Fn(&RegisterIndex) -> bool| {
-        u8::from(contains(&saved[0])) | (u8::from(contains(&saved[1])) << 1)
+    let bit = |register: RegisterIndex| {
+        u8::from(register == saved[0]) | (u8::from(register == saved[1]) << 1)
     };
-    let step = |stmt: &Stmt, live: u8| {
-        let (writes, reads) = vlk_ir::ir::visit::statement_registers(stmt);
-        (live & !bits(&|register| writes.contains(register)))
-            | bits(&|register| reads.contains(register))
+    let step = |stmt: &Stmt, mut live: u8| {
+        vlk_ir::ir::visit::for_each_write(stmt, |register| live &= !bit(register));
+        vlk_ir::ir::visit::for_each_read(stmt, |register| live |= bit(register));
+        live
     };
     let cfg = vlk_ir::ir::cfg::Cfg::normal(blocks);
     let leaving = |entries: &[u8], index: usize| {
