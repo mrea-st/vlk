@@ -1496,17 +1496,12 @@ pub(super) fn mark_undecided(program: &Program, ir: &mut FunctionIr) {
 /// Whether the function at `addr`, or the one the slot there holds, is an import whose
 /// arguments nothing tells.
 pub(super) fn undeclared(image: &Image, addr: u64) -> bool {
+    let unknown = |name: &str| vlk_prototypes::prototypes::for_image(name, image).is_none();
     let Some(function) = image.functions.get(&addr) else {
-        return image.imports.get(&addr).is_some_and(|name| {
-            crate::conventions::named::import(image, name)
-                .arguments
-                .is_none()
-        });
+        return image.imports.get(&addr).is_some_and(|name| unknown(name));
     };
     function.is_import_stub()
-        && crate::conventions::named::by_name(image, addr)
-            .arguments
-            .is_none()
+        && function.name.as_deref().is_none_or(unknown)
         && crate::conventions::undescribed::wide_float_function(image, addr).is_none()
         && !matches!(super::calls::declaration(image, addr), Ok(Some(_)))
 }
