@@ -121,21 +121,23 @@ pub(super) fn split_at_unwinding_calls(ir: &mut FunctionIr) {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let mut starts: FxHashSet<u64> = ir.code.blocks.iter().map(|block| block.start).collect();
     let mut split = Vec::with_capacity(ir.code.blocks.len());
-    for position in 0..ir.code.blocks.len() {
-        let block = &ir.code.blocks[position];
+    for (position, mut block) in std::mem::take(&mut ir.code.blocks).into_iter().enumerate() {
+        let unwinds = &cfg.unwinds[position];
+        if unwinds.is_empty() {
+            split.push(block);
+            continue;
+        }
         let mut cuts = Vec::new();
         // What the statements after the one looked at write.
         let mut written = FxHashSet::default();
         for (at, stmt) in block.stmts.iter().enumerate().rev() {
-            let mut own = FxHashSet::default();
-            vlk_ir::ir::visit::for_each_write(stmt, |register| {
-                own.insert(register);
-            });
             if let Some(call) = stmt.at
-                && cfg.unwinds[position].iter().any(|unwind| {
+                && unwinds.iter().any(|unwind| {
                     unwind.position == at
                         && live[unwind.pad].iter().any(|register| {
-                            *register != sp && written.contains(register) && !own.contains(register)
+                            *register != sp
+                                && written.contains(register)
+                                && !vlk_ir::ir::visit::statement_writes_register(stmt, *register)
                         })
                 })
                 && let Some((next, start)) = following(&block.stmts, at, call)
@@ -143,9 +145,10 @@ pub(super) fn split_at_unwinding_calls(ir: &mut FunctionIr) {
             {
                 cuts.push((next, start));
             }
-            written.extend(own);
+            vlk_ir::ir::visit::for_each_write(stmt, |register| {
+                written.insert(register);
+            });
         }
-        let block = &mut ir.code.blocks[position];
         let mut parts = Vec::with_capacity(cuts.len());
         for (next, start) in cuts {
             parts.push(Block {
@@ -153,13 +156,7 @@ pub(super) fn split_at_unwinding_calls(ir: &mut FunctionIr) {
                 stmts: block.stmts.split_off(next),
             });
         }
-        split.push(std::mem::replace(
-            block,
-            Block {
-                start: 0,
-                stmts: Vec::new(),
-            },
-        ));
+        split.push(block);
         split.extend(parts.into_iter().rev());
     }
     ir.code.blocks = split;

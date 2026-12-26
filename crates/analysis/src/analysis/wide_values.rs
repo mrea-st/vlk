@@ -150,6 +150,9 @@ pub(crate) fn of_go(program: &Program, address: u64) -> Option<Arc<WideValues>> 
         .facts()
         .wide_values
         .get_or((address, PASSED_ON), || {
+            if none_shown(program, address, PASSED_ON) {
+                return None;
+            }
             read(program, address, PASSED_ON)
                 .filter(|values| !values.results.is_empty())
                 .map(Arc::new)

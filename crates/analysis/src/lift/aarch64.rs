@@ -1105,9 +1105,10 @@ fn undecodable(instruction: &Instruction) -> bool {
 }
 
 pub(super) fn decode(bytes: &[u8], addr: u64) -> (Vec<Decoded<Instruction>>, Option<String>) {
-    let mut decoded = Vec::new();
+    let words = bytes.as_chunks().0;
+    let mut decoded = Vec::with_capacity(words.len());
     let mut pc = addr;
-    for word in bytes.as_chunks().0 {
+    for word in words {
         let Some(next) = pc.checked_add(4) else {
             return (
                 decoded,

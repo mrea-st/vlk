@@ -315,7 +315,6 @@ fn build<M: Machine>(
         mode,
     } = request;
     let image = program.image();
-    let mut exits = FxHashMap::default();
     let mut ends = FxHashMap::default();
     let mut passed: FxHashMap<u64, u64> = FxHashMap::default();
     if decoded.is_empty() {
@@ -336,6 +335,7 @@ fn build<M: Machine>(
             .map(|(d, _)| d.next),
     );
 
+    let mut exits = FxHashMap::with_capacity_and_hasher(targets.len(), Default::default());
     let mut blocks = Vec::new();
     let mut block_start = start;
     let mut pending = Vec::new();

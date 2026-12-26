@@ -540,27 +540,32 @@ fn assigned_together(mut values: Vec<(RegisterIndex, Expr)>) -> Vec<Stmt> {
 /// Removes the copies of compare operands no branch went on to read: most
 /// instructions set flags that nothing tests.
 pub(super) fn drop_unread_compare_operands(blocks: &mut [Block]) {
-    let mut read = FxHashSet::default();
-    for stmt in blocks.iter().flat_map(|block| &block.stmts) {
-        vlk_ir::ir::visit::for_each_read(stmt, |register| {
-            if FLAG_OPERANDS.contains(&register) {
-                read.insert(register);
-            }
-        });
-    }
-    for block in blocks.iter_mut() {
-        block.stmts.retain(|stmt| {
-            !matches!(&stmt.kind, StmtKind::Assign { dest, .. }
-                if FLAG_OPERANDS.contains(&dest.index) && !read.contains(&dest.index))
-        });
+    let assigns = |blocks: &[Block], registers: &[RegisterIndex]| {
+        blocks.iter().flat_map(|block| &block.stmts).any(
+            |stmt| matches!(&stmt.kind, StmtKind::Assign { dest, .. } if registers.contains(&dest.index)),
+        )
+    };
+    if assigns(blocks, &FLAG_OPERANDS) {
+        let mut read = FxHashSet::default();
+        for stmt in blocks.iter().flat_map(|block| &block.stmts) {
+            vlk_ir::ir::visit::for_each_read(stmt, |register| {
+                if FLAG_OPERANDS.contains(&register) {
+                    read.insert(register);
+                }
+            });
+        }
+        for block in blocks.iter_mut() {
+            block.stmts.retain(|stmt| {
+                !matches!(&stmt.kind, StmtKind::Assign { dest, .. }
+                    if FLAG_OPERANDS.contains(&dest.index) && !read.contains(&dest.index))
+            });
+        }
     }
     let saved = [
         vlk_ir::ir::temporaries::STRING_FLAGS,
         vlk_ir::ir::temporaries::STRING_OVERFLOW,
     ];
-    if !blocks.iter().flat_map(|block| &block.stmts).any(
-        |stmt| matches!(&stmt.kind, StmtKind::Assign { dest, .. } if saved.contains(&dest.index)),
-    ) {
+    if !assigns(blocks, &saved) {
         return;
     }
     let bit = |register: RegisterIndex| {
