@@ -20,9 +20,11 @@ pub(crate) fn clobber_wide_registers(blocks: &mut [Block]) {
     );
     let calls =
         |stmt: &Stmt| matches!(&stmt.kind, StmtKind::Call(call) if call.kind != CallKind::Syscall);
-    if named.is_empty() && !blocks.iter().flat_map(|block| &block.stmts).any(calls) {
-        for block in blocks {
-            block.stmts.retain(|stmt| !clears(stmt));
+    if named.is_empty() {
+        if !blocks.iter().flat_map(|block| &block.stmts).any(calls) {
+            for block in blocks {
+                block.stmts.retain(|stmt| !clears(stmt));
+            }
         }
         return;
     }
