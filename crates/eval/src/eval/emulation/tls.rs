@@ -61,16 +61,11 @@ pub(crate) fn initial(
         Isa::AArch64 => words.push((memory.tls_base + 0x28, value)),
         _ => {}
     }
-    for (&address, name) in &image.data_symbols {
-        let name = name.split('@').next().unwrap_or(name);
-        if name == "__stack_chk_guard"
-            || (image.format == Format::MachO && name == "___stack_chk_guard")
-        {
-            if !memory.check(address, u64::from(width), /* write */ false) {
-                return Err(format!("invalid stack guard at 0x{address:x}"));
-            }
-            words.push((address, value));
+    for &address in image.stack_guards() {
+        if !memory.check(address, u64::from(width), /* write */ false) {
+            return Err(format!("invalid stack guard at 0x{address:x}"));
         }
+        words.push((address, value));
     }
     let big_endian = image.byte_order() == Some(object::Endianness::Big);
     let mut bytes = Vec::new();

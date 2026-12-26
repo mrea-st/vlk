@@ -284,6 +284,8 @@ pub struct Image {
     /// The call ranges of `landing_pads` in address order, each with the
     /// furthest end among the ranges up to it. Built on first use.
     pub(super) landing_sites: std::sync::OnceLock<Vec<LandingSite>>,
+    /// Where the value is that guards stack frames. Built on first use.
+    pub(super) stack_guards: std::sync::OnceLock<Vec<u64>>,
     /// Resolved targets from branch relocations and local linkage stubs,
     /// keyed by instruction address.
     pub relocations: BTreeMap<u64, u64>,
@@ -656,6 +658,7 @@ impl Image {
             global_functions: Default::default(),
             stack_rows: Default::default(),
             landing_sites: Default::default(),
+            stack_guards: Default::default(),
             imports: BTreeMap::new(),
             import_addends: BTreeMap::new(),
             qualified_imports: FxHashMap::default(),
@@ -979,6 +982,22 @@ impl Image {
         pads.into_iter()
             .map(|pad| (pad, self.landing_pads[&pad].clone()))
             .collect()
+    }
+
+    /// Where the values are that the code compares to see its stack frames intact.
+    pub fn stack_guards(&self) -> &[u64] {
+        self.stack_guards.get_or_init(|| {
+            let named = |name: &str| {
+                let name = name.split('@').next().unwrap_or(name);
+                name == "__stack_chk_guard"
+                    || self.format == Format::MachO && name == "___stack_chk_guard"
+            };
+            self.data_symbols
+                .iter()
+                .filter(|(_, name)| named(name))
+                .map(|(address, _)| *address)
+                .collect()
+        })
     }
 
     /// The type descriptors of a Go image.
