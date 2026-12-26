@@ -265,6 +265,21 @@ pub(crate) fn view(
     }
 }
 
+/// Whether [`view`] of a field known as `known` as a `ty` leaves it as it is.
+fn viewed(known: &CType, ty: &CType, pointer: u8) -> bool {
+    match (known, ty) {
+        (
+            CType::Int {
+                bytes: known,
+                signed: known_signed,
+            },
+            CType::Int { bytes, signed },
+        ) if known == bytes => *known_signed || !signed,
+        (CType::Pointer(_), word) if word_wide(word, pointer) => true,
+        (known, ty) => known == ty,
+    }
+}
+
 fn word_wide(ty: &CType, pointer: u8) -> bool {
     matches!(ty, CType::Int { bytes, .. } if *bytes == pointer)
 }
@@ -287,6 +302,33 @@ impl Layout {
         self.arrays.is_empty()
             && !self.fields.is_empty()
             && self.fields.iter().all(|(offset, _)| *offset == 0)
+    }
+
+    /// Whether a layout [`Self::merged`] gave holds all the evidence of `other`, so that
+    /// merging them gives it again.
+    pub(crate) fn includes(&self, other: &Layout, pointer: u8) -> bool {
+        let array_at = |offset: u64| {
+            let after = self.arrays.partition_point(|array| array.offset <= offset);
+            self.arrays[..after].last()
+        };
+        let shown = |fields: &[(u64, CType)], offset: u64, ty: &CType| {
+            fields
+                .iter()
+                .any(|(known, known_ty)| *known == offset && viewed(known_ty, ty, pointer))
+        };
+        other.arrays.iter().all(|array| {
+            array_at(array.offset).is_some_and(|known| {
+                known.offset == array.offset
+                    && known.stride == array.stride
+                    && known.reach >= array.reach
+                    && (array.fields.iter()).all(|(offset, ty)| shown(&known.fields, *offset, ty))
+            })
+        }) && other.fields.iter().all(|(offset, ty)| {
+            match array_at(*offset).filter(|array| offset - array.offset < array.stride) {
+                Some(array) => shown(&array.fields, offset - array.offset, ty),
+                None => shown(&self.fields, *offset, ty),
+            }
+        })
     }
 
     /// Both layouts' evidence together, or None where they conflict: different widths

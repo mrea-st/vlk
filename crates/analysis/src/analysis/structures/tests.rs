@@ -1000,3 +1000,54 @@ fn a_variable_read_before_it_is_set_holds_more_than_one_value() {
     assert!(settings.single(7) && settings.single(v) && settings.single(w));
     assert!(!settings.single(u));
 }
+
+/// A layout includes another exactly where merging them gives it again.
+#[test]
+fn a_layout_includes_what_merging_does_not_change() {
+    use super::members::{ArrayMember, Layout};
+    let types = [
+        CType::int(4, false),
+        CType::int(4, true),
+        CType::int(8, false),
+        CType::pointer_to(CType::Void),
+        CType::pointer_to(CType::int(1, false)),
+    ];
+    let array = |offset: u64, stride: u64, reach: u64, field: Option<(u64, CType)>| ArrayMember {
+        offset,
+        stride,
+        fields: field.into_iter().collect(),
+        reach,
+    };
+    let mut evidence = vec![Layout::default()];
+    for ty in &types {
+        for offset in [0, 4, 8, 16, 24] {
+            evidence.push(Layout::scalars(vec![(offset, ty.clone())]));
+        }
+        evidence.push(Layout::scalars(vec![(0, ty.clone()), (8, ty.clone())]));
+        for (offset, stride, reach) in [(8, 8, 1), (8, 8, 2), (8, 16, 1), (16, 8, 1)] {
+            evidence.push(Layout {
+                fields: Vec::new(),
+                arrays: vec![array(offset, stride, reach, Some((0, ty.clone())))],
+            });
+        }
+    }
+    let mut included = 0;
+    for size in [None, Some(32)] {
+        let merged = |one: &Layout, other: &Layout| one.merged(other, size, 8);
+        let single: Vec<Layout> = evidence
+            .iter()
+            .filter_map(|one| merged(&Layout::default(), one))
+            .collect();
+        let pairs = single
+            .iter()
+            .flat_map(|one| evidence.iter().filter_map(|other| merged(one, other)));
+        for known in pairs {
+            for other in &evidence {
+                let same = merged(&known, other).as_ref() == Some(&known);
+                assert_eq!(known.includes(other, 8), same, "{known:?} and {other:?}");
+                included += usize::from(same);
+            }
+        }
+    }
+    assert!(included > 0);
+}

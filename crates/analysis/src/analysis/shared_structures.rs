@@ -1,4 +1,5 @@
 use rustc_hash::FxHashMap;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use vlk_arch::arch::RegisterIndex;
 
@@ -346,6 +347,12 @@ impl Summary {
                 .map(|node| (node, node_facts(ir, &accesses, node)))
                 .collect()
         };
+        // They are read by the tags of the seeds alone.
+        let fields = if seeds.is_empty() {
+            FxHashMap::default()
+        } else {
+            field_pointers(ir)
+        };
         Summary {
             addr: ir.addr,
             pointer,
@@ -361,7 +368,7 @@ impl Summary {
                 .filter_map(|definition| definition.name.split_whitespace().next_back())
                 .map(str::to_owned)
                 .collect(),
-            fields: field_pointers(ir),
+            fields,
             structures: ir
                 .types
                 .structures
@@ -431,13 +438,14 @@ fn node_facts(ir: &FunctionIr, accesses: &Accesses, node: Node) -> Facts {
 /// The pointer flow of a set of functions: which nodes hold the same pointers, and
 /// the layouts the functions already recovered for some of them.
 struct Flow<'s> {
+    /// Every node in it, ascending. The rest names one by its position here.
+    nodes: Vec<Node>,
     /// The edges within one function, or through a shared static address.
-    edges: Vec<(Node, Node)>,
-    /// The edges from a caller to its callee's parameter or result, the callee's last.
-    calls: Vec<(Node, Node)>,
-    /// The edges from an argument to the callee's parameter.
-    arguments: BTreeSet<(Node, Node)>,
-    seeds: BTreeMap<Node, &'s Seed>,
+    edges: Vec<(usize, usize)>,
+    /// The edges from a caller to its callee's parameter or result, the callee's last,
+    /// with whether they pass an argument.
+    calls: Vec<(usize, usize, bool)>,
+    seeds: Vec<Option<&'s Seed>>,
 }
 
 fn flow<'s>(summaries: &[&'s Summary]) -> Flow<'s> {
@@ -446,56 +454,57 @@ fn flow<'s>(summaries: &[&'s Summary]) -> Flow<'s> {
         .enumerate()
         .map(|(i, summary)| (summary.addr, i))
         .collect();
-    let mut flow = Flow {
-        edges: Vec::new(),
-        calls: Vec::new(),
-        arguments: BTreeSet::new(),
-        seeds: BTreeMap::new(),
-    };
+    let mut edges = Vec::new();
+    let mut calls = Vec::new();
+    let mut seeds = Vec::new();
     for (i, summary) in summaries.iter().enumerate() {
-        for (node, seed) in &summary.seeds {
-            flow.seeds.insert(node.of(i), seed);
-        }
+        seeds.extend((summary.seeds.iter()).map(|(node, seed)| (node.of(i), seed)));
         for edge in &summary.edges {
             match edge {
-                Edge::Flow(a, b) => flow.edges.push((a.of(i), b.of(i))),
+                Edge::Flow(a, b) => edges.push((a.of(i), b.of(i))),
                 Edge::Argument(from, target, register) => {
                     if let Some(&callee) = positions.get(target)
                         && summaries[callee].pointer_params.contains(register)
                     {
-                        let edge = (from.of(i), Node::Register(callee, *register));
-                        flow.calls.push(edge);
-                        flow.arguments.insert(edge);
+                        calls.push((from.of(i), Node::Register(callee, *register), true));
                     }
                 }
                 Edge::Result(dest, target) => {
                     if let Some(&callee) = positions.get(target)
                         && summaries[callee].returns_pointer
                     {
-                        flow.calls.push((dest.of(i), Node::Return(callee)));
+                        calls.push((dest.of(i), Node::Return(callee), false));
                     }
                 }
                 Edge::Tail(target) => {
                     if let Some(&callee) = positions.get(target)
                         && summaries[callee].returns_pointer
                     {
-                        flow.calls.push((Node::Return(i), Node::Return(callee)));
+                        calls.push((Node::Return(i), Node::Return(callee), false));
                     }
                 }
             }
         }
     }
-    flow
-}
-
-/// The node that stands for the set `node` is in, bringing those on the way closer to it.
-fn root_of(roots: &mut BTreeMap<Node, Node>, mut node: Node) -> Node {
-    while let Some(&parent) = roots.get(&node).filter(|parent| **parent != node) {
-        let above = roots.get(&parent).copied().unwrap_or(parent);
-        roots.insert(node, above);
-        node = above;
+    let mut nodes: Vec<Node> = (edges.iter().flat_map(|(a, b)| [*a, *b]))
+        .chain(calls.iter().flat_map(|(a, b, _)| [*a, *b]))
+        .chain(seeds.iter().map(|(node, _)| *node))
+        .collect();
+    nodes.sort_unstable();
+    nodes.dedup();
+    let at = |node: Node| nodes.binary_search(&node).expect("a node listed before");
+    let mut seeded = vec![None; nodes.len()];
+    for (node, seed) in seeds {
+        seeded[at(node)] = Some(seed);
     }
-    node
+    Flow {
+        edges: edges.into_iter().map(|(a, b)| (at(a), at(b))).collect(),
+        calls: (calls.into_iter())
+            .map(|(a, b, argument)| (at(a), at(b), argument))
+            .collect(),
+        seeds: seeded,
+        nodes,
+    }
 }
 
 /// What a node's own accesses show of the structure it points at.
@@ -516,7 +525,7 @@ enum Evidence {
 /// together.
 #[derive(Clone)]
 struct Class {
-    nodes: Vec<Node>,
+    nodes: Vec<usize>,
     layout: Layout,
     size: Option<u64>,
     seeded: bool,
@@ -526,45 +535,92 @@ struct Class {
     agrees: bool,
 }
 
+/// What the evidence of some nodes shows together for an element size.
+struct Shown<'c> {
+    size: Option<u64>,
+    layout: Cow<'c, Layout>,
+    seeded: bool,
+    accessed: usize,
+}
+
+impl Shown<'_> {
+    fn nothing(size: Option<u64>) -> Self {
+        Self {
+            size,
+            layout: Cow::Owned(Layout::default()),
+            seeded: false,
+            accessed: 0,
+        }
+    }
+}
+
+/// Which set each node is in, and the sets.
+#[derive(Clone)]
+struct Classes {
+    /// A node nearer to the one that stands for its set; that one names itself.
+    root: Vec<usize>,
+    /// By the node that stands for the set, once it is started.
+    of: Vec<Option<Class>>,
+}
+
+impl Classes {
+    /// The node that stands for the set `node` is in.
+    fn root(&self, mut node: usize) -> usize {
+        while self.root[node] != node {
+            node = self.root[node];
+        }
+        node
+    }
+
+    /// [`Self::root`], bringing the nodes on the way closer to it.
+    fn find(&mut self, mut node: usize) -> usize {
+        while self.root[node] != node {
+            self.root[node] = self.root[self.root[node]];
+            node = self.root[node];
+        }
+        node
+    }
+
+    fn started(&self, node: usize) -> bool {
+        self.root[node] != node || self.of[node].is_some()
+    }
+}
+
 struct Unifier<'a, 's> {
     pointer: u8,
-    seeds: &'a BTreeMap<Node, &'s Seed>,
+    flow: &'a Flow<'s>,
     summaries: &'a [&'s Summary],
-    /// The evidence of each node for an array element size.
-    evidence: BTreeMap<(Node, Option<u64>), Evidence>,
-    root: BTreeMap<Node, Node>,
-    classes: BTreeMap<Node, Class>,
+    /// The evidence of each node for the array element sizes asked about.
+    evidence: Vec<Vec<(Option<u64>, Evidence)>>,
+    classes: Classes,
 }
 
 impl Unifier<'_, '_> {
-    fn find(&mut self, node: Node) -> Node {
-        root_of(&mut self.root, node)
-    }
-
-    fn facts(&self, node: Node) -> Option<&Facts> {
-        let i = node.function()?;
-        self.summaries[i].facts.get(&node.of(0))
+    fn facts(&self, node: usize) -> Option<&Facts> {
+        let node = self.flow.nodes[node];
+        self.summaries[node.function()?].facts.get(&node.of(0))
     }
 
     /// The element size the node's own accesses or recovered layout show.
-    fn size_of(&self, node: Node) -> Option<u64> {
-        match self.seeds.get(&node) {
+    fn size_of(&self, node: usize) -> Option<u64> {
+        match self.flow.seeds[node] {
             Some(seed) => seed.size,
             None => self.facts(node).and_then(|facts| facts.size),
         }
     }
 
-    fn evidence(&mut self, node: Node, size: Option<u64>) -> Evidence {
-        if let Some(known) = self.evidence.get(&(node, size)) {
-            return known.clone();
-        }
-        let found = self.evidence_anew(node, size);
-        self.evidence.insert((node, size), found.clone());
-        found
+    fn evidence(&mut self, node: usize, size: Option<u64>) -> &Evidence {
+        let known = self.evidence[node].iter().position(|(of, _)| *of == size);
+        let at = known.unwrap_or_else(|| {
+            let found = self.evidence_anew(node, size);
+            self.evidence[node].push((size, found));
+            self.evidence[node].len() - 1
+        });
+        &self.evidence[node][at].1
     }
 
-    fn evidence_anew(&self, node: Node, size: Option<u64>) -> Evidence {
-        if let Some(seed) = self.seeds.get(&node) {
+    fn evidence_anew(&self, node: usize, size: Option<u64>) -> Evidence {
+        if let Some(seed) = self.flow.seeds[node] {
             return match &seed.layout {
                 Some(layout) if seed.size == size => Evidence::Layout {
                     layout: layout.clone(),
@@ -597,82 +653,93 @@ impl Unifier<'_, '_> {
         }
     }
 
-    /// The class of no nodes yet, with an element size.
-    fn empty(size: Option<u64>) -> Class {
-        Class {
-            nodes: Vec::new(),
-            layout: Layout::default(),
-            size,
-            seeded: false,
-            accessed: 0,
-            agrees: true,
-        }
-    }
-
-    /// `class` with `nodes` added, or None where their evidence conflicts.
-    fn extended(&mut self, mut class: Class, nodes: &[Node]) -> Option<Class> {
-        let size = class.size;
+    /// `shown` with what `nodes` show, or None where their evidence conflicts.
+    fn extended<'c>(&mut self, mut shown: Shown<'c>, nodes: &[usize]) -> Option<Shown<'c>> {
+        let (size, pointer) = (shown.size, self.pointer);
         for &node in nodes {
+            let seeded = self.flow.seeds[node].is_some();
             match self.evidence(node, size) {
                 Evidence::Nothing => {}
                 Evidence::Fixed => return None,
                 Evidence::Layout { layout, accessed } => {
-                    class.layout = class.layout.merged(&layout, size, self.pointer)?;
-                    class.seeded |= self.seeds.contains_key(&node);
-                    class.accessed += usize::from(accessed);
+                    if !shown.layout.includes(layout, pointer) {
+                        shown.layout = Cow::Owned(shown.layout.merged(layout, size, pointer)?);
+                    }
+                    shown.seeded |= seeded;
+                    shown.accessed += usize::from(*accessed);
                 }
             }
         }
-        class.nodes.extend(nodes);
-        Some(class)
+        Some(shown)
     }
 
-    fn start(&mut self, node: Node) {
-        if self.root.contains_key(&node) {
-            return;
+    fn start(&mut self, node: usize) {
+        if !self.classes.started(node) {
+            self.classes.of[node] = Some(self.alone(node));
         }
-        self.root.insert(node, node);
-        let class = self.alone(node);
-        self.classes.insert(node, class);
     }
 
     /// The class of `node` by itself.
-    fn alone(&mut self, node: Node) -> Class {
+    fn alone(&mut self, node: usize) -> Class {
         let size = self.size_of(node);
-        self.extended(Self::empty(size), &[node])
-            .unwrap_or_else(|| Class {
-                nodes: vec![node],
-                agrees: false,
-                ..Self::empty(size)
-            })
+        let shown = self.extended(Shown::nothing(size), &[node]);
+        let agrees = shown.is_some();
+        let shown = shown.unwrap_or_else(|| Shown::nothing(size));
+        Class {
+            nodes: vec![node],
+            layout: shown.layout.into_owned(),
+            size,
+            seeded: shown.seeded,
+            accessed: shown.accessed,
+            agrees,
+        }
     }
+
     /// Joins the classes of `a` and `b` when their evidence agrees. Where `a` is an
     /// argument for the parameter `b`, a parameter read only at offset 0 may take the
     /// first member of the structure the argument points at, rather than the structure.
-    fn join(&mut self, a: Node, b: Node, argument: bool) -> bool {
+    fn join(&mut self, a: usize, b: usize, argument: bool) -> bool {
         self.start(a);
         self.start(b);
-        let (a, b) = (self.find(a), self.find(b));
+        let (a, b) = (self.classes.find(a), self.classes.find(b));
         if a == b {
             return false;
         }
-        let (Some(first), Some(second)) = (self.classes.remove(&a), self.classes.remove(&b)) else {
+        let (Some(mut first), Some(second)) =
+            (self.classes.of[a].take(), self.classes.of[b].take())
+        else {
             return false;
         };
-        let Some(class) = self.merged(&first, &second, argument) else {
-            self.classes.insert(a, first);
-            self.classes.insert(b, second);
+        let Some(shown) = self.merged(&first, &second, argument) else {
+            self.classes.of[a] = Some(first);
+            self.classes.of[b] = Some(second);
             return false;
         };
+        let (size, seeded, accessed) = (shown.size, shown.seeded, shown.accessed);
+        if let Cow::Owned(layout) = shown.layout {
+            first.layout = layout;
+        }
+        first.nodes.extend(second.nodes);
         let (keep, gone) = (a.min(b), a.max(b));
-        self.root.insert(gone, keep);
-        self.classes.insert(keep, class);
+        self.classes.root[gone] = keep;
+        self.classes.of[keep] = Some(Class {
+            size,
+            seeded,
+            accessed,
+            agrees: true,
+            ..first
+        });
         true
     }
 
-    /// The class of the nodes of `first` and `second` together, or None where their
-    /// evidence conflicts.
-    fn merged(&mut self, first: &Class, second: &Class, argument: bool) -> Option<Class> {
+    /// What the nodes of `first` and `second` show together, or None where their evidence
+    /// conflicts.
+    fn merged<'c>(
+        &mut self,
+        first: &'c Class,
+        second: &Class,
+        argument: bool,
+    ) -> Option<Shown<'c>> {
         if argument
             && second.layout.first_member_only()
             && (first.layout.fields.iter().any(|(offset, _)| *offset != 0)
@@ -693,14 +760,17 @@ impl Unifier<'_, '_> {
         };
         // The nodes add their evidence in order, so with the same element size
         // the second class goes on from what the first already found.
-        if first.size == size {
-            return first
-                .agrees
-                .then(|| self.extended(first.clone(), &second.nodes))
-                .flatten();
-        }
-        let class = self.extended(Self::empty(size), &first.nodes)?;
-        self.extended(class, &second.nodes)
+        let shown = if first.size == size {
+            first.agrees.then_some(Shown {
+                size,
+                layout: Cow::Borrowed(&first.layout),
+                seeded: first.seeded,
+                accessed: first.accessed,
+            })
+        } else {
+            self.extended(Shown::nothing(size), &first.nodes)
+        };
+        self.extended(shown?, &second.nodes)
     }
 
     /// Whether a node of `class` shows anything of what it points at.
@@ -711,19 +781,11 @@ impl Unifier<'_, '_> {
             .any(|node| !matches!(self.evidence(*node, class.size), Evidence::Nothing))
     }
 
-    /// The class `node` had in `state`, a copy of the unifier's roots and classes.
-    fn class_in(
-        &mut self,
-        state: &(BTreeMap<Node, Node>, BTreeMap<Node, Class>),
-        node: Node,
-    ) -> Class {
-        let mut at = node;
-        while let Some(parent) = state.0.get(&at).filter(|parent| **parent != at) {
-            at = *parent;
-        }
-        match state.1.get(&at) {
-            Some(class) => class.clone(),
-            None => self.alone(node),
+    /// The class `node` had in `state`, a copy of the classes.
+    fn class_in<'c>(&mut self, state: &'c Classes, node: usize) -> Cow<'c, Class> {
+        match &state.of[state.root(node)] {
+            Some(class) => Cow::Borrowed(class),
+            None => Cow::Owned(self.alone(node)),
         }
     }
 }
@@ -731,16 +793,19 @@ impl Unifier<'_, '_> {
 /// Unifies the nodes along the edges, in order, wherever the evidence of both sides
 /// agrees, and then the fields of each class reached through several of its pointers.
 fn unify(flow: &Flow<'_>, summaries: &[&Summary]) -> Vec<Class> {
+    let count = flow.nodes.len();
     let mut unifier = Unifier {
         pointer: summaries.first().map_or(8, |summary| summary.pointer),
-        seeds: &flow.seeds,
+        flow,
         summaries,
-        evidence: BTreeMap::new(),
-        root: BTreeMap::new(),
-        classes: BTreeMap::new(),
+        evidence: vec![Vec::new(); count],
+        classes: Classes {
+            root: (0..count).collect(),
+            of: vec![None; count],
+        },
     };
-    for node in flow.seeds.keys() {
-        unifier.start(*node);
+    for node in (0..count).filter(|node| flow.seeds[*node].is_some()) {
+        unifier.start(node);
     }
     for (a, b) in &flow.edges {
         unifier.join(*a, *b, false);
@@ -748,39 +813,42 @@ fn unify(flow: &Flow<'_>, summaries: &[&Summary]) -> Vec<Class> {
     // A parameter or result that the callers' types meet at, where they conflict among
     // themselves while the callee's own code shows nothing they conflict with, is
     // generic, as an allocator's result is: it takes none of them.
-    let within = (unifier.root.clone(), unifier.classes.clone());
-    let mut generic: BTreeSet<Node> = BTreeSet::new();
+    let within = unifier.classes.clone();
+    let mut generic = vec![false; count];
     loop {
         let mut found = Vec::new();
-        for (a, b) in flow.calls.iter().filter(|(_, b)| !generic.contains(b)) {
-            let argument = flow.arguments.contains(&(*a, *b));
-            let joined = unifier.join(*a, *b, argument);
-            if joined || unifier.find(*a) == unifier.find(*b) {
+        for &(a, b, argument) in flow.calls.iter().filter(|(_, b, _)| !generic[*b]) {
+            let joined = unifier.join(a, b, argument);
+            if joined || unifier.classes.find(a) == unifier.classes.find(b) {
                 continue;
             }
-            let (caller, callee) = (unifier.class_in(&within, *a), unifier.class_in(&within, *b));
+            let (caller, callee) = (unifier.class_in(&within, a), unifier.class_in(&within, b));
             if !unifier.evidenced(&callee) || unifier.merged(&caller, &callee, argument).is_some() {
-                found.push(*b);
+                found.push(b);
             }
         }
         if found.is_empty() {
             break;
         }
-        generic.extend(found);
-        unifier.root = within.0.clone();
-        unifier.classes = within.1.clone();
+        for node in found {
+            generic[node] = true;
+        }
+        unifier.classes.clone_from(&within);
     }
     loop {
         // The same field of one structure holds the same pointers.
-        let mut fields: BTreeMap<(Node, u64), Vec<Node>> = BTreeMap::new();
-        for node in unifier.root.keys().copied().collect::<Vec<_>>() {
-            let (base, offset) = match node {
+        let mut fields: BTreeMap<(usize, u64), Vec<usize>> = BTreeMap::new();
+        for node in 0..count {
+            let (base, offset) = match flow.nodes[node] {
                 Node::Field(i, register, offset) => (Node::Register(i, register), offset),
                 Node::SlotField(i, slot, offset) => (Node::Slot(i, slot), offset),
                 _ => continue,
             };
-            if unifier.root.contains_key(&base) {
-                let class = unifier.find(base);
+            if unifier.classes.started(node)
+                && let Ok(base) = flow.nodes.binary_search(&base)
+                && unifier.classes.started(base)
+            {
+                let class = unifier.classes.find(base);
                 fields.entry((class, offset)).or_default().push(node);
             }
         }
@@ -794,7 +862,7 @@ fn unify(flow: &Flow<'_>, summaries: &[&Summary]) -> Vec<Class> {
             break;
         }
     }
-    unifier.classes.into_values().collect()
+    unifier.classes.of.into_iter().flatten().collect()
 }
 
 /// The size and layout of a structure a function declares under some tag.
@@ -867,7 +935,9 @@ impl Sharing {
                 && class
                     .nodes
                     .iter()
-                    .filter(|node| matches!(node, Node::Register(..) | Node::Slot(..)))
+                    .filter(|node| {
+                        matches!(flow.nodes[**node], Node::Register(..) | Node::Slot(..))
+                    })
                     .count()
                     < 2)
                 || class.layout.members(pointer) < 2
@@ -879,13 +949,16 @@ impl Sharing {
             let functions: BTreeSet<usize> = class
                 .nodes
                 .iter()
-                .filter_map(|node| node.function())
+                .filter_map(|node| flow.nodes[*node].function())
                 .collect();
             for i in functions {
                 by_function.entry(i).or_default().push(at);
             }
             let nodes = (class.nodes.into_iter())
-                .map(|node| (node, flow.seeds.get(&node).map(|seed| seed.name.clone())))
+                .map(|node| {
+                    let seed = flow.seeds[node].map(|seed| seed.name.clone());
+                    (flow.nodes[node], seed)
+                })
                 .collect();
             shared.push(Shared::named("", &class.layout, class.size, nodes));
             layouts.push((class.layout, class.size));
