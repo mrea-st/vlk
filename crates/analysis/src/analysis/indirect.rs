@@ -5,10 +5,11 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeSet;
 use vlk_arch::arch::RegisterIndex;
 
+use vlk_ir::ir::visit::Writes;
 use vlk_ir::ir::{BinOp, Block, Call, Expr, Select, Stmt, StmtKind, Table, Via, cfg};
 use vlk_loader::loader::Image;
 use vlk_program::program::Program;
-use vlk_types::types::{AbiLocation, CType, Convention, Passing};
+use vlk_types::types::{AbiLocation, CType, Convention, Passing, Registers};
 
 use super::sorted::Sorted;
 use crate::lift::Summaries;
@@ -54,9 +55,52 @@ impl Rest {
     }
 }
 
+/// The machine registers that ways into a block brought different values in, by the block,
+/// each register once.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Joined(Vec<(u32, Registers)>);
+
+impl Joined {
+    fn all(&self) -> Registers {
+        let each = self.0.iter().map(|(_, registers)| *registers);
+        each.fold(Registers::default(), Registers::union)
+    }
+
+    fn at(&self, block: u32) -> Registers {
+        let found = self.0.iter().find(|(at, _)| *at == block);
+        found.map_or_else(Registers::default, |(_, registers)| *registers)
+    }
+
+    fn block_of(&self, index: RegisterIndex) -> Option<u32> {
+        let mut each = self.0.iter();
+        let found = each.find(|(_, registers)| registers.contains(index));
+        found.map(|(block, _)| *block)
+    }
+
+    fn insert(&mut self, block: u32, registers: Registers) {
+        if registers.is_empty() {
+            return;
+        }
+        match self.0.binary_search_by_key(&block, |(at, _)| *at) {
+            Ok(at) => self.0[at].1 = self.0[at].1.union(registers),
+            Err(at) => self.0.insert(at, (block, registers)),
+        }
+    }
+
+    fn remove(&mut self, registers: Registers) {
+        self.0.retain_mut(|(_, held)| {
+            *held = held.difference(registers);
+            !held.is_empty()
+        });
+    }
+}
+
 #[derive(Debug, Clone)]
 struct State {
-    /// Those of which `rest` does not tell.
+    /// The machine registers of which nothing is known.
+    unknown: Registers,
+    joined: Joined,
+    /// The other registers of which `rest` does not tell.
     regs: Sorted<RegisterIndex, Value>,
     rest: Rest,
     memory: Sorted<(Value, u8), Value>,
@@ -65,31 +109,63 @@ struct State {
 }
 
 impl State {
-    fn entry() -> Self {
+    fn new(rest: Rest, exposed: bool) -> Self {
         State {
+            unknown: Registers::default(),
+            joined: Joined::default(),
             regs: Sorted::default(),
-            rest: Rest::Entry,
+            rest,
             memory: Sorted::default(),
-            exposed: false,
+            exposed,
         }
+    }
+
+    fn entry() -> Self {
+        Self::new(Rest::Entry, false)
     }
 
     /// Before code that anything may have run ahead of.
     fn unknown(rest: Rest) -> Self {
-        State {
-            regs: Sorted::default(),
-            rest,
-            memory: Sorted::default(),
-            exposed: true,
-        }
+        Self::new(rest, true)
     }
 
     fn reg(&self, index: RegisterIndex) -> Value {
-        self.regs.get(index).unwrap_or_else(|| self.rest.reg(index))
+        if self.unknown.contains(index) {
+            return Value::Unknown;
+        }
+        if let Some(block) = self.joined.block_of(index) {
+            return Rest::Join(block).reg(index);
+        }
+        let listed = self.regs.get(index);
+        listed.unwrap_or_else(|| self.rest.reg(index))
     }
 
     fn set(&mut self, index: RegisterIndex, value: Value) {
-        self.regs.insert(index, value);
+        let register = Registers::from_iter([index]);
+        self.unknown = self.unknown.difference(register);
+        self.joined.remove(register);
+        match value {
+            Value::Unknown if index < Registers::LIMIT => {
+                self.regs.remove(index);
+                self.unknown.insert(index);
+            }
+            Value::Sym(Base::Join(block, of), 0) if of == index && index < Registers::LIMIT => {
+                self.regs.remove(index);
+                self.joined.insert(block, register);
+            }
+            _ => {
+                self.regs.insert(index, value);
+            }
+        }
+    }
+
+    fn forget_written(&mut self, writes: &Writes) {
+        self.unknown = self.unknown.union(writes.machine);
+        self.joined.remove(writes.machine);
+        self.regs.retain(|index, _| !writes.machine.contains(index));
+        for index in writes.others() {
+            self.regs.insert(index, Value::Unknown);
+        }
     }
 
     /// Keeps what `other` knows alike at the entry of `block`, and tells whether that
@@ -99,40 +175,48 @@ impl State {
             (a, b) if a == b && a != Rest::Unknown => a,
             _ => Rest::Join(block),
         };
-        let mut exposed = self.exposed || other.exposed;
-        let mut regs = Sorted::with_capacity(self.regs.len());
-        let mut own = self.regs.iter().peekable();
-        let mut others = other.regs.iter().peekable();
-        while let Some((index, _)) = own
-            .peek()
-            .into_iter()
-            .chain(others.peek())
-            .min_by_key(|(index, _)| *index)
-            .copied()
-        {
-            let next = |known: &mut std::iter::Peekable<_>, rest: Rest| {
-                let known = known.next_if(|(register, _)| *register == index);
-                known.map_or_else(|| rest.reg(index), |(_, value)| value)
-            };
-            let values = (next(&mut own, self.rest), next(&mut others, other.rest));
-            exposed |= values.0 != values.1 && (on_stack(values.0) || on_stack(values.1));
+        let mut found = Self::new(rest, self.exposed || other.exposed);
+        // Two registers without a value of their own differ but where one block joined both.
+        let plain = |state: &State| state.unknown.union(state.joined.all());
+        let both = plain(self).intersection(plain(other));
+        let mut apart = both;
+        for (from, registers) in &self.joined.0 {
+            let alike = registers.intersection(other.joined.at(*from));
+            apart = apart.difference(alike);
+            found.joined.insert(*from, alike);
+        }
+        found.joined.insert(block, apart);
+        let single = plain(self).union(plain(other)).difference(both);
+        let listed = self.regs.iter().chain(other.regs.iter());
+        let listed = listed.map(|(index, _)| index);
+        let mut indexes: Vec<RegisterIndex> = single.iter().chain(listed).collect();
+        indexes.sort_unstable();
+        indexes.dedup();
+        for index in indexes {
+            let values = (self.reg(index), other.reg(index));
+            found.exposed |= values.0 != values.1 && (on_stack(values.0) || on_stack(values.1));
             let value = match values {
                 (Value::Const(a, from_a), Value::Const(b, from_b)) if a == b => {
                     Value::Const(a, if from_a == from_b { from_a } else { None })
                 }
                 (a, b) if a == b && a != Value::Unknown => a,
-                _ => Value::Sym(Base::Join(block, index), 0),
+                _ => Rest::Join(block).reg(index),
             };
             if value != rest.reg(index) {
-                regs.insert(index, value);
+                found.set(index, value);
             }
         }
+        if let Rest::Join(of) = rest {
+            found.joined.remove(found.joined.at(of));
+        }
         let forgotten = self.memory.agree(&other.memory);
-        let changed =
-            (rest, exposed) != (self.rest, self.exposed) || regs != self.regs || forgotten;
-        self.regs = regs;
-        self.rest = rest;
-        self.exposed = exposed;
+        found.memory = std::mem::take(&mut self.memory);
+        let changed = forgotten
+            || (found.rest, found.exposed) != (self.rest, self.exposed)
+            || found.joined != self.joined
+            || !self.unknown.is_empty()
+            || found.regs != self.regs;
+        *self = found;
         changed
     }
 }
@@ -523,9 +607,7 @@ impl Tracker<'_> {
                 if !reached.is_some_and(|target| self.keeps_tables(state, target)) {
                     self.forget(state, None);
                 }
-                for register in vlk_ir::ir::visit::statement_writes(stmt) {
-                    state.set(register, Value::Unknown);
-                }
+                state.forget_written(&vlk_ir::ir::visit::statement_writes(stmt));
                 for (register, value) in outputs {
                     state.set(register, value);
                 }
@@ -549,6 +631,8 @@ impl Tracker<'_> {
                         }
                     }
                     None => {
+                        state.unknown = Registers::default();
+                        state.joined = Joined::default();
                         state.regs.clear();
                         state.rest = Rest::Unknown;
                     }
@@ -576,6 +660,32 @@ impl Tracker<'_> {
             }
         }
         cfg::forward(&mut &*self, blocks, &graph, starts)
+    }
+}
+
+impl Tracker<'_> {
+    /// Gives `see` each statement that is `asked` about, its place, and what is known before
+    /// it where `entries` holds as the blocks are entered.
+    fn visit(
+        &self,
+        blocks: &[Block],
+        entries: Vec<Option<State>>,
+        asked: impl Fn(&Stmt) -> bool,
+        mut see: impl FnMut((u32, u32), &State, &Stmt),
+    ) {
+        for (index, (block, state)) in blocks.iter().zip(entries).enumerate() {
+            let last = block.stmts.iter().rposition(&asked);
+            let (Some(last), Some(mut state)) = (last, state) else {
+                continue;
+            };
+            for (position, stmt) in block.stmts[..=last].iter().enumerate() {
+                let site = (index as u32, position as u32);
+                if asked(stmt) {
+                    see(site, &state, stmt);
+                }
+                self.step(&mut state, stmt, site);
+            }
+        }
     }
 }
 
@@ -997,26 +1107,15 @@ pub(crate) fn resolve(blocks: &mut [Block], pads: &[(u64, Vec<(u64, u64)>)], pro
             vlk_loader::loader::dwarf::virtual_calls::function_types(image, block.start)
         })
     };
-    let entry = tracker.solve(blocks, pads);
+    let entries = tracker.solve(blocks, pads);
     let mut decisions = Vec::new();
-    for (index, block) in blocks.iter().enumerate() {
-        let Some(mut state) = entry[index].clone() else {
-            continue;
-        };
-        for (position, stmt) in block.stmts.iter().enumerate() {
-            let site = (index as u32, position as u32);
-            if indirect(stmt)
-                && let Some(Call {
-                    through: Some(through),
-                    ..
-                }) = stmt.call()
-                && let Some(decision) = decide(&tracker, &state, through, site, types.as_deref())
-            {
-                decisions.push((index, position, decision));
-            }
-            tracker.step(&mut state, stmt, site);
+    tracker.visit(blocks, entries, indirect, |site, state, stmt| {
+        if let Some(through) = stmt.call().and_then(|call| call.through.as_ref())
+            && let Some(decision) = decide(&tracker, state, through, site, types.as_deref())
+        {
+            decisions.push((site.0 as usize, site.1 as usize, decision));
         }
-    }
+    });
     let summaries = |target| super::summary(program, target);
     let go = blocks
         .first()
@@ -1132,18 +1231,14 @@ fn trace(
         constructors: false,
         returns: None,
     };
-    let entry = tracker.solve(blocks, &[]);
-    for (index, (block, state)) in blocks.iter().zip(entry).enumerate() {
-        let Some(mut state) = state else { continue };
-        for (position, stmt) in block.stmts.iter().enumerate() {
-            let site = (index as u32, position as u32);
-            if let Some(through) = through(stmt) {
-                let value = tracker.eval(&state, through, site, &mut 0);
-                found((index, position), &tracker, value);
-            }
-            tracker.step(&mut state, stmt, site);
+    let entries = tracker.solve(blocks, &[]);
+    let asked = |stmt: &Stmt| through(stmt).is_some();
+    tracker.visit(blocks, entries, asked, |site, state, stmt| {
+        if let Some(through) = through(stmt) {
+            let value = tracker.eval(state, through, site, &mut 0);
+            found((site.0 as usize, site.1 as usize), &tracker, value);
         }
-    }
+    });
 }
 
 /// Where the calls through registers in `blocks` go that reach a known function or an

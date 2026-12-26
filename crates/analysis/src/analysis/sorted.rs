@@ -10,10 +10,6 @@ impl<K, V> Default for Sorted<K, V> {
 }
 
 impl<K: Copy + Ord, V: Copy + PartialEq> Sorted<K, V> {
-    pub(super) fn with_capacity(count: usize) -> Self {
-        Self(Vec::with_capacity(count))
-    }
-
     fn place(&self, key: K) -> Result<usize, usize> {
         self.0.binary_search_by(|(held, _)| held.cmp(&key))
     }
@@ -37,10 +33,6 @@ impl<K: Copy + Ord, V: Copy + PartialEq> Sorted<K, V> {
         if let Ok(at) = self.place(key) {
             self.0.remove(at);
         }
-    }
-
-    pub(super) fn len(&self) -> usize {
-        self.0.len()
     }
 
     pub(super) fn is_empty(&self) -> bool {
