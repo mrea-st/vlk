@@ -1,8 +1,9 @@
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::analysis::Analysis;
 use crate::analysis::declarations::{import_argument_type, merge, parameter_writes};
-use crate::analysis::sharing::dependencies;
+use crate::analysis::sharing::{self, mentioned};
 use crate::ir::{Call, Expr, FunctionIr, Passed, Stmt, StmtKind, Unread};
 use crate::loader::Image;
 use crate::render::{self, Symbols};
@@ -85,9 +86,15 @@ fn each(functions: &mut [Analysis], share: impl Fn(&mut [Arc<Analysis>], u64)) {
     }
 }
 
+fn dependencies(program: &crate::program::Program, root: &Analysis) -> BTreeSet<u64> {
+    sharing::dependencies(program, root, &mentioned(program.image(), &root.ir))
+}
+
 fn recover(program: &crate::program::Program, functions: &mut [Analysis]) {
     each(functions, |functions, root| {
-        crate::analysis::declarations::recover(program, functions, root);
+        let caller = functions.iter().find(|analysis| analysis.ir.addr == root);
+        let mentioned = mentioned(program.image(), &caller.expect("the root").ir);
+        crate::analysis::declarations::recover(program, functions, root, &mentioned);
     });
 }
 

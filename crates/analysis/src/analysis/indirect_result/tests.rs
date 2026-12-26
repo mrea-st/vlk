@@ -70,7 +70,7 @@ fn spanned(stmts: Vec<Stmt>, others: &[(u64, FunctionIr)]) -> Option<u64> {
     let mut bodies: std::collections::BTreeMap<u64, &FunctionIr> =
         others.iter().map(|(addr, ir)| (*addr, ir)).collect();
     bodies.insert(0x1000, &ir);
-    let memories = result_memories(&bodies, Given::new(), &memset);
+    let memories = result_memories(&bodies, bodies.keys().copied(), Given::new(), &memset);
     let memory = memories.get(&0x1000)?;
     (!memory.open).then_some(memory.extent)
 }

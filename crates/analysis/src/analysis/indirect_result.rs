@@ -595,12 +595,14 @@ pub(super) fn handed_on(
         .collect()
 }
 
-/// The result memory of each function of `bodies` that is given one, spanning also
-/// what the callees reach that it hands the address on to. That of one that hands
-/// it to a callee whose accesses are not known is open, and spans at least as much.
-/// `given` holds what is found of the bodies already.
+/// The result memory of each function of `asked`, and of those it hands the address on to
+/// as their own, that is given one. It spans also what the callees reach that the address
+/// is handed on to. That of a function that hands it to a callee whose accesses are not
+/// known is open, and spans at least as much. `given` holds what is found of the `bodies`
+/// already.
 fn result_memories(
     bodies: &std::collections::BTreeMap<u64, &FunctionIr>,
+    asked: impl IntoIterator<Item = u64>,
     mut given: Given,
     written: &dyn Fn(&Stmt, usize) -> Option<u64>,
 ) -> std::collections::BTreeMap<u64, ResultMemory> {
@@ -615,13 +617,12 @@ fn result_memories(
         let param = bodies.get(&target)?.declaration.params.get(position)?;
         Some((target, param.index))
     };
-    let own: Vec<(u64, RegisterIndex)> = bodies
-        .iter()
-        .filter(|(_, ir)| declared(ir).is_none())
-        .filter_map(|(addr, ir)| Some((*addr, ir.declaration.convention.indirect_result()?)))
-        .collect();
+    let own = |addr: u64| {
+        let ir = bodies.get(&addr).filter(|ir| declared(ir).is_none())?;
+        Some((addr, ir.declaration.convention.indirect_result()?))
+    };
     let mut found = Given::new();
-    let mut pending = own.clone();
+    let mut pending: Vec<_> = asked.into_iter().filter_map(own).collect();
     while let Some(key @ (addr, register)) = pending.pop() {
         if found.contains_key(&key) {
             continue;
@@ -690,9 +691,9 @@ fn result_memories(
             break;
         }
     }
-    own.into_iter()
-        .filter_map(|key| Some((key.0, memories.remove(&key)?)))
-        .collect()
+    memories.retain(|key, _| own(key.0) == Some(*key));
+    let memories = memories.into_iter();
+    memories.map(|((addr, _), memory)| (addr, memory)).collect()
 }
 
 /// Gives each function of `memories` that leaves its result to a callee the structure
@@ -776,11 +777,13 @@ fn lend_structures(
 /// to reach, and what every caller reads of it that it never writes itself.
 /// Where the memory is passed to a callee of unknown accesses, it spans what
 /// every caller has room for, and the address stays an argument if that is not
-/// known either. `given` holds what is found of the functions already.
+/// known either. `mentioned` are the functions `root` mentions; those among `functions` that
+/// tell it nothing are left as they are. `given` holds what is found of the functions already.
 pub(super) fn settle(
     program: &Program,
     functions: &mut [Arc<crate::analysis::Analysis>],
     root: u64,
+    mentioned: &std::collections::BTreeSet<u64>,
     given: Given,
 ) {
     let image = program.image();
@@ -788,11 +791,23 @@ pub(super) fn settle(
         return;
     }
     let written = |stmt: &Stmt, position: usize| written(image, stmt, position);
-    let bodies = functions
+    let bodies: std::collections::BTreeMap<u64, &FunctionIr> = functions
         .iter()
         .map(|analysis| (analysis.ir.addr, &analysis.ir))
         .collect();
-    let memories = result_memories(&bodies, given, &written);
+    let told = super::declarations::told_by_calls(image, functions, mentioned);
+    let telling: std::collections::BTreeSet<u64> = bodies
+        .values()
+        .filter(|ir| {
+            let address = ir.declaration.convention.indirect_result();
+            let mut params = ir.declaration.params.iter();
+            params.any(|param| Some(param.index) == address)
+                && (mentioned.contains(&ir.addr)
+                    || super::sharing::direct_callees(ir).any(|target| told.contains(&target)))
+        })
+        .map(|ir| ir.addr)
+        .collect();
+    let memories = result_memories(&bodies, telling.iter().copied(), given, &written);
     lend_structures(functions, &memories);
     let parameters: std::collections::BTreeMap<u64, usize> = functions
         .iter()
@@ -800,7 +815,7 @@ pub(super) fn settle(
         .collect();
     let mut frames = std::collections::BTreeMap::new();
     let mut sizes = std::collections::BTreeMap::new();
-    for (&addr, memory) in &memories {
+    for (&addr, memory) in memories.iter().filter(|(addr, _)| telling.contains(addr)) {
         let analysis = functions
             .iter()
             .find(|analysis| analysis.ir.addr == addr)
@@ -857,6 +872,9 @@ pub(super) fn settle(
     }
     for analysis in functions.iter_mut() {
         let addr = analysis.ir.addr;
+        if !telling.contains(&addr) {
+            continue;
+        }
         if let (Some(size), Some(memory)) = (sizes.get(&addr), memories.get(&addr)) {
             return_by_value(&mut Arc::make_mut(analysis).ir, memory.register, size.1);
         } else if let Some((register, ty)) = declared_memory_result(&analysis.ir)

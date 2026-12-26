@@ -11,8 +11,13 @@ use vlk_program::program::Program;
 use vlk_types::types::CType;
 
 /// Gives the function at `root` among `functions` what their calls tell of the parameters
-/// of the imports and the functions it mentions.
-pub fn recover(program: &Program, functions: &mut [Arc<Analysis>], root: u64) {
+/// of the imports and the functions it mentions, which are `mentioned`.
+pub fn recover(
+    program: &Program,
+    functions: &mut [Arc<Analysis>],
+    root: u64,
+    mentioned: &BTreeSet<u64>,
+) {
     let image = program.image();
     let Some(at) = functions
         .iter()
@@ -20,29 +25,23 @@ pub fn recover(program: &Program, functions: &mut [Arc<Analysis>], root: u64) {
     else {
         return;
     };
-    let mentioned = super::sharing::mentioned(image, &functions[at].ir);
+    let mut targets = told_by_calls(image, functions, mentioned);
+    if targets.is_empty() {
+        return;
+    }
     let available: BTreeSet<_> = functions.iter().map(|analysis| analysis.ir.addr).collect();
-    let imports = import_arguments(program, functions, &available, &mentioned);
-    let targets: BTreeSet<_> = functions
-        .iter()
-        .filter_map(|analysis| {
-            let ir = &analysis.ir;
-            (mentioned.contains(&ir.addr)
-                && ir.declaration.params.is_empty()
-                && !image.go_code(ir.addr)
-                && ir.declaration.stack_params.is_empty()
-                && !ir.declaration.variadic
-                && ir.declaration.signature.is_none()
-                && crate::lift::transfers::callers(program, ir.addr)
-                    .iter()
-                    .all(|address| available.contains(address))
-                && !image
-                    .functions
-                    .get(&ir.addr)
-                    .is_some_and(|function| function.is_import_stub()))
-            .then_some(ir.addr)
-        })
-        .collect();
+    let imports = import_arguments(program, functions, &available, mentioned);
+    targets.retain(|target| {
+        available.contains(target)
+            && !image.go_code(*target)
+            && crate::lift::transfers::callers(program, *target)
+                .iter()
+                .all(|address| available.contains(address))
+            && !image
+                .functions
+                .get(target)
+                .is_some_and(|function| function.is_import_stub())
+    });
     let mut parameters: BTreeMap<u64, Vec<CType>> = BTreeMap::new();
     for analysis in functions.iter() {
         for stmt in analysis
@@ -93,6 +92,29 @@ pub fn recover(program: &Program, functions: &mut [Arc<Analysis>], root: u64) {
     for (target, unread) in unread {
         ir.callee_mut(target).unread = Some(unread);
     }
+}
+
+/// The functions that `mentioned` names and nothing but their calls tells the parameters of.
+pub(super) fn told_by_calls(
+    image: &Image,
+    functions: &[Arc<Analysis>],
+    mentioned: &BTreeSet<u64>,
+) -> BTreeSet<u64> {
+    let mut found: BTreeSet<u64> = mentioned
+        .iter()
+        .copied()
+        .filter(|target| unknown_import(image, *target))
+        .collect();
+    let bare = functions.iter().filter(|analysis| {
+        let declaration = &analysis.ir.declaration;
+        mentioned.contains(&analysis.ir.addr)
+            && declaration.params.is_empty()
+            && declaration.stack_params.is_empty()
+            && !declaration.variadic
+            && declaration.signature.is_none()
+    });
+    found.extend(bare.map(|analysis| analysis.ir.addr));
+    found
 }
 
 pub fn unknown_import(image: &Image, target: u64) -> bool {

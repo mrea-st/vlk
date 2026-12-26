@@ -530,8 +530,9 @@ pub fn shared<E>(
 ) -> Result<Analysis, E> {
     let image = program.image();
     let addr = root.ir.addr;
+    let mentioned = mentioned(image, &root.ir);
     let neighbors = neighbors(program, &root);
-    let dependencies = dependencies(program, &root);
+    let dependencies = dependencies(program, &root, &mentioned);
     let mut functions = vec![root];
     for neighbor in neighbors {
         functions.extend(other(neighbor)?);
@@ -560,7 +561,7 @@ pub fn shared<E>(
             functions.extend(other(address)?);
         }
     }
-    super::indirect_result::settle(program, &mut functions, addr, given);
+    super::indirect_result::settle(program, &mut functions, addr, &mentioned, given);
     share_parameters(
         &mut functions,
         addr,
@@ -573,7 +574,7 @@ pub fn shared<E>(
         },
         &|address| crate::analysis::word_calls::listed_as_declared(program, address),
     );
-    super::declarations::recover(program, &mut functions, addr);
+    super::declarations::recover(program, &mut functions, addr, &mentioned);
     let root = functions
         .into_iter()
         .find(|analysis| analysis.ir.addr == addr);
@@ -582,7 +583,7 @@ pub fn shared<E>(
     ))
 }
 
-fn direct_callees(ir: &vlk_ir::ir::FunctionIr) -> impl Iterator<Item = u64> + '_ {
+pub(super) fn direct_callees(ir: &vlk_ir::ir::FunctionIr) -> impl Iterator<Item = u64> + '_ {
     ir.code
         .blocks
         .iter()
@@ -602,10 +603,7 @@ fn direct_callees(ir: &vlk_ir::ir::FunctionIr) -> impl Iterator<Item = u64> + '_
 }
 
 /// The functions `ir` is, calls directly or takes the address of.
-pub(super) fn mentioned(
-    image: &vlk_loader::loader::Image,
-    ir: &vlk_ir::ir::FunctionIr,
-) -> BTreeSet<u64> {
+pub fn mentioned(image: &vlk_loader::loader::Image, ir: &vlk_ir::ir::FunctionIr) -> BTreeSet<u64> {
     let mut found = BTreeSet::from([ir.addr]);
     found.extend(direct_callees(ir));
     let mut operands: Vec<&Expr> = ir
@@ -626,16 +624,20 @@ pub(super) fn mentioned(
     found
 }
 
-/// The functions whose bodies tell the parameters of those `root` calls or names.
-pub fn dependencies(program: &Program, root: &Analysis) -> BTreeSet<u64> {
+/// The functions whose bodies tell the parameters of those `root` calls or names, which are
+/// `mentioned`.
+pub fn dependencies(
+    program: &Program,
+    root: &Analysis,
+    mentioned: &BTreeSet<u64>,
+) -> BTreeSet<u64> {
     let image = program.image();
     if image.go_code(root.ir.addr) {
         return BTreeSet::new();
     }
-    let targets = mentioned(image, &root.ir);
     let callees: BTreeSet<u64> = direct_callees(&root.ir).collect();
     let mut addresses = BTreeSet::new();
-    for target in targets {
+    for &target in mentioned {
         if image.go_code(target) {
             continue;
         }
