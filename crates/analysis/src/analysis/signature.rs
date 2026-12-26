@@ -930,6 +930,42 @@ pub fn recover_with(
     )
 }
 
+/// Whether the body reads none of `registers` other than to save it. A variadic function
+/// saves every floating-point argument register to its register save area and reads them
+/// nowhere else. A store to the memory a call reads as an argument passes the register on
+/// instead.
+fn only_saved(blocks: &[Block], registers: &[RegisterIndex]) -> bool {
+    let passed: Vec<&Expr> = blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .filter_map(|stmt| match &stmt.kind {
+            StmtKind::Call(call) => call.args.as_ref(),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|arg| match arg {
+            Expr::Load { addr, .. } => Some(addr.as_ref()),
+            _ => None,
+        })
+        .collect();
+    let mut taken = FxHashSet::default();
+    for stmt in blocks.iter().flat_map(|block| &block.stmts) {
+        match &stmt.kind {
+            StmtKind::Store {
+                addr,
+                value: Expr::Reg { .. },
+                ..
+            } if !passed.contains(&addr) => vlk_ir::ir::visit::collect_reads(addr, &mut taken),
+            _ => {
+                for operand in stmt.operands() {
+                    vlk_ir::ir::visit::collect_reads(operand, &mut taken);
+                }
+            }
+        }
+    }
+    registers.iter().all(|register| !taken.contains(register))
+}
+
 /// `takes_single` tells whether a call takes a float of single precision in a register,
 /// `stored` are the registers whose value on entry the body stores and never reads, and
 /// `unset` tells of another whether the calls show that nothing passes one.
@@ -994,43 +1030,9 @@ fn recover_in(
         .iter()
         .rposition(|register| inputs.contains(register))
         .map_or(0, |last| last + 1);
-    // A variadic function saves every floating-point argument register to
-    // its register save area and reads them nowhere else. A store to the
-    // memory a call reads as an argument passes the register on instead.
-    let passed: Vec<&Expr> = blocks
-        .iter()
-        .flat_map(|block| &block.stmts)
-        .filter_map(|stmt| match &stmt.kind {
-            StmtKind::Call(call) if let Some(args) = &call.args => Some(args),
-            _ => None,
-        })
-        .flatten()
-        .filter_map(|arg| match arg {
-            Expr::Load { addr, .. } => Some(addr.as_ref()),
-            _ => None,
-        })
-        .collect();
-    // What is read other than to be saved.
-    let mut taken = FxHashSet::default();
-    for stmt in blocks.iter().flat_map(|block| &block.stmts) {
-        match &stmt.kind {
-            StmtKind::Store {
-                addr,
-                value: Expr::Reg { .. },
-                ..
-            } if !passed.contains(&addr) => vlk_ir::ir::visit::collect_reads(addr, &mut taken),
-            _ => {
-                for operand in stmt.operands() {
-                    vlk_ir::ir::visit::collect_reads(operand, &mut taken);
-                }
-            }
-        }
-    }
     let float_count = if convention.counts_floats_apart()
         && float_count == float_arguments.len()
-        && float_arguments
-            .iter()
-            .all(|register| !taken.contains(register))
+        && only_saved(blocks, float_arguments)
     {
         0
     } else {
