@@ -479,6 +479,10 @@ fn split(ir: &mut FunctionIr, registers: &[RegisterIndex], scope: UpdateScope) {
     if !named {
         return;
     }
+    // The statements dropped before left room that the function would keep.
+    for block in &mut ir.code.blocks {
+        block.stmts.shrink_to_fit();
+    }
     let Some(ssa) = take(ir) else {
         return;
     };
