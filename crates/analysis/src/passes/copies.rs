@@ -7,7 +7,8 @@ use vlk_ir::ir::cfg::Liveness;
 use vlk_ir::ir::frame::MayBeVolatile;
 use vlk_ir::ir::visit::{
     children, children_mut, collect_reads, count_register, deeper_than, faults, for_each_expr_read,
-    for_each_read, reads_memory, statement_loads, statement_writes,
+    for_each_read, reads_memory, statement_loads, statement_reads_register, statement_writes,
+    statement_writes_register,
 };
 use vlk_ir::ir::{BinOp, Block, Expr, FunctionIr, RegRef, Stmt, StmtKind, VARIABLE_BASE};
 use vlk_types::types::{CType, Registers};
@@ -87,6 +88,33 @@ pub fn truncated(value: &Expr, width: u8) -> Expr {
 pub fn integer_expression_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
     let types = std::cell::OnceCell::new();
     let volatile = MayBeVolatile::of(ir);
+    let computed = |index: RegisterIndex, value: &Expr| {
+        index >= VARIABLE_BASE
+            && matches!(value, Expr::Bin { .. } | Expr::SignExtend { .. })
+            && !volatile.reads(value)
+            && !faults(value)
+            && !super::read_once::floats(value)
+    };
+    // Until one is folded, each has the readers it has here.
+    let read_once: Vec<(RegisterIndex, &Expr)> = (ir.code.blocks.iter())
+        .flat_map(|block| {
+            let stmts = block.stmts.iter().enumerate();
+            stmts.filter_map(|(index, stmt)| match &stmt.kind {
+                StmtKind::Assign { dest, value }
+                    if computed(dest.index, value)
+                        && has_one_reader(&block.stmts[index + 1..], dest.index) =>
+                {
+                    Some((dest.index, value))
+                }
+                _ => None,
+            })
+        })
+        .collect();
+    let none = FxHashSet::default();
+    let on_stack = ir.frame.debug_locals.is_empty() && stack_locals::any(ir, &none);
+    if !on_stack && read_once.is_empty() {
+        return None;
+    }
     // A parameter whose register is read above its type's bits is no value of its type.
     let narrow: Vec<(RegisterIndex, u32)> = ir
         .declaration
@@ -108,12 +136,7 @@ pub fn integer_expression_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
         .map(|(index, _)| index)
         .collect();
     let eligible = |index: RegisterIndex, value: &Expr| {
-        if index < VARIABLE_BASE
-            || !matches!(value, Expr::Bin { .. } | Expr::SignExtend { .. })
-            || volatile.reads(value)
-            || faults(value)
-            || super::read_once::floats(value)
-        {
+        if !computed(index, value) {
             return false;
         }
         let mut sources = FxHashSet::default();
@@ -128,12 +151,7 @@ pub fn integer_expression_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
             Some(CType::Int { .. })
         )
     };
-    let none = FxHashSet::default();
-    let on_stack = ir.frame.debug_locals.is_empty() && stack_locals::any(ir, &none);
-    let mut stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
-    if !on_stack
-        && !stmts.any(|stmt| matches!(&stmt.kind, StmtKind::Assign { dest, value } if eligible(dest.index, value)))
-    {
+    if !on_stack && !(read_once.iter()).any(|&(index, value)| eligible(index, value)) {
         return None;
     }
     let statements: usize = ir.code.blocks.iter().map(|block| block.stmts.len()).sum();
@@ -153,6 +171,18 @@ pub fn integer_expression_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
         .map(|block| block.stmts.len())
         .sum();
     (remaining < statements).then_some(folded)
+}
+
+/// Whether one of `stmts` reads what `register` holds before them, and no other does.
+fn has_one_reader(stmts: &[Stmt], register: RegisterIndex) -> bool {
+    let mut readers = 0;
+    for stmt in stmts {
+        readers += usize::from(statement_reads_register(stmt, register));
+        if readers > 1 || statement_writes_register(stmt, register) {
+            break;
+        }
+    }
+    readers == 1
 }
 
 /// The registers and variables declared volatile: each is read and written where the
