@@ -61,7 +61,7 @@ const KEPT_ANALYSES: usize = 256;
 /// to answer what its callers ask of it before then, or after.
 const LIFTS_DROPPED_EVERY: usize = 512;
 
-/// How many analyses read back last are kept for the functions rendered next, which
+/// How many analyses read back last are kept for each thread: the functions rendered next
 /// often call or are called by the same ones.
 const RECENT: usize = 64;
 
@@ -180,7 +180,7 @@ fn original(
     passed(request.deadline)?;
     if let Ok(analysis) = &analyzed {
         let mut recent = recent();
-        if recent.len() == RECENT {
+        if recent.len() == RECENT * crate::parallel::threads() {
             recent.pop_front();
         }
         recent.push_back((addr, Arc::clone(analysis)));
