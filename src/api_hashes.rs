@@ -324,21 +324,10 @@ fn search(
     if image.go_code(ir.addr) {
         return Vec::new();
     }
-    // Comparing the hashes of names takes a loop, and the address found is a result.
-    let may_resolve = ir
-        .code
-        .blocks
-        .iter()
-        .flat_map(|block| &block.stmts)
-        .any(|stmt| {
-            matches!(&stmt.kind,
-            StmtKind::Call(Call { target: Some(target), args: Some(args), outputs, .. })
-                if !args.is_empty()
-                    && outputs.iter().any(|output| output.register == crate::arch::RETURN)
-                    && repeats(program, *target)
-                    && !matches!(resolvers.get(*target), Some(None)))
-        });
-    if !may_resolve {
+    // Comparing the hashes of names takes a loop.
+    let may_resolve =
+        |target| repeats(program, target) && !matches!(resolvers.get(target), Some(None));
+    if !results_used_whole(ir).into_iter().any(may_resolve) {
         return Vec::new();
     }
     let Some(ssa) = prepare_ssa(ir) else {
@@ -408,6 +397,55 @@ fn search(
         }
     }
     search.results
+}
+
+/// The functions `ir` calls directly with arguments whose results it may use as addresses:
+/// it calls, stores, returns or assigns something that reads all bits of one.
+fn results_used_whole(ir: &FunctionIr) -> FxHashSet<u64> {
+    let statements = || ir.code.blocks.iter().flat_map(|block| &block.stmts);
+    let mut results: FxHashMap<RegisterIndex, Vec<u64>> = FxHashMap::default();
+    for call in statements().filter_map(Stmt::call) {
+        if let (Some(target), Some(args)) = (call.target, &call.args)
+            && !args.is_empty()
+        {
+            for output in &call.outputs {
+                if output.register == crate::arch::RETURN {
+                    results.entry(output.dest.index).or_default().push(target);
+                }
+            }
+        }
+    }
+    let mut used = FxHashSet::default();
+    for stmt in statements() {
+        if results.is_empty() {
+            break;
+        }
+        let value = match &stmt.kind {
+            StmtKind::Assign { value, .. }
+            | StmtKind::Store { value, .. }
+            | StmtKind::Ret { value, .. } => Some(value),
+            StmtKind::Call(call) => call.through.as_ref(),
+            _ => None,
+        };
+        if let Some(value) = value {
+            for_each_whole(value, crate::arch::pointer_bits(ir.isa), &mut |register| {
+                used.extend(results.remove(&register).into_iter().flatten());
+            });
+        }
+    }
+    used
+}
+
+/// Visits the registers `value` reads at `bits` bits or more.
+fn for_each_whole(value: &Expr, bits: u8, visit: &mut impl FnMut(RegisterIndex)) {
+    match value {
+        Expr::Reg { index, width } if *width >= bits => visit(*index),
+        _ => {
+            for child in crate::ir::visit::children(value) {
+                for_each_whole(child, bits, visit);
+            }
+        }
+    }
 }
 
 /// The bits of a value of `width` bytes.
