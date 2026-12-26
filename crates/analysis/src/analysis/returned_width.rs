@@ -274,14 +274,14 @@ fn steps(
     )
 }
 
-/// How wide the result of `ir` is, where its values can be followed.
-/// `narrow_return` tells the callees that return a word.
-pub fn returned_width(ir: &FunctionIr, narrow_return: &dyn Fn(u64) -> bool) -> Option<Returned> {
-    let ssa = crate::ssa::build(ir)?;
+/// How wide the result of a function in SSA form is. `narrow_return` tells the callees that
+/// return a word.
+pub fn returned_width(ssa: &Ssa, narrow_return: &dyn Fn(u64) -> bool) -> Returned {
+    let isa = ssa.ir.isa;
     let Reaching {
         values,
         definitions,
-    } = reaching(&ssa, narrow_return);
+    } = reaching(ssa, narrow_return);
     let mut entry: Vec<(RegisterIndex, RegisterIndex)> =
         ssa.entry.iter().map(|(from, to)| (*from, *to)).collect();
     entry.sort_unstable();
@@ -357,10 +357,10 @@ pub fn returned_width(ir: &FunctionIr, narrow_return: &dyn Fn(u64) -> bool) -> O
     let upper = values.iter().fold(Upper::NONE, |all, value| {
         all.join(upper(value, &|value| of(&known, value)))
     });
-    let sign_extended = vlk_arch::arch::extends_words(ir.isa);
+    let sign_extended = vlk_arch::arch::extends_words(isa);
     let negative = upper.has(Upper::NEGATIVE);
     // A word is extended one way by its type, on PowerPC by either.
-    let by_type = ir.isa == Isa::PowerPc64;
+    let by_type = isa == Isa::PowerPc64;
     let wide = upper.has(Upper::OTHER)
         || upper.has(Upper::SIGN) && !sign_extended && (!by_type || upper.has(Upper::ZERO))
         || upper.has(Upper::ZERO) && sign_extended
@@ -390,21 +390,28 @@ pub fn returned_width(ir: &FunctionIr, narrow_return: &dyn Fn(u64) -> bool) -> O
         })
         .collect();
     calls.sort_unstable();
-    Some(Returned {
+    Returned {
         width,
         signed,
         entered,
         passed,
         negative,
         calls,
-    })
+    }
 }
 
 /// `returned` as a word where it may be a register as it came in or as a callee left it, the
 /// function tests that register, returns a negative word elsewhere or has a caller, and none
 /// reads more than the low word. A callee declared to return more makes the constant of such a
 /// word a wide one. Only for an ABI that leaves the upper half of a word's register unspecified.
-pub fn with_words(program: &Program, ir: &FunctionIr, addr: u64, returned: Returned) -> Returned {
+/// `ssa` is the SSA form of `ir`.
+pub fn with_words(
+    program: &Program,
+    ir: &FunctionIr,
+    ssa: &Ssa,
+    addr: u64,
+    returned: Returned,
+) -> Returned {
     let open = !returned.entered.is_empty() && returned.width != Width::Wide || returned.passed;
     if !open || !vlk_arch::arch::leaves_upper_half(ir.isa) {
         return returned;
@@ -419,7 +426,8 @@ pub fn with_words(program: &Program, ir: &FunctionIr, addr: u64, returned: Retur
     let mut untested = returned.passed && !negative;
     let mut words = shown || !returned.passed;
     if words && !returned.entered.is_empty() {
-        let Some([tested, read]) = crate::ssa::entry_demands_for(ir, [&[0], &[mask(32)]]) else {
+        let demands = crate::ssa::entry_demands_in(ir, || Some(ssa), [&[0], &[mask(32)]]);
+        let Some([tested, read]) = demands else {
             return returned;
         };
         let of = |demands: &FxHashMap<RegisterIndex, u64>, register| {

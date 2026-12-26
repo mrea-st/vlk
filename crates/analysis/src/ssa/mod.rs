@@ -7,7 +7,7 @@ pub(crate) mod memory;
 pub(crate) mod multiples;
 pub mod split;
 
-pub(crate) use demand::entry_demands_for;
+pub(crate) use demand::entry_demands_in;
 pub(crate) use demand::{
     demanded_bits, needed, needed_by, operand_demand, read_for, statement_demand,
 };

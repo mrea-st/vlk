@@ -174,10 +174,14 @@ fn simplify_registers(
     Error,
 > {
     let narrow_return = |target| summary::summary(program, target).narrow_return;
-    let whole = super::returned_width::returned_width(ir, &narrow_return);
-    let returned = whole
-        .clone()
-        .map(|whole| super::returned_width::with_words(program, ir, ir.addr, whole));
+    let (whole, returned) = crate::ssa::build(ir)
+        .map(|ssa| {
+            let whole = super::returned_width::returned_width(&ssa, &narrow_return);
+            let with_words = super::returned_width::with_words;
+            let returned = with_words(program, ir, &ssa, ir.addr, whole.clone());
+            (whole, returned)
+        })
+        .unzip();
     let mut uniform_32 = crate::observer::checked_assuming(
         "passes::widths::specialize_widths",
         ir,

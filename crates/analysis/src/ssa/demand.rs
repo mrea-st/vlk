@@ -476,22 +476,26 @@ fn demands_known(ir: &FunctionIr, returns: &[u64]) -> bool {
 /// The entry-register bits observed by effects and the requested result pieces.
 /// An empty result mask list keeps every returned bit observable.
 pub fn entry_demands(ir: &FunctionIr, returns: &[u64]) -> Option<FxHashMap<RegisterIndex, u64>> {
-    let [demands] = entry_demands_for(ir, [returns])?;
+    let built = std::cell::OnceCell::new();
+    let ssa = || built.get_or_init(|| build(ir)).as_ref();
+    let [demands] = entry_demands_in(ir, ssa, [returns])?;
     Some(demands)
 }
 
-/// The [`entry_demands`] for each of `returns`, all of one length.
-pub(crate) fn entry_demands_for<const N: usize>(
+/// The [`entry_demands`] for each of `returns`, all of one length, where `ssa` gives the SSA
+/// form of `ir`.
+pub(crate) fn entry_demands_in<'s, const N: usize>(
     ir: &FunctionIr,
+    ssa: impl FnOnce() -> Option<&'s Ssa>,
     returns: [&[u64]; N],
 ) -> Option<[FxHashMap<RegisterIndex, u64>; N]> {
     if !demands_known(ir, returns[0]) {
         return None;
     }
     let stores = private_store_demands(ir).unwrap_or_default();
-    let ssa = build(ir)?;
+    let ssa = ssa()?;
     Some(returns.map(|returns| {
-        let demand = demanded_bits(&ssa, returns, &stores);
+        let demand = demanded_bits(ssa, returns, &stores);
         ssa.entry
             .iter()
             .map(|(register, value)| (*register, demand.get(*value).copied().unwrap_or(0)))

@@ -4,9 +4,13 @@ use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Block, Call, Cond, Expr, FunctionIr, Stmt, StmtKind, VARIABLE_BASE};
 use vlk_types::types::Convention;
 
+fn form(ir: &FunctionIr) -> crate::ssa::Ssa {
+    crate::ssa::build(ir).expect("an SSA form")
+}
+
 fn width(isa: Isa, stmts: Vec<Stmt>) -> (Width, Vec<RegisterIndex>) {
     let ir = FunctionIr::single_block(isa, stmts);
-    let returned = returned_width(&ir, &|target| target == 0x1000).expect("an SSA form");
+    let returned = returned_width(&form(&ir), &|target| target == 0x1000);
     (returned.width, returned.entered)
 }
 
@@ -141,7 +145,7 @@ fn a_value_held_since_entry_is_as_wide_as_its_register() {
         start: 2,
         stmts: vec![ret(Expr::reg(8, 64))],
     });
-    let returned = returned_width(&ir, &|_| false).expect("an SSA form");
+    let returned = returned_width(&form(&ir), &|_| false);
     assert_eq!((returned.width, returned.entered), (Width::Word, vec![10]));
 }
 
@@ -168,7 +172,7 @@ fn a_result_extended_both_ways_is_no_word_on_powerpc() {
     let words = |one, other| {
         let set = |signed| vec![assign(VARIABLE_BASE + 1, load(4, signed))];
         let ir = either(Isa::PowerPc64, set(one), set(other));
-        returned_width(&ir, &|_| false).expect("an SSA form").width
+        returned_width(&form(&ir), &|_| false).width
     };
     assert_eq!(words(true, true), Width::Word);
     assert_eq!(words(false, false), Width::Word);
@@ -208,8 +212,9 @@ fn a_declared_wide_result_makes_the_negative_word_beside_it_wide() {
             vec![call],
             vec![assign(VARIABLE_BASE + 1, Expr::number(0xffff_ffff))],
         );
-        let returned = returned_width(&ir, &|_| false).expect("an SSA form");
-        let returned = super::with_words(&program, &ir, ir.addr, returned);
+        let ssa = form(&ir);
+        let returned = returned_width(&ssa, &|_| false);
+        let returned = super::with_words(&program, &ir, &ssa, ir.addr, returned);
         assert_eq!(returned.width, expected, "{name}");
     }
 }

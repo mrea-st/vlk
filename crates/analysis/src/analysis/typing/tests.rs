@@ -513,10 +513,10 @@ fn apply_width_types(
 ) {
     let image = vlk_loader::loader::Image::from_code(ir.isa, 0, Vec::new());
     let program = vlk_program::program::Program::new(image);
-    let returned =
-        crate::analysis::returned_width::returned_width(ir, narrow_return).map(|returned| {
-            crate::analysis::returned_width::with_words(&program, ir, ir.addr, returned)
-        });
+    let returned = crate::ssa::build(ir).map(|ssa| {
+        let returned = crate::analysis::returned_width::returned_width(&ssa, narrow_return);
+        crate::analysis::returned_width::with_words(&program, ir, &ssa, ir.addr, returned)
+    });
     super::apply_width_types(ir, uniform_32, returned.as_ref());
 }
 
@@ -2469,7 +2469,8 @@ fn the_extension_of_a_powerpc_result_tells_its_sign() {
     ] {
         let mut ir = FunctionIr::single_block(Isa::PowerPc64, returned(value));
         ir.declaration.ret_type = CType::U32;
-        let width = crate::analysis::returned_width::returned_width(&ir, &|_| false);
+        let width = crate::ssa::build(&ir)
+            .map(|ssa| crate::analysis::returned_width::returned_width(&ssa, &|_| false));
         super::apply_width_types(&mut ir, &Default::default(), width.as_ref());
         assert_eq!(ir.declaration.ret_type, expected, "{:?}", ir.code.blocks);
     }

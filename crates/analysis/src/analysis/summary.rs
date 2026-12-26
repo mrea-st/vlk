@@ -1129,6 +1129,8 @@ fn compute(
     };
     let lifted = blocks.clone();
     let unseen = name_calls(program, addr, summaries, &mut blocks);
+    let ir = std::cell::LazyCell::new(|| whole(image, addr, &blocks));
+    let ssa = std::cell::LazyCell::new(|| crate::ssa::build(&ir));
     let convention = crate::lift::convention_of(program, addr);
     let extent = addr..addr.saturating_add(size_of(image, function));
     let landing_pads = image.landing_pads_of(extent);
@@ -1200,7 +1202,11 @@ fn compute(
         .map_or(usize::MAX, |&bytes| bytes as usize)
         // Its function data may list each register that passes one.
         .min(vlk_loader::loader::go::argument_registers(image, addr).unwrap_or(usize::MAX));
-    let kinds = kinds_of(program, addr, &signature, &blocks);
+    let demands = || {
+        let [demands] = crate::ssa::entry_demands_in(&ir, || ssa.as_ref(), [&[]])?;
+        Some(demands)
+    };
+    let kinds = kinds_of(program, addr, &signature, &blocks, &demands);
     let further = if runtime.is_none() && !image.go_code(addr) && !complete {
         super::variadic::further_arguments(
             image.isa,
@@ -1281,16 +1287,16 @@ fn compute(
                         .contains(&vlk_arch::arch::RETURN)
                     && signature.stack_results.is_empty()
                     && {
-                        let ir = whole(image, addr, &blocks);
                         let narrow_return = |target| summaries(target).narrow_return;
-                        super::returned_width::returned_width(&ir, &narrow_return)
-                            .map(|returned| {
-                                super::returned_width::with_words(program, &ir, addr, returned)
-                            })
-                            .is_some_and(|returned| {
-                                returned.width == super::returned_width::Width::Word
-                                    && returned.entered.is_empty()
-                            })
+                        ssa.as_ref().is_some_and(|ssa| {
+                            let returned =
+                                super::returned_width::returned_width(ssa, &narrow_return);
+                            let returned = super::returned_width::with_words(
+                                program, &ir, ssa, addr, returned,
+                            );
+                            returned.width == super::returned_width::Width::Word
+                                && returned.entered.is_empty()
+                        })
                     }
             },
             vlk_prototypes::prototypes::Prototype::narrow_return,
@@ -1470,6 +1476,7 @@ fn kinds_of(
     addr: u64,
     signature: &signature::Signature,
     blocks: &[Block],
+    demands: &dyn Fn() -> Option<FxHashMap<RegisterIndex, u64>>,
 ) -> ParameterKinds {
     let image = program.image();
     let convention = crate::lift::convention_of(program, addr);
@@ -1520,18 +1527,18 @@ fn kinds_of(
                 })
                 .fold(0, |bits, (position, _)| bits | 1 << position)
         },
-        wide: wide_arguments(program, addr, signature, blocks),
+        wide: wide_arguments(program, addr, signature, demands),
     }
 }
 
 /// The first 32 integer arguments whose upper halves the code observes, one bit for each.
+/// `demands` gives the bits it observes of each register on entry.
 fn wide_arguments(
     program: &Program,
     addr: u64,
     signature: &signature::Signature,
-    blocks: &[Block],
+    demands: &dyn Fn() -> Option<FxHashMap<RegisterIndex, u64>>,
 ) -> u32 {
-    let image = program.image();
     let candidates: Vec<(usize, RegisterIndex)> = crate::lift::convention_of(program, addr)
         .arguments()
         .iter()
@@ -1549,7 +1556,7 @@ fn wide_arguments(
     if candidates.is_empty() {
         return 0;
     }
-    let observed = crate::ssa::entry_demands(&whole(image, addr, blocks), &[]);
+    let observed = demands();
     candidates
         .into_iter()
         .filter(|(_, register)| {
