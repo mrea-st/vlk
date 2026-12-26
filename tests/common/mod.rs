@@ -265,7 +265,10 @@ fn build(script: &str, args: &[&str]) -> PathBuf {
         .unwrap_or_else(|error| panic!("{}: {error}", directory.display()));
     lock.lock()
         .unwrap_or_else(|error| panic!("{}: {error}", directory.display()));
-    if !directory.is_dir() {
+    // A cache of `target` can keep the directories and drop the files in them.
+    let complete = directory.with_extension("complete");
+    if !complete.is_file() {
+        std::fs::remove_dir_all(&directory).ok();
         let partial = directory.with_extension("partial");
         std::fs::remove_dir_all(&partial).ok();
         let output = std::process::Command::new("bash")
@@ -289,6 +292,7 @@ fn build(script: &str, args: &[&str]) -> PathBuf {
             String::from_utf8_lossy(&output.stderr)
         );
         std::fs::rename(&partial, &directory)
+            .and_then(|()| std::fs::write(&complete, ""))
             .unwrap_or_else(|error| panic!("{}: {error}", directory.display()));
     }
     drop(lock);
