@@ -16,6 +16,10 @@ use cli::Command;
 use vlk::error::{Error, Result};
 use vlk::service::{Binary, CacheLocation};
 
+#[cfg(not(target_family = "wasm"))]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 /// Lets a closed pipe end the process quietly, as for other command-line
 /// tools, instead of failing the next write.
 fn exit_on_closed_pipe() {
