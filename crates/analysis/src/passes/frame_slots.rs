@@ -6,7 +6,7 @@ use vlk_ir::ir::cfg::Place;
 use vlk_ir::ir::frame::{Frame, State, frame_address, frame_slot};
 use vlk_ir::ir::memory::NARROW_FRAME;
 use vlk_ir::ir::visit::{children_mut, statement_reads_register, statement_writes_register};
-use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind, VARIABLE_BASE};
 
 use crate::passes::{copies, dce, frame, simplify};
 
@@ -16,7 +16,8 @@ use crate::passes::{copies, dce, frame, simplify};
 pub fn name_addresses(ir: &mut FunctionIr) {
     crate::observer::checked("passes::frame_slots::name_addresses", ir, |ir| {
         let frame = Frame::of(ir);
-        if followed(ir, &frame) {
+        if let Some(kept) = kept_addresses(ir, &frame) {
+            note_pointed_ranges(ir, &frame, kept);
             rename(ir, &frame, false);
         }
     });
@@ -30,9 +31,10 @@ pub fn settle(ir: &mut FunctionIr) {
 
 fn settle_unchecked(ir: &mut FunctionIr) {
     let frame = Frame::of(ir);
-    if !followed(ir, &frame) {
+    let Some(kept) = kept_addresses(ir, &frame) else {
         return;
-    }
+    };
+    note_pointed_ranges(ir, &frame, kept);
     rename(ir, &frame, true);
     simplify::simplify(ir);
     // Before the restores, whose registers nothing here reads, go as dead.
@@ -49,6 +51,12 @@ fn settle_unchecked(ir: &mut FunctionIr) {
 /// Whether the stack pointer is a known distance from its value on entry wherever a
 /// statement reads it, and wherever one sets it.
 pub(crate) fn followed(ir: &FunctionIr, frame: &Frame) -> bool {
+    kept_addresses(ir, frame).is_some()
+}
+
+/// Whether a variable or a slot is ever given an address below where the stack pointer was
+/// on entry; none where the stack pointer is not [`followed`].
+fn kept_addresses(ir: &FunctionIr, frame: &Frame) -> Option<bool> {
     let sp = stack_pointer(ir.isa);
     let names =
         |stmt: &Stmt| statement_reads_register(stmt, sp) || statement_writes_register(stmt, sp);
@@ -57,6 +65,7 @@ pub(crate) fn followed(ir: &FunctionIr, frame: &Frame) -> bool {
         frame.entry(block).is_some() || !ir.code.blocks[block].stmts.iter().any(names)
     });
     let mut known = true;
+    let mut kept = false;
     frame.visit(&ir.code.blocks, |state, _, stmt| {
         // A callee is entered with the stack pointer.
         let read = statement_reads_register(stmt, sp) || matches!(&stmt.kind, StmtKind::Call(_));
@@ -67,19 +76,34 @@ pub(crate) fn followed(ir: &FunctionIr, frame: &Frame) -> bool {
             }
             _ => !statement_writes_register(stmt, sp),
         };
+        kept |= match &stmt.kind {
+            StmtKind::Assign { dest, value } if dest.index >= VARIABLE_BASE => Some(value),
+            StmtKind::Store { value, .. } => Some(value),
+            _ => None,
+        }
+        .and_then(|value| state.stack(value))
+        .is_some_and(|address| address < 0);
     });
-    reached && known
+    (reached && known).then_some(kept)
+}
+
+/// Adds the ranges of the frame reached through pointers to those the function is known to
+/// have. There is none where no address is `kept` in a variable or a slot.
+fn note_pointed_ranges(ir: &mut FunctionIr, frame: &Frame, kept: bool) {
+    // The end of a register save area names the area, not what lies past it.
+    if ir.declaration.variadic {
+        return;
+    }
+    if kept {
+        ir.frame.pointed_ranges.extend(pointed::ranges(ir, frame));
+    }
+    ir.frame.pointed_ranges.sort_unstable();
+    ir.frame.pointed_ranges.dedup();
 }
 
 /// Rewrites each value that is an address in the frame as the stack pointer plus a
 /// constant: from where the stack pointer is, or from where it was on entry when `settled`.
 fn rename(ir: &mut FunctionIr, frame: &Frame, settled: bool) {
-    // The end of a register save area names the area, not what lies past it.
-    if !ir.declaration.variadic {
-        ir.frame.pointed_ranges.extend(pointed::ranges(ir, frame));
-        ir.frame.pointed_ranges.sort_unstable();
-        ir.frame.pointed_ranges.dedup();
-    }
     let sp = stack_pointer(ir.isa);
     let narrow = vlk_arch::arch::pointer_bytes(ir.isa) == 4;
     for (block, body) in ir.code.blocks.iter_mut().enumerate() {
