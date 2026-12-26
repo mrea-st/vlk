@@ -43,18 +43,23 @@ pub fn value_bits(ir: &FunctionIr) -> FxHashMap<RegisterIndex, u32> {
     for _ in 0..=64 {
         let mut changed = false;
         for (index, width, value) in &assigned {
+            let before = known[index];
             // As wide as any value assigned there.
-            if known[index] >= pointer.max(*width) {
+            if before >= pointer.max(*width) {
                 continue;
             }
             let mut bits = if address(value, &ir.code.addresses) {
                 pointer
             } else {
-                let bits = value_width_in(value, &known).min(range_bits(value, &known));
-                bits.min(*width)
+                let bits = value_width_in(value, &known).min(*width);
+                // The range only matters where it keeps this from widening the variable.
+                if bits > before {
+                    bits.min(range_bits(value, &known))
+                } else {
+                    bits
+                }
             };
-            let entry = known.entry(*index).or_insert(0);
-            if bits > *entry {
+            if bits > before {
                 let times = grown.entry(*index).or_insert(0);
                 *times += 1;
                 if *times > 2 {
@@ -63,7 +68,7 @@ pub fn value_bits(ir: &FunctionIr) -> FxHashMap<RegisterIndex, u32> {
                         .find(|width| *width >= bits)
                         .unwrap_or(64);
                 }
-                *entry = bits;
+                known.insert(*index, bits);
                 changed = true;
             }
         }
