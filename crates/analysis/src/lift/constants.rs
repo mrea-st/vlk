@@ -49,10 +49,21 @@ impl Facts {
         self.registers.is_empty() && self.slots.is_empty()
     }
 
-    fn meet(&mut self, other: &Self) {
-        let agree = |(value, origin): &mut Constant, other: Option<&Constant>| {
+    /// How many facts are held of the kinds that joins only drop, and of those they add.
+    fn sizes(&self) -> [usize; 2] {
+        [
+            self.registers.len() + self.slots.len() + self.saves.len(),
+            self.written.len() + self.stored.len() + self.taken.len(),
+        ]
+    }
+
+    /// Keeps what `other` knows alike, and tells whether that changed anything.
+    fn meet(&mut self, other: &Self) -> bool {
+        let before = self.sizes();
+        let mut changed = false;
+        let mut agree = |(value, origin): &mut Constant, other: Option<&Constant>| {
             other.is_some_and(|(other, from)| {
-                *origin = origin.either(*from);
+                changed |= vlk_ir::ir::cfg::replace(origin, origin.either(*from));
                 value == other
             })
         };
@@ -68,8 +79,10 @@ impl Facts {
             let lowest = self.taken.entry(*register).or_insert(*offset);
             if (*offset as i64) < (*lowest as i64) {
                 *lowest = *offset;
+                changed = true;
             }
         }
+        changed || self.sizes() != before
     }
 
     /// Adds what `kept` knows where nothing is known.
@@ -368,10 +381,6 @@ pub(super) fn apply(known: &mut Facts, stmt: &Stmt, image: &Image, rules: &Rules
     }
 }
 
-/// What is known where each block begins and ends, with `kept` in every
-/// block that lacks it. None for a block no branch was followed into.
-type Reached = Vec<Option<Facts>>;
-
 struct Solve<'a> {
     image: &'a Image,
     rules: &'a Rules,
@@ -389,20 +398,19 @@ impl Forward for Solve<'_> {
     }
 
     fn join(&self, known: &mut Facts, other: &Facts, _: usize) -> bool {
-        let before = known.clone();
-        known.meet(other);
-        *known != before
+        known.meet(other)
     }
 }
 
+/// What is known where each block begins, with `kept` in every block that lacks it. None
+/// for a block no branch was followed into.
 fn solve(
-    image: &Image,
+    analysis: &mut Solve<'_>,
     blocks: &[Block],
+    cfg: &Cfg,
     extra_targets: &FxHashSet<u64>,
-    rules: &Rules,
-    kept: &Facts,
-) -> (Reached, Reached) {
-    let mut analysis = Solve { image, rules, kept };
+) -> Vec<Option<Facts>> {
+    let Solve { rules, kept, .. } = *analysis;
     let starts = blocks.iter().enumerate().filter_map(|(index, block)| {
         if index == 0 {
             let mut entered = Facts::of(&rules.at_entry);
@@ -414,12 +422,11 @@ fn solve(
                 .then(|| (index, kept.clone()))
         }
     });
-    let mut begins = forward(&mut analysis, blocks, &Cfg::normal(blocks), starts);
+    let mut begins = forward(analysis, blocks, cfg, starts);
     for begin in begins.iter_mut().skip(1).flatten() {
         begin.supply(kept);
     }
-    let ends = leaving(&mut analysis, blocks, begins.clone());
-    (begins, ends)
+    begins
 }
 
 /// A register that keeps one value through the function, where the blocks setting it
@@ -438,7 +445,14 @@ pub(super) fn entries(
         .flat_map(|block| &block.stmts)
         .filter_map(|stmt| stores_fixed(stmt, image, rules))
         .collect();
-    let (begins, ends) = solve(image, blocks, extra_targets, rules, &kept);
+    let cfg = Cfg::normal(blocks);
+    let mut analysis = Solve {
+        image,
+        rules,
+        kept: &kept,
+    };
+    let begins = solve(&mut analysis, blocks, &cfg, extra_targets);
+    let ends = leaving(&mut analysis, blocks, begins.clone());
     for register in rules.fixed {
         let mut values = ends
             .iter()
@@ -498,7 +512,12 @@ pub(super) fn entries(
     let begins = if kept.is_empty() {
         begins
     } else {
-        solve(image, blocks, extra_targets, rules, &kept).0
+        let mut analysis = Solve {
+            image,
+            rules,
+            kept: &kept,
+        };
+        solve(&mut analysis, blocks, &cfg, extra_targets)
     };
     blocks
         .iter()

@@ -855,9 +855,10 @@ impl Held {
         }
         let mut read = rustc_hash::FxHashSet::default();
         for operand in stmt.operands() {
+            if self.set.is_empty() {
+                break;
+            }
             vlk_ir::ir::visit::collect_used(operand, &mut read);
-        }
-        for operand in stmt.operands() {
             read.extend(
                 vlk_ir::ir::visit::loads(operand)
                     .into_iter()
