@@ -89,9 +89,15 @@ pub fn sign_extended(ir: &FunctionIr) -> FxHashMap<RegisterIndex, SignExtended> 
     let mut extends: FxHashSet<RegisterIndex> = FxHashSet::default();
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
-            for_each_write(stmt, |index| {
-                held.insert(index, None);
-            });
+            for dest in statement_destinations(stmt) {
+                held.insert(dest.index, None);
+            }
+            // The other registers a call may change are none of the variables.
+            if matches!(&stmt.kind, StmtKind::Unsupported { .. }) {
+                for_each_write(stmt, |index| {
+                    held.insert(index, None);
+                });
+            }
             continue;
         };
         if !variable(dest.index) {

@@ -2,14 +2,15 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::RegisterIndex;
 
 use crate::passes::memory::{Moves, crosses_barrier, memory_ordering_barrier};
+use crate::registers::{RegisterMap, for_each_wanted_write};
 use vlk_ir::ir::cfg::Liveness;
 use vlk_ir::ir::frame::MayBeVolatile;
 use vlk_ir::ir::visit::{
-    children, children_mut, collect_reads, count_register, deeper_than, faults, reads_memory,
-    statement_loads, statement_reads, statement_writes,
+    children, children_mut, collect_reads, count_register, deeper_than, faults, for_each_expr_read,
+    for_each_read, reads_memory, statement_loads,
 };
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, RegRef, Stmt, StmtKind, VARIABLE_BASE};
-use vlk_types::types::CType;
+use vlk_ir::ir::{BinOp, Block, Expr, FunctionIr, RegRef, Stmt, StmtKind, VARIABLE_BASE};
+use vlk_types::types::{CType, Registers};
 
 mod available;
 mod stack_locals;
@@ -84,7 +85,7 @@ pub fn truncated(value: &Expr, width: u8) -> Expr {
 
 /// Folds computed integer temporaries without removing pointer or register bindings.
 pub fn integer_expression_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
-    let types = crate::types::variables::types(ir);
+    let types = std::cell::OnceCell::new();
     let volatile = MayBeVolatile::of(ir);
     // A parameter whose register is read above its type's bits is no value of its type.
     let narrow: Vec<(RegisterIndex, u32)> = ir
@@ -108,7 +109,6 @@ pub fn integer_expression_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
         .collect();
     let eligible = |index: RegisterIndex, value: &Expr| {
         if index < VARIABLE_BASE
-            || !matches!(types.get(&index), Some(CType::Int { .. }))
             || !matches!(value, Expr::Bin { .. } | Expr::SignExtend { .. })
             || volatile.reads(value)
             || faults(value)
@@ -121,12 +121,24 @@ pub fn integer_expression_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
         // Physical vector registers can hold floating values as raw integer bits.
         !sources.iter().any(|source| {
             wider.contains(source) || vlk_arch::arch::vector_half(ir.isa, *source).is_some()
-        })
+        }) && matches!(
+            types
+                .get_or_init(|| crate::types::variables::types(ir))
+                .get(&index),
+            Some(CType::Int { .. })
+        )
     };
+    let none = FxHashSet::default();
+    let on_stack = ir.frame.debug_locals.is_empty() && stack_locals::any(ir, &none);
+    let mut stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
+    if !on_stack
+        && !stmts.any(|stmt| matches!(&stmt.kind, StmtKind::Assign { dest, value } if eligible(dest.index, value)))
+    {
+        return None;
+    }
     let statements: usize = ir.code.blocks.iter().map(|block| block.stmts.len()).sum();
     let mut folded = ir.clone();
-    if folded.frame.debug_locals.is_empty() && fold_stack_locals(&mut folded, &FxHashSet::default())
-    {
+    if on_stack && fold_stack_locals(&mut folded, &none) {
         super::read_once::fold_values_read_once(&mut folded);
     }
     crate::observer::checked(
@@ -182,15 +194,10 @@ fn fold(ir: &mut FunctionIr, moved: Moved, eligible: impl Fn(RegisterIndex, &Exp
         }
         _ => false,
     };
-    if !ir
-        .code
-        .blocks
-        .iter()
-        .flat_map(|block| &block.stmts)
-        .any(&candidate)
-    {
+    let candidates = |block: &Block| block.stmts.iter().any(&candidate);
+    let Some(first) = ir.code.blocks.iter().position(candidates) else {
         return;
-    }
+    };
     let liveness = Liveness::of(ir);
     let volatile = volatile_registers(ir);
     let params: FxHashSet<RegisterIndex> = ir
@@ -199,8 +206,12 @@ fn fold(ir: &mut FunctionIr, moved: Moved, eligible: impl Fn(RegisterIndex, &Exp
         .iter()
         .map(|param| param.index)
         .collect();
-    for (position, block) in ir.code.blocks.iter_mut().enumerate() {
-        let mut uses = Uses::new(&block.stmts, &moves);
+    let mut uses = Uses::default();
+    for (position, block) in ir.code.blocks.iter_mut().enumerate().skip(first) {
+        if position != first && !candidates(block) {
+            continue;
+        }
+        uses.gather(&block.stmts, &moves);
         let mut gone = vec![false; block.stmts.len()];
         for (index, gone) in gone.iter_mut().enumerate() {
             if !candidate(&block.stmts[index]) {
@@ -301,15 +312,22 @@ fn chooses(value: &Expr) -> bool {
     matches!(value, Expr::Select { .. }) || children(value).into_iter().any(chooses)
 }
 
-/// Where the statements of a block read and write each register, may touch memory and may
-/// be seen to run, each list ascending.
+/// Where the statements of a block read and write each register that an assignment there
+/// sets or reads, may touch memory and may be seen to run, each list ascending.
+#[derive(Default)]
 struct Uses {
-    reads: FxHashMap<RegisterIndex, Vec<usize>>,
-    writes: FxHashMap<RegisterIndex, Vec<usize>>,
+    registers: RegisterMap<Accesses>,
     effects: Vec<usize>,
     seen: Vec<usize>,
     unmodeled: Vec<usize>,
     count: usize,
+}
+
+/// Where a register is read and written.
+#[derive(Default)]
+struct Accesses {
+    reads: Vec<usize>,
+    writes: Vec<usize>,
 }
 
 fn within(positions: &[usize], from: usize, to: usize) -> &[usize] {
@@ -325,46 +343,74 @@ fn insert(positions: &mut Vec<usize>, at: usize) {
 }
 
 impl Uses {
-    fn new(stmts: &[Stmt], moves: &Moves) -> Uses {
-        let mut uses = Uses {
-            reads: FxHashMap::default(),
-            writes: FxHashMap::default(),
-            effects: Vec::new(),
-            seen: Vec::new(),
-            unmodeled: Vec::new(),
-            count: stmts.len(),
-        };
+    /// Forgets the block before and takes in one of `stmts`.
+    fn gather(&mut self, stmts: &[Stmt], moves: &Moves) {
+        self.registers.clear();
+        self.effects.clear();
+        self.seen.clear();
+        self.unmodeled.clear();
+        self.count = stmts.len();
+        for stmt in stmts {
+            if let StmtKind::Assign { dest, value, .. } = &stmt.kind {
+                self.registers.or_default(dest.index);
+                for_each_expr_read(value, &mut |register| {
+                    self.registers.or_default(register);
+                });
+            }
+        }
+        let machine: Registers = (self.registers.iter())
+            .map(|(register, _)| register)
+            .filter(|register| *register < Registers::LIMIT)
+            .collect();
         for (at, stmt) in stmts.iter().enumerate() {
-            let mut reads = statement_reads(stmt);
+            // A statement may name a register more than once.
+            let note = |positions: &mut Vec<usize>| {
+                if positions.last() != Some(&at) {
+                    positions.push(at);
+                }
+            };
+            let mut read = |register| {
+                if let Some(accesses) = self.registers.get_mut(register) {
+                    note(&mut accesses.reads);
+                }
+            };
+            for_each_read(stmt, &mut read);
             // A callee is entered with the stack pointer.
             if matches!(&stmt.kind, StmtKind::Call(_)) {
-                reads.insert(moves.volatile.sp);
+                read(moves.volatile.sp);
             }
-            for register in reads {
-                uses.reads.entry(register).or_default().push(at);
-            }
-            for register in statement_writes(stmt) {
-                uses.writes.entry(register).or_default().push(at);
-            }
+            for_each_wanted_write(
+                stmt,
+                machine,
+                |_| true,
+                |register| {
+                    if let Some(accesses) = self.registers.get_mut(register) {
+                        note(&mut accesses.writes);
+                    }
+                },
+            );
             if matches!(
                 &stmt.kind,
                 StmtKind::Store { .. } | StmtKind::Call(_) | StmtKind::Machine { .. }
             ) || memory_ordering_barrier(stmt)
             {
-                uses.effects.push(at);
+                self.effects.push(at);
             }
             if moves.is_seen(stmt) {
-                uses.seen.push(at);
+                self.seen.push(at);
             }
             if matches!(&stmt.kind, StmtKind::Unsupported { .. }) {
-                uses.unmodeled.push(at);
+                self.unmodeled.push(at);
             }
         }
-        uses
     }
 
-    fn of(positions: &FxHashMap<RegisterIndex, Vec<usize>>, register: RegisterIndex) -> &[usize] {
-        positions.get(&register).map_or(&[], Vec::as_slice)
+    fn reads(&self, register: RegisterIndex) -> &[usize] {
+        (self.registers.get(register)).map_or(&[], |accesses| &accesses.reads)
+    }
+
+    fn writes(&self, register: RegisterIndex) -> &[usize] {
+        (self.registers.get(register)).map_or(&[], |accesses| &accesses.writes)
     }
 
     fn effects(&self, from: usize, to: usize) -> &[usize] {
@@ -376,7 +422,7 @@ impl Uses {
     }
 
     fn written(&self, register: RegisterIndex, from: usize, to: usize) -> bool {
-        !within(Self::of(&self.writes, register), from, to).is_empty()
+        !within(self.writes(register), from, to).is_empty()
     }
 
     /// The only statement that reads what `register` is given at `index`; none when what
@@ -388,7 +434,7 @@ impl Uses {
         liveness: &Liveness,
         block: usize,
     ) -> Option<usize> {
-        let next = within(Self::of(&self.writes, register), index + 1, self.count).first();
+        let next = within(self.writes(register), index + 1, self.count).first();
         let end = next.map_or(self.count, |next| next + 1);
         if next.is_none() && liveness.leaves(block, register)
             || liveness.unwound(block, index + 1..end, register)
@@ -398,7 +444,7 @@ impl Uses {
         if !within(&self.unmodeled, index + 1, end).is_empty() {
             return None;
         }
-        match within(Self::of(&self.reads, register), index + 1, end) {
+        match within(self.reads(register), index + 1, end) {
             [reader] => Some(*reader),
             _ => None,
         }
@@ -412,20 +458,18 @@ impl Uses {
         register: RegisterIndex,
         sources: &FxHashSet<RegisterIndex>,
     ) {
-        let drop = |positions: &mut FxHashMap<RegisterIndex, Vec<usize>>,
-                    register: RegisterIndex,
-                    at: usize| {
-            if let Some(positions) = positions.get_mut(&register)
-                && let Ok(found) = positions.binary_search(&at)
-            {
+        let drop = |positions: &mut Vec<usize>, at: usize| {
+            if let Ok(found) = positions.binary_search(&at) {
                 positions.remove(found);
             }
         };
-        drop(&mut self.writes, register, index);
-        drop(&mut self.reads, register, reader);
+        let accesses = self.registers.or_default(register);
+        drop(&mut accesses.writes, index);
+        drop(&mut accesses.reads, reader);
         for source in sources {
-            drop(&mut self.reads, *source, index);
-            insert(self.reads.entry(*source).or_default(), reader);
+            let reads = &mut self.registers.or_default(*source).reads;
+            drop(reads, index);
+            insert(reads, reader);
         }
     }
 }
@@ -448,7 +492,7 @@ fn further_result_moves(
         return true;
     };
     let left_by_call = || {
-        within(Uses::of(&uses.writes, *source), 0, index)
+        within(uses.writes(*source), 0, index)
             .last()
             .is_some_and(|at| matches!(stmts[*at].kind, StmtKind::Call(_)))
     };

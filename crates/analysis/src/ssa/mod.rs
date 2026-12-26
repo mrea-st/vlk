@@ -21,9 +21,9 @@ pub mod ranges;
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::RegisterIndex;
 
-use crate::registers::RegisterMap;
+use crate::registers::{RegisterMap, for_each_wanted_write};
 use vlk_ir::ir::cfg::{Cfg, Liveness};
-use vlk_ir::ir::{Call, CallOutput, Expr, FunctionIr, RegRef, Stmt, StmtKind, VALUE_BASE};
+use vlk_ir::ir::{CallOutput, Expr, FunctionIr, RegRef, Stmt, StmtKind, VALUE_BASE};
 use vlk_types::types::Registers;
 
 /// The predecessor standing for the call into the function.
@@ -163,37 +163,6 @@ impl Builder {
         for (register, before) in self.replaced.drain(kept..).rev() {
             self.registers.or_default(register).current = before;
         }
-    }
-}
-
-/// Calls `write` with each register `stmt` writes for which `wanted` holds; `machine` are those
-/// of the machine among them.
-fn for_each_wanted_write(
-    stmt: &Stmt,
-    machine: Registers,
-    wanted: impl Fn(RegisterIndex) -> bool,
-    mut write: impl FnMut(RegisterIndex),
-) {
-    match &stmt.kind {
-        StmtKind::Call(Call {
-            outputs,
-            clobbers: Some(clobbers),
-            ..
-        }) => {
-            let mut changed = clobbers.intersection(machine);
-            for output in outputs {
-                changed.remove(output.register);
-                if wanted(output.dest.index) {
-                    write(output.dest.index);
-                }
-            }
-            changed.iter().for_each(write);
-        }
-        _ => vlk_ir::ir::visit::for_each_write(stmt, |register| {
-            if wanted(register) {
-                write(register);
-            }
-        }),
     }
 }
 

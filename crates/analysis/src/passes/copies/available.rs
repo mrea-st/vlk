@@ -12,24 +12,29 @@ pub fn redundant_copy_renames(ir: &FunctionIr) -> Option<FxHashMap<RegisterIndex
     {
         return None;
     }
+    let copied = |stmt: &Stmt| match &stmt.kind {
+        StmtKind::Assign {
+            dest,
+            value: Expr::Reg { index, width: 64 },
+        } if dest.width == 64 && dest.index >= VARIABLE_BASE && dest.index != *index => {
+            Some((dest.index, *index))
+        }
+        _ => None,
+    };
+    let mut stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
+    if !stmts.any(|stmt| copied(stmt).is_some()) {
+        return None;
+    }
     let types = crate::types::variables::types(ir);
     let mut copies = FxHashMap::default();
     let mut excluded = FxHashSet::default();
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         let (writes, reads) = visit::statement_registers(stmt);
-        let copy = match &stmt.kind {
-            StmtKind::Assign {
-                dest,
-                value: Expr::Reg { index, width: 64 },
-                ..
-            } if dest.width == 64 && dest.index >= VARIABLE_BASE && dest.index != *index => {
-                let source = types.get(index);
-                let same_type = source == types.get(&dest.index)
-                    && source.is_some_and(|ty| matches!(ty, CType::Int { .. } | CType::Pointer(_)));
-                same_type.then_some((dest.index, *index))
-            }
-            _ => None,
-        };
+        let copy = copied(stmt).filter(|(dest, source)| {
+            let source = types.get(source);
+            source == types.get(dest)
+                && source.is_some_and(|ty| matches!(ty, CType::Int { .. } | CType::Pointer(_)))
+        });
         for written in writes {
             if let Some((dest, source)) = copy
                 && dest == written

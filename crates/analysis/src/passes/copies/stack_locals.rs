@@ -51,16 +51,17 @@ impl Forward for Held<'_> {
     }
 }
 
+/// Whether [`fold_stack_locals`] has a variable to try.
+pub(super) fn any(ir: &FunctionIr, declared: &FxHashSet<RegisterIndex>) -> bool {
+    !locals(ir, declared).is_empty()
+}
+
 fn unchecked(ir: &mut FunctionIr, declared: &FxHashSet<RegisterIndex>) -> bool {
-    let sp = vlk_arch::arch::stack_pointer(ir.isa);
-    if !crate::passes::memory::fixed_private_frame(ir, sp) || ir.code.blocks.iter().any(opaque) {
-        return false;
-    }
-    let moves = Moves::of(ir);
-    let locals = locals(ir, sp, declared);
+    let locals = locals(ir, declared);
     if locals.is_empty() {
         return false;
     }
+    let moves = Moves::of(ir);
     let stores = locals
         .iter()
         .enumerate()
@@ -165,19 +166,20 @@ fn fold(ir: &mut FunctionIr, local: &Local, readers: &[Place], moves: &Moves) ->
     true
 }
 
-fn locals(ir: &FunctionIr, sp: RegisterIndex, declared: &FxHashSet<RegisterIndex>) -> Vec<Local> {
-    let types = crate::types::variables::types(ir);
-    let definitions = Definitions::new(&ir.code.blocks);
+fn locals(ir: &FunctionIr, declared: &FxHashSet<RegisterIndex>) -> Vec<Local> {
+    let sp = vlk_arch::arch::stack_pointer(ir.isa);
+    if !crate::passes::memory::fixed_private_frame(ir, sp) || ir.code.blocks.iter().any(opaque) {
+        return Vec::new();
+    }
+    let types = std::cell::OnceCell::new();
+    let definitions = std::cell::OnceCell::new();
     let mut locals = Vec::new();
     for (block, body) in ir.code.blocks.iter().enumerate() {
         for (position, stmt) in body.stmts.iter().enumerate() {
             let StmtKind::Assign { dest, value } = &stmt.kind else {
                 continue;
             };
-            if dest.index < VARIABLE_BASE
-                || declared.contains(&dest.index)
-                || definitions.of(dest.index).len() != 1
-            {
+            if dest.index < VARIABLE_BASE || declared.contains(&dest.index) {
                 continue;
             }
             let Some(store) = body.stmts[position + 1..]
@@ -202,13 +204,24 @@ fn locals(ir: &FunctionIr, sp: RegisterIndex, declared: &FxHashSet<RegisterIndex
                 && bits <= u32::from(dest.width)
                 && crate::ssa::ranges::of(&super::truncated(value, dest.width)).hi
                     <= vlk_ir::ir::semantics::mask(bits);
-            let integer = if ir.frame.debug_locals.is_empty() {
-                matches!(types.get(&dest.index), Some(CType::Int { .. }))
-                    && !crate::passes::read_once::floats(value)
-            } else {
-                declared_integer(ir, addr, *width, sp)
+            let integer = || {
+                if ir.frame.debug_locals.is_empty() {
+                    let types = types.get_or_init(|| crate::types::variables::types(ir));
+                    matches!(types.get(&dest.index), Some(CType::Int { .. }))
+                        && !crate::passes::read_once::floats(value)
+                } else {
+                    declared_integer(ir, addr, *width, sp)
+                }
             };
-            if !whole || !integer || !crate::passes::memory::private_address(addr, *width, sp) {
+            let once = || {
+                let definitions = definitions.get_or_init(|| Definitions::new(&ir.code.blocks));
+                definitions.of(dest.index).len() == 1
+            };
+            if !whole
+                || !crate::passes::memory::private_address(addr, *width, sp)
+                || !once()
+                || !integer()
+            {
                 continue;
             }
             locals.push(Local {

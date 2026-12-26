@@ -2,9 +2,12 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
 use vlk_arch::arch::RegisterIndex;
 
+use crate::registers::RegisterMap;
 use crate::types::signs::SignEvidence;
 use crate::types::widths::Narrow;
-use vlk_ir::ir::visit::{low_word, scaled, sum_terms};
+use vlk_ir::ir::visit::{
+    for_each_expr_read, low_word, scaled, statement_writes_register, sum_terms,
+};
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
 use vlk_types::types::{CType, Precision};
 
@@ -64,7 +67,7 @@ pub fn variable_types(
                     },
                 ..
             } if dest.width >= 32 => {
-                uses.wrapping.insert(dest.index);
+                uses.of(dest.index).wrapping = true;
             }
             StmtKind::Ret { value, .. }
                 if ir
@@ -74,7 +77,7 @@ pub fn variable_types(
                     .is_some_and(|(_, signed)| signed) =>
             {
                 if let Some(index) = copied(value) {
-                    uses.signed_context.insert(index);
+                    uses.of(index).signed = true;
                 }
             }
             StmtKind::Call(Call {
@@ -82,7 +85,7 @@ pub fn variable_types(
             }) => {
                 for argument in args {
                     if let Some(index) = copied(argument) {
-                        uses.signed_context.insert(index);
+                        uses.of(index).signed = true;
                     }
                 }
             }
@@ -139,13 +142,10 @@ pub fn variable_types(
         }
         match &stmt.kind {
             StmtKind::Assign { dest, value, .. } => {
-                uses.seen.insert(dest.index);
-                let mut dependencies = FxHashSet::default();
-                vlk_ir::ir::visit::collect_reads(value, &mut dependencies);
-                uses.dependencies
-                    .entry(dest.index)
-                    .or_default()
-                    .extend(dependencies);
+                uses.of(dest.index).seen = true;
+                for_each_expr_read(value, &mut |source| {
+                    uses.dependencies.push((dest.index, source));
+                });
                 if dest.width == 64
                     && let Expr::Reg { index, width: 64 } = value
                 {
@@ -156,14 +156,8 @@ pub fn variable_types(
                 {
                     uses.loaded.push((dest.index, base));
                 }
-                if let Some(base) = base(value) {
-                    uses.derived.entry(dest.index).or_default().push(base);
-                } else {
-                    uses.derived
-                        .entry(dest.index)
-                        .or_default()
-                        .push(RegisterIndex::MAX);
-                }
+                let from = base(value).unwrap_or(RegisterIndex::MAX);
+                uses.of(dest.index).derived.push(from);
                 if let Expr::Apply { op, .. } = value
                     && let Some(precision) = op.result_precision()
                 {
@@ -183,7 +177,7 @@ pub fn variable_types(
                     && op.result_precision().is_none()
                     && op.argument_precision().is_none()
                 {
-                    uses.bits.insert(dest.index);
+                    uses.of(dest.index).bits = true;
                 }
             }
             StmtKind::Store { addr, width, .. } => uses.address(addr, *width),
@@ -199,11 +193,11 @@ pub fn variable_types(
                 ..
             } => {
                 for output in outputs {
-                    uses.seen.insert(output.index);
+                    uses.of(output.index).seen = true;
                     if arg.float {
                         uses.float(output.index, Precision::Double);
                     } else {
-                        uses.named.insert(output.index, arg.signed);
+                        uses.of(output.index).named = Some(arg.signed);
                     }
                 }
             }
@@ -212,15 +206,16 @@ pub fn variable_types(
                     uses.address(addr, accessed.element);
                 }
                 for output in outputs {
-                    uses.seen.insert(output.index);
-                    uses.bits.insert(output.index);
-                    uses.arithmetic.insert(output.index);
-                    uses.floats.insert(output.index, None);
+                    uses.of(output.index).seen = true;
+                    uses.of(output.index).bits = true;
+                    uses.of(output.index).arithmetic = true;
+                    uses.of(output.index).float = Some(None);
                 }
             }
             StmtKind::Call(_) => {
-                uses.seen
-                    .extend(stmt.call_outputs().iter().map(|output| output.dest.index));
+                for output in stmt.call_outputs() {
+                    uses.of(output.dest.index).seen = true;
+                }
             }
             _ => {}
         }
@@ -228,68 +223,53 @@ pub fn variable_types(
             uses.walk(value);
         }
     }
-    loop {
-        let mut sources = Vec::new();
-        for (index, dependencies) in &uses.dependencies {
-            if uses.address_values.contains(index) {
-                sources.extend(dependencies.iter().copied());
-            }
-        }
-        let mut changed = false;
-        for source in sources {
-            changed |= uses.address_values.insert(source);
-        }
-        if !changed {
-            break;
-        }
-    }
+    let dependencies = std::mem::take(&mut uses.dependencies);
+    uses.spread(dependencies.iter().rev(), |used| &mut used.address_value);
     uses.spread_floats();
     uses.preserve_upper_bits();
     // Small literal offsets remain integers: pointer arithmetic requires
     // an actual object even when adding the image base would reach one.
     for index in &literal_offsets {
-        if uses.addresses.contains_key(index) {
-            uses.arithmetic.insert(*index);
-            uses.bits.insert(*index);
+        let used = uses.of(*index);
+        if !used.addresses.is_empty() {
+            used.arithmetic = true;
+            used.bits = true;
         }
     }
     uses.spread_accesses(&pointer_copies, &integer_copies);
     // What a float variable is loaded from holds floats.
-    for &(dest, base) in &uses.loaded {
-        if let Some(Some(precision)) = uses.floats.get(&dest).copied() {
-            uses.float_elements.insert(base, precision);
+    for (dest, base) in std::mem::take(&mut uses.loaded) {
+        if let Some(Some(precision)) = uses.of(dest).float {
+            uses.of(base).float_element = Some(precision);
         }
     }
     let signs = SignEvidence::of_variables(ir);
-    let mut signed_values = uses.signed_context.clone();
-    signed_values.extend(signs.signed.iter().copied());
+    for &index in &signs.signed {
+        uses.of(index).signed = true;
+    }
     for (&index, ty) in &ir.types.value_types {
         if ty.integer().is_some_and(|(_, signed)| signed) {
-            signed_values.insert(index);
+            uses.of(index).signed = true;
         }
     }
-    loop {
-        let mut changed = false;
-        for &(destination, source) in &uses.copies {
-            if signed_values.contains(&destination) {
-                changed |= signed_values.insert(source);
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-    let named = named_signs(ir, uses.named.clone());
+    let copies = std::mem::take(&mut uses.copies);
+    uses.spread(copies.iter().rev(), |used| &mut used.signed);
+    let named = named_signs(
+        ir,
+        (uses.registers.iter())
+            .filter_map(|(index, used)| Some((index, used.named?)))
+            .collect(),
+    );
     let mut types = BTreeMap::new();
     let mut ints = FxHashSet::default();
-    for &index in &uses.seen {
-        if !vlk_ir::ir::is_temp(index) {
+    for (index, used) in uses.registers.iter() {
+        if !used.seen || !vlk_ir::ir::is_temp(index) {
             continue;
         }
-        let ty = if let Some(Some(precision)) = uses.floats.get(&index) {
+        let ty = if let Some(Some(precision)) = used.float {
             CType::Named(precision.name().to_owned())
-        } else if let Some(widths) = uses.addresses.get(&index)
-            && !uses.arithmetic.contains(&index)
+        } else if !used.addresses.is_empty()
+            && !used.arithmetic
             && (!narrow.contains(&index) || recovered_pointer(ir, index))
         {
             match ir
@@ -306,27 +286,26 @@ pub fn variable_types(
                         if given.pointee_struct().is_some()
                             || points_to_reads(
                                 given,
-                                widths,
-                                uses.float_elements.get(&index).copied(),
+                                &used.addresses,
+                                used.float_element,
                                 vlk_arch::arch::pointer_bytes(ir.isa),
                             ) =>
                     {
                         given.clone()
                     }
-                    _ => CType::Pointer(Box::new(element(ir, &uses, index, widths, mixed))),
+                    _ => CType::Pointer(Box::new(element(ir, index, used, mixed))),
                 },
             }
         } else if ir.types.pointer_values.contains(&index)
-            && !uses.arithmetic.contains(&index)
+            && !used.arithmetic
             && !narrow.contains(&index)
         {
             match ir.types.value_types.get(&index) {
                 Some(given)
                     if given.is_pointer()
                         && (given.pointee_struct().is_some()
-                            || !uses.derived.get(&index).is_some_and(|sources| {
-                                sources.contains(&vlk_arch::arch::stack_pointer(ir.isa))
-                            })) =>
+                            || !(used.derived)
+                                .contains(&vlk_arch::arch::stack_pointer(ir.isa))) =>
                 {
                     given.clone()
                 }
@@ -347,14 +326,15 @@ pub fn variable_types(
         ints.remove(&index);
         types.insert(index, ty);
     }
-    for index in given_addresses(ir) {
-        if !uses.arithmetic.contains(&index)
-            && !uses.wrapping.contains(&index)
+    let whole = |index: RegisterIndex| {
+        let used = uses.registers.get(index);
+        used.is_some_and(|used| !used.arithmetic && !used.wrapping)
             && !narrow.contains(&index)
-            && ints.remove(&index)
-        {
-            types.insert(index, CType::pointer_to(CType::Void));
-        }
+            && ints.contains(&index)
+    };
+    for index in given_addresses(ir, whole) {
+        ints.remove(&index);
+        types.insert(index, CType::pointer_to(CType::Void));
     }
     let pointers: FxHashSet<RegisterIndex> = types
         .iter()
@@ -371,11 +351,9 @@ pub fn variable_types(
         .collect();
     let narrowed = crate::types::widths::narrow_variables(ir, &ints, narrow, &pointers);
     for index in ints {
-        let wrapping_unsigned = uses.wrapping.contains(&index)
-            && !signed_values.contains(&index)
-            && !uses.address_values.contains(&index);
-        let signed =
-            !uses.bits.contains(&index) && signs.mostly_signed(index) && !wrapping_unsigned;
+        let used = uses.of(index);
+        let wrapping_unsigned = used.wrapping && !used.signed && !used.address_value;
+        let signed = !used.bits && signs.mostly_signed(index) && !wrapping_unsigned;
         let ty = match narrowed.get(&index) {
             // A byte or a half word no signed operation reads is taken for
             // one without a sign, as is one a reader extends with zeros.
@@ -398,7 +376,7 @@ pub fn variable_types(
                 ty,
                 given,
                 narrow.contains(&index),
-                if uses.arithmetic.contains(&index) {
+                if used.arithmetic {
                     PointerUse::Arithmetic
                 } else {
                     PointerUse::Access
@@ -522,46 +500,45 @@ fn compared_pointers(
             }
         }
     };
-    fn reads(expr: &Expr, found: &mut FxHashMap<RegisterIndex, Found>, compare: &Compare<'_>) {
-        match expr {
-            Expr::Reg { index, .. } => found.entry(*index).or_default().reads += 1,
-            Expr::Select { cond, lhs, rhs, .. } => {
-                compare(*cond, lhs, rhs, found);
-                for child in vlk_ir::ir::visit::children(expr) {
-                    reads(child, found, compare);
-                }
-            }
-            other => {
-                for child in vlk_ir::ir::visit::children(other) {
-                    reads(child, found, compare);
-                }
-            }
+    fn choices(expr: &Expr, found: &mut FxHashMap<RegisterIndex, Found>, compare: &Compare<'_>) {
+        if let Expr::Select { cond, lhs, rhs, .. } = expr {
+            compare(*cond, lhs, rhs, found);
+        }
+        for child in vlk_ir::ir::visit::children(expr) {
+            choices(child, found, compare);
         }
     }
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
-        match stmt {
-            Stmt {
-                kind: StmtKind::Assign { dest, value, .. },
-                ..
-            } => {
-                let entry = found.entry(dest.index).or_default();
+        if let StmtKind::Brif { cond, lhs, rhs, .. } = &stmt.kind {
+            compare(*cond, lhs, rhs, &mut found);
+        }
+        for operand in stmt.operands() {
+            choices(operand, &mut found, &compare);
+        }
+    }
+    if found.is_empty() {
+        return Vec::new();
+    }
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
+        if let StmtKind::Assign { dest, value, .. } = &stmt.kind {
+            if let Some(entry) = found.get_mut(&dest.index) {
                 if address(value) {
                     entry.addresses = true;
                 } else {
                     entry.other_writes = true;
                 }
             }
-            other => {
-                for written in vlk_ir::ir::visit::statement_writes(other) {
-                    found.entry(written).or_default().other_writes = true;
-                }
+        } else {
+            for (index, entry) in &mut found {
+                entry.other_writes |= statement_writes_register(stmt, *index);
             }
         }
-        if let StmtKind::Brif { cond, lhs, rhs, .. } = &stmt.kind {
-            compare(*cond, lhs, rhs, &mut found);
-        }
         for operand in stmt.operands() {
-            reads(operand, &mut found, &compare);
+            for_each_expr_read(operand, &mut |index| {
+                if let Some(entry) = found.get_mut(&index) {
+                    entry.reads += 1;
+                }
+            });
         }
     }
     found
@@ -1200,27 +1177,30 @@ fn compatible_type(used: CType, given: &CType, narrow: bool, arithmetic: Pointer
     }
 }
 
-/// The variables that are only given addresses of what the image holds, or null.
-fn given_addresses(ir: &FunctionIr) -> Vec<RegisterIndex> {
-    let mut given: BTreeMap<RegisterIndex, (bool, bool)> = BTreeMap::new();
-    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
-        let (address, null) = match &stmt.kind {
-            StmtKind::Assign { value, .. } => {
-                (value.is_address(), matches!(value, Expr::Const(0, _)))
+/// The `wanted` variables that are only given addresses of what the image holds, or null.
+fn given_addresses(ir: &FunctionIr, wanted: impl Fn(RegisterIndex) -> bool) -> Vec<RegisterIndex> {
+    let stmts = || ir.code.blocks.iter().flat_map(|block| &block.stmts);
+    let mut given: Vec<RegisterIndex> = stmts()
+        .filter_map(|stmt| match &stmt.kind {
+            StmtKind::Assign { dest, value } if value.is_address() && wanted(dest.index) => {
+                Some(dest.index)
             }
-            _ => (false, false),
-        };
-        vlk_ir::ir::visit::for_each_write(stmt, |register| {
-            let (any, only) = given.entry(register).or_insert((false, true));
-            *any |= address;
-            *only &= address || null;
-        });
+            _ => None,
+        })
+        .collect();
+    given.sort_unstable();
+    given.dedup();
+    for stmt in stmts() {
+        if given.is_empty() {
+            break;
+        }
+        match &stmt.kind {
+            StmtKind::Assign { value, .. }
+                if value.is_address() || matches!(value, Expr::Const(0, _)) => {}
+            _ => given.retain(|register| !statement_writes_register(stmt, *register)),
+        }
     }
     given
-        .into_iter()
-        .filter(|(_, (any, only))| *any && *only)
-        .map(|(register, _)| register)
-        .collect()
 }
 
 /// Whether `given` points to a number that every access through it, each of one of `widths`
@@ -1235,23 +1215,15 @@ fn points_to_reads(given: &CType, widths: &[u8], float: Option<Precision>, point
         && (float.is_some() || (target.integer().is_some() && !target.is_bool()))
 }
 
-fn element(
-    ir: &FunctionIr,
-    uses: &Uses,
-    index: RegisterIndex,
-    widths: &[u8],
-    mixed: MixedAccess,
-) -> CType {
-    let width = widths[0];
-    if widths.iter().any(|other| *other != width) {
+fn element(ir: &FunctionIr, index: RegisterIndex, used: &Use, mixed: MixedAccess) -> CType {
+    let width = used.addresses[0];
+    if (used.addresses.iter()).any(|other| *other != width) {
         return match mixed {
             MixedAccess::Untyped => CType::Void,
             MixedAccess::Bytes => CType::int(1, false),
         };
     }
-    let sources = uses.derived.get(&index).map(Vec::as_slice).unwrap_or(&[]);
-    let mut from_params = sources
-        .iter()
+    let mut from_params = (used.derived.iter())
         .filter(|source| **source != index)
         .map(|source| {
             ir.declaration.params.iter().find(|param| {
@@ -1265,47 +1237,75 @@ fn element(
     {
         return target.as_ref().clone();
     }
-    match uses.float_elements.get(&index) {
+    match used.float_element {
         Some(Precision::Double) if width == 8 => CType::Named("double".to_owned()),
         Some(Precision::Single) if width == 4 => CType::Named("float".to_owned()),
         // Elements every load extends with the sign are signed.
         _ => CType::Int {
             bytes: width,
-            signed: width < 8
-                && uses
-                    .extended
-                    .get(&index)
-                    .is_some_and(|signs| signs.iter().all(|signed| *signed)),
+            signed: width < 8 && used.extended == Some(true),
         },
     }
 }
 
+/// How the code sets and reads one register.
+#[derive(Default)]
+struct Use {
+    seen: bool,
+    /// The precision of the floats it holds, none where that differs.
+    float: Option<Option<Precision>>,
+    /// The width of each access through it.
+    addresses: Vec<u8>,
+    arithmetic: bool,
+    /// It holds lanes or bit counts, which have no sign.
+    bits: bool,
+    wrapping: bool,
+    address_value: bool,
+    /// Its signed value must reach an output unchanged.
+    signed: bool,
+    upper_read: bool,
+    float_element: Option<Precision>,
+    /// The pointer each assignment offsets, `RegisterIndex::MAX` for any other value.
+    derived: Vec<RegisterIndex>,
+    /// Whether each load through it extends what it reads with the sign.
+    extended: Option<bool>,
+    /// `va_arg` reads an integer into it, with the sign of the type it names.
+    named: Option<bool>,
+}
+
 #[derive(Default)]
 struct Uses {
-    seen: FxHashSet<RegisterIndex>,
-    floats: FxHashMap<RegisterIndex, Option<Precision>>,
-    addresses: FxHashMap<RegisterIndex, Vec<u8>>,
-    arithmetic: FxHashSet<RegisterIndex>,
-    /// Registers holding lanes or bit counts, which have no sign.
-    bits: FxHashSet<RegisterIndex>,
-    wrapping: FxHashSet<RegisterIndex>,
-    address_values: FxHashSet<RegisterIndex>,
-    dependencies: FxHashMap<RegisterIndex, FxHashSet<RegisterIndex>>,
-    /// Registers whose signed values must reach an output unchanged.
-    signed_context: FxHashSet<RegisterIndex>,
-    upper_reads: FxHashSet<RegisterIndex>,
+    registers: RegisterMap<Use>,
+    /// Each register that is assigned a value with one the value reads.
+    dependencies: Vec<(RegisterIndex, RegisterIndex)>,
     copies: Vec<(RegisterIndex, RegisterIndex)>,
     loaded: Vec<(RegisterIndex, RegisterIndex)>,
-    float_elements: FxHashMap<RegisterIndex, Precision>,
-    /// The pointer each assignment offsets, `RegisterIndex::MAX` for any other value.
-    derived: FxHashMap<RegisterIndex, Vec<RegisterIndex>>,
-    extended: FxHashMap<RegisterIndex, Vec<bool>>,
-    /// Registers `va_arg` reads an integer into, with the sign of the type
-    /// it names.
-    named: FxHashMap<RegisterIndex, bool>,
 }
 
 impl Uses {
+    fn of(&mut self, index: RegisterIndex) -> &mut Use {
+        self.registers.or_default(index)
+    }
+
+    /// Gives what `told` tells of the first register of each of `pairs` to the second too.
+    fn spread<'a>(
+        &mut self,
+        pairs: impl Iterator<Item = &'a (RegisterIndex, RegisterIndex)> + Clone,
+        told: fn(&mut Use) -> &mut bool,
+    ) {
+        loop {
+            let mut changed = false;
+            for &(dest, source) in pairs.clone() {
+                if *told(self.of(dest)) {
+                    changed |= !std::mem::replace(told(self.of(source)), true);
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+
     fn spread_accesses(
         &mut self,
         copies: &[(RegisterIndex, RegisterIndex)],
@@ -1315,19 +1315,18 @@ impl Uses {
             let mut changed = false;
             for &(dest, source) in copies {
                 for (from, to) in [(source, dest), (dest, source)] {
-                    if integer_copies.contains(&to) {
+                    if from == to || integer_copies.contains(&to) {
                         continue;
                     }
-                    let Some(widths) = self.addresses.get(&from).cloned() else {
-                        continue;
-                    };
-                    let known = self.addresses.entry(to).or_default();
-                    for width in widths {
-                        if !known.contains(&width) {
-                            known.push(width);
+                    let widths = std::mem::take(&mut self.of(from).addresses);
+                    let known = &mut self.of(to).addresses;
+                    for width in &widths {
+                        if !known.contains(width) {
+                            known.push(*width);
                             changed = true;
                         }
                     }
+                    self.of(from).addresses = widths;
                 }
             }
             if !changed {
@@ -1337,21 +1336,22 @@ impl Uses {
     }
 
     fn float(&mut self, index: RegisterIndex, precision: Precision) {
-        let entry = self.floats.entry(index).or_insert(Some(precision));
+        let entry = self.of(index).float.get_or_insert(Some(precision));
         if *entry != Some(precision) {
             *entry = None;
         }
     }
 
     fn spread_floats(&mut self) {
+        let copies = std::mem::take(&mut self.copies);
         loop {
             let mut changed = false;
-            for &(dest, source) in &self.copies {
+            for &(dest, source) in &copies {
                 for (from, to) in [(source, dest), (dest, source)] {
-                    if let Some(Some(precision)) = self.floats.get(&from).copied()
-                        && !self.floats.contains_key(&to)
+                    if let Some(Some(precision)) = self.of(from).float
+                        && self.of(to).float.is_none()
                     {
-                        self.floats.insert(to, Some(precision));
+                        self.of(to).float = Some(Some(precision));
                         changed = true;
                     }
                 }
@@ -1360,41 +1360,32 @@ impl Uses {
                 break;
             }
         }
+        self.copies = copies;
     }
 
     fn preserve_upper_bits(&mut self) {
-        loop {
-            let mut changed = false;
-            for &(destination, source) in &self.copies {
-                if self.upper_reads.contains(&destination) {
-                    changed |= self.upper_reads.insert(source);
-                }
-                if self.upper_reads.contains(&source) {
-                    changed |= self.upper_reads.insert(destination);
-                }
-            }
-            if !changed {
-                break;
-            }
-        }
-        for index in &self.upper_reads {
-            if self.floats.get(index) == Some(&Some(Precision::Single)) {
-                self.floats.insert(*index, None);
+        let copies = std::mem::take(&mut self.copies);
+        let back: Vec<_> = copies.iter().map(|(to, from)| (*from, *to)).collect();
+        self.spread(copies.iter().chain(&back), |used| &mut used.upper_read);
+        self.copies = copies;
+        for used in self.registers.values_mut() {
+            if used.upper_read && used.float == Some(Some(Precision::Single)) {
+                used.float = Some(None);
             }
         }
     }
 
     fn address(&mut self, addr: &Expr, width: u8) {
-        vlk_ir::ir::visit::collect_reads(addr, &mut self.address_values);
+        for_each_expr_read(addr, &mut |index| self.of(index).address_value = true);
         if let Some(base) = base(addr) {
-            self.addresses.entry(base).or_default().push(width);
+            self.of(base).addresses.push(width);
         }
     }
 
     fn walk(&mut self, expr: &Expr) {
         match expr {
             Expr::Reg { index, .. } => {
-                self.seen.insert(*index);
+                self.of(*index).seen = true;
             }
             Expr::Load {
                 addr,
@@ -1403,13 +1394,14 @@ impl Uses {
             } => {
                 self.address(addr, *width);
                 if let Some(base) = base(addr) {
-                    self.extended.entry(base).or_default().push(*signed);
+                    *self.of(base).extended.get_or_insert(true) &= signed;
                 }
             }
             Expr::Bin { op, lhs, rhs, .. } => {
                 if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) {
-                    vlk_ir::ir::visit::collect_reads(lhs, &mut self.wrapping);
-                    vlk_ir::ir::visit::collect_reads(rhs, &mut self.wrapping);
+                    for side in [lhs, rhs] {
+                        for_each_expr_read(side, &mut |index| self.of(index).wrapping = true);
+                    }
                 }
                 let upper = match (op, rhs.as_ref()) {
                     (BinOp::Shr | BinOp::Sar, Expr::Const(shift, _)) => (32..64).contains(shift),
@@ -1417,19 +1409,19 @@ impl Uses {
                     _ => false,
                 };
                 if upper && let Some(index) = copied(lhs) {
-                    self.upper_reads.insert(index);
+                    self.of(index).upper_read = true;
                 }
                 if !matches!(op, BinOp::Add | BinOp::Sub) {
                     for side in [lhs, rhs] {
                         if let Some(index) = copied(side) {
-                            self.arithmetic.insert(index);
+                            self.of(index).arithmetic = true;
                         }
                     }
                 }
             }
             Expr::SignExtend { value, .. } => {
                 if let Some(index) = copied(value) {
-                    self.arithmetic.insert(index);
+                    self.of(index).arithmetic = true;
                 }
             }
             Expr::Apply { op, args } => {
@@ -1438,16 +1430,16 @@ impl Uses {
                         (op.argument_precision(), arg)
                         && let Some(base) = base(addr)
                     {
-                        self.float_elements.insert(base, precision);
+                        self.of(base).float_element = Some(precision);
                     }
                     let Some(index) = copied(arg) else {
                         continue;
                     };
-                    self.arithmetic.insert(index);
+                    self.of(index).arithmetic = true;
                     match op.argument_precision() {
                         Some(precision) => self.float(index, precision),
                         None if !matches!(op, Operation::IntToFloat { .. }) => {
-                            self.bits.insert(index);
+                            self.of(index).bits = true;
                         }
                         None => {}
                     }

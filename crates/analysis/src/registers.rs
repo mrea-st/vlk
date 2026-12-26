@@ -1,7 +1,8 @@
 //! Maps and sets of registers that find one by its number instead of its hash.
 
 use vlk_arch::arch::RegisterIndex;
-use vlk_ir::ir::{TEMP_BASE, VALUE_BASE};
+use vlk_ir::ir::{Call, Stmt, StmtKind, TEMP_BASE, VALUE_BASE};
+use vlk_types::types::Registers;
 
 /// A cell for each register up to the highest one asked for. The registers of the machine, the
 /// temporaries and variables, and the values of the SSA form are each numbered from a base of
@@ -65,23 +66,43 @@ impl<T> RegisterMap<T> {
         self.position(register).map(|at| &self.entries[at].1)
     }
 
+    pub fn get_mut(&mut self, register: RegisterIndex) -> Option<&mut T> {
+        self.position(register).map(|at| &mut self.entries[at].1)
+    }
+
+    pub fn or_insert_with(&mut self, register: RegisterIndex, value: impl FnOnce() -> T) -> &mut T {
+        let (part, at) = place(register);
+        let position = self.places.at(part, at);
+        if *position == 0 {
+            self.entries.push((register, value()));
+            *position = self.entries.len() as u32;
+        }
+        &mut self.entries[*position as usize - 1].1
+    }
+
     pub fn or_default(&mut self, register: RegisterIndex) -> &mut T
     where
         T: Default,
     {
-        let (part, at) = place(register);
-        let position = self.places.at(part, at);
-        if *position == 0 {
-            self.entries.push((register, T::default()));
-            *position = self.entries.len() as u32;
+        self.or_insert_with(register, T::default)
+    }
+
+    /// Takes out every register.
+    pub fn clear(&mut self) {
+        for (register, _) in self.entries.drain(..) {
+            let (part, at) = place(register);
+            self.places.0[part][at] = 0;
         }
-        &mut self.entries[*position as usize - 1].1
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (RegisterIndex, &T)> {
         self.entries
             .iter()
             .map(|(register, value)| (*register, value))
+    }
+
+    pub fn values_mut(&mut self) -> impl Iterator<Item = &mut T> {
+        self.entries.iter_mut().map(|(_, value)| value)
     }
 
     pub fn into_entries(self) -> impl Iterator<Item = (RegisterIndex, T)> {
@@ -119,6 +140,45 @@ impl Extend<RegisterIndex> for RegisterSet {
     }
 }
 
+impl FromIterator<RegisterIndex> for RegisterSet {
+    fn from_iter<I: IntoIterator<Item = RegisterIndex>>(registers: I) -> Self {
+        let mut set = Self::default();
+        set.extend(registers);
+        set
+    }
+}
+
+/// Calls `write` with each register `stmt` writes for which `wanted` holds; `machine` are those
+/// of the machine among them.
+pub(crate) fn for_each_wanted_write(
+    stmt: &Stmt,
+    machine: Registers,
+    wanted: impl Fn(RegisterIndex) -> bool,
+    mut write: impl FnMut(RegisterIndex),
+) {
+    match &stmt.kind {
+        StmtKind::Call(Call {
+            outputs,
+            clobbers: Some(clobbers),
+            ..
+        }) => {
+            let mut changed = clobbers.intersection(machine);
+            for output in outputs {
+                changed.remove(output.register);
+                if wanted(output.dest.index) {
+                    write(output.dest.index);
+                }
+            }
+            changed.iter().for_each(write);
+        }
+        _ => vlk_ir::ir::visit::for_each_write(stmt, |register| {
+            if wanted(register) {
+                write(register);
+            }
+        }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -138,13 +198,16 @@ mod tests {
         let mut map = RegisterMap::default();
         for (at, register) in SOME.into_iter().enumerate() {
             assert_eq!(map.get(register), None);
-            *map.or_default(register) += at;
+            *map.or_insert_with(register, || at) += 1;
             *map.or_default(register) += 1;
         }
         let held: Vec<_> = map.iter().map(|(register, at)| (register, *at)).collect();
-        assert_eq!(held, SOME.into_iter().zip(1..).collect::<Vec<_>>());
+        let expected: Vec<_> = SOME.into_iter().zip(2..).collect();
+        assert_eq!(held, expected);
         assert_eq!(map.get(1), None);
         assert_eq!(map.get(VALUE_BASE + 1000), None);
+        map.clear();
+        assert!(SOME.into_iter().all(|register| map.get(register).is_none()));
     }
 
     #[test]
