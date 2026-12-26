@@ -24,7 +24,7 @@ fn result_groups_preserve_later_pieces_and_propagate_each_constant() {
             matches!(
                 ir.code.blocks[0].stmts.last(),
                 Some(Stmt { kind: StmtKind::Ret { value: Expr::Apply { op: Operation::Results, args }, .. }, .. })
-                    if *args == vec![Expr::number(7), Expr::number(last)]
+                    if *args == Box::new([Expr::number(7), Expr::number(last)])
             ),
             "{}",
             ir.render()

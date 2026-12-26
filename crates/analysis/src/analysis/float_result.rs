@@ -287,7 +287,7 @@ pub(super) fn made_to_return(
                             },
                         args,
                     } = value
-                        && let [Expr::Reg { index, .. }] = args.as_slice()
+                        && let [Expr::Reg { index, .. }] = &args[..]
                         && ssa.register_of(*index) >= vlk_ir::ir::TEMP_BASE
                     {
                         kept.insert(dest.index, *index);

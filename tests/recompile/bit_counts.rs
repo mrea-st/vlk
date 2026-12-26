@@ -19,7 +19,7 @@ fn printed_bit_counts_define_zero_and_truncate_the_input() {
                 CType::U64,
                 vec![Stmt::ret(Expr::Apply {
                     op: operation,
-                    args: vec![Expr::reg(7, 64)],
+                    args: Box::new([Expr::reg(7, 64)]),
                 })],
             );
             let candidate = printed_candidate(ir, inputs.clone());

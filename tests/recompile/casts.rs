@@ -1844,7 +1844,7 @@ fn double_arithmetic_keeps_one_double_operand_and_integer_signedness() {
                 bits: 32,
                 to: Precision::Double,
             },
-            args: vec![Expr::reg(7, 32)],
+            args: Box::new([Expr::reg(7, 32)]),
         };
         let value = Expr::Apply {
             op: Operation::FloatToInt {
@@ -1854,10 +1854,10 @@ fn double_arithmetic_keeps_one_double_operand_and_integer_signedness() {
                 rounding: vlk::ir::Rounding::TowardZero,
                 invalid: vlk::ir::Unrepresentable::constant(vlk::ir::Limit::Least),
             },
-            args: vec![Expr::Apply {
+            args: Box::new([Expr::Apply {
                 op: Operation::FloatDiv(Precision::Double),
-                args: vec![converted, Expr::number(2.0f64.to_bits())],
-            }],
+                args: Box::new([converted, Expr::number(2.0f64.to_bits())]),
+            }]),
         };
         let candidate = printed_candidate(
             synthetic_ir(
@@ -1879,7 +1879,7 @@ fn double_arithmetic_keeps_one_double_operand_and_integer_signedness() {
             from: Precision::Single,
             to: Precision::Double,
         },
-        args: vec![Expr::number(u64::from(value.to_bits()))],
+        args: Box::new([Expr::number(u64::from(value.to_bits()))]),
     };
     let value = Expr::Apply {
         op: Operation::FloatToInt {
@@ -1889,10 +1889,10 @@ fn double_arithmetic_keeps_one_double_operand_and_integer_signedness() {
             rounding: vlk::ir::Rounding::TowardZero,
             invalid: vlk::ir::Unrepresentable::constant(vlk::ir::Limit::Least),
         },
-        args: vec![Expr::Apply {
+        args: Box::new([Expr::Apply {
             op: Operation::FloatAdd(Precision::Double),
-            args: vec![widened(16_777_216.0), widened(1.0)],
-        }],
+            args: Box::new([widened(16_777_216.0), widened(1.0)]),
+        }]),
     };
     let candidate = printed_candidate(
         synthetic_ir(
@@ -1941,12 +1941,12 @@ fn floating_assignments_supply_conversions_and_keep_arithmetic_precision() {
                     RegRef::new(VARIABLE_BASE, to.bits()),
                     Expr::Apply {
                         op: Operation::FloatConvert { from, to },
-                        args: vec![Expr::reg(7, from.bits())],
+                        args: Box::new([Expr::reg(7, from.bits())]),
                     },
                 ),
                 Stmt::ret(Expr::Apply {
                     op: Operation::FloatAdd(to),
-                    args: vec![Expr::reg(VARIABLE_BASE, to.bits()); 2],
+                    args: vec![Expr::reg(VARIABLE_BASE, to.bits()); 2].into(),
                 }),
             ],
         );
@@ -2231,7 +2231,7 @@ fn float_conversions_give_the_defined_result_for_every_input() {
                 invalid,
                 rounding,
             },
-            args: vec![Expr::reg(7, width)],
+            args: Box::new([Expr::reg(7, width)]),
         };
         let candidate = printed_candidate(
             synthetic_ir(
@@ -2254,20 +2254,20 @@ fn float_conversions_give_the_defined_result_for_every_input() {
             invalid: forms[0],
             rounding: Rounding::TowardZero,
         },
-        args: vec![Expr::Apply {
+        args: Box::new([Expr::Apply {
             op: Operation::FloatMul(Precision::Double),
-            args: vec![
+            args: Box::new([
                 Expr::Apply {
                     op: Operation::IntToFloat {
                         signed: true,
                         bits: 16,
                         to: Precision::Double,
                     },
-                    args: vec![Expr::reg(7, 16)],
+                    args: Box::new([Expr::reg(7, 16)]),
                 },
                 Expr::number(1.5f64.to_bits()),
-            ],
-        }],
+            ]),
+        }]),
     };
     let candidate = printed_candidate(
         synthetic_ir(

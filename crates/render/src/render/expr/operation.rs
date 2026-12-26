@@ -422,7 +422,7 @@ pub(super) fn operation(op: Operation, args: &[Expr], ctx: &Ctx<'_>) -> Printed 
         Operation::VaList | Operation::VaListAddress => {
             let list = Expr::Apply {
                 op,
-                args: args.to_vec(),
+                args: args.into(),
             };
             Printed::opaque(super::super::variadic::address(&list, ctx), 13)
         }

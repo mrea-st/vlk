@@ -656,7 +656,7 @@ fn variables_are_declared_with_the_types_their_uses_give() {
                 sum,
                 Expr::Apply {
                     op: Operation::FloatAdd(Precision::Double),
-                    args: vec![Expr::number(0), load(Expr::reg(pointer, 64), 8)],
+                    args: Box::new([Expr::number(0), load(Expr::reg(pointer, 64), 8)]),
                 },
             ),
             assign(
@@ -1390,7 +1390,7 @@ fn a_further_result_in_a_parameter_register_is_no_parameter() {
             assign(second, Expr::reg(3, 64)),
             Stmt::ret(Expr::Apply {
                 op: Operation::Results,
-                args: vec![Expr::reg(first, 64), Expr::reg(second, 64)],
+                args: Box::new([Expr::reg(first, 64), Expr::reg(second, 64)]),
             }),
         ],
     );
@@ -1434,7 +1434,7 @@ fn after_go_call(rest: Vec<Stmt>) -> FunctionIr {
 fn results(values: &[Expr]) -> Stmt {
     Stmt::ret(Expr::Apply {
         op: Operation::Results,
-        args: values.to_vec(),
+        args: values.into(),
     })
 }
 
@@ -1920,7 +1920,7 @@ fn returned_values_take_the_width_and_sign_their_bits_need() {
             CType::I32,
             Expr::Apply {
                 op: Operation::PopCount(64),
-                args: vec![Expr::reg(0, 32)],
+                args: Box::new([Expr::reg(0, 32)]),
             },
             "__builtin_popcountll((uint32_t)a0)",
         ),
@@ -2621,7 +2621,7 @@ fn physical_vector_float_operations_use_representation_conversions() {
     let low = vlk_arch::arch::aarch64::V0;
     let operation = Expr::Apply {
         op: Operation::FloatAdd(Precision::Single),
-        args: vec![Expr::reg(low, 64), Expr::reg(low + 2, 64)],
+        args: Box::new([Expr::reg(low, 64), Expr::reg(low + 2, 64)]),
     };
     let ir = FunctionIr::single_block(
         Isa::AArch64,
@@ -3847,7 +3847,7 @@ fn an_integer_parameter_read_as_a_float_is_reinterpreted() {
     };
     let scaled = double(
         Operation::FloatMul,
-        vec![Expr::reg(0, 64), Expr::number(3.0f64.to_bits())],
+        Box::new([Expr::reg(0, 64), Expr::number(3.0f64.to_bits())]),
     );
     let chosen = Expr::choice(
         vlk_ir::ir::Cond::Eq,
@@ -3860,7 +3860,7 @@ fn an_integer_parameter_read_as_a_float_is_reinterpreted() {
         Isa::AArch64,
         vec![Stmt::ret(double(
             Operation::FloatMul,
-            vec![chosen, Expr::reg(0, 64)],
+            Box::new([chosen, Expr::reg(0, 64)]),
         ))],
     );
     ir.declaration.params = vec![
@@ -3890,7 +3890,7 @@ fn a_vector_result_assigned_to_a_float_variable_is_reinterpreted() {
     let assign = |value: Expr| Stmt::assign(RegRef::new(variable, 64), value);
     let double = |value: Expr| Expr::Apply {
         op: Operation::FloatAdd(Precision::Double),
-        args: vec![value, Expr::number(1.0f64.to_bits())],
+        args: Box::new([value, Expr::number(1.0f64.to_bits())]),
     };
     let mut ir = FunctionIr::single_block(
         Isa::AArch64,

@@ -402,7 +402,7 @@ fn printed_short_circuit_conditions_keep_order_and_effects() {
     }
     let less = || Expr::Apply {
         op: Operation::FloatLess(Precision::Double),
-        args: vec![sc_load(SC_LEFT), sc_load(SC_RIGHT)],
+        args: Box::new([sc_load(SC_LEFT), sc_load(SC_RIGHT)]),
     };
     let candidate = short_circuit_pair_candidate(
         "short_unordered_and",

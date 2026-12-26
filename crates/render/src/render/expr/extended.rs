@@ -329,14 +329,14 @@ pub(in crate::render) fn assignment(low: RegisterIndex, value: &Expr, ctx: &Ctx<
             op: Operation::Extended(ExtendedOp::Top(other)),
             args: same,
         },
-    ] = args.as_slice()
+    ] = &args[..]
         && op == other
         && from == same
         && let [
             Expr::Reg { index: first, .. },
             Expr::Reg { index: second, .. },
             ..,
-        ] = from.as_slice()
+        ] = &from[..]
         && ctx.extended_values.get(first) == Some(second)
         && ctx.extended_values.get(&low) == Some(second)
         && let Some((sign, _)) = operator(*op)

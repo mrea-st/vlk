@@ -555,9 +555,9 @@ pub fn expansion(stmt: &Stmt, big_endian: bool) -> Option<Vec<Stmt>> {
 fn expand_lists(expr: &mut Expr) {
     if is_list(expr)
         && let Expr::Apply { args, .. } = expr
-        && let Some(value) = args.pop()
+        && let Some(value) = args.last_mut()
     {
-        *expr = value;
+        *expr = std::mem::replace(value, Expr::number(0));
     }
     for child in super::visit::children_mut(expr) {
         expand_lists(child);

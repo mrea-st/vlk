@@ -1637,7 +1637,7 @@ fn returning_joined(
                 },
             ) => {
                 assert_eq!(args.len(), count, "the parts of a returned object");
-                args.clone()
+                args.to_vec()
             }
             (Some(count), value) => {
                 assert_eq!(count, 1, "a return of one part");

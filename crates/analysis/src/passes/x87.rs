@@ -366,7 +366,7 @@ pub fn on_floats(expr: &Expr) -> Option<Expr> {
         return None;
     };
     match *op {
-        Operation::RoundExtended(to) => match args.as_slice() {
+        Operation::RoundExtended(to) => match &args[..] {
             // A choice between floats is made after rounding each.
             [Expr::Select(low), Expr::Select(high)]
                 if low.chooses_as(high)
@@ -401,7 +401,7 @@ pub fn on_floats(expr: &Expr) -> Option<Expr> {
                     bits: 64,
                     to,
                 },
-                value.clone(),
+                value.to_vec(),
             )),
             _ => None,
         },

@@ -20,7 +20,7 @@ fn result_groups_keep_every_value_when_their_children_fold() {
             matches!(
                 &ir.code.blocks[0].stmts[0].kind,
                 StmtKind::Ret { value: Expr::Apply { op: Operation::Results, args }, .. }
-                    if *args == (0..count).map(|last| Expr::number(last + 4)).collect::<Vec<_>>()
+                    if args.iter().cloned().eq((0..count).map(|last| Expr::number(last + 4)))
             ),
             "{}",
             ir.render()

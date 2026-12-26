@@ -30,14 +30,14 @@ fn specializing_a_primary_keeps_secondary_bits_and_provenance() {
             two_outputs(),
             Stmt::ret(Expr::Apply {
                 op: Operation::Results,
-                args: vec![
+                args: Box::new([
                     Expr::bin(
                         vlk_ir::ir::BinOp::And,
                         Expr::reg(VARIABLE_BASE, 64),
                         Expr::number(0xffff_ffff),
                     ),
                     Expr::reg(VARIABLE_BASE + 1, 64),
-                ],
+                ]),
             }),
         ],
     );

@@ -1355,7 +1355,7 @@ fn what_a_call_leaves_in_a_register_it_clobbers_may_be_undefined() {
         let upper = if undefined {
             Expr::Apply {
                 op: vlk_ir::ir::Operation::Undefined,
-                args: Vec::new(),
+                args: Box::default(),
             }
         } else {
             r(2)
@@ -1640,7 +1640,7 @@ fn an_undefined_value_is_no_particular_value() {
     let folded = |byte: u64| {
         let undefined = Expr::Apply {
             op: vlk_ir::ir::Operation::Undefined,
-            args: Vec::new(),
+            args: Box::default(),
         };
         let stored = |value: Expr| {
             vec![
@@ -1723,7 +1723,7 @@ fn what_a_call_left_is_undefined_only_where_no_path_sets_the_register() {
         let setting = block(2, vec![assign(1, r(3)), br(1)]);
         let undefined = Expr::Apply {
             op: vlk_ir::ir::Operation::Undefined,
-            args: Vec::new(),
+            args: Box::default(),
         };
         verdict(
             vec![block(0, first(set)), block(1, read(r(1))), setting.clone()],
@@ -9555,7 +9555,7 @@ fn a_mask_on_a_whole_lane_is_compared_on_both_sides() {
     }
     let lanes = |a: Expr, b: Expr| Expr::Apply {
         op: vlk_ir::ir::Operation::Lanes(vlk_ir::ir::LaneOp::Add, 64),
-        args: vec![a, b],
+        args: Box::new([a, b]),
     };
     let mask = |e: Expr| Expr::unfolded(BinOp::And, e, Expr::number(0x0101_0101_0101_0101));
     let shifted = |index| Expr::unfolded(BinOp::Shr, r(index), Expr::number(6));
@@ -9588,7 +9588,7 @@ fn a_changed_mask_on_a_whole_lane_is_not_proved() {
         let masked = Expr::unfolded(BinOp::And, r(0), Expr::number(mask));
         let sum = Expr::Apply {
             op: vlk_ir::ir::Operation::Lanes(vlk_ir::ir::LaneOp::Add, 64),
-            args: vec![masked, r(1)],
+            args: Box::new([masked, r(1)]),
         };
         vec![block(0, vec![assign(0, sum), ret(r(0))])]
     };
@@ -10090,7 +10090,7 @@ fn a_state_with_a_value_an_unmodeled_operation_does_not_give_refutes_nothing() {
             castagnoli: true,
             bits: 32,
         },
-        args: vec![Expr::number(0), value],
+        args: Box::new([Expr::number(0), value]),
     };
     // The checksum of zeros is zero, which the check does not know.
     assert!(matches!(
@@ -11426,7 +11426,7 @@ fn a_wide_division_of_an_extended_dividend_is_the_narrow_one() {
                 remainder,
                 bits,
             },
-            args: vec![high, low.clone(), divisor.clone()],
+            args: Box::new([high, low.clone(), divisor.clone()]),
         };
         let narrow = Expr::op(op, bits, low, divisor);
         verdict(

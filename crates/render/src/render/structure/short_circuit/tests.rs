@@ -652,7 +652,7 @@ fn loop_continue_and_switch_break_keep_their_enclosing_targets() {
 fn negated_float_truth_preserves_nan_and_infinity() {
     let less = Expr::Apply {
         op: Operation::FloatLess(Precision::Double),
-        args: vec![reg(0), reg(1)],
+        args: Box::new([reg(0), reg(1)]),
     };
     let bits = [
         f64::NEG_INFINITY.to_bits(),
@@ -699,7 +699,7 @@ fn negated_float_truth_preserves_nan_and_infinity() {
 fn false_selected_unordered_comparison_skips_the_faulting_or_arm() {
     let less = Expr::Apply {
         op: Operation::FloatLess(Precision::Double),
-        args: vec![reg(0), reg(1)],
+        args: Box::new([reg(0), reg(1)]),
     };
     let divided = Expr::bin(BinOp::DivU, Expr::number(100), reg(3));
     let nodes = vec![

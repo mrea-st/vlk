@@ -260,14 +260,14 @@ fn printed_stack_cross_slot_scalar_views_preserve_bits_and_frame_locations() {
                     vlk::ir::RegRef::new(result, 64),
                     Expr::Apply {
                         op: Operation::FloatLess(precision),
-                        args: vec![load(offset, width, false), Expr::number(half)],
+                        args: Box::new([load(offset, width, false), Expr::number(half)]),
                     },
                 ));
                 stmts.push(Stmt::store(
                     Expr::number(REGION + 0x1b00),
                     Expr::Apply {
                         op: Operation::FloatNegate(precision),
-                        args: vec![load(offset, width, false)],
+                        args: Box::new([load(offset, width, false)]),
                     },
                     width,
                 ));

@@ -597,7 +597,7 @@ mod tests {
         let held = 40;
         let root = |precision, value| Expr::Apply {
             op: Operation::FloatSqrt(precision),
-            args: vec![value],
+            args: Box::new([value]),
         };
         let whole = result(root(Precision::Double, Expr::reg(held, 64)));
         assert_eq!(
@@ -639,7 +639,7 @@ mod tests {
     fn a_word_is_an_argument_until_the_function_writes_it() {
         let root = Expr::Apply {
             op: Operation::FloatSqrt(Precision::Double),
-            args: vec![load(4, 8)],
+            args: Box::new([load(4, 8)]),
         };
         let slot = Expr::bin(BinOp::Add, Expr::reg(RSP, 64), Expr::number(4));
         let written = Stmt::store(slot, Expr::reg(40, 64), 8);
@@ -657,7 +657,7 @@ mod tests {
         let slot = Expr::bin(BinOp::Add, Expr::reg(RSP, 64), Expr::number(4));
         let root = Expr::Apply {
             op: Operation::FloatSqrt(Precision::Double),
-            args: vec![load(4, 8)],
+            args: Box::new([load(4, 8)]),
         };
         let done = Stmt::branch_if(Cond::Eq, 32, Expr::reg(1, 32), Expr::number(0), 0x30);
         let blocks = [
@@ -684,7 +684,7 @@ mod tests {
         let high = Expr::bin(BinOp::Shl, first.clone(), Expr::number(32));
         let root = Expr::Apply {
             op: Operation::FloatSqrt(Precision::Double),
-            args: vec![Expr::reg(40, 64)],
+            args: Box::new([Expr::reg(40, 64)]),
         };
         let mut stmts = vec![
             assign(40, low),
@@ -727,7 +727,7 @@ mod tests {
         let kept = Expr::load(at(0), 8);
         let root = Expr::Apply {
             op: Operation::FloatSqrt(Precision::Double),
-            args: vec![kept],
+            args: Box::new([kept]),
         };
         let blocks = [Block {
             start: 0,
@@ -751,7 +751,7 @@ mod tests {
     fn a_float_made_and_moved_to_the_result_register_is_returned() {
         let made = Expr::Apply {
             op: Operation::FloatSqrt(Precision::Single),
-            args: vec![Expr::reg(40, 32)],
+            args: Box::new([Expr::reg(40, 32)]),
         };
         let low = |value| Expr::bin(BinOp::And, value, Expr::number(0xffff_ffff));
         let float = vec![assign(41, low(made)), assign(0, low(Expr::reg(41, 64)))];

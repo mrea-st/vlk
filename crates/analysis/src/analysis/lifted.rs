@@ -537,7 +537,7 @@ fn return_several(blocks: &mut [Block], isa: Isa, results: &[ResultRegister]) {
         {
             *value = Expr::Apply {
                 op: Operation::Results,
-                args: returned.clone(),
+                args: returned.as_slice().into(),
             };
         }
     }
@@ -592,7 +592,7 @@ fn declared_return(binding: &SignatureAbi) -> Option<Expr> {
                 .collect();
             values.map(|args| Expr::Apply {
                 op: Operation::Results,
-                args,
+                args: args.into(),
             })
         }
         Some(Passing::Indirect {
@@ -1030,7 +1030,7 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
             [only] => only.clone(),
             all => Expr::Apply {
                 op: Operation::Results,
-                args: all.to_vec(),
+                args: all.into(),
             },
         };
         set_returns(&mut blocks, &returned);

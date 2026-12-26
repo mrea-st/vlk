@@ -93,7 +93,7 @@ impl Runner<'_> {
                 }
                 Ok(Fact::constant(self.evaluate_concrete(&Expr::Apply {
                     op: *op,
-                    args: values,
+                    args: values.into(),
                 })?))
             }
             Expr::Bin {

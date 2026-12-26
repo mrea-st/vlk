@@ -237,7 +237,7 @@ fn taken(after: &[Stmt], left: bool) -> Taken {
             else {
                 return Taken::Otherwise;
             };
-            let whole = matches!(args.as_slice(), [Expr::Reg { index: low, .. }, Expr::Reg { index: high, .. }]
+            let whole = matches!(&args[..], [Expr::Reg { index: low, .. }, Expr::Reg { index: high, .. }]
                 if [*low, *high] == top);
             if !whole || rounded.is_some_and(|known| known != *precision) {
                 return Taken::Otherwise;

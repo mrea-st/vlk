@@ -89,7 +89,7 @@ fn wide_scalar_types_require_a_known_spelling_and_matching_layout() {
             8,
             Expr::Apply {
                 op: Operation::Results,
-                args: vec![Expr::number(1), Expr::number(2)],
+                args: Box::new([Expr::number(1), Expr::number(2)]),
             },
         );
         let signature = ir.declaration.signature.as_mut().unwrap();

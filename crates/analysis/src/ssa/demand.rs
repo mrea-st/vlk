@@ -244,7 +244,7 @@ fn statement(
                 Expr::Apply {
                     op: Operation::Results,
                     args,
-                } => args.as_slice(),
+                } => &args[..],
                 value => std::slice::from_ref(value),
             };
             for (value, needed) in values.iter().zip(returns) {

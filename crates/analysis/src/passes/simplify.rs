@@ -207,7 +207,7 @@ fn narrow_divisions(expr: &mut Expr, signs: &Signs) {
         return;
     };
     let bits = u32::from(*bits);
-    let [high, low, divisor] = args.as_slice() else {
+    let [high, low, divisor] = &args[..] else {
         return;
     };
     let extends = if *signed {
@@ -657,7 +657,7 @@ fn applied(expr: Expr) -> Expr {
     let Expr::Apply { op, args } = expr else {
         return expr;
     };
-    let applied = Expr::apply(op, args);
+    let applied = Expr::apply(op, args.into_vec());
     let Expr::Apply { op, args } = &applied else {
         return applied;
     };
@@ -831,7 +831,7 @@ fn rounded_back(expr: &Expr) -> Option<Expr> {
     else {
         return None;
     };
-    match args.as_slice() {
+    match &args[..] {
         [
             Expr::Apply {
                 op: Operation::ExtendSignificand { from, quiet: true },
@@ -842,7 +842,7 @@ fn rounded_back(expr: &Expr) -> Option<Expr> {
                 args: same,
             },
         ] if from == to && other == to && value == same => {
-            Some(Expr::apply(Operation::FloatQuiet(*to), value.clone()))
+            Some(Expr::apply(Operation::FloatQuiet(*to), value.to_vec()))
         }
         _ => None,
     }
@@ -872,7 +872,7 @@ fn converted_word(expr: &Expr) -> Option<Expr> {
             ..
         },
         Expr::Const(bias, _),
-    ] = args.as_slice()
+    ] = &args[..]
     else {
         return None;
     };

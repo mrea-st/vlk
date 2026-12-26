@@ -908,7 +908,7 @@ pub enum Expr {
     Select(Box<Select>),
     Apply {
         op: Operation,
-        args: Vec<Expr>,
+        args: Box<[Expr]>,
     },
 }
 
@@ -1042,7 +1042,10 @@ impl Expr {
                 _ => {}
             }
         }
-        Expr::Apply { op, args }
+        Expr::Apply {
+            op,
+            args: args.into(),
+        }
     }
 
     #[must_use]

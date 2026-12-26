@@ -399,7 +399,7 @@ fn float_global_reads_use_float_views_for_scalar_and_indexed_addresses() {
         ] {
             let value = Expr::Apply {
                 op: Operation::FloatAdd(precision),
-                args: vec![Expr::load(addr, width), Expr::number(one)],
+                args: Box::new([Expr::load(addr, width), Expr::number(one)]),
             };
             let text = global_returned(
                 value,
@@ -651,7 +651,7 @@ fn integer_operations_read_pointers_as_addresses() {
         (
             Expr::Apply {
                 op: Operation::PopCount(64),
-                args: vec![Expr::reg(7, 64)],
+                args: Box::new([Expr::reg(7, 64)]),
             },
             "__builtin_popcountll((uintptr_t)a0)",
         ),
@@ -662,7 +662,7 @@ fn integer_operations_read_pointers_as_addresses() {
                     bits: 64,
                     to: Precision::Double,
                 },
-                args: vec![Expr::reg(7, 64)],
+                args: Box::new([Expr::reg(7, 64)]),
             },
             "(double)(uintptr_t)a0",
         ),

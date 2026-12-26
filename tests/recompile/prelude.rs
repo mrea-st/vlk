@@ -11,7 +11,7 @@ fn combined_vector_prelude_compiles_and_runs() {
             CType::U64,
             vec![Stmt::ret(Expr::Apply {
                 op: vlk::ir::Operation::Lanes(vlk::ir::LaneOp::Add, 32),
-                args: vec![Expr::reg(7, 64), Expr::number(0x0000_0001_0000_0001)],
+                args: Box::new([Expr::reg(7, 64), Expr::number(0x0000_0001_0000_0001)]),
             })],
         );
         let standalone = program.render(&ir, &[], &Default::default(), &[]);
@@ -77,7 +77,10 @@ fn table_operation_definitions_match_the_interpreter() {
             let args: Vec<Expr> = (0..op.arity().expect("a fixed count"))
                 .map(|_| Expr::number(next()))
                 .collect();
-            let value = Expr::Apply { op, args };
+            let value = Expr::Apply {
+                op,
+                args: args.into(),
+            };
             let expected = vlk::ir::semantics::evaluate(&value, &|_| None).expect("a value");
             let name = format!("f{number}_{sample}");
             let ir = synthetic_ir(&name, Vec::new(), CType::U64, vec![Stmt::ret(value)]);

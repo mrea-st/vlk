@@ -316,7 +316,7 @@ fn a_float_is_stored_as_one_where_nothing_is_declared() {
     let precision = Precision::Single;
     let sum = Expr::Apply {
         op: vlk_ir::ir::Operation::FloatAdd(precision),
-        args: vec![load(4, 4), load(8, 4)],
+        args: Box::new([load(4, 4), load(8, 4)]),
     };
     let mut ir = function(vec![Stmt::store(address(12), sum, 4), ret(Expr::number(0))]);
     ir.declaration.params[0].ty = CType::pointer_to(CType::int(1, false));
@@ -330,7 +330,7 @@ fn integer_views_of_float_locals_keep_the_bits() {
     let slot = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number((-8i64) as u64));
     let float_sum = |precision, one| Expr::Apply {
         op: vlk_ir::ir::Operation::FloatAdd(precision),
-        args: vec![Expr::number(one), Expr::number(0)],
+        args: Box::new([Expr::number(one), Expr::number(0)]),
     };
     let slot_load = || Expr::load(slot.clone(), 4);
     let store = |width, value| Stmt::store(slot.clone(), value, width);
@@ -355,7 +355,7 @@ fn integer_views_of_float_locals_keep_the_bits() {
             stmts.push(store(width, value));
             stmts.push(ret(Expr::Apply {
                 op: vlk_ir::ir::Operation::FloatAdd(Precision::Single),
-                args: vec![slot_load(), Expr::number(0)],
+                args: Box::new([slot_load(), Expr::number(0)]),
             }));
             let mut ir = function(stmts);
             ir.declaration.ret_type = CType::Named("float".to_owned());
@@ -406,10 +406,10 @@ fn a_float_read_of_aggregate_stack_storage_reinterprets_the_loaded_bits() {
     let mut ir = declared_member(
         vec![Stmt::ret(Expr::Apply {
             op: vlk_ir::ir::Operation::FloatAdd(Precision::Single),
-            args: vec![
+            args: Box::new([
                 Expr::load(Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number(8)), 4),
                 Expr::number(0),
-            ],
+            ]),
         })],
         CType::U32,
         4,

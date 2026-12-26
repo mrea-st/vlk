@@ -1495,7 +1495,10 @@ fn symbolic_narrow_pack_and_leading_zeros_match_scalar_values() {
                 ] {
                     let mut args = vec![Expr::reg(0, 64), Expr::reg(1, 64)];
                     args.truncate(op.arity().expect("a fixed count"));
-                    let expression = Expr::Apply { op, args };
+                    let expression = Expr::Apply {
+                        op,
+                        args: args.into(),
+                    };
                     let term = sample
                         .expression(&binary, &expression)
                         .expect("symbolic operation");
@@ -1612,7 +1615,13 @@ fn symbolic_lanes_match_concrete_values() {
             let mut args = vec![Expr::reg(0, 64), Expr::reg(1, 64)];
             args.truncate(count);
             let term = sample
-                .expression(&binary, &Expr::Apply { op, args })
+                .expression(
+                    &binary,
+                    &Expr::Apply {
+                        op,
+                        args: args.into(),
+                    },
+                )
                 .unwrap();
             assert_eq!(
                 sample.evaluate(&term, 2).unwrap(),

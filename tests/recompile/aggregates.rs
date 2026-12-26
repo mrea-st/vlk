@@ -201,11 +201,11 @@ fn printed_scalar_stack_parameter_views_preserve_loaded_values() {
         let value = match kind {
             "f32" => Expr::Apply {
                 op: Operation::FloatLess(Precision::Single),
-                args: vec![load, Expr::number(u64::from(0.5f32.to_bits()))],
+                args: Box::new([load, Expr::number(u64::from(0.5f32.to_bits()))]),
             },
             "f64" => Expr::Apply {
                 op: Operation::FloatLess(Precision::Double),
-                args: vec![load, Expr::number(0.5f64.to_bits())],
+                args: Box::new([load, Expr::number(0.5f64.to_bits())]),
             },
             _ => load,
         };
@@ -428,14 +428,14 @@ fn printed_aggregate_unaligned_object_accesses_preserve_bits() {
             let value = match kind {
                 "f32" => Expr::Apply {
                     op: Operation::FloatAdd(Precision::Single),
-                    args: vec![
+                    args: Box::new([
                         load(source, 4, false),
                         Expr::number(u64::from(0.5f32.to_bits())),
-                    ],
+                    ]),
                 },
                 "f64" => Expr::Apply {
                     op: Operation::FloatAdd(Precision::Double),
-                    args: vec![load(source, 8, false), Expr::number((-0.25f64).to_bits())],
+                    args: Box::new([load(source, 8, false), Expr::number((-0.25f64).to_bits())]),
                 },
                 _ => load(source, width, kind.starts_with('i')),
             };
@@ -579,10 +579,10 @@ fn printed_aggregate_arguments_preserve_scalar_128_bit_results() {
         result.alignment = 16;
         ir.code.blocks[0].stmts = vec![Stmt::ret(Expr::Apply {
             op: Operation::Results,
-            args: vec![
+            args: Box::new([
                 Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::reg(2, 64)),
                 Expr::bin(BinOp::Xor, Expr::reg(6, 64), Expr::reg(2, 64)),
-            ],
+            ]),
         })];
         let (mut inputs, upper) = aggregate_inputs(&[16, 8], 12);
         let boundaries = [
@@ -1396,7 +1396,7 @@ pub(super) fn integer_object_ir(size: u64, aggregate_return: bool) -> FunctionIr
     let expression = if aggregate_return {
         Expr::Apply {
             op: Operation::Results,
-            args: results,
+            args: results.into(),
         }
     } else {
         values

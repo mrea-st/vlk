@@ -1833,7 +1833,7 @@ fn an_operation_on_32_bits_reads_the_low_half_of_a_register() {
             bits: 32,
             signed: false,
         },
-        args: vec![x0()],
+        args: Box::new([x0()]),
     };
     for value in [quotient, compared, float] {
         assert_eq!(

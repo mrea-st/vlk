@@ -1096,7 +1096,7 @@ fn packed_lanes_match_scalar_saturation() {
                 format!("pack scalar saturation/{from}/{unsigned}"),
                 &Expr::Apply {
                     op: Operation::Pack { from, unsigned },
-                    args: vec![Expr::reg(0, 64), Expr::reg(1, 64)],
+                    args: Box::new([Expr::reg(0, 64), Expr::reg(1, 64)]),
                 },
                 &reference,
                 64,

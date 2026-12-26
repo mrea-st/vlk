@@ -330,7 +330,7 @@ fn a_float_register_holds_the_call_value_only_when_the_callee_is_known_to_return
 fn trailing_arguments_the_caller_left_unset_are_not_passed() {
     let unset = || Expr::Apply {
         op: vlk_ir::ir::Operation::Undefined,
-        args: Vec::new(),
+        args: Box::default(),
     };
     let render = |args: Vec<Expr>| {
         let ir = FunctionIr::single_block(

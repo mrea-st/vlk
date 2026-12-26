@@ -1097,7 +1097,7 @@ mod tests {
     fn returned(data: u64, length: u64) -> Stmt {
         Stmt::ret(Expr::Apply {
             op: vlk_ir::ir::Operation::Results,
-            args: vec![Expr::address(data), Expr::number(length)],
+            args: Box::new([Expr::address(data), Expr::number(length)]),
         })
     }
 

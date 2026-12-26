@@ -864,7 +864,10 @@ mod tests {
         const DEFAULT: u64 = 0xfff8_0000_0000_0000;
 
         let run = |op, operands: Vec<Expr>| {
-            let value = Expr::Apply { op, args: operands };
+            let value = Expr::Apply {
+                op,
+                args: operands.into(),
+            };
             returned(
                 &FunctionIr::single_block(vlk_base::target::Isa::I386, vec![Stmt::ret(value)]),
                 &[],

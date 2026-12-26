@@ -285,7 +285,7 @@ fn lane_identities_and_bit_counts_are_equivalent() {
             // As a rewrite of the operands leaves it; the constructor folds it.
             let before = Expr::Apply {
                 op: Operation::Lanes(lane, bits),
-                args: vec![Expr::reg(0, 64), Expr::reg(0, 64)],
+                args: Box::new([Expr::reg(0, 64), Expr::reg(0, 64)]),
             };
             let mut ir = FunctionIr::single_block(Isa::AArch64, vec![Stmt::ret(before.clone())]);
             vlk_analysis::passes::simplify::simplify(&mut ir);
@@ -505,7 +505,7 @@ fn nested_frame_offsets_and_alias_differences_are_equivalent() {
 fn an_operation_names_a_long_argument_and_means_what_it_does_inline() {
     let apply = |op, arg: Expr| Expr::Apply {
         op,
-        args: vec![arg],
+        args: Box::new([arg]),
     };
     let count = |arg| apply(Operation::CountLeadingZeros(64), arg);
     // Each count repeats its argument for every bit: four inline would be
@@ -567,7 +567,7 @@ fn a_reciprocal_estimate_reads_its_operand_a_few_times() {
         ] {
             let estimate = Expr::Apply {
                 op: Operation::ReciprocalEstimate { square_root, of },
-                args: vec![Expr::reg(7, 64)],
+                args: Box::new([Expr::reg(7, 64)]),
             };
             let reads = term(&estimate).matches("r7").count();
             assert!(reads <= 16, "{square_root} {of:?}: {reads}");

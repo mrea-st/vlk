@@ -381,7 +381,7 @@ fn printed_physical_vector_slots_preserve_integer_bits_and_float_views() {
         ] {
             let sum = Expr::Apply {
                 op: Operation::FloatAdd(precision),
-                args: vec![Expr::reg(low, 64), Expr::reg(low + 2, 64)],
+                args: Box::new([Expr::reg(low, 64), Expr::reg(low + 2, 64)]),
             };
             let sum = if precision == Precision::Single {
                 Expr::bin(BinOp::And, sum, Expr::number(0xffff_ffff))
@@ -409,7 +409,7 @@ fn printed_physical_vector_slots_preserve_integer_bits_and_float_views() {
                     64,
                     Expr::Apply {
                         op: Operation::FloatAdd(Precision::Single),
-                        args: vec![Expr::reg(low, 64), Expr::reg(low + 2, 64)],
+                        args: Box::new([Expr::reg(low, 64), Expr::reg(low + 2, 64)]),
                     },
                 ),
                 set(low + 4, 64, Expr::reg(vlk::ir::VARIABLE_BASE, 64)),
@@ -427,7 +427,7 @@ fn printed_physical_vector_slots_preserve_integer_bits_and_float_views() {
                     64,
                     Expr::Apply {
                         op: Operation::Lanes(vlk::ir::LaneOp::Add, 64),
-                        args: vec![Expr::reg(low, 64), Expr::number(2)],
+                        args: Box::new([Expr::reg(low, 64), Expr::number(2)]),
                     },
                 ),
                 Stmt::ret(Expr::bin(
@@ -509,7 +509,7 @@ fn printed_typed_float_parameters_interoperate_with_raw_vector_storage() {
                         vlk::ir::RegRef::new(low + 4, 64),
                         Expr::Apply {
                             op: Operation::FloatAdd(precision),
-                            args: vec![Expr::reg(low, 64), Expr::reg(low + 2, 64)],
+                            args: Box::new([Expr::reg(low, 64), Expr::reg(low + 2, 64)]),
                         },
                     ),
                     Stmt::ret(Expr::reg(low + 4, 64)),

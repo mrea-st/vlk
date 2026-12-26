@@ -630,7 +630,7 @@ fn a_second_result_is_compared_by_its_place_in_the_return() {
     let results = |second: RegisterIndex| {
         Stmt::ret(Expr::Apply {
             op: Operation::Results,
-            args: vec![Expr::reg(0, 64), Expr::reg(second, 64)],
+            args: Box::new([Expr::reg(0, 64), Expr::reg(second, 64)]),
         })
     };
     let returning = |moved: RegisterIndex, returned: Stmt| {

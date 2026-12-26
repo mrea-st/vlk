@@ -31,7 +31,7 @@ fn reads_pairs(expr: &Expr) -> bool {
 }
 
 /// The arguments of an operation on extended values, two for each.
-fn pairs(expr: &Expr) -> Option<&Vec<Expr>> {
+fn pairs(expr: &Expr) -> Option<&[Expr]> {
     match expr {
         Expr::Apply {
             op: Operation::RoundExtended(_) | Operation::LongDouble,
@@ -61,7 +61,7 @@ fn other(half: &Expr) -> Option<Expr> {
                 }),
                 _ => return None,
             };
-            Some(Expr::apply(op, args.clone()))
+            Some(Expr::apply(op, args.to_vec()))
         }
         Expr::Select(select) => {
             let Select {

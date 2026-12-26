@@ -1847,7 +1847,7 @@ fn own_results(lifted: &FunctionIr) -> Vec<RegisterIndex> {
             Expr::Apply {
                 op: vlk::ir::Operation::Results,
                 args,
-            } => args.as_slice(),
+            } => &args[..],
             value => std::slice::from_ref(value),
         })
     });

@@ -31,7 +31,7 @@ fn compares(ir: &FunctionIr) -> bool {
         .any(|stmt| stmt.operands().into_iter().any(within))
 }
 
-fn relation(expr: &Expr) -> Option<&Vec<Expr>> {
+fn relation(expr: &Expr) -> Option<&[Expr]> {
     match expr {
         Expr::Apply {
             op: Operation::Extended(ExtendedOp::Relation),
@@ -153,7 +153,7 @@ impl Followed<'_> {
             if self.compared.as_ref().is_some_and(|known| known != args) {
                 return None;
             }
-            self.compared = Some(args.clone());
+            self.compared = Some(args.to_vec());
             return Some(Given {
                 bits: RELATIONS.map(Bits::known),
                 reads: true,

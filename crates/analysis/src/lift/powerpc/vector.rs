@@ -361,7 +361,7 @@ impl Lifter<'_> {
             }
             Op::FloatUnary(FloatUnary::RoundToSingle) => {
                 let value = match self.scalar(b, true) {
-                    Expr::Apply { op, args } => Expr::apply(self.out.rounded(op), args),
+                    Expr::Apply { op, args } => Expr::apply(self.out.rounded(op), args.into_vec()),
                     kept => kept,
                 };
                 self.write_scalar(target, value, true);

@@ -135,7 +135,7 @@ fn a_partial_float_register_read_reinterprets_only_the_read_bits() {
                 RegRef::new(first, 64),
                 Expr::Apply {
                     op: Operation::FloatAdd(Precision::Double),
-                    args: vec![Expr::number(pattern), Expr::number(0)],
+                    args: Box::new([Expr::number(pattern), Expr::number(0)]),
                 },
             ),
         );
@@ -146,7 +146,7 @@ fn a_partial_float_register_read_reinterprets_only_the_read_bits() {
                     RegRef::new(second, 64),
                     Expr::Apply {
                         op: Operation::FloatAdd(Precision::Double),
-                        args: vec![read, Expr::number(0)],
+                        args: Box::new([read, Expr::number(0)]),
                     },
                 ),
             );
@@ -284,7 +284,7 @@ fn two_word_results_keep_both_words_in_a_valid_c_type() {
             8,
             Expr::Apply {
                 op: Operation::Results,
-                args: vec![Expr::number(1), Expr::number(2)],
+                args: Box::new([Expr::number(1), Expr::number(2)]),
             },
         );
         let signature = ir.declaration.signature.as_mut().unwrap();

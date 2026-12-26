@@ -348,7 +348,7 @@ fn printed_masked_float_expressions_keep_their_assignment_conversion() {
                         BinOp::And,
                         Expr::Apply {
                             op: Operation::FloatAdd(Precision::Single),
-                            args: vec![Expr::number(0x3f80_0000), Expr::reg(6, 64)],
+                            args: Box::new([Expr::number(0x3f80_0000), Expr::reg(6, 64)]),
                         },
                         Expr::number(0xffff_ffff),
                     ),
