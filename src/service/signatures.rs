@@ -7,7 +7,7 @@ use crate::error::Result;
 use crate::loader;
 use crate::loader::library::Certainty;
 use crate::render;
-use crate::sigs::{self, Database, MatchScope};
+use crate::sigs::{self, Database, MatchScope, Signatures};
 
 impl Binary {
     /// What the signatures show the function to be, where they leave no doubt.
@@ -46,16 +46,15 @@ impl Binary {
         if let Some(matches) = self.symbolic_identifications.get() {
             return Ok(matches);
         }
-        let bundled;
-        let database =
+        let isa = self.program.image().isa;
+        let signatures =
             if self.options.signatures.defaults && self.signature_database.entries.is_empty() {
-                bundled = sigs::bundled(self.program.image().isa);
-                &bundled
+                Signatures::bundled(isa)
             } else {
-                &self.signature_database
+                Signatures::of(&self.signature_database, isa)
             };
         let matches: BTreeMap<u64, crate::loader::library::Evidence> =
-            sigs::identify(self.program.image(), database, None, MatchScope::All)?
+            sigs::identify(self.program.image(), &signatures, None, MatchScope::All)?
                 .into_iter()
                 .collect();
         let _ = self.symbolic_identifications.set(matches);
@@ -104,7 +103,8 @@ impl Binary {
                 combined.sources.push(name.clone());
             }
         }
-        let mut result = self.apply_signatures(&combined, deadline, MatchScope::All)?;
+        let signatures = Signatures::of(&combined, self.program.image().isa);
+        let mut result = self.apply_signatures(&signatures, deadline, MatchScope::All)?;
         let image = self.program.image();
         result.matches.retain(|found| image.in_scope(found.addr));
         result.candidates.retain(|(addr, _)| image.in_scope(*addr));
@@ -114,7 +114,7 @@ impl Binary {
 
     pub(super) fn apply_signatures(
         &mut self,
-        database: &Database,
+        signatures: &Signatures<'_>,
         deadline: Option<Instant>,
         scope: MatchScope,
     ) -> Result<Identification> {
@@ -122,7 +122,7 @@ impl Binary {
         self.symbolic_identifications = std::sync::OnceLock::new();
         let (result, renamed) = self
             .program
-            .rename(|image| name_functions(image, database, deadline, scope));
+            .rename(|image| name_functions(image, signatures, deadline, scope));
         if renamed {
             self.symbols = render::callee_names(&self.program);
             self.data_ranges = render::data_ranges(self.program.image());
@@ -132,17 +132,17 @@ impl Binary {
     }
 }
 
-/// Finds the functions `database` describes, and names those without a name. An error
+/// Finds the functions `signatures` describe, and names those without a name. An error
 /// leaves the image as it was.
 fn name_functions(
     image: &mut loader::Image,
-    database: &Database,
+    signatures: &Signatures<'_>,
     deadline: Option<Instant>,
     scope: MatchScope,
 ) -> Result<Identification> {
     let arm_modes = image.arm_modes.clone();
-    let discovered = sigs::discover_arm32(image, database, deadline)?;
-    let identified = match sigs::identify(image, database, deadline, scope) {
+    let discovered = sigs::discover_arm32(image, signatures, deadline)?;
+    let identified = match sigs::identify(image, signatures, deadline, scope) {
         Ok(identified) => identified,
         Err(error) => {
             for address in discovered {

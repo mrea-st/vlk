@@ -231,7 +231,7 @@ fn short_unnamed_functions_do_not_load_default_signatures() {
     let mut eager = fixture("pe64.exe");
     let result = eager
         .apply_signatures(
-            &crate::sigs::bundled(eager.program.image().isa),
+            &crate::sigs::Signatures::bundled(eager.program.image().isa),
             None,
             MatchScope::Unnamed,
         )

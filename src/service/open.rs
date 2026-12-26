@@ -12,7 +12,7 @@ use crate::loader;
 use crate::program::Program;
 use crate::project::{Annotation, Project};
 use crate::render;
-use crate::sigs::{self, Database, MatchScope};
+use crate::sigs::{self, Database, MatchScope, Signatures};
 
 fn canonicalize(path: &Path) -> Result<PathBuf> {
     match std::fs::canonicalize(path) {
@@ -242,14 +242,15 @@ impl Binary {
         if !signatures.files.is_empty() {
             let database = selected_database(signatures, isa)?;
             if !reused {
-                self.apply_signatures(&database, deadline, MatchScope::All)?;
+                let signatures = Signatures::of(&database, isa);
+                self.apply_signatures(&signatures, deadline, MatchScope::All)?;
             }
             self.signature_database = database;
         } else if !reused
             && signatures.defaults
             && sigs::has_unnamed_candidates(self.program.image())
         {
-            self.apply_signatures(&sigs::bundled(isa), deadline, MatchScope::Unnamed)?;
+            self.apply_signatures(&Signatures::bundled(isa), deadline, MatchScope::Unnamed)?;
         }
         self.symbols = render::callee_names(&self.program);
         self.data_ranges = render::data_ranges(self.program.image());

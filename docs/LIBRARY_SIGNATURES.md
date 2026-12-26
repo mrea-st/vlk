@@ -89,7 +89,8 @@ implementations, inlining and link-time optimization can prevent a match.
 
 ## Embedded and full databases
 
-The executable embeds four compressed arrays, one per architecture, limited to 2 MiB in total.
+The source holds four compressed arrays, one per architecture, limited to 2 MiB in total. The
+build lays them out uncompressed in the executable, where they take 6 MB.
 Only the selected architecture is decoded, once per process. When every function of a binary
 is already named, the data is not loaded until identification is requested explicitly.
 Nothing is downloaded at run time.

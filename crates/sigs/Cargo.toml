@@ -21,6 +21,9 @@ vlk-loader.workspace = true
 yaxpeax-arch.workspace = true
 yaxpeax-arm.workspace = true
 
+[build-dependencies]
+flate2.workspace = true
+
 [dev-dependencies]
 vlk-ir.workspace = true
 vlk-program = { path = "../program" }

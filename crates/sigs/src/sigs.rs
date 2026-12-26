@@ -8,9 +8,11 @@ use vlk_base::target::Isa;
 
 mod bundled;
 mod bytes;
+mod signatures;
 pub use bundled::bundled;
 pub use bytes::build;
 pub use bytes::{MatchScope, discover_arm32, has_unnamed_candidates, identify, image_entries};
+pub use signatures::Signatures;
 const VERSION: u32 = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]

@@ -3,8 +3,8 @@ use std::collections::{BTreeSet, VecDeque};
 
 use std::time::Instant;
 
-use super::{MIN_BYTES, normalize};
-use crate::sigs::Database;
+use super::normalize;
+use crate::sigs::Signatures;
 use vlk_analysis::lift::arm32_instruction;
 use vlk_base::deadline::passed;
 use vlk_base::error::Result;
@@ -13,7 +13,7 @@ use vlk_loader::loader::{ArmMode, Function, Image, NameSource};
 
 pub fn arm32(
     image: &mut Image,
-    database: &Database,
+    signatures: &Signatures<'_>,
     deadline: Option<Instant>,
 ) -> Result<Vec<u64>> {
     if image.isa != Isa::Arm32 || image.byte_order() != Some(object::Endianness::Little) {
@@ -21,16 +21,11 @@ pub fn arm32(
     }
     let targets = call_targets(image, deadline)?;
     let mut sizes_by_prefix: FxHashMap<Vec<u32>, BTreeSet<usize>> = FxHashMap::default();
-    let mut bodies = FxHashSet::default();
-    for entry in &database.entries {
-        if entry.isa == Isa::Arm32 && entry.bytes.len() >= MIN_BYTES {
-            let prefix = prefix(&entry.bytes);
-            sizes_by_prefix
-                .entry(prefix)
-                .or_default()
-                .insert(entry.bytes.len());
-            bodies.insert(entry.bytes.as_slice());
-        }
+    for body in signatures.bodies() {
+        sizes_by_prefix
+            .entry(prefix(body))
+            .or_default()
+            .insert(body.len());
     }
     let mut discovered = Vec::new();
     for target in targets {
@@ -60,7 +55,7 @@ pub fn arm32(
             else {
                 continue;
             };
-            if bodies.contains(body.bytes.as_slice()) {
+            if !signatures.with_body(&body.bytes).is_empty() {
                 sizes.insert(body.bytes.len() as u64);
             }
         }

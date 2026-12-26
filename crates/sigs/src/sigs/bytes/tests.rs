@@ -1,4 +1,14 @@
 use super::*;
+use crate::sigs::Signatures;
+
+fn matched(
+    image: &Image,
+    database: &Database,
+    deadline: Option<Instant>,
+    scope: MatchScope,
+) -> Result<Vec<(u64, vlk_loader::loader::library::Evidence)>> {
+    identify(image, &Signatures::of(database, image.isa), deadline, scope)
+}
 
 #[test]
 fn unnamed_candidates_preserve_size_limits_and_arm_discovery() {
@@ -72,7 +82,7 @@ fn call_entries_need_independent_naming_evidence() {
         };
         image.functions.insert(function.addr, function.clone());
         assert!(has_unnamed_candidates(&image));
-        let matches = identify(&image, &database, None, MatchScope::Unnamed).unwrap();
+        let matches = matched(&image, &database, None, MatchScope::Unnamed).unwrap();
         assert_eq!(matches.len(), 1);
         assert_eq!(
             matches[0].1.certainty,
@@ -87,7 +97,7 @@ fn call_entries_need_independent_naming_evidence() {
         image.functions.insert(enclosing.addr, enclosing);
         assert!(!has_unnamed_candidates(&image));
         assert!(
-            identify(&image, &database, None, MatchScope::Unnamed)
+            matched(&image, &database, None, MatchScope::Unnamed)
                 .unwrap()
                 .is_empty()
         );
@@ -159,7 +169,7 @@ fn aarch64_big_endian_objects_do_not_use_little_endian_sets() {
         Vec::new(),
     )]);
     assert!(
-        identify(&image, &database, None, MatchScope::All)
+        matched(&image, &database, None, MatchScope::All)
             .unwrap()
             .is_empty()
     );
@@ -288,7 +298,7 @@ fn short_callees_confirm_callers_without_receiving_names() {
             },
         );
     }
-    let result = identify(&image, &Database::new(entries), None, MatchScope::All).unwrap();
+    let result = matched(&image, &Database::new(entries), None, MatchScope::All).unwrap();
     assert!(result.iter().all(|(addr, _)| *addr != 0));
     assert_eq!(
         result
@@ -363,7 +373,7 @@ fn aarch64_literal_values_must_agree_in_read_only_data() {
     assert_eq!(entries.len(), 1);
     let database = Database::new(entries);
     for (value, read_only, expected) in [(17, true, 1), (18, true, 0), (17, false, 0)] {
-        let matches = identify(&image(value, read_only), &database, None, MatchScope::All).unwrap();
+        let matches = matched(&image(value, read_only), &database, None, MatchScope::All).unwrap();
         assert_eq!(matches.len(), expected);
     }
 }
@@ -626,14 +636,14 @@ fn pc_relative_reads_require_exact_read_only_constants() {
         let path = directory.join(format!("constant-{value:x}.o"));
         std::fs::write(&path, constant_object(value)).unwrap();
         let image = vlk_analysis::lift::load(&path).unwrap();
-        let matches = identify(&image, &database, None, MatchScope::All).unwrap();
+        let matches = matched(&image, &database, None, MatchScope::All).unwrap();
         assert_eq!(matches.len(), usize::from(value == 0x12345678));
         let mut writable = image;
         for section in &mut writable.sections {
             section.read_only = false;
         }
         assert!(
-            identify(&writable, &database, None, MatchScope::All)
+            matched(&writable, &database, None, MatchScope::All)
                 .unwrap()
                 .is_empty()
         );
@@ -652,7 +662,7 @@ fn call_destinations_distinguish_identical_normalized_callers() {
     alternative.calls = vec!["other_leaf".into()];
     entries.push(alternative);
     let image = loaded(&bytes, "signature-graph-test");
-    let matches = identify(&image, &Database::new(entries), None, MatchScope::All).unwrap();
+    let matches = matched(&image, &Database::new(entries), None, MatchScope::All).unwrap();
     let caller = matches.iter().find(|(addr, _)| *addr == 40).unwrap();
     assert_eq!(
         caller.1.certainty,
@@ -679,7 +689,7 @@ fn a_name_at_an_ambiguous_address_is_not_unique_elsewhere() {
     duplicate.name = "leaf".into();
     entries.push(duplicate);
     let image = loaded(&bytes, "signature-duplicate-test");
-    let results = identify(&image, &Database::new(entries), None, MatchScope::All).unwrap();
+    let results = matched(&image, &Database::new(entries), None, MatchScope::All).unwrap();
     assert!(
         results.iter().all(
             |(_, evidence)| evidence.certainty != vlk_loader::loader::library::Certainty::Exact
@@ -706,7 +716,7 @@ fn provenance_excludes_sets_with_unconfirmed_destinations() {
     alternate_caller.set = Some("unconfirmed".into());
     entries.extend([alternate_leaf, alternate_caller]);
     let image = loaded(&bytes, "signature-provenance-test");
-    let results = identify(&image, &Database::new(entries), None, MatchScope::All).unwrap();
+    let results = matched(&image, &Database::new(entries), None, MatchScope::All).unwrap();
     let caller = results.iter().find(|(addr, _)| *addr == 40).unwrap();
     assert_eq!(
         caller.1.certainty,
@@ -747,7 +757,7 @@ fn unreachable_arm_call_bytes_do_not_create_function_starts() {
         },
     );
     assert!(
-        discover::arm32(&mut image, &database, None)
+        discover::arm32(&mut image, &Signatures::of(&database, Isa::Arm32), None)
             .unwrap()
             .is_empty()
     );
@@ -771,7 +781,7 @@ fn an_existing_symbol_at_another_address_prevents_a_duplicate_name() {
     entries[0].name = "caller".into();
     let mut image = loaded(&bytes, "signature-symbol-collision-test");
     image.functions.get_mut(&0).unwrap().name = None;
-    let results = identify(&image, &Database::new(entries), None, MatchScope::Unnamed).unwrap();
+    let results = matched(&image, &Database::new(entries), None, MatchScope::Unnamed).unwrap();
     assert_eq!(results.len(), 1);
     assert_eq!(
         results[0].1.certainty,

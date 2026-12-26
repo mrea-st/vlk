@@ -1,115 +1,141 @@
-use std::io::{Cursor, Read};
-
-use flate2::read::GzDecoder;
-
 use super::{Database, Entry};
 use vlk_base::target::Isa;
 
-/// The signatures built into the program for one instruction set.
-///
-/// # Panics
-///
-/// Panics if a database embedded at build time is invalid.
+/// The signatures built into the program for one instruction set, as `build.rs` lays them
+/// out.
+#[derive(Clone, Copy)]
+pub(super) struct Bundled {
+    bytes: &'static [u8],
+    records: &'static [Record],
+}
+
+/// Where the body, the name, the set, the calls and the constants of a signature are.
+type Record = [[u8; 4]; 5];
+
+fn place(number: [u8; 4]) -> usize {
+    u32::from_le_bytes(number) as usize
+}
+
+impl Bundled {
+    /// None where no signatures are built in for `isa`.
+    pub(super) fn of(isa: Isa) -> Option<Self> {
+        let bytes: &[u8] = match isa {
+            Isa::X86_64 => include_bytes!(concat!(env!("OUT_DIR"), "/x86_64.bin")),
+            Isa::AArch64 => include_bytes!(concat!(env!("OUT_DIR"), "/aarch64.bin")),
+            Isa::I386 => include_bytes!(concat!(env!("OUT_DIR"), "/i386.bin")),
+            Isa::Arm32 => include_bytes!(concat!(env!("OUT_DIR"), "/arm32.bin")),
+            Isa::RiscV32
+            | Isa::RiscV64
+            | Isa::Mips32
+            | Isa::Mips64
+            | Isa::PowerPc
+            | Isa::PowerPc64
+            | Isa::Wasm32
+            | Isa::Unsupported => return None,
+        };
+        let numbers = bytes.as_chunks::<4>().0;
+        let records = numbers[2..].as_chunks::<5>().0;
+        Some(Self {
+            bytes,
+            records: &records[..place(numbers[0])],
+        })
+    }
+
+    fn sources(self) -> impl Iterator<Item = &'static [u8]> {
+        self.list(self.bytes.as_chunks::<4>().0[1])
+    }
+
+    /// In the order of the lengths of the bodies and then of the bodies.
+    pub(super) fn records(self) -> &'static [Record] {
+        self.records
+    }
+
+    pub(super) fn body(self, record: &Record) -> &'static [u8] {
+        self.text(record[0])
+    }
+
+    pub(super) fn name(self, record: &Record) -> &'static [u8] {
+        self.text(record[1])
+    }
+
+    pub(super) fn set(self, record: &Record) -> &'static [u8] {
+        self.text(record[2])
+    }
+
+    pub(super) fn calls(self, record: &Record) -> impl Iterator<Item = &'static [u8]> {
+        self.list(record[3])
+    }
+
+    pub(super) fn constants(self, record: &Record) -> impl Iterator<Item = &'static [u8]> {
+        self.list(record[4])
+    }
+
+    fn sized(self, at: [u8; 4]) -> (usize, &'static [u8]) {
+        let (length, rest) = self.bytes[place(at)..]
+            .split_first_chunk()
+            .expect("a complete length");
+        (place(*length), rest)
+    }
+
+    fn text(self, at: [u8; 4]) -> &'static [u8] {
+        let (length, rest) = self.sized(at);
+        &rest[..length]
+    }
+
+    fn list(self, at: [u8; 4]) -> impl Iterator<Item = &'static [u8]> {
+        let (length, rest) = self.sized(at);
+        let places = &rest.as_chunks::<4>().0[..length];
+        places.iter().map(move |at| self.text(*at))
+    }
+}
+
+pub(super) fn owned(text: &[u8]) -> String {
+    String::from_utf8(text.to_vec()).expect("names are UTF-8")
+}
+
+/// The signatures built into the program for one instruction set, to add others to.
+#[must_use]
 pub fn bundled(isa: Isa) -> Database {
-    let compressed_bytes: &[u8] = match isa {
-        Isa::X86_64 => include_bytes!("../../signatures/x86_64.bin.gz"),
-        Isa::AArch64 => include_bytes!("../../signatures/aarch64.bin.gz"),
-        Isa::I386 => include_bytes!("../../signatures/i386.bin.gz"),
-        Isa::Arm32 => include_bytes!("../../signatures/arm32.bin.gz"),
-        Isa::RiscV32
-        | Isa::RiscV64
-        | Isa::Mips32
-        | Isa::Mips64
-        | Isa::PowerPc
-        | Isa::PowerPc64
-        | Isa::Wasm32
-        | Isa::Unsupported => return Database::new(Vec::new()),
+    let Some(bundled) = Bundled::of(isa) else {
+        return Database::new(Vec::new());
     };
-    decode(compressed_bytes, isa)
-}
-
-fn count(reader: &mut Cursor<Vec<u8>>) -> u32 {
-    let mut bytes = [0; 4];
-    reader
-        .read_exact(&mut bytes)
-        .expect("embedded count is complete");
-    u32::from_le_bytes(bytes)
-}
-
-fn bytes(reader: &mut Cursor<Vec<u8>>) -> Vec<u8> {
-    let size = count(reader) as usize;
-    let start = reader.position() as usize;
-    let end = start
-        .checked_add(size)
-        .expect("embedded length fits in memory");
-    let result = reader
-        .get_ref()
-        .get(start..end)
-        .expect("embedded bytes are complete")
-        .to_vec();
-    reader.set_position(end as u64);
-    result
-}
-
-fn string(reader: &mut Cursor<Vec<u8>>) -> String {
-    String::from_utf8(bytes(reader)).expect("embedded names are UTF-8")
-}
-
-fn decode(compressed_bytes: &[u8], isa: Isa) -> Database {
-    vlk_base::timing::scope!("sigs::decode");
-    let mut decoded = Vec::new();
-    GzDecoder::new(compressed_bytes)
-        .read_to_end(&mut decoded)
-        .expect("embedded database is valid gzip");
-    let mut reader = Cursor::new(decoded);
-    let mut magic = [0; 7];
-    reader
-        .read_exact(&mut magic)
-        .expect("embedded header is complete");
-    assert_eq!(
-        &magic, b"VLKSIG1",
-        "embedded database has the expected format"
-    );
-    let mut sources = Vec::new();
-    for _ in 0..count(&mut reader) {
-        sources.push(string(&mut reader));
-    }
-    let mut entries = Vec::new();
-    for _ in 0..count(&mut reader) {
-        let name = string(&mut reader);
-        let set = Some(string(&mut reader));
-        let body = bytes(&mut reader);
-        let mut calls = Vec::new();
-        for _ in 0..count(&mut reader) {
-            calls.push(string(&mut reader));
-        }
-        let mut constants = Vec::new();
-        for _ in 0..count(&mut reader) {
-            constants.push(bytes(&mut reader));
-        }
-        entries.push(Entry {
-            name,
+    let entries = bundled.records().iter().map(|record| {
+        let bytes = bundled.body(record).to_vec();
+        Entry {
+            name: owned(bundled.name(record)),
             isa,
-            size: body.len() as u64,
-            bytes: body,
-            calls,
-            set,
-            constants,
-        });
-    }
-    assert_eq!(
-        reader.position(),
-        reader.get_ref().len() as u64,
-        "embedded database has no trailing data"
-    );
-    let mut database = Database::new(entries);
-    database.sources = sources;
+            size: bytes.len() as u64,
+            bytes,
+            calls: bundled.calls(record).map(owned).collect(),
+            set: Some(owned(bundled.set(record))),
+            constants: bundled.constants(record).map(<[u8]>::to_vec).collect(),
+        }
+    });
+    let mut database = Database::new(entries.collect());
+    database.sources = bundled.sources().map(owned).collect();
     database
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sigs::Signatures;
+
+    #[test]
+    fn signatures_read_in_place_equal_those_of_the_database() {
+        for isa in [Isa::X86_64, Isa::AArch64, Isa::I386, Isa::Arm32] {
+            let database = bundled(isa);
+            let loaded = Signatures::of(&database, isa);
+            let in_place = Signatures::bundled(isa);
+            assert!(in_place.bodies().eq(loaded.bodies()));
+            for at in 0..database.entries.len() {
+                assert_eq!(in_place.name(at), loaded.name(at));
+                assert_eq!(in_place.set(at), loaded.set(at));
+                assert_eq!(in_place.calls(at), loaded.calls(at));
+                assert_eq!(in_place.constants(at), loaded.constants(at));
+            }
+        }
+    }
 
     #[test]
     fn rebuilt_json_matches_compact_entries_when_available() {
