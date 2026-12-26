@@ -1048,6 +1048,22 @@ pub(crate) fn declared_registers(program: &Program, addr: u64) -> Option<Registe
     declared_places(program, addr).map(|(registers, _)| registers)
 }
 
+/// Makes calls of the jumps through pointers in `blocks` that are tail calls.
+#[expect(
+    clippy::rc_buffer,
+    reason = "Only a body with such jumps is cloned out of the shared lift."
+)]
+pub(super) fn name_jumps(program: &Program, addr: u64, blocks: &mut Arc<Vec<Block>>) {
+    let jumps = |stmt: &Stmt| matches!(&stmt.kind, StmtKind::BrIndirect { .. });
+    if blocks.iter().flat_map(|block| &block.stmts).any(jumps) {
+        super::lifted::tail_calls_through_pointers(
+            Arc::make_mut(blocks).as_mut_slice(),
+            program.image(),
+            addr,
+        );
+    }
+}
+
 /// Makes the jumps of `blocks` through pointers calls and lists the parameters the
 /// function at `addr` hands on in calls that name none. Returns the calls that show
 /// nothing themselves.
@@ -1061,14 +1077,7 @@ fn name_calls(
     summaries: crate::lift::Summaries<'_>,
     blocks: &mut Arc<Vec<Block>>,
 ) -> super::import_arguments::Handed {
-    let jumps = |stmt: &Stmt| matches!(&stmt.kind, StmtKind::BrIndirect { .. });
-    if blocks.iter().flat_map(|block| &block.stmts).any(jumps) {
-        super::lifted::tail_calls_through_pointers(
-            Arc::make_mut(blocks).as_mut_slice(),
-            program.image(),
-            addr,
-        );
-    }
+    name_jumps(program, addr, blocks);
     let unseen = super::import_arguments::handed_unseen(program, summaries, blocks);
     if !unseen.is_empty() || super::import_arguments::hands_on(program, blocks) {
         super::import_arguments::hand_on(

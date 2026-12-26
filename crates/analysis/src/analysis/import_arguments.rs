@@ -2059,7 +2059,11 @@ pub(super) fn listed_doubles(
 }
 
 /// The code of a function without what its callees tell of its calls.
-fn lifted(program: &Program, addr: u64) -> Option<Vec<Block>> {
+#[expect(
+    clippy::rc_buffer,
+    reason = "Only a body to change is cloned out of the shared lift."
+)]
+fn lifted(program: &Program, addr: u64) -> Option<Arc<Vec<Block>>> {
     let image = program.image();
     let noreturn = |target| Summary {
         noreturn: crate::conventions::named::by_name(image, target).noreturn,
@@ -2068,30 +2072,29 @@ fn lifted(program: &Program, addr: u64) -> Option<Vec<Block>> {
     // Which registers make a pair, and on ARM hold a float, is inferred from what this finds.
     let mut blocks = if vlk_arch::arch::register_pairs(image.isa) {
         let (size, starts) = super::summary::lifted_as(image, addr)?;
-        super::lifted::lift_unpaired(program, addr, size, starts, &noreturn).ok()?
+        Arc::new(super::lifted::lift_unpaired(program, addr, size, starts, &noreturn).ok()?)
     } else {
         // The lift that others ask for as well, cut where a call does not return.
-        let body = super::summary::body(program, addr, &|_| Summary::default())?;
-        let mut blocks = Arc::unwrap_or_clone(body);
-        for block in &mut blocks {
-            let ends = block.stmts.iter().position(|stmt| {
-                matches!(
-                    stmt.call(),
-                    Some(Call {
-                        kind: CallKind::Invoke | CallKind::Tail,
-                        ..
-                    })
-                ) && crate::lift::called(image, stmt)
-                    .is_some_and(|target| noreturn(target).noreturn)
-            });
-            if let Some(call) = ends {
-                block.stmts.truncate(call + 1);
-                block.stmts.push(Stmt::trap());
-            }
+        let mut blocks = super::summary::body(program, addr, &|_| Summary::default())?;
+        let ends = |stmt: &Stmt| {
+            matches!(
+                &stmt.kind,
+                StmtKind::Call(call) if matches!(call.kind, CallKind::Invoke | CallKind::Tail)
+            ) && crate::lift::called(image, stmt).is_some_and(|target| noreturn(target).noreturn)
+        };
+        let ends: Vec<(usize, usize)> = blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(index, block)| Some((index, block.stmts.iter().position(ends)?)))
+            .collect();
+        for (index, call) in ends {
+            let block = &mut Arc::make_mut(&mut blocks)[index];
+            block.stmts.truncate(call + 1);
+            block.stmts.push(Stmt::trap());
         }
         blocks
     };
-    super::lifted::tail_calls_through_pointers(&mut blocks, image, addr);
+    super::summary::name_jumps(program, addr, &mut blocks);
     Some(blocks)
 }
 
