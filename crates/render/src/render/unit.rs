@@ -196,7 +196,7 @@ pub struct Joined {
 #[must_use]
 pub fn join<'u>(units: impl IntoIterator<Item = &'u Unit>) -> String {
     let units: Vec<&Unit> = units.into_iter().collect();
-    let program = Program::of(&units);
+    let program = Program::of(&units, codes(&units));
     let mut text = program.declarations();
     for (unit, code) in units.iter().zip(&program.closed) {
         text.push_str(&written(&program.globals, unit, code));
@@ -208,7 +208,7 @@ pub fn join<'u>(units: impl IntoIterator<Item = &'u Unit>) -> String {
 #[must_use]
 pub fn joined<'u>(units: impl IntoIterator<Item = &'u Unit>) -> Joined {
     let units: Vec<&Unit> = units.into_iter().collect();
-    let program = Program::of(&units);
+    let program = Program::of(&units, codes(&units));
     let functions = units.iter().zip(&program.closed);
     Joined {
         declarations: program.declarations(),
@@ -220,25 +220,26 @@ pub fn joined<'u>(units: impl IntoIterator<Item = &'u Unit>) -> Joined {
 
 /// The program `units` make up, piece by piece. A unit goes once its function is given, so that
 /// a large program is never whole in memory.
-pub fn pieces(units: Vec<Unit>) -> impl Iterator<Item = String> {
-    let program = Program::of(&units.iter().collect::<Vec<_>>());
+pub fn pieces(mut units: Vec<Unit>) -> impl Iterator<Item = String> {
+    let codes = units
+        .iter_mut()
+        .map(|unit| Cow::Owned(std::mem::take(&mut unit.code)))
+        .collect();
+    let program = Program::of(&units.iter().collect::<Vec<_>>(), codes);
     let declarations = program.declarations();
     let Program {
         closed, globals, ..
     } = program;
-    // Only code with open parts is another once they are closed.
-    let closed: Vec<Option<String>> = closed
-        .into_iter()
-        .map(|code| match code {
-            Cow::Owned(code) => Some(code),
-            Cow::Borrowed(_) => None,
-        })
-        .collect();
+    let closed: Vec<String> = closed.into_iter().map(Cow::into_owned).collect();
     let functions = units
         .into_iter()
         .zip(closed)
-        .map(move |(unit, code)| written(&globals, &unit, code.as_deref().unwrap_or(&unit.code)));
+        .map(move |(unit, code)| written(&globals, &unit, &code));
     std::iter::once(declarations).chain(functions)
+}
+
+fn codes<'u>(units: &[&'u Unit]) -> Vec<Cow<'u, str>> {
+    units.iter().map(|unit| unit.code.as_str().into()).collect()
 }
 
 /// What the functions of a program need declared, and their code with its open parts closed.
@@ -249,7 +250,8 @@ struct Program<'u> {
 }
 
 impl<'u> Program<'u> {
-    fn of(units: &[&'u Unit]) -> Self {
+    /// The program of `units`, each with its code in `codes`, which goes once it is closed.
+    fn of(units: &[&Unit], codes: Vec<Cow<'u, str>>) -> Self {
         let mut prototypes: FxHashMap<&str, &Prototype> = units
             .iter()
             .filter_map(|unit| unit.prototype.as_ref())
@@ -265,11 +267,30 @@ impl<'u> Program<'u> {
                 .iter()
                 .map(|(name, prototype)| (name.as_str(), prototype)),
         );
+        let vectors = [
+            (CType::quad(), Definition::quad()),
+            (CType::pair_of_doubles(), Definition::pair_of_doubles()),
+        ]
+        .into_iter()
+        .chain(CType::VECTOR_SIZES.map(|bytes| (CType::vector(bytes), Definition::vector(bytes))))
+        .map(|(ty, definition)| {
+            let ty = ty.to_string();
+            let named = codes
+                .iter()
+                .any(|code| super::function::code_mentions(code, &ty));
+            (ty, definition, named)
+        })
+        .collect::<Vec<_>>();
         let closed: Vec<Cow<'_, str>> = units
             .iter()
-            .map(|unit| {
+            .zip(codes)
+            .map(|(unit, code)| {
                 let signatures = unit.definitions.signatures();
-                unit.open.closed(&unit.code, &signatures, &prototypes)
+                let closed = match unit.open.closed(&code, &signatures, &prototypes) {
+                    Cow::Owned(closed) => Some(closed),
+                    Cow::Borrowed(_) => None,
+                };
+                closed.map_or(code, Cow::Owned)
             })
             .collect();
         let mut globals = Shared::of(
@@ -281,15 +302,8 @@ impl<'u> Program<'u> {
         definitions.extend(std::mem::take(&mut globals.declarations));
         definitions.declare_as(&prototypes);
         let texts = definitions.texts();
-        for (ty, definition) in [
-            (CType::quad(), Definition::quad()),
-            (CType::pair_of_doubles(), Definition::pair_of_doubles()),
-        ]
-        .into_iter()
-        .chain(CType::VECTOR_SIZES.map(|bytes| (CType::vector(bytes), Definition::vector(bytes))))
-        {
-            let named = |text: &str| super::function::code_mentions(text, &ty.to_string());
-            if named(&texts) || units.iter().any(|unit| named(&unit.code)) {
+        for (ty, definition, named) in vectors {
+            if named || super::function::code_mentions(&texts, &ty) {
                 definitions.add(definition);
             }
         }
