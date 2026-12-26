@@ -1770,15 +1770,24 @@ fn returns_length_of_empty(guard: &Node, new: &[Node]) -> bool {
     els.is_empty() && emptied(&mut result, addr) && sum(result) == sum(empty)
 }
 
+/// Whether `node` is a loop or an `if`.
+fn branches(node: &Node) -> bool {
+    matches!(
+        node,
+        Node::If { .. } | Node::While { .. } | Node::DoWhile { .. } | Node::Forever { .. }
+    )
+}
+
 /// Whether a loop or an `if` of `nodes`, at any depth, reads a `volatile` object.
 fn branches_read_volatile(nodes: &[Node], ctx: &Ctx<'_>) -> bool {
-    nodes.iter().any(|node| match node {
-        Node::If { .. } | Node::While { .. } | Node::DoWhile { .. } | Node::Forever { .. } => {
+    nodes.iter().any(|node| {
+        if branches(node) {
             node::any(std::slice::from_ref(node), &|node| {
                 reads_volatile(node, ctx)
             })
+        } else {
+            node.bodies().any(|body| branches_read_volatile(body, ctx))
         }
-        _ => node.bodies().any(|body| branches_read_volatile(body, ctx)),
     })
 }
 
@@ -1824,7 +1833,7 @@ pub(super) fn rewrite(
     ctx: &Ctx<'_>,
 ) -> Vec<InlineFunction> {
     // Addresses are sums modulo 2^64.
-    if vlk_arch::arch::pointer_bytes(ctx.isa) != 8 {
+    if vlk_arch::arch::pointer_bytes(ctx.isa) != 8 || !node::any(nodes, &branches) {
         return Vec::new();
     }
     let Some(iteration) = vlk_ir::ir::visit::unused_temporaries(ir).first().copied() else {

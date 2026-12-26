@@ -55,6 +55,13 @@ pub(super) fn fold(declarations: &mut Vec<Declaration>, body: &mut Body) {
         }
         jumps.extend(line.jumps.iter().map(|target| (position, *target)));
     }
+    // The declarations each name is in.
+    let mut declared_in: FxHashMap<&str, Vec<usize>> = FxHashMap::default();
+    for (at, declaration) in declarations.iter().enumerate() {
+        for name in mentioned_names(declaration.text()) {
+            declared_in.entry(name).or_default().push(at);
+        }
+    }
     let mut placed = FxHashMap::default();
     for (declared, declaration) in declarations.iter().enumerate() {
         let Declaration::Variable { name, .. } = declaration else {
@@ -117,10 +124,9 @@ pub(super) fn fold(declarations: &mut Vec<Declaration>, body: &mut Body) {
         {
             continue;
         }
-        if declarations
-            .iter()
-            .enumerate()
-            .any(|(other, text)| other != declared && mentions(text.text(), name))
+        if declared_in
+            .get(name.as_str())
+            .is_some_and(|at| at.iter().any(|other| *other != declared))
         {
             continue;
         }
