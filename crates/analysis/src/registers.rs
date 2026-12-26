@@ -56,6 +56,14 @@ impl<T> Default for RegisterMap<T> {
 }
 
 impl<T> RegisterMap<T> {
+    /// An empty map with room for `count` values of the SSA form.
+    pub fn for_values(count: usize) -> Self {
+        Self {
+            places: Cells([Vec::new(), Vec::new(), vec![0; count]]),
+            entries: Vec::with_capacity(count),
+        }
+    }
+
     fn position(&self, register: RegisterIndex) -> Option<usize> {
         let (part, at) = place(register);
         (self.places.get(part, at) as usize).checked_sub(1)

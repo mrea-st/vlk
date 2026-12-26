@@ -175,7 +175,10 @@ pub(crate) fn demanded_bits(
     returns: &[u64],
     stores: &FxHashMap<(usize, usize), u64>,
 ) -> RegisterMap<u64> {
-    let mut demand = Demand::default();
+    let mut demand = Demand {
+        bits: RegisterMap::for_values(ssa.origin.len()),
+        ..Demand::default()
+    };
     let sp = vlk_arch::arch::stack_pointer(ssa.ir.isa);
     for (value, origin) in (vlk_ir::ir::VALUE_BASE..).zip(&ssa.origin) {
         if *origin == sp {

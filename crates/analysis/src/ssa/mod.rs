@@ -352,11 +352,12 @@ fn of(mut ir: FunctionIr) -> Ssa {
     }
 
     // A φ wherever two definitions meet and the register is still live.
+    let statements = ir.code.blocks.iter().map(|block| block.stmts.len()).sum();
     let mut builder = Builder {
         registers,
-        origin: Vec::new(),
+        origin: Vec::with_capacity(statements),
         entry: FxHashMap::default(),
-        replaced: Vec::new(),
+        replaced: Vec::with_capacity(statements),
     };
     let mut phi_registers: Vec<Vec<RegisterIndex>> = vec![Vec::new(); count];
     // The last register each block was looked at for.
@@ -437,7 +438,7 @@ fn of(mut ir: FunctionIr) -> Ssa {
                 if writes.is_empty() {
                     continue;
                 }
-                let mut defined = Vec::new();
+                let mut defined = Vec::with_capacity(writes.len());
                 let mut destinations = vlk_ir::ir::visit::statement_destinations_mut(stmt);
                 for register in &writes {
                     let value = builder.define(*register);

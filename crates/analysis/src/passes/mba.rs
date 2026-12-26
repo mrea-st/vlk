@@ -29,9 +29,9 @@ fn accumulate(polynomial: &mut Polynomial, factors: Vec<u8>, coefficient: u64) {
     }
 }
 
-fn collect_supported_registers(
-    expr: &Expr,
-    registers: &mut Vec<Expr>,
+fn collect_supported_registers<'e>(
+    expr: &'e Expr,
+    registers: &mut [Option<&'e Expr>; 3],
     nodes: &mut usize,
     depth: usize,
 ) -> bool {
@@ -44,10 +44,10 @@ fn collect_supported_registers(
             width: 8 | 16 | 32 | 64,
             ..
         } => {
-            if !registers.contains(expr) {
-                registers.push(expr.clone());
-            }
-            registers.len() <= 3
+            let place = registers
+                .iter_mut()
+                .find(|register| register.is_none_or(|register| register == expr));
+            place.map(|place| *place = Some(expr)).is_some()
         }
         Expr::Const(..) => true,
         Expr::Bin {
@@ -239,7 +239,7 @@ fn has_nonconstant_bitwise_operands(expr: &Expr) -> bool {
 }
 
 fn replacement(expr: &Expr) -> Option<Expr> {
-    let mut registers = Vec::new();
+    let mut registers = [None; 3];
     let mut nodes = 0;
     if !collect_supported_registers(expr, &mut registers, &mut nodes, 0)
         || nodes < 7
@@ -247,6 +247,7 @@ fn replacement(expr: &Expr) -> Option<Expr> {
     {
         return None;
     }
+    let registers: Vec<Expr> = registers.into_iter().flatten().cloned().collect();
     let polynomial = normalize(expr, &registers)?;
     // Expanding scaled complements loses the array index form used for
     // named structure fields. Retain it unless the arithmetic cancels.
