@@ -1416,13 +1416,14 @@ pub(super) fn long_double_check(
 ) -> Option<&'static str> {
     use vlk_base::target::{Isa, LongDouble};
     let named = || {
-        code_names(code)
-            .zip(code_names(code).skip(1))
-            .any(|(first, second)| {
-                // `(long)(double)x` has both words too.
-                let apart = second.as_ptr() as usize - first.as_ptr() as usize;
-                (first, second) == ("long", "double") && apart == "long ".len()
-            })
+        code.contains("double")
+            && code_names(code)
+                .zip(code_names(code).skip(1))
+                .any(|(first, second)| {
+                    // `(long)(double)x` has both words too.
+                    let apart = second.as_ptr() as usize - first.as_ptr() as usize;
+                    (first, second) == ("long", "double") && apart == "long ".len()
+                })
     };
     let passed = |format| {
         let declared = |name| vlk_prototypes::prototypes::long_double_library(name, format);

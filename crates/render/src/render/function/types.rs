@@ -81,7 +81,9 @@ pub(super) fn body_variable_types(
     }
     // A variable that holds what a qualified object did is itself set as any other.
     for ty in variable_types.values_mut() {
-        *ty = ty.unqualified();
+        if matches!(ty, CType::Named(_) | CType::Array(_)) {
+            *ty = ty.unqualified();
+        }
     }
     variable_types
 }
