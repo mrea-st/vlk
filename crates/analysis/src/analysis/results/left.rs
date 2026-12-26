@@ -176,6 +176,11 @@ fn returns_pointer(
     blocks: &[Block],
     params: &[Param],
 ) -> bool {
+    // The search below tells nothing of a function that loops, and the frame is dear to settle.
+    let cfg = vlk_ir::ir::cfg::Cfg::normal(blocks);
+    if cfg.loops().iter().any(Option::is_some) {
+        return false;
+    }
     let image = program.image();
     let convention = crate::lift::convention_of(program, function.addr);
     let mut ir = FunctionIr::new(image.isa, convention, blocks.to_vec());
