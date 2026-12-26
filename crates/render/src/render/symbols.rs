@@ -266,30 +266,27 @@ impl Symbols {
             }
         }
     }
+}
 
-    pub(crate) fn reserve_name(&mut self, name: &str) {
-        // An identifier is its own short and sanitized form.
-        if name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-        {
-            if !self.reserved_names.contains(name) {
-                self.reserved_names.insert(name.to_owned());
-            }
-            return;
+/// Adds to `reserved` the identifiers made from `name`. What is no identifier itself is no
+/// name a variable could take.
+fn reserve_name(reserved: &mut FxHashSet<String>, name: &str) {
+    // An identifier is its own short and sanitized form.
+    if name
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    {
+        if !reserved.contains(name) {
+            reserved.insert(name.to_owned());
         }
-        self.reserve_shortened(name, vlk_types::types::short_name(name));
+        return;
     }
+    reserve_shortened(reserved, name, &vlk_types::types::short_name(name));
+}
 
-    /// Reserves `name` with `short`, the short name already made from it.
-    pub(crate) fn reserve_shortened(&mut self, name: &str, short: String) {
-        self.reserved_names.extend([
-            name.to_owned(),
-            vlk_types::types::sanitize(name),
-            vlk_types::types::sanitize(&short),
-            short,
-        ]);
-    }
+/// Adds those of `name` with `short`, the short name already made from it.
+fn reserve_shortened(reserved: &mut FxHashSet<String>, name: &str, short: &str) {
+    reserved.extend([name, short].map(vlk_types::types::sanitize));
 }
 
 #[cfg(test)]

@@ -1,4 +1,4 @@
-use super::Symbols;
+use super::{Symbols, reserve_name, reserve_shortened};
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_loader::loader::{Function, Image};
 use vlk_program::program::Program;
@@ -138,7 +138,7 @@ pub fn callee_names(program: &Program) -> Symbols {
             }
         }
     }
-    reserve_names(image, named, &mut symbols);
+    reserve_names(image, &named, &mut symbols);
     symbols
 }
 
@@ -296,13 +296,15 @@ fn function_returns(program: &Program) -> FxHashMap<u64, vlk_types::types::CType
 
 /// Reserves every name the program already uses, so that no generated
 /// name collides with one.
-fn reserve_names(image: &Image, named: Vec<Named<'_>>, symbols: &mut Symbols) {
-    for variable in symbols.library_variables.values() {
-        symbols.reserved_names.insert(variable.name.clone());
-    }
+fn reserve_names(image: &Image, named: &[Named<'_>], symbols: &mut Symbols) {
+    let mut reserved: FxHashSet<String> = symbols
+        .library_variables
+        .values()
+        .map(|variable| variable.name.clone())
+        .collect();
     for (_, function, _, short) in named {
         if let Some(name) = &function.name {
-            symbols.reserve_shortened(name, short);
+            reserve_shortened(&mut reserved, name, short);
         }
     }
     for name in image
@@ -312,7 +314,7 @@ fn reserve_names(image: &Image, named: Vec<Named<'_>>, symbols: &mut Symbols) {
         .chain(image.imports.values())
         .chain(image.data_symbols.values())
     {
-        symbols.reserve_name(name);
+        reserve_name(&mut reserved, name);
     }
     if image.format == vlk_base::target::Format::MachO {
         symbols.use_macho_c_names();
@@ -323,9 +325,8 @@ fn reserve_names(image: &Image, named: Vec<Named<'_>>, symbols: &mut Symbols) {
         .chain(symbols.import_slots.values())
         .chain(symbols.data.values())
         .chain(symbols.constant_names.values())
-        .cloned()
-        .collect::<Vec<_>>()
     {
-        symbols.reserve_name(&name);
+        reserve_name(&mut reserved, name);
     }
+    symbols.reserved_names = reserved;
 }

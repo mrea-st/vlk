@@ -2368,10 +2368,8 @@ fn symbol_kinds_keep_names_at_the_same_address() {
     assert_eq!(symbols.import_slots[&0x40], "imported_object");
     assert_eq!(symbols.data[&0x40], "object");
     for name in [
-        "owner::method",
         "owner__method",
         "owner__method_40_3",
-        "vlk_x86_fs_base()",
         "vlk_x86_fs_base__",
         "vlk_x86_fs_base",
         "imported_object",

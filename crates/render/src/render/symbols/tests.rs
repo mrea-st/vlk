@@ -1,32 +1,22 @@
 use super::*;
 
 #[test]
-fn reserving_a_name_reserves_its_short_and_sanitized_forms() {
+fn reserving_a_name_reserves_the_identifiers_made_from_it() {
     for (name, forms) in [
         ("plain_name", &["plain_name"][..]),
         (
             "<a::Kind as b::Show>::fmt",
-            &[
-                "<a::Kind as b::Show>::fmt",
-                "_a__Kind_as_b__Show___fmt",
-                "Kind::fmt",
-                "Kind__fmt",
-            ],
+            &["_a__Kind_as_b__Show___fmt", "Kind__fmt"],
         ),
         (
             "root::module::Type::method(int)",
-            &[
-                "root::module::Type::method(int)",
-                "root__module__Type__method_int_",
-                "Type::method",
-                "Type__method",
-            ],
+            &["root__module__Type__method_int_", "Type__method"],
         ),
     ] {
-        let mut symbols = Symbols::default();
-        symbols.reserve_name(name);
+        let mut reserved = FxHashSet::default();
+        reserve_name(&mut reserved, name);
         let expected: FxHashSet<String> = forms.iter().map(|form| (*form).to_owned()).collect();
-        assert_eq!(symbols.reserved_names, expected, "{name}");
+        assert_eq!(reserved, expected, "{name}");
     }
 }
 
