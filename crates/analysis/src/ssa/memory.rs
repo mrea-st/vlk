@@ -8,7 +8,7 @@ use super::Ssa;
 use vlk_ir::ir::memory::{MayWrite, may_write};
 use vlk_ir::ir::semantics::{mask, sign_extend};
 use vlk_ir::ir::visit::reads_memory;
-use vlk_ir::ir::{BinOp, Block, Expr, Stmt, StmtKind, VALUE_BASE, cfg};
+use vlk_ir::ir::{BinOp, Block, Expr, Origin, Stmt, StmtKind, VALUE_BASE, cfg};
 
 /// A sum of values, each times a factor, and a constant, modulo the size of the address
 /// space.
@@ -179,13 +179,46 @@ impl Sums {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Place {
     /// What the address is counted from, by its position in `Memory::bases`.
-    base: usize,
+    base: u32,
     offset: u64,
     width: u8,
 }
 
+/// What a place holds. The maps of it are many, so it is no expression.
+#[derive(Clone, Copy, Debug)]
+enum Content {
+    /// A value, and how many bits of it.
+    Value(RegisterIndex, u8),
+    /// The low bits, as many as told, of a constant. They are fewer than 64 only where
+    /// they are part of an address, which a mask of the address alone tells.
+    Constant(u64, Origin, u8),
+}
+
+impl PartialEq for Content {
+    /// Equal where the expressions are, which does not depend on where a constant is from.
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Value(one, bits), Self::Value(other, others)) => (one, bits) == (other, others),
+            (Self::Constant(one, _, bits), Self::Constant(other, _, others)) => {
+                (one, bits) == (other, others)
+            }
+            _ => false,
+        }
+    }
+}
+
+impl Content {
+    fn expr(self) -> Expr {
+        match self {
+            Self::Value(value, bits) => Expr::reg(value, bits),
+            Self::Constant(value, origin, 64) => Expr::Const(value, origin),
+            Self::Constant(value, origin, bits) => Expr::Const(value, origin).low(bits),
+        }
+    }
+}
+
 /// What each place holds, as its low bits.
-type Held = FxHashMap<Place, Expr>;
+type Held = FxHashMap<Place, Content>;
 
 /// A value memory gave: where it was read, in the block and at the statement, and the
 /// address, as wide as the load.
@@ -254,6 +287,7 @@ impl Memory {
             memory.reads.clear();
             memory.writes.clear();
             memory.bases.clear();
+            memory.entry.clear();
             memory.entry = memory.solve(ssa, &original);
             memory.replace(ssa, &original);
             let sums = Sums::solve(ssa, memory.values, bits);
@@ -328,7 +362,7 @@ impl Memory {
                 held.retain(|other, _| self.apart(*other, place));
                 let written = low(value, *width).unwrap_or_else(|| {
                     let value = self.fresh(site);
-                    Expr::reg(value, width.saturating_mul(8).min(64))
+                    Content::Value(value, width.saturating_mul(8).min(64))
                 });
                 held.insert(place, written);
                 let constant = match self.sums.sum(value) {
@@ -378,7 +412,7 @@ impl Memory {
         let name = self.fresh(site);
         let bits = width.saturating_mul(8).min(64);
         let value = match self.holding(place, held) {
-            Some(value) => value,
+            Some(value) => value.expr(),
             None => {
                 self.reads.insert(
                     name,
@@ -390,7 +424,7 @@ impl Memory {
                         place,
                     },
                 );
-                held.insert(place, Expr::reg(name, bits));
+                held.insert(place, Content::Value(name, bits));
                 Expr::reg(name, bits)
             }
         };
@@ -407,9 +441,9 @@ impl Memory {
     }
 
     /// What `place` holds, where all of it was read or written before.
-    fn holding(&self, place: Place, held: &Held) -> Option<Expr> {
+    fn holding(&self, place: Place, held: &Held) -> Option<Content> {
         if let Some(value) = held.get(&place) {
-            return Some(value.clone());
+            return Some(*value);
         }
         // The low bits of a wider place.
         held.iter()
@@ -423,7 +457,7 @@ impl Memory {
                 other.offset.wrapping_add(past) & mask(self.bits) == place.offset
             })
             .min_by_key(|(other, _)| other.width)
-            .and_then(|(_, value)| low(value, place.width))
+            .and_then(|(_, value)| low(&value.expr(), place.width))
     }
 
     fn fresh(&mut self, site: &mut Site) -> RegisterIndex {
@@ -451,7 +485,7 @@ impl Memory {
                 self.bases.len() - 1
             });
         Place {
-            base,
+            base: base as u32,
             offset: sum.constant,
             width,
         }
@@ -467,13 +501,13 @@ impl Memory {
                 (other.offset, other.width),
             );
         }
-        let fixed = |place: Place| self.bases[place.base].is_empty();
+        let fixed = |place: Place| self.bases[place.base as usize].is_empty();
         self.framed(one) && fixed(other) || fixed(one) && self.framed(other)
     }
 
     fn framed(&self, place: Place) -> bool {
         self.frame
-            .is_some_and(|stack| self.bases[place.base] == [(stack, 1)])
+            .is_some_and(|stack| self.bases[place.base as usize] == [(stack, 1)])
     }
 
     /// Whether `value` was read from the frame, which nothing outside the function changes
@@ -503,7 +537,7 @@ impl Memory {
             self.step(stmt, block, at, &mut held);
         }
         self.original = original;
-        matches!(held.get(&place), Some(Expr::Reg { index, .. }) if *index == value)
+        matches!(held.get(&place), Some(Content::Value(index, _)) if *index == value)
     }
 
     /// The constant that `value` was read from a frame slot as: the only write to the slot,
@@ -534,11 +568,19 @@ impl Memory {
 }
 
 /// The low `width` bytes of `value`, when they are a constant or a part of a value.
-fn low(value: &Expr, width: u8) -> Option<Expr> {
+fn low(value: &Expr, width: u8) -> Option<Content> {
     let bits = u32::from(width) * 8;
     match value {
-        Expr::Const(..) => Some(value.clone().low(bits.min(64) as u8)),
-        Expr::Reg { index, width } => Some(Expr::reg(*index, (*width).min(bits.min(64) as u8))),
+        Expr::Const(whole, origin) => {
+            let bits = bits.min(64) as u8;
+            Some(match value.clone().low(bits) {
+                Expr::Const(value, origin) => Content::Constant(value, origin, 64),
+                _ => Content::Constant(*whole, *origin, bits),
+            })
+        }
+        Expr::Reg { index, width } => {
+            Some(Content::Value(*index, (*width).min(bits.min(64) as u8)))
+        }
         Expr::Bin {
             op: BinOp::And,
             lhs,

@@ -84,6 +84,21 @@ fn a_load_reads_what_every_path_stored() {
 }
 
 #[test]
+fn part_of_a_stored_constant_is_read_as_that_part() {
+    for stored in [Expr::address(0x1234_5678), Expr::number(0x1234_5678)] {
+        for width in [1, 2, 4, 8] {
+            let (ssa, _) = named(vec![vec![
+                store(at(SP, -8), stored.clone()),
+                set(1, Expr::load(at(SP, -8), width)),
+            ]]);
+            let (read, expected) = (assigned(&ssa, 0, 1), stored.clone().low(8 * width));
+            assert_eq!(read, expected);
+            assert!(read.same_origins(&expected), "{read:?}");
+        }
+    }
+}
+
+#[test]
 fn an_address_read_from_memory_is_followed() {
     let (ssa, _) = named(vec![vec![
         set(1, load(load(at(0, 0)))),
