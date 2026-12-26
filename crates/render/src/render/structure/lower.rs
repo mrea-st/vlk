@@ -4,6 +4,7 @@
 
 use super::Node;
 use vlk_arch::arch::RegisterIndex;
+use vlk_ir::ir::function::Code;
 use vlk_ir::ir::{Block, Cond, Expr, FunctionIr, Stmt, StmtKind};
 
 #[cfg(test)]
@@ -252,9 +253,27 @@ fn lowered(ir: &FunctionIr, nodes: &[Node]) -> (FunctionIr, Vec<(usize, usize)>)
     });
     lowering.nodes(nodes, None, None);
     lowering.push(Stmt::trap());
-    let mut lowered = ir.clone();
-    lowered.code.blocks = lowering.blocks;
-    (lowered, lowering.locations)
+    (with_blocks(ir, lowering.blocks), lowering.locations)
+}
+
+/// `ir` with `blocks` as its code.
+fn with_blocks(ir: &FunctionIr, blocks: Vec<Block>) -> FunctionIr {
+    FunctionIr {
+        code: Code {
+            blocks,
+            landing_pads: ir.code.landing_pads.clone(),
+            variable_registers: ir.code.variable_registers.clone(),
+            debug_registers: ir.code.debug_registers.clone(),
+            addresses: ir.code.addresses.clone(),
+            constant_tables: ir.code.constant_tables.clone(),
+        },
+        name: ir.name.clone(),
+        declaration: ir.declaration.clone(),
+        types: ir.types.clone(),
+        frame: ir.frame.clone(),
+        calls: ir.calls.clone(),
+        ..*ir
+    }
 }
 
 /// Splits independent values after all control-flow transformations have finished.
@@ -304,8 +323,9 @@ fn rewrite(nodes: &mut Vec<Node>, statements: &mut impl Iterator<Item = (Stmt, b
                     nodes.remove(index);
                     continue;
                 }
-                for (operand, value) in stmt.operands_mut().into_iter().zip(renamed.operands()) {
-                    *operand = value.clone();
+                for (operand, value) in stmt.operands_mut().into_iter().zip(renamed.operands_mut())
+                {
+                    std::mem::swap(operand, value);
                 }
                 for (dest, renamed) in vlk_ir::ir::visit::statement_destinations_mut(stmt)
                     .into_iter()

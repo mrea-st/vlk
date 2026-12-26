@@ -181,30 +181,22 @@ fn prepare_function<'a>(
 
 impl PreparedFunction<'_> {
     fn render(
-        &self,
+        self,
         references: &[Reference],
         symbols: &FunctionSymbols<'_>,
         data_ranges: &[(u64, u64)],
         deadline: Option<Instant>,
     ) -> Result<Unit> {
         passed(deadline)?;
+        let addr = self.baseline.folded.addr;
         let baseline = self.baseline.render(references, symbols, data_ranges);
         passed(deadline)?;
-        let (chosen, rendered) = match &self.candidate {
-            None => (&self.baseline, baseline),
-            Some(candidate) => {
-                let rendered = candidate.render(references, symbols, data_ranges);
-                if rendered.cost().within(baseline.cost()) {
-                    (candidate, rendered)
-                } else {
-                    (&self.baseline, baseline)
-                }
-            }
-        };
-        vlk_analysis::observer::printed(
-            chosen.folded.addr,
-            self.merged.iter().chain(&chosen.steps),
-        );
+        let candidate = self
+            .candidate
+            .map(|candidate| candidate.render(references, symbols, data_ranges))
+            .filter(|(candidate, _)| candidate.cost().within(baseline.0.cost()));
+        let (rendered, steps) = candidate.unwrap_or(baseline);
+        vlk_analysis::observer::printed(addr, self.merged.iter().chain(&steps));
         Ok(rendered)
     }
 }
@@ -331,24 +323,36 @@ fn prepare<'a>(
 }
 
 impl Prepared<'_> {
+    /// The printed function, and the rewrites that made what it was printed from.
     fn render(
-        &self,
+        self,
         references: &[Reference],
         symbols: &FunctionSymbols<'_>,
         data_ranges: &[(u64, u64)],
-    ) -> Unit {
-        let variadic = self.variadic.as_ref();
-        let structured_ir = self.structured.as_ref().unwrap_or(&self.folded);
-        let mut nodes = self.nodes.clone();
-        let logical = self.logical.as_ref();
-        let locals = self.locals.clone();
+    ) -> (Unit, Vec<vlk_analysis::observer::Step>) {
+        let Self {
+            folded,
+            structured,
+            mut nodes,
+            block_addresses,
+            locals,
+            logical,
+            incoming,
+            float_entries,
+            variadic,
+            names,
+            steps,
+        } = self;
+        let logical = logical.as_ref();
+        let landing_pads = folded.code.landing_pads.clone();
+        let structured = structured.unwrap_or(folded);
         let (mut split, split_locations) =
             match super::structure::lower::split_variables_before_copy_coalescing(
-                structured_ir,
+                &structured,
                 &mut nodes,
             ) {
                 Some((split, locations)) => (split, Some(locations)),
-                None => (structured_ir.clone(), None),
+                None => (structured, None),
             };
         let prototypes = variables::prototypes(&split, symbols);
         let returned = logical
@@ -361,7 +365,7 @@ impl Prepared<'_> {
         let declared = logical
             .iter()
             .flat_map(|plan| plan.declared.iter().copied())
-            .chain(self.incoming.iter().map(stack_bytes::Plan::register));
+            .chain(incoming.iter().map(stack_bytes::Plan::register));
         for register in declared {
             variable_types.remove(&register);
         }
@@ -384,28 +388,29 @@ impl Prepared<'_> {
         let printed = (!split_from_nodes).then(|| super::structure::lower::printed(ir, &nodes));
         let roles = naming::roles::infer_with_nodes(ir, symbols, &nodes);
         let interface = Interface::new(ir, logical);
-        render_with(
+        let unit = render_with(
             ir,
             references,
             locals,
             symbols,
             data_ranges,
             EntryStorage {
-                variadic,
+                variadic: variadic.as_ref(),
                 logical,
-                incoming: self.incoming.as_ref(),
+                incoming: incoming.as_ref(),
                 interface: &interface,
-                float_entries: self.float_entries.clone(),
+                float_entries,
             },
             PreparedBody {
                 nodes,
                 printed,
                 roles,
-                names: self.names.clone(),
-                block_addresses: self.block_addresses.clone(),
-                landing_pads: self.folded.code.landing_pads.clone(),
+                names,
+                block_addresses,
+                landing_pads,
             },
-        )
+        );
+        (unit, steps)
     }
 }
 
