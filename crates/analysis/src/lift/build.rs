@@ -507,16 +507,17 @@ fn build<M: Machine>(
     jumps.retain(|target| blocks.iter().all(|block| block.start != *target));
     let pulled = exits::resolve_exits(program, summaries, start, &mut blocks, &ends, expected);
     super::formats::split_shared_calls(summaries, extra_targets, &mut blocks);
-    calls::count_formats(
-        program,
-        summaries,
-        super::convention_of(program, start),
-        &rules,
-        extra_targets,
-        &mut blocks,
-    );
-    // Code that runs takes its arguments from the stack itself.
+    calls::keep_registers_over_thread_locals(image, &rules, extra_targets, &mut blocks);
+    // Code that runs takes its arguments from the registers and the stack itself.
     if mode == Mode::Analysis {
+        calls::count_formats(
+            program,
+            summaries,
+            super::convention_of(program, start),
+            &rules,
+            extra_targets,
+            &mut blocks,
+        );
         machine.place_arguments(summaries, start, &mut blocks);
     }
     drop_unread_compare_operands(&mut blocks);

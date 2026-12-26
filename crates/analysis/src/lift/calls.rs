@@ -549,7 +549,6 @@ pub(super) fn count_formats(
     {
         return;
     }
-    keep_registers_over_thread_locals(image, rules, extra_targets, blocks);
     let holds = Held::before_calls(program, summaries, convention, blocks);
     // Only a format, the slot a call goes through and further arguments ask for constants.
     let asks: Vec<bool> = blocks
@@ -816,7 +815,7 @@ fn is_thread_local_function(name: &str) -> bool {
 
 /// Tells the calls that say where a thread-local variable is what they change. The
 /// address of a later variable may be in a register that an earlier such call keeps.
-fn keep_registers_over_thread_locals(
+pub(super) fn keep_registers_over_thread_locals(
     image: &Image,
     rules: &Rules,
     extra_targets: &rustc_hash::FxHashSet<u64>,
