@@ -237,17 +237,18 @@ fn fold(ir: &mut FunctionIr, moved: Moved, eligible: impl Fn(RegisterIndex, &Exp
         .map(|param| param.index)
         .collect();
     let mut uses = Uses::default();
-    for (position, block) in ir.code.blocks.iter_mut().enumerate().skip(first) {
-        if position != first && !candidates(block) {
+    for position in first..ir.code.blocks.len() {
+        if position != first && !candidates(&ir.code.blocks[position]) {
             continue;
         }
-        uses.gather(&block.stmts, &moves);
-        let mut gone = vec![false; block.stmts.len()];
+        uses.gather(&ir.code.blocks[position].stmts, &moves);
+        let mut gone = vec![false; ir.code.blocks[position].stmts.len()];
         for (index, gone) in gone.iter_mut().enumerate() {
-            if !candidate(&block.stmts[index]) {
+            let stmts = &ir.code.blocks[position].stmts;
+            if !candidate(&stmts[index]) {
                 continue;
             }
-            let StmtKind::Assign { dest, value, .. } = &block.stmts[index].kind else {
+            let StmtKind::Assign { dest, value, .. } = &stmts[index].kind else {
                 continue;
             };
             if volatile.contains(&dest.index) {
@@ -259,7 +260,6 @@ fn fold(ir: &mut FunctionIr, moved: Moved, eligible: impl Fn(RegisterIndex, &Exp
             };
             let mut sources = FxHashSet::default();
             collect_reads(&value, &mut sources);
-            let stmts = &block.stmts;
             let between = uses.effects(index + 1, reader).iter();
             let reads_in_reader: usize = stmts[reader]
                 .operands()
@@ -285,15 +285,18 @@ fn fold(ir: &mut FunctionIr, moved: Moved, eligible: impl Fn(RegisterIndex, &Exp
             if !substitute(&mut folded, dest, &value) {
                 continue;
             }
-            block.stmts[reader] = folded;
+            ir.code.blocks[position].stmts[reader] = folded;
             *gone = true;
             uses.moved(index, reader, dest.index, &sources);
             if moves.volatile.reads(&value) {
                 insert(&mut uses.seen, reader);
             }
         }
-        let mut gone = gone.into_iter();
-        block.stmts.retain(|_| gone.next() != Some(true));
+        if gone.contains(&true) {
+            let mut gone = gone.into_iter();
+            let stmts = &mut ir.code.blocks[position].stmts;
+            stmts.retain(|_| gone.next() != Some(true));
+        }
     }
 }
 

@@ -1307,6 +1307,15 @@ pub(super) fn parameter_types(
 /// bits: the PowerPC ELF v2 ABI passes a float that no prototype names in a general register
 /// too, which has its place. A zero may be both.
 fn drop_doubled_floats(program: &Program, ir: &mut FunctionIr) {
+    let mut calls = ir
+        .code
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .filter_map(Stmt::call);
+    if !calls.any(|call| call.convention == Convention::Elfv2) {
+        return;
+    }
     for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
         let target = crate::lift::called(program.image(), stmt);
         let own = passed_of_elfv2(program, stmt, target);
@@ -1447,7 +1456,15 @@ pub(super) fn mark_undecided(program: &Program, ir: &mut FunctionIr) {
                 .extend(doubles);
         }
     }
-    for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+    let more = |stmt: &Stmt| may_pass_more(program, stmt).is_some();
+    let marked = |block: &Block| block.stmts.iter().any(more);
+    let marked = ir.code.blocks.iter().position(marked);
+    let blocks = marked.map(|first| &mut ir.code.blocks[first..]);
+    for stmt in blocks
+        .into_iter()
+        .flatten()
+        .flat_map(|block| &mut block.stmts)
+    {
         let Some(call) = may_pass_more(program, stmt) else {
             continue;
         };

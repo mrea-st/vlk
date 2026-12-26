@@ -108,9 +108,7 @@ fn unchecked(ir: &mut FunctionIr) {
             dead.insert(place);
         });
     }
-    if !dead.is_empty() {
-        crate::passes::dce::remove(ir, |place| dead.contains(&place));
-    }
+    crate::passes::dce::remove(ir, &dead);
 }
 
 /// Whether a store may be to the frame: where one is, its address or what a register or a

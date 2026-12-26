@@ -106,12 +106,13 @@ fn note_pointed_ranges(ir: &mut FunctionIr, frame: &Frame, kept: bool) {
 fn rename(ir: &mut FunctionIr, frame: &Frame, settled: bool) {
     let sp = stack_pointer(ir.isa);
     let narrow = vlk_arch::arch::pointer_bytes(ir.isa) == 4;
-    for (block, body) in ir.code.blocks.iter_mut().enumerate() {
+    for block in 0..ir.code.blocks.len() {
         let Some(mut state) = frame.entry(block).cloned() else {
             continue;
         };
-        for (position, stmt) in body.stmts.iter_mut().enumerate() {
-            let original = stmt.clone();
+        for position in 0..ir.code.blocks[block].stmts.len() {
+            let stmt = &ir.code.blocks[block].stmts[position];
+            let mut named = stmt.clone();
             let displacement = state.displacement();
             if let Some(from) = if settled { Some(0) } else { displacement } {
                 Naming {
@@ -121,7 +122,7 @@ fn rename(ir: &mut FunctionIr, frame: &Frame, settled: bool) {
                     settled,
                     narrow,
                 }
-                .statement(stmt);
+                .statement(&mut named);
             }
             if settled
                 && let Some(moved) = displacement
@@ -129,22 +130,25 @@ fn rename(ir: &mut FunctionIr, frame: &Frame, settled: bool) {
                     pushed_args,
                     stack_depth,
                     ..
-                }) = stmt.call_mut()
+                }) = named.call_mut()
             {
                 // The stack pointer no longer moves for the arguments or the frame; the
                 // call keeps how far below the entry it was made.
                 *pushed_args = 0;
                 *stack_depth = stack_depth.wrapping_add_signed(moved.wrapping_neg());
             }
-            state.step(Place { block, position }, &original);
+            state.step(Place { block, position }, stmt);
+            if named != *stmt {
+                ir.code.blocks[block].stmts[position] = named;
+            }
             if settled && let Some(moved) = state.displacement() {
                 ir.frame.bottom = ir.frame.bottom.min(moved);
             }
         }
-        if settled {
-            body.stmts.retain(
-                |stmt| !matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == sp),
-            );
+        let moves =
+            |stmt: &Stmt| matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == sp);
+        if settled && ir.code.blocks[block].stmts.iter().any(moves) {
+            ir.code.blocks[block].stmts.retain(|stmt| !moves(stmt));
         }
     }
 }

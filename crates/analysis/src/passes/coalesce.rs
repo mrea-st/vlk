@@ -143,14 +143,14 @@ fn coalesce(
     if matches!(mode, CoalesceMode::Analysis) {
         let moves = Moves::of(ir);
         let liveness = (!ir.code.landing_pads.is_empty()).then(|| Liveness::of(ir));
-        for (index, block) in ir.code.blocks.iter_mut().enumerate() {
-            let calls = 0..block.stmts.len();
+        for index in 0..ir.code.blocks.len() {
+            let calls = 0..ir.code.blocks[index].stmts.len();
             let unwound = |register| {
                 liveness
                     .as_ref()
                     .is_some_and(|liveness| liveness.unwound(index, calls.clone(), register))
             };
-            sink_copied_definitions(&mut block.stmts, &same_value, &moves, &unwound);
+            sink_copied_definitions(ir, index, &same_value, &moves, &unwound);
         }
     }
 
@@ -414,13 +414,15 @@ fn address_reads(expr: &Expr, out: &mut FxHashSet<RegisterIndex>) {
 /// A loop computes its next value early, as `v4 = v4 >> 4; v5 = v1 & 0xf; ... v1 = v4;`,
 /// so old and new overlap; moved just before the copy they can be one variable.
 fn sink_copied_definitions(
-    stmts: &mut Vec<Stmt>,
+    ir: &mut FunctionIr,
+    block: usize,
     same_value: &impl Fn(&Stmt) -> Option<(RegisterIndex, RegisterIndex)>,
     moves: &Moves,
     unwound: &impl Fn(RegisterIndex) -> bool,
 ) {
     let mut copy = 0;
-    while copy < stmts.len() {
+    while copy < ir.code.blocks[block].stmts.len() {
+        let stmts = &ir.code.blocks[block].stmts;
         let Some((_, source)) = same_value(&stmts[copy]) else {
             copy += 1;
             continue;
@@ -445,6 +447,7 @@ fn sink_copied_definitions(
                 && moves.past(value, stmt)
         });
         if movable && definition + 1 < copy {
+            let stmts = &mut ir.code.blocks[block].stmts;
             let moved = stmts.remove(definition);
             stmts.insert(copy - 1, moved);
         }

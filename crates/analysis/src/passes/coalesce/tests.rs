@@ -405,22 +405,23 @@ fn a_loaded_definition_stays_before_what_may_write_memory() {
         }),
     ];
     for writer in writers.clone() {
-        let mut stmts = vec![
+        let before = vec![
             assign(v4, load.clone()),
             writer.clone(),
             assign(v1, Expr::reg(v4, 64)),
         ];
-        let before = stmts.clone();
-        super::sink_copied_definitions(&mut stmts, &same_value, &moves, &|_| false);
-        assert_eq!(stmts, before, "{writer:?}");
+        let mut ir = FunctionIr::single_block(Isa::X86_64, before.clone());
+        super::sink_copied_definitions(&mut ir, 0, &same_value, &moves, &|_| false);
+        assert_eq!(ir.code.blocks[0].stmts, before, "{writer:?}");
     }
-    let mut stmts = vec![
+    let stmts = vec![
         assign(v4, Expr::reg(7, 64)),
         writers[0].clone(),
         assign(v1, Expr::reg(v4, 64)),
     ];
-    super::sink_copied_definitions(&mut stmts, &same_value, &moves, &|_| false);
-    assert_eq!(stmts[0], writers[0]);
+    let mut ir = FunctionIr::single_block(Isa::X86_64, stmts);
+    super::sink_copied_definitions(&mut ir, 0, &same_value, &moves, &|_| false);
+    assert_eq!(ir.code.blocks[0].stmts[0], writers[0]);
 }
 
 #[test]
@@ -549,12 +550,13 @@ fn a_division_that_may_fault_is_not_sunk_past_a_store() {
     let moves = super::Moves::of(&FunctionIr::single_block(Isa::X86_64, Vec::new()));
     for (divisor, sinks) in [(Expr::reg(v3, 64), false), (Expr::number(10), true)] {
         let store = Stmt::store(Expr::reg(7, 64), Expr::number(1), 8);
-        let mut stmts = vec![
+        let stmts = vec![
             assign(v2, Expr::bin(BinOp::DivU, Expr::reg(v3, 64), divisor)),
             store.clone(),
             assign(v1, Expr::reg(v2, 64)),
         ];
-        super::sink_copied_definitions(&mut stmts, &same_value, &moves, &|_| false);
-        assert_eq!(stmts[0] == store, sinks, "{stmts:?}");
+        let mut ir = FunctionIr::single_block(Isa::X86_64, stmts);
+        super::sink_copied_definitions(&mut ir, 0, &same_value, &moves, &|_| false);
+        assert_eq!(ir.code.blocks[0].stmts[0] == store, sinks, "{ir:?}");
     }
 }

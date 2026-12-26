@@ -191,21 +191,22 @@ fn unchecked(ir: &mut FunctionIr) {
         let Some(mut known) = entry else {
             continue;
         };
-        for (position, stmt) in ir.code.blocks[block].stmts.iter_mut().enumerate() {
+        for position in 0..ir.code.blocks[block].stmts.len() {
             let at = Place { block, position };
-            let original = stmt.clone();
+            let stmt = &ir.code.blocks[block].stmts[position];
+            let mut forwarded = stmt.clone();
             let from = Known {
                 stored: &known,
                 state: stores.frame.before(at),
                 big_endian,
             };
-            for operand in stmt.operands_mut() {
+            for operand in forwarded.operands_mut() {
                 from.forward(operand);
             }
-            stores.forget(&mut known, at, &original);
+            stores.forget(&mut known, at, stmt);
             // A value read from memory that may be volatile moves only into the slot's one
             // reader, which then needs no store, rather than being read again beside it.
-            let again = match &mut stmt.kind {
+            let again = match &forwarded.kind {
                 StmtKind::Store {
                     addr, value, width, ..
                 } => {
@@ -221,9 +222,12 @@ fn unchecked(ir: &mut FunctionIr) {
                 _ => false,
             };
             if !again {
-                stores.remember(&mut known, at, stmt);
+                stores.remember(&mut known, at, &forwarded);
             }
-            stores.frame.step(at, &original);
+            stores.frame.step(at, stmt);
+            if forwarded != *stmt {
+                ir.code.blocks[block].stmts[position] = forwarded;
+            }
         }
     }
 }

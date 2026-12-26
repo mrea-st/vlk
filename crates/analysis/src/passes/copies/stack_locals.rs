@@ -121,7 +121,7 @@ fn unchecked(ir: &mut FunctionIr, declared: &FxHashSet<RegisterIndex>) -> bool {
             }
         }
     }
-    crate::passes::dce::remove(ir, |place| gone.contains(&place));
+    crate::passes::dce::remove(ir, &gone);
     !gone.is_empty()
 }
 

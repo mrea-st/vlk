@@ -1,12 +1,13 @@
 use vlk_base::target::Isa;
-use vlk_ir::ir::{BinOp, Expr, FunctionIr};
+use vlk_ir::ir::visit::{children, children_mut};
+use vlk_ir::ir::{BinOp, Block, Expr, FunctionIr, Stmt};
 use vlk_loader::loader::Image;
 
 /// Loads whose value is the same on every run. Printed as a reference instead, such a
 /// value would need a definition only the binary holds.
 pub fn fold_constant_data(ir: &mut FunctionIr, image: &Image) {
     fn fold(expr: &mut Expr, image: &Image) {
-        for child in vlk_ir::ir::visit::children_mut(expr) {
+        for child in children_mut(expr) {
             fold(child, image);
         }
         if let Expr::Load {
@@ -19,7 +20,20 @@ pub fn fold_constant_data(ir: &mut FunctionIr, image: &Image) {
             *expr = value;
         }
     }
-    for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+    fn folds(expr: &Expr, image: &Image) -> bool {
+        matches!(expr, Expr::Load { addr, width, signed }
+            if fixed_load(image, addr, *width, *signed).is_some())
+            || children(expr).into_iter().any(|child| folds(child, image))
+    }
+    let holds_one = |block: &Block| {
+        let mut operands = block.stmts.iter().flat_map(Stmt::operands);
+        operands.any(|operand| folds(operand, image))
+    };
+    let Some(first) = ir.code.blocks.iter().position(holds_one) else {
+        return;
+    };
+    let blocks = &mut ir.code.blocks[first..];
+    for stmt in blocks.iter_mut().flat_map(|block| &mut block.stmts) {
         for operand in stmt.operands_mut() {
             fold(operand, image);
         }

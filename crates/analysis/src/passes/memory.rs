@@ -209,10 +209,10 @@ fn fuse_load_op_store_unchecked(ir: &mut FunctionIr) {
     let liveness = Liveness::of(ir);
     let sp = stack_pointer(ir.isa);
     let private_frame = fixed_private_frame(ir, sp);
-    for (index, block) in ir.code.blocks.iter_mut().enumerate() {
+    for block in 0..ir.code.blocks.len() {
         let read_after =
-            |stmts: &[Stmt], from, register| liveness.read_after(index, stmts, from, register);
-        fuse_block(block, &read_after, sp, private_frame);
+            |stmts: &[Stmt], from, register| liveness.read_after(block, stmts, from, register);
+        fuse_block(ir, block, &read_after, sp, private_frame);
     }
 }
 
@@ -220,27 +220,33 @@ fn fuse_load_op_store_unchecked(ir: &mut FunctionIr) {
 type ReadAfter<'a> = &'a dyn Fn(&[Stmt], usize, RegisterIndex) -> bool;
 
 fn fuse_block(
-    block: &mut vlk_ir::ir::Block,
+    ir: &mut FunctionIr,
+    block: usize,
     read_after: ReadAfter<'_>,
     sp: RegisterIndex,
     private_frame: bool,
 ) {
-    let mut fused = vec![false; block.stmts.len()];
+    let count = ir.code.blocks[block].stmts.len();
+    let mut fused = vec![false; count];
     let mut index = 0;
-    while index < block.stmts.len() {
+    while index < count {
+        let stmts = &ir.code.blocks[block].stmts;
         let Some((op_at, store_at, update)) =
-            update_from(&block.stmts, index, read_after, sp, private_frame)
+            update_from(stmts, index, read_after, sp, private_frame)
         else {
             index += 1;
             continue;
         };
-        store_update(&mut block.stmts[store_at], &update);
+        store_update(&mut ir.code.blocks[block].stmts[store_at], &update);
         fused[index] = true;
         fused[op_at] = true;
         index = store_at + 1;
     }
-    let mut fused = fused.into_iter();
-    block.stmts.retain(|_| !fused.next().unwrap_or(false));
+    if fused.contains(&true) {
+        let mut fused = fused.into_iter();
+        let stmts = &mut ir.code.blocks[block].stmts;
+        stmts.retain(|_| !fused.next().unwrap_or(false));
+    }
 }
 
 /// The update of memory that starts with the load at `index`: the statement

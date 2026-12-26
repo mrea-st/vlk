@@ -5,7 +5,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::cfg::holds_nothing;
 use vlk_ir::ir::visit::{self, statement_registers};
-use vlk_ir::ir::{Expr, FunctionIr, Stmt, StmtKind};
+use vlk_ir::ir::{Expr, FunctionIr, RegRef, Stmt, StmtKind};
 
 /// A read of what a call leaves in a register it clobbers but returns nothing in, or of a
 /// register that is left without a value, reads the undefined value. A value a φ joins
@@ -143,11 +143,11 @@ fn take_results_directly_unchecked(ir: &mut FunctionIr) {
         }
     }
     let variable = |index: RegisterIndex| index >= vlk_ir::ir::VARIABLE_BASE;
-    for block in &mut ir.code.blocks {
+    for block in 0..ir.code.blocks.len() {
         let mut position = 0;
-        while position < block.stmts.len() {
+        while position < ir.code.blocks[block].stmts.len() {
             position += 1;
-            if !matches!(block.stmts[position - 1].kind, StmtKind::Call(_)) {
+            if ir.code.blocks[block].stmts[position - 1].call().is_none() {
                 continue;
             }
             let position = position - 1;
@@ -160,34 +160,39 @@ fn take_results_directly_unchecked(ir: &mut FunctionIr) {
                         ..
                     },
                 ..
-            }) = block.stmts.get(next)
+            }) = ir.code.blocks[block].stmts.get(next)
             {
+                let stmts = &ir.code.blocks[block].stmts;
                 let (dest, taken) = (*dest, *index);
                 let written = |stmt: &Stmt| visit::statement_writes(stmt);
                 if !(variable(dest.index)
                     && dest.width == 64
                     && reads.get(&taken) == Some(&1)
                     && definitions.get(&taken) == Some(&1)
-                    && !block.stmts[position..next]
+                    && !stmts[position..next]
                         .iter()
                         .any(|stmt| written(stmt).contains(&dest.index))
-                    && !block.stmts[position + 1..next]
+                    && !stmts[position + 1..next]
                         .iter()
                         .any(|stmt| visit::statement_reads_register(stmt, dest.index)))
                 {
                     next += 1;
                     continue;
                 }
-                let Some(definition) = block.stmts[position..next].iter_mut().find_map(|stmt| {
-                    visit::statement_destinations_mut(stmt)
-                        .into_iter()
-                        .find(|dest| dest.index == taken && dest.width == 64)
-                }) else {
+                let defines = |dest: &RegRef| dest.index == taken && dest.width == 64;
+                let defining = |at: &usize| {
+                    visit::statement_destinations(&stmts[*at]).any(|dest| defines(&dest))
+                };
+                let Some(definition) = (position..next).find(defining) else {
                     next += 1;
                     continue;
                 };
-                *definition = dest;
-                block.stmts.remove(next);
+                let stmts = &mut ir.code.blocks[block].stmts;
+                *visit::statement_destinations_mut(&mut stmts[definition])
+                    .into_iter()
+                    .find(|dest| defines(dest))
+                    .expect("the statement defines it") = dest;
+                stmts.remove(next);
             }
         }
     }

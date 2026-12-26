@@ -1,7 +1,7 @@
 use rustc_hash::FxHashSet;
 use vlk_ir::ir::cfg::{Cfg, Place, holds_nothing, unneeded, unneeded_on};
 use vlk_ir::ir::visit::{faults, reads_memory};
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Block, Expr, FunctionIr, Stmt, StmtKind};
 
 use vlk_ir::ir::frame::MayBeVolatile;
 
@@ -22,7 +22,7 @@ fn dce_unchecked(ir: &mut FunctionIr) {
         }
         _ => reads_state(stmt),
     });
-    remove(ir, |place| dropped.contains(&place));
+    remove(ir, &dropped);
 }
 
 /// The instructions that read the word at the stack pointer and move the pointer past it. One
@@ -91,13 +91,16 @@ pub fn drop_idle_branches(ir: &mut FunctionIr) {
     });
 }
 
-/// Drops the statements at the places `dropped` takes.
-pub fn remove(ir: &mut FunctionIr, dropped: impl Fn(Place) -> bool) {
+/// Drops the statements at the places in `dropped`.
+pub fn remove(ir: &mut FunctionIr, dropped: &FxHashSet<Place>) {
+    if dropped.is_empty() {
+        return;
+    }
     for (block, body) in ir.code.blocks.iter_mut().enumerate() {
         let mut position = 0;
         body.stmts.retain(|_| {
             position += 1;
-            !dropped(Place {
+            !dropped.contains(&Place {
                 block,
                 position: position - 1,
             })
@@ -114,14 +117,18 @@ pub fn drop_self_copies(ir: &mut FunctionIr) {
 }
 
 fn drop_self_copies_unchecked(ir: &mut FunctionIr) {
-    for block in &mut ir.code.blocks {
-        block.stmts.retain(|stmt| {
-            !matches!(&stmt.kind, StmtKind::Assign {
-                dest,
-                value: Expr::Reg { index, width: 64 },
-                ..
-            } if dest.width == 64 && *index == dest.index)
-        });
+    let is_self_copy = |stmt: &Stmt| {
+        matches!(&stmt.kind, StmtKind::Assign {
+            dest,
+            value: Expr::Reg { index, width: 64 },
+            ..
+        } if dest.width == 64 && *index == dest.index)
+    };
+    let holds_one = |block: &Block| block.stmts.iter().any(is_self_copy);
+    if let Some(first) = ir.code.blocks.iter().position(holds_one) {
+        for block in &mut ir.code.blocks[first..] {
+            block.stmts.retain(|stmt| !is_self_copy(stmt));
+        }
     }
 }
 
@@ -144,7 +151,7 @@ pub fn drop_unread_state(ir: &mut FunctionIr) {
 pub fn drop_unset(ir: &mut FunctionIr) {
     crate::observer::checked("passes::dce::drop_unset", ir, |ir| {
         let dropped = unneeded_on(ir, &Cfg::of(ir), holds_nothing);
-        remove(ir, |place| dropped.contains(&place));
+        remove(ir, &dropped);
     });
 }
 

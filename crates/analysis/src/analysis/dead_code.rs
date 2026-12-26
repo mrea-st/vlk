@@ -2,13 +2,10 @@ use crate::ssa::ranges::{MAX_GUARD_DEPTH, Ranges};
 use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::cfg::{Cfg, Liveness};
 use vlk_ir::ir::visit::loads;
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Block, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 
-pub(super) fn drop_unreached(
-    blocks: &mut Vec<vlk_ir::ir::Block>,
-    landing_pads: &vlk_ir::ir::cfg::LandingPads,
-) {
+pub(super) fn drop_unreached(blocks: &mut Vec<Block>, landing_pads: &vlk_ir::ir::cfg::LandingPads) {
     let cfg = Cfg::new(blocks, landing_pads);
     let Some(seen) = cfg.reached_within() else {
         return;
@@ -50,11 +47,14 @@ pub(super) fn drop_folded_away(ir: &mut FunctionIr, image: &Image, before: &Cfg)
     let from_pads = before.after(pads.iter().copied());
     let unreached =
         |at: usize| !before.reached()[at] && (!left || pads.contains(&at) || from_pads[at]);
-    let blocks = ir.code.blocks.len();
-    ir.code.blocks.retain(|block| {
+    let stays = |block: &Block| {
         now.reaches(block.start) || place(block.start).is_none_or(|at| cases[at] || unreached(at))
-    });
-    ir.code.blocks.len() != blocks
+    };
+    if ir.code.blocks.iter().all(stays) {
+        return false;
+    }
+    ir.code.blocks.retain(stays);
+    true
 }
 
 /// Removes assignments nothing reads whose loads only read memory the program does not
@@ -131,10 +131,11 @@ pub(super) fn drop_dead(
     may_go: &mut dyn FnMut((usize, usize), &Expr) -> bool,
 ) {
     let liveness = Liveness::of(ir);
-    for (index, block) in ir.code.blocks.iter_mut().enumerate() {
+    for index in 0..ir.code.blocks.len() {
+        let stmts = &ir.code.blocks[index].stmts;
         let mut live = liveness.at_end(index);
-        let mut keep = vec![true; block.stmts.len()];
-        for (position, stmt) in block.stmts.iter().enumerate().rev() {
+        let mut keep = vec![true; stmts.len()];
+        for (position, stmt) in stmts.iter().enumerate().rev() {
             if let StmtKind::Assign { dest, value, .. } = &stmt.kind
                 && !live.contains(dest.index)
                 && may_go((index, position), value)
@@ -144,8 +145,11 @@ pub(super) fn drop_dead(
             }
             live.before(position, stmt);
         }
-        let mut keep = keep.into_iter();
-        block.stmts.retain(|_| keep.next().unwrap_or(true));
+        if keep.contains(&false) {
+            let mut keep = keep.into_iter();
+            let stmts = &mut ir.code.blocks[index].stmts;
+            stmts.retain(|_| keep.next().unwrap_or(true));
+        }
     }
 }
 

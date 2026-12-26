@@ -11,28 +11,24 @@ use vlk_ir::ir::{Expr, FunctionIr, Stmt, StmtKind};
 /// whatever it held before.
 pub(super) fn pass(ir: &mut FunctionIr, known: impl Fn(&Stmt) -> bool) {
     let mut calls = Vec::new();
-    for (block, stmts) in ir
-        .code
-        .blocks
-        .iter_mut()
-        .map(|block| &mut block.stmts)
-        .enumerate()
-    {
-        for (position, stmt) in stmts.iter_mut().enumerate() {
-            if known(stmt) {
-                continue;
-            }
-            if let StmtKind::Call(call) = &mut stmt.kind
+    for (block, body) in ir.code.blocks.iter().enumerate() {
+        for (position, stmt) in body.stmts.iter().enumerate() {
+            if let StmtKind::Call(call) = &stmt.kind
                 && call.through.is_some()
                 && let Some(register) = call.convention.closure()
+                && !known(stmt)
             {
-                call.closure = Some(Expr::reg(register, 64));
-                calls.push((block, position));
+                calls.push((block, position, register));
             }
         }
     }
     if calls.is_empty() {
         return;
+    }
+    for &(block, position, register) in &calls {
+        if let StmtKind::Call(call) = &mut ir.code.blocks[block].stmts[position].kind {
+            call.closure = Some(Expr::reg(register, 64));
+        }
     }
     let ssa = crate::ssa::build(ir);
     let definitions: FxHashMap<RegisterIndex, &Expr> = ssa
@@ -44,7 +40,7 @@ pub(super) fn pass(ir: &mut FunctionIr, known: impl Fn(&Stmt) -> bool) {
             _ => None,
         })
         .collect();
-    for (block, position) in calls {
+    for (block, position, _) in calls {
         let passed = ssa.as_ref().is_some_and(|ssa| {
             let StmtKind::Call(call) = &ssa.ir.code.blocks[block].stmts[position].kind else {
                 return false;

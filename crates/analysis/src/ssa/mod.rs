@@ -257,7 +257,10 @@ fn distinct_outputs(ir: &FunctionIr) -> bool {
 /// register or to one place.
 #[must_use]
 pub fn build(ir: &FunctionIr) -> Option<Ssa> {
-    distinct_outputs(ir).then(|| of(ir.clone()))
+    distinct_outputs(ir).then(|| {
+        let flow = Flow::of(ir);
+        of(ir.clone(), flow)
+    })
 }
 
 /// [`build`] of the blocks of `ir` themselves, which it is left without. [`lower`] gives them
@@ -266,15 +269,30 @@ pub(crate) fn take(ir: &mut FunctionIr) -> Option<Ssa> {
     if !distinct_outputs(ir) {
         return None;
     }
+    let flow = Flow::of(ir);
     let blocks = std::mem::take(&mut ir.code.blocks);
     let mut taken = ir.clone();
     taken.code.blocks = blocks;
-    Some(of(taken))
+    Some(of(taken, flow))
 }
 
-fn of(mut ir: FunctionIr) -> Ssa {
+/// What the form is built from, which the function it is built of keeps for others.
+struct Flow {
+    cfg: Arc<Cfg>,
+    live: Arc<Liveness>,
+}
+
+impl Flow {
+    fn of(ir: &FunctionIr) -> Self {
+        Self {
+            cfg: Cfg::with_unknown_cases(ir),
+            live: Liveness::of(ir),
+        }
+    }
+}
+
+fn of(mut ir: FunctionIr, Flow { cfg, live }: Flow) -> Ssa {
     let count = ir.code.blocks.len();
-    let cfg = Cfg::with_unknown_cases(&ir);
     let dominators = cfg.dominators();
     let frontier = dominators.frontiers(&cfg.predecessors);
     let predecessors: vlk_ir::ir::cfg::Lists<usize> = cfg
@@ -286,7 +304,6 @@ fn of(mut ir: FunctionIr) -> Ssa {
             entry.into_iter().chain(from.iter().copied())
         })
         .collect();
-    let live = Liveness::of(&ir);
 
     // Only a register live into a block where paths meet can need a φ.
     let mut registers = RegisterMap::<Register>::default();
