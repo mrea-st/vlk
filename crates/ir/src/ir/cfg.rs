@@ -148,6 +148,11 @@ impl Cfg {
 
     fn build(blocks: &[Block], landing_pads: &LandingPads, open: bool) -> Cfg {
         let index = index(blocks);
+        let sites = Sites::new(landing_pads);
+        let pads: Vec<Option<usize>> = landing_pads
+            .iter()
+            .map(|(pad, _)| index.get(pad).copied())
+            .collect();
         let mut successors = Vec::with_capacity(blocks.len());
         let mut branches = Vec::with_capacity(blocks.len());
         let mut unwinds = Vec::with_capacity(blocks.len());
@@ -164,19 +169,6 @@ impl Cfg {
                     ..
                 })
             );
-            // The edges are those of the last statement.
-            let mut early = false;
-            for (position, stmt) in code.stmts.iter().enumerate().rev().skip(1) {
-                if stmt.targets().next().is_some() {
-                    early = true;
-                    if open {
-                        unwinding.push(Unwind {
-                            position,
-                            pad: anywhere,
-                        });
-                    }
-                }
-            }
             for target in code.stmts.last().into_iter().flat_map(Stmt::targets) {
                 match index.get(target) {
                     Some(target) => next.push(*target),
@@ -189,26 +181,29 @@ impl Cfg {
             if open && outside {
                 next.push(anywhere);
             }
-            outside |= early || has_unknown_cases(code);
+            outside |= has_unknown_cases(code);
             branches.push(next.len());
-            for (pad, sites) in landing_pads {
-                let pad = index.get(pad);
-                for position in unwinding_calls(blocks, block, sites) {
-                    match pad {
-                        Some(&pad) => unwinding.push(Unwind { position, pad }),
-                        None => {
-                            outside = true;
-                            if open {
-                                unwinding.push(Unwind {
-                                    position,
-                                    pad: anywhere,
-                                });
-                            }
-                        }
+            for (position, stmt) in code.stmts.iter().enumerate() {
+                // The edges are those of the last statement.
+                if position + 1 < code.stmts.len() && stmt.targets().next().is_some() {
+                    outside = true;
+                    if open {
+                        unwinding.push(Unwind {
+                            position,
+                            pad: anywhere,
+                        });
+                    }
+                }
+                if sites.is_empty() || !may_unwind(stmt) {
+                    continue;
+                }
+                for site in sites.entered(blocks, block, stmt.at) {
+                    outside |= pads[site].is_none();
+                    if let Some(pad) = pads[site].or(open.then_some(anywhere)) {
+                        unwinding.push(Unwind { position, pad });
                     }
                 }
             }
-            unwinding.sort_by_key(|unwind| unwind.position);
             for unwind in &unwinding {
                 if !next[branches[block]..].contains(&unwind.pad) {
                     next.push(unwind.pad);
@@ -431,28 +426,69 @@ pub fn runs_on(terminator: Option<&Stmt>) -> bool {
     })
 }
 
-/// The positions in `block` of the statements that may unwind into the landing
-/// pad that protects `sites`: a call, or an instruction with unmodeled effects,
-/// that lies in a site, or where its address is unknown, whose block a site
-/// overlaps. The callee of a tail call unwinds into the caller.
-fn unwinding_calls(
-    blocks: &[Block],
-    block: usize,
-    sites: &[(u64, u64)],
-) -> impl Iterator<Item = usize> {
-    blocks[block]
-        .stmts
-        .iter()
-        .enumerate()
-        .filter(move |(_, stmt)| {
-            let unwinds = match &stmt.kind {
-                StmtKind::Call(Call { kind, .. }) => *kind != CallKind::Tail,
-                StmtKind::Unsupported { .. } => true,
-                _ => false,
-            };
-            unwinds && unwinds_into(blocks, block, stmt.at, sites)
-        })
-        .map(|(position, _)| position)
+/// Whether `stmt` may unwind into a landing pad: a call, or an instruction with unmodeled
+/// effects. The callee of a tail call unwinds into the caller.
+fn may_unwind(stmt: &Stmt) -> bool {
+    match &stmt.kind {
+        StmtKind::Call(Call { kind, .. }) => *kind != CallKind::Tail,
+        StmtKind::Unsupported { .. } => true,
+        _ => false,
+    }
+}
+
+/// The ranges of code that landing pads protect, by where they start.
+struct Sites {
+    /// The bounds of each range, and which of the landing pads protects it.
+    ranges: Vec<(u64, u64, usize)>,
+    /// The greatest end of the ranges up to each.
+    ends: Vec<u64>,
+}
+
+impl Sites {
+    fn new(landing_pads: &LandingPads) -> Self {
+        let mut ranges: Vec<(u64, u64, usize)> = landing_pads
+            .iter()
+            .enumerate()
+            .flat_map(|(pad, (_, sites))| sites.iter().map(move |&(from, to)| (from, to, pad)))
+            .filter(|(from, to, _)| from < to)
+            .collect();
+        ranges.sort_unstable();
+        let ends = ranges
+            .iter()
+            .scan(0, |end, (_, to, _)| {
+                *end = (*end).max(*to);
+                Some(*end)
+            })
+            .collect();
+        Self { ranges, ends }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.ranges.is_empty()
+    }
+
+    /// The landing pads whose ranges [`unwinds_into`] finds for what unwinds at `at` in
+    /// `block`, in their order.
+    fn entered(&self, blocks: &[Block], block: usize, at: Option<u64>) -> Vec<usize> {
+        let (first, begun) = match at {
+            Some(at) => (at, self.ranges.partition_point(|(from, ..)| *from <= at)),
+            None => {
+                let end = blocks.get(block + 1).map_or(u64::MAX, |next| next.start);
+                let begun = self.ranges.partition_point(|(from, ..)| *from < end);
+                (blocks[block].start, begun)
+            }
+        };
+        let mut pads: Vec<usize> = (0..begun)
+            .rev()
+            .take_while(|range| self.ends[*range] > first)
+            .map(|range| self.ranges[range])
+            .filter(|(_, to, _)| *to > first)
+            .map(|(.., pad)| pad)
+            .collect();
+        pads.sort_unstable();
+        pads.dedup();
+        pads
+    }
 }
 
 /// Whether what unwinds at `at` in `block` enters the landing pad that protects `sites`;

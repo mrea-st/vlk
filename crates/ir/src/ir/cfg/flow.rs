@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::borrow::Cow;
 use std::hash::Hash;
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -11,6 +11,65 @@ use crate::ir::{Block, Stmt};
 pub struct Place {
     pub block: usize,
     pub position: usize,
+}
+
+/// The blocks an analysis has still to go through, each once. It takes them by their rank.
+pub(super) struct Pending {
+    /// The blocks by rank: those the entry reaches, and then the others in block order.
+    order: Vec<usize>,
+    rank: Vec<usize>,
+    /// One bit for each rank.
+    pending: Vec<u64>,
+    /// No word before it has a bit set.
+    first: usize,
+}
+
+impl Pending {
+    /// None of the blocks, to be taken in the order of `cfg`.
+    pub(super) fn forward(cfg: &Cfg) -> Self {
+        Self::new(cfg, cfg.order().to_vec())
+    }
+
+    /// Every block, to be taken against the order of `cfg`: a block is read by those that
+    /// lead to it.
+    pub(super) fn backward(cfg: &Cfg) -> Self {
+        let mut pending = Self::new(cfg, cfg.order().iter().rev().copied().collect());
+        (0..cfg.len()).for_each(|block| pending.insert(block));
+        pending
+    }
+
+    fn new(cfg: &Cfg, mut order: Vec<usize>) -> Self {
+        let reached = cfg.reached();
+        order.extend((0..cfg.len()).filter(|block| !reached[*block]));
+        let mut rank = vec![0; order.len()];
+        for (position, block) in order.iter().enumerate() {
+            rank[*block] = position;
+        }
+        Self {
+            pending: vec![0; order.len().div_ceil(64)],
+            first: 0,
+            order,
+            rank,
+        }
+    }
+
+    pub(super) fn insert(&mut self, block: usize) {
+        let rank = self.rank[block];
+        self.pending[rank / 64] |= 1 << (rank % 64);
+        self.first = self.first.min(rank / 64);
+    }
+
+    pub(super) fn pop(&mut self) -> Option<usize> {
+        loop {
+            let word = self.pending.get_mut(self.first)?;
+            if *word != 0 {
+                let bit = word.trailing_zeros() as usize;
+                *word &= *word - 1;
+                return Some(self.order[self.first * 64 + bit]);
+            }
+            self.first += 1;
+        }
+    }
 }
 
 /// What an analysis knows before each statement, whichever way led there. A
@@ -105,32 +164,34 @@ fn solve<A: Forward>(
     if blocks.is_empty() {
         return Vec::new();
     }
-    let mut rank = vec![usize::MAX; cfg.len()];
-    for (position, block) in cfg.order().iter().enumerate() {
-        rank[*block] = position;
-    }
     let mut entries: Vec<Option<A::State>> = vec![None; cfg.len()];
-    let mut pending = BTreeSet::new();
+    let mut pending = Pending::forward(cfg);
     let enter = |analysis: &A,
                  entries: &mut Vec<Option<A::State>>,
-                 pending: &mut BTreeSet<(usize, usize)>,
+                 pending: &mut Pending,
                  block: usize,
-                 state: &A::State| {
+                 state: Cow<'_, A::State>| {
         let changed = match &mut entries[block] {
             entry @ None => {
-                *entry = Some(state.clone());
+                *entry = Some(state.into_owned());
                 true
             }
-            Some(known) => analysis.join(known, state, block),
+            Some(known) => analysis.join(known, &state, block),
         };
         if changed {
-            pending.insert((rank[block], block));
+            pending.insert(block);
         }
     };
     for (block, state) in starts {
-        enter(analysis, &mut entries, &mut pending, block, &state);
+        enter(
+            analysis,
+            &mut entries,
+            &mut pending,
+            block,
+            Cow::Owned(state),
+        );
     }
-    while let Some((_, block)) = pending.pop_first() {
+    while let Some(block) = pending.pop() {
         let mut state = entries[block].clone().expect("a pending block was entered");
         let stmts = blocks
             .get(block)
@@ -145,20 +206,47 @@ fn solve<A: Forward>(
                 let mut unwound = state.clone();
                 analysis.unwind(&mut unwound, at, stmt);
                 while let Some(unwind) = unwinds.next_if(|unwind| unwind.position == position) {
-                    enter(analysis, &mut entries, &mut pending, unwind.pad, &unwound);
+                    enter(
+                        analysis,
+                        &mut entries,
+                        &mut pending,
+                        unwind.pad,
+                        Cow::Borrowed(&unwound),
+                    );
                 }
             }
             analysis.step(&mut state, at, stmt);
         }
-        for &next in cfg.branches(block) {
-            enter(analysis, &mut entries, &mut pending, next, &state);
-        }
         if unknown_cases && blocks.get(block).is_some_and(super::has_unknown_cases) {
             for next in cfg.unknown_cases(block) {
                 if analysis.may_enter(&state, next) {
-                    enter(analysis, &mut entries, &mut pending, next, &state);
+                    enter(
+                        analysis,
+                        &mut entries,
+                        &mut pending,
+                        next,
+                        Cow::Borrowed(&state),
+                    );
                 }
             }
+        }
+        if let Some((last, others)) = cfg.branches(block).split_last() {
+            for next in others {
+                enter(
+                    analysis,
+                    &mut entries,
+                    &mut pending,
+                    *next,
+                    Cow::Borrowed(&state),
+                );
+            }
+            enter(
+                analysis,
+                &mut entries,
+                &mut pending,
+                *last,
+                Cow::Owned(state),
+            );
         }
     }
     entries.truncate(blocks.len());
@@ -234,24 +322,16 @@ pub fn backward<S: Clone + PartialEq>(
     mut enter: impl FnMut(usize, &[S], &mut S),
 ) -> Vec<S> {
     let mut entries = vec![bottom.clone(); cfg.len()];
-    // A block is read by those that lead to it, so the last in order goes first.
-    let mut rank = vec![usize::MAX; cfg.len()];
-    for (position, block) in cfg.order().iter().rev().enumerate() {
-        rank[*block] = position;
-    }
-    let mut pending: BTreeSet<(usize, usize)> =
-        (0..cfg.len()).map(|block| (rank[block], block)).collect();
+    let mut pending = Pending::backward(cfg);
     let mut state = bottom.clone();
-    while let Some((_, block)) = pending.pop_first() {
+    while let Some(block) = pending.pop() {
         state.clone_from(bottom);
         enter(block, &entries, &mut state);
         if state != entries[block] {
             entries[block].clone_from(&state);
-            pending.extend(
-                cfg.predecessors[block]
-                    .iter()
-                    .map(|before| (rank[*before], *before)),
-            );
+            for before in &cfg.predecessors[block] {
+                pending.insert(*before);
+            }
         }
     }
     entries
