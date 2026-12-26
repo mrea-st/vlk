@@ -313,6 +313,16 @@ mod tests {
             ),
             Some("stddef.h")
         );
+        // <dirent.h> declares it only in later releases of macOS.
+        assert_eq!(
+            needed(
+                Platform::MacOs,
+                Declared::Type,
+                "size_t",
+                ["dirent.h"].into_iter()
+            ),
+            Some("stddef.h")
+        );
         // <sys/types.h> declares it on Linux only.
         assert_eq!(
             needed(

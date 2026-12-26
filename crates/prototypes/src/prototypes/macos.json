@@ -3590,7 +3590,7 @@
 "siginfo_t":[["sys/wait.h","signal.h"],["stdlib.h"]],
 "sigjmp_buf":[["setjmp.h"],[]],
 "sigset_t":[["signal.h","spawn.h","sys/select.h","sys/wait.h","stdlib.h"],["pthread.h","unistd.h"]],
-"size_t":[["iconv.h","wchar.h","stdlib.h","string.h","strings.h","unistd.h","stdio.h","pthread.h","sys/mman.h","regex.h","spawn.h","net/if.h","netdb.h","sys/xattr.h","netinet/in.h","arpa/inet.h","sys/socket.h","grp.h","pwd.h","time.h","stddef.h","glob.h","dirent.h","sys/uio.h","sys/types.h","signal.h","sys/wait.h","semaphore.h"],["sys/ioctl.h","sys/file.h","sys/time.h","ctype.h","fcntl.h","wctype.h","sys/event.h"]],
+"size_t":[["stddef.h","iconv.h","wchar.h","stdlib.h","string.h","strings.h","unistd.h","stdio.h","pthread.h","sys/mman.h","regex.h","spawn.h","net/if.h","netdb.h","sys/xattr.h","netinet/in.h","arpa/inet.h","sys/socket.h","grp.h","pwd.h","time.h","glob.h","sys/uio.h","sys/types.h","signal.h","sys/wait.h","semaphore.h"],["dirent.h","sys/ioctl.h","sys/file.h","sys/time.h","ctype.h","fcntl.h","wctype.h","sys/event.h"]],
 "socklen_t":[["netdb.h","arpa/inet.h","netinet/in.h","sys/socket.h","net/if.h"],["sys/ioctl.h"]],
 "speed_t":[["termios.h"],[]],
 "ssize_t":[["unistd.h","sys/socket.h","netinet/in.h","arpa/inet.h","net/if.h","netdb.h","sys/uio.h","sys/xattr.h","stdio.h","sys/types.h","semaphore.h"],["sys/ioctl.h","sys/file.h","wchar.h","iconv.h","string.h","strings.h","sys/event.h"]],
@@ -3658,7 +3658,7 @@
 "vm_object_size_t":[[],["spawn.h"]],
 "vm_offset_t":[[],["spawn.h"]],
 "vm_size_t":[[],["spawn.h"]],
-"wchar_t":[["wchar.h","stdlib.h","stddef.h"],["iconv.h","regex.h","inttypes.h","ctype.h","wctype.h","spawn.h"]],
+"wchar_t":[["stddef.h","wchar.h","stdlib.h"],["iconv.h","regex.h","inttypes.h","ctype.h","wctype.h","spawn.h"]],
 "wctrans_t":[["wctype.h"],[]],
 "wctype_t":[["wctype.h"],["wchar.h","iconv.h"]],
 "wint_t":[["wctype.h","wchar.h"],["iconv.h","ctype.h"]]

@@ -32,6 +32,9 @@ KEEP = {"FILE", "size_t", "ssize_t", "intptr_t", "uintptr_t", "ptrdiff_t"}
 KEEP.update(f"{s}int{b}_t" for s in ("", "u") for b in (8, 16, 32, 64))
 SCALARS.update({name: 8 for name in ("size_t", "ssize_t", "intptr_t", "uintptr_t", "ptrdiff_t")})
 SCALARS.update({f"{s}int{b}_t": b // 8 for s in ("", "u") for b in (8, 16, 32, 64)})
+# Names a header declares only in some releases of a system, so that it counts as
+# declaring them on that system alone. <dirent.h> of macOS 15 has no size_t.
+NOT_IN_EVERY_RELEASE = {("dirent.h", "size_t")}
 STANDARD_HEADERS = ["inttypes.h", "stdbool.h", "stddef.h", "stdint.h", "stdlib.h"]
 
 
@@ -480,7 +483,8 @@ def declaring_headers(primary, portable):
     """The headers that declare each name of `primary`: those that also declare it in
     `portable`, then the rest, each preferred first. Preferred is one most of the
     others include directly, as the base they share; then one whose
-    functions name it most; then one declaring fewest names."""
+    functions name it most; then one declaring fewest names. What <stddef.h>
+    declares comes from there."""
     candidates = {}
     for header, found in primary.items():
         for name in found["names"]:
@@ -491,10 +495,14 @@ def declaring_headers(primary, portable):
         def rank(header, name=name, headers=headers):
             found = primary[header]
             includers = sum(found["path"] in primary[other]["includes"] for other in headers)
-            return (-includers, -found["names"][name][1], len(found["names"]), header)
+            return (header != "stddef.h", -includers, -found["names"][name][1], len(found["names"]), header)
 
         headers = sorted(headers, key=rank)
-        shared = [h for h in headers if name in portable.get(h, {}).get("names", {})]
+        shared = [
+            h
+            for h in headers
+            if name in portable.get(h, {}).get("names", {}) and (h, name) not in NOT_IN_EVERY_RELEASE
+        ]
         result[primary[headers[0]]["names"][name][0]][name] = [shared, [h for h in headers if h not in shared]]
     return result
 
