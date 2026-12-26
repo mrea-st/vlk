@@ -91,8 +91,8 @@ implementations, inlining and link-time optimization can prevent a match.
 
 The source holds four compressed arrays, one per architecture, limited to 2 MiB in total. The
 build lays them out uncompressed in the executable, where they take 6 MB.
-Only the selected architecture is decoded, once per process. When every function of a binary
-is already named, the data is not loaded until identification is requested explicitly.
+Matching reads those of the binary's architecture in place. When every function of a binary
+is already named, they are not matched until identification is requested explicitly.
 Nothing is downloaded at run time.
 
 [sets.json](../tools/signatures/sets.json) records each build's compressed size, entry count,
