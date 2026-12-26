@@ -509,7 +509,7 @@ fn build<M: Machine>(
     }
     let mut jumps = machine.resolve_jumps(program, &mut blocks, decoded);
     jumps.retain(|target| blocks.iter().all(|block| block.start != *target));
-    let pulled = exits::resolve_exits(program, summaries, start, &mut blocks, &ends);
+    let pulled = exits::resolve_exits(program, summaries, start, &mut blocks, &ends, expected);
     super::formats::split_shared_calls(summaries, extra_targets, &mut blocks);
     calls::count_formats(
         program,

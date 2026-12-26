@@ -23,13 +23,15 @@ enum Leaving {
 /// Conditional branches get a block of their own holding the tail call, so its
 /// arguments stay visible. With an estimated extent only a branch to another known
 /// function is a tail call, since one past the extent may mean the estimate is short;
-/// a branch into another function's body takes in the code there.
+/// a branch into another function's body takes in the code there. The code listed last ends
+/// at `past`.
 pub(super) fn resolve_exits(
     program: &Program,
     summaries: Summaries<'_>,
     function: u64,
     blocks: &mut Vec<Block>,
     ends: &FxHashMap<u64, u64>,
+    past: u64,
 ) -> ContinuedCode {
     let image = program.image();
     let own = image.functions.get(&function);
@@ -41,7 +43,13 @@ pub(super) fn resolve_exits(
         let mut targets = block.stmts.last().into_iter().flat_map(Stmt::targets);
         targets.any(|target| !starts.contains(target))
     };
-    if known.is_empty() && !blocks.iter().any(leaves) {
+    // A branch at the end goes on past it when it is not taken.
+    let open = blocks
+        .last()
+        .and_then(|block| block.stmts.last())
+        .filter(|stmt| vlk_ir::ir::cfg::runs_on(Some(stmt)) && stmt.targets().next().is_some())
+        .map(|stmt| stmt.at);
+    if open.is_none() && known.is_empty() && !blocks.iter().any(leaves) {
         return ContinuedCode::new();
     }
     let heights = stack_heights(blocks, image, function);
@@ -120,22 +128,29 @@ pub(super) fn resolve_exits(
         };
         stmts.extend(tail_call(program, summaries, target, function, at));
     }
-    if exits.is_empty() {
-        return continued_code;
-    }
-    // The last block must not fall through into the exits; past its end
-    // is code that a call which does not return never reaches.
-    if let Some(last) = blocks.last_mut()
+    let leave = |target, at| Block {
+        start: target,
+        stmts: tail_call(program, summaries, target, function, at),
+    };
+    // The last block must not fall through into the exits.
+    if let Some(at) = open {
+        let begins = image.functions.contains_key(&past);
+        let reached = exits.remove(&past).or(begins.then_some(at));
+        blocks.push(reached.map_or_else(
+            || Block {
+                start: past,
+                stmts: vec![Stmt::trap()],
+            },
+            |at| leave(past, at),
+        ));
+    } else if !exits.is_empty()
+        && let Some(last) = blocks.last_mut()
         && vlk_ir::ir::cfg::runs_on(last.stmts.last())
     {
+        // Past the end is code that a call which does not return never reaches.
         last.stmts.push(Stmt::trap());
     }
-    for (target, at) in exits {
-        blocks.push(Block {
-            start: target,
-            stmts: tail_call(program, summaries, target, function, at),
-        });
-    }
+    blocks.extend(exits.into_iter().map(|(target, at)| leave(target, at)));
     continued_code
 }
 

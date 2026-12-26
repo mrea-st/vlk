@@ -214,3 +214,39 @@ fn a_jump_through_a_register_to_a_function_is_a_tail_call() {
         assert_eq!(calls(&lifted(&program)), [Some(0x10)], "{isa:?}");
     }
 }
+
+#[test]
+fn a_branch_that_ends_the_function_goes_on_past_its_end_when_not_taken() {
+    // 0: xor eax, eax; test edi, edi; jne 0x10; test esi, esi; jne 0
+    let code = vec![0x31, 0xc0, 0x85, 0xff, 0x75, 0x0a, 0x85, 0xf6, 0x75, 0xf6];
+    for next in [0x0a, 0x10] {
+        // The function at 0x0a: mov eax, 9; ret
+        let mut code = code.clone();
+        code.extend([0xb8, 9, 0, 0, 0, 0xc3]);
+        let program = vlk_program::program::Program::new(image(
+            Isa::X86_64,
+            returning_seven(code),
+            &[(0, 10), (next, 6), (0x10, 6)],
+        ));
+        let blocks = lifted(&program);
+        for block in &blocks {
+            let (_, within) = block.stmts.split_last().expect("statements");
+            assert!(within.iter().all(|stmt| stmt.targets().next().is_none()));
+        }
+        let after = blocks.iter().find(|block| block.start == 0x0a);
+        let expected = if next == 0x0a { &[Some(0x0a)][..] } else { &[] };
+        assert_eq!(
+            calls(after.map(std::slice::from_ref).expect("a block")),
+            expected
+        );
+        assert_eq!(calls(&blocks).len(), expected.len() + 1);
+    }
+}
+
+#[test]
+fn a_loop_whose_branch_ends_the_function_is_left_for_the_code_after_it() {
+    // 0: dec edi; jne 0; the function at 4: mov eax, 9; ret
+    let code = vec![0xff, 0xcf, 0x75, 0xfc, 0xb8, 9, 0, 0, 0, 0xc3];
+    let program = vlk_program::program::Program::new(image(Isa::X86_64, code, &[(0, 4), (4, 6)]));
+    assert_eq!(calls(&lifted(&program)), [Some(4)]);
+}
