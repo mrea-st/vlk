@@ -528,11 +528,3 @@ pub fn unneeded_on(
     }
     unneeded
 }
-
-/// The registers live on entry to each block.
-pub fn live_in(ir: &FunctionIr) -> Vec<FxHashSet<RegisterIndex>> {
-    let liveness = Liveness::of(ir);
-    (0..ir.code.blocks.len())
-        .map(|block| liveness.entering(block).collect())
-        .collect()
-}

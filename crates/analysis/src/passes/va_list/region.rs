@@ -347,7 +347,7 @@ fn held_at(ir: &FunctionIr, list: &List, start: usize) -> Option<Vec<(RegisterIn
         [(0, Known::default())],
     );
     let leaving = cfg::leaving(&mut analysis, &ir.code.blocks, entry);
-    let live = &cfg::live_in(ir)[start];
+    let live = cfg::Liveness::of(ir);
     let mut held: Option<Vec<(RegisterIndex, (i64, u8))>> = None;
     for &before in cfg.predecessors[start]
         .iter()
@@ -364,7 +364,7 @@ fn held_at(ir: &FunctionIr, list: &List, start: usize) -> Option<Vec<(RegisterIn
             None => known
                 .iter()
                 .filter(|((register, exact), held)| {
-                    *exact && held.past == 0 && live.contains(register)
+                    *exact && held.past == 0 && live.enters(start, *register)
                 })
                 .map(|((register, _), held)| (*register, held.field))
                 .collect(),

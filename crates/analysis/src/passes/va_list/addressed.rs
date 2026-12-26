@@ -144,9 +144,13 @@ pub(super) fn recover(ir: &FunctionIr, layout: Variadic) -> Option<FunctionIr> {
     rest.code.blocks[block]
         .stmts
         .retain(|stmt| !vlk_ir::ir::va_list::is_list_access(stmt));
-    let live = vlk_ir::ir::cfg::live_in(&rest);
+    let live = vlk_ir::ir::cfg::Liveness::of(&rest);
     let seen = observed(&rest, |expr| references_ranges(expr, sp, &own));
-    (!seen && live[0].iter().all(|register| !unnamed.contains(register))).then_some(found)
+    (!seen
+        && live
+            .entering(0)
+            .all(|register| !unnamed.contains(&register)))
+    .then_some(found)
 }
 
 #[cfg(test)]

@@ -117,7 +117,7 @@ pub(super) fn split_at_unwinding_calls(ir: &mut FunctionIr) {
     if ir.code.landing_pads.is_empty() {
         return;
     }
-    let live = vlk_ir::ir::cfg::live_in(ir);
+    let live = vlk_ir::ir::cfg::Liveness::of(ir);
     let cfg = vlk_ir::ir::cfg::Cfg::of(ir);
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let mut starts: FxHashSet<u64> = ir.code.blocks.iter().map(|block| block.start).collect();
@@ -135,10 +135,10 @@ pub(super) fn split_at_unwinding_calls(ir: &mut FunctionIr) {
             if let Some(call) = stmt.at
                 && unwinds.iter().any(|unwind| {
                     unwind.position == at
-                        && live[unwind.pad].iter().any(|register| {
-                            *register != sp
-                                && written.contains(register)
-                                && !vlk_ir::ir::visit::statement_writes_register(stmt, *register)
+                        && live.entering(unwind.pad).any(|register| {
+                            register != sp
+                                && written.contains(&register)
+                                && !vlk_ir::ir::visit::statement_writes_register(stmt, register)
                         })
                 })
                 && let Some((next, start)) = following(&block.stmts, at, call)

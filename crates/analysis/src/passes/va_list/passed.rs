@@ -362,10 +362,10 @@ pub(crate) fn with_frame_addresses(ir: &FunctionIr, sp: RegisterIndex) -> Functi
                 .or_insert_with(|| frame.clone());
         });
     }
-    let live = vlk_ir::ir::cfg::live_in(&ir);
+    let live = vlk_ir::ir::cfg::Liveness::of(&ir);
     let known: Vec<(RegisterIndex, Expr)> = set
         .into_iter()
-        .filter(|(register, _)| !live[0].contains(register))
+        .filter(|(register, _)| !live.enters(0, *register))
         .filter_map(|(register, value)| Some((register, value?)))
         .collect();
     for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {

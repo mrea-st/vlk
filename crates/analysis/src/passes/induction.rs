@@ -16,7 +16,7 @@ use vlk_arch::arch::RegisterIndex;
 use crate::ssa::Ssa;
 use crate::ssa::ranges::{self, Fact, MAX_GUARD_DEPTH, Ranges};
 use rustc_hash::FxHashSet;
-use vlk_ir::ir::cfg::{Cfg, Dominators, live_in, opaque};
+use vlk_ir::ir::cfg::{Cfg, Dominators, Liveness, opaque};
 use vlk_ir::ir::def_use::{Definitions, Reads};
 use vlk_ir::ir::semantics::{Constant, difference, mask, sum};
 use vlk_ir::ir::visit::{children_mut, reads_memory, statement_reads_register};
@@ -338,7 +338,7 @@ fn candidates(ir: &FunctionIr) -> Vec<Rewrite> {
         graph,
         definitions: Definitions::new(&ir.code.blocks),
         reads: Reads::new(&ir.code.blocks),
-        live: live_in(ir),
+        live: Liveness::of(ir),
     };
     let mut rewrites = Vec::new();
     for found in &loops {
@@ -386,7 +386,7 @@ struct Facts<'a> {
     graph: Graph,
     definitions: Definitions,
     reads: Reads,
-    live: Vec<FxHashSet<RegisterIndex>>,
+    live: Liveness,
 }
 
 impl Facts<'_> {
@@ -486,7 +486,7 @@ impl Facts<'_> {
         // Nothing after the loop reads the stepped value.
         for &block in &found.body {
             for next in &graph.successors[block] {
-                if !found.body.contains(next) && live[*next].contains(&stepped) {
+                if !found.body.contains(next) && live.enters(*next, stepped) {
                     return None;
                 }
             }

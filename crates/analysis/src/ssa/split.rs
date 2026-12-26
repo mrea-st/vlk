@@ -3,7 +3,7 @@ use crate::registers::{RegisterMap, RegisterSet};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
 use vlk_arch::arch::RegisterIndex;
-use vlk_ir::ir::cfg::{Cfg, Dominators, live_in};
+use vlk_ir::ir::cfg::{Cfg, Dominators, Liveness};
 use vlk_ir::ir::visit::{assignment, children, statement_destinations, statement_loads};
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, Operation, Stmt, StmtKind, VALUE_BASE, VARIABLE_BASE};
 
@@ -734,7 +734,7 @@ fn values_unreachable_code_hands_on(ssa: &Ssa) -> Vec<RegisterIndex> {
     }
     let ir = original(ssa);
     let cfg = Cfg::of(&ir);
-    let live = live_in(&ir);
+    let live = Liveness::of(&ir);
     unreachable
         .into_iter()
         .flat_map(|block| {
@@ -748,7 +748,7 @@ fn values_unreachable_code_hands_on(ssa: &Ssa) -> Vec<RegisterIndex> {
                 .flat_map(move |position| ssa.defined((block, position)))
                 .filter(move |value| {
                     let register = ssa.register_of(*value);
-                    next.iter().any(|next| live[*next].contains(&register))
+                    next.iter().any(|next| live.enters(*next, register))
                 })
         })
         .collect()
@@ -765,7 +765,7 @@ fn values_landing_pads_find(ssa: &Ssa) -> Vec<RegisterIndex> {
     }
     let ir = original(ssa);
     let cfg = Cfg::of(&ir);
-    let live = live_in(&ir);
+    let live = Liveness::of(&ir);
     for (block, body) in ir.code.blocks.iter().enumerate() {
         let pads = cfg.landing_pads(block);
         if pads.is_empty() {
@@ -780,7 +780,7 @@ fn values_landing_pads_find(ssa: &Ssa) -> Vec<RegisterIndex> {
             .collect();
         for register in late
             .into_iter()
-            .filter(|register| pads.iter().any(|pad| live[*pad].contains(register)))
+            .filter(|register| pads.iter().any(|pad| live.enters(*pad, *register)))
         {
             found.extend(value_on_exit(ssa, block, register));
             found.extend(

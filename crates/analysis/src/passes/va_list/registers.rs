@@ -228,14 +228,14 @@ fn holder(
         }
     }
     let cfg = Cfg::of(ir);
-    let entered = vlk_ir::ir::cfg::live_in(ir);
+    let entered = vlk_ir::ir::cfg::Liveness::of(ir);
     let mut holders = found.into_iter().filter(|(register, writes)| {
         if writes.other || writes.sets.is_empty() || writes.steps.is_empty() {
             return false;
         }
         // The field holds what it was set up with until the register moves on.
         let after = cfg.after(writes.steps.iter().map(|((block, _), _)| *block));
-        !entered[0].contains(register)
+        !entered.enters(0, *register)
             && writes.sets.iter().all(|(block, position)| {
                 !after[*block]
                     && !writes

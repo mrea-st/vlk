@@ -157,7 +157,7 @@ fn declare_machine_registers(input: Input<'_>, out: &mut Vec<Declaration>) {
     } = input;
     // A register the body uses beyond the parameters holds what it holds
     // on entry until the body sets it.
-    let entered = std::cell::LazyCell::new(|| vlk_ir::ir::cfg::live_in(ctx.ir));
+    let entered = std::cell::LazyCell::new(|| vlk_ir::ir::cfg::Liveness::of(ctx.ir));
     for (index, name) in machine {
         if mentions.contains(name) && !variable_types.contains_key(index) {
             if float_entries.contains(index) {
@@ -179,7 +179,7 @@ fn declare_machine_registers(input: Input<'_>, out: &mut Vec<Declaration>) {
                 .text;
                 out.push(Declaration::Fixed(format!("uint64_t {name} = {bits};")));
             } else {
-                let note = if entered.first().is_some_and(|live| live.contains(index)) {
+                let note = if !ctx.ir.code.blocks.is_empty() && entered.enters(0, *index) {
                     let register = vlk_ir::ir::reg_name(ctx.isa, *index, 64);
                     format!(" /* {register} on entry */")
                 } else {

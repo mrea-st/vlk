@@ -359,8 +359,10 @@ fn live_registers_flow_back_through_writes_calls_and_opaque_blocks() {
             stmts: vec![call(), ret()],
         },
     ];
-    let live = super::live_in(&ir);
     let liveness = super::Liveness::of(&ir);
+    let live: Vec<FxHashSet<RegisterIndex>> = (0..ir.code.blocks.len())
+        .map(|block| liveness.entering(block).collect())
+        .collect();
     let leaving: Vec<FxHashSet<RegisterIndex>> = (0..ir.code.blocks.len())
         .map(|block| liveness.at_end(block).registers().collect())
         .collect();

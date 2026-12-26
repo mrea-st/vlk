@@ -477,9 +477,11 @@ impl Settings {
             .map(|param| param.index)
             .collect();
         // A variable some way reads before it is set may hold its last value there.
-        for register in vlk_ir::ir::cfg::live_in(ir).into_iter().take(1).flatten() {
-            if !params.contains(&register) {
-                *counts.entry(register).or_insert(0) += 1;
+        if !ir.code.blocks.is_empty() {
+            for register in vlk_ir::ir::cfg::Liveness::of(ir).entering(0) {
+                if !params.contains(&register) {
+                    *counts.entry(register).or_insert(0) += 1;
+                }
             }
         }
         Settings { counts, params }

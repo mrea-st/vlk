@@ -15,7 +15,7 @@ pub use flow::{
     replace, visit,
 };
 pub use lists::Lists;
-pub use liveness::{Live, Liveness, holds_nothing, live_in, unneeded, unneeded_on};
+pub use liveness::{Live, Liveness, holds_nothing, unneeded, unneeded_on};
 
 /// The landing pads of a function, each with the ranges of code whose calls
 /// unwind into it.

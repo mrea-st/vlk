@@ -559,13 +559,13 @@ pub fn unobserved_on_entry(
     // Only a register live where the code starts can be read as it entered,
     // so most functions need no SSA form to tell.
     let cfg = vlk_ir::ir::cfg::Cfg::of(ir);
-    let read = vlk_ir::ir::cfg::live_in(ir)
-        .into_iter()
-        .zip(cfg.reached())
-        .enumerate()
-        .any(|(block, (live, reached))| {
-            (block == 0 || !*reached) && !live.is_disjoint(&candidates)
-        });
+    let live = vlk_ir::ir::cfg::Liveness::of(ir);
+    let read = cfg.reached().iter().enumerate().any(|(block, reached)| {
+        (block == 0 || !*reached)
+            && candidates
+                .iter()
+                .any(|candidate| live.enters(block, *candidate))
+    });
     if read {
         let demanded = entry_demands(ir, returns)?;
         candidates.retain(|register| demanded.get(register).copied().unwrap_or(0) == 0);

@@ -232,11 +232,11 @@ fn calls(ir: &FunctionIr) -> Vec<Call> {
 /// function does not bring the register in.
 fn register_constants(
     ir: &FunctionIr,
-    entry: &rustc_hash::FxHashSet<RegisterIndex>,
+    live: &crate::ir::cfg::Liveness,
     register: RegisterIndex,
     width: u8,
 ) -> Option<Vec<u64>> {
-    if entry.contains(&register) {
+    if live.enters(0, register) {
         return None;
     }
     let mask = |bits: u8| u64::MAX >> (64 - u32::from(bits.clamp(1, 64)));
@@ -443,18 +443,13 @@ impl Binary {
         let ir = &self.kept_analysis(caller).ir;
         let (index, _) = self.built_navigation();
         let string = |value: u64| index.string_at(value).map(str::to_owned);
-        let mut entry = None;
+        let mut live = None;
         let mut argument = |arg: &Expr| {
             let (value, values) = match arg {
                 Expr::Const(value, _) => (Some(*value), Some(vec![*value])),
                 Expr::Reg { index, width } => {
-                    let entry = entry.get_or_insert_with(|| {
-                        crate::ir::cfg::live_in(ir)
-                            .into_iter()
-                            .next()
-                            .unwrap_or_default()
-                    });
-                    (None, register_constants(ir, entry, *index, *width))
+                    let live = live.get_or_insert_with(|| crate::ir::cfg::Liveness::of(ir));
+                    (None, register_constants(ir, live, *index, *width))
                 }
                 _ => (None, None),
             };

@@ -2802,7 +2802,7 @@ fn read_from_list(ir: &mut FunctionIr, list: &List) {
     }
     // Where only some of the ways into a block leave a register holding a
     // field, those ways set it from the list last.
-    let live = vlk_ir::ir::cfg::live_in(ir);
+    let live = vlk_ir::ir::cfg::Liveness::of(ir);
     let successors = vlk_ir::ir::cfg::Cfg::of(ir).successors;
     for (index, known) in leaving.into_iter().enumerate() {
         let mut lost: Vec<(RegisterIndex, Held)> = known
@@ -2810,7 +2810,7 @@ fn read_from_list(ir: &mut FunctionIr, list: &List) {
             .filter(|((register, exact), held)| {
                 (*exact || needed(*register) & !held.mask() == 0)
                     && successors[index].iter().any(|next| {
-                        live[*next].contains(register)
+                        live.enters(*next, *register)
                             && entry[*next]
                                 .as_ref()
                                 .is_none_or(|entry| !entry.contains_key(&(*register, false)))
