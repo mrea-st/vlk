@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use vlk_arch::arch::RegisterIndex;
 
 use super::buffers::Bounded;
-use vlk_ir::ir::cfg::Place;
+use vlk_ir::ir::cfg::{Liveness, Place};
 use vlk_ir::ir::frame::{Frame, State};
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
 
@@ -170,10 +170,22 @@ impl<'a> Kept<'a> {
     pub fn walk(
         &self,
         registers: &[BTreeMap<RegisterIndex, Held>],
+        visit: impl FnMut(Place, &Stmt, &State, &BTreeMap<RegisterIndex, Held>),
+    ) {
+        self.walk_blocks(0..registers.len(), registers, visit, |_, _| {});
+    }
+
+    /// [`Self::walk`] over `blocks` alone, with what the registers hold at the end of each
+    /// given to `leave`.
+    fn walk_blocks(
+        &self,
+        blocks: impl IntoIterator<Item = usize>,
+        registers: &[BTreeMap<RegisterIndex, Held>],
         mut visit: impl FnMut(Place, &Stmt, &State, &BTreeMap<RegisterIndex, Held>),
         mut leave: impl FnMut(usize, BTreeMap<RegisterIndex, Held>),
     ) {
-        for (block, code) in self.ir.code.blocks.iter().enumerate() {
+        for block in blocks {
+            let code = &self.ir.code.blocks[block];
             let Some(mut state) = self.frame.entry(block).cloned() else {
                 continue;
             };
@@ -189,9 +201,11 @@ impl<'a> Kept<'a> {
                     }
                     _ => None,
                 };
-                vlk_ir::ir::visit::for_each_write(stmt, |register| {
-                    registers.remove(&register);
-                });
+                if !registers.is_empty() {
+                    vlk_ir::ir::visit::for_each_write(stmt, |register| {
+                        registers.remove(&register);
+                    });
+                }
                 if let Some((dest, held)) = assigned.filter(|(_, held)| !held.is_empty()) {
                     registers.insert(dest, held);
                 }
@@ -205,11 +219,17 @@ impl<'a> Kept<'a> {
     /// is stored back.
     pub fn solve(&mut self) -> Vec<BTreeMap<RegisterIndex, Held>> {
         let successors = vlk_ir::ir::cfg::Cfg::of(self.ir).successors;
-        let mut entries = vec![BTreeMap::new(); self.ir.code.blocks.len()];
-        loop {
+        let count = self.ir.code.blocks.len();
+        let mut entries = vec![BTreeMap::new(); count];
+        let live = std::cell::OnceCell::new();
+        // A block adds nothing new unless what it starts with or a slot it reads changed.
+        let readers = self.readers();
+        let mut pending: BTreeSet<usize> = (0..count).collect();
+        while !pending.is_empty() {
             let mut stored: Vec<(i64, Held)> = Vec::new();
             let mut left = Vec::new();
-            self.walk(
+            self.walk_blocks(
+                std::mem::take(&mut pending),
                 &entries,
                 |_, stmt, state, registers| {
                     if let StmtKind::Store {
@@ -223,23 +243,43 @@ impl<'a> Kept<'a> {
                 },
                 |position, registers| left.push((position, registers)),
             );
-            let mut changed = false;
             for (slot, held) in stored {
-                if !held.is_empty() {
-                    changed |= merge(self.slots.entry(slot).or_default(), &held);
+                if !held.is_empty() && merge(self.slots.entry(slot).or_default(), &held) {
+                    pending.extend(readers.get(&slot).into_iter().flatten());
                 }
             }
             for (position, registers) in left {
                 for &next in &successors[position] {
                     for (register, held) in &registers {
-                        changed |= merge(entries[next].entry(*register).or_default(), held);
+                        let live = live.get_or_init(|| Liveness::of(self.ir));
+                        if live.enters(next, *register)
+                            && merge(entries[next].entry(*register).or_default(), held)
+                        {
+                            pending.insert(next);
+                        }
                     }
                 }
             }
-            if !changed {
-                return entries;
-            }
         }
+        entries
+    }
+
+    /// The blocks that load an address from each slot.
+    fn readers(&self) -> BTreeMap<i64, BTreeSet<usize>> {
+        let mut readers: BTreeMap<i64, BTreeSet<usize>> = BTreeMap::new();
+        self.frame.visit(&self.ir.code.blocks, |state, at, stmt| {
+            let mut pending: Vec<&Expr> = stmt.operands().into_iter().collect();
+            while let Some(value) = pending.pop() {
+                if let Expr::Load { addr, width, .. } = value
+                    && *width == self.pointer
+                    && let Some(slot) = state.stack(addr)
+                {
+                    readers.entry(slot).or_default().insert(at.block);
+                }
+                pending.extend(vlk_ir::ir::visit::children(value));
+            }
+        });
+        readers
     }
 }
 
@@ -259,9 +299,8 @@ impl<'a> Solved<'a> {
     /// The addresses passed to a call or stored outside the frame that are one place alone.
     pub fn handed(&self) -> BTreeSet<i64> {
         let mut handed = BTreeSet::new();
-        self.kept.walk(
-            &self.registers,
-            |_, stmt, state, registers| {
+        self.kept
+            .walk(&self.registers, |_, stmt, state, registers| {
                 let values = match &stmt.kind {
                     StmtKind::Call(Call {
                         args: Some(args), ..
@@ -277,9 +316,7 @@ impl<'a> Solved<'a> {
                         handed.extend(start.checked_add(offset));
                     }
                 }
-            },
-            |_, _| {},
-        );
+            });
         handed
     }
 
@@ -320,46 +357,42 @@ impl<'a> Solved<'a> {
             }
         };
         let mut escaped = Held::new();
-        kept.walk(
-            registers,
-            |at, stmt, state, registers| {
-                match &stmt.kind {
-                    StmtKind::Store {
-                        addr, value, width, ..
-                    } => {
-                        reach(kept.held(addr, state, registers), Some(*width));
-                        if state.stack(addr).is_none() {
-                            merge(&mut escaped, &kept.addresses(value, state, registers));
-                        }
-                        kept.lost(value, state, registers, &mut escaped);
+        kept.walk(registers, |at, stmt, state, registers| {
+            match &stmt.kind {
+                StmtKind::Store {
+                    addr, value, width, ..
+                } => {
+                    reach(kept.held(addr, state, registers), Some(*width));
+                    if state.stack(addr).is_none() {
+                        merge(&mut escaped, &kept.addresses(value, state, registers));
                     }
-                    StmtKind::Assign { value, .. } => {
-                        kept.lost(value, state, registers, &mut escaped);
-                    }
-                    _ => {}
+                    kept.lost(value, state, registers, &mut escaped);
                 }
-                if let StmtKind::Call(Call {
-                    args: Some(args), ..
-                }) = &stmt.kind
-                {
-                    for (argument, arg) in args.iter().enumerate() {
-                        let held = kept.held(arg, state, registers);
-                        if !bounded.contains(&(at, argument)) {
-                            merge(&mut escaped, &kept.addresses(arg, state, registers));
-                        }
-                        reach(held, None);
-                    }
+                StmtKind::Assign { value, .. } => {
+                    kept.lost(value, state, registers, &mut escaped);
                 }
-                let mut pending = super::frame_operands(stmt);
-                while let Some(value) = pending.pop() {
-                    if let Expr::Load { addr, width, .. } = value {
-                        reach(kept.held(addr, state, registers), Some(*width));
+                _ => {}
+            }
+            if let StmtKind::Call(Call {
+                args: Some(args), ..
+            }) = &stmt.kind
+            {
+                for (argument, arg) in args.iter().enumerate() {
+                    let held = kept.held(arg, state, registers);
+                    if !bounded.contains(&(at, argument)) {
+                        merge(&mut escaped, &kept.addresses(arg, state, registers));
                     }
-                    pending.extend(vlk_ir::ir::visit::children(value));
+                    reach(held, None);
                 }
-            },
-            |_, _| {},
-        );
+            }
+            let mut pending = super::frame_operands(stmt);
+            while let Some(value) = pending.pop() {
+                if let Expr::Load { addr, width, .. } = value {
+                    reach(kept.held(addr, state, registers), Some(*width));
+                }
+                pending.extend(vlk_ir::ir::visit::children(value));
+            }
+        });
         // Whoever has such an address may reach all of the object it points into, and through
         // the addresses kept there.
         let mut pending: Vec<_> = escaped.into_iter().collect();

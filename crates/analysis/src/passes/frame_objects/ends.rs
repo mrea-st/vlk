@@ -171,60 +171,56 @@ fn written(ir: &mut FunctionIr, layout: &Layout, saves: &[(i64, i64)]) -> Vec<En
             *address = known.address(sp);
             true
         };
-    kept.walk(
-        &registers,
-        |at, stmt, state, registers| {
-            let mut edited = stmt.clone();
-            let mut changed = false;
-            let mut use_as_end = |address: &mut Expr, (start, end): (i64, i64)| {
-                if state.stack(address) != Some(end) {
-                    return;
-                }
-                if write(address, (start, end), state.displacement(), &mut ends) {
-                    changed = true;
-                } else if let Expr::Reg { index, .. } = unmasked(address, narrow) {
-                    let known = held.entry(*index).or_insert(Some(Holder {
-                        object: (start, end),
-                        reads: 0,
-                    }));
-                    match known {
-                        Some(known) if known.object == (start, end) => known.reads += 1,
-                        _ => *known = None,
-                    }
-                }
-            };
-            comparisons(&mut edited, &mut |lhs, rhs| {
-                let left = object(kept.held(lhs, state, registers));
-                let right = object(kept.held(rhs, state, registers));
-                if let Some(object) = left {
-                    use_as_end(rhs, object);
-                }
-                if let Some(object) = right {
-                    use_as_end(lhs, object);
-                }
-            });
-            if let StmtKind::Store { value, .. } = &mut edited.kind
-                && let Some(end) = state
-                    .stack(value)
-                    .filter(|end| saves.iter().any(|(_, saved)| saved == end))
-                && let Some(object) = objects.iter().find(|(_, other)| *other == end)
-            {
-                use_as_end(value, *object);
+    kept.walk(&registers, |at, stmt, state, registers| {
+        let mut edited = stmt.clone();
+        let mut changed = false;
+        let mut use_as_end = |address: &mut Expr, (start, end): (i64, i64)| {
+            if state.stack(address) != Some(end) {
+                return;
             }
-            if let StmtKind::Assign { dest, value, .. } = &stmt.kind
-                && let Some(end) = state.stack(value)
-            {
-                assigned
-                    .entry(dest.index)
-                    .or_default()
-                    .push((at, end, state.displacement()));
+            if write(address, (start, end), state.displacement(), &mut ends) {
+                changed = true;
+            } else if let Expr::Reg { index, .. } = unmasked(address, narrow) {
+                let known = held.entry(*index).or_insert(Some(Holder {
+                    object: (start, end),
+                    reads: 0,
+                }));
+                match known {
+                    Some(known) if known.object == (start, end) => known.reads += 1,
+                    _ => *known = None,
+                }
             }
-            if changed {
-                edits.push((at, edited));
+        };
+        comparisons(&mut edited, &mut |lhs, rhs| {
+            let left = object(kept.held(lhs, state, registers));
+            let right = object(kept.held(rhs, state, registers));
+            if let Some(object) = left {
+                use_as_end(rhs, object);
             }
-        },
-        |_, _| {},
-    );
+            if let Some(object) = right {
+                use_as_end(lhs, object);
+            }
+        });
+        if let StmtKind::Store { value, .. } = &mut edited.kind
+            && let Some(end) = state
+                .stack(value)
+                .filter(|end| saves.iter().any(|(_, saved)| saved == end))
+            && let Some(object) = objects.iter().find(|(_, other)| *other == end)
+        {
+            use_as_end(value, *object);
+        }
+        if let StmtKind::Assign { dest, value, .. } = &stmt.kind
+            && let Some(end) = state.stack(value)
+        {
+            assigned
+                .entry(dest.index)
+                .or_default()
+                .push((at, end, state.displacement()));
+        }
+        if changed {
+            edits.push((at, edited));
+        }
+    });
     // A variable that is read only as the end of one object holds that end.
     let mut reads: FxHashMap<RegisterIndex, usize> = FxHashMap::default();
     let mut writes: FxHashMap<RegisterIndex, usize> = ir
