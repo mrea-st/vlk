@@ -10619,7 +10619,8 @@ fn a_hint_chooses_what_is_tried_first_and_never_the_verdict() {
     }
 }
 
-/// What else a check reads changes while the equations that prove it stay.
+/// What else a check reads changes while the equations that prove it stay, and one site may
+/// rewrite a function several times.
 #[test]
 fn a_changed_application_is_tried_with_the_last_hint_of_its_place() {
     if !vlk_smt::smt::z3_available("kept hints") {
@@ -10627,24 +10628,37 @@ fn a_changed_application_is_tried_with_the_last_hint_of_its_place() {
     }
     const VALUE: u64 = 0x1234_5678_9abc;
     let step = Expr::unfolded(BinOp::Sub, r(2), Expr::number(u64::MAX));
-    let rewritten = |result: u64| {
+    let rewritten = |value: u64, result: u64| {
         application(
-            entered_for_one_value(VALUE, plus(2, 1), r(6)),
-            entered_for_one_value(VALUE, step.clone(), Expr::number(result)),
+            entered_for_one_value(value, plus(2, 1), r(6)),
+            entered_for_one_value(value, step.clone(), Expr::number(result)),
         )
     };
-    let first = rewritten(VALUE);
+    let first = rewritten(VALUE, VALUE);
+    let next = Application {
+        index: super::super::ApplicationKey {
+            index: first.index.index + 1,
+            ..first.index
+        },
+        ..rewritten(VALUE + 5, VALUE + 5)
+    };
     let changed = Application {
         narrow_registers: [9].into(),
         ..first.clone()
     };
     assert_ne!(first.key(), changed.key());
     let kept = std::sync::Arc::new(Kept::default());
-    assert_eq!(checked_keeping(&first, &kept).0, Verdict::Proved);
+    for application in [&first, &next] {
+        assert_eq!(checked_keeping(application, &kept).0, Verdict::Proved);
+    }
     let hints_of = |application: &Application| {
         let again = std::sync::Arc::new(Kept::default());
-        for key in [hints::key(&first), hints::place(&first)] {
-            again.keep(&key, &kept.recall(&key).expect("a hint"));
+        let keys = [&first, &next].map(|kept| (hints::key(kept), hints::places(kept)));
+        for key in keys
+            .iter()
+            .flat_map(|(key, places)| places.iter().chain([key]))
+        {
+            again.keep(key, &kept.recall(key).expect("a hint"));
         }
         let (verdict, queries) = checked_keeping(application, &again);
         (verdict, queries, again)
@@ -10657,7 +10671,7 @@ fn a_changed_application_is_tried_with_the_last_hint_of_its_place() {
         "{with} queries with the hint, {without} without"
     );
     assert!(again.recall(&hints::key(&changed)).is_some());
-    let (verdict, ..) = hints_of(&rewritten(VALUE + 1));
+    let (verdict, ..) = hints_of(&rewritten(VALUE, VALUE + 1));
     assert!(not_proved(&verdict), "{verdict:?}");
 }
 

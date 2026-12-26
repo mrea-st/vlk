@@ -143,25 +143,29 @@ impl Solver {
     }
 
     /// The hint kept under `key`, or else the last one kept for `place`.
-    pub(super) fn recalled_hint(&self, key: &Digest, place: &Digest) -> Option<String> {
+    pub(super) fn recalled_hint(&self, key: &Digest, places: &[Digest]) -> Option<String> {
         let kept = self.kept.as_ref()?;
         kept.recall(key).or_else(|| {
-            let last = kept.recall(place)?;
-            let mut key = Digest::default();
-            for (byte, digits) in key.iter_mut().zip(last.as_bytes().chunks(2)) {
-                *byte = u8::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()?;
-            }
-            kept.recall(&key)
+            places.iter().find_map(|place| {
+                let last = kept.recall(place)?;
+                let mut key = Digest::default();
+                for (byte, digits) in key.iter_mut().zip(last.as_bytes().chunks(2)) {
+                    *byte = u8::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()?;
+                }
+                kept.recall(&key)
+            })
         })
     }
 
-    pub(super) fn keep_hint(&self, key: &Digest, place: &Digest, hint: &str) {
+    pub(super) fn keep_hint(&self, key: &Digest, places: &[Digest], hint: &str) {
         if let Some(kept) = &self.kept {
             kept.keep(key, hint);
             let key: String = key.iter().map(|byte| format!("{byte:02x}")).collect();
-            // Recalled first, as a reply neither recalled nor new is not kept for the next run.
-            if kept.recall(place).is_none_or(|last| last != key) {
-                kept.keep(place, &key);
+            for place in places {
+                // Recalled first, as a reply neither recalled nor new is not kept for the next run.
+                if kept.recall(place).is_none_or(|last| last != key) {
+                    kept.keep(place, &key);
+                }
             }
         }
     }

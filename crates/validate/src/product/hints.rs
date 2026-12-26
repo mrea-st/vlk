@@ -12,20 +12,19 @@ pub(super) fn key(application: &super::Application) -> crate::Digest {
     super::solver::kept_key(&["hint", &format!("{:?}", application.key())])
 }
 
-/// What the key of the last hint of the applications recorded at this place is kept under:
+/// What the key of the last hint of an application recorded at this place is kept under,
+/// first with its place among the function's applications, then for any at the same site:
 /// what else a check reads changes more often than the equations that prove it.
-pub(super) fn place(application: &super::Application) -> crate::Digest {
+pub(super) fn places(application: &super::Application) -> [crate::Digest; 2] {
     let starts = |blocks: &[vlk_ir::ir::Block]| {
         let starts: Vec<u64> = blocks.iter().map(|block| block.start).collect();
         format!("{starts:x?}")
     };
-    super::solver::kept_key(&[
-        "place",
-        &application.tag,
-        application.site,
-        &starts(&application.before),
-        &starts(&application.after),
-    ])
+    let (before, after) = (starts(&application.before), starts(&application.after));
+    let shared = ["place", &application.tag, application.site, &before, &after];
+    let index = application.index.to_string();
+    let own = [&shared[..], &[&index]].concat();
+    [&own[..], &shared].map(super::solver::kept_key)
 }
 
 /// The candidates each block is `proved` to start with: the names of those any block does,

@@ -683,25 +683,25 @@ fn check_models(
 ) -> Verdict {
     let keys = solver
         .keeps()
-        .then(|| (hints::key(application), hints::place(application)));
-    if let Some((key, place)) = &keys
+        .then(|| (hints::key(application), hints::places(application)));
+    if let Some((key, places)) = &keys
         && !solver.exact
-        && let Some(hint) = solver.recalled_hint(key, place)
+        && let Some(hint) = solver.recalled_hint(key, places)
     {
         solver.enter("hint");
         if proved_by(&hint, application, solver, rlimit, bounded_rlimit).is_some() {
-            solver.keep_hint(key, place, &hint);
+            solver.keep_hint(key, places, &hint);
             return Verdict::Proved;
         }
     }
     let (verdict, model) = check_each_model(application, solver, rlimit, bounded_rlimit);
-    if let Some((key, place)) = &keys
+    if let Some((key, places)) = &keys
         && matches!(verdict, Verdict::Proved)
         && let Some(proof) = solver.proof.take()
         // One round that breaks no equation is all a hint could save.
         && solver.stats.rounds > 1
     {
-        solver.keep_hint(key, place, &format!("{} {proof}", model as u8));
+        solver.keep_hint(key, places, &format!("{} {proof}", model as u8));
     }
     verdict
 }

@@ -273,9 +273,16 @@ jobs:
           for name in $(find shards -mindepth 2 -maxdepth 2 -name '*.jsonl' -exec basename {} \; | sort -u); do
             older=target/validate-kept-shared/"$name"
             case "$name" in replies-*) [ -n "$carried" ] || older= ;; proved-*) [ -n "$CHANGED" ] || older= ;; esac
-            for file in shards/*/"$name" $older; do
+            for file in $older shards/*/"$name"; do
               if [ -f "$file" ]; then awk 1 "$file"; fi
-            done | LC_ALL=C grep '}$' | LC_ALL=C sort -u -S 50% --compress-program=zstd > merged/"$name"
+            done | LC_ALL=C grep '}$' |
+              case "$name" in
+                # The last reply under a key, which is 75 characters into its line.
+                replies-*) awk '{ print NR "\t" $0 }' |
+                  LC_ALL=C sort -t "$(printf '\t')" -k 2.1,2.75 -k 1,1nr -S 50% --compress-program=zstd |
+                  cut -f 2- | awk '{ key = substr($0, 1, 75) } key != last { print } { last = key }' ;;
+                *) LC_ALL=C sort -u -S 50% --compress-program=zstd ;;
+              esac > merged/"$name"
           done
           rm -rf target/validate-kept-shared && mv merged target/validate-kept-shared
           wc -l target/validate-kept-shared/* || true
