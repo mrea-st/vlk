@@ -1,8 +1,7 @@
 //! Maps and sets of registers that find one by its number instead of its hash.
 
 use vlk_arch::arch::RegisterIndex;
-use vlk_ir::ir::{Call, Stmt, StmtKind, TEMP_BASE, VALUE_BASE};
-use vlk_types::types::Registers;
+use vlk_ir::ir::{TEMP_BASE, VALUE_BASE};
 
 /// A cell for each register up to the highest one asked for. The registers of the machine, the
 /// temporaries and variables, and the values of the SSA form are each numbered from a base of
@@ -166,39 +165,6 @@ impl FromIterator<RegisterIndex> for RegisterSet {
         let mut set = Self::default();
         set.extend(registers);
         set
-    }
-}
-
-/// Calls `write` with each register `stmt` writes for which `wanted` holds; `machine` are those
-/// of the machine among them.
-pub(crate) fn for_each_wanted_write(
-    stmt: &Stmt,
-    machine: Registers,
-    wanted: impl Fn(RegisterIndex) -> bool,
-    mut write: impl FnMut(RegisterIndex),
-) {
-    match &stmt.kind {
-        StmtKind::Call(call)
-            if let Call {
-                outputs,
-                clobbers: Some(clobbers),
-                ..
-            } = &**call =>
-        {
-            let mut changed = clobbers.intersection(machine);
-            for output in outputs {
-                changed.remove(output.register);
-                if wanted(output.dest.index) {
-                    write(output.dest.index);
-                }
-            }
-            changed.iter().for_each(write);
-        }
-        _ => vlk_ir::ir::visit::for_each_write(stmt, |register| {
-            if wanted(register) {
-                write(register);
-            }
-        }),
     }
 }
 

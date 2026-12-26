@@ -2,12 +2,12 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::RegisterIndex;
 
 use crate::passes::memory::{Moves, crosses_barrier, memory_ordering_barrier};
-use crate::registers::{RegisterMap, for_each_wanted_write};
+use crate::registers::RegisterMap;
 use vlk_ir::ir::cfg::Liveness;
 use vlk_ir::ir::frame::MayBeVolatile;
 use vlk_ir::ir::visit::{
     children, children_mut, collect_reads, count_register, deeper_than, faults, for_each_expr_read,
-    for_each_read, reads_memory, statement_loads,
+    for_each_read, reads_memory, statement_loads, statement_writes,
 };
 use vlk_ir::ir::{BinOp, Block, Expr, FunctionIr, RegRef, Stmt, StmtKind, VARIABLE_BASE};
 use vlk_types::types::{CType, Registers};
@@ -379,16 +379,11 @@ impl Uses {
             if matches!(&stmt.kind, StmtKind::Call(_)) {
                 read(moves.volatile.sp);
             }
-            for_each_wanted_write(
-                stmt,
-                machine,
-                |_| true,
-                |register| {
-                    if let Some(accesses) = self.registers.get_mut(register) {
-                        note(&mut accesses.writes);
-                    }
-                },
-            );
+            for register in statement_writes(stmt).among(machine) {
+                if let Some(accesses) = self.registers.get_mut(register) {
+                    note(&mut accesses.writes);
+                }
+            }
             if matches!(
                 &stmt.kind,
                 StmtKind::Store { .. } | StmtKind::Call(_) | StmtKind::Machine { .. }

@@ -391,6 +391,14 @@ impl Writes {
         self.other.into_iter().chain(self.others.iter().copied())
     }
 
+    /// Those of the machine that are in `machine`, and the others, ascending and each once.
+    pub fn among(&self, machine: Registers) -> impl Iterator<Item = RegisterIndex> {
+        self.machine
+            .intersection(machine)
+            .iter()
+            .chain(self.others())
+    }
+
     /// All of them, ascending and each once.
     pub fn iter(&self) -> impl Iterator<Item = RegisterIndex> {
         self.machine.iter().chain(self.others())

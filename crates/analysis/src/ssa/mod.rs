@@ -21,8 +21,9 @@ pub mod ranges;
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::RegisterIndex;
 
-use crate::registers::{RegisterMap, for_each_wanted_write};
+use crate::registers::RegisterMap;
 use vlk_ir::ir::cfg::{Cfg, Liveness};
+use vlk_ir::ir::visit::statement_writes;
 use vlk_ir::ir::{CallOutput, Expr, FunctionIr, RegRef, Stmt, StmtKind, VALUE_BASE};
 use vlk_types::types::Registers;
 
@@ -305,6 +306,9 @@ fn of(mut ir: FunctionIr) -> Ssa {
         registers.or_default(*register).joined = at;
         machine.insert(*register);
     }
+    for register in live.named() {
+        registers.or_default(register).named = true;
+    }
     // The stack pointer and the goroutine are read where no statement tells.
     let goroutine = ir.declaration.convention.goroutine();
     registers
@@ -319,33 +323,22 @@ fn of(mut ir: FunctionIr) -> Ssa {
     let mut unnamed: Vec<Vec<(usize, Vec<RegisterIndex>)>> = vec![Vec::new(); count];
     for (block, contents) in ir.code.blocks.iter().enumerate() {
         for (position, stmt) in contents.stmts.iter().enumerate() {
-            for operand in stmt.operands() {
-                vlk_ir::ir::visit::for_each_expr_read(operand, &mut |register| {
-                    registers.or_default(register).named = true;
-                });
-            }
             let sources = unnamed_reads(stmt, goroutine);
             if !sources.is_empty() {
-                for register in &sources {
-                    registers.or_default(*register).named = true;
-                }
                 unnamed[block].push((position, sources));
             }
             for register in destinations(stmt) {
                 registers.or_default(register).named = true;
             }
-            let place = |register| registers.get(register).map_or(0, |known| known.joined);
-            for_each_wanted_write(
-                stmt,
-                machine,
-                |register| place(register) != 0,
-                |register| {
-                    let blocks = &mut defining[place(register) as usize - 1];
-                    if blocks.last() != Some(&block) {
-                        blocks.push(block);
-                    }
-                },
-            );
+            for register in statement_writes(stmt).among(machine) {
+                let place = registers.get(register).map_or(0, |known| known.joined);
+                if let Some(place) = place.checked_sub(1)
+                    && let blocks = &mut defining[place as usize]
+                    && blocks.last() != Some(&block)
+                {
+                    blocks.push(block);
+                }
+            }
         }
     }
     // What a call may change is a value only where something reads the register. An unmodeled
@@ -435,20 +428,15 @@ fn of(mut ir: FunctionIr) -> Ssa {
                     dest.index = builder.define(dest.index);
                     continue;
                 }
+                // Ascending, and so `defined` is too.
                 writes.clear();
-                let named = |known: &Register| known.named;
-                for_each_wanted_write(
-                    stmt,
-                    machine,
-                    |register| any || builder.registers.get(register).is_some_and(named),
-                    |register| writes.push(register),
-                );
+                writes.extend(statement_writes(stmt).among(machine).filter(|register| {
+                    let known = builder.registers.get(*register);
+                    any || known.is_some_and(|known| known.named)
+                }));
                 if writes.is_empty() {
                     continue;
                 }
-                // Ascending, and so `defined` is too.
-                writes.sort_unstable();
-                writes.dedup();
                 let mut defined = Vec::new();
                 let mut destinations = vlk_ir::ir::visit::statement_destinations_mut(stmt);
                 for register in &writes {

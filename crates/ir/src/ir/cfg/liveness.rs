@@ -376,6 +376,12 @@ impl Liveness {
             .is_some_and(|(word, bit)| held[word] & bit != 0)
     }
 
+    /// The registers it is asked of, ascending: each that a statement reads is among them.
+    pub fn named(&self) -> impl Iterator<Item = RegisterIndex> {
+        let named = self.registers.named.iter();
+        named.flat_map(|(first, among)| bits(*among).map(move |bit| first + bit))
+    }
+
     /// The registers live as `block` is entered, ascending.
     pub fn entering(&self, block: usize) -> impl Iterator<Item = RegisterIndex> {
         self.registers.held(self.entering.of(block))
