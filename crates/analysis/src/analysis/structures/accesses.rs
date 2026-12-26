@@ -230,9 +230,9 @@ impl Holders<'_> {
     }
 }
 
-/// Each register the function writes, with the register each definition copies whole,
-/// if it is such a copy: of the register itself, or a whole load of a frame slot that
-/// only ever holds it.
+/// Each register some definition of which copies another whole, with the register each of its
+/// definitions copies, if it is such a copy: of the register itself, or a whole load of a
+/// frame slot that only ever holds it.
 pub(crate) struct Copies {
     sources: BTreeMap<RegisterIndex, Vec<Option<RegisterIndex>>>,
     copied_to: FxHashMap<RegisterIndex, Vec<RegisterIndex>>,
@@ -241,28 +241,36 @@ pub(crate) struct Copies {
 impl Copies {
     pub(crate) fn of(ir: &FunctionIr, frame: &FrameSlots) -> Self {
         let bits = pointer_bits(ir.isa);
-        // A parameter holds what the caller passed before any copy.
-        let mut sources: BTreeMap<RegisterIndex, Vec<Option<RegisterIndex>>> = ir
-            .declaration
-            .params
-            .iter()
-            .map(|param| (param.index, vec![None]))
+        let stmts = || ir.code.blocks.iter().flat_map(|block| &block.stmts);
+        let copied = |stmt: &Stmt| match &stmt.kind {
+            StmtKind::Assign { dest, value, .. } if holds_pointer(dest.width, bits) => {
+                let source = match value {
+                    Expr::Reg { index, width } if holds_pointer(*width, bits) => *index,
+                    _ => *frame.held.get(&frame.loaded(value)?)?,
+                };
+                Some((dest.index, source))
+            }
+            _ => None,
+        };
+        let mut sources: BTreeMap<RegisterIndex, Vec<Option<RegisterIndex>>> = stmts()
+            .filter_map(copied)
+            .map(|(dest, _)| (dest, Vec::new()))
             .collect();
-        for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
-            let source = match &stmt.kind {
-                StmtKind::Assign { dest, value, .. } if holds_pointer(dest.width, bits) => {
-                    match value {
-                        Expr::Reg { index, width } if holds_pointer(*width, bits) => Some(*index),
-                        _ => frame
-                            .loaded(value)
-                            .and_then(|slot| frame.held.get(&slot).copied()),
+        // A parameter holds what the caller passed before any copy.
+        for param in &ir.declaration.params {
+            if let Some(sources) = sources.get_mut(&param.index) {
+                sources.push(None);
+            }
+        }
+        if !sources.is_empty() {
+            for stmt in stmts() {
+                let source = copied(stmt).map(|(_, source)| source);
+                visit::for_each_write(stmt, |register| {
+                    if let Some(sources) = sources.get_mut(&register) {
+                        sources.push(source);
                     }
-                }
-                _ => None,
-            };
-            visit::for_each_write(stmt, |register| {
-                sources.entry(register).or_default().push(source);
-            });
+                });
+            }
         }
         let mut copied_to: FxHashMap<RegisterIndex, Vec<RegisterIndex>> = FxHashMap::default();
         for (dest, sources) in &sources {
@@ -497,8 +505,7 @@ struct Indexes {
 }
 
 impl Indexes {
-    fn of(ir: &FunctionIr) -> Self {
-        let settings = Settings::of(ir);
+    fn of(ir: &FunctionIr, settings: Settings) -> Self {
         let scaled = positions(ir)
             .filter_map(|(at, stmt)| match &stmt.kind {
                 StmtKind::Assign { dest, value, .. }
@@ -671,7 +678,19 @@ pub(super) struct Pointed {
 }
 
 impl Accesses {
-    pub(in crate::analysis) fn of(ir: &FunctionIr, frame: FrameSlots) -> Self {
+    pub(in crate::analysis) fn of(ir: &FunctionIr) -> Self {
+        let frame = FrameSlots::of(ir);
+        let copies = Copies::of(ir, &frame);
+        Self::with(ir, frame, copies, Settings::of(ir))
+    }
+
+    /// [`Self::of`], from what is known of `ir` already.
+    pub(in crate::analysis) fn with(
+        ir: &FunctionIr,
+        frame: FrameSlots,
+        copies: Copies,
+        settings: Settings,
+    ) -> Self {
         fn sources(
             addr: &Expr,
             pointer: u8,
@@ -711,9 +730,9 @@ impl Accesses {
             by_register,
             by_slot,
             constants: index_constants(ir),
-            indexes: Indexes::of(ir),
+            indexes: Indexes::of(ir, settings),
             writes: Writes::of(ir),
-            copies: Copies::of(ir, &frame),
+            copies,
             frame,
             pointer,
         }
@@ -1039,7 +1058,7 @@ impl Accesses {
         let mut pointed = pointed;
         let moved = pointers::normalize(ir, &offsets);
         if changed || !moved.is_empty() {
-            *self = Accesses::of(ir, FrameSlots::of(ir));
+            *self = Accesses::of(ir);
         }
         pointed.copies.extend(moved);
         pointed.copies.retain(|copy| *copy != register);

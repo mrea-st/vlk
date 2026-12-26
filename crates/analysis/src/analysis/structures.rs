@@ -8,7 +8,7 @@ use vlk_program::program::Program;
 use vlk_types::types::{CType, Structure, structure_prefix};
 
 use crate::types::declared_pointers::{
-    FrameSlots, declared_pointer_slots, declared_slots, declared_variables, parameter_loads,
+    declared_pointer_slots, declared_slots, declared_variables, parameter_loads,
 };
 
 mod accesses;
@@ -44,7 +44,7 @@ pub(crate) fn prefix(program: &Program, name: Option<&str>, addr: u64) -> String
 /// The names of the structures start with `function`; `mapped` tells whether something of
 /// the image lies at an address.
 pub(crate) fn recover(ir: &mut FunctionIr, function: &str, mapped: &dyn Fn(u64) -> bool) {
-    let mut accesses = Accesses::of(ir, FrameSlots::of(ir));
+    let mut accesses = Accesses::of(ir);
     let mut structures = parameter_structures(ir, function, &mut accesses, mapped);
     let declared = declared_slots(ir);
     let variables = declared_variables(ir, &declared);

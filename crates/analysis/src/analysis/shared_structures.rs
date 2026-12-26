@@ -341,7 +341,7 @@ impl Summary {
         let facts = if asked.is_empty() {
             BTreeMap::new()
         } else {
-            let accesses = Accesses::of(ir, frame);
+            let accesses = Accesses::with(ir, frame, copies, settings);
             asked
                 .into_iter()
                 .map(|node| (node, node_facts(ir, &accesses, node)))
