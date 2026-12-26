@@ -43,6 +43,10 @@ pub fn value_bits(ir: &FunctionIr) -> FxHashMap<RegisterIndex, u32> {
     for _ in 0..=64 {
         let mut changed = false;
         for (index, width, value) in &assigned {
+            // As wide as any value assigned there.
+            if known[index] >= pointer.max(*width) {
+                continue;
+            }
             let mut bits = if address(value, &ir.code.addresses) {
                 pointer
             } else {
