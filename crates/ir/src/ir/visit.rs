@@ -57,10 +57,9 @@ pub fn scaled(term: &Expr) -> (&Expr, u64) {
 
 #[inline]
 pub fn children(expr: &Expr) -> impl IntoIterator<Item = &Expr> {
-    // Unused places of the array.
-    let none = &Expr::Const(0, super::Origin::Number);
+    // `expr` itself stands in the places not used.
     let (operands, count, args): ([&Expr; 4], usize, &[Expr]) = match expr {
-        Expr::Bin { lhs, rhs, .. } => ([lhs, rhs, none, none], 2, &[]),
+        Expr::Bin { lhs, rhs, .. } => ([lhs, rhs, expr, expr], 2, &[]),
         Expr::Select(select) => {
             let Select {
                 lhs,
@@ -72,12 +71,27 @@ pub fn children(expr: &Expr) -> impl IntoIterator<Item = &Expr> {
             ([lhs, rhs, then, els], 4, &[])
         }
         Expr::Load { addr: value, .. } | Expr::SignExtend { value, .. } => {
-            ([value, none, none, none], 1, &[])
+            ([value, expr, expr, expr], 1, &[])
         }
-        Expr::Apply { args, .. } => ([none; 4], 0, args),
-        Expr::Reg { .. } | Expr::Const(..) => ([none; 4], 0, &[]),
+        Expr::Apply { args, .. } => ([expr, expr, expr, expr], 0, args),
+        Expr::Reg { .. } | Expr::Const(..) => ([expr, expr, expr, expr], 0, &[]),
     };
     operands.into_iter().take(count).chain(args)
+}
+
+/// Calls `see` with each of the [`children`] of `expr`, without a list of them: for a walk
+/// that visits every one.
+#[inline]
+pub fn for_each_child<'a>(expr: &'a Expr, mut see: impl FnMut(&'a Expr)) {
+    match expr {
+        Expr::Bin { lhs, rhs, .. } => {
+            see(lhs);
+            see(rhs);
+        }
+        Expr::Load { addr: value, .. } | Expr::SignExtend { value, .. } => see(value),
+        Expr::Select(_) | Expr::Apply { .. } => children(expr).into_iter().for_each(see),
+        Expr::Reg { .. } | Expr::Const(..) => {}
+    }
 }
 
 /// Whether `expr` nests more than `levels` operations and operands in one another.
@@ -101,22 +115,24 @@ pub fn larger_than(expr: &Expr, nodes: usize) -> bool {
 /// The address and the width in bytes of each load in `expr`, a load before
 /// those in its own address.
 pub fn loads(expr: &Expr) -> Vec<(&Expr, u8)> {
-    fn add<'a>(expr: &'a Expr, found: &mut Vec<(&'a Expr, u8)>) {
-        if let Expr::Load { addr, width, .. } = expr {
-            found.push((addr, *width));
-        }
-        for child in children(expr) {
-            add(child, found);
-        }
-    }
     let mut found = Vec::new();
-    add(expr, &mut found);
+    collect_loads(expr, &mut found);
     found
+}
+
+fn collect_loads<'a>(expr: &'a Expr, found: &mut Vec<(&'a Expr, u8)>) {
+    if let Expr::Load { addr, width, .. } = expr {
+        found.push((addr, *width));
+    }
+    for_each_child(expr, |child| collect_loads(child, found));
 }
 
 /// The [`loads`] of what `stmt` evaluates; where it stores is none.
 pub fn statement_loads(stmt: &Stmt) -> Vec<(&Expr, u8)> {
-    stmt.operands().into_iter().flat_map(loads).collect()
+    let mut found = Vec::new();
+    let operands = stmt.operands().into_iter();
+    operands.for_each(|operand| collect_loads(operand, &mut found));
+    found
 }
 
 /// `expr` without the masks around it that keep its low 32 bits.
@@ -189,10 +205,11 @@ pub fn halves(expr: &Expr) -> Option<(&Expr, &Expr)> {
 pub fn count_register(expr: &Expr, register: RegisterIndex) -> usize {
     match expr {
         Expr::Reg { index, .. } => usize::from(*index == register),
-        _ => children(expr)
-            .into_iter()
-            .map(|child| count_register(child, register))
-            .sum(),
+        _ => {
+            let mut count = 0;
+            for_each_child(expr, |child| count += count_register(child, register));
+            count
+        }
     }
 }
 
@@ -244,19 +261,7 @@ pub fn collect_reads(expr: &Expr, out: &mut rustc_hash::FxHashSet<RegisterIndex>
 pub fn for_each_expr_read(expr: &Expr, read: &mut impl FnMut(RegisterIndex)) {
     match expr {
         Expr::Reg { index, .. } => read(*index),
-        Expr::Const(..) => {}
-        Expr::Load { addr: value, .. } | Expr::SignExtend { value, .. } => {
-            for_each_expr_read(value, read);
-        }
-        Expr::Bin { lhs, rhs, .. } => {
-            for_each_expr_read(lhs, read);
-            for_each_expr_read(rhs, read);
-        }
-        Expr::Select(_) | Expr::Apply { .. } => {
-            for child in children(expr) {
-                for_each_expr_read(child, read);
-            }
-        }
+        _ => for_each_child(expr, |child| for_each_expr_read(child, read)),
     }
 }
 
@@ -600,9 +605,8 @@ pub fn statement_reads_register(stmt: &Stmt, register: RegisterIndex) -> bool {
 /// The registers the expressions of `stmt` read, without what a call reads
 /// unnamed.
 fn for_each_operand_read(stmt: &Stmt, read: &mut impl FnMut(RegisterIndex)) {
-    for operand in stmt.operands() {
-        for_each_expr_read(operand, read);
-    }
+    let operands = stmt.operands().into_iter();
+    operands.for_each(|operand| for_each_expr_read(operand, read));
 }
 
 /// The temporaries no statement and no annotation of the function names,
@@ -702,9 +706,7 @@ pub fn collect_used(expr: &Expr, out: &mut FxHashSet<RegisterIndex>) {
             out.insert(*index);
         }
         other => {
-            for child in children(other) {
-                collect_used(child, out);
-            }
+            for_each_child(other, |child| collect_used(child, out));
         }
     }
 }

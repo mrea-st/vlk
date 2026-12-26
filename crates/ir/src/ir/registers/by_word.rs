@@ -84,24 +84,25 @@ impl RegisterSet {
 pub struct Numbered {
     /// Which of 64 registers are among them, and how many lower ones are.
     words: ByWord<(u64, usize)>,
-    ascending: Vec<RegisterIndex>,
+    count: usize,
 }
 
 impl From<RegisterSet> for Numbered {
     fn from(set: RegisterSet) -> Self {
         let mut words = ByWord::default();
-        let mut ascending = Vec::new();
+        let mut count = 0;
         for (first, word) in set.words() {
-            *words.get_mut(first) = (word, ascending.len());
-            ascending.extend(bits(word).map(|bit| first + bit));
+            *words.get_mut(first) = (word, count);
+            count += word.count_ones() as usize;
         }
-        Self { words, ascending }
+        Self { words, count }
     }
 }
 
 impl Numbered {
-    pub fn ascending(&self) -> &[RegisterIndex] {
-        &self.ascending
+    /// How many there are.
+    pub fn count(&self) -> usize {
+        self.count
     }
 
     #[inline]

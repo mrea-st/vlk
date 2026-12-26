@@ -936,16 +936,19 @@ impl Select {
 impl PartialEq for Expr {
     fn eq(&self, other: &Self) -> bool {
         self.parts() == other.parts()
-            && visit::children(self).into_iter().eq(visit::children(other))
+            && match (self, other) {
+                (Expr::Bin { lhs, rhs, .. }, Expr::Bin { lhs: l, rhs: r, .. }) => {
+                    lhs == l && rhs == r
+                }
+                _ => visit::children(self).into_iter().eq(visit::children(other)),
+            }
     }
 }
 
 impl std::hash::Hash for Expr {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.parts().hash(state);
-        for child in visit::children(self) {
-            child.hash(state);
-        }
+        visit::for_each_child(self, |child| child.hash(state));
     }
 }
 

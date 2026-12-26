@@ -425,7 +425,7 @@ impl State {
         let followed = Numbered::from(registers);
         let mut state = Self {
             rules,
-            values: Values::outside(followed.ascending().len()),
+            values: Values::outside(followed.count()),
             followed: Arc::new(followed),
             slots: Arc::default(),
             stored: false,
@@ -662,13 +662,15 @@ impl State {
             }
             StmtKind::Call(_) | StmtKind::Machine { .. } | StmtKind::Unsupported { .. } => {
                 self.leave(stmt);
-                let kept: Vec<(RegisterIndex, Value)> = stmt
-                    .preserved_output_sources()
-                    .filter_map(|(output, source)| {
-                        let dest = stmt.call_outputs()[output].dest;
-                        (dest.width == 64).then(|| (dest.index, self.register(source)))
-                    })
-                    .collect();
+                let mut kept = Vec::new();
+                if let StmtKind::Call(call) = &stmt.kind {
+                    for (output, source) in call.preserved_output_sources() {
+                        let dest = call.outputs[output].dest;
+                        if dest.width == 64 {
+                            kept.push((dest.index, self.register(source)));
+                        }
+                    }
+                }
                 let written = statement_writes(stmt);
                 let read = self.stored && stmt.plain_machine_memory().is_some();
                 let unknown = Value::unknown(self.escaped || read);
@@ -720,7 +722,7 @@ impl State {
         // An address counted from where this statement set it before, in a loop,
         // is counted from elsewhere now.
         let stale = |value: &Value| matches!(value, Value::At(Address { base: Base::Moved { at: other, .. }, .. }) if *other == at);
-        for at in 0..self.followed.ascending().len() {
+        for at in 0..self.followed.count() {
             if stale(&self.values.get(at)) {
                 self.values.set(at, Value::MayPoint);
             }
