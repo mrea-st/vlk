@@ -419,8 +419,7 @@ pub fn with_words(program: &Program, ir: &FunctionIr, addr: u64, returned: Retur
     let mut untested = returned.passed && !negative;
     let mut words = shown || !returned.passed;
     if words && !returned.entered.is_empty() {
-        let read = |returned: u64| crate::ssa::entry_demands(ir, &[returned]);
-        let (Some(tested), Some(read)) = (read(0), read(mask(32))) else {
+        let Some([tested, read]) = crate::ssa::entry_demands_for(ir, [&[0], &[mask(32)]]) else {
             return returned;
         };
         let of = |demands: &FxHashMap<RegisterIndex, u64>, register| {

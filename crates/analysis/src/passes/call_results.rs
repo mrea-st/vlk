@@ -63,7 +63,7 @@ fn undefine_unset_reads_unchecked(ir: &mut FunctionIr) {
     {
         return;
     }
-    let Some(ssa) = crate::ssa::build(ir) else {
+    let Some(mut ssa) = crate::ssa::take(ir) else {
         return;
     };
     let mut undefined: FxHashSet<RegisterIndex> = unset
@@ -98,28 +98,25 @@ fn undefine_unset_reads_unchecked(ir: &mut FunctionIr) {
             undefined.insert(dest.index);
         }
     }
-    if undefined.is_empty() {
-        return;
-    }
-    fn undefine(original: &mut Expr, renamed: &Expr, undefined: &FxHashSet<RegisterIndex>) {
-        if let Expr::Reg { index, .. } = renamed
-            && undefined.contains(index)
-        {
-            *original = Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new());
+    fn undefine(expr: &mut Expr, undefined: &FxHashSet<RegisterIndex>) {
+        if let Expr::Reg { index, .. } = expr {
+            if undefined.contains(index) {
+                *expr = Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new());
+            }
             return;
         }
-        let children = visit::children(renamed);
-        for (original, renamed) in visit::children_mut(original).into_iter().zip(children) {
-            undefine(original, renamed, undefined);
+        for child in visit::children_mut(expr) {
+            undefine(child, undefined);
         }
     }
-    for (contents, renamed) in ir.code.blocks.iter_mut().zip(&ssa.ir.code.blocks) {
-        for (stmt, renamed) in contents.stmts.iter_mut().zip(&renamed.stmts) {
-            for (original, renamed) in stmt.operands_mut().into_iter().zip(renamed.operands()) {
-                undefine(original, renamed, &undefined);
+    if !undefined.is_empty() {
+        for stmt in (ssa.ir.code.blocks.iter_mut()).flat_map(|block| &mut block.stmts) {
+            for operand in stmt.operands_mut() {
+                undefine(operand, &undefined);
             }
         }
     }
+    *ir = crate::ssa::lower(ssa);
 }
 
 /// A call's result that only moves on into another variable right after the

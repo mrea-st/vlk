@@ -352,7 +352,8 @@ fn float_parameters(
     // they read.
     let stmts = || printed.code.blocks.iter().flat_map(|block| &block.stmts);
     let unknown = |stmt: &Stmt| matches!(&stmt.kind, StmtKind::Unsupported { .. });
-    let named = (reads.is_none() && !stmts().any(unknown)).then(|| crate::ssa::needed(stmts()));
+    let named = (reads.is_none() && !stmts().any(unknown))
+        .then(|| crate::ssa::needed(stmts()).into_entries().collect());
     let (isa, abi) = (ir.isa, ir.float_abi);
     for param in &mut ir.declaration.params {
         if vlk_arch::arch::vector_half(ir.isa, param.index).is_none() {

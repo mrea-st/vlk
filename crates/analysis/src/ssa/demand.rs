@@ -1,4 +1,5 @@
-use super::{Ssa, build, lower};
+use super::{Ssa, build, lower, take};
+use crate::registers::{RegisterMap, RegisterSet};
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::frame::{Address, MayBeVolatile, VolatileSlots};
@@ -8,18 +9,21 @@ use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
 /// The bits of each value that something needs, while they are gathered.
 #[derive(Default)]
 struct Demand {
-    bits: FxHashMap<RegisterIndex, u64>,
+    bits: RegisterMap<u64>,
+    /// The values whose definitions were asked already for what they are needed for.
+    passed: RegisterSet,
+    /// Whether more was needed of one of those since.
     grew: bool,
 }
 
 impl Demand {
     fn of(&self, value: RegisterIndex) -> u64 {
-        self.bits.get(&value).copied().unwrap_or(0)
+        self.bits.get(value).copied().unwrap_or(0)
     }
 
     fn need(&mut self, value: RegisterIndex, bits: u64) {
-        let needed = self.bits.entry(value).or_insert(0);
-        self.grew |= bits & !*needed != 0;
+        let needed = self.bits.or_default(value);
+        self.grew |= bits & !*needed != 0 && self.passed.contains(value);
         *needed |= bits;
     }
 
@@ -101,9 +105,7 @@ pub(crate) fn statement_demand(stmt: &Stmt, set: impl Fn(RegisterIndex) -> u64) 
 
 /// The bits of each register that the expressions of `stmts` need where everything
 /// they set is.
-pub(crate) fn needed<'a>(
-    stmts: impl IntoIterator<Item = &'a Stmt>,
-) -> FxHashMap<RegisterIndex, u64> {
+pub(crate) fn needed<'a>(stmts: impl IntoIterator<Item = &'a Stmt>) -> RegisterMap<u64> {
     let mut demand = Demand::default();
     for stmt in stmts {
         let needs = statement_demand(stmt, |_| u64::MAX);
@@ -128,7 +130,11 @@ pub(crate) fn read_for(expr: &Expr, register: RegisterIndex, needed: u64) -> Opt
 
 /// The bits of `register` that `stmt` needs where everything it sets is.
 pub(crate) fn needed_by(stmt: &Stmt, register: RegisterIndex) -> u64 {
-    needed([stmt]).get(&register).copied().unwrap_or(0)
+    stmt.operands()
+        .into_iter()
+        .zip(statement_demand(stmt, |_| u64::MAX))
+        .filter_map(|(operand, needed)| read_for(operand, register, needed))
+        .fold(0, |one, other| one | other)
 }
 
 /// Those of `registers` of which nothing needs more than the low 32 bits, where they are
@@ -168,7 +174,7 @@ pub(crate) fn demanded_bits(
     ssa: &Ssa,
     returns: &[u64],
     stores: &FxHashMap<(usize, usize), u64>,
-) -> FxHashMap<RegisterIndex, u64> {
+) -> RegisterMap<u64> {
     let mut demand = Demand::default();
     let sp = vlk_arch::arch::stack_pointer(ssa.ir.isa);
     for (value, origin) in (vlk_ir::ir::VALUE_BASE..).zip(&ssa.origin) {
@@ -180,15 +186,23 @@ pub(crate) fn demanded_bits(
     // need of it, so the needs flow back from the uses until they settle.
     loop {
         demand.grew = false;
+        demand.passed = RegisterSet::default();
         for (block, body) in ssa.ir.code.blocks.iter().enumerate().rev() {
             for (position, stmt) in body.stmts.iter().enumerate().rev() {
                 statement(ssa, stmt, (block, position), returns, stores, &mut demand);
+                match &stmt.kind {
+                    StmtKind::Assign { dest, .. } => {
+                        demand.passed.insert(dest.index);
+                    }
+                    _ => demand.passed.extend(super::destinations(stmt)),
+                }
             }
             for phi in &ssa.phis[block] {
                 let needed = demand.of(phi.value);
                 for arg in &phi.args {
                     demand.need(*arg, needed);
                 }
+                demand.passed.insert(phi.value);
             }
         }
         if !demand.grew {
@@ -266,6 +280,10 @@ fn statement(
 }
 
 fn private_store_demands(ir: &FunctionIr) -> Option<FxHashMap<(usize, usize), u64>> {
+    let mut stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
+    if !stmts.any(|stmt| matches!(&stmt.kind, StmtKind::Store { .. })) {
+        return None;
+    }
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     if vlk_ir::ir::memory::frame_addresses_escape(&ir.code.blocks, sp)
         || ir
@@ -330,13 +348,23 @@ fn private_store_demands(ir: &FunctionIr) -> Option<FxHashMap<(usize, usize), u6
             }
         }
     }
+    // Those that touch as one, ascending.
+    read.sort_unstable();
+    read.dedup_by(|(from, to), (_, end)| {
+        let touches = *from <= *end;
+        if touches {
+            *end = (*end).max(*to);
+        }
+        touches
+    });
     Some(
         stores
             .into_iter()
             .map(|(position, start, end)| {
                 let mut bits = 0;
                 for byte in start..end {
-                    if read.iter().any(|(from, to)| *from <= byte && byte < *to) {
+                    let before = read.partition_point(|(from, _)| *from <= byte);
+                    if before > 0 && byte < read[before - 1].1 {
                         // Which byte of the stored value the one at this
                         // address is.
                         let place = if ir.big_endian {
@@ -448,18 +476,27 @@ fn demands_known(ir: &FunctionIr, returns: &[u64]) -> bool {
 /// The entry-register bits observed by effects and the requested result pieces.
 /// An empty result mask list keeps every returned bit observable.
 pub fn entry_demands(ir: &FunctionIr, returns: &[u64]) -> Option<FxHashMap<RegisterIndex, u64>> {
-    if !demands_known(ir, returns) {
+    let [demands] = entry_demands_for(ir, [returns])?;
+    Some(demands)
+}
+
+/// The [`entry_demands`] for each of `returns`, all of one length.
+pub(crate) fn entry_demands_for<const N: usize>(
+    ir: &FunctionIr,
+    returns: [&[u64]; N],
+) -> Option<[FxHashMap<RegisterIndex, u64>; N]> {
+    if !demands_known(ir, returns[0]) {
         return None;
     }
     let stores = private_store_demands(ir).unwrap_or_default();
     let ssa = build(ir)?;
-    let demand = demanded_bits(&ssa, returns, &stores);
-    Some(
+    Some(returns.map(|returns| {
+        let demand = demanded_bits(&ssa, returns, &stores);
         ssa.entry
             .iter()
-            .map(|(register, value)| (*register, demand.get(value).copied().unwrap_or(0)))
-            .collect(),
-    )
+            .map(|(register, value)| (*register, demand.get(*value).copied().unwrap_or(0)))
+            .collect()
+    }))
 }
 
 /// The bits observed of what the direct calls of each callee leave in the return register,
@@ -494,7 +531,7 @@ pub fn result_demands(ir: &FunctionIr, returned: [u64; 2]) -> Option<FxHashMap<u
             let observed = observed.entry(*target).or_default();
             for value in values {
                 for (observed, demand) in observed.iter_mut().zip(&demands) {
-                    *observed |= demand.get(&value).copied().unwrap_or(0);
+                    *observed |= demand.get(value).copied().unwrap_or(0);
                 }
             }
         }
@@ -569,15 +606,14 @@ fn narrow_partial_writes_unchecked(ir: &mut FunctionIr) {
     {
         return;
     }
-    let Some(mut ssa) = build(ir) else {
+    let mut volatile = MayBeVolatile::of(ir);
+    let Some(mut ssa) = take(ir) else {
         return;
     };
     let demand = demanded_bits(&ssa, &[], &FxHashMap::default());
-    let mut volatile = MayBeVolatile::of(ir);
     if let Some(entry) = ssa.entry.get(&volatile.sp) {
         volatile.sp = *entry;
     }
-    let mut changed = false;
     for stmt in ssa
         .ir
         .code
@@ -585,18 +621,16 @@ fn narrow_partial_writes_unchecked(ir: &mut FunctionIr) {
         .iter_mut()
         .flat_map(|block| &mut block.stmts)
     {
-        let needed = statement_demand(stmt, |value| demand.get(&value).copied().unwrap_or(0));
+        let needed = statement_demand(stmt, |value| demand.get(value).copied().unwrap_or(0));
         for (operand, needed) in stmt.operands_mut().into_iter().zip(needed) {
-            changed |= drop_unread(operand, needed, &volatile);
+            drop_unread(operand, needed, &volatile);
         }
     }
-    if changed {
-        *ir = lower(ssa);
-    }
+    *ir = lower(ssa);
 }
 
 /// Takes out of `expr`, of which `needed` bits are read, the operands that set none of them.
-fn drop_unread(expr: &mut Expr, needed: u64, volatile: &MayBeVolatile) -> bool {
+fn drop_unread(expr: &mut Expr, needed: u64, volatile: &MayBeVolatile) {
     /// The bits that may be set.
     fn set(expr: &Expr) -> u64 {
         match expr {
@@ -621,7 +655,6 @@ fn drop_unread(expr: &mut Expr, needed: u64, volatile: &MayBeVolatile) -> bool {
     let unread = |expr: &Expr| {
         needed & set(expr) == 0 && !volatile.reads(expr) && !vlk_ir::ir::visit::faults(expr)
     };
-    let mut changed = false;
     while let Expr::Bin {
         op: BinOp::Or,
         lhs,
@@ -637,15 +670,13 @@ fn drop_unread(expr: &mut Expr, needed: u64, volatile: &MayBeVolatile) -> bool {
             break;
         };
         *expr = std::mem::replace(read.as_mut(), Expr::number(0));
-        changed = true;
     }
     if matches!(expr, Expr::Bin { op: BinOp::And, .. }) && unread(expr) {
         *expr = Expr::number(0);
-        return true;
+        return;
     }
     let below = operand_demand(expr, needed);
     for (child, needed) in vlk_ir::ir::visit::children_mut(expr).into_iter().zip(below) {
-        changed |= drop_unread(child, needed, volatile);
+        drop_unread(child, needed, volatile);
     }
-    changed
 }

@@ -1176,7 +1176,7 @@ fn read_registers_from_saves(
     }
     let ssa = crate::ssa::build(&rest)?;
     let demand = crate::ssa::demanded_bits(&ssa, &[], &Default::default());
-    let bits = |register: &RegisterIndex| demand.get(ssa.entry.get(register)?).copied();
+    let bits = |register: &RegisterIndex| demand.get(*ssa.entry.get(register)?).copied();
     let read = registers
         .iter()
         .take_while(|register| bits(register).is_some())
@@ -2855,7 +2855,7 @@ fn read_from_list(ir: &mut FunctionIr, list: &List) {
 fn register_demand(ir: &FunctionIr) -> Option<FxHashMap<RegisterIndex, u64>> {
     let ssa = crate::ssa::build(ir)?;
     let mut used: FxHashMap<RegisterIndex, u64> = FxHashMap::default();
-    for (value, bits) in crate::ssa::demanded_bits(&ssa, &[], &Default::default()) {
+    for (value, bits) in crate::ssa::demanded_bits(&ssa, &[], &Default::default()).iter() {
         *used.entry(ssa.register_of(value)).or_default() |= bits;
     }
     Some(used)
@@ -2931,7 +2931,7 @@ fn sign_unextended_arguments(ir: &mut FunctionIr) {
     let low: Vec<bool> = narrow_reads(&mut ssa.ir)
         .map(|(arg, output)| {
             let width = u32::from(arg.width) * 8;
-            demand.get(&output).copied().unwrap_or(0) & !vlk_ir::ir::semantics::mask(width) == 0
+            demand.get(output).copied().unwrap_or(0) & !vlk_ir::ir::semantics::mask(width) == 0
         })
         .collect();
     let mut reads: Vec<_> = narrow_reads(ir).collect();

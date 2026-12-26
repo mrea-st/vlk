@@ -7,6 +7,7 @@ pub(crate) mod memory;
 pub(crate) mod multiples;
 pub mod split;
 
+pub(crate) use demand::entry_demands_for;
 pub(crate) use demand::{
     demanded_bits, needed, needed_by, operand_demand, read_for, statement_demand,
 };
@@ -20,8 +21,10 @@ pub mod ranges;
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::RegisterIndex;
 
+use crate::registers::RegisterMap;
 use vlk_ir::ir::cfg::{Cfg, Liveness};
-use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind, VALUE_BASE};
+use vlk_ir::ir::{Call, CallOutput, Expr, FunctionIr, RegRef, Stmt, StmtKind, VALUE_BASE};
+use vlk_types::types::Registers;
 
 /// The predecessor standing for the call into the function.
 pub const ENTRY: usize = usize::MAX;
@@ -102,13 +105,24 @@ fn rename_reads(stmt: &mut Stmt, rename: &mut dyn FnMut(RegisterIndex) -> Regist
     }
 }
 
+/// What is known of one register while the values are named. No value is 0.
+#[derive(Clone, Copy, Default)]
+struct Register {
+    /// Whether a statement names it, or reads it without naming it.
+    named: bool,
+    /// Its place among those that may need a φ, counted from 1.
+    joined: u32,
+    /// The value it holds where the renaming stands, when something set one on the way there.
+    current: RegisterIndex,
+    entry: RegisterIndex,
+}
+
 struct Builder {
+    registers: RegisterMap<Register>,
     origin: Vec<RegisterIndex>,
     entry: FxHashMap<RegisterIndex, RegisterIndex>,
-    /// The value each register holds where the renaming stands.
-    current: FxHashMap<RegisterIndex, RegisterIndex>,
     /// What each register set on the way there held before.
-    replaced: Vec<(RegisterIndex, Option<RegisterIndex>)>,
+    replaced: Vec<(RegisterIndex, RegisterIndex)>,
 }
 
 impl Builder {
@@ -119,30 +133,99 @@ impl Builder {
     }
 
     fn current(&mut self, register: RegisterIndex) -> RegisterIndex {
-        if let Some(value) = self.current.get(&register) {
-            return *value;
+        let known = *self.registers.or_default(register);
+        if known.current != 0 {
+            return known.current;
         }
-        if let Some(value) = self.entry.get(&register) {
-            return *value;
+        if known.entry != 0 {
+            return known.entry;
         }
         let value = self.fresh(register);
+        self.registers.or_default(register).entry = value;
         self.entry.insert(register, value);
         value
     }
 
     fn set(&mut self, register: RegisterIndex, value: RegisterIndex) {
-        let before = self.current.insert(register, value);
+        let known = self.registers.or_default(register);
+        let before = std::mem::replace(&mut known.current, value);
         self.replaced.push((register, before));
+    }
+
+    fn define(&mut self, register: RegisterIndex) -> RegisterIndex {
+        let value = self.fresh(register);
+        self.set(register, value);
+        value
     }
 
     /// Goes back to where only the first `kept` registers had been set.
     fn undo(&mut self, kept: usize) {
         for (register, before) in self.replaced.drain(kept..).rev() {
-            match before {
-                Some(value) => self.current.insert(register, value),
-                None => self.current.remove(&register),
-            };
+            self.registers.or_default(register).current = before;
         }
+    }
+}
+
+/// Calls `write` with each register `stmt` writes for which `wanted` holds; `machine` are those
+/// of the machine among them.
+fn for_each_wanted_write(
+    stmt: &Stmt,
+    machine: Registers,
+    wanted: impl Fn(RegisterIndex) -> bool,
+    mut write: impl FnMut(RegisterIndex),
+) {
+    match &stmt.kind {
+        StmtKind::Call(Call {
+            outputs,
+            clobbers: Some(clobbers),
+            ..
+        }) => {
+            let mut changed = clobbers.intersection(machine);
+            for output in outputs {
+                changed.remove(output.register);
+                if wanted(output.dest.index) {
+                    write(output.dest.index);
+                }
+            }
+            changed.iter().for_each(write);
+        }
+        _ => vlk_ir::ir::visit::for_each_write(stmt, |register| {
+            if wanted(register) {
+                write(register);
+            }
+        }),
+    }
+}
+
+/// The registers `stmt` reads without naming them, ascending.
+fn unnamed_reads(stmt: &Stmt, goroutine: Option<RegisterIndex>) -> Vec<RegisterIndex> {
+    match &stmt.kind {
+        // A call reads its argument registers whether or not it also names one, as the
+        // address it calls through.
+        StmtKind::Call(call) => {
+            let mut sources = call.unnamed_reads();
+            // A register the call reads besides its arguments that holds the address it
+            // calls through is read too once a variable holds the address instead.
+            if let Some(through) = &call.through {
+                sources.extend(
+                    call.convention
+                        .call_extra()
+                        .iter()
+                        .filter(|register| vlk_ir::ir::visit::reads_register(through, **register)),
+                );
+            }
+            sources.extend(
+                call.preserved_output_sources()
+                    .into_iter()
+                    .map(|(_, register)| register),
+            );
+            sources.sort_unstable();
+            sources.dedup();
+            sources
+        }
+        StmtKind::Ret { .. } => goroutine.into_iter().collect(),
+        // Other statements read only what their operands name.
+        _ => Vec::new(),
     }
 }
 
@@ -172,6 +255,17 @@ pub fn extended_values(ssa: &Ssa) -> FxHashMap<RegisterIndex, vlk_types::types::
     extended
 }
 
+/// The registers a statement other than an assignment names as those it sets.
+fn destinations(stmt: &Stmt) -> impl Iterator<Item = RegisterIndex> {
+    let (machine, call): (&[RegRef], &[CallOutput]) = match &stmt.kind {
+        StmtKind::Machine { outputs, .. } => (outputs, &[]),
+        StmtKind::Call(call) => (&[], &call.outputs),
+        _ => (&[], &[]),
+    };
+    let results = call.iter().map(|output| output.dest.index);
+    machine.iter().map(|dest| dest.index).chain(results)
+}
+
 /// Whether no call returns two results in one register or to one place.
 fn distinct_outputs(ir: &FunctionIr) -> bool {
     ir.code
@@ -192,58 +286,121 @@ fn distinct_outputs(ir: &FunctionIr) -> bool {
 /// register or to one place.
 #[must_use]
 pub fn build(ir: &FunctionIr) -> Option<Ssa> {
+    distinct_outputs(ir).then(|| of(ir.clone()))
+}
+
+/// [`build`] of the blocks of `ir` themselves, which it is left without. [`lower`] gives them
+/// back.
+pub(crate) fn take(ir: &mut FunctionIr) -> Option<Ssa> {
     if !distinct_outputs(ir) {
         return None;
     }
+    let blocks = std::mem::take(&mut ir.code.blocks);
+    let mut taken = ir.clone();
+    taken.code.blocks = blocks;
+    Some(of(taken))
+}
+
+fn of(mut ir: FunctionIr) -> Ssa {
     let count = ir.code.blocks.len();
-    let cfg = Cfg::with_unknown_cases(ir);
+    let cfg = Cfg::with_unknown_cases(&ir);
     let dominators = cfg.dominators();
     let frontier = dominators.frontiers(&cfg.predecessors);
     let mut predecessors = cfg.predecessors.clone();
     if count > 0 {
         predecessors[0].insert(0, ENTRY);
     }
-    let live = Liveness::on(ir, &cfg);
+    let live = Liveness::on(&ir, &cfg);
 
     // Only a register live into a block where paths meet can need a φ.
-    let joined: FxHashSet<RegisterIndex> = frontier
-        .iter()
-        .flatten()
-        .collect::<FxHashSet<_>>()
-        .into_iter()
-        .flat_map(|join| live.entering(*join))
-        .collect();
-    // The blocks defining each of those, ascending.
-    let mut defining: FxHashMap<RegisterIndex, Vec<usize>> = FxHashMap::default();
-    for (block, contents) in ir.code.blocks.iter().enumerate() {
-        for stmt in &contents.stmts {
-            vlk_ir::ir::visit::for_each_write(stmt, |register| {
-                if !joined.contains(&register) {
-                    return;
-                }
-                let blocks = defining.entry(register).or_default();
-                if blocks.last() != Some(&block) {
-                    blocks.push(block);
-                }
-            });
+    let mut registers = RegisterMap::<Register>::default();
+    let mut joined: Vec<RegisterIndex> = Vec::new();
+    let mut joins = vec![false; count];
+    for join in frontier.iter().flatten() {
+        if std::mem::replace(&mut joins[*join], true) {
+            continue;
+        }
+        for register in live.entering(*join) {
+            if std::mem::replace(&mut registers.or_default(register).joined, 1) == 0 {
+                joined.push(register);
+            }
         }
     }
+    joined.sort_unstable();
+    let mut machine = Registers::default();
+    for (at, register) in (1..).zip(&joined) {
+        registers.or_default(*register).joined = at;
+        machine.insert(*register);
+    }
+    // The stack pointer and the goroutine are read where no statement tells.
+    let goroutine = ir.declaration.convention.goroutine();
+    registers
+        .or_default(vlk_arch::arch::stack_pointer(ir.isa))
+        .named = true;
+    if let Some(goroutine) = goroutine {
+        registers.or_default(goroutine).named = true;
+    }
+    // The blocks defining each of those, ascending, and what the statements name.
+    let mut defining: Vec<Vec<usize>> = vec![Vec::new(); joined.len()];
+    // The registers the statements of each block read without naming them, by position.
+    let mut unnamed: Vec<Vec<(usize, Vec<RegisterIndex>)>> = vec![Vec::new(); count];
+    for (block, contents) in ir.code.blocks.iter().enumerate() {
+        for (position, stmt) in contents.stmts.iter().enumerate() {
+            for operand in stmt.operands() {
+                vlk_ir::ir::visit::for_each_expr_read(operand, &mut |register| {
+                    registers.or_default(register).named = true;
+                });
+            }
+            let sources = unnamed_reads(stmt, goroutine);
+            if !sources.is_empty() {
+                for register in &sources {
+                    registers.or_default(*register).named = true;
+                }
+                unnamed[block].push((position, sources));
+            }
+            for register in destinations(stmt) {
+                registers.or_default(register).named = true;
+            }
+            let place = |register| registers.get(register).map_or(0, |known| known.joined);
+            for_each_wanted_write(
+                stmt,
+                machine,
+                |register| place(register) != 0,
+                |register| {
+                    let blocks = &mut defining[place(register) as usize - 1];
+                    if blocks.last() != Some(&block) {
+                        blocks.push(block);
+                    }
+                },
+            );
+        }
+    }
+    // What a call may change is a value only where something reads the register. An unmodeled
+    // effect may read any.
+    let any = ir.code.blocks.iter().any(vlk_ir::ir::cfg::opaque);
+    let mut machine = Registers::default();
+    for register in 0..Registers::LIMIT {
+        if any || registers.get(register).is_some_and(|known| known.named) {
+            machine.insert(register);
+        }
+    }
+
     // A φ wherever two definitions meet and the register is still live.
     let mut builder = Builder {
+        registers,
         origin: Vec::new(),
         entry: FxHashMap::default(),
-        current: FxHashMap::default(),
         replaced: Vec::new(),
     };
     let mut phi_registers: Vec<Vec<RegisterIndex>> = vec![Vec::new(); count];
-    let mut registers: Vec<RegisterIndex> = defining.keys().copied().collect();
-    registers.sort_unstable();
-    for register in &registers {
-        let mut work = defining[register].clone();
-        let mut placed: FxHashSet<usize> = FxHashSet::default();
+    // The last register each block was looked at for.
+    let mut seen: Vec<Option<RegisterIndex>> = vec![None; count];
+    for (register, mut work) in joined.iter().zip(defining) {
         while let Some(block) = work.pop() {
             for join in &frontier[block] {
-                if live.enters(*join, *register) && placed.insert(*join) {
+                if seen[*join].replace(*register) != Some(*register)
+                    && live.enters(*join, *register)
+                {
                     phi_registers[*join].push(*register);
                     work.push(*join);
                 }
@@ -263,9 +420,9 @@ pub fn build(ir: &FunctionIr) -> Option<Ssa> {
         })
         .collect();
 
-    let mut renamed = ir.clone();
     let mut implicit_reads = FxHashMap::default();
     let mut implicit_writes = FxHashMap::default();
+    let mut writes = Vec::new();
     // Reachable blocks in dominator-tree order, then each unreachable one on
     // its own, starting from the entry values.
     let mut roots = vec![0];
@@ -291,66 +448,43 @@ pub fn build(ir: &FunctionIr) -> Option<Ssa> {
             for (phi, register) in phis[block].iter().zip(&phi_registers[block]) {
                 builder.set(*register, phi.value);
             }
-            for position in 0..renamed.code.blocks[block].stmts.len() {
-                let stmt = &mut renamed.code.blocks[block].stmts[position];
-                let writes = vlk_ir::ir::visit::statement_writes(stmt);
-                // A call reads its argument registers whether or not it also
-                // names one, as the address it calls through.
-                let unnamed: Vec<RegisterIndex> = match &stmt.kind {
-                    StmtKind::Call(Call {
-                        convention,
-                        through,
-                        ..
-                    }) => {
-                        let mut sources = stmt.unnamed_call_reads();
-                        // A register the call reads besides its arguments that holds the
-                        // address it calls through is read too once a variable holds the
-                        // address instead.
-                        if let Some(through) = through {
-                            let mut addressing = FxHashSet::default();
-                            vlk_ir::ir::visit::collect_reads(through, &mut addressing);
-                            sources.extend(
-                                convention
-                                    .call_extra()
-                                    .iter()
-                                    .filter(|register| addressing.contains(register)),
-                            );
-                        }
-                        sources.extend(
-                            stmt.preserved_output_sources()
-                                .into_iter()
-                                .map(|(_, register)| register),
-                        );
-                        sources.sort_unstable();
-                        sources.dedup();
-                        sources
-                    }
-                    StmtKind::Ret { .. } => {
-                        ir.declaration.convention.goroutine().into_iter().collect()
-                    }
-                    // Other statements read only what their operands name.
-                    _ => Vec::new(),
-                };
-                let mut implicit: Vec<(RegisterIndex, RegisterIndex)> = unnamed
-                    .into_iter()
-                    .map(|register| (register, builder.current(register)))
-                    .collect();
-                if !implicit.is_empty() {
-                    implicit.sort_unstable();
+            let mut unnamed = std::mem::take(&mut unnamed[block]).into_iter().peekable();
+            for (position, stmt) in ir.code.blocks[block].stmts.iter_mut().enumerate() {
+                if let Some((_, sources)) = unnamed.next_if(|(at, _)| *at == position) {
+                    let implicit: Vec<(RegisterIndex, RegisterIndex)> = sources
+                        .into_iter()
+                        .map(|register| (register, builder.current(register)))
+                        .collect();
                     implicit_reads.insert((block, position), implicit);
                 }
                 rename_reads(stmt, &mut |register| builder.current(register));
-                // The writes come ascending, and so `defined` does too.
+                if let StmtKind::Assign { dest, .. } = &mut stmt.kind {
+                    dest.index = builder.define(dest.index);
+                    continue;
+                }
+                writes.clear();
+                let named = |known: &Register| known.named;
+                for_each_wanted_write(
+                    stmt,
+                    machine,
+                    |register| any || builder.registers.get(register).is_some_and(named),
+                    |register| writes.push(register),
+                );
+                if writes.is_empty() {
+                    continue;
+                }
+                // Ascending, and so `defined` is too.
+                writes.sort_unstable();
+                writes.dedup();
                 let mut defined = Vec::new();
                 let mut destinations = vlk_ir::ir::visit::statement_destinations_mut(stmt);
-                for register in writes {
-                    let value = builder.fresh(register);
-                    builder.set(register, value);
-                    if let Some(dest) = destinations.iter_mut().find(|dest| dest.index == register)
+                for register in &writes {
+                    let value = builder.define(*register);
+                    if let Some(dest) = destinations.iter_mut().find(|dest| dest.index == *register)
                     {
                         dest.index = value;
                     } else {
-                        defined.push((register, value));
+                        defined.push((*register, value));
                     }
                 }
                 if !defined.is_empty() {
@@ -358,15 +492,17 @@ pub fn build(ir: &FunctionIr) -> Option<Ssa> {
                 }
             }
             for successor in &cfg.successors[block] {
-                for (slot, from) in predecessors[*successor].iter().enumerate() {
-                    if *from != block {
-                        continue;
-                    }
-                    for (phi, register) in
-                        phis[*successor].iter_mut().zip(&phi_registers[*successor])
-                    {
-                        phi.args[slot] = builder.current(*register);
-                    }
+                if phis[*successor].is_empty() {
+                    continue;
+                }
+                // The predecessors come in block order after the call into the function.
+                let from = &predecessors[*successor];
+                let first = usize::from(*successor == 0);
+                let start = first + from[first..].partition_point(|from| *from < block);
+                let slots = start..start + from[start..].partition_point(|from| *from == block);
+                for (phi, register) in phis[*successor].iter_mut().zip(&phi_registers[*successor]) {
+                    let value = builder.current(*register);
+                    phi.args[slots.clone()].fill(value);
                 }
             }
             steps.push(Step::Leave(kept));
@@ -385,8 +521,8 @@ pub fn build(ir: &FunctionIr) -> Option<Ssa> {
             }
         }
     }
-    Some(Ssa {
-        ir: renamed,
+    Ssa {
+        ir,
         predecessors,
         cfg,
         phis,
@@ -394,7 +530,7 @@ pub fn build(ir: &FunctionIr) -> Option<Ssa> {
         entry: builder.entry,
         implicit_reads,
         implicit_writes,
-    })
+    }
 }
 
 /// What [`propagate_facts`] changed.

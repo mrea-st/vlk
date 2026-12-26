@@ -127,12 +127,12 @@ pub fn specialize_widths(
 
     let needed = crate::ssa::needed(ir.code.blocks.iter().flat_map(|block| &block.stmts));
     let words: rustc_hash::FxHashSet<RegisterIndex> = needed
-        .keys()
-        .chain(writes.keys())
-        .copied()
+        .iter()
+        .map(|(index, _)| index)
+        .chain(writes.keys().copied())
         .filter(|index| {
             *index != RegisterIndex::MAX
-                && needed.get(index).is_none_or(|bits| bits >> 32 == 0)
+                && needed.get(*index).is_none_or(|bits| bits >> 32 == 0)
                 && writes.get(index) != Some(&false)
         })
         .collect();

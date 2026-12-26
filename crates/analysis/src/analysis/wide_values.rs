@@ -1111,7 +1111,7 @@ impl<'a> Values<'a> {
         let mut observed = self.behind(pending);
         // Of a register an instruction writes in part, the rest may be read by nothing.
         let bits = crate::ssa::demanded_bits(self.ssa, &masks, &FxHashMap::default());
-        observed.retain(|value| bits.get(value).is_some_and(|bits| *bits != 0));
+        observed.retain(|value| bits.get(*value).is_some_and(|bits| *bits != 0));
         observed
     }
 }
