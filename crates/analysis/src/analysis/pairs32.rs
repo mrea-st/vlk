@@ -515,7 +515,6 @@ fn whole_accesses(ir: &FunctionIr, frame: &Frame, offset: i64) -> Option<bool> {
                     .any(|operand| callers(state.value(operand)))
                     && !stmt
                         .unnamed_call_reads()
-                        .into_iter()
                         .any(|register| register != sp && callers(state.register(register)));
             }
             _ => {}

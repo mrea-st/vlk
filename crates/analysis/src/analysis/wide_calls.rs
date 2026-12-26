@@ -152,7 +152,7 @@ fn returned(program: &Program, stmt: &Stmt, live: Registers) -> Vec<RegisterInde
         .filter(|slot| wide_values::vector_alone(isa, *slot))
         .filter_map(|slot| vector_slot(vector_part(slot)?.0, 0))
         // One whose first bytes the callee keeps holds what it held before the call.
-        .filter(|low| *low >= vlk_arch::arch::x86::ZMM16 || convention.clobbered().contains(low))
+        .filter(|low| *low >= vlk_arch::arch::x86::ZMM16 || convention.clobbered().contains(*low))
         .collect();
     read.sort_unstable();
     read.dedup();

@@ -321,8 +321,7 @@ impl FrameAddresses {
             _ => {
                 !stmt
                     .unnamed_call_reads()
-                    .iter()
-                    .any(|register| self.bases.contains_key(register))
+                    .any(|register| self.bases.contains_key(&register))
                     && !stmt
                         .operands()
                         .into_iter()
@@ -344,17 +343,15 @@ impl FrameAddresses {
             StmtKind::Call(_) | StmtKind::Machine { .. } => {
                 // A callee reads the registers its convention names besides
                 // the arguments.
-                let mut implicit = stmt.unnamed_call_reads();
-                implicit.extend(
+                let mut implicit = stmt.unnamed_call_reads().chain(
                     stmt.preserved_output_sources()
-                        .into_iter()
                         .map(|(_, register)| register),
                 );
                 self.escaped |= !stmt
                     .operands()
                     .into_iter()
                     .all(|operand| self.outside(operand))
-                    || implicit.into_iter().any(|register| {
+                    || implicit.any(|register| {
                         self.bases.contains_key(&register) || self.others.contains(&register)
                     })
                     || self.passes(stmt, sp);
@@ -417,8 +414,8 @@ impl FrameAddresses {
     /// unwinder restores only the registers the convention keeps.
     pub fn unwind(&mut self, convention: vlk_types::types::Convention, sp: RegisterIndex) {
         for register in convention.clobbered() {
-            if *register != sp && (self.bases.remove(register).is_some() || self.escaped) {
-                self.others.insert(*register);
+            if register != sp && (self.bases.remove(&register).is_some() || self.escaped) {
+                self.others.insert(register);
             }
         }
     }

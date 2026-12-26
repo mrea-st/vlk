@@ -233,7 +233,7 @@ fn saves(application: &Application, frame: &Frame, at: (usize, usize), sp: Regis
     };
     let register = *index;
     if register == sp
-        || (application.convention.clobbered().contains(&register)
+        || (application.convention.clobbered().contains(register)
             && application.convention.link_register() != Some(register))
     {
         return false;
@@ -418,7 +418,7 @@ pub(super) fn enters_meaningless(
         .first()
         .map_or(16, |&first| first);
     register < general
-        && convention.clobbered().contains(&register)
+        && convention.clobbered().contains(register)
         && !convention.arguments().contains(&register)
         && convention.indirect_result() != Some(register)
         && convention.link_register() != Some(register)
@@ -482,7 +482,7 @@ fn unpassed(
     let carries = matches!(
         convention,
         Convention::GoAmd64 | Convention::GoArm64 | Convention::GoAbi0 | Convention::GoAbi0Arm64
-    ) || convention.clobbered().contains(&register)
+    ) || convention.clobbered().contains(register)
         || convention.arguments().contains(&register)
         || convention.fixed().contains(&register);
     let assumed = if convention.link_register() == Some(register) {
@@ -822,7 +822,7 @@ fn dead(
         if let Some(register) = reload(&blocks[block].stmts[position], sp) {
             // Only a register the convention keeps for the caller, or the link register,
             // may leave changed without the comparison showing it.
-            if application.convention.clobbered().contains(&register)
+            if application.convention.clobbered().contains(register)
                 && application.convention.link_register() != Some(register)
             {
                 return Err("a reload was removed of a register the caller does not keep");

@@ -494,7 +494,7 @@ impl Tracker<'_> {
                 let returned = target.and_then(|target| {
                     stmt.primary_call_output()
                         .filter(|output| {
-                            output.dest.width == 64 && physical.contains(&output.register)
+                            output.dest.width == 64 && physical.contains(output.register)
                         })
                         .and_then(|_| self.returned(target, *convention))
                 });
@@ -502,7 +502,7 @@ impl Tracker<'_> {
                     .call_outputs()
                     .iter()
                     .map(|output| {
-                        let value = if !physical.contains(&output.register) {
+                        let value = if !physical.contains(output.register) {
                             state.reg(output.register)
                         } else if Some(&output.register) == primary
                             && output.dest.width == 64

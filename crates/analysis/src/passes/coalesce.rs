@@ -327,11 +327,11 @@ fn interference(
             if let Some(copy) = copy {
                 copies.push(copy);
             }
-            for written in writes.iter().filter(|written| **written >= VARIABLE_BASE) {
+            for written in writes.iter().filter(|written| *written >= VARIABLE_BASE) {
                 for other in live.registers().filter(|other| *other >= VARIABLE_BASE) {
-                    if other != *written && copy.is_none_or(|(_, source)| source != other) {
-                        interferes.entry(*written).or_default().insert(other);
-                        interferes.entry(other).or_default().insert(*written);
+                    if other != written && copy.is_none_or(|(_, source)| source != other) {
+                        interferes.entry(written).or_default().insert(other);
+                        interferes.entry(other).or_default().insert(written);
                     }
                 }
             }
@@ -440,7 +440,7 @@ fn sink_copied_definitions(
         let movable = stmts[definition + 1..copy].iter().all(|stmt| {
             let (writes, read) = statement_registers(stmt);
             !read.contains(&source)
-                && writes.iter().all(|register| !reads.contains(register))
+                && writes.iter().all(|register| !reads.contains(&register))
                 && !(kept && matches!(&stmt.kind, StmtKind::Call(_) | StmtKind::Unsupported { .. }))
                 && moves.past(value, stmt)
         });

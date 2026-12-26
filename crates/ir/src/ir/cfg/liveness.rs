@@ -1,11 +1,14 @@
 use std::ops::Range;
 use vlk_arch::arch::RegisterIndex;
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 
-use super::{Cfg, Place, backward, has_unknown_cases, opaque};
+use super::flow::Pending;
+use super::{Cfg, Place, has_unknown_cases, opaque};
+use crate::ir::registers::by_word::{ByWord, bits};
 use crate::ir::visit::{
-    for_each_read, for_each_write, statement_reads_register, statement_writes_register,
+    for_each_read, for_each_write, statement_reads_register, statement_writes,
+    statement_writes_register,
 };
 use crate::ir::{Block, Expr, FunctionIr, Operation, Stmt, StmtKind, TEMP_BASE};
 
@@ -15,10 +18,33 @@ use crate::ir::{Block, Expr, FunctionIr, Operation, Stmt, StmtKind, TEMP_BASE};
 pub struct Liveness {
     registers: Registers,
     implicit: Implicit,
-    entering: Vec<Vec<u64>>,
-    leaving: Vec<Vec<u64>>,
+    entering: Rows,
+    leaving: Rows,
     /// The landing pads each block's calls unwind into.
     unwinds: Vec<Vec<super::Unwind>>,
+}
+
+/// A set of the registers liveness is asked of for each block, all of as many words.
+struct Rows {
+    words: usize,
+    held: Vec<u64>,
+}
+
+impl Rows {
+    fn new(count: usize, words: usize) -> Self {
+        Self {
+            words,
+            held: vec![0; count * words],
+        }
+    }
+
+    fn of(&self, at: usize) -> &[u64] {
+        &self.held[at * self.words..][..self.words]
+    }
+
+    fn of_mut(&mut self, at: usize) -> &mut [u64] {
+        &mut self.held[at * self.words..][..self.words]
+    }
 }
 
 /// The registers that hold a state every function shares, which no statement names.
@@ -55,10 +81,10 @@ pub struct Live<'a> {
     held: Vec<u64>,
 }
 
-/// The registers liveness is asked of, ascending: the words of a set of them that
-/// are not empty, each with how many registers the words before hold.
+/// The registers liveness is asked of, ascending: the words of a set of them in the
+/// order of the registers, each with how many registers the words before hold.
 pub(super) struct Registers {
-    named: FxHashMap<RegisterIndex, (u64, usize)>,
+    named: ByWord<(u64, usize)>,
     pub(super) ascending: Vec<RegisterIndex>,
 }
 
@@ -67,9 +93,9 @@ impl Registers {
     /// live anywhere. An unmodeled effect may read every register of the machine, so where
     /// one is, those are included, and all that the statements write.
     pub(super) fn of(ir: &FunctionIr) -> Self {
-        let mut named: FxHashMap<RegisterIndex, (u64, usize)> = FxHashMap::default();
+        let mut named: ByWord<(u64, usize)> = ByWord::default();
         let mut name = |register: RegisterIndex| {
-            named.entry(register / 64).or_default().0 |= 1 << (register % 64);
+            named.get_mut(register).0 |= 1 << (register % 64);
         };
         name(vlk_arch::arch::stack_pointer(ir.isa));
         let every = ir.code.blocks.iter().any(opaque);
@@ -80,29 +106,33 @@ impl Registers {
                 .chain([crate::ir::EXCHANGE])
                 .for_each(&mut name);
         }
+        let goroutine = ir.declaration.convention.goroutine();
         for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
             if every {
                 for_each_write(stmt, &mut name);
-            } else if let Some(goroutine) = ir.declaration.convention.goroutine()
+            } else if let Some(goroutine) = goroutine
                 && statement_writes_register(stmt, goroutine)
             {
                 name(goroutine);
             }
             for_each_read(stmt, &mut name);
         }
-        let mut words: Vec<_> = named.iter_mut().collect();
-        words.sort_unstable_by_key(|(word, _)| **word);
         let mut ascending = Vec::new();
-        for (word, (held, before)) in words {
+        for (first, (held, before)) in named.iter_mut() {
             *before = ascending.len();
-            ascending.extend(bits(*held).map(|bit| word * 64 + bit as RegisterIndex));
+            ascending.extend(bits(*held).map(|bit| first + bit));
         }
         Self { named, ascending }
     }
 
+    /// How many words a set over these takes.
+    fn words(&self) -> usize {
+        self.ascending.len().div_ceil(64)
+    }
+
     /// Where the bit of `register` is in a set over these: its word and mask.
     fn place(&self, register: RegisterIndex) -> Option<(usize, u64)> {
-        let (named, before) = self.named.get(&(register / 64))?;
+        let (named, before) = self.named.get(register)?;
         let bit = register % 64;
         if named >> bit & 1 == 0 {
             return None;
@@ -111,25 +141,32 @@ impl Registers {
         Some((at / 64, 1 << (at % 64)))
     }
 
+    /// Calls `see` with the [`Self::place`] of each of these that `stmt` writes.
+    fn for_each_write(&self, stmt: &Stmt, mut see: impl FnMut(usize, u64)) {
+        let mut write = |register| {
+            if let Some((word, bit)) = self.place(register) {
+                see(word, bit);
+            }
+        };
+        if let StmtKind::Assign { dest, .. } = &stmt.kind {
+            return write(dest.index);
+        }
+        let writes = statement_writes(stmt);
+        for (first, written) in (0..).step_by(64).zip(writes.machine.words()) {
+            let named = self.named.get(first).map_or(0, |(named, _)| *named);
+            bits(written & named).for_each(|bit| write(first + bit));
+        }
+        writes.others().for_each(write);
+    }
+
     /// The registers of the set `held`, ascending.
     fn held(&self, held: &[u64]) -> impl Iterator<Item = RegisterIndex> {
         // An opaque block sets the bits past the last register too.
         held.iter()
             .enumerate()
-            .flat_map(|(word, &held)| bits(held).map(move |bit| word * 64 + bit))
+            .flat_map(|(word, &held)| bits(held).map(move |bit| word * 64 + bit as usize))
             .map_while(|at| self.ascending.get(at).copied())
     }
-}
-
-/// The positions of the bits set in `word`, ascending.
-fn bits(mut word: u64) -> impl Iterator<Item = usize> {
-    std::iter::from_fn(move || {
-        (word != 0).then(|| {
-            let bit = word.trailing_zeros() as usize;
-            word &= word - 1;
-            bit
-        })
-    })
 }
 
 /// Adds `other` to `held`.
@@ -157,12 +194,10 @@ fn step_keeping(
         held.fill(u64::MAX);
         return;
     }
-    for_each_write(stmt, |written| {
-        if let Some((word, bit)) = registers.place(written) {
-            held[word] &= !bit;
-            if let Some(kept) = kept.get_mut(word) {
-                *kept &= !bit;
-            }
+    registers.for_each_write(stmt, |word, bit| {
+        held[word] &= !bit;
+        if let Some(kept) = kept.get_mut(word) {
+            *kept &= !bit;
         }
     });
     let mut read = |register| {
@@ -202,7 +237,7 @@ struct Ends {
 
 impl Ends {
     fn of(ir: &FunctionIr, registers: &Registers) -> Self {
-        let mut machine = vec![0; registers.ascending.len().div_ceil(64)];
+        let mut machine = vec![0; registers.words()];
         for (at, _) in registers
             .ascending
             .iter()
@@ -215,12 +250,10 @@ impl Ends {
             let mut held = machine.clone();
             for stmt in &block.stmts {
                 let value = !holds_nothing(stmt);
-                for_each_write(stmt, |written| {
-                    if let Some((word, bit)) = registers.place(written) {
-                        held[word] &= !bit;
-                        if value {
-                            held[word] |= machine[word] & bit;
-                        }
+                registers.for_each_write(stmt, |word, bit| {
+                    held[word] &= !bit;
+                    if value {
+                        held[word] |= machine[word] & bit;
                     }
                 });
             }
@@ -243,15 +276,34 @@ impl Ends {
     }
 
     /// Sets `live` to what is live where `block` ends.
-    fn live(&self, cfg: &Cfg, block: usize, entering: &[Vec<u64>], live: &mut [u64]) {
+    fn live(&self, cfg: &Cfg, block: usize, entering: &Rows, live: &mut [u64]) {
         live.fill(if self.opaque[block] { u64::MAX } else { 0 });
         if let Some(outside) = &self.outside[block] {
             add(live, outside);
         }
         for next in cfg.branches(block) {
-            add(live, &entering[*next]);
+            add(live, entering.of(*next));
         }
     }
+}
+
+/// The registers live as each block is entered, to the least fixed point: `enter` puts them
+/// in place of what the set holds, given the block and what is known so far of every entry.
+fn entering(cfg: &Cfg, words: usize, mut enter: impl FnMut(usize, &Rows, &mut [u64])) -> Rows {
+    let mut entries = Rows::new(cfg.len(), words);
+    let mut pending = Pending::backward(cfg);
+    let mut live = vec![0; words];
+    while let Some(block) = pending.pop() {
+        enter(block, &entries, &mut live);
+        let entry = entries.of_mut(block);
+        if *entry != live[..] {
+            entry.copy_from_slice(&live);
+            for before in &cfg.predecessors[block] {
+                pending.insert(*before);
+            }
+        }
+    }
+    entries
 }
 
 impl Liveness {
@@ -262,41 +314,43 @@ impl Liveness {
     /// The registers live on the ways of `cfg`, a graph of `ir` with the unknown cases.
     pub fn on(ir: &FunctionIr, cfg: &Cfg) -> Self {
         let registers = Registers::of(ir);
-        let words = registers.ascending.len().div_ceil(64);
+        let words = registers.words();
         let implicit = Implicit::of(ir);
-        // What the statements between two calls that unwind read before they
-        // write it, and what they write: one pair for each such stretch, the
-        // last of the block first.
-        let stretches: Vec<Vec<(Vec<u64>, Vec<u64>)>> = ir
-            .code
-            .blocks
-            .iter()
-            .zip(&cfg.unwinds)
-            .map(|(block, unwinds)| {
-                let mut stretches = Vec::new();
-                let mut end = block.stmts.len();
-                let mut starts: Vec<usize> = unwinds.iter().map(|unwind| unwind.position).collect();
-                starts.dedup();
-                for start in starts.into_iter().rev().chain([0]) {
-                    let mut uses = vec![0; words];
-                    let mut kept = vec![u64::MAX; words];
-                    for stmt in block.stmts[start..end].iter().rev() {
-                        step_keeping(&registers, implicit, stmt, &mut uses, &mut kept);
-                    }
-                    stretches.push((uses, kept));
-                    end = start;
+        // What the statements between two calls that unwind read before they write it, and
+        // what they keep: a pair for each such stretch, the last of a block first.
+        let mut stretches: Vec<u64> = Vec::new();
+        let mut begins = Vec::with_capacity(ir.code.blocks.len() + 1);
+        for (block, unwinds) in ir.code.blocks.iter().zip(&cfg.unwinds) {
+            begins.push(stretches.len());
+            let mut end = block.stmts.len();
+            let mut unwinds = unwinds.iter().rev().map(|unwind| unwind.position);
+            let mut next = unwinds.next();
+            loop {
+                let start = next.unwrap_or(0);
+                let begin = stretches.len();
+                stretches.resize(begin + words, 0);
+                stretches.resize(begin + 2 * words, u64::MAX);
+                let (uses, kept) = stretches[begin..].split_at_mut(words);
+                for stmt in block.stmts[start..end].iter().rev() {
+                    step_keeping(&registers, implicit, stmt, uses, kept);
                 }
-                stretches
-            })
-            .collect();
+                if next.is_none() {
+                    break;
+                }
+                end = start;
+                next = unwinds.find(|position| *position != start);
+            }
+        }
+        begins.push(stretches.len());
         let ends = Ends::of(ir, &registers);
-        let entering = backward(cfg, &vec![0u64; words], |block, entering, live| {
+        let entering = entering(cfg, words, |block, entering, live| {
             ends.live(cfg, block, entering, live);
             if ends.opaque[block] {
                 return;
             }
             let mut unwinds = cfg.unwinds[block].iter().rev().peekable();
-            for (uses, kept) in &stretches[block] {
+            for stretch in stretches[begins[block]..begins[block + 1]].chunks_exact(2 * words) {
+                let (uses, kept) = stretch.split_at(words);
                 for ((word, used), kept) in live.iter_mut().zip(uses).zip(kept) {
                     *word = used | (*word & kept);
                 }
@@ -304,18 +358,15 @@ impl Liveness {
                 // live as it is made.
                 if let Some(position) = unwinds.peek().map(|unwind| unwind.position) {
                     while let Some(unwind) = unwinds.next_if(|other| other.position == position) {
-                        add(live, &entering[unwind.pad]);
+                        add(live, entering.of(unwind.pad));
                     }
                 }
             }
         });
-        let leaving = (0..cfg.len())
-            .map(|block| {
-                let mut leaving = vec![0; words];
-                ends.live(cfg, block, &entering, &mut leaving);
-                leaving
-            })
-            .collect();
+        let mut leaving = Rows::new(cfg.len(), words);
+        for block in 0..cfg.len() {
+            ends.live(cfg, block, &entering, leaving.of_mut(block));
+        }
         Self {
             registers,
             implicit,
@@ -333,18 +384,18 @@ impl Liveness {
 
     /// The registers live as `block` is entered, ascending.
     pub fn entering(&self, block: usize) -> impl Iterator<Item = RegisterIndex> {
-        self.registers.held(&self.entering[block])
+        self.registers.held(self.entering.of(block))
     }
 
     /// Whether `register` is live as `block` is entered.
     pub fn enters(&self, block: usize, register: RegisterIndex) -> bool {
-        self.holds(&self.entering[block], register)
+        self.holds(self.entering.of(block), register)
     }
 
     /// Whether `register` is live where `block` ends. A landing pad may read
     /// more: its calls leave the block before that.
     pub fn leaves(&self, block: usize, register: RegisterIndex) -> bool {
-        self.holds(&self.leaving[block], register)
+        self.holds(self.leaving.of(block), register)
     }
 
     /// The registers live where `block` ends.
@@ -352,7 +403,7 @@ impl Liveness {
         Live {
             liveness: self,
             block,
-            held: self.leaving[block].clone(),
+            held: self.leaving.of(block).to_vec(),
         }
     }
 
@@ -415,7 +466,7 @@ impl Live<'_> {
             .iter()
             .take_while(|unwind| unwind.position == position)
         {
-            add(&mut self.held, &self.liveness.entering[unwind.pad]);
+            add(&mut self.held, self.liveness.entering.of(unwind.pad));
         }
     }
 }
@@ -434,7 +485,7 @@ pub fn unneeded_on(
 ) -> FxHashSet<Place> {
     let registers = Registers::of(ir);
     let ends = Ends::of(ir, &registers);
-    let words = registers.ascending.len().div_ceil(64);
+    let words = registers.words();
     let implicit = Implicit::of(ir);
     let droppable: Vec<Vec<bool>> = ir
         .code
@@ -444,33 +495,28 @@ pub fn unneeded_on(
         .collect();
     // Goes from the end of `block` to its start and gives `see` the places of the
     // statements that are not needed.
-    let walk =
-        |block: usize, entering: &[Vec<u64>], live: &mut [u64], see: &mut dyn FnMut(Place)| {
-            ends.live(cfg, block, entering, live);
-            if ends.opaque[block] {
-                return;
+    let walk = |block: usize, entering: &Rows, live: &mut [u64], see: &mut dyn FnMut(Place)| {
+        ends.live(cfg, block, entering, live);
+        if ends.opaque[block] {
+            return;
+        }
+        let mut unwinds = cfg.unwinds[block].iter().rev().peekable();
+        for (position, stmt) in ir.code.blocks[block].stmts.iter().enumerate().rev() {
+            let mut needed = !droppable[block][position];
+            if !needed {
+                registers.for_each_write(stmt, |word, bit| needed |= live[word] & bit != 0);
             }
-            let mut unwinds = cfg.unwinds[block].iter().rev().peekable();
-            for (position, stmt) in ir.code.blocks[block].stmts.iter().enumerate().rev() {
-                let mut needed = !droppable[block][position];
-                if !needed {
-                    for_each_write(stmt, |written| {
-                        needed |= registers
-                            .place(written)
-                            .is_some_and(|(word, bit)| live[word] & bit != 0);
-                    });
-                }
-                if needed {
-                    step(&registers, implicit, stmt, live);
-                } else {
-                    see(Place { block, position });
-                }
-                while let Some(unwind) = unwinds.next_if(|unwind| unwind.position == position) {
-                    add(live, &entering[unwind.pad]);
-                }
+            if needed {
+                step(&registers, implicit, stmt, live);
+            } else {
+                see(Place { block, position });
             }
-        };
-    let entering = backward(cfg, &vec![0u64; words], |block, entering, live| {
+            while let Some(unwind) = unwinds.next_if(|unwind| unwind.position == position) {
+                add(live, entering.of(unwind.pad));
+            }
+        }
+    };
+    let entering = entering(cfg, words, |block, entering, live| {
         walk(block, entering, live, &mut |_| {});
     });
     let mut unneeded = FxHashSet::default();
@@ -486,9 +532,7 @@ pub fn unneeded_on(
 /// The registers live on entry to each block.
 pub fn live_in(ir: &FunctionIr) -> Vec<FxHashSet<RegisterIndex>> {
     let liveness = Liveness::of(ir);
-    liveness
-        .entering
-        .iter()
-        .map(|held| liveness.registers.held(held).collect())
+    (0..ir.code.blocks.len())
+        .map(|block| liveness.entering(block).collect())
         .collect()
 }

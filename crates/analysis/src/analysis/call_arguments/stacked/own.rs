@@ -180,7 +180,7 @@ impl Own {
                             && !summary::summary(program, *target).indirect_result
                     })
                     .and_then(|_| convention.indirect_result());
-                let read = stmt.unnamed_call_reads().into_iter();
+                let read = stmt.unnamed_call_reads();
                 let read = read.filter(|register| Some(*register) != unread);
                 self.addressed
                     .extend(read.filter_map(|register| state.register(register).in_frame()));

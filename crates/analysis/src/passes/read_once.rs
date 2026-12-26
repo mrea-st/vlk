@@ -264,8 +264,7 @@ fn reader(
 fn count_operands(stmt: &Stmt, dest: RegisterIndex) -> usize {
     if stmt
         .preserved_output_sources()
-        .iter()
-        .any(|(_, source)| *source == dest)
+        .any(|(_, source)| source == dest)
     {
         return 0;
     }

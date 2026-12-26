@@ -1174,7 +1174,7 @@ fn a_call_changes_the_registers_its_stack_results_come_through() {
         let results = &Convention::GoAbi0.results()[..count];
         let outputs = call.call_outputs();
         for result in results {
-            assert!(call.call_clobbers().contains(result), "{name}: {result}");
+            assert!(call.call_clobbers().contains(*result), "{name}: {result}");
             assert!(
                 outputs.iter().any(|output| output.register == *result),
                 "{name}: {result}"

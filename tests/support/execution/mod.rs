@@ -394,7 +394,7 @@ pub fn check_candidates(
         name: name.into(),
         convention: eval::Convention {
             arguments: Convention::SysV.arguments(),
-            clobbered: &[],
+            clobbered: vlk::types::Registers::default(),
         },
         entry_registers: Vec::new(),
         initial_memory: Vec::new(),
@@ -1804,7 +1804,7 @@ pub fn assert_aggregate_oracle(candidate: &Candidate, oracle: impl Fn(&[u64], Ob
         name: "aggregate oracle".into(),
         convention: eval::Convention {
             arguments: &[],
-            clobbered: &[],
+            clobbered: vlk::types::Registers::default(),
         },
         entry_registers: Vec::new(),
         initial_memory: Vec::new(),

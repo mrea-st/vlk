@@ -89,7 +89,7 @@ fn run(ir: &FunctionIr, row: &Row) -> Outcome {
             seed: 0x1234,
             convention: eval::Convention {
                 arguments: &REGISTERS,
-                clobbered: &[],
+                clobbered: vlk_types::types::Registers::default(),
             },
             registers: &registers,
             memory: &[(COUNTER, 0), (DATA, 17)],

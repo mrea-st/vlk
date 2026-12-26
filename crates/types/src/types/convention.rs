@@ -773,57 +773,6 @@ impl Convention {
         }
     }
 
-    /// The argument registers, the goroutine and [`Self::call_extra`].
-    /// A register holding the address called (from `addressing`) is no vector count: a
-    /// variadic call sets al after choosing another register for the address. With
-    /// `floats_named`, the floating-point arguments are named apart.
-    #[must_use]
-    pub fn call_reads_through(
-        self,
-        addressing: &rustc_hash::FxHashSet<RegisterIndex>,
-        floats_named: bool,
-    ) -> Vec<RegisterIndex> {
-        let floats: &[RegisterIndex] = if floats_named {
-            &[]
-        } else {
-            self.float_arguments()
-        };
-        self.arguments()
-            .iter()
-            .chain(floats)
-            .copied()
-            .chain(self.goroutine())
-            .chain(
-                self.call_extra()
-                    .iter()
-                    .copied()
-                    .filter(|register| !addressing.contains(register)),
-            )
-            .collect()
-    }
-
-    /// The floating-point arguments, unless `floats_named`, Go's goroutine and `AArch64`'s
-    /// indirect result register. `SysV`'s vector count in al is left out: only a variadic callee reads it,
-    /// and the pseudo-C leaves its setting out.
-    #[must_use]
-    pub fn unnamed_reads(self, floats_named: bool) -> Vec<RegisterIndex> {
-        let extra: &[RegisterIndex] = match self {
-            Self::SysV => &[],
-            other => other.call_extra(),
-        };
-        let floats: &[RegisterIndex] = if floats_named {
-            &[]
-        } else {
-            self.float_arguments()
-        };
-        floats
-            .iter()
-            .chain(extra)
-            .copied()
-            .chain(self.goroutine())
-            .collect()
-    }
-
     /// The register that holds the return address where a function begins, unless the
     /// call pushes it.
     #[must_use]
@@ -1015,24 +964,15 @@ impl Convention {
     /// Registers a call may leave changed: those the callee's summary
     /// names, when it knows them, or else those the convention lets it.
     #[must_use]
-    pub fn clobbered_by(self, known: Option<Registers>) -> Vec<RegisterIndex> {
-        match known {
-            Some(known) => known.iter().collect(),
-            None => self.clobbered().to_vec(),
-        }
+    pub fn clobbered_by(self, known: Option<Registers>) -> Registers {
+        known.unwrap_or_else(|| self.clobbered())
     }
 
-    /// Whether a call may leave `register` changed: what [`Self::clobbered_by`]
-    /// holds, asked of one register without building the list.
+    /// Whether a call may leave `register` changed: whether [`Self::clobbered_by`]
+    /// holds it.
     #[must_use]
     pub fn clobbers_register(self, known: Option<Registers>, register: RegisterIndex) -> bool {
-        match known {
-            Some(known) => known.contains(register),
-            None => {
-                debug_assert!(self.clobbered().is_sorted());
-                self.clobbered().binary_search(&register).is_ok()
-            }
-        }
+        self.clobbered_by(known).contains(register)
     }
 
     /// Registers the convention keeps whatever the callee does: the stack
@@ -1069,124 +1009,186 @@ impl Convention {
         }
     }
 
+    /// The registers the convention lets a call leave changed.
     #[must_use]
-    pub fn clobbered(self) -> &'static [RegisterIndex] {
+    pub fn clobbered(self) -> Registers {
         match self {
             // And the link register x30, v0 to v7 and v16 to v31, and the
             // high halves of v8 to v15.
-            Self::Aapcs64 | Self::AppleArm64 | Self::WindowsArm64 => &[
-                0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 30, 32, 33, 34,
-                35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 49, 51, 53, 55, 57, 59, 61, 63,
-                64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84,
-                85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95,
-            ],
+            Self::Aapcs64 | Self::AppleArm64 | Self::WindowsArm64 => {
+                const {
+                    Registers::of(&[
+                        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 30, 32,
+                        33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 49, 51, 53, 55,
+                        57, 59, 61, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78,
+                        79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95,
+                    ])
+                }
+            }
             // And every xmm and ymm register, and the x87 registers, whose
             // stack a call leaves empty.
-            Self::SysV => &[
-                0, 1, 2, 6, 7, 8, 9, 10, 11, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30,
-                31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51,
-                52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72,
-                73, 74, 75, 76, 77, 78, 79, 80, 81, 282, 283, 284, 285, 286, 287, 288, 289, 290,
-                291, 292, 293, 294, 295, 296, 297,
-            ],
+            Self::SysV => {
+                const {
+                    Registers::of(&[
+                        0, 1, 2, 6, 7, 8, 9, 10, 11, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28,
+                        29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+                        48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66,
+                        67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 282, 283, 284,
+                        285, 286, 287, 288, 289, 290, 291, 292, 293, 294, 295, 296, 297,
+                    ])
+                }
+            }
             // And xmm0 to xmm5, the upper halves of every ymm register, and
             // the x87 registers.
-            Self::Win64 => &[
-                0, 1, 2, 8, 9, 10, 11, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 50, 51, 52,
-                53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73,
-                74, 75, 76, 77, 78, 79, 80, 81, 282, 283, 284, 285, 286, 287, 288, 289, 290, 291,
-                292, 293, 294, 295, 296, 297,
-            ],
+            Self::Win64 => {
+                const {
+                    Registers::of(&[
+                        0, 1, 2, 8, 9, 10, 11, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 50,
+                        51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69,
+                        70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 282, 283, 284, 285, 286,
+                        287, 288, 289, 290, 291, 292, 293, 294, 295, 296, 297,
+                    ])
+                }
+            }
             // Everything but rsp, rbp, r14 (the goroutine), r15 and xmm15,
             // which stays zero.
-            Self::GoAmd64 | Self::GoAbi0 => &[
-                0, 1, 2, 3, 6, 7, 8, 9, 10, 11, 12, 13, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28,
-                29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 50, 51,
-                52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72,
-                73, 74, 75, 76, 77, 78, 79, 80, 81, 282, 283, 284, 285, 286, 287, 288, 289, 290,
-                291, 292, 293, 294, 295, 296, 297,
-            ],
+            Self::GoAmd64 | Self::GoAbi0 => {
+                const {
+                    Registers::of(&[
+                        0, 1, 2, 3, 6, 7, 8, 9, 10, 11, 12, 13, 18, 19, 20, 21, 22, 23, 24, 25, 26,
+                        27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45,
+                        46, 47, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66,
+                        67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 282, 283, 284,
+                        285, 286, 287, 288, 289, 290, 291, 292, 293, 294, 295, 296, 297,
+                    ])
+                }
+            }
             // And the GE and Q flags and the floating-point condition and
             // saturation flags.
-            Self::Aapcs32 => &[
-                0, 1, 2, 3, 12, 14, 16, 17, 18, 19, 64, 65, 66, 67, 68, 69, 70, 71, 80, 81, 82, 83,
-                84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95,
-            ],
+            Self::Aapcs32 => {
+                const {
+                    Registers::of(&[
+                        0, 1, 2, 3, 12, 14, 16, 17, 18, 19, 64, 65, 66, 67, 68, 69, 70, 71, 80, 81,
+                        82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95,
+                    ])
+                }
+            }
             // And r9.
-            Self::AppleArm32 => &[
-                0, 1, 2, 3, 9, 12, 14, 16, 17, 18, 19, 64, 65, 66, 67, 68, 69, 70, 71, 80, 81, 82,
-                83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95,
-            ],
+            Self::AppleArm32 => {
+                const {
+                    Registers::of(&[
+                        0, 1, 2, 3, 9, 12, 14, 16, 17, 18, 19, 64, 65, 66, 67, 68, 69, 70, 71, 80,
+                        81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95,
+                    ])
+                }
+            }
             // And xmm0 to xmm7, the x87 registers and the float a call returns there.
-            Self::Cdecl | Self::Stdcall | Self::Fastcall | Self::Thiscall | Self::Regparm => &[
-                0, 1, 2, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 282, 283,
-                284, 285, 286, 287, 288, 289, 290, 291, 292, 293, 294, 295, 296, 297, 318,
-            ],
+            Self::Cdecl | Self::Stdcall | Self::Fastcall | Self::Thiscall | Self::Regparm => {
+                const {
+                    Registers::of(&[
+                        0, 1, 2, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33,
+                        282, 283, 284, 285, 286, 287, 288, 289, 290, 291, 292, 293, 294, 295, 296,
+                        297, 318,
+                    ])
+                }
+            }
             // a0 to a7, t0 to t6 and ra; ft0 to ft7, fa0 to fa7 and ft8 to
             // ft11.
-            Self::Lp64 | Self::Ilp32 => &[
-                0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 27, 32, 33, 34, 35, 36, 37, 38,
-                39, 42, 43, 44, 45, 46, 47, 48, 49, 60, 61, 62, 63,
-            ],
+            Self::Lp64 | Self::Ilp32 => {
+                const {
+                    Registers::of(&[
+                        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 27, 32, 33, 34, 35, 36,
+                        37, 38, 39, 42, 43, 44, 45, 46, 47, 48, 49, 60, 61, 62, 63,
+                    ])
+                }
+            }
             // v0, v1, a0 to a3, t0 to t9, at, gp, which a callee sets for
             // itself, ra, HI and LO; f0 to f18, the condition flags, and the
             // odd float registers where each holds a double.
-            Self::O32 => &[
-                0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 24, 27, 30, 31, 32, 34, 35,
-                36, 37, 38, 39, 40, 41, 42, 43, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62,
-                63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73,
-            ],
+            Self::O32 => {
+                const {
+                    Registers::of(&[
+                        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 24, 27, 30, 31, 32,
+                        34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 50, 51, 52, 53, 54, 55, 56, 57, 58,
+                        59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73,
+                    ])
+                }
+            }
             // v0, v1, a0 to a7, t0 to t3, t8, t9, at, ra, HI and LO; f0 to
             // f23 and the condition flags. Unlike o32, gp is the callee's
             // to keep.
-            Self::N64 => &[
-                0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 24, 30, 31, 32, 34, 35, 36,
-                37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57,
-                66, 67, 68, 69, 70, 71, 72, 73,
-            ],
-            Self::SyscallMips | Self::SyscallMips64 => &[0, 1, 5],
+            Self::N64 => {
+                const {
+                    Registers::of(&[
+                        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 24, 30, 31, 32, 34,
+                        35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53,
+                        54, 55, 56, 57, 66, 67, 68, 69, 70, 71, 72, 73,
+                    ])
+                }
+            }
+            Self::SyscallMips | Self::SyscallMips64 => const { Registers::of(&[0, 1, 5]) },
             // r3 to r12, r0, ctr and cr0.
             Self::SyscallPowerPc | Self::SyscallPowerPc64 => {
-                &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 33, 68, 69, 70, 71]
+                const { Registers::of(&[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 33, 68, 69, 70, 71]) }
             }
             // r3 to r12, r0, lr, ctr, the XER bits, f0 to f13, cr0, cr1 and
             // cr5 to cr7, the second doublewords of vs0 to vs31, and v0 to
             // v19.
-            Self::PowerPc | Self::Elfv2 => &[
-                0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43,
-                44, 45, 46, 47, 48, 49, 68, 69, 70, 71, 72, 73, 74, 75, 88, 89, 90, 91, 92, 93, 94,
-                95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111,
-                112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127,
-                128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143,
-                144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159,
-                160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171,
-            ],
-            Self::SyscallX86 => &[0, 1, 11],
-            Self::SyscallArm | Self::SyscallI386 | Self::SyscallRiscv => &[0],
+            Self::PowerPc | Self::Elfv2 => {
+                const {
+                    Registers::of(&[
+                        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41,
+                        42, 43, 44, 45, 46, 47, 48, 49, 68, 69, 70, 71, 72, 73, 74, 75, 88, 89, 90,
+                        91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107,
+                        108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122,
+                        123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137,
+                        138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152,
+                        153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167,
+                        168, 169, 170, 171,
+                    ])
+                }
+            }
+            Self::SyscallX86 => const { Registers::of(&[0, 1, 11]) },
+            Self::SyscallArm | Self::SyscallI386 | Self::SyscallRiscv => {
+                const { Registers::of(&[0]) }
+            }
             // And what Go's register ABI leaves changed but the general registers.
-            Self::GoWriteBarrier => &[
-                11, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37,
-                38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60,
-                61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81,
-                282, 283, 284, 285, 286, 287, 288, 289, 290, 291, 292, 293, 294, 295, 296, 297,
-            ],
-            Self::GoWriteBarrierArm64 => &[
-                16, 17, 25, 27, 30, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
-                48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68,
-                69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89,
-                90, 91, 92, 93, 94, 95,
-            ],
-            Self::Wasm => &TRANSFER,
+            Self::GoWriteBarrier => {
+                const {
+                    Registers::of(&[
+                        11, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35,
+                        36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 50, 51, 52, 53, 54, 55, 56,
+                        57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75,
+                        76, 77, 78, 79, 80, 81, 282, 283, 284, 285, 286, 287, 288, 289, 290, 291,
+                        292, 293, 294, 295, 296, 297,
+                    ])
+                }
+            }
+            Self::GoWriteBarrierArm64 => {
+                const {
+                    Registers::of(&[
+                        16, 17, 25, 27, 30, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45,
+                        46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64,
+                        65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83,
+                        84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95,
+                    ])
+                }
+            }
+            Self::Wasm => const { Registers::of(&TRANSFER) },
             // Everything but the stack pointer, the goroutine in x28 and the
             // frame pointer in x29, as on x86-64. A function that does set
             // x28, as setg, says so in the summary of its code.
-            Self::GoArm64 | Self::GoAbi0Arm64 => &[
-                0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
-                23, 24, 25, 26, 27, 30, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46,
-                47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67,
-                68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88,
-                89, 90, 91, 92, 93, 94, 95,
-            ],
+            Self::GoArm64 | Self::GoAbi0Arm64 => {
+                const {
+                    Registers::of(&[
+                        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+                        21, 22, 23, 24, 25, 26, 27, 30, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42,
+                        43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61,
+                        62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80,
+                        81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95,
+                    ])
+                }
+            }
         }
     }
 }

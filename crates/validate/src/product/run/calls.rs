@@ -299,7 +299,7 @@ impl Execution<'_> {
         };
         // A summary says what a callee changes until it returns. The unwinder
         // restores only what the convention has callees preserve.
-        for &register in convention.clobbered() {
+        for register in convention.clobbered() {
             fresh
                 .entry(register)
                 .or_insert_with(|| self.script.havoc(BITS));
@@ -444,7 +444,7 @@ impl Execution<'_> {
         // Both sides make one call, and the callee reads what the original says
         // it reads: a pass may name a register anew, as one the call goes through,
         // without changing what the callee takes.
-        let mut read: BTreeSet<RegisterIndex> = old_stmt.unnamed_call_reads().into_iter().collect();
+        let mut read: BTreeSet<RegisterIndex> = old_stmt.unnamed_call_reads().collect();
         // An argument one side names is compared with the register the other
         // side's call reads it from, above.
         read.retain(|register| !paired.contains(register));
@@ -530,7 +530,7 @@ impl Execution<'_> {
         let changed = old_stmt.call_clobbers();
         let mut fresh: BTreeMap<RegisterIndex, Term> = changed
             .iter()
-            .map(|&register| (register, self.script.havoc(BITS)))
+            .map(|register| (register, self.script.havoc(BITS)))
             .collect();
         if let StmtKind::Call(Call {
             target: Some(target),

@@ -178,7 +178,10 @@ fn signed_in_expr(expr: &Expr, signed: &mut FxHashSet<RegisterIndex>) {
 fn needed_assignments(
     blocks: &[Block],
     cfg: &Cfg,
-    registers: &[Vec<(Vec<RegisterIndex>, rustc_hash::FxHashSet<RegisterIndex>)>],
+    registers: &[Vec<(
+        vlk_ir::ir::visit::Writes,
+        rustc_hash::FxHashSet<RegisterIndex>,
+    )>],
     isa: Isa,
     convention: Convention,
 ) -> Vec<Vec<bool>> {
@@ -220,8 +223,8 @@ fn needed_assignments(
                 )
                 && !writes
                     .iter()
-                    .chain(reads)
-                    .any(|register| vlk_arch::arch::vector_half(isa, *register).is_some()));
+                    .chain(reads.iter().copied())
+                    .any(|register| vlk_arch::arch::vector_half(isa, register).is_some()));
         if unread || overwritten(stmts, position) {
             return false;
         }
@@ -230,7 +233,7 @@ fn needed_assignments(
                 live.extend(&entries[unwind.pad]);
             }
         }
-        live.retain(|register| writes.binary_search(register).is_err());
+        live.retain(|register| !writes.contains(register));
         live.extend(reads.iter().copied());
         true
     };
@@ -1535,7 +1538,7 @@ fn register_inputs(
     // A register read before it is written is an argument.
     let mut writes = Writes {
         float_arguments,
-        lost: convention.clobbered().iter().copied().collect(),
+        lost: convention.clobbered(),
         go,
     };
     let entry: Vec<Registers> = vlk_ir::ir::cfg::forward_on_known_ways(
@@ -1772,7 +1775,7 @@ fn call_writes(stmt: &Stmt, go: bool) -> Registers {
         written.insert(CALLED);
     }
     if go {
-        let mut clobbered: Registers = convention.clobbered().iter().copied().collect();
+        let mut clobbered = convention.clobbered();
         for output in stmt.call_outputs() {
             clobbered.remove(output.register);
         }
@@ -2470,7 +2473,6 @@ impl Origins {
             StmtKind::Call(_) => {
                 let preserved: Vec<_> = stmt
                     .preserved_output_sources()
-                    .into_iter()
                     .filter_map(|(output, source)| {
                         let dest = stmt.call_outputs()[output].dest;
                         if dest.width != 64 {

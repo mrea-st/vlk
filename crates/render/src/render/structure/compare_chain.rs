@@ -184,7 +184,7 @@ fn arriving(ir: &FunctionIr, graph: &Cfg, head: usize, first: &Test) -> Values {
         .all(|stmt| match &stmt.kind {
             StmtKind::Assign { .. } => vlk_ir::ir::visit::statement_writes(stmt)
                 .iter()
-                .all(|written| !reads.contains(written)),
+                .all(|written| !reads.contains(&written)),
             StmtKind::Store { .. } => !loads,
             _ => false,
         });

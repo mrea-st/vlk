@@ -127,7 +127,7 @@ fn compare_dispatch(ir: &FunctionIr, values: &[u64], width: u8, inputs: &[u64]) 
             seed: 123,
             convention: eval::Convention {
                 arguments: &[0],
-                clobbered: &[],
+                clobbered: vlk_types::types::Registers::default(),
             },
             registers: &registers,
             memory: &[(0x1000, 777), (0x1010, 888)],
@@ -325,7 +325,7 @@ fn sparse_dispatch_keeps_shared_case_bodies() {
             seed: 123,
             convention: eval::Convention {
                 arguments: &[0],
-                clobbered: &[],
+                clobbered: vlk_types::types::Registers::default(),
             },
             registers: &registers,
             step_limit: 1000,
@@ -464,7 +464,7 @@ fn dispatch_recovery_keeps_the_implicit_entry_before_effectful_reentry() {
                 seed: 123,
                 convention: eval::Convention {
                     arguments: &[0],
-                    clobbered: &[],
+                    clobbered: vlk_types::types::Registers::default(),
                 },
                 registers: &registers,
                 memory: &[(0x1000, 0), (0x1010, 0)],

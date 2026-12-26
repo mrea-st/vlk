@@ -217,7 +217,7 @@ impl State {
 
     fn clobber(&mut self, convention: Convention) {
         for register in convention.clobbered() {
-            self.registers.remove(register);
+            self.registers.remove(&register);
         }
         self.epoch += 1;
         for version in self.objects.values_mut() {

@@ -282,7 +282,7 @@ fn no_register_the_passes_take_as_clobbered_is_preserved() {
     ] {
         let both: Vec<RegisterIndex> = preserved(convention)
             .into_iter()
-            .filter(|register| convention.clobbered().contains(register))
+            .filter(|register| convention.clobbered().contains(*register))
             .collect();
         assert!(both.is_empty(), "{convention:?}: {both:?}");
     }

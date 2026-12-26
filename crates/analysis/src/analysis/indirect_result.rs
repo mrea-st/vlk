@@ -76,14 +76,14 @@ pub(super) fn drop_unread_indirect_result(ir: &mut FunctionIr, program: &Program
             args: Some(_),
             ..
         }) if !summary::summary(program, *target).indirect_result => {
-            after && !stmt.call_clobbers().contains(&INDIRECT)
+            after && !stmt.call_clobbers().contains(INDIRECT)
         }
         StmtKind::Call(Call {
             target: None,
             through: Some(through),
             args: Some(_),
             ..
-        }) if declared(through) => after && !stmt.call_clobbers().contains(&INDIRECT),
+        }) if declared(through) => after && !stmt.call_clobbers().contains(INDIRECT),
         _ => {
             vlk_ir::ir::visit::statement_reads_register(stmt, INDIRECT)
                 || (after && !vlk_ir::ir::visit::statement_writes_register(stmt, INDIRECT))
@@ -286,8 +286,7 @@ fn memory_through(
                 StmtKind::Call(Call { args: None, .. }) => {
                     open |= stmt
                         .unnamed_call_reads()
-                        .iter()
-                        .any(|register| state.contains_key(register));
+                        .any(|register| state.contains_key(&register));
                 }
                 _ => {}
             }
@@ -397,8 +396,7 @@ fn derive(ir: &FunctionIr, stmt: &Stmt, state: &mut Derived) {
                 || (call.args.is_none()
                     && stmt
                         .unnamed_call_reads()
-                        .iter()
-                        .any(|register| state.contains_key(register))) =>
+                        .any(|register| state.contains_key(&register))) =>
         {
             Some(
                 stmt.call_outputs()

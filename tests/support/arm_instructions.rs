@@ -46,7 +46,7 @@ pub enum ByteOrder {
 
 pub const CONVENTION: eval::Convention<'static> = eval::Convention {
     arguments: &[0, 1, 2, 3],
-    clobbered: &[0, 1, 2, 3, 12, 14],
+    clobbered: vlk::types::Registers::of(&[0, 1, 2, 3, 12, 14]),
 };
 
 /// What the argument registers a function does not take hold.

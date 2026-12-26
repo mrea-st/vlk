@@ -8,7 +8,7 @@ fn setup(memory: &[(u64, u64)]) -> Setup<'_> {
         seed: 5,
         convention: Convention {
             arguments: &[7, 6],
-            clobbered: &[0],
+            clobbered: vlk_types::types::Registers::of(&[0]),
         },
         registers: &[(7, 0x1000)],
         memory,

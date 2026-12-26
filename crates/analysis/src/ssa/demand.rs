@@ -258,8 +258,8 @@ fn statement(
     let Some(reads) = ssa.implicit_reads.get(&position) else {
         return;
     };
-    let named = stmt.unnamed_call_reads();
-    let sources = stmt.preserved_output_sources();
+    let named: Vec<RegisterIndex> = stmt.unnamed_call_reads().collect();
+    let sources: Vec<_> = stmt.preserved_output_sources().collect();
     let outputs = stmt.call_outputs();
     for (register, value) in reads {
         let read = match stmt.call() {

@@ -189,7 +189,7 @@ impl Forward for Follow<'_> {
         let state = self.frame.before(at);
         known.step(at, call, state, self.convention, self.volatile);
         for register in call.lost_unwinding() {
-            known.registers.remove(register);
+            known.registers.remove(&register);
         }
     }
 }

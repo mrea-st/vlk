@@ -493,7 +493,7 @@ fn structured_code_runs_as_its_blocks_do() {
                 seed: 1,
                 convention: eval::Convention {
                     arguments: &[0, 1, 2],
-                    clobbered: &[],
+                    clobbered: vlk_types::types::Registers::default(),
                 },
                 registers: &registers,
                 step_limit: 2000,

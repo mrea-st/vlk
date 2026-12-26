@@ -47,7 +47,7 @@ fn fallback_outputs_use_precise_clobbers_and_primary_provenance() {
     }
     assert_eq!(call.call_outputs()[0].register, 2);
     let written = super::visit::statement_writes(&call);
-    assert_eq!(written, [super::VARIABLE_BASE]);
+    assert!(written.iter().eq([super::VARIABLE_BASE]));
 }
 
 #[test]

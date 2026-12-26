@@ -15,7 +15,7 @@ fn run(ir: &FunctionIr, address: u64, word: u64) -> Outcome {
         &eval::Setup {
             convention: eval::Convention {
                 arguments: &[7],
-                clobbered: &[],
+                clobbered: vlk_types::types::Registers::default(),
             },
             registers: &registers,
             memory: &memory,

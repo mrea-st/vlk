@@ -374,7 +374,7 @@ fn passed_on(call: &Stmt, value: &Expr, ctx: &Ctx<'_>) -> Option<String> {
     if ctx.results.is_empty()
         || crate::render::results::slots(&ctx.results, ctx.isa) != args.len()
         || super::results(call, ctx) != Some(ctx.results.as_slice())
-        || !call.preserved_output_sources().is_empty()
+        || call.preserved_output_sources().next().is_some()
     {
         return None;
     }
@@ -524,7 +524,7 @@ fn results(call: &Stmt, used: &[(usize, &CallOutput)], ctx: &Ctx<'_>) -> Body {
         return lines;
     }
     let scalar = scalar_output(call, ctx);
-    let preserved = call.preserved_output_sources();
+    let preserved: Vec<_> = call.preserved_output_sources().collect();
     if let Some(lines) = members(call, &text, used, &preserved, ctx) {
         return lines;
     }

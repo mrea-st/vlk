@@ -17,7 +17,7 @@ fn execute_return_value(
     let setup = eval::Setup {
         convention: eval::Convention {
             arguments: &[],
-            clobbered: &[0, 1, 2],
+            clobbered: vlk_types::types::Registers::of(&[0, 1, 2]),
         },
         registers,
         memory,

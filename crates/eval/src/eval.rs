@@ -26,6 +26,7 @@ pub mod trials;
 use machine::{Machine, Seeded};
 use vlk_ir::ir::semantics::{case_taken, holds};
 use vlk_ir::ir::{self, Block, Expr, FunctionIr, RegRef, Stmt, StmtKind};
+use vlk_types::types::Registers;
 
 pub const STACK_TOP: u64 = 0x7fff_ff00_0000;
 
@@ -59,7 +60,7 @@ fn start_stack(ir: &FunctionIr) -> u64 {
 #[derive(Default)]
 pub struct Convention<'a> {
     pub arguments: &'a [RegisterIndex],
-    pub clobbered: &'a [RegisterIndex],
+    pub clobbered: Registers,
 }
 
 pub struct Setup<'a> {
@@ -444,11 +445,11 @@ impl Interpreter<'_> {
         for index in self.convention.clobbered {
             let value = hash(
                 self.machine.space.seed ^ ordinal,
-                0x2_0000 + u64::from(*index),
+                0x2_0000 + u64::from(index),
             );
             self.machine
                 .registers
-                .insert(*index, observe.result(target, *index, value));
+                .insert(index, observe.result(target, index, value));
         }
     }
 
@@ -591,17 +592,17 @@ impl Interpreter<'_> {
                         let effects: Vec<(RegisterIndex, u64)> = changed
                             .iter()
                             .map(|index| {
-                                let value =
-                                    if outputs.iter().any(|output| output.register == *index) {
-                                        let value = hash(
-                                            self.machine.space.seed ^ ordinal,
-                                            0x2_0000 + u64::from(*index),
-                                        );
-                                        observe.result(target, *index, value)
-                                    } else {
-                                        observe.unreliable()
-                                    };
-                                (*index, value)
+                                let value = if outputs.iter().any(|output| output.register == index)
+                                {
+                                    let value = hash(
+                                        self.machine.space.seed ^ ordinal,
+                                        0x2_0000 + u64::from(index),
+                                    );
+                                    observe.result(target, index, value)
+                                } else {
+                                    observe.unreliable()
+                                };
+                                (index, value)
                             })
                             .collect();
                         // A callee declared to return a narrow integer
@@ -748,7 +749,7 @@ mod tests {
             seed: 3,
             convention: Convention {
                 arguments: &[0, 1],
-                clobbered: &[0, 1],
+                clobbered: Registers::of(&[0, 1]),
             },
             registers,
             step_limit: 100,

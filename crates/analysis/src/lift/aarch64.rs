@@ -816,7 +816,7 @@ fn leaves_preserved(
             }
             StmtKind::Assign { dest, .. } => {
                 return (general.contains(&dest.index) || vectors.contains(&dest.index))
-                    && !convention.clobbered().contains(&dest.index)
+                    && !convention.clobbered().contains(dest.index)
                     && !stored.contains(&dest.index);
             }
             _ => {}

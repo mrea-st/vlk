@@ -1214,7 +1214,7 @@ impl Runner<'_> {
                     ));
                 }
             };
-            for &register in convention.clobbered() {
+            for register in convention.clobbered() {
                 self.assign_fact(
                     RegRef {
                         index: register,
@@ -1410,12 +1410,12 @@ impl Runner<'_> {
 
     fn external_result(&mut self, convention: Convention, value: Option<u64>) {
         if let Some(recovery) = &mut self.recovery {
-            for &register in convention.clobbered() {
+            for register in convention.clobbered() {
                 recovery.registers.remove(&register);
             }
             recovery.registers.remove(&vlk_arch::arch::RETURN);
         }
-        for &register in convention.clobbered() {
+        for register in convention.clobbered() {
             self.assign_fact(
                 RegRef {
                     index: register,

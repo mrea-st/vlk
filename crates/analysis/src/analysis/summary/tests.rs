@@ -451,11 +451,7 @@ fn known_go_runtime_summaries() {
         program.image_mut();
         let addr = address(&program, name);
         let summary = super::summary(&program, addr);
-        let convention: Registers = crate::lift::convention_of(&program, addr)
-            .clobbered()
-            .iter()
-            .copied()
-            .collect();
+        let convention = crate::lift::convention_of(&program, addr).clobbered();
         let arguments = summary.arguments.expect("known arguments");
         let called = crate::lift::convention_of(&program, addr);
         assert_eq!(arguments.count_in(called.arguments()), arity, "{name}");

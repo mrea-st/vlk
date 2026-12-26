@@ -121,7 +121,7 @@ fn a_register_read_after_a_call_is_one_the_call_keeps() {
             panic!("a call");
         };
         let set = Convention::O32.clobbered_by(*clobbers);
-        (set.contains(&3), set.contains(&4))
+        (set.contains(3), set.contains(4))
     };
     // call; s1 = a1 + 1: the code counts on a1, not on a2.
     let read = assign(17, Expr::bin(BinOp::Add, Expr::reg(3, 32), Expr::number(1)));

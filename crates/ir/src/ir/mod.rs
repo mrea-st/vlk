@@ -1705,31 +1705,29 @@ impl Call {
     /// Has the call return `outputs`, which changes their registers.
     pub fn set_outputs(&mut self, outputs: Vec<CallOutput>) {
         for output in &outputs {
-            if !self
-                .convention
-                .clobbers_register(self.clobbers, output.register)
-            {
-                let convention = self.convention;
-                self.clobbers
-                    .get_or_insert_with(|| convention.clobbered().iter().copied().collect())
-                    .insert(output.register);
+            let mut clobbered = self.clobbered();
+            if !clobbered.contains(output.register) {
+                clobbered.insert(output.register);
+                self.clobbers = Some(clobbered);
             }
         }
         self.outputs = outputs;
     }
 
+    /// The registers the call may leave changed.
     #[must_use]
-    pub fn preserved_output_sources(&self) -> Vec<(usize, RegisterIndex)> {
+    pub fn clobbered(&self) -> Registers {
+        self.convention.clobbered_by(self.clobbers)
+    }
+
+    /// The outputs, by position, that are left in a register the call keeps.
+    pub fn preserved_output_sources(&self) -> impl Iterator<Item = (usize, RegisterIndex)> {
+        let clobbered = |register| self.convention.clobbers_register(self.clobbers, register);
         self.outputs
             .iter()
             .enumerate()
-            .filter(|(_, output)| {
-                !self
-                    .convention
-                    .clobbers_register(self.clobbers, output.register)
-            })
             .map(|(index, output)| (index, output.register))
-            .collect()
+            .filter(move |(_, register)| !clobbered(*register))
     }
 
     /// Whether the call may pass arguments that `args` does not list.
@@ -1738,27 +1736,41 @@ impl Call {
         self.args.is_none() || self.undecided
     }
 
-    /// The registers the call reads that `args` does not name.
-    #[must_use]
-    pub fn unnamed_reads(&self) -> Vec<RegisterIndex> {
-        let mut addressing = rustc_hash::FxHashSet::default();
-        if let Some(through) = &self.through {
-            visit::collect_reads(through, &mut addressing);
-        }
-        if self.args.is_none() {
-            return self
-                .convention
-                .call_reads_through(&addressing, self.floats_named);
-        }
-        // The register a call goes through holds the callee's address,
-        // not an argument the convention reads unnamed.
-        self.convention
-            .unnamed_reads(self.floats_named)
+    /// The registers the call reads that it does not name: its arguments where `args` lists
+    /// none, the floating-point ones unless it names those, the goroutine and
+    /// [`Convention::call_extra`]. `SysV`'s vector count in al is left out beside `args`:
+    /// only a variadic callee reads it, and the pseudo-C leaves its setting out.
+    pub fn unnamed_reads(&self) -> impl Iterator<Item = RegisterIndex> {
+        const NONE: &[RegisterIndex] = &[];
+        let convention = self.convention;
+        let floats = if self.floats_named {
+            NONE
+        } else {
+            convention.float_arguments()
+        };
+        let extra = convention.call_extra();
+        let (arguments, before, after) = match (&self.args, convention) {
+            (None, _) => (convention.arguments(), NONE, extra),
+            (Some(_), Convention::SysV) => (NONE, NONE, NONE),
+            (Some(_), _) => (NONE, extra, NONE),
+        };
+        // The register a call goes through holds the callee's address, not an argument the
+        // convention reads unnamed, nor a vector count: a variadic call sets al after choosing
+        // another register for the address.
+        let addressing = move |register: RegisterIndex| {
+            extra.contains(&register)
+                && self
+                    .through
+                    .as_ref()
+                    .is_some_and(|through| visit::reads_register(through, register))
+        };
+        [arguments, floats, before]
             .into_iter()
-            .filter(|register| {
-                !addressing.contains(register) || !self.convention.call_extra().contains(register)
-            })
-            .collect()
+            .flatten()
+            .copied()
+            .chain(convention.goroutine())
+            .chain(after.iter().copied())
+            .filter(move |register| !addressing(*register))
     }
 }
 
@@ -1846,8 +1858,10 @@ impl Stmt {
     /// restores only those the convention keeps, whatever a summary says the callee leaves
     /// where it returns.
     #[must_use]
-    pub fn lost_unwinding(&self) -> &'static [RegisterIndex] {
-        self.call().map_or(&[], |call| call.convention.clobbered())
+    pub fn lost_unwinding(&self) -> Registers {
+        self.call()
+            .map(|call| call.convention.clobbered())
+            .unwrap_or_default()
     }
 
     pub fn call_mut(&mut self) -> Option<&mut Call> {
@@ -1871,23 +1885,19 @@ impl Stmt {
         self.call().and_then(Call::primary_output)
     }
 
-    #[must_use]
-    pub fn preserved_output_sources(&self) -> Vec<(usize, RegisterIndex)> {
+    pub fn preserved_output_sources(&self) -> impl Iterator<Item = (usize, RegisterIndex)> {
         self.call()
-            .map(Call::preserved_output_sources)
-            .unwrap_or_default()
+            .into_iter()
+            .flat_map(Call::preserved_output_sources)
     }
 
     #[must_use]
-    pub fn call_clobbers(&self) -> Vec<RegisterIndex> {
-        self.call()
-            .map(|call| call.convention.clobbered_by(call.clobbers))
-            .unwrap_or_default()
+    pub fn call_clobbers(&self) -> Registers {
+        self.call().map(Call::clobbered).unwrap_or_default()
     }
 
-    #[must_use]
-    pub fn unnamed_call_reads(&self) -> Vec<RegisterIndex> {
-        self.call().map(Call::unnamed_reads).unwrap_or_default()
+    pub fn unnamed_call_reads(&self) -> impl Iterator<Item = RegisterIndex> {
+        self.call().into_iter().flat_map(Call::unnamed_reads)
     }
 
     /// The expressions the statement evaluates, in order.

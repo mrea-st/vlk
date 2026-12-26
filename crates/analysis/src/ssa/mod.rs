@@ -172,7 +172,7 @@ fn unnamed_reads(stmt: &Stmt, goroutine: Option<RegisterIndex>) -> Vec<RegisterI
         // A call reads its argument registers whether or not it also names one, as the
         // address it calls through.
         StmtKind::Call(call) => {
-            let mut sources = call.unnamed_reads();
+            let mut sources: Vec<_> = call.unnamed_reads().collect();
             // A register the call reads besides its arguments that holds the address it
             // calls through is read too once a variable holds the address instead.
             if let Some(through) = &call.through {
@@ -185,7 +185,6 @@ fn unnamed_reads(stmt: &Stmt, goroutine: Option<RegisterIndex>) -> Vec<RegisterI
             }
             sources.extend(
                 call.preserved_output_sources()
-                    .into_iter()
                     .map(|(_, register)| register),
             );
             sources.sort_unstable();

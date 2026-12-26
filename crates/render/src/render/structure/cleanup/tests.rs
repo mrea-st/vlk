@@ -580,7 +580,7 @@ fn unreachable_exits_after_terminal_nested_switches_are_removed() {
                     seed: 1,
                     convention: eval::Convention {
                         arguments: &[0, 1],
-                        clobbered: &[],
+                        clobbered: vlk_types::types::Registers::default(),
                     },
                     registers: &registers,
                     step_limit: 1000,
@@ -715,7 +715,7 @@ fn a_reachable_break_after_a_nonterminal_nested_switch_stays() {
                 seed: 1,
                 convention: eval::Convention {
                     arguments: &[0, 1],
-                    clobbered: &[],
+                    clobbered: vlk_types::types::Registers::default(),
                 },
                 registers: &registers,
                 step_limit: 1000,
@@ -832,7 +832,7 @@ fn reachable_continues_and_label_entries_are_preserved() {
             seed: 1,
             convention: eval::Convention {
                 arguments: &[0],
-                clobbered: &[],
+                clobbered: vlk_types::types::Registers::default(),
             },
             registers: &registers,
             step_limit: 1000,

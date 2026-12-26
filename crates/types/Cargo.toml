@@ -8,7 +8,6 @@ repository.workspace = true
 description = "C types and calling conventions of the vlk decompiler"
 
 [dependencies]
-rustc-hash.workspace = true
 serde.workspace = true
 vlk-arch.workspace = true
 vlk-base.workspace = true

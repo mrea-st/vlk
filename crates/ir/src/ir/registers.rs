@@ -1,3 +1,4 @@
+pub(super) mod by_word;
 pub mod temporaries;
 
 use vlk_arch::arch::RegisterIndex;

@@ -1,5 +1,6 @@
 use rustc_hash::FxHashSet;
 use vlk_arch::arch::RegisterIndex;
+use vlk_types::types::Registers;
 
 use crate::ir::{BinOp, Call, Expr, Stmt, StmtKind};
 
@@ -333,13 +334,17 @@ pub fn statement_reads(stmt: &Stmt) -> FxHashSet<RegisterIndex> {
 }
 
 /// The registers `stmt` sets to values of its own, with the bits it sets.
-pub fn statement_destinations(stmt: &Stmt) -> Vec<super::RegRef> {
-    match &stmt.kind {
-        StmtKind::Machine { outputs, .. } => outputs.clone(),
-        StmtKind::Assign { dest, .. } => vec![*dest],
-        StmtKind::Call(Call { outputs, .. }) => outputs.iter().map(|output| output.dest).collect(),
-        _ => Vec::new(),
-    }
+pub fn statement_destinations(stmt: &Stmt) -> impl Iterator<Item = super::RegRef> {
+    let (outputs, dest): (&[super::RegRef], _) = match &stmt.kind {
+        StmtKind::Machine { outputs, .. } => (outputs, None),
+        StmtKind::Assign { dest, .. } => (&[], Some(*dest)),
+        _ => (&[], None),
+    };
+    outputs
+        .iter()
+        .copied()
+        .chain(dest)
+        .chain(stmt.call_outputs().iter().map(|output| output.dest))
 }
 
 pub fn statement_destinations_mut(stmt: &mut Stmt) -> Vec<&mut super::RegRef> {
@@ -353,56 +358,94 @@ pub fn statement_destinations_mut(stmt: &mut Stmt) -> Vec<&mut super::RegRef> {
     }
 }
 
-/// The registers `stmt` writes, ascending and each once.
-pub fn statement_writes(stmt: &Stmt) -> Vec<RegisterIndex> {
-    if let StmtKind::Assign { dest, .. } = &stmt.kind {
-        return vec![dest.index];
+/// The registers a statement writes.
+#[derive(Clone, Debug, Default)]
+pub struct Writes {
+    pub machine: Registers,
+    /// The only other one, where there is no more than one.
+    other: Option<RegisterIndex>,
+    /// The others where there are more, ascending and each once.
+    others: Vec<RegisterIndex>,
+}
+
+impl Writes {
+    pub fn contains(&self, register: &RegisterIndex) -> bool {
+        self.machine.contains(*register) || self.others().any(|other| other == *register)
     }
-    use vlk_types::types::Registers;
-    let mut machine = Registers::default();
-    let mut others = Vec::new();
-    for_each_write(stmt, |register| {
+
+    /// Those that are no registers of the machine, ascending and each once.
+    pub fn others(&self) -> impl Iterator<Item = RegisterIndex> {
+        self.other.into_iter().chain(self.others.iter().copied())
+    }
+
+    /// All of them, ascending and each once.
+    pub fn iter(&self) -> impl Iterator<Item = RegisterIndex> {
+        self.machine.iter().chain(self.others())
+    }
+}
+
+impl IntoIterator for Writes {
+    type Item = RegisterIndex;
+    type IntoIter = std::iter::Chain<
+        std::iter::Chain<
+            <Registers as IntoIterator>::IntoIter,
+            std::option::IntoIter<RegisterIndex>,
+        >,
+        std::vec::IntoIter<RegisterIndex>,
+    >;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.machine.iter().chain(self.other).chain(self.others)
+    }
+}
+
+/// The registers `stmt` writes.
+pub fn statement_writes(stmt: &Stmt) -> Writes {
+    let mut writes = Writes::default();
+    if let StmtKind::Call(call) = &stmt.kind {
+        writes.machine = unnamed_clobbers(call);
+    }
+    for_each_named_write(stmt, |register| {
         if register < Registers::LIMIT {
-            machine.insert(register);
+            writes.machine.insert(register);
+        } else if writes.others.is_empty() && writes.other.is_none_or(|other| other == register) {
+            writes.other = Some(register);
         } else {
-            others.push(register);
+            writes.others.extend(writes.other.take());
+            writes.others.push(register);
         }
     });
-    others.sort_unstable();
-    others.dedup();
-    if machine.is_empty() {
-        return others;
+    writes.others.sort_unstable();
+    writes.others.dedup();
+    writes
+}
+
+/// The registers `call` leaves changed and names no output for.
+fn unnamed_clobbers(call: &Call) -> Registers {
+    let mut clobbered = call.clobbered();
+    for output in &call.outputs {
+        clobbered.remove(output.register);
     }
-    machine.iter().chain(others).collect()
+    clobbered
 }
 
 /// Calls `write` with each register `stmt` writes; one it writes in two
 /// ways comes twice.
 pub fn for_each_write(stmt: &Stmt, mut write: impl FnMut(RegisterIndex)) {
+    for_each_named_write(stmt, &mut write);
+    if let StmtKind::Call(call) = &stmt.kind {
+        unnamed_clobbers(call).iter().for_each(write);
+    }
+}
+
+/// [`for_each_write`] without what a call leaves changed and names no output for.
+fn for_each_named_write(stmt: &Stmt, mut write: impl FnMut(RegisterIndex)) {
     match &stmt.kind {
         StmtKind::Machine { outputs, .. } => outputs.iter().for_each(|dest| write(dest.index)),
         StmtKind::Assign { dest, .. } => write(dest.index),
-        StmtKind::Call(Call {
-            outputs,
-            convention,
-            clobbers,
-            ..
-        }) => {
-            for output in outputs {
+        StmtKind::Call(call) => {
+            for output in &call.outputs {
                 write(output.dest.index);
-            }
-            let mut clobber = |register: RegisterIndex| {
-                if !outputs.iter().any(|output| output.register == register) {
-                    write(register);
-                }
-            };
-            match clobbers {
-                Some(known) => known.iter().for_each(&mut clobber),
-                None => convention
-                    .clobbered()
-                    .iter()
-                    .copied()
-                    .for_each(&mut clobber),
             }
         }
         // An unmodeled instruction may leave changed the registers it names,
@@ -453,7 +496,7 @@ pub fn statements_registers<'a>(
     registers
 }
 
-pub fn statement_registers(stmt: &Stmt) -> (Vec<RegisterIndex>, FxHashSet<RegisterIndex>) {
+pub fn statement_registers(stmt: &Stmt) -> (Writes, FxHashSet<RegisterIndex>) {
     let writes = statement_writes(stmt);
     let mut reads = FxHashSet::default();
     collect_statement_reads(stmt, &mut reads);
@@ -500,7 +543,6 @@ pub fn collect_statement_reads(stmt: &Stmt, reads: &mut rustc_hash::FxHashSet<Re
         reads.extend(stmt.unnamed_call_reads());
         reads.extend(
             stmt.preserved_output_sources()
-                .into_iter()
                 .map(|(_, register)| register),
         );
     }

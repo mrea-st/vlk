@@ -94,7 +94,7 @@ struct Abi {
     register_bits: u32,
     widths: Widths,
     arguments: Vec<RegisterIndex>,
-    clobbered: &'static [RegisterIndex],
+    clobbered: vlk::types::Registers,
     /// Where the first argument passed on the stack lies above the stack
     /// pointer, and how many bytes each takes.
     stack: u64,

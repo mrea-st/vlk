@@ -50,11 +50,7 @@ pub fn redundant_copy_renames(ir: &FunctionIr) -> Option<FxHashMap<RegisterIndex
         if matches!(&stmt.kind, StmtKind::Call(_)) {
             excluded.extend(reads);
         }
-        excluded.extend(
-            stmt.preserved_output_sources()
-                .iter()
-                .map(|(_, source)| *source),
-        );
+        excluded.extend(stmt.preserved_output_sources().map(|(_, source)| source));
     }
     copies.retain(|dest, _| !excluded.contains(dest));
     if copies.is_empty() {

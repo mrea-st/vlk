@@ -172,7 +172,7 @@ impl CallerFrame {
                 let sp = vlk_arch::arch::stack_pointer(self.isa);
                 let through = usize::from(stmt.plain_machine_memory().is_some());
                 let named = stmt.operands().into_iter().skip(through);
-                let unnamed = stmt.unnamed_call_reads().into_iter();
+                let unnamed = stmt.unnamed_call_reads();
                 named
                     .map(|operand| state.value(operand))
                     .chain(

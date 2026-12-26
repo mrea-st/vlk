@@ -227,7 +227,7 @@ fn known_runtime_summary(program: &Program, addr: u64) -> Option<Summary> {
     } else if noreturn {
         Registers::default()
     } else {
-        convention.clobbered().iter().copied().collect()
+        convention.clobbered()
     };
     Some(Summary {
         arguments: Some(Arc::new(Arguments {

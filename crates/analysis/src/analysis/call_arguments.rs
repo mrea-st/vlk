@@ -314,9 +314,9 @@ pub(super) fn set_up_arguments(
                     }
                     _ => None,
                 };
-                touched.extend(writes.iter().copied());
-                for register in &writes {
-                    entry_values.remove(register);
+                touched.extend(writes.iter());
+                for register in writes.iter() {
+                    entry_values.remove(&register);
                 }
                 if let (
                     Stmt {
@@ -579,8 +579,8 @@ pub(super) fn set_up_arguments(
             used = false;
             written.clear();
             addressed.clear();
-            for register in &writes {
-                entry_values.remove(register);
+            for register in writes.iter() {
+                entry_values.remove(&register);
             }
             touched.extend(writes);
         }

@@ -1,4 +1,4 @@
-use super::{CallKind, Convention, Extension, Registers};
+use super::{CallKind, Convention, Extension};
 use crate::types::CType;
 use vlk_base::target::{Format, Isa};
 
@@ -382,8 +382,9 @@ fn go_s_write_barrier_returns_its_buffer_where_the_isa_puts_it() {
         (Convention::GoWriteBarrierArm64, Convention::GoArm64, 32),
     ] {
         let others = |convention: Convention| {
-            let clobbered = convention.clobbered().iter().copied();
-            clobbered
+            convention
+                .clobbered()
+                .iter()
                 .filter(|register| *register >= general)
                 .collect::<Vec<_>>()
         };
@@ -453,62 +454,11 @@ fn a_definition_is_laid_out_for_every_convention_of_its_target() {
 #[test]
 fn only_apples_32_bit_arm_calls_change_r9() {
     let of = |format| Convention::of(Isa::Arm32, format, false);
-    let changed = |format| {
-        of(format)
-            .clobbered()
-            .iter()
-            .copied()
-            .collect::<Registers>()
-    };
+    let changed = |format| of(format).clobbered();
     assert_eq!(of(Format::MachO), Convention::AppleArm32);
     assert_eq!(of(Format::Elf), Convention::Aapcs32);
     assert!(!changed(Format::Elf).contains(9));
     let mut expected = changed(Format::Elf);
     expected.insert(9);
     assert_eq!(changed(Format::MachO), expected);
-}
-
-/// [`Convention::clobbers_register`] searches them by halves.
-#[test]
-fn the_registers_a_call_may_change_are_listed_in_order() {
-    for convention in [
-        Convention::Aapcs64,
-        Convention::AppleArm64,
-        Convention::Aapcs32,
-        Convention::AppleArm32,
-        Convention::Lp64,
-        Convention::Ilp32,
-        Convention::O32,
-        Convention::N64,
-        Convention::SysV,
-        Convention::Win64,
-        Convention::Cdecl,
-        Convention::Stdcall,
-        Convention::Fastcall,
-        Convention::Thiscall,
-        Convention::Regparm,
-        Convention::GoAmd64,
-        Convention::GoArm64,
-        Convention::SyscallX86,
-        Convention::SyscallI386,
-        Convention::SyscallArm,
-        Convention::SyscallMips,
-        Convention::SyscallMips64,
-        Convention::SyscallRiscv,
-        Convention::PowerPc,
-        Convention::SyscallPowerPc,
-        Convention::Elfv2,
-        Convention::SyscallPowerPc64,
-        Convention::GoWriteBarrier,
-        Convention::GoWriteBarrierArm64,
-        Convention::GoAbi0,
-        Convention::GoAbi0Arm64,
-        Convention::Wasm,
-        Convention::WindowsArm64,
-    ] {
-        assert!(
-            convention.clobbered().is_sorted_by(|one, next| one < next),
-            "{convention:?}"
-        );
-    }
 }

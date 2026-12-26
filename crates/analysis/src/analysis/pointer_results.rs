@@ -223,7 +223,7 @@ fn read_after(ir: &FunctionIr) -> Vec<(&Stmt, FxHashSet<RegisterIndex>)> {
                 }
             }
         }
-        live.retain(|register| writes.binary_search(register).is_err());
+        live.retain(|register| !writes.contains(register));
         live.extend(reads);
     };
     let cfg = vlk_ir::ir::cfg::Cfg::of(ir);

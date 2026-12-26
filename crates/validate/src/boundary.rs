@@ -516,13 +516,7 @@ pub fn changed(ir: &FunctionIr) -> Returned {
         ir,
         sp,
         pointer: u32::from(vlk_arch::arch::pointer_bits(ir.isa)),
-        clobbered: ir
-            .declaration
-            .convention
-            .clobbered()
-            .iter()
-            .copied()
-            .collect(),
+        clobbered: ir.declaration.convention.clobbered().iter().collect(),
         addressed_saves: std::cell::Cell::new(false),
         placed: BTreeMap::new(),
         returns: BTreeMap::new(),
@@ -615,7 +609,7 @@ pub fn result_places(ir: &FunctionIr, places: &mut Vec<Option<RegisterIndex>>) {
         for (place, value) in places.iter_mut().zip(values) {
             if let Expr::Reg { index, .. } = value
                 && (integers.iter().chain(floats).any(|result| result == index)
-                    || *index < vlk_ir::ir::TEMP_BASE && !clobbered.contains(index))
+                    || *index < vlk_ir::ir::TEMP_BASE && !clobbered.contains(*index))
             {
                 place.get_or_insert(*index);
             }
@@ -1015,7 +1009,7 @@ fn before(stmt: &Stmt, pointer: u32, wanted: &mut Wanted, found: &mut BTreeMap<u
             {
                 let holding = match outputs.iter().find(|(source, _)| *source == register) {
                     Some((_, dest)) => *dest,
-                    None if clobbers.contains(&register) => register,
+                    None if clobbers.contains(register) => register,
                     None => continue,
                 };
                 if let (Some(target), Some(&read)) = (target, wanted.get(&holding))
@@ -1024,8 +1018,8 @@ fn before(stmt: &Stmt, pointer: u32, wanted: &mut Wanted, found: &mut BTreeMap<u
                     want(found.entry(*target).or_default(), register, read);
                 }
             }
-            for register in clobbers.iter().chain(outputs.iter().map(|(_, dest)| dest)) {
-                wanted.remove(register);
+            for register in clobbers.iter().chain(outputs.iter().map(|(_, dest)| *dest)) {
+                wanted.remove(&register);
             }
             if let Some(through) = through {
                 operands(through, sure(pointer), pointer, wanted);

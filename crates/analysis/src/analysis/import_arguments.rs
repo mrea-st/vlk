@@ -3446,7 +3446,7 @@ fn passes_a_value(
                         || steps(&stmts[position])
                         || vlk_ir::ir::visit::statement_writes(stmt)
                             .iter()
-                            .any(|register| !argument(*register)))
+                            .any(|register| !argument(register)))
             }));
     let leaving = kind == CallKind::Tail
         && match value {

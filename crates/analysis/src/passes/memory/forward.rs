@@ -138,7 +138,7 @@ impl Forward for Stores<'_> {
     fn unwind(&mut self, known: &mut Vec<Stored>, at: Place, call: &Stmt) {
         self.forget(known, at, call);
         let lost = call.lost_unwinding();
-        known.retain(|stored| !lost.iter().any(|register| stored.reads.contains(register)));
+        known.retain(|stored| !lost.iter().any(|register| stored.reads.contains(&register)));
     }
 }
 

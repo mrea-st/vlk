@@ -994,7 +994,6 @@ dependencies = [
 name = "vlk-types"
 version = "0.4.0"
 dependencies = [
- "rustc-hash",
  "serde",
  "vlk-arch",
  "vlk-base",

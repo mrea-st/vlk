@@ -31,7 +31,7 @@ impl State {
         let Some(result) = self.library(binary, hook, convention)? else {
             return Err(invalid(format!("unsupported Linux syscall {number}")).into());
         };
-        for &register in convention.clobbered() {
+        for register in convention.clobbered() {
             self.registers.remove(&register);
         }
         self.registers.insert(0, result.clone());

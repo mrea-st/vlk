@@ -1761,7 +1761,7 @@ pub(crate) fn call(
     {
         // One that takes the pointer to write returns no buffer.
         let clobbers = (registers.len() == 2).then(|| {
-            let mut clobbers: Registers = convention.clobbered().iter().copied().collect();
+            let mut clobbers = convention.clobbered();
             for result in convention.results() {
                 clobbers.remove(*result);
             }
@@ -1819,7 +1819,7 @@ pub(crate) fn call(
     let mut outputs = vlk_ir::ir::fallback_call_outputs(convention, image.isa, clobbers);
     // What a function leaves in a register it should have kept, as one that switches
     // Go's goroutine does, its callers go on with.
-    let kept = |register: &RegisterIndex| !convention.clobbered().contains(register);
+    let kept = |register: &RegisterIndex| !convention.clobbered().contains(*register);
     let changed = clobbers.iter().flat_map(|clobbers| clobbers.iter());
     outputs.extend(changed.filter(kept).map(|register| CallOutput {
         register,

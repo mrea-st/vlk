@@ -81,7 +81,7 @@ pub(super) fn lost(call: &Stmt) -> impl Iterator<Item = RegisterIndex> {
         .call()
         .and_then(|call| call.convention.landing_pad_registers());
     let received = received.map(|(exception, selector)| [exception, selector]);
-    let lost = call.lost_unwinding().iter().copied();
+    let lost = call.lost_unwinding().iter();
     lost.filter(move |register| received.is_none_or(|received| !received.contains(register)))
 }
 

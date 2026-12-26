@@ -96,7 +96,7 @@ fn run(ir: &FunctionIr, registers: &[(RegisterIndex, u64)], memory: &[(u64, u64)
         &Setup {
             convention: eval::Convention {
                 arguments: &[7, 6],
-                clobbered: &[],
+                clobbered: vlk_types::types::Registers::default(),
             },
             registers,
             memory,

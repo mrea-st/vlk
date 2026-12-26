@@ -124,7 +124,7 @@ mod hand_written {
                 seed: 1,
                 convention: eval::Convention {
                     arguments: &[0, COUNTER],
-                    clobbered: &[],
+                    clobbered: vlk_types::types::Registers::default(),
                 },
                 registers: &registers,
                 memory: &[(CELL, 0)],

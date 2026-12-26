@@ -513,11 +513,12 @@ fn further_result_moves(
 /// read cut to its width. False where a call reads the register without naming it; the
 /// statement then stays.
 pub fn substitute(stmt: &mut Stmt, dest: RegRef, value: &Expr) -> bool {
-    if stmt.unnamed_call_reads().contains(&dest.index)
+    if stmt
+        .unnamed_call_reads()
+        .any(|register| register == dest.index)
         || stmt
             .preserved_output_sources()
-            .iter()
-            .any(|(_, register)| *register == dest.index)
+            .any(|(_, register)| register == dest.index)
     {
         return false;
     }

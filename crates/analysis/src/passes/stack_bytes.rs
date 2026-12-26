@@ -279,7 +279,7 @@ fn prepare_inner(ir: &mut FunctionIr, entry: Entry) -> Option<Option<Incoming>> 
         let mut block_facts = Vec::new();
         for (position, original) in body.stmts.iter().enumerate() {
             let mut stmt = original.clone();
-            let unnamed = stmt.unnamed_call_reads();
+            let unnamed: Vec<RegisterIndex> = stmt.unnamed_call_reads().collect();
             let points = |register: &RegisterIndex| state.register(*register).may_point();
             if unnamed.iter().any(points)
                 || variable_registers

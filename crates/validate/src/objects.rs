@@ -279,7 +279,6 @@ fn unplaced(objects: &FrameObjects, state: &FrameAddresses, stmt: &Stmt) -> Opti
             ..
         } if stmt
             .unnamed_call_reads()
-            .into_iter()
             .any(|register| !state.outside(&Expr::reg(register, 64))) =>
         {
             Some("a callee may take a frame address in a register the call does not name")

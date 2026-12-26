@@ -1876,7 +1876,7 @@ impl State {
         if self.stop.is_some() {
             return Ok(());
         }
-        for &register in convention.clobbered() {
+        for register in convention.clobbered() {
             if kind == CallKind::Tail && self.isa == Isa::AArch64 && register == 30 {
                 continue;
             }

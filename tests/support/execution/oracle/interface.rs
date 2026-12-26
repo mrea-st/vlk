@@ -156,7 +156,7 @@ struct Seen {
 /// The program's functions as lifted, by address, with what declares them.
 pub struct Program {
     pub convention: Convention,
-    pub clobbered: &'static [RegisterIndex],
+    pub clobbered: vlk::types::Registers,
     lifted: BTreeMap<u64, FunctionIr>,
     /// By the address a call goes to, imports too.
     pub declared: BTreeMap<u64, Declaration>,

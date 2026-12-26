@@ -1133,7 +1133,7 @@ impl<'a> Values<'a> {
                 for operand in operands.chain(through) {
                     for_each_expr_read(operand, &mut |value| pending.push(value));
                 }
-                let named = stmt.unnamed_call_reads();
+                let named: Vec<RegisterIndex> = stmt.unnamed_call_reads().collect();
                 let implicit = self.ssa.implicit_reads.get(&(block, position));
                 let implicit = implicit.into_iter().flatten();
                 pending.extend(

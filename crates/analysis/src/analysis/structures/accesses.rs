@@ -528,7 +528,7 @@ impl Indexes {
                 .all(|stmt| {
                     visit::statement_writes(stmt)
                         .iter()
-                        .all(|register| !reads.contains(register))
+                        .all(|register| !reads.contains(&register))
                         && !(memory
                             && !matches!(
                                 vlk_ir::ir::memory::may_write(stmt),

@@ -50,7 +50,7 @@ pub(super) fn assert_same_runs(
                 seed,
                 convention: eval::Convention {
                     arguments: &arguments,
-                    clobbered: &[],
+                    clobbered: vlk_types::types::Registers::default(),
                 },
                 registers: &registers,
                 step_limit: 10_000,

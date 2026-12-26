@@ -433,7 +433,6 @@ fn unassigned_reads(ir: &FunctionIr, isa: Isa) -> FxHashSet<RegisterIndex> {
                 );
                 read.extend(
                     stmt.preserved_output_sources()
-                        .into_iter()
                         .map(|(_, register)| register),
                 );
                 for value in through.iter().chain(args.iter().flatten()) {
@@ -453,7 +452,7 @@ fn unassigned_reads(ir: &FunctionIr, isa: Isa) -> FxHashSet<RegisterIndex> {
     // other bits of rax, whose al also counts a variadic call's vectors.
     let convention = ir.declaration.convention;
     let exempt = |register: &RegisterIndex| {
-        !convention.clobbered().contains(register)
+        !convention.clobbered().contains(*register)
             || convention.float_arguments().contains(register)
             || convention.indirect_result() == Some(*register)
             || matches!(isa, Isa::X86_64 | Isa::I386) && *register == vlk::arch::RETURN

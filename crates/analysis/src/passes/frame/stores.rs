@@ -134,7 +134,7 @@ pub(crate) fn may_store_to_frame(ir: &FunctionIr) -> bool {
             }
             StmtKind::Assign { dest, value } if dest.index != sp => framed |= counted(value, sp),
             StmtKind::Call(_) => {
-                let mut kept = stmt.preserved_output_sources().into_iter();
+                let mut kept = stmt.preserved_output_sources();
                 framed |= kept.any(|(_, source)| source == sp);
             }
             _ => {}

@@ -66,7 +66,7 @@ pub(super) fn receive_exceptions(
             .clobbered()
             .iter()
             .filter(|register| live.contains(register))
-            .map(|&index| Stmt {
+            .map(|index| Stmt {
                 at: None,
                 kind: StmtKind::Assign {
                     dest: RegRef { index, width: 64 },
@@ -99,11 +99,7 @@ fn read_from(
             for operand in stmt.operands() {
                 vlk_ir::ir::visit::collect_reads(operand, live);
             }
-            live.extend(
-                stmt.unnamed_call_reads()
-                    .into_iter()
-                    .filter(|r| unnamed(*r)),
-            );
+            live.extend(stmt.unnamed_call_reads().filter(|r| unnamed(*r)));
             for unwind in &cfg.unwinds[block] {
                 if unwind.position == position {
                     live.extend(&entries[unwind.pad]);

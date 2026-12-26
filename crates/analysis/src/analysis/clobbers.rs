@@ -647,7 +647,7 @@ impl State {
             _ => false,
         }
     }
-    fn write_through(&mut self, addr: &Expr, width: u8, clobbered: &[RegisterIndex]) {
+    fn write_through(&mut self, addr: &Expr, width: u8, clobbered: Registers) {
         match self.value(addr) {
             Value::Frame(at) => self.forget_slots(at, width),
             Value::Tagged(at, bits) => {
@@ -670,7 +670,7 @@ impl State {
     /// A write through an exposed address reaches the slots from it up, but not a
     /// callee-saved register's slot below the entry stack pointer unless it is that
     /// slot's own. Once a frame address was lost it may reach any slot.
-    fn write_unplaced(&mut self, clobbered: &[RegisterIndex]) {
+    fn write_unplaced(&mut self, clobbered: Registers) {
         if self.lost {
             self.slots.clear();
             return;
@@ -684,7 +684,7 @@ impl State {
                     value,
                     Value::Entry(register)
                     | Value::Halves(Half::Of(register), Half::Zero)
-                    | Value::High(register) if !clobbered.contains(register)
+                    | Value::High(register) if !clobbered.contains(*register)
                 );
             if save {
                 exposed.range(*slot..end).next().is_none() && below.is_none_or(|top| *slot > top)
@@ -699,7 +699,7 @@ impl State {
         instruction: &MachineInstruction,
         inputs: &[Expr],
         outputs: &[RegRef],
-        clobbered: &[RegisterIndex],
+        clobbered: Registers,
     ) {
         let addressed = match (instruction.access(), inputs.first()) {
             (MachineAccess::None, _) => 0,
@@ -785,7 +785,7 @@ impl State {
 
     /// `known` is what is known of the registers the callee changes, in place of what
     /// the call holds.
-    fn call(&mut self, stmt: &Stmt, known: Option<Option<Registers>>, clobbered: &[RegisterIndex]) {
+    fn call(&mut self, stmt: &Stmt, known: Option<Option<Registers>>, clobbered: Registers) {
         let StmtKind::Call(Call {
             convention,
             outputs,
@@ -802,9 +802,7 @@ impl State {
             self.expose(&Expr::reg(index, 64));
         }
         self.write_unplaced(clobbered);
-        let physical = known
-            .unwrap_or(*clobbers)
-            .unwrap_or_else(|| convention.clobbered().iter().copied().collect());
+        let physical = convention.clobbered_by(known.unwrap_or(*clobbers));
         let values: Vec<_> = outputs
             .iter()
             .map(|output| {
@@ -1018,7 +1016,7 @@ pub(crate) fn clobbers_knowing(
                         .map(|(index, held)| (*index, held));
                     for (index, held) in first.chain(others) {
                         if *held != State::entry_value(sp, index as usize) {
-                            if state.lost && !clobbered.contains(&index) {
+                            if state.lost && !clobbered.contains(index) {
                                 return None;
                             }
                             changed.insert(index);

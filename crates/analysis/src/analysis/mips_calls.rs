@@ -8,7 +8,6 @@ pub(super) fn keep_registers_read_after_calls(blocks: &mut [vlk_ir::ir::Block]) 
     let candidates: Registers = Convention::N64
         .clobbered()
         .iter()
-        .copied()
         .filter(|register| {
             *register < vlk_arch::arch::mips64::RA
                 && !Convention::N64.integer_results().contains(register)
@@ -85,8 +84,7 @@ pub(super) fn keep_registers_read_after_calls(blocks: &mut [vlk_ir::ir::Block]) 
                         ..
                     }) = &mut stmt.kind
                 {
-                    let changed: Registers =
-                        convention.clobbered_by(*clobbers).into_iter().collect();
+                    let changed = convention.clobbered_by(*clobbers);
                     if !changed.intersection(live).is_empty() {
                         *clobbers = Some(changed.difference(live));
                         found = true;

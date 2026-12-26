@@ -388,7 +388,7 @@ fn unnamed_reads(
     let mut scratch: ScratchReads<usize> = BTreeMap::new();
     for (&(block, position), reads) in &ssa.implicit_reads {
         let stmt = &ssa.ir.code.blocks[block].stmts[position];
-        let preserved = stmt.preserved_output_sources();
+        let preserved: Vec<_> = stmt.preserved_output_sources().collect();
         let (floats, extra) = match &stmt.kind {
             StmtKind::Call(Call { convention, .. }) => {
                 (convention.float_arguments(), convention.call_extra())
@@ -481,14 +481,15 @@ fn split(ir: &mut FunctionIr, registers: &[RegisterIndex], scope: UpdateScope) {
     // A register no statement names as one it sets gets no name, nor does a variable only
     // one does: a value of it that would keep the name is joined with that one.
     let mut variables = FxHashSet::default();
-    let mut dests = (ir.code.blocks.iter())
+    let named = (ir.code.blocks.iter())
         .flat_map(|block| &block.stmts)
-        .flat_map(statement_destinations);
-    if !dests.any(|dest| {
-        registers.contains(&dest.index)
-            && (!ir.code.variable_registers.contains_key(&dest.index)
-                || !variables.insert(dest.index))
-    }) {
+        .flat_map(statement_destinations)
+        .any(|dest| {
+            registers.contains(&dest.index)
+                && (!ir.code.variable_registers.contains_key(&dest.index)
+                    || !variables.insert(dest.index))
+        });
+    if !named {
         return;
     }
     let Some(ssa) = build(ir) else {
@@ -540,7 +541,7 @@ fn split(ir: &mut FunctionIr, registers: &[RegisterIndex], scope: UpdateScope) {
     let mut lowered = lower_with(ssa.ir, &ssa.origin, &renames);
     let clobbered = lowered.declaration.convention.clobbered();
     for register in registers.iter().filter(|register| {
-        vlk_arch::arch::machine_registers().contains(register) && !clobbered.contains(register)
+        vlk_arch::arch::machine_registers().contains(register) && !clobbered.contains(**register)
     }) {
         let held: FxHashSet<RegisterIndex> = names
             .iter()

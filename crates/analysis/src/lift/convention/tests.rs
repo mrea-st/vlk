@@ -42,7 +42,7 @@ fn arm64_assembly_functions_that_reach_the_callers_frame_take_the_assembly_abi()
     let changes_g = |name: &str| {
         let summary = crate::analysis::summary::summary(&program, at(name));
         let convention = convention_of(&program, at(name));
-        convention.clobbered_by(summary.clobbers).contains(&28)
+        convention.clobbered_by(summary.clobbers).contains(28)
     };
     assert!(changes_g("runtime.setg"));
     assert!(!changes_g("runtime.usleep"));

@@ -476,8 +476,7 @@ pub(super) fn scalar_fusion(call: &Stmt, ctx: &Ctx<'_>) -> Option<vlk_ir::ir::Re
         || members(call, ctx).is_some_and(|results| results[0].ty.precision().is_some())
         || call
             .preserved_output_sources()
-            .iter()
-            .any(|(index, _)| call.call_outputs()[*index] == *output)
+            .any(|(index, _)| call.call_outputs()[index] == *output)
         || call.call_outputs().iter().any(|other| {
             other != output
                 && ctx.call_outputs.used(call, other)
@@ -506,11 +505,11 @@ fn identity_output(call: &Stmt, output: &CallOutput, ctx: &Ctx<'_>) -> bool {
     if output.dest.width != 64 {
         return false;
     }
-    let preserved = call.preserved_output_sources();
-    let void_clobber = return_type(call, ctx) == Some(&vlk_types::types::CType::Void)
-        && !preserved
-            .iter()
-            .any(|(index, _)| call.call_outputs()[*index] == *output);
+    let preserved = call
+        .preserved_output_sources()
+        .find(|(index, _)| call.call_outputs()[*index] == *output);
+    let void_clobber =
+        return_type(call, ctx) == Some(&vlk_types::types::CType::Void) && preserved.is_none();
     if void_clobber
         && ctx
             .known(output.dest.index)
@@ -519,10 +518,7 @@ fn identity_output(call: &Stmt, output: &CallOutput, ctx: &Ctx<'_>) -> bool {
     {
         return true;
     }
-    let source = preserved
-        .iter()
-        .find(|(index, _)| call.call_outputs()[*index] == *output)
-        .map(|(_, register)| ctx.register(*register, 64));
+    let source = preserved.map(|(_, register)| ctx.register(register, 64));
     let returned = || {
         scalar_output(call, ctx) == Some(output)
             || members(call, ctx).is_some_and(|results| {

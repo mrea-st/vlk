@@ -504,7 +504,7 @@ fn stored_operand(stmts: &[Stmt], operand: &Expr) -> Expr {
                 }
                 StmtKind::Assign { .. } => vlk_ir::ir::visit::statement_writes(later)
                     .iter()
-                    .all(|register| !read.contains(register)),
+                    .all(|register| !read.contains(&register)),
                 _ => false,
             });
         if kept {
@@ -541,7 +541,7 @@ fn keeps(arm: &Block, exit: &Exit) -> bool {
             visit::statement_writes(stmt).iter().any(|written| {
                 sides
                     .iter()
-                    .any(|side| visit::reads_register(side, *written))
+                    .any(|side| visit::reads_register(side, written))
             })
         })
 }
@@ -752,7 +752,7 @@ fn shifted(expr: &Expr, stmts: &[Stmt], bits: u32) -> Shifted {
                 if stmts[position..].iter().all(|later| {
                     vlk_ir::ir::visit::statement_writes(later)
                         .iter()
-                        .all(|register| !read.contains(register))
+                        .all(|register| !read.contains(&register))
                 }) {
                     return shifted(value, &stmts[..position], bits);
                 }
@@ -1184,11 +1184,8 @@ fn giving_the_result(
     if reads.len() != 1 || visit::reads_memory(value) {
         return Vec::new();
     }
-    let sets = |stmt: &Stmt| {
-        visit::statement_destinations(stmt)
-            .iter()
-            .any(|dest| reads.contains(&dest.index))
-    };
+    let sets =
+        |stmt: &Stmt| visit::statement_destinations(stmt).any(|dest| reads.contains(&dest.index));
     let before_jump = |block: &usize| {
         let jumps = matches!(
             ir.code.blocks[*block].stmts.as_slice(),

@@ -68,14 +68,11 @@ fn computes_with(expr: &Expr, held: &BTreeSet<RegisterIndex>) -> bool {
 }
 
 /// The registers a call reads besides its operands, as its convention names them.
-fn implicit_reads(stmt: &Stmt) -> Vec<RegisterIndex> {
-    let mut reads = stmt.unnamed_call_reads();
-    reads.extend(
+fn implicit_reads(stmt: &Stmt) -> impl Iterator<Item = RegisterIndex> {
+    stmt.unnamed_call_reads().chain(
         stmt.preserved_output_sources()
-            .into_iter()
             .map(|(_, register)| register),
-    );
-    reads
+    )
 }
 
 /// Whether the function hands out no address in its frame.
@@ -387,7 +384,7 @@ fn entered_from(blocks: &[Block]) -> Option<Vec<Vec<usize>>> {
 /// value no code may rely on.
 fn left_by_call(stmt: &Stmt, register: RegisterIndex) -> bool {
     matches!(&stmt.kind, StmtKind::Call(_))
-        && stmt.call_clobbers().contains(&register)
+        && stmt.call_clobbers().contains(register)
         && !stmt
             .call_outputs()
             .iter()
@@ -520,7 +517,6 @@ pub fn scratch_reads(
             };
             let named: BTreeSet<RegisterIndex> = stmt
                 .preserved_output_sources()
-                .into_iter()
                 .map(|(_, register)| register)
                 .collect();
             for register in stmt.unnamed_call_reads() {

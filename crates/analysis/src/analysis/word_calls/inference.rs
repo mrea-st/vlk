@@ -548,7 +548,7 @@ impl State {
 
     fn invalidate_call_registers(&mut self, convention: vlk_types::types::Convention) {
         for register in convention.clobbered() {
-            self.registers.remove(register);
+            self.registers.remove(&register);
         }
     }
 }

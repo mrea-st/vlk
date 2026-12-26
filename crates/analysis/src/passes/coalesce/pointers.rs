@@ -38,7 +38,8 @@ pub(crate) fn reuse_pointers(ir: &mut FunctionIr) {
             }
             StmtKind::Call(_) => {
                 let (writes, reads) = statement_registers(stmt);
-                excluded.extend(writes.iter().chain(&reads).copied());
+                excluded.extend(writes);
+                excluded.extend(&reads);
                 // Implicit machine-register arguments are not renamed.
                 excluded.extend(
                     ir.code

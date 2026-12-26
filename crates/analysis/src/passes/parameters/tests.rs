@@ -505,7 +505,7 @@ fn a_narrow_parameter_copy_in_wider_arithmetic_keeps_its_width() {
             &eval::Setup {
                 convention: eval::Convention {
                     arguments: &[7],
-                    clobbered: &[],
+                    clobbered: vlk_types::types::Registers::default(),
                 },
                 registers: &[(7, 0)],
                 step_limit: 100,

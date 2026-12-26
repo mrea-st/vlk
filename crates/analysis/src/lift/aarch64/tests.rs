@@ -969,7 +969,7 @@ fn calls_set_the_link_after_reading_their_target() {
             .find(|stmt| matches!(&stmt.kind, StmtKind::Call(_)))
             .unwrap()
             .call_clobbers()
-            .contains(&30);
+            .contains(30);
         assert_eq!(clobbers, link == 0, "{name}");
         let outcome = eval::run(&ir, &setup(registers));
         let Outcome::Return { value, calls, .. } = &outcome else {

@@ -2009,7 +2009,7 @@ fn place_start(
         early |= reads(stmt, &written)
             || vlk_ir::ir::visit::statement_writes(stmt)
                 .iter()
-                .any(|register| saved.contains(register));
+                .any(|register| saved.contains(&register));
     }
     let place = if early { first } else { last };
     let at = ir.code.blocks[place.0].stmts[place.1].at;

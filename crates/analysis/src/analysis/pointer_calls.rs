@@ -382,7 +382,7 @@ impl Pointers<'_> {
                     *frame += i64::from(*removed);
                 }
                 for register in convention.clobbered() {
-                    state.registers.remove(register);
+                    state.registers.remove(&register);
                 }
                 // The callee may change the words of its arguments.
                 for slot in std::mem::take(&mut state.stored) {

@@ -29,7 +29,7 @@ pub(super) fn setup(registers: &[(RegisterIndex, u64)]) -> eval::Setup<'_> {
         seed: 0,
         convention: eval::Convention {
             arguments: &[],
-            clobbered: &[],
+            clobbered: vlk_types::types::Registers::default(),
         },
         registers,
         memory: &[],

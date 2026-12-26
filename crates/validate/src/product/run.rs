@@ -1575,7 +1575,7 @@ pub(super) fn returns_leftover(application: &Application) -> bool {
         convention
             .clobbered()
             .iter()
-            .filter(|register| super::dead_stores::enters_meaningless(convention, **register)),
+            .filter(|register| super::dead_stores::enters_meaningless(convention, *register)),
     );
     let blocks = &application.before;
     let left = left_on_entry(blocks, &application.landing_pads, &unset);
@@ -1629,7 +1629,7 @@ impl Walk for Held {
         let mut state = after.clone();
         if let StmtKind::Call(Call { convention, .. }) = &call.kind {
             for register in convention.clobbered() {
-                state.remove(register);
+                state.remove(&register);
             }
         }
         state

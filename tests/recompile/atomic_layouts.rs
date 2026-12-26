@@ -57,7 +57,7 @@ fn printed_atomic_layouts_preserve_adjacent_and_overlapping_fields() {
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         if matches!(&stmt.kind, StmtKind::Call(Call { target: Some(target), .. }) if *target == callee)
         {
-            assert!(!stmt.call_clobbers().contains(&5), "{}", ir.render());
+            assert!(!stmt.call_clobbers().contains(5), "{}", ir.render());
         }
     }
     let symbols = vlk::render::Symbols {

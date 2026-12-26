@@ -38,7 +38,7 @@ fn run(
     let setup = eval::Setup {
         convention: eval::Convention {
             arguments: &[0, 1, 2, 3],
-            clobbered: &[0, 1, 2, 3, 12, 14],
+            clobbered: vlk_types::types::Registers::of(&[0, 1, 2, 3, 12, 14]),
         },
         registers,
         memory,
@@ -941,7 +941,7 @@ fn a_halfword_table_branch_jumps_twice_its_entry_past_the_table() {
         let setup = eval::Setup {
             convention: eval::Convention {
                 arguments: &[0],
-                clobbered: &[0],
+                clobbered: vlk_types::types::Registers::of(&[0]),
             },
             registers: &[(0, index)],
             memory: &[(4, 0xbf00_bf00_0006_0004)],

@@ -9,17 +9,17 @@ pub use places::{
     reads_outside_frame,
 };
 
-use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 use vlk_arch::arch::RegisterIndex;
 
 use vlk_base::target::Isa;
-use vlk_types::types::{Convention, EntryAlignment};
+use vlk_types::types::{Convention, EntryAlignment, Registers};
 
 use super::cfg::{Cfg, Forward, Place, forward, forward_on_known_ways, leaving, visit};
 use super::memory::{CallReach, NARROW_FRAME, call_reach};
-use super::visit::{for_each_read, statement_writes_register};
+use super::registers::by_word::RegisterSet;
+use super::visit::{for_each_read, statement_writes};
 use super::{BinOp, Block, Call, Expr, FunctionIr, Stmt, StmtKind, semantics};
 
 /// What an address is counted from.
@@ -483,10 +483,8 @@ impl State {
             .any(|operand| self.value(operand).may_point())
             || stmt
                 .unnamed_call_reads()
-                .into_iter()
                 .chain(
                     stmt.preserved_output_sources()
-                        .into_iter()
                         .map(|(_, register)| register),
                 )
                 .any(|register| register != self.rules.sp && self.register(register).may_point());
@@ -566,15 +564,19 @@ impl State {
                     .unwrap_or(Value::unknown(left.may_point() || right.may_point()))
             }
             Expr::Apply { op, args } => {
-                let held: Vec<Value> = args.iter().map(|arg| self.value(arg)).collect();
-                held.iter()
-                    .map(|value| value.number())
-                    .collect::<Option<Vec<u64>>>()
+                let mut numbers = Some(Vec::new());
+                let mut may_point = false;
+                for arg in args {
+                    let held = self.value(arg);
+                    may_point |= held.may_point();
+                    match (held.number(), &mut numbers) {
+                        (Some(number), Some(numbers)) => numbers.push(number),
+                        _ => numbers = None,
+                    }
+                }
+                numbers
                     .and_then(|numbers| semantics::fold(*op, &numbers))
-                    .map_or_else(
-                        || Value::unknown(held.iter().any(|value| value.may_point())),
-                        Value::of_number,
-                    )
+                    .map_or(Value::unknown(may_point), Value::of_number)
             }
         }
     }
@@ -652,21 +654,26 @@ impl State {
                 self.leave(stmt);
                 let kept: Vec<(RegisterIndex, Value)> = stmt
                     .preserved_output_sources()
-                    .into_iter()
                     .filter_map(|(output, source)| {
                         let dest = stmt.call_outputs()[output].dest;
                         (dest.width == 64).then(|| (dest.index, self.register(source)))
                     })
                     .collect();
-                let written = |register: &RegisterIndex| statement_writes_register(stmt, *register);
+                let written = statement_writes(stmt);
                 let read = self.stored && stmt.plain_machine_memory().is_some();
                 let unknown = Value::unknown(self.escaped || read);
-                for (at, register) in self.followed.iter().enumerate() {
-                    if self.values.get(at) != unknown && written(register) {
+                let machine = self
+                    .followed
+                    .partition_point(|register| *register < Registers::LIMIT);
+                for at in 0..machine {
+                    if written.machine.contains(self.followed[at]) {
                         self.values.set(at, unknown);
                     }
                 }
-                if written(&self.rules.sp) {
+                for register in written.others() {
+                    self.set(register, unknown);
+                }
+                if written.contains(&self.rules.sp) {
                     self.move_stack_pointer(at, Value::Outside, &Expr::number(0));
                 }
                 for (register, value) in kept {
@@ -823,9 +830,10 @@ impl State {
             return;
         };
         self.leave(stmt);
+        let unknown = Value::unknown(self.escaped);
         for register in convention.clobbered() {
-            if *register != self.rules.sp {
-                self.set(*register, Value::unknown(self.escaped));
+            if register != self.rules.sp {
+                self.set(register, unknown);
             }
         }
         if let Some(sp) = self.register(self.rules.sp).in_frame() {
@@ -882,38 +890,14 @@ impl Forward for Follow {
     }
 }
 
-/// A set of registers, one bit for each, in words by their place.
-#[derive(Default)]
-struct Bits(BTreeMap<RegisterIndex, u64>);
-
-impl Bits {
-    fn insert(&mut self, register: RegisterIndex) {
-        *self.0.entry(register / 64).or_default() |= 1 << (register % 64);
-    }
-
-    fn contains(&self, register: RegisterIndex) -> bool {
-        self.0
-            .get(&(register / 64))
-            .is_some_and(|word| word & 1 << (register % 64) != 0)
-    }
-
-    fn iter(&self) -> impl Iterator<Item = RegisterIndex> + '_ {
-        self.0.iter().flat_map(|(at, word)| {
-            let left = |word: u64| (word != 0).then_some(word);
-            std::iter::successors(left(*word), move |word| left(word & (word - 1)))
-                .map(move |word| at * 64 + word.trailing_zeros())
-        })
-    }
-}
-
 /// The registers the statements of `blocks` read, and those that some block reads before it
 /// assigns them, and so maybe as the function was entered with them.
-fn registers_read(blocks: &[Block]) -> (Bits, Bits) {
-    let mut read = Bits::default();
-    let mut entered = Bits::default();
-    let mut assigned = Bits::default();
+fn registers_read(blocks: &[Block]) -> (RegisterSet, RegisterSet) {
+    let mut read = RegisterSet::default();
+    let mut entered = RegisterSet::default();
+    let mut assigned = RegisterSet::default();
     for block in blocks {
-        assigned.0.clear();
+        assigned.clear();
         for stmt in &block.stmts {
             for_each_read(stmt, |register| {
                 read.insert(register);
