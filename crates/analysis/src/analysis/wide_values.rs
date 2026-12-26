@@ -15,13 +15,14 @@ use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_base::target::Isa;
-use vlk_ir::ir::visit::{for_each_expr_read, reads_memory};
-use vlk_ir::ir::{BinOp, Block, Call, CallOutput, Expr, Operation, Stmt, StmtKind};
+use vlk_ir::ir::cfg::Cfg;
+use vlk_ir::ir::visit::{for_each_expr_read, for_each_read, for_each_write, reads_memory};
+use vlk_ir::ir::{BinOp, Block, Call, CallOutput, Expr, FunctionIr, Operation, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_program::program::{Program, Returned, Summary, WideValues};
 use vlk_types::types::abi::TypeLayout;
 use vlk_types::types::{
-    AbiLocation, CType, Convention, DeclaredSignature, Passing, RegisterClass, ValueAbi,
+    AbiLocation, CType, Convention, DeclaredSignature, Passing, RegisterClass, Registers, ValueAbi,
 };
 
 use crate::analysis::word_calls;
@@ -412,6 +413,21 @@ fn read(program: &Program, address: u64, passes: u8) -> Option<WideValues> {
                 }
                 && !read(vlk_arch::arch::RETURN)
     };
+    // On `AArch64` a result has an upper half that the function computes, or is one of several
+    // that its callers read.
+    let returns = |left: Registers| {
+        let lows = convention.float_results().iter();
+        let mut highs = lows.map(|low| upper_half(isa, *low));
+        (highs.next().is_some_and(|first| left.contains(first))
+            || highs.any(|high| left.contains(high) || read(high)))
+            && !read(vlk_arch::arch::RETURN)
+    };
+    if isa == Isa::AArch64 && calls.is_empty() {
+        let (takes, left) = crossing_uppers(&ir, &lows);
+        if !takes && !returns(left) {
+            return None;
+        }
+    }
     if calls.is_empty()
         && !stmts().any(|stmt| uses_vector(isa, stmt))
         && !(halves && (returning.iter().flatten().any(set) || crosses()))
@@ -591,6 +607,67 @@ fn read(program: &Program, address: u64, passes: u8) -> Option<WideValues> {
         results,
         open,
     })
+}
+
+/// Whether the function may read an upper half of the registers `lows` as its caller left it,
+/// and the registers it may leave at a return set to more than a constant.
+fn crossing_uppers(ir: &FunctionIr, lows: &[RegisterIndex]) -> (bool, Registers) {
+    /// The upper halves that no instruction set yet, and what instructions set.
+    #[derive(Clone, Copy, Default, PartialEq)]
+    struct State {
+        entered: Registers,
+        set: Registers,
+    }
+    impl State {
+        fn or(self, other: Self) -> Self {
+            Self {
+                entered: self.entered.union(other.entered),
+                set: self.set.union(other.set),
+            }
+        }
+    }
+    let blocks = &ir.code.blocks;
+    let cfg = Cfg::with_unknown_cases(ir);
+    let mut takes = false;
+    let mut left = Registers::default();
+    let mut entries: Vec<Option<State>> = vec![None; blocks.len()];
+    entries[0] = Some(State {
+        entered: lows.iter().map(|low| upper_half(ir.isa, *low)).collect(),
+        set: Registers::default(),
+    });
+    let mut pending = vec![0];
+    while let Some(index) = pending.pop() {
+        let mut state = entries[index].unwrap_or_default();
+        // A call may unwind before it changes anything.
+        let mut anywhere = state;
+        for stmt in &blocks[index].stmts {
+            if matches!(stmt.kind, StmtKind::Ret { .. }) {
+                left = left.union(state.set);
+                continue;
+            }
+            for_each_read(stmt, |register| takes |= state.entered.contains(register));
+            for_each_write(stmt, |register| {
+                state.entered.remove(register);
+                state.set.remove(register);
+            });
+            if let StmtKind::Assign { dest, value } = &stmt.kind
+                && !matches!(value, Expr::Const(..))
+            {
+                state.set.insert(dest.index);
+            }
+            anywhere = anywhere.or(state);
+        }
+        let branches = cfg.branches(index).iter().map(|next| (next, state));
+        let unwinding = cfg.landing_pads(index).iter().map(|pad| (pad, anywhere));
+        for (&next, state) in branches.chain(unwinding) {
+            let joined = entries[next].unwrap_or_default().or(state);
+            if entries[next] != Some(joined) {
+                entries[next] = Some(joined);
+                pending.push(next);
+            }
+        }
+    }
+    (takes, left)
 }
 
 /// The vectors a call passes and returns in registers. It reads no other upper half, whatever
