@@ -92,6 +92,43 @@ impl Held {
     }
 }
 
+/// The positions of `functions`, each after those it calls where no cycle prevents it, so
+/// that few wait for the definitions of their callees and few analyses are held.
+fn callees_first(functions: &[u64], callers: impl Fn(u64) -> Arc<[u64]>) -> Vec<usize> {
+    let positions: FxHashMap<u64, usize> = std::iter::zip(functions.iter().copied(), 0..).collect();
+    let mut callees = vec![Vec::new(); functions.len()];
+    for (callee, &addr) in functions.iter().enumerate() {
+        for caller in callers(addr)
+            .iter()
+            .filter_map(|caller| positions.get(caller))
+        {
+            callees[*caller].push(callee);
+        }
+    }
+    let mut order = Vec::with_capacity(functions.len());
+    let mut seen = vec![false; functions.len()];
+    for root in 0..functions.len() {
+        let mut path = Vec::new();
+        if !std::mem::replace(&mut seen[root], true) {
+            path.push((root, callees[root].iter()));
+        }
+        while let Some((position, left)) = path.last_mut() {
+            match left.next() {
+                Some(&callee) => {
+                    if !std::mem::replace(&mut seen[callee], true) {
+                        path.push((callee, callees[callee].iter()));
+                    }
+                }
+                None => {
+                    order.push(*position);
+                    path.pop();
+                }
+            }
+        }
+    }
+    order
+}
+
 /// The most functions of one request whose analyses are kept for later
 /// requests. Those of a larger request, such as every function of a
 /// binary, would stay in memory for as long as the binary is open.
@@ -594,7 +631,9 @@ impl Binary {
             }
             Ok(())
         };
-        let positions: Vec<usize> = (0..code.len()).collect();
+        let positions = callees_first(&code, |addr| {
+            crate::lift::transfers::callers(&self.program, addr)
+        });
         crate::parallel::map(&positions, |&position| {
             if failed.lock().expect("failure lock").is_some() {
                 return;
@@ -750,6 +789,21 @@ mod tests {
         };
         held.rendered(1);
         assert!(held.keeps(1) && left(&held) == [1]);
+    }
+
+    #[test]
+    fn callees_come_before_their_callers_and_every_function_once() {
+        // 1 calls 4, which calls 3; 2 and 5 call each other.
+        let callers = |addr: u64| -> Arc<[u64]> {
+            match addr {
+                2 => [5].into(),
+                3 => [4].into(),
+                4 => [1, 9].into(),
+                5 => [2].into(),
+                _ => [].into(),
+            }
+        };
+        assert_eq!(callees_first(&[1, 2, 3, 4, 5], callers), [2, 3, 0, 4, 1]);
     }
 
     #[test]
