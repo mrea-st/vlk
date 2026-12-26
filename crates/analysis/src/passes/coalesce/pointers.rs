@@ -16,7 +16,6 @@ pub(crate) fn reuse_pointers(ir: &mut FunctionIr) {
     if !ir.code.landing_pads.is_empty() || ir.code.blocks.iter().any(opaque) {
         return;
     }
-    let types = crate::types::variables::types(ir);
     let mut excluded = FxHashSet::default();
     let mut defined = FxHashSet::default();
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
@@ -58,15 +57,23 @@ pub(crate) fn reuse_pointers(ir: &mut FunctionIr) {
     }
     let mut origins: BTreeMap<RegisterIndex, Vec<RegisterIndex>> = BTreeMap::new();
     for (&variable, &origin) in &ir.code.variable_registers {
-        if variable >= VARIABLE_BASE
-            && defined.contains(&variable)
-            && !excluded.contains(&variable)
-            && types.get(&variable).is_some_and(|ty| known_layout(ir, ty))
+        if variable >= VARIABLE_BASE && defined.contains(&variable) && !excluded.contains(&variable)
         {
             origins.entry(origin).or_default().push(variable);
         }
     }
-    if !origins.values().any(|variables| variables.len() > 1) {
+    let several = |origins: &BTreeMap<_, Vec<_>>| {
+        let mut variables = origins.values();
+        variables.any(|variables| variables.len() > 1)
+    };
+    if !several(&origins) {
+        return;
+    }
+    let types = crate::types::variables::types(ir);
+    for variables in origins.values_mut() {
+        variables.retain(|variable| types.get(variable).is_some_and(|ty| known_layout(ir, ty)));
+    }
+    if !several(&origins) {
         return;
     }
     let (interferes, _, entry) = interference(ir, &|_| None);

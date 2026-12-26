@@ -4,7 +4,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::RegisterIndex;
 
-use vlk_ir::ir::cfg::{Liveness, live_in, opaque};
+use vlk_ir::ir::cfg::{Liveness, opaque};
 use vlk_ir::ir::visit::{statement_registers, statement_writes};
 use vlk_ir::ir::{Expr, FunctionIr, Stmt, StmtKind, VARIABLE_BASE};
 
@@ -338,7 +338,11 @@ fn interference(
             live.before(position, stmt);
         }
     }
-    let entry = live_in(ir).first().cloned().unwrap_or_default();
+    let entry = if ir.code.blocks.is_empty() {
+        FxHashSet::default()
+    } else {
+        liveness.entering(0).collect()
+    };
     (interferes, copies, entry)
 }
 

@@ -1,7 +1,7 @@
 use rustc_hash::FxHashSet;
 use vlk_arch::arch::RegisterIndex;
 
-use vlk_ir::ir::cfg::{Cfg, live_in, opaque};
+use vlk_ir::ir::cfg::{Cfg, Liveness, opaque};
 
 use crate::passes::copies::{left_by_call, substitute, truncated, volatile_registers};
 use crate::passes::memory::Moves;
@@ -80,10 +80,13 @@ fn fold(ir: &mut FunctionIr, frame_loads: FrameLoads, declared: &FxHashSet<Regis
     // Typed as the function was before anything is folded.
     let types = std::cell::OnceCell::new();
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
-    let mut live_in = live_in(ir);
     let volatile = volatile_registers(ir);
-    let cfg = Cfg::of(ir);
-    let moves = Moves::of(ir);
+    let mut paths = Paths {
+        cfg: Cfg::of(ir),
+        liveness: Liveness::of(ir),
+        moved: FxHashSet::default(),
+        moves: Moves::of(ir),
+    };
     let kept = |ty: &CType, value: &Expr| match ty {
         CType::Pointer(_) => {
             ty.pointee_struct().is_some() && (reads_memory(value) || faults(value))
@@ -109,18 +112,9 @@ fn fold(ir: &mut FunctionIr, frame_loads: FrameLoads, declared: &FxHashSet<Regis
             }
             let (dest, assigned) = (*dest, value);
             let value = truncated(value, dest.width);
-            let Some((at, reader)) = reader(
-                ir,
-                &Paths {
-                    cfg: &cfg,
-                    live_in: &live_in,
-                    moves: &moves,
-                },
-                (block, index),
-                dest.index,
-                &value,
-                frame_loads,
-            ) else {
+            let Some((at, reader)) =
+                reader(ir, &paths, (block, index), dest.index, &value, frame_loads)
+            else {
                 continue;
             };
             let types = types.get_or_init(|| crate::types::variables::types(ir));
@@ -151,26 +145,36 @@ fn fold(ir: &mut FunctionIr, frame_loads: FrameLoads, declared: &FxHashSet<Regis
             collect_reads(&value, &mut sources);
             let mut later = at;
             while later != block {
-                live_in[later].extend(&sources);
-                later = cfg.predecessors[later][0];
+                paths
+                    .moved
+                    .extend(sources.iter().map(|source| (later, *source)));
+                later = paths.cfg.predecessors[later][0];
             }
         }
     }
 }
 
-struct Paths<'a> {
-    cfg: &'a Cfg,
-    live_in: &'a [FxHashSet<RegisterIndex>],
-    moves: &'a Moves,
+struct Paths {
+    cfg: Cfg,
+    /// As the function was before anything is folded.
+    liveness: Liveness,
+    /// The registers that values folded since read in blocks they were not live into.
+    moved: FxHashSet<(usize, RegisterIndex)>,
+    moves: Moves,
 }
 
-impl Paths<'_> {
+impl Paths {
+    /// Whether anything reads what `register` holds as `block` is entered.
+    fn enters(&self, block: usize, register: RegisterIndex) -> bool {
+        self.liveness.enters(block, register) || self.moved.contains(&(block, register))
+    }
+
     /// The one block after `block` where `register` still counts, when only
     /// `block` leads there.
     fn next(&self, ir: &FunctionIr, block: usize, register: RegisterIndex) -> Option<usize> {
         let mut live = self.cfg.successors[block]
             .iter()
-            .filter(|next| self.live_in[**next].contains(&register));
+            .filter(|next| self.enters(**next, register));
         let next = *live.next()?;
         (live.next().is_none()
             && next != block
@@ -185,7 +189,7 @@ impl Paths<'_> {
 /// the last block searched leaves it as it is.
 fn reader(
     ir: &FunctionIr,
-    paths: &Paths<'_>,
+    paths: &Paths,
     def: (usize, usize),
     dest: RegisterIndex,
     value: &Expr,
@@ -223,8 +227,7 @@ fn reader(
             }
             if statement_writes_register(stmt, dest) {
                 let mut unwinds = paths.cfg.unwinds[block].iter();
-                return found
-                    .filter(|_| !unwinds.any(|unwind| paths.live_in[unwind.pad].contains(&dest)));
+                return found.filter(|_| !unwinds.any(|unwind| paths.enters(unwind.pad, dest)));
             }
             if found.is_some() {
                 continue;
@@ -253,7 +256,7 @@ fn reader(
         }
     }
     let mut after = paths.cfg.successors[block].iter();
-    found.filter(|_| !after.any(|next| paths.live_in[*next].contains(&dest)))
+    found.filter(|_| !after.any(|next| paths.enters(*next, dest)))
 }
 
 /// How many times the expressions of `stmt` that a value may move into read

@@ -40,6 +40,14 @@ pub fn elide_callee_saves(ir: &mut FunctionIr) {
 }
 
 fn elide(ir: &mut FunctionIr) {
+    // Only a store of a whole register saves one.
+    let sp = stack_pointer(ir.isa);
+    let mut stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
+    if !stmts.any(|stmt| {
+        matches!(&stmt.kind, StmtKind::Store { value: Expr::Reg { index, .. }, .. } if *index != sp)
+    }) {
+        return;
+    }
     let unread = unread_assignments(ir);
     let frame = Frame::of(ir);
     let touches = touches(ir, &frame, &unread);

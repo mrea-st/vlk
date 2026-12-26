@@ -3,7 +3,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
 use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::cfg::{Cfg, Dominators, live_in};
-use vlk_ir::ir::visit::{assignment, children, statement_loads};
+use vlk_ir::ir::visit::{assignment, children, statement_destinations, statement_loads};
 use vlk_ir::ir::{
     BinOp, Call, Expr, FunctionIr, Operation, Stmt, StmtKind, VALUE_BASE, VARIABLE_BASE,
 };
@@ -476,6 +476,19 @@ fn split(ir: &mut FunctionIr, registers: &[RegisterIndex], scope: UpdateScope) {
         .flat_map(|block| &block.stmts)
         .any(|stmt| matches!(&stmt.kind, StmtKind::BrIndirect { .. }))
     {
+        return;
+    }
+    // A register no statement names as one it sets gets no name, nor does a variable only
+    // one does: a value of it that would keep the name is joined with that one.
+    let mut variables = FxHashSet::default();
+    let mut dests = (ir.code.blocks.iter())
+        .flat_map(|block| &block.stmts)
+        .flat_map(statement_destinations);
+    if !dests.any(|dest| {
+        registers.contains(&dest.index)
+            && (!ir.code.variable_registers.contains_key(&dest.index)
+                || !variables.insert(dest.index))
+    }) {
         return;
     }
     let Some(ssa) = build(ir) else {

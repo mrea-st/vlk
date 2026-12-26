@@ -19,7 +19,7 @@ type Held = FxHashMap<RegisterIndex, i64>;
 /// from which the compiler reaches several objects.
 struct Pointers<'a> {
     frame: Cursor<'a>,
-    definitions: &'a Definitions,
+    definitions: &'a dyn Fn(RegisterIndex) -> usize,
     sp: RegisterIndex,
 }
 
@@ -41,10 +41,13 @@ impl Pointers<'_> {
             return None;
         };
         let variable = dest.index >= VARIABLE_BASE;
-        if dest.index == self.sp || variable && self.definitions.of(dest.index).len() != 1 {
+        if dest.index == self.sp {
             return None;
         }
         let address = self.frame.before(at).stack(value)?;
+        if variable && (self.definitions)(dest.index) != 1 {
+            return None;
+        }
         let start = self
             .start(held, at, value)
             .or((variable && address < 0).then_some(address))?;
@@ -57,9 +60,11 @@ impl Forward for Pointers<'_> {
 
     fn step(&mut self, held: &mut Held, at: Place, stmt: &Stmt) {
         let pointer = self.pointer(held, at, stmt);
-        for_each_write(stmt, |register| {
-            held.remove(&register);
-        });
+        if !held.is_empty() {
+            for_each_write(stmt, |register| {
+                held.remove(&register);
+            });
+        }
         held.extend(pointer);
         self.frame.step(at, stmt);
     }
@@ -73,7 +78,11 @@ impl Forward for Pointers<'_> {
 /// one pointer make one object: from where the pointer starts to the end of the last
 /// access. The accesses to one, by whatever address, are several and share no byte.
 pub(super) fn ranges(ir: &FunctionIr, frame: &Frame) -> Vec<(i64, i64)> {
-    let definitions = Definitions::new(&ir.code.blocks);
+    let definitions = std::cell::OnceCell::new();
+    let definitions = |register| {
+        let definitions = definitions.get_or_init(|| Definitions::new(&ir.code.blocks));
+        definitions.of(register).len()
+    };
     let mut pointers = Pointers {
         frame: frame.cursor(),
         definitions: &definitions,

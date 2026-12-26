@@ -254,13 +254,18 @@ pub fn offset_local(expr: &Expr, sp: RegisterIndex) -> Option<(Expr, Vec<Expr>)>
             other => out.push(other.clone()),
         }
     }
-    if !matches!(
-        expr,
-        Expr::Bin {
-            op: BinOp::Add | BinOp::Sub,
-            ..
+    fn sums(expr: &Expr, sp: RegisterIndex) -> bool {
+        match expr {
+            Expr::Bin {
+                op: BinOp::Add | BinOp::Sub,
+                lhs,
+                rhs,
+                ..
+            } => sums(lhs, sp) || sums(rhs, sp),
+            _ => matches!(expr, Expr::Reg { index, width: 64 } if *index == sp),
         }
-    ) {
+    }
+    if !matches!(expr, Expr::Bin { .. }) || !sums(expr, sp) {
         return None;
     }
     let mut parts = Vec::new();

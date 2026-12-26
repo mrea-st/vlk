@@ -2,7 +2,7 @@ use super::layout;
 use crate::observer::ArgumentReach;
 use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
-use vlk_ir::ir::frame::displacements;
+use vlk_ir::ir::frame::{Frame, displacements};
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
 
 const SP: RegisterIndex = 31;
@@ -328,7 +328,8 @@ fn an_address_a_pointer_is_compared_with_ends_the_object_the_pointer_is_in() {
             block(0x20, vec![call(slot(-16)), Stmt::ret(Expr::number(0))]),
         ];
         let layout = layout(&ir, displacements(&ir), &|_| None);
-        let ends = super::write_ends(&mut ir, &layout, &[]);
+        let frame = Frame::of(&ir);
+        let ends = super::write_ends(&mut ir, &frame, &layout, &[]);
         let expected = super::End {
             slot: -32,
             start: -32,
@@ -383,7 +384,8 @@ fn a_pointer_that_moves_down_from_the_top_of_the_frame_starts_at_the_end_of_an_o
             block(0x20, vec![Stmt::ret(Expr::reg(pointer.index, 64))]),
         ];
         let layout = layout(&ir, displacements(&ir), &|_| None);
-        super::write_ends(&mut ir, &layout, &[]);
+        let frame = Frame::of(&ir);
+        super::write_ends(&mut ir, &frame, &layout, &[]);
         let StmtKind::Assign { value, .. } = &ir.code.blocks[0].stmts[0].kind else {
             unreachable!("the pointer is assigned");
         };

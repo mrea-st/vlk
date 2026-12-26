@@ -136,9 +136,10 @@ fn prepared(mut ir: FunctionIr, inputs: &Inputs<'_>, saves: &[(i64, i64)]) -> Va
     types.extend(inputs.variable_types.iter().cloned());
     crate::types::variables::pointer_fields(&mut ir, &types);
     let frames = vlk_ir::ir::frame::displacements(&ir);
-    let mut frame = super::frame_objects::layout(&ir, frames, inputs.call_names);
+    let known = vlk_ir::ir::frame::Frame::of(&ir);
+    let mut frame = super::frame_objects::layout_in(&ir, &known, frames, inputs.call_names);
     super::frame_objects::place(&ir, &frame);
-    frame.ends = super::frame_objects::write_ends(&mut ir, &frame, saves);
+    frame.ends = super::frame_objects::write_ends(&mut ir, &known, &frame, saves);
     Variant {
         ir,
         float_entries,

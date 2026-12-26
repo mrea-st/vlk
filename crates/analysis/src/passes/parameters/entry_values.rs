@@ -5,7 +5,7 @@ use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::cfg::{Cfg, Forward, Place, forward};
 use vlk_ir::ir::frame::{Address, Base, Cursor, Frame, Rules, State as FrameState, VolatileSlots};
-use vlk_ir::ir::visit::for_each_write;
+use vlk_ir::ir::visit::statement_writes_register;
 use vlk_ir::ir::{BinOp, Block, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::Convention;
 
@@ -136,16 +136,17 @@ impl Known {
                 .map(|(slot, held)| (slot, (*width, held.low(width.saturating_mul(8))))),
             _ => None,
         };
-        let writes = Writes::of(stmt, frame, convention);
-        // An address counted from where this statement set the stack pointer before, in a
-        // loop, is counted from elsewhere now.
-        self.slots.retain(|slot, (bytes, _)| {
-            writes.leaves(*slot, *bytes)
-                && !matches!(slot.base, Base::Moved { at: moved, .. } if moved == at)
-        });
-        for_each_write(stmt, |register| {
-            self.registers.remove(&register);
-        });
+        if !self.slots.is_empty() {
+            let writes = Writes::of(stmt, frame, convention);
+            // An address counted from where this statement set the stack pointer before, in a
+            // loop, is counted from elsewhere now.
+            self.slots.retain(|slot, (bytes, _)| {
+                writes.leaves(*slot, *bytes)
+                    && !matches!(slot.base, Base::Moved { at: moved, .. } if moved == at)
+            });
+        }
+        let registers = &mut self.registers;
+        registers.retain(|register, _| !statement_writes_register(stmt, *register));
         self.registers.extend(assigned);
         self.slots.extend(stored);
     }

@@ -6,7 +6,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::RegisterIndex;
 
 use entry_values::{Copy, EntryValues, State};
-use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind, VARIABLE_BASE};
+use vlk_ir::ir::{Call, CallOutput, Expr, FunctionIr, RegRef, Stmt, StmtKind, VARIABLE_BASE};
 
 mod entry_values;
 
@@ -58,19 +58,22 @@ fn drop_unused_parameter_outputs(ir: &mut FunctionIr) {
     if !ir.code.landing_pads.is_empty() || ir.code.blocks.iter().any(vlk_ir::ir::cfg::opaque) {
         return;
     }
+    // An unused result in an argument register does not overwrite the C parameter.
+    let in_place = |output: &CallOutput| {
+        output.dest.width == 64
+            && output.dest.index == output.register
+            && params.contains(&output.dest.index)
+    };
+    let mut stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
+    if !stmts.any(|stmt| stmt.call_outputs().iter().any(in_place)) {
+        return;
+    }
     let liveness = vlk_ir::ir::cfg::Liveness::of(ir);
     for (index, block) in ir.code.blocks.iter_mut().enumerate() {
         let mut live = liveness.at_end(index);
         for (position, stmt) in block.stmts.iter_mut().enumerate().rev() {
-            // An unused result in an argument register does not overwrite the
-            // C parameter.
             if let StmtKind::Call(Call { outputs, .. }) = &mut stmt.kind {
-                outputs.retain(|output| {
-                    output.dest.width != 64
-                        || output.dest.index != output.register
-                        || !params.contains(&output.dest.index)
-                        || live.contains(output.dest.index)
-                });
+                outputs.retain(|output| !in_place(output) || live.contains(output.dest.index));
             }
             live.before(position, stmt);
         }
@@ -106,7 +109,7 @@ pub fn integer_copy_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
                 .then_some(param.index)
         })
         .collect();
-    if params.is_empty() {
+    if !copied(ir, &params) {
         return None;
     }
     let mut candidate = ir.clone();
@@ -144,7 +147,11 @@ pub fn mutable_copy_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
     {
         return None;
     }
-    let types = crate::types::variables::types(ir);
+    let types = std::cell::OnceCell::new();
+    let typed = |variable| {
+        let types = types.get_or_init(|| crate::types::variables::types(ir));
+        types.get(&variable)
+    };
     for (position, stmt) in entry.stmts.iter().enumerate() {
         let StmtKind::Assign {
             dest,
@@ -172,14 +179,11 @@ pub fn mutable_copy_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
             || !matches!(bits, 32 | 64)
             || u32::from(dest.width) != bits
             || u32::from(*width) < bits
-            || types
-                .get(&dest.index)
+            || typed(dest.index)
                 .and_then(|ty| ty.integer())
                 .map(|(bits, _)| bits)
                 != Some(bits)
-            || types
-                .get(&dest.index)
-                .is_some_and(vlk_types::types::CType::is_volatile)
+            || typed(dest.index).is_some_and(vlk_types::types::CType::is_volatile)
             || param.ty.is_volatile()
             || param.ty.is_bool()
         {
@@ -703,20 +707,21 @@ pub(super) fn assigned(ir: &FunctionIr, register: RegisterIndex) -> bool {
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .any(|stmt| given(stmt).contains(&register))
+        .any(|stmt| given(stmt).any(|given| given == register))
 }
 
 /// The registers `stmt` gives a value, without those a call only may change.
-fn given(stmt: &Stmt) -> Vec<RegisterIndex> {
-    match &stmt.kind {
-        StmtKind::Assign { dest, .. } => vec![dest.index],
-        StmtKind::Machine { outputs, .. } => outputs.iter().map(|dest| dest.index).collect(),
-        StmtKind::Call(Call { outputs, .. }) => {
-            outputs.iter().map(|output| output.dest.index).collect()
-        }
-        _ => Vec::new(),
-    }
+fn given(stmt: &Stmt) -> impl Iterator<Item = RegisterIndex> {
+    let (dests, results): (&[RegRef], &[CallOutput]) = match &stmt.kind {
+        StmtKind::Assign { dest, .. } => (std::slice::from_ref(dest), &[]),
+        StmtKind::Machine { outputs, .. } => (outputs, &[]),
+        StmtKind::Call(Call { outputs, .. }) => (&[], outputs),
+        _ => (&[], &[]),
+    };
+    let dests = dests.iter().map(|dest| dest.index);
+    dests.chain(results.iter().map(|output| output.dest.index))
 }
+
 /// Whether a variable can have the entry value of `param`: an integer or a pointer, in a
 /// function whose entry block runs once.
 fn has_entry_variable(ir: &FunctionIr, param: RegisterIndex) -> bool {

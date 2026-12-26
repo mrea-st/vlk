@@ -97,6 +97,16 @@ pub fn layout(
     frames: Displacements,
     call_names: &dyn Fn(&Stmt) -> Option<String>,
 ) -> Layout {
+    layout_in(ir, &Frame::of(ir), frames, call_names)
+}
+
+/// [`layout`] with `frame`, what is known of the frame of `ir`.
+pub(super) fn layout_in(
+    ir: &FunctionIr,
+    frame: &Frame,
+    frames: Displacements,
+    call_names: &dyn Fn(&Stmt) -> Option<String>,
+) -> Layout {
     let sp = stack_pointer(ir.isa);
     let frames_ref = &frames;
     let (accesses, elements) = frame_accesses(ir, sp, frames_ref);
@@ -142,13 +152,12 @@ pub fn layout(
             .map(|(_, end)| *end)
     };
     let end_of = |slot| declared_end(slot).unwrap_or_else(|| slots.end(slot, None, false));
-    let frame = Frame::of(ir);
     let buffers: rustc_hash::FxHashSet<i64> = accesses
         .iter()
         .filter(|(_, _, width, _)| *width == 0)
         .filter_map(|(slot, ..)| *slot)
         .collect();
-    let kept = (!buffers.is_empty()).then(|| kept::Solved::of(ir, &frame));
+    let kept = (!buffers.is_empty()).then(|| kept::Solved::of(ir, frame));
     let handed = kept.as_ref().map(kept::Solved::handed).unwrap_or_default();
     // An address handed out reaches no other object the debug information declares, nor into
     // or out of the registers a variadic function saves.
@@ -177,7 +186,7 @@ pub fn layout(
         let saved = saved.filter(|start| *start > slot).min().unwrap_or(0);
         slots.handed_end(slot, &Default::default()).min(saved)
     };
-    let (extents, reaches, bounded) = buffer_extents(ir, &frame, call_names, &handed_end);
+    let (extents, reaches, bounded) = buffer_extents(ir, frame, call_names, &handed_end);
     // Buffers read at an index may reach one another, as the fields of an
     // array of records each indexed from their own address do.
     let indexed: rustc_hash::FxHashSet<i64> = accesses

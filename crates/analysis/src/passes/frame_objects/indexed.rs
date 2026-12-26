@@ -464,10 +464,11 @@ fn walks(
     let mut walks = BTreeMap::new();
     let mut moved = FxHashSet::default();
     let mut invalid = FxHashSet::default();
+    let mut others = Vec::new();
     for (block, frame) in ir.code.blocks.iter().zip(frames) {
         for (stmt, frame) in block.stmts.iter().zip(frame) {
             let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
-                invalid.extend(vlk_ir::ir::visit::statement_writes(stmt));
+                others.push(stmt);
                 continue;
             };
             if dest.width != 64 || dest.index == sp {
@@ -497,7 +498,10 @@ fn walks(
     walks.retain(|index, walk| {
         walk.advances = moved.contains(&(*index, false));
         walk.descends = !walk.advances;
-        (walk.advances || moved.contains(&(*index, true))) && !invalid.contains(index)
+        (walk.advances || moved.contains(&(*index, true)))
+            && !invalid.contains(index)
+            && !(others.iter())
+                .any(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, *index))
     });
     if walks.is_empty() {
         return walks;

@@ -4,7 +4,8 @@
 use rustc_hash::FxHashSet;
 use std::collections::BTreeMap;
 
-use vlk_ir::ir::{ConstantTable, Expr, FunctionIr};
+use vlk_ir::ir::visit::statement_loads;
+use vlk_ir::ir::{ConstantTable, Expr, FunctionIr, Stmt};
 use vlk_loader::loader::Image;
 
 use crate::ssa::ranges::Ranges;
@@ -22,17 +23,10 @@ struct Found<'a> {
 }
 
 impl Found<'_> {
-    fn constant(&self, address: u64) -> bool {
-        self.image
-            .constant_sections
-            .iter()
-            .any(|section| section.contains(&address))
-    }
-
     fn walk(&mut self, expr: &Expr, ranges: &Ranges, block: usize) {
         let Expr::Load { addr, width, .. } = expr else {
             if let Expr::Const(value, _) = expr
-                && self.constant(*value)
+                && constant(self.image, *value)
             {
                 self.unbounded.insert(*value);
             }
@@ -41,17 +35,12 @@ impl Found<'_> {
             }
             return;
         };
-        let mut terms = Vec::new();
-        let sum = if vlk_arch::arch::pointer_bytes(self.image.isa) == 4 {
-            vlk_ir::ir::visit::low_word(addr)
-        } else {
-            addr
-        };
-        vlk_ir::ir::visit::sum_terms(sum, false, &mut terms);
         let mut base = None;
-        for (term, negative) in terms {
+        for (term, negative) in terms(addr, self.image) {
             match term {
-                Expr::Const(value, _) if !negative && base.is_none() && self.constant(*value) => {
+                Expr::Const(value, _)
+                    if !negative && base.is_none() && constant(self.image, *value) =>
+                {
                     base = Some(*value);
                 }
                 _ => self.walk(term, ranges, block),
@@ -96,8 +85,39 @@ impl Found<'_> {
     }
 }
 
+fn constant(image: &Image, address: u64) -> bool {
+    let mut sections = image.constant_sections.iter();
+    sections.any(|section| section.contains(&address))
+}
+
+/// The terms of the address a load reads at.
+fn terms<'e>(addr: &'e Expr, image: &Image) -> Vec<(&'e Expr, bool)> {
+    let sum = if vlk_arch::arch::pointer_bytes(image.isa) == 4 {
+        vlk_ir::ir::visit::low_word(addr)
+    } else {
+        addr
+    };
+    let mut terms = Vec::new();
+    vlk_ir::ir::visit::sum_terms(sum, false, &mut terms);
+    terms
+}
+
+/// Whether `stmt` loads from an address counted from one in a constant section.
+fn reads_table(stmt: &Stmt, image: &Image) -> bool {
+    statement_loads(stmt).into_iter().any(|(addr, _)| {
+        let mut terms = terms(addr, image).into_iter();
+        terms.any(|(term, negative)| {
+            matches!(term, Expr::Const(value, _) if !negative && constant(image, *value))
+        })
+    })
+}
+
 pub(super) fn constant_tables(ir: &FunctionIr, image: &Image) -> Vec<ConstantTable> {
     if image.constant_sections.is_empty() {
+        return Vec::new();
+    }
+    let mut stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
+    if !stmts.any(|stmt| reads_table(stmt, image)) {
         return Vec::new();
     }
     let Some(ssa) = crate::ssa::build(ir) else {
@@ -150,7 +170,7 @@ pub(super) fn constant_tables(ir: &FunctionIr, image: &Image) -> Vec<ConstantTab
 mod tests {
     use super::*;
     use vlk_base::target::Isa;
-    use vlk_ir::ir::{BinOp, Block, Cond, Stmt};
+    use vlk_ir::ir::{BinOp, Block, Cond};
     use vlk_loader::loader::Section;
 
     const DATA: u64 = 0x2000;

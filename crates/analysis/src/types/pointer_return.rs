@@ -58,6 +58,12 @@ pub(crate) fn apply_pointer_return_with(ir: &mut FunctionIr, callees: CalleeProt
     ) {
         return;
     }
+    let mut stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
+    if !(ir.declaration.params.iter()).any(|param| param.ty.is_pointer())
+        && !stmts.any(|stmt| callees(stmt).is_some_and(|callee| callee.ret.is_pointer()))
+    {
+        return;
+    }
     if vlk_ir::ir::cfg::Cfg::normal(&ir.code.blocks)
         .loops()
         .iter()

@@ -70,6 +70,31 @@ fn sides(expr: &mut Expr) -> Option<[&mut Expr; 2]> {
     }
 }
 
+/// Whether `is` holds for a side of a comparison in `stmt`.
+fn compares(stmt: &Stmt, is: &impl Fn(&Expr) -> bool) -> bool {
+    fn within(expr: &Expr, is: &impl Fn(&Expr) -> bool) -> bool {
+        let compared = match expr {
+            Expr::Bin {
+                op: BinOp::Xor | BinOp::Sub,
+                lhs,
+                rhs,
+                ..
+            }
+            | Expr::Select { lhs, rhs, .. } => is(lhs) || is(rhs),
+            _ => false,
+        };
+        compared
+            || visit::children(expr)
+                .into_iter()
+                .any(|child| within(child, is))
+    }
+    matches!(&stmt.kind, StmtKind::Brif { lhs, rhs, .. } if is(lhs) || is(rhs))
+        || stmt
+            .operands()
+            .into_iter()
+            .any(|operand| within(operand, is))
+}
+
 /// Calls `see` with the two sides of each comparison in `stmt`.
 fn comparisons(stmt: &mut Stmt, see: &mut impl FnMut(&mut Expr, &mut Expr)) {
     fn within(expr: &mut Expr, see: &mut impl FnMut(&mut Expr, &mut Expr)) {
@@ -109,14 +134,20 @@ struct Holder {
 }
 
 /// Writes each address in `ir` that stands for the end of an object as such, and returns
-/// them. `saves` is where a variadic function saves registers.
-pub fn write_ends(ir: &mut FunctionIr, layout: &Layout, saves: &[(i64, i64)]) -> Vec<End> {
+/// them. `frame` is what is known of the frame of `ir`, `saves` where a variadic function
+/// saves registers.
+pub fn write_ends(
+    ir: &mut FunctionIr,
+    frame: &Frame,
+    layout: &Layout,
+    saves: &[(i64, i64)],
+) -> Vec<End> {
     crate::observer::checked("passes::frame_objects::write_ends", ir, |ir| {
-        written(ir, layout, saves)
+        written(ir, frame, layout, saves)
     })
 }
 
-fn written(ir: &mut FunctionIr, layout: &Layout, saves: &[(i64, i64)]) -> Vec<End> {
+fn written(ir: &mut FunctionIr, frame: &Frame, layout: &Layout, saves: &[(i64, i64)]) -> Vec<End> {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let narrow = vlk_arch::arch::pointer_bytes(ir.isa) == 4;
     let objects: Vec<(i64, i64)> = layout
@@ -128,9 +159,26 @@ fn written(ir: &mut FunctionIr, layout: &Layout, saves: &[(i64, i64)]) -> Vec<En
     if objects.is_empty() {
         return Vec::new();
     }
-    let frame = Frame::of(ir);
-    let mut kept = Kept::of(ir, &frame);
-    let registers = kept.solve();
+    let mut assigned: FxHashMap<RegisterIndex, Vec<_>> = FxHashMap::default();
+    let mut uses_end = false;
+    frame.visit(&ir.code.blocks, |state, at, stmt| {
+        let framed = |expr: &Expr| state.stack(expr).is_some();
+        uses_end |= compares(stmt, &framed)
+            || matches!(&stmt.kind, StmtKind::Store { value, .. } if !saves.is_empty() && framed(value));
+        if let StmtKind::Assign { dest, value } = &stmt.kind
+            && let Some(end) = state.stack(value)
+        {
+            assigned
+                .entry(dest.index)
+                .or_default()
+                .push((at, end, state.displacement()));
+        }
+    });
+    if !uses_end && assigned.is_empty() {
+        return Vec::new();
+    }
+    let mut kept = Kept::of(ir, frame);
+    let registers = if uses_end { kept.solve() } else { Vec::new() };
     // The one object all the addresses a pointer may come from are in.
     let object = |held: super::kept::Held| {
         let mut found = held.keys().map(|at| {
@@ -145,7 +193,6 @@ fn written(ir: &mut FunctionIr, layout: &Layout, saves: &[(i64, i64)]) -> Vec<En
     let mut ends: Vec<End> = Vec::new();
     let mut edits = Vec::new();
     let mut held: FxHashMap<RegisterIndex, Option<Holder>> = FxHashMap::default();
-    let mut assigned: FxHashMap<RegisterIndex, Vec<_>> = FxHashMap::default();
     // `address` written as the end of `(start, end)`, where it is spelled out there.
     let write =
         |address: &mut Expr, (start, end): (i64, i64), height: Option<i64>, ends: &mut Vec<End>| {
@@ -209,40 +256,32 @@ fn written(ir: &mut FunctionIr, layout: &Layout, saves: &[(i64, i64)]) -> Vec<En
         {
             use_as_end(value, *object);
         }
-        if let StmtKind::Assign { dest, value, .. } = &stmt.kind
-            && let Some(end) = state.stack(value)
-        {
-            assigned
-                .entry(dest.index)
-                .or_default()
-                .push((at, end, state.displacement()));
-        }
         if changed {
             edits.push((at, edited));
         }
     });
     // A variable that is read only as the end of one object holds that end.
-    let mut reads: FxHashMap<RegisterIndex, usize> = FxHashMap::default();
-    let mut writes: FxHashMap<RegisterIndex, usize> = ir
-        .declaration
-        .params
-        .iter()
-        .map(|param| (param.index, 1))
-        .collect();
-    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
-        visit::for_each_read(stmt, |register| *reads.entry(register).or_default() += 1);
-        visit::for_each_write(stmt, |register| {
-            *writes.entry(register).or_default() += 1;
-        });
-    }
+    let reads = |register: RegisterIndex| {
+        let mut reads = 0;
+        for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
+            visit::for_each_read(stmt, |read| reads += usize::from(read == register));
+        }
+        reads
+    };
+    let writes = |register: RegisterIndex| {
+        let stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
+        let writes = stmts.filter(|stmt| visit::statement_writes_register(stmt, register));
+        let mut params = ir.declaration.params.iter();
+        writes.count() + usize::from(params.any(|param| param.index == register))
+    };
     for (register, held) in held {
         let (Some(held), Some(assigned)) = (held, assigned.get(&register)) else {
             continue;
         };
         if register == sp
-            || reads.get(&register) != Some(&held.reads)
-            || writes.get(&register) != Some(&assigned.len())
             || assigned.iter().any(|(_, end, _)| *end != held.object.1)
+            || reads(register) != held.reads
+            || writes(register) != assigned.len()
         {
             continue;
         }

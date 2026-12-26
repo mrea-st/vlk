@@ -6,7 +6,7 @@ use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::cfg::{Cfg, Place, backward};
 use vlk_ir::ir::frame::{Address, Base, Frame, Rules, State, VolatileSlots};
 use vlk_ir::ir::va_list::is_list_access;
-use vlk_ir::ir::visit::{for_each_write, statement_loads, statement_writes_register};
+use vlk_ir::ir::visit::{children, for_each_write, statement_loads, statement_writes_register};
 use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind};
 
 use crate::passes::memory::{private_place, spill_range};
@@ -36,8 +36,7 @@ struct Effect {
 }
 
 fn unchecked(ir: &mut FunctionIr) {
-    let mut stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
-    if !stmts.any(|stmt| matches!(&stmt.kind, StmtKind::Store { .. })) {
+    if !may_store_to_frame(ir) {
         return;
     }
     let cfg = Cfg::of(ir);
@@ -112,6 +111,36 @@ fn unchecked(ir: &mut FunctionIr) {
     if !dead.is_empty() {
         crate::passes::dce::remove(ir, |place| dead.contains(&place));
     }
+}
+
+/// Whether a store may be to the frame: where one is, its address or what a register or a
+/// slot was given is counted from the stack pointer.
+pub(crate) fn may_store_to_frame(ir: &FunctionIr) -> bool {
+    fn counted(expr: &Expr, sp: RegisterIndex) -> bool {
+        match expr {
+            Expr::Reg { index, .. } => *index == sp,
+            Expr::Load { .. } => false,
+            _ => (children(expr).into_iter()).any(|child| counted(child, sp)),
+        }
+    }
+    let sp = vlk_arch::arch::stack_pointer(ir.isa);
+    let (mut stores, mut framed) = (false, false);
+    let mut stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
+    stmts.any(|stmt| {
+        match &stmt.kind {
+            StmtKind::Store { addr, value, .. } => {
+                stores = true;
+                framed |= counted(addr, sp) || counted(value, sp);
+            }
+            StmtKind::Assign { dest, value } if dest.index != sp => framed |= counted(value, sp),
+            StmtKind::Call(_) => {
+                let mut kept = stmt.preserved_output_sources().into_iter();
+                framed |= kept.any(|(_, source)| source == sp);
+            }
+            _ => {}
+        }
+        stores && framed
+    })
 }
 
 /// The stores of the first block, by position, of registers that hold nothing of the

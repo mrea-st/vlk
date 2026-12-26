@@ -58,6 +58,9 @@ struct Stores<'a> {
 impl Stores<'_> {
     /// Forgets what `stmt` may change.
     fn forget(&mut self, known: &mut Vec<Stored>, at: Place, stmt: &Stmt) {
+        if known.is_empty() {
+            return;
+        }
         let (convention, sp) = (self.convention, self.sp);
         let writes = Writes::of(stmt, self.frame.before(at), convention);
         if !matches!(writes, Writes::Nothing) {
@@ -147,11 +150,7 @@ fn unchecked(ir: &mut FunctionIr) {
                 .machine_memory()
                 .is_some_and(|(_, accessed)| accessed.reads)
     };
-    if !stmts
-        .clone()
-        .any(|stmt| matches!(&stmt.kind, StmtKind::Store { .. }))
-        || !stmts.any(reads_memory)
-    {
+    if !stmts.any(reads_memory) || !crate::passes::frame::may_store_to_frame(ir) {
         return;
     }
     let cfg = Cfg::of(ir);
