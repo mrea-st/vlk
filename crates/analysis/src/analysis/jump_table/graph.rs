@@ -26,29 +26,27 @@ pub(super) const ANYWHERE_START: u64 = u64::MAX - 1;
 /// them where they may go elsewhere too.
 pub(super) type Known = FxHashMap<u64, BTreeSet<u64>>;
 
-/// A function's blocks with every jump through a register going where it may, and the SSA
-/// form of what decides where they go.
-pub(super) struct Graph {
-    blocks: Vec<Block>,
+/// The SSA form of what decides where the jumps through registers go in a function whose
+/// every such jump goes where it may.
+pub(super) struct Graph<'a> {
+    image: &'a Image,
+    /// The function's own, which are [`OWN`] further on here.
+    blocks: &'a [Block],
+    known: &'a Known,
     pub ssa: Ssa,
     pub memory: Memory,
     /// The statements kept of each block, by where they are in it.
     kept: Vec<Vec<usize>>,
-    definitions: FxHashMap<RegisterIndex, Definition>,
+    definitions: FxHashMap<RegisterIndex, Site>,
     /// The lowest address in the frame given away, once asked for.
     given: OnceCell<i64>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// Where a value is set: at the start of a block or by one of the statements kept of it.
+#[derive(Clone, Copy)]
 enum Site {
     Phi(usize),
     Statement(usize, usize),
-}
-
-struct Definition {
-    site: Site,
-    /// What an assignment sets the value to, and how many of its bits.
-    value: Option<(Expr, u8)>,
 }
 
 fn anywhere_known() -> Expr {
@@ -79,7 +77,9 @@ fn leading_to(index: Expr, targets: impl IntoIterator<Item = u64>) -> Stmt {
     }
 }
 
-fn connected(image: &Image, blocks: &[Block], known: &Known, bits: u32) -> Vec<Block> {
+/// The function's blocks after the two, with every jump through a register going where it may.
+fn connected(image: &Image, blocks: &[Block], known: &Known) -> Vec<Block> {
+    let bits = u32::from(vlk_arch::arch::pointer_bits(image.isa));
     let mut all = vec![
         Block {
             start: WAY_IN_START,
@@ -132,8 +132,8 @@ fn connected(image: &Image, blocks: &[Block], known: &Known, bits: u32) -> Vec<B
 
 /// The blocks with only the statements that decide where a jump through a register goes,
 /// those that write memory among them, and where each was.
-fn slice(blocks: &[Block], jumps: &[usize]) -> (Vec<Block>, Vec<Vec<usize>>) {
-    let cfg = Cfg::normal(blocks);
+fn slice(blocks: Vec<Block>, jumps: &[usize]) -> (Vec<Block>, Vec<Vec<usize>>) {
+    let cfg = Cfg::normal(&blocks);
     let mut leads = vec![false; blocks.len()];
     let mut pending = jumps.to_vec();
     while let Some(block) = pending.pop() {
@@ -156,7 +156,7 @@ fn slice(blocks: &[Block], jumps: &[usize]) -> (Vec<Block>, Vec<Vec<usize>>) {
         },
     );
     blocks
-        .iter()
+        .into_iter()
         .enumerate()
         .map(|(index, block)| {
             if !leads[index] {
@@ -175,10 +175,19 @@ fn slice(blocks: &[Block], jumps: &[usize]) -> (Vec<Block>, Vec<Vec<usize>>) {
             }
             let (mut kept, stmts): (Vec<usize>, Vec<Stmt>) = block
                 .stmts
-                .iter()
+                .into_iter()
                 .enumerate()
                 .rev()
-                .filter_map(|(at, stmt)| Some((at, needed(stmt, &mut after)?)))
+                .filter_map(|(at, stmt)| {
+                    let written = needed(&stmt, &mut after)?;
+                    // Of what these do, only that they write memory and these registers matters.
+                    let kept = if opaque(&stmt) {
+                        Stmt::machine(MachineInstruction::ArmCacheZero, Vec::new(), written)
+                    } else {
+                        stmt
+                    };
+                    Some((at, kept))
+                })
                 .unzip();
             kept.reverse();
             (
@@ -247,9 +256,17 @@ fn lowest_given(ir: &FunctionIr, blocks: &[Block]) -> i64 {
     given
 }
 
-/// What of `stmt` is needed where the registers in `live` are read after it; `live`
-/// becomes those read before it.
-fn needed(stmt: &Stmt, live: &mut FxHashSet<RegisterIndex>) -> Option<Stmt> {
+/// Whether `stmt` is taken to read nothing that decides where a jump goes.
+fn opaque(stmt: &Stmt) -> bool {
+    matches!(
+        stmt.kind,
+        StmtKind::Call(_) | StmtKind::Machine { .. } | StmtKind::Unsupported { .. }
+    )
+}
+
+/// The registers in `live` that `stmt` writes, unless it is not needed where they are read
+/// after it; `live` becomes those read before it.
+fn needed(stmt: &Stmt, live: &mut FxHashSet<RegisterIndex>) -> Option<Vec<RegRef>> {
     if let StmtKind::Assign { dest, .. } = &stmt.kind
         && !live.contains(&dest.index)
     {
@@ -264,37 +281,22 @@ fn needed(stmt: &Stmt, live: &mut FxHashSet<RegisterIndex>) -> Option<Stmt> {
             });
         }
     });
-    let needed = match stmt {
-        // Of what these do, only that they write memory and these registers matters.
-        Stmt {
-            kind: StmtKind::Call(_),
-            ..
+    if !opaque(stmt) {
+        for operand in stmt.operands() {
+            vlk_ir::ir::visit::collect_reads(operand, live);
         }
-        | Stmt {
-            kind: StmtKind::Machine { .. },
-            ..
-        }
-        | Stmt {
-            kind: StmtKind::Unsupported { .. },
-            ..
-        } => Stmt::machine(MachineInstruction::ArmCacheZero, Vec::new(), written),
-        stmt => stmt.clone(),
-    };
-    for operand in needed.operands() {
-        vlk_ir::ir::visit::collect_reads(operand, live);
     }
-    Some(needed)
+    Some(written)
 }
 
-impl Graph {
+impl<'a> Graph<'a> {
     /// None where a call returns two results in one register or to one place.
-    pub fn new(image: &Image, blocks: &[Block], known: &Known) -> Option<Self> {
-        let bits = u32::from(vlk_arch::arch::pointer_bits(image.isa));
-        let blocks = connected(image, blocks, known, bits);
-        let jumps: Vec<usize> = (OWN..blocks.len())
+    pub fn new(image: &'a Image, blocks: &'a [Block], known: &'a Known) -> Option<Self> {
+        let connected = connected(image, blocks, known);
+        let jumps: Vec<usize> = (OWN..connected.len())
             .filter(|block| {
                 matches!(
-                    blocks[*block].stmts.last(),
+                    connected[*block].stmts.last(),
                     Some(Stmt {
                         kind: StmtKind::Switch { .. },
                         ..
@@ -302,32 +304,28 @@ impl Graph {
                 )
             })
             .collect();
-        let (sliced, kept) = slice(&blocks, &jumps);
+        let (sliced, kept) = slice(connected, &jumps);
         let mut ir = FunctionIr::single_block(image.isa, Vec::new());
         ir.code.blocks = sliced;
-        let mut ssa = crate::ssa::build(&ir)?;
+        let mut ssa = crate::ssa::take(&mut ir)?;
+        let bits = u32::from(vlk_arch::arch::pointer_bits(image.isa));
         let big_endian = image.byte_order() == Some(object::Endianness::Big);
         let memory = Memory::name(&mut ssa, bits, big_endian);
         let mut definitions = FxHashMap::default();
         for (block, contents) in ssa.ir.code.blocks.iter().enumerate() {
             for phi in &ssa.phis[block] {
-                let site = Site::Phi(block);
-                definitions.insert(phi.value, Definition { site, value: None });
+                definitions.insert(phi.value, Site::Phi(block));
             }
             for (position, stmt) in contents.stmts.iter().enumerate() {
-                let site = Site::Statement(block, kept[block][position]);
-                let value = match &stmt.kind {
-                    StmtKind::Assign { dest, value, .. } => Some((value.clone(), dest.width)),
-                    _ => None,
-                };
                 vlk_ir::ir::visit::for_each_write(stmt, |written| {
-                    let value = value.clone();
-                    definitions.insert(written, Definition { site, value });
+                    definitions.insert(written, Site::Statement(block, position));
                 });
             }
         }
         Some(Self {
+            image,
             blocks,
+            known,
             ssa,
             memory,
             kept,
@@ -340,9 +338,10 @@ impl Graph {
     /// store of it may have written there.
     pub fn spilled(&self, value: RegisterIndex) -> Option<u64> {
         let given = || {
-            *self
-                .given
-                .get_or_init(|| lowest_given(&self.ssa.ir, &self.blocks))
+            *self.given.get_or_init(|| {
+                let connected = connected(self.image, self.blocks, self.known);
+                lowest_given(&self.ssa.ir, &connected)
+            })
         };
         self.memory.spilled(&self.ssa, value, given)
     }
@@ -376,7 +375,13 @@ impl Graph {
     }
 
     pub fn start(&self, block: usize) -> u64 {
-        self.blocks[block].start
+        self.ssa.ir.code.blocks[block].start
+    }
+
+    /// The statements of a block of the function, none of one that stands before its own.
+    fn stmts(&self, block: usize) -> &[Stmt] {
+        let own = block.checked_sub(OWN);
+        own.map_or(&[], |own| &self.blocks[own].stmts)
     }
 
     /// Where the branch that ends `from` goes when it does not go to `to`.
@@ -384,12 +389,12 @@ impl Graph {
         let Some(Stmt {
             kind: StmtKind::Brif { target, .. },
             ..
-        }) = self.blocks[from].stmts.last()
+        }) = self.stmts(from).last()
         else {
             return None;
         };
         if *target == self.start(to) {
-            self.blocks.get(from + 1).map(|next| next.start)
+            self.blocks.get(from + 1 - OWN).map(|next| next.start)
         } else {
             Some(*target)
         }
@@ -397,8 +402,17 @@ impl Graph {
 
     /// What `value` is assigned, and how many bits of it.
     pub fn assigned(&self, value: RegisterIndex) -> Option<(&Expr, u8)> {
-        let (expr, width) = self.definitions.get(&value)?.value.as_ref()?;
-        Some((expr, *width))
+        self.assigned_at(*self.definitions.get(&value)?)
+    }
+
+    fn assigned_at(&self, site: Site) -> Option<(&Expr, u8)> {
+        let Site::Statement(block, position) = site else {
+            return None;
+        };
+        match &self.ssa.ir.code.blocks[block].stmts[position].kind {
+            StmtKind::Assign { dest, value } => Some((value, dest.width)),
+            _ => None,
+        }
     }
 
     /// `expr` as the registers and the frame hold it where the statement at `position` of
@@ -418,9 +432,9 @@ impl Graph {
         let mut copies: Vec<RegisterIndex> = self
             .definitions
             .iter()
-            .filter(|(_, definition)| {
-                definition.value.as_ref().is_some_and(|(copied, written)| {
-                    *written >= width
+            .filter(|(_, site)| {
+                self.assigned_at(**site).is_some_and(|(copied, written)| {
+                    written >= width
                         && matches!(vlk_ir::ir::visit::unmasked(copied, width.into()),
                             Expr::Reg { index, width: read } if *index == value && *read >= width)
                 })
@@ -459,24 +473,25 @@ impl Graph {
     /// `position` of `block` starts. Blocks no way leads to yet do not change it.
     fn held(&self, value: RegisterIndex, block: usize, position: usize) -> bool {
         let register = self.ssa.register_of(value);
-        let site = self
-            .definitions
-            .get(&value)
-            .map(|definition| definition.site);
+        let site = self.definitions.get(&value).copied();
         let reached = self.ssa.cfg.reached();
-        let mut seen = vec![false; self.blocks.len()];
+        let mut seen = vec![false; self.ssa.ir.code.blocks.len()];
         let mut pending = vec![(block, position)];
         while let Some((at, end)) = pending.pop() {
-            let last = self.blocks[at].stmts[..end]
+            let last = self.stmts(at)[..end]
                 .iter()
                 .rposition(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, register));
             if let Some(last) = last {
-                if site != Some(Site::Statement(at, last)) {
-                    return false;
+                match site {
+                    Some(Site::Statement(block, position))
+                        if (block, self.kept[block][position]) == (at, last) =>
+                    {
+                        continue;
+                    }
+                    _ => return false,
                 }
-                continue;
             }
-            if site == Some(Site::Phi(at)) {
+            if matches!(site, Some(Site::Phi(block)) if block == at) {
                 continue;
             }
             if at == WAY_IN && site.is_some() {
@@ -487,7 +502,7 @@ impl Graph {
                     && reached[from]
                     && !std::mem::replace(&mut seen[from], true)
                 {
-                    pending.push((from, self.blocks[from].stmts.len()));
+                    pending.push((from, self.stmts(from).len()));
                 }
             }
         }

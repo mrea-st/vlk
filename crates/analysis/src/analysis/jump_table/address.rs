@@ -34,7 +34,7 @@ pub(super) struct Indexed {
 
 /// A jump to a computed address, where it is made.
 pub(super) struct Jump<'a> {
-    pub graph: &'a Graph,
+    pub graph: &'a Graph<'a>,
     pub ranges: &'a Ranges<'a>,
     pub image: &'a Image,
     pub block: usize,

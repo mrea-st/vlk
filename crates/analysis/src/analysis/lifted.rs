@@ -356,6 +356,7 @@ pub(super) fn find_tables<E>(
             return Ok(tables);
         }
         starts.extend(found);
+        *blocks = Vec::new();
         *blocks = lift(starts)?;
     }
 }
