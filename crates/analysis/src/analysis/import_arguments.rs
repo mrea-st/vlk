@@ -8,6 +8,7 @@ mod given;
 mod named;
 mod pairs;
 
+use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use vlk_arch::arch::RegisterIndex;
@@ -1569,7 +1570,9 @@ fn all(program: &Program) -> ImportArguments {
                 let sites = sites.iter().map(|(caller, site)| {
                     let registers =
                         argument_registers(image, crate::lift::convention_of(program, *caller));
-                    handing(site.clone(), &registers, &read[caller].parameters)
+                    handing(site.clone(), &registers, |register| {
+                        read[caller].parameters.contains(register)
+                    })
                 });
                 (*target, sites.collect())
             })
@@ -1956,12 +1959,12 @@ fn pointer_calls(program: &Program, address: u64) -> FxHashMap<u64, PointerCall>
         }
     }
     let registers = argument_registers(image, convention);
-    let read = Read::of(image, &blocks, convention).parameters;
+    let read = LazyCell::new(|| Read::of(image, &blocks, convention).parameters);
     let leaves = |stmt: &Stmt| given::left(program, stmt);
     let targets = calls.values().copied().collect();
     let mut sites: FxHashMap<u64, Vec<Site>> = FxHashMap::default();
     for site in sites_of(image, &blocks, convention, &targets, &calls, &leaves) {
-        let mut site = handing(site, &registers, &read);
+        let mut site = handing(site, &registers, |register| read.contains(register));
         let states = site.integers.iter_mut().chain(&mut site.floats);
         for (register, state) in registers.iter().zip(states) {
             if holders[&site.target].contains(register) && *state != Register::Set {
@@ -2352,12 +2355,12 @@ impl Parameters<'_> {
         for caller in further {
             if let Some(blocks) = lifted(self.program, caller) {
                 let convention = crate::lift::convention_of(self.program, caller);
-                let read = Read::of(image, &blocks, convention).parameters;
+                let read = LazyCell::new(|| Read::of(image, &blocks, convention).parameters);
                 let registers = argument_registers(image, convention);
                 let through = super::indirect::register_calls(self.program, &blocks);
                 let leaves = |stmt: &Stmt| given::left(self.program, stmt);
                 for site in sites_of(image, &blocks, convention, &targets, &through, &leaves) {
-                    let site = handing(site, &registers, &read);
+                    let site = handing(site, &registers, |register| read.contains(register));
                     self.calls.entry(site.target).or_default().push(site);
                 }
             }
@@ -2468,14 +2471,18 @@ impl Parameters<'_> {
     }
 }
 
-/// `site`, a call in a function that reads its parameters in the registers `read`, with
+/// `site`, a call in a function that reads its parameters in the registers `read` picks, with
 /// those it still holds told apart from what the function was merely entered with.
-fn handing(mut site: Site, registers: &[RegisterIndex], read: &FxHashSet<RegisterIndex>) -> Site {
+fn handing(
+    mut site: Site,
+    registers: &[RegisterIndex],
+    read: impl Fn(&RegisterIndex) -> bool,
+) -> Site {
     for (register, state) in registers
         .iter()
         .zip(site.integers.iter_mut().chain(&mut site.floats))
     {
-        if *state == Register::Entered && read.contains(register) {
+        if *state == Register::Entered && read(register) {
             *state = Register::Handed;
         }
     }
