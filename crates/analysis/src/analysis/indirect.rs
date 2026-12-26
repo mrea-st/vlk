@@ -43,9 +43,20 @@ enum Rest {
     Unknown,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+impl Rest {
+    fn reg(self, index: RegisterIndex) -> Value {
+        match self {
+            Rest::Entry => Value::Sym(Base::Entry(index), 0),
+            Rest::Join(block) => Value::Sym(Base::Join(block, index), 0),
+            Rest::Unknown => Value::Unknown,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 struct State {
-    regs: BTreeMap<RegisterIndex, Value>,
+    /// In the order of the registers; `rest` tells of the others.
+    regs: Vec<(RegisterIndex, Value)>,
     rest: Rest,
     memory: BTreeMap<(Value, u8), Value>,
     /// Whether a value no longer known as one may be an address in the frame.
@@ -55,7 +66,7 @@ struct State {
 impl State {
     fn entry() -> Self {
         State {
-            regs: BTreeMap::new(),
+            regs: Vec::new(),
             rest: Rest::Entry,
             memory: BTreeMap::new(),
             exposed: false,
@@ -65,7 +76,7 @@ impl State {
     /// Before code that anything may have run ahead of.
     fn unknown(rest: Rest) -> Self {
         State {
-            regs: BTreeMap::new(),
+            regs: Vec::new(),
             rest,
             memory: BTreeMap::new(),
             exposed: true,
@@ -73,32 +84,43 @@ impl State {
     }
 
     fn reg(&self, index: RegisterIndex) -> Value {
-        if let Some(value) = self.regs.get(&index) {
-            return *value;
-        }
-        match self.rest {
-            Rest::Entry => Value::Sym(Base::Entry(index), 0),
-            Rest::Join(block) => Value::Sym(Base::Join(block, index), 0),
-            Rest::Unknown => Value::Unknown,
+        match self.regs.binary_search_by_key(&index, |(known, _)| *known) {
+            Ok(at) => self.regs[at].1,
+            Err(_) => self.rest.reg(index),
         }
     }
 
-    fn meet(&self, other: &State, block: u32, on_stack: impl Fn(Value) -> bool) -> State {
+    fn set(&mut self, index: RegisterIndex, value: Value) {
+        match self.regs.binary_search_by_key(&index, |(known, _)| *known) {
+            Ok(at) => self.regs[at].1 = value,
+            Err(at) => self.regs.insert(at, (index, value)),
+        }
+    }
+
+    /// Keeps what `other` knows alike at the entry of `block`, and tells whether that
+    /// changed anything.
+    fn join(&mut self, other: &State, block: u32, on_stack: impl Fn(Value) -> bool) -> bool {
         let rest = match (self.rest, other.rest) {
             (a, b) if a == b && a != Rest::Unknown => a,
             _ => Rest::Join(block),
         };
-        let mut merged = State {
-            regs: BTreeMap::new(),
-            rest,
-            memory: BTreeMap::new(),
-            exposed: self.exposed || other.exposed,
-        };
-        let indices: BTreeSet<RegisterIndex> =
-            self.regs.keys().chain(other.regs.keys()).copied().collect();
-        for index in indices {
-            let values = (self.reg(index), other.reg(index));
-            merged.exposed |= values.0 != values.1 && (on_stack(values.0) || on_stack(values.1));
+        let mut exposed = self.exposed || other.exposed;
+        let mut regs = Vec::with_capacity(self.regs.len().max(other.regs.len()));
+        let mut own = self.regs.iter().copied().peekable();
+        let mut others = other.regs.iter().copied().peekable();
+        while let Some((index, _)) = own
+            .peek()
+            .into_iter()
+            .chain(others.peek())
+            .min_by_key(|(index, _)| *index)
+            .copied()
+        {
+            let next = |known: &mut std::iter::Peekable<_>, rest: Rest| {
+                let known = known.next_if(|(register, _)| *register == index);
+                known.map_or_else(|| rest.reg(index), |(_, value)| value)
+            };
+            let values = (next(&mut own, self.rest), next(&mut others, other.rest));
+            exposed |= values.0 != values.1 && (on_stack(values.0) || on_stack(values.1));
             let value = match values {
                 (Value::Const(a, from_a), Value::Const(b, from_b)) if a == b => {
                     Value::Const(a, if from_a == from_b { from_a } else { None })
@@ -106,16 +128,20 @@ impl State {
                 (a, b) if a == b && a != Value::Unknown => a,
                 _ => Value::Sym(Base::Join(block, index), 0),
             };
-            if value != merged.reg(index) {
-                merged.regs.insert(index, value);
+            if value != rest.reg(index) {
+                regs.push((index, value));
             }
         }
-        for (key, value) in &self.memory {
-            if other.memory.get(key) == Some(value) {
-                merged.memory.insert(*key, *value);
-            }
-        }
-        merged
+        let stored = self.memory.len();
+        self.memory
+            .retain(|key, value| other.memory.get(key) == Some(value));
+        let changed = (rest, exposed) != (self.rest, self.exposed)
+            || regs != self.regs
+            || stored != self.memory.len();
+        self.regs = regs;
+        self.rest = rest;
+        self.exposed = exposed;
+        changed
     }
 }
 
@@ -417,7 +443,7 @@ impl Tracker<'_> {
                     state.memory.clear();
                 }
                 for output in outputs {
-                    state.regs.insert(output.index, Value::Unknown);
+                    state.set(output.index, Value::Unknown);
                 }
             }
             StmtKind::Assign { dest, value, .. } => {
@@ -429,7 +455,7 @@ impl Tracker<'_> {
                     value
                 };
                 state.exposed |= self.exposes(state, stmt, Some(value));
-                state.regs.insert(dest.index, value);
+                state.set(dest.index, value);
             }
             StmtKind::Store {
                 addr, value, width, ..
@@ -501,9 +527,11 @@ impl Tracker<'_> {
                     self.forget(state, None);
                 }
                 for register in vlk_ir::ir::visit::statement_writes(stmt) {
-                    state.regs.insert(register, Value::Unknown);
+                    state.set(register, Value::Unknown);
                 }
-                state.regs.extend(outputs);
+                for (register, value) in outputs {
+                    state.set(register, value);
+                }
                 if self.constructors
                     && let (Some(target), Some(object)) = (target, first)
                     && object != Value::Unknown
@@ -520,7 +548,7 @@ impl Tracker<'_> {
                 match writes {
                     Some(writes) => {
                         for register in writes {
-                            state.regs.insert(*register, Value::Unknown);
+                            state.set(*register, Value::Unknown);
                         }
                     }
                     None => {
@@ -562,8 +590,7 @@ impl cfg::Forward for &Tracker<'_> {
     }
 
     fn join(&self, known: &mut State, other: &State, block: usize) -> bool {
-        let met = known.meet(other, block as u32, |value| self.on_stack(value));
-        cfg::replace(known, met)
+        known.join(other, block as u32, |value| self.on_stack(value))
     }
 }
 

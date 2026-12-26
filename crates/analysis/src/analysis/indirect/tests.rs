@@ -791,7 +791,7 @@ fn constant_return_outputs_use_provenance_and_simultaneous_sources() {
     });
     for _ in 0..2 {
         let mut state = State::entry();
-        state.regs.insert(3, Value::Const(0x1234, None));
+        state.set(3, Value::Const(0x1234, None));
         tracker.step(&mut state, &call, (0, 0));
         assert_eq!(state.reg(3), Value::Const(0x80, None));
         assert_eq!(state.reg(0), Value::Const(0x1234, None));
@@ -827,7 +827,7 @@ fn constant_return_outputs_use_provenance_and_simultaneous_sources() {
         .dest
         .width = 64;
     *clobbers = Some([2].into_iter().collect());
-    state.regs.insert(0, Value::Const(0x3456, None));
+    state.set(0, Value::Const(0x3456, None));
     tracker.step(&mut state, &call, (0, 1));
     assert_eq!(state.reg(VARIABLE_BASE + 1), Value::Const(0x3456, None));
     let StmtKind::Call(Call {
@@ -1109,8 +1109,8 @@ fn indirect_tracking_uses_output_provenance_and_preserved_snapshots() {
     });
     call.call_outputs_mut()[0].dest.index = VARIABLE_BASE;
     let mut state = State::entry();
-    state.regs.insert(0, Value::Const(0x1111, None));
-    state.regs.insert(2, Value::Const(0x2222, None));
+    state.set(0, Value::Const(0x1111, None));
+    state.set(2, Value::Const(0x2222, None));
     tracker.step(&mut state, &call, (0, 3));
     assert_eq!(state.reg(0), Value::Const(0x1111, None));
     assert_eq!(state.reg(2), Value::Const(0x2222, None));
@@ -1133,7 +1133,7 @@ fn indirect_tracking_uses_output_provenance_and_preserved_snapshots() {
         },
     ];
     let mut state = State::entry();
-    state.regs.insert(0, Value::Const(0x1111, None));
+    state.set(0, Value::Const(0x1111, None));
     tracker.step(&mut state, &call, (0, 3));
     assert_eq!(state.reg(0), Value::Sym(Base::Def(0, 3, u32::MAX - 2), 0));
     assert_eq!(state.reg(VARIABLE_BASE), Value::Const(0x1111, None));
