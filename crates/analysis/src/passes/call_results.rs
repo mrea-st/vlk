@@ -3,7 +3,7 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::RegisterIndex;
-use vlk_ir::ir::cfg::holds_nothing;
+use vlk_ir::ir::cfg::{Liveness, holds_nothing};
 use vlk_ir::ir::visit::{self, statement_registers};
 use vlk_ir::ir::{Expr, FunctionIr, RegRef, Stmt, StmtKind};
 
@@ -53,14 +53,8 @@ fn undefine_unset_reads_unchecked(ir: &mut FunctionIr) {
             }
         }
     }
-    if unset.is_empty()
-        && !ir
-            .code
-            .blocks
-            .iter()
-            .flat_map(|block| &block.stmts)
-            .any(|stmt| matches!(&stmt.kind, StmtKind::Call(_)) || holds_nothing(stmt))
-    {
+    let mut stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
+    if unset.is_empty() && !stmts.any(holds_nothing) && !reads_after_calls(ir) {
         return;
     }
     let Some(mut ssa) = crate::ssa::take(ir) else {
@@ -72,23 +66,10 @@ fn undefine_unset_reads_unchecked(ir: &mut FunctionIr) {
         .collect();
     for (&(block, position), defined) in &ssa.implicit_writes {
         let stmt = &ssa.ir.code.blocks[block].stmts[position];
-        let StmtKind::Call(_) = &stmt.kind else {
-            continue;
-        };
-        let results: Vec<RegisterIndex> = stmt
-            .call_outputs()
+        let left = defined
             .iter()
-            .map(|output| output.register)
-            .collect();
-        undefined.extend(
-            defined
-                .iter()
-                .filter(|(register, _)| {
-                    vlk_arch::arch::machine_registers().contains(register)
-                        && !results.contains(register)
-                })
-                .map(|(_, value)| *value),
-        );
+            .filter(|(register, _)| leaves(stmt, *register));
+        undefined.extend(left.map(|(_, value)| *value));
     }
     for stmt in ssa.ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         if let StmtKind::Assign { dest, .. } = &stmt.kind
@@ -119,6 +100,35 @@ fn undefine_unset_reads_unchecked(ir: &mut FunctionIr) {
     *ir = crate::ssa::lower(ssa);
 }
 
+/// Whether `stmt` is a call that returns nothing in `register`, one of the machine's.
+fn leaves(stmt: &Stmt, register: RegisterIndex) -> bool {
+    matches!(&stmt.kind, StmtKind::Call(_))
+        && vlk_arch::arch::machine_registers().contains(&register)
+        && !(stmt.call_outputs().iter()).any(|output| output.register == register)
+}
+
+/// Whether something may read what a call leaves in a register it returns nothing in.
+fn reads_after_calls(ir: &FunctionIr) -> bool {
+    let mut stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
+    if !stmts.any(|stmt| matches!(&stmt.kind, StmtKind::Call(_))) {
+        return false;
+    }
+    let liveness = Liveness::of(ir);
+    ir.code.blocks.iter().enumerate().any(|(index, block)| {
+        let mut live = liveness.at_end(index);
+        let mut stmts = block.stmts.iter().enumerate().rev();
+        stmts.any(|(position, stmt)| {
+            let read = |register| {
+                live.contains(register) || liveness.unwound(index, 0..block.stmts.len(), register)
+            };
+            let mut written = visit::statement_writes(stmt).into_iter();
+            let found = written.any(|register| leaves(stmt, register) && read(register));
+            live.before(position, stmt);
+            found
+        })
+    })
+}
+
 /// A call's result that only moves on into another variable right after the
 /// call goes there directly: `v1 = f(); v2 = v1;` becomes `v2 = f();`, and
 /// every other output retains its own destination.
@@ -131,6 +141,20 @@ pub fn take_results_directly(ir: &mut FunctionIr) {
 }
 
 fn take_results_directly_unchecked(ir: &mut FunctionIr) {
+    let moves = |stmts: &[Stmt]| {
+        matches!(&stmts[0].kind, StmtKind::Call(_))
+            && matches!(
+                &stmts[1].kind,
+                StmtKind::Assign {
+                    value: Expr::Reg { width: 64, .. },
+                    ..
+                }
+            )
+    };
+    let mut blocks = ir.code.blocks.iter();
+    if !blocks.any(|block| block.stmts.windows(2).any(moves)) {
+        return;
+    }
     let mut reads: FxHashMap<RegisterIndex, usize> = FxHashMap::default();
     let mut definitions: FxHashMap<RegisterIndex, usize> = FxHashMap::default();
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
