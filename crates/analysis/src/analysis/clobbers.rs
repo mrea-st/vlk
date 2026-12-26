@@ -4,10 +4,11 @@
 //! This follows addresses itself because it tells how far one only partly known may
 //! reach, where the frame analysis forgets every slot at a store through it.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use vlk_arch::arch::RegisterIndex;
 
 use super::go_entry::{GOROUTINE, goroutine_slot};
+use super::sorted::Sorted;
 use vlk_ir::ir::frame::{Address, Rules};
 use vlk_ir::ir::{
     BinOp, Block, Call, Expr, MachineAccess, MachineInstruction, RegRef, Stmt, StmtKind,
@@ -46,7 +47,8 @@ pub enum Half {
     Other,
 }
 
-const MACHINE_REGISTER_COUNT: usize = vlk_arch::arch::aarch64::V0 as usize + 64;
+/// How many machine registers keep a bound of an address where paths meet.
+const MACHINE_REGISTER_COUNT: RegisterIndex = vlk_arch::arch::aarch64::V0 + 64;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct State {
@@ -54,13 +56,14 @@ struct State {
     /// How many of the first machine registers hold 32-bit values; none
     /// where registers are 64 bits wide.
     narrow: RegisterIndex,
-    machine: [Value; MACHINE_REGISTER_COUNT],
-    /// What the registers past those hold: a machine register not listed holds
+    /// The machine registers that hold nothing known.
+    unknown: Registers,
+    /// What the other registers hold: a machine register not listed holds
     /// what it did on entry, one of the lifter's own nothing known.
-    other_registers: BTreeMap<RegisterIndex, Value>,
+    registers: Sorted<RegisterIndex, Value>,
     /// What each saved frame slot holds, by its offset from the stack
     /// pointer on entry; a slot not listed holds nothing known.
-    slots: BTreeMap<i64, (u8, Value)>,
+    slots: Sorted<i64, (u8, Value)>,
     /// The frame offsets an address the walk no longer follows may point
     /// at: one stored, passed on, offset by an unknown index, or held
     /// differently on the ways into a join.
@@ -76,27 +79,18 @@ struct State {
 impl State {
     fn forget_above_entry(&mut self) {
         self.slots.retain(|slot, (width, _)| {
-            slot.checked_add(i64::from(*width))
+            slot.checked_add(i64::from(width))
                 .is_some_and(|end| end <= 0)
         });
-    }
-
-    /// What machine register `index` holds on entry.
-    fn entry_value(sp: RegisterIndex, index: usize) -> Value {
-        if index == sp as usize {
-            Value::Frame(0)
-        } else {
-            Value::Entry(index as RegisterIndex)
-        }
     }
 
     fn entry(rules: Rules, narrow: RegisterIndex) -> Self {
         State {
             rules,
             narrow,
-            machine: std::array::from_fn(|index| Self::entry_value(rules.sp, index)),
-            other_registers: BTreeMap::new(),
-            slots: BTreeMap::new(),
+            unknown: Registers::default(),
+            registers: Sorted::default(),
+            slots: Sorted::default(),
             exposed: BTreeSet::new(),
             exposed_below: None,
             goroutine: matches!(rules.convention, Convention::GoAmd64 | Convention::GoAbi0)
@@ -112,37 +106,43 @@ impl State {
         })
     }
 
-    /// What a register past the first machine registers holds where it is not listed.
+    /// What a register that is not listed holds, where it is not among the unknown.
     fn unlisted(&self, index: RegisterIndex) -> Value {
-        if index < Registers::LIMIT {
-            Self::entry_value(self.rules.sp, index as usize)
-        } else {
+        if index >= Registers::LIMIT {
             Value::Other
+        } else if index == self.rules.sp {
+            Value::Frame(0)
+        } else {
+            Value::Entry(index)
         }
     }
 
     fn register(&self, index: RegisterIndex) -> Value {
-        match self.machine.get(index as usize) {
-            Some(value) => *value,
-            None => self
-                .other_registers
-                .get(&index)
-                .copied()
-                .unwrap_or_else(|| self.unlisted(index)),
+        if self.unknown.contains(index) {
+            return Value::Other;
         }
+        let listed = self.registers.get(index);
+        listed.unwrap_or_else(|| self.unlisted(index))
     }
 
     fn set(&mut self, index: RegisterIndex, value: Value) {
-        let unlisted = self.unlisted(index);
-        match self.machine.get_mut(index as usize) {
-            Some(held) => *held = value,
-            None if value == unlisted => {
-                self.other_registers.remove(&index);
-            }
-            None => {
-                self.other_registers.insert(index, value);
-            }
+        if value == Value::Other {
+            self.unknown.insert(index);
+        } else {
+            self.unknown.remove(index);
         }
+        if value == Value::Other || value == self.unlisted(index) {
+            self.registers.remove(index);
+        } else {
+            self.registers.insert(index, value);
+        }
+    }
+
+    /// The machine registers that do not hold what they did on entry.
+    fn changed(&self) -> impl Iterator<Item = RegisterIndex> {
+        let listed = self.registers.iter().map(|(index, _)| index);
+        let machine = listed.take_while(|index| *index < Registers::LIMIT);
+        self.unknown.iter().chain(machine)
     }
 
     /// The amount `constant` moves an address by, which wraps at 32 bits
@@ -335,9 +335,9 @@ impl State {
                 let value = match (width, self.value(addr)) {
                     (width, Value::Frame(at)) => self
                         .slots
-                        .get(&at)
-                        .filter(|(saved_width, _)| *saved_width == *width)
-                        .map_or(Value::Other, |(_, value)| *value),
+                        .get(at)
+                        .filter(|(saved_width, _)| saved_width == width)
+                        .map_or(Value::Other, |(_, value)| value),
                     (8, _) if goroutine_slot(addr) => self.goroutine.unwrap_or(Value::Other),
                     _ => Value::Other,
                 };
@@ -458,92 +458,47 @@ impl State {
     /// back from a block reached through this one, as around a loop.
     fn join(&mut self, other: &State, again: bool) -> bool {
         let mut changed = false;
+        let mut lost = other.lost;
         // A frame address held on one way in only is no longer followed; a
         // register keeps one computed from it as such, other storage not.
         let mut unfollowed = Vec::new();
-        let sp = self.rules.sp as usize;
-        for (index, (held, incoming)) in self.machine.iter_mut().zip(&other.machine).enumerate() {
+        let differing = self.unknown.union(other.unknown);
+        let differing = differing.difference(self.unknown.intersection(other.unknown));
+        let listed = self.registers.iter().chain(other.registers.iter());
+        let listed = listed.map(|(index, _)| index);
+        let mut indexes: Vec<RegisterIndex> = differing.iter().chain(listed).collect();
+        indexes.sort_unstable();
+        indexes.dedup();
+        for index in indexes {
+            let (held, incoming) = (self.register(index), other.register(index));
             if held == incoming {
                 continue;
             }
-            // A stack pointer lowered on one way in, or by another amount,
-            // is at or below the higher of the two; so is an address another
-            // way in brings lower, as one stepping down through a buffer.
-            let bounded = match (*held, *incoming) {
-                (Value::Beneath(a), Value::Beneath(b) | Value::Frame(b))
-                | (Value::Frame(a), Value::Beneath(b)) => Some(a.max(b)),
-                (Value::Frame(a), Value::Frame(b)) if index == sp || b < a => Some(a.max(b)),
-                _ => None,
-            };
-            // An address a loop moves up has no bound, but like one plus an
-            // unknown index stays in the object it started in.
-            let rises = matches!(
-                (*held, bounded),
-                (Value::Frame(at) | Value::Beneath(at), Some(top)) if top > at
-            );
-            if again && rises {
-                unfollowed.push(*held);
-                *held = Value::Other;
-                changed = true;
-                continue;
-            }
-            if let Some(top) = bounded {
-                let joined = Value::Beneath(top);
-                if *held != joined {
-                    *held = joined;
-                    changed = true;
+            let joined = if index < MACHINE_REGISTER_COUNT {
+                self.joined(index, held, incoming, again, &mut unfollowed)
+            } else {
+                // Flag operands describe comparisons, never addresses used by memory operations.
+                if !vlk_ir::ir::FLAG_OPERANDS.contains(&index)
+                    && !vlk_ir::ir::FLAG_CARRIED.contains(&index)
+                {
+                    unstored(&mut lost, &mut unfollowed, held, incoming);
                 }
-                continue;
-            }
-            unfollowed.extend([*held, *incoming]);
-            let joined =
-                if matches!(held, Value::Derived(_)) || matches!(incoming, Value::Derived(_)) {
-                    Value::Derived(u64::MAX)
-                } else {
-                    Value::Other
-                };
-            if *held != joined {
-                *held = joined;
+                Value::Other
+            };
+            if held != joined {
+                self.set(index, joined);
                 changed = true;
+            }
+        }
+        for (slot, _) in self.slots.iter().chain(other.slots.iter()) {
+            let held = |state: &State| state.slots.get(slot).map_or(Value::Other, |(_, held)| held);
+            let (held, incoming) = (held(self), held(other));
+            if held != incoming {
+                unstored(&mut lost, &mut unfollowed, held, incoming);
             }
         }
         for value in unfollowed {
             changed |= self.expose_value(value);
-        }
-        let mut incoming_value_pairs: Vec<(Value, Value)> = self
-            .other_registers
-            .keys()
-            .chain(other.other_registers.keys())
-            // Flag operands describe comparisons, never addresses used by memory operations.
-            .filter(|index| {
-                !vlk_ir::ir::FLAG_OPERANDS.contains(index)
-                    && !vlk_ir::ir::FLAG_CARRIED.contains(index)
-            })
-            .map(|index| (self.register(*index), other.register(*index)))
-            .collect();
-        incoming_value_pairs.extend(self.slots.keys().chain(other.slots.keys()).map(|slot| {
-            (
-                self.slots
-                    .get(slot)
-                    .map_or(Value::Other, |(_, value)| *value),
-                other
-                    .slots
-                    .get(slot)
-                    .map_or(Value::Other, |(_, value)| *value),
-            )
-        }));
-        let mut lost = other.lost;
-        for (a, b) in incoming_value_pairs {
-            if a == b {
-                continue;
-            }
-            for value in [a, b] {
-                if matches!(value, Value::Derived(_)) {
-                    lost = true;
-                } else {
-                    changed |= self.expose_value(value);
-                }
-            }
         }
         if self.goroutine != other.goroutine && self.goroutine != Some(Value::Other) {
             self.goroutine = Some(Value::Other);
@@ -559,23 +514,47 @@ impl State {
             self.lost = true;
             changed = true;
         }
-        let listed: BTreeSet<RegisterIndex> = self
-            .other_registers
-            .keys()
-            .chain(other.other_registers.keys())
-            .copied()
-            .collect();
-        for index in listed {
-            let held = self.register(index);
-            if held != other.register(index) && held != Value::Other {
-                self.set(index, Value::Other);
-                changed = true;
-            }
+        changed | self.slots.agree(&other.slots)
+    }
+
+    /// What machine register `index` holds where `held` and `incoming` meet. The addresses no
+    /// longer followed then go to `unfollowed`.
+    fn joined(
+        &self,
+        index: RegisterIndex,
+        held: Value,
+        incoming: Value,
+        again: bool,
+        unfollowed: &mut Vec<Value>,
+    ) -> Value {
+        // A stack pointer lowered on one way in, or by another amount,
+        // is at or below the higher of the two; so is an address another
+        // way in brings lower, as one stepping down through a buffer.
+        let bounded = match (held, incoming) {
+            (Value::Beneath(a), Value::Beneath(b) | Value::Frame(b))
+            | (Value::Frame(a), Value::Beneath(b)) => Some(a.max(b)),
+            (Value::Frame(a), Value::Frame(b)) if index == self.rules.sp || b < a => Some(a.max(b)),
+            _ => None,
+        };
+        // An address a loop moves up has no bound, but like one plus an
+        // unknown index stays in the object it started in.
+        let rises = matches!(
+            (held, bounded),
+            (Value::Frame(at) | Value::Beneath(at), Some(top)) if top > at
+        );
+        if again && rises {
+            unfollowed.push(held);
+            return Value::Other;
         }
-        let before = self.slots.len();
-        self.slots
-            .retain(|at, value| other.slots.get(at) == Some(value));
-        changed || before != self.slots.len()
+        if let Some(top) = bounded {
+            return Value::Beneath(top);
+        }
+        unfollowed.extend([held, incoming]);
+        if matches!(held, Value::Derived(_)) || matches!(incoming, Value::Derived(_)) {
+            Value::Derived(u64::MAX)
+        } else {
+            Value::Other
+        }
     }
 
     fn forget_slots(&mut self, at: i64, width: u8) {
@@ -584,9 +563,9 @@ impl State {
             return;
         };
         self.slots.retain(|slot, (width, _)| {
-            *slot >= end
+            slot >= end
                 || slot
-                    .checked_add(i64::from(*width))
+                    .checked_add(i64::from(width))
                     .is_some_and(|end| end <= at)
         });
     }
@@ -623,8 +602,8 @@ impl State {
             return false;
         };
         self.slots
-            .get(&at)
-            .is_some_and(|(_, saved)| *saved == Value::Entry(*index))
+            .get(at)
+            .is_some_and(|(_, saved)| saved == Value::Entry(*index))
     }
 
     /// Whether the frame offsets a frame address no longer followed may
@@ -657,7 +636,7 @@ impl State {
             }
             Value::Beneath(top) => {
                 let end = top.saturating_add(i64::from(width));
-                self.slots.retain(|slot, _| *slot >= end);
+                self.slots.retain(|slot, _| slot >= end);
             }
             Value::Derived(_) => {
                 self.slots.clear();
@@ -678,16 +657,16 @@ impl State {
         let exposed = &self.exposed;
         let below = self.exposed_below;
         self.slots.retain(|slot, (width, value)| {
-            let end = slot.saturating_add(i64::from(*width));
+            let end = slot.saturating_add(i64::from(width));
             let save = end <= 0
                 && matches!(
                     value,
                     Value::Entry(register)
                     | Value::Halves(Half::Of(register), Half::Zero)
-                    | Value::High(register) if !clobbered.contains(*register)
+                    | Value::High(register) if !clobbered.contains(register)
                 );
             if save {
-                exposed.range(*slot..end).next().is_none() && below.is_none_or(|top| *slot > top)
+                exposed.range(slot..end).next().is_none() && below.is_none_or(|top| slot > top)
             } else {
                 exposed.range(..end).next().is_none() && below.is_none()
             }
@@ -827,9 +806,20 @@ impl State {
         match self.register(self.rules.sp) {
             Value::Frame(top) | Value::Beneath(top) => {
                 let end = top.saturating_sub(convention.kept_below_stack());
-                self.slots.retain(|slot, _| *slot >= end);
+                self.slots.retain(|slot, _| slot >= end);
             }
             _ => self.slots.clear(),
+        }
+    }
+}
+
+/// Notes what is no longer followed of two values that storage without a bound held.
+fn unstored(lost: &mut bool, unfollowed: &mut Vec<Value>, held: Value, incoming: Value) {
+    for value in [held, incoming] {
+        if matches!(value, Value::Derived(_)) {
+            *lost = true;
+        } else {
+            unfollowed.push(value);
         }
     }
 }
@@ -958,7 +948,11 @@ pub(crate) fn clobbers_knowing(
                                 state.set(*register, Value::Other);
                             }
                         }
-                        None => state.machine = [Value::Other; MACHINE_REGISTER_COUNT],
+                        None => {
+                            for register in 0..MACHINE_REGISTER_COUNT {
+                                state.set(register, Value::Other);
+                            }
+                        }
                     }
                 }
                 StmtKind::Brif { target, .. } | StmtKind::BrifFlags { target, .. } => {
@@ -1009,18 +1003,11 @@ pub(crate) fn clobbers_knowing(
                     {
                         state.set(GOROUTINE, held);
                     }
-                    let first = (0..).zip(state.machine.iter());
-                    let others = state
-                        .other_registers
-                        .range(..Registers::LIMIT)
-                        .map(|(index, held)| (*index, held));
-                    for (index, held) in first.chain(others) {
-                        if *held != State::entry_value(sp, index as usize) {
-                            if state.lost && !clobbered.contains(index) {
-                                return None;
-                            }
-                            changed.insert(index);
+                    for index in state.changed() {
+                        if state.lost && !clobbered.contains(index) {
+                            return None;
                         }
+                        changed.insert(index);
                     }
                     block_terminated = true;
                     break;

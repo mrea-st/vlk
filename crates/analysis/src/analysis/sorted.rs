@@ -1,6 +1,6 @@
 /// A map of few keys in one sorted list, for the state of a solver: cheap to copy, and to
 /// look up while it is small.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Sorted<K, V>(Vec<(K, V)>);
 
 impl<K, V> Default for Sorted<K, V> {

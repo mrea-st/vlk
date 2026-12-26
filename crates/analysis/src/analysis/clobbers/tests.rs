@@ -339,7 +339,7 @@ fn a_mask_moves_a_known_address_to_a_known_one() {
             modulus: 16,
         });
         let mut state = State::entry(rules, 0);
-        state.machine[RSP as usize] = Value::Frame(at);
+        state.set(RSP, Value::Frame(at));
         state.value(&Expr::bin(op, reg(RSP), Expr::number(mask)))
     };
     assert_eq!(masked(BinOp::And, 8, -16, !15), Value::Frame(-24));
@@ -352,7 +352,7 @@ fn a_mask_moves_a_known_address_to_a_known_one() {
 fn a_bound_rises_where_paths_meet_but_not_around_a_loop() {
     let at = |value: Value| {
         let mut state = State::entry(aligned_to(16, false), 0);
-        state.machine[RSP as usize] = value;
+        state.set(RSP, value);
         state
     };
     let mut met = at(Value::Beneath(-48));
@@ -369,7 +369,7 @@ fn a_bound_rises_where_paths_meet_but_not_around_a_loop() {
 fn an_aligned_address_is_as_low_as_the_stack_pointer_is_aligned() {
     let aligned = |alignment: u64| {
         let mut state = State::entry(aligned_to(alignment, false), 0);
-        state.machine[RSP as usize] = Value::Beneath(-25);
+        state.set(RSP, Value::Beneath(-25));
         state.value(&Expr::bin(
             BinOp::And,
             reg(RSP),
@@ -384,7 +384,7 @@ fn an_aligned_address_is_as_low_as_the_stack_pointer_is_aligned() {
 fn a_constant_moves_an_address_down_at_the_width_of_the_registers() {
     let moved = |narrow: RegisterIndex, held: Value| {
         let mut state = State::entry(aligned_to(4, narrow != 0), narrow);
-        state.machine[RSP as usize] = held;
+        state.set(RSP, held);
         state.value(&Expr::unfolded(
             BinOp::Add,
             reg(RSP),
