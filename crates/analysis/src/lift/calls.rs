@@ -541,20 +541,26 @@ pub(super) fn count_formats(
     }
     keep_registers_over_thread_locals(image, rules, extra_targets, blocks);
     let holds = Held::before_calls(program, summaries, convention, blocks);
-    let counts = counts_floats_in(convention);
-    let handed = holds.is_some().then(|| Handed::new(program, blocks));
     let formatted = |stmt: &Stmt| {
-        matches!(
-            &stmt.kind,
-            StmtKind::Call(Call {
-                through: Some(Expr::Reg { .. }),
-                ..
-            })
-        ) || format_prototype(image, stmt, None).is_some_and(|called| called.format.is_some())
+        stmt.call().is_some_and(|call| {
+            call.args.is_none()
+                && (matches!(call.through, Some(Expr::Reg { .. }))
+                    || format_prototype(image, stmt, None).is_some())
+        })
     };
-    if holds.is_none() && !blocks.iter().any(|block| block.stmts.iter().any(formatted)) {
+    // Only a format, the slot a call goes through and further arguments ask for constants.
+    if !blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .any(|stmt| formatted(stmt) || takes_further(image, summaries, stmt))
+    {
+        if let Some(holds) = holds {
+            settle_arguments(program, summaries, convention, blocks, holds);
+        }
         return;
     }
+    let counts = counts_floats_in(convention);
+    let handed = holds.is_some().then(|| Handed::new(program, blocks));
     let begins = super::constants::entries(image, blocks, extra_targets, rules);
     for (position, block) in blocks.iter_mut().enumerate() {
         let mut known = begins.get(&block.start).cloned().unwrap_or_default();
@@ -980,9 +986,19 @@ pub(crate) fn count_further_arguments(
     convention: Convention,
     blocks: &mut [vlk_ir::ir::Block],
 ) {
-    let Some(holds) = Held::before_calls(program, summaries, convention, blocks) else {
-        return;
-    };
+    if let Some(holds) = Held::before_calls(program, summaries, convention, blocks) {
+        settle_arguments(program, summaries, convention, blocks, holds);
+    }
+}
+
+/// The same where `holds` is what each block starts with.
+fn settle_arguments(
+    program: &vlk_program::program::Program,
+    summaries: Summaries<'_>,
+    convention: Convention,
+    blocks: &mut [vlk_ir::ir::Block],
+    holds: Vec<Held>,
+) {
     let counts = counts_floats_in(convention);
     let handed = Handed::new(program, blocks);
     for (block, mut held) in blocks.iter_mut().zip(holds) {
