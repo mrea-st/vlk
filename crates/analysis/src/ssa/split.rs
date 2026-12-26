@@ -1,4 +1,4 @@
-use super::{Phi, Ssa, build, explicit_reads, lower_with, named, rename_reads};
+use super::{Phi, Ssa, explicit_reads, lower, lower_with, named, rename_reads, take};
 use crate::registers::{RegisterMap, RegisterSet};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
@@ -430,7 +430,7 @@ fn assigned_values(ssa: &Ssa) -> RegisterSet {
 
 #[cfg(test)]
 pub fn scratch_call_reads(ir: &FunctionIr) -> ScratchReads<u64> {
-    let Some(ssa) = build(ir) else {
+    let Some(ssa) = super::build(ir) else {
         return BTreeMap::new();
     };
     let mut needed = RegisterSet::default();
@@ -479,7 +479,7 @@ fn split(ir: &mut FunctionIr, registers: &[RegisterIndex], scope: UpdateScope) {
     if !named {
         return;
     }
-    let Some(ssa) = build(ir) else {
+    let Some(ssa) = take(ir) else {
         return;
     };
     let (needed, implicit) = needed_values(&ssa);
@@ -487,17 +487,18 @@ fn split(ir: &mut FunctionIr, registers: &[RegisterIndex], scope: UpdateScope) {
     join_updates(&ssa, &needed, scope, &mut classes);
     let webs = classes.webs();
     let mut kept = webs.kept(&ssa, &needed, &implicit, scope);
-    for value in values_unreachable_code_hands_on(ir, &ssa) {
+    for value in values_unreachable_code_hands_on(&ssa) {
         kept[webs.of(value)] = true;
     }
     // The printed code does not unwind into the middle of a block, so its names are left free.
     if matches!(scope, UpdateScope::Locals) {
-        for value in values_landing_pads_find(ir, &ssa) {
+        for value in values_landing_pads_find(&ssa) {
             kept[webs.of(value)] = true;
         }
     }
     let names = webs.names(&ssa, &needed, &kept, registers);
     if names.is_empty() {
+        *ir = lower(ssa);
         return;
     }
     let origins: Vec<(RegisterIndex, RegisterIndex)> = names
@@ -713,17 +714,23 @@ impl Webs {
     }
 }
 
+/// The function `ssa` was made of.
+fn original(ssa: &Ssa) -> FunctionIr {
+    lower_with(ssa.ir.clone(), &ssa.origin, &FxHashMap::default())
+}
+
 /// The values blocks no path reaches leave in registers another block may read. The blocks
 /// are renamed one by one, so such a read finds the value only under the register's name.
-fn values_unreachable_code_hands_on(ir: &FunctionIr, ssa: &Ssa) -> Vec<RegisterIndex> {
-    let unreachable: Vec<usize> = (0..ir.code.blocks.len())
+fn values_unreachable_code_hands_on(ssa: &Ssa) -> Vec<RegisterIndex> {
+    let unreachable: Vec<usize> = (0..ssa.ir.code.blocks.len())
         .filter(|block| !ssa.cfg.dominators().reachable(*block))
         .collect();
     if unreachable.is_empty() {
         return Vec::new();
     }
-    let cfg = Cfg::of(ir);
-    let live = live_in(ir);
+    let ir = original(ssa);
+    let cfg = Cfg::of(&ir);
+    let live = live_in(&ir);
     unreachable
         .into_iter()
         .flat_map(|block| {
@@ -733,7 +740,7 @@ fn values_unreachable_code_hands_on(ir: &FunctionIr, ssa: &Ssa) -> Vec<RegisterI
                 .copied()
                 .collect();
             let live = &live;
-            (0..ir.code.blocks[block].stmts.len())
+            (0..ssa.ir.code.blocks[block].stmts.len())
                 .flat_map(move |position| ssa.defined((block, position)))
                 .filter(move |value| {
                     let register = ssa.register_of(*value);
@@ -747,13 +754,14 @@ fn values_unreachable_code_hands_on(ir: &FunctionIr, ssa: &Ssa) -> Vec<RegisterI
 /// block at a call, with what the call changed in its registers, and enters a pad there: a
 /// register the pad reads that the block changes from that call on keeps the value
 /// the block leaves in it, and the one the pad takes.
-fn values_landing_pads_find(ir: &FunctionIr, ssa: &Ssa) -> Vec<RegisterIndex> {
+fn values_landing_pads_find(ssa: &Ssa) -> Vec<RegisterIndex> {
     let mut found = Vec::new();
-    if ir.code.landing_pads.is_empty() {
+    if ssa.ir.code.landing_pads.is_empty() {
         return found;
     }
-    let cfg = Cfg::of(ir);
-    let live = live_in(ir);
+    let ir = original(ssa);
+    let cfg = Cfg::of(&ir);
+    let live = live_in(&ir);
     for (block, body) in ir.code.blocks.iter().enumerate() {
         let pads = cfg.landing_pads(block);
         if pads.is_empty() {
