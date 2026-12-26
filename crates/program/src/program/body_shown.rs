@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use vlk_arch::arch::RegisterIndex;
 use vlk_types::types::{Convention, Precision, Registers};
@@ -96,14 +97,62 @@ pub struct ReadAfterCalls {
 
 /// What a function leaves in the registers that return floats, each as every return finds it,
 /// up to the first that some path leaves without one.
-pub type FloatsShown = Vec<Box<[FloatReturned]>>;
+#[derive(Debug, Default)]
+pub struct FloatsShown {
+    returned: Box<[FloatReturned]>,
+    calls: Box<[FloatOfCall]>,
+}
 
 #[derive(Debug)]
-pub struct FloatReturned {
-    /// What the register holds on the paths where no call left it.
-    pub held: FloatHeld,
-    /// What the calls return there that may have left it.
-    pub calls: Box<[FloatOfCall]>,
+struct FloatReturned {
+    /// The place of the register among those that return floats.
+    register: u8,
+    held: FloatHeld,
+    /// Where the calls that may have left it are listed.
+    calls: Range<u32>,
+}
+
+impl FloatsShown {
+    /// For each register, what every return finds in it: what it holds on the paths where no
+    /// call left it, and what the calls return there that may have.
+    pub fn registers(
+        &self,
+    ) -> impl Iterator<Item = impl Iterator<Item = (FloatHeld, &[FloatOfCall])>> {
+        let registers = self
+            .returned
+            .chunk_by(|one, next| one.register == next.register);
+        registers.map(|returns| {
+            returns.iter().map(|returned| {
+                let calls = returned.calls.start as usize..returned.calls.end as usize;
+                (returned.held, &self.calls[calls])
+            })
+        })
+    }
+}
+
+impl FromIterator<Vec<(FloatHeld, Vec<FloatOfCall>)>> for FloatsShown {
+    fn from_iter<T: IntoIterator<Item = Vec<(FloatHeld, Vec<FloatOfCall>)>>>(registers: T) -> Self {
+        let mut returned = Vec::new();
+        let mut listed: Vec<FloatOfCall> = Vec::new();
+        for (register, returns) in registers.into_iter().enumerate() {
+            for (held, calls) in returns {
+                // The calls that left one register mostly left the next as well.
+                if !listed.ends_with(&calls) {
+                    listed.extend(&calls);
+                }
+                let end = listed.len();
+                returned.push(FloatReturned {
+                    register: register as u8,
+                    held,
+                    calls: (end - calls.len()) as u32..end as u32,
+                });
+            }
+        }
+        Self {
+            returned: returned.into(),
+            calls: listed.into(),
+        }
+    }
 }
 
 /// What a register that returns a float holds.
@@ -129,7 +178,7 @@ impl FloatHeld {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum FloatOfCall {
     /// What the prototype of the function states.
     Stated(Option<Precision>),

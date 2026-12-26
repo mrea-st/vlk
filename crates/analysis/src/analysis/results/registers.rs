@@ -319,7 +319,7 @@ fn floats_left(program: &Program, addr: u64, passes: u8) -> Vec<Option<Precision
         };
         shown
             .iter()
-            .flat_map(|shown| shown.floats.iter().enumerate())
+            .flat_map(|shown| shown.floats.registers().enumerate())
             .map_while(|(at, returns)| left_on_every_path(returns, |call| left_by_call(call, at)))
             .collect()
     })

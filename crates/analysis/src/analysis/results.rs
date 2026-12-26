@@ -310,7 +310,10 @@ fn further_uses(image: &Image, blocks: &[Block]) -> BTreeMap<u64, ResultUse> {
             }
         }
     }
-    found.retain(|_, uses| *uses != ResultUse::default());
+    found.retain(|_, uses| {
+        uses.handed.shrink_to_fit();
+        *uses != ResultUse::default()
+    });
     found
 }
 

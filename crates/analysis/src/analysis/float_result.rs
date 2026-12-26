@@ -7,9 +7,7 @@ use vlk_base::target::Isa;
 use vlk_ir::ir::cfg::{Cfg, Place, analysis, forward_on_known_ways, replace, visit};
 use vlk_ir::ir::{Block, Call, Expr, Operation, Stmt, StmtKind};
 use vlk_loader::loader::Image;
-use vlk_program::program::{
-    FloatHeld, FloatOfCall, FloatReturned, FloatsShown, Program, ReadAfterCalls,
-};
+use vlk_program::program::{FloatHeld, FloatOfCall, FloatsShown, Program, ReadAfterCalls};
 use vlk_prototypes::prototypes;
 use vlk_types::types::{CType, Precision};
 
@@ -719,7 +717,7 @@ pub(super) fn floats_shown(
     registers: &[RegisterIndex],
 ) -> FloatsShown {
     if blocks.is_empty() {
-        return Vec::new();
+        return FloatsShown::default();
     }
     let shown = |(position, &register)| {
         let (returns, told) = written_at_returns(blocks, image, register);
@@ -733,11 +731,10 @@ pub(super) fn floats_shown(
             }
         };
         (told && always_left(&returns)).then(|| {
-            let returns = returns.into_iter().map(|state| FloatReturned {
-                held: state.held,
-                calls: state.calls.into_iter().map(called).collect(),
-            });
-            returns.collect()
+            let returns = returns.into_iter();
+            returns
+                .map(|state| (state.held, state.calls.into_iter().map(called).collect()))
+                .collect()
         })
     };
     registers.iter().enumerate().map_while(shown).collect()
@@ -745,16 +742,16 @@ pub(super) fn floats_shown(
 
 /// Whether every path leaves a float where `returns` tell what each does and `of_call` what a
 /// call does, with its precision where the code tells one.
-pub(super) fn left_on_every_path(
-    returns: &[FloatReturned],
+pub(super) fn left_on_every_path<'a>(
+    returns: impl Iterator<Item = (FloatHeld, &'a [FloatOfCall])>,
     of_call: impl Fn(&FloatOfCall) -> Option<Precision>,
 ) -> Option<Option<Precision>> {
-    let held = |returned: &FloatReturned| {
-        returned.calls.iter().try_fold(returned.held, |held, call| {
+    let held = |(held, calls): (FloatHeld, &[FloatOfCall])| {
+        calls.iter().try_fold(held, |held, call| {
             Some(held.join(FloatHeld::Float(of_call(call)?)))
         })
     };
-    let held: Vec<FloatHeld> = returns.iter().map(held).collect::<Option<_>>()?;
+    let held: Vec<FloatHeld> = returns.map(held).collect::<Option<_>>()?;
     Some(precision_left(held.into_iter()))
 }
 
