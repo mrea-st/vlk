@@ -622,34 +622,33 @@ fn unthreaded(ir: &FunctionIr) -> Option<FunctionIr> {
         for (place, outcome) in [(test.taken, true), (test.otherwise, false)] {
             let short = super::exits::leaving_lines(&ir.code.blocks, &graph.index, place)
                 .is_some_and(|lines| super::node::repeats_well(lines, 1));
-            let again: Vec<&Way> = leading
-                .get(&place)
-                .into_iter()
-                .flatten()
-                .filter(|way| {
-                    // Going back to the test would make a loop, and going to it past the start
-                    // of its loop would give that a second one.
-                    number[way.block] < number[test.block]
-                        && loops
-                            .left(test.block, way.block)
-                            .all(|header| header == test.block)
-                        && implied(way.known, test.test()) == Some(outcome)
-                        // Another value has its own test, where the end can be made again.
-                        && !(short && changes_after(way.block, test))
-                })
-                .collect();
+            let ways = leading.get(&place).map_or(&[][..], Vec::as_slice);
+            let again = |way: &&Way| {
+                // Going back to the test would make a loop, and going to it past the start
+                // of its loop would give that a second one.
+                number[way.block] < number[test.block]
+                    && loops
+                        .left(test.block, way.block)
+                        .all(|header| header == test.block)
+                    && implied(way.known, test.test()) == Some(outcome)
+                    // Another value has its own test, where the end can be made again.
+                    && !(short && changes_after(way.block, test))
+            };
             // Then all ways to the place come through the test.
             let settles = entering.get(&place).is_some_and(|entering| {
                 entering.iter().all(|from| {
                     graph.dominators().dominates(test.block, *from)
-                        || again.iter().any(|way| way.block == *from)
+                        || ways
+                            .iter()
+                            .filter(|way| way.block == *from)
+                            .any(|way| again(&way))
                 })
             });
             if !settles {
                 continue;
             }
             let start = ir.code.blocks[test.block].start;
-            for way in again {
+            for way in ways.iter().filter(again) {
                 let known = |(block, edge, _): &(usize, Edge, u64)| {
                     *block == way.block && *edge == way.edge
                 };
@@ -1050,6 +1049,10 @@ fn with_shared_lines_made_again(ir: &FunctionIr, done: &mut FxHashSet<u64>) -> O
                     })
             })
         });
+        let start = ir.code.blocks[shared].start;
+        if lines.is_none() && giving.is_empty() || done.contains(&start) {
+            continue;
+        }
         // Ways that all of the code below some block takes there have the lines once.
         let mut ways: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         for from in &from {
@@ -1087,7 +1090,7 @@ fn with_shared_lines_made_again(ir: &FunctionIr, done: &mut FxHashSet<u64>) -> O
         let repeats = from.iter().all(|from| number[*from] < number[shared])
             && ways.len() > 1
             && again.is_some_and(|again| super::node::repeats_well(again, 1));
-        if !repeats && giving.is_empty() || done.contains(&ir.code.blocks[shared].start) {
+        if !repeats && giving.is_empty() {
             continue;
         }
         if repeats {
@@ -1105,7 +1108,7 @@ fn with_shared_lines_made_again(ir: &FunctionIr, done: &mut FxHashSet<u64>) -> O
                 copied.extend(passing.into_iter().map(|way| (onward(end), vec![way])));
                 continue;
             }
-            done.insert(ir.code.blocks[shared].start);
+            done.insert(start);
             if repeats {
                 // The block before runs on into the lines.
                 let stays = ways

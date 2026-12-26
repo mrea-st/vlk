@@ -8,11 +8,10 @@ use rustc_hash::{FxHashMap, FxHashSet};
 struct Scopes(Vec<Vec<usize>>);
 
 impl Scopes {
-    fn of(lines: &[Line]) -> Self {
+    fn of<'t>(lines: impl ExactSizeIterator<Item = &'t str>) -> Self {
         let mut open = Vec::new();
         let mut scopes = Vec::with_capacity(lines.len());
-        for (position, line) in lines.iter().enumerate() {
-            let text = line.code.text();
+        for (position, text) in lines.enumerate() {
             if text.starts_with('}') {
                 open.pop();
             }
@@ -32,17 +31,24 @@ impl Scopes {
 /// Declares variables at their first assignment when all uses remain in its scope.
 pub(super) fn fold(declarations: &mut Vec<Declaration>, body: &mut Body) {
     let lines = &body.lines;
-    let scopes = Scopes::of(lines);
     let texts: Vec<_> = lines.iter().map(|line| line.code.text()).collect();
-    // The lines each name is on.
-    let mut names: FxHashMap<&str, Vec<usize>> = FxHashMap::default();
+    let scopes = Scopes::of(texts.iter().map(AsRef::as_ref));
+    // The lines each variable is on.
+    let variables = declarations
+        .iter()
+        .filter_map(|declaration| match declaration {
+            Declaration::Variable { name, .. } => Some((name.as_str(), Vec::new())),
+            _ => None,
+        });
+    let mut names: FxHashMap<&str, Vec<usize>> = variables.collect();
     let mut labels = FxHashMap::default();
     let mut jumps = Vec::new();
     let mut cases = Vec::new();
     for (position, (line, text)) in lines.iter().zip(&texts).enumerate() {
         for name in mentioned_names(text) {
-            let at = names.entry(name).or_default();
-            if at.last() != Some(&position) {
+            if let Some(at) = names.get_mut(name)
+                && at.last() != Some(&position)
+            {
                 at.push(position);
             }
         }
