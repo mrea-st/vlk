@@ -100,7 +100,7 @@ impl State {
             _ => Rest::Join(block),
         };
         let mut exposed = self.exposed || other.exposed;
-        let mut regs = Sorted::default();
+        let mut regs = Sorted::with_capacity(self.regs.len());
         let mut own = self.regs.iter().peekable();
         let mut others = other.regs.iter().peekable();
         while let Some((index, _)) = own

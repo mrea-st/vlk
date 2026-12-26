@@ -8,12 +8,13 @@ pub(super) fn exception_starts(
     landing_pads: &[(u64, Vec<(u64, u64)>)],
     extent: std::ops::Range<u64>,
 ) -> FxHashSet<u64> {
-    landing_pads
+    let starts: Vec<u64> = landing_pads
         .iter()
         .flat_map(|(_, sites)| sites.iter().map(|(_, end)| *end))
         .chain(landing_pads.iter().map(|(pad, _)| *pad))
         .filter(|address| extent.contains(address))
-        .collect()
+        .collect();
+    starts.into_iter().collect()
 }
 
 /// What a landing pad finds in the registers a callee may change, which the unwinder does
