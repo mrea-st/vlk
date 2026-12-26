@@ -237,7 +237,7 @@ pub struct DeclaredSignature {
     pub abi: Result<SignatureAbi, AbiIssue>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum CType {
     Void,
     Int {

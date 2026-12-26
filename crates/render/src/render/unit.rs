@@ -1,12 +1,13 @@
 //! A printed function in parts, and the program such functions are joined into.
 
 use std::borrow::Cow;
+use std::sync::Arc;
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_prototypes::prototypes::headers::Platform;
 use vlk_types::types::CType;
 
-use super::calls::Parts;
+use super::calls::{Part, Parts};
 use super::globals::{Shared, Uses};
 use super::{EntryRead, InlineFunction, Rendered, SegmentBaseRead};
 
@@ -143,9 +144,10 @@ impl Unit {
         self.definitions.defines(tag)
     }
 
-    /// Keeps the declarations that `common` has as well only once in memory.
+    /// Keeps what `common` has as well only once in memory.
     pub fn share(&mut self, common: &mut Common) {
-        self.definitions.share(&mut common.0);
+        self.definitions.share(&mut common.definitions);
+        self.open.share(&mut common.parts);
     }
 
     pub(super) fn cost(&self) -> super::cost::Cost {
@@ -175,9 +177,12 @@ impl Unit {
     }
 }
 
-/// The declarations that several units need.
+/// The declarations and the open parts of calls that several units have.
 #[derive(Default)]
-pub struct Common(Definitions);
+pub struct Common {
+    definitions: Definitions,
+    parts: FxHashSet<Arc<Part>>,
+}
 
 /// Functions that make up a program.
 pub struct Joined {

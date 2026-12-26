@@ -15,7 +15,7 @@ use vlk_types::types::{CType, Precision, type_of};
 pub(crate) const ALL: u32 = 128;
 
 /// An integer type as C computes with it: never narrower than `int`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Int {
     pub(crate) bits: u32,
     pub(crate) signed: bool,
@@ -70,7 +70,7 @@ impl Int {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Printed {
     pub(crate) text: String,
     pub(crate) kind: ValueKind,
@@ -85,7 +85,7 @@ pub(crate) struct Printed {
 }
 
 /// What the text is made of, where its reader may write it otherwise.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Form {
     Plain,
     /// A literal that is not negative.
@@ -113,7 +113,7 @@ pub(crate) enum Form {
 }
 
 /// The C type of a printed expression: an integer's is its `ty`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ValueKind {
     Integer,
     /// What it points to, unless that is not known.
@@ -123,7 +123,7 @@ pub(crate) enum ValueKind {
     Opaque,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Range {
     Any,
     /// From zero below `2^n`.

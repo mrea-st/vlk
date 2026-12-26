@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::sync::Arc;
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_types::types::CType;
 
 use crate::render::int::{ALL, Form, Int, Printed, Range, ValueKind};
@@ -18,13 +18,13 @@ const CLOSE: char = '\u{4}';
 const FIRST: u32 = 0xf_0000;
 
 /// The part of a call whose type its callee's definition tells.
-#[derive(Clone, Debug, PartialEq)]
-struct Part {
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(in crate::render) struct Part {
     callee: Arc<str>,
     place: Place,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Place {
     /// Its name, where the call passes `count` arguments and may read the result.
     Callee {
@@ -36,7 +36,7 @@ enum Place {
     Result(CType),
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Argument {
     position: usize,
     /// The argument but for its text, with the pointer it was converted from.
@@ -47,7 +47,7 @@ struct Argument {
 
 /// The open parts of a function's calls, by number.
 #[derive(Clone, Debug, Default)]
-pub(in crate::render) struct Parts(Vec<Part>);
+pub(in crate::render) struct Parts(Vec<Arc<Part>>);
 
 #[derive(Default)]
 pub(in crate::render) struct Opened {
@@ -120,7 +120,7 @@ impl Opened {
         let known = numbers
             .iter()
             .copied()
-            .find(|number| self.parts.0[*number] == part);
+            .find(|number| *self.parts.0[*number] == part);
         let number = known.unwrap_or(self.parts.0.len());
         let Some(name) = u32::try_from(number)
             .ok()
@@ -130,7 +130,7 @@ impl Opened {
         };
         if known.is_none() {
             numbers.push(number);
-            self.parts.0.push(part);
+            self.parts.0.push(Arc::new(part));
         }
         format!("{OPEN}{name}{text}{CLOSE}")
     }
@@ -161,6 +161,18 @@ impl Opened {
 }
 
 impl Parts {
+    /// Keeps those that are in `common` as well only once in memory, and adds the others to it.
+    pub(in crate::render) fn share(&mut self, common: &mut FxHashSet<Arc<Part>>) {
+        for part in &mut self.0 {
+            match common.get(part) {
+                Some(known) => *part = Arc::clone(known),
+                None => {
+                    common.insert(Arc::clone(part));
+                }
+            }
+        }
+    }
+
     /// The part whose number `text` begins with, and what follows it.
     fn of<'a>(&self, text: &'a str) -> Option<(&Part, &'a str)> {
         let mut rest = text.chars();

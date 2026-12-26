@@ -25,7 +25,7 @@ mod outputs;
 pub(super) mod system;
 
 pub(super) use expression::expression;
-pub(super) use open::{Opened, Parts};
+pub(super) use open::{Opened, Part, Parts};
 pub(super) use outputs::{captured, render, returned};
 
 #[derive(Default)]
