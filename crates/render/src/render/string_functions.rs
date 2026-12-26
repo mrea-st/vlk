@@ -1484,6 +1484,8 @@ fn ordered(
 
 struct Rewrite<'a, 'c> {
     ctx: &'a Ctx<'c>,
+    /// Some loop or branch of the function reads a `volatile` object.
+    volatile: bool,
     iteration: RegisterIndex,
     counts: FxHashMap<RegisterIndex, usize>,
     calls: Vec<InlineFunction>,
@@ -1572,7 +1574,7 @@ impl Rewrite<'_, '_> {
         if !looped && !matches!(nodes[0], Node::If { .. }) {
             return None;
         }
-        if node::any(&nodes[..1], &|node| reads_volatile(node, self.ctx)) {
+        if self.volatile && node::any(&nodes[..1], &|node| reads_volatile(node, self.ctx)) {
             return None;
         }
         let start = state.restarted();
@@ -1768,6 +1770,18 @@ fn returns_length_of_empty(guard: &Node, new: &[Node]) -> bool {
     els.is_empty() && emptied(&mut result, addr) && sum(result) == sum(empty)
 }
 
+/// Whether a loop or an `if` of `nodes`, at any depth, reads a `volatile` object.
+fn branches_read_volatile(nodes: &[Node], ctx: &Ctx<'_>) -> bool {
+    nodes.iter().any(|node| match node {
+        Node::If { .. } | Node::While { .. } | Node::DoWhile { .. } | Node::Forever { .. } => {
+            node::any(std::slice::from_ref(node), &|node| {
+                reads_volatile(node, ctx)
+            })
+        }
+        _ => node.bodies().any(|body| branches_read_volatile(body, ctx)),
+    })
+}
+
 fn reads_volatile(node: &Node, ctx: &Ctx<'_>) -> bool {
     node.operands()
         .flat_map(vlk_ir::ir::visit::loads)
@@ -1816,8 +1830,10 @@ pub(super) fn rewrite(
     let Some(iteration) = vlk_ir::ir::visit::unused_temporaries(ir).first().copied() else {
         return Vec::new();
     };
+    let _kept = ctx.memo.keep();
     let mut rewrite = Rewrite {
         ctx,
+        volatile: branches_read_volatile(nodes, ctx),
         iteration,
         counts: node::read_counts(nodes),
         calls: Vec::new(),
