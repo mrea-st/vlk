@@ -494,7 +494,7 @@ impl Binary {
                         defined_callees(image, &analysis.ir).into_iter().collect();
                     (
                         definition(&self.program, &analysis.ir),
-                        Some((analysis, callees.clone())),
+                        Some((Box::new(analysis), callees.clone())),
                         callees,
                     )
                 }
@@ -533,7 +533,7 @@ impl Binary {
                         })
                         .collect()
                 };
-                let rendered = self.render_shared(code[position], analysis, &parameters, request);
+                let rendered = self.render_shared(code[position], *analysis, &parameters, request);
                 finish(position, rendered);
             }
             Ok(())

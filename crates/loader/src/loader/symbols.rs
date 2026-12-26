@@ -77,8 +77,9 @@ fn itanium(name: &str) -> Option<String> {
     let mut text = Bounded(String::new());
     symbol
         .structured_demangle(&mut text, &cpp_demangle::DemangleOptions::default())
-        .is_ok()
-        .then_some(text.0)
+        .ok()?;
+    text.0.shrink_to_fit();
+    Some(text.0)
 }
 
 /// `name` with a result before its parameters, where it is of a constructor

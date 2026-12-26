@@ -230,16 +230,18 @@ fn decompile_functions(
             return ExitCode::FAILURE;
         }
     };
-    let mut units = Vec::with_capacity(results.len());
-    for (&addr, result) in std::iter::zip(addresses, results) {
-        match result {
-            Ok(unit) => units.push(unit),
-            Err(error) => {
-                failed(addr, &error);
-                status = ExitCode::FAILURE;
-            }
-        }
-    }
+    let units: Vec<_> = results
+        .into_iter()
+        .enumerate()
+        .filter_map(|(position, result)| {
+            result
+                .inspect_err(|error| {
+                    failed(addresses[position], error);
+                    status = ExitCode::FAILURE;
+                })
+                .ok()
+        })
+        .collect();
     // With every function failed there is no code to frame; the errors above say why.
     if units.is_empty() && !json {
         return status;
