@@ -1,5 +1,4 @@
 use std::io::{Cursor, Read};
-use std::sync::OnceLock;
 
 use flate2::read::GzDecoder;
 
@@ -11,17 +10,12 @@ use vlk_base::target::Isa;
 /// # Panics
 ///
 /// Panics if a database embedded at build time is invalid.
-pub fn bundled(isa: Isa) -> &'static Database {
-    static X86_64: OnceLock<Database> = OnceLock::new();
-    static AARCH64: OnceLock<Database> = OnceLock::new();
-    static I386: OnceLock<Database> = OnceLock::new();
-    static ARM32: OnceLock<Database> = OnceLock::new();
-    static EMPTY: OnceLock<Database> = OnceLock::new();
-    let (slot, compressed_bytes): (&OnceLock<Database>, &[u8]) = match isa {
-        Isa::X86_64 => (&X86_64, include_bytes!("../../signatures/x86_64.bin.gz")),
-        Isa::AArch64 => (&AARCH64, include_bytes!("../../signatures/aarch64.bin.gz")),
-        Isa::I386 => (&I386, include_bytes!("../../signatures/i386.bin.gz")),
-        Isa::Arm32 => (&ARM32, include_bytes!("../../signatures/arm32.bin.gz")),
+pub fn bundled(isa: Isa) -> Database {
+    let compressed_bytes: &[u8] = match isa {
+        Isa::X86_64 => include_bytes!("../../signatures/x86_64.bin.gz"),
+        Isa::AArch64 => include_bytes!("../../signatures/aarch64.bin.gz"),
+        Isa::I386 => include_bytes!("../../signatures/i386.bin.gz"),
+        Isa::Arm32 => include_bytes!("../../signatures/arm32.bin.gz"),
         Isa::RiscV32
         | Isa::RiscV64
         | Isa::Mips32
@@ -29,11 +23,9 @@ pub fn bundled(isa: Isa) -> &'static Database {
         | Isa::PowerPc
         | Isa::PowerPc64
         | Isa::Wasm32
-        | Isa::Unsupported => {
-            return EMPTY.get_or_init(|| Database::new(Vec::new()));
-        }
+        | Isa::Unsupported => return Database::new(Vec::new()),
     };
-    slot.get_or_init(|| decode(compressed_bytes, isa))
+    decode(compressed_bytes, isa)
 }
 
 fn count(reader: &mut Cursor<Vec<u8>>) -> u32 {
@@ -140,7 +132,7 @@ mod tests {
         };
         let mut compact: Vec<String> = [Isa::X86_64, Isa::AArch64, Isa::I386, Isa::Arm32]
             .into_iter()
-            .flat_map(|isa| entries(bundled(isa)))
+            .flat_map(|isa| entries(&bundled(isa)))
             .collect();
         compact.sort();
         assert_eq!(compact, entries(&expected));

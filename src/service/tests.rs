@@ -172,14 +172,10 @@ fn shared_layouts_do_not_depend_on_request_order() {
 }
 
 #[test]
-fn default_signature_databases_are_shared_between_binaries() {
-    let first = fixture("cpp_virtual_x64_stripped.elf");
-    let second = fixture("cpp_virtual_x64_stripped.elf");
-    assert!(matches!(first.signature_database, Cow::Borrowed(_)));
-    assert!(std::ptr::eq(
-        first.signature_database.as_ref(),
-        second.signature_database.as_ref(),
-    ));
+fn default_signatures_are_not_kept_once_matched() {
+    let binary = fixture("cpp_virtual_x64_stripped.elf");
+    assert!(crate::sigs::has_unnamed_candidates(binary.program.image()));
+    assert!(binary.signature_database.entries.is_empty());
 }
 
 #[test]
@@ -235,7 +231,7 @@ fn short_unnamed_functions_do_not_load_default_signatures() {
     let mut eager = fixture("pe64.exe");
     let result = eager
         .apply_signatures(
-            crate::sigs::bundled(eager.program.image().isa),
+            &crate::sigs::bundled(eager.program.image().isa),
             None,
             MatchScope::Unnamed,
         )

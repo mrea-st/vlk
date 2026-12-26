@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::collections::hash_map::Entry;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -212,7 +211,7 @@ impl Binary {
             unpacking,
             options,
             requested_mapping,
-            signature_database: Cow::Owned(Database::new(Vec::new())),
+            signature_database: Database::new(Vec::new()),
             symbolic_identifications: OnceLock::new(),
             derived: Derived::default(),
         })
@@ -239,35 +238,26 @@ impl Binary {
         passed(deadline)?;
         let reused = opening.reused;
         let signatures = &self.options.signatures;
-        let needs_defaults = signatures.defaults
-            && (!signatures.files.is_empty()
-                || if reused {
-                    opening
-                        .cache
-                        .as_ref()
-                        .is_some_and(|cache| cache.needs_defaults)
-                } else {
-                    sigs::has_unnamed_candidates(self.program.image())
-                });
-        let scope = if signatures.files.is_empty() {
-            MatchScope::Unnamed
-        } else {
-            MatchScope::All
-        };
-        let matched = !reused && (!signatures.files.is_empty() || needs_defaults);
-        let database = selected_database(signatures, needs_defaults, self.program.image().isa)?;
-        if matched {
-            self.apply_signatures(&database, deadline, scope)?;
+        let isa = self.program.image().isa;
+        if !signatures.files.is_empty() {
+            let database = selected_database(signatures, isa)?;
+            if !reused {
+                self.apply_signatures(&database, deadline, MatchScope::All)?;
+            }
+            self.signature_database = database;
+        } else if !reused
+            && signatures.defaults
+            && sigs::has_unnamed_candidates(self.program.image())
+        {
+            self.apply_signatures(&sigs::bundled(isa), deadline, MatchScope::Unnamed)?;
         }
-        self.signature_database = database;
         self.symbols = render::callee_names(&self.program);
         self.data_ranges = render::data_ranges(self.program.image());
         self.cache = self.opening.take().and_then(|opening| opening.cache);
-        if let Some(cache) = &mut self.cache {
-            cache.needs_defaults = needs_defaults;
-            if !reused {
-                cache.write(&self.program, self.derived.navigation.as_ref(), None);
-            }
+        if let Some(cache) = &mut self.cache
+            && !reused
+        {
+            cache.write(&self.program, self.derived.navigation.as_ref(), None);
         }
         Ok(())
     }
@@ -451,18 +441,14 @@ fn unpack(program: &mut Program, options: &OpenOptions) -> Result<Option<crate::
     Ok(Some(output.report))
 }
 
-/// The signatures to match: the bundled ones for the instruction set when
-/// `needs_defaults`, with those of the files the options name. An entry of a
-/// file that names no set takes the file's name as its set.
-fn selected_database(
-    signatures: &SignatureOptions,
-    needs_defaults: bool,
-    isa: crate::target::Isa,
-) -> Result<Cow<'static, Database>> {
-    let mut database = if needs_defaults {
-        Cow::Borrowed(sigs::bundled(isa))
+/// The signatures of the files the options name, after the bundled ones for the
+/// instruction set where the options ask for those. An entry of a file that names no set
+/// takes the file's name as its set.
+fn selected_database(signatures: &SignatureOptions, isa: crate::target::Isa) -> Result<Database> {
+    let mut database = if signatures.defaults {
+        sigs::bundled(isa)
     } else {
-        Cow::Owned(Database::new(Vec::new()))
+        Database::new(Vec::new())
     };
     for path in &signatures.files {
         let mut extra = Database::load(path)?;
@@ -476,8 +462,8 @@ fn selected_database(
                 entry.set = Some(source.clone());
             }
         }
-        database.to_mut().entries.extend(extra.entries);
-        database.to_mut().sources.extend(extra.sources);
+        database.entries.extend(extra.entries);
+        database.sources.extend(extra.sources);
     }
     Ok(database)
 }

@@ -394,7 +394,7 @@ fn disabled_defaults_and_user_aliases_do_not_leave_stale_names() {
     let mut binary = Binary::open(&path).unwrap();
     let address = binary.find("XXH32").unwrap().addr;
     let _ = binary.decompile(address, None).unwrap();
-    let mut aliases = vlk::sigs::bundled(binary.image().isa).clone();
+    let mut aliases = vlk::sigs::bundled(binary.image().isa);
     for entry in &mut aliases.entries {
         entry.name = format!("alias_{}", entry.name);
     }
@@ -467,7 +467,7 @@ fn default_and_added_sets_name_functions_in_scripts() {
         function.library.as_ref().unwrap().certainty,
         Certainty::Exact
     );
-    let mut aliases = vlk::sigs::bundled(named.image().isa).clone();
+    let mut aliases = vlk::sigs::bundled(named.image().isa);
     for entry in &mut aliases.entries {
         entry.name = format!("alias_{}", entry.name);
     }

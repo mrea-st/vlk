@@ -116,7 +116,9 @@ pub struct Binary {
     options: OpenOptions,
     /// The mapping asked for, which `options` holds too where the project file gives it.
     requested_mapping: Option<loader::RawOptions>,
-    signature_database: Cow<'static, Database>,
+    /// The signatures the options and requests name; empty where those are only the bundled
+    /// ones, which are read again when asked for.
+    signature_database: Database,
     symbolic_identifications: OnceLock<BTreeMap<u64, crate::loader::library::Evidence>>,
     symbols: render::Symbols,
     data_ranges: Vec<(u64, u64)>,

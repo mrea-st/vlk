@@ -103,7 +103,6 @@ const PARTS: usize = 4;
 struct Header {
     build: String,
     key: String,
-    needs_defaults: bool,
     sections: [Option<Section>; PARTS],
 }
 
@@ -190,7 +189,6 @@ impl SavedImage {
 }
 
 pub(super) struct Cache {
-    pub(super) needs_defaults: bool,
     path: PathBuf,
     key: String,
     /// Why the file cannot be used; nothing is read or written then.
@@ -253,16 +251,15 @@ impl Cache {
             key,
             warning,
             placed: Default::default(),
-            needs_defaults: false,
             found: None,
         })
     }
 
     /// Gives `image` what an earlier load found, where the file holds that.
     pub(super) fn restore_image(&mut self, image: &mut Image) -> bool {
-        let Some(header) = self.read_header() else {
+        if self.read_header().is_none() {
             return false;
-        };
+        }
         let saved = self
             .section_bytes(Part::Image)
             .and_then(|bytes| serde_json::from_slice::<SavedImage>(&bytes).ok());
@@ -270,7 +267,6 @@ impl Cache {
             self.placed = Default::default();
             return false;
         };
-        self.needs_defaults = header.needs_defaults;
         saved.restore(image);
         true
     }
@@ -283,7 +279,8 @@ impl Cache {
         Some(facts)
     }
 
-    fn read_header(&mut self) -> Option<Header> {
+    /// Finds the parts of the file, where it is of this build and key.
+    fn read_header(&mut self) -> Option<()> {
         if self.warning.is_some() {
             return None;
         }
@@ -297,7 +294,7 @@ impl Cache {
             return None;
         }
         self.place(&header.sections, line.len() as u64);
-        Some(header)
+        Some(())
     }
 
     fn place(&mut self, sections: &[Option<Section>; PARTS], mut offset: u64) {
@@ -391,7 +388,6 @@ impl Cache {
         let header = Header {
             build: env!("VLK_ANALYSIS_BUILD").to_owned(),
             key: self.key.clone(),
-            needs_defaults: self.needs_defaults,
             sections,
         };
         let Ok(mut bytes) = serde_json::to_vec(&header) else {

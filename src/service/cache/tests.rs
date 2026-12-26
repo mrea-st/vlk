@@ -526,29 +526,21 @@ fn what_the_calls_of_an_undeclared_function_show_is_found_once() {
 }
 
 #[test]
-fn cached_default_signature_decision_matches_initial_load() {
-    let directory = directory("signature-decision");
-    for (fixture, expected) in [("pe64.exe", false), ("cpp_virtual_x64_stripped.elf", true)] {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures")
-            .join(fixture);
-        let options = OpenOptions {
-            cache: Some(Location::Path(directory.join(format!("{fixture}.json")))),
-            ..OpenOptions::default()
-        };
-        let _ = fs::remove_file(match &options.cache {
-            Some(Location::Path(path)) => path,
-            _ => unreachable!(),
-        });
-        for _ in 0..2 {
-            let binary = Binary::open_with(&path, &options).unwrap();
-            assert_eq!(
-                !binary.signature_database.entries.is_empty(),
-                expected,
-                "{fixture}"
-            );
-        }
-    }
+fn cached_signature_matches_equal_those_of_the_initial_load() {
+    let directory = directory("signature-matches");
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cpp_virtual_x64_stripped.elf");
+    let location = directory.join("matches.json");
+    let _ = fs::remove_file(&location);
+    let options = OpenOptions {
+        cache: Some(Location::Path(location)),
+        ..OpenOptions::default()
+    };
+    let functions = || {
+        let binary = Binary::open_with(&path, &options).unwrap();
+        serde_json::to_value(&binary.program.image().functions).unwrap()
+    };
+    assert_eq!(functions(), functions());
 }
 
 fn aged(path: &Path, contents: &[u8], now: std::time::SystemTime, age: u64) {

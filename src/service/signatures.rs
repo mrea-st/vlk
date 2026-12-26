@@ -8,7 +8,6 @@ use crate::loader;
 use crate::loader::library::Certainty;
 use crate::render;
 use crate::sigs::{self, Database, MatchScope};
-use std::borrow::Cow;
 
 impl Binary {
     /// What the signatures show the function to be, where they leave no doubt.
@@ -47,11 +46,13 @@ impl Binary {
         if let Some(matches) = self.symbolic_identifications.get() {
             return Ok(matches);
         }
+        let bundled;
         let database =
             if self.options.signatures.defaults && self.signature_database.entries.is_empty() {
-                sigs::bundled(self.program.image().isa)
+                bundled = sigs::bundled(self.program.image().isa);
+                &bundled
             } else {
-                self.signature_database.as_ref()
+                &self.signature_database
             };
         let matches: BTreeMap<u64, crate::loader::library::Evidence> =
             sigs::identify(self.program.image(), database, None, MatchScope::All)?
@@ -74,9 +75,9 @@ impl Binary {
         self.derived.similarity = None;
         let mut combined =
             if self.options.signatures.defaults && self.signature_database.entries.is_empty() {
-                sigs::bundled(self.program.image().isa).clone()
+                sigs::bundled(self.program.image().isa)
             } else {
-                self.signature_database.as_ref().clone()
+                self.signature_database.clone()
             };
         let source = if database.sources.is_empty() {
             "user database".to_owned()
@@ -107,7 +108,7 @@ impl Binary {
         let image = self.program.image();
         result.matches.retain(|found| image.in_scope(found.addr));
         result.candidates.retain(|(addr, _)| image.in_scope(*addr));
-        self.signature_database = Cow::Owned(combined);
+        self.signature_database = combined;
         Ok(result)
     }
 
