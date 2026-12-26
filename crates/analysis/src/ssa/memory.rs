@@ -7,6 +7,7 @@ use vlk_arch::arch::RegisterIndex;
 use super::Ssa;
 use vlk_ir::ir::memory::{MayWrite, may_write};
 use vlk_ir::ir::semantics::{mask, sign_extend};
+use vlk_ir::ir::visit::reads_memory;
 use vlk_ir::ir::{BinOp, Block, Expr, Stmt, StmtKind, VALUE_BASE, cfg};
 
 /// A sum of values, each times a factor, and a constant, modulo the size of the address
@@ -45,18 +46,25 @@ impl Sum {
     }
 }
 
-/// The sum each value is; none yet for one no path has set.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Known {
+    /// No path has set the value yet.
+    Unset,
+    /// The value is no sum of others.
+    Own,
+    Sum(Sum),
+}
+
+/// The sum each value is.
 struct Sums {
-    of: Vec<Option<Sum>>,
+    of: Vec<Known>,
     bits: u32,
 }
 
 impl Sums {
     fn solve(ssa: &Ssa, values: usize, bits: u32) -> Self {
         let mut sums = Self {
-            of: (0..values)
-                .map(|value| Some(Sum::value(VALUE_BASE + value as RegisterIndex)))
-                .collect(),
+            of: vec![Known::Own; values],
             bits,
         };
         let assigned = ssa.ir.code.blocks.iter().flat_map(|block| &block.stmts);
@@ -67,7 +75,7 @@ impl Sums {
             })
             .chain(ssa.phis.iter().flatten().map(|phi| phi.value))
         {
-            sums.of[(value - VALUE_BASE) as usize] = None;
+            sums.of[(value - VALUE_BASE) as usize] = Known::Unset;
         }
         // A φ of values not all alike is a value of its own from then on, so this ends.
         loop {
@@ -79,11 +87,11 @@ impl Sums {
                         continue;
                     };
                     let alike = known.all(|other| other == first);
-                    let own = Sum::value(phi.value);
-                    let sum = if alike && sums.get(phi.value).as_ref() != Some(&own) {
+                    let own = sums.of[(phi.value - VALUE_BASE) as usize] == Known::Own;
+                    let sum = if alike && !own {
                         first
                     } else {
-                        own
+                        Sum::value(phi.value)
                     };
                     changed |= sums.set(phi.value, sum);
                 }
@@ -110,15 +118,21 @@ impl Sums {
     /// A value named since the sums were solved is its own.
     fn get(&self, value: RegisterIndex) -> Option<Sum> {
         match self.of.get((value.wrapping_sub(VALUE_BASE)) as usize) {
-            Some(sum) => sum.clone(),
-            None => Some(Sum::value(value)),
+            Some(Known::Unset) => None,
+            Some(Known::Sum(sum)) => Some(sum.clone()),
+            Some(Known::Own) | None => Some(Sum::value(value)),
         }
     }
 
     fn set(&mut self, value: RegisterIndex, sum: Sum) -> bool {
         let slot = &mut self.of[(value - VALUE_BASE) as usize];
-        let changed = slot.as_ref() != Some(&sum);
-        *slot = Some(sum);
+        let known = if sum.constant == 0 && sum.terms == [(value, 1)] {
+            Known::Own
+        } else {
+            Known::Sum(sum)
+        };
+        let changed = *slot != known;
+        *slot = known;
         changed
     }
 
@@ -243,7 +257,8 @@ impl Memory {
             memory.entry = memory.solve(ssa, &original);
             memory.replace(ssa, &original);
             let sums = Sums::solve(ssa, memory.values, bits);
-            let settled = sums.of == memory.sums.of;
+            // The values named here are sums of no others.
+            let settled = sums.of.starts_with(&memory.sums.of);
             memory.sums = sums;
             if settled {
                 ssa.origin.resize(memory.values, stack);
@@ -256,7 +271,7 @@ impl Memory {
     fn solve(&mut self, ssa: &Ssa, blocks: &[Block]) -> Vec<Option<Held>> {
         let mut analysis = cfg::analysis(
             |held: &mut Held, at: cfg::Place, stmt| {
-                self.step(&mut stmt.clone(), at.block, at.position, held);
+                self.step(stmt, at.block, at.position, held);
             },
             cfg::agree,
         );
@@ -268,37 +283,51 @@ impl Memory {
         for (block, contents) in original.iter().enumerate() {
             let mut held = self.entry[block].clone().unwrap_or_default();
             for (position, stmt) in contents.stmts.iter().enumerate() {
-                let mut stmt = stmt.clone();
-                let written = self.step(&mut stmt, block, position, &mut held);
+                let (read, written) = self.step(stmt, block, position, &mut held);
                 self.writes.extend(written);
-                ssa.ir.code.blocks[block].stmts[position] = stmt;
+                if let Some(read) = read {
+                    ssa.ir.code.blocks[block].stmts[position] = read;
+                }
             }
         }
     }
 
+    /// Goes past `stmt`, and gives it with what its loads read in their place, where it has
+    /// any, and what it writes.
     fn step(
         &mut self,
-        stmt: &mut Stmt,
+        stmt: &Stmt,
         block: usize,
         position: usize,
         held: &mut Held,
-    ) -> Option<Write> {
+    ) -> (Option<Stmt>, Option<Write>) {
         let mut site = Site {
             block,
             position,
             loads: 0,
         };
-        for operand in stmt.operands_mut() {
-            self.read(operand, &mut site, held);
-        }
-        match &mut stmt.kind {
+        let loads = stmt.operands().into_iter().any(reads_memory);
+        let read = loads.then(|| {
+            let mut read = stmt.clone();
+            for operand in read.operands_mut() {
+                self.read(operand, &mut site, held);
+            }
+            read
+        });
+        let written = self.write(read.as_ref().unwrap_or(stmt), &mut site, held);
+        (read, written)
+    }
+
+    fn write(&mut self, stmt: &Stmt, site: &mut Site, held: &mut Held) -> Option<Write> {
+        let (block, position) = (site.block, site.position);
+        match &stmt.kind {
             StmtKind::Store {
                 addr, value, width, ..
             } => {
-                let place = self.place(addr, *width, &mut site);
+                let place = self.place(addr, *width, site);
                 held.retain(|other, _| self.apart(*other, place));
                 let written = low(value, *width).unwrap_or_else(|| {
-                    let value = self.fresh(&mut site);
+                    let value = self.fresh(site);
                     Expr::reg(value, width.saturating_mul(8).min(64))
                 });
                 held.insert(place, written);
@@ -315,7 +344,7 @@ impl Memory {
             }
             _ => match may_write(stmt) {
                 MayWrite::Bytes(addr, width) => {
-                    let place = self.place(addr, width, &mut site);
+                    let place = self.place(addr, width, site);
                     held.retain(|other, _| self.apart(*other, place));
                     return Some(Write {
                         block,
@@ -469,10 +498,11 @@ impl Memory {
         let Some(mut held) = self.entry[block].clone() else {
             return false;
         };
-        for at in 0..position {
-            let mut stmt = self.original[block].stmts[at].clone();
-            self.step(&mut stmt, block, at, &mut held);
+        let original = std::mem::take(&mut self.original);
+        for (at, stmt) in original[block].stmts[..position].iter().enumerate() {
+            self.step(stmt, block, at, &mut held);
         }
+        self.original = original;
         matches!(held.get(&place), Some(Expr::Reg { index, .. }) if *index == value)
     }
 
