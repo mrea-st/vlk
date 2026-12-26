@@ -46,11 +46,46 @@ fn found(program: &Program, address: u64, passes: u8) -> Option<Arc<WideValues>>
         return None;
     }
     program.facts().wide_values.get_or((address, passes), || {
+        if let Some(fewer) = passes.checked_sub(1)
+            && same_with(program, address, fewer)
+        {
+            return found(program, address, fewer);
+        }
         read(program, address, passes)
             .filter(|values| {
                 !values.results.is_empty() || !values.params.is_empty() || values.open.is_some()
             })
             .map(Arc::new)
+    })
+}
+
+/// Whether the function has the same values where only `fewer` calls in a row may pass one
+/// on as with one more: where each of its callees does. With none, callers are not asked how
+/// they use the upper half of an xmm register.
+fn same_with(program: &Program, address: u64, fewer: u8) -> bool {
+    if fewer == 0 && program.image().isa == Isa::X86_64 {
+        return false;
+    }
+    let Some(blocks) = super::results::body(program, address) else {
+        return true;
+    };
+    let mut calls = blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .filter_map(Stmt::call);
+    calls.all(|call| {
+        let Some(target) = call.target.filter(|_| call.through.is_none()) else {
+            return true;
+        };
+        if super::abi::composite_call(program, target).is_some() {
+            return true;
+        }
+        let few = || found(program, target, fewer.checked_sub(1)?);
+        match (found(program, target, fewer), few()) {
+            (None, None) => true,
+            (Some(values), Some(few)) => Arc::ptr_eq(&values, &few),
+            _ => false,
+        }
     })
 }
 
