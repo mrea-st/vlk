@@ -134,12 +134,12 @@ pub(super) fn drop_unread_indirect_result(ir: &mut FunctionIr, program: &Program
 /// Where a function keeps the address of the result memory its caller
 /// passes: offsets into that memory, or `None` past a value no constant
 /// offset gives.
-type Derived = std::collections::BTreeMap<RegisterIndex, Option<i64>>;
+type Derived = super::sorted::Sorted<RegisterIndex, Option<i64>>;
 
 /// Where in the result memory `expr` points, when it is derived from its address.
 fn origin(expr: &Expr, state: &Derived) -> Option<Option<i64>> {
     let (base, offset) = match expr {
-        Expr::Reg { index, width: 64 } => return state.get(index).copied(),
+        Expr::Reg { index, width: 64 } => return state.get(*index),
         Expr::Bin { op, lhs, rhs, .. } => match (op, lhs.as_ref(), rhs.as_ref()) {
             (BinOp::Add, base, Expr::Const(by, _)) | (BinOp::Add, Expr::Const(by, _), base) => {
                 (base, Some(*by as i64))
@@ -162,7 +162,7 @@ fn origin(expr: &Expr, state: &Derived) -> Option<Option<i64>> {
 fn contains_origin(expr: &Expr, state: &Derived) -> bool {
     match expr {
         Expr::Load { .. } => false,
-        Expr::Reg { index, .. } => state.contains_key(index),
+        Expr::Reg { index, .. } => state.get(*index).is_some(),
         _ => vlk_ir::ir::visit::children(expr)
             .into_iter()
             .any(|child| contains_origin(child, state)),
@@ -223,25 +223,22 @@ fn memory_through(
     let mut analysis = cfg::analysis(
         |state: &mut Derived, _, stmt| derive(ir, stmt, state),
         |known, other| {
-            let before = known.clone();
-            for (key, value) in other {
-                known
-                    .entry(*key)
-                    .and_modify(|known| {
-                        if known != value {
-                            *known = None;
-                        }
-                    })
-                    .or_insert(*value);
+            let mut changed = false;
+            for (register, offset) in other.iter() {
+                let joined = match known.get(register) {
+                    Some(held) if held != offset => None,
+                    _ => offset,
+                };
+                changed |= known.insert(register, joined) != Some(joined);
             }
-            *known != before
+            changed
         },
     );
     let entries = cfg::forward(
         &mut analysis,
         &ir.code.blocks,
         &cfg::Cfg::of(ir),
-        [(0, Derived::from([(register, Some(0))]))],
+        [(0, Derived::from_iter([(register, Some(0))]))],
     );
     let mut extent = 0u64;
     let mut passed = Vec::new();
@@ -256,14 +253,13 @@ fn memory_through(
             continue;
         };
         for stmt in &block.stmts {
+            if state.is_empty() {
+                break;
+            }
             match &stmt.kind {
                 StmtKind::Unsupported { .. }
                 | StmtKind::BrIndirect { .. }
-                | StmtKind::Machine { .. }
-                    if !state.is_empty() =>
-                {
-                    return None;
-                }
+                | StmtKind::Machine { .. } => return None,
                 StmtKind::Store { value, .. } | StmtKind::Ret { value, .. }
                     if contains_origin(value, &state) =>
                 {
@@ -296,7 +292,7 @@ fn memory_through(
                 StmtKind::Call(call) if call.args.is_none() => {
                     open |= stmt
                         .unnamed_call_reads()
-                        .any(|register| state.contains_key(&register));
+                        .any(|register| state.get(register).is_some());
                 }
                 _ => {}
             }
@@ -383,6 +379,9 @@ fn loads(
 /// registers where its arguments are unknown, may return it. A callee given it for
 /// its own result returns that result there, and nothing in a register.
 fn derive(ir: &FunctionIr, stmt: &Stmt, state: &mut Derived) {
+    if state.is_empty() {
+        return;
+    }
     let returnable = |call: &Call| {
         let result = usize::from(
             call.target
@@ -406,7 +405,7 @@ fn derive(ir: &FunctionIr, stmt: &Stmt, state: &mut Derived) {
                 || (call.args.is_none()
                     && stmt
                         .unnamed_call_reads()
-                        .any(|register| state.contains_key(&register))) =>
+                        .any(|register| state.get(register).is_some())) =>
         {
             Some(
                 stmt.call_outputs()
@@ -418,7 +417,7 @@ fn derive(ir: &FunctionIr, stmt: &Stmt, state: &mut Derived) {
         _ => None,
     };
     vlk_ir::ir::visit::for_each_write(stmt, |register| {
-        state.remove(&register);
+        state.remove(register);
     });
     state.extend(derived.into_iter().flatten());
 }

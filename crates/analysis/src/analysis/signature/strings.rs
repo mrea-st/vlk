@@ -5,7 +5,7 @@ use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::{BinOp, Block, Call, Cond, Expr, Stmt, StmtKind, cfg};
 use vlk_types::types::CType;
 
-use super::{Origins, base_origin, base_register};
+use super::{Held, Origins, base_origin, base_register};
 use crate::types::pointer_return::CalleePrototypeLookup;
 
 #[derive(Default)]
@@ -108,7 +108,7 @@ impl<'a> Collector<'a> {
         block: usize,
         position: usize,
         stmt: &Stmt,
-        origin: &FxHashMap<RegisterIndex, RegisterIndex>,
+        origin: &Held,
         origins: &Origins,
     ) {
         let in_loop = self.graph.loops()[block].is_some();
@@ -180,7 +180,7 @@ impl<'a> Collector<'a> {
                     None => convention
                         .arguments()
                         .iter()
-                        .map(|register| origin.get(register).copied())
+                        .map(|register| origin.get(*register))
                         .collect(),
                 };
                 let mut types = (self.callees)(stmt)
@@ -200,11 +200,11 @@ impl<'a> Collector<'a> {
                     let mut reads = FxHashSet::default();
                     vlk_ir::ir::visit::collect_reads(input, &mut reads);
                     text.written
-                        .extend(reads.iter().filter_map(|register| origin.get(register)));
+                        .extend(reads.iter().filter_map(|register| origin.get(*register)));
                 }
             }
             StmtKind::Unsupported { .. } => {
-                text.written.extend(origin.values().copied());
+                text.written.extend(origin.iter().map(|(_, param)| param));
             }
             _ => {}
         }
@@ -544,11 +544,7 @@ fn wide_loads(
 
 /// The argument `expr` points into: through a register that holds it, or
 /// through a frame slot that holds only it, plus offsets.
-fn held_origin(
-    expr: &Expr,
-    origin: &FxHashMap<RegisterIndex, RegisterIndex>,
-    origins: &Origins,
-) -> Option<RegisterIndex> {
+fn held_origin(expr: &Expr, origin: &Held, origins: &Origins) -> Option<RegisterIndex> {
     base_origin(expr, origin, origins).or_else(|| origins.slot_origin(expr))
 }
 

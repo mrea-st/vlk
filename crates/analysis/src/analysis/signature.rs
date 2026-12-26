@@ -1242,18 +1242,18 @@ fn parameter_types(
             _ => {}
         }
     }
-    let entry_origins: FxHashMap<RegisterIndex, RegisterIndex> = params
+    let entry_origins: Held = params
         .iter()
         .map(|param| (param.index, param.index))
         .collect();
     let pointer = vlk_arch::arch::pointer_bytes(isa);
+    let cfg = vlk_ir::ir::cfg::Cfg::normal(blocks);
     let settle = |exact: bool| {
         let mut origins = Origins {
             entry: entry_origins.clone(),
             global: entry_origins
                 .iter()
                 .filter(|(register, _)| !definitions.contains_key(register))
-                .map(|(register, param)| (*register, *param))
                 .collect(),
             slots: FxHashMap::default(),
             definitions: definitions.clone(),
@@ -1261,8 +1261,8 @@ fn parameter_types(
             pointer,
             exact,
         };
-        origins.slots = origins.saved(blocks);
-        let entry = origins.settle(blocks);
+        origins.slots = origins.saved(blocks, &cfg);
+        let entry = origins.settle(blocks, &cfg);
         (origins, entry)
     };
     let (origins, entry) = settle(false);
@@ -1280,12 +1280,12 @@ fn parameter_types(
                 width: u8,
                 register: Option<RegisterIndex>,
                 read_as: Option<Option<u8>>,
-                origin: &FxHashMap<RegisterIndex, RegisterIndex>,
+                origin: &Held,
                 elements: &mut FxHashMap<RegisterIndex, (bool, CType)>| {
         let Some(param) = Some(addr)
             .filter(|addr| !origins.counts_from_table(addr, origin))
             .and_then(|addr| base_register(addr, pointer))
-            .and_then(|base| origin.get(&base).copied())
+            .and_then(|base| origin.get(base))
             .or_else(|| origins.slot_origin(addr))
         else {
             return;
@@ -1313,9 +1313,7 @@ fn parameter_types(
         }
     };
     let note_integer_loads =
-        |value: &Expr,
-         origin: &FxHashMap<RegisterIndex, RegisterIndex>,
-         elements: &mut FxHashMap<RegisterIndex, (bool, CType)>| {
+        |value: &Expr, origin: &Held, elements: &mut FxHashMap<RegisterIndex, (bool, CType)>| {
             let mut nested = Vec::new();
             integer_loads(value, &mut nested);
             for (addr, width) in nested {
@@ -1401,9 +1399,9 @@ fn parameter_types(
             // An argument the code calls or jumps through points at code.
             StmtKind::Call(_) | StmtKind::BrIndirect { .. } => {
                 if let Some(Expr::Reg { index, .. }) = stmt.through()
-                    && let Some(param) = origin.get(index)
+                    && let Some(param) = origin.get(*index)
                 {
-                    code_pointers.insert(*param);
+                    code_pointers.insert(param);
                 }
             }
             _ => {}
@@ -1455,14 +1453,14 @@ fn parameter_types(
 
     (
         signed_parameters(blocks, &origins, &entry),
-        parameter_accesses(blocks, params, &copied),
+        parameter_accesses(blocks, &cfg, params, &copied),
     )
 }
 
 fn signed_parameters(
     blocks: &[Block],
     origins: &Origins,
-    entry: &[Option<FxHashMap<RegisterIndex, RegisterIndex>>],
+    entry: &[Option<Held>],
 ) -> FxHashSet<RegisterIndex> {
     let mut signed_args: FxHashSet<RegisterIndex> = FxHashSet::default();
     origins.visit(blocks, entry, &mut |_, _, stmt, origin| {
@@ -1480,7 +1478,7 @@ fn signed_parameters(
         signed_args.extend(
             signed
                 .iter()
-                .filter_map(|register| origin.get(register).copied())
+                .filter_map(|register| origin.get(*register))
                 .filter(|param| *param != DATUM),
         );
     });
@@ -1490,10 +1488,15 @@ fn signed_parameters(
 
 /// The fields read and written through each parameter, counted from the argument
 /// itself.
-fn parameter_accesses(blocks: &[Block], params: &[Param], copied: &Origins) -> Vec<Access> {
+fn parameter_accesses(
+    blocks: &[Block],
+    cfg: &vlk_ir::ir::cfg::Cfg,
+    params: &[Param],
+    copied: &Origins,
+) -> Vec<Access> {
     let mut offsets: FxHashMap<RegisterIndex, std::collections::BTreeMap<u64, u8>> =
         FxHashMap::default();
-    copied.visit_on_some_way(blocks, &mut |_, _, stmt, origin| {
+    copied.visit_on_some_way(blocks, cfg, &mut |_, _, stmt, origin| {
         let access = match &stmt.kind {
             StmtKind::Assign { value, .. } => load_of(value),
             StmtKind::Store { addr, width, .. } => Some((addr, *width)),
@@ -1501,10 +1504,10 @@ fn parameter_accesses(blocks: &[Block], params: &[Param], copied: &Origins) -> V
         };
         if let Some((addr, width)) = access
             && let Some((base, offset)) = split_address(addr)
-            && let Some(param) = origin.get(&base)
+            && let Some(param) = origin.get(base)
         {
             offsets
-                .entry(*param)
+                .entry(param)
                 .or_default()
                 .entry(offset)
                 .or_insert(width);
@@ -2031,7 +2034,7 @@ fn handed_on(
             *definitions.entry(register).or_default() += 1;
         });
     }
-    let entry: FxHashMap<RegisterIndex, RegisterIndex> = params
+    let entry: Held = params
         .iter()
         .map(|param| (param.index, param.index))
         .collect();
@@ -2039,7 +2042,6 @@ fn handed_on(
         global: entry
             .iter()
             .filter(|(register, _)| !definitions.contains_key(register))
-            .map(|(register, param)| (*register, *param))
             .collect(),
         entry,
         slots: FxHashMap::default(),
@@ -2048,7 +2050,7 @@ fn handed_on(
         pointer: vlk_arch::arch::pointer_bytes(isa),
         exact: true,
     };
-    let entry = origins.settle(blocks);
+    let entry = origins.settle(blocks, &vlk_ir::ir::cfg::Cfg::normal(blocks));
     origins.visit(blocks, &entry, &mut |_, _, stmt, origin| {
         let Some(Call {
             target: Some(target),
@@ -2076,7 +2078,7 @@ fn handed_on(
                 continue;
             }
             let param = match register_of(unwrapped(arg, origins.pointer)) {
-                Some(index) => origin.get(&index).copied(),
+                Some(index) => origin.get(index),
                 None => origins.held_in_slot(arg),
             };
             handed.extend(param.filter(|param| *param != DATUM));
@@ -2087,7 +2089,7 @@ fn handed_on(
 
 fn prototype_types(
     blocks: &[Block],
-    (origins, entry): (&Origins, &[Option<FxHashMap<RegisterIndex, RegisterIndex>>]),
+    (origins, entry): (&Origins, &[Option<Held>]),
     callees: CalleePrototypeLookup<'_>,
 ) -> FxHashMap<RegisterIndex, CType> {
     let mut offered: FxHashMap<RegisterIndex, CType> = FxHashMap::default();
@@ -2120,14 +2122,14 @@ fn prototype_types(
                 .collect(),
         };
         for (register, ty) in passed {
-            let Some(param) = origin.get(&register) else {
+            let Some(param) = origin.get(register) else {
                 continue;
             };
-            let ty = match offered.remove(param) {
+            let ty = match offered.remove(&param) {
                 Some(first) => preferred(first, ty),
                 None => ty.clone(),
             };
-            offered.insert(*param, ty);
+            offered.insert(param, ty);
         }
     });
     offered
@@ -2174,15 +2176,14 @@ fn split_address(expr: &Expr) -> Option<(RegisterIndex, u64)> {
     }
 }
 
-type FoundOrigins = (
-    FxHashMap<RegisterIndex, RegisterIndex>,
-    FxHashMap<Expr, Option<RegisterIndex>>,
-);
+type FoundOrigins = (Held, FxHashMap<Expr, Option<RegisterIndex>>);
+
+/// The argument each register holds.
+type Held = super::sorted::Sorted<RegisterIndex, RegisterIndex>;
 
 /// A visit of the statement at a block and position with the origins
 /// before it.
-type OriginVisit<'a> =
-    dyn FnMut(usize, usize, &Stmt, &FxHashMap<RegisterIndex, RegisterIndex>) + 'a;
+type OriginVisit<'a> = dyn FnMut(usize, usize, &Stmt, &Held) + 'a;
 
 /// Whether `key` has lost the argument it held for the second time, now or
 /// in an earlier round.
@@ -2208,8 +2209,8 @@ struct Origins {
     sp: RegisterIndex,
     /// The bytes of a pointer.
     pointer: u8,
-    entry: FxHashMap<RegisterIndex, RegisterIndex>,
-    global: FxHashMap<RegisterIndex, RegisterIndex>,
+    entry: Held,
+    global: Held,
     slots: FxHashMap<Expr, Option<RegisterIndex>>,
     /// How often each register is written; a call counts twice.
     definitions: FxHashMap<RegisterIndex, usize>,
@@ -2225,15 +2226,15 @@ impl Origins {
     /// add. From the slots of [`saved`](Self::saved) they need not go one way: two
     /// slots stored from each other can lose and regain their argument in
     /// turn. What loses it twice stays without, which bounds the changes.
-    fn settle(&mut self, blocks: &[Block]) -> Vec<Option<FxHashMap<RegisterIndex, RegisterIndex>>> {
+    fn settle(&mut self, blocks: &[Block], cfg: &vlk_ir::ir::cfg::Cfg) -> Vec<Option<Held>> {
         let mut lost_registers = FxHashMap::default();
         let mut lost_slots = FxHashMap::default();
         loop {
-            let entry = self.entries(blocks);
+            let entry = self.entries(blocks, cfg);
             let (mut global, mut slots) = self.walk(blocks, &entry);
             global.retain(|register, held| {
-                let before = self.global.get(register).copied();
-                !lost_twice(&mut lost_registers, register, before, Some(*held))
+                let before = self.global.get(register);
+                !lost_twice(&mut lost_registers, &register, before, Some(held))
             });
             for (slot, held) in &mut slots {
                 let before = self.slots.get(slot).copied().flatten();
@@ -2252,40 +2253,47 @@ impl Origins {
     /// The slots some way through the function stores an argument in, with that argument:
     /// a guess that lets a register saved and loaded anew within a loop, or a pointer
     /// moved on in its slot, keep its argument where every store agrees.
-    fn saved(&self, blocks: &[Block]) -> FxHashMap<Expr, Option<RegisterIndex>> {
+    fn saved(
+        &self,
+        blocks: &[Block],
+        cfg: &vlk_ir::ir::cfg::Cfg,
+    ) -> FxHashMap<Expr, Option<RegisterIndex>> {
         let mut saved = FxHashMap::default();
-        self.visit_on_some_way(blocks, &mut |_, _, stmt, origin| {
+        self.visit_on_some_way(blocks, cfg, &mut |_, _, stmt, origin| {
             if let StmtKind::Store {
                 addr, value, width, ..
             } = &stmt.kind
                 && *width == self.pointer
                 && let Some(index) = register_of(unwrapped(value, self.pointer))
-                && let Some(param) = origin.get(&index)
+                && let Some(param) = origin.get(index)
             {
-                saved.entry(addr.clone()).or_insert(Some(*param));
+                saved.entry(addr.clone()).or_insert(Some(param));
             }
         });
         saved
     }
 
     /// Visits each statement with an argument each register holds on some way there.
-    fn visit_on_some_way(&self, blocks: &[Block], visit: &mut OriginVisit<'_>) {
+    fn visit_on_some_way(
+        &self,
+        blocks: &[Block],
+        cfg: &vlk_ir::ir::cfg::Cfg,
+        visit: &mut OriginVisit<'_>,
+    ) {
         let mut analysis = vlk_ir::ir::cfg::analysis(
-            |origin: &mut FxHashMap<RegisterIndex, RegisterIndex>, _, stmt| {
-                self.step(stmt, origin, None)
-            },
-            |known: &mut FxHashMap<RegisterIndex, RegisterIndex>,
-             other: &FxHashMap<RegisterIndex, RegisterIndex>| {
-                let before = known.len();
-                for (register, param) in other {
-                    known.entry(*register).or_insert(*param);
+            |origin: &mut Held, _, stmt| self.step(stmt, origin, None),
+            |known: &mut Held, other: &Held| {
+                let mut changed = false;
+                for (register, param) in other.iter() {
+                    if known.get(register).is_none() {
+                        known.insert(register, param);
+                        changed = true;
+                    }
                 }
-                known.len() != before
+                changed
             },
         );
-        let cfg = vlk_ir::ir::cfg::Cfg::normal(blocks);
-        let entry =
-            vlk_ir::ir::cfg::forward(&mut analysis, blocks, &cfg, [(0, self.entry.clone())]);
+        let entry = vlk_ir::ir::cfg::forward(&mut analysis, blocks, cfg, [(0, self.entry.clone())]);
         vlk_ir::ir::cfg::visit(&mut analysis, blocks, &entry, |origin, at, stmt| {
             visit(at.block, at.position, stmt, origin)
         });
@@ -2293,17 +2301,10 @@ impl Origins {
 
     /// Visits each statement with its origins, without collecting what
     /// spills hold.
-    fn visit(
-        &self,
-        blocks: &[Block],
-        entry: &[Option<FxHashMap<RegisterIndex, RegisterIndex>>],
-        visit: &mut OriginVisit<'_>,
-    ) {
+    fn visit(&self, blocks: &[Block], entry: &[Option<Held>], visit: &mut OriginVisit<'_>) {
         let mut analysis = vlk_ir::ir::cfg::analysis(
-            |origin: &mut FxHashMap<RegisterIndex, RegisterIndex>, _, stmt| {
-                self.step(stmt, origin, None)
-            },
-            vlk_ir::ir::cfg::agree,
+            |origin: &mut Held, _, stmt| self.step(stmt, origin, None),
+            Held::agree,
         );
         vlk_ir::ir::cfg::visit(&mut analysis, blocks, entry, |origin, at, stmt| {
             visit(at.block, at.position, stmt, origin)
@@ -2311,41 +2312,31 @@ impl Origins {
     }
 
     /// The origins on entry to each block the entry reaches.
-    fn entries(&self, blocks: &[Block]) -> Vec<Option<FxHashMap<RegisterIndex, RegisterIndex>>> {
+    fn entries(&self, blocks: &[Block], cfg: &vlk_ir::ir::cfg::Cfg) -> Vec<Option<Held>> {
         if blocks.is_empty() {
             return Vec::new();
         }
         let mut start = self.global.clone();
-        start.extend(
-            self.entry
-                .iter()
-                .map(|(register, param)| (*register, *param)),
-        );
+        start.extend(self.entry.iter());
         vlk_ir::ir::cfg::forward(
             &mut vlk_ir::ir::cfg::analysis(
-                |origin: &mut FxHashMap<RegisterIndex, RegisterIndex>, _, stmt| {
-                    self.step(stmt, origin, None)
-                },
-                vlk_ir::ir::cfg::agree,
+                |origin: &mut Held, _, stmt| self.step(stmt, origin, None),
+                Held::agree,
             ),
             blocks,
-            &vlk_ir::ir::cfg::Cfg::normal(blocks),
+            cfg,
             [(0, start)],
         )
     }
 
     /// What a walk from `entry` finds.
-    fn walk(
-        &self,
-        blocks: &[Block],
-        entry: &[Option<FxHashMap<RegisterIndex, RegisterIndex>>],
-    ) -> FoundOrigins {
+    fn walk(&self, blocks: &[Block], entry: &[Option<Held>]) -> FoundOrigins {
         let mut found = (self.global.clone(), FxHashMap::default());
         let mut analysis = vlk_ir::ir::cfg::analysis(
-            |origin: &mut FxHashMap<RegisterIndex, RegisterIndex>, _, stmt| {
+            |origin: &mut Held, _, stmt| {
                 self.step(stmt, origin, Some(&mut found));
             },
-            vlk_ir::ir::cfg::agree,
+            Held::agree,
         );
         vlk_ir::ir::cfg::visit(&mut analysis, blocks, entry, |_, _, _| {});
         drop(analysis);
@@ -2389,11 +2380,7 @@ impl Origins {
 
     /// Whether `expr` adds to the address of a datum a register holds, which makes what it
     /// adds an index.
-    fn counts_from_table(
-        &self,
-        expr: &Expr,
-        origin: &FxHashMap<RegisterIndex, RegisterIndex>,
-    ) -> bool {
+    fn counts_from_table(&self, expr: &Expr, origin: &Held) -> bool {
         match unwrapped(expr, self.pointer) {
             Expr::Bin {
                 op: vlk_ir::ir::BinOp::Add,
@@ -2408,7 +2395,7 @@ impl Origins {
                 ..
             } => [lhs, rhs].into_iter().any(|side| {
                 base_register(side, self.pointer)
-                    .is_some_and(|register| origin.get(&register) == Some(&DATUM))
+                    .is_some_and(|register| origin.get(register) == Some(DATUM))
                     || self.counts_from_table(side, origin)
             }),
             _ => false,
@@ -2432,12 +2419,7 @@ impl Origins {
         }
     }
 
-    fn step(
-        &self,
-        stmt: &Stmt,
-        origin: &mut FxHashMap<RegisterIndex, RegisterIndex>,
-        found: Option<&mut FoundOrigins>,
-    ) {
+    fn step(&self, stmt: &Stmt, origin: &mut Held, found: Option<&mut FoundOrigins>) {
         match &stmt.kind {
             StmtKind::Store {
                 addr, value, width, ..
@@ -2445,7 +2427,7 @@ impl Origins {
                 if let Some((_, slots)) = found {
                     let from = match value {
                         _ if let Some(index) = register_of(unwrapped(value, self.pointer)) => {
-                            origin.get(&index).copied()
+                            origin.get(index)
                         }
                         _ if self.exact => None,
                         // The pointer the slot holds, moved on in it, as
@@ -2486,13 +2468,13 @@ impl Origins {
                         }
                     }
                     None => {
-                        origin.remove(&dest.index);
+                        origin.remove(dest.index);
                     }
                 }
             }
             StmtKind::Machine { outputs, .. } => {
                 for output in outputs {
-                    origin.remove(&output.index);
+                    origin.remove(output.index);
                 }
             }
             StmtKind::Call(_) => {
@@ -2503,11 +2485,11 @@ impl Origins {
                         if dest.width != 64 {
                             return None;
                         }
-                        origin.get(&source).map(|source| (dest.index, *source))
+                        origin.get(source).map(|source| (dest.index, source))
                     })
                     .collect();
                 origin.retain(|register, _| {
-                    !vlk_ir::ir::visit::statement_writes_register(stmt, *register)
+                    !vlk_ir::ir::visit::statement_writes_register(stmt, register)
                 });
                 origin.extend(preserved);
             }
@@ -2541,12 +2523,8 @@ fn operation_loads<'e>(expr: &'e Expr, out: &mut Vec<(Operation, &'e Expr, u8)>)
     }
 }
 
-fn copy_origin(
-    expr: &Expr,
-    origin: &FxHashMap<RegisterIndex, RegisterIndex>,
-) -> Option<RegisterIndex> {
-    let index = register_of(vlk_ir::ir::visit::low_word(expr))?;
-    origin.get(&index).copied()
+fn copy_origin(expr: &Expr, origin: &Held) -> Option<RegisterIndex> {
+    origin.get(register_of(vlk_ir::ir::visit::low_word(expr))?)
 }
 
 fn register_of(expr: &Expr) -> Option<RegisterIndex> {
@@ -2556,16 +2534,12 @@ fn register_of(expr: &Expr) -> Option<RegisterIndex> {
     }
 }
 
-fn base_origin(
-    expr: &Expr,
-    origin: &FxHashMap<RegisterIndex, RegisterIndex>,
-    origins: &Origins,
-) -> Option<RegisterIndex> {
+fn base_origin(expr: &Expr, origin: &Held, origins: &Origins) -> Option<RegisterIndex> {
     match unwrapped(expr, origins.pointer) {
         Expr::Select { then, els, .. } => base_origin(then, origin, origins)
             .filter(|param| base_origin(els, origin, origins) == Some(*param)),
         expr if origins.counts_from_table(expr, origin) => None,
-        expr => base_register(expr, origins.pointer).and_then(|index| origin.get(&index).copied()),
+        expr => base_register(expr, origins.pointer).and_then(|index| origin.get(index)),
     }
 }
 

@@ -2,7 +2,7 @@
 //! table slot and candidates.
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::{BinOp, Block, Call, Expr, Stmt, StmtKind, Table, Via, cfg};
@@ -10,6 +10,7 @@ use vlk_loader::loader::Image;
 use vlk_program::program::Program;
 use vlk_types::types::{AbiLocation, CType, Convention, Passing};
 
+use super::sorted::Sorted;
 use crate::lift::Summaries;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -55,10 +56,10 @@ impl Rest {
 
 #[derive(Debug, Clone)]
 struct State {
-    /// In the order of the registers; `rest` tells of the others.
-    regs: Vec<(RegisterIndex, Value)>,
+    /// Those of which `rest` does not tell.
+    regs: Sorted<RegisterIndex, Value>,
     rest: Rest,
-    memory: BTreeMap<(Value, u8), Value>,
+    memory: Sorted<(Value, u8), Value>,
     /// Whether a value no longer known as one may be an address in the frame.
     exposed: bool,
 }
@@ -66,9 +67,9 @@ struct State {
 impl State {
     fn entry() -> Self {
         State {
-            regs: Vec::new(),
+            regs: Sorted::default(),
             rest: Rest::Entry,
-            memory: BTreeMap::new(),
+            memory: Sorted::default(),
             exposed: false,
         }
     }
@@ -76,25 +77,19 @@ impl State {
     /// Before code that anything may have run ahead of.
     fn unknown(rest: Rest) -> Self {
         State {
-            regs: Vec::new(),
+            regs: Sorted::default(),
             rest,
-            memory: BTreeMap::new(),
+            memory: Sorted::default(),
             exposed: true,
         }
     }
 
     fn reg(&self, index: RegisterIndex) -> Value {
-        match self.regs.binary_search_by_key(&index, |(known, _)| *known) {
-            Ok(at) => self.regs[at].1,
-            Err(_) => self.rest.reg(index),
-        }
+        self.regs.get(index).unwrap_or_else(|| self.rest.reg(index))
     }
 
     fn set(&mut self, index: RegisterIndex, value: Value) {
-        match self.regs.binary_search_by_key(&index, |(known, _)| *known) {
-            Ok(at) => self.regs[at].1 = value,
-            Err(at) => self.regs.insert(at, (index, value)),
-        }
+        self.regs.insert(index, value);
     }
 
     /// Keeps what `other` knows alike at the entry of `block`, and tells whether that
@@ -105,9 +100,9 @@ impl State {
             _ => Rest::Join(block),
         };
         let mut exposed = self.exposed || other.exposed;
-        let mut regs = Vec::with_capacity(self.regs.len().max(other.regs.len()));
-        let mut own = self.regs.iter().copied().peekable();
-        let mut others = other.regs.iter().copied().peekable();
+        let mut regs = Sorted::default();
+        let mut own = self.regs.iter().peekable();
+        let mut others = other.regs.iter().peekable();
         while let Some((index, _)) = own
             .peek()
             .into_iter()
@@ -129,15 +124,12 @@ impl State {
                 _ => Value::Sym(Base::Join(block, index), 0),
             };
             if value != rest.reg(index) {
-                regs.push((index, value));
+                regs.insert(index, value);
             }
         }
-        let stored = self.memory.len();
-        self.memory
-            .retain(|key, value| other.memory.get(key) == Some(value));
-        let changed = (rest, exposed) != (self.rest, self.exposed)
-            || regs != self.regs
-            || stored != self.memory.len();
+        let forgotten = self.memory.agree(&other.memory);
+        let changed =
+            (rest, exposed) != (self.rest, self.exposed) || regs != self.regs || forgotten;
         self.regs = regs;
         self.rest = rest;
         self.exposed = exposed;
@@ -379,8 +371,8 @@ impl Tracker<'_> {
                     {
                         return Value::Import(slot);
                     }
-                    if let Some(value) = state.memory.get(&(addr.key(), *width)) {
-                        return *value;
+                    if let Some(value) = state.memory.get((addr.key(), *width)) {
+                        return value;
                     }
                     if let (Value::Const(at, _), Value::Const(table, _)) = (addr, table)
                         && let Some(word) = read_only_word(self.program.image(), at)
@@ -398,11 +390,11 @@ impl Tracker<'_> {
     /// as it writes to its own frame alone.
     fn keeps_tables(&self, state: &State, target: u64) -> bool {
         let image = self.program.image();
-        let table = |value: &Value| match value {
-            Value::Const(table, _) => is_code(image, read_only_word(image, *table)),
+        let table = |(_, value)| match value {
+            Value::Const(table, _) => is_code(image, read_only_word(image, table)),
             _ => false,
         };
-        state.memory.values().any(table)
+        state.memory.iter().any(table)
             && super::results::body(self.program, target).is_some_and(|blocks| {
                 super::constant_spills::writes_only_frame(self.program, target, &blocks)
             })
@@ -415,14 +407,14 @@ impl Tracker<'_> {
             .retain(|(stored, stored_width), value| match addr {
                 Some((addr, width)) => {
                     let same_object = match (stored, addr) {
-                        (Value::Sym(a, _), Value::Sym(b, _)) => *a == b,
+                        (Value::Sym(a, _), Value::Sym(b, _)) => a == b,
                         (Value::Const(..), Value::Const(..)) => true,
                         _ => false,
                     };
-                    !self.may_alias((*stored, *stored_width), (addr, width), exposed)
-                        || (!same_object && self.durable(value))
+                    !self.may_alias((stored, stored_width), (addr, width), exposed)
+                        || (!same_object && self.durable(&value))
                 }
-                None => !self.on_stack(*stored) && self.durable(value),
+                None => !self.on_stack(stored) && self.durable(&value),
             });
     }
 
@@ -814,15 +806,15 @@ fn find_installed_table(program: &Program, addr: u64) -> Option<u64> {
         };
         for (position, stmt) in block.stmts.iter().enumerate() {
             if let StmtKind::Ret { .. } = &stmt.kind {
-                let left = state.memory.get(&(
+                let left = state.memory.get((
                     Value::Sym(Base::Entry(first), 0),
                     vlk_arch::arch::pointer_bytes(image.isa),
                 ));
                 match (left, table) {
-                    (Some(Value::Const(left, _)), None) if vtables(program).contains(left) => {
-                        table = Some(*left)
+                    (Some(Value::Const(left, _)), None) if vtables(program).contains(&left) => {
+                        table = Some(left)
                     }
-                    (Some(Value::Const(left, _)), Some(table)) if *left == table => {}
+                    (Some(Value::Const(left, _)), Some(table)) if left == table => {}
                     _ => return None,
                 }
             }
