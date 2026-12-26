@@ -7473,6 +7473,42 @@ fn a_callee_that_may_write_a_part_of_a_slot_leaves_the_rest() {
     assert_eq!(checked(8, r(3)), Verdict::Proved);
 }
 
+/// The clauses may take all the time a check has.
+#[test]
+fn every_model_of_the_memory_is_tried_before_the_clauses() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    // A slot filled before a loop of calls and returned after it.
+    let function = |returned: Expr| {
+        vec![
+            block(0, vec![assign(4, plus(4, -32)), store(plus(4, 8), r(3))]),
+            block(
+                0x10,
+                vec![
+                    call_of(Convention::SysV, Some(vec![])),
+                    when(Cond::Ne, r(0), 0, 0x10),
+                ],
+            ),
+            block(0x20, vec![ret(returned)]),
+        ]
+    };
+    let (before, after) = (function(load_of(plus(4, 8), 8)), function(r(5)));
+    let application = Application {
+        private_frame: private_frame(&before, &[], 4),
+        ..followed(before, after)
+    };
+    let check = check_measured(&application, 50_000_000, 1_000_000_000, None, None);
+    assert!(not_proved(&check.verdict), "{:?}", check.verdict);
+    let stages: Vec<&str> = check.stats.stages.iter().map(|&(stage, _)| stage).collect();
+    let first = |stage| stages.iter().position(|entered| *entered == stage);
+    let clauses = first("clauses").expect("clauses");
+    assert!(
+        first("separated").is_some_and(|at| at < clauses),
+        "{stages:?}"
+    );
+}
+
 /// The room the convention has a caller leave for register arguments is part of the
 /// function's own frame, and what lies past it is not.
 #[test]

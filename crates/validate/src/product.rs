@@ -778,23 +778,41 @@ fn check_each_model(
     rlimit: u64,
     bounded_rlimit: u64,
 ) -> (Verdict, Model) {
+    let open =
+        |verdict: &Verdict| matches!(verdict, Verdict::NotProved { .. } | Verdict::Unknown { .. });
     let framed = Model::Framed.of(application);
+    let separated = Model::Separated.of(application);
+    // The clauses may take all the time there is, so every model is tried without them first.
+    let last = separated.is_none();
     let mut model = Model::Coarse;
     let coarse = model.of(application).expect("a model of any application");
     solver.enter("coarse");
-    let mut verdict = check_model(&coarse, solver, rlimit, bounded_rlimit, framed.is_none());
-    if let Some(framed) = framed
-        && matches!(verdict, Verdict::NotProved { .. } | Verdict::Unknown { .. })
+    let clauses = last && framed.is_none();
+    let mut verdict = check_model(&coarse, solver, rlimit, bounded_rlimit, clauses);
+    if let Some(framed) = &framed
+        && open(&verdict)
     {
         model = Model::Framed;
         solver.enter("framed");
-        verdict = check_model(&framed, solver, rlimit, bounded_rlimit, true);
+        verdict = check_model(framed, solver, rlimit, bounded_rlimit, last);
     }
     if !matches!(verdict, Verdict::Proved)
-        && let Some(separated) = Model::Separated.of(application)
+        && let Some(separated) = separated
     {
         solver.enter("separated");
-        let again = check_model(&separated, solver, rlimit, bounded_rlimit, true);
+        let mut again = check_model(&separated, solver, rlimit, bounded_rlimit, false);
+        if open(&again) {
+            if open(&verdict) {
+                solver.enter("framed again");
+                let whole = framed.as_ref().unwrap_or(&coarse);
+                verdict = check_model(whole, solver, rlimit, bounded_rlimit, true);
+                if matches!(verdict, Verdict::Proved) {
+                    return (verdict, model);
+                }
+            }
+            solver.enter("separated again");
+            again = check_model(&separated, solver, rlimit, bounded_rlimit, true);
+        }
         // A callee whose arguments are not known may read any slot at or above its stack
         // pointer as a stack argument, or none: the model cannot tell which.
         if let Verdict::NotProved { what, .. } = &again
