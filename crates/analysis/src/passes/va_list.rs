@@ -1225,7 +1225,8 @@ fn read_registers_from_saves(
 fn read_after_write(ir: &FunctionIr, registers: &[RegisterIndex]) -> bool {
     let mut written: Vec<FxHashSet<RegisterIndex>> =
         vec![FxHashSet::default(); ir.code.blocks.len()];
-    let successors = vlk_ir::ir::cfg::Cfg::of(ir).successors;
+    let cfg = vlk_ir::ir::cfg::Cfg::of(ir);
+    let successors = &cfg.successors;
     let mut pending: Vec<usize> = (0..ir.code.blocks.len()).collect();
     while let Some(block) = pending.pop() {
         let mut now = written[block].clone();
@@ -2803,7 +2804,8 @@ fn read_from_list(ir: &mut FunctionIr, list: &List) {
     // Where only some of the ways into a block leave a register holding a
     // field, those ways set it from the list last.
     let live = vlk_ir::ir::cfg::Liveness::of(ir);
-    let successors = vlk_ir::ir::cfg::Cfg::of(ir).successors;
+    let cfg = vlk_ir::ir::cfg::Cfg::of(ir);
+    let successors = &cfg.successors;
     for (index, known) in leaving.into_iter().enumerate() {
         let mut lost: Vec<(RegisterIndex, Held)> = known
             .iter()

@@ -218,7 +218,8 @@ impl<'a> Kept<'a> {
     /// What the registers may hold on entry to each block, `slots` growing by what
     /// is stored back.
     pub fn solve(&mut self) -> Vec<BTreeMap<RegisterIndex, Held>> {
-        let successors = vlk_ir::ir::cfg::Cfg::of(self.ir).successors;
+        let cfg = vlk_ir::ir::cfg::Cfg::of(self.ir);
+        let successors = &cfg.successors;
         let count = self.ir.code.blocks.len();
         let mut entries = vec![BTreeMap::new(); count];
         let live = std::cell::OnceCell::new();

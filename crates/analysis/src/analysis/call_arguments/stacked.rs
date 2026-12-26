@@ -403,8 +403,8 @@ struct Code<'a> {
     /// The pointer to the table of addresses that MIPS code saves.
     table: Option<u64>,
     blocks: &'a [Block],
-    cfg: Cfg,
-    frame: Frame,
+    cfg: &'a Cfg,
+    frame: &'a Frame,
 }
 
 /// What the code as it was lifted passes on the stack to each call that does
@@ -439,7 +439,6 @@ pub(super) fn decide(ir: &mut FunctionIr, program: Option<&Program>) -> FxHashMa
     if !open && shown_calls.is_empty() {
         return FxHashMap::default();
     }
-    let cfg = Cfg::of(ir);
     let code = Code {
         isa: ir.isa,
         big_endian: ir.big_endian,
@@ -449,8 +448,8 @@ pub(super) fn decide(ir: &mut FunctionIr, program: Option<&Program>) -> FxHashMa
             .filter(|image| image.isa.mips())
             .and_then(|image| image.global_pointer),
         blocks: &ir.code.blocks,
-        frame: Frame::new(&ir.code.blocks, &cfg, Rules::of(ir)),
-        cfg,
+        frame: &Frame::of(ir),
+        cfg: &Cfg::of(ir),
     };
     let found = stored(&code, program, &shown_calls);
     let mut left = FxHashMap::default();
@@ -553,8 +552,8 @@ pub(crate) fn place_stacked(
         convention,
         table: None,
         blocks,
-        frame: Frame::new(blocks, &cfg, rules),
-        cfg,
+        frame: &Frame::new(blocks, &cfg, rules),
+        cfg: &cfg,
     };
     let found = stored(&code, None, &least);
     for place in least.into_keys() {
@@ -595,8 +594,8 @@ pub(crate) fn pass_on_stack(
         convention,
         table: None,
         blocks,
-        frame: Frame::new(blocks, &cfg, Rules::new(isa, convention, None)),
-        cfg,
+        frame: &Frame::new(blocks, &cfg, Rules::new(isa, convention, None)),
+        cfg: &cfg,
     };
     stored(&code, None, &FxHashMap::default())
         .into_iter()

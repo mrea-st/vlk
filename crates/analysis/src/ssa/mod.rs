@@ -18,6 +18,8 @@ pub use split::{split_render_variables, split_variables};
 
 pub mod ranges;
 
+use std::sync::Arc;
+
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::RegisterIndex;
 
@@ -47,7 +49,7 @@ pub struct Ssa {
     /// with `ENTRY`, the call into the function.
     pub predecessors: vlk_ir::ir::cfg::Lists<usize>,
     /// The graph, in which a switch with unknown cases leads to every block after it.
-    pub cfg: Cfg,
+    pub cfg: Arc<Cfg>,
     pub phis: Vec<Vec<Phi>>,
     /// The register each value stands for, by `value - VALUE_BASE`.
     pub origin: Vec<RegisterIndex>,
@@ -284,7 +286,7 @@ fn of(mut ir: FunctionIr) -> Ssa {
             entry.into_iter().chain(from.iter().copied())
         })
         .collect();
-    let live = Liveness::on(&ir, &cfg);
+    let live = Liveness::of(&ir);
 
     // Only a register live into a block where paths meet can need a φ.
     let mut registers = RegisterMap::<Register>::default();

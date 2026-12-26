@@ -13,7 +13,7 @@ fn execute_return_value(
     let blocks =
         crate::analysis::lifts::lift(&program, 0, code.len() as u64, &Default::default()).unwrap();
     let mut ir = FunctionIr::single_block(Isa::I386, vec![]);
-    ir.code.blocks = blocks;
+    *ir.code.blocks = blocks;
     let setup = eval::Setup {
         convention: eval::Convention {
             arguments: &[],

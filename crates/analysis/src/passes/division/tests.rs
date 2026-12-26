@@ -738,7 +738,7 @@ fn a_dividend_is_taken_from_what_is_set_on_every_way_to_the_division() {
     ] {
         let mut ir = returned(Vec::new(), Expr::reg(1, 64));
         let exit = std::mem::take(&mut ir.code.blocks[0].stmts);
-        ir.code.blocks = vec![
+        *ir.code.blocks = vec![
             block(
                 0,
                 vec![Stmt::brif(Cond::Eq, Expr::reg(2, 64), Expr::number(0), 8)],
@@ -771,7 +771,7 @@ fn a_multiplier_set_before_a_loop_is_known_in_it() {
     let block = |start, stmts| vlk_ir::ir::Block { start, stmts };
     let mut ir = returned(Vec::new(), Expr::reg(1, 64));
     let exit = std::mem::take(&mut ir.code.blocks[0].stmts);
-    ir.code.blocks = vec![
+    *ir.code.blocks = vec![
         block(0, vec![assign(5, 64, Expr::number(0xcccc_cccc_cccc_cccd))]),
         block(
             4,
@@ -1534,7 +1534,7 @@ fn a_long_chain_of_joins_is_read_once() {
         ));
     }
     blocks.push(block(2400, exit));
-    ir.code.blocks = blocks;
+    *ir.code.blocks = blocks;
     recover_divisions(&mut ir);
     assert_eq!(ir.render().matches("/ #0x3").count(), 300);
 }

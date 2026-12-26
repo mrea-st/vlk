@@ -223,7 +223,7 @@ fn abi_spills_and_stack_outputs_compile_and_match_memory() {
                 ir.declaration.params = vec![Param::new(register, "value", CType::U64)];
                 ir.name = Some(name.clone());
                 ir.declaration.ret_type = CType::U64;
-                ir.code.blocks = vec![Block {
+                *ir.code.blocks = vec![Block {
                     start: 0,
                     stmts: vec![
                         Stmt::store(at(spill), Expr::reg(register, 64), width),
@@ -377,7 +377,7 @@ fn stores_crossing_the_frame_boundary_keep_caller_bytes() {
             ir.addr = 0;
             ir.declaration.params = vec![Param::new(0, "value", CType::int(width, false))];
             let offset = if width == 1 { 0 } else { u64::MAX };
-            ir.code.blocks = vec![Block {
+            *ir.code.blocks = vec![Block {
                 start: 0,
                 stmts: vec![
                     Stmt::store(

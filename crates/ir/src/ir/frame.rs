@@ -922,14 +922,15 @@ fn registers_read(blocks: &[Block]) -> (RegisterSet, RegisterSet) {
 
 /// What is known as each block of a function is entered: of the registers a statement reads,
 /// and that one holds what it did as the function was entered where a statement reads it.
+#[derive(PartialEq)]
 pub struct Frame {
     entries: Vec<Option<State>>,
     start: State,
 }
 
 impl Frame {
-    pub fn of(ir: &FunctionIr) -> Self {
-        Self::new(&ir.code.blocks, &Cfg::of(ir), Rules::of(ir))
+    pub fn of(ir: &FunctionIr) -> Arc<Self> {
+        super::blocks::frame(ir)
     }
 
     pub fn new(blocks: &[Block], cfg: &Cfg, rules: Rules) -> Self {

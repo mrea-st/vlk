@@ -11,7 +11,7 @@ use vlk_types::types::{CType, Param};
 fn lifted(isa: Isa, bytes: &[u8], result: Expr) -> FunctionIr {
     let program = vlk_program::program::Program::new(Image::from_code(isa, 0, bytes.to_vec()));
     let mut ir = FunctionIr::single_block(isa, vec![]);
-    ir.code.blocks =
+    *ir.code.blocks =
         crate::analysis::lifts::lift(&program, 0, bytes.len() as u64, &FxHashSet::default())
             .unwrap();
     for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {

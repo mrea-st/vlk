@@ -300,8 +300,8 @@ fn doubles_past_the_registers_are_read_whole() {
         convention: ir.declaration.convention,
         table: None,
         blocks: &ir.code.blocks,
-        cfg: Cfg::of(&ir),
-        frame: Frame::of(&ir),
+        cfg: &Cfg::of(&ir),
+        frame: &Frame::of(&ir),
     };
     let entry = code.frame.entry(0).expect("the entry");
     let widths = |stored: &[(i64, u8)], doubles: bool| {

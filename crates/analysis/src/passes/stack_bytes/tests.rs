@@ -233,7 +233,7 @@ fn diamond(write_right: bool) -> FunctionIr {
     let store = || Stmt::store(at(31, 8), Expr::number(17), 8);
     let mut ir = function(Vec::new());
     ir.declaration.stack_params.truncate(1);
-    ir.code.blocks = vec![
+    *ir.code.blocks = vec![
         Block {
             start: 0,
             stmts: vec![Stmt::brif(
@@ -289,7 +289,7 @@ fn held_origins_merge_only_when_their_offsets_agree() {
     let held = vlk_ir::ir::VARIABLE_BASE;
     for right in [4, 12] {
         let mut ir = function(Vec::new());
-        ir.code.blocks = vec![
+        *ir.code.blocks = vec![
             Block {
                 start: 0,
                 stmts: vec![Stmt::brif(
@@ -481,7 +481,7 @@ fn hidden_call_reads_reject_frame_addresses_and_unknown_origins() {
             }
         }
         let mut ir = build(Vec::new(), 8);
-        ir.code.blocks = vec![
+        *ir.code.blocks = vec![
             Block {
                 start: 0,
                 stmts: vec![Stmt::brif(

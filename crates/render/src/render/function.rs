@@ -308,6 +308,9 @@ fn prepare<'a>(
     let logical = plan.map(|plan| abi::Plan::named(plan, ir, &mut names));
     let variadic = super::variadic::plan(ir, &mut names);
     let incoming = incoming.map(|incoming| stack_bytes::Plan::new(incoming, &mut names));
+    for ir in [&mut folded].into_iter().chain(&mut structured) {
+        ir.code.blocks.forget();
+    }
     Ok(Prepared {
         nodes,
         block_addresses,
@@ -352,7 +355,10 @@ impl Prepared<'_> {
                 &structured,
                 &mut nodes,
             ) {
-                Some((split, locations)) => (split, Some(locations)),
+                Some((split, locations)) => {
+                    drop(structured);
+                    (split, Some(locations))
+                }
                 None => (structured, None),
             };
         let prototypes = variables::prototypes(&split, symbols);
@@ -385,6 +391,7 @@ impl Prepared<'_> {
                     .is_some_and(CType::is_volatile)
             });
         }
+        split.code.blocks.keep_nothing();
         let ir = &split;
         let printed = (!split_from_nodes).then(|| super::structure::lower::printed(ir, &nodes));
         let roles = naming::roles::infer_with_nodes(ir, symbols, &nodes);

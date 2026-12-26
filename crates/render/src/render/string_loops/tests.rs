@@ -41,7 +41,7 @@ fn example_ir(name: &str, offset: u64, width: u8, fill: Option<u64>, n: u64) -> 
         Expr::bin(BinOp::Sub, Expr::reg(1, 64), Expr::number(1)),
     ));
     step.push(Stmt::branch(10));
-    ir.code.blocks = vec![
+    *ir.code.blocks = vec![
         Block {
             start: 0,
             stmts: vec![
@@ -172,7 +172,7 @@ fn copies_and_fills_compile_and_preserve_memory_and_final_registers() {
             0,
             code.clone(),
         ));
-        ir.code.blocks = vlk_analysis::analysis::lifts::lift(
+        *ir.code.blocks = vlk_analysis::analysis::lifts::lift(
             &program,
             0,
             code.len() as u64,

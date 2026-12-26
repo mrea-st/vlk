@@ -971,8 +971,8 @@ fn whole(
         site,
         tag: tag.clone(),
         index: application,
-        before: before.clone(),
-        after: ir.code.blocks.clone(),
+        before: before.clone().into(),
+        after: ir.code.blocks.to_vec(),
         unmodeled,
         frame_disputed,
         landing_pads: original.code.landing_pads.clone(),
@@ -1048,7 +1048,7 @@ fn record(
     let checked;
     let (original, ir) = if changed && ZeroDivisor::of(ir.isa) != ZeroDivisor::Faults {
         let divided = |mut ir: FunctionIr| {
-            ir.code.blocks = zero_divisors(ir.code.blocks, ir.isa);
+            ir.code.blocks = zero_divisors(ir.code.blocks.into(), ir.isa).into();
             ir
         };
         checked = divided(ir.clone());
@@ -1107,9 +1107,9 @@ fn record(
             };
             let paired = product::paired(before, &ir.code.blocks, &original.code.landing_pads);
             let sides = paired.map(|paired| {
-                let with = |function: &FunctionIr, blocks| {
+                let with = |function: &FunctionIr, blocks: Vec<vlk_ir::ir::Block>| {
                     let mut function = function.clone();
-                    function.code.blocks = blocks;
+                    function.code.blocks = blocks.into();
                     function
                 };
                 let sides = (with(&original, paired.before), with(ir, paired.after));
@@ -1138,7 +1138,7 @@ fn record(
                 .flatten();
             if let Some(blocks) = thinned {
                 let mut middle = original.clone();
-                middle.code.blocks = blocks;
+                middle.code.blocks = blocks.into();
                 let first = of(original, &middle);
                 if product::separable(&first, &ir.code.blocks) {
                     whole = product::Application {

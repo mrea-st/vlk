@@ -280,7 +280,7 @@ fn lifted(isa: Isa, code: Vec<u8>) -> Option<vlk_ir::ir::FunctionIr> {
     let program =
         vlk_program::program::Program::new(vlk_loader::loader::Image::from_code(isa, 0, code));
     let mut ir = vlk_ir::ir::FunctionIr::single_block(isa, Vec::new());
-    ir.code.blocks =
+    *ir.code.blocks =
         crate::lift::lift_for_execution(&program, 0, len, &rustc_hash::FxHashSet::default())
             .ok()?;
     Some(ir)
@@ -1283,7 +1283,7 @@ fn floats_are_fixed_up_by_a_known_table() {
         let program = vlk_program::program::Program::new(image);
         let mut ir = vlk_ir::ir::FunctionIr::single_block(Isa::X86_64, Vec::new());
         let entries = rustc_hash::FxHashSet::default();
-        ir.code.blocks =
+        *ir.code.blocks =
             crate::lift::lift_for_execution(&program, 0, length, &entries).expect("a function");
         ir
     };

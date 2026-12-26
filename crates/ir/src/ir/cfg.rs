@@ -1,4 +1,4 @@
-use std::cell::OnceCell;
+use std::sync::{Arc, OnceLock};
 
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use vlk_types::types::CallKind;
@@ -119,17 +119,30 @@ pub struct Cfg {
     /// How many of the successors are no landing pads.
     branches: Vec<usize>,
     leaves: Vec<bool>,
-    order: OnceCell<Vec<usize>>,
-    reached: OnceCell<Vec<bool>>,
-    dominators: OnceCell<Dominators>,
-    loops: OnceCell<Vec<Option<usize>>>,
+    order: OnceLock<Vec<usize>>,
+    reached: OnceLock<Vec<bool>>,
+    dominators: OnceLock<Dominators>,
+    loops: OnceLock<Vec<Option<usize>>>,
+}
+
+/// What a graph works out on use is no part of it.
+impl PartialEq for Cfg {
+    fn eq(&self, other: &Self) -> bool {
+        self.index == other.index
+            && self.successors == other.successors
+            && self.predecessors == other.predecessors
+            && self.unwinds == other.unwinds
+            && self.anywhere == other.anywhere
+            && self.branches == other.branches
+            && self.leaves == other.leaves
+    }
 }
 
 impl Cfg {
     /// Edges where a branch, a switch or running on leads, and from each
     /// protected call to its landing pad.
-    pub fn of(ir: &FunctionIr) -> Cfg {
-        Cfg::new(&ir.code.blocks, &ir.code.landing_pads)
+    pub fn of(ir: &FunctionIr) -> Arc<Cfg> {
+        super::blocks::graph(ir)
     }
 
     /// The edges of [`Cfg::of`], for blocks not yet in a function.
@@ -223,10 +236,10 @@ impl Cfg {
             anywhere: strays.then_some(anywhere),
             branches,
             leaves,
-            order: OnceCell::new(),
-            reached: OnceCell::new(),
-            dominators: OnceCell::new(),
-            loops: OnceCell::new(),
+            order: OnceLock::new(),
+            reached: OnceLock::new(),
+            dominators: OnceLock::new(),
+            loops: OnceLock::new(),
         }
     }
 
@@ -246,11 +259,11 @@ impl Cfg {
 
     /// The edges of [`Cfg::of`] and one from each switch with cases its table does
     /// not show to every block such a case may lead to.
-    pub fn with_unknown_cases(ir: &FunctionIr) -> Cfg {
-        let mut cfg = Cfg::of(ir);
+    pub fn with_unknown_cases(ir: &FunctionIr) -> Arc<Cfg> {
         if !ir.code.blocks.iter().any(has_unknown_cases) {
-            return cfg;
+            return Cfg::of(ir);
         }
+        let mut cfg = Cfg::new(&ir.code.blocks, &ir.code.landing_pads);
         let mut successors = Lists::with_capacity(cfg.len());
         let mut branches = Vec::with_capacity(cfg.len());
         for (block, next) in cfg.successors.iter().enumerate() {
@@ -264,7 +277,7 @@ impl Cfg {
         cfg.predecessors = successors.reversed();
         cfg.successors = successors;
         cfg.branches = branches;
-        cfg
+        Arc::new(cfg)
     }
 
     /// The blocks a case that its table does not show may lead to from the switch that

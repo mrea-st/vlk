@@ -78,7 +78,7 @@ fn accesses_in_a_landing_pad_are_checked_too() {
             reaches: vec![reach],
         };
         let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
-        ir.code.blocks = vec![
+        *ir.code.blocks = vec![
             block(0x1000, vec![call(vec![frame(-16)]), ret()]),
             block(0x1010, vec![stored, ret()]),
         ];

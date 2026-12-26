@@ -125,7 +125,7 @@ fn printed_forward_exit_preserves_values_from_another_entry() {
         CType::U64,
         Vec::new(),
     );
-    ir.code.blocks = vec![
+    *ir.code.blocks = vec![
         Block {
             start: 0,
             stmts: vec![assign(Expr::reg(arguments[1], 64)), test(0, 30)],
@@ -182,7 +182,7 @@ fn printed_shared_return_tail_preserves_stores() {
         CType::U64,
         Vec::new(),
     );
-    ir.code.blocks = vec![
+    *ir.code.blocks = vec![
         Block {
             start: 0,
             stmts: vec![test(0, 100)],
@@ -233,7 +233,7 @@ fn printed_forward_exits_and_shared_conditional_returns() {
             Vec::new(),
         );
         let set = |constant| Stmt::assign(RegRef::new(0, 64), Expr::number(constant));
-        ir.code.blocks = vec![
+        *ir.code.blocks = vec![
             Block {
                 start: 0,
                 stmts: vec![test(0, 40)],

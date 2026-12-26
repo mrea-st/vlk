@@ -138,7 +138,8 @@ fn drop_empty_paths(ir: &mut FunctionIr, locations: &mut [(usize, usize)]) {
             pending.push(block);
         }
     }
-    let successors = cfg::Cfg::of(ir).successors;
+    let cfg = cfg::Cfg::of(ir);
+    let successors = &cfg.successors;
     while let Some(block) = pending.pop() {
         if kept[block] {
             continue;

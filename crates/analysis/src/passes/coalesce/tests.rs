@@ -428,7 +428,7 @@ fn a_mask_of_a_wide_machine_result_is_no_copy() {
     // if (x7 == 0) v0 = rdtsc(); else v0 = 1; v1 = v0 & 0xffffffff; return v1;
     let (v0, v1) = (VARIABLE_BASE, VARIABLE_BASE + 1);
     let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
-    ir.code.blocks = vec![
+    *ir.code.blocks = vec![
         Block {
             start: 0,
             stmts: vec![Stmt::brif(

@@ -11,12 +11,13 @@
 //! otherwise, and the count is what the source most likely wrote.
 
 use std::cell::OnceCell;
+use std::sync::Arc;
 use vlk_arch::arch::RegisterIndex;
 
 use crate::ssa::Ssa;
 use crate::ssa::ranges::{self, Fact, MAX_GUARD_DEPTH, Ranges};
 use rustc_hash::FxHashSet;
-use vlk_ir::ir::cfg::{Cfg, Dominators, Liveness, opaque};
+use vlk_ir::ir::cfg::{Cfg, Liveness, opaque};
 use vlk_ir::ir::def_use::{Definitions, Reads};
 use vlk_ir::ir::semantics::{Constant, difference, mask, sum};
 use vlk_ir::ir::visit::{children_mut, reads_memory, statement_reads_register};
@@ -227,38 +228,31 @@ struct Loop {
 }
 
 struct Graph {
-    successors: vlk_ir::ir::cfg::Lists<usize>,
-    predecessors: vlk_ir::ir::cfg::Lists<usize>,
-    dominators: Dominators,
+    cfg: Arc<Cfg>,
 }
 
 impl Graph {
     fn new(ir: &FunctionIr) -> Self {
-        let cfg = Cfg::of(ir);
-        Self {
-            dominators: Dominators::new(&cfg.successors, &cfg.predecessors),
-            successors: cfg.successors,
-            predecessors: cfg.predecessors,
-        }
+        Self { cfg: Cfg::of(ir) }
     }
 
     fn reachable(&self, block: usize) -> bool {
-        self.dominators.reachable(block)
+        self.cfg.dominators().reachable(block)
     }
 
     fn dominates(&self, a: usize, b: usize) -> bool {
-        self.reachable(b) && self.dominators.dominates(a, b)
+        self.reachable(b) && self.cfg.dominators().dominates(a, b)
     }
 
     /// The innermost loops: a header with one back edge, from the latch,
     /// and no other cycle in the blocks that reach the latch without it.
     fn innermost_loops(&self) -> Vec<Loop> {
         let mut loops = Vec::new();
-        for header in 0..self.successors.len() {
+        for header in 0..self.cfg.successors.len() {
             if !self.reachable(header) {
                 continue;
             }
-            let latches: Vec<usize> = self.predecessors[header]
+            let latches: Vec<usize> = self.cfg.predecessors[header]
                 .iter()
                 .copied()
                 .filter(|block| self.dominates(header, *block))
@@ -272,14 +266,14 @@ impl Graph {
                 if block == header {
                     continue;
                 }
-                for predecessor in &self.predecessors[block] {
+                for predecessor in &self.cfg.predecessors[block] {
                     if self.reachable(*predecessor) && body.insert(*predecessor) {
                         pending.push(*predecessor);
                     }
                 }
             }
             let nested = body.iter().any(|block| {
-                self.successors[*block].iter().any(|next| {
+                self.cfg.successors[*block].iter().any(|next| {
                     body.contains(next)
                         && self.dominates(*next, *block)
                         && (*next, *block) != (header, *latch)
@@ -365,7 +359,7 @@ fn candidates(ir: &FunctionIr) -> Vec<Rewrite> {
                 Cond::Eq => taken,
                 _ => Some(block + 1),
             };
-            if facts.graph.successors[block].len() != 2
+            if facts.graph.cfg.successors[block].len() != 2
                 || equal.is_none_or(|equal| found.body.contains(&equal))
             {
                 continue;
@@ -386,7 +380,7 @@ struct Facts<'a> {
     graph: Graph,
     definitions: Definitions,
     reads: Reads,
-    live: Liveness,
+    live: Arc<Liveness>,
 }
 
 impl Facts<'_> {
@@ -485,7 +479,7 @@ impl Facts<'_> {
         };
         // Nothing after the loop reads the stepped value.
         for &block in &found.body {
-            for next in &graph.successors[block] {
+            for next in &graph.cfg.successors[block] {
                 if !found.body.contains(next) && live.enters(*next, stepped) {
                     return None;
                 }
@@ -499,7 +493,7 @@ impl Facts<'_> {
         let [start] = outside.as_slice() else {
             return None;
         };
-        let entries: Vec<usize> = graph.predecessors[found.header]
+        let entries: Vec<usize> = graph.cfg.predecessors[found.header]
             .iter()
             .copied()
             .filter(|block| !found.body.contains(block))
@@ -647,7 +641,7 @@ impl Facts<'_> {
 }
 
 fn latch<'a>(graph: &'a Graph, found: &Loop) -> Option<&'a usize> {
-    graph.predecessors[found.header]
+    graph.cfg.predecessors[found.header]
         .iter()
         .find(|block| found.body.contains(block))
 }
@@ -793,7 +787,7 @@ impl Context<'_> {
             return false;
         }
         let mut seen: FxHashSet<usize> = FxHashSet::default();
-        let mut pending: Vec<usize> = self.graph.successors[at.0].to_vec();
+        let mut pending: Vec<usize> = self.graph.cfg.successors[at.0].to_vec();
         while let Some(block) = pending.pop() {
             if block == self.found.header || block == at.0 || !seen.insert(block) {
                 continue;
@@ -801,7 +795,7 @@ impl Context<'_> {
             if written_after(block, 0) {
                 return false;
             }
-            pending.extend(self.graph.successors[block].iter().copied());
+            pending.extend(self.graph.cfg.successors[block].iter().copied());
         }
         true
     }

@@ -128,7 +128,7 @@ impl Own {
         own.addressed.extend(lost.map(|(_, address)| *address));
         own.accesses
             .retain(|access| access.stores || !releases(code, access.at));
-        own.loaded = loaded(&own.accesses, &code.cfg);
+        own.loaded = loaded(&own.accesses, code.cfg);
         own.unoptimized = homes.iter().any(|home| own.loaded.contains(home));
         own
     }

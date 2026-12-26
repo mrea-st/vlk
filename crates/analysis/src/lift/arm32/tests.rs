@@ -24,7 +24,7 @@ fn lifted_in(code: Vec<u8>, modes: impl IntoIterator<Item = (u64, ArmMode)>) -> 
     let mut program = vlk_program::program::Program::new(Image::from_code(Isa::Arm32, 0, code));
     program.image_mut().arm_modes.extend(modes);
     let mut ir = FunctionIr::single_block(Isa::Arm32, Vec::new());
-    ir.code.blocks = lift_all(&program, size);
+    *ir.code.blocks = lift_all(&program, size);
     ir
 }
 
@@ -87,7 +87,7 @@ fn adr_uses_the_aligned_pc_and_encoded_direction() {
             .arm_modes
             .insert(0, if thumb { ArmMode::Thumb } else { ArmMode::Arm });
         let mut ir = FunctionIr::single_block(Isa::Arm32, Vec::new());
-        ir.code.blocks = lift_all(&program, code.len() as u64);
+        *ir.code.blocks = lift_all(&program, code.len() as u64);
         crate::passes::simplify::simplify(&mut ir);
         ir.name = Some("address_value".into());
         let printed =
@@ -122,7 +122,7 @@ fn carry_arithmetic_sets_all_condition_flags() {
             let program =
                 vlk_program::program::Program::new(Image::from_code(Isa::Arm32, 0, code.clone()));
             let mut ir = FunctionIr::single_block(Isa::Arm32, Vec::new());
-            ir.code.blocks = lift_all(&program, code.len() as u64);
+            *ir.code.blocks = lift_all(&program, code.len() as u64);
             ir.name = Some(name.clone());
             ir.declaration.params = [(0, "a"), (1, "b"), (3, "carry")]
                 .iter()
@@ -356,7 +356,7 @@ fn immediate_flag_results_test_bit_31() {
         assert_eq!(run(code.clone(), /* thumb */ false, &[], &[]), expected);
         let program = vlk_program::program::Program::new(Image::from_code(Isa::Arm32, 0, code));
         let mut ir = FunctionIr::single_block(Isa::Arm32, Vec::new());
-        ir.code.blocks = lift_all(&program, 16);
+        *ir.code.blocks = lift_all(&program, 16);
         ir.name = Some("flag_sign".into());
         let printed =
             vlk_render::render::render(&ir, &[], &vlk_render::render::Symbols::default(), &[]);
@@ -553,7 +553,7 @@ fn calls_pass_the_old_link_target_and_the_stack_words_and_set_the_link() {
             ..Default::default()
         };
         let mut ir = FunctionIr::single_block(Isa::Arm32, Vec::new());
-        ir.code.blocks =
+        *ir.code.blocks =
             crate::lift::lift_unpaired(&program, 0, size, &FxHashSet::default(), &summary).unwrap();
         let sets_link = ir
             .code
@@ -604,7 +604,7 @@ fn register_exchange_reaches_thumb_code_in_the_same_function() {
         .arm_modes
         .extend([(0, ArmMode::Arm), (8, ArmMode::Thumb)]);
     let mut ir = FunctionIr::single_block(Isa::Arm32, Vec::new());
-    ir.code.blocks = lift_all(&program, 12);
+    *ir.code.blocks = lift_all(&program, 12);
     let setup = eval::Setup {
         step_limit: 20,
         ..Default::default()
@@ -675,7 +675,7 @@ fn a_literal_load_into_the_pc_changes_mode_by_bit_zero() {
         ]);
         program.image_mut().literal_sections.push(4..8);
         let mut ir = FunctionIr::single_block(Isa::Arm32, Vec::new());
-        ir.code.blocks = lift_all(&program, size);
+        *ir.code.blocks = lift_all(&program, size);
         let statements = || ir.code.blocks.iter().flat_map(|block| &block.stmts);
         assert!(
             !statements().any(|stmt| matches!(
@@ -929,7 +929,7 @@ fn a_halfword_table_branch_jumps_twice_its_entry_past_the_table() {
     let mut program = vlk_program::program::Program::new(Image::from_code(Isa::Arm32, 0, code));
     program.image_mut().arm_modes.insert(0, ArmMode::Thumb);
     let mut ir = FunctionIr::single_block(Isa::Arm32, Vec::new());
-    ir.code.blocks = crate::lift::lift_unpaired(
+    *ir.code.blocks = crate::lift::lift_unpaired(
         &program,
         0,
         size,
@@ -1732,7 +1732,7 @@ fn a_vector_load_reads_each_place_once() {
             image.arm_modes.extend([(0, ArmMode::Arm)]);
             let program = vlk_program::program::Program::new(image);
             let mut ir = FunctionIr::single_block(Isa::Arm32, Vec::new());
-            ir.code.blocks = lift_all(&program, 8);
+            *ir.code.blocks = lift_all(&program, 8);
             let text = ir.render();
             assert_eq!(text.matches("load").count(), reads, "{order:?}\n{text}");
         }

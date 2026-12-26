@@ -4,7 +4,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::cfg::{Cfg, Forward, Place, forward};
-use vlk_ir::ir::frame::{Address, Base, Cursor, Frame, Rules, State, Value, VolatileSlots};
+use vlk_ir::ir::frame::{Address, Base, Cursor, Frame, State, Value, VolatileSlots};
 use vlk_ir::ir::semantics::{mask, width};
 use vlk_ir::ir::visit::{collect_reads, for_each_write, loads, statement_loads};
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, StmtKind};
@@ -154,7 +154,7 @@ fn unchecked(ir: &mut FunctionIr) {
         return;
     }
     let cfg = Cfg::of(ir);
-    let frame = Frame::new(&ir.code.blocks, &cfg, Rules::of(ir));
+    let frame = Frame::of(ir);
     let volatile = VolatileSlots::of(ir);
     let mut slots: FxHashMap<Base, Vec<(Address, u8)>> = FxHashMap::default();
     frame.visit(&ir.code.blocks, |state, _, stmt| {

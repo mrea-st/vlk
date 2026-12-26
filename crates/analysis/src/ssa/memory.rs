@@ -8,7 +8,7 @@ use super::Ssa;
 use vlk_ir::ir::memory::{MayWrite, may_write};
 use vlk_ir::ir::semantics::{mask, sign_extend};
 use vlk_ir::ir::visit::reads_memory;
-use vlk_ir::ir::{BinOp, Block, Expr, Origin, Stmt, StmtKind, VALUE_BASE, cfg};
+use vlk_ir::ir::{BinOp, Block, Blocks, Expr, Origin, Stmt, StmtKind, VALUE_BASE, cfg};
 
 /// A sum of values, each times a factor, and a constant, modulo the size of the address
 /// space.
@@ -253,7 +253,7 @@ pub struct Memory {
     writes: Vec<Write>,
     entry: Vec<Option<Held>>,
     /// The blocks with the loads that `ssa` has names for.
-    original: Vec<Block>,
+    original: Blocks,
 }
 
 /// Where a statement is, and how many of its loads were passed.
@@ -280,7 +280,7 @@ impl Memory {
             reads: FxHashMap::default(),
             writes: Vec::new(),
             entry: Vec::new(),
-            original: Vec::new(),
+            original: Blocks::default(),
         };
         // Loads found to give one value may make the addresses of others alike.
         loop {

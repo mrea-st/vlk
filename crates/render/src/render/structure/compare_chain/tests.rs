@@ -421,7 +421,7 @@ fn dispatch_recovery_keeps_the_implicit_entry_before_effectful_reentry() {
         }
         effect.push(Stmt::branch(0x30));
         let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
-        ir.code.blocks = vec![
+        *ir.code.blocks = vec![
             Block {
                 start: 0,
                 stmts: vec![test(Cond::Eq, 1, 0x50)],

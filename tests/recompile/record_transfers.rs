@@ -412,7 +412,7 @@ fn printed_indexed_and_vector_record_moves_preserve_bytes() {
                     Expr::number(2),
                     16,
                 ));
-                ir.code.blocks = vec![
+                *ir.code.blocks = vec![
                     Block {
                         start: 0,
                         stmts: vec![Stmt::assign(RegRef::new(counter, 64), Expr::number(0))],

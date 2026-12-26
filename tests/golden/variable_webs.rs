@@ -223,7 +223,7 @@ fn block(start: u64, stmts: Vec<Stmt>) -> vlk::ir::Block {
 
 fn function(blocks: Vec<vlk::ir::Block>) -> FunctionIr {
     let mut ir = FunctionIr::single_block(vlk::target::Isa::AArch64, Vec::new());
-    ir.code.blocks = blocks;
+    *ir.code.blocks = blocks;
     ir
 }
 

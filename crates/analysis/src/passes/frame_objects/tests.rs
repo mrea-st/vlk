@@ -295,7 +295,7 @@ fn an_address_a_pointer_is_compared_with_ends_the_object_the_pointer_is_in() {
         };
         let block = |start, stmts| vlk_ir::ir::Block { start, stmts };
         let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
-        ir.code.blocks = vec![
+        *ir.code.blocks = vec![
             block(
                 0,
                 vec![
@@ -365,7 +365,7 @@ fn a_pointer_that_moves_down_from_the_top_of_the_frame_starts_at_the_end_of_an_o
         let block = |start, stmts| vlk_ir::ir::Block { start, stmts };
         let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
         ir.frame.bottom = -128;
-        ir.code.blocks = vec![
+        *ir.code.blocks = vec![
             block(0, vec![Stmt::assign(pointer, Expr::reg(SP, 64))]),
             block(
                 0x10,

@@ -1,10 +1,12 @@
 //! Which registers and slots of the frame hold what a parameter was on entry.
 
+use std::sync::Arc;
+
 use rustc_hash::FxHashMap;
 use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::cfg::{Cfg, Forward, Place, forward};
-use vlk_ir::ir::frame::{Address, Base, Cursor, Frame, Rules, State as FrameState, VolatileSlots};
+use vlk_ir::ir::frame::{Address, Base, Cursor, Frame, State as FrameState, VolatileSlots};
 use vlk_ir::ir::visit::statement_writes_register;
 use vlk_ir::ir::{BinOp, Block, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::Convention;
@@ -154,7 +156,7 @@ impl Known {
 
 /// What holds as each block is entered.
 pub(super) struct EntryValues {
-    frame: Frame,
+    frame: Arc<Frame>,
     volatile: VolatileSlots,
     convention: Convention,
     entries: Vec<Option<Known>>,
@@ -213,7 +215,7 @@ fn join<K: Eq + std::hash::Hash, V: PartialEq>(
 impl EntryValues {
     pub fn of(ir: &FunctionIr) -> Self {
         let cfg = Cfg::of(ir);
-        let frame = Frame::new(&ir.code.blocks, &cfg, Rules::of(ir));
+        let frame = Frame::of(ir);
         let volatile = VolatileSlots::of(ir);
         let known = Known {
             registers: ir

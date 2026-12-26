@@ -44,7 +44,7 @@ fn calls(blocks: &[Block]) -> Vec<Option<u64>> {
 
 fn returns(isa: Isa, blocks: Vec<Block>, registers: &[(RegisterIndex, u64)]) -> u64 {
     let mut ir = FunctionIr::single_block(isa, Vec::new());
-    ir.code.blocks = blocks;
+    *ir.code.blocks = blocks;
     let setup = eval::Setup {
         registers,
         step_limit: 100,

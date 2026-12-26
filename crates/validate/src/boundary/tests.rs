@@ -391,7 +391,7 @@ fn a_caller_that_tested_the_source_of_a_bit_scan_reads_no_old_destination() {
         let block = |start, stmts| Block { start, stmts };
         let branch = Stmt::brif(Cond::Ne, r(tested), Expr::number(0), 0x30);
         let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
-        ir.code.blocks = vec![
+        *ir.code.blocks = vec![
             block(0x10, vec![call(0x40), branch]),
             block(0x20, vec![ret()]),
             block(0x30, [extra, scan].concat()),
@@ -443,7 +443,7 @@ fn a_register_other_code_sets_on_another_way_may_be_left_over_from_the_call() {
         let block = |start, stmts| Block { start, stmts };
         let branch = Stmt::brif(Cond::Eq, r(7), Expr::number(0), 0x30);
         let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
-        ir.code.blocks = vec![
+        *ir.code.blocks = vec![
             block(0x10, vec![branch]),
             block(0x20, vec![call(0x40), Stmt::branch(0x40)]),
             block(0x30, other),

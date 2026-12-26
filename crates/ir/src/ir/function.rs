@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use vlk_arch::arch::RegisterIndex;
 
-use super::{Block, Callee, ConstantTable, ResultExtensions, Stmt};
+use super::{Block, Blocks, Callee, ConstantTable, ResultExtensions, Stmt};
 use vlk_base::target::{FloatAbi, Isa};
 use vlk_types::types::{
     Access, CType, Convention, DebugLocal, DeclaredSignature, Definition, EntryAlignment,
@@ -28,7 +28,7 @@ pub struct FunctionIr {
 /// The statements, and what tells how to read them.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Code {
-    pub blocks: Vec<Block>,
+    pub blocks: Blocks,
     /// The blocks exceptions unwind into, each with the code ranges whose
     /// calls throw them there.
     pub landing_pads: Vec<(u64, Vec<(u64, u64)>)>,
@@ -201,7 +201,7 @@ impl FunctionIr {
             big_endian: false,
             float_abi: FloatAbi::default(),
             code: Code {
-                blocks,
+                blocks: blocks.into(),
                 ..Code::default()
             },
             declaration: Declaration::new(convention),

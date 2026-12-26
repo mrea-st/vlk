@@ -12,7 +12,7 @@ fn lift(code: &[u8], result: Expr) -> FunctionIr {
     let program =
         vlk_program::program::Program::new(Image::from_code(Isa::X86_64, 0, code.to_vec()));
     let mut ir = FunctionIr::single_block(Isa::X86_64, vec![]);
-    ir.code.blocks =
+    *ir.code.blocks =
         crate::analysis::lifts::lift(&program, 0, code.len() as u64, &FxHashSet::default())
             .unwrap();
     for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {

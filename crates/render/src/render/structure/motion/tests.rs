@@ -9,7 +9,7 @@ fn assign(index: RegisterIndex, value: Expr) -> Stmt {
 
 fn diamond() -> FunctionIr {
     let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
-    ir.code.blocks = vec![
+    *ir.code.blocks = vec![
         Block {
             start: 0,
             stmts: vec![Stmt::brif(Cond::Eq, Expr::reg(0, 64), Expr::number(0), 20)],

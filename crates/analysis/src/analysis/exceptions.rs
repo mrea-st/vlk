@@ -160,7 +160,7 @@ pub(super) fn split_at_unwinding_calls(ir: &mut FunctionIr) {
         split.push(block);
         split.extend(parts.into_iter().rev());
     }
-    ir.code.blocks = split;
+    ir.code.blocks = split.into();
 }
 
 /// Where the statements of the instruction after the call `call`, the

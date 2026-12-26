@@ -677,7 +677,7 @@ fn lifted(binary: &mut Binary, fixture: &Path, name: &str) -> (u64, vlk::ir::Fun
         .unwrap_or_else(|error| panic!("{name}: {error}"))
         .ir
         .clone();
-    ir.code.blocks = vlk::analysis::lifts::lift(
+    *ir.code.blocks = vlk::analysis::lifts::lift(
         binary.program(),
         function.addr,
         function.size.expect("a function of known size"),

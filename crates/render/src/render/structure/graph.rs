@@ -1281,7 +1281,7 @@ fn made_again(ir: &FunctionIr, copied: Vec<(Vec<usize>, Vec<usize>)>) -> Option<
         blocks.push(block);
     }
     blocks.extend(added.map(|(_, block)| block));
-    rewritten.code.blocks = blocks;
+    rewritten.code.blocks = blocks.into();
     Some(rewritten)
 }
 

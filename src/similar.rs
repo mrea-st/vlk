@@ -386,7 +386,7 @@ mod tests {
     #[test]
     fn cfg_ignores_addresses_and_counts_loop_headers() {
         let mut ir = FunctionIr::single_block(Isa::X86_64, vec![]);
-        ir.code.blocks = vec![
+        *ir.code.blocks = vec![
             Block {
                 start: 100,
                 stmts: vec![Stmt::branch(200)],
@@ -398,7 +398,7 @@ mod tests {
         ];
         let original = Features::from_ir(&ir);
         assert_eq!(original.bags[0]["loop"], 1);
-        ir.code.blocks = vec![
+        *ir.code.blocks = vec![
             Block {
                 start: 300,
                 stmts: vec![Stmt::branch(400)],

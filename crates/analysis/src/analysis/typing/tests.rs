@@ -643,7 +643,7 @@ fn pointer_join(second: CType) -> FunctionIr {
     let mut ir = pointer_case(Vec::new());
     ir.declaration.params[0].ty = CType::pointer_to(CType::I32);
     ir.declaration.params[1].ty = second;
-    ir.code.blocks = vec![
+    *ir.code.blocks = vec![
         Block {
             start: 0,
             stmts: vec![Stmt::brif(
@@ -806,7 +806,7 @@ fn pointer_return_inference_refuses_unknown_exceptional_and_cyclic_edges() {
     });
     check_pointer_return(exceptional, CType::I64);
     let mut cyclic = pointer_case(Vec::new());
-    cyclic.code.blocks = vec![
+    *cyclic.code.blocks = vec![
         Block {
             start: 0,
             stmts: vec![Stmt::brif(

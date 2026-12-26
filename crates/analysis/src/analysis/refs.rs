@@ -109,7 +109,7 @@ pub fn collect(ir: &FunctionIr, program: &Program) -> Vec<Reference> {
         program,
         image,
         literals,
-        predecessors: vlk_ir::ir::cfg::Cfg::of(ir).predecessors,
+        cfg: vlk_ir::ir::cfg::Cfg::of(ir),
         references: Vec::new(),
         settled: Vec::new(),
         places: Vec::new(),
@@ -159,7 +159,7 @@ struct Found<'a> {
     /// Whether a literal of the code's language ends at a zero byte, where the language
     /// is known.
     literals: Option<bool>,
-    predecessors: vlk_ir::ir::cfg::Lists<usize>,
+    cfg: std::sync::Arc<vlk_ir::ir::cfg::Cfg>,
     references: Vec<Reference>,
     /// Strings not guessed: a prototype declares them C strings, or a call
     /// passes them with their length.
@@ -345,7 +345,7 @@ impl Found<'_> {
     fn sized(&mut self, (block, index): (usize, usize), pair: &[Expr], terminated: bool) {
         for (addr, length) in constant_pairs(
             self.ir,
-            &self.predecessors,
+            &self.cfg.predecessors,
             block,
             index,
             &pair[0],
@@ -751,7 +751,7 @@ mod tests {
             Stmt::assign(vlk_ir::ir::RegRef::new(register, 8), value)
         };
         let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
-        ir.code.blocks = vec![
+        *ir.code.blocks = vec![
             vlk_ir::ir::Block {
                 start: 0,
                 stmts: vec![Stmt::brif(

@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use rustc_hash::FxHashSet;
 use vlk_arch::arch::RegisterIndex;
 
@@ -155,9 +157,9 @@ fn fold(ir: &mut FunctionIr, frame_loads: FrameLoads, declared: &FxHashSet<Regis
 }
 
 struct Paths {
-    cfg: Cfg,
+    cfg: Arc<Cfg>,
     /// As the function was before anything is folded.
-    liveness: Liveness,
+    liveness: Arc<Liveness>,
     /// The registers that values folded since read in blocks they were not live into.
     moved: FxHashSet<(usize, RegisterIndex)>,
     moves: Moves,

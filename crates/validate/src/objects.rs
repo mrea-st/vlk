@@ -45,7 +45,7 @@ pub fn check(ir: &FunctionIr, objects: &FrameObjects) -> Outcome {
         .filter_map(|(slot, address)| Some((*slot, (*address)?)))
         .collect();
     let (blocks, entries) = if known.is_empty() {
-        (Cow::Borrowed(&ir.code.blocks), entries)
+        (Cow::Borrowed(&*ir.code.blocks), entries)
     } else {
         let blocks = with_kept_named(&ir.code.blocks, &entries, &known, sp);
         let Some(entries) = unwound_frame_addresses(&blocks, sp, narrow, &ir.code.landing_pads)

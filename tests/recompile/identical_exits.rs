@@ -17,7 +17,7 @@ fn printed_terminal_guards_keep_error_payloads_and_short_circuit_reads() {
             CType::U64,
             Vec::new(),
         );
-        ir.code.blocks = vec![
+        *ir.code.blocks = vec![
             Block {
                 start: 0,
                 stmts: vec![
@@ -350,7 +350,7 @@ fn shared_decoder_errors_preserve_all_switch_exits_and_cursor() {
         Vec::new(),
     );
     let assign = |index, value| Stmt::assign(RegRef::new(index, 64), Expr::number(value));
-    ir.code.blocks = vec![Block {
+    *ir.code.blocks = vec![Block {
         start: 0,
         stmts: vec![Stmt::from(StmtKind::Switch {
             width: 64,

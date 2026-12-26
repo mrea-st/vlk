@@ -115,7 +115,7 @@ pub fn interpret(
             .clone();
         let analysis = binary.analysis(function.addr, None);
         let mut ir = analysis.expect("the case is analyzed").ir.clone();
-        ir.code.blocks = vlk::analysis::lifts::lift(
+        *ir.code.blocks = vlk::analysis::lifts::lift(
             binary.program(),
             function.addr,
             function.size.expect("the size of the case"),

@@ -38,7 +38,7 @@ fn printed_counted_loops_match_bounds_and_exits() {
             CType::U64,
             Vec::new(),
         );
-        ir.code.blocks = vec![
+        *ir.code.blocks = vec![
             Block {
                 start: 0,
                 stmts: vec![branch(
@@ -107,7 +107,7 @@ fn printed_counted_loops_match_bounds_and_exits() {
         CType::U64,
         Vec::new(),
     );
-    ir.code.blocks = vec![
+    *ir.code.blocks = vec![
         Block {
             start: 0,
             stmts: vec![assign(sum, 64, Expr::number(0)), assign(i, 64, bound())],
@@ -224,7 +224,7 @@ fn printed_do_loop_keeps_a_distinct_entry_guard() {
         CType::U64,
         Vec::new(),
     );
-    ir.code.blocks = vec![
+    *ir.code.blocks = vec![
         Block {
             start: 0,
             stmts: vec![branch(Cond::Lt, Expr::reg(7, 64), Expr::number(0), 40)],
@@ -275,7 +275,7 @@ fn printed_continue_paths_update_the_counter_once() {
             Expr::bin(BinOp::Add, Expr::reg(i, 64), Expr::number(1)),
         )
     };
-    ir.code.blocks = vec![
+    *ir.code.blocks = vec![
         Block {
             start: 0,
             stmts: vec![
@@ -326,7 +326,7 @@ fn printed_guarded_initialization_stays_conditional() {
         CType::U64,
         Vec::new(),
     );
-    ir.code.blocks = vec![
+    *ir.code.blocks = vec![
         Block {
             start: 0,
             stmts: vec![
@@ -375,7 +375,7 @@ fn printed_guarded_unsigned_do_countdown_preserves_zero() {
         CType::U64,
         Vec::new(),
     );
-    ir.code.blocks = vec![
+    *ir.code.blocks = vec![
         Block {
             start: 0,
             stmts: vec![branch(Cond::Eq, Expr::reg(7, 64), Expr::number(0), 40)],
@@ -511,7 +511,7 @@ fn printed_steps_that_may_wrap_stay_unsigned() {
                 (40, vec![Stmt::ret(Expr::reg(sum, 64))]),
             ]
         };
-        ir.code.blocks = vec![Block {
+        *ir.code.blocks = vec![Block {
             start: 0,
             stmts: vec![assign(sum, 64, Expr::number(1)), assign(i, 64, word(start))],
         }];

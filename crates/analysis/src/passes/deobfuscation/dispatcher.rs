@@ -460,8 +460,9 @@ fn edit_blocks(ir: &FunctionIr, edits: &FxHashMap<usize, Transition>) -> Option<
 }
 
 fn rewrite(ir: &mut FunctionIr, header: usize, state: RegisterIndex) -> Option<usize> {
-    let successors = vlk_ir::ir::cfg::Cfg::of(ir).successors;
-    let region = region(ir, &successors, header, state);
+    let cfg = vlk_ir::ir::cfg::Cfg::of(ir);
+    let successors = &cfg.successors;
+    let region = region(ir, successors, header, state);
     if region.contains(&0) {
         return None;
     }
@@ -480,9 +481,9 @@ fn rewrite(ir: &mut FunctionIr, header: usize, state: RegisterIndex) -> Option<u
     {
         return None;
     }
-    let transitions = prove_transitions(ir, &successors, &region, state)?;
+    let transitions = prove_transitions(ir, successors, &region, state)?;
     let blocks = edit_blocks(ir, &transitions.edits)?;
-    let original = std::mem::replace(&mut ir.code.blocks, blocks);
+    let original = std::mem::replace(&mut ir.code.blocks, blocks.into());
     let reached = vlk_ir::ir::cfg::Cfg::of(ir);
     if region.iter().any(|at| reached.reaches(original[*at].start)) {
         ir.code.blocks = original;

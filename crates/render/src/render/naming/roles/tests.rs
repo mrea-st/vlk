@@ -223,7 +223,7 @@ fn a_parameter_is_named_from_a_loop_only_where_a_statement_steps_it() {
     let index = 7;
     let counting = |step: Expr| {
         let mut ir = FunctionIr::single_block(Isa::X86_64, vec![]);
-        ir.code.blocks = vec![
+        *ir.code.blocks = vec![
             Block {
                 start: 0,
                 stmts: vec![assign(index, Expr::number(0)), Stmt::branch(10)],

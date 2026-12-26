@@ -30,7 +30,7 @@ fn placed(isa: Isa, convention: Convention, function: CType, code: Vec<u8>) -> V
     let program = Program::new(Image::from_code(isa, 0x1000, code));
     let mut ir = FunctionIr::single_block(isa, Vec::new());
     ir.declaration.convention = convention;
-    ir.code.blocks =
+    *ir.code.blocks =
         crate::analysis::lifts::lift(&program, 0x1000, size, &Default::default()).expect("code");
     let CType::Function { params, ret, .. } = &function else {
         panic!("a function type");
@@ -221,7 +221,7 @@ fn a_method_of_a_library_interface_takes_what_its_header_declares() {
     let types = vlk_loader::loader::dwarf::function_types(program.image(), function.addr).unwrap();
     let mut lifted = FunctionIr::single_block(program.image().isa, Vec::new());
     lifted.declaration.convention = crate::lift::convention_of(&program, function.addr);
-    lifted.code.blocks = crate::analysis::lifts::lift(
+    *lifted.code.blocks = crate::analysis::lifts::lift(
         &program,
         function.addr,
         function.size.unwrap(),

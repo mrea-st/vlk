@@ -132,7 +132,7 @@ fn lifted(isa: Isa, code: Vec<u8>) -> Option<FunctionIr> {
     let len = code.len() as u64;
     let program = vlk_program::program::Program::new(Image::from_code(isa, 0, code));
     let mut ir = FunctionIr::single_block(isa, Vec::new());
-    ir.code.blocks = match lift(&program, 0, len, &FxHashSet::default()) {
+    *ir.code.blocks = match lift(&program, 0, len, &FxHashSet::default()) {
         Ok(blocks) => blocks,
         Err(_) => return None,
     };

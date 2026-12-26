@@ -6,7 +6,7 @@ use vlk_arch::arch::RegisterIndex;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_ir::ir::cfg::{Cfg, Forward, Place, common, forward, opaque, visit};
-use vlk_ir::ir::frame::{Address, Base, Cursor, Frame, Rules, State, VolatileSlots};
+use vlk_ir::ir::frame::{Address, Base, Cursor, Frame, State, VolatileSlots};
 use vlk_ir::ir::visit::{children_mut, statement_loads};
 use vlk_ir::ir::{Expr, FunctionIr, RegRef, Stmt, StmtKind};
 
@@ -170,7 +170,7 @@ fn promote(ir: &mut FunctionIr) -> bool {
         .copied()
         .collect();
     let after_pads = cfg.after(pads.iter().copied());
-    let frame = Frame::new(&ir.code.blocks, &cfg, Rules::of(ir));
+    let frame = Frame::of(ir);
     let slots = slots(ir, &frame);
     if slots.is_empty() {
         return false;

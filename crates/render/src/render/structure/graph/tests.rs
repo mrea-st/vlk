@@ -68,7 +68,7 @@ fn a_branch_past_a_three_way_compare_it_decided_goes_through_it_again() {
     let ret = |value| Stmt::ret(Expr::number(value));
     let shape = |rhs| {
         let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
-        ir.code.blocks = vec![
+        *ir.code.blocks = vec![
             Block {
                 start: 0,
                 stmts: vec![
@@ -169,7 +169,7 @@ fn landing_pads_stay_where_exceptions_arrive() {
     // Two landing pads jump to a third, which other calls reach, and the
     // entry branches to the first.
     let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
-    ir.code.blocks = vec![
+    *ir.code.blocks = vec![
         Block {
             start: 0,
             stmts: vec![Stmt::brif(Cond::Eq, Expr::reg(0, 64), Expr::number(0), 8)],
@@ -223,7 +223,7 @@ fn a_test_of_bytes_its_block_just_stored_merges_with_a_test_that_loads_them() {
         let jump = |target| Stmt::branch(target);
         let ret = |value| Stmt::ret(Expr::number(value));
         let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
-        ir.code.blocks = vec![
+        *ir.code.blocks = vec![
             Block {
                 start: 0,
                 stmts: vec![Stmt::brif(Cond::Eq, Expr::reg(0, 64), Expr::number(0), 24)],

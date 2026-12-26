@@ -467,9 +467,9 @@ fn reordered_blocks_go_to_the_whole_check() {
         stmts: vec![assign(0, 64, Expr::number(start))],
     };
     let mut before = FunctionIr::single_block(vlk_base::target::Isa::X86_64, Vec::new());
-    before.code.blocks = vec![block(0x10), block(0x20), block(0x30)];
+    *before.code.blocks = vec![block(0x10), block(0x20), block(0x30)];
     let mut ir = before.clone();
-    ir.code.blocks = vec![block(0x10), block(0x30), block(0x20)];
+    *ir.code.blocks = vec![block(0x10), block(0x30), block(0x20)];
     begin("test");
     applied(
         "test",
@@ -1697,7 +1697,7 @@ fn a_store_from_outside_misses_the_frame_of_a_function_with_landing_pads() {
             call.clone(),
         ];
         let mut function = returning(Expr::number(0));
-        function.code.blocks = vec![
+        *function.code.blocks = vec![
             vlk_ir::ir::Block {
                 start: 0,
                 stmts: entry.into_iter().chain(leave()).collect(),
@@ -1875,7 +1875,7 @@ fn a_factor_set_before_a_loop_is_known_in_it() {
             0x20,
         );
         let mut ir = FunctionIr::single_block(vlk_base::target::Isa::X86_64, Vec::new());
-        ir.code.blocks = vec![
+        *ir.code.blocks = vec![
             block(0x10, vec![assign(9, 64, Expr::number(factor))]),
             block(0x20, [quotient, vec![next]].concat()),
             block(0x30, vec![Stmt::ret(Expr::reg(0, 64))]),

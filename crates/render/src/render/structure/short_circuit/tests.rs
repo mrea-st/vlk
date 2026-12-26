@@ -183,7 +183,7 @@ fn exception_entries_prevent_absorbing_a_landing_pad() {
         unreachable!()
     };
     let mut ir = template();
-    ir.code.blocks = vec![
+    *ir.code.blocks = vec![
         Block {
             start: 0,
             stmts: vec![call, branch(0)],
@@ -209,7 +209,7 @@ fn exception_entries_prevent_absorbing_a_landing_pad() {
 #[test]
 fn an_external_target_does_not_hide_a_joinable_fallthrough() {
     let mut ir = template();
-    ir.code.blocks = vec![
+    *ir.code.blocks = vec![
         Block {
             start: 0,
             stmts: vec![Stmt::brif(Cond::Eq, reg(0), Expr::number(0), 0x1000)],
@@ -284,7 +284,7 @@ fn hand_written_cfg_and_both_lowered_node_versions_agree() {
             stmt
         })
         .collect();
-    original.code.blocks = vec![
+    *original.code.blocks = vec![
         Block {
             start: 0,
             stmts: vec![branch(0)],

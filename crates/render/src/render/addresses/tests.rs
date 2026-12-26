@@ -33,7 +33,7 @@ fn conditional_break_keeps_the_branch_origin() {
             value: Expr::reg(7, 64),
         },
     });
-    ir.code.blocks = vec![
+    *ir.code.blocks = vec![
         Block {
             start: 0x1000,
             stmts: vec![

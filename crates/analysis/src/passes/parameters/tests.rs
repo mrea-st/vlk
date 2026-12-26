@@ -587,7 +587,7 @@ fn a_parameter_reloaded_in_a_loop_is_read_through_its_entry_variable_there() {
     let low = Expr::bin(BinOp::And, Expr::reg(PASSED, 64), Expr::number(0xffff_ffff));
     let block = |start, stmts| vlk_ir::ir::Block { start, stmts };
     let mut ir = FunctionIr::single_block(isa, Vec::new());
-    ir.code.blocks = vec![
+    *ir.code.blocks = vec![
         block(
             0,
             vec![

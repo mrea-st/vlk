@@ -24,7 +24,7 @@ fn printed_switch_shared_targets_fallthrough_and_exit() {
             CType::U64,
             Vec::new(),
         );
-        ir.code.blocks = vec![
+        *ir.code.blocks = vec![
             Block {
                 start: 0,
                 stmts: vec![
@@ -131,7 +131,7 @@ fn printed_switch_default_traps() {
         CType::U64,
         Vec::new(),
     );
-    ir.code.blocks = vec![
+    *ir.code.blocks = vec![
         Block {
             start: 0,
             stmts: vec![Stmt::from(StmtKind::Switch {
@@ -193,7 +193,7 @@ fn printed_nested_switch_in_loop_continues_the_loop() {
         CType::U64,
         Vec::new(),
     );
-    ir.code.blocks = vec![
+    *ir.code.blocks = vec![
         Block {
             start: 0,
             stmts: vec![
@@ -275,7 +275,7 @@ fn printed_switch_cases_skip_a_tiny_continuation_to_the_shared_exit() {
         CType::U64,
         Vec::new(),
     );
-    ir.code.blocks = vec![
+    *ir.code.blocks = vec![
         Block {
             start: 0,
             stmts: vec![
@@ -352,7 +352,7 @@ fn printed_switch_identical_bodies_at_distinct_targets() {
                 ir.declaration.convention = convention;
                 let index = Expr::reg(argument, width);
                 let cases = [(1, 100), (17, 110), (99, 120), (200, 130)];
-                ir.code.blocks = if chained {
+                *ir.code.blocks = if chained {
                     cases
                         .iter()
                         .enumerate()
@@ -433,7 +433,7 @@ fn printed_switch_shared_tails_preserve_store_order_and_default() {
             );
             ir.isa = isa;
             ir.declaration.convention = convention;
-            ir.code.blocks = vec![Block {
+            *ir.code.blocks = vec![Block {
                 start: 0,
                 stmts: vec![Stmt::from(StmtKind::Switch {
                     width: 64,
@@ -509,7 +509,7 @@ fn printed_switch_prefixes_preserve_bounds_width_and_store_order() {
                 );
                 ir.isa = isa;
                 ir.declaration.convention = convention;
-                ir.code.blocks = vec![Block {
+                *ir.code.blocks = vec![Block {
                     start: 0,
                     stmts: vec![Stmt::from(StmtKind::Switch {
                         width: 64,
@@ -715,7 +715,7 @@ fn printed_nested_cases_preserve_call_arguments_and_effects() {
             CType::U64,
             Vec::new(),
         );
-        ir.code.blocks = vec![Block {
+        *ir.code.blocks = vec![Block {
             start: 0,
             stmts: vec![Stmt::from(StmtKind::Switch {
                 width: 64,

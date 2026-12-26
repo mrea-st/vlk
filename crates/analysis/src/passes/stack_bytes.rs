@@ -585,7 +585,8 @@ fn validate_initialized_reads(
         }
         early
     };
-    let successors = vlk_ir::ir::cfg::Cfg::of(ir).successors;
+    let cfg = vlk_ir::ir::cfg::Cfg::of(ir);
+    let successors = &cfg.successors;
     let mut entries: Vec<Option<Vec<u64>>> = vec![None; ir.code.blocks.len()];
     entries[0] = Some(vec![0; numbers.len().div_ceil(64)]);
     let mut pending = VecDeque::from([0]);

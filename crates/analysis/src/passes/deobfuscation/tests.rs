@@ -96,7 +96,7 @@ fn assign(value: Expr) -> Stmt {
 
 fn dispatcher(value: Expr) -> FunctionIr {
     let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
-    ir.code.blocks = vec![
+    *ir.code.blocks = vec![
         Block {
             start: 0,
             stmts: vec![assign(Expr::number(11))],
@@ -240,7 +240,7 @@ fn constants_stay_known_where_no_branch_goes() {
     // v = 5; if (x7 == 0) goto 20; 10: return v; 20: return x7;
     let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
     let ret = |value| Stmt::ret(value);
-    ir.code.blocks = vec![
+    *ir.code.blocks = vec![
         Block {
             start: 0,
             stmts: vec![

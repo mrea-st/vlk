@@ -817,7 +817,7 @@ fn nodes_printed_for_a_chain(length: u64) -> usize {
         stmts: after,
     });
     let mut ir = FunctionIr::single_block(Isa::X86_64, vec![]);
-    ir.code.blocks = blocks;
+    *ir.code.blocks = blocks;
     let printed = &crate::render::body::PRINTED;
     printed.set(0);
     let text = crate::render::render(&ir, &[], &crate::render::Symbols::default(), &[]);

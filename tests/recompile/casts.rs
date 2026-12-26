@@ -48,7 +48,7 @@ fn wrapping_locals_keep_unsigned_bits_for_every_architecture() {
         ir.isa = isa;
         let value = VARIABLE_BASE;
         let counter = VARIABLE_BASE + 1;
-        ir.code.blocks = vec![
+        *ir.code.blocks = vec![
             Block {
                 start: 0,
                 stmts: vec![
@@ -130,7 +130,7 @@ fn a_wider_value_in_the_register_of_a_narrow_parameter_is_whole() {
                 Vec::new(),
             );
             ir.isa = isa;
-            ir.code.blocks = vec![
+            *ir.code.blocks = vec![
                 Block {
                     start: 0,
                     stmts: vec![Stmt::brif(Cond::Eq, Expr::reg(6, 32), Expr::number(0), 2)],

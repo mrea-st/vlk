@@ -217,7 +217,7 @@ fn printed_scalar_half_immediate_wrappers_preserve_raw_patterns() {
         ir.declaration.convention = Convention::Aapcs64;
         ir.addr = function.addr;
         ir.size = size;
-        ir.code.blocks =
+        *ir.code.blocks =
             vlk::analysis::lifts::lift(&program, function.addr, size, &Default::default())
                 .expect("original wrapper lift");
         for optimized in [false, true] {

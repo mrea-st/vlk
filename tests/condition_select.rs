@@ -47,7 +47,7 @@ fn condition_joins() {
                     .unwrap()
                     .clone();
                 let mut ir = binary.analysis(function.addr, None).unwrap().ir.clone();
-                ir.code.blocks = vlk::analysis::lifts::lift(
+                *ir.code.blocks = vlk::analysis::lifts::lift(
                     binary.program(),
                     function.addr,
                     function.size.unwrap(),
@@ -289,7 +289,7 @@ fn pc_load_modes() {
     let arm = binary.find("pc_load_arm").unwrap().clone();
     let thumb_target = binary.find("pc_load_thumb").unwrap().addr + 4;
     let mut exchange = binary.analysis(arm.addr, None).unwrap().ir.clone();
-    exchange.code.blocks = vlk::analysis::lifts::lift(
+    *exchange.code.blocks = vlk::analysis::lifts::lift(
         binary.program(),
         arm.addr,
         thumb_target + 4 - arm.addr,
@@ -317,7 +317,7 @@ fn pc_load_modes() {
         let target = function.addr + 4;
         let mut ir = binary.analysis(function.addr, None).unwrap().ir.clone();
         let size = if mode == "arm" { 12 } else { 8 };
-        ir.code.blocks = vlk::analysis::lifts::lift(
+        *ir.code.blocks = vlk::analysis::lifts::lift(
             binary.program(),
             function.addr,
             size,

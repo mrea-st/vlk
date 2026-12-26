@@ -519,7 +519,7 @@ fn scalar_terms_match_the_ir_evaluator_on_edge_inputs() {
                     .unwrap();
                 for op in operations {
                     let expression = Expr::unfolded(op, Expr::reg(0, width), Expr::reg(1, width));
-                    ir.code.blocks = vec![Block {
+                    *ir.code.blocks = vec![Block {
                         start: 0,
                         stmts: vec![Stmt::ret(expression.clone())],
                     }];

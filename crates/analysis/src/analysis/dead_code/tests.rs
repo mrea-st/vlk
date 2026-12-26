@@ -54,7 +54,7 @@ fn a_block_cut_off_goes_unless_an_unknown_case_may_lead_there() {
             open,
         });
         let mut ir = FunctionIr::single_block(vlk_base::target::Isa::AArch64, Vec::new());
-        ir.code.blocks = vec![
+        *ir.code.blocks = vec![
             block(0, vec![branch(0x20)]),
             block(0x10, vec![ret()]),
             block(0x20, vec![switch]),
@@ -84,7 +84,7 @@ fn a_block_only_an_unknown_jump_led_to_goes_with_the_jump() {
     ] {
         let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
         // The landing pad at 0x30 goes on to 0x40.
-        ir.code.blocks = vec![
+        *ir.code.blocks = vec![
             block(0, vec![jump]),
             block(0x10, vec![ret()]),
             block(0x20, vec![Stmt::branch(0x10)]),
@@ -206,7 +206,7 @@ fn an_unused_read_goes_where_a_register_holds_the_scaled_index() {
             Expr::literal(0x2000, Origin::Unknown),
         );
         let mut ir = FunctionIr::single_block(Isa::Mips32, Vec::new());
-        ir.code.blocks = vec![
+        *ir.code.blocks = vec![
             block(0, vec![set]),
             block(
                 4,
@@ -243,7 +243,7 @@ fn an_unused_read_goes_where_the_index_a_check_bounds_stays_in_the_table() {
     let wrapped = |value: Expr| Expr::bin(BinOp::And, value, Expr::number(0xffff_ffff));
     for (last, kept) in [(3, 3), (4, 4)] {
         let mut ir = FunctionIr::single_block(Isa::RiscV32, Vec::new());
-        ir.code.blocks = vec![
+        *ir.code.blocks = vec![
             block(
                 0,
                 vec![Stmt::brif(

@@ -49,7 +49,7 @@ fn lifted(words: &[u32]) -> FunctionIr {
     let size = code.len() as u64;
     let program = vlk_program::program::Program::new(Image::from_code(Isa::AArch64, 0, code));
     let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
-    ir.code.blocks = crate::analysis::lifts::lift(&program, 0, size, &FxHashSet::default())
+    *ir.code.blocks = crate::analysis::lifts::lift(&program, 0, size, &FxHashSet::default())
         .expect("decoded lift");
     ir
 }
@@ -80,7 +80,7 @@ fn calling_from(caller: [u32; 3], name: Option<&str>, words: &[u32]) -> Function
         },
     );
     let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
-    ir.code.blocks =
+    *ir.code.blocks =
         crate::analysis::lifts::lift(&program, 0, 12, &FxHashSet::default()).expect("decoded lift");
     ir
 }
@@ -150,7 +150,7 @@ fn the_code_go_zeroes_a_block_with_runs_in_the_caller_from_where_it_enters() {
         }
         let program = vlk_program::program::Program::new(image);
         let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
-        ir.code.blocks = crate::analysis::lifts::lift(&program, 0x1000, 12, &FxHashSet::default())
+        *ir.code.blocks = crate::analysis::lifts::lift(&program, 0x1000, 12, &FxHashSet::default())
             .expect("decoded lift");
         assert_eq!(calls(&ir), called, "{}", ir.render());
         let stores = ir.code.blocks.iter().flat_map(|block| &block.stmts);
@@ -254,7 +254,7 @@ fn arm64_literal_loads_use_the_instruction_address_and_load_width() {
             vlk_program::program::Program::new(Image::from_code(Isa::AArch64, REGION, bytes));
         let mut ir = FunctionIr::single_block(Isa::AArch64, vec![]);
         ir.name = Some("literal_load".into());
-        ir.code.blocks =
+        *ir.code.blocks =
             crate::analysis::lifts::lift(&program, REGION, 8, &Default::default()).unwrap();
         let code = vlk_render::render::render(&ir, &[], &Default::default(), &[]);
         assert!(!code.contains("unsupported"), "{code}");
@@ -550,7 +550,7 @@ fn over_memory(words: &[u32], order: object::Endianness) -> u64 {
     let program = vlk_program::program::Program::new(image);
     let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
     ir.big_endian = order == object::Endianness::Big;
-    ir.code.blocks = crate::analysis::lifts::lift(&program, 0, size, &FxHashSet::default())
+    *ir.code.blocks = crate::analysis::lifts::lift(&program, 0, size, &FxHashSet::default())
         .expect("decoded lift");
     let registers = [(0, 0x1000), (1, 0x2000)];
     let setup = Setup {
@@ -1253,7 +1253,7 @@ fn a_vector_load_reads_each_doubleword_once() {
         image.set_byte_order(order);
         let program = vlk_program::program::Program::new(image);
         let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
-        ir.code.blocks =
+        *ir.code.blocks =
             crate::analysis::lifts::lift(&program, 0, 8, &FxHashSet::default()).expect("lift");
         let text = ir.render();
         assert_eq!(text.matches("load").count(), 2, "{order:?}\n{text}");

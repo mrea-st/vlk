@@ -497,7 +497,7 @@ fn negative_literal_offsets_wrap_as_integers() {
     let sum = || Expr::reg(VARIABLE_BASE + 1, 64);
     let assign = |index, value| Stmt::assign(RegRef::new(index, 64), value);
     let mut ir = synthetic_ir("negative_offset", Vec::new(), CType::U64, Vec::new());
-    ir.code.blocks = vec![
+    *ir.code.blocks = vec![
         Block {
             start: 0,
             stmts: vec![

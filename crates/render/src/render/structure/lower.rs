@@ -260,7 +260,7 @@ fn lowered(ir: &FunctionIr, nodes: &[Node]) -> (FunctionIr, Vec<(usize, usize)>)
 fn with_blocks(ir: &FunctionIr, blocks: Vec<Block>) -> FunctionIr {
     FunctionIr {
         code: Code {
-            blocks,
+            blocks: blocks.into(),
             landing_pads: ir.code.landing_pads.clone(),
             variable_registers: ir.code.variable_registers.clone(),
             debug_registers: ir.code.debug_registers.clone(),

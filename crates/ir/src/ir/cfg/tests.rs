@@ -158,7 +158,7 @@ fn protected_ranges_cover_each_call_block_and_have_half_open_ends() {
         assert!(!cfg.leaves(index));
     }
     let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
-    ir.code.blocks = blocks;
+    *ir.code.blocks = blocks;
     ir.code.landing_pads = pads.to_vec();
     assert_eq!(Cfg::of(&ir).successors[1], vec![2, 4]);
 }
@@ -335,7 +335,7 @@ fn live_registers_flow_back_through_writes_calls_and_opaque_blocks() {
         |dest: RegisterIndex, value: Expr| Stmt::assign(crate::ir::RegRef::new(dest, 64), value);
     let temp = crate::ir::TEMP_BASE + 5;
     let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
-    ir.code.blocks = vec![
+    *ir.code.blocks = vec![
         Block {
             start: 0,
             stmts: vec![
@@ -390,7 +390,7 @@ fn an_unknown_case_reads_what_the_blocks_it_may_lead_to_and_code_outside_read() 
     for (open, dropped) in [(false, vec![1, 2, 3, 4]), (true, vec![1, 4])] {
         // 0 -> 8 -> 16; nothing known leads to 24.
         let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
-        ir.code.blocks = vec![
+        *ir.code.blocks = vec![
             Block {
                 start: 0,
                 stmts: vec![
@@ -456,7 +456,7 @@ fn an_unmodeled_instruction_reads_what_the_statements_before_it_left() {
 fn a_landing_pad_reads_what_the_call_found() {
     let assign = |value: u64| Stmt::assign(crate::ir::RegRef::new(19, 64), Expr::number(value));
     let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
-    ir.code.blocks = vec![
+    *ir.code.blocks = vec![
         Block {
             start: 0,
             stmts: vec![assign(1), call(), assign(2), ret()],

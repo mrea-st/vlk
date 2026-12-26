@@ -1,3 +1,4 @@
+mod blocks;
 mod build;
 mod callee;
 pub mod function;
@@ -8,6 +9,7 @@ mod registers;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 
+pub use blocks::Blocks;
 pub use build::Origin;
 pub use callee::{Callee, FloatBits, Passed, ResultRegister, Unread};
 pub use function::FunctionIr;

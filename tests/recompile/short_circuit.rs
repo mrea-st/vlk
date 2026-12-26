@@ -40,7 +40,7 @@ pub(super) fn sc_ir(name: &str, types: Vec<CType>, blocks: Vec<Block>) -> Functi
         .map(|(position, (ty, index))| Param::new(index, format!("argument_{position}"), ty))
         .collect();
     let mut ir = synthetic_ir(name, params, CType::U64, Vec::new());
-    ir.code.blocks = blocks;
+    *ir.code.blocks = blocks;
     ir
 }
 

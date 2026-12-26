@@ -1249,7 +1249,7 @@ fn a_slot_stored_whole_becomes_a_variable_where_a_part_of_it_is_read() {
 fn a_constant_stored_from_two_places_has_no_known_origin_where_they_meet() {
     let ends_at = |start, stmts| Block { start, stmts };
     let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
-    ir.code.blocks = vec![
+    *ir.code.blocks = vec![
         ends_at(
             0,
             vec![Stmt::brif(Cond::Eq, Expr::reg(0, 64), Expr::number(0), 8)],

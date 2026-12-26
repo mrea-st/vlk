@@ -597,6 +597,7 @@ impl Binary {
             Vec::new()
         };
         crate::analysis::sharing::apply(&mut analysis, parameters);
+        analysis.ir.code.blocks.keep_nothing();
         Ok(self
             .render_analysis(
                 &analysis,

@@ -915,7 +915,7 @@ fn an_update_of_an_address_keeps_only_the_word_that_is_read() {
     let render = |returned| {
         let mut ir = function(vec![], &[CType::U32]);
         let block = |start, stmts| vlk_ir::ir::Block { start, stmts };
-        ir.code.blocks = vec![
+        *ir.code.blocks = vec![
             block(0, vec![assign(Expr::reg(7, 32))]),
             block(
                 10,

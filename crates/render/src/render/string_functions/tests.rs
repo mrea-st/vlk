@@ -142,7 +142,7 @@ fn scan(isa: Isa, pointer: bool) -> FunctionIr {
     } else {
         Expr::reg(3, 64)
     };
-    ir.code.blocks = vec![
+    *ir.code.blocks = vec![
         Block {
             start: 0,
             stmts: vec![
@@ -348,7 +348,7 @@ fn a_comparison_decides_the_branch_after_it() {
     other.index = 3;
     other.name = "other".to_owned();
     ir.declaration.params.push(other);
-    ir.code.blocks = vec![
+    *ir.code.blocks = vec![
         block(
             0,
             vec![
@@ -390,7 +390,7 @@ fn a_comparison_whose_first_bytes_are_tested_before_the_loop_is_one_call() {
     other.index = 3;
     other.name = "other".to_owned();
     ir.declaration.params.push(other);
-    ir.code.blocks = vec![
+    *ir.code.blocks = vec![
         block(
             0,
             vec![

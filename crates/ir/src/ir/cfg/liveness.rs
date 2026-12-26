@@ -1,4 +1,5 @@
 use std::ops::Range;
+use std::sync::Arc;
 use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::FxHashSet;
@@ -15,6 +16,7 @@ use crate::ir::{Block, Expr, FunctionIr, Operation, Stmt, StmtKind, TEMP_BASE};
 /// The registers live as each block is entered and left, as bits over the
 /// registers the function names; a block with an unmodeled effect may read
 /// any of them.
+#[derive(PartialEq)]
 pub struct Liveness {
     registers: Registers,
     implicit: Implicit,
@@ -25,6 +27,7 @@ pub struct Liveness {
 }
 
 /// A set of the registers liveness is asked of for each block, all of as many words.
+#[derive(PartialEq)]
 struct Rows {
     words: usize,
     held: Vec<u64>,
@@ -48,7 +51,7 @@ impl Rows {
 }
 
 /// The registers that hold a state every function shares, which no statement names.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Implicit {
     sp: RegisterIndex,
     goroutine: Option<RegisterIndex>,
@@ -83,6 +86,7 @@ pub struct Live<'a> {
 
 /// The registers liveness is asked of. A set of them has a word for each 64 registers in
 /// turn that some of these are among.
+#[derive(PartialEq)]
 pub(super) struct Registers {
     /// Which of the 64 are of these, and the word they have in a set.
     words: ByWord<(u64, usize)>,
@@ -441,12 +445,12 @@ fn entering(cfg: &Cfg, words: usize, mut enter: impl FnMut(usize, &Rows, &mut [u
 }
 
 impl Liveness {
-    pub fn of(ir: &FunctionIr) -> Self {
-        Self::on(ir, &Cfg::with_unknown_cases(ir))
+    pub fn of(ir: &FunctionIr) -> Arc<Self> {
+        super::super::blocks::liveness(ir)
     }
 
-    /// The registers live on the ways of `cfg`, a graph of `ir` with the unknown cases.
-    pub fn on(ir: &FunctionIr, cfg: &Cfg) -> Self {
+    pub(in crate::ir) fn new(ir: &FunctionIr) -> Self {
+        let cfg = &*Cfg::with_unknown_cases(ir);
         let (found, begins) = Effects::of(ir, cfg);
         let registers = Registers::from(&found.named);
         let words = registers.words();

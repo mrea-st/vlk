@@ -24,7 +24,7 @@ fn smt_normalized_pointers_preserve_assignments_and_addresses() {
             let register = VARIABLE_BASE;
             let before = Expr::unfolded(BinOp::Add, Expr::reg(register, 64), Expr::number(delta));
             let mut ir = FunctionIr::single_block(isa, vec![]);
-            ir.code.blocks = vec![vlk_ir::ir::Block {
+            *ir.code.blocks = vec![vlk_ir::ir::Block {
                 start: 0,
                 stmts: vec![
                     Stmt::assign(RegRef::new(register, 64), Expr::reg(7, 64)),
@@ -76,7 +76,7 @@ fn partial_reads_and_writes_keep_the_original_pointer() {
         for partial_write in [false, true] {
             let register = VARIABLE_BASE;
             let mut ir = FunctionIr::single_block(Isa::X86_64, vec![]);
-            ir.code.blocks = vec![vlk_ir::ir::Block {
+            *ir.code.blocks = vec![vlk_ir::ir::Block {
                 start: 0,
                 stmts: vec![
                     Stmt::assign(RegRef::new(register, 64), Expr::number(0)),

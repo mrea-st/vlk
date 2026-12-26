@@ -1569,7 +1569,7 @@ pub(super) fn whole(image: &Image, addr: u64, blocks: &[Block]) -> vlk_ir::ir::F
         .and_then(|function| function.size)
         .map_or(addr..u64::MAX, |size| addr..addr.saturating_add(size));
     let mut ir = vlk_ir::ir::FunctionIr::single_block(image.isa, Vec::new());
-    ir.code.blocks = blocks.to_vec();
+    ir.code.blocks = blocks.to_vec().into();
     ir.code.landing_pads = image.landing_pads_of(extent);
     ir.big_endian = image.byte_order() == Some(object::Endianness::Big);
     ir

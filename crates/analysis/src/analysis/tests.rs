@@ -168,7 +168,7 @@ fn a_system_call_takes_its_operation_from_the_blocks_before() {
     // third: v0 = futex; a2 = 1; syscall
     let arguments = |other: u64| {
         let mut ir = FunctionIr::single_block(Isa::Mips32, Vec::new());
-        ir.code.blocks = vec![
+        *ir.code.blocks = vec![
             Block {
                 start: 0x1000,
                 stmts: vec![
@@ -837,7 +837,7 @@ fn a_register_written_for_a_statement_simplification_dropped_is_no_argument() {
     // writes as the machine made them still tell.
     let arguments = |stmts: Vec<Stmt>, dropped: &[usize]| {
         let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
-        ir.code.blocks = vec![Block {
+        *ir.code.blocks = vec![Block {
             start: 0x1000,
             stmts,
         }];
@@ -927,7 +927,7 @@ fn a_variadic_library_call_without_a_format_takes_its_fixed_arguments_and_more()
             ..Call::new(kind, Convention::SysV)
         }));
         let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
-        ir.code.blocks = vec![Block {
+        *ir.code.blocks = vec![Block {
             start: 0x1000,
             stmts,
         }];

@@ -310,7 +310,8 @@ fn narrow_loads(ir: &mut FunctionIr, objects: &[Object], entries: &[Option<State
 }
 
 fn block_entries(ir: &FunctionIr, entry: &State) -> Option<Vec<Option<State>>> {
-    let successors = vlk_ir::ir::cfg::Cfg::of(ir).successors;
+    let cfg = vlk_ir::ir::cfg::Cfg::of(ir);
+    let successors = &cfg.successors;
     let mut entries = vec![None; ir.code.blocks.len()];
     entries[0] = Some(entry.clone());
     let mut pending = VecDeque::from([0]);
@@ -697,7 +698,8 @@ fn validate_object_initialization(
         }
     }
     let empty = vec![Vec::new(); objects.len()];
-    let successors = vlk_ir::ir::cfg::Cfg::of(ir).successors;
+    let cfg = vlk_ir::ir::cfg::Cfg::of(ir);
+    let successors = &cfg.successors;
     let mut entries: Vec<Option<WrittenBitRanges>> = vec![None; ir.code.blocks.len()];
     entries[0] = Some(empty.clone());
     let mut pending = VecDeque::from([0]);

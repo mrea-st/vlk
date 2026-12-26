@@ -32,7 +32,7 @@ fn of_two_equal_calls_only_the_protected_one_unwinds_into_the_handler() {
         start,
         stmts: vec![stmt],
     };
-    lowered.code.blocks = vec![
+    *lowered.code.blocks = vec![
         block(0x1000, call(0x10)),
         block(0x2000, call(0x20)),
         handler,
@@ -56,7 +56,7 @@ fn pads_reached(ir: &FunctionIr) -> Vec<Vec<usize>> {
 fn a_call_that_stands_for_two_unwinds_into_the_handler_of_either() {
     let block = |start, stmts| Block { start, stmts };
     let mut original = FunctionIr::single_block(vlk_base::target::Isa::X86_64, Vec::new());
-    original.code.blocks = vec![
+    *original.code.blocks = vec![
         block(0x10, vec![call(0x10), Stmt::ret(Expr::number(0))]),
         block(0x20, vec![call(0x20), Stmt::ret(Expr::number(0))]),
         block(0x40, vec![Stmt::ret(Expr::number(0))]),
@@ -65,7 +65,7 @@ fn a_call_that_stands_for_two_unwinds_into_the_handler_of_either() {
     let mut lowered = original.clone();
     let mut shared = call(0x20);
     shared.at = None;
-    lowered.code.blocks = vec![
+    *lowered.code.blocks = vec![
         block(0x1000, vec![shared, Stmt::ret(Expr::number(0))]),
         block(0x40, vec![Stmt::ret(Expr::number(0))]),
     ];

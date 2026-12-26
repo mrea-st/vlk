@@ -48,7 +48,7 @@ fn initializers_after_guards_preserve_control_and_memory_order() {
         CType::U64,
         Vec::new(),
     );
-    ir.code.blocks = vec![
+    *ir.code.blocks = vec![
         Block {
             start: 0,
             stmts: vec![Stmt::brif(Cond::Eq, Expr::reg(7, 64), Expr::number(0), 20)],

@@ -6,7 +6,7 @@ use vlk_arch::arch::RegisterIndex;
 
 use vlk_arch::arch::{stack_pointer, vector_half};
 use vlk_ir::ir::cfg::{Cfg, Place};
-use vlk_ir::ir::frame::{Address, Base, Frame, Rules, State, Value};
+use vlk_ir::ir::frame::{Address, Base, Frame, State, Value};
 use vlk_ir::ir::visit::statement_loads;
 use vlk_ir::ir::{Expr, FunctionIr, MachineInstruction, Stmt, StmtKind};
 
@@ -76,37 +76,34 @@ fn places(ir: &FunctionIr) -> Option<BTreeMap<(usize, usize), BTreeSet<Range>>> 
     let mut stores = Vec::new();
     // What reads a list ends its setup.
     let mut reads: Vec<(Place, Option<Range>)> = Vec::new();
-    Frame::new(&ir.code.blocks, &cfg, Rules::of(ir)).visit(
-        &ir.code.blocks,
-        |state, place, stmt| {
-            for (addr, bytes) in statement_loads(stmt) {
-                match state.value(addr) {
-                    Value::At(Address {
-                        base: Base::Stack,
-                        offset,
-                    }) => reads.push((place, Some((offset, bytes)))),
-                    at if at.may_point() => reads.push((place, None)),
-                    _ => {}
-                }
-            }
-            match &stmt.kind {
-                StmtKind::Store {
-                    addr, value, width, ..
-                } if let Some(at) = state.stack(addr) => stores.push(Stored {
-                    place,
-                    range: (at, *width),
-                    saved: entered(state, value)
-                        .filter(|register| general.contains(register) || takes_float(*register)),
-                    starts: *width == descriptor.pointer
-                        && state
-                            .stack(value)
-                            .is_some_and(|value| value >= first && end((at, *width)) <= value),
-                }),
-                StmtKind::Call(_) => reads.push((place, None)),
+    Frame::of(ir).visit(&ir.code.blocks, |state, place, stmt| {
+        for (addr, bytes) in statement_loads(stmt) {
+            match state.value(addr) {
+                Value::At(Address {
+                    base: Base::Stack,
+                    offset,
+                }) => reads.push((place, Some((offset, bytes)))),
+                at if at.may_point() => reads.push((place, None)),
                 _ => {}
             }
-        },
-    );
+        }
+        match &stmt.kind {
+            StmtKind::Store {
+                addr, value, width, ..
+            } if let Some(at) = state.stack(addr) => stores.push(Stored {
+                place,
+                range: (at, *width),
+                saved: entered(state, value)
+                    .filter(|register| general.contains(register) || takes_float(*register)),
+                starts: *width == descriptor.pointer
+                    && state
+                        .stack(value)
+                        .is_some_and(|value| value >= first && end((at, *width)) <= value),
+            }),
+            StmtKind::Call(_) => reads.push((place, None)),
+            _ => {}
+        }
+    });
     let mut found: BTreeMap<(usize, usize), BTreeSet<Range>> = BTreeMap::new();
     let mut put = |block: usize, position: usize, range: Range| {
         found.entry((block, position)).or_default().insert(range);
