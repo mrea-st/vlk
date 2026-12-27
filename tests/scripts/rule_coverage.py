@@ -58,7 +58,8 @@ def build():
     command = [
         "cargo",
         "test",
-        "--release",
+        "--profile",
+        "release-test",
         "--workspace",
         "--lib",
         "--features",

@@ -1,5 +1,5 @@
 //! Checks with z3 every rewrite the passes apply while decompiling the fixtures:
-//! `cargo test --release --features validate --test validate`. Environment:
+//! `cargo test --profile release-test --features validate --test validate`. Environment:
 //! - `VLK_VALIDATE_FIXTURES`: comma-separated parts of the fixture paths to run.
 //! - `VLK_VALIDATE_SHARD`: `i/n` runs the i-th of n shares of the fixtures, counting from 0.
 //! - `VLK_VALIDATE_APPLICATIONS`: comma-separated applications to check whole, alone,

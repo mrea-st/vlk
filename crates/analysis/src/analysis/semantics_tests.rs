@@ -413,7 +413,7 @@ fn open(path: &std::path::Path) -> vlk_program::program::Program {
 }
 
 /// Prints both versions of one function and their runs:
-/// `VLK_FIXTURE=arm64.o VLK_FUNCTION=0x0 cargo test --release -p vlk-analysis explain_function -- --ignored --nocapture`
+/// `VLK_FIXTURE=arm64.o VLK_FUNCTION=0x0 cargo test --profile release-test -p vlk-analysis explain_function -- --ignored --nocapture`
 #[test]
 #[ignore]
 fn explain_function() {

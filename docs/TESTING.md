@@ -163,7 +163,7 @@ of such a run.
 When an output change is intended, regenerate the golden files and review the diff:
 
 ```bash
-VLK_BLESS=1 cargo test --release --workspace -- --test-threads 3
+VLK_BLESS=1 cargo test --profile release-test --workspace -- --test-threads 3
 git diff tests/golden
 ```
 

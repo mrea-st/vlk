@@ -21,14 +21,14 @@ The rule checks are unit tests in the workspace crates, mostly `vlk-smt`, `vlk-a
 `vlk-validate`, which is empty without the feature `validate`:
 
 ```sh
-cargo test --release --workspace --lib -- --test-threads 3
+cargo test --profile release-test --workspace --lib -- --test-threads 3
 ```
 
 The checks in `vlk-smt` alone, and the integer predicate checks, run with:
 
 ```sh
-cargo test --release -p vlk-smt --lib -- --test-threads 3 --nocapture
-cargo test --release -p vlk-analysis --lib passes::deobfuscation -- --test-threads 3
+cargo test --profile release-test -p vlk-smt --lib -- --test-threads 3 --nocapture
+cargo test --profile release-test -p vlk-analysis --lib passes::deobfuscation -- --test-threads 3
 ```
 
 Checking every applied rewrite needs the `validate` feature and takes hours; see
@@ -135,7 +135,7 @@ rewrite the passes make while decompiling each test binary, inside the function 
 It needs Z3 and the `validate` feature:
 
 ```sh
-cargo test --release --features validate --test validate -- --nocapture
+cargo test --profile release-test --features validate --test validate -- --nocapture
 ```
 
 A full run takes hours, most of it on the Go and Rust binaries. These environment variables

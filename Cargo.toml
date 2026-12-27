@@ -189,6 +189,17 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
 [profile.dev]
 opt-level = 2
 
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
+# For tests that need the speed of a release build: each test binary would take
+# minutes to link with the settings above.
+[profile.release-test]
+inherits = "release"
+lto = false
+codegen-units = 16
+
 # The decoder measures an instruction as the difference of two pointers
 # truncated to 32 bits, which wraps correctly but trips overflow checks when
 # the input crosses a 4 GiB-aligned address.
