@@ -549,6 +549,41 @@ fn memory_after(
 }
 
 #[test]
+fn a_frame_made_page_by_page_is_made_at_once() {
+    // lea r11, [rsp-8000h]; sub rsp, 1000h; or qword ptr [rsp], 0; cmp rsp, r11; jne back to
+    // the sub; sub rsp, 0E0h; mov [rsp+20h], rdi; add rsp, 80E0h; ret.
+    let code = [
+        0x4c, 0x8d, 0x9c, 0x24, 0x00, 0x80, 0xff, 0xff, 0x48, 0x81, 0xec, 0x00, 0x10, 0x00, 0x00,
+        0x48, 0x83, 0x0c, 0x24, 0x00, 0x4c, 0x39, 0xdc, 0x75, 0xef, 0x48, 0x81, 0xec, 0xe0, 0x00,
+        0x00, 0x00, 0x48, 0x89, 0x7c, 0x24, 0x20, 0x48, 0x81, 0xc4, 0xe0, 0x80, 0x00, 0x00, 0xc3,
+    ];
+    let program =
+        vlk_program::program::Program::new(Image::from_code(Isa::X86_64, 0, code.to_vec()));
+    let blocks = lift(&program, 0, code.len() as u64, &FxHashSet::default()).expect("lifts");
+    assert_eq!(blocks.len(), 1, "{blocks:#?}");
+}
+
+#[test]
+fn a_frame_made_page_by_page_is_made_past_the_branch_around_the_loop() {
+    // lea rax, [rsp-1000h]; cmp rsp, rax; je past the loop; sub rsp, 1000h;
+    // or qword ptr [rsp+0FF8h], 0; cmp rsp, rax; jne back to the sub; add rsp, 1000h; ret.
+    let code = [
+        0x48, 0x8d, 0x84, 0x24, 0x00, 0xf0, 0xff, 0xff, 0x48, 0x39, 0xc4, 0x74, 0x15, 0x48, 0x81,
+        0xec, 0x00, 0x10, 0x00, 0x00, 0x48, 0x83, 0x8c, 0x24, 0xf8, 0x0f, 0x00, 0x00, 0x00, 0x48,
+        0x39, 0xc4, 0x75, 0xeb, 0x48, 0x81, 0xc4, 0x00, 0x10, 0x00, 0x00, 0xc3,
+    ];
+    let program =
+        vlk_program::program::Program::new(Image::from_code(Isa::X86_64, 0, code.to_vec()));
+    let blocks = lift(&program, 0, code.len() as u64, &FxHashSet::default()).expect("lifts");
+    assert_eq!(blocks.len(), 1, "{blocks:#?}");
+    let within = &blocks[0].stmts;
+    assert!(
+        within.iter().all(|stmt| stmt.targets().next().is_none()),
+        "{within:#?}"
+    );
+}
+
+#[test]
 fn repeated_comparisons_of_equal_data_stop_as_their_prefix_says() {
     // The prefixed cmpsb over three equal bytes at rsi and rdi; sete al;
     // movzx eax, al; shl rcx, 8; or rax, rcx; ret: the count left and ZF.

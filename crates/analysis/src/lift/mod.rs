@@ -257,6 +257,10 @@ fn lift_bytes(
     {
         take_stack_results(&mut blocks, program, summaries, addr);
     }
+    if mode == execution::Mode::Analysis {
+        let sp = vlk_arch::arch::stack_pointer(image.isa);
+        stack_probes::join_probe_loops(&mut blocks, sp);
+    }
     Ok(blocks)
 }
 
