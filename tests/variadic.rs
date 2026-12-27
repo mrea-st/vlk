@@ -2169,3 +2169,57 @@ double calls(long long n, double x, int k) { return wide(n, k, 5) + real(x, 2, k
     assert_eq!(count("wide("), 3, "{code}");
     assert_eq!(count("real("), 4, "{code}");
 }
+
+/// What the calls of a variadic function leave in the registers past its named arguments is
+/// none of them, however the function saves those it takes: only the one it reads, on the
+/// stack alone where the named ones fill the registers, or below a frame made page by page.
+#[test]
+fn a_variadic_function_is_known_by_the_registers_it_saves() {
+    let vectors: String = (0..8)
+        .map(|register| format!("movaps %xmm{register}, {}(%rsp)\n", 0x30 + 16 * register))
+        .collect();
+    let high: String = (0..8)
+        .map(|register| format!("movaps %xmm{register}, {}(%rsp)\n", 0x8060 + 16 * register))
+        .collect();
+    let one = "taker:\nsubq $88, %rsp\nmovq %rdx, 48(%rsp)\nxorl %edx, %edx\n\
+        testb $64, %sil\njne 1f\n2: call wanted\naddq $88, %rsp\nret\n\
+        1: leaq 96(%rsp), %rax\nmovl $16, 8(%rsp)\nmovq %rax, 16(%rsp)\n\
+        leaq 32(%rsp), %rax\nmovq %rax, 24(%rsp)\nmovl 48(%rsp), %edx\njmp 2b\n";
+    let filled = format!(
+        "taker:\nsubq $216, %rsp\ntestb %al, %al\nje 1f\n{vectors}\
+        1: leaq 232(%rsp), %rax\nmovl $48, (%rsp)\nmovl $48, 4(%rsp)\nmovq %rax, 8(%rsp)\n\
+        leaq (%rsp), %rax\nmovq %rax, 16(%rsp)\npushq %rax\npushq 232(%rsp)\ncall wanted\n\
+        addq $232, %rsp\nret\n"
+    );
+    let probed = format!(
+        "taker:\npushq %rbx\nleaq -32768(%rsp), %r11\n1: subq $4096, %rsp\norq $0, (%rsp)\n\
+        cmpq %r11, %rsp\njne 1b\nsubq $224, %rsp\nmovq %rdx, 0x8040(%rsp)\nmovq %rsi, %rbx\n\
+        movq %rcx, 0x8048(%rsp)\nmovq %r8, 0x8050(%rsp)\nmovq %r9, 0x8058(%rsp)\n\
+        testb %al, %al\nje 1f\n{high}1: leaq 0x80f0(%rsp), %rax\nmovl $16, 8(%rsp)\n\
+        movl $48, 12(%rsp)\nmovq %rax, 16(%rsp)\nleaq 0x8030(%rsp), %rax\nmovq %rax, 24(%rsp)\n\
+        leaq 8(%rsp), %rdx\nmovq %rbx, %rsi\nleaq 32(%rsp), %rdi\ncall wanted\n\
+        addq $0x80e0, %rsp\npopq %rbx\nret\n"
+    );
+    // The registers past the named ones hold what the function was entered with.
+    let caller = "caller:\npushq %rbx\nmovq %rdx, %rbx\nmovl $2, %esi\nmovl $5, %edi\n\
+        xorl %eax, %eax\ncall taker\naddq %rbx, %rax\npopq %rbx\nret\n";
+    let stacked = "caller:\nsubq $8, %rsp\nmovl $1, %edi\nmovl $2, %esi\nmovl $3, %edx\n\
+        movl $4, %ecx\nmovl $5, %r8d\nmovl $6, %r9d\nxorl %eax, %eax\npushq $8\npushq $7\n\
+        call taker\npopq %rcx\npopq %rsi\naddq $8, %rsp\nret\n";
+    for (name, taker, caller, call) in [
+        ("one", one, caller, "taker(5, 2)"),
+        ("filled", &filled, stacked, "taker(1, 2, 3, 4, 5, 6, 7, 8)"),
+        ("probed", &probed, caller, "taker(5, 2)"),
+    ] {
+        let mut assembly = format!(
+            ".text\n.globl taker\n.type taker,@function\n{taker}.size taker,.-taker\n\
+             .globl caller\n.type caller,@function\n{caller}.size caller,.-caller\n"
+        );
+        assembly.push_str(".section .note.GNU-stack,\"\",@progbits\n");
+        let mut binary =
+            common::compiler::assembled("variadic-saves", "x86_64-linux-gnu", &assembly);
+        let address = binary.find("caller").unwrap().addr;
+        let code = binary.decompile(address, None).unwrap();
+        assert!(code.contains(call), "{name}: {call}\n{code}");
+    }
+}

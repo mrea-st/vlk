@@ -48,18 +48,34 @@ pub(crate) fn further_arguments(
     let arguments = convention.arguments();
     // A System V function saves the vector registers in a block of its own.
     let entry = if convention == Convention::SysV { 3 } else { 1 };
-    let stores_last = |block: &vlk_ir::ir::Block| {
+    let stores = |block: &vlk_ir::ir::Block, register: Option<&RegisterIndex>| {
         block.stmts.iter().any(|stmt| {
             matches!(&stmt.kind, StmtKind::Store { value: Expr::Reg { index, .. }, .. }
-                if Some(index) == arguments.last())
+                if Some(index) == register)
         })
+    };
+    let saves = |block| {
+        stores(block, arguments.last())
+            || convention == Convention::SysV && stores(block, convention.float_arguments().first())
+    };
+    // Code that takes one further integer saves no register but that of it, and counts those
+    // before it.
+    let counts = |stmt: &Stmt| {
+        matches!(&stmt.kind, StmtKind::Store { value: Expr::Const(count, _), width: 4, .. }
+            if *count != 0 && count.is_multiple_of(8) && *count < 8 * arguments.len() as u64)
+    };
+    let counted = || {
+        convention == Convention::SysV
+            && (blocks.iter().take(1))
+                .any(|block| (arguments.iter()).any(|one| stores(block, Some(one))))
+            && blocks.iter().flat_map(|block| &block.stmts).any(counts)
     };
     let on_stack = isa == vlk_base::target::Isa::I386 && convention.stack_arguments().is_some();
     if on_stack && !addresses_frame(isa, blocks) {
         return Further::default();
     }
     let apple = apple.filter(|_| addresses_frame(isa, blocks));
-    if !(on_stack || apple.is_some() || blocks.iter().take(entry).any(stores_last)) {
+    if !(on_stack || apple.is_some() || blocks.iter().take(entry).any(saves) || counted()) {
         return Further::default();
     }
     let mut ir = FunctionIr::new(isa, convention, blocks.to_vec());

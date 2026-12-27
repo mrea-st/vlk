@@ -129,19 +129,26 @@ fn sysv_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
         if ir.declaration.convention == Convention::SysV && guard.is_none() {
             return None;
         }
-        // The integer registers past the named ones, each 8 bytes past the one
-        // before, up to the last. A named one may be kept elsewhere.
-        let last = arguments.len() - 1;
-        let end = offset_of(arguments[last])?;
-        let first = (0..=last)
-            .rev()
-            .take_while(|&position| {
-                offset_of(arguments[position])
-                    == Some(end.wrapping_sub(8 * (last - position) as u64))
-            })
-            .last()?;
         // Every floating-point argument register, both halves, 16 bytes apart.
         let float_base = offset_of(floats[0])?;
+        // The integer registers past the named ones, each 8 bytes past the one
+        // before, up to the last. A named one may be kept elsewhere, as are all where the
+        // named ones fill the registers, before the floats.
+        let last = arguments.len() - 1;
+        let end = offset_of(arguments[last]);
+        let filled = ir.declaration.convention == Convention::SysV
+            && end != Some(float_base.wrapping_sub(8));
+        let first = if filled {
+            arguments.len()
+        } else {
+            (0..=last)
+                .rev()
+                .take_while(|&position| {
+                    offset_of(arguments[position])
+                        == end.map(|end| end.wrapping_sub(8 * (last - position) as u64))
+                })
+                .last()?
+        };
         let whole = (0u64..).zip(floats).all(|(position, register)| {
             let low = float_base.wrapping_add(16 * position);
             offset_of(*register) == Some(low)
