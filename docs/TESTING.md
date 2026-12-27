@@ -27,7 +27,9 @@ cargo clippy --workspace --all-targets --features validate -- -D warnings
   tests of one file, each a module of [suite.rs](../tests/suite.rs),
   and `cargo test -p vlk-analysis lift::mips32` the unit tests of one module.
 - `--profile release-test` runs the tests on optimized code without the link-time optimization of
-  `--release`, which takes minutes for each test binary.
+  `--release`, which takes minutes for each test binary. Build the program with it too while working
+  on it: `cargo build --profile release-test` takes a third of the time and writes
+  `target/release-test/vlk`, which is about 5 % slower.
 - The tests run with the analysis cache off (`VLK_CACHE=off`, set in
   [.cargo/config.toml](../.cargo/config.toml)), so no run reads a cache an earlier
   one left beside a fixture.
@@ -248,14 +250,14 @@ b.libraryType("struct IUnknownVtbl");
 To compare builds on fixed requests, for one function, for whole binaries and with a cache:
 
 ```bash
-uv run --no-project python tools/timing.py OLD/vlk target/release/vlk
+uv run --no-project python tools/timing.py OLD/vlk target/release-test/vlk
 ```
 
-It prints the median elapsed time, CPU time and peak memory, and fails when the builds print
-different text. For the throughput on another binary:
+Build both with the same profile. It prints the median elapsed time, CPU time and peak memory, and
+fails when the builds print different text. For the throughput on another binary:
 
 ```bash
-uv run tests/scripts/throughput.py target/release/vlk tests/fixtures/go_probe
+uv run tests/scripts/throughput.py target/release-test/vlk tests/fixtures/go_probe
 ```
 
 ## Bounded verification, fuzzing and Miri

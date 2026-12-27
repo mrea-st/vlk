@@ -189,12 +189,12 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
 [profile.dev]
 opt-level = 2
 
+# What `cargo install vlk` builds: a few minutes for about 5 % more speed.
 [profile.release]
 lto = "fat"
 codegen-units = 1
 
-# For tests that need the speed of a release build: each test binary would take
-# minutes to link with the settings above.
+# For everything built during development that needs the speed of a release build.
 [profile.release-test]
 inherits = "release"
 lto = false
