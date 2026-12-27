@@ -41,6 +41,15 @@ data symbols and decoded strings. `vlk --disasm --json` prints instruction recor
 `-D --addresses` appends instruction addresses to statements, and `-D --json` prints
 pseudo-C with a line-to-address map. See [instruction addresses](INSTRUCTION_ADDRESSES.md).
 
+To compile the C yourself, use GCC or Clang with the flags its tests use:
+
+```sh
+cc -c -fwrapv -fno-strict-aliasing -ffp-contract=off output.c
+```
+
+Machine integers wrap, any pointer may reach any object, and each float operation rounds on its
+own. C promises none of this, so without the flags an optimizing compiler may change results.
+
 ## Threads
 
 Whole-binary work uses the available CPU cores. Set `VLK_THREADS=1` to run with one
