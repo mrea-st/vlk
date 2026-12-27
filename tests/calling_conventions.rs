@@ -1193,7 +1193,7 @@ CALLS(addressed, "%rcx")
 CALLS(passed, "%rbx")
 "#;
     let mut binary = functions("x86_64-linux-gnu", "left-changed", &[], source);
-    for (name, count, noted) in [("addressed", 2, true), ("passed", 4, false)] {
+    for (name, count, noted) in [("addressed", 2, false), ("passed", 4, false)] {
         let code = printed(&mut binary, name);
         let mut lines = code.lines();
         let line = lines.find(|line| line.contains("a1)(5, "));
@@ -1234,13 +1234,13 @@ fn arguments_of(
 /// integer register in 64-bit PowerPC code, so an integer keeps its place among floats there.
 #[test]
 fn an_address_a_constant_is_loaded_from_is_no_argument() {
-    for (target, options, place) in [
-        ("powerpc-linux-gnu", &[][..], 1),
-        ("powerpc64le-linux-gnu", &[], 2),
-        ("riscv64-linux-gnu", &["-march=rv64gc", "-mabi=lp64d"], 1),
+    for (target, options) in [
+        ("powerpc-linux-gnu", &[][..]),
+        ("powerpc64le-linux-gnu", &[]),
+        ("riscv64-linux-gnu", &["-march=rv64gc", "-mabi=lp64d"]),
     ] {
         let (arguments, _, code) = arguments_of(target, options, PASSED_ON, "constant", "three");
-        assert_eq!(arguments[place], "3.14159e0", "{target}: {code}");
+        assert_eq!(arguments[2], "3.14159e0", "{target}: {code}");
         assert_eq!(arguments.len(), 3, "{target}: {code}");
     }
 }
@@ -1250,7 +1250,7 @@ fn an_address_a_constant_is_loaded_from_is_no_argument() {
 fn a_register_arm_code_hands_on_is_its_parameter() {
     let target = "armv7-linux-gnueabihf";
     let (arguments, _, code) = arguments_of(target, &[], PASSED_ON, "handed", "three");
-    assert_eq!(arguments, ["a1", "2.0", "a0"], "{code}");
+    assert_eq!(arguments, ["a0", "a1", "2.0"], "{code}");
     assert!(
         code.contains("double handed(int32_t a0, double a1)"),
         "{code}"

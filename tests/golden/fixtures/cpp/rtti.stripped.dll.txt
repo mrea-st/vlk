@@ -228,7 +228,7 @@ int32_t dispatch(uint64_t *a0) {
 -- decompile
 /* vlk pseudo-C: dispatch_multiple @ 0x1800011a0 */
 int64_t dispatch_multiple(uint64_t *a0) {
-    return ((uint64_t (*)())(*(uint64_t *)a0[2]))(a0 + 0x2);
+    return /* unknown call arguments */ ((uint64_t (*)())(*(uint64_t *)a0[2]))(a0 + 0x2);
 }
 
 == 0x1800011b0 single

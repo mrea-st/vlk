@@ -47,7 +47,7 @@ void fill_bytes(unsigned char *dst, unsigned char value, uint32_t n) {
 /* vlk pseudo-C: string_length @ 0x2019c */
 /* ref: 0x3026c .got */
 uint32_t string_length(const char *s) {
-    return /* unknown call arguments */ ((uint32_t (*)())(uintptr_t)g_3026c)(s);
+    return ((uint32_t (*)())(uintptr_t)g_3026c)(s);
 }
 -- references
 0x3026c .got

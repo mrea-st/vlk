@@ -1155,7 +1155,8 @@ fn a_call_after_one_whose_integer_result_is_read_passes_no_float() {
     let source = "struct out { void *to; const struct calls *calls; };\n\
         struct calls { int (*text)(void *, const char *, long); double (*level)(void *);\n\
         void (*take)(void *, double); int (*(*find)(void *))(void *, int); };\n\
-        int found(struct out *o) { return o->calls->find(o->to)(o->to, 3) + 1; }\n\
+        int found(struct out *o) { if (o->calls->text(o->to, \"a\", 1)) return 1;\n\
+        return o->calls->find(o->to)(o->to, 3) + 1; }\n\
         int tested(struct out *o) { if (o->calls->text(o->to, \"a\", 1)) return 1;\n\
         if (o->calls->text(o->to, \"bc\", 2)) return 1; return 5 + o->calls->text(o->to, \"d\", 1); }\n\
         int passed(struct out *o) { o->calls->take(o->to, o->calls->level(o->to)); return 1; }\n\
@@ -1203,8 +1204,9 @@ fn a_call_passes_what_every_path_sets_for_it() {
         )
     };
     let look = " call look@PLT\n";
-    let branch = " cmpl $0, last(%rip)\n je 5f\n mov $9, %esi\n call pair@PLT\n jmp 4f\n\
-                  5: xor %edi, %edi\n call pair@PLT\n";
+    let peek = " call peek@PLT\n";
+    let branch = " cmpl $0, last(%rip)\n je 5f\n mov $9, %esi\n call both@PLT\n jmp 4f\n\
+                  5: xor %edi, %edi\n call both@PLT\n";
     let assembly = [
         ".text\n",
         &function("one", " call other@PLT\n mov $7, %edi\n call look@PLT\n"),
@@ -1213,10 +1215,10 @@ fn a_call_passes_what_every_path_sets_for_it() {
             " call other@PLT\n mov $7, %edi\n mov $8, %esi\n call pair@PLT\n",
         ),
         &function("three", &shared("", look, " mov %eax, %edx\n")),
-        &function("popped", &shared(" push %rax\n", look, " pop %rdx\n")),
+        &function("popped", &shared(" push %rax\n", peek, " pop %rdx\n")),
         &function(
             "stored",
-            &shared("", look, " mov %eax, %edx\n mov %edx, last(%rip)\n"),
+            &shared("", peek, " mov %eax, %edx\n mov %edx, last(%rip)\n"),
         ),
         &function("equal", &shared("", branch, " mov %eax, %edx\n")),
         &function(
@@ -1233,9 +1235,9 @@ fn a_call_passes_what_every_path_sets_for_it() {
         ("one", "look(", 1),
         ("two", "pair(", 2),
         ("three", "look(", 3),
-        ("popped", "look(", 2),
-        ("stored", "look(", 2),
-        ("equal", "pair(", 2),
+        ("popped", "peek(", 2),
+        ("stored", "peek(", 2),
+        ("equal", "both(", 3),
         ("narrowed", "pair(", 3),
     ] {
         let address = binary.find(name).unwrap().addr;
@@ -1314,8 +1316,76 @@ fn a_double_is_one_wherever_its_call_passes_it() {
     }
 }
 
-/// What a call takes from the stack is told from a word that keeps the stack aligned, also
-/// where the words are popped before the function goes on.
+/// An argument whose register the code also uses for something else is passed all the same,
+/// where other calls through the same pointer show it or it is the only first argument.
+#[test]
+fn a_call_through_a_pointer_keeps_an_argument_used_elsewhere() {
+    let source = "struct ops { int (*one)(long); int (*two)(long, long); }; struct ops *ops;\n\
+        int (*hook)(long, long); extern long state; void note(long);\n\
+        int sets(long a) { return hook(a + 1, 7) + 1; }\n\
+        int tests(long *p) { long v = p[1]; if (v > 9) return 3; return hook(1, v) + 1; }\n\
+        int first(long *p) { long v = p[2]; if (v > 9) return 3; return ops->one(v) + 1; }\n\
+        int member(struct ops *o, long *p) { long v = p[1]; if (v == 4) return o->two(3, 8) + 2;\n\
+        if (v > 9) return 3; return o->two(1, v) + 1; }\n";
+    for (target, abi) in [
+        ("x86_64-linux-gnu", &[][..]),
+        ("aarch64-linux-gnu", &[]),
+        ("riscv64-linux-gnu", &["-march=rv64gc", "-mabi=lp64d"]),
+        ("armv7-linux-gnueabihf", &[]),
+    ] {
+        let flag = format!("--target={target}");
+        let flags = [&[flag.as_str(), "-O2"], abi].concat();
+        let Some(mut binary) = common::compiler::object("used-elsewhere", &flags, source) else {
+            continue;
+        };
+        for (function, count) in [("sets", 2), ("tests", 2), ("first", 1), ("member", 2)] {
+            let address = binary.find(function).unwrap().addr;
+            let code = binary.decompile(address, None).unwrap();
+            let calls = arguments_through_pointers(&code);
+            assert!(!calls.is_empty(), "{target}:\n{code}");
+            // Nothing tells which functions of these call through one variable.
+            let split = ["riscv", "arm"].iter().any(|isa| target.starts_with(isa));
+            let told = !(split && function == "tests");
+            assert!(
+                calls.iter().all(|passed| *passed == count) || !told && code.contains("/* unknown"),
+                "{target} {function}: {calls:?}\n{code}"
+            );
+        }
+    }
+}
+
+/// What a function only hands on to a call through a pointer is a parameter of it, as its
+/// callers set it.
+#[test]
+fn a_parameter_only_handed_on_through_a_pointer_is_one() {
+    let source = "struct file { int (*seek)(struct file *, long, int); };\n\
+        __attribute__((noinline)) int relay(struct file *f, long to, int from) {\n\
+        return f->seek(f, to, from); }\n\
+        int ends(struct file *f) { return relay(f, 5, 2) + 1; }\n";
+    for target in [
+        "x86_64-linux-gnu",
+        "aarch64-linux-gnu",
+        "armv7-linux-gnueabihf",
+    ] {
+        let flags = [&*format!("--target={target}"), "-O2"];
+        let Some(mut binary) = common::compiler::object("only-handed-on", &flags, source) else {
+            continue;
+        };
+        for (function, passed) in [("relay", "(a0, a1, a2)"), ("ends", ", 5, 2)")] {
+            let address = binary.find(function).unwrap().addr;
+            let code = binary.decompile(address, None).unwrap();
+            assert!(code.contains(passed), "{target}:\n{code}");
+            // On x86-64 nothing tells the registers after them from more parameters.
+            let open = function == "relay" && target.starts_with("x86_64");
+            assert_eq!(code.contains("/* unknown"), open, "{target}:\n{code}");
+            assert!(!code.contains("on entry"), "{target}:\n{code}");
+        }
+    }
+}
+
+/// What a call takes from the stack is told from a word that keeps the stack aligned, where
+/// the words are popped before the function goes on, and where the call is laid out before
+/// the code that leads to it.
 #[test]
 fn words_on_the_stack_of_a_call_through_a_pointer_are_counted() {
     let registers = "movl $1, %edi; movl $2, %esi; movl $3, %edx; movl $4, %ecx; \
@@ -1325,11 +1395,16 @@ fn words_on_the_stack_of_a_call_through_a_pointer_are_counted() {
          popq %rdx; popq %rcx; testl %eax, %eax; je 1f; call *8(%rbx); 1: xorl %eax, %eax; \
          popq %rbx; ret"
     );
+    let before = format!(
+        "pushq %rbx; movq %rdi, %rbx; subq $8, %rsp; {registers}; pushq $7; jmp 3f; \
+         2: call *(%rbx); addq $16, %rsp; popq %rbx; ret; 3: testq %rbx, %rbx; jne 2b; ud2"
+    );
     let aligned = "push {r3, lr}; ldr.w ip, [r0]; movs r0, #1; movs r1, #2; movs r2, #3; \
         movs r3, #4; blx ip; adds r0, #1; pop {r3, pc}";
     let seven = "(1, 2, 3, 4, 5, 6, 7)";
     for (target, kind, body, passed) in [
         ("x86_64-linux-gnu", "@function", &*popped, seven),
+        ("x86_64-linux-gnu", "@function", &*before, seven),
         ("thumbv7m-none-eabi", "%function", aligned, "(1, 2, 3, 4)"),
     ] {
         let source =
@@ -1342,5 +1417,49 @@ fn words_on_the_stack_of_a_call_through_a_pointer_are_counted() {
         let address = binary.find("f").unwrap().addr;
         let code = binary.decompile(address, None).unwrap();
         assert!(code.contains(passed), "{target}:\n{code}");
+        assert!(!code.contains("local_"), "{target}:\n{code}");
     }
+}
+
+/// A word pushed for a call in a loop is no variable of the function.
+#[test]
+fn a_word_pushed_in_a_loop_is_an_argument() {
+    let source = "struct ops { int (*eight)(long, long, long, long, long, long, long, long);\n\
+        void (*done)(void); };\n\
+        int each(struct ops *o, long n) { int r = 0;\n\
+        for (long i = 0; i < n; i++) { r += o->eight(i, 1, 2, 3, 4, 5, 6, i);\n\
+        if (r < 0) { o->done(); break; } } return r; }\n";
+    let flags = ["--target=x86_64-linux-gnu", "-O2"];
+    let Some(mut binary) = common::compiler::object("pushed-in-a-loop", &flags, source) else {
+        return;
+    };
+    let address = binary.find("each").unwrap().addr;
+    let code = binary.decompile(address, None).unwrap();
+    assert!(code.contains(", 1, 2, 3, 4, 5, 6, "), "{code}");
+    assert!(!code.contains("local_"), "{code}");
+}
+
+/// How many arguments each call in `code` through a pointer cast to a function passes.
+fn arguments_through_pointers(code: &str) -> Vec<usize> {
+    let after = |at: usize| {
+        let mut depth = 1;
+        let called = code[at..].find(|c| {
+            depth += i32::from(c == '(') - i32::from(c == ')');
+            depth == 0
+        })?;
+        let list = code[at + called + 1..].strip_prefix('(')?;
+        let (mut depth, mut count) = (1, usize::from(!list.starts_with(')')));
+        for c in list.chars() {
+            depth += i32::from(c == '(') - i32::from(c == ')');
+            if depth == 0 {
+                return Some(count);
+            }
+            count += usize::from(c == ',' && depth == 1);
+        }
+        None
+    };
+    let casts = code
+        .match_indices("(*)())")
+        .map(|(at, cast)| at + cast.len());
+    casts.filter_map(after).collect()
 }

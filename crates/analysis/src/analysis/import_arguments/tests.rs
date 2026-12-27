@@ -293,6 +293,10 @@ fn floating_point_arguments_take_the_positions_no_integer_does() {
         result_address: None,
         full: false,
         unused: 0,
+        values: Default::default(),
+        counts_vectors: false,
+        tail: false,
+        aligned: false,
         doubles: Default::default(),
     };
     fn registers(count: usize, set: &[usize]) -> Vec<Register> {
@@ -762,6 +766,10 @@ fn site(integers: [Register; 4], floats: [Register; 3]) -> Site {
         result_address: None,
         full: false,
         unused: 0,
+        values: Default::default(),
+        counts_vectors: false,
+        tail: false,
+        aligned: false,
         doubles: Default::default(),
     }
 }
@@ -1575,4 +1583,79 @@ fn a_format_tells_the_values_of_two_words() {
     assert_eq!(told("%f", [Set, Set, Handed, Handed]), None);
     assert_eq!(told("%d %d %d", [Set; 4]), None);
     assert_eq!(told("none", passed), None);
+}
+
+/// What the first of `functions`, each with one call, passes where all call one import.
+fn passed(functions: Vec<Vec<Vec<Stmt>>>) -> (usize, bool) {
+    let sites: Vec<Site> = functions.into_iter().flat_map(sites).collect();
+    let count = super::counts::count(&sites[0], super::counts::shown(&sites), true);
+    (count.known, count.open)
+}
+
+#[test]
+fn an_argument_tested_before_the_call_is_passed() {
+    let elsewhere = vec![vec![
+        assign(0, load(19)),
+        assign(1, load(20)),
+        call(IMPORT),
+        ret(),
+    ]];
+    // ldr x1, [x20]; cbz x1; mov x0, #1; bl f
+    let tests = vec![
+        vec![assign(1, load(20)), branch(1, 2)],
+        vec![assign(0, Expr::number(1)), call(IMPORT), ret()],
+        vec![ret()],
+    ];
+    assert_eq!(passed(vec![tests.clone(), elsewhere]), (2, false));
+    // Nothing else shows the second, but the code wrote it.
+    assert_eq!(passed(vec![tests]), (1, true));
+    // The first is there where the code wrote it, and the next is as the function was entered.
+    let first = vec![
+        vec![assign(0, load(20)), branch(0, 2)],
+        vec![call(IMPORT), ret()],
+        vec![assign(0, Expr::number(1)), ret()],
+    ];
+    assert_eq!(passed(vec![first]), (1, false));
+}
+
+#[test]
+fn what_the_code_uses_otherwise_shows_no_argument() {
+    // ldr x0, [x20]; cbz x0, the call: it would pass zero.
+    let zero = vec![
+        vec![assign(0, load(20)), branch(0, 2)],
+        vec![assign(0, Expr::number(1)), ret()],
+        vec![call(IMPORT), ret()],
+    ];
+    assert_eq!(passed(vec![zero]), (0, false));
+    // mov x0, #0; cbz x9; the call, and on the other path that zero is returned.
+    let result = vec![
+        vec![assign(0, Expr::number(0)), branch(9, 2)],
+        vec![call(IMPORT), ret()],
+        vec![ret()],
+    ];
+    assert_eq!(passed(vec![result]), (0, false));
+    // The second is only where the first comes from.
+    let through = vec![vec![
+        assign(1, load(20)),
+        assign(0, load(1)),
+        call(IMPORT),
+        ret(),
+    ]];
+    assert_eq!(passed(vec![through]), (1, false));
+}
+
+#[test]
+fn a_path_that_never_reaches_the_call_hides_no_argument() {
+    let sets = |value| {
+        vec![vec![
+            assign(0, load(value)),
+            assign(1, load(20)),
+            call(IMPORT),
+            ret(),
+        ]]
+    };
+    // Code after a call that never returns falls into the block of the call.
+    let falls = vec![vec![call(OTHER), assign(0, load(19)), call(IMPORT), ret()]];
+    assert_eq!(passed(vec![sets(19), falls.clone()]), (2, false));
+    assert_eq!(passed(vec![falls, sets(19)]), (1, true));
 }

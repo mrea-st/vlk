@@ -336,7 +336,7 @@ int64_t sub_201bd0(uint64_t *a0) {
 -- decompile
 /* vlk pseudo-C: sub_201be0 @ 0x201be0 */
 int64_t sub_201be0(uint64_t *a0) {
-    return /* unknown call arguments */ ((uint64_t (*)())(*(uint64_t *)*a0))(a0); /* vtable slot 0 */
+    return ((uint64_t (*)())(*(uint64_t *)*a0))(a0); /* vtable slot 0 */
 }
 
 == 0x201be8 -

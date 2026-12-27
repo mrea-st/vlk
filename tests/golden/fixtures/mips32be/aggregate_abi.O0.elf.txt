@@ -92,7 +92,7 @@ struct abi_hfa1 abi_hfa1_adjust(struct abi_hfa1 value, double bias) {
     _Alignas(16) struct __attribute__((packed)) { double f_0; } local_0; /* [sp-10] */
 
     local_0.f_0 = ((union { uint64_t bits; double value; }){ .bits = value_bits_2 | (uint64_t)value_bits << 32 }).value + bias;
-    uint32_t v3 = ((uint32_t (*)())(uintptr_t)g_31158)(result_address, &local_0.f_0, 8);
+    uint32_t v1 = ((uint32_t (*)())(uintptr_t)g_31158)(result_address, &local_0.f_0, 8);
     return result;
 }
 -- references
@@ -114,7 +114,7 @@ struct abi_hfa2 abi_hfa2_adjust(struct abi_hfa2 value, double bias) {
     local_0.f_0 = value_bits;
     local_0.f_4 = value_bits_2;
     local_0.f_8 = value.b + bias;
-    uint32_t v3 = ((uint32_t (*)())(uintptr_t)g_31158)(result_address, &local_0.f_0, 16);
+    uint32_t v1 = ((uint32_t (*)())(uintptr_t)g_31158)(result_address, &local_0.f_0, 16);
     return result;
 }
 -- references
@@ -139,7 +139,7 @@ struct abi_hfa3 abi_hfa3_adjust(struct abi_hfa3 value, double bias) {
     local_0.f_8 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address, 4);
     local_0.f_c = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x4, 4);
     local_0.f_10 = value.c + bias;
-    uint32_t v3 = ((uint32_t (*)())(uintptr_t)g_31158)(result_address, &local_0.f_0, 24);
+    uint32_t v1 = ((uint32_t (*)())(uintptr_t)g_31158)(result_address, &local_0.f_0, 24);
     return result;
 }
 -- references
@@ -166,7 +166,7 @@ struct abi_hfa4 abi_hfa4_adjust(struct abi_hfa4 value, double bias) {
     local_0.f_10 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x8, 4);
     local_0.f_14 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0xc, 4);
     local_0.f_18 = value.d + bias;
-    uint32_t v5 = ((uint32_t (*)())(uintptr_t)g_31158)(result_address, &local_0.f_0, 32);
+    uint32_t v1 = ((uint32_t (*)())(uintptr_t)g_31158)(result_address, &local_0.f_0, 32);
     return result;
 }
 -- references

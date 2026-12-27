@@ -1276,6 +1276,64 @@ pub(super) fn register_calls(
     targets
 }
 
+/// Where a function finds the pointer it calls through: the loads that lead there, the last
+/// first, from an address or a value it was given.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Pointer {
+    from: Value,
+    offsets: Vec<u64>,
+}
+
+impl Pointer {
+    /// The variable that holds it.
+    pub(super) fn variable(&self) -> Option<u64> {
+        match (self.from, self.offsets.as_slice()) {
+            (Value::Const(address, _), [0]) => Some(address),
+            _ => None,
+        }
+    }
+
+    /// The register the function was given what leads to it in.
+    pub(super) fn parameter(&self) -> Option<RegisterIndex> {
+        match self.from {
+            Value::Sym(Base::Entry(register), _) => Some(register),
+            _ => None,
+        }
+    }
+}
+
+/// Where each call in `blocks` through a pointer finds it, by its block and position.
+pub(super) fn pointers(program: &Program, blocks: &[Block]) -> FxHashMap<(usize, usize), Pointer> {
+    /// More loads than this lead to no structure two calls would share.
+    const LONGEST: usize = 8;
+    fn through(stmt: &Stmt) -> Option<&Expr> {
+        stmt.call()
+            .filter(|call| call.target.is_none())?
+            .through
+            .as_ref()
+    }
+    let mut found = FxHashMap::default();
+    trace(program, blocks, through, |at, tracker, mut value| {
+        let loads = tracker.loads.borrow();
+        let mut offsets = Vec::new();
+        while let Value::Sym(base, offset) = value
+            && offsets.len() < LONGEST
+        {
+            offsets.push(offset);
+            let Some(from) = loads.get(&base) else {
+                value = Value::Sym(base, 0);
+                break;
+            };
+            value = *from;
+        }
+        if !offsets.is_empty() && !matches!(value, Value::Unknown | Value::Import(_)) {
+            let from = value.key();
+            found.insert(at, Pointer { from, offsets });
+        }
+    });
+    found
+}
+
 /// The variable the value `name` was loaded from and the function it holds as the program
 /// starts.
 fn held_first(tracker: &Tracker<'_>, name: Base) -> Option<(u64, u64)> {

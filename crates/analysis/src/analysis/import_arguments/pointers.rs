@@ -1,0 +1,380 @@
+//! What the calls through pointers pass. Those through one variable reach functions of one
+//! type, wherever in the program they are, as do those of a function through one parameter of
+//! it or one member of what that points to.
+
+use std::cell::LazyCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_arch::arch::RegisterIndex;
+use vlk_base::target::Isa;
+use vlk_ir::ir::visit::{for_each_expr_read, for_each_write, low_word};
+use vlk_ir::ir::{Block, Expr, Stmt, StmtKind};
+use vlk_loader::loader::Image;
+use vlk_loader::loader::discover::Reference;
+use vlk_program::program::{IntegersShown, PointerCall, Program};
+use vlk_types::types::Convention;
+
+use super::counts;
+use super::{
+    Read, Register, Site, argument_registers, arguments, drop_lift, float_given, float_registers,
+    given, handing, is_target, last_set, lifted, may_pass, parameters_of, passed_by_each, sites_of,
+    through_pointer,
+};
+use crate::analysis::indirect::{self, Pointer};
+use crate::registers::RegisterSet;
+
+/// The calls through pointers in a function, by the address of each.
+struct Calls {
+    /// What each shows, once for every way its code is laid out.
+    sites: BTreeMap<u64, Vec<Site>>,
+    pointers: FxHashMap<u64, Pointer>,
+}
+
+impl Calls {
+    fn of(program: &Program, address: u64, blocks: &[Block]) -> Option<Self> {
+        let image = program.image();
+        let convention = crate::lift::convention_of(program, address);
+        if image.go_code(address) || convention.arguments().is_empty() {
+            return None;
+        }
+        // Each call stands for a callee of its own, at an address no code has.
+        let mut calls = FxHashMap::default();
+        let mut holders: FxHashMap<u64, Holders> = FxHashMap::default();
+        for (block, body) in blocks.iter().enumerate() {
+            for (position, stmt) in body.stmts.iter().enumerate() {
+                if let Some(through) = through_pointer(image, convention, stmt)
+                    && let Some(at) = stmt.at
+                {
+                    calls.insert((block, position), !at);
+                    let holders = holders.entry(!at).or_default();
+                    holders.add(through);
+                    holders.loaded(&body.stmts[..position], stmt);
+                }
+            }
+        }
+        if calls.is_empty() {
+            return None;
+        }
+        let registers = argument_registers(image, convention);
+        let read = LazyCell::new(|| Read::of(image, blocks, convention).parameters);
+        let leaves = |stmt: &_| given::left(program, stmt);
+        let targets = calls.values().copied().collect();
+        let pointers: FxHashMap<u64, Pointer> = indirect::pointers(program, blocks)
+            .into_iter()
+            .filter_map(|(at, pointer)| Some((!calls.get(&at)?, pointer)))
+            .collect();
+        let mut sites: BTreeMap<u64, Vec<Site>> = BTreeMap::new();
+        for site in sites_of(image, blocks, convention, &targets, &calls, &leaves) {
+            let mut site = handing(site, &registers, |register| read.contains(register));
+            let holders = &holders[&site.target];
+            let integers = site.integers.len();
+            let states = site.integers.iter_mut().chain(&mut site.floats);
+            for (position, (register, state)) in registers.iter().zip(states).enumerate() {
+                if holders.hold(*register, position) {
+                    *state = Register::Held;
+                    if position < integers {
+                        site.values.drop(position);
+                    }
+                } else if (1..integers).contains(&position) && holders.before.contains(register) {
+                    site.values.computed |= 1 << position;
+                }
+            }
+            let pointer = pointers.get(&!site.target);
+            let led = pointer.is_some_and(|pointer| pointer.parameter() == Some(registers[0]));
+            site.values.led = u16::from(led);
+            // A function called through a pointer seldom takes nothing.
+            site.values.dropped = 0;
+            sites.entry(!site.target).or_default().push(site);
+        }
+        Some(Self { sites, pointers })
+    }
+
+    /// What the calls show together that go through the same pointer as the one at `at`.
+    fn shown(&self, program: &Program, address: u64, at: u64) -> IntegersShown {
+        let own = &self.sites[&at];
+        let Some(pointer) = self.pointers.get(&at) else {
+            return counts::shown(own);
+        };
+        let beside = self.through(pointer);
+        let Some(variable) = pointer.variable() else {
+            return beside;
+        };
+        let others = reaching(program, variable);
+        (others.iter().filter(|other| **other != address)).fold(beside, |shown, other| {
+            let calls = program.facts().variable_calls.get_or(*other, || {
+                let blocks = lifted(program, *other);
+                let calls = blocks.and_then(|blocks| Self::of(program, *other, &blocks));
+                let calls = calls.map_or_else(Vec::new, |calls| {
+                    let variables = calls.pointers.values().filter_map(Pointer::variable);
+                    let variables: BTreeSet<u64> = variables.collect();
+                    let shown = |variable| {
+                        let held = |pointer: &&Pointer| pointer.variable() == Some(variable);
+                        let pointer = calls.pointers.values().find(held)?;
+                        Some((variable, calls.through(pointer)))
+                    };
+                    variables.into_iter().filter_map(shown).collect()
+                });
+                drop_lift(program, *other);
+                calls.into()
+            });
+            let here = calls.iter().filter(|(held, _)| *held == variable);
+            here.fold(shown, |shown, (_, calls)| shown.with(*calls))
+        })
+    }
+
+    fn through(&self, pointer: &Pointer) -> IntegersShown {
+        let same = |at: &u64| self.pointers.get(at) == Some(pointer);
+        counts::shown(
+            (self.sites.iter()).flat_map(|(at, sites)| sites.iter().filter(move |_| same(at))),
+        )
+    }
+}
+
+/// The registers that lead a call to where it goes.
+#[derive(Default)]
+struct Holders {
+    /// Those with the address of the code.
+    code: FxHashSet<RegisterIndex>,
+    /// Those the address is loaded through.
+    table: FxHashSet<RegisterIndex>,
+    /// Those that either was made from.
+    before: FxHashSet<RegisterIndex>,
+}
+
+impl Holders {
+    fn add(&mut self, through: &Expr) {
+        let of = match through {
+            Expr::Load { .. } => &mut self.table,
+            _ => &mut self.code,
+        };
+        crate::analysis::call_arguments::collect_used_by_target(through, of);
+    }
+
+    /// Adds the registers that `before`, the statements up to the call `stmt`, load the address
+    /// to, where the call names what it loads.
+    fn loaded(&mut self, before: &[Stmt], stmt: &Stmt) {
+        let Some(call) = stmt.call() else { return };
+        let since = before.iter().rev();
+        let mut written = RegisterSet::default();
+        let mut trail: FxHashSet<RegisterIndex> = self.code.union(&self.table).copied().collect();
+        for stmt in since.take_while(|stmt| stmt.call().is_none()) {
+            if let StmtKind::Assign { dest, value } = &stmt.kind
+                && !written.contains(dest.index)
+            {
+                let mut changed = false;
+                for_each_expr_read(value, &mut |register| changed |= written.contains(register));
+                if is_target(dest.index, value, changed, call) {
+                    self.code.insert(dest.index);
+                }
+                // The call may go through a copy of the register.
+                if self.code.contains(&dest.index)
+                    && let Expr::Reg { index, .. } = low_word(value)
+                    && !written.contains(*index)
+                {
+                    self.code.insert(*index);
+                }
+            }
+            for_each_write(stmt, |register| {
+                written.insert(register);
+            });
+            if let StmtKind::Assign { dest, value } = &stmt.kind
+                && trail.remove(&dest.index)
+            {
+                for_each_expr_read(value, &mut |register| {
+                    trail.insert(register);
+                    if !written.contains(register) {
+                        self.before.insert(register);
+                    }
+                });
+            }
+        }
+    }
+
+    /// Whether `register`, the argument register at `position`, holds no argument for it. A
+    /// function is often given the structure it was found in, as the first.
+    fn hold(&self, register: RegisterIndex, position: usize) -> bool {
+        self.code.contains(&register) || position != 0 && self.table.contains(&register)
+    }
+}
+
+/// What the code of the function at `address` shows of its calls through pointers.
+pub(super) fn of(program: &Program, address: u64) -> Arc<FxHashMap<u64, PointerCall>> {
+    let calls = &program.facts().pointer_calls;
+    calls.get_or(address, || Arc::new(find(program, address)))
+}
+
+fn find(program: &Program, address: u64) -> FxHashMap<u64, PointerCall> {
+    let mut found = FxHashMap::default();
+    let Some(blocks) = lifted(program, address) else {
+        return found;
+    };
+    let Some(calls) = Calls::of(program, address, &blocks) else {
+        return found;
+    };
+    let image = program.image();
+    let convention = crate::lift::convention_of(program, address);
+    let known = LazyCell::new(|| parameters_of(program, address, &blocks));
+    let read = LazyCell::new(|| Read::of(image, &blocks, convention).parameters);
+    for (at, sites) in &calls.sites {
+        let shown = calls.shown(program, address, *at);
+        let mut sites = sites.clone();
+        let (mut open, mut handed) = (false, false);
+        for site in &mut sites {
+            if site.full {
+                site.integers.fill(Register::Set);
+                continue;
+            }
+            let mut count = counts::count(site, shown, true);
+            let next = site.integers.get(count.known);
+            if matches!(next, Some(Register::Entered | Register::Handed)) {
+                hand_on(site, count.known, convention, &known, &read);
+                count = counts::count(site, shown, true);
+            }
+            // Those on the stack come after every register.
+            let all = count.known == site.integers.len();
+            handed |= !all
+                && site.integers[..count.known]
+                    .iter()
+                    .any(|state| matches!(state, Register::Handed | Register::Entered));
+            site.settle(count.known);
+            open |= count.open;
+        }
+        let integers = sites.iter().filter_map(|site| last_set(&site.integers));
+        let call = PointerCall {
+            integers: integers.max().unwrap_or(0),
+            open,
+            handed,
+            ..floats(image, convention, &sites)
+        };
+        found.insert(*at, call);
+    }
+    found
+}
+
+/// Tells the registers of `site` past the first `passed` apart that still hold what the
+/// function was entered with, by whether `known` has them as parameters and `read` as ones it reads.
+fn hand_on(
+    site: &mut Site,
+    passed: usize,
+    convention: Convention,
+    (known, left): &(FxHashMap<RegisterIndex, bool>, FxHashSet<RegisterIndex>),
+    read: &FxHashSet<RegisterIndex>,
+) {
+    let registers = convention.arguments().iter().zip(&mut site.integers);
+    let first = convention.arguments()[0];
+    let mut handed = known.get(&first) == Some(&true) || read.contains(&first);
+    for (position, (register, state)) in registers.enumerate() {
+        if position < passed || !matches!(state, Register::Entered | Register::Handed) {
+            continue;
+        }
+        match known.get(register) {
+            Some(true) => {
+                *state = Register::Handed;
+                let unused = !read.contains(register) && !left.contains(register);
+                site.unused |= u16::from(unused) << position;
+            }
+            Some(false) => *state = Register::Lost,
+            // A function that takes nothing in the first takes nothing in a later one.
+            None if position != 0 && !handed => *state = Register::Lost,
+            None => {}
+        }
+        handed |= *state == Register::Handed;
+    }
+}
+
+/// The floats a call passes that shows `sites`, and with them its integers.
+fn floats(image: &Image, convention: Convention, sites: &[Site]) -> PointerCall {
+    let none = PointerCall {
+        registers: None,
+        undecided: false,
+        given: false,
+        integers: 0,
+        open: false,
+        handed: false,
+    };
+    let floats = float_registers(image, convention);
+    if floats.is_empty() || vlk_arch::arch::pointer_bits(image.isa) != 64 {
+        return none;
+    }
+    let set = sites.iter().any(|site| last_set(&site.floats).is_some());
+    let site = &sites[0];
+    if !set || sites.iter().any(|site| site.full) {
+        let mut states = sites.iter().flat_map(|site| &site.floats);
+        return PointerCall {
+            undecided: set || states.any(|state| state.in_place()),
+            given: float_given(site, sites, None, convention).is_some(),
+            ..none
+        };
+    }
+    let Some(mut shown) = arguments(sites, convention, floats) else {
+        return PointerCall {
+            undecided: true,
+            ..none
+        };
+    };
+    let own = &passed_by_each(sites, &mut shown, convention, floats)[0];
+    let more = may_pass(
+        site,
+        sites,
+        Some(&shown),
+        Some(own),
+        false,
+        convention,
+        floats,
+    );
+    let undecided = more.is_some();
+    let more = more.into_iter().flat_map(|more| more.handed);
+    let mut registers: Vec<RegisterIndex> = own.registers().chain(more).collect();
+    registers.sort_by_key(|register| floats.contains(register));
+    PointerCall {
+        registers: Some(registers),
+        undecided,
+        ..none
+    }
+}
+
+/// The functions whose code reaches the variable at `address`, in order.
+fn reaching(program: &Program, address: u64) -> &[u64] {
+    let functions = program.facts().reaching.get_or_init(|| {
+        let image = program.image();
+        let bytes = u64::from(vlk_arch::arch::pointer_bytes(image.isa));
+        let mut found: FxHashMap<u64, Vec<u64>> = FxHashMap::default();
+        for function in image.functions.values() {
+            let Some(code) = (function.size).and_then(|size| image.bytes_from(function.addr, size))
+            else {
+                continue;
+            };
+            for_each_address(image, code, function.addr, &mut |address| {
+                let variable = address.is_multiple_of(bytes)
+                    && (image.section_at(address)).is_some_and(|section| !section.fixed());
+                if variable {
+                    let functions = found.entry(address).or_default();
+                    if functions.last() != Some(&function.addr) {
+                        functions.push(function.addr);
+                    }
+                }
+            });
+        }
+        found
+    });
+    functions.get(&address).map_or(&[], Vec::as_slice)
+}
+
+/// Gives `found` each address that `code`, which begins at `start`, forms or reaches.
+fn for_each_address(image: &Image, code: &[u8], start: u64, found: &mut dyn FnMut(u64)) {
+    if image.isa == Isa::Arm32 {
+        // The code loads addresses from words between its instructions.
+        let words = (start.next_multiple_of(4)..start + code.len() as u64).step_by(4);
+        words
+            .filter_map(|at| image.read_vaddr(at, 4))
+            .for_each(|word| found(image.value(word)));
+    } else if let Some(scan) = crate::lift::scan(image.isa) {
+        scan.references(code, start, &mut |reference| {
+            if let Reference::Data(address) = reference {
+                found(address);
+            }
+        });
+    }
+}

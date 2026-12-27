@@ -47,7 +47,7 @@ void fill_bytes(unsigned char *dst, unsigned char value, unsigned long n) {
 /* vlk pseudo-C: string_length @ 0x20278 */
 /* ref: 0x30368 .got */
 unsigned long string_length(const char *s) {
-    return /* unknown call arguments */ ((uint64_t (*)())g_30368)(s);
+    return ((uint64_t (*)())g_30368)(s);
 }
 -- references
 0x30368 .got

@@ -107,6 +107,12 @@ pub struct Facts {
     /// each call.
     #[serde(skip)]
     pub pointer_calls: Memo<u64, Arc<FxHashMap<u64, PointerCall>>>,
+    /// What the calls in each function through variables show, by the variable.
+    #[serde(skip)]
+    pub variable_calls: Memo<u64, Arc<[(u64, IntegersShown)]>>,
+    /// The functions whose code reaches each variable that may hold an address.
+    #[serde(skip)]
+    pub reaching: OnceLock<FxHashMap<u64, Vec<u64>>>,
     /// Whether the known declaration of a runtime function holds for the
     /// function of its name at each address.
     #[serde(skip)]
@@ -276,12 +282,8 @@ pub struct ImportArguments {
     /// What each call of an import passes, by address, where they differ in it and floats are
     /// among it.
     pub passed: BTreeMap<u64, Arc<Arguments>>,
-    /// How many integer registers a call passes, by address, where its own code leaves it open
-    /// and other calls tell.
-    pub counts: BTreeMap<u64, usize>,
-    /// How many integer registers a call passes, by address, up to the last that every path
-    /// sets for it alone, unless the import takes more at least.
-    pub set: BTreeMap<u64, usize>,
+    /// How many integer registers a call passes, by address, as far as it is known.
+    pub integers: BTreeMap<u64, usize>,
     /// The calls, by address, that pass values of two words in pairs of integer registers.
     pub paired: BTreeMap<u64, Paired>,
     /// The imports called with such a pair where a parameter of theirs would take a
@@ -344,6 +346,44 @@ pub struct PointerCall {
     pub undecided: bool,
     /// Whether it may pass the float another call returned.
     pub given: bool,
+    /// How many integer registers it passes, and whether it may pass more.
+    pub integers: usize,
+    pub open: bool,
+    /// Whether a parameter of the function is one of them, still in its register.
+    pub handed: bool,
+}
+
+/// What calls of one callee tell of how many integers it takes.
+#[derive(Clone, Copy, Debug)]
+pub struct IntegersShown {
+    /// The most that one of them sets for nothing else.
+    pub set: usize,
+    /// The first register after those a call sets that holds nothing for the callee.
+    pub empty: usize,
+    /// Whether each tells how many vector registers it uses, as the calls of a function with
+    /// further arguments do and those of one without a prototype.
+    pub further: bool,
+}
+
+impl Default for IntegersShown {
+    fn default() -> Self {
+        Self {
+            set: 0,
+            empty: usize::MAX,
+            further: true,
+        }
+    }
+}
+
+impl IntegersShown {
+    #[must_use]
+    pub fn with(self, other: Self) -> Self {
+        Self {
+            set: self.set.max(other.set),
+            empty: self.empty.min(other.empty),
+            further: self.further && other.further,
+        }
+    }
 }
 
 /// A call that may pass more than it is known to.

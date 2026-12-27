@@ -42,7 +42,11 @@ int (__libc_start_main)(int (*)(int, char **, char **), int, char **, void (*)(v
 int main(void);
 int64_t call_weak_fn(void);
 int64_t register_tm_clones(void);
+#if defined(__x86_64__) && !defined(_WIN32)
 uint64_t __gmon_start__();
+#else
+uint64_t __gmon_start__(void);
+#endif
 uint64_t vlk_entry_stack_pointer(void); /* target entry stack pointer */
 void (__cxa_finalize)(void *);
 void deregister_tm_clones(void);
@@ -120,10 +124,7 @@ void _start(void (*a0)(void), uint64_t a1) {
 /* vlk pseudo-C: call_weak_fn @ 0x7f4 */
 /* ref: 0x1ffd0 .got */
 int64_t call_weak_fn(void) {
-    uint64_t v2;
-
-    v2 = __gmon_start___1ffd0;
-    if (v2 == 0) {
+    if (__gmon_start___1ffd0 == 0) {
         return 0;
     }
     return __gmon_start__();

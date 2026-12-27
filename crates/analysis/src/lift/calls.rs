@@ -1483,9 +1483,8 @@ fn count_further(
                 *floats_named = true;
             }
         } else if last_set(registers) <= named || floats != 0 || paired {
-            let (least, most) = handed.program.counts_at(at);
-            let set = last_set(registers).min(most.unwrap_or(usize::MAX));
-            let count = named.max(set).max(least.unwrap_or(0));
+            let known = handed.program.integers_at(at);
+            let count = named.max(known.unwrap_or_else(|| last_set(registers)));
             *args = arguments(*kind, *convention, image.isa, Some(count), 0);
             let known = taken.further.is_none_or(|further| !further.floats);
             let floats = known.then(|| floats.max(last_set(float_registers)));

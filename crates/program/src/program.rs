@@ -13,8 +13,8 @@ pub use body_shown::{
     BodyShown, Callees, FloatHeld, FloatOfCall, FloatsShown, ReadAfterCalls, ResultFate, ResultUse,
 };
 pub use facts::{
-    Facts, FloatLeft, FloatReads, I386, I386Inputs, I386Scan, ImportArguments, Outlined, Paired,
-    PointerCall, ReturnedArguments, Undecided, UsedFloats, VirtualTables,
+    Facts, FloatLeft, FloatReads, I386, I386Inputs, I386Scan, ImportArguments, IntegersShown,
+    Outlined, Paired, PointerCall, ReturnedArguments, Undecided, UsedFloats, VirtualTables,
 };
 pub use lifts::{Answers, Body, JumpTable, JumpTables, Lifts};
 pub use memo::Memo;

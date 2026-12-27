@@ -69,14 +69,19 @@ compilers/rust_probe.rust1.83 0x8b10 core::str::validations::next_code_point: pr
 compilers/rust_probe.rust1.83 0x12230 gimli::read::line::FileEntryFormat::parse: prints an undefined value
 compilers/rust_probe.rust1.83 0x15c60 gimli::read::dwarf::Unit<R>::new: prints an undefined value
 compilers/rust_probe.rust1.83 0x1b5c0 addr2line::ResUnit<R>::find_function_or_location::{{closure}}: prints an undefined value
+compilers/rust_probe.rust1.83 0x1d740 addr2line::Lines::parse: prints an undefined value
 compilers/rust_probe.rust1.83 0x1f560 addr2line::function::Function<R>::parse_children: prints an undefined value
 compilers/rust_probe.rust1.83 0x21460 std::thread::Thread::name: prints an undefined value
 compilers/rust_probe.rust1.83 0x219f0 std::fs::buffer_capacity_required: prints an undefined value
 compilers/rust_probe.rust1.83 0x23470 std::panic::get_backtrace_style: prints an undefined value
 compilers/rust_probe.rust1.83 0x26380 std::panicking::panic_count::increase: reads rcx without assigning it
+compilers/rust_probe.rust1.83 0x28fb0 std::sys::thread_local::destructors::linux_like::register: prints an undefined value
 compilers/rust_probe.rust1.83 0x294b0 std::backtrace_rs::symbolize::gimli::Context::new: prints an undefined value
 compilers/rust_probe.rust1.83 0x2cb00 std::backtrace_rs::symbolize::gimli::resolve: prints an undefined value
+compilers/rust_probe.rust1.83 0x30680 std::backtrace_rs::symbolize::gimli::elf::_$LT$impl$u20$std..backtrace_rs..symbolize..gimli..Mapping$GT$::new_debug::h8965d2a555d418a3: prints an undefined value
+compilers/rust_probe.rust1.83 0x31280 std::backtrace_rs::symbolize::gimli::elf::_$LT$impl$u20$std..backtrace_rs..symbolize..gimli..Mapping$GT$::load_dwarf_package::h24f89a378d45327d: prints an undefined value
 compilers/rust_probe.rust1.83 0x32210 std::backtrace_rs::symbolize::gimli::elf::Object::build_id: prints an undefined value
+compilers/rust_probe.rust1.83 0x32770 std::backtrace_rs::symbolize::gimli::libs_dl_iterate_phdr::callback: prints an undefined value
 compilers/rust_probe.rust1.83 0x37750 rustc_demangle::v0::HexNibbles::try_parse_uint: prints an undefined value
 compilers/rust_probe.rust1.83 0x3f7c0 alloc::string::String::try_reserve: prints an undefined value
 compilers/rust_probe.rust1.92 0x18310 std::backtrace_rs::symbolize::gimli::elf::Object::build_id: prints an undefined value

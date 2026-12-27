@@ -26,9 +26,8 @@ pub(crate) trait WholeProgram {
     /// What the call at `at` of an import passes, where the calls of that differ in it.
     fn passed_of(&self, at: Option<u64>) -> Option<&Arc<Arguments>>;
 
-    /// How many integer registers the call at `at` of an import passes at least, and at most,
-    /// where the calls of it tell.
-    fn counts_at(&self, at: Option<u64>) -> (Option<usize>, Option<usize>);
+    /// How many integer registers the call at `at` of an import passes, where its calls tell.
+    fn integers_at(&self, at: Option<u64>) -> Option<usize>;
 
     /// Whether the call at `at` of an import passes a value in two integer registers.
     fn passes_pairs(&self, at: Option<u64>) -> bool;
