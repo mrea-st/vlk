@@ -170,8 +170,10 @@ pub(super) fn instantiate(
 /// Whether two statements at one place are of one kind: a call may name the
 /// destinations of its outputs differently on the two sides, leave outputs out on the
 /// rewritten side, name its arguments on one side only, and push them on one side only,
-/// the unwinding into a landing pad following each side's stack pointer. A switch may
-/// leave out on the rewritten side where it goes for no case.
+/// the unwinding into a landing pad following each side's stack pointer. On the rewritten
+/// side it may be marked as passing more than it names, which gives up a fact and claims
+/// none; the mark may not be taken away. A switch may leave out on the rewritten side where
+/// it goes for no case.
 pub(super) fn same_kind(old: &Stmt, new: &Stmt) -> bool {
     fn kind(stmt: &Stmt) -> Stmt {
         let mut kind = stmt.clone();
@@ -181,6 +183,7 @@ pub(super) fn same_kind(old: &Stmt, new: &Stmt) -> bool {
             outputs,
             pushed_args,
             stack_depth,
+            undecided,
             ..
         }) = kind.call_mut()
         {
@@ -188,6 +191,7 @@ pub(super) fn same_kind(old: &Stmt, new: &Stmt) -> bool {
             *closure = None;
             *pushed_args = 0;
             *stack_depth = 0;
+            *undecided = false;
             outputs.clear();
         }
         kind
@@ -206,7 +210,10 @@ pub(super) fn same_kind(old: &Stmt, new: &Stmt) -> bool {
     {
         *default = None;
     }
-    shape(&original) == shape(&kind(new)) && keeps_outputs(old, new)
+    let marked = |stmt: &Stmt| stmt.call().is_some_and(|call| call.undecided);
+    shape(&original) == shape(&kind(new))
+        && keeps_outputs(old, new)
+        && (marked(new) || !marked(old))
 }
 
 /// Whether the outputs of `new` are some of those of `old`, in their order.

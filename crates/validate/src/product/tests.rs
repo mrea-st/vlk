@@ -9374,6 +9374,41 @@ fn a_masked_access_is_the_same_on_both_sides_and_changes_only_what_it_reaches() 
 }
 
 #[test]
+fn a_call_may_be_marked_as_passing_more_than_it_names_and_not_unmarked() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    let call = |args: Option<Vec<Expr>>, undecided: bool| {
+        let mut call = call_of(Convention::SysV, args);
+        call.call_mut().unwrap().undecided = undecided;
+        vec![block(0, vec![call, ret(r(0))])]
+    };
+    let verdict = |before, after| check(&application(before, after), 50_000_000, 1_000_000_000);
+    let named = |register: RegisterIndex| Some(vec![r(register)]);
+    let first = Convention::SysV.arguments()[0];
+    assert_eq!(
+        verdict(call(None, false), call(named(first), true)),
+        Verdict::Proved
+    );
+    assert_eq!(
+        verdict(call(named(first), false), call(named(first), true)),
+        Verdict::Proved
+    );
+    assert_eq!(
+        verdict(call(None, false), call(None, true)),
+        Verdict::Proved
+    );
+    assert!(not_proved(&verdict(
+        call(None, false),
+        call(named(first + 1), true)
+    )));
+    assert!(matches!(
+        verdict(call(named(first), true), call(named(first), false)),
+        Verdict::Unchecked(_)
+    ));
+}
+
+#[test]
 fn a_call_of_unknown_arguments_takes_no_saved_register_on_an_assumption() {
     if !vlk_smt::smt::z3_available("product validation") {
         return;

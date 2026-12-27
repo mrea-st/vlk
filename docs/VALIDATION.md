@@ -125,11 +125,13 @@ a time, the application is checked as a whole:
   nothing on that side may read it; and one may name its arguments where the other reads the
   convention's argument registers, when they all travel in registers one each: each named argument
   is compared with the register the other call reads it from, and every other register the
-  original's call reads is compared as it is. The stack pointer the callee is entered with is
-  compared too, less how far down each call records it was made; where the walk does not relate the
-  two sides' stack pointers, a difference is reported as unsure, or as unchecked with the walk's
-  reason where the application only removes. Both sides make one call: a pass may name a register
-  anew, as the one a call goes through, without changing what the callee reads.
+  original's call reads is compared as it is. The rewritten side's call may be marked as passing
+  more than it names, which gives up a fact and claims none; one marked so keeps its mark. The stack
+  pointer the callee is entered with is compared too, less how far down each call records it was
+  made; where the walk does not relate the two sides' stack pointers, a difference is reported as
+  unsure, or as unchecked with the walk's reason where the application only removes. Both sides make
+  one call: a pass may name a register anew, as the one a call goes through, without changing what
+  the callee reads.
 - A call in a code range a landing pad covers may throw there instead of returning, on both sides
   alike. The landing pad then starts with no output of the call written, every register the call
   changes, the exception and its selector holding the same unknown values on both sides, the
