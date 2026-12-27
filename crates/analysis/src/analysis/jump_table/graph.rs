@@ -466,7 +466,7 @@ impl<'a> Graph<'a> {
             signed: false,
         };
         let kept = self.kept[block].partition_point(|at| *at < position);
-        if !self.memory.holds(value, block, kept) {
+        if !self.memory.holds(&self.ssa, value, block, kept) {
             return None;
         }
         let load = super::low_bits(load, u32::from(width));

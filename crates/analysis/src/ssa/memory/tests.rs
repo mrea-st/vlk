@@ -151,6 +151,6 @@ fn memory_still_holds_a_value_until_it_is_written() {
     let Expr::Reg { index, .. } = assigned(&ssa, 0, 0) else {
         panic!();
     };
-    assert!(memory.holds(index, 0, 2));
-    assert!(!memory.holds(index, 0, 3));
+    assert!(memory.holds(&ssa, index, 0, 2));
+    assert!(!memory.holds(&ssa, index, 0, 3));
 }

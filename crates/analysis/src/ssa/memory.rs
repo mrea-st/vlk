@@ -1,6 +1,8 @@
 //! What memory holds in SSA form: a load that reads what an earlier load read or a store
 //! wrote, on every path, is the same value.
 
+use std::rc::Rc;
+
 use rustc_hash::FxHashMap;
 use vlk_arch::arch::RegisterIndex;
 
@@ -8,7 +10,7 @@ use super::Ssa;
 use vlk_ir::ir::memory::{MayWrite, may_write};
 use vlk_ir::ir::semantics::{mask, sign_extend};
 use vlk_ir::ir::visit::reads_memory;
-use vlk_ir::ir::{BinOp, Block, Blocks, Expr, Origin, Stmt, StmtKind, VALUE_BASE, cfg};
+use vlk_ir::ir::{BinOp, Expr, Origin, Stmt, StmtKind, VALUE_BASE, cfg};
 
 /// A sum of values, each times a factor, and a constant, modulo the size of the address
 /// space.
@@ -24,6 +26,10 @@ impl Sum {
             terms: vec![(value, 1)],
             constant: 0,
         }
+    }
+
+    fn is(&self, value: RegisterIndex) -> bool {
+        self.constant == 0 && self.terms == [(value, 1)]
     }
 
     fn plus(mut self, other: &Self, factor: u64, bits: u32) -> Self {
@@ -82,17 +88,14 @@ impl Sums {
             let mut changed = false;
             for (phis, block) in ssa.phis.iter().zip(&ssa.ir.code.blocks) {
                 for phi in phis {
-                    let mut known = phi.args.iter().filter_map(|arg| sums.get(*arg));
+                    let known = |arg: &&RegisterIndex| *sums.known(**arg) != Known::Unset;
+                    let mut known = phi.args.iter().filter(known);
                     let Some(first) = known.next() else {
                         continue;
                     };
-                    let alike = known.all(|other| other == first);
-                    let own = sums.of[(phi.value - VALUE_BASE) as usize] == Known::Own;
-                    let sum = if alike && !own {
-                        first
-                    } else {
-                        Sum::value(phi.value)
-                    };
+                    let own = *sums.known(phi.value) == Known::Own;
+                    let alike = !own && known.all(|other| sums.alike(*first, *other));
+                    let sum = if alike { sums.get(*first) } else { None };
                     changed |= sums.set(phi.value, sum);
                 }
                 for stmt in &block.stmts {
@@ -103,7 +106,6 @@ impl Sums {
                             Ok(None)
                         };
                         if let Ok(sum) = sum {
-                            let sum = sum.unwrap_or_else(|| Sum::value(dest.index));
                             changed |= sums.set(dest.index, sum);
                         }
                     }
@@ -116,21 +118,36 @@ impl Sums {
     }
 
     /// A value named since the sums were solved is its own.
+    fn known(&self, value: RegisterIndex) -> &Known {
+        self.of
+            .get((value.wrapping_sub(VALUE_BASE)) as usize)
+            .unwrap_or(&Known::Own)
+    }
+
     fn get(&self, value: RegisterIndex) -> Option<Sum> {
-        match self.of.get((value.wrapping_sub(VALUE_BASE)) as usize) {
-            Some(Known::Unset) => None,
-            Some(Known::Sum(sum)) => Some(sum.clone()),
-            Some(Known::Own) | None => Some(Sum::value(value)),
+        match self.known(value) {
+            Known::Unset => None,
+            Known::Sum(sum) => Some(sum.clone()),
+            Known::Own => Some(Sum::value(value)),
         }
     }
 
-    fn set(&mut self, value: RegisterIndex, sum: Sum) -> bool {
+    /// Whether two values that are known are one sum.
+    fn alike(&self, one: RegisterIndex, other: RegisterIndex) -> bool {
+        match (self.known(one), self.known(other)) {
+            (Known::Sum(one), Known::Sum(other)) => one == other,
+            (Known::Sum(sum), _) => sum.is(other),
+            (_, Known::Sum(sum)) => sum.is(one),
+            _ => one == other,
+        }
+    }
+
+    /// Notes the sum `value` is, if it is one of others.
+    fn set(&mut self, value: RegisterIndex, sum: Option<Sum>) -> bool {
         let slot = &mut self.of[(value - VALUE_BASE) as usize];
-        let known = if sum.constant == 0 && sum.terms == [(value, 1)] {
-            Known::Own
-        } else {
-            Known::Sum(sum)
-        };
+        let known = sum
+            .filter(|sum| !sum.is(value))
+            .map_or(Known::Own, Known::Sum);
         let changed = *slot != known;
         *slot = known;
         changed
@@ -176,7 +193,7 @@ impl Sums {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Place {
     /// What the address is counted from, by its position in `Memory::bases`.
     base: u32,
@@ -184,7 +201,7 @@ struct Place {
     width: u8,
 }
 
-/// What a place holds. The maps of it are many, so it is no expression.
+/// What a place holds. The lists of it are many, so it is no expression.
 #[derive(Clone, Copy, Debug)]
 enum Content {
     /// A value, and how many bits of it.
@@ -217,8 +234,56 @@ impl Content {
     }
 }
 
-/// What each place holds, as its low bits.
-type Held = FxHashMap<Place, Content>;
+/// What each place holds, as its low bits, in the order of the places. The blocks entered
+/// with the same share one list.
+#[derive(Clone, Debug, Default)]
+#[expect(
+    clippy::rc_buffer,
+    reason = "A list no other block shares is changed in place."
+)]
+struct Held(Rc<Vec<(Place, Content)>>);
+
+impl Held {
+    fn find(&self, place: Place) -> Result<usize, usize> {
+        self.0.binary_search_by_key(&place, |(held, _)| *held)
+    }
+
+    fn get(&self, place: Place) -> Option<Content> {
+        self.find(place).ok().map(|at| self.0[at].1)
+    }
+
+    fn insert(&mut self, place: Place, content: Content) {
+        let found = self.find(place);
+        let held = Rc::make_mut(&mut self.0);
+        match found {
+            Ok(at) => held[at].1 = content,
+            Err(at) => held.insert(at, (place, content)),
+        }
+    }
+
+    /// Whether `keep` did not hold for all.
+    fn retain(&mut self, keep: impl Fn(Place, Content) -> bool) -> bool {
+        let kept = |(place, content): &(Place, Content)| keep(*place, *content);
+        let drops = !self.0.iter().all(kept);
+        if drops {
+            Rc::make_mut(&mut self.0).retain(kept);
+        }
+        drops
+    }
+
+    /// The places counted from `base`.
+    fn based(&self, base: u32) -> &[(Place, Content)] {
+        let start = self.0.partition_point(|(place, _)| place.base < base);
+        let end = self.0.partition_point(|(place, _)| place.base <= base);
+        &self.0[start..end]
+    }
+
+    /// Keeps what `other` holds alike, and tells whether that changed it.
+    fn agree(&mut self, other: &Self) -> bool {
+        !Rc::ptr_eq(&self.0, &other.0)
+            && self.retain(|place, content| other.get(place) == Some(content))
+    }
+}
 
 /// A value memory gave: where it was read, in the block and at the statement, and the
 /// address, as wide as the load.
@@ -252,8 +317,8 @@ pub struct Memory {
     reads: FxHashMap<RegisterIndex, Read>,
     writes: Vec<Write>,
     entry: Vec<Option<Held>>,
-    /// The blocks with the loads that `ssa` has names for.
-    original: Blocks,
+    /// The statements with loads that `ssa` has names for.
+    loads: FxHashMap<cfg::Place, Stmt>,
 }
 
 /// Where a statement is, and how many of its loads were passed.
@@ -268,7 +333,14 @@ impl Memory {
     /// `bits` is the width of an address.
     pub fn name(ssa: &mut Ssa, bits: u32, big_endian: bool) -> Self {
         let stack = vlk_arch::arch::stack_pointer(ssa.ir.isa);
-        let original = ssa.ir.code.blocks.clone();
+        let mut loads = FxHashMap::default();
+        for (block, contents) in ssa.ir.code.blocks.iter().enumerate() {
+            for (position, stmt) in contents.stmts.iter().enumerate() {
+                if stmt.operands().into_iter().any(reads_memory) {
+                    loads.insert(cfg::Place { block, position }, stmt.clone());
+                }
+            }
+        }
         let mut memory = Self {
             bits,
             big_endian,
@@ -280,7 +352,7 @@ impl Memory {
             reads: FxHashMap::default(),
             writes: Vec::new(),
             entry: Vec::new(),
-            original: Blocks::default(),
+            loads,
         };
         // Loads found to give one value may make the addresses of others alike.
         loop {
@@ -288,61 +360,62 @@ impl Memory {
             memory.writes.clear();
             memory.bases.clear();
             memory.entry.clear();
-            memory.entry = memory.solve(ssa, &original);
-            memory.replace(ssa, &original);
+            memory.entry = memory.solve(ssa);
+            memory.replace(ssa);
             let sums = Sums::solve(ssa, memory.values, bits);
             // The values named here are sums of no others.
             let settled = sums.of.starts_with(&memory.sums.of);
             memory.sums = sums;
             if settled {
                 ssa.origin.resize(memory.values, stack);
-                memory.original = original;
                 return memory;
             }
         }
     }
 
-    fn solve(&mut self, ssa: &Ssa, blocks: &[Block]) -> Vec<Option<Held>> {
+    fn solve(&mut self, ssa: &Ssa) -> Vec<Option<Held>> {
         let mut analysis = cfg::analysis(
             |held: &mut Held, at: cfg::Place, stmt| {
-                self.step(stmt, at.block, at.position, held);
+                self.step(stmt, at, held);
             },
-            cfg::agree,
+            Held::agree,
         );
-        cfg::forward(&mut analysis, blocks, &ssa.cfg, [(0, Held::default())])
+        cfg::forward(
+            &mut analysis,
+            &ssa.ir.code.blocks,
+            &ssa.cfg,
+            [(0, Held::default())],
+        )
     }
 
-    fn replace(&mut self, ssa: &mut Ssa, original: &[Block]) {
+    fn replace(&mut self, ssa: &mut Ssa) {
         self.writes.clear();
-        for (block, contents) in original.iter().enumerate() {
+        for (block, contents) in ssa.ir.code.blocks.iter_mut().enumerate() {
             let mut held = self.entry[block].clone().unwrap_or_default();
-            for (position, stmt) in contents.stmts.iter().enumerate() {
-                let (read, written) = self.step(stmt, block, position, &mut held);
+            for (position, stmt) in contents.stmts.iter_mut().enumerate() {
+                let (read, written) = self.step(stmt, cfg::Place { block, position }, &mut held);
                 self.writes.extend(written);
                 if let Some(read) = read {
-                    ssa.ir.code.blocks[block].stmts[position] = read;
+                    *stmt = read;
                 }
             }
         }
     }
 
-    /// Goes past `stmt`, and gives it with what its loads read in their place, where it has
-    /// any, and what it writes.
+    /// Goes past `stmt`, the statement at `at`, and gives it with what its loads read in
+    /// their place, where it had any, and what it writes.
     fn step(
         &mut self,
         stmt: &Stmt,
-        block: usize,
-        position: usize,
+        at: cfg::Place,
         held: &mut Held,
     ) -> (Option<Stmt>, Option<Write>) {
         let mut site = Site {
-            block,
-            position,
+            block: at.block,
+            position: at.position,
             loads: 0,
         };
-        let loads = stmt.operands().into_iter().any(reads_memory);
-        let read = loads.then(|| {
-            let mut read = stmt.clone();
+        let read = self.loads.get(&at).cloned().map(|mut read| {
             for operand in read.operands_mut() {
                 self.read(operand, &mut site, held);
             }
@@ -359,7 +432,7 @@ impl Memory {
                 addr, value, width, ..
             } => {
                 let place = self.place(addr, *width, site);
-                held.retain(|other, _| self.apart(*other, place));
+                held.retain(|other, _| self.apart(other, place));
                 let written = low(value, *width).unwrap_or_else(|| {
                     let value = self.fresh(site);
                     Content::Value(value, width.saturating_mul(8).min(64))
@@ -379,7 +452,7 @@ impl Memory {
             _ => match may_write(stmt) {
                 MayWrite::Bytes(addr, width) => {
                     let place = self.place(addr, width, site);
-                    held.retain(|other, _| self.apart(*other, place));
+                    held.retain(|other, _| self.apart(other, place));
                     return Some(Write {
                         block,
                         position,
@@ -387,7 +460,7 @@ impl Memory {
                         constant: None,
                     });
                 }
-                MayWrite::Anything => held.clear(),
+                MayWrite::Anything => *held = Held::default(),
                 MayWrite::Nothing => {}
             },
         }
@@ -442,12 +515,13 @@ impl Memory {
 
     /// What `place` holds, where all of it was read or written before.
     fn holding(&self, place: Place, held: &Held) -> Option<Content> {
-        if let Some(value) = held.get(&place) {
-            return Some(*value);
+        if let Some(value) = held.get(place) {
+            return Some(value);
         }
         // The low bits of a wider place.
-        held.iter()
-            .filter(|(other, _)| other.base == place.base && other.width > place.width)
+        held.based(place.base)
+            .iter()
+            .filter(|(other, _)| other.width > place.width)
             .filter(|(other, _)| {
                 let past = if self.big_endian {
                     u64::from(other.width - place.width)
@@ -525,19 +599,24 @@ impl Memory {
 
     /// Whether memory still holds `value` where the statement at `position` of `block`
     /// starts.
-    pub fn holds(&mut self, value: RegisterIndex, block: usize, position: usize) -> bool {
+    pub fn holds(
+        &mut self,
+        ssa: &Ssa,
+        value: RegisterIndex,
+        block: usize,
+        position: usize,
+    ) -> bool {
         let Some(place) = self.reads.get(&value).map(|read| read.place) else {
             return false;
         };
         let Some(mut held) = self.entry[block].clone() else {
             return false;
         };
-        let original = std::mem::take(&mut self.original);
-        for (at, stmt) in original[block].stmts[..position].iter().enumerate() {
-            self.step(stmt, block, at, &mut held);
+        let stmts = &ssa.ir.code.blocks[block].stmts[..position];
+        for (position, stmt) in stmts.iter().enumerate() {
+            self.step(stmt, cfg::Place { block, position }, &mut held);
         }
-        self.original = original;
-        matches!(held.get(&place), Some(Content::Value(index, _)) if *index == value)
+        matches!(held.get(place), Some(Content::Value(index, _)) if index == value)
     }
 
     /// The constant that `value` was read from a frame slot as: the only write to the slot,

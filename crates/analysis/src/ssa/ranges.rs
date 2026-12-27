@@ -768,8 +768,19 @@ pub struct Ranges<'a> {
     /// The last sweep changes nothing and a narrowing sweep only lowers facts, so a stale
     /// answer is looser, never wrong.
     told: std::cell::RefCell<FxHashMap<EdgeConstraintKey, Option<Constraints>>>,
+    /// Where what each edge tells was followed to in this sweep, by the depth of guards.
+    followed: std::cell::RefCell<FxHashMap<(usize, usize, usize), Followed>>,
     /// Asked for only once the facts are settled.
     origins: std::cell::OnceCell<FxHashMap<RegisterIndex, Origin>>,
+}
+
+/// The registers that what an edge tells was followed to.
+struct Followed {
+    /// The number of changes to the facts before.
+    time: u32,
+    registers: Vec<RegisterIndex>,
+    /// Whether the edge can be taken.
+    taken: bool,
 }
 
 type EdgeConstraintKey = (usize, usize, RegisterIndex, usize);
@@ -823,7 +834,7 @@ impl<'a> Ranges<'a> {
                 continue;
             }
             let from = self.ssa.predecessors[*guard][0];
-            let constraints = self.edge(from, *guard, value, depth - 1)?;
+            let constraints = self.edge(from, *guard, value, depth - 1, false)?;
             for (low, constraint) in constraints {
                 // A value the ABI extends is the extension of any of its
                 // low bits that cover the extended ones.
@@ -887,13 +898,15 @@ impl<'a> Ranges<'a> {
     }
 
     /// What the edge from `from` to `to` tells of `value`: constraints, each
-    /// on its low bits; None when the edge cannot be taken.
+    /// on its low bits; None when the edge cannot be taken. With `joining`, `value` is one of
+    /// several that may have nothing to do with the branch.
     fn edge(
         &self,
         from: usize,
         to: usize,
         value: RegisterIndex,
         depth: usize,
+        joining: bool,
     ) -> Option<Constraints> {
         // Only a choice between ways tells anything.
         if !inputs::chooses(self.ssa, from) {
@@ -903,21 +916,64 @@ impl<'a> Ranges<'a> {
         if let Some(told) = self.told.borrow().get(&key) {
             return told.clone();
         }
-        let told = self.tell(from, to, value, depth);
+        let mut constraints = Vec::new();
+        let passed_by = joining.then(|| self.passes_by(from, to, value, depth));
+        let taken = passed_by.flatten().unwrap_or_else(|| {
+            let told = self.tell(from, to, depth, &mut |index, low, constraint| {
+                if index == value {
+                    constraints.push((low, constraint));
+                }
+                index != value
+            });
+            told.is_some()
+        });
+        let told = taken.then_some(constraints);
         self.told.borrow_mut().insert(key, told.clone());
         told
     }
 
-    fn tell(
+    /// Whether the edge from `from` to `to` can be taken, where what it tells is not followed
+    /// to `value`. It is followed in the same way for every such value, so one walk answers
+    /// for all of them until a fact changes.
+    fn passes_by(
         &self,
         from: usize,
         to: usize,
         value: RegisterIndex,
         depth: usize,
-    ) -> Option<Constraints> {
-        let mut out = Vec::new();
+    ) -> Option<bool> {
+        let key = (from, to, depth);
+        let now = self.progress.time;
+        let known = (self.followed.borrow().get(&key)).is_some_and(|walk| walk.time == now);
+        if !known {
+            let mut registers = Vec::new();
+            let told = self.tell(from, to, depth, &mut |index, _, _| {
+                registers.push(index);
+                true
+            });
+            let walk = Followed {
+                time: now,
+                registers,
+                taken: told.is_some(),
+            };
+            self.followed.borrow_mut().insert(key, walk);
+        }
+        let followed = self.followed.borrow();
+        let walk = &followed[&key];
+        (!walk.registers.contains(&value)).then_some(walk.taken)
+    }
+
+    /// Gives `see` what the edge from `from` to `to` tells of each register, as
+    /// [`Self::constrain`] does; None when the edge cannot be taken.
+    fn tell(
+        &self,
+        from: usize,
+        to: usize,
+        depth: usize,
+        see: &mut dyn FnMut(RegisterIndex, u32, Fact) -> bool,
+    ) -> Option<()> {
         if self.pads.contains(&to) {
-            return Some(out);
+            return Some(());
         }
         match self.ssa.ir.code.blocks[from].stmts.last() {
             Some(Stmt {
@@ -934,17 +990,17 @@ impl<'a> Ranges<'a> {
             }) => {
                 let taken = self.starts.get(target) == Some(&to);
                 if taken == (to == from + 1) {
-                    return Some(out);
+                    return Some(());
                 }
                 let cond = if taken { *cond } else { cond.invert() };
                 let bits = u32::from(*width);
                 let a = self.eval(lhs, from, depth)?;
                 let b = self.eval(rhs, from, depth)?;
                 let left = refine(cond, a, b, bits)?;
-                self.constrain(lhs, bits, left, value, MAX_DEFINITION_DEPTH, &mut out)?;
+                self.constrain(lhs, bits, left, MAX_DEFINITION_DEPTH, see)?;
                 if let Some(cond) = cond.swap() {
                     let right = refine(cond, b, a, bits)?;
-                    self.constrain(rhs, bits, right, value, MAX_DEFINITION_DEPTH, &mut out)?;
+                    self.constrain(rhs, bits, right, MAX_DEFINITION_DEPTH, see)?;
                 }
             }
             Some(Stmt {
@@ -960,7 +1016,7 @@ impl<'a> Ranges<'a> {
                 ..
             }) => {
                 if default.and_then(|default| self.starts.get(&default).copied()) == Some(to) {
-                    return Some(out);
+                    return Some(());
                 }
                 let fact = cases
                     .iter()
@@ -968,44 +1024,37 @@ impl<'a> Ranges<'a> {
                     .map(|(case, _)| Fact::constant(vlk_ir::ir::semantics::case(*case, *width)))
                     .reduce(Fact::join);
                 if let Some(fact) = fact {
-                    self.constrain(
-                        index,
-                        u32::from(*width),
-                        fact,
-                        value,
-                        MAX_DEFINITION_DEPTH,
-                        &mut out,
-                    )?;
+                    self.constrain(index, u32::from(*width), fact, MAX_DEFINITION_DEPTH, see)?;
                 }
             }
             _ => {}
         }
-        Some(out)
+        Some(())
     }
 
-    /// Follows a constraint on the low `bits` of `expr` back to `value`;
-    /// None when it leaves no value possible.
+    /// Follows a constraint on the low `bits` of `expr` back through what it is computed
+    /// from. Gives `see` each register on the way with what is known of its low bits; it says
+    /// whether to go on to what the register is assigned. None when the constraint leaves no
+    /// value possible.
     fn constrain(
         &self,
         expr: &Expr,
         bits: u32,
         constraint: Fact,
-        value: RegisterIndex,
         definitions: usize,
-        out: &mut Vec<(u32, Fact)>,
+        see: &mut dyn FnMut(RegisterIndex, u32, Fact) -> bool,
     ) -> Option<()> {
         match expr {
             Expr::Reg { index, width } => {
                 let low = bits.min(u32::from(*width));
                 let constraint = constraint.meet(Fact::width(low))?;
-                if *index == value {
-                    out.push((low, constraint));
-                } else if definitions > 0
+                if see(*index, low, constraint)
+                    && definitions > 0
                     && let Some((defined, assigned)) = self.definition(*index)
                 {
                     let low = low.min(assigned);
                     let constraint = constraint.truncate(low);
-                    self.constrain(defined, low, constraint, value, definitions - 1, out)?;
+                    self.constrain(defined, low, constraint, definitions - 1, see)?;
                 }
             }
             Expr::Bin {
@@ -1021,10 +1070,10 @@ impl<'a> Ranges<'a> {
                 if kept != 0 && kept.wrapping_add(1).is_power_of_two() {
                     let low = kept.count_ones();
                     let constraint = constraint.meet(Fact::width(low))?;
-                    self.constrain(lhs, low, constraint, value, definitions, out)?;
+                    self.constrain(lhs, low, constraint, definitions, see)?;
                 } else {
                     let known = Fact::bits(constraint.zeros & kept, constraint.ones & kept)?;
-                    self.constrain(lhs, bits, known, value, definitions, out)?;
+                    self.constrain(lhs, bits, known, definitions, see)?;
                 }
             }
             Expr::Bin {
@@ -1047,7 +1096,7 @@ impl<'a> Ranges<'a> {
                 let (lo, hi) = (back(constraint.lo), back(constraint.hi));
                 if lo <= hi && hi - lo == constraint.hi - constraint.lo {
                     let range = Fact::range(lo, hi)?;
-                    self.constrain(lhs, bits, range, value, definitions, out)?;
+                    self.constrain(lhs, bits, range, definitions, see)?;
                 } else if let Some((inner, further, definitions)) =
                     self.offset(lhs, bits, definitions)
                 {
@@ -1057,7 +1106,7 @@ impl<'a> Ranges<'a> {
                         _ => further.wrapping_sub(*offset),
                     };
                     let sum = Expr::bin(BinOp::Add, inner.clone(), Expr::number(offset));
-                    self.constrain(&sum, bits, constraint, value, definitions, out)?;
+                    self.constrain(&sum, bits, constraint, definitions, see)?;
                 }
             }
             Expr::SignExtend {
@@ -1084,7 +1133,7 @@ impl<'a> Ranges<'a> {
                         (None, None) => return None,
                     }
                 };
-                self.constrain(inner, bits.min(low), constraint, value, definitions, out)?;
+                self.constrain(inner, bits.min(low), constraint, definitions, see)?;
             }
             // Which of its two values a select is tells how its comparison came out.
             Expr::Select(select) => {
@@ -1110,23 +1159,9 @@ impl<'a> Ranges<'a> {
                 let (Some(a), Some(b)) = (self.eval(lhs, 0, 0), self.eval(rhs, 0, 0)) else {
                     return None;
                 };
-                self.constrain(
-                    lhs,
-                    bits,
-                    refine(cond, a, b, bits)?,
-                    value,
-                    definitions,
-                    out,
-                )?;
+                self.constrain(lhs, bits, refine(cond, a, b, bits)?, definitions, see)?;
                 if let Some(cond) = cond.swap() {
-                    self.constrain(
-                        rhs,
-                        bits,
-                        refine(cond, b, a, bits)?,
-                        value,
-                        definitions,
-                        out,
-                    )?;
+                    self.constrain(rhs, bits, refine(cond, b, a, bits)?, definitions, see)?;
                 }
             }
             _ => {}
@@ -1316,6 +1351,7 @@ impl<'a> Ranges<'a> {
     /// `inputs` of the blocks, it leaves out those that would come out as they are.
     fn sweep(&mut self, blocks: &[usize], inputs: Option<&Inputs>, narrowing: bool) -> bool {
         self.told.borrow_mut().clear();
+        self.followed.borrow_mut().clear();
         let before = self.progress.time;
         for &block in blocks {
             if !self.executable[block] {
@@ -1400,7 +1436,7 @@ impl<'a> Ranges<'a> {
 
     fn incoming(&self, from: usize, to: usize, arg: RegisterIndex, bits: u32) -> Option<Fact> {
         let mut fact = self.read(arg, bits, from, MAX_GUARD_DEPTH)?;
-        let constraints = self.edge(from, to, arg, MAX_GUARD_DEPTH - 1)?;
+        let constraints = self.edge(from, to, arg, MAX_GUARD_DEPTH - 1, true)?;
         for (low, constraint) in constraints {
             let narrowed = constrained(fact, bits, low, constraint)?;
             fact = narrowed;
@@ -1446,7 +1482,8 @@ impl<'a> Ranges<'a> {
             guards: vec![Vec::new(); values],
             extensions: super::extended_values(ssa),
             progress: Progress::new(count, values),
-            told: std::cell::RefCell::new(FxHashMap::default()),
+            told: std::cell::RefCell::default(),
+            followed: std::cell::RefCell::default(),
             origins: std::cell::OnceCell::new(),
         };
         for block in 0..count {
@@ -1507,6 +1544,7 @@ impl<'a> Ranges<'a> {
             ranges.sweep(&looped, Some(&inputs), true);
         }
         ranges.progress = Progress::default();
+        ranges.followed = std::cell::RefCell::default();
         ranges
     }
 
@@ -1631,15 +1669,21 @@ impl<'a> Ranges<'a> {
         block: usize,
     ) -> Option<(usize, usize)> {
         let bounds = |to: usize| {
-            self.edge(self.ssa.predecessors[to][0], to, value, MAX_GUARD_DEPTH - 1)
-                .into_iter()
-                .flatten()
-                .any(|(low, constraint)| {
-                    constraint.hi < mask(low)
-                        && self
-                            .read(value, low, block, MAX_GUARD_DEPTH)
-                            .is_some_and(|fact| fact.hi == constraint.hi)
-                })
+            self.edge(
+                self.ssa.predecessors[to][0],
+                to,
+                value,
+                MAX_GUARD_DEPTH - 1,
+                false,
+            )
+            .into_iter()
+            .flatten()
+            .any(|(low, constraint)| {
+                constraint.hi < mask(low)
+                    && self
+                        .read(value, low, block, MAX_GUARD_DEPTH)
+                        .is_some_and(|fact| fact.hi == constraint.hi)
+            })
         };
         self.guards(value)
             .iter()

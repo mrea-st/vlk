@@ -333,7 +333,17 @@ fn search(
     // Comparing the hashes of names takes a loop.
     let may_resolve =
         |target| repeats(program, target) && !matches!(resolvers.get(target), Some(None));
-    if !results_used_whole(ir).into_iter().any(may_resolve) {
+    let mut called = results_used_whole(ir);
+    called.retain(|target| may_resolve(*target));
+    if called.is_empty() {
+        return Vec::new();
+    }
+    // Asked first where that takes less than preparing the caller.
+    let unknown = (called.iter()).filter(|target| resolvers.get(**target).is_none());
+    let sizes = unknown.map(|target| image.functions.get(target)?.size);
+    if (sizes.sum::<Option<u64>>()).is_some_and(|size| size < ir.size)
+        && !(called.iter()).any(|target| may_look_up(resolvers, kept, *target))
+    {
         return Vec::new();
     }
     let Some(prepared) = prepare(ir.clone()) else {
@@ -499,6 +509,31 @@ struct Search<'a> {
     results: Vec<ApiHash>,
 }
 
+/// Whether the function at `addr` may look an address up by a hash, as far as its code is
+/// known.
+fn may_look_up(resolvers: &Resolvers, kept: Kept<'_>, addr: u64) -> bool {
+    match resolvers.get(addr) {
+        Some(known) => known.is_some(),
+        None => kept(addr).is_none_or(|ir| remember(resolvers, addr, ir).is_some()),
+    }
+}
+
+/// Prepares the code of the function at `addr`, where it may look an address up by a hash.
+fn remember(resolvers: &Resolvers, addr: u64, ir: FunctionIr) -> Option<Arc<Prepared>> {
+    let prepared = prepare(ir).filter(|prepared| {
+        let flow = Flow::new(&prepared.ir);
+        let resolver = Resolver {
+            addr,
+            prepared,
+            flow: &flow,
+        };
+        !comparisons(&resolver).is_empty()
+    });
+    let prepared = prepared.map(Arc::new);
+    resolvers.insert(addr, prepared.clone());
+    prepared
+}
+
 /// A direct call whose result is used as an address, and where that use is reported.
 struct LookupCall<'a> {
     resolver: u64,
@@ -580,11 +615,7 @@ impl Search<'_> {
             prepared: &prepared,
             flow: &flow,
         };
-        let comparisons = comparisons(&resolver);
-        if comparisons.is_empty() {
-            self.resolvers.insert(call.resolver, None);
-        }
-        for comparison in comparisons {
+        for comparison in comparisons(&resolver) {
             let found = match flow.call(comparison.hashed) {
                 Some((routine, arguments)) => {
                     self.hashed_by(call, &resolver, &comparison, routine, arguments)
@@ -608,9 +639,7 @@ impl Search<'_> {
             let analysis = crate::analysis::analyze(self.program, function, self.deadline);
             Some(analysis.ok()?.ir)
         };
-        let prepared = prepare((self.kept)(addr).or_else(analyzed)?).map(Arc::new);
-        self.resolvers.insert(addr, prepared.clone());
-        prepared
+        remember(self.resolvers, addr, (self.kept)(addr).or_else(analyzed)?)
     }
 
     /// The names whose hashes, as `routine` computes them, are the one looked for.
