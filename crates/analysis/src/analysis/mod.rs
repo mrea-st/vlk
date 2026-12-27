@@ -53,6 +53,7 @@ mod table_offsets;
 mod tables;
 pub mod typing;
 pub mod variadic;
+mod whole_arguments;
 mod whole_program;
 pub(crate) mod wide_calls;
 pub(crate) mod wide_values;

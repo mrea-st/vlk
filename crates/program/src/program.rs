@@ -15,6 +15,7 @@ pub use body_shown::{
 pub use facts::{
     Facts, FloatLeft, FloatReads, I386, I386Inputs, I386Scan, ImportArguments, IntegersShown,
     Outlined, Paired, PointerCall, ReturnedArguments, Undecided, UsedFloats, VirtualTables,
+    WholeArguments,
 };
 pub use lifts::{Answers, Body, JumpTable, JumpTables, Lifts};
 pub use memo::Memo;

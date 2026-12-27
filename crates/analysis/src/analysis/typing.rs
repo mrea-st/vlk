@@ -1,15 +1,19 @@
 use vlk_arch::arch;
 use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::semantics::mask;
-use vlk_ir::ir::{BinOp, Expr, FunctionIr};
+use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt};
 use vlk_types::types::{CType, Param};
 
 use crate::types::signs::{SMALL_NEGATIVE, SignEvidence, signed_operation, sums_signed};
+
+/// Whether the callee of a call needs the upper half of the argument at a position.
+type NeedsWhole<'a> = &'a dyn Fn(&Stmt, usize) -> bool;
 
 pub(crate) fn apply_width_types(
     ir: &mut FunctionIr,
     uniform_32: &rustc_hash::FxHashSet<RegisterIndex>,
     returned: Option<&super::returned_width::Returned>,
+    needs_whole: NeedsWhole<'_>,
 ) {
     use super::returned_width::Width;
     let outputs = live_call_outputs(ir);
@@ -17,7 +21,8 @@ pub(crate) fn apply_width_types(
     let demands = std::cell::OnceCell::new();
     // A register only ever written, or only ever read, at 32 bits holds a 32-bit value.
     let narrow = |ir: &FunctionIr, index: RegisterIndex| -> bool {
-        uniform_32.contains(&index) || narrow_only(ir, index, &outputs, entry.as_ref(), &demands)
+        uniform_32.contains(&index)
+            || narrow_only(ir, index, &outputs, entry.as_ref(), &demands, needs_whole)
     };
     let wide_return = returned.map(|returned| {
         returned.width == Width::Wide
@@ -201,6 +206,7 @@ fn narrow_only(
     outputs: &LiveCallOutputs,
     entry: Option<&rustc_hash::FxHashMap<RegisterIndex, u64>>,
     demands: &std::cell::OnceCell<Option<rustc_hash::FxHashMap<RegisterIndex, u64>>>,
+    needs_whole: NeedsWhole<'_>,
 ) -> bool {
     let mut uses = WidthUses {
         reads_narrow: true,
@@ -220,7 +226,7 @@ fn narrow_only(
                     .call_outputs()
                     .iter()
                     .any(|output| output.dest.index == register && output.dest.width > 32);
-            collect_uses(stmt, register, output_live, &mut uses);
+            collect_uses(stmt, register, output_live, needs_whole, &mut uses);
         }
     }
     if !uses.seen || uses.unknown_write && !uses.reads_narrow {
@@ -284,6 +290,7 @@ fn collect_uses(
     stmt: &vlk_ir::ir::Stmt,
     register: RegisterIndex,
     output_live: bool,
+    needs_whole: NeedsWhole<'_>,
     uses: &mut WidthUses,
 ) {
     use vlk_ir::ir::{Expr, StmtKind};
@@ -302,8 +309,18 @@ fn collect_uses(
     }
     let needs = crate::ssa::statement_demand(stmt, |_| u64::MAX);
     for (value, needed) in stmt.operands().into_iter().zip(needs) {
-        // A register passed whole takes the width the callee gives it.
-        if call && matches!(value, Expr::Reg { width, .. } if *width > 32) {
+        if call && let Expr::Reg { index, width: 33.. } = value {
+            // A register passed whole takes the width the callee gives it.
+            let position = || {
+                let args = stmt.call()?.args.as_ref()?;
+                args.iter().position(|arg| std::ptr::eq(arg, value))
+            };
+            if *index == register
+                && uses.reads_narrow
+                && position().is_some_and(|position| needs_whole(stmt, position))
+            {
+                uses.reads_narrow = false;
+            }
             continue;
         }
         if let Some(read) = crate::ssa::read_for(value, register, needed) {
@@ -1197,12 +1214,36 @@ fn name_registers(ir: &mut FunctionIr) {
         .collect();
 }
 
+/// The types of the arguments `call` passes to a function of `prototype`, with those its
+/// format asks for.
+pub(super) fn passed_types(
+    image: &vlk_loader::loader::Image,
+    call: &Stmt,
+    prototype: &vlk_prototypes::prototypes::Prototype,
+) -> Vec<CType> {
+    let mut types: Vec<CType> = prototype.passed_params().cloned().collect();
+    if let Some(call) = call.call()
+        && let Some(args) = &call.args
+        && let Some(Expr::Const(address, _)) = prototype.format.and_then(|format| args.get(format))
+        && let Some(format) = crate::lift::format_string(image, *address)
+    {
+        types.extend(vlk_prototypes::prototypes::conversion_types(
+            &format,
+            prototype.scans,
+            vlk_prototypes::prototypes::Dialect::of(image),
+            call.convention,
+            vlk_arch::arch::DataModel::of(image.isa, image.format),
+        ));
+    }
+    types
+}
+
 /// Library prototypes type the values the body passes and receives, and
 /// parameters passed on unchanged where a variadic format takes them, or
 /// stack parameters that the body reads only to pass on unchanged.
 pub(crate) fn apply_prototypes(ir: &mut FunctionIr, image: &vlk_loader::loader::Image) {
-    use vlk_ir::ir::{Call, Expr, Stmt, StmtKind};
-    use vlk_prototypes::prototypes::{called, conversion_types, preferred};
+    use vlk_ir::ir::{Call, StmtKind};
+    use vlk_prototypes::prototypes::{called, preferred};
     let held = crate::types::variables::copied;
     let stack_parameters = std::cell::OnceCell::new();
     fn offer<K: Ord + Copy>(types: &mut std::collections::BTreeMap<K, CType>, key: K, ty: &CType) {
@@ -1219,9 +1260,7 @@ pub(crate) fn apply_prototypes(ir: &mut FunctionIr, image: &vlk_loader::loader::
     let mut passed = std::collections::BTreeMap::<usize, usize>::new();
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         let Some(Call {
-            args: Some(args),
-            convention,
-            ..
+            args: Some(args), ..
         }) = stmt.call()
         else {
             continue;
@@ -1229,22 +1268,11 @@ pub(crate) fn apply_prototypes(ir: &mut FunctionIr, image: &vlk_loader::loader::
         let Some(prototype) = called(image, stmt) else {
             continue;
         };
-        let mut types: Vec<CType> = prototype
-            .passed_params()
+        let types: Vec<CType> = passed_types(image, stmt, prototype)
+            .iter()
             .map(|ty| ty.held(ir.isa, ir.float_abi))
             .collect();
-        let fixed = types.len();
-        if let Some(Expr::Const(address, _)) = prototype.format.and_then(|format| args.get(format))
-            && let Some(format) = crate::lift::format_string(image, *address)
-        {
-            types.extend(conversion_types(
-                &format,
-                prototype.scans,
-                vlk_prototypes::prototypes::Dialect::of(image),
-                *convention,
-                vlk_arch::arch::DataModel::of(image.isa, image.format),
-            ));
-        }
+        let fixed = prototype.params.len();
         let typed_arguments = args.iter().zip(&types).enumerate();
         for (position, (arg, ty)) in typed_arguments {
             if let Some((offset, width)) = stack_load(ir, arg) {

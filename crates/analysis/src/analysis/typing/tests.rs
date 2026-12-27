@@ -506,6 +506,25 @@ fn a_parameter_an_instruction_reads_or_writes_whole_is_64_bits() {
     }
 }
 
+#[test]
+fn a_parameter_a_callee_needs_whole_is_64_bits() {
+    let convention = vlk_types::types::Convention::SysV;
+    for (needed, ty) in [(0, CType::I32), (1, CType::I64)] {
+        let args = vec![Expr::number(0), Expr::reg(7, 64)];
+        let mut ir = FunctionIr::single_block(
+            Isa::X86_64,
+            vec![
+                Stmt::store(Expr::number(0x2000), Expr::reg(7, 32), 4),
+                Stmt::from(Call::to(0x1000, convention).with_args(args)),
+                Stmt::ret(Expr::number(0)),
+            ],
+        );
+        ir.declaration.params = vec![vlk_types::types::Param::new(7, "a0", CType::U64)];
+        super::apply_width_types(&mut ir, &Default::default(), None, &|_, at| at == needed);
+        assert_eq!(ir.declaration.params[0].ty, ty);
+    }
+}
+
 fn apply_width_types(
     ir: &mut FunctionIr,
     uniform_32: &rustc_hash::FxHashSet<RegisterIndex>,
@@ -517,7 +536,7 @@ fn apply_width_types(
         let returned = crate::analysis::returned_width::returned_width(&ssa, narrow_return);
         crate::analysis::returned_width::with_words(&program, &ir, &ssa, ir.addr, returned)
     });
-    super::apply_width_types(ir, uniform_32, returned.as_ref());
+    super::apply_width_types(ir, uniform_32, returned.as_ref(), &|_, _| false);
 }
 
 fn pointer_case(stmts: Vec<Stmt>) -> FunctionIr {
@@ -2329,7 +2348,7 @@ fn a_result_is_unsigned_only_where_the_bits_returned_say_so() {
     ] {
         let mut ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(value)]);
         ir.declaration.ret_type = CType::U32;
-        super::apply_width_types(&mut ir, &Default::default(), None);
+        super::apply_width_types(&mut ir, &Default::default(), None, &|_, _| false);
         assert_eq!(ir.declaration.ret_type, expected, "{}", ir.render());
     }
 }
@@ -2471,7 +2490,7 @@ fn the_extension_of_a_powerpc_result_tells_its_sign() {
         ir.declaration.ret_type = CType::U32;
         let width = crate::ssa::build(&ir)
             .map(|ssa| crate::analysis::returned_width::returned_width(&ssa, &|_| false));
-        super::apply_width_types(&mut ir, &Default::default(), width.as_ref());
+        super::apply_width_types(&mut ir, &Default::default(), width.as_ref(), &|_, _| false);
         assert_eq!(ir.declaration.ret_type, expected, "{:?}", ir.code.blocks);
     }
 }
@@ -2496,7 +2515,7 @@ fn the_operation_that_gives_a_result_tells_its_sign() {
     ] {
         let mut ir = FunctionIr::single_block(Isa::RiscV64, returned(value));
         ir.declaration.ret_type = CType::U32;
-        super::apply_width_types(&mut ir, &Default::default(), None);
+        super::apply_width_types(&mut ir, &Default::default(), None, &|_, _| false);
         assert_eq!(ir.declaration.ret_type, expected, "{:?}", ir.code.blocks);
     }
 }

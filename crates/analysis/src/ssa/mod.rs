@@ -3,6 +3,7 @@
 //! Implicit reads and writes, such as a call's arguments and clobbers, are kept beside.
 
 mod demand;
+mod handed;
 pub(crate) mod memory;
 pub(crate) mod multiples;
 pub mod split;
@@ -14,6 +15,7 @@ pub(crate) use demand::{
 pub use demand::{
     entry_demands, narrow_partial_writes, needed_as_words, result_demands, unobserved_on_entry,
 };
+pub(crate) use handed::own_demands;
 pub use split::{split_render_variables, split_variables};
 
 pub mod ranges;

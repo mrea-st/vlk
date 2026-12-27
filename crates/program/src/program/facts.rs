@@ -23,6 +23,9 @@ pub type ReturnedArguments = Arc<[(RegisterIndex, Option<Precision>)]>;
 pub struct Facts {
     pub summaries: Memo<u64, Summary>,
     pub parameter_kinds: Memo<u64, ParameterKinds>,
+    /// What each function does with the upper halves of its arguments.
+    #[serde(skip)]
+    pub whole_arguments: Memo<u64, Arc<WholeArguments>>,
     /// The types of the parameters a variadic function of the program names.
     #[serde(skip)]
     pub named_parameters: Memo<u64, Option<Vec<vlk_types::types::CType>>>,
@@ -151,6 +154,14 @@ pub struct Facts {
     pub repeated_prefixes: OnceLock<FxHashSet<String>>,
 }
 
+/// The integer arguments whose upper halves a function reads, and those it hands on whole:
+/// each with the function called and the place it takes there.
+#[derive(Debug, Default)]
+pub struct WholeArguments {
+    pub read: BTreeSet<usize>,
+    pub handed: BTreeSet<(usize, u64, usize)>,
+}
+
 /// What a function leaves in the register that passes the first float.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FloatLeft {
@@ -209,6 +220,7 @@ impl Facts {
     /// Lets go of what hardly anything but the analysis of the functions asks for, once
     /// all of them are analyzed.
     pub fn drop_analyzed(&self) {
+        self.whole_arguments.clear();
         self.results_observed.clear();
         self.results_set.clear();
         self.floats_left.clear();

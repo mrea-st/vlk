@@ -1091,6 +1091,17 @@ fn name_calls(
     unseen
 }
 
+/// The function at `addr` as it is lifted, with the arguments its calls pass.
+pub(super) fn with_calls(
+    program: &Program,
+    addr: u64,
+    summaries: crate::lift::Summaries<'_>,
+) -> Option<vlk_ir::ir::FunctionIr> {
+    let mut blocks = body(program, addr, summaries)?;
+    name_calls(program, addr, summaries, &mut blocks);
+    Some(whole(program.image(), addr, &blocks))
+}
+
 fn compute(
     program: &Program,
     addr: u64,

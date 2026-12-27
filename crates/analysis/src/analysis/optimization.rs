@@ -408,7 +408,9 @@ fn apply_types(
         });
     }
     crate::observer::checked("analysis::typing::apply_width_types", ir, |ir| {
-        typing::apply_width_types(ir, uniform_32, returned)
+        typing::apply_width_types(ir, uniform_32, returned, &|call, position| {
+            super::whole_arguments::needed(program, call, position)
+        })
     });
     let never_returns = summary::summary(program, ir.addr).noreturn;
     checked_in_time(deadline, "analysis::typing::apply_void_return", ir, |ir| {

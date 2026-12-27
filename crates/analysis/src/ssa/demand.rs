@@ -426,7 +426,7 @@ fn cases_cover(ir: &FunctionIr, index: &Expr, cases: &[(i64, u64)]) -> bool {
 
 /// Whether every statement and edge of the function is modeled, and it returns
 /// as many values as `returns` has masks, if it has any.
-fn demands_known(ir: &FunctionIr, returns: &[u64]) -> bool {
+pub(super) fn demands_known(ir: &FunctionIr, returns: &[u64]) -> bool {
     if ir.code.blocks.is_empty() {
         return false;
     }
