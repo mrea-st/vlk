@@ -387,6 +387,11 @@ impl Prepared<'_> {
                 );
             }
         }
+        if let Some(plan) = logical {
+            for register in plan.outside_objects(&split) {
+                variable_types.insert(register, CType::Named("uintptr_t".to_owned()));
+            }
+        }
         split.code.blocks.keep_nothing();
         let ir = &split;
         let printed = (!split_from_nodes).then(|| super::structure::lower::printed(ir, &nodes));

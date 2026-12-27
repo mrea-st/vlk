@@ -8,13 +8,13 @@ pub(crate) mod memory;
 pub(crate) mod multiples;
 pub mod split;
 
-pub(crate) use demand::entry_demands_in;
 pub(crate) use demand::{
     demanded_bits, needed, needed_by, operand_demand, read_for, statement_demand,
 };
 pub use demand::{
     entry_demands, narrow_partial_writes, needed_as_words, result_demands, unobserved_on_entry,
 };
+pub(crate) use demand::{entry_demands_in, returns_values};
 pub(crate) use handed::own_demands;
 pub use split::{split_render_variables, split_variables};
 

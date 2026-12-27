@@ -44,18 +44,19 @@ pub(super) struct Plan {
     /// The parameters that arrive in a register of their own.
     kept: Vec<Param>,
     ret: CType,
-    result_address: Option<ResultAddress>,
+    addresses: Vec<Address>,
     /// The variables the declarations of the plan set.
     pub declared: Vec<RegisterIndex>,
 }
 
-/// How the body reads the address of the result object.
+/// The address of an object as the body reads it.
 #[derive(Clone)]
-enum ResultAddress {
-    /// As the object's address, since it never replaces the parameter.
-    Object(Param),
-    /// Through a variable that starts as the address.
-    Variable(Param),
+struct Address {
+    register: Param,
+    /// What the register, a variable, starts as; none where it reads as the address of the
+    /// object, which the body neither replaces nor knows by another type.
+    start: Option<String>,
+    facts: abi_plan::Address,
 }
 
 pub use vlk_analysis::passes::abi_plan::prints_declaration;
@@ -142,7 +143,7 @@ impl Plan {
             fixed: _,
             kept,
             ret,
-            result_address,
+            addresses,
         } = facts;
         let kept = kept.iter().map(|param| physical(ir, param.index)).collect();
         let object = |parameter: usize| params[parameter].0.clone();
@@ -179,20 +180,45 @@ impl Plan {
                 parts: result.parts,
             }
         });
-        let result_address = result_address.map(|register| {
-            let address = physical(ir, register);
-            let written = ir
-                .code
-                .blocks
-                .iter()
-                .flat_map(|block| &block.stmts)
-                .any(|stmt| vlk_ir::ir::visit::statement_writes(stmt).contains(&register));
-            if written || result.is_none() {
-                ResultAddress::Variable(address)
-            } else {
-                ResultAddress::Object(address)
-            }
-        });
+        let addresses = addresses
+            .iter()
+            .map(|address| {
+                let mut register = physical(ir, address.register);
+                let (object, ty) = match address.parameter {
+                    Some(parameter) => (&params[parameter].0, &params[parameter].1),
+                    None => {
+                        let result = result.as_ref().expect("an indirect result object");
+                        (&result.name, &result.ty)
+                    }
+                };
+                if address.variables_outside(ir).contains(&address.register) {
+                    register.ty = CType::Named("uintptr_t".to_owned());
+                }
+                let mut stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
+                let written = stmts.any(|stmt| {
+                    vlk_ir::ir::visit::statement_writes(stmt).contains(&address.register)
+                });
+                let same = register.ty == CType::pointer_to(ty.clone());
+                let start = if same && !written {
+                    register.name = format!("(&{object})");
+                    None
+                } else {
+                    register.name = vacant_name(&format!("{object}_address"), names);
+                    Some(if same {
+                        format!("&{object}")
+                    } else if register.ty.is_pointer() {
+                        format!("({})&{object}", register.ty)
+                    } else {
+                        format!("(uintptr_t)&{object}")
+                    })
+                };
+                Address {
+                    register,
+                    start,
+                    facts: address.clone(),
+                }
+            })
+            .collect();
         for (name, capture) in captured.iter_mut().zip(&captures) {
             if let (None, Some(field)) = (&*name, &capture.field) {
                 let base = format!("{}_{}", object(capture.parameter), field.name);
@@ -243,9 +269,15 @@ impl Plan {
             words,
             kept,
             ret,
-            result_address,
+            addresses,
             declared,
         }
+    }
+
+    /// The variables of `ir` that hold an address outside an object, which no pointer may.
+    pub fn outside_objects(&self, ir: &FunctionIr) -> impl Iterator<Item = RegisterIndex> {
+        let addresses = self.addresses.iter();
+        addresses.flat_map(|address| address.facts.variables_outside(ir))
     }
 
     /// The registers the body reads the parameters through: those that
@@ -256,17 +288,9 @@ impl Plan {
             .iter()
             .cloned()
             .chain(
-                self.result_address
+                self.addresses
                     .iter()
-                    .map(|address| match (address, &self.result) {
-                        (ResultAddress::Object(param), Some(result)) => Param {
-                            name: format!("(&{})", result.name),
-                            ..param.clone()
-                        },
-                        (ResultAddress::Object(param) | ResultAddress::Variable(param), _) => {
-                            param.clone()
-                        }
-                    }),
+                    .map(|address| address.register.clone()),
             )
             .chain(self.captures.iter().map(|capture| Param {
                 index: capture.register,
@@ -319,12 +343,14 @@ impl Plan {
                 "{} = {{0}};",
                 declaration(&result.ty, &result.name)
             ));
-            if let Some(ResultAddress::Variable(address)) = &self.result_address {
-                declarations.push(format!(
-                    "{} = &{};",
-                    declaration(&address.ty, &address.name),
-                    result.name
-                ));
+        }
+        for Address {
+            register, start, ..
+        } in &self.addresses
+        {
+            if let Some(start) = start {
+                let register = declaration(&register.ty, &register.name);
+                declarations.push(format!("{register} = {start};"));
             }
         }
         for capture in &self.captures {

@@ -5,10 +5,11 @@
 //! memory through variables that hold their addresses; the IR keeps its
 //! physical parameters and result.
 
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::RegisterIndex;
 
-use vlk_ir::ir::FunctionIr;
+use vlk_ir::ir::visit::{address_terms, low_word};
+use vlk_ir::ir::{Expr, FunctionIr, StmtKind};
 use vlk_types::types::{
     AbiLocation, AbiPiece, CType, Convention, Extension, Member, Param, Passing, Precision,
     RegisterClass, ValueAbi, sanitize,
@@ -53,6 +54,141 @@ pub struct Pointer {
     pub parameter: Option<usize>,
 }
 
+/// A register that holds the address of an object on entry which the body goes on reading
+/// and writing it through, where the address cannot be followed.
+#[derive(Clone, Debug)]
+pub struct Address {
+    pub register: RegisterIndex,
+    /// The logical parameter the object is; `None` for the result.
+    pub parameter: Option<usize>,
+    /// The bytes of the object.
+    pub size: u64,
+}
+
+/// The bytes from the start of an object to an address in it, where they are known.
+type Place = Option<i64>;
+
+impl Address {
+    /// The variables of `ir` that hold this address or one computed from it, where such an
+    /// address may lie outside the object, which C allows no pointer to. None where all lie
+    /// in the object or at its end.
+    #[must_use]
+    pub fn variables_outside(&self, ir: &FunctionIr) -> FxHashSet<RegisterIndex> {
+        let stmts = || ir.code.blocks.iter().flat_map(|block| &block.stmts);
+        let pointer = vlk_arch::arch::pointer_bytes(ir.isa);
+        let mut places = FxHashMap::from_iter([(self.register, Some(0))]);
+        loop {
+            let known = places.len();
+            for stmt in stmts() {
+                if let StmtKind::Assign { dest, value } = &stmt.kind
+                    && !places.contains_key(&dest.index)
+                    && let Some(place) = place(value, pointer, &places)
+                {
+                    places.insert(dest.index, place);
+                }
+            }
+            if places.len() == known {
+                break;
+            }
+        }
+        let leaves = |value: &Expr| self.leaves(value, false, pointer, &places);
+        if stmts().any(|stmt| match &stmt.kind {
+            StmtKind::Store { addr, value, .. } => {
+                self.leaves(addr, true, pointer, &places) || leaves(value)
+            }
+            _ => stmt.operands().into_iter().any(leaves),
+        }) {
+            places.into_keys().collect()
+        } else {
+            FxHashSet::default()
+        }
+    }
+
+    /// Whether `value`, an address that is `accessed` or any other value, computes an address
+    /// that is not known to lie in the object.
+    fn leaves(
+        &self,
+        value: &Expr,
+        accessed: bool,
+        pointer: u8,
+        places: &FxHashMap<RegisterIndex, Place>,
+    ) -> bool {
+        if let Expr::Load { addr, .. } = value {
+            return self.leaves(addr, true, pointer, places);
+        }
+        let mut terms = Vec::new();
+        address_terms(value, false, pointer, &mut terms);
+        let Some(start) = terms.iter().find_map(|term| object_term(term, places)) else {
+            let mut children = vlk_ir::ir::visit::children(value).into_iter();
+            return children.any(|child| self.leaves(child, false, pointer, places));
+        };
+        if terms.len() == 1 {
+            return false;
+        }
+        let known = start.map(|start| start.wrapping_add(constant(&terms, pointer)));
+        let inside = known
+            .and_then(|at| u64::try_from(at).ok())
+            .is_some_and(|at| at <= self.size);
+        let mut rest = terms
+            .iter()
+            .filter(|(term, _)| !matches!(term, Expr::Const(..)));
+        !inside
+            || !accessed && rest.clone().count() > 1
+            || rest.any(|(term, _)| self.leaves(term, false, pointer, places))
+    }
+}
+
+/// The place `value` has in the object that the variables in `places` point into; the outer
+/// `None` is a value that is no address computed from theirs.
+fn place(value: &Expr, pointer: u8, places: &FxHashMap<RegisterIndex, Place>) -> Option<Place> {
+    let mut terms = Vec::new();
+    address_terms(value, false, pointer, &mut terms);
+    if let Some(start) = terms.iter().find_map(|term| object_term(term, places)) {
+        let indexed = terms
+            .iter()
+            .filter(|(term, _)| !matches!(term, Expr::Const(..)))
+            .count()
+            > 1;
+        return Some(
+            start
+                .filter(|_| !indexed)
+                .map(|start| start.wrapping_add(constant(&terms, pointer))),
+        );
+    }
+    match low_word(value) {
+        Expr::Select(select) => [&select.then, &select.els]
+            .into_iter()
+            .find_map(|arm| place(arm, pointer, places)),
+        _ => None,
+    }
+}
+
+fn object_term(
+    (term, negative): &(&Expr, bool),
+    places: &FxHashMap<RegisterIndex, Place>,
+) -> Option<Place> {
+    match low_word(term) {
+        Expr::Reg { index, .. } if !negative => places.get(index).copied(),
+        _ => None,
+    }
+}
+
+/// The sum of the constants of `terms`, as addresses of `pointer` bytes add up.
+fn constant(terms: &[(&Expr, bool)], pointer: u8) -> i64 {
+    let sum = terms
+        .iter()
+        .fold(0_i64, |sum, (term, negative)| match term {
+            Expr::Const(value, _) if *negative => sum.wrapping_sub(*value as i64),
+            Expr::Const(value, _) => sum.wrapping_add(*value as i64),
+            _ => sum,
+        });
+    if pointer == 4 {
+        i64::from(sum as i32)
+    } else {
+        sum
+    }
+}
+
 /// The object a result is built in.
 #[derive(Clone, Debug)]
 pub struct ResultObject {
@@ -87,10 +223,7 @@ pub struct Plan {
     /// The parameters that arrive in a register of their own.
     pub kept: Vec<Param>,
     pub ret: CType,
-    /// The register holding the address of the result object, which the
-    /// body reads and writes it through, when it builds a result returned in
-    /// memory as it would in the memory its caller passes.
-    pub result_address: Option<RegisterIndex>,
+    pub addresses: Vec<Address>,
 }
 
 impl Plan {
@@ -223,7 +356,8 @@ struct ValidatedAbi<'ir> {
     signature: &'ir vlk_types::types::DeclaredSignature,
     params: Vec<(String, CType)>,
     ret: CType,
-    demanded: rustc_hash::FxHashMap<RegisterIndex, u64>,
+    /// The bits the body reads of each register on entry, where every statement is known.
+    demands: Option<FxHashMap<RegisterIndex, u64>>,
     captured: FxHashSet<RegisterIndex>,
     /// The words whose padding the body reads.
     padded: FxHashSet<RegisterIndex>,
@@ -305,7 +439,10 @@ fn validate(ir: &FunctionIr) -> Option<ValidatedAbi<'_>> {
             .collect(),
         _ => vec![0],
     };
-    let demanded = crate::ssa::entry_demands(ir, &return_masks)?;
+    if !crate::ssa::returns_values(ir, return_masks.len()) {
+        return None;
+    }
+    let demands = crate::ssa::entry_demands(ir, &return_masks);
     let mut captured = FxHashSet::default();
     let mut padded = FxHashSet::default();
     for value in &abi.arguments {
@@ -322,9 +459,7 @@ fn validate(ir: &FunctionIr) -> Option<ValidatedAbi<'_>> {
                     return None;
                 }
                 // Copied whole, a word carries the padding the object has.
-                if demanded.get(&index).copied().unwrap_or(0) & !mask(value, piece, from_top(value))
-                    != 0
-                {
+                if demanded(demands.as_ref(), index) & !mask(value, piece, from_top(value)) != 0 {
                     padded.insert(index);
                 }
             }
@@ -334,9 +469,16 @@ fn validate(ir: &FunctionIr) -> Option<ValidatedAbi<'_>> {
         signature,
         params,
         ret,
-        demanded,
+        demands,
         captured,
         padded,
+    })
+}
+
+/// The bits `demands` tells of `register`, all where it is unknown what the body reads.
+fn demanded(demands: Option<&FxHashMap<RegisterIndex, u64>>, register: RegisterIndex) -> u64 {
+    demands.map_or(u64::MAX, |demands| {
+        demands.get(&register).copied().unwrap_or(0)
     })
 }
 
@@ -377,7 +519,7 @@ pub fn prepare(ir: &mut FunctionIr) -> Option<Plan> {
         signature,
         params,
         ret,
-        demanded,
+        demands,
         captured,
         padded,
     }) = validate(ir)
@@ -436,20 +578,11 @@ pub fn prepare(ir: &mut FunctionIr) -> Option<Plan> {
             && !captures
                 .iter()
                 .any(|capture| capture.register == param.index)
-            && demanded.get(&param.index).copied().unwrap_or(0) != 0
+            && demanded(demands.as_ref(), param.index) != 0
     }) {
         return None;
     }
-    let bindings = abi_objects::prepare(ir, &objects)?;
-    let pointers = bindings
-        .into_iter()
-        .zip(pointer_parameters)
-        .map(|(binding, parameter)| Pointer {
-            register: binding.register,
-            offset: binding.offset,
-            parameter,
-        })
-        .collect();
+    let (pointers, addresses) = reached(ir, objects, pointer_parameters)?;
     let mut plan = Plan {
         params,
         captures,
@@ -460,7 +593,7 @@ pub fn prepare(ir: &mut FunctionIr) -> Option<Plan> {
         fixed,
         kept,
         ret,
-        result_address: None,
+        addresses,
     };
     fields::captures(ir, &mut plan);
     for capture in &mut plan.captures {
@@ -476,6 +609,46 @@ pub fn prepare(ir: &mut FunctionIr) -> Option<Plan> {
     fields::split(ir, &mut plan);
     mark_direct_captures(ir, &mut plan);
     Some(plan)
+}
+
+/// The variables that hold the addresses of `objects`, each of the parameter in
+/// `parameters`, and the registers that go on holding one where they cannot all be followed.
+fn reached(
+    ir: &mut FunctionIr,
+    objects: Vec<abi_objects::Object>,
+    parameters: Vec<Option<usize>>,
+) -> Option<(Vec<Pointer>, Vec<Address>)> {
+    let mut follow = |objects: &[abi_objects::Object], parameters: &[Option<usize>]| {
+        let bindings = abi_objects::prepare(ir, objects)?;
+        let pointers = bindings.into_iter().zip(parameters);
+        Some(
+            pointers
+                .map(|(binding, &parameter)| Pointer {
+                    register: binding.register,
+                    offset: binding.offset,
+                    parameter,
+                })
+                .collect(),
+        )
+    };
+    if let Some(pointers) = follow(&objects, &parameters) {
+        return Some((pointers, Vec::new()));
+    }
+    let mut addresses = Vec::new();
+    let (mut stacked, mut stacked_parameters) = (Vec::new(), Vec::new());
+    for (object, parameter) in objects.into_iter().zip(parameters) {
+        if let abi_objects::Source::Register(register) = object.source {
+            addresses.push(Address {
+                register,
+                parameter,
+                size: object.size,
+            });
+        } else {
+            stacked.push(object);
+            stacked_parameters.push(parameter);
+        }
+    }
+    Some((follow(&stacked, &stacked_parameters)?, addresses))
 }
 
 /// The plan of a function that returns by value the structure its result
@@ -523,35 +696,23 @@ fn returned_object(ir: &mut FunctionIr) -> Option<Plan> {
                 ends?.into_iter().max()
             })
         })?;
-    let pointers = abi_objects::prepare(
-        ir,
-        &[abi_objects::Object {
-            offset: 0,
-            size,
-            source: abi_objects::Source::Register(register),
-            output: true,
-            extension: None,
-            defined_bits: vec![(0, size * 8)],
-        }],
-    )
-    .map(|bindings| {
-        bindings
-            .into_iter()
-            .map(|binding| Pointer {
-                register: binding.register,
-                offset: binding.offset,
-                parameter: None,
-            })
-            .collect::<Vec<_>>()
-    });
+    let object = abi_objects::Object {
+        offset: 0,
+        size,
+        source: abi_objects::Source::Register(register),
+        output: true,
+        extension: None,
+        defined_bits: vec![(0, size * 8)],
+    };
+    let (pointers, addresses) = reached(ir, vec![object], vec![None])?;
     Some(Plan {
         params: kept
             .iter()
             .map(|param| (param.name.clone(), param.ty.clone()))
             .collect(),
         captures: Vec::new(),
-        result_address: pointers.is_none().then_some(register),
-        pointers: pointers.unwrap_or_default(),
+        addresses,
+        pointers,
         result: Some(ResultObject {
             ty: ir.declaration.ret_type.clone(),
             pieces: Vec::new(),

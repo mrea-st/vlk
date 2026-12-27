@@ -182,3 +182,62 @@ fn a_parameter_the_body_never_writes_is_read_itself() {
         assert_eq!(capture.ty, if direct { short.clone() } else { CType::U64 });
     }
 }
+
+#[test]
+fn variables_that_may_leave_an_object_are_told() {
+    let word = |index| Expr::reg(index, 64);
+    let set = |index, value| Stmt::assign(vlk_ir::ir::RegRef { index, width: 64 }, value);
+    let plus = |index, offset: i64| Expr::bin(BinOp::Add, word(index), Expr::number(offset as u64));
+    let indexed = |index| {
+        let scaled = Expr::bin(BinOp::Shl, word(6), Expr::number(3));
+        Expr::bin(BinOp::Add, scaled, word(index))
+    };
+    let address = Address {
+        register: 7,
+        parameter: None,
+        size: 32,
+    };
+    for (name, stmts, expected) in [
+        (
+            "a walk from the start",
+            vec![
+                set(20, word(7)),
+                Stmt::store(word(20), Expr::number(1), 8),
+                set(20, plus(20, 8)),
+            ],
+            vec![],
+        ),
+        (
+            "an index of an access",
+            vec![Stmt::store(indexed(7), Expr::number(1), 8)],
+            vec![],
+        ),
+        ("the end", vec![set(20, plus(7, 32))], vec![]),
+        (
+            "a walk from before the start",
+            vec![
+                set(20, plus(7, -8)),
+                Stmt::store(plus(20, 8), Expr::number(1), 8),
+                set(20, plus(20, 8)),
+            ],
+            vec![7, 20],
+        ),
+        (
+            "an index and a constant before the start",
+            vec![
+                set(20, Expr::bin(BinOp::Sub, indexed(7), Expr::number(8))),
+                set(21, word(20)),
+                set(22, word(6)),
+            ],
+            vec![7, 20, 21],
+        ),
+        ("past the end", vec![set(20, plus(7, 40))], vec![7, 20]),
+    ] {
+        let mut stmts = stmts;
+        stmts.push(Stmt::ret(Expr::number(0)));
+        let ir = FunctionIr::single_block(Isa::X86_64, stmts);
+        let mut outside: Vec<_> = address.variables_outside(&ir).into_iter().collect();
+        outside.sort_unstable();
+        assert_eq!(outside, expected, "{name}");
+    }
+}

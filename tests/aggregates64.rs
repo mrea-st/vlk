@@ -209,6 +209,65 @@ long long use_none(long long x) { struct words r = words(0); return r.a * 2 + r.
     }
 }
 
+/// A function that fills its result in memory by an index, or not on every path, returns the
+/// structure its callers read. Skipped for a target the compiler does not have.
+#[test]
+fn results_in_memory_that_cannot_be_followed_are_returned() {
+    let program = common::Program::default();
+    let source = "struct table { long long v[24]; };
+struct large { long long a, b, c, d; };
+struct words { long long a, b; };
+struct table filled(int x) { struct table r; for (int i = 0; i < 24; i++) r.v[i] = x * i ^ x >> (i & 7); return r; }
+struct table changed(const struct table *s, int k) { struct table r = *s; for (int i = 0; i < k; i++) r.v[i] += i; return r; }
+struct large partly(int x) { struct large r; if (x > 3) { r.a = x; r.b = 2; } else { r.a = 1; } r.c = x * 3; r.d = 9; return r; }
+struct large beside(struct words p, int k) { struct large r; long long *w = &r.a; for (int i = 0; i < k; i++) w[i] = p.a * i + p.b; return r; }
+long long use_filled(int x) { struct table r = filled(x); return r.v[3] + r.v[20] * 3; }
+long long use_changed(int x) { struct table s = filled(x), r = changed(&s, 9); return r.v[3] + r.v[20] * 3; }
+long long use_partly(int x) { struct large r = partly(x); return x > 3 ? r.a + r.b + r.c + r.d : r.a + r.c; }
+long long use_beside(long long x) { struct words p = { x, 7 }; struct large r = beside(p, 4); return r.a - r.b + r.c * 5 - r.d; }
+";
+    let functions = functions(source);
+    let driver = driver(&functions);
+    let expected = run(&format!("{source}{driver}"));
+    let levels = ["-O0", "-O1", "-O2"];
+    let builds = TARGETS
+        .iter()
+        .flat_map(|build| levels.map(|level| (build, level)));
+    for ((target, flags), level) in builds {
+        let argument = format!("--target={target}");
+        let mut all = vec![
+            argument.as_str(),
+            "-g",
+            level,
+            "-fno-vectorize",
+            "-ffreestanding",
+            "-fno-inline",
+        ];
+        all.extend(*flags);
+        let Some(mut binary) = common::compiler::object("unfollowed-results", &all, source) else {
+            continue;
+        };
+        let mut code = String::new();
+        for (name, _) in &functions {
+            let address = binary.find(name).unwrap().addr;
+            code.push_str(&program.decompile(&mut binary, address, None).unwrap());
+        }
+        for heading in [
+            "struct table filled(int x) {",
+            "struct table changed(struct table *s, int k) {",
+            "struct large partly(int x) {",
+            "struct large beside(struct words p, int k) {",
+        ] {
+            assert!(
+                code.contains(heading),
+                "{target}{level}: no `{heading}`: {code}"
+            );
+        }
+        let printed = run(&format!("{}{driver}", program.joined(&code)));
+        assert_eq!(printed, expected, "{target}{level}: {code}");
+    }
+}
+
 /// A float that comes back beside an integer the function reads is told where it may be the
 /// argument of the next call, through a pointer or not.
 /// Skipped for a target the compiler does not have.

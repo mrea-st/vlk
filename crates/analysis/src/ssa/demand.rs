@@ -460,22 +460,27 @@ pub(super) fn demands_known(ir: &FunctionIr, returns: &[u64]) -> bool {
             {
                 return false;
             }
-            StmtKind::Ret { value, .. } if !returns.is_empty() => {
-                let count = match value {
-                    Expr::Apply {
-                        op: Operation::Results,
-                        args,
-                    } => args.len(),
-                    _ => 1,
-                };
-                if count != returns.len() {
-                    return false;
-                }
-            }
             _ => {}
         }
     }
-    true
+    returns.is_empty() || returns_values(ir, returns.len())
+}
+
+/// Whether every return gives `count` values.
+pub(crate) fn returns_values(ir: &FunctionIr, count: usize) -> bool {
+    let mut stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
+    stmts.all(|stmt| match &stmt.kind {
+        StmtKind::Ret {
+            value:
+                Expr::Apply {
+                    op: Operation::Results,
+                    args,
+                },
+            ..
+        } => args.len() == count,
+        StmtKind::Ret { .. } => count == 1,
+        _ => true,
+    })
 }
 
 /// The entry-register bits observed by effects and the requested result pieces.
