@@ -9512,6 +9512,19 @@ fn a_call_of_unknown_arguments_takes_no_saved_register_on_an_assumption() {
         assert!(!saving(convention, register, changed).1);
     }
 
+    // The caller's global pointer is no argument either, also where the function ends with
+    // its own in the register.
+    let own = |saved: bool| {
+        let save = saved.then(|| store(slot(), r(27)));
+        let own = [assign(27, Expr::address(0x38340))];
+        in_frame(save.into_iter().chain(own).chain(plain()).collect())
+    };
+    assert_eq!(
+        checked(Convention::N64, own(true), own(false)),
+        (true, true)
+    );
+    assert!(!checked(Convention::Lp64, own(true), own(false)).0);
+
     // Swift passes values in some registers the convention keeps. A slot such a register is
     // reloaded from past the call is none a callee is passed, as it may write those.
     for (convention, register, reloaded) in [

@@ -446,14 +446,15 @@ The whole-function check assumes the following:
 - An atomic or exclusive instruction reads and writes no more than the bytes at the address it is
   given, twice the width of one value at most, and a machine instruction without an address no
   memory. Clearing a cache block and the variable argument instructions may read anything.
-- A callee whose arguments are not known takes no saved register as a stack argument. The slot
-  holds the value the function's own caller left in the register, which the C of the function
-  cannot name. This is assumed only of a register the function's convention keeps and that carries
-  nothing into the function, so not of Go's, and of those Swift passes its self, error and context
-  in only where the function reloads the register after the call, which may write its stack
-  arguments; only while the slot holds nothing else; and only where the register
-  is reloaded before every return and tail call that comes after a write of it. Where the call
-  says how many bytes of stack arguments it takes, that decides instead.
+- A callee whose arguments are not known takes no saved register as a stack argument. The slot holds
+  the value the function's own caller left in the register, which the C of the function cannot name.
+  This is assumed only of a register the function's convention keeps and that carries nothing into
+  the function, so not of Go's, and of those Swift passes its self, error and context in only where
+  the function reloads the register after the call, which may write its stack arguments; only while
+  the slot holds nothing else; and only where the register is reloaded before every return and tail
+  call that comes after a write of it. The global pointer the N64 convention has a function keep for
+  its caller needs no such reload: each function computes its own, and none takes it as an argument.
+  Where the call says how many bytes of stack arguments it takes, that decides instead.
 - The same is assumed, under the same limits, of two registers that carry no argument under any
   convention vlk lifts, each counted apart: the return address register, which the call that
   entered the function wrote, and the register Go keeps its frame pointer in.

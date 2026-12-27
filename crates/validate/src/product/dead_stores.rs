@@ -450,8 +450,9 @@ pub fn separable(first: &Application, after: &[Block]) -> bool {
 /// What is assumed for the store at `at` to fill a callee-save slot with a value no call may
 /// mean to pass, or none where it may: the caller's own in a register the convention keeps
 /// and that carries no argument into the function. Nothing else is stored in the slot, and the register is reloaded from it
-/// before each return, or tail call, that a path after the store writes it on the way to. A
-/// register Swift passes a value in is one where the function reloads it past `call`: a
+/// before each return, or tail call, that a path after the store writes it on the way to; but
+/// for the global pointer, which no function takes from its caller, whether or not the code
+/// that follows has it again from the slot. A register Swift passes a value in is one where the function reloads it past `call`: a
 /// callee may write its stack arguments, so that the slot is none of them.
 fn unpassed(
     application: &Application,
@@ -524,7 +525,9 @@ fn unpassed(
         register,
         slot: (start, width),
     };
-    walk(&mut saved, graph, (at.0, at.1 + 1), false).ok()?;
+    if convention.kept_global_pointer() != Some(register) {
+        walk(&mut saved, graph, (at.0, at.1 + 1), false).ok()?;
+    }
     Some(assumed)
 }
 

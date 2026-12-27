@@ -791,6 +791,13 @@ impl Convention {
         }
     }
 
+    /// The register of the global pointer, where each function sets it to its own module's
+    /// and gives its caller's back.
+    #[must_use]
+    pub fn kept_global_pointer(self) -> Option<RegisterIndex> {
+        (self == Self::N64).then_some(vlk_arch::arch::mips64::GP)
+    }
+
     /// The register Go keeps its frame pointer in.
     #[must_use]
     pub fn go_frame_pointer(self) -> Option<RegisterIndex> {
