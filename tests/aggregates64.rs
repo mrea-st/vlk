@@ -153,6 +153,37 @@ long long use_alone(long long x) { return alone(x, 1, x + 1) + x; }
     }
 }
 
+/// A float that comes back beside an integer the function reads is told where it may be the
+/// argument of the next call, through a pointer or not.
+/// Skipped for a target the compiler does not have.
+#[test]
+fn a_float_beside_an_integer_is_told_where_the_next_call_may_take_it() {
+    let source = "typedef struct { long long n; double d; } mixed;
+mixed outside(long long);
+double next(double);
+extern long long (*slot)(long long, double);
+double reads(long long a) { mixed m = outside(a); return m.n + m.d; }
+double direct(long long a) { mixed m = outside(a); return next(m.d) + m.n; }
+long long pointer(long long a) { mixed m = outside(a); return slot(m.n + 1, m.d); }
+";
+    for (target, flags) in TARGETS {
+        let argument = format!("--target={target}");
+        let mut all = vec![argument.as_str(), "-O2", "-ffreestanding"];
+        all.extend(flags);
+        let Some(mut binary) = common::compiler::object("float-beside", &all, source) else {
+            continue;
+        };
+        for (name, callee) in [("direct", "next("), ("pointer", "slot")] {
+            let code = common::printed(&mut binary, name);
+            let call = code.lines().rfind(|line| line.contains(callee)).unwrap();
+            assert!(
+                call.contains("unknown call arguments") || call.contains("double value;"),
+                "{target}: {code}"
+            );
+        }
+    }
+}
+
 /// The vector register both words are loaded through holds no float result.
 #[test]
 fn words_moved_out_of_a_vector_register_are_no_float() {

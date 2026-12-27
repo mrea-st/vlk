@@ -3480,14 +3480,15 @@ fn for_each_source(
 }
 
 /// Whether `register`, which holds `value`, holds where `call` goes, so that it is no
-/// argument: lifting names the slot of an import in both.
-fn is_target(register: RegisterIndex, value: &Expr, call: &Call) -> bool {
+/// argument: lifting names the slot of an import in both. What `value` reads may have
+/// `changed` since.
+fn is_target(register: RegisterIndex, value: &Expr, changed: bool, call: &Call) -> bool {
     use vlk_ir::ir::visit::untruncated;
     match (&call.through, call.target) {
         (Some(through), _) => {
             let through = untruncated(through);
             matches!(through, Expr::Reg { index, .. } if *index == register)
-                || untruncated(value) == through
+                || !changed && untruncated(value) == through
         }
         (None, Some(target)) => *value == Expr::number(target),
         (None, None) => false,
@@ -3552,11 +3553,22 @@ fn passes_a_value(
         return false;
     };
     let called = blocks[call.0].stmts.get(call.1);
+    let changed = || {
+        let after = stmts[position + 1..].iter().zip(position + 1..);
+        let before_call = |at: usize| block != call.0 || at != call.1;
+        after
+            .take_while(|(_, at)| before_call(*at))
+            .any(|(stmt, _)| {
+                let written = vlk_ir::ir::visit::statement_writes(stmt);
+                let mut written = written.into_iter();
+                written.any(|register| vlk_ir::ir::visit::reads_register(value, register))
+            })
+    };
     if let Some(Stmt {
         kind: StmtKind::Call(call),
         ..
     }) = called
-        && is_target(dest.index, value, call)
+        && is_target(dest.index, value, changed(), call)
     {
         return false;
     }

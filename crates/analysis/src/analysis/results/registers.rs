@@ -193,6 +193,13 @@ pub(crate) fn first_integer_read(program: &Program, addr: u64) -> bool {
     callers.iter().any(|(_, uses)| uses.read & first != 0)
 }
 
+/// Whether a caller of the function at `addr` reads the first float register after a call.
+pub(in crate::analysis) fn first_float_read(program: &Program, addr: u64) -> bool {
+    let convention = crate::lift::language_convention(program.image(), addr);
+    let callers = super::uses_by_callers(program, addr);
+    (callers.iter()).any(|(_, uses)| of_floats(convention, uses.read) & 1 != 0)
+}
+
 /// Whether nothing states the result of the function at `addr`, outside Go, and it may be
 /// in float registers.
 fn floats_unstated(image: &Image, addr: u64) -> bool {

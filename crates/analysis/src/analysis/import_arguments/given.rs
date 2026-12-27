@@ -32,7 +32,19 @@ fn left_within(program: &Program, stmt: &Stmt, passes: u8) -> FloatLeft {
         return FloatLeft::Open;
     };
     if undeclared(image, target) {
-        return FloatLeft::Open;
+        // ARM returns a structure of an integer and a float in memory, and the lift that shows
+        // the callers asks there for the arguments of imports, which this is asked for.
+        if image.isa == vlk_base::target::Isa::Arm32 {
+            return FloatLeft::Open;
+        }
+        let read = || {
+            if crate::analysis::results::registers::first_float_read(program, target) {
+                FloatLeft::Float
+            } else {
+                FloatLeft::Open
+            }
+        };
+        return program.facts().float_left.get_or((target, passes), read);
     }
     if let Ok(Some(declaration)) = crate::analysis::calls::declaration(image, target) {
         return declared(&declaration.signature.ret);
