@@ -16,9 +16,21 @@ use cli::Command;
 use vlk::error::{Error, Result};
 use vlk::service::{Binary, CacheLocation};
 
-#[cfg(not(target_family = "wasm"))]
-#[global_allocator]
-static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+#[cfg(not(any(target_env = "msvc", target_family = "wasm")))]
+mod allocator {
+    #[global_allocator]
+    static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
+    /// Threads share two arenas and keep no freed blocks above 4 KiB, and free pages go back to
+    /// the system at once: keeping more takes more memory and saves no time.
+    // SAFETY: jemalloc reads its options from a pointer to a C string of this name.
+    #[unsafe(export_name = "_rjem_malloc_conf")]
+    static OPTIONS: Option<&std::ffi::c_char> = unsafe {
+        c"narenas:2,lg_tcache_max:12,dirty_decay_ms:0,muzzy_decay_ms:0"
+            .as_ptr()
+            .as_ref()
+    };
+}
 
 /// Lets a closed pipe end the process quietly, as for other command-line
 /// tools, instead of failing the next write.
