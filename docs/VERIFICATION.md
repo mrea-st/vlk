@@ -101,6 +101,12 @@ targets use `service::Binary`; decompilation prints the first four functions, wi
 that an input gives the same run every time. The request targets exercise the real script-request
 type and MCP dispatch, with supplied JavaScript replaced by an empty script and paths removed.
 
+The [Fuzz workflow](../.github/workflows/fuzz.yml) runs them on main most of the day and keeps the
+corpus from run to run. No commit or release waits for it. A crash fails the run, whose
+`fuzz-crashes` artifact holds the input.
+
+To run them here:
+
 ```sh
 UV_CACHE_DIR=target/uv-cache uv run --no-project tests/scripts/fuzz.py --seed-only
 UV_CACHE_DIR=target/uv-cache uv run --no-project tests/scripts/fuzz_runner_test.py
@@ -116,8 +122,8 @@ allocations named in [fuzz/lsan.supp](../fuzz/lsan.supp), which needs `llvm-symb
 The runner stops after 120 seconds of rounds without new coverage, then minimizes the corpus;
 reaching 20 rounds without that fails the run. Per-round coverage is recorded under
 `target/verification/fuzz/`. Inputs that crash or time out stay in `fuzz/artifacts/`; replay one
-with `cargo +nightly fuzz run TARGET ARTIFACT` and add a normal regression test before fixing the
-cause.
+with `cargo +nightly fuzz run TARGET ARTIFACT` and add it to `tests/data/robustness/`, or write a
+regression test, before fixing the cause.
 
 ## Unsafe blocks and Miri
 

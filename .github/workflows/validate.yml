@@ -1,16 +1,11 @@
 name: Validate
 
 # Checks every rewrite with z3 (tests/validate.rs), and decompiles every
-# function of the Go and Rust fixtures alone (tests/single_request.rs). It finds bugs
-# and gates nothing, so on main it starts once CI has finished there and leaves
-# the runners to CI meanwhile; a newer commit cancels the run, and solver replies kept
-# from earlier runs make the next one shorter. Once a week it checks again what
-# earlier runs left undecided, which a later fix to the checks may now decide.
+# function of the Go and Rust fixtures alone (tests/single_request.rs). It is started
+# by hand on work, where main's commits come from, so no commit is checked twice and
+# the kept solver replies, which only runs on the same branch read, shorten the next run.
 on:
-  workflow_run:
-    workflows: [CI]
-    types: [completed]
-    branches: [main]
+  # Only for the coverage of the rule checks, which moves slowly.
   schedule:
     - cron: "0 18 * * 0"
   workflow_dispatch:
@@ -32,22 +27,16 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
   SHARDS: 32
-  # A run started by hand checks the rewrites no build of the checks has proved. On
-  # request it has these checks prove every one, as the runs on main do, with what was
-  # left undecided too, or without any kept reply, to measure the checks.
-  CHANGED: ${{ github.event_name == 'workflow_dispatch' && inputs.again == 'changed' && '1' || '' }}
-  RETRY: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && inputs.again == 'undecided') && '1' || '' }}
-  FRESH: ${{ github.event_name == 'workflow_dispatch' && inputs.again == 'all' && '1' || '' }}
+  # A run checks the rewrites no build of the checks has proved. On request it has
+  # these checks prove every one, with what was left undecided too, or without any
+  # kept reply, to measure the checks.
+  CHANGED: ${{ inputs.again == 'changed' && '1' || '' }}
+  RETRY: ${{ inputs.again == 'undecided' && '1' || '' }}
+  FRESH: ${{ inputs.again == 'all' && '1' || '' }}
 
 jobs:
   build:
-    # Only CI runs of pushes to main start a run, and the run checks main as it
-    # is now, never the commit of the event: CI also runs on pull requests, whose
-    # code must not run here. A CI run a newer push cancelled checked nothing.
-    if: >
-      github.event_name != 'workflow_run' ||
-      github.event.workflow_run.event == 'push' &&
-      github.event.workflow_run.conclusion != 'cancelled'
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
@@ -66,19 +55,26 @@ jobs:
           cp "$(sed -n "s/.*tests.validate.rs (\\(.*\\)).*/\\1/p" build.log)" validate-runner'
       # The container writes as root, whose files the cache cannot save.
       - run: sudo chown -R "$(id -u):$(id -g)" target ~/.cargo/registry
+      # What the last such run took on each fixture. Every shard gets the same file, since
+      # shards that divide the fixtures differently would leave some out.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: validate-times.tsv
+          key: validate-times-${{ inputs.again }}-${{ github.run_id }}
+          restore-keys: validate-times-${{ inputs.again }}-
+      - run: touch validate-times.tsv
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: validate-runner
-          path: validate-runner
+          path: |
+            validate-runner
+            validate-times.tsv
           retention-days: 1
 
   # Every function of the Go and Rust fixtures decompiled from a binary opened
   # only for it, which CI checks on a sample.
   single-request:
-    if: >
-      github.event_name != 'workflow_run' ||
-      github.event.workflow_run.event == 'push' &&
-      github.event.workflow_run.conclusion != 'cancelled'
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
@@ -97,8 +93,7 @@ jobs:
       - run: sudo chown -R "$(id -u):$(id -g)" target ~/.cargo/registry
 
   # Which functions each rule check reaches, measured on a coverage build; see
-  # docs/SMT_RULES.md. Coverage moves slowly, so only the weekly run, which
-  # leaves the runner to the checks in the others.
+  # docs/SMT_RULES.md.
   rule-coverage:
     if: github.event_name == 'schedule'
     runs-on: ubuntu-24.04
@@ -130,8 +125,6 @@ jobs:
     timeout-minutes: 350
     strategy:
       fail-fast: false
-      # The runs on main check everything again and leave runners to CI meanwhile.
-      max-parallel: ${{ github.event_name == 'workflow_run' && 16 || 32 }}
       matrix:
         shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]
     steps:
@@ -172,6 +165,7 @@ jobs:
         env:
           VLK_REQUIRE_TOOLS: 1
           VLK_VALIDATE_SHARD: ${{ matrix.shard }}/${{ env.SHARDS }}
+          VLK_VALIDATE_TIMES: validate-times.tsv
           VLK_VALIDATE_RETRY: ${{ env.RETRY }}
           VLK_VALIDATE_CHANGED: ${{ env.CHANGED }}
       # Kept when a newer push cancels the run, so the next run goes on from here.
@@ -190,7 +184,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: validate-open-${{ matrix.shard }}
-          path: target/validate-open.tsv
+          path: |
+            target/validate-open.tsv
+            target/validate-times.tsv
           retention-days: 7
       # Where the time of each whole check went, for finding what makes a run slow,
       # and the full report of each application not proved, to study without a rerun.
@@ -242,6 +238,19 @@ jobs:
           ./validate-runner --exact the_open_applications_of_all_shards_are_within_their_limits
         env:
           VLK_VALIDATE_OPEN: open
+      # Kept only from a run whose shards all ended, so it has every fixture.
+      - id: times
+        if: always()
+        run: |
+          if [ "$(find open -name validate-times.tsv | wc -l)" = "$SHARDS" ]; then
+            cat open/*/validate-times.tsv > validate-times.tsv
+            echo "whole=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: always() && needs.shard.result == 'success' && steps.times.outputs.whole
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: validate-times.tsv
+          key: validate-times-${{ inputs.again }}-${{ github.run_id }}
 
   # One store of the answers of all the shards, for the next run. With no shard
   # run there is nothing to add, and merging nothing would empty the store.
@@ -293,7 +302,7 @@ jobs:
           path: target/validate-kept-shared
           key: validate-kept-shared-${{ github.run_id }}
       # The store holds every answer the shards' own caches and older stores of the
-      # branch kept; those of another branch, which a run on main cannot read, stay.
+      # branch kept; those of another branch, which this one cannot read, stay.
       # Deleting is paced under the API's rate limit; what a run leaves, the next deletes.
       - continue-on-error: true
         run: |

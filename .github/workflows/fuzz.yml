@@ -1,0 +1,85 @@
+name: Fuzz
+
+# Coverage-guided fuzzing of every target in fuzz/, most of the day on one runner. It
+# gates nothing: neither CI nor a release waits for it. A crash fails the run and its
+# input is kept as an artifact; the repair goes through work like any other change, with
+# the input in tests/data/robustness.
+on:
+  schedule:
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# The next run waits for the one before it, whose corpus it goes on from.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-24.04
+    # A job may take six hours.
+    timeout-minutes: 355
+    permissions:
+      contents: read
+      actions: write
+    # Leak suppressions match function names, so the sanitizer needs the
+    # symbolizer of the runner's clang. One thread keeps the memory the
+    # sanitizer holds for freed blocks to what one input uses. It keeps few of them
+    # and returns their pages, or the corpus adds up to the limit meant for one input.
+    env:
+      ASAN_OPTIONS: quarantine_size_mb=16:malloc_context_size=8:allocator_release_to_os_interval_ms=0
+      LSAN_OPTIONS: suppressions=${{ github.workspace }}/fuzz/lsan.supp
+      VLK_THREADS: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: fuzz/corpus
+          key: fuzz-corpus-${{ github.run_id }}
+          restore-keys: fuzz-corpus-
+      - run: |
+          rustup toolchain install nightly --profile minimal
+          cargo +nightly install cargo-fuzz --locked
+          python3 -I tests/scripts/fuzz.py --seed-only
+          cargo +nightly fuzz build --target-dir target/fuzz
+      - run: |
+          PATH="$(dirname "$(readlink -f "$(command -v clang)")"):$PATH"
+          failed=0
+          printf '%s\n' decompile 16200 functions 16200 open 16200 script_request 8100 mcp_request 8100 |
+            xargs -P 4 -n 2 sh -c 'cargo +nightly fuzz run --target-dir target/fuzz "$0" -- \
+              -max_total_time="$1" -max_len=65536 -timeout=10 -rss_limit_mb=2048 > "$RUNNER_TEMP/fuzz-$0.log" 2>&1' || failed=1
+          tail -n 200 "$RUNNER_TEMP"/fuzz-*.log
+          exit "$failed"
+      # Inputs that a smaller one or several others cover no longer cost time.
+      - if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 45
+        run: |
+          printf '%s\n' decompile functions open script_request mcp_request |
+            xargs -P 4 -I TARGET cargo +nightly fuzz cmin --target-dir target/fuzz TARGET -- -timeout=10 -rss_limit_mb=2048
+      - if: ${{ !cancelled() }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: fuzz/corpus
+          key: fuzz-corpus-${{ github.run_id }}
+      - if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          gh cache list --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF" --key fuzz-corpus- --limit 100 --json key --jq '.[].key' |
+            grep -vx "fuzz-corpus-${{ github.run_id }}" |
+            while read -r key; do gh cache delete "$key" --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF"; done
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-crashes
+          path: fuzz/artifacts
+          if-no-files-found: ignore

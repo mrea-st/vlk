@@ -147,18 +147,26 @@ libraries are linked for them once; a new file needs a `mod` line there. `tests/
 binary of its own, since it needs the `validate` feature.
 
 The [rewrite validation](VALIDATION.md) (`tests/validate.rs`) is too long for every change. The
-[Validate workflow](../.github/workflows/validate.yml) runs it once CI has finished on a commit to
-`main`, so the two do not compete for runners, split over parallel jobs with `VLK_VALIDATE_SHARD`;
-a newer commit cancels it, and the kept answers make
-the next run shorter. It reports problems but blocks nothing. The jobs share the fixtures by the
-seconds each took in a run without kept answers, listed in
-[validate_seconds.tsv](../tests/validate_seconds.tsv); a fixture that would keep one job busy too
-long is split by function into shares, which several jobs run. Update a fixture's row from its
-progress lines, adding those of all its shares, when it grows or is added; leave it as it is
-where the line says that many answers were found kept. A fixture built from the
-same code as another, as a stripped copy, names that one in the third column: it runs right after it
-in the same job, where the answers kept from it leave little to check, and its row gives the seconds
-of such a run.
+[Validate workflow](../.github/workflows/validate.yml) runs it when started by hand on `work`, where
+the commits of `main` come from:
+
+```bash
+gh workflow run validate.yml --ref work
+```
+
+It splits the fixtures over parallel jobs with `VLK_VALIDATE_SHARD`, and the kept answers make the
+next run shorter. A fixture that would keep one job busy too long is split by function into shares,
+which several jobs run. The jobs are made even by the time each share took in the last run of the
+same kind. A share that run did not have counts by
+[validate_seconds.tsv](../tests/validate_seconds.tsv), which also decides how many shares a fixture
+has:
+
+- A row gives the seconds of a run without kept answers. Update it from the progress lines, adding
+  those of all its shares, when the fixture grows or is added; leave it as it is where the line says
+  that many answers were found kept.
+- A fixture built from the same code as another, as a stripped copy, names that one in the third
+  column. It runs right after it in the same job, where the answers kept from it leave little to
+  check, and its row gives the seconds of such a run.
 
 ## Updating golden files
 

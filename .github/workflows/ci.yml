@@ -62,6 +62,8 @@ jobs:
           version=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)
           rustup toolchain install "$version" --profile minimal
           cargo "+$version" check --workspace --locked
+      # The Fuzz workflow builds these from main, where a fault would show late.
+      - run: cargo check --locked --manifest-path fuzz/Cargo.toml --target-dir target
 
   # The seconds every test took in the last run that finished, as one table for
   # all the test jobs; tests/test_seconds.tsv stands in when no run left them.
@@ -269,55 +271,6 @@ jobs:
         with:
           path: test-seconds
           key: test-seconds-suite-${{ github.run_id }}
-
-  # A short coverage-guided run of each fuzz target from the corpus the last
-  # run left, seeded again from the small fixtures. A crash fails the job and
-  # its input is kept as an artifact, to add to tests/data/robustness.
-  fuzz:
-    needs: earlier
-    if: needs.earlier.outputs.passed == 'false'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          key: fuzz
-          workspaces: fuzz -> ../target/fuzz
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: fuzz/corpus
-          key: fuzz-corpus-${{ github.run_id }}
-          restore-keys: fuzz-corpus-
-      - run: |
-          rustup toolchain install nightly --profile minimal
-          cargo +nightly install cargo-fuzz --locked
-      - run: python3 -I tests/scripts/fuzz.py --seed-only
-      # Leak suppressions match function names, so the sanitizer needs the
-      # symbolizer of the runner's clang. One thread keeps the memory the
-      # sanitizer holds for freed blocks to what one input uses. It keeps few of them
-      # and returns their pages, or the corpus adds up to the limit meant for one input.
-      # The time of a target includes the run over its corpus, which takes 15 minutes for
-      # `decompile` and three for `functions`.
-      - env:
-          ASAN_OPTIONS: quarantine_size_mb=16:malloc_context_size=8:allocator_release_to_os_interval_ms=0
-          LSAN_OPTIONS: suppressions=${{ github.workspace }}/fuzz/lsan.supp
-          VLK_THREADS: 1
-        run: |
-          PATH="$(dirname "$(readlink -f "$(command -v clang)")"):$PATH"
-          cargo +nightly fuzz build --target-dir target/fuzz
-          failed=0
-          printf '%s\n' decompile 1200 functions 600 open 300 script_request 60 mcp_request 60 |
-            xargs -P 4 -n 2 sh -c 'cargo +nightly fuzz run --target-dir target/fuzz "$0" -- \
-              -max_total_time="$1" -max_len=65536 -timeout=10 -rss_limit_mb=2048 > "$RUNNER_TEMP/fuzz-$0.log" 2>&1' || failed=1
-          tail -n +1 "$RUNNER_TEMP"/fuzz-*.log
-          exit "$failed"
-      - if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: fuzz-crashes
-          path: fuzz/artifacts
-          if-no-files-found: ignore
 
   # On the host itself. Linux gets the versions of the reference image as far
   # as they exist for AArch64, macOS what its package manager has. A check whose

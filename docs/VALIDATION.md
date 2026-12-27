@@ -53,14 +53,16 @@ run does not check it again, even after the checker changed, while it allows no 
 run that left it undecided: it took the whole time limit and proved nothing, and such checks were
 two fifths of the checking time of one large fixture measured without kept answers. This never
 keeps a proof; it only delays finding a check a changed checker would refute.
-`VLK_VALIDATE_RETRY=1` checks them again, with four times the time limit, as the workflow does once
-a week.
+`VLK_VALIDATE_RETRY=1` checks them again, with four times the time limit.
 
-Started by hand, the workflow checks only the changed applications, as with `VLK_VALIDATE_CHANGED`.
-With `-f again=checks` it checks what a run on main does; with `-f again=undecided` the undecided
-ones too, which is the run to make after a change meant to decide more of them; and with
-`-f again=all` it drops the kept replies and checks everything but the undecided ones, which
-measures the checks without kept replies.
+The workflow takes what to check from its option `again`:
+
+- `changed`, the default: only the changed applications, as with `VLK_VALIDATE_CHANGED`.
+- `checks`: every application no build of the present checker has proved. This or `undecided` is the
+  run to make before a release.
+- `undecided`: those and the undecided ones, as with `VLK_VALIDATE_RETRY`. This is the run to make
+  after a change meant to decide more of them.
+- `all`: everything but the undecided ones, without the kept replies, which measures the checks.
 
 A check that takes close to the time limit is proved by one run and left undecided by another:
 between two runs of the same checks on the workflow's machines, a check of twenty seconds or more
@@ -78,8 +80,7 @@ of a check was between 0.03 and 7.5 million units.
 The [Validate workflow](../.github/workflows/validate.yml) gathers the answers of all its jobs
 into one store when a run ends, and every job of the next run reads it from
 `target/validate-kept-shared/`, so a check is not repeated because its fixture moved to another
-job. Each branch keeps a store of its own: a run on main does not read what a run on another
-branch proved.
+job. A run reads only what runs on its own branch kept, so they are all started on `work`.
 
 An application that runs out of time is reported as undecided with the reason `time limit`. A query
 cut short is undecided, and an obligation that fails after an undecided query is undecided too, so
