@@ -11,13 +11,19 @@ use super::frame::{Frame, Rules};
 use super::{Block, FunctionIr};
 
 /// The blocks of a function. They keep their graph, liveness and frame for whoever asks next;
-/// whoever may change them has them forget these.
+/// whoever may change them has them forget these, but for the graph, which holds on where the
+/// edges are the same afterwards.
 #[derive(Default)]
 pub struct Blocks {
     list: Vec<Block>,
     /// None within where nothing is kept.
     made: OnceLock<Option<Box<Made>>>,
+    /// The last graph made before the blocks could be changed.
+    before: Option<Graph>,
 }
+
+/// A graph and the landing pads it was made with.
+type Graph = (Box<LandingPads>, Arc<Cfg>);
 
 #[derive(Clone)]
 struct Made {
@@ -35,7 +41,7 @@ fn keep<I: Copy + PartialEq, T: PartialEq>(
     ir: &FunctionIr,
     kept: impl Fn(&Made) -> &Kept<I, T>,
     inputs: I,
-    make: impl Fn() -> T,
+    make: impl Fn() -> Arc<T>,
 ) -> Arc<T> {
     let code = &ir.code;
     let made = code.blocks.made.get_or_init(|| {
@@ -50,29 +56,44 @@ fn keep<I: Copy + PartialEq, T: PartialEq>(
         .as_deref()
         .filter(|made| *made.landing_pads == *code.landing_pads)
     else {
-        return Arc::new(make());
+        return make();
     };
-    let (from, made) = kept(made).get_or_init(|| (inputs, Arc::new(make())));
+    let (from, made) = kept(made).get_or_init(|| (inputs, make()));
     if *from != inputs {
-        return Arc::new(make());
+        return make();
     }
-    debug_assert!(**made == make(), "what was made is not of these blocks");
+    debug_assert!(*made == make(), "what was made is not of these blocks");
     made.clone()
 }
 
 pub(super) fn graph(ir: &FunctionIr) -> Arc<Cfg> {
-    let make = || Cfg::new(&ir.code.blocks, &ir.code.landing_pads);
+    let (blocks, landing_pads) = (&ir.code.blocks, &ir.code.landing_pads);
+    let make = || {
+        if let Some((pads, graph)) = &blocks.before
+            && **pads == **landing_pads
+            && graph.is_of(blocks, landing_pads)
+        {
+            debug_assert!(**graph == Cfg::new(blocks, landing_pads), "other edges");
+            return Arc::clone(graph);
+        }
+        Arc::new(Cfg::new(blocks, landing_pads))
+    };
     keep(ir, |made| &made.graph, (), make)
 }
 
 pub(super) fn liveness(ir: &FunctionIr) -> Arc<Liveness> {
     let inputs = (ir.isa, ir.declaration.convention);
-    keep(ir, |made| &made.liveness, inputs, || Liveness::new(ir))
+    keep(
+        ir,
+        |made| &made.liveness,
+        inputs,
+        || Arc::new(Liveness::new(ir)),
+    )
 }
 
 pub(super) fn frame(ir: &FunctionIr) -> Arc<Frame> {
     let rules = Rules::of(ir);
-    let make = || Frame::new(&ir.code.blocks, &Cfg::of(ir), rules);
+    let make = || Arc::new(Frame::new(&ir.code.blocks, &Cfg::of(ir), rules));
     keep(ir, |made| &made.frame, rules, make)
 }
 
@@ -80,12 +101,14 @@ impl Blocks {
     /// Lets go of what was made from the blocks.
     pub fn forget(&mut self) {
         self.made = OnceLock::new();
+        self.before = None;
     }
 
     /// Has the blocks keep nothing until they are changed or cloned, for a function that is
     /// held while much else is.
     pub fn keep_nothing(&mut self) {
         self.made = OnceLock::from(None);
+        self.before = None;
     }
 }
 
@@ -95,6 +118,7 @@ impl Clone for Blocks {
         Self {
             list: self.list.clone(),
             made: kept.cloned().map_or_else(OnceLock::new, OnceLock::from),
+            before: self.before.clone(),
         }
     }
 }
@@ -109,7 +133,11 @@ impl Deref for Blocks {
 
 impl DerefMut for Blocks {
     fn deref_mut(&mut self) -> &mut Vec<Block> {
-        self.forget();
+        if let Some(Some(made)) = self.made.take()
+            && let Some((_, graph)) = made.graph.into_inner()
+        {
+            self.before = Some((made.landing_pads, graph));
+        }
         &mut self.list
     }
 }
@@ -119,6 +147,7 @@ impl From<Vec<Block>> for Blocks {
         Self {
             list,
             made: OnceLock::new(),
+            before: None,
         }
     }
 }

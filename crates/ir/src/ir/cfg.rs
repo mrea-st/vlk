@@ -104,6 +104,8 @@ pub struct Unwind {
 #[derive(Clone, Debug)]
 pub struct Cfg {
     pub index: FxHashMap<u64, usize>,
+    /// Where each block of the function starts.
+    starts: Vec<u64>,
     /// The blocks each block leads to: those its last statement names, in its
     /// order and as often as it names them, then its landing pads, each once.
     pub successors: Lists<usize>,
@@ -129,6 +131,7 @@ pub struct Cfg {
 impl PartialEq for Cfg {
     fn eq(&self, other: &Self) -> bool {
         self.index == other.index
+            && self.starts == other.starts
             && self.successors == other.successors
             && self.predecessors == other.predecessors
             && self.unwinds == other.unwinds
@@ -230,6 +233,7 @@ impl Cfg {
         }
         Cfg {
             predecessors: successors.reversed(),
+            starts: blocks.iter().map(|block| block.start).collect(),
             index,
             successors,
             unwinds,
@@ -241,6 +245,51 @@ impl Cfg {
             dominators: OnceLock::new(),
             loops: OnceLock::new(),
         }
+    }
+
+    /// Whether this, which [`Cfg::new`] made with the same landing pads, is also what it makes
+    /// of `blocks`.
+    pub(super) fn is_of(&self, blocks: &[Block], landing_pads: &LandingPads) -> bool {
+        let starts = blocks.iter().map(|block| block.start);
+        if !starts.eq(self.starts.iter().copied()) {
+            return false;
+        }
+        let sites = Sites::new(landing_pads);
+        blocks.iter().enumerate().all(|(block, code)| {
+            let last = code.stmts.last();
+            let mut leaves = last
+                .is_some_and(|stmt| matches!(stmt.kind, StmtKind::BrIndirect { .. }))
+                || has_unknown_cases(code);
+            let mut next = self.branches(block).iter().peekable();
+            for target in last.into_iter().flat_map(Stmt::targets) {
+                let same = next.next_if(|next| self.starts[**next] == *target);
+                if same.is_none() && self.index.contains_key(target) {
+                    return false;
+                }
+                leaves |= same.is_none();
+            }
+            if runs_on(last) && block + 1 < blocks.len() && next.next() != Some(&(block + 1)) {
+                return false;
+            }
+            let mut unwinds = self.unwinds[block].iter();
+            for (position, stmt) in code.stmts.iter().enumerate() {
+                if matches!(&stmt.kind, StmtKind::Assign { .. } | StmtKind::Store { .. }) {
+                    continue;
+                }
+                leaves |= position + 1 < code.stmts.len() && stmt.targets().next().is_some();
+                if sites.is_empty() || !may_unwind(stmt) {
+                    continue;
+                }
+                for site in sites.entered(blocks, block, stmt.at) {
+                    match self.index.get(&landing_pads[site].0) {
+                        Some(&pad) if unwinds.next() == Some(&Unwind { position, pad }) => {}
+                        Some(_) => return false,
+                        None => leaves = true,
+                    }
+                }
+            }
+            next.next().is_none() && unwinds.next().is_none() && leaves == self.leaves[block]
+        })
     }
 
     /// The edges of [`Cfg::of`] without those into landing pads: for a
