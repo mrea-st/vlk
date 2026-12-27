@@ -605,7 +605,7 @@ impl Binary {
         analysis.ir.code.blocks.keep_nothing();
         Ok(self
             .render_analysis(
-                &analysis,
+                analysis,
                 request.overrides,
                 &decoded_strings,
                 &|addr| Some(request.spill.load(addr)?.ok()?.ok()?.ir),

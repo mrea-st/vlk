@@ -65,30 +65,30 @@ impl Binary {
             let analysis = self.derived.analyses.get(&addr)?.as_ref().ok()?;
             Some(analysis.ir.clone())
         };
-        self.render_analysis(&analysis, &overrides, &decoded_strings, &kept, deadline)
+        self.render_analysis(analysis, &overrides, &decoded_strings, &kept, deadline)
     }
 
     pub(super) fn render_analysis(
         &self,
-        analysis: &Analysis,
+        analysis: Analysis,
         overrides: &BTreeMap<u64, DeclaredSignature>,
         decoded_strings: &[crate::eval::emulation::DecodedString],
         kept: crate::api_hashes::Kept<'_>,
         deadline: Option<Instant>,
     ) -> Result<(render::Unit, Vec<ApiHash>)> {
         passed(deadline)?;
-        let mut ir = std::borrow::Cow::Borrowed(&analysis.ir);
+        let mut ir = analysis.ir;
         let annotations = self.annotations()?;
         let mut symbols = std::borrow::Cow::Borrowed(
             annotations.map_or(&self.symbols, |(_, prepared)| &prepared.symbols),
         );
         let callee_results = crate::analysis::results::multiple_results(&self.program, &ir);
         for (target, results) in callee_results {
-            ir.to_mut().callee_mut(target).results = Some(results);
+            ir.callee_mut(target).results = Some(results);
         }
         if let Some((project, prepared)) = annotations {
-            project.apply(prepared, ir.to_mut(), &mut symbols)?;
-            apply_overrides(ir.to_mut(), overrides)?;
+            project.apply(prepared, &mut ir, &mut symbols)?;
+            apply_overrides(&mut ir, overrides)?;
         }
         let api_hashes = crate::api_hashes::recover(
             &self.program,
@@ -112,8 +112,9 @@ impl Binary {
                 .or_default()
                 .push(text);
         }
-        let mut unit = render::render_with_symbols(
-            &ir,
+        let heading = self.heading(&ir, annotations);
+        let mut unit = render::render_owned(
+            ir,
             &analysis.references,
             &function_symbols,
             &self.data_ranges,
@@ -122,7 +123,12 @@ impl Binary {
         if let Some((project, _)) = annotations {
             project.validate_names(&unit)?;
         }
-        self.add_heading(&mut unit, &ir, annotations);
+        for comment in heading {
+            unit.comment(&comment);
+        }
+        if let Some(declarations) = annotations.and_then(|(_, prepared)| prepared.declarations()) {
+            unit.declare(&declarations);
+        }
         Ok((unit, api_hashes))
     }
 
@@ -140,31 +146,23 @@ impl Binary {
         Ok(prepared.get().map(|prepared| (project, prepared)))
     }
 
-    fn add_heading(
+    /// The comments ahead of the function `ir`.
+    fn heading(
         &self,
-        unit: &mut render::Unit,
         ir: &crate::ir::FunctionIr,
         annotations: Option<(&Project, &Prepared)>,
-    ) {
+    ) -> Vec<String> {
         let addr = ir.addr;
         let image = self.program.image();
-        unit.comment(&render::seh::comments(
-            &image.exception_handlers,
-            image.isa,
-            addr,
-        ));
-        unit.comment(&render::seh::cpp_comments(&image.exception_regions, addr));
-        unit.comment(&render::classes::comments(ir, image));
-        unit.comment(&self.unresolved_comments(ir));
-        if let Some(evidence) = self.identified(addr) {
-            unit.comment(&identified_comment(evidence));
-        }
-        if let Some((project, prepared)) = annotations {
-            unit.comment(&project.comments(ir));
-            if let Some(declarations) = prepared.declarations() {
-                unit.declare(&declarations);
-            }
-        }
+        let mut comments = vec![
+            render::seh::comments(&image.exception_handlers, image.isa, addr),
+            render::seh::cpp_comments(&image.exception_regions, addr),
+            render::classes::comments(ir, image),
+            self.unresolved_comments(ir),
+        ];
+        comments.extend(self.identified(addr).map(identified_comment));
+        comments.extend(annotations.map(|(project, _)| project.comments(ir)));
+        comments
     }
 
     /// The relocations in the function that were not applied, so that what it

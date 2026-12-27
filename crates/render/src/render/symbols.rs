@@ -1,7 +1,9 @@
 mod program;
 
+use super::names::Known;
 pub use program::callee_names;
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::hash::BuildHasher;
 use vlk_arch::arch::RegisterIndex;
 
 #[derive(Clone)]
@@ -87,28 +89,60 @@ pub struct Symbols {
     /// Additional source names to keep generated identifiers distinct from.
     /// Only names supplied by the caller or retained by the loader are known.
     pub reserved_names: FxHashSet<String>,
-    /// The names of the three tables as sets, built on first use. Whatever
+    /// The names of the three tables as identifiers, found on first use. Whatever
     /// changes a table afterwards must call [`Symbols::renamed`].
     pub shared: SharedNames,
 }
 
 #[derive(Clone, Default)]
 pub struct SharedNames {
-    sanitized: std::sync::OnceLock<Shared>,
+    identifiers: std::sync::OnceLock<Shared>,
     globals: std::sync::OnceLock<std::sync::Arc<super::globals::Base>>,
     method_owners: std::sync::OnceLock<MethodOwners>,
-    /// Each name printed, with a function or an import slot it is printed for, in order.
-    addresses: std::sync::OnceLock<Box<[(String, u64)]>>,
 }
 
 /// The class whose main table has each function in each slot, `None` for several classes.
 type MethodOwners = FxHashMap<(u64, u64), Option<usize>>;
 
 #[derive(Clone, Default)]
-pub(crate) struct Shared {
-    pub(crate) functions: FxHashSet<String>,
-    pub(crate) import_slots: FxHashSet<String>,
-    pub(crate) data: FxHashSet<String>,
+struct Shared {
+    functions: Identifiers,
+    import_slots: Identifiers,
+    data: Identifiers,
+}
+
+/// What finds the names of a table as they are printed: the hash of each as a C identifier,
+/// and its address, in order. The names themselves are only in the table.
+#[derive(Clone, Default)]
+pub(super) struct Identifiers(Box<[(u64, u64)]>);
+
+type Table = FxHashMap<u64, String>;
+
+impl Identifiers {
+    fn of(table: &Table) -> Self {
+        let mut hashed: Box<[_]> = table
+            .iter()
+            .map(|(address, name)| (hash(&vlk_types::types::sanitize(name)), *address))
+            .collect();
+        hashed.sort_unstable();
+        Self(hashed)
+    }
+
+    /// The addresses whose name in `table`, the one these are of, is printed as `name`, in
+    /// order.
+    pub(super) fn addresses(&self, table: &Table, name: &str) -> impl Iterator<Item = u64> {
+        let wanted = hash(name);
+        let first = self.0.partition_point(|(hash, _)| *hash < wanted);
+        self.0[first..]
+            .iter()
+            .take_while(move |(hash, _)| *hash == wanted)
+            .map(|(_, address)| *address)
+            .filter(move |address| vlk_types::types::sanitize(&table[address]) == name)
+    }
+}
+
+fn hash(name: &str) -> u64 {
+    rustc_hash::FxBuildHasher.hash_one(name)
 }
 
 impl Symbols {
@@ -128,20 +162,26 @@ impl Symbols {
             })
     }
 
-    pub(crate) fn shared(&self) -> &Shared {
-        self.shared.sanitized.get_or_init(|| {
-            let names = |table: &FxHashMap<u64, String>| {
-                table
-                    .values()
-                    .map(|name| vlk_types::types::sanitize(name))
-                    .collect()
-            };
-            Shared {
-                functions: names(&self.functions),
-                import_slots: names(&self.import_slots),
-                data: names(&self.data),
-            }
+    fn identifiers(&self) -> &Shared {
+        self.shared.identifiers.get_or_init(|| Shared {
+            functions: Identifiers::of(&self.functions),
+            import_slots: Identifiers::of(&self.import_slots),
+            data: Identifiers::of(&self.data),
         })
+    }
+
+    /// The names functions and import slots are printed by.
+    pub(super) fn code_names(&self) -> [Known<'_>; 2] {
+        let identifiers = self.identifiers();
+        [
+            Known::Table(&identifiers.functions, &self.functions),
+            Known::Table(&identifiers.import_slots, &self.import_slots),
+        ]
+    }
+
+    /// The names data are printed by.
+    pub(super) fn data_names(&self) -> Known<'_> {
+        Known::Table(&self.identifiers().data, &self.data)
     }
 
     /// The one class whose main table has `address` in `slot`.
@@ -169,7 +209,7 @@ impl Symbols {
             .clone()
     }
 
-    /// Forgets the shared sets after a table changed.
+    /// Forgets what was found of the names after a table changed.
     pub fn renamed(&mut self) {
         self.shared = SharedNames::default();
     }
@@ -196,21 +236,12 @@ impl Symbols {
 
     /// The functions and import slots printed as `name`, in order.
     pub(super) fn addresses(&self, name: &str) -> Vec<u64> {
-        let named = self.shared.addresses.get_or_init(|| {
-            let slots = self.import_slots.keys();
-            let slots = slots.filter_map(|slot| Some((*slot, self.import_name(slot)?)));
-            let functions = self.functions.iter();
-            let mut named: Box<[(String, u64)]> = functions
-                .map(|(address, name)| (*address, name))
-                .chain(slots)
-                .map(|(address, name)| (vlk_types::types::sanitize(name), address))
-                .collect();
-            named.sort_unstable();
-            named
-        });
-        let first = named.partition_point(|(known, _)| known.as_str() < name);
-        let same = named[first..].iter().take_while(|(known, _)| known == name);
-        let addresses: Vec<u64> = same.map(|(_, address)| *address).collect();
+        let identifiers = self.identifiers();
+        let functions = identifiers.functions.addresses(&self.functions, name);
+        let slots = identifiers.import_slots.addresses(&self.import_slots, name);
+        let slots = slots.filter(|slot| self.import_name(slot).is_some());
+        let mut addresses: Vec<u64> = functions.chain(slots).collect();
+        addresses.sort_unstable();
         if !addresses.is_empty() {
             return addresses;
         }

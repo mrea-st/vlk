@@ -54,8 +54,8 @@ pub use addresses::instruction_addresses;
 use body::{render_node, render_nodes, via_comment};
 pub(crate) use function::declaration;
 pub use function::{
-    code_mentions, element_size, render, render_with_dependencies, render_with_symbols,
-    structure_definition,
+    code_mentions, element_size, render, render_owned, render_with_dependencies,
+    render_with_symbols, structure_definition,
 };
 use names::{vacant_name, variable_name};
 use stmt::{argument, conformed, narrow_write, render_stmt, returned};

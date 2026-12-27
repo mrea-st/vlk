@@ -225,7 +225,7 @@ impl Base {
 impl<'shared> Globals<'shared> {
     pub(super) fn new(
         symbols: &super::Symbols,
-        shared: impl IntoIterator<Item = &'shared FxHashSet<String>>,
+        shared: impl IntoIterator<Item = super::names::Known<'shared>>,
         reserved: impl IntoIterator<Item = String>,
     ) -> Self {
         Self {

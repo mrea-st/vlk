@@ -86,22 +86,19 @@ fn shared_names_follow_the_tables_once_told_of_a_change() {
         data: FxHashMap::from_iter([(0x60, "table.1".to_owned())]),
         ..Default::default()
     };
-    assert_eq!(
-        symbols.shared().functions,
-        FxHashSet::from_iter(["ns__run".to_owned()])
-    );
-    assert_eq!(
-        symbols.shared().import_slots,
-        FxHashSet::from_iter(["puts".to_owned()])
-    );
-    assert_eq!(
-        symbols.shared().data,
-        FxHashSet::from_iter(["table_1".to_owned()])
-    );
+    // Whether a function, an import slot and a datum are printed as `name`.
+    let printed = |symbols: &Symbols, name: &str| {
+        let [functions, slots] = symbols.code_names();
+        [functions, slots, symbols.data_names()].map(|names| names.contains(name))
+    };
+    assert_eq!(printed(&symbols, "ns__run"), [true, false, false]);
+    assert_eq!(printed(&symbols, "ns::run"), [false; 3]);
+    assert_eq!(printed(&symbols, "puts"), [false, true, false]);
+    assert_eq!(printed(&symbols, "table_1"), [false, false, true]);
+    assert_eq!(symbols.addresses("ns__run"), [0x40]);
     symbols.functions.insert(0x40, "renamed".to_owned());
     symbols.renamed();
-    assert_eq!(
-        symbols.shared().functions,
-        FxHashSet::from_iter(["renamed".to_owned()])
-    );
+    assert_eq!(printed(&symbols, "ns__run"), [false; 3]);
+    assert_eq!(printed(&symbols, "renamed"), [true, false, false]);
+    assert_eq!(symbols.addresses("renamed"), [0x40]);
 }

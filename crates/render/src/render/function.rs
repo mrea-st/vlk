@@ -82,6 +82,17 @@ pub fn render_with_symbols(
     data_ranges: &[(u64, u64)],
     deadline: Option<Instant>,
 ) -> Result<Unit> {
+    render_owned(ir.clone(), references, symbols, data_ranges, deadline)
+}
+
+/// [`render_with_symbols`] for a function nothing else reads, which it is printed from.
+pub fn render_owned(
+    ir: FunctionIr,
+    references: &[Reference],
+    symbols: &FunctionSymbols<'_>,
+    data_ranges: &[(u64, u64)],
+    deadline: Option<Instant>,
+) -> Result<Unit> {
     let mut unit = render_unannotated(ir, references, symbols, data_ranges, deadline)?;
     // The comments of calls printed as something else follow the function.
     for (call, comments) in &symbols.call_comments {
@@ -96,7 +107,7 @@ pub fn render_with_symbols(
 }
 
 fn render_unannotated(
-    ir: &FunctionIr,
+    ir: FunctionIr,
     references: &[Reference],
     symbols: &FunctionSymbols<'_>,
     data_ranges: &[(u64, u64)],
@@ -119,91 +130,57 @@ fn render_unannotated(
             platform,
         ));
     }
-    if let Some((definitions, code)) = super::forwarding::render(ir, symbols) {
+    if let Some((definitions, code)) = super::forwarding::render(&ir, symbols) {
         return Ok(Unit::new(definitions, code, platform));
     }
-    let merged = super::structure::merge_exits::merged(ir);
-    let mut prepared =
-        prepare_function(merged.as_ref().unwrap_or(ir), references, symbols, deadline)?;
-    if let Some(merged) = &merged {
-        prepared.merged =
-            vlk_analysis::observer::step("render::structure::merge_exits", ir, merged);
-    }
-    prepared.render(references, symbols, data_ranges, deadline)
-}
-
-/// A function made ready to render: everything before its variables are
-/// merged or split, for the folded function and for the copy-folding
-/// candidate if there is one.
-struct PreparedFunction<'a> {
-    baseline: Prepared<'a>,
-    candidate: Option<Prepared<'a>>,
-    /// The rewrite that made the function prepared from the one analyzed, for the
-    /// checker.
-    merged: Option<vlk_analysis::observer::Step>,
-}
-
-fn prepare_function<'a>(
-    ir: &FunctionIr,
-    references: &[Reference],
-    symbols: &'a FunctionSymbols<'_>,
-    deadline: Option<Instant>,
-) -> Result<PreparedFunction<'a>> {
+    let merged = super::structure::merge_exits::merged(&ir);
+    // The rewrite that made the function printed from the one analyzed, for the checker.
+    let merging = merged.as_ref().and_then(|merged| {
+        vlk_analysis::observer::step("render::structure::merge_exits", &ir, merged)
+    });
+    let ir = merged.unwrap_or(ir);
     passed(deadline)?;
+    let (addr, isa) = (ir.addr, ir.isa);
     let keeps_target =
         |_: &FunctionIr, call: &vlk_ir::ir::Stmt| super::virtual_calls::keeps_target(call, symbols);
     let prototypes = |ir: &FunctionIr| variables::prototypes(ir, symbols);
-    let call_names = super::locals::call_names(ir.isa, symbols);
-    let takes_list = |call: &vlk_ir::ir::Stmt| super::variadic::takes_list(call, ir.isa, symbols);
+    let call_names = super::locals::call_names(isa, symbols);
+    let takes_list = |call: &vlk_ir::ir::Stmt| super::variadic::takes_list(call, isa, symbols);
     let inputs = vlk_analysis::passes::printing::Inputs {
         format: symbols.target_format,
         name: symbols
-            .original_or_printed_function_name(ir.addr)
+            .original_or_printed_function_name(addr)
             .map(String::as_str),
         keeps_target: &keeps_target,
-        va_list: super::variadic::facts(ir, symbols, &takes_list),
+        va_list: super::variadic::facts(&ir, symbols, &takes_list),
         prototypes: &prototypes,
         variable_types: symbols
             .variable_types
             .iter()
-            .filter(|((addr, _), _)| *addr == ir.addr)
+            .filter(|((of, _), _)| *of == addr)
             .map(|((_, index), ty)| (*index, ty.clone()))
             .collect(),
         call_names: &call_names,
     };
-    let prepared = vlk_analysis::passes::printing::prepare(ir, &inputs);
-    Ok(PreparedFunction {
-        baseline: prepare(prepared.baseline, references, symbols, deadline)?,
-        candidate: prepared
-            .candidate
-            .map(|candidate| prepare(candidate, references, symbols, deadline))
-            .transpose()?,
-        merged: None,
-    })
+    let variants = vlk_analysis::passes::printing::prepare(ir, &inputs);
+    let print = |variant| -> Result<_> {
+        let prepared = prepare(variant, references, symbols, deadline)?;
+        passed(deadline)?;
+        Ok(prepared.render(references, symbols, data_ranges))
+    };
+    let baseline = print(variants.baseline)?;
+    let candidate = variants
+        .candidate
+        .map(print)
+        .transpose()?
+        .filter(|(candidate, _)| candidate.cost().within(baseline.0.cost()));
+    let (rendered, steps) = candidate.unwrap_or(baseline);
+    vlk_analysis::observer::printed(addr, merging.iter().chain(&steps));
+    Ok(rendered)
 }
 
-impl PreparedFunction<'_> {
-    fn render(
-        self,
-        references: &[Reference],
-        symbols: &FunctionSymbols<'_>,
-        data_ranges: &[(u64, u64)],
-        deadline: Option<Instant>,
-    ) -> Result<Unit> {
-        passed(deadline)?;
-        let addr = self.baseline.folded.addr;
-        let baseline = self.baseline.render(references, symbols, data_ranges);
-        passed(deadline)?;
-        let candidate = self
-            .candidate
-            .map(|candidate| candidate.render(references, symbols, data_ranges))
-            .filter(|(candidate, _)| candidate.cost().within(baseline.0.cost()));
-        let (rendered, steps) = candidate.unwrap_or(baseline);
-        vlk_analysis::observer::printed(addr, self.merged.iter().chain(&steps));
-        Ok(rendered)
-    }
-}
-
+/// A variant of a function made ready to render: everything before its variables are
+/// merged or split.
 struct Prepared<'a> {
     folded: FunctionIr,
     /// The variant of `folded` the structure was found for, when it is
@@ -636,7 +613,7 @@ fn render_with(
         }
     }
     // The names of data are those the globals have themselves.
-    let shared_code = [&symbols.shared().functions, &symbols.shared().import_slots];
+    let shared_code = symbols.code_names();
     // Of the types and variables found since the first were taken.
     add_types(&mut taken, interface, &variable_types, &locals);
     taken.extend(

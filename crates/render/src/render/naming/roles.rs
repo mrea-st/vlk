@@ -4,7 +4,7 @@ use vlk_arch::arch::RegisterIndex;
 use rustc_hash::FxHashMap;
 
 use crate::render::Symbols;
-use crate::render::names::Names;
+use crate::render::names::{Known, Names};
 use crate::render::places::{Key, key};
 use crate::render::structure::Node;
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
@@ -426,14 +426,9 @@ pub(in crate::render) fn reserved<'symbols>(
     ir: &FunctionIr,
     symbols: &'symbols Symbols,
 ) -> Names<'symbols> {
-    let shared = symbols.shared();
+    let others = [symbols.data_names(), Known::Set(&symbols.reserved_names)];
     let mut names = Names::over(
-        [
-            &shared.functions,
-            &shared.import_slots,
-            &shared.data,
-            &symbols.reserved_names,
-        ],
+        symbols.code_names().into_iter().chain(others),
         ir.declaration
             .params
             .iter()

@@ -54,10 +54,9 @@ pub struct Variant {
 }
 
 #[must_use]
-pub fn prepare(ir: &FunctionIr, inputs: &Inputs<'_>) -> Prepared {
-    let saves = crate::passes::register_saves::save_areas(ir);
+pub fn prepare(mut folded: FunctionIr, inputs: &Inputs<'_>) -> Prepared {
+    let saves = crate::passes::register_saves::save_areas(&folded);
     let (folded, folding) = crate::observer::steps(|| {
-        let mut folded = ir.clone();
         super::dce::drop_self_copies(&mut folded);
         super::call_targets::inline_target_loads(&mut folded, inputs.keeps_target);
         super::call_targets::inline_com_tables(&mut folded, inputs.format);

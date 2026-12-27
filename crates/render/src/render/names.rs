@@ -1,7 +1,8 @@
 //! The names a function may not give a variable: its own, over the sets
 //! every function of the binary shares.
 
-use rustc_hash::FxHashSet;
+use super::symbols::Identifiers;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_types::types::{CType, reserved_identifier};
 
@@ -15,11 +16,28 @@ impl Taken for FxHashSet<String> {
     }
 }
 
+/// Names many functions share.
+#[derive(Clone, Copy)]
+pub(crate) enum Known<'shared> {
+    Set(&'shared FxHashSet<String>),
+    /// Those of a table of the program, as they are printed.
+    Table(&'shared Identifiers, &'shared FxHashMap<u64, String>),
+}
+
+impl Known<'_> {
+    pub(super) fn contains(self, name: &str) -> bool {
+        match self {
+            Self::Set(names) => names.contains(name),
+            Self::Table(identifiers, table) => identifiers.addresses(table, name).next().is_some(),
+        }
+    }
+}
+
 /// A binary has as many function and data names as symbols, so copying them into a set
 /// for each function costs more than the function.
 #[derive(Clone, Default)]
 pub(crate) struct Names<'shared> {
-    shared: Vec<&'shared FxHashSet<String>>,
+    shared: Vec<Known<'shared>>,
     own: FxHashSet<String>,
     /// The names of structures, unions and enumerations. C keeps them apart from the
     /// others, so the source may use one for a variable, but none is chosen here.
@@ -28,7 +46,7 @@ pub(crate) struct Names<'shared> {
 
 impl<'shared> Names<'shared> {
     pub(crate) fn over(
-        shared: impl IntoIterator<Item = &'shared FxHashSet<String>>,
+        shared: impl IntoIterator<Item = Known<'shared>>,
         own: impl IntoIterator<Item = String>,
     ) -> Self {
         Self {
@@ -130,7 +148,7 @@ mod tests {
     fn names_behave_as_one_set_of_their_own_and_shared_names() {
         let first = FxHashSet::from_iter(["main".to_owned(), "puts".to_owned()]);
         let second = FxHashSet::from_iter(["table".to_owned()]);
-        let mut names = Names::over([&first, &second], ["v1".to_owned()]);
+        let mut names = Names::over([Known::Set(&first), Known::Set(&second)], ["v1".to_owned()]);
         let mut plain: FxHashSet<String> = first
             .iter()
             .chain(&second)
