@@ -1039,3 +1039,59 @@ fn a_value_left_unread_is_a_result_where_nothing_else_needs_its_instruction() {
         );
     }
 }
+
+/// The code of a function that returns what a call through a pointer left shows one register or
+/// two alike. Another value on some path to a return tells that the second is none.
+#[test]
+fn a_function_that_returns_what_an_unknown_call_left_may_return_two_registers() {
+    use vlk_base::target::Isa;
+    use vlk_ir::ir::Cond;
+    use vlk_types::types::Convention;
+    let image = vlk_loader::loader::Image::from_code(Isa::I386, 0, Vec::new());
+    let (eax, edx, esi) = (vlk_arch::arch::RETURN, 2, 6);
+    let call = || {
+        let call = Call::through(Expr::reg(esi, 32), Convention::Cdecl);
+        Stmt::from(call.with_results(Isa::I386))
+    };
+    let returns = || Stmt::ret(Expr::reg(eax, 32));
+    let skips = || Stmt {
+        at: Some(2),
+        kind: StmtKind::Brif {
+            cond: Cond::Eq,
+            width: 32,
+            lhs: Expr::reg(esi, 32),
+            rhs: Expr::number(0),
+            target: 0x20,
+        },
+    };
+    for (name, first, second, expected) in [
+        ("both left", vec![call()], vec![], true),
+        (
+            "an argument of a later call",
+            vec![call(), assign(edx, Expr::number(1))],
+            vec![call()],
+            true,
+        ),
+        (
+            "a path without the call",
+            vec![skips()],
+            vec![call()],
+            false,
+        ),
+        (
+            "another first result",
+            vec![call()],
+            vec![assign(eax, Expr::number(1))],
+            false,
+        ),
+        ("no call", vec![], vec![], false),
+    ] {
+        let blocks = vec![first, second, vec![returns()]];
+        let function = crate::testing::function(Isa::I386, blocks);
+        assert_eq!(
+            super::left_by_call(&image, &function.code.blocks, edx),
+            expected,
+            "{name}"
+        );
+    }
+}

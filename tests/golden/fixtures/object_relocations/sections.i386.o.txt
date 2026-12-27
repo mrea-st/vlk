@@ -67,6 +67,7 @@ int32_t address(void) {
 -- decompile
 /* vlk pseudo-C: through @ 0xd0 */
 /* ref: 0x148 .data */
+/* leaves a word in edx too, which may be the high one of a 64-bit result */
 int32_t through(void) {
     return /* unknown call arguments */ /* unresolved call signature */ ((uint32_t (*)())((uint32_t (*)())(uintptr_t)handlers[1]))(); /* pointer at 0x148, at first twice */
 }

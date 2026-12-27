@@ -123,6 +123,11 @@ structure when a direct caller reads the second register after the call. A retur
 information or a library prototype is kept, but where vlk does not know which registers a declared
 structure takes, as in C++ or in Mach-O files, the code tells the results.
 
+A function that no code calls directly may return what a call through a pointer, or of an import
+nothing declares, gave it. Whether that is one register or two shows nowhere. On 64-bit targets the
+function is printed with one result, without a comment, though it may return two. On 32-bit targets,
+where a 64-bit integer takes both, a comment ahead of it names the second.
+
 A result may be an argument that the function leaves in its register, as the length of a slice whose
 start it moves. The code of the function does not show it: it is one where every direct call passes
 something in the register and a caller uses it after the call. Without a direct call, or where the

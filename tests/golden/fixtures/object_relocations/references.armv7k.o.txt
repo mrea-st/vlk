@@ -55,6 +55,7 @@ int32_t reads(uint32_t a0) {
 == 0x58 _leaves
 -- decompile
 /* vlk pseudo-C: _leaves @ 0x58 */
+/* leaves a word in r1 too, which may be the high one of a 64-bit result */
 int32_t leaves(uint32_t a0) {
     return /* unknown call arguments */ outside(a0 + 3);
 }

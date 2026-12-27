@@ -28,6 +28,7 @@ extern uint32_t g_3046c; /* address: 0x3046c */
 -- decompile
 /* vlk pseudo-C: l3 @ 0x20150 */
 /* ref: 0x30468 .got */
+/* leaves a word in v1 too, which may be the high one of a 64-bit result */
 int32_t l3(int32_t a0, int32_t a1) {
     return ((uint32_t (*)())(uintptr_t)g_30468)(a0, a1, 3, 0);
 }
@@ -38,6 +39,7 @@ int32_t l3(int32_t a0, int32_t a1) {
 -- decompile
 /* vlk pseudo-C: l10 @ 0x20180 */
 /* ref: 0x30468 .got */
+/* leaves a word in v1 too, which may be the high one of a 64-bit result */
 int32_t l10(int32_t a0, int32_t a1) {
     return ((uint32_t (*)())(uintptr_t)g_30468)(a0, a1, 10, 0);
 }
@@ -148,6 +150,7 @@ uint64_t pdiv16l(uint64_t a0) {
 -- decompile
 /* vlk pseudo-C: lmod10x @ 0x20384 */
 /* ref: 0x3046c .got */
+/* leaves a word in v1 too, which may be the high one of a 64-bit result */
 int32_t lmod10x(int32_t a0, int32_t a1) {
     return ((uint32_t (*)())(uintptr_t)g_3046c)(a0, a1, 10, 0);
 }

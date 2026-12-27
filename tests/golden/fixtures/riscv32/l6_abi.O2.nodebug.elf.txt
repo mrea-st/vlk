@@ -27,6 +27,7 @@ int32_t tail_direct(uint32_t a0) {
 == 0x1116a tail_indirect
 -- decompile
 /* vlk pseudo-C: tail_indirect @ 0x1116a */
+/* leaves a word in a1 too, which may be the high one of a 64-bit result */
 int32_t tail_indirect(int32_t a0, uint32_t a1) {
     return ((uint32_t (*)())(uintptr_t)(uint32_t)a0)(a1 + 1);
 }

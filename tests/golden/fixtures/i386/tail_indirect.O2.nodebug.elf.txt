@@ -8,6 +8,7 @@
 == 0x401100 via_ptr
 -- decompile
 /* vlk pseudo-C: via_ptr @ 0x401100 */
+/* leaves a word in edx too, which may be the high one of a 64-bit result */
 int32_t via_ptr(uint32_t a0, uint32_t a1) {
     return ((uint32_t (*)())(uintptr_t)a0)(a1 + 1);
 }

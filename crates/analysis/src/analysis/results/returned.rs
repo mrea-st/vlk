@@ -9,7 +9,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_arch::arch::RETURN;
 use vlk_base::target::Isa;
-use vlk_ir::ir::cfg::{Cfg, Forward, Place, backward};
+use vlk_ir::ir::cfg::{self, Cfg, Forward, Place, backward};
 use vlk_ir::ir::visit::{
     children, low_word, reads_register, statement_loads, statement_reads_register,
     statement_writes_register,
@@ -189,6 +189,40 @@ fn leaves_counted(
             assigned
         })
     })
+}
+
+/// Whether every return leaves the first result register and `second` as a call of a function
+/// did that nothing describes.
+pub(crate) fn left_by_call(image: &Image, blocks: &[Block], second: RegisterIndex) -> bool {
+    let undescribed = |stmt: &Stmt| {
+        stmt.call()
+            .is_some_and(|call| match crate::lift::called(image, stmt) {
+                Some(target) => crate::analysis::import_arguments::undeclared(image, target),
+                None => {
+                    call.through.is_some()
+                        && vlk_prototypes::prototypes::called(image, stmt).is_none()
+                }
+            })
+    };
+    let mut left = cfg::analysis(
+        |left: &mut bool, _, stmt| {
+            let writes = |register| statement_writes_register(stmt, register);
+            if undescribed(stmt) {
+                *left = true;
+            } else if writes(RETURN) || writes(second) {
+                *left = false;
+            }
+        },
+        |known: &mut bool, other| std::mem::replace(known, *known && *other) != *known,
+    );
+    let entries = cfg::forward(&mut left, blocks, &Cfg::normal(blocks), [(0, false)]);
+    let mut returns = Vec::new();
+    cfg::visit(&mut left, blocks, &entries, |left, _, stmt| {
+        if matches!(stmt.kind, StmtKind::Ret { .. }) {
+            returns.push(*left);
+        }
+    });
+    !returns.is_empty() && returns.into_iter().all(|left| left)
 }
 
 /// What each return leaves in the second result register beside a value it puts in the first:

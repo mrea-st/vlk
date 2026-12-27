@@ -8,6 +8,7 @@
 == 0x10010118 via_ptr
 -- decompile
 /* vlk pseudo-C: via_ptr @ 0x10010118 */
+/* leaves a word in r4 too, which may be the high one of a 64-bit result */
 int32_t via_ptr(void *a0, uint32_t a1) {
     return ((uint32_t (*)())a0)(a1 + 1);
 }

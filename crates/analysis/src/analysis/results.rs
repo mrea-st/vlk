@@ -1235,8 +1235,8 @@ pub(crate) mod registers;
 pub(crate) use registers::{first_integer_read, float_members, result_registers};
 mod returned;
 pub(crate) use returned::{
-    Beside, addresses_memory, leaves, leaves_extension, leaves_unread, left_beside, reaches,
-    returns_entry,
+    Beside, addresses_memory, leaves, leaves_extension, leaves_unread, left_beside, left_by_call,
+    reaches, returns_entry,
 };
 
 #[cfg(test)]

@@ -46,6 +46,7 @@ void fill_bytes(int32_t a0, int32_t a1, int32_t a2) {
 -- decompile
 /* vlk pseudo-C: string_length @ 0x2019c */
 /* ref: 0x3026c .got */
+/* leaves a word in v1 too, which may be the high one of a 64-bit result */
 int32_t string_length(void) {
     return /* unknown call arguments */ ((uint32_t (*)())(uintptr_t)g_3026c)();
 }

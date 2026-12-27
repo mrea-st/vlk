@@ -65,6 +65,7 @@ int32_t address(void) {
 -- decompile
 /* vlk pseudo-C: through @ 0x10104 */
 /* ref: 0x101fc .data */
+/* leaves a word in r4 too, which may be the high one of a 64-bit result */
 int32_t through(int32_t a0) {
     return ((uint32_t (*)())(uintptr_t)handlers[1])(a0); /* pointer at 0x101fc, at first twice */
 }

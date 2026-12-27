@@ -141,6 +141,7 @@ int32_t smod10(int32_t a0) {
 -- decompile
 /* vlk pseudo-C: lmod10 @ 0x20354 */
 /* ref: 0x304e8 .got */
+/* leaves a word in v1 too, which may be the high one of a 64-bit result */
 int32_t lmod10(int32_t a0, int32_t a1) {
     return ((uint32_t (*)())(uintptr_t)g_304e8)(a0, a1, 10, 0);
 }
@@ -215,6 +216,7 @@ int32_t lnegate(uint32_t a0) {
 -- decompile
 /* vlk pseudo-C: lmod3 @ 0x20448 */
 /* ref: 0x304e8 .got */
+/* leaves a word in v1 too, which may be the high one of a 64-bit result */
 int32_t lmod3(int32_t a0, int32_t a1) {
     return ((uint32_t (*)())(uintptr_t)g_304e8)(a0, a1, 3, 0);
 }
@@ -225,6 +227,7 @@ int32_t lmod3(int32_t a0, int32_t a1) {
 -- decompile
 /* vlk pseudo-C: ldiv3 @ 0x20478 */
 /* ref: 0x304ec .got */
+/* leaves a word in v1 too, which may be the high one of a 64-bit result */
 int32_t ldiv3(int32_t a0, int32_t a1) {
     return ((uint32_t (*)())(uintptr_t)g_304ec)(a0, a1, 3, 0);
 }
@@ -235,6 +238,7 @@ int32_t ldiv3(int32_t a0, int32_t a1) {
 -- decompile
 /* vlk pseudo-C: ldiv10 @ 0x204a8 */
 /* ref: 0x304ec .got */
+/* leaves a word in v1 too, which may be the high one of a 64-bit result */
 int32_t ldiv10(int32_t a0, int32_t a1) {
     return ((uint32_t (*)())(uintptr_t)g_304ec)(a0, a1, 10, 0);
 }

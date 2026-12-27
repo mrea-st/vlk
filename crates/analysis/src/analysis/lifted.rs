@@ -572,8 +572,8 @@ fn return_several(blocks: &mut [Block], isa: Isa, results: &[ResultRegister]) {
 }
 
 /// Tells the word each return leaves in the second result register, which no caller is there
-/// to read, where it may be one of the result: a zero at the returns, and that there is another
-/// by the register, given back.
+/// to read, where it may be one of the result: a zero at the returns, and that there is another,
+/// or what an unknown call left there, by the register, given back.
 fn tell_second_word(program: &Program, addr: u64, blocks: &mut [Block]) -> Option<RegisterIndex> {
     let image = program.image();
     if !vlk_arch::arch::register_pairs(image.isa)
@@ -583,6 +583,10 @@ fn tell_second_word(program: &Program, addr: u64, blocks: &mut [Block]) -> Optio
     }
     let (low, high) = crate::conventions::words::result_registers(image);
     let second = low.max(high);
+    let go = crate::lift::language_convention(image, addr).go_assembly();
+    if !go && results::left_by_call(image, blocks, second) {
+        return Some(second);
+    }
     let left = results::left_beside(blocks, second)?;
     if !results::returns_value(image.isa, blocks) {
         return None;
