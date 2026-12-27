@@ -1,7 +1,9 @@
 use super::globals::View;
 use super::{CType, Ctx, Expr, Node, Stmt, StmtKind, expr, naming};
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::sync::Arc;
 use vlk_arch::arch::RegisterIndex;
+use vlk_ir::ir::cfg::Liveness;
 use vlk_ir::ir::{BinOp, VARIABLE_BASE};
 
 struct Transfer {
@@ -17,22 +19,38 @@ fn memory_function(function: &str, bytes: u64) -> super::InlineFunction {
     }
 }
 
-pub(super) fn single_use_loads(ir: &vlk_ir::ir::FunctionIr) -> FxHashSet<(RegisterIndex, Expr)> {
-    if !ir.code.blocks.iter().any(|block| {
-        block.stmts.windows(2).any(|pair| {
-            pair.iter().all(|stmt| {
-                matches!(&stmt.kind, StmtKind::Assign {
-            dest, value: Expr::Load { width: 8, signed: false, .. },
+pub(super) fn single_use_loads(
+    ir: &vlk_ir::ir::FunctionIr,
+    liveness: impl FnOnce() -> Arc<Liveness>,
+) -> FxHashSet<(RegisterIndex, Expr)> {
+    let loads = |stmt: &Stmt| {
+        matches!(&stmt.kind, StmtKind::Assign {
+            dest, value: Expr::Load { width: 8, .. },
             ..
         } if dest.width == 64 && (dest.index >= VARIABLE_BASE || vlk_arch::arch::vector_half(ir.isa, dest.index).is_some()))
-            })
-        })
+    };
+    let unsigned = |stmt: &Stmt| {
+        loads(stmt)
+            && matches!(
+                &stmt.kind,
+                StmtKind::Assign {
+                    value: Expr::Load { signed: false, .. },
+                    ..
+                }
+            )
+    };
+    if !ir.code.blocks.iter().any(|block| {
+        let mut pairs = block.stmts.windows(2);
+        pairs.any(|pair| pair.iter().all(unsigned))
     }) {
         return FxHashSet::default();
     }
     let mut eligible = FxHashMap::default();
-    let liveness = vlk_ir::ir::cfg::Liveness::of(ir);
+    let liveness = liveness();
     for (index, block) in ir.code.blocks.iter().enumerate() {
+        if !block.stmts.iter().any(loads) {
+            continue;
+        }
         let mut counts: FxHashMap<_, usize> = liveness
             .at_end(index)
             .registers()
@@ -41,14 +59,8 @@ pub(super) fn single_use_loads(ir: &vlk_ir::ir::FunctionIr) -> FxHashSet<(Regist
         // Where each register is next written.
         let mut written = FxHashMap::default();
         for (position, stmt) in block.stmts.iter().enumerate().rev() {
-            if let StmtKind::Assign {
-                dest,
-                value: value @ Expr::Load { width: 8, .. },
-                ..
-            } = &stmt.kind
-                && dest.width == 64
-                && (dest.index >= VARIABLE_BASE
-                    || vlk_arch::arch::vector_half(ir.isa, dest.index).is_some())
+            if let StmtKind::Assign { dest, value, .. } = &stmt.kind
+                && loads(stmt)
             {
                 let end = written.get(&dest.index).copied();
                 let end = end.unwrap_or(block.stmts.len() - 1);

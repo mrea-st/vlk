@@ -1,4 +1,5 @@
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::sync::Arc;
 use vlk_arch::arch::RegisterIndex;
 
 use crate::render::expr::Ctx;
@@ -6,6 +7,7 @@ use crate::render::int::{ALL, Printed};
 use crate::render::lines::{Body, WIDTH};
 use crate::render::structure::Node;
 use vlk_analysis::analysis::pointer_results;
+use vlk_ir::ir::cfg::Liveness;
 use vlk_ir::ir::visit::reads_memory;
 use vlk_ir::ir::{
     BinOp, Call, CallOutput, Cond, Expr, FunctionIr, ResultRegister, Stmt, StmtKind, VARIABLE_BASE,
@@ -67,6 +69,7 @@ impl Outputs {
     /// What is known of the calls of `ir`, which holds those printed.
     pub(super) fn new(
         ir: &FunctionIr,
+        liveness: impl FnOnce() -> Arc<Liveness>,
         machine: &[(RegisterIndex, String)],
         goroutine: Option<&super::goroutine::Goroutine>,
         reserved: &mut super::names::Names<'_>,
@@ -111,8 +114,15 @@ impl Outputs {
         }
         let mut read = FxHashSet::default();
         let cfg = vlk_ir::ir::cfg::Cfg::with_unknown_cases(ir);
-        let liveness = vlk_ir::ir::cfg::Liveness::of(ir);
+        let liveness = liveness();
         for (index, block) in ir.code.blocks.iter().enumerate() {
+            if block
+                .stmts
+                .iter()
+                .all(|stmt| stmt.call_outputs().is_empty())
+            {
+                continue;
+            }
             let mut live = liveness.at_end(index);
             for (position, stmt) in block.stmts.iter().enumerate().rev() {
                 for output in stmt.call_outputs() {
@@ -322,22 +332,20 @@ pub(super) fn named_address(call: &Stmt, isa: vlk_base::target::Isa) -> Option<u
 /// What a function at one of `addresses` is declared to return where nothing tells: one
 /// result register, or two where a call in `ir` takes them as one value.
 pub(super) fn undeclared_result(ir: &FunctionIr, addresses: &[u64]) -> vlk_types::types::CType {
-    let wide = ir
-        .code
-        .blocks
-        .iter()
-        .flat_map(|block| &block.stmts)
-        .any(|stmt| {
+    let wide = || {
+        let mut stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
+        stmts.any(|stmt| {
             named_address(stmt, ir.isa).is_some_and(|address| addresses.contains(&address))
                 && joins_registers(stmt, ir.isa)
-        });
+        })
+    };
     let one = ir
         .declaration
         .convention
         .results()
         .first()
         .map_or(64, |first| vlk_arch::arch::register_bits(ir.isa, *first));
-    if one == 32 && !wide {
+    if one == 32 && !wide() {
         vlk_types::types::CType::U32
     } else {
         vlk_types::types::CType::U64

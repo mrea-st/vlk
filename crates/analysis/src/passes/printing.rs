@@ -46,6 +46,9 @@ pub struct Variant {
     pub incoming: Option<Incoming>,
     /// The objects the frame holds.
     pub frame: super::frame_objects::Layout,
+    /// The types of its variables, where nothing they depend on changed since they were
+    /// found.
+    pub types: Option<BTreeMap<RegisterIndex, CType>>,
     /// The rewrites that made `ir` from the function, for the checker.
     pub steps: Vec<crate::observer::Step>,
 }
@@ -134,18 +137,21 @@ fn prepared(mut ir: FunctionIr, inputs: &Inputs<'_>, saves: &[(i64, i64)]) -> Va
         crate::types::variables::MixedAccess::Untyped,
     );
     types.extend(inputs.variable_types.iter().cloned());
+    // The types of variables do not depend on those of fields.
     crate::types::variables::pointer_fields(&mut ir, &types);
     let frames = vlk_ir::ir::frame::displacements(&ir);
     let known = vlk_ir::ir::frame::Frame::of(&ir);
     let mut frame = super::frame_objects::layout_in(&ir, &known, frames, inputs.call_names);
     super::frame_objects::place(&ir, &frame);
     frame.ends = super::frame_objects::write_ends(&mut ir, &known, &frame, saves);
+    let unchanged = inputs.variable_types.is_empty() && frame.ends.is_empty();
     Variant {
         ir,
         float_entries,
         plan,
         incoming,
         frame,
+        types: unchanged.then_some(types),
         steps: Vec::new(),
     }
 }

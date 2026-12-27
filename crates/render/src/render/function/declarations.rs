@@ -1,6 +1,7 @@
 use super::{
     CType, Ctx, abi, declaration, expr, stack_bytes, type_of, union_declaration, variables,
 };
+use rustc_hash::FxHashSet;
 use vlk_arch::arch::RegisterIndex;
 
 #[derive(Clone, Copy)]
@@ -16,6 +17,8 @@ pub(super) struct Input<'a> {
     pub(super) caller_argument: Option<&'a super::super::locals::CallerArgument>,
     pub(super) segment_bases: &'a [&'a super::register_names::SegmentValue],
     pub(super) machine: &'a [(RegisterIndex, String)],
+    /// Those of `machine` whose value on entry the body may read.
+    pub(super) entered: &'a FxHashSet<RegisterIndex>,
     pub(super) float_entries: &'a rustc_hash::FxHashSet<RegisterIndex>,
     pub(super) go_groups: &'a [super::super::go_values::Group],
     pub(super) vector_groups: &'a [super::super::vector_values::Group],
@@ -151,13 +154,11 @@ fn declare_machine_registers(input: Input<'_>, out: &mut Vec<Declaration>) {
         ctx,
         mentions,
         machine,
+        entered,
         float_entries,
         variable_types,
         ..
     } = input;
-    // A register the body uses beyond the parameters holds what it holds
-    // on entry until the body sets it.
-    let entered = std::cell::LazyCell::new(|| vlk_ir::ir::cfg::Liveness::of(ctx.ir));
     for (index, name) in machine {
         if mentions.contains(name) && !variable_types.contains_key(index) {
             if float_entries.contains(index) {
@@ -179,7 +180,7 @@ fn declare_machine_registers(input: Input<'_>, out: &mut Vec<Declaration>) {
                 .text;
                 out.push(Declaration::Fixed(format!("uint64_t {name} = {bits};")));
             } else {
-                let note = if !ctx.ir.code.blocks.is_empty() && entered.enters(0, *index) {
+                let note = if entered.contains(index) {
                     let register = vlk_ir::ir::reg_name(ctx.isa, *index, 64);
                     format!(" /* {register} on entry */")
                 } else {

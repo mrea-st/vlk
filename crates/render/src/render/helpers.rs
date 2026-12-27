@@ -19,11 +19,15 @@ impl Helpers {
         }
     }
 
-    /// The definitions of those that `kept`, the names in the finished code, still has:
-    /// the printer drops some of what it prints.
-    pub(in crate::render) fn definitions(&self, kept: &FxHashSet<&str>) -> Vec<Definition> {
-        self.0
-            .borrow()
+    /// The definitions of those that `code`, the finished one, still names: the printer
+    /// drops some of what it prints.
+    pub(in crate::render) fn definitions(&self, code: &str) -> Vec<Definition> {
+        let helpers = self.0.borrow();
+        if helpers.is_empty() {
+            return Vec::new();
+        }
+        let kept: FxHashSet<&str> = super::function::code_names(code).collect();
+        helpers
             .iter()
             .filter(|(name, _)| kept.contains(name.as_str()))
             .map(|(_, definition)| definition.clone())

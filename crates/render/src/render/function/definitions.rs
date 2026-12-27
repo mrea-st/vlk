@@ -156,6 +156,9 @@ pub(super) fn debug_definitions(
     held: &std::collections::BTreeSet<String>,
     ctx: &Ctx<'_>,
 ) -> Vec<Definition> {
+    if ir.types.definitions.is_empty() {
+        return Vec::new();
+    }
     let named = |name: &str| {
         code.match_indices(name).any(|(at, _)| {
             !code[at + name.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')

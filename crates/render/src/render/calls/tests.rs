@@ -3,6 +3,7 @@ use vlk_arch::arch::RegisterIndex;
 
 use vlk_analysis::analysis::refs::Reference;
 use vlk_base::target::Isa;
+use vlk_ir::ir::cfg::Liveness;
 use vlk_ir::ir::{Call, Expr, FunctionIr, RegRef, Stmt, StmtKind, VARIABLE_BASE};
 use vlk_types::types::{CType, Convention, Param};
 
@@ -544,8 +545,13 @@ fn copies_of_one_call_share_the_results_that_are_read() {
                 Stmt::ret(Expr::number(0)),
             ],
         );
-        let outputs =
-            super::Outputs::new(&ir, &[], None, &mut crate::render::names::Names::default());
+        let outputs = super::Outputs::new(
+            &ir,
+            || Liveness::of(&ir),
+            &[],
+            None,
+            &mut crate::render::names::Names::default(),
+        );
         let first = &ir.code.blocks[0].stmts[0];
         let second = &ir.code.blocks[0].stmts[2];
         assert!(outputs.used(first, &first.call_outputs()[0]));

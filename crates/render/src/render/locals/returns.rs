@@ -6,8 +6,12 @@ use vlk_ir::ir::frame::MayBeVolatile;
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::CType;
 
-pub(in crate::render) fn fold(ir: &FunctionIr, nodes: &mut Vec<Node>) {
-    fold_register_returns(ir, nodes);
+pub(in crate::render) fn fold(
+    ir: &FunctionIr,
+    nodes: &mut Vec<Node>,
+    types: Option<&BTreeMap<RegisterIndex, CType>>,
+) {
+    fold_register_returns(ir, nodes, types);
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     if !vlk_analysis::passes::memory::fixed_private_frame(ir, sp) {
         return;
@@ -27,15 +31,21 @@ pub(in crate::render) fn fold(ir: &FunctionIr, nodes: &mut Vec<Node>) {
     walk(nodes, sp, bits, &MayBeVolatile::of(ir));
 }
 
-fn fold_register_returns(ir: &FunctionIr, nodes: &mut Vec<Node>) {
+fn fold_register_returns(
+    ir: &FunctionIr,
+    nodes: &mut Vec<Node>,
+    types: Option<&BTreeMap<RegisterIndex, CType>>,
+) {
     let Some((bits, _)) = ir.declaration.ret_type.integer() else {
         return;
     };
     if ir.declaration.ret_type.is_bool() {
         return;
     }
-    let types = vlk_analysis::types::variables::types(ir);
-    fold_copies(ir, nodes, bits, &types);
+    match types {
+        Some(types) => fold_copies(ir, nodes, bits, types),
+        None => fold_copies(ir, nodes, bits, &vlk_analysis::types::variables::types(ir)),
+    }
 }
 
 fn fold_copies(

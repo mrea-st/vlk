@@ -22,7 +22,7 @@ pub(crate) use signature::declaration;
 use signature::{definition_heading, union_declaration};
 pub(super) use types::scales;
 use types::{
-    StructureMembers, body_variable_types, capture_declaration, declared, machine_registers,
+    StructureMembers, capture_declaration, declare_types, declared, machine_registers,
     readonly_floats, structure_layouts, structure_members, type_machine_integers, typed_registers,
 };
 use vlk_arch::arch::RegisterIndex;
@@ -36,10 +36,12 @@ use super::{
     registers_read_narrow, render_nodes, stack_bytes, stack_pointer, type_of, variables,
 };
 use rustc_hash::FxHashSet;
+use std::cell::OnceCell;
 use std::time::Instant;
 use vlk_base::deadline::passed;
 use vlk_base::error::Result;
 use vlk_ir::ir::MachineInstruction;
+use vlk_ir::ir::cfg::Liveness;
 use vlk_prototypes::prototypes::headers::Platform;
 use vlk_types::types::sanitize;
 use vlk_types::types::unions::MemberIndex;
@@ -232,6 +234,7 @@ fn prepare<'a>(
         mut plan,
         incoming,
         frame,
+        types,
         steps,
     } = variant;
     let (mut nodes, structured) = super::structure::best_structure(&folded, deadline)?;
@@ -239,8 +242,23 @@ fn prepare<'a>(
         std::borrow::Cow::Borrowed(_) => None,
         std::borrow::Cow::Owned(structured) => Some(structured),
     };
+    let returned = plan
+        .as_ref()
+        .map_or(&folded.declaration.ret_type, |plan| &plan.ret)
+        .held(folded.isa, folded.float_abi)
+        .precision();
+    let variable_types = types.unwrap_or_else(|| {
+        vlk_analysis::types::variables::variable_types(
+            &folded,
+            &registers_read_narrow(&folded),
+            returned,
+            vlk_analysis::types::variables::MixedAccess::Untyped,
+        )
+    });
+    // Those of the function itself, which may return another type than the plan has it return.
+    let own_types = (returned == folded.held_result()).then_some(&variable_types);
     let mut names = naming::roles::reserved(&folded, symbols);
-    naming::roles::name_parameters(&mut folded, symbols, &nodes, &mut names);
+    naming::roles::name_parameters(&mut folded, symbols, &nodes, own_types, &mut names);
     for param in &mut folded.declaration.params {
         if let Some(name) = symbols.variable_names.get(&(folded.addr, param.index)) {
             param.name = name.clone();
@@ -265,22 +283,13 @@ fn prepare<'a>(
         .filter_map(|reference| Some((reference.addr, reference.text.as_deref()?)))
         .collect();
     super::calls::formats::trim(&mut nodes, ir, &strings);
-    super::locals::fold_returns(ir, &mut nodes);
+    super::locals::fold_returns(ir, &mut nodes, own_types);
     let block_addresses = structured_ir
         .code
         .blocks
         .iter()
         .map(|block| block.start)
         .collect();
-    let variable_types = vlk_analysis::types::variables::variable_types(
-        ir,
-        &registers_read_narrow(ir),
-        plan.as_ref()
-            .map_or(&ir.declaration.ret_type, |plan| &plan.ret)
-            .held(ir.isa, ir.float_abi)
-            .precision(),
-        vlk_analysis::types::variables::MixedAccess::Untyped,
-    );
     if let Some(plan) = &mut plan {
         let mut taken = Names::default();
         taken.extend(super::locals::usual_names(&frame));
@@ -296,7 +305,7 @@ fn prepare<'a>(
         abi::name_parameters(plan, ir, &mut taken);
         names.extend(plan.params.iter().map(|(name, _)| name.clone()));
     }
-    let roles = naming::roles::infer_with_nodes(ir, symbols, &nodes);
+    let roles = naming::roles::infer_with_nodes(ir, symbols, &nodes, own_types);
     let locals = super::locals::stack_locals_with_roles(
         ir,
         &frame,
@@ -378,7 +387,7 @@ impl Prepared<'_> {
         }
         let split_from_nodes = split_locations.is_some();
         if let Some(locations) = split_locations {
-            super::structure::lower::coalesce_render_variables(
+            let coalesced = super::structure::lower::coalesce_render_variables(
                 &mut split,
                 &mut nodes,
                 &locations,
@@ -390,11 +399,19 @@ impl Prepared<'_> {
                     .get(&variable)
                     .is_some_and(CType::is_volatile)
             });
+            if coalesced {
+                variable_types = vlk_analysis::types::variables::variable_types(
+                    &split,
+                    &registers_read_narrow(&split),
+                    returned,
+                    vlk_analysis::types::variables::MixedAccess::Bytes,
+                );
+            }
         }
         split.code.blocks.keep_nothing();
         let ir = &split;
         let printed = (!split_from_nodes).then(|| super::structure::lower::printed(ir, &nodes));
-        let roles = naming::roles::infer_with_nodes(ir, symbols, &nodes);
+        let roles = naming::roles::infer_with_nodes(ir, symbols, &nodes, None);
         let interface = Interface::new(ir, logical);
         let unit = render_with(
             ir,
@@ -412,6 +429,7 @@ impl Prepared<'_> {
             PreparedBody {
                 nodes,
                 printed,
+                variable_types,
                 roles,
                 names,
                 block_addresses,
@@ -434,6 +452,7 @@ struct PreparedBody<'a> {
     nodes: Vec<Node>,
     /// The nodes as blocks, where the function rendered was not made from them.
     printed: Option<FunctionIr>,
+    variable_types: std::collections::BTreeMap<RegisterIndex, CType>,
     block_addresses: rustc_hash::FxHashSet<u64>,
     landing_pads: Vec<(u64, Vec<(u64, u64)>)>,
     roles: naming::roles::Roles,
@@ -452,6 +471,7 @@ fn render_with(
     let PreparedBody {
         mut nodes,
         printed,
+        mut variable_types,
         roles,
         names: mut taken,
         block_addresses,
@@ -472,15 +492,13 @@ fn render_with(
         }
     }
     let registers_read_narrow = registers_read_narrow(ir);
-    let float_return = interface.ret_type.held(ir.isa, ir.float_abi).precision();
-    let mut variable_types = body_variable_types(
+    declare_types(
         ir,
         interface,
         symbols,
-        &registers_read_narrow,
-        float_return,
         incoming,
         logical,
+        &mut variable_types,
     );
     locals.type_char_reloads(ir, &mut variable_types);
     add_types(&mut taken, interface, &variable_types, &locals);
@@ -632,8 +650,13 @@ fn render_with(
         names.insert(value.register, &value.name);
     }
     let goroutine = super::goroutine::Goroutine::of(ir, &mut taken);
+    let liveness = OnceCell::new();
     let mut call_outputs = calls::Outputs::new(
         printed.as_ref().unwrap_or(ir),
+        || match &printed {
+            Some(printed) => Liveness::of(printed),
+            None => liveness.get_or_init(|| Liveness::of(ir)).clone(),
+        },
         &machine,
         goroutine.as_ref(),
         &mut taken,
@@ -730,7 +753,21 @@ fn render_with(
     let argument_slots = locals.argument_slots;
     let caller_argument = locals.caller_argument;
     let scales = Scales::new(ir);
-    let ir = widened.as_ref().unwrap_or(ir);
+    let (ir, liveness) = match &widened {
+        Some(widened) => (widened, OnceCell::new()),
+        None => (ir, liveness),
+    };
+    let live = || liveness.get_or_init(|| Liveness::of(ir));
+    // A register the body uses beyond the parameters holds what it holds on entry until the
+    // body sets it.
+    let entered = machine
+        .iter()
+        .map(|(index, _)| *index)
+        .filter(|index| !variable_types.contains_key(index) && !float_entries.contains(index))
+        .filter(|index| !ir.code.blocks.is_empty() && live().enters(0, *index))
+        .collect();
+    let transfer_values = super::transfers::single_use_loads(ir, || live().clone());
+    drop(liveness);
     for index in vlk_analysis::ssa::needed_as_words(ir, wrapping) {
         registers.at(index).wraps = true;
         value_bits.remove(&index);
@@ -752,7 +789,7 @@ fn render_with(
         stack_pointer_moves: written_registers.contains(&stack_pointer),
         results: results.clone(),
         void_return: interface.ret_type == CType::Void,
-        float_return,
+        float_return: interface.ret_type.held(ir.isa, ir.float_abi).precision(),
         names,
         landing_pads: landing_pads.into_iter().collect(),
         strings: referenced_strings(references),
@@ -788,7 +825,7 @@ fn render_with(
         read_once: Default::default(),
         loops: Default::default(),
         scales,
-        transfer_values: super::transfers::single_use_loads(ir),
+        transfer_values,
         extended_values: Default::default(),
         taken: Default::default(),
         helpers: Default::default(),
@@ -859,14 +896,7 @@ fn render_with(
         variable_types.insert(*high, CType::Named("long double".to_owned()));
     }
     // The body is rendered first so only slots it names get declared.
-    let mut body = render_body(
-        ir,
-        &mut nodes,
-        &mut ctx,
-        &decls,
-        &variable_types,
-        &vector_groups,
-    );
+    let mut body = render_body(ir, nodes, &mut ctx, &decls, &variable_types, &vector_groups);
     // A function whose address the body takes is declared ahead of it,
     // with no type known for it.
     let own = sanitize(&name);
@@ -875,8 +905,16 @@ fn render_with(
     }
     let mut lines = body;
     let body = lines.text();
-    let mentions = variables::Mentions::new(&body);
-    let code_names: rustc_hash::FxHashSet<&str> = code_names(&body).collect();
+    let mut code_names = rustc_hash::FxHashSet::default();
+    let mentions = variables::Mentions::of(
+        &body,
+        identifiers(&body).filter_map(|(place, name)| {
+            if place == Place::Name {
+                code_names.insert(name);
+            }
+            (place != Place::Member).then_some(name)
+        }),
+    );
     let segment_bases: Vec<_> = segment_bases
         .iter()
         .filter(|value| code_names.contains(value.name.as_str()))
@@ -964,6 +1002,7 @@ fn render_with(
         caller_argument: caller_argument.as_ref(),
         segment_bases: &segment_bases,
         machine: &machine,
+        entered: &entered,
         float_entries: &float_entries,
         go_groups: &go_groups,
         vector_groups: &vector_groups,
@@ -980,15 +1019,14 @@ fn render_with(
     }
     output.body = lines.text();
     output.define_structures();
-    let mut places = output.text();
+    let text = output.text();
+    let mut places = text.clone();
     places.extend(ctx.opened.borrow().starts());
     let uses = ctx.globals.uses(&places);
     output
         .definitions
         .extend(debug_definitions(ir, &output.code(), &uses.held(), &ctx));
-    let text = output.text();
-    let kept = self::code_names(&text).collect();
-    output.definitions.extend(ctx.helpers.definitions(&kept));
+    output.definitions.extend(ctx.helpers.definitions(&text));
     if let Some(check) = long_double_check(ir.isa, symbols.long_double, &output.code()) {
         output.definitions.add(Definition::helper(check));
     }
@@ -1044,10 +1082,9 @@ fn render_with(
         (None, None) => interface.parameters().map(|(_, ty)| ty).collect(),
     };
     output.definitions.name(parameters.iter().copied());
-    let code = output.text();
     let mut unit = Unit::new(
         output.definitions,
-        code,
+        text,
         Platform::of(symbols.target_format),
     );
     unit.globals = uses;
@@ -1261,14 +1298,14 @@ fn provider_prototypes(
 
 fn render_body(
     ir: &FunctionIr,
-    nodes: &mut Vec<Node>,
+    mut nodes: Vec<Node>,
     ctx: &mut Ctx<'_>,
     decls: &[super::locals::Local],
     variable_types: &std::collections::BTreeMap<RegisterIndex, CType>,
     vector_groups: &[super::vector_values::Group],
 ) -> Body {
-    let string_calls = super::string_functions::rewrite(ir, nodes, ctx);
-    super::rewrites::apply(nodes, ctx);
+    let string_calls = super::string_functions::rewrite(ir, &mut nodes, ctx);
+    super::rewrites::apply(&mut nodes, ctx);
     let mut body = Body::default();
     // A function that returns nothing needs no return at its end, unless a
     // label stands before it or `va_end` goes with it.
@@ -1285,25 +1322,24 @@ fn render_body(
     {
         nodes.pop();
     }
-    ctx.read_once = calls::read_once(nodes);
+    ctx.read_once = calls::read_once(&nodes);
     {
         let _kept = ctx.memo.keep();
-        render_nodes(nodes, 1, &mut body, ctx);
+        render_nodes(&nodes, 1, &mut body, ctx);
     }
-    let mut folded = nodes.clone();
-    if super::locals::fold_values(ir, &mut folded, ctx) {
+    if super::locals::fold_values(ir, &mut nodes, ctx) {
         let original_functions = ctx.inline_functions.take();
         let mut candidate = Body::default();
-        ctx.read_once = calls::read_once(&folded);
+        let read_once = std::mem::replace(&mut ctx.read_once, calls::read_once(&nodes));
         {
             let _kept = ctx.memo.keep();
-            render_nodes(&folded, 1, &mut candidate, ctx);
+            render_nodes(&nodes, 1, &mut candidate, ctx);
         }
         if candidate.cost().within(body.cost()) {
             body = candidate;
         } else {
             ctx.inline_functions.replace(original_functions);
-            ctx.read_once = calls::read_once(nodes);
+            ctx.read_once = read_once;
         }
     }
     super::initializers::drop_unused_constants(

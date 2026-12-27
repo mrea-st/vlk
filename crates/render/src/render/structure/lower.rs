@@ -300,17 +300,19 @@ pub(crate) fn split_variables_before_copy_coalescing(
     Some((lowered, locations))
 }
 
+/// Whether any variables were coalesced.
 pub(crate) fn coalesce_render_variables(
     lowered: &mut FunctionIr,
     nodes: &mut Vec<Node>,
     locations: &[(usize, usize)],
     types: &std::collections::BTreeMap<RegisterIndex, vlk_types::types::CType>,
-) {
-    if let Some(statements) =
-        vlk_analysis::passes::printed_variables::coalesce(lowered, locations, types)
-    {
-        rewrite(nodes, &mut statements.into_iter());
-    }
+) -> bool {
+    let coalesced = vlk_analysis::passes::printed_variables::coalesce(lowered, locations, types);
+    let Some(statements) = coalesced else {
+        return false;
+    };
+    rewrite(nodes, &mut statements.into_iter());
+    true
 }
 
 fn rewrite(nodes: &mut Vec<Node>, statements: &mut impl Iterator<Item = (Stmt, bool)>) {

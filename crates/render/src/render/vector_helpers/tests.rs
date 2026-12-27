@@ -12,10 +12,8 @@ fn a_checksum_step_is_defined_where_it_is_called() {
     let helpers = Helpers::default();
     let name = called(op, &helpers);
     let dropped = called(Operation::GatherBits, &helpers);
-    let definitions: super::super::unit::Definitions = helpers
-        .definitions(&[name.as_str()].into_iter().collect())
-        .into_iter()
-        .collect();
+    let definitions: super::super::unit::Definitions =
+        helpers.definitions(&name).into_iter().collect();
     let definitions = definitions.texts();
     assert!(
         definitions.contains(&format!("static inline uint32_t {name}(")),
@@ -503,14 +501,11 @@ fn run_floats(name: &str, helpers: &Helpers, checks: &str) {
 }
 
 fn run(name: &str, helpers: &Helpers, headers: &[&str], reads: &str, checks: &str) {
-    let kept = checks
-        .split(|letter: char| !letter.is_ascii_alphanumeric() && letter != '_')
-        .collect();
     let mut source: String = headers
         .iter()
         .map(|header| format!("#include <{header}>\n"))
         .collect();
-    let definitions = helpers.definitions(&kept);
+    let definitions = helpers.definitions(checks);
     let quad = definitions
         .iter()
         .any(|definition| definition.text().contains("_Float128"))

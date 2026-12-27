@@ -257,6 +257,7 @@ fn a_parameter_is_named_from_a_loop_only_where_a_statement_steps_it() {
         &mut stepped,
         &Symbols::default(),
         &nodes,
+        None,
         &mut Default::default(),
     );
     assert_eq!(stepped.declaration.params[0].name, "i");
@@ -265,7 +266,7 @@ fn a_parameter_is_named_from_a_loop_only_where_a_statement_steps_it() {
     let mut reset = counting(Expr::reg(8, 64));
     assert_eq!(
         infer(&reset, &Symbols::default()).register(index),
-        infer_with_nodes(&reset, &Symbols::default(), &[]).register(index)
+        infer_with_nodes(&reset, &Symbols::default(), &[], None).register(index)
     );
     let nodes = crate::render::structure::best_structure(&reset, None)
         .unwrap()
@@ -274,6 +275,7 @@ fn a_parameter_is_named_from_a_loop_only_where_a_statement_steps_it() {
         &mut reset,
         &Symbols::default(),
         &nodes,
+        None,
         &mut Default::default(),
     );
     assert_eq!(reset.declaration.params[0].name, "a0");
@@ -365,7 +367,7 @@ fn counter_names_follow_the_step_and_the_type() {
             )];
         }
         assert_eq!(
-            infer_with_nodes(&ir, &Symbols::default(), &nodes).register(index),
+            infer_with_nodes(&ir, &Symbols::default(), &nodes, None).register(index),
             expected,
             "{name}"
         );
@@ -402,7 +404,7 @@ fn pointer_stack_loop_values_do_not_receive_counter_names() {
         CType::pointer_to(CType::int(1, false)),
     )];
     assert_eq!(
-        infer_with_nodes(&ir, &Symbols::default(), &nodes).slot(&addr),
+        infer_with_nodes(&ir, &Symbols::default(), &nodes, None).slot(&addr),
         None
     );
 }

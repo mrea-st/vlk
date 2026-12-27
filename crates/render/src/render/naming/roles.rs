@@ -268,13 +268,16 @@ fn suggest_loop_names(
 }
 
 pub(in crate::render) fn infer(ir: &FunctionIr, symbols: &Symbols) -> Roles {
-    infer_with_nodes(ir, symbols, &crate::render::structure_best(ir))
+    infer_with_nodes(ir, symbols, &crate::render::structure_best(ir), None)
 }
 
+/// The same for the code `nodes` of `ir`, with the `types` of its variables where they are
+/// known.
 pub(in crate::render) fn infer_with_nodes(
     ir: &FunctionIr,
     symbols: &Symbols,
     nodes: &[Node],
+    types: Option<&BTreeMap<RegisterIndex, CType>>,
 ) -> Roles {
     let mut roles = Roles::default();
     let mut writes = BTreeMap::<RegisterIndex, usize>::new();
@@ -371,14 +374,14 @@ pub(in crate::render) fn infer_with_nodes(
     }
     let mut candidates = Vec::new();
     suggest_loop_names(nodes, 0, &mut candidates);
-    let mut types = None;
+    let found = std::cell::LazyCell::new(|| vlk_analysis::types::variables::types(ir));
     let mut slot_types = None;
     let mut counters = Roles::default();
     for (counter, name) in candidates {
         if integer_or_unknown(
             ir,
             symbols,
-            types.get_or_insert_with(|| vlk_analysis::types::variables::types(ir)),
+            types.unwrap_or_else(|| &found),
             &mut slot_types,
             &counter,
         ) {
@@ -493,6 +496,7 @@ pub(in crate::render) fn name_parameters(
     ir: &mut FunctionIr,
     symbols: &Symbols,
     nodes: &[Node],
+    types: Option<&BTreeMap<RegisterIndex, CType>>,
     names: &mut Names<'_>,
 ) {
     // A source declaration owns its parameter names, including names like a0.
@@ -506,7 +510,7 @@ pub(in crate::render) fn name_parameters(
     {
         return;
     }
-    let roles = infer_with_nodes(ir, symbols, nodes);
+    let roles = infer_with_nodes(ir, symbols, nodes, types);
     // A parameter's variable plays the parameter's role.
     let variables = vlk_analysis::passes::parameters::parameter_variables(ir);
     for (position, param) in ir.declaration.params.iter_mut().enumerate() {

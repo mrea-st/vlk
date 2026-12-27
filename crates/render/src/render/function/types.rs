@@ -29,23 +29,16 @@ pub(super) fn capture_declaration(
     )
 }
 
-/// The types of the variables the body declares, with the types the
+/// Makes of the types of the variables of `ir` those the body declares: with the types the
 /// project sets and without the registers the entry storage plans declare.
-pub(super) fn body_variable_types(
+pub(super) fn declare_types(
     ir: &FunctionIr,
     interface: &Interface,
     symbols: &FunctionSymbols<'_>,
-    registers_read_narrow: &rustc_hash::FxHashSet<RegisterIndex>,
-    float_return: Option<vlk_types::types::Precision>,
     incoming: Option<&stack_bytes::Plan>,
     logical: Option<&abi::Plan>,
-) -> std::collections::BTreeMap<RegisterIndex, CType> {
-    let mut variable_types = vlk_analysis::types::variables::variable_types(
-        ir,
-        registers_read_narrow,
-        float_return,
-        vlk_analysis::types::variables::MixedAccess::Bytes,
-    );
+    variable_types: &mut std::collections::BTreeMap<RegisterIndex, CType>,
+) {
     variable_types.extend(
         symbols
             .variable_types
@@ -85,7 +78,6 @@ pub(super) fn body_variable_types(
             *ty = ty.unqualified();
         }
     }
-    variable_types
 }
 
 /// The floating-point parameters whose register holds them wherever the

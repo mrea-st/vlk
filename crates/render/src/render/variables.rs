@@ -91,7 +91,12 @@ pub(super) struct Mentions<'a> {
 
 impl<'a> Mentions<'a> {
     pub(super) fn new(text: &'a str) -> Self {
-        let words = mentioned_names(text).collect();
+        Self::of(text, mentioned_names(text))
+    }
+
+    /// The same, where `words` are the names [`mentioned_names`] finds in `text`.
+    pub(super) fn of(text: &'a str, words: impl Iterator<Item = &'a str>) -> Self {
+        let words = words.collect();
         Self { text, words }
     }
 
