@@ -60,7 +60,7 @@ fn stated(program: &Program, addr: u64) -> Option<CType> {
         return Some(declaration.signature.ret.clone());
     }
     vlk_loader::loader::dwarf::function_types(image, addr)
-        .and_then(|types| types.ret.clone())
+        .and_then(|types| crate::conventions::declared::result_type(&types))
         .or_else(|| word_calls::types(program, addr).map(|(_, ret)| ret))
 }
 

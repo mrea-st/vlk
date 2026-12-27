@@ -120,7 +120,8 @@ and keep `/* also returns ... */`.
 Outside Go, a two-word value such as a Rust slice comes back in two registers where the convention
 has two for it; a function without a declared return type is then printed as returning such a
 structure when a direct caller reads the second register after the call. A return type from debug
-information or a library prototype is kept.
+information or a library prototype is kept, but where vlk does not know which registers a declared
+structure takes, as in C++ or in Mach-O files, the code tells the results.
 
 A result may be an argument that the function leaves in its register, as the length of a slice whose
 start it moves. The code of the function does not show it: it is one where every direct call passes

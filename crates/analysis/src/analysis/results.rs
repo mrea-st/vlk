@@ -198,7 +198,7 @@ fn declared(image: &Image, addr: u64) -> bool {
     function.is_import_stub()
         || crate::conventions::undescribed::wide_float_function(image, addr).is_some()
         || vlk_loader::loader::dwarf::function_types(image, addr)
-            .is_some_and(|types| types.ret.is_some())
+            .is_some_and(|types| crate::conventions::declared::result_type(&types).is_some())
         || function
             .name
             .as_deref()

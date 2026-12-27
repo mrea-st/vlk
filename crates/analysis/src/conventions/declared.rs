@@ -36,6 +36,14 @@ pub(crate) fn aapcs32_placed(types: &FunctionTypes, abi: vlk_base::target::Float
     aapcs32_words(types, abi) || (has_aggregate(types) && declared_with(types, abi).abi.is_ok())
 }
 
+/// The type a declaration gives the result. One of a structure whose place is not known, as
+/// on a platform whose layouts are not read, tells nothing of the registers that return it:
+/// the code does.
+pub(crate) fn result_type(types: &FunctionTypes) -> Option<CType> {
+    let unplaced = types.ret_aggregate_size.is_some() && callee_declaration(types).abi.is_err();
+    types.ret.clone().filter(|_| !unplaced)
+}
+
 pub(crate) fn has_aggregate(types: &FunctionTypes) -> bool {
     let named = |ty: &CType| {
         matches!(ty, CType::Array(_))

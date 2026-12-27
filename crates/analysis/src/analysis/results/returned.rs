@@ -822,7 +822,12 @@ pub(crate) fn integer_results_of(
             return (Some(results), false);
         }
         vlk_loader::loader::dwarf::function_types(image, target)
-            .and_then(|types| types.ret.clone().map(|ret| (ret, types.variadic)))
+            .and_then(|types| {
+                Some((
+                    crate::conventions::declared::result_type(&types)?,
+                    types.variadic,
+                ))
+            })
             .or_else(|| {
                 crate::analysis::runtime::declaration(program, target)
                     .map(|prototype| (prototype.ret.clone(), prototype.variadic))

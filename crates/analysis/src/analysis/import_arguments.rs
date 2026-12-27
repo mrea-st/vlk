@@ -2705,8 +2705,8 @@ fn float_sizes_read(program: &Program, addr: u64, slot: RegisterIndex) -> BTreeS
 fn float_reads(program: &Program, addr: u64, slot: RegisterIndex) -> FloatReads {
     let mut found = FloatReads::default();
     let image = program.image();
-    if let Some(ret) =
-        vlk_loader::loader::dwarf::function_types(image, addr).and_then(|types| types.ret.clone())
+    if let Some(ret) = vlk_loader::loader::dwarf::function_types(image, addr)
+        .and_then(|types| crate::conventions::declared::result_type(&types))
     {
         let size = ret.precision().map(|precision| precision.bits() / 8);
         found.sizes.extend(size);

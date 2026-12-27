@@ -14,7 +14,8 @@ pub(super) fn own(ir: &FunctionIr, interface: &Interface) -> Vec<ResultRegister>
     if !(ir.declaration.convention.several_values() || ir.declaration.convention.go_assembly())
         || interface.ret_type == CType::Void
         || interface.ret_type.precision().is_some()
-        || ir.declaration.signature.is_some()
+        || (ir.declaration.signature.as_ref())
+            .is_some_and(|signature| signature.abi.is_ok() || signature.ret.structure().is_none())
     {
         return Vec::new();
     }

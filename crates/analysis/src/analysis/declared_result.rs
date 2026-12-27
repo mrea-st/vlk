@@ -22,7 +22,7 @@ pub(crate) fn declared_result(program: &Program, addr: u64) -> Option<CType> {
         crate::lift::wasm::result_type(module.type_at(addr)?)
     };
     types
-        .and_then(|types| types.ret.clone())
+        .and_then(|types| crate::conventions::declared::result_type(&types))
         .or_else(typed)
         .or_else(|| {
             if debugged {
