@@ -8,7 +8,7 @@
 pub mod compiler;
 mod program;
 
-pub use program::{Program, body};
+pub use program::{Program, body, called_directly};
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

@@ -230,14 +230,15 @@ fn printed_calls_execute_with_matching_and_missing_exports() {
                 let resolver = code
                     .lines()
                     .find(|line| !line.starts_with(' ') && line.contains(&declared))
-                    .and_then(|line| line.strip_suffix(");"))
+                    .and_then(|line| line.strip_suffix(';'))
                     .unwrap_or_else(|| panic!("no declaration of resolve_{routine}: {code}"));
+                let hashed = resolver.trim_end_matches(')').rsplit(' ').next().unwrap();
                 code.push_str(&format!(
                     r#"
 static int missing;
 static uint64_t callback(uint32_t value) {{ return (value * 33u) ^ 0xa5a5a5a5u; }}
-{resolver} hash) {{
-    if ((uint32_t)hash != {hash} || missing) return 0;
+{resolver} {{
+    if ((uint32_t){hashed} != {hash} || missing) return 0;
     return {};
 }}
 int main(void) {{

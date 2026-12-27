@@ -727,6 +727,7 @@ fn calls_pass_what_the_format_of_a_local_function_asks_for() {
             ("passed", &[&registers[1..], floats].concat()),
         ] {
             let code = printed(&program, &mut binary, function);
+            let code = common::called_directly(&code, "say");
             let mut right = arguments(&code) == expected;
             if ["plain", "pair"].contains(&function) {
                 right &= code.contains(&format!("{function}(void)"));
@@ -1630,6 +1631,7 @@ fn calls_pass_every_further_argument() {
             .map(|([name, optimized], callee, arguments)| {
                 let case = if *level == "-O0" { name } else { optimized };
                 let code = printed(&program, &mut binary, name);
+                let code = common::called_directly(&code, callee);
                 let count = match (name, finds) {
                     ("few", _) | ("mfew", Finds::Places) => Some(3),
                     ("many", Finds::Apart | Finds::Places) => Some(10),

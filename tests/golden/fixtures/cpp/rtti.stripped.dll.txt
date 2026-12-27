@@ -194,7 +194,7 @@ L_180001107:
 struct S2 *sub_180001120(struct S2 *a0, int64_t a1, int32_t a2) {
     if (a2 != 0) {
         a0->f_0 = &g_180002078;
-        sub_180001000((uint8_t *)a0 + 0x18, a1);
+        sub_180001000((struct S1 *)((uint8_t *)a0 + 0x18), a1);
     }
     *(uint64_t *)((uint8_t *)a0 + *(int32_t *)((uint8_t *)a0->f_0 + 0x4)) = (uintptr_t)&Virtual_vtable_24;
     int32_t v2 = *(uint32_t *)((uint8_t *)a0->f_0 + 0x4);
@@ -240,7 +240,7 @@ int32_t single(int32_t a0) {
     _Alignas(16) struct __attribute__((packed)) { uint8_t gap_0[0x10]; int64_t f_10; } local_0; /* [sp-28] */
 
     local_0.f_10 = -2;
-    sub_180001040(local_0.gap_0, a0 & 0xffffffff);
+    sub_180001040((struct S1 *)(local_0.gap_0), a0 & 0xffffffff);
     int32_t v1 = dispatch((uint64_t *)(local_0.gap_0));
     sub_180001070((uint64_t *)(local_0.gap_0));
     return v1;
@@ -260,7 +260,7 @@ int32_t multiple(int32_t a0) {
     _Alignas(16) uint8_t local_0[0x10]; /* [sp-20] */
     _Alignas(16) uint8_t local_1[0x8]; /* [sp-10] */
 
-    sub_1800010b0(local_0, a0 & 0xffffffff);
+    sub_1800010b0((struct S1 *)(local_0), a0 & 0xffffffff);
     uint32_t v1 = dispatch((uint64_t *)(local_0));
     return (uint32_t)sub_180001100((uint32_t *)(local_1)) + v1;
 }
@@ -274,7 +274,7 @@ int32_t virtual_base(int32_t a0) {
     _Alignas(16) struct __attribute__((packed)) { uint8_t gap_0[0x28]; uint32_t *f_28; uint8_t gap_30[0x20]; int64_t f_50; } local_0; /* [sp-68] */
 
     local_0.f_50 = -2;
-    sub_180001120((uint8_t *)&local_0 + 0x28, a0 & 0xffffffff, 1);
+    sub_180001120((struct S2 *)((uint8_t *)&local_0 + 0x28), a0 & 0xffffffff, 1);
     int32_t v1 = dispatch((uint64_t *)((uintptr_t)((uint8_t *)&local_0 + 0x28) + (int32_t)local_0.f_28[1]));
     sub_180001540();
     return v1;
@@ -435,7 +435,7 @@ int32_t catch_cleanup(int32_t a0) {
     _Alignas(16) struct __attribute__((packed)) { uint8_t gap_0[0x14]; uint32_t f_14; int64_t f_18; } local_0; /* [sp-30] */
 
     local_0.f_18 = -2;
-    sub_180001040(local_0.gap_0, a0 & 0xffffffff);
+    sub_180001040((struct S1 *)(local_0.gap_0), a0 & 0xffffffff);
     uint32_t v1 = sub_180001060((uint32_t *)(local_0.gap_0));
     local_0.f_14 = _imported_value__YAHH_Z(v1);
     sub_180001070((uint64_t *)(local_0.gap_0));

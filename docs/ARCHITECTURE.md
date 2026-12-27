@@ -186,7 +186,14 @@ Some facts come from the whole program and are computed once per binary:
 A function printed alone is printed as it is among all the functions of the binary, which
 [tests/single_request.rs](../tests/single_request.rs) checks. Each call passes its arguments as
 the callee's definition declares its parameters, so the callees are analyzed too, whether they
-are printed or not.
+are printed or not. Its declarations and the casts of its calls depend on more than the function
+itself, so these are printed with it, and kept while the binary is open:
+
+- the functions it calls;
+- for a function without a definition, the others that call it;
+- the others that name the same data, and the functions those pass its address to.
+
+An index of what each function names, made with the shared structures, finds them.
 
 ## Optimization passes
 

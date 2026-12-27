@@ -132,7 +132,7 @@ only_third:
     let address = binary.find("saved_address").unwrap().addr;
     let code = binary.decompile(address, None).unwrap();
     assert!(!code.contains("undefined"), "{code}");
-    assert!(code.contains("void local_bits();"), "{code}");
+    assert!(code.contains("void local_bits(void);"), "{code}");
     let code = format!("static void local_bits(void) {{}}\n{code}");
     syntax::run_printed(
         &code,

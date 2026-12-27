@@ -161,7 +161,8 @@ fn runtime_startup_proves_an_interior_entry() {
                 let startup = binary.find("startup").unwrap().addr;
                 let printed = binary.decompile(startup, None).unwrap();
                 assert!(
-                    printed.contains("int main(int, char **, char **);"),
+                    printed.contains("int main(int argc, char **argv);")
+                        && printed.contains("((int (*)(int, char **, char **))main,"),
                     "{printed}"
                 );
                 common::compiler::compiles("startup-call", &printed);

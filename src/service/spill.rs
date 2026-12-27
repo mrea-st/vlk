@@ -1,19 +1,23 @@
 use rustc_hash::FxHashMap;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
 use crate::analysis::Analysis;
 use crate::error::{Error, LiftError, Result};
 
-/// The analyses of one request kept out of memory until it renders them, one after the
-/// other in a file that goes when the request does.
+/// Analyses kept out of memory until they are asked for, one after the other in a file.
 pub(super) struct Spill {
-    path: PathBuf,
-    file: Mutex<File>,
+    /// The file, removed with this.
+    path: Option<PathBuf>,
+    file: Mutex<Box<dyn Bytes>>,
     stored: Mutex<FxHashMap<u64, Stored>>,
 }
+
+trait Bytes: Read + Write + Seek + Send {}
+
+impl<T: Read + Write + Seek + Send> Bytes for T {}
 
 #[derive(Clone)]
 enum Stored {
@@ -22,15 +26,19 @@ enum Stored {
 }
 
 impl Spill {
-    pub(super) fn new() -> Result<Self> {
+    /// One in a new file, or in memory where none can be made.
+    pub(super) fn new() -> Self {
         let stem = std::env::temp_dir().join("vlk");
-        let (path, file) = crate::replace::unused(stem.as_os_str(), |path| File::create_new(path))
-            .map_err(|source| Error::Io { path: stem, source })?;
-        Ok(Self {
+        let made = crate::replace::unused(stem.as_os_str(), |path| File::create_new(path));
+        let (path, file): (_, Box<dyn Bytes>) = match made {
+            Ok((path, file)) => (Some(path), Box::new(file)),
+            Err(_) => (None, Box::new(Cursor::new(Vec::new()))),
+        };
+        Self {
             path,
             file: Mutex::new(file),
             stored: Mutex::default(),
-        })
+        }
     }
 
     pub(super) fn store(&self, addr: u64, analysis: &Result<Analysis, LiftError>) -> Result<()> {
@@ -77,7 +85,7 @@ impl Spill {
 
     fn error(&self, source: std::io::Error) -> Error {
         Error::Io {
-            path: self.path.clone(),
+            path: self.path.clone().unwrap_or_default(),
             source,
         }
     }
@@ -85,6 +93,8 @@ impl Spill {
 
 impl Drop for Spill {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        if let Some(path) = &self.path {
+            let _ = std::fs::remove_file(path);
+        }
     }
 }

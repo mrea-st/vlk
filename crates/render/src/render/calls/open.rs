@@ -9,7 +9,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_types::types::CType;
 
 use crate::render::int::{ALL, Form, Int, Printed, ValueKind};
-use crate::render::unit::{Prototype, Signature, returned_alike};
+use crate::render::unit::{Prototypes, Signature, returned_alike};
 
 /// An open part of the code stands between two characters no C text has, the first followed
 /// by one that numbers it.
@@ -168,6 +168,10 @@ impl Opened {
 }
 
 impl Parts {
+    pub(in crate::render) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     /// Keeps those that are in `common` as well only once in memory, and adds the others to it.
     pub(in crate::render) fn share(&mut self, common: &mut FxHashSet<Arc<Part>>) {
         for part in &mut self.0 {
@@ -196,6 +200,34 @@ impl Parts {
         })
     }
 
+    /// The callees `code` passes one of `places` to.
+    pub(in crate::render) fn given(&self, code: &str, places: Vec<String>) -> Vec<Arc<str>> {
+        let holds = |text: &str| places.iter().any(|place| text.contains(place.as_str()));
+        if places.is_empty() || !holds(code) {
+            return Vec::new();
+        }
+        let mut callees = Vec::new();
+        let mut within = Vec::new();
+        for (at, mark) in code.match_indices([OPEN, CLOSE]) {
+            if mark.starts_with(OPEN) {
+                let part = self.of(&code[at + mark.len()..]);
+                within.push((at, part.expect("an open part has a number").0));
+                continue;
+            }
+            let (start, part) = within.pop().expect("a part closes once it is open");
+            if let Place::Argument(argument) = &part.place
+                && (holds(&code[start..at])
+                    || argument
+                        .start
+                        .as_ref()
+                        .is_some_and(|start| holds(&start.text)))
+            {
+                callees.push(Arc::clone(&part.callee));
+            }
+        }
+        callees
+    }
+
     /// `code`, printed with the callees `declared` as given, with each open part converted
     /// to what the definition of its callee declares; one no definition is known of stays
     /// as it is.
@@ -203,9 +235,9 @@ impl Parts {
         &self,
         code: &'c str,
         declared: &FxHashMap<&str, &Signature>,
-        prototypes: &FxHashMap<&str, &Prototype>,
+        prototypes: &Prototypes,
     ) -> Cow<'c, str> {
-        if self.0.is_empty() {
+        if self.is_empty() {
             return code.into();
         }
         let mut output = String::with_capacity(code.len());
@@ -238,7 +270,7 @@ impl Part {
         text: String,
         parts: &Parts,
         declared: &FxHashMap<&str, &Signature>,
-        prototypes: &FxHashMap<&str, &Prototype>,
+        prototypes: &Prototypes,
     ) -> Printed {
         let open = |text| Printed::opaque(text, 13);
         let Some(prototype) = prototypes.get(self.callee.as_ref()) else {
@@ -324,6 +356,7 @@ impl Part {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::render::unit::Prototype;
 
     #[test]
     fn open_parts_take_the_types_of_the_definitions() {
@@ -389,8 +422,8 @@ mod tests {
             ),
         ];
         let prototypes = definitions
-            .iter()
-            .map(|(name, prototype)| (*name, prototype))
+            .into_iter()
+            .map(|(name, prototype)| (name.into(), prototype.into()))
             .collect();
         assert_eq!(
             length(&code),
@@ -429,7 +462,7 @@ mod tests {
             let closed = parts.closed(
                 &code,
                 &[("f", &signature)].into_iter().collect(),
-                &[("f", &prototype)].into_iter().collect(),
+                &[("f".into(), prototype.into())].into_iter().collect(),
             );
             closed.into_owned()
         };

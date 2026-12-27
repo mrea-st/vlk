@@ -505,8 +505,8 @@
 
 extern uint8_t g_525f0; /* address: 0x525f0 */
 
-int64_t stdio___print(int64_t);
-void fmt__h92a745d225553d83();
+int64_t fmt__h92a745d225553d83(uint32_t *a0, void *a1);
+int64_t stdio___print(int64_t a0);
 /* end vlk prelude */
 
 == 0x69c0 rust_probe::main

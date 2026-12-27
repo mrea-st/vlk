@@ -135,13 +135,13 @@ struct Derived {
     resolvers: crate::api_hashes::Resolvers,
     analyses: FxHashMap<u64, Result<Analysis, LiftError>>,
     shared_analyses: FxHashMap<u64, Result<Analysis, LiftError>>,
+    /// The functions printed to settle what others leave open, none where one is not printed.
+    unsettled: FxHashMap<u64, Option<render::Unit>>,
     /// The structures every function of the binary shares, and whether the
     /// analysis cache lacks them.
     sharing: Option<(std::sync::Arc<analysis::shared_structures::Sharing>, bool)>,
-    /// The summaries of the functions an interrupted pass of sharing made, by address,
-    /// so that the next request goes on from them.
-    summaries: std::sync::Mutex<FxHashMap<u64, Option<analysis::shared_structures::Summary>>>,
-    /// The analyses of a batch that ran out of time, for the next one.
+    /// The analyses a pass over the whole binary made, or a batch that ran out of time, for
+    /// what is asked next.
     spill: Option<spill::Spill>,
     /// The annotation project as read for the binary, and the signatures it declares.
     prepared: OnceLock<crate::project::Prepared>,
@@ -541,8 +541,10 @@ impl Binary {
         let Derived {
             analyses,
             shared_analyses,
+            spill,
             ..
         } = &mut self.derived;
+        let spill = spill.as_ref();
         let functions = &program.image().functions;
         let wanted: Vec<&Function> = addresses
             .iter()
@@ -557,7 +559,7 @@ impl Binary {
             sharing.apply(&mut analysis.ir);
             Arc::new(analysis)
         };
-        analyze_missing(analyses, program, wanted.iter().copied(), deadline)?;
+        analyze_missing(analyses, program, spill, wanted.iter().copied(), deadline)?;
         // Those around several of them are analyzed once.
         let around = crate::parallel::map(&wanted, |function| match &analyses[&function.addr] {
             Ok(analysis) => analysis::sharing::neighbors(program, &applied(analysis)),
@@ -565,7 +567,7 @@ impl Binary {
         });
         let around: BTreeSet<u64> = around.into_iter().flatten().collect();
         let around = around.iter().filter_map(|addr| functions.get(addr));
-        analyze_missing(analyses, program, around, deadline)?;
+        analyze_missing(analyses, program, spill, around, deadline)?;
         let shared = crate::parallel::map(&wanted, |function| {
             passed(deadline)?;
             let root = match &analyses[&function.addr] {
@@ -579,7 +581,7 @@ impl Binary {
                 let Some(function) = functions.get(&address) else {
                     return Ok(None);
                 };
-                let analysis = analyzed(program, function, deadline)?;
+                let analysis = analyzed(program, spill, function, deadline)?;
                 Ok(analysis.as_ref().ok().map(applied))
             })?;
             Ok(Ok(analysis))
@@ -637,6 +639,7 @@ impl Binary {
         let root = cached(
             &mut self.derived.analyses,
             &self.program,
+            self.derived.spill.as_ref(),
             function,
             deadline,
         )?;
@@ -649,13 +652,16 @@ impl Binary {
         sharing.apply(&mut root_analysis.ir);
         let program = &self.program;
         let image = program.image();
-        let analyses = &mut self.derived.analyses;
+        let Derived {
+            analyses, spill, ..
+        } = &mut self.derived;
+        let spill = spill.as_ref();
         let analysis =
             crate::analysis::sharing::shared(program, Arc::new(root_analysis), |address| {
                 let Some(function) = image.functions.get(&address) else {
                     return Ok(None);
                 };
-                cached(analyses, program, function, deadline).map(|analysis| {
+                cached(analyses, program, spill, function, deadline).map(|analysis| {
                     analysis.as_ref().ok().cloned().map(|mut analysis| {
                         sharing.apply(&mut analysis.ir);
                         Arc::new(analysis)
@@ -739,13 +745,16 @@ impl Binary {
 fn analyze_missing<'f>(
     analyses: &mut FxHashMap<u64, Result<Analysis, LiftError>>,
     program: &Program,
+    spill: Option<&spill::Spill>,
     functions: impl Iterator<Item = &'f Function>,
     deadline: Option<Instant>,
 ) -> Result<()> {
     let missing: Vec<&Function> = functions
         .filter(|function| !analyses.contains_key(&function.addr))
         .collect();
-    let made = crate::parallel::map(&missing, |function| analyzed(program, function, deadline));
+    let made = crate::parallel::map(&missing, |function| {
+        analyzed(program, spill, function, deadline)
+    });
     for (function, analysis) in missing.iter().zip(made) {
         analyses.insert(function.addr, analysis?);
     }
@@ -762,13 +771,18 @@ fn settled(analysis: Result<Analysis>) -> Result<Result<Analysis, LiftError>> {
     }
 }
 
-/// The analysis that is kept for `function`; only that one records the passes it applies.
+/// The analysis that is kept for `function`: the one in `spill`, or else one made now. Every
+/// analysis that is kept is made here, where an observer of the passes sees each once.
 fn analyzed(
     program: &Program,
+    spill: Option<&spill::Spill>,
     function: &Function,
     deadline: Option<Instant>,
 ) -> Result<Result<Analysis, LiftError>> {
     passed(deadline)?;
+    if let Some(analysis) = spill.and_then(|spill| spill.load(function.addr)) {
+        return analysis;
+    }
     let analyzed = settled(crate::observer::pipeline(function.addr, || {
         analysis::analyze(program, function, deadline)
     }))?;
@@ -779,12 +793,13 @@ fn analyzed(
 fn cached<'a>(
     analyses: &'a mut FxHashMap<u64, Result<Analysis, LiftError>>,
     program: &Program,
+    spill: Option<&spill::Spill>,
     function: &Function,
     deadline: Option<Instant>,
 ) -> Result<&'a Result<Analysis, LiftError>> {
     passed(deadline)?;
     if let Entry::Vacant(entry) = analyses.entry(function.addr) {
-        entry.insert(analyzed(program, function, deadline)?);
+        entry.insert(analyzed(program, spill, function, deadline)?);
     }
     Ok(analyses.get(&function.addr).expect("analysis was inserted"))
 }

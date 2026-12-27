@@ -122,6 +122,9 @@ pub struct Summary {
     /// What it shows of the fields of its structures that may hold pointers, by the
     /// tags it gave them.
     fields: crate::types::variables::FieldPointers,
+    /// The data it names and the functions it calls, each with the most bytes it reads or
+    /// writes there at once.
+    named: Box<[(u64, u8)]>,
 }
 
 impl Summary {
@@ -187,9 +190,10 @@ impl Summary {
             Expr::Bin { .. } => computed.get(value).map(|index| Node::Computed(0, *index)),
             _ => None,
         };
+        let named = named(ir, data_ranges, &data_address);
         let mut edges = Vec::new();
         let mut seeds = BTreeMap::new();
-        let mut named = FxHashMap::default();
+        let mut seeded = FxHashMap::default();
         let mut seed = |own: Node, name: &str, edges: &mut Vec<Edge>| {
             let Some(layout) = ir
                 .types
@@ -199,7 +203,7 @@ impl Summary {
             else {
                 return;
             };
-            if let Some(previous) = named.insert(name.to_owned(), own) {
+            if let Some(previous) = seeded.insert(name.to_owned(), own) {
                 edges.push(Edge::Flow(previous, own));
             }
             seeds.insert(
@@ -358,6 +362,7 @@ impl Summary {
             field_pointers(ir)
         };
         Summary {
+            named,
             addr: ir.addr,
             pointer,
             edges: edges.into(),
@@ -919,6 +924,67 @@ pub struct Sharing {
     shared: Vec<Shared>,
     /// The structures each function takes part in, by its position.
     by_function: BTreeMap<usize, Vec<usize>>,
+    /// What the functions name, by address: with how many bytes there and by which of them.
+    named: Vec<(u64, u8, u32)>,
+}
+
+/// The most bytes read or written at once.
+const WIDEST: u64 = 64;
+
+/// The first of `ranges`, which are in order, that begins after `address`, where that is
+/// less than a page away.
+pub fn data_after(ranges: &[(u64, u64)], address: u64) -> Option<u64> {
+    let next = ranges.partition_point(|(start, _)| *start <= address);
+    let (start, _) = ranges.get(next)?;
+    (start - address < 0x1000).then_some(*start)
+}
+
+fn named(
+    ir: &FunctionIr,
+    data_ranges: &[(u64, u64)],
+    is_data: &impl Fn(u64) -> bool,
+) -> Box<[(u64, u8)]> {
+    fn visit(expr: &Expr, name: &mut impl FnMut(u64, u8)) {
+        if let Expr::Load { addr, width, .. } = expr
+            && let Some(address) = addr.place()
+        {
+            name(address, *width);
+        }
+        if let Some(address) = expr.place() {
+            name(address, 1);
+        }
+        for child in vlk_ir::ir::visit::children(expr) {
+            visit(child, name);
+        }
+    }
+    let mut named: BTreeMap<u64, u8> = BTreeMap::new();
+    let mut add = |address: u64, bytes: u8| {
+        let most = named.entry(address).or_default();
+        *most = bytes.max(*most);
+    };
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
+        if let Some(target) = stmt.call().and_then(|call| call.target) {
+            add(target, 1);
+        }
+        let mut data = |address, bytes| {
+            if is_data(address) {
+                add(address, bytes);
+            }
+            // Written as the distance from there.
+            if let Some(start) = data_after(data_ranges, address) {
+                add(start, 1);
+            }
+        };
+        if let StmtKind::Store { addr, width, .. } = &stmt.kind
+            && let Some(address) = addr.place()
+        {
+            data(address, *width);
+        }
+        for operand in stmt.operands() {
+            visit(operand, &mut data);
+        }
+    }
+    named.into_iter().collect()
 }
 
 impl Sharing {
@@ -1029,11 +1095,30 @@ impl Sharing {
             });
         }
         declare(&mut shared, &|at| names[groups[at]].clone());
+        let mut named: Vec<(u64, u8, u32)> = (summaries.iter().zip(0..))
+            .flat_map(|(summary, function)| {
+                let own = summary.named.iter();
+                own.map(move |(address, bytes)| (*address, *bytes, function))
+            })
+            .collect();
+        named.sort_unstable();
         Sharing {
             addresses: summaries.iter().map(|summary| summary.addr).collect(),
             shared,
             by_function,
+            named,
         }
+    }
+
+    /// The functions that call what is in `range`, or name data there.
+    pub fn naming(&self, range: std::ops::Range<u64>) -> impl Iterator<Item = u64> {
+        let first = range.start.saturating_sub(WIDEST);
+        let first = self.named.partition_point(|(address, ..)| *address < first);
+        self.named[first..]
+            .iter()
+            .take_while(move |(address, ..)| *address < range.end)
+            .filter(move |(address, bytes, _)| address + u64::from(*bytes) > range.start)
+            .map(|(.., function)| self.addresses[*function as usize])
     }
 
     /// Gives `ir`, one of the functions summarized, the structures it shares.

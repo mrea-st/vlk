@@ -1,6 +1,8 @@
 //! A printed function in parts, and the program such functions are joined into.
 
 use std::borrow::Cow;
+use std::collections::BTreeSet;
+use std::ops::Range;
 use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -9,7 +11,7 @@ use vlk_types::types::CType;
 
 use super::calls::{Part, Parts};
 use super::globals::{Shared, Uses};
-use super::{EntryRead, InlineFunction, Rendered, SegmentBaseRead};
+use super::{EntryRead, Global, InlineFunction, Rendered, SegmentBaseRead};
 
 mod definition;
 mod printed;
@@ -21,14 +23,16 @@ const START: &str = "/* vlk prelude */\n";
 const END: &str = "/* end vlk prelude */\n";
 
 /// A printed function with what its code needs declared. The data it names is declared
-/// only once every function of the program is known.
+/// only once [`close`] knows the functions of the program that name it too.
 #[derive(Clone, Debug)]
 pub struct Unit {
     pub(super) platform: Platform,
     pub(super) definitions: Definitions,
     pub(super) globals: Uses,
+    /// The data it names that its declarations leave to be defined, once that is settled.
+    data: Vec<Global>,
     /// Its name and how it is declared to the functions that call it.
-    pub(super) prototype: Option<(String, Prototype)>,
+    pub(super) prototype: Option<(Arc<str>, Arc<Prototype>)>,
     pub(super) open: Parts,
     pub(super) before: String,
     pub(super) code: String,
@@ -45,10 +49,13 @@ pub struct Unit {
     pub(super) commented: Vec<u64>,
 }
 
+/// How each function is declared, by its name.
+pub(super) type Prototypes = FxHashMap<Arc<str>, Arc<Prototype>>;
+
 /// The declaration of a function as its definition has it.
 #[derive(Clone, Debug)]
 pub(super) struct Prototype {
-    definition: Definition,
+    definition: Arc<Definition>,
     pub(super) params: Vec<CType>,
     /// How many arguments it takes, where it takes no more than it names.
     pub(super) takes: Option<usize>,
@@ -65,7 +72,8 @@ impl Prototype {
         Self {
             definition: Definition::helper(format!("{signature};"))
                 .holding([ret])
-                .taking(&params),
+                .taking(&params)
+                .into(),
             takes: Some(params.len()),
             params,
             ret: ret.clone(),
@@ -98,6 +106,7 @@ impl Unit {
             platform,
             definitions,
             globals: Uses::default(),
+            data: Vec::new(),
             prototype: None,
             open: Parts::default(),
             before: String::new(),
@@ -125,7 +134,7 @@ impl Unit {
         let signature = heading.trim_end().trim_end_matches(" {");
         let mut prototype = Prototype::new(signature, ret, params);
         prototype.takes = prototype.takes.filter(|_| !variadic);
-        self.prototype = Some((name, prototype));
+        self.prototype = Some((name.into(), prototype.into()));
     }
 
     /// Puts `comments` before the function.
@@ -160,6 +169,12 @@ impl Unit {
         }
     }
 
+    /// The functions it calls or takes the address of, and whether a known prototype
+    /// declares each that the program does not define.
+    pub fn called(&self) -> impl Iterator<Item = (&str, bool)> {
+        self.definitions.called()
+    }
+
     /// The function as it compiles on its own.
     #[must_use]
     pub fn code(&self) -> String {
@@ -167,10 +182,11 @@ impl Unit {
     }
 
     #[must_use]
-    pub fn rendered(self) -> Rendered {
+    pub fn rendered(mut self) -> Rendered {
+        close(&mut [&mut self], &[]);
         Rendered {
             code: self.code(),
-            globals: Shared::of([(&self.globals, self.code.as_str())].into_iter()).globals,
+            globals: self.data,
             entry_reads: self.entry_reads,
             segment_bases: self.segment_bases,
             inline_functions: self.inline_functions,
@@ -222,10 +238,7 @@ pub fn joined<'u>(units: impl IntoIterator<Item = &'u Unit>) -> Joined {
 /// The program `units` make up, piece by piece. A unit goes once its function is given, so that
 /// a large program is never whole in memory.
 pub fn pieces(mut units: Vec<Unit>) -> impl Iterator<Item = String> {
-    let codes = units
-        .iter_mut()
-        .map(|unit| Cow::Owned(std::mem::take(&mut unit.code)))
-        .collect();
+    let codes = owned_codes(&mut units);
     let program = Program::of(&units.iter().collect::<Vec<_>>(), codes);
     let declarations = program.declarations();
     let Program {
@@ -239,53 +252,106 @@ pub fn pieces(mut units: Vec<Unit>) -> impl Iterator<Item = String> {
     std::iter::once(declarations).chain(functions)
 }
 
+/// Settles what `units` leave open as functions of a program that `others` belong to too, so
+/// that each is printed alike alone and with any others.
+pub fn close(units: &mut [&mut Unit], others: &[&Unit]) {
+    let mut codes = owned_codes(units.iter_mut().map(|unit| &mut **unit));
+    codes.extend(others.iter().map(|unit| Cow::Borrowed(unit.code.as_str())));
+    let own = units.iter().map(|unit| &**unit);
+    let all: Vec<&Unit> = own.chain(others.iter().copied()).collect();
+    let Program {
+        prototypes,
+        definitions,
+        closed,
+        globals,
+        ..
+    } = Program::of(&all, codes);
+    let records = definitions.records();
+    for (unit, code) in units.iter_mut().zip(closed) {
+        unit.code = globals.written(&unit.globals, &code);
+        for datum in globals.named(&unit.globals, &code) {
+            let datum = &globals.data[datum];
+            unit.definitions.insert(Arc::clone(&datum.declaration));
+            unit.data.extend(datum.global.clone());
+        }
+        unit.definitions.declare_as(&prototypes);
+        unit.definitions.complete(&records);
+        unit.globals = Uses::default();
+        unit.open = Parts::default();
+    }
+}
+
+/// What of a program tells how the data that some of its functions name are printed.
+pub struct Shown {
+    /// Where the data lie, as far as those known show of each: who else names them matters.
+    pub data: Vec<Range<u64>>,
+    /// The functions given an address in them, whose definitions tell what it points to.
+    pub callees: BTreeSet<Arc<str>>,
+}
+
+/// What tells how the data of `units` are printed, as far as they and `others` show.
+#[must_use]
+pub fn shown(units: &[&mut Unit], others: &[&Unit]) -> Shown {
+    let own = units.iter().map(|unit| &**unit);
+    let all: Vec<&Unit> = own.chain(others.iter().copied()).collect();
+    let Program {
+        closed, globals, ..
+    } = Program::of(&all, codes(&all));
+    let named = |at: usize| globals.named(&all[at].globals, &closed[at]);
+    let own: BTreeSet<usize> = (0..units.len()).flat_map(named).collect();
+    let data = own
+        .into_iter()
+        .map(|datum| globals.data[datum].extent.clone());
+    let data: Vec<Range<u64>> = data.collect();
+    let callees = others.iter().flat_map(|unit| {
+        let places = unit.globals.places(&data);
+        unit.open.given(&unit.code, places)
+    });
+    Shown {
+        callees: callees.collect(),
+        data,
+    }
+}
+
 fn codes<'u>(units: &[&'u Unit]) -> Vec<Cow<'u, str>> {
     units.iter().map(|unit| unit.code.as_str().into()).collect()
 }
 
+fn owned_codes<'u>(units: impl IntoIterator<Item = &'u mut Unit>) -> Vec<Cow<'static, str>> {
+    units
+        .into_iter()
+        .map(|unit| Cow::Owned(std::mem::take(&mut unit.code)))
+        .collect()
+}
+
 /// What the functions of a program need declared, and their code with its open parts closed.
 struct Program<'u> {
-    declarations: String,
+    prototypes: Prototypes,
+    definitions: Definitions,
     closed: Vec<Cow<'u, str>>,
     globals: Shared,
+    platform: Platform,
 }
 
 impl<'u> Program<'u> {
     /// The program of `units`, each with its code in `codes`, which goes once it is closed.
     fn of(units: &[&Unit], codes: Vec<Cow<'u, str>>) -> Self {
-        let mut prototypes: FxHashMap<&str, &Prototype> = units
+        let mut prototypes: Prototypes = units
             .iter()
-            .filter_map(|unit| unit.prototype.as_ref())
-            .map(|(name, prototype)| (name.as_str(), prototype))
+            .filter_map(|unit| unit.prototype.clone())
             .collect();
         let mut definitions = Definitions::default();
         for unit in units {
             definitions.join(&unit.definitions);
         }
-        let reconciled = definitions.reconciled(&prototypes);
-        prototypes.extend(
-            reconciled
-                .iter()
-                .map(|(name, prototype)| (name.as_str(), prototype)),
-        );
-        let vectors = [
-            (CType::quad(), Definition::quad()),
-            (CType::pair_of_doubles(), Definition::pair_of_doubles()),
-        ]
-        .into_iter()
-        .chain(CType::VECTOR_SIZES.map(|bytes| (CType::vector(bytes), Definition::vector(bytes))))
-        .map(|(ty, definition)| {
-            let ty = ty.to_string();
-            let named = codes
-                .iter()
-                .any(|code| super::function::code_mentions(code, &ty));
-            (ty, definition, named)
-        })
-        .collect::<Vec<_>>();
+        prototypes.extend(definitions.reconciled(&prototypes));
         let closed: Vec<Cow<'_, str>> = units
             .iter()
             .zip(codes)
             .map(|(unit, code)| {
+                if unit.open.is_empty() {
+                    return code;
+                }
                 let signatures = unit.definitions.signatures();
                 let closed = match unit.open.closed(&code, &signatures, &prototypes) {
                     Cow::Owned(closed) => Some(closed),
@@ -294,35 +360,48 @@ impl<'u> Program<'u> {
                 closed.map_or(code, Cow::Owned)
             })
             .collect();
-        let mut globals = Shared::of(
+        let globals = Shared::of(
             units
                 .iter()
                 .zip(&closed)
                 .map(|(unit, code)| (&unit.globals, code.as_ref())),
         );
-        definitions.extend(std::mem::take(&mut globals.declarations));
-        definitions.declare_as(&prototypes);
-        let texts = definitions.texts();
-        for (ty, definition, named) in vectors {
-            if named || super::function::code_mentions(&texts, &ty) {
-                definitions.add(definition);
-            }
-        }
-        let platform = units
-            .first()
-            .map_or_else(Platform::default, |unit| unit.platform);
         Self {
-            declarations: definitions.print(platform),
+            prototypes,
+            definitions,
             closed,
             globals,
+            platform: units
+                .first()
+                .map_or_else(Platform::default, |unit| unit.platform),
         }
     }
 
     fn declarations(&self) -> String {
-        if self.declarations.is_empty() {
+        let mut definitions = self.definitions.clone();
+        for datum in &self.globals.data {
+            definitions.insert(Arc::clone(&datum.declaration));
+        }
+        definitions.declare_as(&self.prototypes);
+        let texts = definitions.texts();
+        let vectors =
+            CType::VECTOR_SIZES.map(|bytes| (CType::vector(bytes), Definition::vector(bytes)));
+        let types = [
+            (CType::quad(), Definition::quad()),
+            (CType::pair_of_doubles(), Definition::pair_of_doubles()),
+        ];
+        for (ty, definition) in types.into_iter().chain(vectors) {
+            let ty = ty.to_string();
+            let mut codes = self.closed.iter().map(Cow::as_ref).chain([texts.as_str()]);
+            if codes.any(|code| super::function::code_mentions(code, &ty)) {
+                definitions.add(definition);
+            }
+        }
+        let declarations = definitions.print(self.platform);
+        if declarations.is_empty() {
             return String::new();
         }
-        format!("{START}{}{END}", self.declarations)
+        format!("{START}{declarations}{END}")
     }
 }
 

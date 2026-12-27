@@ -312,7 +312,10 @@ fn structures_typedefs_enums_and_signatures_apply_and_compile() {
         json!({"target":{"kind":"signature","function":triple},"text":"int32_t (int32_t value)"}),
     );
     let caller = binary.decompile(invoke, None).unwrap();
-    assert!(caller.contains("int32_t triple(int32_t);"), "{caller}");
+    assert!(
+        caller.contains("int32_t triple(int32_t value);"),
+        "{caller}"
+    );
     let callee = binary.decompile(triple, None).unwrap();
     assert!(callee.contains("triple(int32_t value)"), "{callee}");
     assert_eq!(
@@ -555,7 +558,7 @@ fn an_annotated_signature_goes_before_the_known_one_of_a_runtime_function() {
     );
     let code = binary.decompile(0x6ee0, None).unwrap();
     assert!(
-        code.contains("void __rust_dealloc(uint64_t *, uint64_t, uint64_t);"),
+        code.contains("void __rust_dealloc(uint64_t *block, uint64_t bytes, uint64_t alignment);"),
         "{code}"
     );
 }
@@ -586,7 +589,7 @@ fn stack_parameter_types_and_signatures_propagate_to_callers() {
     let code = binary.decompile(caller, None).unwrap();
     assert!(
         code.lines()
-            .any(|line| line.contains("ninth(") && line.ends_with(", uint32_t);")),
+            .any(|line| line.contains("ninth(") && line.ends_with(", uint32_t last_value);")),
         "{code}"
     );
     fixture.set(json!({"target":{"kind":"signature","function":address},"text":"int32_t (int32_t first, int32_t second, int32_t third, int32_t fourth, int32_t fifth, int32_t sixth, int32_t seventh, int32_t eighth, uint32_t ninth_value)"}));

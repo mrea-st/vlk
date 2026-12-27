@@ -291,6 +291,7 @@ impl Binary {
             self.derived.prepared = OnceLock::new();
             self.derived.declared_signatures = None;
             self.derived.similarity = None;
+            self.derived.unsettled.clear();
             return Ok(());
         }
         let mut binary = match self.reopened.take() {

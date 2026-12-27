@@ -649,8 +649,11 @@ mod tests {
         let uses = globals.uses(code);
         let shared = Shared::of([(&uses, code)].into_iter());
         let written = shared.written(&uses, code);
-        let declarations: super::super::unit::Definitions =
-            shared.declarations.into_iter().collect();
+        let declarations: super::super::unit::Definitions = shared
+            .data
+            .iter()
+            .map(|datum| datum.declaration.as_ref().clone())
+            .collect();
         (declarations.texts(), written)
     }
 

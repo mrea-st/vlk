@@ -3,7 +3,7 @@ use super::*;
 /// The function calls `runtime.memhash` with its two parameters and a length.
 #[test]
 fn swapped_arguments_of_a_go_call_disagree() {
-    const CALL: &str = "(a0, a1, 16)";
+    const CALL: &str = "((void *)a0, a1, 16)";
     for name in ["go_probe", "go_probe_arm64"] {
         let name = Path::new(name);
         let mut fixtures = [prepare_function(
@@ -17,7 +17,7 @@ fn swapped_arguments_of_a_go_call_disagree() {
         assert_comparisons(&checked[0], count);
         for candidate in &mut fixtures[0].candidates {
             assert!(candidate.code.contains(CALL), "{}", candidate.code);
-            candidate.code = candidate.code.replace(CALL, "(a1, a0, 16)");
+            candidate.code = candidate.code.replace(CALL, "((void *)a1, a0, 16)");
         }
         let checked = check_parallel(&fixtures, &scratch, Mode::Registers);
         assert_eq!(checked[0].differing, count, "{:?}", checked[0].lines);

@@ -73,7 +73,10 @@ fn library_format_and_distant_integer_parameters_compile() {
                 expected.contains("pointer_bits((uintptr_t)envp)"),
                 "{expected}"
             );
-            assert!(expected.contains("pointer_bits(uint64_t);"), "{expected}");
+            assert!(
+                expected.contains("pointer_bits(uint64_t a0);"),
+                "{expected}"
+            );
         }
     }
     let mut ir = binary.analysis(address, None).unwrap().ir.clone();

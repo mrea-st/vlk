@@ -124,6 +124,7 @@ fn render_unannotated(
         let definitions = symbols
             .library_prototype(name)
             .map(|prototype| super::support::prototype(name, prototype, symbols.target_format));
+        vlk_analysis::observer::printed(ir.addr, []);
         return Ok(Unit::new(
             definitions.into_iter().collect(),
             String::new(),
@@ -131,6 +132,7 @@ fn render_unannotated(
         ));
     }
     if let Some((definitions, code)) = super::forwarding::render(&ir, symbols) {
+        vlk_analysis::observer::printed(ir.addr, []);
         return Ok(Unit::new(definitions, code, platform));
     }
     let merged = super::structure::merge_exits::merged(&ir);

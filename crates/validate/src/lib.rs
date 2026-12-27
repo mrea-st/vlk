@@ -18,6 +18,7 @@ mod integer;
 mod narrow;
 pub mod objects;
 mod observer;
+pub use observer::{Seen, seen};
 pub mod product;
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -42,6 +43,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     words: BTreeSet::new(),
     result_places: BTreeMap::new(),
     revisit: None,
+    checked: None,
 });
 
 struct State {
@@ -67,6 +69,8 @@ struct State {
     /// application's function before and after until a large function is done would take
     /// gigabytes.
     revisit: Option<(BTreeSet<ApplicationKey>, Sink)>,
+    /// The functions whose statements are checked; all where there is none.
+    checked: Option<Box<dyn Fn(u64) -> bool + Send>>,
 }
 
 /// A pass application: the entry of the function whose own analysis made it, and its
@@ -281,16 +285,19 @@ fn constant_bytes(address: u64, width: u8) -> Option<Vec<u8>> {
     })
 }
 
-/// Starts recording, naming what is decompiled next in each obligation.
+/// Starts recording, naming what is decompiled next in each obligation. Of the functions
+/// that are not `checked` only what the checks of others rely on is recorded.
 ///
 /// # Panics
 ///
 /// When a thread recording before panicked.
-pub fn begin(tag: &str) {
+pub fn begin(tag: &str, checked: impl Fn(u64) -> bool + Send + 'static) {
     install();
+    observer::forget();
     let mut state = STATE.lock().expect("validation state");
     tag.clone_into(&mut state.tag);
     state.revisit = None;
+    state.checked = Some(Box::new(checked));
     state.returns.clear();
     state.results_read.clear();
     state.words.clear();
@@ -312,6 +319,7 @@ pub fn revisit(
     each: impl FnMut(product::Application) + Send + 'static,
 ) {
     install();
+    observer::forget();
     let mut state = STATE.lock().expect("validation state");
     tag.clone_into(&mut state.tag);
     state.revisit = Some((wanted, Box::new(each)));
@@ -1061,7 +1069,7 @@ fn record(
         .then_some("rewritten to print outside a reported pass")
         .or_else(|| meaning.unmodeled(&after_meaning));
     let before = &original.code.blocks;
-    let revisiting = {
+    let recorded = {
         let mut state = STATE.lock().expect("validation state");
         if changed {
             state
@@ -1155,9 +1163,10 @@ fn record(
             }
             return;
         }
-        revisiting
+        let checked = state.checked.as_ref();
+        revisiting || checked.is_some_and(|checked| !checked(function))
     };
-    if !changed || revisiting {
+    if !changed || recorded {
         return;
     }
     if let Some(reason) = unmodeled {

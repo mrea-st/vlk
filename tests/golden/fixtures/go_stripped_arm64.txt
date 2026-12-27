@@ -1276,11 +1276,11 @@ struct go_string { uint8_t * ptr; int64_t len; };
 
 int64_t main_add(uint64_t a0, uint64_t a1);
 int64_t main_twice(int64_t a0);
-uint64_t runtime_gwrite();
-void runtime_printint();
-void runtime_printlock();
-void runtime_printnl();
-void runtime_printunlock();
+int64_t runtime_gwrite(int64_t a0, int64_t a1, int64_t a2);
+void runtime_printint(int64_t a0);
+void runtime_printlock(void);
+void runtime_printnl(void);
+void runtime_printunlock(void);
 /* end vlk prelude */
 
 == 0x40bd0 runtime.printstring
@@ -1289,7 +1289,7 @@ void runtime_printunlock();
 void runtime_printstring(const void *a0, int64_t a1) {
     struct go_string string = { .ptr = (uint8_t *)a0, .len = (int64_t)a1 };
 
-    runtime_gwrite(string.ptr, string.len, string.len);
+    runtime_gwrite((uintptr_t)string.ptr, string.len, string.len);
 }
 
 == 0x77420 main.add
@@ -1303,14 +1303,14 @@ int64_t main_add(uint64_t a0, uint64_t a1) {
 -- decompile
 /* vlk pseudo-C: main.twice @ 0x77430 */
 int64_t main_twice(int64_t a0) {
-    return main_add(a0, a0);
+    return (uint64_t)main_add(a0, a0);
 }
 
 == 0x77470 main.main
 -- decompile
 /* vlk pseudo-C: main.main @ 0x77470 */
 void main_main(void) {
-    int64_t v1 = main_twice(21);
+    int64_t v1 = (uint64_t)main_twice(21);
     runtime_printlock();
     runtime_printint(v1);
     runtime_printnl();

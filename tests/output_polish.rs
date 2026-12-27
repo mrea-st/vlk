@@ -124,7 +124,7 @@ fn go_results_types_and_returned_strings_read_by_name() {
         );
         let caller = named_function(fixture, "main.main");
         assert!(
-            caller.contains("struct vlk_results2 main_divmod();")
+            caller.contains("struct vlk_results2 main_divmod(int64_t a0, int64_t a1);")
                 && caller.contains("results = main_divmod(7, 3);")
                 && caller.contains("= results.r1;"),
             "{fixture}: {caller}"

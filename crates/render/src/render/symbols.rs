@@ -235,7 +235,7 @@ impl Symbols {
     }
 
     /// The functions and import slots printed as `name`, in order.
-    pub(super) fn addresses(&self, name: &str) -> Vec<u64> {
+    pub fn addresses(&self, name: &str) -> Vec<u64> {
         let identifiers = self.identifiers();
         let functions = identifiers.functions.addresses(&self.functions, name);
         let slots = identifiers.import_slots.addresses(&self.import_slots, name);

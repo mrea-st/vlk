@@ -473,7 +473,7 @@ fn a_batch_goes_on_from_the_analyses_of_one_that_ran_out_of_time() {
     let addresses = binary.code_functions();
     let late = Some(Instant::now());
     assert!(binary.decompile_many(&addresses, late).is_err());
-    let spill = spill::Spill::new().unwrap();
+    let spill = spill::Spill::new();
     // No analysis made now would fail so.
     let known = Err(LiftError::Unreadable);
     spill.store(addresses[0], &known).unwrap();
@@ -545,13 +545,15 @@ fn identification_replaces_what_was_derived_from_the_old_names() {
         let facts = binary.program.facts();
         facts.result_reads.insert((*addr, 0), true);
         facts.results_set.insert(*addr, None);
-        binary.derived.summaries.lock().unwrap().insert(*addr, None);
+        binary.derived.unsettled.insert(*addr, None);
     }
+    binary.derived.spill = Some(spill::Spill::new());
     binary.identify(&database, None).unwrap();
     let facts = binary.program.facts();
     assert!(facts.result_reads.entries().is_empty());
     assert!(facts.results_set.entries().is_empty());
-    assert!(binary.derived.summaries.lock().unwrap().is_empty());
+    assert!(binary.derived.unsettled.is_empty());
+    assert!(binary.derived.spill.is_none());
     assert!(binary.derived.decoded_strings.is_empty());
 
     binary.decompile(addresses[0], None).unwrap();

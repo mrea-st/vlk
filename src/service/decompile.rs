@@ -1,6 +1,8 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Instant;
+
+use rustc_hash::FxHashSet;
 
 use super::Binary;
 use crate::analysis::Analysis;
@@ -65,7 +67,110 @@ impl Binary {
             let analysis = self.derived.analyses.get(&addr)?.as_ref().ok()?;
             Some(analysis.ir.clone())
         };
-        self.render_analysis(analysis, &overrides, &decoded_strings, &kept, deadline)
+        let (mut unit, api_hashes) =
+            self.render_analysis(analysis, &overrides, &decoded_strings, &kept, deadline)?;
+        self.close(&[addr], &mut [&mut unit], deadline)?;
+        Ok((unit, api_hashes))
+    }
+
+    /// Settles `units`, the functions printed at `addresses`, by what the rest of the program
+    /// shows: the definitions of the functions they call, how others call those that have
+    /// none, and what others show of the data they name.
+    pub(super) fn close(
+        &mut self,
+        addresses: &[u64],
+        units: &mut [&mut render::Unit],
+        deadline: Option<Instant>,
+    ) -> Result<()> {
+        let program: FxHashSet<u64> = self.code_functions().into_iter().collect();
+        let mut known: FxHashSet<u64> = addresses
+            .iter()
+            .map(|addr| self.program.image().code_address(*addr))
+            .collect();
+        if program.is_subset(&known) {
+            render::close(units, &[]);
+            return Ok(());
+        }
+        let sharing = self.sharing(deadline)?;
+        let symbols = self
+            .annotations()?
+            .map_or(&self.symbols, |(_, prepared)| &prepared.symbols);
+        let mut related: BTreeSet<u64> = units
+            .iter()
+            .flat_map(|unit| unit.called())
+            .flat_map(|(name, known)| {
+                let addresses = symbols.addresses(name).into_iter();
+                addresses.map(move |address| (address, known))
+            })
+            .flat_map(|(address, known)| {
+                let defined = program.contains(&address);
+                let callers = (!defined && !known).then(|| sharing.naming(address..address + 1));
+                defined
+                    .then_some(address)
+                    .into_iter()
+                    .chain(callers.into_iter().flatten())
+            })
+            .collect();
+        related.retain(|addr| program.contains(addr) && !known.contains(addr));
+        let mut others = Vec::new();
+        loop {
+            known.extend(&related);
+            self.print_unsettled(&related, deadline)?;
+            others.extend(std::mem::take(&mut related));
+            let open: Vec<&render::Unit> = others
+                .iter()
+                .filter_map(|addr| self.derived.unsettled.get(addr)?.as_ref())
+                .collect();
+            let shown = render::shown(units, &open);
+            let users = shown
+                .data
+                .into_iter()
+                .flat_map(|range| sharing.naming(range));
+            related.extend(users);
+            let symbols = self
+                .annotations()?
+                .map_or(&self.symbols, |(_, prepared)| &prepared.symbols);
+            let callees = shown
+                .callees
+                .iter()
+                .flat_map(|name| symbols.addresses(name));
+            related.extend(callees);
+            related.retain(|addr| program.contains(addr) && !known.contains(addr));
+            if related.is_empty() {
+                render::close(units, &open);
+                return Ok(());
+            }
+        }
+    }
+
+    /// Prints the functions at `addresses` for [`Self::close`].
+    fn print_unsettled(
+        &mut self,
+        addresses: &BTreeSet<u64>,
+        deadline: Option<Instant>,
+    ) -> Result<()> {
+        let missing: Vec<u64> = addresses
+            .iter()
+            .copied()
+            .filter(|addr| !self.derived.unsettled.contains_key(addr))
+            .collect();
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let plain = super::Printing {
+            string_decoding: false,
+            instruction_addresses: false,
+        };
+        let units = self.print_with(plain, |binary| {
+            binary.render_batch(&missing, false, deadline)
+        })?;
+        // One not printed for lack of time is no function that cannot be printed.
+        passed(deadline)?;
+        let units = units.into_iter().map(Result::ok);
+        self.derived
+            .unsettled
+            .extend(missing.into_iter().zip(units));
+        Ok(())
     }
 
     pub(super) fn render_analysis(

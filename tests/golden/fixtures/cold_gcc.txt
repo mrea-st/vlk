@@ -96,7 +96,7 @@ int main(int argc, char **argv) {
     local_0.f_20 = 0x6f7774;
     local_0.f_18 = 0x1400000002;
     local_0.f_28 = 0;
-    return lookup(&local_0.f_0, 2, argc);
+    return lookup((struct S1 *)(&local_0.f_0), 2, argc);
 }
 
 == 0x11a0 _start

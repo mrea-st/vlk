@@ -191,7 +191,7 @@ int main(int argc, char **argv) {
     v9 += (uint32_t)wait_readable(0, 0);
     v9 += (uint32_t)block_all(0);
     v9 += (uint32_t)current_year();
-    return (uint32_t)elapsed_microseconds(local_0) + v9;
+    return (uint32_t)elapsed_microseconds((struct S1 *)(local_0)) + v9;
 }
 -- references
 0x200c "start"

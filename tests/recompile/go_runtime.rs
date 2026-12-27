@@ -263,8 +263,10 @@ fn go_runtime_function_signatures_preserve_pointer_results_and_arguments() {
             code.contains("runtime_printstring(\"GOMEMLIMIT=\", 11)"),
             "{code}"
         );
-        assert!(code.contains("void runtime_printstring();"), "{code}");
-        assert!(!code.contains("runtime_printstring(const void *"), "{code}");
+        assert!(
+            code.contains("void runtime_printstring(const void *a0, int64_t a1);"),
+            "{code}"
+        );
         assert!(!code.contains("runtime_printstring((uintptr_t)"), "{code}");
     }
 }

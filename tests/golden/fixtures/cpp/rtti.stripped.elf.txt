@@ -273,7 +273,7 @@ int64_t sub_201b40(struct S3 *a0, struct S2 *a1) {
 /* ref: 0x202ee0 .data.rel.ro */
 /* ref: 0x202f18 .data.rel.ro */
 uint64_t sub_201b60(struct S1 *a0, int64_t a1) {
-    sub_201a30(&a0->f_10, a1);
+    sub_201a30((struct S1 *)&a0->f_10, a1);
     a0->f_0 = &Virtual_vtable_0;
     a0->f_10 = &Virtual_vtable_16;
     a0->f_8 = 4;
@@ -294,7 +294,7 @@ int32_t sub_201b90(struct S4 *a0) {
 -- decompile
 /* vlk pseudo-C: sub_201ba0 @ 0x201ba0 */
 int32_t sub_201ba0(uint64_t *a0) {
-    return sub_201b90((uint8_t *)a0 + *(uint64_t *)(*a0 - 0x18));
+    return sub_201b90((struct S4 *)((uint8_t *)a0 + *(uint64_t *)(*a0 - 0x18)));
 }
 
 == 0x201bac -
@@ -352,7 +352,7 @@ int64_t sub_201be8(uint64_t *a0) {
 int32_t sub_201bf0(int32_t a0) {
     _Alignas(16) uint8_t local_0[0x10]; /* [sp-18] */
 
-    sub_201a60(local_0, a0 & 0xffffffff);
+    sub_201a60((struct S1 *)(local_0), a0 & 0xffffffff);
     int32_t v1 = sub_201be0((uint64_t *)(local_0));
     sub_201a80((uint64_t *)(local_0));
     return v1;
@@ -368,7 +368,7 @@ L_201c1c:
 int32_t sub_201c30(int32_t a0) {
     _Alignas(16) uint8_t local_0[0x18]; /* [sp-28] */
 
-    sub_201ad0(local_0, a0 & 0xffffffff);
+    sub_201ad0((struct S1 *)(local_0), a0 & 0xffffffff);
     uint32_t v1 = sub_201be0((uint64_t *)(local_0));
     return (uint32_t)sub_201b08((uint32_t *)(local_0)) + v1;
 }
@@ -379,7 +379,7 @@ int32_t sub_201c30(int32_t a0) {
 int64_t sub_201c60(int32_t a0) {
     _Alignas(16) uint8_t local_0[0x20]; /* [sp-28] */
 
-    sub_201b60(local_0, a0 & 0xffffffff);
+    sub_201b60((struct S1 *)(local_0), a0 & 0xffffffff);
     return sub_201be0((uint64_t *)((uintptr_t)(local_0) + *(uint64_t *)(*(uint64_t *)(local_0) - 0x18)));
 }
 
@@ -487,7 +487,7 @@ L_201d30:;
 int32_t sub_201d60(int32_t a0) {
     _Alignas(16) uint8_t local_0[0x10]; /* [sp-18] */
 
-    sub_201a60(local_0, a0 & 0xffffffff);
+    sub_201a60((struct S1 *)(local_0), a0 & 0xffffffff);
     int32_t v4 = imported_value((uint32_t)sub_201a78((uint32_t *)(local_0)));
     int32_t v3 = v4;
     sub_201a80((uint64_t *)(local_0));

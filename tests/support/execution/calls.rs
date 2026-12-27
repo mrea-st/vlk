@@ -138,6 +138,8 @@ struct Answer {
     registers: Vec<RegisterIndex>,
     float: Option<Precision>,
     mask: u64,
+    /// The bits above a narrow result, where the convention does not say what is there.
+    open: u64,
 }
 
 fn low_bits(bits: u32) -> u64 {
@@ -151,8 +153,10 @@ fn low_bits(bits: u32) -> u64 {
 impl Answer {
     /// The answer of the function at `address`, declared to return `ty`.
     fn of(ir: &FunctionIr, address: u64, ty: &str) -> Self {
-        let float = CType::Named(ty.to_owned()).precision();
+        let declared = CType::Named(ty.to_owned());
+        let float = declared.precision();
         let mut registers = Vec::new();
+        let mut open = 0;
         for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
             if let Some(Call {
                 outputs,
@@ -174,6 +178,11 @@ impl Answer {
                     false => passed,
                 };
                 if !registers.is_empty() {
+                    if let Some((bits, _)) = declared.integer()
+                        && convention.result_extension(&declared).is_none()
+                    {
+                        open = !low_bits(bits);
+                    }
                     break;
                 }
             }
@@ -200,6 +209,7 @@ impl Answer {
             registers,
             float,
             mask,
+            open: open & mask,
         }
     }
 
@@ -362,6 +372,8 @@ pub struct Noted<'a> {
     seed: u64,
     ordinal: u64,
     answers: BTreeMap<u64, Answer>,
+    /// Whether the bits a convention leaves open are the opposite ones.
+    inverted: bool,
     /// The bits of each argument by the instruction that calls; 0 of one
     /// with no defined value.
     widths: BTreeMap<Option<u64>, Vec<u32>>,
@@ -372,7 +384,7 @@ pub struct Noted<'a> {
 }
 
 impl<'a> Noted<'a> {
-    pub fn new(candidate: &'a Candidate, ir: &'a FunctionIr, seed: u64) -> Self {
+    pub fn new(candidate: &'a Candidate, ir: &'a FunctionIr, seed: u64, inverted: bool) -> Self {
         let mut widths: BTreeMap<Option<u64>, Vec<u32>> = BTreeMap::new();
         for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
             let at = &stmt.at;
@@ -415,10 +427,18 @@ impl<'a> Noted<'a> {
             seed,
             ordinal: 0,
             answers,
+            inverted,
             widths,
             calls: Vec::new(),
             local: false,
         }
+    }
+}
+
+impl Noted<'_> {
+    /// Whether a callee's result has bits its convention leaves open.
+    pub fn leaves_open(&self) -> bool {
+        self.answers.values().any(|answer| answer.open != 0)
     }
 }
 
@@ -453,6 +473,9 @@ impl eval::Observer for Noted<'_> {
             return value;
         };
         let mut whole = answer.value(self.seed, self.ordinal);
+        if self.inverted {
+            whole ^= answer.open;
+        }
         if answer
             .float
             .is_some_and(|precision| precision.held(self.ir.isa, self.ir.float_abi) != precision)

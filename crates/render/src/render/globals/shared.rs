@@ -1,6 +1,7 @@
 //! The data the functions of a program name, declared once for all of them.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -26,6 +27,16 @@ pub(in crate::render) struct Uses {
 }
 
 impl Uses {
+    /// The places its code holds for what lies in `data`.
+    pub(in crate::render) fn places(&self, data: &[Range<u64>]) -> Vec<String> {
+        let within = |address| data.iter().any(|range| range.contains(&address));
+        let views = self.views.iter();
+        views
+            .filter(|(_, (address, ..))| within(*address))
+            .map(|(name, _)| super::placeholder(name))
+            .collect()
+    }
+
     /// The records its declarations hold by value.
     pub(in crate::render) fn held(&self) -> BTreeSet<String> {
         self.objects
@@ -86,8 +97,9 @@ impl Object {
     }
 }
 
-/// How a view reads under the declaration of its datum.
+/// How a view reads under the declaration of its datum, which is at `datum` among those shared.
 struct Written {
+    datum: usize,
     pointer: String,
     value: String,
 }
@@ -98,13 +110,23 @@ struct Group {
     views: Vec<(u64, View, Option<u64>)>,
 }
 
+/// A datum as every function that names it declares it.
+pub(in crate::render) struct Datum {
+    pub(in crate::render) declaration: Arc<Definition>,
+    /// It, where its declaration leaves it to be defined.
+    pub(in crate::render) global: Option<Global>,
+    /// Where what the functions show of it lies.
+    pub(in crate::render) extent: Range<u64>,
+}
+
 /// The declarations of what several functions name, and how each view is written under
 /// them.
+#[derive(Default)]
 pub(in crate::render) struct Shared {
-    pub(in crate::render) declarations: Vec<Definition>,
-    /// Those `declarations` leaves to be defined.
-    pub(in crate::render) globals: Vec<Global>,
+    pub(in crate::render) data: Vec<Datum>,
     written: FxHashMap<(u64, u8), Written>,
+    /// Those of a known type, among `data`.
+    objects: FxHashMap<u64, usize>,
 }
 
 impl Shared {
@@ -113,11 +135,7 @@ impl Shared {
         let functions: Vec<_> = functions
             .filter(|(uses, _)| !uses.objects.is_empty() || !uses.views.is_empty())
             .collect();
-        let mut shared = Self {
-            declarations: Vec::new(),
-            globals: Vec::new(),
-            written: FxHashMap::default(),
-        };
+        let mut shared = Self::default();
         let Some((first, _)) = functions.first() else {
             return shared;
         };
@@ -141,6 +159,7 @@ impl Shared {
                 viewers.entry((*address, view.key())).or_default().push(at);
             }
         }
+        shared.objects = objects.keys().copied().zip(0..).collect();
         // What one function knows the type of, another may only view.
         views.retain(|(address, key), (view, _)| {
             let object = objects
@@ -155,6 +174,7 @@ impl Shared {
                     address - start,
                 );
                 let written = Written {
+                    datum: shared.objects[start],
                     value: format!("*{pointer}"),
                     pointer,
                 };
@@ -168,6 +188,24 @@ impl Shared {
             .collect();
         let mut taken: FxHashSet<String> =
             objects.values().map(|object| object.name.clone()).collect();
+        for (address, object) in &objects {
+            let definition = functions
+                .iter()
+                .flat_map(|(uses, _)| &uses.tables)
+                .filter(|table| table.address == *address && !base.bindings.contains_key(address))
+                .find_map(|table| object.definition(table));
+            let defined = definition.is_some() || object.header.is_some();
+            shared.data.push(Datum {
+                declaration: definition
+                    .unwrap_or_else(|| object.declaration(*address))
+                    .into(),
+                global: (!defined).then(|| Global {
+                    name: object.name.clone(),
+                    address: *address,
+                }),
+                extent: *address..address.saturating_add(object.size.max(1)),
+            });
+        }
         for group in groups(base, &objects, &named, &views) {
             let users: BTreeSet<usize> = group
                 .views
@@ -179,27 +217,24 @@ impl Shared {
             let name = name(group.base, &users, &mut taken);
             shared.declare(base, &group, &name, &users);
         }
-        for (address, object) in objects {
-            let definition = functions
-                .iter()
-                .flat_map(|(uses, _)| &uses.tables)
-                .filter(|table| table.address == address && !base.bindings.contains_key(&address))
-                .find_map(|table| object.definition(table));
-            if definition.is_none() && object.header.is_none() {
-                shared.globals.push(Global {
-                    name: object.name.clone(),
-                    address,
-                });
-            }
-            shared
-                .declarations
-                .push(definition.unwrap_or_else(|| object.declaration(address)));
-        }
         shared
+    }
+
+    /// Where the data that a function with `uses` names in `code` stand among those shared.
+    pub(in crate::render) fn named(&self, uses: &Uses, code: &str) -> BTreeSet<usize> {
+        let places = placeholders(code);
+        let viewed = uses
+            .views
+            .iter()
+            .filter(|(name, _)| places.contains(name.as_str()))
+            .map(|(_, (address, view, _))| self.written[&(*address, view.key())].datum);
+        let objects = uses.objects.keys().map(|address| self.objects[address]);
+        viewed.chain(objects).collect()
     }
 
     fn declare(&mut self, base: &Base, group: &Group, name: &str, users: &[(&Uses, &str)]) {
         let start = group.base;
+        let datum = self.data.len();
         let element = group
             .views
             .iter()
@@ -269,6 +304,7 @@ impl Shared {
             let written = if elements {
                 let index = offset / primary.width();
                 Written {
+                    datum,
                     pointer: if index == 0 {
                         name.to_owned()
                     } else {
@@ -283,6 +319,7 @@ impl Shared {
                 };
                 let whole = offset == 0 && view.ty() == ty;
                 Written {
+                    datum,
                     value: match (whole, array) {
                         (true, false) => name.to_owned(),
                         (true, true) => format!("{name}[0]"),
@@ -293,9 +330,23 @@ impl Shared {
             };
             self.written.insert((*address, view.key()), written);
         }
+        // All of the named datum it is in: how others show the rest tells whether that
+        // reads as one array.
+        let (first, end) = (base.extents.range(..=start).next_back())
+            .map(|(first, size)| (*first, first + size))
+            .filter(|(_, end)| start < *end)
+            .unwrap_or((start, start));
+        let last = group.views.iter().map(|(address, view, indexed)| {
+            address.saturating_add(view.width().max(indexed.unwrap_or(0)))
+        });
+        let extent = first..last.fold(end, u64::max);
         if let Some(table) = table {
             let text = table_definition(ty, name, table, /* signed */ false);
-            self.declarations.push(Definition::object(None, text));
+            self.data.push(Datum {
+                declaration: Definition::object(None, text).into(),
+                global: None,
+                extent,
+            });
             return;
         }
         let suffix = if array { "[]" } else { "" };
@@ -305,10 +356,13 @@ impl Shared {
                 "\n/* Initial pointer: {symbol}, byte addend {addend}. */"
             ));
         }
-        self.declarations.push(Definition::object(None, text));
-        self.globals.push(Global {
-            name: name.to_owned(),
-            address: start,
+        self.data.push(Datum {
+            declaration: Definition::object(None, text).into(),
+            global: Some(Global {
+                name: name.to_owned(),
+                address: start,
+            }),
+            extent,
         });
     }
 
@@ -322,7 +376,7 @@ impl Shared {
                 continue;
             };
             let (address, view, _) = uses.views[name];
-            let Written { pointer, value } = &self.written[&(address, view.key())];
+            let Written { pointer, value, .. } = &self.written[&(address, view.key())];
             if output.ends_with('*') {
                 output.pop();
                 output.push_str(value);
@@ -474,9 +528,9 @@ mod tests {
     fn declarations(functions: &[&Uses]) -> Vec<String> {
         let code = format!("{OPEN}g_b50{CLOSE}[a0]");
         Shared::of(functions.iter().map(|uses| (*uses, code.as_str())))
-            .declarations
+            .data
             .into_iter()
-            .map(|definition| definition.text().to_owned())
+            .map(|datum| datum.declaration.text().to_owned())
             .collect()
     }
 
@@ -567,7 +621,7 @@ mod tests {
             };
             let code = format!("*{OPEN}g_2028{CLOSE} = {OPEN}g0{CLOSE}[a0];");
             let shared = Shared::of([(&uses, code.as_str())].into_iter());
-            (shared.written(&uses, &code), shared.declarations.len())
+            (shared.written(&uses, &code), shared.data.len())
         };
         assert_eq!(
             written(0x2000..0x2100),

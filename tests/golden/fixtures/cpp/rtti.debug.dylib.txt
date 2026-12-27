@@ -353,7 +353,7 @@ struct S2 *Virtual__Virtual_7e8(struct S2 *a0, struct S3 *a1) {
 /* ref: 0x40c0 __const */
 /* ref: 0x40f8 __const */
 struct S1 *Virtual__Virtual_808(struct S1 *a0, int64_t a1) {
-    Root__Root_6a0(&a0->f_10, a1);
+    Root__Root_6a0((struct S1 *)&a0->f_10, a1);
     a0->f_0 = &Virtual_vtable_0;
     a0->f_10 = &Virtual_vtable_16;
     a0->f_8 = 4;
@@ -374,7 +374,7 @@ int32_t Virtual__value(struct S4 *a0) {
 -- decompile
 /* vlk pseudo-C: virtual thunk to Virtual::value() const @ 0x868 */
 int32_t virtual_thunk_to_Virtual__value(uint64_t *a0) {
-    return Virtual__value((uint8_t *)a0 + *(uint64_t *)(*a0 - 0x18));
+    return Virtual__value((struct S4 *)((uint8_t *)a0 + *(uint64_t *)(*a0 - 0x18)));
 }
 
 == 0x878 Virtual::~Virtual()
@@ -435,7 +435,7 @@ int64_t dispatch_multiple(uint64_t *a0) {
 int64_t single(int64_t a0) {
     _Alignas(16) uint8_t local_0[0x10]; /* [sp-30] */
 
-    Single__Single_6f4(local_0, a0);
+    Single__Single_6f4((struct S1 *)(local_0), a0);
     int64_t v1 = dispatch((uint64_t *)(local_0));
     Single___Single_724(local_0);
     return v1;
@@ -451,7 +451,7 @@ L_8f8:
 int32_t multiple(int64_t a0) {
     _Alignas(16) uint8_t local_0[0x18]; /* [sp-38] */
 
-    Multiple__Multiple_7a8(local_0, a0);
+    Multiple__Multiple_7a8((struct S1 *)(local_0), a0);
     uint32_t v1 = dispatch((uint64_t *)(local_0));
     return (uint32_t)Multiple__other((uint32_t *)(local_0)) + v1;
 }
@@ -462,7 +462,7 @@ int32_t multiple(int64_t a0) {
 int64_t virtual_base(int64_t a0) {
     _Alignas(16) uint8_t local_0[0x20]; /* [sp-40] */
 
-    Virtual__Virtual_808(local_0, a0);
+    Virtual__Virtual_808((struct S1 *)(local_0), a0);
     return dispatch((uint64_t *)((uintptr_t)(local_0) + *(uint64_t *)(*(uint64_t *)(local_0) - 0x18)));
 }
 
@@ -571,7 +571,7 @@ L_a64:;
 int32_t catch_cleanup(int64_t a0) {
     _Alignas(16) uint8_t local_0[0x10]; /* [sp-30] */
 
-    Single__Single_6f4(local_0, a0);
+    Single__Single_6f4((struct S1 *)(local_0), a0);
     int32_t v4 = imported_value((int64_t)(uint32_t)Single__value((uint32_t *)(local_0)));
     Single___Single_724(local_0);
     return v4;

@@ -30,7 +30,7 @@ fn assign(index: RegisterIndex, width: u8, value: Expr) -> Stmt {
 
 fn answer(prefix: &[Stmt], before: &Stmt, after: &Stmt) -> Option<Answer> {
     let _serial = SERIAL.lock().expect("serial validation tests");
-    begin("test");
+    begin("test", |_| true);
     Block::after(prefix).rewrite("test", ApplicationKey::default(), before, after);
     let recorded = take();
     assert!(recorded.skipped.is_empty(), "{:?}", recorded.skipped);
@@ -443,7 +443,7 @@ fn rewrites_are_checked_against_the_statements_before_them() {
 #[test]
 fn a_repeated_query_keeps_its_application() {
     let _serial = SERIAL.lock().expect("serial validation tests");
-    begin("test");
+    begin("test", |_| true);
     let (before, after) = (
         assign(1, 64, Expr::reg(0, 64)),
         assign(1, 64, Expr::reg(2, 64)),
@@ -470,7 +470,7 @@ fn reordered_blocks_go_to_the_whole_check() {
     *before.code.blocks = vec![block(0x10), block(0x20), block(0x30)];
     let mut ir = before.clone();
     *ir.code.blocks = vec![block(0x10), block(0x30), block(0x20)];
-    begin("test");
+    begin("test", |_| true);
     applied(
         "test",
         0,
@@ -503,7 +503,7 @@ fn application_of(
     let _serial = SERIAL.lock().expect("serial validation tests");
     let taken = std::sync::Arc::new(Mutex::new(Vec::new()));
     let sink = std::sync::Arc::clone(&taken);
-    begin("test");
+    begin("test", |_| true);
     revisit(
         "test",
         BTreeSet::from([key_of(&before, 0)]),
@@ -784,7 +784,7 @@ fn a_changed_result_alone_goes_to_the_whole_check() {
     let before = returning(Expr::reg(0, 64));
     let mut after = before.clone();
     after.declaration.ret_type = vlk_types::types::CType::Void;
-    begin("test");
+    begin("test", |_| true);
     applied(
         "test",
         0,
@@ -831,7 +831,7 @@ fn a_statement_is_decided_from_kept_replies_as_solving_it_decides_it() {
     let doubled = Expr::unfolded(BinOp::Add, x.clone(), x.clone());
     let shifted = Expr::unfolded(BinOp::Shl, x.clone(), Expr::number(1));
     let tripled = Expr::unfolded(BinOp::Mul, x, Expr::number(3));
-    begin("test");
+    begin("test", |_| true);
     Block::after(&[]).rewrite(
         "test",
         key(0),
@@ -1147,7 +1147,7 @@ fn printed_rewrites_follow_the_pipeline_and_what_is_not_checked_shows() {
         after: function(after),
         callees: vlk_analysis::observer::Callees::default(),
     };
-    begin("test");
+    begin("test", |_| true);
     let mut analyzed = function(0);
     analyzed.code.blocks[0]
         .stmts
@@ -1469,7 +1469,7 @@ fn a_pass_that_drops_unread_stores_from_a_kept_frame_is_checked_in_two_halves() 
 #[test]
 fn a_step_of_printing_is_one_rewrite_whatever_passes_it_runs() {
     let _serial = SERIAL.lock().expect("serial validation tests");
-    begin("test");
+    begin("test", |_| true);
     let mut ir = saving();
     let ((), steps) = vlk_analysis::observer::steps(|| {
         vlk_analysis::passes::frame_slots::settle(&mut ir);
@@ -1924,7 +1924,7 @@ fn a_load_copied_to_where_its_value_is_used_goes_to_the_whole_check() {
     let once = function(Expr::reg(0x1100, 64));
     let checked = |after: &FunctionIr| {
         let _serial = SERIAL.lock().expect("serial validation tests");
-        begin("test");
+        begin("test", |_| true);
         applied("test", 0, once.clone(), after, &Default::default());
         !take().unchecked.is_empty()
     };

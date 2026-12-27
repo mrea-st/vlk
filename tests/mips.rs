@@ -57,6 +57,7 @@ fn calls_pass_further_arguments_after_a_text_that_is_no_format() {
             };
             let mut arguments = |caller: &str, callee: &str| {
                 let code = printed(&mut binary, caller);
+                let code = common::called_directly(&code, callee);
                 let call = code
                     .lines()
                     // Past the declaration of the callee.

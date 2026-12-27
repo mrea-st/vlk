@@ -3,7 +3,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use vlk_analysis::observer::{Callees, FrameObjects, Step};
 use vlk_ir::ir::FunctionIr;
@@ -21,8 +21,32 @@ thread_local! {
     static PRINTING: RefCell<Option<Vec<Step>>> = const { RefCell::new(None) };
 }
 
-/// How many passes the last pipeline of each function applied to it.
-static APPLIED: Mutex<BTreeMap<u64, usize>> = Mutex::new(BTreeMap::new());
+/// What was seen of each function since recording or handing over began.
+static SEEN: Mutex<BTreeMap<u64, Seen>> = Mutex::new(BTreeMap::new());
+
+/// What the observer saw of a function.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Seen {
+    /// How often it was analyzed for itself.
+    pub analyses: usize,
+    pub printed: bool,
+    /// How many passes the last of those analyses applied to it.
+    applied: usize,
+}
+
+fn all_seen() -> MutexGuard<'static, BTreeMap<u64, Seen>> {
+    SEEN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub(crate) fn forget() {
+    all_seen().clear();
+}
+
+/// What was seen of the function at `function` since [`crate::begin`] or [`crate::revisit`].
+#[must_use]
+pub fn seen(function: u64) -> Seen {
+    all_seen().get(&function).copied().unwrap_or_default()
+}
 
 pub(crate) struct Observer;
 
@@ -71,10 +95,10 @@ impl vlk_analysis::observer::Observer for Observer {
         let outer = PIPELINE.replace(Some((function, 0)));
         run();
         if let Some((_, count)) = PIPELINE.replace(outer) {
-            APPLIED
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(function, count);
+            let mut all = all_seen();
+            let seen = all.entry(function).or_default();
+            seen.analyses += 1;
+            seen.applied = count;
         }
     }
 
@@ -86,17 +110,20 @@ impl vlk_analysis::observer::Observer for Observer {
 
     /// They follow the applications of the function's own pipeline, and what changed
     /// between two of them is one of [`UNREPORTED`]. A function no pipeline of its own
-    /// analyzed reports none.
+    /// analyzed reports none, nor does one printed again, for itself after for another.
     fn printed(&self, function: u64, steps: &mut dyn Iterator<Item = &Step>) {
         if !enabled() {
             return;
         }
-        let count = {
-            let counts = APPLIED.lock().unwrap_or_else(PoisonError::into_inner);
-            counts.get(&function).copied()
-        };
-        let Some(mut index) = count else {
-            return;
+        let mut index = {
+            let mut all = all_seen();
+            match all.get_mut(&function) {
+                Some(seen) if !seen.printed => {
+                    seen.printed = true;
+                    seen.applied
+                }
+                _ => return,
+            }
         };
         let mut last: Option<&FunctionIr> = None;
         for step in steps.filter(|step| changed(&step.before, &step.after)) {
@@ -115,7 +142,7 @@ impl vlk_analysis::observer::Observer for Observer {
     }
 
     fn placed(&self, site: &'static str, ir: &FunctionIr, objects: &FrameObjects) {
-        if enabled() {
+        if enabled() && !seen(ir.addr).printed {
             placed(site, ir, objects);
         }
     }

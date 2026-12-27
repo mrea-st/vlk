@@ -1287,7 +1287,7 @@ fn calls_to_declared_callees_pass_and_return_declared_types() {
         for callee in ["is_odd", "is_even"] {
             if common::body(&function).contains(&format!("{callee}(")) && name != callee {
                 assert!(
-                    function.contains(&format!("int {callee}(int);")),
+                    function.contains(&format!("int {callee}(int n);")),
                     "{function}"
                 );
             }

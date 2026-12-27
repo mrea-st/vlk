@@ -1,5 +1,6 @@
 //! A function decompiled alone, from a binary nothing else was asked of,
-//! prints as it does when every function of the binary is decompiled.
+//! prints as it does when every function of the binary is decompiled, and as
+//! it stands in the program those make up.
 //!
 //! The Go and Rust binaries hold thousands of runtime functions, each opened
 //! again to decompile alone; here they check a fixed sample, and the Validate
@@ -19,11 +20,22 @@ fn alone_matches_whole_binary(fixture: &str, sample: Option<usize>, saved: bool)
     let mut whole = Binary::open(&path).expect("fixture opens");
     let addresses: Vec<u64> = whole.image().functions.keys().copied().collect();
     let text = |result: vlk::error::Result<String>| result.map_err(|error| error.to_string());
-    let expected: Vec<_> = whole
+    let units = whole
         .decompile_many(&addresses, None)
-        .expect("whole binary decompiles")
-        .into_iter()
-        .map(|result| text(result.map(|unit| unit.code())))
+        .expect("whole binary decompiles");
+    let mut program = vlk::render::joined(units.iter().flatten())
+        .functions
+        .into_iter();
+    let expected: Vec<_> = units
+        .iter()
+        .map(|unit| match unit {
+            Ok(unit) => {
+                let code = unit.code();
+                assert_eq!(program.next().as_deref(), Some(common::body(&code)));
+                Ok(code)
+            }
+            Err(error) => Err(error.to_string()),
+        })
         .collect();
     let checked: Vec<usize> = (0..addresses.len())
         .filter(|&index| {
@@ -108,6 +120,83 @@ fn cpp() {
 #[test]
 fn cpp_stripped_arm64() {
     alone_matches_whole_binary("cpp_virtual_a64_stripped.elf", None, false);
+}
+
+/// Programs of every architecture and format, whose functions share data and call others
+/// that differ in what they show of them.
+#[test]
+fn every_target() {
+    for fixture in [
+        "arm32/calls.thumb.O2.elf",
+        "arm32/structs.arm.O0.elf",
+        "calls_a64.elf",
+        "crt_windows.i686.exe",
+        "crt_windows.x86_64.exe",
+        "metrics/calls.win64.O0.stripped.dll",
+        "metrics/struct_calls.win64.O2.stripped.dll",
+        "metrics/struct_calls.x86_64.O2.stripped.elf",
+        "mips32/structs.O2.elf",
+        "mips64/structs.O2.elf",
+        "objc_arm64_O2",
+        "powerpc/structs.O2.elf",
+        "powerpc64/structs.O2.elf",
+        "riscv32/structs.O2.elf",
+        "riscv64/structs.O2.elf",
+    ] {
+        alone_matches_whole_binary(fixture, None, false);
+    }
+}
+
+/// Whether a record of the file is one array is known from all that name it: the ones that
+/// call through a member, and what the function takes that is given its address.
+#[test]
+fn a_record_several_functions_name() {
+    let source = r#"
+        typedef struct {
+            long version;
+            int (*use)(const char *, void *);
+            int (*release)(const char *, void *);
+        } interface;
+        static interface object;
+        int fill(interface *);
+        __attribute__((noinline)) int get(interface *into) {
+            into->version = 1;
+            return fill(into);
+        }
+        int start(void) { return get(&object); }
+        int first(void *to) { return object.use("first", to); }
+        int second(void *to) { return object.release("second", to); }
+    "#;
+    for target in [
+        "--target=x86_64-linux-gnu",
+        "--target=aarch64-linux-gnu",
+        "--target=riscv64-linux-gnu",
+    ] {
+        let Some(object) = common::compiler::object_file("record", &[target, "-O2"], source) else {
+            return;
+        };
+        alone_matches_whole_binary(object.to_str().unwrap(), None, false);
+    }
+}
+
+/// The definition of a function declares it where its name has a known prototype too.
+#[test]
+fn a_known_name_the_program_defines() {
+    let source = r#"
+        static char pool[4096];
+        static __SIZE_TYPE__ used;
+        __attribute__((noinline)) unsigned char *
+        __rust_alloc(__SIZE_TYPE__ size, __SIZE_TYPE__ alignment) {
+            used = (used + alignment - 1) & -alignment;
+            used += size;
+            return used < sizeof(pool) ? (unsigned char *)pool + used - size : 0;
+        }
+        unsigned char *twice(__SIZE_TYPE__ size) { return __rust_alloc(size * 2, 8); }
+    "#;
+    let flags = ["--target=x86_64-linux-gnu", "-O2"];
+    if let Some(object) = common::compiler::object_file("known-name", &flags, source) {
+        alone_matches_whole_binary(object.to_str().unwrap(), None, false);
+    }
 }
 
 #[test]

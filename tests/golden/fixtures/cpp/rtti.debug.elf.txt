@@ -132,7 +132,7 @@ void operator_delete_201a5a(void *a0, unsigned long a1) {
 /* vlk pseudo-C: Single::Single(int) @ 0x201a60 */
 /* ref: 0x202e58 .data.rel.ro */
 void Single__Single(struct Single *this, int value) {
-    Root__Root(this, value);
+    Root__Root((struct Root *)this, value);
     *(uint64_t *)this = (uintptr_t)&Single_vtable_0;
 }
 -- references
@@ -195,8 +195,8 @@ void Other___Other_201ac0(struct Other *this) {
 /* ref: 0x202e80 .data.rel.ro */
 /* ref: 0x202eb0 .data.rel.ro */
 void Multiple__Multiple(struct Multiple *this, int value) {
-    Root__Root(this, value);
-    Other__Other((uint8_t *)this + 0x10);
+    Root__Root((struct Root *)this, value);
+    Other__Other((struct Other *)((uint8_t *)this + 0x10));
     *(uint64_t *)this = (uintptr_t)&Multiple_vtable_0;
     *(uint64_t *)((uint8_t *)this + 0x10) = (uintptr_t)&Multiple_vtable_16;
 }
@@ -269,7 +269,7 @@ void Virtual__Virtual_201b40(struct Virtual *this, void **vtt, int value) {
 /* ref: 0x202ee0 .data.rel.ro */
 /* ref: 0x202f18 .data.rel.ro */
 void Virtual__Virtual_201b60(struct Virtual *this, int value) {
-    Root__Root((uint8_t *)this + 0x10, value);
+    Root__Root((struct Root *)((uint8_t *)this + 0x10), value);
     *(uint64_t *)this = (uintptr_t)&Virtual_vtable_0;
     *(uint64_t *)((uint8_t *)this + 0x10) = (uintptr_t)&Virtual_vtable_16;
     this->extra = 4;
@@ -289,7 +289,7 @@ int Virtual__value(struct Virtual *this) {
 -- decompile
 /* vlk pseudo-C: virtual thunk to Virtual::value() const @ 0x201ba0 */
 int32_t virtual_thunk_to_Virtual__value(uint64_t *a0) {
-    return Virtual__value((uint8_t *)a0 + *(uint64_t *)(*a0 - 0x18));
+    return Virtual__value((struct Virtual *)((uint8_t *)a0 + *(uint64_t *)(*a0 - 0x18)));
 }
 
 == 0x201bac Virtual::~Virtual()
@@ -322,7 +322,7 @@ void Virtual___Virtual_201bc0(struct Virtual *this) {
 /* vlk pseudo-C: virtual thunk to Virtual::~Virtual() @ 0x201bd0 */
 int64_t virtual_thunk_to_Virtual___Virtual_201bd0(uint64_t *a0) {
     uint64_t *v1 = (uint64_t *)*a0;
-    Virtual___Virtual_201bc0((uint8_t *)a0 + v1[-4]);
+    Virtual___Virtual_201bc0((struct Virtual *)((uint8_t *)a0 + v1[-4]));
     return (uintptr_t)v1;
 }
 
@@ -346,13 +346,13 @@ int dispatch_multiple(struct Multiple *object) {
 int single(int value) {
     _Alignas(16) uint8_t local_0[0x10]; /* [sp-18] */
 
-    Single__Single(local_0, value);
-    int32_t v1 = dispatch(local_0);
-    Single___Single_201a80(local_0);
+    Single__Single((struct Single *)(local_0), value);
+    int32_t v1 = dispatch((struct Root *)(local_0));
+    Single___Single_201a80((struct Single *)(local_0));
     return v1;
 /* landing pad: an exception thrown by a call at 0x201c02-0x201c0a arrives here */
 L_201c1c:
-    Single___Single_201a80(local_0);
+    Single___Single_201a80((struct Single *)(local_0));
     _Unwind_Resume(vlk_exception_value());
 }
 
@@ -362,9 +362,9 @@ L_201c1c:
 int multiple(int value) {
     _Alignas(16) uint8_t local_0[0x18]; /* [sp-28] */
 
-    Multiple__Multiple(local_0, value);
-    uint32_t v1 = dispatch(local_0);
-    return (uint32_t)Multiple__other(local_0) + v1;
+    Multiple__Multiple((struct Multiple *)(local_0), value);
+    uint32_t v1 = dispatch((struct Root *)(local_0));
+    return (uint32_t)Multiple__other((struct Multiple *)(local_0)) + v1;
 }
 
 == 0x201c60 virtual_base
@@ -373,8 +373,8 @@ int multiple(int value) {
 int virtual_base(int value) {
     _Alignas(16) uint8_t local_0[0x20]; /* [sp-28] */
 
-    Virtual__Virtual_201b60(local_0, value);
-    return dispatch((uint8_t *)((uintptr_t)(local_0) + *(uint64_t *)(*(uint64_t *)(local_0) - 0x18)));
+    Virtual__Virtual_201b60((struct Virtual *)(local_0), value);
+    return dispatch((struct Root *)((uint8_t *)((uintptr_t)(local_0) + *(uint64_t *)(*(uint64_t *)(local_0) - 0x18))));
 }
 
 == 0x201c90 catch_one
@@ -481,14 +481,14 @@ L_201d30:;
 int catch_cleanup(int value) {
     _Alignas(16) uint8_t local_0[0x10]; /* [sp-18] */
 
-    Single__Single(local_0, value);
-    int32_t v4 = imported_value((uint32_t)Single__value(local_0));
+    Single__Single((struct Single *)(local_0), value);
+    int32_t v4 = imported_value((uint32_t)Single__value((struct Single *)(local_0)));
     int32_t v3 = v4;
-    Single___Single_201a80(local_0);
+    Single___Single_201a80((struct Single *)(local_0));
     return v3;
 /* landing pad: an exception thrown by a call at 0x201d7a-0x201d81 arrives here */
 L_201d93:
-    Single___Single_201a80(local_0);
+    Single___Single_201a80((struct Single *)(local_0));
     __cxa_begin_catch(vlk_exception_value());
     __cxa_end_catch();
     return -2;

@@ -39,7 +39,7 @@ int32_t sub_180001010(uint32_t a0) {
 -- decompile
 /* vlk pseudo-C: sub_180001020 @ 0x180001020 */
 int64_t sub_180001020(int32_t a0) {
-    return (a0 != 0 ? (uintptr_t)&g_180002000 - 0xff0 : 0x180001000);
+    return (a0 != 0 ? (uintptr_t)g_180002000 - 0xff0 : 0x180001000);
 }
 
 == 0x180001040 -

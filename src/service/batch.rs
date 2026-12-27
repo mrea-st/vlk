@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use super::spill::Spill;
-use super::{Binary, settled};
+use super::{Binary, analyzed};
 use crate::analysis::shared_structures::{Sharing, Summary};
 use crate::analysis::sharing::{Placed, defined_callees, definition, neighbors, shared};
 use crate::analysis::{self, Analysis};
@@ -165,7 +165,7 @@ fn original(
             let Some(function) = program.image().functions.get(&addr) else {
                 return Err(Error::NoFunctionAt(addr));
             };
-            let analyzed = settled(analysis::analyze(program, function, request.deadline))?;
+            let analyzed = analyzed(program, None, function, request.deadline)?;
             // What asks for the function from here on reads its analysis; the few
             // questions callers still ask of its body lift it again.
             program.facts().lifts.forget_function(addr);
@@ -190,7 +190,7 @@ fn original(
 
 impl Binary {
     /// Renders functions concurrently, returning one result per requested address in order:
-    /// each as it is printed alone. `render::join` makes a program of them.
+    /// each as it is printed alone and in the whole program. `render::join` puts them together.
     /// `deadline` limits the entire batch.
     ///
     /// # Panics
@@ -206,12 +206,20 @@ impl Binary {
             passed(deadline)?;
             return Ok(vec![self.decompile_unit(*address, deadline)]);
         }
-        self.render_batch(addresses, deadline)
+        let kept = addresses.len() <= KEPT_ANALYSES;
+        let mut results = self.render_batch(addresses, kept, deadline)?;
+        let mut units: Vec<&mut Unit> = results.iter_mut().flatten().collect();
+        self.close(addresses, &mut units, deadline)?;
+        self.derived.spill = None;
+        Ok(results)
     }
 
-    fn render_batch(
+    /// The same, each with what it leaves to the program open. Their analyses are `kept` for
+    /// later requests.
+    pub(super) fn render_batch(
         &mut self,
         addresses: &[u64],
+        kept: bool,
         deadline: Option<Instant>,
     ) -> Result<Vec<Result<Unit>>> {
         self.refresh_project(deadline)?;
@@ -221,14 +229,9 @@ impl Binary {
         }
         let overrides = self.declared_signatures(deadline)?;
         self.prepare_summaries(deadline)?;
-        let spill = match self.derived.spill.take() {
-            Some(spill) => spill,
-            None => Spill::new()?,
-        };
-        let results = self.render_spilled(addresses, &overrides, &spill, deadline);
-        if matches!(results, Err(Error::TimedOut)) {
-            self.derived.spill = Some(spill);
-        }
+        let spill = self.derived.spill.take().unwrap_or_else(Spill::new);
+        let results = self.render_spilled(addresses, &overrides, (&spill, kept), deadline);
+        self.derived.spill = Some(spill);
         results
     }
 
@@ -236,13 +239,12 @@ impl Binary {
         &mut self,
         addresses: &[u64],
         overrides: &std::collections::BTreeMap<u64, crate::types::DeclaredSignature>,
-        spill: &Spill,
+        (spill, kept): (&Spill, bool),
         deadline: Option<Instant>,
     ) -> Result<Vec<Result<Unit>>> {
-        let kept = addresses.len() <= KEPT_ANALYSES;
         let held = self.held_sharing();
         let (made_sharing, made) =
-            self.share_program(addresses, Some((spill, kept)), held.is_none(), deadline)?;
+            self.share_program(addresses, (spill, kept), held.is_none(), deadline)?;
         let sharing = match held {
             Some(sharing) => sharing,
             None => {
@@ -300,21 +302,23 @@ impl Binary {
             return Ok(sharing);
         }
         self.prepare_summaries(deadline)?;
-        let (sharing, _) = self.share_program(&[], None, true, deadline)?;
-        let sharing = Arc::new(sharing.expect("the structures were shared"));
+        let spill = self.derived.spill.take().unwrap_or_else(Spill::new);
+        let shared = self.share_program(&[], (&spill, false), true, deadline);
+        self.derived.spill = Some(spill);
+        let sharing = Arc::new(shared?.0.expect("the structures were shared"));
         self.derived.sharing = Some((Arc::clone(&sharing), true));
         Ok(sharing)
     }
 
-    /// Analyses the functions of `addresses` and those around them and keeps
-    /// each analysis in the spill of `stored`, giving back those made now as
-    /// well where its flag says so. With `summarized`, summarizes every
-    /// function of the binary too and unifies the structures they share along
-    /// the pointer flow between all of them.
+    /// Analyses the functions of `addresses` and those around them into
+    /// `spill`, giving back those made now as well where they are to be `kept`.
+    /// With `summarized`, does so with every function of the binary too, and
+    /// unifies the structures they share along the pointer flow between all of
+    /// them.
     fn share_program(
         &self,
         addresses: &[u64],
-        stored: Option<(&Spill, bool)>,
+        (spill, kept): (&Spill, bool),
         summarized: bool,
         deadline: Option<Instant>,
     ) -> Result<(Option<Sharing>, Made)> {
@@ -322,24 +326,10 @@ impl Binary {
         let made = Mutex::new(Vec::new());
         let started = AtomicUsize::new(0);
         let summarize =
-            |addr: u64, around: bool, kept_here: bool| -> Result<(Option<Summary>, Vec<u64>)> {
+            |addr: u64, around: bool, kept: bool| -> Result<(Option<Summary>, Vec<u64>)> {
                 passed(deadline)?;
                 self.drop_lifts(&started);
-                // An analysis to keep is in the spill of an interrupted pass, one that is not
-                // left its summary alone.
-                let stored = stored.filter(|_| kept_here);
-                if summarized
-                    && stored.is_none()
-                    && let Some(summary) = self
-                        .derived
-                        .summaries
-                        .lock()
-                        .expect("summaries lock")
-                        .remove(&addr)
-                {
-                    return Ok((summary, Vec::new()));
-                }
-                let spilled = stored.and_then(|(spill, _)| spill.load(addr)?.ok());
+                let spilled = spill.load(addr).and_then(Result::ok);
                 let spill_holds = spilled.is_some();
                 let analyzed = match (self.derived.analyses.get(&addr), spilled) {
                     (Some(analysis), _) => std::borrow::Cow::Borrowed(analysis),
@@ -348,8 +338,7 @@ impl Binary {
                         let Some(function) = image.functions.get(&addr) else {
                             return Ok((None, Vec::new()));
                         };
-                        let analyzed =
-                            settled(analysis::analyze(&self.program, function, deadline))?;
+                        let analyzed = analyzed(&self.program, None, function, deadline)?;
                         // What asks for the function from here on reads its
                         // analysis; the few questions callers still ask of its
                         // body lift it again.
@@ -371,9 +360,6 @@ impl Binary {
                     ),
                     Err(_) => (None, Vec::new()),
                 };
-                let Some((spill, kept)) = stored else {
-                    return Ok(found);
-                };
                 if !spill_holds {
                     spill.store(addr, &analyzed)?;
                 }
@@ -391,7 +377,7 @@ impl Binary {
         let first: Vec<u64> = requested.iter().copied().collect();
         let mut interrupted = None;
         for (addr, found) in first.iter().zip(crate::parallel::map(&first, |&addr| {
-            summarize(addr, true, true)
+            summarize(addr, true, kept)
         })) {
             match found {
                 Ok((summary, near)) => {
@@ -401,17 +387,7 @@ impl Binary {
                 Err(error) => interrupted = interrupted.or(Some(error)),
             }
         }
-        let keep = |summaries: Vec<(u64, Option<Summary>)>| {
-            if summarized {
-                self.derived
-                    .summaries
-                    .lock()
-                    .expect("summaries lock")
-                    .extend(summaries);
-            }
-        };
         if let Some(error) = interrupted {
-            keep(summaries);
             return Err(error);
         }
         let rest: Vec<u64> = if summarized {
@@ -424,7 +400,7 @@ impl Binary {
             .filter(|addr| !requested.contains(addr))
             .collect();
         for (addr, found) in rest.iter().zip(crate::parallel::map(&rest, |&addr| {
-            summarize(addr, false, around.contains(&addr))
+            summarize(addr, false, kept && around.contains(&addr))
         })) {
             match found {
                 Ok((summary, _)) => summaries.push((*addr, summary)),
@@ -432,7 +408,6 @@ impl Binary {
             }
         }
         if let Some(error) = interrupted {
-            keep(summaries);
             return Err(error);
         }
         // Rendering asks little more of the bodies the analyses were made from.

@@ -721,7 +721,9 @@ fn an_address_is_no_number_wherever_the_code_takes_its_bits() {
             let code = binary.decompile(addr, None).unwrap();
             let body = code.split_once('{').unwrap().1;
             assert!(
-                (body.contains("(uintptr_t)(data") || body.contains("(uintptr_t)&"))
+                ["(uintptr_t)(data", "(uintptr_t)data", "(uintptr_t)&"]
+                    .iter()
+                    .any(|address| body.contains(address))
                     && parts.iter().any(|part| body.contains(part)),
                 "{target}:\n{code}"
             );

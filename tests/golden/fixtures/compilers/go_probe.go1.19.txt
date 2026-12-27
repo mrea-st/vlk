@@ -1054,14 +1054,14 @@ extern uint8_t type_string; /* address: 0x45d500 */
 int32_t main_kindName(uint32_t *a0, int64_t a1);
 int64_t main_add(uint64_t a0, uint64_t a1);
 int64_t main_sumSlice(uint64_t *a0, int64_t a1);
+int64_t runtime_gwrite(int64_t a0, int64_t a1, int64_t a2);
 struct vlk_results2 main_divmod(int64_t a0, int64_t a1);
-uint64_t runtime_gwrite();
-_Noreturn uint64_t runtime_panicdivide();
-void runtime_printint();
-void runtime_printlock();
-void runtime_printnl();
-void runtime_printsp();
-void runtime_printunlock();
+_Noreturn void runtime_panicdivide(void);
+void runtime_printint(int64_t a0);
+void runtime_printlock(void);
+void runtime_printnl(void);
+void runtime_printsp(void);
+void runtime_printunlock(void);
 /* end vlk prelude */
 
 == 0x42fc80 runtime.printstring
@@ -1070,7 +1070,7 @@ void runtime_printunlock();
 void runtime_printstring(const void *a0, int64_t a1) {
     struct go_string string = { .ptr = (uint8_t *)a0, .len = (int64_t)a1 };
 
-    runtime_gwrite(string.ptr, string.len, string.len);
+    runtime_gwrite((uintptr_t)string.ptr, string.len, string.len);
 }
 
 == 0x458100 main.add
@@ -1166,8 +1166,8 @@ void main_main(void) {
     local_0 = v1;
     local_1 = v2;
     local_2 = (__typeof__(local_2)){ 1, 2, 3 };
-    local_3 = main_sumSlice(&local_2.f_0, 3);
-    local_4 = main_add(1, 2);
+    local_3 = (uint64_t)main_sumSlice((uint64_t *)(&local_2.f_0), 3);
+    local_4 = (uint64_t)main_add(1, 2);
     runtime_printlock();
     runtime_printint(local_3);
     runtime_printsp();
@@ -1178,7 +1178,7 @@ void main_main(void) {
     runtime_printint(local_1);
     runtime_printnl();
     runtime_printunlock();
-    local_3 = main_kindName(&type_int, &g_47c960);
+    local_3 = main_kindName((uint32_t *)&type_int, (uintptr_t)&g_47c960);
     runtime_printlock();
     runtime_printint(local_3);
     runtime_printnl();

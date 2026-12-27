@@ -1311,7 +1311,11 @@ pub enum ExecutionOutcome {
 
 #[derive(Debug, PartialEq)]
 pub enum ExpectedOutcome {
-    Return { value: u64 },
+    /// The result, and those of its bits that no convention leaves open.
+    Return {
+        value: u64,
+        defined: u64,
+    },
     Trap,
 }
 
@@ -1577,7 +1581,7 @@ pub fn check_batch(
             .map(|(level, ran)| format!("{} at {level}", describe(ran, mask(candidate))))
             .collect();
         let wanted = match run.outcome {
-            ExpectedOutcome::Return { value } => {
+            ExpectedOutcome::Return { value, .. } => {
                 describe_value(value & mask(candidate), run.checksum, &run.calls)
             }
             ExpectedOutcome::Trap => {
@@ -1948,17 +1952,18 @@ pub fn interpretations(
     let trials = arguments.iter().enumerate();
     for (trial, arguments) in trials {
         let trial = trial as u64;
-        let (outcome, calls) = match interpret_noting(fixture, candidate, trial, arguments, mode) {
-            Ok(ran) => ran,
-            Err(reason) => {
-                interpreted.push(Err(reason.to_owned()));
-                continue;
-            }
-        };
+        let (outcome, defined, calls) =
+            match interpret_noting(fixture, candidate, trial, arguments, mode) {
+                Ok(ran) => ran,
+                Err(reason) => {
+                    interpreted.push(Err(reason.to_owned()));
+                    continue;
+                }
+            };
         let checksum = (mode == Mode::Memory)
             .then(|| memory_checksum(fixture, candidate, trial, arguments, &outcome));
         let outcome = match outcome {
-            Outcome::Return { value, .. } => ExpectedOutcome::Return { value },
+            Outcome::Return { value, .. } => ExpectedOutcome::Return { value, defined },
             Outcome::Trap { .. } => ExpectedOutcome::Trap,
             Outcome::Unknown(reason) => {
                 interpreted.push(Err(reason.to_owned()));
@@ -1981,18 +1986,19 @@ pub fn interpret(
     arguments: &[u64],
     mode: Mode,
 ) -> Result<Outcome, &'static str> {
-    interpret_noting(fixture, candidate, trial, arguments, mode).map(|(outcome, _)| outcome)
+    interpret_noting(fixture, candidate, trial, arguments, mode).map(|(outcome, ..)| outcome)
 }
 
-/// The outcome, with only what the run changed of the region, and the calls
-/// as the printed code gives them.
+/// The outcome, with only what the run changed of the region, the bits of its result that
+/// do not come from those a callee's convention leaves open, and the calls as the printed
+/// code gives them.
 fn interpret_noting(
     fixture: &Fixture,
     candidate: &Candidate,
     trial: u64,
     arguments: &[u64],
     mode: Mode,
-) -> Result<(Outcome, Vec<Called>), &'static str> {
+) -> Result<(Outcome, u64, Vec<Called>), &'static str> {
     if arguments.len() != candidate.params.len() {
         return Err("the driver gave no arguments");
     }
@@ -2092,8 +2098,8 @@ fn interpret_noting(
     let ir = relocated.as_ref().unwrap_or(&candidate.ir);
     let noting = calls::noting_goroutine(ir);
     let ir = noting.as_ref().unwrap_or(ir);
-    let run = |setup: &eval::Setup<'_>| {
-        let mut noted = calls::Noted::new(candidate, ir, trial);
+    let run = |setup: &eval::Setup<'_>, inverted: bool| {
+        let mut noted = calls::Noted::new(candidate, ir, trial, inverted);
         let mut outcome = eval::run_with_data(ir, setup, &region, &mut noted);
         if let Outcome::Return { memory, .. } | Outcome::Trap { memory, .. } = &mut outcome {
             memory.retain(|address, byte| region.byte(*address) != Some(*byte));
@@ -2106,21 +2112,28 @@ fn interpret_noting(
         }
         (outcome, noted)
     };
-    let (outcome, noted) = run(&setup);
+    let (outcome, noted) = run(&setup, false);
     if noted.local {
         return Err("passes the address of a local");
     }
     if let Outcome::Unknown(reason) = outcome {
         return Err(reason);
     }
+    let mut defined = u64::MAX;
+    if noted.leaves_open()
+        && let Outcome::Return { value, .. } = &outcome
+        && let Outcome::Return { value: other, .. } = run(&setup, true).0
+    {
+        defined = !(value ^ other);
+    }
     let reseeded = eval::Setup {
         seed: OTHER_SEED + trial,
         ..setup
     };
-    if !same_outcome(&outcome, &run(&reseeded).0, candidate) {
+    if !same_outcome(&outcome, &run(&reseeded, false).0, candidate) {
         return Err("reads a register that is not a parameter");
     }
-    Ok((outcome, noted.calls))
+    Ok((outcome, defined, noted.calls))
 }
 
 /// The bits of the double that holds the single `bits`.
@@ -2168,9 +2181,15 @@ pub fn same_outcome(a: &Outcome, b: &Outcome, candidate: &Candidate) -> bool {
 
 pub fn agrees(ran: &ExecutionOutcome, run: &Expected, candidate: &Candidate) -> bool {
     match (ran, &run.outcome) {
-        (ExecutionOutcome::Value(value, sum, calls), ExpectedOutcome::Return { value: wanted }) => {
+        (
+            ExecutionOutcome::Value(value, sum, calls),
+            ExpectedOutcome::Return {
+                value: wanted,
+                defined,
+            },
+        ) => {
             (candidate.void
-                || (value ^ wanted) & mask(candidate) == 0
+                || (value ^ wanted) & mask(candidate) & defined == 0
                 || candidate
                     .ir
                     .declaration
@@ -2887,18 +2906,22 @@ pub fn program(
     }
     // The functions whose address the printed ones take, defined so the
     // program links.
-    let declared: BTreeMap<&str, FunctionAddressDeclaration<'_>> = alive
+    let declared: BTreeMap<&str, (usize, FunctionAddressDeclaration<'_>)> = alive
         .iter()
-        .flat_map(|&index| function_address_declarations(&candidates[index].code))
-        .map(|declaration| (declaration.name, declaration))
+        .flat_map(|&index| {
+            function_address_declarations(&candidates[index].code)
+                .into_iter()
+                .map(move |declaration| (declaration.name, (index, declaration)))
+        })
         .collect();
-    for declaration in declared.values() {
+    for (index, declaration) in declared.values() {
         let body = if declaration.returns_void {
             ""
         } else {
             " __builtin_trap(); "
         };
-        writeln!(text, "{} {{{body}}}", declaration.signature).expect("writing to a String");
+        let signature = scoped_type(declaration.signature, &candidates[*index].code, *index);
+        writeln!(text, "{signature} {{{body}}}").expect("writing to a String");
     }
     text.push_str("static uint64_t vlk_call(int k, const uint64_t *a) {\n    switch (k) {\n");
     for &index in alive {
@@ -3023,9 +3046,9 @@ pub fn function_address_declarations(code: &str) -> Vec<FunctionAddressDeclarati
         if line.starts_with(char::is_whitespace) {
             continue;
         }
-        let Some(declaration) = line
-            .strip_suffix("();")
-            .or_else(|| line.strip_suffix("(void);"))
+        let Some((declaration, _)) = line
+            .strip_suffix(");")
+            .and_then(|declaration| declaration.split_once('('))
         else {
             continue;
         };
@@ -3041,6 +3064,9 @@ pub fn function_address_declarations(code: &str) -> Vec<FunctionAddressDeclarati
         }
         let returns_void = ty.trim() == "void" && !name.starts_with('*');
         let name = name.trim_start_matches('*');
+        if name.is_empty() {
+            continue;
+        }
         let body = code
             .lines()
             .filter(|other| *other != line)

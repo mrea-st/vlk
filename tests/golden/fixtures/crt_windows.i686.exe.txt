@@ -88,7 +88,7 @@ char *crt_string(const char *a0, int a1) {
 -- decompile
 /* vlk pseudo-C: crt_wide @ 0x401074 */
 uint32_t crt_wide(const unsigned short *a0) {
-    return wcslen_plt(a0);
+    return (uint32_t)wcslen_plt(a0);
 }
 
 == 0x401087 crt_time

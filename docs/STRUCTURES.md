@@ -54,7 +54,7 @@ conflict with, is generic, as an allocator's result is, and joins none of them. 
 indirect calls connect nothing. Structures are shared over the connections between all
 the functions of the binary, so a function prints the same declarations and numbers alone
 as among the others. The first request computes them within its time limit, and a request
-after one that ran out goes on from the functions it summarized; later requests for the
+after one that ran out goes on from the functions it analyzed; later requests for the
 same open binary reuse them, and the analysis cache saves them for the next time it is
 opened. Pointers are
 followed in registers as wide as the target's pointers and in frame slots whose address

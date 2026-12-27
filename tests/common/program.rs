@@ -45,6 +45,29 @@ impl Program {
     }
 }
 
+/// `code` with each call of `callee` through a pointer to it, as to a function whose
+/// definition takes other arguments, written as a plain call.
+pub fn called_directly(code: &str, callee: &str) -> String {
+    let through = format!("){callee})(");
+    let mut direct = code.to_owned();
+    while let Some(at) = direct.find(&through) {
+        let mut depth = 1;
+        let pointer = direct[..at]
+            .rfind(|character| {
+                depth += match character {
+                    ')' => 1,
+                    '(' => -1,
+                    _ => 0,
+                };
+                depth == 0
+            })
+            .expect("the start of the pointer's type");
+        assert!(direct[..pointer].ends_with('('), "{code}");
+        direct.replace_range(pointer - 1..at + through.len(), &format!("{callee}("));
+    }
+    direct
+}
+
 /// What the printed function `code` is without what it needs declared.
 pub fn body(code: &str) -> &str {
     code.split_once("/* end vlk prelude */\n")

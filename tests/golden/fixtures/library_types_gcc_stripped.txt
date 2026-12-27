@@ -191,7 +191,7 @@ int main(int argc, char **argv) {
     v9 += (uint32_t)sub_1550(0, 0);
     v9 += (uint32_t)sub_15e0(0);
     v9 += (uint32_t)sub_1700();
-    return (uint32_t)sub_1760(local_0) + v9;
+    return (uint32_t)sub_1760((struct S1 *)(local_0)) + v9;
 }
 -- references
 0x200c "start"

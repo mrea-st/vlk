@@ -645,11 +645,11 @@ int main(void) {
 }
 
 #[test]
-fn function_address_declarations_include_unspecified_parameters() {
+fn function_address_declarations_are_found_whatever_their_parameters() {
     assert_eq!(
         declared_functions(
-            "void callback();\nuint64_t other();\nvoid old_callback(void);\nuint64_t stack_provider(void);\nuint64_t callee();\n    callback();\n    return callee();\n    value = (uintptr_t)callback ^ (uintptr_t)other ^ (uintptr_t)old_callback;\n"
+            "void callback();\nuint64_t other();\nvoid old_callback(void);\nint32_t *typed(struct S1 *a0, int64_t a1);\nint32_t (*returned(void))(int32_t);\nuint64_t stack_provider(void);\nuint64_t callee();\n    callback();\n    return callee();\n    value = (uintptr_t)callback ^ (uintptr_t)other ^ (uintptr_t)old_callback ^ (uintptr_t)typed;\n"
         ),
-        vec!["callback", "other", "old_callback"]
+        vec!["callback", "other", "old_callback", "typed"]
     );
 }

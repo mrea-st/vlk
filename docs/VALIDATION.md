@@ -97,15 +97,17 @@ undecided.
 With the feature, each step of the pipeline that changes a function's IR runs through
 `observer::checked`, which records the whole function before and after it. Only the analysis a
 function is kept with records its applications, each under the function's entry and its place among
-them. The analyses made only to summarize every function for the structures they share, or to read
-another function while one is rendered, record nothing, so a function's applications are the same in
-every process and every opening of a binary, whether the shared structures are built anew or reused.
-Each side of a check reads its own function: its blocks, parameters and return type. A pass that
-changes the architecture, byte order, convention, landing pads, entry alignment or the extensions
-the function takes of its callers and callees is reported as not checked, since the check takes
-those as one fact of both sides; one that changes only the parameters or the return type is checked
-as a whole. A unit test reads the pipeline's source and fails when a step changes the IR outside it.
-The lifter, the renderer and the evaluators are outside this check; the rule checks cover them.
+them. The first request makes that analysis of every function, for the structures they share, and
+later requests take it from there. An analysis made only to read another function on the way records
+nothing, and a function printed for the declarations of another is recorded once, so a function's
+applications are the same in every process and every opening of a binary. A function that is not
+analyzed and printed exactly once before the observer fails the validation. Each side of a check
+reads its own function: its blocks, parameters and return type. A pass that changes the
+architecture, byte order, convention, landing pads, entry alignment or the extensions the function
+takes of its callers and callees is reported as not checked, since the check takes those as one fact
+of both sides; one that changes only the parameters or the return type is checked as a whole. A unit
+test reads the pipeline's source and fails when a step changes the IR outside it. The lifter, the
+renderer and the evaluators are outside this check; the rule checks cover them.
 
 ## How an application is checked
 

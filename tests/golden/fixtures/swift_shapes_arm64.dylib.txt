@@ -442,7 +442,7 @@ int64_t shapes_record_Swift_Int8__Swift_Int____Swift_Int(int32_t a0, int64_t a1)
     uint64_t v6 = v4->f_18;
     int64_t v14 = v5 + 1;
     if (v5 >= v6 >> 1) {
-        v4 = (struct shapes_record_Swift_Int8__Swift_Int____Swift_Int_s1 *)sub_e34(v6 > 1, v14, 1, v4).r0;
+        v4 = (struct shapes_record_Swift_Int8__Swift_Int____Swift_Int_s1 *)sub_e34(v6 > 1, v14, 1, (struct S3 *)v4).r0;
     }
     v4->f_10 = (void *)v14;
     struct S2 *v8 = (struct S2 *)((uint8_t *)v4 + (v5 << 4));

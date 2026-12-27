@@ -674,8 +674,8 @@
 
 extern uint8_t g_100035d74; /* address: 0x100035d74 */
 
-int64_t stdio___print(int64_t, int64_t);
-void i32__fmt_10002ff74();
+int64_t i32__fmt_10002ff74(uint32_t *a0, void *a1);
+int64_t stdio___print(int64_t a0, int64_t a1);
 /* end vlk prelude */
 
 == 0x10000090c rust_demo::main

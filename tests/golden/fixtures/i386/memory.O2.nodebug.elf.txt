@@ -119,7 +119,7 @@ int32_t grid_get(uint32_t a0, uint32_t a1) {
 /* vlk pseudo-C: grid_set @ 0x401390 */
 /* ref: 0x402400 .bss */
 int32_t grid_set(uint32_t a0, uint32_t a1, uint32_t a2) {
-    uintptr_t v1 = (uintptr_t)&grid + ((a0 & 0x3) << 5);
+    uintptr_t v1 = (uintptr_t)grid + ((a0 & 0x3) << 5);
     *(uint32_t *)(v1 + (a1 & 0x7) * 0x4) = a2;
     return v1;
 }

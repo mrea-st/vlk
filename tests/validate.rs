@@ -94,7 +94,7 @@ struct Sites {
 /// Decompiles every function of `fixture`, without the analysis cache: a
 /// cached analysis skips the passes it would check; and calls `each` after
 /// each function. Gives why the fixture did not open, or each function that did not
-/// decompile, with the reason.
+/// decompile or whose passes were not observed, with the reason.
 fn decompile(fixture: &std::path::Path, each: &mut dyn FnMut()) -> Vec<String> {
     let options = OpenOptions {
         cache: Some(CacheLocation::Enabled(false)),
@@ -132,8 +132,14 @@ fn decompile(fixture: &std::path::Path, each: &mut dyn FnMut()) -> Vec<String> {
         .collect();
     let mut failed = Vec::new();
     for address in addresses {
-        if let Err(error) = binary.decompile(address, None) {
-            failed.push(format!("{address:#x} does not decompile: {error}"));
+        match binary.decompile(address, None) {
+            Ok(_) => {
+                let seen = validate::seen(address);
+                if seen.analyses != 1 || !seen.printed {
+                    failed.push(format!("{address:#x} is not observed once: {seen:?}"));
+                }
+            }
+            Err(error) => failed.push(format!("{address:#x} does not decompile: {error}")),
         }
         each();
     }
@@ -957,10 +963,8 @@ fn every_applied_rewrite_keeps_what_the_function_does() {
         let mut fingerprints = BTreeMap::new();
         let mut answered: BTreeMap<validate::Digest, bool> = BTreeMap::new();
         let mut statement_checks = |recorded: validate::Recorded| {
-            if share.index == 0 {
-                for (key, count) in recorded.skipped {
-                    *skipped.entry(key).or_default() += count;
-                }
+            for (key, count) in recorded.skipped {
+                *skipped.entry(key).or_default() += count;
             }
             statements += recorded.obligations.len();
             wanted.extend(recorded.unchecked);
@@ -1079,7 +1083,8 @@ fn every_applied_rewrite_keeps_what_the_function_does() {
                 }
             }
         };
-        validate::begin(&tag);
+        let share = *share;
+        validate::begin(&tag, move |function| share.holds(function));
         let failed = decompile(fixture, &mut || statement_checks(validate::collect()));
         statement_checks(validate::take());
         let local = local.as_secs();
@@ -1517,7 +1522,7 @@ const KEYS_OUT: &str = "VLK_VALIDATE_KEYS_OUT";
 /// in one opening, with a hash of the function before and after it; then each
 /// application whose rewrites the statement checks could not take.
 fn recorded_applications(fixture: &str) -> String {
-    validate::begin(fixture);
+    validate::begin(fixture, |_| true);
     let mut fingerprints = BTreeMap::new();
     let mut unchecked = BTreeSet::new();
     let mut gather = |recorded: validate::Recorded| {

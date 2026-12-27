@@ -121,7 +121,7 @@ void __1Root__UEAA_XZ(struct Root *this) {
 /* vlk pseudo-C: ??0Single@@QEAA@H@Z @ 0x180001040 */
 /* ref: 0x180002028 .rdata */
 void __0Single__QEAA_H_Z(struct Single *this, int value) {
-    __0Root__QEAA_H_Z(this, value);
+    __0Root__QEAA_H_Z((struct Root *)this, value);
     *(uint64_t *)this = (uintptr_t)&___7Single__6B_;
 }
 -- references
@@ -169,8 +169,8 @@ void __1Other__UEAA_XZ(struct Other *this) {
 /* ref: 0x180002048 .rdata */
 /* ref: 0x180002068 .rdata */
 void __0Multiple__QEAA_H_Z(struct Multiple *this, int value) {
-    __0Root__QEAA_H_Z(this, value);
-    __0Other__QEAA_XZ((uint8_t *)this + 0x10);
+    __0Root__QEAA_H_Z((struct Root *)this, value);
+    __0Other__QEAA_XZ((struct Other *)((uint8_t *)this + 0x10));
     *(uint64_t *)this = (uintptr_t)&___7Multiple__6BRoot___;
     *(uint64_t *)((uint8_t *)this + 0x10) = (uintptr_t)&___7Multiple__6BOther___;
 }
@@ -207,7 +207,7 @@ void __1Multiple__UEAA_XZ(struct Multiple *this) {
 void __0Virtual__QEAA_H_Z(struct Virtual *this, int value, int is_most_derived) {
     if (is_most_derived != 0) {
         *(uint64_t *)this = (uintptr_t)&___8Virtual__7B_;
-        __0Root__QEAA_H_Z((uint8_t *)this + 0x18, value);
+        __0Root__QEAA_H_Z((struct Root *)((uint8_t *)this + 0x18), value);
     }
     *(uint64_t *)((uint8_t *)this + *(int32_t *)(*(uint64_t *)this + 0x4)) = (uintptr_t)&___7Virtual__6B_;
     int32_t v2 = *(uint32_t *)(*(uint64_t *)this + 0x4);
@@ -254,9 +254,9 @@ int single(int value) {
     _Alignas(16) struct __attribute__((packed)) { uint8_t gap_0[0x10]; int64_t f_10; } local_0; /* [sp-28] */
 
     local_0.f_10 = -2;
-    __0Single__QEAA_H_Z(local_0.gap_0, value);
-    int32_t v1 = dispatch(local_0.gap_0);
-    __1Single__UEAA_XZ(local_0.gap_0);
+    __0Single__QEAA_H_Z((struct Single *)(local_0.gap_0), value);
+    int32_t v1 = dispatch((struct Root *)(local_0.gap_0));
+    __1Single__UEAA_XZ((struct Single *)(local_0.gap_0));
     return v1;
 }
 
@@ -274,9 +274,9 @@ int multiple(int value) {
     _Alignas(16) uint8_t local_0[0x10]; /* [sp-20] */
     _Alignas(16) uint8_t local_1[0x8]; /* [sp-10] */
 
-    __0Multiple__QEAA_H_Z(local_0, value);
-    uint32_t v1 = dispatch(local_0);
-    return (uint32_t)_other_Multiple__UEBAHXZ(local_1) + v1;
+    __0Multiple__QEAA_H_Z((struct Multiple *)(local_0), value);
+    uint32_t v1 = dispatch((struct Root *)(local_0));
+    return (uint32_t)_other_Multiple__UEBAHXZ((struct Multiple *)(local_1)) + v1;
 }
 
 == 0x180001240 virtual_base
@@ -288,9 +288,9 @@ int virtual_base(int value) {
     _Alignas(16) struct __attribute__((packed)) { uint8_t gap_0[0x28]; uint32_t *f_28; uint8_t gap_30[0x20]; int64_t f_50; } local_0; /* [sp-68] */
 
     local_0.f_50 = -2;
-    __0Virtual__QEAA_H_Z((uint8_t *)&local_0 + 0x28, value, 1);
-    int32_t v1 = dispatch((uint8_t *)((uintptr_t)((uint8_t *)&local_0 + 0x28) + (int32_t)local_0.f_28[1]));
-    ___DVirtual__QEAAXXZ((uint8_t *)&local_0 + 0x28);
+    __0Virtual__QEAA_H_Z((struct Virtual *)((uint8_t *)&local_0 + 0x28), value, 1);
+    int32_t v1 = dispatch((struct Root *)((uint8_t *)((uintptr_t)((uint8_t *)&local_0 + 0x28) + (int32_t)local_0.f_28[1])));
+    ___DVirtual__QEAAXXZ((struct Virtual *)((uint8_t *)&local_0 + 0x28));
     return v1;
 }
 
@@ -449,10 +449,10 @@ int catch_cleanup(int value) {
     _Alignas(16) struct __attribute__((packed)) { uint8_t gap_0[0x14]; uint32_t f_14; int64_t f_18; } local_0; /* [sp-30] */
 
     local_0.f_18 = -2;
-    __0Single__QEAA_H_Z(local_0.gap_0, value);
-    uint32_t v1 = _value_Single__UEBAHXZ(local_0.gap_0);
+    __0Single__QEAA_H_Z((struct Single *)(local_0.gap_0), value);
+    uint32_t v1 = _value_Single__UEBAHXZ((struct Single *)(local_0.gap_0));
     local_0.f_14 = _imported_value__YAHH_Z(v1);
-    __1Single__UEAA_XZ(local_0.gap_0);
+    __1Single__UEAA_XZ((struct Single *)(local_0.gap_0));
     return local_0.f_14;
 }
 -- references
@@ -503,7 +503,7 @@ void __0Other__QEAA_XZ(struct Other *this) {
 -- decompile
 /* vlk pseudo-C: ?value@Virtual@@$4PPPPPPPM@A@EBAHXZ @ 0x180001530 */
 int32_t _value_Virtual___4PPPPPPPM_A_EBAHXZ(uint32_t *a0) {
-    return _value_Virtual__UEBAHXZ((uint8_t *)a0 + (int32_t)-a0[-1]);
+    return _value_Virtual__UEBAHXZ((struct Virtual *)((uint8_t *)a0 + (int32_t)-a0[-1]));
 }
 
 == 0x180001540 ??_DVirtual@@QEAAXXZ
@@ -523,7 +523,7 @@ void *___EMultiple__WBA_EAAPEAXI_Z(uint64_t a0, int64_t a1) {
 -- decompile
 /* vlk pseudo-C: ??_EVirtual@@$4PPPPPPPM@A@EAAPEAXI@Z @ 0x180001560 */
 void *___EVirtual___4PPPPPPPM_A_EAAPEAXI_Z(uint32_t *a0, int64_t a1) {
-    return ___GVirtual__UEAAPEAXI_Z((uint8_t *)a0 + (int32_t)-a0[-1], a1);
+    return ___GVirtual__UEAAPEAXI_Z((struct Virtual *)((uint8_t *)a0 + (int32_t)-a0[-1]), a1);
 }
 
 == 0x180001570 ??_GOther@@UEAAPEAXI@Z

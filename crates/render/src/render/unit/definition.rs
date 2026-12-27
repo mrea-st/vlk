@@ -381,6 +381,9 @@ pub(in crate::render) struct Definitions {
     named: BTreeSet<String>,
 }
 
+/// The definitions of records, by what they define.
+pub(in crate::render) struct Records(FxHashMap<String, Vec<Arc<Definition>>>);
+
 impl FromIterator<Definition> for Definitions {
     fn from_iter<T: IntoIterator<Item = Definition>>(definitions: T) -> Self {
         let mut all = Self::default();
@@ -402,7 +405,7 @@ impl Definitions {
         self.insert(Arc::new(definition));
     }
 
-    fn insert(&mut self, definition: Arc<Definition>) {
+    pub(in crate::render) fn insert(&mut self, definition: Arc<Definition>) {
         match self.known.entry(definition.key()) {
             Entry::Vacant(entry) => {
                 entry.insert(definition);
@@ -459,19 +462,67 @@ impl Definitions {
 
     /// Declares each function of `prototypes` that a caller declares as its definition
     /// does. One that a caller knows not to return is declared so.
-    pub(in crate::render) fn declare_as(
-        &mut self,
-        prototypes: &FxHashMap<&str, &super::Prototype>,
-    ) {
+    pub(in crate::render) fn declare_as(&mut self, prototypes: &super::Prototypes) {
         let mut called = Vec::new();
         self.known.retain(|_, definition| {
             let own = definition
                 .declares(Declared::Function)
                 .and_then(|name| prototypes.get(name));
-            called.extend(own.map(|own| own.definition.clone().noreturn(definition.noreturn)));
+            called.extend(own.map(|own| {
+                let mut declared = Arc::clone(&own.definition);
+                if definition.noreturn && !declared.noreturn {
+                    Arc::make_mut(&mut declared).noreturn = true;
+                }
+                declared
+            }));
             own.is_none()
         });
-        self.extend(called);
+        for definition in called {
+            self.insert(definition);
+        }
+    }
+
+    /// The functions it declares, and whether by a known prototype.
+    pub(in crate::render) fn called(&self) -> impl Iterator<Item = (&str, bool)> {
+        self.known.values().filter_map(|definition| {
+            let known = matches!(definition.library, Some((_, _, true)));
+            Some((definition.declares(Declared::Function)?, known))
+        })
+    }
+
+    /// Adds from `all` the records that those here hold by value and lack.
+    pub(in crate::render) fn complete(&mut self, all: &Records) {
+        let mut missing: Vec<String> = self
+            .known
+            .values()
+            .flat_map(|definition| &definition.needs)
+            .cloned()
+            .collect();
+        let mut known: BTreeSet<String> = self
+            .known
+            .values()
+            .filter_map(|definition| Some(definition.defines()?.to_owned()))
+            .collect();
+        while let Some(record) = missing.pop() {
+            if !known.insert(record.clone()) {
+                continue;
+            }
+            for definition in all.0.get(&record).into_iter().flatten() {
+                missing.extend(definition.needs.iter().cloned());
+                self.insert(Arc::clone(definition));
+            }
+        }
+    }
+
+    pub(in crate::render) fn records(&self) -> Records {
+        let mut records: FxHashMap<String, Vec<Arc<Definition>>> = FxHashMap::default();
+        for definition in self.known.values() {
+            if let Some(record) = definition.defines() {
+                let same = records.entry(record.to_owned()).or_default();
+                same.push(Arc::clone(definition));
+            }
+        }
+        Records(records)
     }
 
     /// How it declares each function.
@@ -491,8 +542,8 @@ impl Definitions {
     /// float is apart from the integers, calls it through a pointer.
     pub(in crate::render) fn reconciled(
         &self,
-        defined: &FxHashMap<&str, &super::Prototype>,
-    ) -> Vec<(String, super::Prototype)> {
+        defined: &super::Prototypes,
+    ) -> Vec<(Arc<str>, Arc<super::Prototype>)> {
         let mut declared: BTreeMap<&str, Vec<(&Definition, &CType)>> = BTreeMap::new();
         for definition in self.known.values() {
             if let (Some(name), Some(Signature { ret, .. })) = (
@@ -519,13 +570,13 @@ impl Definitions {
                     (typed, kind, bits)
                 })?;
                 Some((
-                    name.to_owned(),
-                    super::Prototype {
-                        definition: Definition::clone(definition),
+                    name.into(),
+                    Arc::new(super::Prototype {
+                        definition: Arc::new(definition.clone()),
                         params: Vec::new(),
                         takes: None,
                         ret: ret.clone(),
-                    },
+                    }),
                 ))
             })
             .collect()
@@ -814,7 +865,8 @@ mod tests {
             "_Noreturn void stop();\n"
         );
         let own = super::super::Prototype::new("void stop(int code)", &CType::Void, [&CType::I32]);
-        let prototypes: FxHashMap<_, _> = [("stop", &own)].into_iter().collect();
+        let prototypes: super::super::Prototypes =
+            [("stop".into(), own.into())].into_iter().collect();
         let mut program = Definitions::default();
         program.join(&[declared("void stop();")].into_iter().collect());
         program.join(&caller);
