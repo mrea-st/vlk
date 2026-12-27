@@ -1,4 +1,5 @@
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rayon::{ThreadPool, ThreadPoolBuilder};
 
@@ -54,3 +55,23 @@ pub fn map<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync + Send) 
         None => items.iter().map(work).collect(),
     }
 }
+
+/// Does `work` for each of `items`. A thread that is free takes the first item no other has
+/// taken, while those of [`map`] start in many places.
+pub fn in_order<T: Sync>(items: &[T], work: impl Fn(&T) + Sync) {
+    let next = AtomicUsize::new(0);
+    let take = || {
+        while let Some(item) = items.get(next.fetch_add(1, Ordering::Relaxed)) {
+            work(item);
+        }
+    };
+    match pool() {
+        Some(pool) => {
+            pool.broadcast(|_| take());
+        }
+        None => take(),
+    }
+}
+
+#[cfg(test)]
+mod tests;

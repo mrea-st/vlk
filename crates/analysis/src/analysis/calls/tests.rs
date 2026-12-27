@@ -259,7 +259,7 @@ mod declarations {
             },
         };
         let mut found = CallUnit::default();
-        found.functions.insert(function, Ok(types));
+        found.functions.insert(function, Ok(Box::new(types)));
         let mut graph = TypeGraph::default();
         graph.types.insert(
             root,

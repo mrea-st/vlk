@@ -8,7 +8,7 @@ use std::sync::Arc;
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_types::types::CType;
 
-use crate::render::int::{ALL, Form, Int, Printed, Range, ValueKind};
+use crate::render::int::{ALL, Form, Int, Printed, ValueKind};
 use crate::render::unit::{Prototype, Signature, returned_alike};
 
 /// An open part of the code stands between two characters no C text has, the first followed
@@ -39,8 +39,11 @@ enum Place {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Argument {
     position: usize,
-    /// The argument but for its text, with the pointer it was converted from.
-    value: Printed,
+    kind: ValueKind,
+    ty: Int,
+    precedence: u8,
+    /// The pointer it was converted from.
+    start: Option<Arc<Printed>>,
     /// The callee whose own result is passed.
     result: Option<Arc<str>>,
 }
@@ -65,26 +68,30 @@ pub(super) fn argument(
     opened: &RefCell<Opened>,
 ) -> String {
     let result = opened.borrow().result_of(&text).cloned();
-    let value = match &value.kind {
-        _ if result.is_some() => Printed::new(String::new(), Int::INT, ALL, 12),
+    let argument = match &value.kind {
+        _ if result.is_some() => Argument {
+            position,
+            kind: ValueKind::Integer,
+            ty: Int::INT,
+            precedence: 12,
+            start: None,
+            result,
+        },
         ValueKind::Integer if value.text == "0" => return text,
-        ValueKind::Integer | ValueKind::Pointer(_) => Printed {
-            text: String::new(),
-            exact: ALL,
-            range: Range::Any,
-            form: match &value.form {
-                Form::Converted(start) => Form::Converted(Arc::clone(start)),
-                _ => Form::Plain,
+        ValueKind::Integer | ValueKind::Pointer(_) => Argument {
+            position,
+            kind: value.kind.clone(),
+            ty: value.ty,
+            precedence: value.precedence,
+            start: match &value.form {
+                Form::Converted(start) => Some(Arc::clone(start)),
+                _ => None,
             },
-            ..value.clone()
+            result: None,
         },
         ValueKind::Float(_) | ValueKind::Opaque => return text,
     };
-    let place = Place::Argument(Box::new(Argument {
-        position,
-        value,
-        result,
-    }));
+    let place = Place::Argument(Box::new(argument));
     opened.borrow_mut().mark(callee, place, text)
 }
 
@@ -184,10 +191,7 @@ impl Parts {
     /// write in place of the argument.
     pub(in crate::render) fn starts(&self) -> impl Iterator<Item = &str> {
         self.0.iter().filter_map(|part| match &part.place {
-            Place::Argument(argument) => match &argument.value.form {
-                Form::Converted(start) => Some(start.text.as_str()),
-                _ => None,
-            },
+            Place::Argument(argument) => Some(argument.start.as_ref()?.text.as_str()),
             _ => None,
         })
     }
@@ -258,37 +262,29 @@ impl Part {
                 open(format!("(({pointer}){text})"))
             }
             Place::Argument(argument) => {
-                let Argument {
-                    position,
-                    value,
-                    result,
-                } = argument.as_ref();
-                let returned = result
+                let returned = argument
+                    .result
                     .as_deref()
                     .and_then(|callee| Some(&prototypes.get(callee)?.ret));
                 // Closed, it is the address as an integer already.
                 let ty = if returned.is_some_and(CType::is_pointer) {
                     Int::U64
                 } else {
-                    value.ty
+                    argument.ty
                 };
-                let form = match &value.form {
-                    Form::Converted(start) => {
-                        let text = parts.closed(&start.text, declared, prototypes).into_owned();
-                        Form::Converted(Arc::new(Printed {
-                            text,
-                            ..start.as_ref().clone()
-                        }))
-                    }
-                    form => form.clone(),
-                };
+                let form = argument.start.as_ref().map_or(Form::Plain, |start| {
+                    let text = parts.closed(&start.text, declared, prototypes).into_owned();
+                    Form::Converted(Arc::new(Printed {
+                        text,
+                        ..start.as_ref().clone()
+                    }))
+                });
                 let value = Printed {
-                    text,
-                    ty,
+                    kind: argument.kind.clone(),
                     form,
-                    ..value.clone()
+                    ..Printed::new(text, ty, ALL, argument.precedence)
                 };
-                match prototype.params.get(*position) {
+                match prototype.params.get(argument.position) {
                     Some(CType::Pointer(target)) => value.converted_to(target),
                     Some(param) if param.integer().is_some() && !param.is_bool() => {
                         value.address_integer()

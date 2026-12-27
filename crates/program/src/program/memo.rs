@@ -60,6 +60,11 @@ impl<K: Copy + Eq + Hash, V: Clone> Memo<K, V> {
         self.0.write().expect("memo lock").insert(key, value);
     }
 
+    /// Lets go of every answer; one asked for again is computed again.
+    pub fn clear(&self) {
+        *self.0.write().expect("memo lock") = FxHashMap::default();
+    }
+
     pub fn extend(&self, found: impl IntoIterator<Item = (K, V)>) {
         self.0.write().expect("memo lock").extend(found);
     }

@@ -186,6 +186,21 @@ impl Facts {
             + usize::from(self.go_assembly.get().is_some())
             + usize::from(self.virtual_tables.points.get().is_some())
     }
+
+    /// Lets go of what hardly anything but the analysis of the functions asks for, once
+    /// all of them are analyzed.
+    pub fn drop_analyzed(&self) {
+        self.results_observed.clear();
+        self.results_set.clear();
+        self.floats_left.clear();
+        self.floats_made.clear();
+        self.second_left.clear();
+        self.float_left.clear();
+        self.float_reads.clear();
+        self.used_floats.clear();
+        self.upper_uses.clear();
+        self.read_after_calls.clear();
+    }
 }
 
 /// What tells the conventions of i386 functions.

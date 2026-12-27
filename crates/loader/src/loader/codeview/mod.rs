@@ -245,7 +245,7 @@ pub(crate) fn call_unit(image: &Image) -> super::dwarf::calls::CallUnit {
     for function in &image.codeview.procedures {
         if let Some(types) = &function.signature {
             unit.functions
-                .insert(types.source.function, Ok(types.clone()));
+                .insert(types.source.function, Ok(Box::new(types.clone())));
         }
     }
     unit.graph = std::sync::Arc::new(graph::read(&image.codeview.types));

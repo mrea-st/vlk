@@ -10,7 +10,7 @@ fn targets_without_declarations_of_their_own_take_those_of_linux() {
 #[test]
 fn target_library_entries_parse_only_when_looked_up() {
     let dataset = Dataset::parse(include_str!("../linux.json"));
-    let library = &dataset.targets["x86_64-linux-gnu"];
+    let library = dataset.target("x86_64-linux-gnu");
     assert!(
         library
             .functions
@@ -97,12 +97,9 @@ fn unqualified_windows_names_leave_type_library_unloaded() {
 
 #[test]
 fn guid_matches_require_complete_read_only_windows_data() {
-    let datasets = Dataset::parse(include_str!("../windows.json")).targets;
-    assert!(datasets["i686-w64-mingw32"].guids.len() >= 600);
-    assert_eq!(
-        datasets["i686-w64-mingw32"].guids,
-        datasets["x86_64-w64-mingw32"].guids
-    );
+    let guids = &windows().target("i686-w64-mingw32").guids;
+    assert!(guids.len() >= 600);
+    assert_eq!(*guids, windows().target("x86_64-w64-mingw32").guids);
     for arch in ["x86_64", "i686"] {
         let mut image = vlk_analysis::lift::load(
             &std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
@@ -155,7 +152,7 @@ fn rendered_windows_function_pointer_declarations_compile_for_both_targets() {
     for (target, data) in Dataset::parse(include_str!("../windows.json")).targets {
         let mut pending = Vec::new();
         let mut declarations = Vec::new();
-        for record in data.records.values().map(Lazy::get) {
+        for record in data.get().records.values().map(Lazy::get) {
             for field in &record.fields {
                 let ty = super::super::parse_type(field.ty);
                 if !field.ty.contains("(*") {
@@ -368,7 +365,7 @@ fn windows_crt_dll_names_and_forwarders_preserve_signatures() {
     assert_eq!(for_image("wcscpy_s", &image).unwrap().fixed(), 3);
     assert!(for_image("msvcrt.dll!printf", &image).is_none());
     assert!(super::super::for_image("printf", &image).unwrap().variadic);
-    let x86 = &windows().targets["i686-w64-mingw32"];
+    let x86 = windows().target("i686-w64-mingw32");
     let name = windows_import_name(x86, "msvcrt.dll!wcscpy_s").unwrap();
     let copy = x86.prototype(name).unwrap();
     assert_eq!(copy.params[1].integer(), Some((32, false)));
@@ -451,7 +448,8 @@ fn all_target_declarations_use_supported_scalar_types_and_fitted_fields() {
     ] {
         let targets = Dataset::parse(text).targets;
         assert_eq!(targets.len(), 2);
-        for (target, data) in targets {
+        for (target, data) in &targets {
+            let data = data.get();
             assert!(!data.functions.is_empty(), "{target}");
             for (name, entry) in &data.functions {
                 let prototype = data.prototype(name).unwrap();
@@ -534,7 +532,7 @@ fn macos_declarations_do_not_supply_other_platforms() {
 #[test]
 fn functions_the_headers_declare_have_their_prototypes() {
     let dataset = Dataset::parse(include_str!("../linux.json"));
-    let library = &dataset.targets["x86_64-linux-gnu"];
+    let library = dataset.target("x86_64-linux-gnu");
     let execle = library.prototype("execle").unwrap();
     assert!(execle.variadic);
     assert_eq!(execle.params.len(), 2);
@@ -564,7 +562,7 @@ fn functions_the_headers_declare_have_their_prototypes() {
 /// Code of one platform compiles with the headers of the other.
 #[test]
 fn a_record_with_a_tag_of_its_library_is_called_by_its_public_name() {
-    let linux = &super::linux().targets["x86_64-linux-gnu"];
+    let linux = super::linux().target("x86_64-linux-gnu");
     for (function, ty) in [
         ("sigaltstack", "stack_t *"),
         ("pthread_mutex_lock", "pthread_mutex_t *"),
@@ -626,7 +624,7 @@ fn generated_declarations_know_the_formats_the_table_knows() {
         let linux = super::linux()
             .targets
             .values()
-            .filter_map(|target| target.prototype(name));
+            .filter_map(|target| target.get().prototype(name));
         for generated in macos.into_iter().chain(linux) {
             assert_eq!(generated.format, listed.format, "{name}");
         }

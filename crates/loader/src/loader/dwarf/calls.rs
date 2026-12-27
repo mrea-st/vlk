@@ -33,7 +33,7 @@ pub struct CallIndex {
 
 #[derive(Debug, Default)]
 pub struct CallUnit {
-    pub functions: std::collections::BTreeMap<TypeSource, Result<FunctionTypes, AbiIssue>>,
+    pub functions: std::collections::BTreeMap<TypeSource, Result<Box<FunctionTypes>, AbiIssue>>,
     pub graph: Arc<TypeGraph>,
 }
 
@@ -395,7 +395,7 @@ fn unit_functions(
     image: &Image,
     dwarf: &Dwarf<EndianSlice<'_, RunTimeEndian>>,
     unit: &Types<'_>,
-    functions: &mut std::collections::BTreeMap<TypeSource, Result<FunctionTypes, AbiIssue>>,
+    functions: &mut std::collections::BTreeMap<TypeSource, Result<Box<FunctionTypes>, AbiIssue>>,
 ) -> Result<bool, AbiIssue> {
     let mut supported = false;
     let mut entries = unit.entries();
@@ -420,7 +420,7 @@ fn unit_functions(
                 && types.params.iter().all(|(_, ty)| ty.is_some())
                 && types.param_layouts.iter().all(Result::is_ok)
         });
-        functions.insert(id, types);
+        functions.insert(id, types.map(Box::new));
     }
     Ok(supported)
 }

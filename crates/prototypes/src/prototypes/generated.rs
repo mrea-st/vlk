@@ -87,7 +87,7 @@ struct Library {
 /// An entry parsed when it is first looked up.
 struct Lazy<T> {
     text: &'static RawValue,
-    value: OnceLock<T>,
+    value: OnceLock<Box<T>>,
 }
 
 impl<T> Deserialize<'static> for Lazy<T> {
@@ -101,7 +101,7 @@ impl<T> Deserialize<'static> for Lazy<T> {
 
 impl<T: Deserialize<'static>> Lazy<T> {
     fn get(&self) -> &T {
-        self.value.get_or_init(|| parsed(self.text))
+        self.value.get_or_init(|| Box::new(parsed(self.text)))
     }
 }
 
@@ -133,7 +133,7 @@ impl Library {
             if self.inherits_parameter_names {
                 inherit_parameter_names(name, &mut prototype);
             }
-            prototype
+            Box::new(prototype)
         }))
     }
 
@@ -151,7 +151,7 @@ impl Library {
 struct Dataset {
     version: u32,
     #[serde(borrow)]
-    targets: FxHashMap<&'static str, Library>,
+    targets: FxHashMap<&'static str, Lazy<Library>>,
     #[serde(default, borrow)]
     headers: Option<super::headers::Headers<'static>>,
 }
@@ -161,6 +161,10 @@ impl Dataset {
         let dataset: Self = serde_json::from_str(text).expect("valid generated type library");
         assert_eq!(dataset.version, 2, "supported type library version");
         dataset
+    }
+
+    fn target(&self, name: &str) -> &Library {
+        self.targets[name].get()
     }
 }
 
@@ -177,17 +181,15 @@ fn linux() -> &'static Dataset {
 }
 
 fn macos() -> &'static Dataset {
-    MACOS.get_or_init(|| {
-        let mut dataset = Dataset::parse(include_str!("macos.json"));
-        for library in dataset.targets.values_mut() {
-            library.inherits_parameter_names = true;
-        }
-        dataset
-    })
+    MACOS.get_or_init(|| Dataset::parse(include_str!("macos.json")))
 }
 
 fn macos_library() -> &'static Library {
-    &macos().targets["macos"]
+    static LIBRARY: OnceLock<Library> = OnceLock::new();
+    LIBRARY.get_or_init(|| Library {
+        inherits_parameter_names: true,
+        ..parsed(macos().targets["macos"].text)
+    })
 }
 
 /// The headers that declare each C library name of a platform.
@@ -291,15 +293,14 @@ fn image_library(image: &Image) -> Option<&'static Library> {
     if image.byte_order() != Some(object::Endianness::Little) {
         return None;
     }
-    let (dataset, target) = match (image.format, image.isa) {
-        (Format::Pe | Format::Coff, Isa::I386) => (windows(), "i686-w64-mingw32"),
-        (Format::Pe | Format::Coff, Isa::X86_64) => (windows(), "x86_64-w64-mingw32"),
-        (Format::Elf, Isa::X86_64) => (linux(), "x86_64-linux-gnu"),
-        (Format::Elf, Isa::AArch64) => (linux(), "aarch64-linux-gnu"),
-        (Format::MachO, Isa::X86_64 | Isa::AArch64) => (macos(), "macos"),
+    Some(match (image.format, image.isa) {
+        (Format::Pe | Format::Coff, Isa::I386) => windows().target("i686-w64-mingw32"),
+        (Format::Pe | Format::Coff, Isa::X86_64) => windows().target("x86_64-w64-mingw32"),
+        (Format::Elf, Isa::X86_64) => linux().target("x86_64-linux-gnu"),
+        (Format::Elf, Isa::AArch64) => linux().target("aarch64-linux-gnu"),
+        (Format::MachO, Isa::X86_64 | Isa::AArch64) => macos_library(),
         _ => return None,
-    };
-    dataset.targets.get(target)
+    })
 }
 
 pub(super) fn for_image(name: &str, image: &Image) -> Option<&'static Prototype> {
@@ -315,7 +316,7 @@ pub(super) fn for_image(name: &str, image: &Image) -> Option<&'static Prototype>
 }
 
 pub(super) fn common(name: &str) -> Option<&'static Prototype> {
-    linux().targets["x86_64-linux-gnu"].prototype(name)
+    linux().target("x86_64-linux-gnu").prototype(name)
 }
 
 /// Gives a prototype without parameter names those of the same Linux declaration.
