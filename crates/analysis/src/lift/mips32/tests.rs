@@ -148,10 +148,16 @@ fn the_halves_of_an_unaligned_word_are_one_access_unless_something_comes_between
         assert_eq!(!aligned, whole, "{name}\n{}", ir.render());
     }
     // The word at 0x101 of the bytes 0x11, 0x22, ... at 0x100; between the halves of the
-    // second, sw $a1, 0($a1).
+    // second and the third, sw $a1, 0($a1).
     for words in [
         &[0x9882_0000, 0x8882_0003, RETURN, NOP][..],
         &[0x8882_0003, 0xaca5_0000, 0x9882_0000, RETURN, NOP],
+        &[
+            &[0x8882_0003][..],
+            &[0xaca5_0000; 20],
+            &[0x9882_0000, RETURN, NOP],
+        ]
+        .concat(),
     ] {
         let ir = lifted(code(words));
         let registers = [(2, 0x101), (3, 0x200)];

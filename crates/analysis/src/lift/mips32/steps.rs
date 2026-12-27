@@ -250,7 +250,9 @@ fn completing_half(instructions: &[Instruction], index: usize, big: bool) -> Opt
     if !matches!(first.op, Op::LoadLeft { .. } | Op::LoadRight { .. }) {
         return None;
     }
-    for other in index + 1..=index + PAIR_REACH {
+    // Any use of the register ends the search, so all of them together pass each
+    // instruction once for each register.
+    for other in index + 1.. {
         let next = instructions.get(other)?;
         if unaligned_pair(first, next, big).is_some() {
             return Some(other);
