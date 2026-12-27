@@ -352,7 +352,7 @@ fn a_float_used_right_after_the_call_is_its_result() {
             start: 0x1000,
             stmts,
         };
-        results_of(&image(), &[block], slot, &|target| target == IMPORT, true)
+        results_of(&image(), &[block], slot, &|target| target == IMPORT)
     };
     let found = vec![(IMPORT, Precision::Double)];
     assert_eq!(results(vec![call(IMPORT), sum(slot), ret()]), found);
@@ -369,6 +369,29 @@ fn a_float_used_right_after_the_call_is_its_result() {
         []
     );
     assert_eq!(results(vec![call(IMPORT), sum(slot + 2), ret()]), []);
+}
+
+#[test]
+fn each_result_a_statement_uses_is_found() {
+    use vlk_ir::ir::Operation;
+    let slot = Convention::Aapcs64.float_arguments()[0];
+    let kept = slot + 16;
+    let args = vec![Expr::reg(kept, 64), Expr::reg(slot, 64)];
+    let sum = Expr::apply(Operation::FloatAdd(Precision::Double), args);
+    let block = Block {
+        start: 0x1000,
+        stmts: vec![
+            call(IMPORT),
+            assign(kept, Expr::reg(slot, 64)),
+            call(OTHER),
+            assign(slot, sum),
+            ret(),
+        ],
+    };
+    assert_eq!(
+        results_of(&image(), &[block], slot, &|_| true),
+        [(IMPORT, Precision::Double), (OTHER, Precision::Double)]
+    );
 }
 
 #[test]

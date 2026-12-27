@@ -392,15 +392,7 @@ pub(super) fn precision_read(
     let mut read = callers
         .iter()
         .filter_map(|(caller, _)| super::body(program, *caller))
-        .flat_map(|blocks| {
-            results_of(
-                program.image(),
-                &blocks,
-                register,
-                &|target| target == addr,
-                true,
-            )
-        })
+        .flat_map(|blocks| results_of(program.image(), &blocks, register, &|target| target == addr))
         .map(|(_, precision)| precision);
     let first = read.next()?;
     read.all(|precision| precision == first).then_some(first)

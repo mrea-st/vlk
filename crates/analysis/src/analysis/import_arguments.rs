@@ -1563,7 +1563,7 @@ fn all(program: &Program) -> ImportArguments {
         let convention = crate::lift::convention_of(program, caller);
         if let Some(slot) = float_result_register(image) {
             let import = |target| imports.contains(&target);
-            for (target, precision) in results_of(image, &blocks, slot, &import, false) {
+            for (target, precision) in results_of(image, &blocks, slot, &import) {
                 results
                     .entry(target)
                     .or_default()
@@ -2580,14 +2580,12 @@ fn argument_registers(image: &Image, convention: Convention) -> Vec<RegisterInde
 
 /// The calls to `targets` whose result, left in the register `slot` or copied from it,
 /// their block uses as a float before anything writes it. Calls leave the register
-/// changed, so it holds the result. Of the results one statement uses, those of each target
-/// are found when they are told `apart`, and otherwise only the first.
+/// changed, so it holds the result.
 pub(super) fn results_of(
     image: &Image,
     blocks: &[Block],
     slot: RegisterIndex,
     targets: &dyn Fn(u64) -> bool,
-    apart: bool,
 ) -> Vec<(u64, Precision)> {
     let mut found = Vec::new();
     for block in blocks {
@@ -2613,7 +2611,7 @@ pub(super) fn results_of(
             }
             let mut read: Vec<(u64, Precision)> = Vec::new();
             for &(target, register) in &held {
-                if read.iter().all(|(other, _)| apart && *other != target)
+                if read.iter().all(|(other, _)| *other != target)
                     && let Some(precision) = float_read(stmt, register)
                 {
                     read.push((target, precision));
@@ -2730,7 +2728,7 @@ fn float_reads(program: &Program, addr: u64, slot: RegisterIndex) -> FloatReads 
 }
 
 fn used_floats(image: &Image, blocks: &[Block], slot: RegisterIndex) -> UsedFloats {
-    let read = results_of(image, blocks, slot, &|_| true, true);
+    let read = results_of(image, blocks, slot, &|_| true);
     UsedFloats {
         read: read
             .into_iter()
