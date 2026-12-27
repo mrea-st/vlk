@@ -1055,7 +1055,8 @@ fn render_with(
     if variadic.is_some() {
         output.definitions.add(Definition::include("stdarg.h"));
     }
-    let parameters: Vec<&CType> = match (signature::unread(ir, interface), logical) {
+    let unread = signature::unread(ir, interface);
+    let parameters: Vec<&CType> = match (unread, logical) {
         (Some(types), _) => types.iter().collect(),
         (None, Some(plan)) => plan.param_types().collect(),
         (None, None) => interface.parameters().map(|(_, ty)| ty).collect(),
@@ -1078,7 +1079,7 @@ fn render_with(
         &output.heading,
         &returned,
         parameters,
-        variadic.is_some(),
+        ir.declaration.variadic && unread.is_none(),
     );
     unit.before = output.comments;
     unit.jumps = lines.jumps();
