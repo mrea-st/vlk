@@ -33,6 +33,8 @@ jobs:
     # symbolizer of the runner's clang. One thread keeps the memory the
     # sanitizer holds for freed blocks to what one input uses. It keeps few of them
     # and returns their pages, or the corpus adds up to the limit meant for one input.
+    # A time limit ends the fuzzing of its target, and these builds are 20 to 50 times
+    # slower than a release: 60 seconds here are one to three there.
     env:
       ASAN_OPTIONS: quarantine_size_mb=16:malloc_context_size=8:allocator_release_to_os_interval_ms=0
       LSAN_OPTIONS: suppressions=${{ github.workspace }}/fuzz/lsan.supp
@@ -54,7 +56,7 @@ jobs:
           failed=0
           printf '%s\n' decompile 16200 functions 16200 open 16200 script_request 8100 mcp_request 8100 |
             xargs -P 4 -n 2 sh -c 'cargo +nightly fuzz run --target-dir target/fuzz "$0" -- \
-              -max_total_time="$1" -max_len=65536 -timeout=10 -rss_limit_mb=2048 > "$RUNNER_TEMP/fuzz-$0.log" 2>&1' || failed=1
+              -max_total_time="$1" -max_len=65536 -timeout=60 -rss_limit_mb=2048 > "$RUNNER_TEMP/fuzz-$0.log" 2>&1' || failed=1
           tail -n 200 "$RUNNER_TEMP"/fuzz-*.log
           exit "$failed"
       # Inputs that a smaller one or several others cover no longer cost time.
@@ -63,7 +65,7 @@ jobs:
         timeout-minutes: 45
         run: |
           printf '%s\n' decompile functions open script_request mcp_request |
-            xargs -P 4 -I TARGET cargo +nightly fuzz cmin --target-dir target/fuzz TARGET -- -timeout=10 -rss_limit_mb=2048
+            xargs -P 4 -I TARGET cargo +nightly fuzz cmin --target-dir target/fuzz TARGET -- -timeout=60 -rss_limit_mb=2048
       - if: ${{ !cancelled() }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
