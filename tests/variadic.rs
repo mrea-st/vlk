@@ -1013,6 +1013,52 @@ fn several_lists_recompile() {
     }
 }
 
+/// A variadic function that returns two registers returns both, whether it reads them from its
+/// list or gets them from a call.
+#[test]
+fn variadic_functions_return_two_registers() {
+    let source = "struct words { long long first, second; };
+struct words words(int count, ...) {
+    __builtin_va_list args;
+    __builtin_va_start(args, count);
+    struct words read = { __builtin_va_arg(args, long long), count };
+    for (int i = 1; i < count; ++i) read.second += __builtin_va_arg(args, long long);
+    __builtin_va_end(args);
+    return read;
+}
+struct words (*made)(int, long long);
+struct words handed(int count, ...) {
+    __builtin_va_list args;
+    __builtin_va_start(args, count);
+    struct words read = made(count, __builtin_va_arg(args, long long));
+    __builtin_va_end(args);
+    return read;
+}
+";
+    let flags = ["--target=x86_64-unknown-linux-gnu", "-O2", "-fno-vectorize"];
+    let Some(mut binary) = common::compiler::object("two-results", &flags, source) else {
+        return;
+    };
+    let mut code = |function| {
+        let address = binary.find(function).expect("the compiled function").addr;
+        binary.decompile(address, None).expect("pseudo-C")
+    };
+    common::compiler::compiles("two-results-handed", &code("handed"));
+    let words = code("words");
+    assert!(words.contains("va_end("), "{words}");
+    common::compiler::run_c(
+        "two-results",
+        &format!(
+            "#include <stdint.h>\n#include <stdbool.h>\n#include <stdarg.h>\n{words}\n\
+             #define words expected\n{source}#undef words\n\
+             int main(void) {{\nfor (int count = 1; count <= 4; ++count) {{\n\
+             struct vlk_results2 got = words(count, 7LL, -2LL, 0x123456789LL, 5LL);\n\
+             struct expected wanted = expected(count, 7LL, -2LL, 0x123456789LL, 5LL);\n\
+             if (got.r0 != wanted.first || got.r1 != wanted.second) return 1;\n}}\nreturn 0;\n}}\n"
+        ),
+    );
+}
+
 /// A function that gives its list to one nothing declares passes no saved register with it.
 /// It gives the address where it goes on with the list.
 #[test]

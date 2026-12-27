@@ -241,8 +241,9 @@ fn joined_members<'e>(
 fn aggregate_return(value: &Expr, ctx: &Ctx<'_>) -> Option<String> {
     let abi = ctx.abi?;
     let result = abi.result.as_ref()?;
+    let ends = ctx.variadic.map_or_else(String::new, |plan| plan.end("\n"));
     if result.indirect {
-        return Some(format!("return {};", result.name));
+        return Some(format!("{ends}return {};", result.name));
     }
     let values: &[Expr] = match value {
         Expr::Apply {
@@ -353,6 +354,7 @@ fn aggregate_return(value: &Expr, ctx: &Ctx<'_>) -> Option<String> {
             result.name, piece.object_offset, piece.bytes
         ));
     }
+    lines.extend(ends.lines().map(str::to_owned));
     lines.push(format!("return {};", result.name));
     // The block keeps the names it declares apart from those of another return.
     Some(if declares {
@@ -459,34 +461,97 @@ fn never_overflows(stmt: &Stmt, bits: u32, ctx: &Ctx<'_>) -> bool {
     ctx.loops().exact_steps.get(&(at, register, bits)) == Some(&by)
 }
 
-pub(super) fn render_stmt(stmt: &Stmt, ctx: &Ctx<'_>) -> Body {
-    if let (
-        Stmt {
-            kind: StmtKind::Ret { value, .. },
-            ..
-        },
-        Some(plan),
-    ) = (stmt, ctx.variadic)
-    {
-        if ctx.void_return {
-            return Body::of_text(&format!("{}return;", plan.end("\n")));
-        }
-        let printed = match ctx.float_return {
-            Some(precision) => expr::float_assignment(value, precision, ctx).text,
-            None => returned(value, ctx),
-        };
-        // Reading an argument, or memory the list may be in, comes first.
-        if super::variadic::unchanged_by_end(value, ctx) {
-            return Body::of_text(&format!("{}return {printed};", plan.end("\n")));
-        }
-        return Body::of(format!(
-            "{{ {} {} = {printed}; {}return {}; }}",
-            ctx.return_type,
-            plan.result,
-            plan.end(" "),
-            plan.result
-        ));
+/// The return of `value`, with the argument lists still open ended before it.
+fn return_of(value: &Expr, ctx: &Ctx<'_>) -> Body {
+    if ctx.abi.is_some_and(|abi| abi.result.is_some()) {
+        let text = aggregate_return(value, ctx).expect("validated aggregate result pieces");
+        return Body::of_text(&text);
     }
+    let ends = |after| {
+        let plan = ctx.variadic;
+        plan.map_or_else(String::new, |plan| plan.end(after))
+    };
+    let Some((printed, note)) = returned_value(value, ctx) else {
+        return Body::of_text(&format!("{}return;", ends("\n")));
+    };
+    match ctx.variadic {
+        // Reading an argument, or memory the list may be in, comes first.
+        Some(plan) if !super::variadic::unchanged_by_end(value, ctx) => {
+            let results = &ctx.results;
+            let ty = match results.is_empty() {
+                true => ctx.return_type.clone(),
+                false => super::results::type_name(results),
+            };
+            let name = &plan.result;
+            let ends = ends(" ");
+            Body::of(format!(
+                "{{ {ty} {name} = {printed}; {ends}return {name};{note} }}"
+            ))
+        }
+        _ => Body::of_text(&format!("{}return {printed};{note}", ends("\n"))),
+    }
+}
+
+/// What a function that returns no structure of its source returns, with the comment that
+/// names what C has no place for. `None` where it returns nothing.
+fn returned_value(value: &Expr, ctx: &Ctx<'_>) -> Option<(String, String)> {
+    let one = |value: &Expr| match ctx.float_return {
+        Some(precision) => expr::float_assignment(value, precision, ctx).text,
+        None => returned(value, ctx),
+    };
+    let several = match value {
+        Expr::Apply {
+            op: vlk_ir::ir::Operation::Results,
+            args,
+        } => &args[..],
+        _ => &[],
+    };
+    if ctx.abi.is_some() && several.len() == 1 {
+        return Some((one(&several[0]), String::new()));
+    }
+    if !ctx.results.is_empty() && super::results::slots(&ctx.results, ctx.isa) == several.len() {
+        return Some((results(several, ctx), String::new()));
+    }
+    // A function that returns nothing carries no meaningful value.
+    if ctx.void_return {
+        return None;
+    }
+    let Some((first, further)) = several.split_first() else {
+        return Some((one(value), String::new()));
+    };
+    let further: Vec<String> = further.iter().map(|arg| render_value(arg, ctx)).collect();
+    let note = format!(" /* also returns {} */", further.join(", "));
+    Some((returned(first, ctx), note))
+}
+
+/// The structure of the registers a function returns, from the value of each.
+fn results(values: &[Expr], ctx: &Ctx<'_>) -> String {
+    let mut values = values.iter();
+    let members: Vec<String> = (ctx.results.iter())
+        .map(|result| {
+            let words = values.by_ref().take(result.slots(ctx.isa).len());
+            let words: Vec<String> = words
+                .map(|word| match result.ty.precision() {
+                    Some(precision) => expr::float_assignment(word, precision, ctx).text,
+                    None => conformed(word, stored_value(word, 64, ctx), None, ctx).text,
+                })
+                .collect();
+            let words = words.join(", ");
+            if result.ty.vector_bytes().is_some() && ctx.results.len() > 1 {
+                format!("{{ {words} }}")
+            } else {
+                words
+            }
+        })
+        .collect();
+    format!(
+        "({}){{ {} }}",
+        super::results::type_name(&ctx.results),
+        members.join(", ")
+    )
+}
+
+pub(super) fn render_stmt(stmt: &Stmt, ctx: &Ctx<'_>) -> Body {
     let text = match &stmt.kind {
         StmtKind::Assign { dest, value, .. } if ctx.extended_values.contains_key(&dest.index) => {
             return Body::of(expr::extended::assignment(dest.index, value, ctx));
@@ -564,89 +629,7 @@ pub(super) fn render_stmt(stmt: &Stmt, ctx: &Ctx<'_>) -> Body {
             text
         }
         StmtKind::Call(_) => return calls::render(stmt, ctx),
-        StmtKind::Ret { value, .. } if ctx.abi.is_some_and(|abi| abi.result.is_some()) => {
-            aggregate_return(value, ctx).expect("validated aggregate result pieces")
-        }
-        StmtKind::Ret {
-            value:
-                Expr::Apply {
-                    op: vlk_ir::ir::Operation::Results,
-                    args,
-                },
-            ..
-        } if ctx.abi.is_some() && args.len() == 1 => {
-            if let Some(precision) = ctx.float_return {
-                format!(
-                    "return {};",
-                    expr::float_assignment(&args[0], precision, ctx).text
-                )
-            } else {
-                format!("return {};", returned(&args[0], ctx))
-            }
-        }
-        StmtKind::Ret {
-            value:
-                Expr::Apply {
-                    op: vlk_ir::ir::Operation::Results,
-                    args,
-                },
-            ..
-        } if !ctx.results.is_empty()
-            && super::results::slots(&ctx.results, ctx.isa) == args.len() =>
-        {
-            let mut args = args.iter();
-            let values: Vec<String> = (ctx.results.iter())
-                .map(|result| {
-                    let words = args.by_ref().take(result.slots(ctx.isa).len());
-                    let words: Vec<String> = words
-                        .map(|arg| match result.ty.precision() {
-                            Some(precision) => expr::float_assignment(arg, precision, ctx).text,
-                            None => conformed(arg, stored_value(arg, 64, ctx), None, ctx).text,
-                        })
-                        .collect();
-                    let words = words.join(", ");
-                    if result.ty.vector_bytes().is_some() && ctx.results.len() > 1 {
-                        format!("{{ {words} }}")
-                    } else {
-                        words
-                    }
-                })
-                .collect();
-            format!(
-                "return ({}){{ {} }};",
-                super::results::type_name(&ctx.results),
-                values.join(", ")
-            )
-        }
-        // Several values, the further ones in a comment.
-        StmtKind::Ret {
-            value:
-                Expr::Apply {
-                    op: vlk_ir::ir::Operation::Results,
-                    args,
-                },
-            ..
-        } if !ctx.void_return && !args.is_empty() => {
-            let further: Vec<String> = args[1..].iter().map(|arg| render_value(arg, ctx)).collect();
-            format!(
-                "return {}; /* also returns {} */",
-                returned(&args[0], ctx),
-                further.join(", ")
-            )
-        }
-        StmtKind::Ret { value, .. } => {
-            // A function that returns nothing carries no meaningful value.
-            if ctx.void_return {
-                "return;".to_owned()
-            } else if let Some(precision) = ctx.float_return {
-                format!(
-                    "return {};",
-                    expr::float_assignment(value, precision, ctx).text
-                )
-            } else {
-                format!("return {};", returned(value, ctx))
-            }
-        }
+        StmtKind::Ret { value, .. } => return return_of(value, ctx),
         StmtKind::Machine {
             instruction,
             inputs,
