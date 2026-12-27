@@ -587,6 +587,7 @@ static inline uint64_t vlk_sign_bits8(uint64_t a) {
 int64_t i32__fmt_4edc0(uint32_t *a0, void *a1);
 int64_t stdio___print(int64_t a0, int64_t a1);
 struct vlk_results2 memchr_raw__find_sse2(int32_t a0, uint8_t *a1, uint8_t *a2);
+typedef uint64_t vlk_unaligned_u64 __attribute__((aligned(1), may_alias));
 /* end vlk prelude */
 
 == 0x14b10 rust_probe::main
@@ -627,7 +628,7 @@ struct vlk_results2 memchr_raw__detect(int32_t a0, uint8_t *a1, uint8_t *a2) {
     }
     uint64_t v6 = vlk_interleave_low8((uint32_t)a0, (uint32_t)a0);
     v6 = v6 & 0xffff | (v6 & 0xffff) << 16 | (v6 & 0xffff) << 32 | v6 << 48;
-    uint32_t v9 = vlk_sign_bits8(vlk_equal_lanes8(*(uint64_t *)v2, v6)) | vlk_sign_bits8(vlk_equal_lanes8(*(uint64_t *)(v2 + 0x8), v6)) << 8;
+    uint32_t v9 = vlk_sign_bits8(vlk_equal_lanes8(*(vlk_unaligned_u64 *)v2, v6)) | vlk_sign_bits8(vlk_equal_lanes8(*(vlk_unaligned_u64 *)(v2 + 0x8), v6)) << 8;
     if (v9 != 0) {
         uint64_t v29 = v2 + __builtin_ctzg(v9, 32);
         return (struct vlk_results2){ 1, v29 };
@@ -637,14 +638,14 @@ struct vlk_results2 memchr_raw__detect(int32_t a0, uint8_t *a1, uint8_t *a2) {
     if ((((uintptr_t)v10 <= v12) & (v3 >= 64)) == 1) {
         v2 = v2 - (v2 & 0xf) + 32;
         for (;;) {
-            uint64_t v14 = vlk_equal_lanes8(*(uint64_t *)(v2 - 0x10), v6);
-            uint64_t v15 = vlk_equal_lanes8(*(uint64_t *)(v2 - 0x8), v6);
-            uint64_t v16 = vlk_equal_lanes8(*(uint64_t *)v2, v6);
-            uint64_t v17 = vlk_equal_lanes8(*(uint64_t *)(v2 + 0x8), v6);
-            uint64_t v18 = vlk_equal_lanes8(*(uint64_t *)(v2 + 0x10), v6);
-            uint64_t v19 = vlk_equal_lanes8(*(uint64_t *)(v2 + 0x18), v6);
-            uint64_t v20 = vlk_equal_lanes8(*(uint64_t *)(v2 + 0x20), v6);
-            uint64_t v21 = vlk_equal_lanes8(*(uint64_t *)(v2 + 0x28), v6);
+            uint64_t v14 = vlk_equal_lanes8(*(vlk_unaligned_u64 *)(v2 - 0x10), v6);
+            uint64_t v15 = vlk_equal_lanes8(*(vlk_unaligned_u64 *)(v2 - 0x8), v6);
+            uint64_t v16 = vlk_equal_lanes8(*(vlk_unaligned_u64 *)v2, v6);
+            uint64_t v17 = vlk_equal_lanes8(*(vlk_unaligned_u64 *)(v2 + 0x8), v6);
+            uint64_t v18 = vlk_equal_lanes8(*(vlk_unaligned_u64 *)(v2 + 0x10), v6);
+            uint64_t v19 = vlk_equal_lanes8(*(vlk_unaligned_u64 *)(v2 + 0x18), v6);
+            uint64_t v20 = vlk_equal_lanes8(*(vlk_unaligned_u64 *)(v2 + 0x20), v6);
+            uint64_t v21 = vlk_equal_lanes8(*(vlk_unaligned_u64 *)(v2 + 0x28), v6);
             if ((vlk_sign_bits8(v18 | v20 | (v14 | v16)) | vlk_sign_bits8(v19 | v21 | (v15 | v17)) << 8) != 0) {
                 uint32_t v30 = vlk_sign_bits8(v14) | vlk_sign_bits8(v15) << 8;
                 if (v30 != 0) {
@@ -672,7 +673,7 @@ struct vlk_results2 memchr_raw__detect(int32_t a0, uint8_t *a1, uint8_t *a2) {
     }
     uint64_t v34 = (uintptr_t)(a2 - 0x10);
     while ((uintptr_t)v10 <= v34) {
-        v2 = vlk_sign_bits8(vlk_equal_lanes8(*v10, v6)) | vlk_sign_bits8(vlk_equal_lanes8(v10[1], v6)) << 8;
+        v2 = vlk_sign_bits8(vlk_equal_lanes8(*(vlk_unaligned_u64 *)v10, v6)) | vlk_sign_bits8(vlk_equal_lanes8(*(vlk_unaligned_u64 *)(v10 + 0x1), v6)) << 8;
         if ((uint32_t)v2 != 0) {
             return (struct vlk_results2){ 1, (uintptr_t)((uint8_t *)v10 + __builtin_ctzg((uint32_t)v2, 32)) };
         }

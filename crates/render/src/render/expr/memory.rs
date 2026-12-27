@@ -275,6 +275,13 @@ pub(in crate::render) fn lvalue(addr: &Expr, wanted: &CType, ctx: &Ctx<'_>) -> O
     if copy_address(addr, width, ctx).is_some() {
         return None;
     }
+    if width > 1
+        && ctx.variable_at(addr).is_none()
+        && unaligned(addr, ctx)
+        && !declared_member(addr, width, ctx)
+    {
+        return Some(through(addr, wanted, ctx));
+    }
     let (view, seen) = view(wanted);
     if let Some(element) = array_access(addr, view, ctx) {
         return Some(Lvalue::new(element.text, seen, element.precedence));
@@ -326,6 +333,25 @@ fn global(addr: &Expr, wanted: &CType, ctx: &Ctx<'_>) -> Option<Lvalue> {
     Some(Lvalue::new(text, ty, 12))
 }
 
+fn base(addr: &Expr, ctx: &Ctx<'_>) -> Option<RegisterIndex> {
+    crate::render::unaligned::base(addr, ctx.isa, |index| ctx.known(index).pointer.is_some())
+}
+
+fn unaligned(addr: &Expr, ctx: &Ctx<'_>) -> bool {
+    !ctx.unaligned.is_empty() && base(addr, ctx).is_some_and(|base| ctx.unaligned.contains(&base))
+}
+
+/// Whether `addr` is that of a member of a structure the program declares, which aligns it.
+fn declared_member(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> bool {
+    base(addr, ctx)
+        .and_then(|base| crate::render::naming::pointee_of(&Expr::reg(base, 64), ctx))
+        .is_some_and(|name| {
+            let mut recovered = ctx.ir.types.structures.iter();
+            !recovered.any(|structure| structure.name == name)
+        })
+        && member_access(addr, width, ctx).is_some()
+}
+
 /// The memory of type `ty` at `addr`, which nothing names.
 fn through(addr: &Expr, ty: &CType, ctx: &Ctx<'_>) -> Lvalue {
     let offset = local_offset_integer(addr, ctx);
@@ -345,6 +371,12 @@ fn through(addr: &Expr, ty: &CType, ctx: &Ctx<'_>) -> Lvalue {
     };
     if volatile {
         return Lvalue::new(format!("*(volatile {ty} *){operand}"), ty.clone(), 12);
+    }
+    if unaligned(addr, ctx)
+        && let Some((name, definition)) = crate::render::unaligned::spelled(ty)
+    {
+        ctx.helpers.called(&name, || definition);
+        return Lvalue::new(format!("*({name} *){operand}"), ty.clone(), 12);
     }
     Lvalue {
         pointer: Some(operand.clone()),

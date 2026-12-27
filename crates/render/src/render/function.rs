@@ -771,6 +771,7 @@ fn render_with(
         goroutine,
         isa: ir.isa,
         stack_pointer_moves: written_registers.contains(&stack_pointer),
+        unaligned: Default::default(),
         results: results.clone(),
         void_return: interface.ret_type == CType::Void,
         float_return: interface.ret_type.held(ir.isa, ir.float_abi).precision(),
@@ -816,6 +817,7 @@ fn render_with(
         members_printed: Default::default(),
         memo: Default::default(),
     };
+    ctx.unaligned = super::unaligned::bases(ir, |index| ctx.known(index).pointer.is_some());
     super::go_values::bind_stack(&go_groups, &mut ctx);
     type_exception_registers(&mut ctx);
     if let Some(incoming) = incoming {

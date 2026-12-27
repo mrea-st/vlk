@@ -30,6 +30,8 @@ pub(crate) struct Ctx<'a> {
     pub(in crate::render) goroutine: Option<super::super::goroutine::Goroutine>,
     pub(in crate::render) isa: Isa,
     pub(in crate::render) stack_pointer_moves: bool,
+    /// The variables through which memory is accessed as it may be, unaligned.
+    pub(in crate::render) unaligned: rustc_hash::FxHashSet<RegisterIndex>,
     /// The values the function returns in one structure, when more than one.
     pub(in crate::render) results: Vec<vlk_ir::ir::ResultRegister>,
     /// The function returns nothing: a `return` carries no value.

@@ -233,6 +233,11 @@ Code: [crates/render/src/render/](../crates/render/src/render/).
   show that it is never a NaN and always rounds into the integer type. Otherwise a helper gives the
   result the instruction defines for a NaN and for values outside the type, since the cast is
   undefined there ([crates/render/src/render/float_conversions.rs](../crates/render/src/render/float_conversions.rs)).
+- **Unaligned accesses**: reading several bytes through `uint64_t *` tells a C compiler that the
+  address is aligned, and it may then drop a mask such as `p & ~7`. Where a function accesses memory
+  at an address with its low bits cleared, its other accesses from the same address go through
+  `vlk_unaligned_u64` and the like, types aligned to a byte that may alias others
+  ([crates/render/src/render/unaligned.rs](../crates/render/src/render/unaligned.rs)).
 - **Output**: helper definitions and declarations the code needs are printed once, at the top of
   the file, so the output compiles on its own.
 

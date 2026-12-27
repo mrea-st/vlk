@@ -620,7 +620,7 @@ pub(crate) fn field_address(addr: &Expr, ctx: &Ctx<'_>) -> Option<String> {
 
 /// The structure the pointer `expr` points at: a register's, or a local's
 /// the frame holds it in.
-fn pointee_of(expr: &Expr, ctx: &Ctx<'_>) -> Option<String> {
+pub(super) fn pointee_of(expr: &Expr, ctx: &Ctx<'_>) -> Option<String> {
     pointer_target(expr, ctx)?.structure().map(str::to_owned)
 }
 

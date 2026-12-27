@@ -42,6 +42,7 @@ pub mod structure;
 mod support;
 mod symbols;
 mod transfers;
+mod unaligned;
 mod unit;
 mod variables;
 mod variadic;

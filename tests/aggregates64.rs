@@ -214,7 +214,7 @@ long long use_none(long long x) { struct words r = words(0); return r.a * 2 + r.
 #[test]
 fn results_in_memory_that_cannot_be_followed_are_returned() {
     let program = common::Program::default();
-    let source = "struct table { long long v[24]; };
+    let source = "struct table { int v[24]; };
 struct large { long long a, b, c, d; };
 struct words { long long a, b; };
 struct table filled(int x) { struct table r; for (int i = 0; i < 24; i++) r.v[i] = x * i ^ x >> (i & 7); return r; }
@@ -239,7 +239,6 @@ long long use_beside(long long x) { struct words p = { x, 7 }; struct large r = 
             argument.as_str(),
             "-g",
             level,
-            "-fno-vectorize",
             "-ffreestanding",
             "-fno-inline",
         ];
