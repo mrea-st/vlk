@@ -464,8 +464,7 @@ impl State {
         let mut unfollowed = Vec::new();
         let differing = self.unknown.union(other.unknown);
         let differing = differing.difference(self.unknown.intersection(other.unknown));
-        let listed = self.registers.iter().chain(other.registers.iter());
-        let listed = listed.map(|(index, _)| index);
+        let listed = self.registers.differing(&other.registers);
         let mut indexes: Vec<RegisterIndex> = differing.iter().chain(listed).collect();
         indexes.sort_unstable();
         indexes.dedup();
@@ -490,7 +489,7 @@ impl State {
                 changed = true;
             }
         }
-        for (slot, _) in self.slots.iter().chain(other.slots.iter()) {
+        for slot in self.slots.differing(&other.slots) {
             let held = |state: &State| state.slots.get(slot).map_or(Value::Other, |(_, held)| held);
             let (held, incoming) = (held(self), held(other));
             if held != incoming {

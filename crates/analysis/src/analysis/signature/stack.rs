@@ -311,13 +311,11 @@ impl CallerFrame {
                     }
                 }
                 StmtKind::Call(_) if self.go_assembly && effects => {
-                    uses.handed.extend(
-                        vlk_ir::ir::visit::statement_reads(stmt)
-                            .iter()
-                            .filter_map(|register| state.register(*register).stack())
-                            .filter(|at| *at >= self.start)
-                            .map(|at| self.slot(at)),
-                    );
+                    vlk_ir::ir::visit::for_each_read(stmt, |register| {
+                        let at = state.register(register).stack();
+                        let handed = at.filter(|at| *at >= self.start);
+                        uses.handed.extend(handed.map(|at| self.slot(at)));
+                    });
                 }
                 StmtKind::Call(_) if self.passes_on_stack => {
                     uses.hands_first |= self.hands_first(&state);
@@ -335,8 +333,8 @@ impl CallerFrame {
             {
                 state.place_stack_pointer(offset);
             }
-            vlk_ir::ir::visit::for_each_write(stmt, |register| {
-                arguments.remove(&register);
+            arguments.retain(|register, _| {
+                !vlk_ir::ir::visit::statement_writes_register(stmt, *register)
             });
             if let Some((register, Some(slot))) = loaded {
                 arguments.insert(register, slot);

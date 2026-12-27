@@ -42,9 +42,22 @@ impl Known {
     }
 
     fn of(&self, state: &[u64]) -> Vec<Source> {
-        let holds = |bit: &usize| state[self.start + bit / 64] >> (bit % 64) & 1 != 0;
-        let held = (0..self.sources.len()).filter(holds);
-        held.map(|bit| self.sources[bit]).collect()
+        let words = state[self.start..self.end()].iter();
+        let mut held =
+            Vec::with_capacity(words.clone().map(|word| word.count_ones() as usize).sum());
+        for (sources, &word) in self.sources.chunks(64).zip(words) {
+            let holds = |(bit, _): &(usize, &Source)| word >> bit & 1 != 0;
+            if word != 0 {
+                held.extend(
+                    sources
+                        .iter()
+                        .enumerate()
+                        .filter(holds)
+                        .map(|(_, source)| *source),
+                );
+            }
+        }
+        held
     }
 }
 

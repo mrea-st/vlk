@@ -1,22 +1,30 @@
 use std::collections::{BTreeMap, VecDeque};
 use vlk_arch::arch::RegisterIndex;
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 use vlk_types::types::Registers;
 
+use vlk_ir::ir::cfg::Cfg;
+use vlk_ir::ir::visit::for_each_expr_read;
 use vlk_ir::ir::{Block, Expr, Stmt, StmtKind};
 
-type Writes = Vec<Vec<Option<Registers>>>;
+use crate::analysis::sorted::Sorted;
+use crate::registers::RegisterSet;
+
+type Constants = Sorted<RegisterIndex, u64>;
 type Entries = BTreeMap<Vec<(RegisterIndex, u64)>, Registers>;
 
+/// The registers written on every path to each block, none for a block no path leads to.
+///
 /// Keeps boolean assignments separate at joins so a guarded read does not
 /// require an entry value when every path enabling it first writes it.
 /// Exceeding the state budget leaves the ordinary analysis in use.
-/// `written_by` gives what a statement writes.
+/// `writes` gives what each statement of each block writes.
 pub(super) fn definite_writes(
     blocks: &[Block],
-    written_by: &dyn Fn(&Stmt) -> Registers,
-) -> Option<Writes> {
+    cfg: &Cfg,
+    writes: &[Vec<Registers>],
+) -> Option<Vec<Option<Registers>>> {
     let mut guards = FxHashSet::default();
     for stmt in blocks.iter().flat_map(|block| &block.stmts) {
         if let StmtKind::Assign {
@@ -31,100 +39,82 @@ pub(super) fn definite_writes(
     if guards.is_empty() || guards.len() > 6 || blocks.is_empty() {
         return None;
     }
-    let writes: Vec<Vec<Registers>> = blocks
+    let deciding: Vec<Vec<usize>> = blocks
         .iter()
-        .map(|block| block.stmts.iter().map(written_by).collect())
+        .zip(writes)
+        .map(|(block, writes)| deciding(&block.stmts, writes, &guards))
         .collect();
-    let normal = vlk_ir::ir::cfg::Cfg::normal(blocks).successors;
-    let starts = vlk_ir::ir::cfg::index(blocks);
+    let within: Vec<Registers> = writes
+        .iter()
+        .map(|writes| {
+            writes
+                .iter()
+                .copied()
+                .fold(Registers::default(), Registers::union)
+        })
+        .collect();
     let mut entering: Vec<Entries> = vec![BTreeMap::new(); blocks.len()];
     entering[0].insert(Vec::new(), Registers::default());
     let mut pending = VecDeque::from([(0, Vec::new())]);
-    let mut result: Writes = blocks
-        .iter()
-        .map(|block| vec![None; block.stmts.len()])
-        .collect();
     let mut visits = 0usize;
     while let Some((index, key)) = pending.pop_front() {
         visits = visits.saturating_add(1);
         if visits > blocks.len().saturating_mul(64) {
             return None;
         }
-        let mut written = entering[index][&key];
-        let mut constants: FxHashMap<RegisterIndex, u64> = key.into_iter().collect();
+        let written = entering[index][&key].union(within[index]);
+        let mut constants: Constants = key.into_iter().collect();
         let mut branch = None;
-        for (position, stmt) in blocks[index].stmts.iter().enumerate() {
-            match &mut result[index][position] {
-                Some(before) => *before = before.intersection(written),
-                before @ None => *before = Some(written),
-            }
-            let assigned = match &stmt.kind {
+        for &position in &deciding[index] {
+            let known =
+                |value| vlk_ir::ir::semantics::evaluate(value, &|register| constants.get(register));
+            match &blocks[index].stmts[position].kind {
                 StmtKind::Assign { dest, value, .. } => {
-                    vlk_ir::ir::semantics::evaluate(value, &|register| {
-                        constants.get(&register).copied()
-                    })
-                    .map(|value| {
-                        (
-                            dest.index,
-                            value & vlk_ir::ir::semantics::mask(u32::from(dest.width)),
-                        )
-                    })
+                    let value = known(value);
+                    constants.retain(|register, _| !writes[index][position].contains(register));
+                    if let Some(value) = value {
+                        let mask = vlk_ir::ir::semantics::mask(u32::from(dest.width));
+                        constants.insert(dest.index, value & mask);
+                    }
                 }
-                _ => None,
-            };
-            for register in writes[index][position].iter() {
-                constants.remove(&register);
-                written.insert(register);
-            }
-            if let Some((register, value)) = assigned {
-                constants.insert(register, value);
-            }
-            if let StmtKind::Brif {
-                cond,
-                width,
-                lhs,
-                rhs,
-                ..
-            } = &stmt.kind
-            {
-                let value = |expr| {
-                    vlk_ir::ir::semantics::evaluate(expr, &|register| {
-                        constants.get(&register).copied()
-                    })
-                };
-                if let (Some(a), Some(b)) = (value(lhs), value(rhs)) {
-                    branch = Some(vlk_ir::ir::semantics::holds(*cond, a, b, u32::from(*width)));
+                StmtKind::Brif {
+                    cond,
+                    width,
+                    lhs,
+                    rhs,
+                    ..
+                } => {
+                    if let (Some(a), Some(b)) = (known(lhs), known(rhs)) {
+                        branch = Some(vlk_ir::ir::semantics::holds(*cond, a, b, u32::from(*width)));
+                    }
                 }
+                _ => constants.retain(|register, _| !writes[index][position].contains(register)),
             }
         }
-        let mut key: Vec<_> = constants
-            .into_iter()
+        let key: Vec<_> = constants
+            .iter()
             .filter(|(register, _)| guards.contains(register))
             .collect();
-        key.sort_unstable();
-        let mut successors = normal[index].to_vec();
-        if let Some(Stmt {
-            kind: StmtKind::Brif { target, .. },
-            ..
-        }) = blocks[index].stmts.last()
-            && let Some(taken) = branch
-        {
-            let target = starts.get(target).copied();
-            successors.retain(|next| {
-                if taken {
-                    Some(*next) == target
-                } else {
-                    *next == index + 1
-                }
-            });
-        }
-        for next in successors {
+        let branch = branch.zip(match blocks[index].stmts.last() {
+            Some(Stmt {
+                kind: StmtKind::Brif { target, .. },
+                ..
+            }) => Some(*target),
+            _ => None,
+        });
+        for &next in &cfg.successors[index] {
+            let leads = match branch {
+                Some((true, target)) => blocks[next].start == target,
+                Some((false, _)) => next == index + 1,
+                None => true,
+            };
+            if !leads {
+                continue;
+            }
             let changed = match entering[next].get_mut(&key) {
                 Some(before) => {
                     let kept = before.intersection(written);
-                    let changed = kept != *before;
-                    *before = kept;
-                    changed
+                    vlk_ir::ir::cfg::replace(before, kept)
                 }
                 None => {
                     if entering[next].len() >= 16 {
@@ -139,5 +129,33 @@ pub(super) fn definite_writes(
             }
         }
     }
-    Some(result)
+    let every = |ways: Entries| ways.into_values().reduce(Registers::intersection);
+    Some(entering.into_iter().map(every).collect())
+}
+
+/// The statements of a block, ascending, that can tell what `guards` hold after it or which
+/// way it branches. `writes` gives what each of them writes.
+fn deciding(stmts: &[Stmt], writes: &[Registers], guards: &FxHashSet<RegisterIndex>) -> Vec<usize> {
+    let mut asked: RegisterSet = guards.iter().copied().collect();
+    let mut machine: Registers = guards.iter().copied().collect();
+    let mut found = Vec::new();
+    for (position, stmt) in stmts.iter().enumerate().rev() {
+        let read = match &stmt.kind {
+            StmtKind::Assign { dest, value, .. } if asked.contains(dest.index) => {
+                [Some(value), None]
+            }
+            StmtKind::Brif { lhs, rhs, .. } => [Some(lhs), Some(rhs)],
+            _ if !writes[position].intersection(machine).is_empty() => [None, None],
+            _ => continue,
+        };
+        found.push(position);
+        for value in read.into_iter().flatten() {
+            for_each_expr_read(value, &mut |register| {
+                asked.insert(register);
+                machine.insert(register);
+            });
+        }
+    }
+    found.reverse();
+    found
 }

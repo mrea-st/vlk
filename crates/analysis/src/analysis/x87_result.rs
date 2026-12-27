@@ -112,25 +112,26 @@ pub(super) fn x87_result(program: &Program, addr: u64, blocks: &[Block]) -> Opti
 /// which nothing took: a function returns with the stack empty but for its result.
 pub(super) fn left_by_calls(blocks: &[Block]) -> Vec<bool> {
     use vlk_ir::ir::cfg;
+    // How many statements after a call that leaves one still put it there.
+    let puts = |stmt: &Stmt| {
+        let call = stmt.call().filter(|call| call.kind != CallKind::Tail)?;
+        if lift::leaves_extended(stmt) {
+            return Some(0);
+        }
+        let mut outputs = call.outputs.iter();
+        outputs
+            .any(|output| output.register == X87_RESULT)
+            .then_some(2)
+    };
+    let mut stmts = blocks.iter().flat_map(|block| &block.stmts);
+    if !stmts.any(|stmt| puts(stmt).is_some()) {
+        return vec![false; blocks.len()];
+    }
     // Whether the float is there, and how many statements still put it there.
     let mut analysis = cfg::analysis(
         |(left, putting): &mut (bool, usize), _, stmt| {
-            let returns = !matches!(
-                stmt.call(),
-                Some(Call {
-                    kind: CallKind::Tail,
-                    ..
-                })
-            );
-            if returns && lift::leaves_extended(stmt) {
-                (*left, *putting) = (true, 0);
-            } else if returns
-                && stmt
-                    .call_outputs()
-                    .iter()
-                    .any(|output| output.register == X87_RESULT)
-            {
-                (*left, *putting) = (true, 2);
+            if let Some(more) = puts(stmt) {
+                (*left, *putting) = (true, more);
             } else if *putting > 0 {
                 *putting -= 1;
             } else {

@@ -27,7 +27,8 @@ use vlk_program::program::{
     Summary, Undecided, UsedFloats,
 };
 use vlk_types::types::{
-    AbiLocation, AbiPiece, CType, CallKind, Convention, Passing, Precision, RegisterClass, ValueAbi,
+    AbiLocation, AbiPiece, CType, CallKind, Convention, Passing, Precision, RegisterClass,
+    Registers, ValueAbi,
 };
 
 /// Where the value of a register comes from.
@@ -2903,6 +2904,15 @@ fn sites_of(
     } else {
         FxHashSet::default()
     };
+    // The registers and the upper halves of those that are the lower one of a vector.
+    let halved = |register: RegisterIndex| {
+        vector_half(image.isa, register) == Some(false)
+            && vector_half(image.isa, register + 1) == Some(true)
+    };
+    let upper = registers.iter().filter(|register| halved(**register));
+    let watched: Registers = (registers.iter().copied())
+        .chain(upper.map(|register| register + 1))
+        .collect();
     let mut kept: FxHashSet<(usize, usize)> = FxHashSet::default();
     let mut locals: FxHashSet<(usize, usize)> = FxHashSet::default();
     // The writes that set an argument register to what another one holds, by that of it.
@@ -2953,13 +2963,21 @@ fn sites_of(
             }
             read.clear();
             vlk_ir::ir::visit::for_each_read(stmt, |register| read.push(register));
-            for (register, sources) in registers.iter().zip(&sources) {
+            // Only these may read registers they do not name.
+            let unnamed = matches!(
+                &stmt.kind,
+                StmtKind::Call(_)
+                    | StmtKind::Ret { .. }
+                    | StmtKind::BrIndirect { .. }
+                    | StmtKind::Unsupported { .. }
+            );
+            let reads = unnamed || read.iter().any(|register| watched.contains(*register));
+            for (register, sources) in registers.iter().zip(&sources).filter(|_| reads) {
                 if !may_read(stmt, *register, &read, convention) {
                     // What takes the upper half of a vector is not the call.
-                    if vector_half(image.isa, *register) == Some(false)
-                        && vector_half(image.isa, *register + 1) == Some(true)
-                        && !call
+                    if !call
                         && read.contains(&(*register + 1))
+                        && halved(*register)
                         && !stores_to_frame(stmt, *register + 1, &frame)
                     {
                         let before = sources.iter().filter_map(|source| match source {

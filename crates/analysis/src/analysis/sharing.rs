@@ -602,24 +602,25 @@ pub(super) fn direct_callees(ir: &vlk_ir::ir::FunctionIr) -> impl Iterator<Item 
         })
 }
 
+fn for_each_number(value: &Expr, see: &mut impl FnMut(u64)) {
+    match value {
+        Expr::Const(number, _) => see(*number),
+        _ => vlk_ir::ir::visit::for_each_child(value, |child| for_each_number(child, see)),
+    }
+}
+
 /// The functions `ir` is, calls directly or takes the address of.
 pub fn mentioned(image: &vlk_loader::loader::Image, ir: &vlk_ir::ir::FunctionIr) -> BTreeSet<u64> {
     let mut found = BTreeSet::from([ir.addr]);
     found.extend(direct_callees(ir));
-    let mut operands: Vec<&Expr> = ir
-        .code
-        .blocks
-        .iter()
-        .flat_map(|block| &block.stmts)
-        .flat_map(vlk_ir::ir::Stmt::operands)
-        .collect();
-    while let Some(value) = operands.pop() {
-        operands.extend(vlk_ir::ir::visit::children(value));
-        if let Expr::Const(address, _) = value
-            && image.functions.contains_key(address)
-        {
-            found.insert(*address);
+    let mut see = |address| {
+        if image.functions.contains_key(&address) {
+            found.insert(address);
         }
+    };
+    let stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
+    for operand in stmts.flat_map(vlk_ir::ir::Stmt::operands) {
+        for_each_number(operand, &mut see);
     }
     found
 }

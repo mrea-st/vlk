@@ -11,6 +11,9 @@ impl<K, V> Default for Sorted<K, V> {
 
 impl<K: Copy + Ord, V: Copy + PartialEq> Sorted<K, V> {
     fn place(&self, key: K) -> Result<usize, usize> {
+        if self.0.last().is_none_or(|(last, _)| *last < key) {
+            return Err(self.0.len());
+        }
         self.0.binary_search_by(|(held, _)| held.cmp(&key))
     }
 
@@ -51,6 +54,31 @@ impl<K: Copy + Ord, V: Copy + PartialEq> Sorted<K, V> {
         self.0.retain(|(key, value)| keep(*key, *value));
     }
 
+    /// The keys, ascending, that this and `other` do not hold alike.
+    pub(super) fn differing<'a>(&'a self, other: &'a Self) -> impl Iterator<Item = K> + 'a
+    where
+        K: 'a,
+        V: 'a,
+    {
+        let (mut one, mut other) = (self.0.as_slice(), other.0.as_slice());
+        std::iter::from_fn(move || {
+            loop {
+                let (key, alike) = match (one.first(), other.first()) {
+                    (Some(first), Some(second)) => (first.0.min(second.0), first == second),
+                    (first, second) => (first.or(second)?.0, false),
+                };
+                for held in [&mut one, &mut other] {
+                    if held.first().is_some_and(|(first, _)| *first == key) {
+                        *held = &held[1..];
+                    }
+                }
+                if !alike {
+                    return Some(key);
+                }
+            }
+        })
+    }
+
     /// Keeps what `other` holds alike, and tells whether that changed anything.
     pub(super) fn agree(&mut self, other: &Self) -> bool {
         let before = self.0.len();
@@ -72,5 +100,22 @@ impl<K: Copy + Ord, V: Copy + PartialEq> FromIterator<(K, V)> for Sorted<K, V> {
         let mut found = Self::default();
         found.extend(held);
         found
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_not_held_alike_come_once_and_ascending() {
+        let one: Sorted<u32, char> = [(1, 'a'), (3, 'b'), (4, 'c'), (7, 'd')]
+            .into_iter()
+            .collect();
+        let other = [(9, 'e'), (4, 'x'), (3, 'b'), (2, 'f')]
+            .into_iter()
+            .collect();
+        assert_eq!(one.differing(&other).collect::<Vec<_>>(), [1, 2, 4, 7, 9]);
+        assert_eq!(one.differing(&one).count(), 0);
     }
 }

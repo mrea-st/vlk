@@ -8,6 +8,7 @@ use vlk_ir::ir::{Block, Call, Expr, Operation, Select, Stmt, StmtKind};
 use vlk_prototypes::prototypes::preferred;
 use vlk_types::types::{Access, CType, Convention, Param, Registers};
 
+use crate::registers::RegisterMap;
 use crate::types::pointer_return::CalleePrototypeLookup;
 use crate::types::variables::unwrapped;
 
@@ -199,10 +200,13 @@ struct Flow {
 
 impl Flow {
     fn of(blocks: &[Block], isa: Isa, convention: Convention) -> Self {
-        let mut numbers: FxHashMap<RegisterIndex, usize> = FxHashMap::default();
+        let mut numbers = RegisterMap::default();
+        let mut count = 0usize;
         let mut number = |register: RegisterIndex| {
-            let next = numbers.len();
-            *numbers.entry(register).or_insert(next)
+            *numbers.or_insert_with(register, || {
+                count += 1;
+                count - 1
+            })
         };
         let results = convention.results().iter().copied().map(&mut number);
         let results = results.collect();
@@ -216,15 +220,16 @@ impl Flow {
         let mut effects_of = |stmts: &[Stmt], position: usize| {
             let stmt = &stmts[position];
             let start = registers.len();
+            let assigns = matches!(&stmt.kind, StmtKind::Assign { .. });
             let mut vectors = false;
             vlk_ir::ir::visit::for_each_write(stmt, |register| {
-                vectors |= vector(register);
-                registers.extend(numbers.get(&register));
+                vectors |= assigns && vector(register);
+                registers.extend(numbers.get(register));
             });
             let written = registers.len();
             vlk_ir::ir::visit::for_each_read(stmt, |register| {
-                vectors |= vector(register);
-                registers.push(numbers[&register]);
+                vectors |= assigns && vector(register);
+                registers.extend(numbers.get(register));
             });
             Effects {
                 writes: start..written,
@@ -251,7 +256,7 @@ impl Flow {
             effects,
             registers,
             results,
-            words: numbers.len().div_ceil(64),
+            words: count.div_ceil(64),
         }
     }
 
@@ -1594,39 +1599,39 @@ fn register_inputs(
     } else {
         Cfg::normal(blocks)
     };
-    // A register read before it is written is an argument.
-    let mut writes = Writes {
-        float_arguments,
-        lost: convention.clobbered(),
-        go,
-    };
-    let entry: Vec<Registers> = vlk_ir::ir::cfg::forward_on_known_ways(
-        &mut writes,
-        blocks,
-        &cfg,
-        [(0, Registers::default())],
-    )
-    .into_iter()
-    .map(|entry| entry.unwrap_or(universe))
-    .collect();
+    let writes: Vec<Vec<Registers>> = blocks
+        .iter()
+        .map(|block| {
+            let stmts = block.stmts.iter();
+            stmts
+                .map(|stmt| written_by(stmt, float_arguments, go))
+                .collect()
+        })
+        .collect();
     let needed = known_inputs
         .then(|| needed_assignments(blocks, &cfg, isa, convention))
         .flatten();
-    let path_writes = if known_inputs && cfg.unwinds.items().is_empty() {
-        paths::definite_writes(blocks, &|stmt| written_by(stmt, float_arguments, go))
-    } else {
-        None
-    };
+    // A register read before it is written is an argument.
+    let entry = (known_inputs && cfg.unwinds.items().is_empty())
+        .then(|| paths::definite_writes(blocks, &cfg, &writes))
+        .flatten()
+        .unwrap_or_else(|| {
+            let mut writes = Writes {
+                writes: &writes,
+                lost: convention.clobbered(),
+            };
+            let start = [(0, Registers::default())];
+            vlk_ir::ir::cfg::forward_on_known_ways(&mut writes, blocks, &cfg, start)
+                .into_iter()
+                .map(|entry| Some(entry.unwrap_or(universe)))
+                .collect()
+        });
     let mut used = FxHashSet::default();
     for (index, block) in blocks.iter().enumerate() {
-        let mut written = entry[index];
+        let Some(mut written) = entry[index] else {
+            continue;
+        };
         for (position, stmt) in block.stmts.iter().enumerate() {
-            if let Some(paths) = &path_writes {
-                let Some(before) = paths[index][position] else {
-                    continue;
-                };
-                written = before;
-            }
             // What is left in a result register after a call may be there for no caller.
             let left_by_call =
                 matches!(&stmt.kind, StmtKind::Ret { .. }) && written.contains(CALLED);
@@ -1782,7 +1787,7 @@ fn register_inputs(
                     }
                 }
             }
-            written = written.union(written_by(stmt, float_arguments, go));
+            written = written.union(writes[index][position]);
         }
     }
 
@@ -1856,17 +1861,17 @@ fn written_by(stmt: &Stmt, float_arguments: &[RegisterIndex], go: bool) -> Regis
 
 /// The registers written on every path to a statement.
 struct Writes<'a> {
-    float_arguments: &'a [RegisterIndex],
+    /// Those each statement of each block writes.
+    writes: &'a [Vec<Registers>],
     /// Those a call may change: unwinding restores only the others.
     lost: Registers,
-    go: bool,
 }
 
 impl Forward for Writes<'_> {
     type State = Registers;
 
-    fn step(&mut self, written: &mut Registers, _: Place, stmt: &Stmt) {
-        *written = written.union(written_by(stmt, self.float_arguments, self.go));
+    fn step(&mut self, written: &mut Registers, at: Place, _: &Stmt) {
+        *written = written.union(self.writes[at.block][at.position]);
     }
 
     fn join(&self, known: &mut Registers, other: &Registers, _: usize) -> bool {
@@ -1892,23 +1897,26 @@ fn inherited_call_arguments(
         .iter()
         .rposition(|earlier| matches!(&earlier.kind, StmtKind::Call(_)))
         .map_or(0, |call| call + 1);
-    let mut set = FxHashSet::default();
+    let mut set = Registers::default();
+    let mut read = FxHashSet::default();
     for earlier in &block.stmts[since..position] {
-        let mut read = FxHashSet::default();
         for operand in earlier.operands() {
             vlk_ir::ir::visit::collect_used(operand, &mut read);
         }
-        set.retain(|register| !read.contains(register));
-        set.extend(vlk_ir::ir::visit::statement_writes(earlier));
+        for register in read.drain() {
+            set.remove(register);
+        }
+        vlk_ir::ir::visit::for_each_write(earlier, |register| set.insert(register));
     }
     if let Some(through) = through {
-        let mut read = FxHashSet::default();
         super::call_arguments::collect_used_by_target(through, &mut read);
-        set.retain(|register| !read.contains(register));
+        for register in read {
+            set.remove(register);
+        }
     }
     if let Some(last) = registers
         .iter()
-        .rposition(|register| set.contains(register))
+        .rposition(|register| set.contains(*register))
     {
         used.extend(&registers[..last]);
     }

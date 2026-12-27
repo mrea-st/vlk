@@ -11,6 +11,7 @@ use vlk_ir::ir::{Call, Expr, Stmt, StmtKind};
 
 use super::{Code, as_entered};
 use crate::analysis::{Program, summary, variadic};
+use crate::registers::RegisterSet;
 
 #[derive(Default)]
 pub(super) struct Own {
@@ -75,7 +76,7 @@ fn releases(code: &Code<'_>, at: Place) -> bool {
 impl Own {
     pub(super) fn of(code: &Code<'_>, program: Option<&Program>) -> Self {
         let mut own = Self::default();
-        let assigned: FxHashSet<RegisterIndex> = code
+        let assigned: RegisterSet = code
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)
@@ -84,6 +85,10 @@ impl Own {
                 _ => None,
             })
             .collect();
+        // An address in a register that nothing reads is not lost.
+        let state = code.frame.start();
+        let followed = assigned.iter().filter(|register| state.follows(*register));
+        let followed: Vec<RegisterIndex> = followed.collect();
         let mut homes = Vec::new();
         for (index, block) in code.blocks.iter().enumerate() {
             let Some(mut state) = code.frame.entry(index).cloned() else {
@@ -109,16 +114,15 @@ impl Own {
                 }
                 state.step(at, stmt);
             }
-            for next in code.cfg.successors[index]
-                .iter()
-                .filter_map(|next| code.frame.entry(*next))
-            {
-                // An address in a register that nothing reads is not lost.
-                let read = assigned.iter().filter(|register| state.follows(**register));
-                own.lost.extend(read.filter_map(|register| {
-                    let left = state.register(*register).in_frame()?;
-                    (next.register(*register) == Value::MayPoint).then_some((*register, left))
-                }));
+            let nexts = &code.cfg.successors[index];
+            for &register in &followed {
+                let Some(left) = state.register(register).in_frame() else {
+                    continue;
+                };
+                let mut nexts = nexts.iter().filter_map(|next| code.frame.entry(*next));
+                if nexts.any(|next| next.register(register) == Value::MayPoint) {
+                    own.lost.push((register, left));
+                }
             }
         }
         let lost = own
@@ -126,6 +130,9 @@ impl Own {
             .iter()
             .filter(|(register, _)| own.read_lost.contains(register));
         own.addressed.extend(lost.map(|(_, address)| *address));
+        // The lowest address from each base tells of those above it.
+        own.addressed.sort_unstable();
+        own.addressed.dedup_by_key(|address| address.base);
         own.accesses
             .retain(|access| access.stores || !releases(code, access.at));
         own.loaded = loaded(&own.accesses, code.cfg);

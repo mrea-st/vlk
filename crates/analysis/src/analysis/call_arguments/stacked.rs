@@ -9,7 +9,7 @@ use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::cfg::{Cfg, LandingPads, Place};
 use vlk_ir::ir::frame::{Address, Base, Frame, Rules, State, Value};
 use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
-use vlk_types::types::{CallKind, Convention};
+use vlk_types::types::{CallKind, Convention, Registers};
 
 use own::Own;
 use vlk_arch::arch::x86::EXTENDED_BYTES;
@@ -314,7 +314,7 @@ fn within_calls(stmts: &[Stmt], convention: Convention, entry: bool) -> Vec<bool
 struct Setup {
     stored: Stored,
     /// The argument registers written for it.
-    set: FxHashSet<RegisterIndex>,
+    set: Registers,
 }
 
 impl Setup {
@@ -327,7 +327,7 @@ impl Setup {
             joined
                 .stored
                 .retain(|place, word| way.stored.get(place) == Some(word));
-            joined.set.retain(|register| way.set.contains(register));
+            joined.set = joined.set.intersection(way.set);
         }
         joined
     }
@@ -385,7 +385,9 @@ impl Setup {
             for operand in stmt.operands() {
                 vlk_ir::ir::visit::collect_used(operand, &mut reads);
             }
-            self.set.retain(|register| !reads.contains(register));
+            for register in reads {
+                self.set.remove(register);
+            }
         }
         vlk_ir::ir::visit::for_each_write(stmt, |register| {
             if convention.arguments().contains(&register) {

@@ -5,6 +5,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_base::target::Isa;
 use vlk_ir::ir::cfg::{Cfg, Place, analysis, forward_on_known_ways, replace, visit};
+use vlk_ir::ir::visit::statement_writes_register;
 use vlk_ir::ir::{Block, Call, Expr, Operation, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_program::program::{FloatHeld, FloatOfCall, FloatsShown, Program, ReadAfterCalls};
@@ -548,12 +549,51 @@ struct Written {
     /// Some path leaves the float register as the caller passed it.
     entered: bool,
     held: FloatHeld,
-    /// The calls that may have left what the float register holds, ascending. `float` and
-    /// `held` tell of the other paths.
-    calls: Vec<Place>,
+    /// The calls that may have left what the float register holds. `float` and `held` tell of
+    /// the other paths.
+    calls: Calls,
     /// Those of them after which nothing wrote the integer register. `float_last` tells of
     /// the other paths.
-    calls_last: Vec<Place>,
+    calls_last: Calls,
+}
+
+/// Some of the calls that write the float register, a bit for each: no words where there are
+/// none.
+#[derive(Clone, Default, PartialEq)]
+struct Calls(Vec<u64>);
+
+impl Calls {
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    fn set_only(&mut self, number: usize) {
+        self.0.clear();
+        self.0.resize(number / 64 + 1, 0);
+        self.0[number / 64] = 1 << (number % 64);
+    }
+
+    fn contains(&self, number: usize) -> bool {
+        let word = self.0.get(number / 64);
+        word.is_some_and(|word| word >> (number % 64) & 1 != 0)
+    }
+
+    /// Adds `others`, and tells whether that changed anything.
+    fn unite(&mut self, others: &Self) -> bool {
+        if self.0.len() < others.0.len() {
+            self.0.resize(others.0.len(), 0);
+        }
+        let mut changed = false;
+        for (word, other) in self.0.iter_mut().zip(&others.0) {
+            changed |= other & !*word != 0;
+            *word |= other;
+        }
+        changed
+    }
 }
 
 impl Written {
@@ -571,37 +611,33 @@ impl Written {
         changed |= replace(&mut self.float_last, float_last);
         changed |= replace(&mut self.entered, entered);
         changed |= replace(&mut self.held, held);
-        changed |= unite(&mut self.calls, &other.calls);
-        changed |= unite(&mut self.calls_last, &other.calls_last);
+        changed |= self.calls.unite(&other.calls);
+        changed |= self.calls_last.unite(&other.calls_last);
         changed
     }
 
-    /// What is written where `returned` tells the float each call leaves in the register.
-    fn after_calls(mut self, returned: impl Fn(Place) -> Option<Precision>) -> Self {
-        for call in std::mem::take(&mut self.calls) {
-            let left = returned(call);
+    /// What is written where `returned` tells the float each of `calls` leaves in the register.
+    fn after_calls(
+        mut self,
+        calls: &[Place],
+        returned: impl Fn(Place) -> Option<Precision>,
+    ) -> Self {
+        let left_by = std::mem::take(&mut self.calls);
+        for (number, call) in calls.iter().enumerate() {
+            if !left_by.contains(number) {
+                continue;
+            }
+            let left = returned(*call);
             self.float &= left.is_some();
             self.held = self
                 .held
                 .join(left.map_or(FloatHeld::Unknown, FloatHeld::Float));
-            if self.calls_last.binary_search(&call).is_ok() {
+            if self.calls_last.contains(number) {
                 self.float_last = self.float_last.map(|last| last && left.is_some());
             }
         }
         self
     }
-}
-
-/// Adds `others` to `calls`, both ascending, and tells whether that changed anything.
-fn unite(calls: &mut Vec<Place>, others: &[Place]) -> bool {
-    if others.iter().all(|call| calls.binary_search(call).is_ok()) {
-        return false;
-    }
-    calls.extend(others);
-    calls.sort();
-    calls.dedup();
-    calls.shrink_to_fit();
-    true
 }
 
 fn returned_precision(
@@ -619,18 +655,30 @@ fn returned_precision(
     }
 }
 
-/// What each return finds, and whether the code shows the float register to hold a value where
-/// it is left as the caller passed it: only a parameter is one.
-fn written_at_returns(
-    blocks: &[Block],
-    image: &Image,
-    slot: RegisterIndex,
-) -> (Vec<Written>, bool) {
+/// What the returns of a function find in the float register.
+struct AtReturns {
+    returns: Vec<Written>,
+    /// The calls that write the register, ascending.
+    calls: Vec<Place>,
+    /// Whether the code shows the register to hold a value where it is left as the caller
+    /// passed it: only a parameter is one.
+    told: bool,
+}
+
+fn written_at_returns(blocks: &[Block], image: &Image, slot: RegisterIndex) -> AtReturns {
     // A push of the integer return register on entry, which only aligns
     // the stack: the pop that undoes it gives the register what it had.
     let sp = vlk_arch::arch::stack_pointer(image.isa);
     let at_stack = |addr: &Expr| matches!(addr, Expr::Reg { index, .. } if *index == sp);
     let pushed = pushes_result(blocks, sp);
+    let mut calls = Vec::new();
+    for (block, stmts) in blocks.iter().map(|block| &block.stmts).enumerate() {
+        for (position, stmt) in stmts.iter().enumerate() {
+            if stmt.call().is_some() && statement_writes_register(stmt, slot) {
+                calls.push(Place { block, position });
+            }
+        }
+    }
     let mut analysis = analysis(
         |state: &mut Written, at, stmt| match &stmt.kind {
             StmtKind::Assign {
@@ -665,19 +713,18 @@ fn written_at_returns(
                 };
             }
             StmtKind::Call(_) => {
-                let written = vlk_ir::ir::visit::statement_writes(stmt);
-                if written.contains(&vlk_arch::arch::RETURN) {
+                if statement_writes_register(stmt, vlk_arch::arch::RETURN) {
                     state.int = true;
                     state.float_last = Some(false);
                     state.calls_last.clear();
                 }
-                if written.contains(&slot) {
+                if let Ok(number) = calls.binary_search(&at) {
                     state.float = true;
                     state.float_last = Some(true);
                     state.entered = false;
                     state.held = FloatHeld::Either;
-                    state.calls = vec![at];
-                    state.calls_last.clone_from(&state.calls);
+                    state.calls.set_only(number);
+                    state.calls_last.set_only(number);
                 }
             }
             _ => {}
@@ -706,8 +753,13 @@ fn written_at_returns(
             });
         }
     });
+    drop(analysis);
     let told = parameter || returns.iter().all(|state| !state.entered);
-    (returns, told)
+    AtReturns {
+        returns,
+        calls,
+        told,
+    }
 }
 
 fn always_left(returns: &[Written]) -> bool {
@@ -735,8 +787,8 @@ pub(super) fn floats_shown(
         return FloatsShown::default();
     }
     let shown = |(position, &register)| {
-        let (returns, told) = written_at_returns(blocks, image, register);
-        let called = |at: Place| {
+        let found = written_at_returns(blocks, image, register);
+        let called = |at: &Place| {
             let stmt = &blocks[at.block].stmts[at.position];
             let stated = prototypes::called(image, stmt).filter(|_| position == 0);
             match (stated, crate::lift::called(image, stmt)) {
@@ -745,11 +797,16 @@ pub(super) fn floats_shown(
                 (None, None) => FloatOfCall::Stated(None),
             }
         };
-        (told && always_left(&returns)).then(|| {
-            let returns = returns.into_iter();
-            returns
-                .map(|state| (state.held, state.calls.into_iter().map(called).collect()))
-                .collect()
+        (found.told && always_left(&found.returns)).then(|| {
+            let left_by = |state: &Written| {
+                let calls = found.calls.iter().enumerate();
+                calls
+                    .filter(|(number, _)| state.calls.contains(*number))
+                    .map(|(_, at)| called(at))
+                    .collect()
+            };
+            let returns = found.returns.iter();
+            returns.map(|state| (state.held, left_by(state))).collect()
         })
     };
     registers.iter().enumerate().map_while(shown).collect()
@@ -789,7 +846,11 @@ pub(super) fn float_result_read(
     if blocks.is_empty() {
         return None;
     }
-    let (returns, told) = written_at_returns(blocks, image, slot);
+    let AtReturns {
+        returns,
+        calls,
+        told,
+    } = written_at_returns(blocks, image, slot);
     let returned = |call: Place| {
         returned_precision(
             image,
@@ -799,7 +860,7 @@ pub(super) fn float_result_read(
     };
     let returns: Vec<Written> = returns
         .into_iter()
-        .map(|state| state.after_calls(returned))
+        .map(|state| state.after_calls(&calls, returned))
         .collect();
     // A float the function itself puts there for nothing else shows a parameter as well.
     let made = || returns.iter().any(|state| state.held != FloatHeld::Either);
@@ -813,7 +874,7 @@ pub(super) fn float_result_read(
             && blocks
                 .iter()
                 .flat_map(|block| &block.stmts)
-                .any(|stmt| vlk_ir::ir::visit::statement_writes(stmt).contains(&slot))
+                .any(|stmt| statement_writes_register(stmt, slot))
             && read_by_callers()
     };
     let returned = floats && {
