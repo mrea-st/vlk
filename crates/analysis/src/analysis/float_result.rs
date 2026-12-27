@@ -23,8 +23,8 @@ pub(super) fn float_return_slot(image: &Image) -> Option<RegisterIndex> {
 }
 
 /// The integer return register may hold what the function used last to reach memory, so
-/// where its body does not decide, its callers do. A float the ABI has no register for is
-/// returned as integer bits.
+/// where its body does not decide, its callers do, as they do for an argument it returns as it
+/// got it. A float the ABI has no register for is returned as integer bits.
 pub(super) fn float_result_of(
     blocks: &[Block],
     program: &Program,
@@ -32,6 +32,14 @@ pub(super) fn float_result_of(
     callee_float: &dyn Fn(u64) -> u8,
 ) -> Option<Precision> {
     let image = program.image();
+    let slot = float_return_slot(image);
+    let returned = super::results::kept::returned_arguments(program, addr);
+    let argument = returned.iter().find(|(kept, _)| Some(*kept) == slot);
+    if let Some((_, precision)) = argument
+        && !super::results::first_integer_read(program, addr)
+    {
+        return Some(precision.unwrap_or(Precision::Double));
+    }
     let read = || {
         let after_calls =
             |register| read_after_calls(program, addr, register, &mut FxHashSet::default());

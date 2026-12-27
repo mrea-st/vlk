@@ -464,7 +464,10 @@ fn further_used(program: &Program, addr: u64) -> Uses {
         return none(0);
     }
     let uses = uses_by_callers(program, addr);
-    let left = !go && registers::second_left(program, addr);
+    let returned = kept::registers(program, addr);
+    let left = !go
+        && (returned.contains(convention.integer_results()[1])
+            || registers::second_left(program, addr));
     if uses.is_empty() && !go && !left {
         return none(0);
     }
@@ -478,20 +481,16 @@ fn further_used(program: &Program, addr: u64) -> Uses {
     };
     // Elsewhere a function may leave the second register unset where its
     // value has no second word, as an absent slice has none.
-    let (first, taken) = if go {
-        (
-            convention.results()[0],
-            integers_taken(convention, &summary),
-        )
-    } else {
-        (
-            RETURN,
-            usize::from(convention.arguments().contains(&RETURN)),
-        )
-    };
+    let first = if go { convention.results()[0] } else { RETURN };
     let registers: Vec<RegisterIndex> = std::iter::once(first)
         .chain(results.iter().copied())
         .collect();
+    let taken = if go {
+        let taken = integers_taken(convention, &summary);
+        registers.iter().copied().take(taken).collect()
+    } else {
+        returned::entered(program, addr, convention)
+    };
     let mut active = FxHashSet::from_iter([addr]);
     let set = returned::set_on_every_path(
         &own,
@@ -667,7 +666,7 @@ pub(crate) fn returns_unset(
     returned::set_on_every_path(
         blocks,
         &registers[..1],
-        taken.min(1),
+        taken,
         &mut |call| returned::integer_results_of(program, call, &mut active).0,
         &mut |call| returned::never_returns(program, call),
         returned::table_distance(program, addr),
@@ -1230,6 +1229,7 @@ fn event(
     }
 }
 
+pub(crate) mod kept;
 pub(crate) mod left;
 pub(crate) mod registers;
 pub(crate) use registers::{first_integer_read, float_members, result_registers};

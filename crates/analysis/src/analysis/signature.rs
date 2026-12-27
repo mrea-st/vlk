@@ -6,7 +6,7 @@ use vlk_base::target::Isa;
 use vlk_ir::ir::cfg::{Cfg, Forward, Place};
 use vlk_ir::ir::{Block, Call, Expr, Operation, Select, Stmt, StmtKind};
 use vlk_prototypes::prototypes::preferred;
-use vlk_types::types::{Access, CType, Convention, Param, Registers};
+use vlk_types::types::{Access, CType, Convention, Param, Precision, Registers};
 
 use crate::registers::RegisterMap;
 use crate::types::pointer_return::CalleePrototypeLookup;
@@ -460,6 +460,7 @@ pub(super) fn recover_for(
         &takes_single,
         stored,
         &unset,
+        &super::results::kept::returned_arguments(program, function.addr),
     );
     let outside = convention.outside_arguments();
     let mut registers: Vec<RegisterIndex> = Vec::new();
@@ -822,7 +823,7 @@ fn stored_at(
 
 /// Whether the instruction of the statement at `position` stores both halves of each of
 /// the vector registers whose low halves are `registers`.
-fn stored_whole(stmts: &[Stmt], position: usize, registers: &[RegisterIndex]) -> bool {
+pub(super) fn stored_whole(stmts: &[Stmt], position: usize, registers: &[RegisterIndex]) -> bool {
     let Stmt {
         at: Some(at),
         kind: StmtKind::Store { .. },
@@ -868,6 +869,7 @@ fn add_register_parameters(
         &[],
         callees,
         &|_, _| false,
+        &[],
     );
     if !recovered.known_inputs {
         return;
@@ -933,6 +935,7 @@ pub fn recover_with(
         &|_, _| false,
         Registers::default(),
         &|_| false,
+        &[],
     )
 }
 
@@ -974,7 +977,8 @@ fn only_saved(blocks: &[Block], registers: &[RegisterIndex]) -> bool {
 
 /// `takes_single` tells whether a call takes a float of single precision in a register,
 /// `stored` are the registers whose value on entry the body stores and never reads, and
-/// `unset` tells of another whether the calls show that nothing passes one.
+/// `unset` tells of another whether the calls show that nothing passes one. In the registers
+/// of `returned` the function returns what it finds there.
 #[expect(
     clippy::too_many_arguments,
     reason = "The registers a body reads depend on its blocks, its convention and the prototypes of the functions it calls together."
@@ -990,6 +994,7 @@ fn recover_in(
     takes_single: &dyn Fn(&Stmt, RegisterIndex) -> bool,
     stored: Registers,
     unset: &dyn Fn(RegisterIndex) -> bool,
+    returned: &[(RegisterIndex, Option<Precision>)],
 ) -> Signature {
     let (arguments, float_arguments) = match isa {
         Isa::Unsupported => (&[][..], &[][..]),
@@ -1005,6 +1010,7 @@ fn recover_in(
         float_arguments,
         callees,
         takes_single,
+        returned,
     );
     drop_stored(&mut recovered, blocks, stored);
     drop_unset(&mut recovered, blocks, arguments, float_arguments, unset);
@@ -1569,6 +1575,7 @@ fn register_inputs(
     float_arguments: &[RegisterIndex],
     callees: CalleePrototypeLookup<'_>,
     takes_single: &dyn Fn(&Stmt, RegisterIndex) -> bool,
+    returned: &[(RegisterIndex, Option<Precision>)],
 ) -> RegisterInputs {
     // AArch64's indirect result register is no argument, but whether the
     // body reads it says whether the function returns through memory.
@@ -1637,7 +1644,8 @@ fn register_inputs(
                 matches!(&stmt.kind, StmtKind::Ret { .. }) && written.contains(CALLED);
             // Results can pass incoming values through without an explicit read.
             if known_inputs && matches!(&stmt.kind, StmtKind::Ret { .. }) && !left_by_call {
-                for register in convention.results() {
+                let returned = returned.iter().map(|(register, _)| register);
+                for register in convention.results().iter().chain(returned) {
                     if !written.contains(*register) {
                         incoming.insert(*register);
                     }
@@ -1765,6 +1773,14 @@ fn register_inputs(
                     }
                 }
                 _ => {}
+            }
+            if matches!(&stmt.kind, StmtKind::Ret { .. }) {
+                for (register, precision) in returned {
+                    used.insert(*register);
+                    if !written.contains(*register) && *precision != Some(Precision::Single) {
+                        wide_inputs.insert(*register);
+                    }
+                }
             }
             for register in used.drain() {
                 if !written.contains(register) && !left_by_call {

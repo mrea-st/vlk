@@ -25,6 +25,11 @@ pub struct BodyShown {
     /// What it does with the results past the first integer one of the functions it calls,
     /// by their addresses.
     pub further_results: ByCallee<ResultUse>,
+    /// The registers of arguments and results some return finds as they were on entry.
+    pub untouched: Registers,
+    /// The argument registers no result comes back in that it reads after a call of a function,
+    /// before anything else is there, each with that function.
+    pub read_over_calls: Box<[(u64, RegisterIndex)]>,
     pub after_calls: ReadAfterCalls,
     pub floats: FloatsShown,
     /// Whether it may use a vector in a register, apart from what the functions it calls take
@@ -41,6 +46,10 @@ impl<T> ByCallee<T> {
     pub fn get(&self, callee: u64) -> Option<&T> {
         let found = self.0.binary_search_by_key(&callee, |(callee, _)| *callee);
         found.ok().map(|at| &self.0[at].1)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &(u64, T)> {
+        self.0.iter()
     }
 }
 

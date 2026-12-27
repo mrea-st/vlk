@@ -413,7 +413,7 @@ i386/float.O2.elf: 52 lines, 13 prelude lines, 10 variables, 21 casts, 0 registe
 i386/float.O2.nodebug.elf: 52 lines, 13 prelude lines, 10 variables, 21 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 4 nesting
 i386/frame_bounds.O0.elf: 31 lines, 5 prelude lines, 9 variables, 17 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 i386/frame_bounds.O2.elf: 25 lines, 3 prelude lines, 7 variables, 15 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
-i386/frame_bounds.O2.nodebug.elf: 25 lines, 3 prelude lines, 7 variables, 11 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
+i386/frame_bounds.O2.nodebug.elf: 25 lines, 3 prelude lines, 7 variables, 13 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 i386/imports.O2.stripped.so: 46 lines, 10 prelude lines, 8 variables, 24 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 i386/instruction_addresses.O0.elf: 29 lines, 7 prelude lines, 0 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 i386/instruction_addresses.O2.elf: 29 lines, 7 prelude lines, 4 variables, 1 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
@@ -846,7 +846,7 @@ mips32/float.O2.elf: 31 lines, 14 prelude lines, 4 variables, 0 casts, 0 registe
 mips32/float.O2.nodebug.elf: 31 lines, 14 prelude lines, 4 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 mips32/frame_bounds.O0.elf: 45 lines, 5 prelude lines, 17 variables, 18 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 mips32/frame_bounds.O2.elf: 26 lines, 3 prelude lines, 8 variables, 13 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
-mips32/frame_bounds.O2.nodebug.elf: 25 lines, 3 prelude lines, 8 variables, 9 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
+mips32/frame_bounds.O2.nodebug.elf: 26 lines, 3 prelude lines, 8 variables, 11 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 mips32/imports.O2.stripped.so: 50 lines, 10 prelude lines, 7 variables, 11 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 mips32/instruction_addresses.O0.elf: 29 lines, 7 prelude lines, 0 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 mips32/instruction_addresses.O2.elf: 27 lines, 7 prelude lines, 2 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
@@ -930,7 +930,7 @@ mips32be/float.O2.elf: 31 lines, 14 prelude lines, 4 variables, 0 casts, 0 regis
 mips32be/float.O2.nodebug.elf: 31 lines, 14 prelude lines, 4 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 mips32be/frame_bounds.O0.elf: 45 lines, 5 prelude lines, 17 variables, 18 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 mips32be/frame_bounds.O2.elf: 26 lines, 3 prelude lines, 8 variables, 13 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
-mips32be/frame_bounds.O2.nodebug.elf: 25 lines, 3 prelude lines, 8 variables, 9 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
+mips32be/frame_bounds.O2.nodebug.elf: 26 lines, 3 prelude lines, 8 variables, 11 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 mips32be/imports.O2.stripped.so: 50 lines, 10 prelude lines, 7 variables, 11 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 mips32be/instruction_addresses.O0.elf: 29 lines, 7 prelude lines, 0 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 mips32be/instruction_addresses.O2.elf: 27 lines, 7 prelude lines, 2 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
@@ -1014,7 +1014,7 @@ mips32r6/float.O2.elf: 32 lines, 13 prelude lines, 5 variables, 0 casts, 0 regis
 mips32r6/float.O2.nodebug.elf: 32 lines, 13 prelude lines, 5 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 mips32r6/frame_bounds.O0.elf: 46 lines, 5 prelude lines, 18 variables, 18 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 mips32r6/frame_bounds.O2.elf: 26 lines, 3 prelude lines, 8 variables, 13 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
-mips32r6/frame_bounds.O2.nodebug.elf: 25 lines, 3 prelude lines, 8 variables, 9 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
+mips32r6/frame_bounds.O2.nodebug.elf: 26 lines, 3 prelude lines, 8 variables, 11 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 mips32r6/imports.O2.stripped.so: 50 lines, 10 prelude lines, 7 variables, 11 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 mips32r6/instruction_addresses.O0.elf: 29 lines, 7 prelude lines, 0 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 mips32r6/instruction_addresses.O2.elf: 28 lines, 7 prelude lines, 2 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
@@ -1095,7 +1095,7 @@ mips32r6be/float.O2.elf: 32 lines, 13 prelude lines, 5 variables, 0 casts, 0 reg
 mips32r6be/float.O2.nodebug.elf: 32 lines, 13 prelude lines, 5 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 mips32r6be/frame_bounds.O0.elf: 46 lines, 5 prelude lines, 18 variables, 18 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 mips32r6be/frame_bounds.O2.elf: 26 lines, 3 prelude lines, 8 variables, 13 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
-mips32r6be/frame_bounds.O2.nodebug.elf: 25 lines, 3 prelude lines, 8 variables, 9 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
+mips32r6be/frame_bounds.O2.nodebug.elf: 26 lines, 3 prelude lines, 8 variables, 11 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 mips32r6be/imports.O2.stripped.so: 50 lines, 10 prelude lines, 7 variables, 11 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 mips32r6be/instruction_addresses.O0.elf: 29 lines, 7 prelude lines, 0 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 mips32r6be/instruction_addresses.O2.elf: 28 lines, 7 prelude lines, 2 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
@@ -1531,7 +1531,7 @@ powerpc/float.O2.elf: 40 lines, 14 prelude lines, 6 variables, 5 casts, 0 regist
 powerpc/float.O2.nodebug.elf: 40 lines, 14 prelude lines, 6 variables, 7 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 2 nesting
 powerpc/frame_bounds.O0.elf: 43 lines, 5 prelude lines, 15 variables, 18 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 powerpc/frame_bounds.O2.elf: 28 lines, 3 prelude lines, 10 variables, 13 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
-powerpc/frame_bounds.O2.nodebug.elf: 26 lines, 3 prelude lines, 9 variables, 9 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
+powerpc/frame_bounds.O2.nodebug.elf: 28 lines, 3 prelude lines, 10 variables, 11 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 powerpc/imports.O2.stripped.so: 42 lines, 10 prelude lines, 7 variables, 9 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 powerpc/instruction_addresses.O0.elf: 29 lines, 7 prelude lines, 0 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 powerpc/instruction_addresses.O2.elf: 34 lines, 7 prelude lines, 3 variables, 2 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
@@ -1703,7 +1703,7 @@ riscv32/float.O2.elf: 30 lines, 14 prelude lines, 3 variables, 2 casts, 0 regist
 riscv32/float.O2.nodebug.elf: 31 lines, 14 prelude lines, 3 variables, 2 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 riscv32/frame_bounds.O0.elf: 45 lines, 5 prelude lines, 17 variables, 16 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 riscv32/frame_bounds.O2.elf: 28 lines, 3 prelude lines, 10 variables, 13 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
-riscv32/frame_bounds.O2.nodebug.elf: 26 lines, 3 prelude lines, 9 variables, 9 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
+riscv32/frame_bounds.O2.nodebug.elf: 28 lines, 3 prelude lines, 10 variables, 11 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 riscv32/imports.O2.stripped.so: 46 lines, 10 prelude lines, 8 variables, 12 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 riscv32/instruction_addresses.O0.elf: 29 lines, 7 prelude lines, 0 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 riscv32/instruction_addresses.O2.elf: 34 lines, 7 prelude lines, 3 variables, 2 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting

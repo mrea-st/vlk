@@ -792,7 +792,7 @@ fn settle_clobbers(
     let sp = vlk_arch::arch::stack_pointer(image.isa);
     let mut current: FxHashMap<u64, Option<Registers>> = part
         .iter()
-        .map(|addr| (*addr, Some(Registers::default())))
+        .map(|addr| (*addr, Some(super::results::kept::registers(program, *addr))))
         .collect();
     let mut pending: Vec<u64> = part.to_vec();
     while !pending.is_empty() {
@@ -853,7 +853,8 @@ fn clobbers_of(program: &Program, addr: u64, blocks: &[Block]) -> Option<Registe
     let convention = crate::lift::convention_of(program, addr);
     let sp = vlk_arch::arch::stack_pointer(image.isa);
     if !image.go_code(addr) {
-        return super::clobbers::clobbers(blocks, convention, sp);
+        let kept = super::results::kept::registers(program, addr);
+        return super::clobbers::clobbers(blocks, convention, sp).map(|found| found.union(kept));
     }
     super::clobbers::clobbers(&without_stack_growth(image, addr, blocks), convention, sp)
 }

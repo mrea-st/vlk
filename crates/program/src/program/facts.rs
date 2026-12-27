@@ -12,6 +12,10 @@ use super::{Arguments, BodyShown, Lifts, ParameterKinds, Summary, pairs32};
 /// The bits observed of what each callee returns, for two ways the function's own is read.
 pub type ObservedResults = FxHashMap<u64, [u64; 2]>;
 
+/// Result registers in which a function returns arguments as it got them, with the precision of
+/// a float where its callers tell it.
+pub type ReturnedArguments = Arc<[(RegisterIndex, Option<Precision>)]>;
+
 /// What is derived from an image, each part on first use. The parts that are not saved
 /// are cheap to find again, or are needed only while a whole image is analyzed.
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -49,6 +53,14 @@ pub struct Facts {
     /// How many integer results past the first the callers of each Go
     /// function read, themselves or by returning them to theirs.
     pub further_results: Memo<u64, usize>,
+    /// What each function returns past its first result as it got it.
+    pub returned_arguments: Memo<u64, ReturnedArguments>,
+    /// Whether each function uses what it finds in a register on entry.
+    #[serde(skip)]
+    pub takes: Memo<(u64, RegisterIndex), bool>,
+    /// Whether callers keep values in registers they know a function to leave alone.
+    #[serde(skip)]
+    pub values_stay_over_calls: OnceLock<bool>,
     /// How many result registers each function sets on every path to its
     /// returns, by its own code and what its callees return; none where its
     /// code does not tell.
@@ -179,6 +191,7 @@ impl Facts {
             + self.parameter_kinds.len()
             + self.result_reads.len()
             + self.further_results.len()
+            + self.returned_arguments.len()
             + self.word_pairs.callers.len()
             + usize::from(self.branches_to.get().is_some())
             + usize::from(self.addressed.get().is_some())
@@ -197,6 +210,7 @@ impl Facts {
         self.second_left.clear();
         self.float_left.clear();
         self.float_reads.clear();
+        self.takes.clear();
         self.used_floats.clear();
         self.upper_uses.clear();
         self.read_after_calls.clear();

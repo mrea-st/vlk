@@ -122,6 +122,12 @@ has two for it; a function without a declared return type is then printed as ret
 structure when a direct caller reads the second register after the call. A return type from debug
 information or a library prototype is kept.
 
+A result may be an argument that the function leaves in its register, as the length of a slice whose
+start it moves. The code of the function does not show it: it is one where every direct call passes
+something in the register and a caller uses it after the call. Without a direct call, or where the
+compiler keeps other values in registers over calls it knows to leave them alone, such a result and
+its parameter are not printed.
+
 ## Calls through pointers
 
 vlk follows function addresses stored in memory and constant data words of the target's

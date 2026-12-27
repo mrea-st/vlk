@@ -260,7 +260,10 @@ fn floats_used(program: &Program, addr: u64) -> Uses {
         if left == 0 {
             return none(0);
         }
-        (floats_made(program, addr, PASSED_ON).min(left), left)
+        let kept = super::kept::registers(program, addr);
+        let kept = floats.iter().rposition(|register| kept.contains(*register));
+        let made = floats_made(program, addr, PASSED_ON);
+        (made.max(kept.map_or(0, |last| last + 1)).min(left), left)
     };
     let kept = |uses| of_floats(convention, uses) & ((1 << left) - 1);
     let callers = super::uses_by_callers(program, addr);
@@ -317,11 +320,19 @@ fn floats_left(program: &Program, addr: u64, passes: u8) -> Vec<Option<Precision
                 .get(at)
                 .map(|precision| precision.unwrap_or(Precision::Double)),
         };
-        shown
+        let mut left: Vec<Option<Precision>> = shown
             .iter()
             .flat_map(|shown| shown.floats.registers().enumerate())
             .map_while(|(at, returns)| left_on_every_path(returns, |call| left_by_call(call, at)))
-            .collect()
+            .collect();
+        let returned = super::kept::returned_arguments(program, addr);
+        for register in float_registers(convention).iter().skip(left.len()) {
+            let Some((_, precision)) = returned.iter().find(|(kept, _)| kept == register) else {
+                break;
+            };
+            left.push(*precision);
+        }
+        left
     })
 }
 
@@ -357,19 +368,35 @@ fn floats_read(program: &Program, addr: u64) -> Vec<Option<Precision>> {
         .iter()
         .map(|(_, uses)| furthest(of_floats(convention, uses.read)));
     let count = read.max().unwrap_or(0);
-    let import = |target| target == addr;
     float_registers(convention)[..count]
         .iter()
-        .map(|&register| {
-            let mut read = callers
-                .iter()
-                .filter_map(|(caller, _)| super::body(program, *caller))
-                .flat_map(|blocks| results_of(image, &blocks, register, &import, true))
-                .map(|(_, precision)| precision);
-            let first = read.next()?;
-            read.all(|precision| precision == first).then_some(first)
-        })
+        .map(|&register| precision_read(program, addr, register))
         .collect()
+}
+
+/// The precision of the float that the callers of the function at `addr` read in `register`
+/// after a call, where they agree.
+pub(super) fn precision_read(
+    program: &Program,
+    addr: u64,
+    register: RegisterIndex,
+) -> Option<Precision> {
+    let callers = super::uses_by_callers(program, addr);
+    let mut read = callers
+        .iter()
+        .filter_map(|(caller, _)| super::body(program, *caller))
+        .flat_map(|blocks| {
+            results_of(
+                program.image(),
+                &blocks,
+                register,
+                &|target| target == addr,
+                true,
+            )
+        })
+        .map(|(_, precision)| precision);
+    let first = read.next()?;
+    read.all(|precision| precision == first).then_some(first)
 }
 
 /// Whether the code of the function at `addr`, outside Go, leaves a value in the second

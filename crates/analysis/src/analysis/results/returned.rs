@@ -17,11 +17,12 @@ use vlk_ir::ir::visit::{
 use vlk_ir::ir::{BinOp, Block, Call, Expr, Operation, Stmt, StmtKind, is_temp};
 use vlk_loader::loader::{Image, Section};
 use vlk_program::program::Program;
-use vlk_types::types::{CType, Convention};
+use vlk_types::types::{CType, Convention, Registers};
 
 /// Whether an assignment gives `register` a value that every path from there returns with
 /// and none reads: compilers leave no such value but a result, or what an instruction gives
-/// besides what it is there for. One that also writes memory or another register tells nothing,
+/// besides what it is there for. An assignment that makes the register's next value of it reads
+/// it for nothing else. One that also writes memory or another register tells nothing,
 /// unless it loads both or the register gets the high word of a product: for the low one alone
 /// there is a multiplication that leaves no other. Nor does one whose flags are used. A constant
 /// counts with `constants`, unless others may be made of it.
@@ -110,9 +111,15 @@ fn leaves_counted(
                     || vlk_arch::arch::powerpc::condition_name(dest.index).is_some())
                 && !read.contains(&dest.index))
     };
+    // A sum the code adds to is read for no more than what it returns with.
+    let updates = |stmt: &Stmt| {
+        assigns(stmt)
+            && statement_reads_register(stmt, register)
+            && !reaches_through(stmt, register)
+    };
     // Whether some path may read the register, or not return with what it holds.
     let before = |stmt: &Stmt, after: bool| match &stmt.kind {
-        _ if idle(stmt) => after,
+        _ if idle(stmt) || updates(stmt) => after,
         StmtKind::Ret { .. } => false,
         StmtKind::Call(_) | StmtKind::Unsupported { .. } => true,
         _ => {
@@ -500,7 +507,7 @@ fn flags_read(isa: Isa, blocks: &[Block], cfg: &Cfg, from: (usize, usize)) -> bo
 }
 
 /// How many of `registers`, from the first, hold a value on every path to a
-/// return: one an assignment gives, one of the first `taken`, which are
+/// return: one an assignment gives, one of `taken`, which are
 /// arguments and set on entry, or a result of a call. `callee` tells how
 /// many of the convention's result registers, which `registers` begins, a
 /// call returns, or nothing where that is not known: then the
@@ -510,7 +517,7 @@ fn flags_read(isa: Isa, blocks: &[Block], cfg: &Cfg, from: (usize, usize)) -> bo
 pub(crate) fn set_on_every_path(
     blocks: &[Block],
     registers: &[RegisterIndex],
-    taken: usize,
+    taken: Registers,
     callee: &mut dyn FnMut(&Stmt) -> Option<usize>,
     never: &mut dyn FnMut(&Stmt) -> bool,
     leftover: Option<u64>,
@@ -613,7 +620,7 @@ pub(crate) fn set_on_every_path(
                     }
                     continue;
                 }
-                if index == 0 && position >= taken {
+                if index == 0 && !taken.contains(register) {
                     return false;
                 }
                 for &previous in &cfg.predecessors[index] {
@@ -737,26 +744,37 @@ pub(crate) fn never_returns(program: &Program, call: &Stmt) -> bool {
 }
 
 /// The result registers of the function at `addr` that hold integers, in
-/// order, and how many of them its arguments fill. Under a platform's
-/// convention only the first may be an argument, where it passes the
-/// first one.
+/// order, and those of them its arguments fill. Under a platform's
+/// convention the first may be one, where it passes the first argument, and
+/// another only where the callers tell.
 pub(crate) fn result_registers(
     program: &Program,
     addr: u64,
     convention: Convention,
-) -> (Vec<RegisterIndex>, usize) {
+) -> (Vec<RegisterIndex>, Registers) {
     let registers = convention.integer_results().to_vec();
     let taken = if convention.go_registers() {
-        vlk_loader::loader::go::argument_registers(program.image(), addr)
+        let count = vlk_loader::loader::go::argument_registers(program.image(), addr)
             .or_else(|| {
                 let arguments = super::super::summary::summary(program, addr).arguments?;
                 Some(arguments.count_in(convention.arguments()))
             })
-            .unwrap_or(registers.len())
+            .unwrap_or(registers.len());
+        registers.iter().copied().take(count).collect()
     } else {
-        usize::from(convention.arguments().contains(&RETURN))
+        entered(program, addr, convention)
     };
     (registers, taken)
+}
+
+/// The result registers a function outside Go has set on entry: the first, where it passes the
+/// first argument, and those it returns arguments in.
+pub(super) fn entered(program: &Program, addr: u64, convention: Convention) -> Registers {
+    let mut entered = super::kept::registers(program, addr);
+    if convention.arguments().contains(&RETURN) {
+        entered.insert(RETURN);
+    }
+    entered
 }
 
 /// How many integer results `call` leaves in the result

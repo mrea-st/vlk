@@ -1837,6 +1837,67 @@ pub(super) fn left_unset(program: &Program, addr: u64, register: RegisterIndex) 
     unset_by_callers(program, addr, register, &mut FxHashSet::default())
 }
 
+/// What the calls of a function in one of its callers have in an argument register.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Passed {
+    /// Something the caller may pass.
+    Argument,
+    /// What the caller was entered with, or the result of another call.
+    Unknown,
+    /// What another call left, which may be a result of it.
+    Left,
+    /// Nothing: another call changed a register for an argument before it.
+    Nothing,
+}
+
+/// What the calls of `callee` in the function at `caller` have in `register`, the least of all.
+pub(super) fn passed_in(
+    program: &Program,
+    caller: u64,
+    callee: u64,
+    register: RegisterIndex,
+) -> Passed {
+    let Some(sites) = states_in(program, caller, callee, register) else {
+        return Passed::Nothing;
+    };
+    let passed = sites.iter().map(|states| match &states[..] {
+        [] => Passed::Nothing,
+        [before @ .., _] if before.contains(&Register::Lost) => Passed::Nothing,
+        [.., Register::Lost] => Passed::Left,
+        [.., Register::Entered | Register::Given] => Passed::Unknown,
+        _ => Passed::Argument,
+    });
+    passed.max().unwrap_or(Passed::Argument)
+}
+
+/// What each call of `callee` in the function at `caller` has in the argument registers up to
+/// `register`, those of its kind; none for one that passes no argument there, and nothing where
+/// the caller has no body.
+fn states_in(
+    program: &Program,
+    caller: u64,
+    callee: u64,
+    register: RegisterIndex,
+) -> Option<Vec<Vec<Register>>> {
+    let image = program.image();
+    let blocks = lifted(program, caller)?;
+    let convention = crate::lift::convention_of(program, caller);
+    let through = super::indirect::register_calls(program, &blocks);
+    let targets = FxHashSet::from_iter([callee]);
+    let leaves = |stmt: &Stmt| given::left(program, stmt);
+    let sites = sites_of(image, &blocks, convention, &targets, &through, &leaves);
+    let of = |registers: &[RegisterIndex], states: &[Register]| {
+        let position = registers.iter().position(|other| *other == register)?;
+        Some(states[..=position].to_vec())
+    };
+    let states = |site: &Site| {
+        of(convention.arguments(), &site.integers)
+            .or_else(|| of(float_registers(image, convention), &site.floats))
+            .unwrap_or_default()
+    };
+    Some(sites.iter().map(states).collect())
+}
+
 fn unset_by_callers(
     program: &Program,
     addr: u64,
@@ -1846,27 +1907,15 @@ fn unset_by_callers(
     if !seen.insert(addr) {
         return false;
     }
-    let image = program.image();
-    let targets = FxHashSet::from_iter([addr]);
     let mut unset = false;
     for &caller in crate::lift::transfers::callers(program, addr).iter() {
-        let Some(blocks) = lifted(program, caller) else {
+        let Some(sites) = states_in(program, caller, addr, register) else {
             return false;
         };
-        let convention = crate::lift::convention_of(program, caller);
-        let through = super::indirect::register_calls(program, &blocks);
-        for site in sites_of(image, &blocks, convention, &targets, &through, &|stmt| {
-            given::left(program, stmt)
-        }) {
-            let of = |registers: &[RegisterIndex], states: &[Register]| {
-                let position = registers.iter().position(|other| *other == register)?;
-                Some(states[..=position].to_vec())
-            };
-            let Some(states) = of(convention.arguments(), &site.integers)
-                .or_else(|| of(float_registers(image, convention), &site.floats))
-            else {
+        for states in sites {
+            if states.is_empty() {
                 return false;
-            };
+            }
             if matches!(
                 states.last(),
                 Some(Register::Set | Register::Kept | Register::Handed)
@@ -3275,7 +3324,7 @@ fn landing_pads(image: &Image, blocks: &[Block]) -> Vec<(u64, Vec<(u64, u64)>)> 
 
 /// The stack pointer, and the frame pointer where the function sets it from
 /// the stack pointer as it starts.
-fn frame_registers(blocks: &[Block], isa: Isa) -> Vec<RegisterIndex> {
+pub(super) fn frame_registers(blocks: &[Block], isa: Isa) -> Vec<RegisterIndex> {
     let sp = vlk_arch::arch::stack_pointer(isa);
     let fp = vlk_arch::arch::frame_pointer(isa);
     let framed = blocks[0].stmts.iter().any(|stmt| {
@@ -3299,7 +3348,11 @@ fn based_on(expr: &Expr, registers: &[RegisterIndex]) -> bool {
     }
 }
 
-fn stores_to_frame(stmt: &Stmt, register: RegisterIndex, frame: &[RegisterIndex]) -> bool {
+pub(super) fn stores_to_frame(
+    stmt: &Stmt,
+    register: RegisterIndex,
+    frame: &[RegisterIndex],
+) -> bool {
     let StmtKind::Store { addr, value, .. } = &stmt.kind else {
         return false;
     };

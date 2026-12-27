@@ -105,6 +105,54 @@ fn both_words_of_an_undeclared_result_are_returned() {
     }
 }
 
+/// An argument a function returns past its first result, without a touch, comes back to the
+/// callers that use it: the printed functions compute what the source does.
+/// Skipped for a target the compiler does not have.
+#[test]
+fn arguments_returned_as_they_came_reach_the_caller() {
+    let program = common::Program::default();
+    let source = "typedef struct { long long a, b; } pair;
+typedef struct { long long n; double d; } mixed;
+typedef struct { double a, b; } floats;
+mixed scaled(long long n, double d) { return (mixed){n * 3, d}; }
+double use_scaled(long long x) { mixed m = scaled(x, x + 0.5); return m.n - m.d; }
+pair third(long long a, long long b, long long c) { return (pair){a + b, c}; }
+long long use_third(long long x) { pair p = third(x, 7, x ^ 9); return p.a * 3 + p.b; }
+pair outer(long long a, long long b, long long c) { return third(a + 1, b, c); }
+long long use_outer(long long x) { pair p = outer(5, x, x * 3); return p.a ^ p.b; }
+pair second(long long a, long long b) { while (a > 9) a -= 4; return (pair){a, b}; }
+long long use_second(long long x) { pair p = second(x * 5, x + 2); return p.a * 10 + p.b; }
+pair chosen(long long a, long long b, long long c) { if (a > b) c = 7; return (pair){a * b, c}; }
+long long use_chosen(long long x) { pair p = chosen(x, 6, x + 1); return p.a - p.b; }
+floats doubled(double a, double b) { return (floats){a * 2, b}; }
+double use_doubled(long long x) { floats f = doubled(x, x + 1.5); return f.a / f.b; }
+long long alone(long long a, long long b, long long c) { return a * 7; }
+long long use_alone(long long x) { return alone(x, 1, x + 1) + x; }
+";
+    let functions = functions(source);
+    let driver = driver(&functions);
+    let expected = run(&format!("{source}{driver}"));
+    for (target, flags) in TARGETS {
+        let argument = format!("--target={target}");
+        let mut all = vec![argument.as_str(), "-O2", "-ffreestanding", "-fno-inline"];
+        all.extend(flags);
+        let Some(mut binary) = common::compiler::object("returned-arguments", &all, source) else {
+            continue;
+        };
+        let mut code = String::new();
+        for (name, _) in &functions {
+            let address = binary.find(name).unwrap().addr;
+            code.push_str(&program.decompile(&mut binary, address, None).unwrap());
+        }
+        assert!(
+            !code.contains("struct vlk_results2 alone"),
+            "{target}: {code}"
+        );
+        let printed = run(&format!("{}{driver}", program.joined(&code)));
+        assert_eq!(printed, expected, "{target}: {code}");
+    }
+}
+
 /// The vector register both words are loaded through holds no float result.
 #[test]
 fn words_moved_out_of_a_vector_register_are_no_float() {

@@ -2,6 +2,7 @@ use super::{Fate, Followed, fate};
 use crate::testing::assign;
 use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::{Block, Call, Expr, RegRef, Stmt, StmtKind};
+use vlk_types::types::Registers;
 
 /// The low half of a vector register, which returns a float.
 const FLOAT: RegisterIndex = 32;
@@ -189,7 +190,7 @@ fn results_count_while_every_path_to_a_return_sets_them() {
         super::returned::set_on_every_path(
             &blocks,
             &[1, 2, 3],
-            0,
+            Registers::default(),
             &mut |_| None,
             &mut |_| false,
             None
@@ -200,7 +201,7 @@ fn results_count_while_every_path_to_a_return_sets_them() {
         super::returned::set_on_every_path(
             &blocks,
             &[2, 1, 3],
-            1,
+            Registers::of(&[2]),
             &mut |_| None,
             &mut |_| false,
             None
@@ -211,7 +212,7 @@ fn results_count_while_every_path_to_a_return_sets_them() {
         super::returned::set_on_every_path(
             &blocks,
             &[2, 1, 3],
-            0,
+            Registers::default(),
             &mut |_| None,
             &mut |_| false,
             None
@@ -223,7 +224,14 @@ fn results_count_while_every_path_to_a_return_sets_them() {
         stmts: vec![returns(), assign(1, Expr::number(7))],
     }];
     assert_eq!(
-        super::returned::set_on_every_path(&blocks, &[1], 0, &mut |_| None, &mut |_| false, None),
+        super::returned::set_on_every_path(
+            &blocks,
+            &[1],
+            Registers::default(),
+            &mut |_| None,
+            &mut |_| false,
+            None
+        ),
         0
     );
 }
@@ -513,7 +521,7 @@ fn a_path_that_returns_without_setting_the_return_register_returns_nothing() {
         let set = super::returned::set_on_every_path(
             &blocks,
             &[vlk_arch::arch::RETURN],
-            taken,
+            Registers::of(&[vlk_arch::arch::RETURN][..taken]),
             &mut callee,
             &mut |call| target_of(call) == 0x4000,
             None,
@@ -575,11 +583,11 @@ fn a_go_result_holds_only_what_a_callee_returns_there() {
         0x2000 => Some(2),
         _ => None,
     };
-    let mut count = |stmts: Vec<Stmt>, taken| {
+    let mut count = |stmts: Vec<Stmt>, taken: usize| {
         super::returned::set_on_every_path(
             &[Block { start: 0, stmts }],
             &registers,
-            taken,
+            Registers::of(&registers[..taken]),
             &mut callee,
             &mut |_| false,
             None,
@@ -802,7 +810,7 @@ fn a_register_a_table_jump_went_through_holds_no_result() {
         let set = super::returned::set_on_every_path(
             &blocks,
             &[rax],
-            0,
+            Registers::default(),
             &mut |_| None,
             &mut |_| false,
             None,
@@ -912,6 +920,16 @@ fn a_value_left_unread_is_a_result_where_nothing_else_needs_its_instruction() {
             target: 0x20,
         },
     };
+    let again = |register: RegisterIndex| Stmt {
+        at: Some(2),
+        kind: StmtKind::Brif {
+            cond: Cond::Ne,
+            width: 64,
+            lhs: Expr::reg(register, 64),
+            rhs: Expr::number(0),
+            target: 0,
+        },
+    };
     let undefined = Expr::apply(Operation::Undefined, Vec::new());
     let moved = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number(8));
     let of = |op| Expr::bin(op, Expr::reg(rax, 64), Expr::reg(TEMP_BASE, 64));
@@ -932,6 +950,18 @@ fn a_value_left_unread_is_a_result_where_nothing_else_needs_its_instruction() {
     };
     for (name, first, second, expected) in [
         ("a sum", vec![at(1, assign(rdx, sum()))], vec![], true),
+        (
+            "a sum a loop adds to",
+            vec![at(1, assign(rdx, sum())), again(rax)],
+            vec![],
+            true,
+        ),
+        (
+            "a sum a loop goes on by",
+            vec![at(1, assign(rdx, sum())), again(rdx)],
+            vec![],
+            false,
+        ),
         (
             "its flags are read",
             vec![

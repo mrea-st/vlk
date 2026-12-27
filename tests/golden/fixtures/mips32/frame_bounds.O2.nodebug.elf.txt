@@ -7,7 +7,7 @@
 == 0x20150 frame_bounds
 -- decompile
 /* vlk pseudo-C: frame_bounds @ 0x20150 */
-int32_t frame_bounds(uint64_t a0) {
+uint64_t frame_bounds(uint64_t a0) {
     _Alignas(16) uint8_t local_0[0x200]; /* [sp-200] */
 
     uint32_t v7 = a0;
@@ -22,12 +22,13 @@ int32_t frame_bounds(uint64_t a0) {
         v8 = (v2 >> 32) + v8 * 0x19660d + (v7 < v3);
         i += 8;
     } while (i != (uintptr_t)(local_0 + 0x200));
-    int32_t result = 0;
-    uintptr_t i_2 = (uintptr_t)(local_0);
+    int32_t v4 = 0;
+    uintptr_t v5 = (uintptr_t)(local_0);
+    uint32_t v6 = 0;
     do {
-        int32_t v9 = *(uint32_t *)(i_2 + 0x4);
-        result ^= *(uint32_t *)i_2;
-        i_2 += 8;
-    } while (i_2 != (uintptr_t)(local_0 + 0x200));
-    return result;
+        v6 ^= *(uint32_t *)(v5 + 0x4);
+        v4 ^= *(uint32_t *)v5;
+        v5 += 8;
+    } while (v5 != (uintptr_t)(local_0 + 0x200));
+    return (uint32_t)v4 | (uint64_t)v6 << 32;
 }
