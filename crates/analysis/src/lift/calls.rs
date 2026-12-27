@@ -364,6 +364,7 @@ impl Calls {
                 .and_then(|expr| value(&self.known, expr, image, &self.rules))
                 .map(|(address, _)| image.code_address(address))
         });
+        let target = target.map(|target| reached(image, target));
         if let (None, Some(through)) = (target, through) {
             // A call through a pointer takes the convention of this
             // function's language.
@@ -1911,6 +1912,12 @@ fn named_variadic(image: &Image, target: u64) -> bool {
         .is_some_and(|prototype| prototype.variadic)
 }
 
+/// The function a call or jump to `target` reaches: one of the image itself where `target` is
+/// a linkage stub of it.
+pub(super) fn reached(image: &Image, target: u64) -> u64 {
+    *image.local_stubs.get(&target).unwrap_or(&target)
+}
+
 /// A call to `target` from the function at `caller`, which calls a target
 /// it does not know with its own language's convention. A variadic library
 /// function's arguments are left to the analysis, which counts them from
@@ -1923,7 +1930,6 @@ pub(crate) fn call(
     caller: u64,
 ) -> Stmt {
     let image = program.image();
-    let target = target.map(|target| *image.local_stubs.get(&target).unwrap_or(&target));
     if let Some(module) = &image.wasm {
         let ty = target
             .and_then(|target| module.type_at(target))
@@ -2162,6 +2168,7 @@ pub(super) fn tail_call(
     caller: u64,
     at: Option<u64>,
 ) -> Vec<Stmt> {
+    let target = reached(program.image(), target);
     let call = call(CallKind::Tail, program, summaries, Some(target), caller);
     let mut stmts = vec![call.with_origin(at)];
     if summaries(target).noreturn {

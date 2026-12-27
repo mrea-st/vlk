@@ -1375,6 +1375,18 @@ pub(super) fn calls_unnamed(stmt: &Stmt) -> bool {
     unnamed(stmt).is_some()
 }
 
+/// The functions that the variables hold first through which calls in `blocks` go that name
+/// no argument.
+pub(super) fn held_first_by_called(program: &Program, blocks: &[Block]) -> Vec<u64> {
+    let mut found = Vec::new();
+    trace(program, blocks, unnamed, |_, tracker, value| {
+        if let Value::Sym(name, 0) = value {
+            found.extend(held_first(tracker, name).map(|(_, first)| first));
+        }
+    });
+    found
+}
+
 /// How many arguments the function takes that a variable holds first, for each call in
 /// `blocks` through one that names none, by its block and position.
 pub(super) fn taken_by_first(

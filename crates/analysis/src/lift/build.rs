@@ -342,7 +342,7 @@ fn build<M: Machine>(
     let mut expected = start;
     let rules = machine.rules();
     machine.prepare(decoded, extra_targets, &|target| {
-        !summaries(target).noreturn
+        !summaries(calls::reached(image, target)).noreturn
     });
     let mut calls = calls::Calls::new(rules.clone(), start);
     begin(&mut machine, &mut calls, carried, start);

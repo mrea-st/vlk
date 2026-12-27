@@ -110,8 +110,7 @@ pub(super) fn prepare_callees(
     let summaries = &program.facts().summaries;
     let roots: Vec<u64> = body_shown::of(program, addr)
         .iter()
-        .flat_map(|shown| &shown.callees.others)
-        .copied()
+        .flat_map(|shown| shown.callees.asked())
         .filter(|callee| {
             !summaries.contains(*callee) && known_runtime_summary(program, *callee).is_none()
         })
@@ -389,18 +388,16 @@ fn call_graph(
                     runtime.insert(entry, summary_for_interior_entry(program, entry));
                 }
             }
-            for callee in &found.others {
-                if !known.contains(*callee)
-                    && !runtime.contains_key(callee)
-                    && let Some(summary) = known_runtime_summary(program, *callee)
+            for callee in found.asked() {
+                if !known.contains(callee)
+                    && !runtime.contains_key(&callee)
+                    && let Some(summary) = known_runtime_summary(program, callee)
                 {
-                    runtime.insert(*callee, summary);
+                    runtime.insert(callee, summary);
                 }
             }
             let callees: Vec<u64> = found
-                .others
-                .iter()
-                .copied()
+                .asked()
                 .filter(|callee| !known.contains(*callee) && !runtime.contains_key(callee))
                 .collect();
             next.extend(&callees);
@@ -606,6 +603,25 @@ impl<F: Fn(usize) + Sync> PendingParts<F> {
     }
 }
 
+/// `outside` as the function at `addr` may ask it: nothing is told of one that the call graph
+/// has no edge to, which may be settled by then or not.
+fn told<'a>(
+    program: &'a Program,
+    addr: u64,
+    outside: &'a (dyn Fn(u64) -> Option<Summary> + Sync),
+) -> impl Fn(u64) -> Option<Summary> + 'a {
+    let shown = body_shown::of(program, addr).unwrap_or_default();
+    move |target| {
+        if target != addr
+            && !shown.callees.contains(target)
+            && !program.image().imports.contains_key(&target)
+        {
+            return None;
+        }
+        outside(target)
+    }
+}
+
 /// A part that is no cycle needs one pass; in a cycle a function is summarized again
 /// only when a callee changed. The parameter kinds of a cycle gather over its passes.
 fn settle(
@@ -622,6 +638,7 @@ fn settle(
     if !cyclic {
         let addr = part[0];
         let initial = assumed(image, addr, /* cyclic */ false);
+        let outside = told(program, addr, outside);
         let lookup = |target| {
             if target == addr {
                 initial.clone()
@@ -685,10 +702,12 @@ fn settle(
             };
             vlk_base::parallel::map(&pending, |addr| {
                 passed(deadline)?;
+                let known = |target| Some(lookup(target));
+                let told = told(program, *addr, &known);
                 Ok(compute(
                     program,
                     *addr,
-                    &lookup,
+                    &|target| told(target).unwrap_or_default(),
                     seen.get(addr),
                     /* with_clobbers */ false,
                 ))
@@ -727,6 +746,7 @@ fn settle(
         let mut settled = true;
         for (addr, left) in &left {
             let known = current[addr].returned;
+            let outside = told(program, *addr, outside);
             let found = known.join(
                 left.joined(word, |target| match current.get(&target) {
                     Some(summary) => summary.returned,
@@ -784,7 +804,11 @@ fn settle_clobbers(
         .copied()
         .zip(vlk_base::parallel::map(part, |addr| {
             passed(deadline)?;
-            Ok(own_body(program, *addr, &lookup))
+            let known = |target| Some(lookup(target));
+            let told = told(program, *addr, &known);
+            Ok(own_body(program, *addr, &|target| {
+                told(target).unwrap_or_default()
+            }))
         }))
         .map(|(addr, body)| Ok((addr, body?)))
         .collect::<Result<_>>()?;

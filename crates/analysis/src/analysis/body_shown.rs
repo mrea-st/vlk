@@ -1,6 +1,8 @@
 //! What the body of each function shows by itself. A body is lifted without what is known of
 //! the functions it calls once, all of this is read of it, and the lift need not be kept.
 
+use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use vlk_ir::ir::visit::{for_each_read, for_each_write};
@@ -11,8 +13,20 @@ use vlk_types::types::Registers;
 
 pub(super) fn of(program: &Program, addr: u64) -> Option<Arc<BodyShown>> {
     program.facts().bodies.get_or(addr, || {
-        let blocks = super::summary::body(program, addr, &|_| Summary::default())?;
-        let shown = shown(program, addr, &blocks);
+        let asked = RefCell::new(BTreeSet::new());
+        let mut blocks = super::summary::body(program, addr, &|target| {
+            asked.borrow_mut().insert(target);
+            Summary::default()
+        })?;
+        let mut shown = shown(program, addr, &blocks);
+        super::summary::name_jumps(program, addr, &mut blocks);
+        let mut asked = asked.into_inner();
+        asked.extend(super::indirect::held_first_by_called(program, &blocks));
+        let functions = &program.image().functions;
+        asked.retain(|target| {
+            *target != addr && functions.contains_key(target) && !shown.callees.contains(*target)
+        });
+        shown.callees.further = asked.into_iter().collect();
         // Only the body of a function that calls nothing is kept: the others are lifted
         // again once their callees are summarized.
         if shown.callees.itself || !shown.callees.others.is_empty() {
@@ -75,5 +89,6 @@ fn callees(image: &Image, addr: u64, blocks: &[Block]) -> Callees {
         others: others.into(),
         itself,
         interior: interior.into(),
+        further: Box::default(),
     }
 }

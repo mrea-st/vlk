@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use vlk_base::target::Isa;
-use vlk_loader::loader::{Function, Image};
+use vlk_loader::loader::{Function, Image, Section};
 use vlk_program::program::{Further, Summary};
 
 #[test]
@@ -69,6 +69,33 @@ fn an_argument_passed_on_to_a_function_that_does_not_read_it_is_not_read() {
         let arguments = super::summary(&program, function).arguments.unwrap();
         assert!(arguments.registers().eq(registers[..2].iter().copied()));
         assert_eq!(arguments.read, Some([registers[1]].into_iter().collect()));
+    }
+}
+
+/// Nothing settles the stub before the function that calls through it.
+#[test]
+fn a_call_through_a_stub_of_the_image_asks_the_function_it_reaches() {
+    // b 0; the stub, 4: ret; 8: bl 4; ret; 0x10: b 4
+    let words = [
+        0x1400_0000,
+        0xd65f_03c0,
+        0x97ff_ffff,
+        0xd65f_03c0,
+        0x17ff_fffd,
+    ];
+    let mut image = image(&words);
+    for (addr, size) in [(0, 4), (4, 4), (8, 8), (0x10, 4)] {
+        let function = Function {
+            addr,
+            size: Some(size),
+            ..image.functions[&0].clone()
+        };
+        image.functions.insert(addr, function);
+    }
+    image.local_stubs.insert(4, 0);
+    let program = vlk_program::program::Program::new(image);
+    for caller in [8, 0x10] {
+        assert!(super::summary(&program, caller).noreturn, "{caller:#x}");
     }
 }
 
@@ -208,6 +235,54 @@ fn summaries_prepared_together_are_those_asked_for_one_by_one() {
         assert!(!summaries(&together).is_empty(), "{fixture}");
         assert_eq!(summaries(&together), summaries(&one_by_one), "{fixture}");
         assert_eq!(kinds(&together), kinds(&one_by_one), "{fixture}");
+    }
+}
+
+/// Nothing settles the function a variable holds before the one that calls through it.
+#[test]
+fn a_call_through_a_variable_asks_the_function_it_holds_first() {
+    // 0: mov x8, #0x1000; ldr x8, [x8]; blr x8; ret; 0x10: the same with br x8
+    // 0x20: add x0, x0, #1; ret; the variable at 0x1000 holds 0x20
+    let words = [
+        0xd282_0008,
+        0xf940_0108,
+        0xd63f_0100,
+        0xd65f_03c0,
+        0xd282_0008,
+        0xf940_0108,
+        0xd61f_0100,
+        0,
+        0x9100_0400,
+        0xd65f_03c0,
+        0x20,
+        0,
+    ];
+    let mut image = image(&words);
+    for (addr, size) in [(0, 0x10), (0x10, 0xc), (0x20, 8)] {
+        let function = Function {
+            addr,
+            size: Some(size),
+            ..image.functions[&0].clone()
+        };
+        image.functions.insert(addr, function);
+    }
+    image.sections[0].size = 0x28;
+    let data = Section {
+        name: ".data".to_owned(),
+        vaddr: 0x1000,
+        size: 8,
+        file_offset: Some(0x28),
+        file_size: 8,
+        executable: false,
+        read_only: false,
+        ..image.sections[0].clone()
+    };
+    image.sections.push(data);
+    let program = vlk_program::program::Program::new(image);
+    let first = vlk_types::types::Convention::Aapcs64.arguments()[0];
+    for caller in [0, 0x10] {
+        let arguments = super::summary(&program, caller).arguments.unwrap();
+        assert!(arguments.registers().eq([first]), "{caller:#x}");
     }
 }
 

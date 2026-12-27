@@ -66,6 +66,9 @@ pub struct Callees {
     pub itself: bool,
     /// Where it calls into the middle of a function.
     pub interior: Box<[u64]>,
+    /// The others its own summary asks about: where its jumps lead, and what the variables
+    /// it calls through hold first.
+    pub further: Box<[u64]>,
 }
 
 impl Callees {
@@ -73,6 +76,18 @@ impl Callees {
     pub fn functions(&self, addr: u64) -> impl Iterator<Item = u64> {
         let itself = self.itself.then_some(addr);
         self.others.iter().copied().chain(itself)
+    }
+
+    /// Every other function whose summary that of the function depends on.
+    pub fn asked(&self) -> impl Iterator<Item = u64> {
+        self.others.iter().chain(&self.further).copied()
+    }
+
+    #[must_use]
+    pub fn contains(&self, target: u64) -> bool {
+        [&self.others, &self.further, &self.interior]
+            .iter()
+            .any(|callees| callees.binary_search(&target).is_ok())
     }
 }
 
