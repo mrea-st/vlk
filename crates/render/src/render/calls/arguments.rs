@@ -188,14 +188,16 @@ fn numbers(call: &Stmt, values: &[Expr], ctx: &Ctx<'_>) -> Vec<Option<Precision>
     else {
         return numbers;
     };
-    // The last arguments of a Go function that takes some in
-    // floating-point registers are numbers, not their bits.
+    // The arguments a Go function takes in floating-point registers are numbers, not their
+    // bits.
     if through.is_none()
-        && let Some(floats) = target.and_then(|target| ctx.ir.callee(target)?.floats)
-        && let Some(first) = values.len().checked_sub(floats)
+        && let Some(callee) = target.and_then(|target| ctx.ir.callee(target))
     {
-        for (number, value) in numbers.iter_mut().zip(values).skip(first) {
-            *number = value_precision(value, ctx).or_else(|| precision_of_bits(value, ctx));
+        for &position in &callee.floats {
+            if let Some(value) = values.get(position) {
+                numbers[position] =
+                    value_precision(value, ctx).or_else(|| precision_of_bits(value, ctx));
+            }
         }
     }
     // The doubles in float registers and those a variadic function takes are passed as raw

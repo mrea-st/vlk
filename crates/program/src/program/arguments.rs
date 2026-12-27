@@ -169,6 +169,19 @@ impl Arguments {
             .count()
     }
 
+    /// The positions of the arguments `registers` hold.
+    #[must_use]
+    pub fn positions_in(&self, registers: &[RegisterIndex]) -> Vec<usize> {
+        self.pieces()
+            .enumerate()
+            .filter(|(_, piece)| {
+                matches!(piece.location, AbiLocation::Register(register)
+                    if registers.contains(&register))
+            })
+            .map(|(position, _)| position)
+            .collect()
+    }
+
     /// The offset of each word on the stack from the first argument there, and the bytes
     /// read of it.
     pub fn stack(&self, convention: Convention) -> impl Iterator<Item = (i64, u8)> {

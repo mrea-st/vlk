@@ -37,9 +37,8 @@ pub struct Callee {
     /// The function data of a Go function lists the registers of its arguments: a call
     /// passes no more.
     pub lists_arguments: bool,
-    /// How many floating-point registers a Go function takes arguments in: the last
-    /// arguments of a call to it.
-    pub floats: Option<usize>,
+    /// The positions of the arguments a Go function takes in floating-point registers.
+    pub floats: Vec<usize>,
     pub float_bits: Option<FloatBits>,
     /// The types of the arguments a call passes, in its order.
     pub arguments: Option<Vec<CType>>,

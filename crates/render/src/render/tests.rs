@@ -1655,7 +1655,7 @@ fn a_go_callee_takes_its_float_arguments_as_numbers() {
     ir.declaration.convention = convention;
     let text = rendered(&ir);
     assert!(text.contains(".bits);"), "{text}");
-    ir.callee_mut(0x1000).floats = Some(1);
+    ir.callee_mut(0x1000).floats = vec![1];
     let text = rendered(&ir);
     assert!(
         text.contains(", -((union { uint64_t bits; double value; }){ .bits = v2 }).value);")
@@ -1671,9 +1671,30 @@ fn a_go_callee_takes_its_float_arguments_as_numbers() {
     let mut ir =
         FunctionIr::single_block(Isa::X86_64, vec![bits, call(Expr::reg(1, 64)), returned]);
     ir.declaration.convention = convention;
-    ir.callee_mut(0x1000).floats = Some(1);
+    ir.callee_mut(0x1000).floats = vec![1];
     let text = rendered(&ir);
     assert!(text.contains("}).value);"), "{text}");
+    // A closure is passed after them.
+    let closure = Call {
+        floats_named: true,
+        outputs: vlk_ir::ir::fallback_call_outputs(convention, Isa::X86_64, None),
+        ..Call::to(0x1000, convention).with_args(vec![
+            Expr::reg(0, 64),
+            Expr::number(0x3ff8_0000_0000_0000),
+            Expr::reg(2, 64),
+        ])
+    };
+    let mut ir = FunctionIr::single_block(
+        Isa::X86_64,
+        vec![closure.into(), Stmt::ret(Expr::number(0))],
+    );
+    ir.declaration.convention = convention;
+    ir.callee_mut(0x1000).floats = vec![1];
+    let text = rendered(&ir);
+    assert!(
+        text.contains(", 1.5e0, ") && !text.contains("union"),
+        "{text}"
+    );
 }
 
 #[test]

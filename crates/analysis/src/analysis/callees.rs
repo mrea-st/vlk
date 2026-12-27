@@ -84,8 +84,9 @@ pub(super) fn record(ir: &mut FunctionIr, program: &Program) {
             callee.floats = summary
                 .arguments
                 .as_ref()
-                .map(|arguments| arguments.count_in(convention.float_arguments()))
-                .filter(|floats| *floats > 0);
+                .map_or_else(Vec::new, |arguments| {
+                    arguments.positions_in(convention.float_arguments())
+                });
         }
         if seen.insert(target) {
             callee.lists_arguments = image.go_code(ir.addr)
