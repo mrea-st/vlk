@@ -336,6 +336,7 @@ pub(super) fn find_tables<E>(
 ) -> Result<Vec<JumpTable>, E> {
     let known = starts.clone();
     let mut between = FxHashSet::default();
+    let mut searched: Option<(Vec<Block>, Vec<JumpTable>)> = None;
     loop {
         let begun: FxHashSet<u64> = blocks.iter().map(|block| block.start).collect();
         let refused = between.len();
@@ -350,15 +351,40 @@ pub(super) fn find_tables<E>(
         if again {
             starts.clone_from(&known);
         }
-        let tables = jump_table::recover(blocks, program, extent.clone(), &between);
+        // Of what a search reads, only the blocks and the refused starts change.
+        let tables = match searched.take() {
+            Some((before, tables)) if !again && same_code(&before, blocks) => tables,
+            _ => jump_table::recover(blocks, program, extent.clone(), &between),
+        };
         let found: FxHashSet<u64> = tables.iter().flat_map(JumpTable::targets).collect();
         if !again && found.is_subset(starts) {
             return Ok(tables);
         }
+        // A block that starts at a new target is not among those searched.
+        let new = |target: &u64| extent.contains(target) && !begun.contains(target);
+        let same = !found.iter().any(new);
+        let before = same.then_some(std::mem::take(blocks));
         starts.extend(found);
-        *blocks = Vec::new();
         *blocks = lift(starts)?;
+        searched = before.zip(Some(tables));
     }
+}
+
+/// Whether the blocks hold the same statements, with constants of the same origins.
+fn same_code(blocks: &[Block], others: &[Block]) -> bool {
+    let same = |one: &Stmt, other: &Stmt| {
+        let origins = one.operands().into_iter().zip(other.operands());
+        one == other
+            && origins
+                .into_iter()
+                .all(|(one, other)| one.same_origins(other))
+    };
+    blocks.len() == others.len()
+        && blocks.iter().zip(others).all(|(block, other)| {
+            block.start == other.start
+                && block.stmts.len() == other.stmts.len()
+                && (block.stmts.iter().zip(&other.stmts)).all(|(one, other)| same(one, other))
+        })
 }
 
 /// Puts a switch in the place of the jump through each of `tables`.

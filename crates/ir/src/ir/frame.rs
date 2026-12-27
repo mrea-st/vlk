@@ -252,6 +252,15 @@ impl Value {
         }
     }
 
+    /// Whether less is known of a value that is this or `other` than of this.
+    fn weakened_by(self, other: Self) -> bool {
+        match self {
+            Self::At(_) => self != other,
+            Self::Outside => other.may_point(),
+            Self::MayPoint => false,
+        }
+    }
+
     /// What is known of a value that is one or the other.
     fn or(self, other: Self) -> Self {
         if self == other {
@@ -347,8 +356,27 @@ const PART: usize = 16;
 
 /// What each register that is followed holds, by its position among them. The blocks of a
 /// function that set none of the registers of a part share it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 struct Values(Vec<Arc<[Value; PART]>>);
+
+impl Clone for Values {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+
+    /// Counts no owners of the parts both share, which are most from one block to the next.
+    fn clone_from(&mut self, other: &Self) {
+        if self.0.len() != other.0.len() {
+            self.0.clone_from(&other.0);
+            return;
+        }
+        for (part, other) in self.0.iter_mut().zip(&other.0) {
+            if !Arc::ptr_eq(part, other) {
+                *part = Arc::clone(other);
+            }
+        }
+    }
+}
 
 impl Values {
     fn outside(count: usize) -> Self {
@@ -374,22 +402,32 @@ impl Values {
             if Arc::ptr_eq(part, other) {
                 continue;
             }
-            let joined = std::array::from_fn(|at| part[at].or(other[at]));
-            if joined != **part {
-                changed = true;
-                *part = if joined == **other {
-                    Arc::clone(other)
-                } else {
-                    Arc::new(joined)
-                };
+            let mut pairs = part.iter().zip(other.iter());
+            let Some(first) = pairs.position(|(known, other)| known.weakened_by(*other)) else {
+                continue;
+            };
+            changed = true;
+            let mut pairs = part.iter().zip(other.iter());
+            if !pairs.any(|(known, other)| other.weakened_by(*known)) {
+                *part = Arc::clone(other);
+                continue;
+            }
+            let part = Arc::make_mut(part);
+            for (known, other) in part.iter_mut().zip(other.iter()).skip(first) {
+                *known = known.or(*other);
             }
         }
         changed
     }
 }
 
+/// Whether storing `value` at `addr` may hand an address in the frame to other code.
+fn stores_outside(addr: Value, value: Value) -> bool {
+    addr.in_frame().is_none() && value.may_point()
+}
+
 /// What is known at a point of a function.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub struct State {
     rules: Rules,
     /// The registers that are followed: those that are read.
@@ -407,6 +445,40 @@ pub struct State {
     stored: bool,
     /// Whether code outside the function may hold one.
     escaped: bool,
+}
+
+impl Clone for State {
+    fn clone(&self) -> Self {
+        Self {
+            rules: self.rules,
+            followed: Arc::clone(&self.followed),
+            values: self.values.clone(),
+            slots: Arc::clone(&self.slots),
+            stored: self.stored,
+            escaped: self.escaped,
+        }
+    }
+
+    fn clone_from(&mut self, other: &Self) {
+        let Self {
+            rules,
+            followed,
+            values,
+            slots,
+            stored,
+            escaped,
+        } = other;
+        self.rules = *rules;
+        if !Arc::ptr_eq(&self.followed, followed) {
+            self.followed = Arc::clone(followed);
+        }
+        self.values.clone_from(values);
+        if !Arc::ptr_eq(&self.slots, slots) {
+            self.slots = Arc::clone(slots);
+        }
+        self.stored = *stored;
+        self.escaped = *escaped;
+    }
 }
 
 impl State {
@@ -475,7 +547,7 @@ impl State {
         }
         match &stmt.kind {
             StmtKind::Store { addr, value, .. } => {
-                return self.value(addr).in_frame().is_none() && self.value(value).may_point();
+                return stores_outside(self.value(addr), self.value(value));
             }
             StmtKind::Call(_) | StmtKind::Machine { .. } | StmtKind::Unsupported { .. } => {}
             _ => return false,
@@ -530,6 +602,7 @@ impl State {
         match expr {
             Expr::Reg { index, width } => self.narrowed(self.register(*index), *width),
             Expr::Const(value, _) => Value::of_number(*value),
+            Expr::Load { .. } if self.slots.is_empty() => Value::unknown(self.stored),
             Expr::Load {
                 addr,
                 width,
@@ -656,9 +729,9 @@ impl State {
             StmtKind::Store {
                 addr, value, width, ..
             } => {
-                let escaped = self.escaped_after(stmt);
-                self.store(self.value(addr), *width, self.value(value));
-                self.escaped = escaped;
+                let (addr, value) = (self.value(addr), self.value(value));
+                self.store(addr, *width, value);
+                self.escaped |= stores_outside(addr, value);
             }
             StmtKind::Call(_) | StmtKind::Machine { .. } | StmtKind::Unsupported { .. } => {
                 self.leave(stmt);
@@ -792,6 +865,9 @@ impl State {
             self.stored = true;
             let link = self.link();
             self.keep_slots(|(slot, _)| Some(*slot) == link);
+            return;
+        }
+        if self.slots.is_empty() {
             return;
         }
         if let Some((addr, accessed)) = stmt.plain_machine_memory()

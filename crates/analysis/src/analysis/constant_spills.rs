@@ -152,14 +152,29 @@ pub(super) fn forward(ir: &mut FunctionIr, program: &Program) {
 }
 
 /// Whether the function loads from its frame what one of its statements stores there, and
-/// some of what may be a constant.
+/// some of what may be a constant: later in the block that stores it, or anywhere where
+/// [`forward_unshared`] may take it.
 fn reads_back(ir: &FunctionIr) -> bool {
     let blocks = &ir.code.blocks;
     let frame = Frame::of(ir);
     let mut stored = FxHashSet::default();
     let mut loaded = FxHashSet::default();
     let mut constants = Vec::new();
+    // Those stored so far in the block the walk is in.
+    let mut within: (usize, Vec<(Address, u8)>) = Default::default();
+    let mut read_within = false;
+    let page = ir.isa == vlk_base::target::Isa::AArch64;
     frame.visit(blocks, |state, place, stmt| {
+        if within.0 != place.block {
+            within = (place.block, Vec::new());
+        }
+        for (addr, width) in vlk_ir::ir::visit::statement_loads(stmt) {
+            if let Some(at) = state.value(addr).in_frame() {
+                loaded.insert((at, width));
+                let mut stored = within.1.iter();
+                read_within |= stored.any(|(slot, bytes)| !slot.apart(*bytes, at, width));
+            }
+        }
         if let StmtKind::Store {
             addr, value, width, ..
         } = &stmt.kind
@@ -167,11 +182,11 @@ fn reads_back(ir: &FunctionIr) -> bool {
         {
             stored.insert((at, *width));
             if may_be_constant(value, &blocks[place.block].stmts[..place.position]) {
-                constants.push((at, *width));
+                within.1.push((at, *width));
+                if place.block == 0 || page {
+                    constants.push((at, *width));
+                }
             }
-        }
-        for (addr, width) in vlk_ir::ir::visit::statement_loads(stmt) {
-            loaded.extend(state.value(addr).in_frame().map(|at| (at, width)));
         }
     });
     let unreached = blocks.iter().enumerate().any(|(index, block)| {
@@ -182,7 +197,7 @@ fn reads_back(ir: &FunctionIr) -> bool {
         let mut loaded = loaded.iter();
         loaded.any(|(from, bytes)| !at.apart(*width, *from, *bytes))
     };
-    !stored.is_disjoint(&loaded) && (unreached || constants.iter().any(read))
+    !stored.is_disjoint(&loaded) && (unreached || read_within || constants.iter().any(read))
 }
 
 /// Whether `value`, which a statement after `before` in its block stores, may be a constant

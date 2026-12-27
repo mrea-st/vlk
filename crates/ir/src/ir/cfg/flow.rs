@@ -191,8 +191,14 @@ fn solve<A: Forward>(
             Cow::Owned(state),
         );
     }
+    // States left over, which those of the next block and call take the place of.
+    let mut spare: Option<A::State> = None;
+    let mut spare_unwound: Option<A::State> = None;
     while let Some(block) = pending.pop() {
-        let mut state = entries[block].clone().expect("a pending block was entered");
+        let entry = entries[block]
+            .as_ref()
+            .expect("a pending block was entered");
+        let mut state = renewed(&mut spare, entry);
         let stmts = blocks
             .get(block)
             .map_or(&[][..], |block| block.stmts.as_slice());
@@ -203,7 +209,7 @@ fn solve<A: Forward>(
                 .peek()
                 .is_some_and(|unwind| unwind.position == position)
             {
-                let mut unwound = state.clone();
+                let mut unwound = renewed(&mut spare_unwound, &state);
                 analysis.unwind(&mut unwound, at, stmt);
                 while let Some(unwind) = unwinds.next_if(|unwind| unwind.position == position) {
                     enter(
@@ -214,6 +220,7 @@ fn solve<A: Forward>(
                         Cow::Borrowed(&unwound),
                     );
                 }
+                spare_unwound = Some(unwound);
             }
             analysis.step(&mut state, at, stmt);
         }
@@ -240,17 +247,34 @@ fn solve<A: Forward>(
                     Cow::Borrowed(&state),
                 );
             }
+            if entries[*last].is_none() {
+                entries[*last] = Some(state);
+                pending.insert(*last);
+                continue;
+            }
             enter(
                 analysis,
                 &mut entries,
                 &mut pending,
                 *last,
-                Cow::Owned(state),
+                Cow::Borrowed(&state),
             );
         }
+        spare = Some(state);
     }
     entries.truncate(blocks.len());
     entries
+}
+
+/// A copy of `state`, in the place of `spare` where there is one.
+fn renewed<S: Clone>(spare: &mut Option<S>, state: &S) -> S {
+    match spare.take() {
+        Some(mut spare) => {
+            spare.clone_from(state);
+            spare
+        }
+        None => state.clone(),
+    }
 }
 
 /// Gives `see` each statement of the blocks with an entry, in block order,
@@ -261,15 +285,16 @@ pub fn visit<A: Forward>(
     entries: &[Option<A::State>],
     mut see: impl FnMut(&A::State, Place, &Stmt),
 ) {
+    let mut spare = None;
     for (block, entry) in entries.iter().enumerate() {
-        let Some(mut state) = entry.clone() else {
-            continue;
-        };
+        let Some(entry) = entry else { continue };
+        let mut state = renewed(&mut spare, entry);
         for (position, stmt) in blocks[block].stmts.iter().enumerate() {
             let at = Place { block, position };
             see(&state, at, stmt);
             analysis.step(&mut state, at, stmt);
         }
+        spare = Some(state);
     }
 }
 

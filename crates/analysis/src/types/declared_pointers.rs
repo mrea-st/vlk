@@ -8,7 +8,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::{pointer_bits, pointer_bytes};
 use vlk_ir::ir::frame::Frame;
 use vlk_ir::ir::visit::address_terms;
-use vlk_ir::ir::{Expr, FunctionIr, StmtKind};
+use vlk_ir::ir::{Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::{CType, Member};
 
 /// The frame slots -O0 code keeps whole values in between their uses: every store
@@ -45,6 +45,13 @@ impl FrameSlots {
             holding: FxHashMap::default(),
             pointer,
         };
+        // Each slot told of here holds a pointer that was stored whole.
+        let stores =
+            |stmt: &Stmt| matches!(&stmt.kind, StmtKind::Store { width, .. } if *width == pointer);
+        let mut stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
+        if !stmts.any(stores) {
+            return slots;
+        }
         // The writes to the frame as the bytes they cover, with the value of
         // each whole store of a pointer's width.
         let mut places: FxHashMap<Expr, Option<i64>> = FxHashMap::default();

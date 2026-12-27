@@ -353,3 +353,40 @@ fn a_cursor_knows_the_frame_wherever_it_is_asked_first() {
         cursor.step(place, stmt);
     });
 }
+
+#[test]
+fn joined_values_are_known_as_far_as_both_are() {
+    let places = [Base::Stack, Base::Entry(3), Base::Zero];
+    let known: Vec<Value> = places
+        .into_iter()
+        .flat_map(|base| [0, 8].map(|offset| Value::At(Address { base, offset })))
+        .chain([Value::Outside, Value::MayPoint])
+        .collect();
+    let values = |at: usize, value| {
+        let mut values = Values::outside(PART + 1);
+        values.set(at, value);
+        values
+    };
+    for (one, other) in known
+        .iter()
+        .flat_map(|one| known.iter().map(move |other| (*one, *other)))
+    {
+        assert_eq!(
+            one.weakened_by(other),
+            one.or(other) != one,
+            "{one:?} {other:?}"
+        );
+        for (at, place) in [(2, 2), (2, 5), (PART, 1)] {
+            let (mut joined, others) = (values(at, one), values(place, other));
+            let before = joined.clone();
+            let changed = joined.join(&others);
+            assert_eq!(changed, joined != before);
+            for place in 0..=PART {
+                assert_eq!(joined.get(place), before.get(place).or(others.get(place)));
+            }
+            let mut copied = before;
+            copied.clone_from(&joined);
+            assert_eq!(copied, joined);
+        }
+    }
+}
