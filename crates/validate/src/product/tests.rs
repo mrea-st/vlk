@@ -2467,6 +2467,26 @@ fn a_solver_past_its_deadline_stops_a_running_query_and_asks_no_more() {
 }
 
 #[test]
+fn a_refutation_whose_state_was_not_looked_for_in_time_is_undecided() {
+    if !vlk_smt::smt::z3_available("a refutation out of time") {
+        return;
+    }
+    let refuted = Verdict::NotProved {
+        what: "the result".to_owned(),
+        state: String::new(),
+    };
+    let unsure = refuted.clone().unsure("a reason");
+    let mut solver = Solver::start().expect("z3");
+    assert_eq!(super::in_time(refuted.clone(), &solver, Some(60)), refuted);
+    solver.cut_short = true;
+    assert!(matches!(
+        super::in_time(refuted, &solver, Some(60)),
+        Verdict::Unknown { what, .. } if what == "the result"
+    ));
+    assert_eq!(super::in_time(unsure.clone(), &solver, Some(60)), unsure);
+}
+
+#[test]
 fn clauses_asked_ahead_are_solved_while_the_solver_answers() {
     if !vlk_smt::smt::z3_available("clauses asked ahead") {
         return;

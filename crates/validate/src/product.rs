@@ -446,17 +446,30 @@ pub fn check_measured(
             stats: Stats::default(),
         };
     };
-    let verdict = match check_with(application, &mut solver, rlimit, bounded_rlimit) {
-        Verdict::Unknown { what, .. } if solver.expired() => Verdict::Unknown {
-            what,
-            reason: format!("time limit of {} s", seconds.unwrap_or_default()),
-        },
-        verdict => verdict,
-    };
+    let verdict = check_with(application, &mut solver, rlimit, bounded_rlimit);
+    let verdict = in_time(verdict, &solver, seconds);
     Check {
         verdict,
         assumed: std::mem::take(&mut solver.assumed),
         stats: std::mem::take(&mut solver.stats),
+    }
+}
+
+/// `verdict` as undecided where the time limit of `seconds` kept the check from its end.
+fn in_time(verdict: Verdict, solver: &Solver, seconds: Option<u64>) -> Verdict {
+    let late = match &verdict {
+        Verdict::Unknown { .. } => solver.expired(),
+        Verdict::NotProved { .. } => solver.cut_short,
+        _ => false,
+    };
+    match verdict {
+        Verdict::Unknown { what, .. } | Verdict::NotProved { what, .. } if late => {
+            Verdict::Unknown {
+                what,
+                reason: format!("time limit of {} s", seconds.unwrap_or_default()),
+            }
+        }
+        verdict => verdict,
     }
 }
 
@@ -853,6 +866,7 @@ fn check_model(
     clauses: bool,
 ) -> Verdict {
     solver.proof = None;
+    solver.cut_short = false;
     let mut product = match Product::new(application) {
         Ok(product) => product,
         Err(reason) => return Verdict::Unchecked(reason),
@@ -928,6 +942,7 @@ fn check_model(
     }
     // Equations cut short by the deadline leave no blocks for the clauses.
     if !clauses || solver.expired() {
+        solver.cut_short = solver.expired();
         return failed;
     }
     // The check is made again taking no guesses, which mostly proves it; the clauses, which
@@ -951,7 +966,11 @@ fn check_model(
             },
             failed => reached(failed),
         },
-        Reply::Unsat | Reply::Unknown(_) => failed,
+        Reply::Unsat => failed,
+        Reply::Unknown(_) => {
+            solver.cut_short = solver.expired();
+            failed
+        }
     }
 }
 

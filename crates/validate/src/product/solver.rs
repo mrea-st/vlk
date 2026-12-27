@@ -54,6 +54,9 @@ pub(crate) struct Solver {
     /// Horn clauses asked ahead of the check made again, with their key and start.
     ahead: Option<((Digest, u64), Instant, Asked)>,
     settled: bool,
+    /// Whether the time ran out before the clauses told if the function reaches the state
+    /// that breaks the model last checked.
+    pub(super) cut_short: bool,
     /// Where replies are recalled from and kept.
     kept: Option<std::sync::Arc<dyn Replies>>,
     /// The equations that proved the model last checked, as `hints` writes them.
@@ -191,6 +194,7 @@ impl Solver {
             wholly: false,
             ahead: None,
             settled: false,
+            cut_short: false,
             kept: None,
             proof: None,
             assumed: std::collections::BTreeSet::new(),
