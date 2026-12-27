@@ -422,7 +422,11 @@ fn transfer(stmt: &Stmt, state: &mut State) {
                 state.remove(&dest.index);
             }
         }
+        return;
     }
+    vlk_ir::ir::visit::for_each_write(stmt, |register| {
+        state.remove(&register);
+    });
 }
 
 fn origin(expr: &Expr, state: &State) -> Option<Origin> {
@@ -503,6 +507,18 @@ fn rewrite_statement(
     objects: &[Object],
     bindings: &[Binding],
 ) -> Option<Rewritten> {
+    // What sets up and reads a list takes the addresses of the frame and of the arguments on the stack.
+    if vlk_ir::ir::va_list::is_list_access(stmt) {
+        for value in stmt.operands_mut() {
+            match origin(value, state) {
+                Some(Origin::Stack(offset)) => {
+                    *value = address(sp, from_stack_pointer(offset, state, sp)?);
+                }
+                _ => rewrite_argument(value, state, sp, objects, bindings)?,
+            }
+        }
+        return Some(Rewritten::Kept);
+    }
     match &mut stmt.kind {
         StmtKind::Assign { dest, value, .. } => {
             if let Some(address) = origin(value, state) {

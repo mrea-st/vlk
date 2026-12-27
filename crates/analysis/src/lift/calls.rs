@@ -1524,8 +1524,11 @@ fn count_further(
             let further = registers.get(last.map_or(0, |last| last + 1)..);
             (further.into_iter().flatten()).all(|register| !held.set.contains(*register))
         };
-        if placed.is_some() && within(registers) && within(convention.float_arguments()) {
-            *args = placed;
+        if let Some(placed) = placed
+            && within(registers)
+            && within(convention.float_arguments())
+        {
+            *args = Some(placed.into_iter().chain(address).collect());
             *floats_named = names_floats(*convention);
             return;
         }

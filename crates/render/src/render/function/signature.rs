@@ -16,7 +16,13 @@ pub(super) fn definition_heading(
     };
     let parameters = match unread(ir, interface) {
         Some(types) => unused_signature(types, reserved),
-        None => logical.map_or_else(|| signature(ir, interface), abi::Plan::signature),
+        None => match logical {
+            Some(plan) => {
+                let params = plan.params.iter().map(|(name, ty)| (name.as_str(), ty));
+                signature(params, ir.declaration.variadic)
+            }
+            None => signature(interface.parameters(), ir.declaration.variadic),
+        },
     };
     format!(
         "{} {{\n",
@@ -86,12 +92,9 @@ pub(crate) fn declaration(ty: &CType, name: &str) -> String {
     ty.declaration(name)
 }
 
-pub(super) fn signature(ir: &FunctionIr, interface: &Interface) -> String {
-    let mut parts: Vec<_> = interface
-        .parameters()
-        .map(|(name, ty)| declaration(ty, name))
-        .collect();
-    if ir.declaration.variadic {
+fn signature<'a>(params: impl Iterator<Item = (&'a str, &'a CType)>, variadic: bool) -> String {
+    let mut parts: Vec<_> = params.map(|(name, ty)| declaration(ty, name)).collect();
+    if variadic {
         parts.push("...".to_owned());
     }
     if parts.is_empty() {

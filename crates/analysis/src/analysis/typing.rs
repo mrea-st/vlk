@@ -1125,7 +1125,10 @@ pub(crate) fn apply_dwarf_types(
     if crate::conventions::declared::has_aggregate(types) {
         if ir.declaration.convention.splits_wide_arguments() {
             super::pairs32::place_composites(&declared, ir);
+        } else if types.variadic {
+            name_registers(ir);
         }
+        ir.declaration.variadic |= types.variadic;
         return;
     }
     if ir.declaration.convention.platform() == vlk_types::types::Convention::Aapcs32
@@ -1151,6 +1154,47 @@ pub(crate) fn apply_dwarf_types(
             }
         }
     }
+}
+
+/// Gives a variadic function the registers its declaration takes named parameters and the
+/// address of a result in, read or not: its further arguments follow them. One the code reads
+/// keeps the type found for it.
+fn name_registers(ir: &mut FunctionIr) {
+    use vlk_types::types::{AbiLocation, Passing};
+    let signature = ir.declaration.signature.as_ref();
+    let Some(abi) = signature.and_then(|signature| signature.abi.as_ref().ok()) else {
+        return;
+    };
+    let address = abi.result.as_ref().map(|value| &value.passing);
+    let address = address.filter(|passing| matches!(passing, Passing::Indirect { .. }));
+    let passed = abi.arguments.iter().map(|value| &value.passing);
+    let named: Vec<RegisterIndex> = (passed.chain(address))
+        .flat_map(|passing| match passing {
+            Passing::Direct(pieces) => pieces.iter().map(|piece| piece.location).collect(),
+            Passing::Indirect { pointer, .. } => vec![*pointer],
+        })
+        .filter_map(|location| match location {
+            AbiLocation::Register(register) => Some(register),
+            AbiLocation::Stack(_) => None,
+        })
+        .collect();
+    let convention = ir.declaration.convention;
+    let general = convention.arguments().iter().copied();
+    let general: Vec<_> = general
+        .filter(|register| named.contains(register))
+        .collect();
+    let others = named.iter().filter(|register| !general.contains(register));
+    let read = std::mem::take(&mut ir.declaration.params);
+    ir.declaration.params = (general.iter().chain(others).enumerate())
+        .map(|(position, register)| {
+            let known = read.iter().find(|param| param.index == *register);
+            Param {
+                index: *register,
+                name: format!("a{position}"),
+                ty: known.map_or(CType::U64, |param| param.ty.clone()),
+            }
+        })
+        .collect();
 }
 
 /// Library prototypes type the values the body passes and receives, and

@@ -5,7 +5,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::visit::low_word;
-use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Stmt, StmtKind, cfg};
+use vlk_ir::ir::{BinOp, Block, Cond, Expr, FunctionIr, Stmt, StmtKind, cfg};
 use vlk_types::types::Convention;
 
 pub struct RegisterSaves {
@@ -321,6 +321,16 @@ pub(crate) fn read_elsewhere(
     stores: &[(usize, usize)],
     registers: &[RegisterIndex],
 ) -> bool {
+    read_besides(&ir.code.blocks, &cfg::Cfg::of(ir), stores, registers)
+}
+
+/// As [`read_elsewhere`], for blocks not yet in a function.
+pub(crate) fn read_besides(
+    blocks: &[Block],
+    cfg: &cfg::Cfg,
+    stores: &[(usize, usize)],
+    registers: &[RegisterIndex],
+) -> bool {
     let mut unwritten = cfg::analysis(
         |held: &mut FxHashSet<RegisterIndex>, _, stmt| {
             vlk_ir::ir::visit::for_each_write(stmt, |register| {
@@ -335,24 +345,19 @@ pub(crate) fn read_elsewhere(
     );
     let entries = cfg::forward(
         &mut unwritten,
-        &ir.code.blocks,
-        &cfg::Cfg::of(ir),
+        blocks,
+        cfg,
         [(0, registers.iter().copied().collect())],
     );
     let mut found = false;
-    cfg::visit(
-        &mut unwritten,
-        &ir.code.blocks,
-        &entries,
-        |held, at, stmt| {
-            found |= !stores.contains(&(at.block, at.position))
-                && stmt.operands().into_iter().any(|operand| {
-                    let mut read = FxHashSet::default();
-                    vlk_ir::ir::visit::collect_reads(operand, &mut read);
-                    held.iter().any(|register| read.contains(register))
-                });
-        },
-    );
+    cfg::visit(&mut unwritten, blocks, &entries, |held, at, stmt| {
+        found |= !stores.contains(&(at.block, at.position))
+            && stmt.operands().into_iter().any(|operand| {
+                let mut read = FxHashSet::default();
+                vlk_ir::ir::visit::collect_reads(operand, &mut read);
+                held.iter().any(|register| read.contains(register))
+            });
+    });
     found
 }
 

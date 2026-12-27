@@ -34,11 +34,11 @@ impl Plan {
     }
 
     fn start(&self, name: &str, ctx: &Ctx<'_>) -> String {
-        let last = ctx
-            .interface
-            .parameters()
-            .last()
-            .map_or(self.last.as_str(), |(name, _)| name);
+        let last = match ctx.abi {
+            Some(plan) => plan.params.last().map(|(name, _)| name.as_str()),
+            None => ctx.interface.parameters().last().map(|(name, _)| name),
+        };
+        let last = last.unwrap_or(&self.last);
         format!("va_start({name}, {last});")
     }
 

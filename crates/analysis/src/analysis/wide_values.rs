@@ -695,6 +695,7 @@ fn called(program: &Program, stmt: &mut Stmt, passes: u8) -> Option<Arc<WideValu
             .map(|index| Expr::reg(*index, 64))
             .collect(),
     };
+    let address = crate::lift::take_result_address(*convention, &mut passed);
     passed.retain(|arg| match arg {
         Expr::Reg { index, .. } => general.contains(index) && Some(*index) != unread,
         // A vector.
@@ -705,6 +706,7 @@ fn called(program: &Program, stmt: &mut Stmt, passes: u8) -> Option<Arc<WideValu
         let slots = slots(isa, *low, ty).into_iter();
         passed.extend(slots.map(|slot| Expr::reg(slot, 64)));
     }
+    passed.extend(address);
     *args = Some(passed);
     let results = values.iter().flat_map(|values| &values.results);
     let returned: Vec<CallOutput> = results

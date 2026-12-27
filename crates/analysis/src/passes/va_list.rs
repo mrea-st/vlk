@@ -15,7 +15,7 @@ use vlk_ir::ir::{
     BinOp, Call, Expr, FunctionIr, MachineInstruction, Origin, RegRef, Select, Stmt, StmtKind,
 };
 use vlk_types::types::variadic::{ListLayout, Variadic};
-use vlk_types::types::{CType, Convention};
+use vlk_types::types::{AbiLocation, CType, Convention, Passing, RegisterClass, ValueAbi};
 
 mod addressed;
 mod contents;
@@ -606,6 +606,7 @@ fn recover_unchecked(ir: &mut FunctionIr, facts: &Facts<'_>) -> Option<()> {
         .declaration
         .params
         .iter()
+        .filter(|param| Some(param.index) != ir.declaration.convention.indirect_result())
         .enumerate()
         .any(|(position, param)| {
             ir.declaration.convention.arguments().get(position) != Some(&param.index)
@@ -693,7 +694,7 @@ fn recover_reads(ir: &FunctionIr, layout: Variadic, facts: &Facts<'_>) -> Option
         let Some(initial) = initial_state(ir, candidate, layout, sp, init_blocks) else {
             continue;
         };
-        let incoming = address(sp, layout.incoming(ir.declaration.params.len() as i64));
+        let incoming = address(sp, layout.incoming(named_registers(ir) as i64));
         for (&(stack, width), value) in &initial.memory {
             if width != layout.list.descriptor().pointer || *value != incoming {
                 continue;
@@ -711,7 +712,7 @@ fn recover_reads(ir: &FunctionIr, layout: Variadic, facts: &Facts<'_>) -> Option
                 layout,
                 base,
                 sp,
-                named: ir.declaration.params.len() as i64,
+                named: named_registers(ir) as i64,
             };
             let Some(areas) = initial_areas(candidate, &initial, &list) else {
                 continue;
@@ -1112,7 +1113,7 @@ fn read_registers_from_saves(
 ) -> Option<FunctionIr> {
     let (area, word) = layout.joined_saves()?;
     let size = i64::from(word);
-    let named = ir.declaration.params.len();
+    let named = named_registers(ir);
     let registers = ir.declaration.convention.arguments().get(named..)?;
     let saves: Vec<Stmt> = (named as i64..)
         .zip(registers)
@@ -1314,7 +1315,7 @@ fn split_setups(
     let descriptor = layout.list.descriptor();
     let pointer = descriptor.pointer;
     let step = descriptor.stack_slots[0].0;
-    let first = layout.incoming(ir.declaration.params.len() as i64);
+    let first = layout.incoming(named_registers(ir) as i64);
     let ir = crate::passes::register_saves::with_saves_first(ir)
         .filter(|direct| crate::passes::register_saves::register_saves(direct).is_some())
         .unwrap_or_else(|| ir.clone());
@@ -2025,6 +2026,13 @@ fn place_start(
     true
 }
 
+/// How many registers of the general arguments the parameters of `ir` take.
+fn named_registers(ir: &FunctionIr) -> usize {
+    let outside = ir.declaration.convention.indirect_result();
+    let params = ir.declaration.params.iter();
+    params.filter(|param| Some(param.index) != outside).count()
+}
+
 /// Whether a parameter of type `ty` takes one general register.
 fn in_general_register(ty: &CType) -> bool {
     ty.is_pointer() || matches!(ty.integer(), Some((32 | 64, _)))
@@ -2036,8 +2044,8 @@ fn plain_result(ty: &CType) -> bool {
 }
 
 /// Whether every statement and edge of the function is known, and nothing
-/// but its general registers and the list tell its arguments: no register
-/// holds the address of a result in memory, and no named one is a float.
+/// but its general registers and the list tell its arguments: no named one is a float, and
+/// its declaration places each structure among them and its result.
 fn recoverable(ir: &FunctionIr, sp: RegisterIndex) -> bool {
     let cfg = vlk_ir::ir::cfg::Cfg::of(ir);
     let ends = ir
@@ -2049,12 +2057,27 @@ fn recoverable(ir: &FunctionIr, sp: RegisterIndex) -> bool {
         && !(0..ir.code.blocks.len()).any(|block| cfg.leaves(block))
         && plain_result(&ir.declaration.ret_type)
         && ir.declaration.signature.as_ref().is_none_or(|signature| {
-            plain_result(&signature.ret)
-                && signature
-                    .params
-                    .iter()
-                    .all(|(_, ty)| in_general_register(ty))
+            let placed = signature.abi.as_ref().ok();
+            let result = placed.is_some_and(|abi| abi.result.is_some());
+            let mut arguments = placed.into_iter().flat_map(|abi| &abi.arguments);
+            (result || plain_result(&signature.ret))
+                && signature.params.iter().all(|(_, ty)| {
+                    let placed = arguments.next();
+                    in_general_register(ty) || placed.is_some_and(in_general_registers)
+                })
         })
+}
+
+/// Whether a structure is passed in general registers alone, itself or its address.
+fn in_general_registers(value: &ValueAbi) -> bool {
+    value.aggregate
+        && match &value.passing {
+            Passing::Direct(pieces) => pieces.iter().all(|piece| {
+                piece.class == Some(RegisterClass::Integer)
+                    && matches!(piece.location, AbiLocation::Register(_))
+            }),
+            Passing::Indirect { pointer, .. } => matches!(pointer, AbiLocation::Register(_)),
+        }
 }
 
 /// Replaces in `candidate` the reads of each register that the entry
@@ -2176,7 +2199,7 @@ fn initial_state(
         layout,
         base: 0,
         sp,
-        named: ir.declaration.params.len() as i64,
+        named: named_registers(ir) as i64,
     };
     for block in candidate.code.blocks.iter().take(init_blocks) {
         for stmt in &block.stmts {
@@ -2219,7 +2242,7 @@ fn save_areas(ir: &FunctionIr, saves: Option<&RegisterSaves>, list: &List) -> Op
         return Some(Vec::new());
     }
     let saves = saves?;
-    if saves.unnamed != ir.declaration.convention.arguments()[ir.declaration.params.len()..] {
+    if saves.unnamed != ir.declaration.convention.arguments()[named_registers(ir)..] {
         return None;
     }
     let saved = |register| {

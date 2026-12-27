@@ -409,18 +409,13 @@ fn fused_call(call: &Stmt, next: &Stmt, ctx: &Ctx<'_>) -> Option<Code> {
 /// What a call that was or is indirect reads its callee's address from,
 /// as a comment after it.
 pub(super) fn via_comment(stmt: &Stmt, ctx: &Ctx<'_>) -> String {
-    let mut comment = match &stmt.kind {
-        StmtKind::Call(call)
-            if let Some(target) = &call.target
-                && ctx
-                    .ir
-                    .callee(*target)
-                    .is_some_and(|callee| callee.result_address && callee.composite.is_none()) =>
-        {
-            " /* last argument: result address */".to_owned()
-        }
-        _ => String::new(),
-    };
+    let callee = stmt.call().and_then(|call| ctx.ir.callee(call.target?));
+    let mut comment = callee
+        .filter(|callee| callee.result_address && callee.composite.is_none())
+        .map_or(String::new(), |callee| {
+            let named = callee.named_parameters.as_ref().map_or("", |_| " named");
+            format!(" /* last{named} argument: result address */")
+        });
     let own = stmt
         .at
         .filter(|_| matches!(&stmt.kind, StmtKind::Call(_)))

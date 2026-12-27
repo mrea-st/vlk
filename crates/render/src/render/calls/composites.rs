@@ -2,6 +2,7 @@
 //! the call passes each such value as the words its storage
 //! holds, which the printed call gathers back into the value.
 
+use super::arguments::Parameters;
 use super::outputs;
 use crate::render::expr::Ctx;
 use crate::render::int::{ALL, Int, Printed};
@@ -105,7 +106,7 @@ pub(super) fn arguments<'a>(
     ctx: &Ctx<'_>,
 ) -> Option<(Option<&'a Expr>, Vec<String>)> {
     let Some(Call {
-        args: Some(values),
+        args: Some(all),
         convention,
         ..
     }) = call.call()
@@ -113,9 +114,11 @@ pub(super) fn arguments<'a>(
         return None;
     };
     let abi = signature.abi.as_ref().ok()?;
-    let mut values = values.iter();
+    let mut values = all.iter();
+    let mut last = all.len();
     let address = match abi.result.as_ref().map(|value| &value.passing) {
         Some(Passing::Indirect { pointer, .. }) if last_address(pointer, *convention) => {
+            last -= 1;
             Some(values.next_back()?)
         }
         Some(Passing::Indirect { .. }) => Some(values.next()?),
@@ -146,7 +149,14 @@ pub(super) fn arguments<'a>(
             .collect::<Option<_>>()?;
         printed.push(aggregate(ty, value, pieces, &words, abi.convention, ctx));
     }
-    values.next().is_none().then_some((address, printed))
+    let further = values.len();
+    if signature.variadic && further != 0 {
+        let each = super::arguments::arguments(call, &Parameters::Untyped, None, ctx);
+        let further = each.iter().take(last).skip(last - further);
+        printed.extend(further.map(|argument| argument.text(ctx)));
+        return Some((address, printed));
+    }
+    (further == 0).then_some((address, printed))
 }
 
 fn in_float_register(pieces: &[AbiPiece]) -> bool {

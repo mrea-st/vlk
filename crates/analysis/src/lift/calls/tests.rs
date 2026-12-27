@@ -631,11 +631,19 @@ fn a_stack_call_passes_at_least_what_its_callee_names() {
 /// The arguments of a call to a function that names one and takes further
 /// ones, with `text` as the first, after `set` was written.
 fn counted(isa: Isa, text: &[u8], set: &[usize]) -> Option<Vec<Expr>> {
+    counted_for(isa, text, set, false)
+}
+
+/// As [`counted`], where the function may take the address of its result in memory.
+fn counted_for(isa: Isa, text: &[u8], set: &[usize], indirect_result: bool) -> Option<Vec<Expr>> {
     let mut code = vec![0; 64];
     code.extend_from_slice(text);
     code.push(0);
     let program = Program::new(Image::from_code(isa, START, code));
-    let summary = further(Convention::of(isa, program.image().format, false), 1, true);
+    let summary = Summary {
+        indirect_result,
+        ..further(Convention::of(isa, program.image().format, false), 1, true)
+    };
     let mut call = super::call(
         CallKind::Invoke,
         &program,
@@ -691,6 +699,12 @@ fn a_local_format_counts_the_arguments_where_it_covers_those_set() {
     let args = counted(Isa::Arm32, b"%d %d %d %d %d", &[0, 1, 2, 3]).expect("known conversions");
     assert_eq!(args.len(), 6);
     assert!(matches!(args[4..], [Expr::Load { .. }, Expr::Load { .. }]));
+    // The address of a result in memory follows, whether the text is a format or not.
+    for text in ["%d", "%y"] {
+        let args = counted_for(Isa::AArch64, text.as_bytes(), &[0, 1], true).expect("arguments");
+        assert_eq!(args.len(), 3, "{text}");
+        assert_eq!(args.last(), Some(&Expr::reg(8, 64)), "{text}");
+    }
 }
 
 #[test]

@@ -1026,6 +1026,15 @@ struct words words(int count, ...) {
     __builtin_va_end(args);
     return read;
 }
+struct mixed { long long first; double second; };
+struct mixed mixed(int count, ...) {
+    __builtin_va_list args;
+    __builtin_va_start(args, count);
+    struct mixed read = { __builtin_va_arg(args, long long), 0.5 };
+    for (int i = 1; i < count; ++i) read.second += __builtin_va_arg(args, long long);
+    __builtin_va_end(args);
+    return read;
+}
 struct words (*made)(int, long long);
 struct words handed(int count, ...) {
     __builtin_va_list args;
@@ -1035,28 +1044,45 @@ struct words handed(int count, ...) {
     return read;
 }
 ";
-    let flags = ["--target=x86_64-unknown-linux-gnu", "-O2", "-fno-vectorize"];
-    let Some(mut binary) = common::compiler::object("two-results", &flags, source) else {
-        return;
-    };
-    let mut code = |function| {
-        let address = binary.find(function).expect("the compiled function").addr;
-        binary.decompile(address, None).expect("pseudo-C")
-    };
-    common::compiler::compiles("two-results-handed", &code("handed"));
-    let words = code("words");
-    assert!(words.contains("va_end("), "{words}");
-    common::compiler::run_c(
-        "two-results",
-        &format!(
-            "#include <stdint.h>\n#include <stdbool.h>\n#include <stdarg.h>\n{words}\n\
-             #define words expected\n{source}#undef words\n\
-             int main(void) {{\nfor (int count = 1; count <= 4; ++count) {{\n\
-             struct vlk_results2 got = words(count, 7LL, -2LL, 0x123456789LL, 5LL);\n\
-             struct expected wanted = expected(count, 7LL, -2LL, 0x123456789LL, 5LL);\n\
-             if (got.r0 != wanted.first || got.r1 != wanted.second) return 1;\n}}\nreturn 0;\n}}\n"
-        ),
-    );
+    for target in ["x86_64", "aarch64"] {
+        let flag = format!("--target={target}-unknown-linux-gnu");
+        for debug in ["-g0", "-g"] {
+            let flags = [flag.as_str(), "-O2", "-fno-vectorize", debug];
+            let Some(mut binary) = common::compiler::object("two-results", &flags, source) else {
+                continue;
+            };
+            let mut code = |function| {
+                let address = binary.find(function).expect("the compiled function").addr;
+                binary.decompile(address, None).expect("pseudo-C")
+            };
+            let handed = code("handed");
+            common::compiler::compiles("two-results-handed", &handed);
+            let declared = debug == "-g";
+            assert!(
+                !declared || handed.contains("struct words handed(int count, ...) {"),
+                "{target}{debug}: {handed}"
+            );
+            for name in ["words", "mixed"] {
+                let code = code(name);
+                assert!(code.contains("va_end("), "{target}{debug}: {code}");
+                let heading = format!("struct {name} {name}(int count, ...) {{");
+                assert_eq!(code.contains(&heading), declared, "{target}{debug}: {code}");
+                common::compiler::run_c(
+                    "two-results",
+                    &format!(
+                        "#include <stdint.h>\n#include <stdbool.h>\n#include <stdarg.h>\n{code}\n\
+                         #define words expected_words\n#define mixed expected_mixed\n{source}\
+                         #undef words\n#undef mixed\n\
+                         int main(void) {{\nfor (int count = 1; count <= 4; ++count) {{\n\
+                         __auto_type got = {name}(count, 7LL, -2LL, 0x123456789LL, 5LL);\n\
+                         __auto_type wanted = expected_{name}(count, 7LL, -2LL, 0x123456789LL, 5LL);\n\
+                         _Static_assert(sizeof got == sizeof wanted, \"both words\");\n\
+                         if (__builtin_memcmp(&got, &wanted, sizeof got)) return 1;\n}}\nreturn 0;\n}}\n"
+                    ),
+                );
+            }
+        }
+    }
 }
 
 /// A function that gives its list to one nothing declares passes no saved register with it.

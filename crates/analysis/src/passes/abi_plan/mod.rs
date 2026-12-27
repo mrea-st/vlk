@@ -245,7 +245,6 @@ fn validate(ir: &FunctionIr) -> Option<ValidatedAbi<'_>> {
         || !abi.arguments.iter().chain(&abi.result).any(|value| {
             value.aggregate || value.size > 8 && !abi.convention.splits_wide_arguments()
         })
-        || signature.variadic
     {
         return None;
     }

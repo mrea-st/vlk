@@ -312,19 +312,6 @@ impl Plan {
         self.params.iter().map(|(_, ty)| ty)
     }
 
-    pub fn signature(&self) -> String {
-        let params: Vec<_> = self
-            .params
-            .iter()
-            .map(|(name, ty)| declaration(ty, name))
-            .collect();
-        if params.is_empty() {
-            "void".to_owned()
-        } else {
-            params.join(", ")
-        }
-    }
-
     pub fn declarations(&self) -> Vec<String> {
         let mut declarations = Vec::new();
         if let Some(result) = &self.result {

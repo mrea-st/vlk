@@ -486,7 +486,7 @@ mod declarations {
                 "a variadic declaration",
                 seeded_image(&[(0x1000, variadic, variadic_unit)]),
                 0x1000,
-                Err(AbiIssue::UnsupportedProfile),
+                Ok(Some(1)),
             ),
             (
                 "an address inside a range without a declaration",

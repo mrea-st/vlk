@@ -764,7 +764,7 @@ pub(super) fn recover(ir: &FunctionIr, layout: Variadic, facts: &Facts<'_>) -> O
         layout,
         base: 0,
         sp,
-        named: ir.declaration.params.len() as i64,
+        named: super::named_registers(ir) as i64,
     };
     let areas = save_areas(&found, saves.as_ref(), &list)?;
     let incoming = layout.incoming(list.named);

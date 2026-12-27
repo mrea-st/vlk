@@ -864,8 +864,8 @@ fn entry_demands_cover_every_bit_the_function_reads() {
 }
 
 fn reads(stmt: &Stmt) -> rustc_hash::FxHashSet<RegisterIndex> {
-    let StmtKind::Assign { value, .. } = &stmt.kind else {
-        panic!("an assignment: {stmt:?}");
+    let (StmtKind::Assign { value, .. } | StmtKind::Store { value, .. }) = &stmt.kind else {
+        panic!("an assignment or a store: {stmt:?}");
     };
     let mut read = rustc_hash::FxHashSet::default();
     vlk_ir::ir::visit::collect_reads(value, &mut read);
@@ -1071,6 +1071,23 @@ fn byte_in_a_second_result(taken: bool, convention: vlk_types::types::Convention
     ir
 }
 
+/// A function that saves `xmm1`, which it may be given, and returns it beside `rax`.
+fn saved_float_result() -> FunctionIr {
+    let second = vlk_arch::arch::x86::XMM0 + 2;
+    let mut ir = FunctionIr::single_block(
+        Isa::X86_64,
+        vec![
+            store(stack_at(0x20), Expr::reg(second, 64), 8),
+            ret(Expr::apply(
+                Operation::Results,
+                vec![Expr::reg(0, 64), Expr::reg(second, 64)],
+            )),
+        ],
+    );
+    ir.declaration.convention = vlk_types::types::Convention::SysV;
+    ir
+}
+
 /// A double in d0 and a float in s2, the low half of d1; d0 and d1 return.
 fn vfp_results() -> FunctionIr {
     use vlk_arch::arch::arm32::D0;
@@ -1136,6 +1153,13 @@ fn a_read_keeps_the_value_a_register_holds_only_where_the_abi_keeps_it() {
             byte_in_a_second_result(false, GoAmd64),
             0,
             2,
+            true,
+        ),
+        (
+            "a float argument a variadic function saves",
+            saved_float_result(),
+            0,
+            vlk_arch::arch::x86::XMM0 + 2,
             true,
         ),
         (

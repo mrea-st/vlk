@@ -64,6 +64,11 @@ fn undefine_unset_reads_unchecked(ir: &mut FunctionIr) {
         .iter()
         .filter_map(|register| ssa.entry.get(register).copied())
         .collect();
+    // A variadic function saves the float arguments it may have.
+    let floats = ir.declaration.convention.float_arguments();
+    let saved: FxHashSet<RegisterIndex> = (floats.iter())
+        .filter_map(|register| ssa.entry.get(register).copied())
+        .collect();
     for (&(block, position), defined) in &ssa.implicit_writes {
         let stmt = &ssa.ir.code.blocks[block].stmts[position];
         let left = defined
@@ -92,6 +97,11 @@ fn undefine_unset_reads_unchecked(ir: &mut FunctionIr) {
     }
     if !undefined.is_empty() {
         for stmt in (ssa.ir.code.blocks.iter_mut()).flat_map(|block| &mut block.stmts) {
+            if matches!(&stmt.kind, StmtKind::Store { value: Expr::Reg { index, .. }, .. }
+                if saved.contains(index))
+            {
+                continue;
+            }
             for operand in stmt.operands_mut() {
                 undefine(operand, &undefined);
             }

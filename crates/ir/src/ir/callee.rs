@@ -27,10 +27,10 @@ pub struct Callee {
     /// format, asks for.
     pub named_arguments: Option<u8>,
     /// The types of the parameters a function of the program names before the further
-    /// arguments it takes.
+    /// arguments it takes, without the address of the result memory.
     pub named_parameters: Option<Vec<CType>>,
-    /// Its calls pass the address of the result memory in a register of its own: the last
-    /// argument printed, unless `composite` returns a structure by value.
+    /// Its calls pass the address of the result memory in a register of its own, as their
+    /// last argument, unless `composite` returns a structure by value.
     pub result_address: bool,
     /// The type of the float it returns in the float return register.
     pub float_return: Option<CType>,
@@ -55,6 +55,40 @@ pub struct Callee {
     /// No call to it returns.
     pub noreturn: bool,
     pub unread: Option<Unread>,
+}
+
+impl Callee {
+    /// Whether its declaration in C, with further arguments, has a parameter for the address
+    /// of the result memory.
+    fn declares_result_address(&self) -> bool {
+        self.result_address && self.composite.is_none()
+    }
+
+    /// The types its declaration in C has before the further arguments, the address of the
+    /// result memory last.
+    #[must_use]
+    pub fn declared_before_further(&self) -> Option<Vec<CType>> {
+        let mut types = self.named_parameters.clone()?;
+        if self.declares_result_address() {
+            types.push(CType::pointer_to(CType::Void));
+        }
+        Some(types)
+    }
+
+    /// Where its declaration in C has the argument a call passes at `position` of `count`.
+    #[must_use]
+    pub fn declared_position(&self, position: usize, count: usize) -> usize {
+        match &self.named_parameters {
+            Some(named) if self.declares_result_address() && position >= named.len() => {
+                if position + 1 == count {
+                    named.len()
+                } else {
+                    position + 1
+                }
+            }
+            _ => position,
+        }
+    }
 }
 
 /// A register a function returns a value of the type `ty` in.

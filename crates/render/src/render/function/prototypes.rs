@@ -87,21 +87,24 @@ pub(super) fn callees(input: &Input<'_>) -> Vec<Definition> {
                 return Some((callee, Definition::include(header)));
             }
             let named = crate::render::calls::composites::recovered(signature, ir);
-            let params = if signature.params.is_empty() {
+            let mut params: Vec<_> = signature
+                .params
+                .iter()
+                .map(|(name, ty)| {
+                    if named {
+                        declaration(ty, name)
+                    } else {
+                        ty.to_string()
+                    }
+                })
+                .collect();
+            if signature.variadic {
+                params.push("...".to_owned());
+            }
+            let params = if params.is_empty() {
                 "void".to_owned()
             } else {
-                signature
-                    .params
-                    .iter()
-                    .map(|(name, ty)| {
-                        if named {
-                            declaration(ty, name)
-                        } else {
-                            ty.to_string()
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                params.join(", ")
             };
             let prototype = declaration(&signature.ret, &format!("{callee}({params})"));
             let types = signature.params.iter().map(|(_, ty)| ty);
@@ -237,8 +240,8 @@ pub(super) fn callees(input: &Input<'_>) -> Vec<Definition> {
                 &ordered,
             );
         }
-        let named = called().find_map(|callee| callee.named_parameters.as_ref());
-        let further = named.map_or(String::new(), |params| {
+        let named = called().find_map(vlk_ir::ir::Callee::declared_before_further);
+        let further = named.as_ref().map_or(String::new(), |params| {
             let named = params.iter().map(ToString::to_string);
             named
                 .chain(["...".to_owned()])
@@ -254,7 +257,7 @@ pub(super) fn callees(input: &Input<'_>) -> Vec<Definition> {
         };
         let ty = returned(taken).unwrap_or(unknown);
         let text = format!("{};", declaration(&ty, &format!("{taken}({further})")));
-        Definition::function(taken, text, Some(&ty), named.into_iter().flatten())
+        Definition::function(taken, text, Some(&ty), named.iter().flatten())
     };
     let mut prototypes: Vec<Definition> = taken
         .iter()

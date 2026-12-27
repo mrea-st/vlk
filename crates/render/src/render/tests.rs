@@ -3954,6 +3954,36 @@ fn a_call_given_the_address_of_its_result_says_so() {
 }
 
 #[test]
+fn a_variadic_call_given_the_address_of_its_result_names_it_before_further_arguments() {
+    let call = Stmt {
+        at: Some(0),
+        kind: StmtKind::Call(Box::new(Call {
+            target: Some(0x2000),
+            args: Some([1, 7, 8, 0x5000].map(Expr::number).to_vec()),
+            floats_named: true,
+            ..Call::new(
+                vlk_types::types::CallKind::Invoke,
+                vlk_types::types::Convention::Aapcs64,
+            )
+        })),
+    };
+    let ret = Stmt {
+        at: Some(4),
+        kind: StmtKind::Ret {
+            instruction: None,
+            value: Expr::number(0),
+        },
+    };
+    let mut ir = FunctionIr::single_block(Isa::AArch64, vec![call, ret]);
+    let callee = ir.callee_mut(0x2000);
+    callee.named_parameters = Some(vec![CType::U32]);
+    callee.result_address = true;
+    let code = rendered(&ir);
+    assert!(code.contains("(uint32_t, void *, ...);"), "{code}");
+    assert!(code.contains("(1, (void *)0x5000, 7, 8)"), "{code}");
+}
+
+#[test]
 fn a_call_leaves_the_address_of_its_result_only_where_the_abi_says_so() {
     use vlk_types::types::{
         AbiLocation, Convention, DeclaredSignature, Passing, SignatureAbi, ValueAbi,

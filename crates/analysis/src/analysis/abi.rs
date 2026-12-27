@@ -160,7 +160,8 @@ pub(crate) fn callee_composite(
         called_by_types(&declared.types, || declared.unit.clone()).map(std::sync::Arc::new)
     })?;
     let passed = passed_words(signature.abi.as_ref().ok()?);
-    (args?.len() == passed).then(|| (*signature).clone())
+    let given = args?.len();
+    (given == passed || signature.variadic && given > passed).then(|| (*signature).clone())
 }
 
 /// The words of a value of `size` bytes: the offset and the bytes of each.

@@ -153,6 +153,62 @@ long long use_alone(long long x) { return alone(x, 1, x + 1) + x; }
     }
 }
 
+/// A variadic function is declared as its debug information says, whether it takes a structure
+/// or returns one in registers or in memory, and its calls pass what the source does.
+/// Skipped for a target the compiler does not have.
+#[test]
+fn variadic_functions_are_declared_as_the_source_does() {
+    let program = common::Program::default();
+    let source = "typedef __builtin_va_list list;
+struct words { long long a, b; };
+struct mixed { long long n; double d; };
+struct large { long long a, b, c, d; };
+struct words words(int count, ...) { list l; __builtin_va_start(l, count); struct words r = { 0, 1 }; for (int i = 0; i < count; i++) { long long v = __builtin_va_arg(l, long long); r.a += v; r.b ^= v * 3; } __builtin_va_end(l); return r; }
+struct mixed mixed(int count, ...) { list l; __builtin_va_start(l, count); struct mixed r = { count, 0.5 }; for (int i = 0; i < count; i++) r.d += __builtin_va_arg(l, long long); __builtin_va_end(l); return r; }
+struct large large(int count, ...) { list l; __builtin_va_start(l, count); struct large r = { 0, 1, 2, 3 }; for (int i = 0; i < count; i++) { long long v = __builtin_va_arg(l, long long); r.a += v; r.d ^= v; } __builtin_va_end(l); return r; }
+long long taken(struct words p, int count, ...) { list l; __builtin_va_start(l, count); long long r = p.a - p.b; for (int i = 0; i < count; i++) r += __builtin_va_arg(l, long long); __builtin_va_end(l); return r; }
+long long use_words(long long x) { struct words r = words(3, x, x + 1, 7LL); return r.a - r.b; }
+double use_mixed(long long x) { struct mixed r = mixed(2, x, 9LL); return r.d + r.n; }
+long long use_large(long long x) { struct large r = large(3, x, 5LL, x * 2); return r.a + r.b * 3 + r.c * 5 + r.d * 7; }
+long long use_taken(long long x) { struct words p = { x, 3 }; return taken(p, 2, 9LL, x); }
+long long use_none(long long x) { struct words r = words(0); return r.a * 2 + r.b + x; }
+";
+    let functions = functions(source);
+    let driver = driver(&functions);
+    let expected = run(&format!("{source}{driver}"));
+    for (target, flags) in TARGETS {
+        let argument = format!("--target={target}");
+        let mut all = vec![
+            argument.as_str(),
+            "-g",
+            "-O2",
+            "-fno-vectorize",
+            "-fno-unroll-loops",
+            "-ffreestanding",
+            "-fno-inline",
+        ];
+        all.extend(flags);
+        let Some(mut binary) = common::compiler::object("variadic-structures", &all, source) else {
+            continue;
+        };
+        let mut code = String::new();
+        for (name, _) in &functions {
+            let address = binary.find(name).unwrap().addr;
+            code.push_str(&program.decompile(&mut binary, address, None).unwrap());
+        }
+        for heading in [
+            "struct words words(int count, ...) {",
+            "struct mixed mixed(int count, ...) {",
+            "struct large large(int count, ...) {",
+            "long long taken(struct words p, int count, ...) {",
+        ] {
+            assert!(code.contains(heading), "{target}: no `{heading}`: {code}");
+        }
+        let printed = run(&format!("{}{driver}", program.joined(&code)));
+        assert_eq!(printed, expected, "{target}: {code}");
+    }
+}
+
 /// A float that comes back beside an integer the function reads is told where it may be the
 /// argument of the next call, through a pointer or not.
 /// Skipped for a target the compiler does not have.

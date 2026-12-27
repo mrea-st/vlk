@@ -939,10 +939,9 @@ pub fn recover_with(
     )
 }
 
-/// Whether the body reads none of `registers` other than to save it. A variadic function
-/// saves every floating-point argument register to its register save area and reads them
-/// nowhere else. A store to the memory a call reads as an argument passes the register on
-/// instead.
+/// Whether the body reads none of `registers` as it is on entry other than to save it. A
+/// variadic function saves every floating-point argument register to its register save area.
+/// A store to the memory a call reads as an argument passes the register on instead.
 fn only_saved(blocks: &[Block], registers: &[RegisterIndex]) -> bool {
     let passed: Vec<&Expr> = blocks
         .iter()
@@ -957,22 +956,20 @@ fn only_saved(blocks: &[Block], registers: &[RegisterIndex]) -> bool {
             _ => None,
         })
         .collect();
-    let mut taken = FxHashSet::default();
-    for stmt in blocks.iter().flat_map(|block| &block.stmts) {
-        match &stmt.kind {
-            StmtKind::Store {
-                addr,
-                value: Expr::Reg { .. },
-                ..
-            } if !passed.contains(&addr) => vlk_ir::ir::visit::collect_reads(addr, &mut taken),
-            _ => {
-                for operand in stmt.operands() {
-                    vlk_ir::ir::visit::collect_reads(operand, &mut taken);
-                }
-            }
-        }
-    }
-    registers.iter().all(|register| !taken.contains(register))
+    let saves: Vec<(usize, usize)> = blocks
+        .iter()
+        .enumerate()
+        .flat_map(|(index, block)| {
+            let stmts = block.stmts.iter().enumerate();
+            stmts.map(move |(at, stmt)| ((index, at), stmt))
+        })
+        .filter(|(_, stmt)| {
+            matches!(&stmt.kind, StmtKind::Store { addr, value: Expr::Reg { .. }, .. }
+                if !passed.contains(&addr))
+        })
+        .map(|(at, _)| at)
+        .collect();
+    !crate::passes::register_saves::read_besides(blocks, &Cfg::normal(blocks), &saves, registers)
 }
 
 /// `takes_single` tells whether a call takes a float of single precision in a register,

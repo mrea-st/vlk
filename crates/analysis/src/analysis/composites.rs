@@ -58,6 +58,9 @@ pub(super) fn call(program: &Program, stmt: &mut Stmt, summaries: crate::lift::S
         let Some(passed) = passed else { return };
         values.extend(passed);
     }
+    if signature.variadic {
+        values.extend(further(args.take(), &values, abi.result.as_ref()));
+    }
     let returned: Vec<RegisterIndex> = match abi.result.as_ref().map(|result| &result.passing) {
         None => Vec::new(),
         Some(Passing::Direct(pieces)) => pieces
@@ -96,6 +99,29 @@ pub(super) fn call(program: &Program, stmt: &mut Stmt, summaries: crate::lift::S
         })
         .collect();
     call.set_outputs(outputs);
+}
+
+/// Those of the arguments counted for a call of a variadic function that its declaration
+/// does not name: neither among `named` nor the address of `result`.
+pub(super) fn further(
+    counted: Option<Vec<Expr>>,
+    named: &[Expr],
+    result: Option<&ValueAbi>,
+) -> Vec<Expr> {
+    let mut known = rustc_hash::FxHashSet::default();
+    for value in named {
+        vlk_ir::ir::visit::collect_reads(value, &mut known);
+    }
+    if let Some(Passing::Indirect {
+        pointer: AbiLocation::Register(register),
+        ..
+    }) = result.map(|result| &result.passing)
+    {
+        known.insert(*register);
+    }
+    let mut counted = counted.unwrap_or_default();
+    counted.retain(|arg| !matches!(arg, Expr::Reg { index, .. } if known.contains(index)));
+    counted
 }
 
 /// Gives each argument that fills a vector register all its slots.

@@ -62,7 +62,7 @@ pub(super) enum Parameters<'a> {
     Untyped,
 }
 
-/// The arguments of `call` in the order the machine code passes them. `declared` are the
+/// The arguments of `call` in the order the callee's declaration in C has them. `declared` are the
 /// parameter types known for the callee, also where their number does not fit the call.
 pub(super) fn arguments<'a>(
     call: &'a Stmt,
@@ -88,10 +88,13 @@ pub(super) fn arguments<'a>(
         Parameters::Library { prototype, .. } => conversions(values, prototype, *convention, ctx),
         _ => FxHashMap::default(),
     };
-    values
+    let mut placed: Vec<_> = values
         .iter()
         .enumerate()
         .map(|(position, value)| {
+            let place = callee.map_or(position, |callee| {
+                callee.declared_position(position, values.len())
+            });
             let kind = if matches!(parameters, Parameters::Untyped) {
                 Kind::Value
             } else if vlk_ir::ir::va_list::is_list(value) {
@@ -113,7 +116,7 @@ pub(super) fn arguments<'a>(
                         prototype,
                         standard,
                         recovered,
-                    } => match (prototype.params.get(position), conversions.get(&position)) {
+                    } => match (prototype.params.get(place), conversions.get(&position)) {
                         (_, Some((conversion, model))) => {
                             Kind::Converted(conversion.clone(), *model)
                         }
@@ -138,15 +141,18 @@ pub(super) fn arguments<'a>(
                     },
                 }
             };
-            Argument {
+            let argument = Argument {
                 value: Some(value),
                 number: numbers[position],
                 kind,
                 untyped: false,
                 note: None,
-            }
+            };
+            (place, argument)
         })
-        .collect()
+        .collect();
+    placed.sort_by_key(|(place, _)| *place);
+    placed.into_iter().map(|(_, argument)| argument).collect()
 }
 
 /// Whether `value`, a float argument, is that of a float register, not of a word of the

@@ -133,7 +133,7 @@ pub(crate) fn word_arguments(
     let abi = types
         .abi
         .ok()
-        .filter(|abi| abi.convention.splits_wide_arguments() && !types.variadic)?;
+        .filter(|abi| abi.convention.splits_wide_arguments())?;
     let signature = places(types, Abi { floats, ..abi }).ok()?;
     let address = match signature.result.map(|result| result.passing) {
         Some(Passing::Indirect { pointer, .. }) => match pointer {
@@ -238,9 +238,6 @@ fn leaves_float_registers(value: &ValueAbi) -> bool {
 
 fn declared(types: &FunctionTypes, abi: Result<Abi, AbiIssue>) -> DeclaredSignature {
     let abi = abi.and_then(|abi| {
-        if types.variadic {
-            return Err(AbiIssue::UnsupportedProfile);
-        }
         let mut signature = places(types, abi)?;
         if abi.convention == Convention::Elfv2
             && signature.arguments.iter().any(leaves_float_registers)

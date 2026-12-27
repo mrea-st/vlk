@@ -245,9 +245,9 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
     let undeclared = super::undeclared_result(ctx.ir, address.as_slice());
     let variadic = called
         .filter(|_| direct.is_some())
-        .and_then(|callee| callee.named_parameters.as_ref())
+        .and_then(vlk_ir::ir::Callee::declared_before_further)
         .map(|params| vlk_prototypes::prototypes::Prototype {
-            params: params.clone(),
+            params,
             parameter_names: Vec::new(),
             ret: undeclared.clone(),
             variadic: true,
