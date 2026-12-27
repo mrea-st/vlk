@@ -64,17 +64,17 @@ terminator within the output buffer reject the result. The bytes must have been 
 literal bytes assembled one by one on the stack also qualify when passed to `puts`, `strlen`,
 `strcmp`, `strncmp` or `strcpy`, but plain byte copies do not.
 
-Each function has a budget of 200000 statements, 64 KiB of written bytes, 200000 byte writes,
-4096 bytes per output buffer and 64 results; the interpreter's code-size and call-depth limits
-also apply. These budgets count work, not time, so the strings found do not depend on machine
-load. A caller's deadline that passes during recovery makes the request fail rather than return
-fewer strings. Results are cached per function. Budgets can cause misses. Go calling conventions, unknown lengths, unterminated buffers and strings shorter
-than four characters are left unchanged.
+Each function has a budget of 200000 statements, 64 KiB of written bytes, 200000 byte writes, 4096
+bytes per output buffer and 64 results; the interpreter's code-size and call-depth limits also
+apply. These budgets count work, not time, so the strings found do not depend on machine load. A
+caller's deadline that passes during recovery makes the request fail rather than return fewer
+strings. Results are cached per function. Budgets can cause misses. Go calling conventions, unknown
+lengths, unterminated buffers and strings shorter than four characters are left unchanged.
 
 ## Reproducible examples
 
 `sh tests/scripts/make_string_decoding_fixtures.sh` builds the example functions in
-`target/string-decoding-fixtures/`. Substitute `target/string-decoding-fixtures/x86_64.O0.elf`
-for `app.elf` above. `cargo test --profile release-test --test suite -- string_decoding:: --test-threads 3 --nocapture`
-compares recovered text with the source and native execution, reports found, wrong and missed
-counts per style and architecture, and runs the examples on this page.
+`target/string-decoding-fixtures/`. Substitute `target/string-decoding-fixtures/x86_64.O0.elf` for
+`app.elf` above. `cargo test --profile release-test --test suite -- string_decoding:: --test-threads
+3 --nocapture` compares recovered text with the source and native execution, reports found, wrong
+and missed counts per style and architecture, and runs the examples on this page.

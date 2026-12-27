@@ -29,8 +29,8 @@ The repository is a Cargo workspace. Each crate depends only on the crates liste
 | Crate | Modules | Contents |
 | --- | --- | --- |
 | `vlk-base` | `addr`, `error`, `deadline`, `timing`, `parallel`, `target` | addresses, errors, time limits, instruction sets and file formats |
-| `vlk-types` | `types` | C types, calling conventions, ABI layouts |
 | `vlk-arch` | `arch` | register numbers and names of each instruction set |
+| `vlk-types` | `types` | C types, calling conventions, ABI layouts |
 | `vlk-ir` | `ir` | the intermediate representation and its semantics |
 | `vlk-loader` | `loader`, `tables` | file formats, debug information, the `Image` |
 | `vlk-program` | `program` | an `Image` together with the results cached while analysing it |
@@ -43,7 +43,9 @@ The repository is a Cargo workspace. Each crate depends only on the crates liste
 | `vlk-sigs` | `sigs` | signatures of library functions |
 | `vlk` | `service`, `xrefs`, `script`, `mcp`, `serve`, the command line, … | the public library and the `vlk` binary; re-exports the modules above |
 
-## Loader ([crates/loader/src/loader/](../crates/loader/src/loader/))
+## Loader
+
+Code: [crates/loader/src/loader/](../crates/loader/src/loader/).
 
 The loader reads ELF (including ELF32), PE / COFF (including PE32), Mach-O and WebAssembly files
 and builds an `Image`: the sections, the functions with their names and sizes, data symbols, and
@@ -70,17 +72,16 @@ imports.
 - Debug information also provides the names and types of parameters, local variables and
   structure fields.
 
-## Lifting ([crates/analysis/src/lift/](../crates/analysis/src/lift/))
+## Lifting
+
+Code: [crates/analysis/src/lift/](../crates/analysis/src/lift/).
 
 The lifters for x86-32, x86-64, AArch64, ARM32, 32- and 64-bit RISC-V, 32- and 64-bit MIPS, 32- and
 64-bit PowerPC and WebAssembly translate each instruction into IR statements. Supported instructions
 are translated exactly, including flags, partial register writes, vector (SIMD) operations and
 atomic operations. Instructions that read machine state C cannot express (for example `cpuid` or
 `rdtsc`) are printed as compiler intrinsics such as `__rdtsc()`. An instruction vlk cannot translate
-is printed as `unsupported`. arm64e pointer-authentication instructions are lifted as if
-authentication succeeds: signing and authentication keep the address. `pacga` computes a code from a
-key C cannot read, so it is printed as a call of `vlk_pacga`, which the output defines with the
-instruction when compiled for `AArch64` and leaves to the environment elsewhere.
+is printed as `unsupported`.
 
 A lifter translates one instruction at a time into the block being built, and keeps little state
 from one instruction to the next. The block ([lift/machine.rs](../crates/analysis/src/lift/machine.rs))
@@ -99,127 +100,9 @@ asks through the trait in [lift/program.rs](../crates/analysis/src/lift/program.
 analysis implements. [analysis/lifts.rs](../crates/analysis/src/analysis/lifts.rs) then completes
 the calls that pass structures, pairs of words or software floats.
 
-### Instruction set notes
-
-- **x86-32** handles ELF and PE, four-byte stack slots, and integer and floating-point arguments
-  under cdecl, stdcall, fastcall, thiscall and the convention that passes the first three words of a
-  local function in eax, edx and ecx; a call with an unknown argument count is printed without
-  arguments, under a comment that says so. x87 code computes in the 80-bit format, and its values
-  print as `long double` where a `float` or `double` would not give the same result; such code stops
-  the compiler where `long double` is another type. A function declared to return a `float` or
-  `double` returns the value rounded to it. Arithmetic is exact where the control word keeps all 64
-  bits of the significand, as on Linux and macOS and in Windows programs whose start code resets the
-  unit. Where it keeps those of a double, as in Windows programs whose runtime asks for that and on
-  FreeBSD, it prints as arithmetic on doubles, which overflows and underflows earlier than the
-  80-bit exponents do. Other Windows files do not tell, and their x87 arithmetic is marked
-  unsupported, as it is after a function sets the precision itself or loads values wider than a
-  double in a program that keeps a double's bits.
-- **ARM32** handles A32 and T32, conditional execution, and AAPCS register and stack arguments:
-  declared 64-bit values in register pairs, and declared floats in core registers under the base
-  standard or in s0 to s15 and d0 to d7 under its VFP variant. Declared structures and unions
-  travel as the words their storage holds: in r0 to r3, split between r3 and the stack, or under
-  the VFP variant as homogeneous float aggregates in consecutive VFP registers. Results of up to
-  four bytes return in r0, homogeneous ones in VFP registers, and others in memory at an address
-  passed in r0. Calls to functions whose declarations the file holds pass and receive such values
-  whole. Without a declaration, a function returns floats or doubles in VFP registers where
-  every return leaves values there, and either it does not read them again or its callers
-  read them after the call, as a structure
-  such as `vlk_results_double_double` when there are more than one; how callers read the words of a
-  register pair follows the byte order, which places the high word first on big-endian
-  targets. Function address bits, `bx` / `blx`, and `$a` / `$t` / `$d` mapping symbols select code
-  modes and data. A conditional instruction that only computes registers keeps its block, and
-  each register it writes receives a choice between the new value and its own, so that
-  compares into a value and conditional moves read as expressions. Where one of them accesses
-  memory, sets the flags or branches, a branch skips the instructions under that condition
-  instead: one branch for such a run within an IT block, and one for each instruction in A32.
-  The floating-point status register's condition and saturation flags are register
-  variables: a function that reads them starts from the register's value, read with
-  inline assembly as other reads and writes of the register are. VFP arithmetic is taken to
-  run with the register's defaults; after a write in the same block, VCVTR rounds as the
-  written value says, and other arithmetic that the written rounding, flushing or NaN handling
-  would change is unsupported. Some SIMD and system instructions are unsupported.
-- **RISC-V** handles RV64GC (the base integer instructions with the M, A, F, D and C extensions)
-  and the bit manipulation extensions Zba, Zbb and Zbs in ELF executables, shared objects, relocatable objects and raw code. Calls follow the LP64D
-  convention: integers in `a0` to `a7`, floats in `fa0` to `fa7`, further arguments on the stack.
-  `auipc` and `jalr` pairs resolve to the address they name, linkage stubs carry the names of their
-  imports, and `gp` reads as the address of `__global_pointer$`. Accesses to control and status
-  registers are printed as inline assembly. Float arithmetic whose instruction names a rounding
-  other than to nearest, ties to even, calls a helper that sets the mode and restores it, or that
-  is inline assembly for ties away from zero, which C has no mode for. Other extensions, such as
-  vectors, do not decode. Division by zero is left undefined as in C. Go's own calling convention is
-  not modeled, and no library signatures are bundled. RV32GC shares the decoder and lifter. Registers hold 32-bit values, and calls follow
-  ILP32D: a 64-bit integer takes two registers in a row, or the last register and the first stack
-  word, and is aligned to eight bytes on the stack.
-- **MIPS** handles MIPS32 release 2 integer and floating-point instructions in little- and
-  big-endian ELF executables, shared objects, relocatable objects and raw code, and release 6 in ELF
-  files whose header names it. A branch and its delay slot are lifted together, the slot first. The
-  two halves of an unaligned word access become one load or store. Calls follow the o32 convention:
-  four integer arguments in `a0` to `a3`, the rest on the stack past the sixteen bytes kept for
-  those four, and 64-bit values in two registers or stack words. Float arguments go in `f12` and
-  `f14` while every argument before them is a float, otherwise in general registers or on the stack,
-  where a float is printed as its bits; the result is in `f0`. In position-independent code, calls
-  and jump tables through the global offset table are resolved to the functions or imports its
-  entries name; for an object file, the loader builds that table from the relocations and lays the
-  object out from 0x10000. The float control register is taken to hold its default, rounding to
-  nearest, and reads or writes of it are printed as inline assembly. Other coprocessors'
-  instructions are printed as `unsupported`, a trap on a zero divisor beside its division is left out, and additions that trap
-  on overflow are treated as wrapping. MIPS64
-  shares the decoder and lifter. Word operations sign-extend their results to 64 bits, and the float
-  registers are 64 bits wide. Calls follow n64: eight arguments in `a0` to `a7` or, for a float, in
-  `f12` to `f19` at the same position, the rest on the stack in doubleword slots, and results in
-  `v0`, with a second word in `v1`, or `f0`. An object file's table holds doubleword entries, and gp
-  is set to the table's start.
-- **PowerPC** handles 32-bit big-endian code in ELF executables, shared objects, relocatable objects
-  and raw code. Each of the 32 condition register bits is a separate register, so the record forms,
-  compares and condition register logic are lifted bit by bit; `mfcr` followed by a mask of single
-  bits becomes a read of those bits. A float register holds a double, and single-precision
-  operations round to single. A store of a single (`stfs` and its other forms) is taken to store a
-  value already rounded, as compilers have it: a double that is no single is printed rounded to
-  nearest, where the processor drops the bits that do not fit.
-  Calls follow the System V ABI: integers in `r3` to `r10`, floats in
-  `f1` to `f8`, further arguments on the stack from 8 bytes above the stack pointer, and 64-bit
-  integers in an aligned pair of registers, high word first. The stack frame link and the save of
-  the link register are left out. In position-independent code, the global offset table address that
-  a `bcl` and `mflr` pair computes is followed to the functions and data its entries name, and the
-  call stubs the linker puts after the code carry the names of their imports. Division by zero and
-  overflowing division are left undefined as in C.
-- **64-bit PowerPC** handles little-endian code under the ELF v2 ABI in ELF executables, shared
-  objects and relocatable objects, and raw code in either byte order; big-endian ELF files of
-  the older ELF v1 ABI are rejected. The registers and condition bits are those of 32-bit
-  PowerPC, widened to 64 bits. Each vector-scalar register is two doubleword registers: the
-  float registers are the first doublewords of `vs0` to `vs31`, and `v0` to `v31` are `vs32` to
-  `vs63`. The scalar float, conversion, move, load and store instructions of the vector-scalar
-  set are lifted, as are the whole-register logical, merge, splat, permute, pack, shift,
-  rotate, lane integer, double-precision and fused arithmetic and compare instructions. Calls give each argument a
-  doubleword position: an integer goes in `r3` to `r10` by its position, a float in the next of
-  `f1` to `f13`, and the rest on the stack from 96 bytes above the stack pointer; results are in
-  `r3` and `r4` or `f1`. A call lands on a function's local entry, after the `addis r2, r12` and
-  `addi r2, r2` pair of its global entry that sets up the TOC pointer in `r2`; the function
-  starts at the global entry, and the TOC pointer that pair computes resolves TOC-relative
-  addresses to the data and strings they name. `r2` keeps that value throughout, as callers
-  restore it after calls, and the linker's call stubs, which load their target from the TOC,
-  carry the names of their imports. The zero words a compiler leaves after a function are not
-  code.
-- **WebAssembly** ([wasm.rs](../crates/analysis/src/lift/wasm.rs)) lifts the core instruction
-  set of 32-bit modules with multiple values, sign extension, saturating float-to-int
-  conversion, bulk memory and mutable globals. Each local and each operand stack slot is a
-  register; a first pass over the body gives every instruction its stack height and every
-  branch its target, so the stack's values move as registers do, and a branch copies the values
-  it carries to the slots its label expects. A function's body starts by copying its parameters
-  to its locals; a call passes its arguments in the transfer registers `x0` to `x31` and takes
-  its results from them, as the callee's type gives them, which also gives each function its
-  parameter and return types. The global the toolchain keeps the C stack pointer in is the
-  stack pointer register, and a value a constant away from it, or a local that only ever holds
-  one, stays a whole address so that frame slots are found; other globals live in memory. An
-  address is the 32-bit operand plus the instruction's offset, without wrapping. A function
-  pointer is an index into the first table, as in C compiled for the module, and an indirect
-  call calls through it. The trapping float-to-int conversions are lifted as the saturating
-  ones, which agree wherever they do not trap; `memory.copy` and `memory.fill` become byte
-  loops, and `memory.size`, `memory.grow` and the table instructions are printed as
-  `unsupported`.
-
-In images without symbols, RISC-V, MIPS and PowerPC functions start at call targets and after returns,
-jumps and traps.
+In images without symbols, RISC-V, MIPS and PowerPC functions start at call targets and after
+returns, jumps and traps. [Instruction sets](INSTRUCTION_SETS.md) describes the calling conventions
+and what is left out for each.
 
 The instruction semantics are checked against the real processor
 ([crates/analysis/src/lift/hardware/](../crates/analysis/src/lift/hardware/)): the same
@@ -227,7 +110,9 @@ instruction runs on the processor and through the IR interpreter with many input
 results must match. ARM32, x86-32, RISC-V, MIPS and PowerPC results are compared with Linux execution in
 containers; see [TESTING.md](TESTING.md).
 
-## Intermediate representation ([crates/ir/src/ir/](../crates/ir/src/ir/))
+## Intermediate representation
+
+Code: [crates/ir/src/ir/](../crates/ir/src/ir/).
 
 A function is a list of basic blocks. A block holds statements (assignments, loads, stores,
 calls, branches, returns) over expressions (registers, constants, arithmetic, comparisons, loads,
@@ -238,7 +123,9 @@ parameters.
 that every transformation keeps the behaviour of the function, and that the printed C computes
 the same results.
 
-## Analysis ([crates/analysis/src/analysis/](../crates/analysis/src/analysis/))
+## Analysis
+
+Code: [crates/analysis/src/analysis/](../crates/analysis/src/analysis/).
 
 - **Function summaries**: which registers and stack slots a function reads as arguments, what it
   returns, and whether it returns at all. Summaries are computed over the call graph so that
@@ -301,7 +188,9 @@ A function printed alone is printed as it is among all the functions of the bina
 the callee's definition declares its parameters, so the callees are analyzed too, whether they
 are printed or not.
 
-## Optimization passes ([crates/analysis/src/passes/](../crates/analysis/src/passes/), [crates/analysis/src/ssa/](../crates/analysis/src/ssa/))
+## Optimization passes
+
+Code: [crates/analysis/src/passes/](../crates/analysis/src/passes/), [crates/analysis/src/ssa/](../crates/analysis/src/ssa/).
 
 The passes simplify the IR without changing what it computes:
 
@@ -316,7 +205,9 @@ The passes simplify the IR without changing what it computes:
 Memory accesses are only reordered or removed when the analysis proves no other access can
 observe the difference; atomic operations keep their ordering.
 
-## Rendering C ([crates/render/src/render/](../crates/render/src/render/))
+## Rendering C
+
+Code: [crates/render/src/render/](../crates/render/src/render/).
 
 - **Structuring**: the control-flow graph becomes `if`, `while`, `do`/`while`, `for` and `switch`
   statements, with `break`, `continue` and early `return`. `goto` is used only where the graph
@@ -338,7 +229,9 @@ observe the difference; atomic operations keep their ordering.
 - **Output**: helper definitions and declarations the code needs are printed once, at the top of
   the file, so the output compiles on its own.
 
-## Executing lifted code ([crates/eval/src/eval/](../crates/eval/src/eval/))
+## Executing lifted code
+
+Code: [crates/eval/src/eval/](../crates/eval/src/eval/).
 
 - [crates/eval/src/eval/emulation/runner.rs](../crates/eval/src/eval/emulation/runner.rs) executes lifted code.
   Memory comes from the loaded sections plus zero-filled areas

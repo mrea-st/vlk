@@ -22,11 +22,11 @@ member displacement, without asserting a fixed object offset. MSVC tables also r
 `constructionDisplacement`, the displacement of a construction-time vtordisp field; Itanium
 tables use `null`.
 
-Class recovery supports 32-bit and 64-bit ELF and Mach-O Itanium descriptors
-(`__class_type_info`, `__si_class_type_info`, `__vmi_class_type_info`), which must be
-identified by symbols or relocation or binding names, and PE MSVC complete object locators and
-class hierarchies on x86 and x64. MSVC names are decoded, templates included; a class whose
-name cannot be decoded, such as one local to a function, keeps its decorated name. Unrecognized or malformed descriptors are skipped.
+Class recovery supports 32-bit and 64-bit ELF and Mach-O Itanium descriptors (`__class_type_info`,
+`__si_class_type_info`, `__vmi_class_type_info`), which must be identified by symbols or relocation
+or binding names, and PE MSVC complete object locators and class hierarchies on x86 and x64. MSVC
+names are decoded, templates included; a class whose name cannot be decoded, such as one local to a
+function, keeps its decorated name. Unrecognized or malformed descriptors are skipped.
 
 ## Virtual calls
 

@@ -11,5 +11,5 @@ cargo clippy --workspace --all-targets --features validate -- -D warnings
 cargo test --workspace
 ```
 
-[docs/TESTING.md](docs/TESTING.md) describes the test suite, the fixtures and how to regenerate
-them, and [docs/SMT_RULES.md](docs/SMT_RULES.md) the solver checks of the rewrites.
+[Architecture](docs/ARCHITECTURE.md) describes how vlk is built, [Testing](docs/TESTING.md) the test
+suite and its binaries, and [SMT checks](docs/SMT_RULES.md) the proofs of the rewrites.

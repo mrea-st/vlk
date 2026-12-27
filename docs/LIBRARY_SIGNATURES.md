@@ -145,12 +145,11 @@ builds are cached in `target/library-signatures/libraries`; remove that director
 changing build flags or source revisions. `build_libraries.py --refresh-signatures` reuses the
 cached archives when only the signature builder changes.
 
-The packer writes `*.bin.gz`, `sets.json` and the databases under
-`target/library-signatures/`, and `pack_database.py --select` writes a proposed selection
-there after measuring the full database. `target/library-signatures/defaults.json.gz` contains
-the embedded entries. To update the embedded data, review the generated arrays and notice files
-and copy them into `crates/sigs/signatures/`, copy the manifests into `tools/signatures/`, then rebuild and
-test.
+The packer writes `*.bin.gz`, `sets.json` and the databases under `target/library-signatures/`, and
+`pack_database.py --select` writes a proposed selection there after measuring the full database.
+`target/library-signatures/defaults.json.gz` contains the embedded entries. To update the embedded
+data, review the generated arrays and notice files and copy them into `crates/sigs/signatures/`,
+copy the manifests into `tools/signatures/`, then rebuild and test.
 
 ## Tests
 

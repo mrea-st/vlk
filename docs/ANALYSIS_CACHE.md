@@ -41,17 +41,16 @@ selects the default location. The Rust library keeps no cache unless `OpenOption
 `Session::with_cache` names one, and does not read `VLK_CACHE`; `CacheLocation::of_tools`
 gives the location the tools use. MCP's `vlk_run_script` accepts these scripts.
 
-A cache is reused only when the binary contents, vlk version and build, cache
-format, host, archive member, architecture and raw mapping, signature options and
-database contents, external PDB contents, and the project's classifications of
-addresses as code or data match. Other annotations are applied to what the cache
-holds and leave it valid. A damaged, incomplete, or mismatched
-cache is ignored and rebuilt without a diagnostic. A file that is not empty and does not
-begin as a saved analysis is never overwritten: opening the binary fails and names it. Cache reads are limited to
-256 MiB. Writes use a separate file and an atomic rename, so simultaneous
-processes see complete files. A failed write leaves analysis available; the
-command line reports it once per opened binary, and `Binary::save_cache` returns it. Cache paths cannot replace the binary,
-project, or selected signature databases.
+A cache is reused only when the binary contents, vlk version and build, cache format, host, archive
+member, architecture and raw mapping, signature options and database contents, external PDB
+contents, and the project's classifications of addresses as code or data match. Other annotations
+are applied to what the cache holds and leave it valid. A damaged, incomplete, or mismatched cache
+is ignored and rebuilt without a diagnostic. A file that is not empty and does not begin as a saved
+analysis is never overwritten: opening the binary fails and names it. Cache reads are limited to 256
+MiB. Writes use a separate file and an atomic rename, so simultaneous processes see complete files.
+A failed write leaves analysis available; the command line reports it once per opened binary, and
+`Binary::save_cache` returns it. Cache paths cannot replace the binary, project, or selected
+signature databases.
 
 Queries can add summaries, a navigation index and shared structures to the saved
 results when the binary handle is released. Explicit signature identification through a handle

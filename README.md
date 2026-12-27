@@ -13,59 +13,81 @@ Turn machine code back into C that compiles.
 
 </div>
 
-vlk is a decompiler: it reads executables and object files and prints C that computes the same
-results as their machine code. You can use it from the command line, or let an LLM agent use it
-through its JavaScript API and MCP server.
+vlk is a decompiler. It reads executables and object files and prints C meant to compute the same
+results as their machine code. Use it from the command line, from scripts, or let an LLM agent use it
+over MCP.
+
+## Why vlk
+
+- **Readable C that compiles.** Types, loops and names are recovered, and the output builds as it is.
+- **Carefully checked.** Results are tested against real processors, and rewrites are checked with an
+  SMT solver.
+- **Fast and light.** Whole programs decompile in seconds, without much memory.
+- **Many targets.** x86, ARM, RISC-V, MIPS, PowerPC and WebAssembly, in ELF, PE and Mach-O files.
+- **Easy to automate.** JSON output, a JavaScript API, and an MCP server for agents.
+
+## Example
+
+Optimized x86-64 code:
+
+```asm
+sum_until_zero:
+    test esi,esi
+    jle short 201239h
+    mov ecx,esi
+    xor edx,edx
+    xor esi,esi
+    xor eax,eax
+    nop dword ptr [rax]
+201220h:
+    mov r8d,[rdi+rsi*4]
+    test r8d,r8d
+    je short 201238h
+    cmovle r8d,edx
+    add eax,r8d
+    inc rsi
+    cmp rcx,rsi
+    jne short 201220h
+201238h:
+    ret
+201239h:
+    xor eax,eax
+    ret
+```
+
+What vlk prints for it, with the names and types from its debug information:
 
 ```c
-int sum_until_zero(int *p, int n) {
+int sum_until_zero(const int *p, int n) {
     if (n <= 0) {
         return 0;
     }
     int32_t v3 = 0;
-    for (int64_t i = 0; i < (uint32_t)n; i++) {
-        int32_t v4 = p[i];
+    for (int64_t v2 = 0; (uint32_t)n != v2; v2++) {
+        int32_t v4 = p[v2];
         if (v4 == 0) {
             break;
         }
-        v3 = (uint32_t)v3 + (v4 <= 0 ? 0 : v4);
+        v3 += (uint32_t)(v4 <= 0 ? 0 : v4);
     }
     return v3;
 }
 ```
 
-## Supported input
+## Installation
 
-| Instruction set | ELF | PE | Mach-O |
-| --- | :---: | :---: | :---: |
-| x86-64 | ✓ | ✓ | ✓ |
-| AArch64 | ✓ | ✓ | ✓ |
-| x86-32 | ✓ | ✓ | |
-| ARM32 (A32/T32; ELF in either byte order) | ✓ | ✓ | ✓ |
-| MIPS32 (either byte order) | ✓ | | |
-| MIPS64 (n64; either byte order) | ✓ | | |
-| PowerPC (32-bit, big-endian) | ✓ | | |
-| PowerPC64 (ELF v2; little-endian) | ✓ | | |
-| RISC-V RV64GC (little-endian) | ✓ | | |
-| RISC-V RV32GC (little-endian) | ✓ | | |
-
-WebAssembly modules (wasm32, the core binary format with multiple values, sign extension,
-saturating float-to-int conversion, bulk memory and mutable globals) are read as they are.
-Headerless code, members of static libraries and ZIP files (such as APKs), images of dyld shared
-caches, kernel collections (also inside Image4 files) and UPX-packed files are also accepted; see
-[input](docs/INPUT.md).
-
-## Installing
-
-vlk needs Rust 1.95 or later.
+vlk needs Rust 1.95 or later and a C compiler, and outside Windows `make` too.
 
 ```bash
 cargo install vlk
 ```
 
-To build from the repository instead:
+The build optimizes the whole program at link time, which takes a few minutes. To build from the
+repository instead:
 
 ```bash
+git clone https://github.com/mrea-st/vlk
+cd vlk
 git checkout v0.4.1    # latest release; omit to build the development branch
 cargo build --release --locked
 ```
@@ -84,14 +106,12 @@ vlk --strings   path/to/binary          # strings with references
 vlk --classes   path/to/binary          # C++ classes as JSON
 ```
 
-`vlk --help` lists every operation and option, and the [command-line guide](docs/USAGE.md)
-explains output formats, threads, scripts and the JSON server.
+`vlk --help` lists every operation and option; the [command-line guide](docs/USAGE.md) explains them.
 
-## Using vlk from an agent
+### From an agent
 
-`vlk --mcp` serves MCP over standard input and output. Register it with your MCP client as a
-stdio server, giving the full path to the executable; a client configured with an `mcpServers`
-JSON file takes:
+`vlk --mcp` serves MCP over standard input and output. `vlk --mcp-install CONFIG` adds it to the JSON
+configuration of an MCP client and keeps the rest of the file. To add it by hand:
 
 ```json
 {
@@ -101,61 +121,50 @@ JSON file takes:
 }
 ```
 
-`vlk --mcp-install CONFIG` adds that entry to such a file, creating it if needed, and leaves the
-rest of the file as it was; an existing `vlk` entry is never replaced. A reply longer than its
-limit ends with a cursor that `vlk_next_page` continues from.
+The agent reads the API with `vlk_read_api`, then runs short scripts with `vlk_run_script` that
+return only what it needs.
 
-The agent calls `vlk_read_api` for the overview and worked examples, then writes short JavaScript
-snippets for `vlk_run_script` that query the binary and return only what it needs:
+### From a script
 
 ```js
 const b = vlk.open("/path/to/binary");
 b.functions({ named: true }).slice(0, 5).map(f => ({ addr: f.addr, name: f.name }));
 ```
 
-Scripts can also be run from the command line with `vlk --run script.js`; see the
-[scripting API](src/script/api/index.md).
+`vlk --run script.js` runs a file like this one. See the [scripting API](src/script/api/index.md).
+
+## Supported input
+
+| Instruction set | ELF | PE | Mach-O |
+| --- | :---: | :---: | :---: |
+| x86-64 | ✓ | ✓ | ✓ |
+| AArch64 | ✓ | ✓ | ✓ |
+| x86-32 | ✓ | ✓ | |
+| ARM32 (A32/T32; ELF in either byte order) | ✓ | ✓ | ✓ |
+| MIPS32 (either byte order) | ✓ | | |
+| MIPS64 (n64; either byte order) | ✓ | | |
+| PowerPC (32-bit, big-endian) | ✓ | | |
+| PowerPC64 (ELF v2; little-endian) | ✓ | | |
+| RISC-V RV64GC (little-endian) | ✓ | | |
+| RISC-V RV32GC (little-endian) | ✓ | | |
+
+WebAssembly modules (wasm32) are read too. So are headerless code, members of static libraries and ZIP
+files such as APKs, images of dyld shared caches, kernel collections and UPX-packed files; see
+[input](docs/INPUT.md). [Instruction sets](docs/INSTRUCTION_SETS.md) says what is left out for each.
 
 ## Documentation
 
-Using vlk
+The [documentation](docs/README.md) covers each feature. Good places to start:
 
-- [Command-line guide](docs/USAGE.md): operations, output formats, threads, scripts and the JSON server.
-- [Scripting API](src/script/api/index.md): the JavaScript API used by scripts and MCP.
-- [Input](docs/INPUT.md): headerless code, archives, dyld shared caches, kernel collections and UPX-packed executables.
-- [Instruction addresses](docs/INSTRUCTION_ADDRESSES.md): mapping printed C lines to instructions.
-- [Saved analysis](docs/ANALYSIS_CACHE.md): the `<binary>.vlk-cache` file.
-- [Program comparison](docs/COMPARISON.md): differences between two versions and copying annotations.
-
-Recovered information
-
-- [Function signatures](docs/CALLS.md): calling conventions, parameters and call targets.
-- [Recovered structures](docs/STRUCTURES.md): field layouts from memory accesses.
-- [Library signatures](docs/LIBRARY_SIGNATURES.md): names of statically linked library functions.
-- [C++ classes and exception tables](docs/CPP_CLASSES.md)
-- [Windows COM](docs/WINDOWS_COM.md): interface method calls and GUID names.
-- [Go binaries](docs/GO.md): type descriptors and interface tables.
-- [Automatic string recovery](docs/STRING_DECODING.md): strings built or decoded at run time.
-- [API hashes](docs/API_HASHES.md): imports resolved by hashed names.
-- [Indicator extraction](docs/IOCS.md): URLs, domains, addresses, paths and registry keys.
-
-Simplification
-
-- [Control-flow simplification](docs/CONTROL_FLOW.md): constant predicates and dispatch loops.
-- [Expression simplification](docs/MBA.md): mixed bitwise and arithmetic expressions.
-
-Queries and execution
-
-- [Memory queries](docs/MEMORY.md): byte search, typed reads and standard constants.
-- [Function similarity](docs/SIMILARITY.md)
-- [Running loaded code](docs/EMULATION.md): emulation and unpacking.
-- [Symbolic execution](docs/SYMBOLIC.md): inputs that reach an address.
-
-Development
-
+- [Command-line guide](docs/USAGE.md)
+- [Scripting API](src/script/api/index.md)
+- [Input](docs/INPUT.md)
 - [Architecture](docs/ARCHITECTURE.md)
-- [Testing](docs/TESTING.md)
-- [SMT checks](docs/SMT_RULES.md)
+
+## Contributing
+
+Bug reports and pull requests are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). Report
+vulnerabilities as [SECURITY.md](SECURITY.md) describes.
 
 ## License
 

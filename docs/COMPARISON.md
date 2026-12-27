@@ -68,7 +68,7 @@ budget expires.
 ## Tests
 
 The fixtures in `tests/comparison/fixtures` contain two C versions, built for x86-64 and AArch64
-with debug information and stripped; `sh tests/comparison/fixtures/build.sh` rebuilds them.
-`cargo test --profile release-test --test suite -- comparison:: --test-threads 3 --nocapture` checks each match
-against the debug names, prints precision and recall, and checks the diffs, ambiguous, inlined,
-added and removed functions, and annotation transfer through Rust, CLI, JavaScript and MCP.
+with debug information and stripped; `sh tests/comparison/fixtures/build.sh` rebuilds them. `cargo
+test --profile release-test --test suite -- comparison:: --test-threads 3 --nocapture` checks each
+match against the debug names, prints precision and recall, and checks the diffs, ambiguous,
+inlined, added and removed functions, and annotation transfer through Rust, CLI, JavaScript and MCP.

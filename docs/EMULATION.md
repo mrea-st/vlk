@@ -44,9 +44,9 @@ accepts an instruction address. `end: ["0x401020", "0x401040"]` stops before eit
 executes; end addresses must be instruction boundaries. Starting in the middle of a function
 requires the registers and memory the preceding instructions would have set.
 
-MCP's `vlk_emulate` takes `{path, start, options}` and the options for opening a binary, and
-returns the JSON report as text; use `vlk_run_script` to select fields or slice large dumps. `vlk_read_api` with
-`topic: "emulation"` describes every option and result field. `--serve` accepts the same
+MCP's `vlk_emulate` takes `{path, start, options}` and the options for opening a binary, and returns
+the JSON report as text; use `vlk_run_script` to select fields or slice large dumps. `vlk_read_api`
+with `topic: "emulation"` describes every option and result field. `--serve` accepts the same
 options.
 
 ## Report
@@ -81,11 +81,10 @@ input error.
 - Sections keep their addresses and write protection; sections without file data read as
   zero, and executable sections cannot be modified.
 - The writable stack is 1 MiB around the initial stack pointer. The 16 MiB heap starts at
-  `0x10000000` when that range is free, or in another free range; while a PE image is unpacked
-  it lies above the image, so that a rebuilt file can hold it. Both start zeroed. To learn `heapBase` before
-  preparing inputs, stop at the entry address with `end`. Images that overlap the stack or
-  leave no heap range are rejected. Stream objects and argv reserve heap space before
-  `malloc` runs.
+  `0x10000000` when that range is free, or in another free range; while a PE image is unpacked it
+  lies above the image, so that a rebuilt file can hold it. Both start zeroed. To learn `heapBase`
+  before preparing inputs, stop at the entry address with `end`. Images that overlap the stack or
+  leave no heap range are rejected. Stream objects and argv reserve heap space before `malloc` runs.
 
 ELF and Mach-O runs get a separate 4 KiB thread-local mapping, pointed to by the x86-64 FS
 base, the i386 GS base and AArch64 `tpidr_el0`; `tlsBase` overrides its base. The stack guard
@@ -432,10 +431,9 @@ and `-O2` as ELF for x86-64, AArch64, x86-32, ARM32 and Thumb. It compares retur
 buffers with compiled C, compares full reports across the library, CLI, JavaScript and MCP, and
 runs this page's CLI and JavaScript examples.
 
-The Windows tests compile both architectures at `-O0` and `-O2`, check process state, export
-calls, heap contents, virtual-memory transitions and rejected accesses, and compare reports
-across interfaces. `windows_programs_run_as_in_wine` compares the output, exit codes and file bytes of the
+The Windows tests compile both architectures at `-O0` and `-O2`, check process state, export calls,
+heap contents, virtual-memory transitions and rejected accesses, and compare reports across
+interfaces. `windows_programs_run_as_in_wine` compares the output, exit codes and file bytes of the
 Windows fixtures with those of a Windows-compatible runtime, and skips with a reason when that
 runtime cannot start. `uv run tools/compare_windows_reference.py target/wine-reference` compares
-saved executables with adjacent `.exe.stdout` and `.exe.status` files and reports every
-difference.
+saved executables with adjacent `.exe.stdout` and `.exe.status` files and reports every difference.

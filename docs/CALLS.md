@@ -77,20 +77,20 @@ function the prototype describes, and a call through a parameter the debug infor
 a pointer to a function, by the type that function returns. A type vlk infers from the code
 gives nothing: it describes the value, and no caller extended a register because of it.
 
-Once the stack and the copies are folded, each read of such a signed value whose upper bits
-matter, in a comparison, an address or a 64-bit result, becomes the sign extension of its low bits, so the passes that
-follow see the value's range: a loop counted up to an `int` bound compares with that bound,
-not with a masked copy of it. Reads that depend on the low bits alone stay as they are. Once
-the loops are counted and the ranges simplified, each such extension is read back as the value,
-so the code shows the parameter or the result as declared. The range analysis also reads a
-test of an extended value's low bits, or of their sign extension, as a test of the whole value.
+Once the stack and the copies are folded, each read of such a signed value whose upper bits matter,
+in a comparison, an address or a 64-bit result, becomes the sign extension of its low bits, so the
+passes that follow see the value's range: a loop counted up to an `int` bound compares with that
+bound, not with a masked copy of it. Reads that depend on the low bits alone stay as they are. Once
+the loops are counted and the ranges simplified, each such extension is read back as the value, so
+the code shows the parameter or the result as declared. The range analysis also reads a test of an
+extended value's low bits, or of their sign extension, as a test of the whole value.
 
 ## Parameter recovery
 
-Parameters are recovered from what the code reads before it writes it, and a call to an
-internal function writes the registers its callee may change; one the callee preserves can
-still hold an argument read after the call. When the analysis that tells paths apart at a join runs out of its state budget, vlk
-keeps the conservative estimate.
+Parameters are recovered from what the code reads before it writes it, and a call to an internal
+function writes the registers its callee may change; one the callee preserves can still hold an
+argument read after the call. When the analysis that tells paths apart at a join runs out of its
+state budget, vlk keeps the conservative estimate.
 
 For Go, every call counts as writing all registers the convention lets it change, as its
 compiler assumes. Go lists, for tracebacks, the registers that

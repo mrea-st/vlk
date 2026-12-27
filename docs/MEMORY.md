@@ -55,11 +55,12 @@ Unsigned 64-bit integers and pointers are hex strings, signed 64-bit integers de
 and smaller integers and finite floats JSON numbers; nonfinite floats are strings. The result
 contains `addr`, `type`, `values`, and the total `bytes` consumed.
 
-Unmapped addresses and reads crossing a section boundary fail with the address and requested
-size, and strings must end within their section. C strings require valid UTF-8, and UTF-16
-rejects malformed surrogate pairs. Limits are 65536 values including nested fields and
-elements, 16 nesting levels and 16 MiB. Ambiguous debug type layouts, unions and plain `char`
-fields of unknown signedness are rejected, and bit-fields are omitted. Project annotations do not supply memory layouts.
+Unmapped addresses and reads crossing a section boundary fail with the address and requested size,
+and strings must end within their section. C strings require valid UTF-8, and UTF-16 rejects
+malformed surrogate pairs. Limits are 65536 values including nested fields and elements, 16 nesting
+levels and 16 MiB. Ambiguous debug type layouts, unions and plain `char` fields of unknown
+signedness are rejected, and bit-fields are omitted. Project annotations do not supply memory
+layouts.
 
 ## Detect constants
 
@@ -94,10 +95,10 @@ Exact data matches give the referenced globals names such as `aes_sbox` in print
 match wins when signatures share an address. Only names change; values, access widths and
 expressions stay as they were.
 
-The fixture sources are in `tests/cases/memory/`; `sh tests/scripts/make_memory_fixtures.sh`
-builds x86-64, i386, AArch64, ARM, Thumb and big-endian AArch64 images in
-`tests/data/byte_search/`, and `cargo test --profile release-test --test suite -- memory:: --test-threads 3` checks
-the CLI, JavaScript and MCP against them.
+The fixture sources are in `tests/cases/memory/`; `sh tests/scripts/make_memory_fixtures.sh` builds
+x86-64, i386, AArch64, ARM, Thumb and big-endian AArch64 images in `tests/data/byte_search/`, and
+`cargo test --profile release-test --test suite -- memory:: --test-threads 3` checks the CLI,
+JavaScript and MCP against them.
 
 ## Inlined memory functions
 
