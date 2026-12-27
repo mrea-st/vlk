@@ -266,8 +266,8 @@ later requests on the same binary: summaries by address in
   strings is read only by the analysis of a caller, and is found with the summary.
 - The analyses of at most eight neighbors it shares structure layouts and parameter types with:
   callees it passes pointers to and, when it takes pointer parameters, its callers
-  ([batch.rs](../src/service/batch.rs)). A request of several functions keeps each analysis in a
-  file of its own until its function renders ([spill.rs](../src/service/spill.rs)).
+  ([batch.rs](../src/service/batch.rs)). A request of several functions keeps the analyses in
+  one temporary file until their functions render ([spill.rs](../src/service/spill.rs)).
 - For a call through a slot of a C++ virtual table, the summaries of the functions that slot
   holds, in address order, until a fifth one that returns is found: a call with more than four
   candidates names none ([indirect.rs](../crates/analysis/src/analysis/indirect.rs)).

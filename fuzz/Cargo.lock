@@ -788,6 +788,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "tikv-jemalloc-sys"
+version = "0.8.0+5.4.0-1-g27ab18cd0c6e61b78bd38b900d106509f257fd72"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0252802f9e9ec5523cf1d5c0c961757c30782f53f96f5828c874690ec93f1a05"
+dependencies = [
+ "cc",
+ "libc",
+]
+
+[[package]]
+name = "tikv-jemallocator"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "380809168633d1a59f03cb1f0a11bffc0223cfb5ae827cb8f0e8379a62238bb0"
+dependencies = [
+ "libc",
+ "tikv-jemalloc-sys",
+]
+
+[[package]]
 name = "twox-hash"
 version = "2.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -813,7 +833,7 @@ checksum = "06abde3611657adf66d383f00b093d7faecc7fa57071cce2578660c9f1010821"
 
 [[package]]
 name = "vlk"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "clap",
  "iced-x86",
@@ -826,6 +846,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tikv-jemallocator",
  "vlk-analysis",
  "vlk-arch",
  "vlk-base",
@@ -844,7 +865,7 @@ dependencies = [
 
 [[package]]
 name = "vlk-analysis"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "iced-x86",
  "memchr",
@@ -865,14 +886,14 @@ dependencies = [
 
 [[package]]
 name = "vlk-arch"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "vlk-base",
 ]
 
 [[package]]
 name = "vlk-base"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "object",
  "rayon",
@@ -883,7 +904,7 @@ dependencies = [
 
 [[package]]
 name = "vlk-eval"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "iced-x86",
  "object",
@@ -912,7 +933,7 @@ dependencies = [
 
 [[package]]
 name = "vlk-ir"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "rustc-hash",
  "serde",
@@ -923,7 +944,7 @@ dependencies = [
 
 [[package]]
 name = "vlk-loader"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "clap",
  "cpp_demangle",
@@ -948,10 +969,11 @@ dependencies = [
 
 [[package]]
 name = "vlk-program"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "rustc-hash",
  "serde",
+ "vlk-arch",
  "vlk-base",
  "vlk-ir",
  "vlk-loader",
@@ -960,7 +982,7 @@ dependencies = [
 
 [[package]]
 name = "vlk-prototypes"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "object",
  "rustc-hash",
@@ -975,7 +997,7 @@ dependencies = [
 
 [[package]]
 name = "vlk-render"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "memchr",
  "rustc-hash",
@@ -992,7 +1014,7 @@ dependencies = [
 
 [[package]]
 name = "vlk-sigs"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "flate2",
  "iced-x86",
@@ -1010,7 +1032,7 @@ dependencies = [
 
 [[package]]
 name = "vlk-smt"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "rustc-hash",
  "vlk-arch",
@@ -1021,9 +1043,8 @@ dependencies = [
 
 [[package]]
 name = "vlk-types"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
- "rustc-hash",
  "serde",
  "vlk-arch",
  "vlk-base",

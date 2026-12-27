@@ -66,7 +66,7 @@ cargo install vlk
 To build from the repository instead:
 
 ```bash
-git checkout v0.4.0    # latest release; omit to build the development branch
+git checkout v0.4.1    # latest release; omit to build the development branch
 cargo build --release --locked
 ```
 
