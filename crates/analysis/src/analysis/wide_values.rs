@@ -477,7 +477,7 @@ fn read(program: &Program, address: u64, passes: u8) -> Option<WideValues> {
     let returned = Expr::apply(Operation::Results, returned.collect());
     super::lifted::set_returns(&mut ir.code.blocks, &returned);
     super::wide_calls::hand_on(program, &mut ir.code.blocks);
-    let ssa = crate::ssa::take(&mut ir)?;
+    let ssa = crate::ssa::own(ir)?;
     let mut values = Values::of(&ssa, &calls, &lows);
     let mut open = None;
     // A constant put in the result register for nothing else is what the function returns.

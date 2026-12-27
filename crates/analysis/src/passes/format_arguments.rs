@@ -113,7 +113,7 @@ fn recover_i386_arguments(ir: &mut FunctionIr, image: &Image) {
             *args = crate::lift::arguments(*kind, *convention, ir.isa, Some(prototype.fixed()), 0);
         }
     }
-    let Some(mut ssa) = crate::ssa::build(&named) else {
+    let Some(mut ssa) = crate::ssa::own(named) else {
         return;
     };
     crate::ssa::memory::Memory::name(&mut ssa, 32, false);

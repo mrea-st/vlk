@@ -1123,8 +1123,9 @@ fn compute(
     };
     let lifted = blocks.clone();
     let unseen = name_calls(program, addr, summaries, &mut blocks);
-    let ir = std::cell::LazyCell::new(|| whole(image, addr, &blocks));
-    let ssa = std::cell::LazyCell::new(|| crate::ssa::build(&ir));
+    let ir = || whole(image, addr, &blocks);
+    let built = std::cell::OnceCell::new();
+    let ssa = |ir| built.get_or_init(|| crate::ssa::own(ir)).as_ref();
     let convention = crate::lift::convention_of(program, addr);
     let extent = addr..addr.saturating_add(size_of(image, function));
     let landing_pads = image.landing_pads_of(extent);
@@ -1197,7 +1198,7 @@ fn compute(
         // Its function data may list each register that passes one.
         .min(vlk_loader::loader::go::argument_registers(image, addr).unwrap_or(usize::MAX));
     let demands = || {
-        let [demands] = crate::ssa::entry_demands_in(&ir, || ssa.as_ref(), [&[]])?;
+        let [demands] = crate::ssa::entry_demands_in(ir(), ssa, [&[]])?;
         Some(demands)
     };
     let kinds = kinds_of(program, addr, &signature, &blocks, &demands);
@@ -1262,19 +1263,27 @@ fn compute(
                 && signature.stack_results.is_empty()
                 && {
                     let narrow_return = |target| summaries(target).narrow_return;
-                    ssa.as_ref().is_some_and(|ssa| {
-                        let returned = super::returned_width::returned_width(ssa, &narrow_return);
-                        let returned =
-                            super::returned_width::with_words(program, &ir, ssa, addr, returned);
-                        returned.width == super::returned_width::Width::Word
-                            && returned.entered.is_empty()
-                    })
+                    built
+                        .get_or_init(|| crate::ssa::own(ir()))
+                        .as_ref()
+                        .is_some_and(|ssa| {
+                            let returned =
+                                super::returned_width::returned_width(ssa, &narrow_return);
+                            let returned = super::returned_width::with_words(
+                                program,
+                                &std::cell::LazyCell::new(ir),
+                                ssa,
+                                addr,
+                                returned,
+                            );
+                            returned.width == super::returned_width::Width::Word
+                                && returned.entered.is_empty()
+                        })
                 }
         },
         vlk_prototypes::prototypes::Prototype::narrow_return,
     );
-    drop(ssa);
-    drop(ir);
+    drop(built);
     let summary = Summary {
         arguments: (!unknown).then(|| Arc::new(arguments)),
         noreturn: named.noreturn

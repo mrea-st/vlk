@@ -1044,7 +1044,7 @@ fn prepare(mut ir: FunctionIr) -> Option<Prepared> {
     crate::passes::frame::drop_dead_frame_stores(&mut ir);
     crate::passes::memory::promote_frame_slots(&mut ir);
     crate::passes::memory::forward_stored_values(&mut ir);
-    let mut ssa = crate::ssa::build(&ir)?;
+    let mut ssa = crate::ssa::own(ir)?;
     let sp = crate::arch::stack_pointer(ssa.ir.isa);
     if let Some(entry) = ssa.entry.get(&sp).copied() {
         let values = [(entry, Expr::reg(sp, 64))];

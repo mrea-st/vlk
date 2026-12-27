@@ -1662,8 +1662,9 @@ fn what_a_call_returns_in_rax_stays_for_the_next_call_of_unknown_arguments() {
         ],
     );
     assert!(super::split::scratch_call_reads(&ir).is_empty());
-    let observed =
-        |ir: &FunctionIr| super::result_demands(ir, [u64::MAX, 0xffff_ffff]).unwrap()[&0x2000];
+    let observed = |ir: &FunctionIr| {
+        super::result_demands(ir.clone(), [u64::MAX, 0xffff_ffff]).unwrap()[&0x2000]
+    };
     // The branch compares the whole; the call reads al alone.
     assert_eq!(observed(&ir), [u64::MAX; 2]);
     let StmtKind::Brif { lhs, .. } = &mut ir.code.blocks[0].stmts[1].kind else {

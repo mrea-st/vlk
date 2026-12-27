@@ -515,7 +515,7 @@ fn apply_width_types(
     let program = vlk_program::program::Program::new(image);
     let returned = crate::ssa::build(ir).map(|ssa| {
         let returned = crate::analysis::returned_width::returned_width(&ssa, narrow_return);
-        crate::analysis::returned_width::with_words(&program, ir, &ssa, ir.addr, returned)
+        crate::analysis::returned_width::with_words(&program, &ir, &ssa, ir.addr, returned)
     });
     super::apply_width_types(ir, uniform_32, returned.as_ref());
 }

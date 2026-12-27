@@ -1,6 +1,8 @@
 //! How much of its return register a function's result takes: the bits above
 //! the low word of every value that reaches a return, joined.
 
+use std::ops::Deref;
+
 use rustc_hash::FxHashMap;
 use vlk_arch::arch::RegisterIndex;
 
@@ -404,16 +406,16 @@ pub fn returned_width(ssa: &Ssa, narrow_return: &dyn Fn(u64) -> bool) -> Returne
 /// function tests that register, returns a negative word elsewhere or has a caller, and none
 /// reads more than the low word. A callee declared to return more makes the constant of such a
 /// word a wide one. Only for an ABI that leaves the upper half of a word's register unspecified.
-/// `ssa` is the SSA form of `ir`.
+/// `ssa` is the SSA form of `ir`, which is asked for only where that is open.
 pub fn with_words(
     program: &Program,
-    ir: &FunctionIr,
+    ir: &impl Deref<Target = FunctionIr>,
     ssa: &Ssa,
     addr: u64,
     returned: Returned,
 ) -> Returned {
     let open = !returned.entered.is_empty() && returned.width != Width::Wide || returned.passed;
-    if !open || !vlk_arch::arch::leaves_upper_half(ir.isa) {
+    if !open || !vlk_arch::arch::leaves_upper_half(ssa.ir.isa) {
         return returned;
     }
     let negative = returned.negative
@@ -426,7 +428,7 @@ pub fn with_words(
     let mut untested = returned.passed && !negative;
     let mut words = shown || !returned.passed;
     if words && !returned.entered.is_empty() {
-        let demands = crate::ssa::entry_demands_in(ir, || Some(ssa), [&[0], &[mask(32)]]);
+        let demands = crate::ssa::entry_demands_in(&**ir, |_| Some(ssa), [&[0], &[mask(32)]]);
         let Some([tested, read]) = demands else {
             return returned;
         };

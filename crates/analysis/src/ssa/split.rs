@@ -483,6 +483,7 @@ fn split(ir: &mut FunctionIr, registers: &[RegisterIndex], scope: UpdateScope) {
     for block in &mut ir.code.blocks {
         block.stmts.shrink_to_fit();
     }
+    let (cfg, live) = (Cfg::of(ir), Liveness::of(ir));
     let Some(ssa) = take(ir) else {
         return;
     };
@@ -491,12 +492,12 @@ fn split(ir: &mut FunctionIr, registers: &[RegisterIndex], scope: UpdateScope) {
     join_updates(&ssa, &needed, scope, &mut classes);
     let webs = classes.webs();
     let mut kept = webs.kept(&ssa, &needed, &implicit, scope);
-    for value in values_unreachable_code_hands_on(&ssa) {
+    for value in values_unreachable_code_hands_on(&ssa, &cfg, &live) {
         kept[webs.of(value)] = true;
     }
     // The printed code does not unwind into the middle of a block, so its names are left free.
     if matches!(scope, UpdateScope::Locals) {
-        for value in values_landing_pads_find(&ssa) {
+        for value in values_landing_pads_find(&ssa, &cfg, &live) {
             kept[webs.of(value)] = true;
         }
     }
@@ -511,7 +512,8 @@ fn split(ir: &mut FunctionIr, registers: &[RegisterIndex], scope: UpdateScope) {
             let origin = ssa.origin[*root];
             (
                 *name,
-                ir.code
+                ssa.ir
+                    .code
                     .variable_registers
                     .get(&origin)
                     .copied()
@@ -718,23 +720,13 @@ impl Webs {
     }
 }
 
-/// The function `ssa` was made of.
-fn original(ssa: &Ssa) -> FunctionIr {
-    lower_with(ssa.ir.clone(), &ssa.origin, &FxHashMap::default())
-}
-
 /// The values blocks no path reaches leave in registers another block may read. The blocks
 /// are renamed one by one, so such a read finds the value only under the register's name.
-fn values_unreachable_code_hands_on(ssa: &Ssa) -> Vec<RegisterIndex> {
+/// `cfg` and `live` are of the function `ssa` was made of.
+fn values_unreachable_code_hands_on(ssa: &Ssa, cfg: &Cfg, live: &Liveness) -> Vec<RegisterIndex> {
     let unreachable: Vec<usize> = (0..ssa.ir.code.blocks.len())
         .filter(|block| !ssa.cfg.dominators().reachable(*block))
         .collect();
-    if unreachable.is_empty() {
-        return Vec::new();
-    }
-    let ir = original(ssa);
-    let cfg = Cfg::of(&ir);
-    let live = Liveness::of(&ir);
     unreachable
         .into_iter()
         .flat_map(|block| {
@@ -743,7 +735,6 @@ fn values_unreachable_code_hands_on(ssa: &Ssa) -> Vec<RegisterIndex> {
                 .chain(cfg.landing_pads(block))
                 .copied()
                 .collect();
-            let live = &live;
             (0..ssa.ir.code.blocks[block].stmts.len())
                 .flat_map(move |position| ssa.defined((block, position)))
                 .filter(move |value| {
@@ -757,16 +748,11 @@ fn values_unreachable_code_hands_on(ssa: &Ssa) -> Vec<RegisterIndex> {
 /// The values that have to stay in their registers for landing pads. Unwinding leaves a
 /// block at a call, with what the call changed in its registers, and enters a pad there: a
 /// register the pad reads that the block changes from that call on keeps the value
-/// the block leaves in it, and the one the pad takes.
-fn values_landing_pads_find(ssa: &Ssa) -> Vec<RegisterIndex> {
+/// the block leaves in it, and the one the pad takes. `cfg` and `live` are of the function
+/// `ssa` was made of.
+fn values_landing_pads_find(ssa: &Ssa, cfg: &Cfg, live: &Liveness) -> Vec<RegisterIndex> {
     let mut found = Vec::new();
-    if ssa.ir.code.landing_pads.is_empty() {
-        return found;
-    }
-    let ir = original(ssa);
-    let cfg = Cfg::of(&ir);
-    let live = Liveness::of(&ir);
-    for (block, body) in ir.code.blocks.iter().enumerate() {
+    for (block, body) in ssa.ir.code.blocks.iter().enumerate() {
         let pads = cfg.landing_pads(block);
         if pads.is_empty() {
             continue;

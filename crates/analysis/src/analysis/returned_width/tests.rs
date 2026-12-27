@@ -214,7 +214,7 @@ fn a_declared_wide_result_makes_the_negative_word_beside_it_wide() {
         );
         let ssa = form(&ir);
         let returned = returned_width(&ssa, &|_| false);
-        let returned = super::with_words(&program, &ir, &ssa, ir.addr, returned);
+        let returned = super::with_words(&program, &&ir, &ssa, ir.addr, returned);
         assert_eq!(returned.width, expected, "{name}");
     }
 }

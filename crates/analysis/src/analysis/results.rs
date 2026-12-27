@@ -826,7 +826,7 @@ fn observed_of_results(
     program.facts().results_observed.get_or((addr, low), || {
         let blocks = body(program, addr)?;
         let ir = super::summary::whole(program.image(), addr, &blocks);
-        crate::ssa::result_demands(&ir, [u64::MAX, low]).map(std::sync::Arc::new)
+        crate::ssa::result_demands(ir, [u64::MAX, low]).map(std::sync::Arc::new)
     })
 }
 

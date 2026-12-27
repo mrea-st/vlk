@@ -10,6 +10,7 @@ use super::{ENTRY, Ssa};
 use inputs::{Evaluated, Inputs, Progress};
 use vlk_ir::ir::cfg::Cfg;
 use vlk_ir::ir::semantics::{self, Constant, mask, sign_extend, width};
+use vlk_ir::ir::visit::{children, children_mut};
 use vlk_ir::ir::{
     BinOp, Cond, Expr, FunctionIr, Operation, Origin, Select, Stmt, StmtKind, VALUE_BASE,
 };
@@ -1760,24 +1761,38 @@ fn simplify_unchecked(ir: &mut FunctionIr) -> Changes {
     };
     let ranges = Ranges::solve(&ssa);
     let mut changes = Changes::default();
-    let mut rewritten: Vec<(usize, Vec<Stmt>)> = Vec::new();
-    for block in 0..ssa.ir.code.blocks.len() {
+    let mut rewritten = Vec::new();
+    for (block, contents) in ssa.ir.code.blocks.iter().enumerate() {
         if !ranges.executable(block) {
             continue;
         }
         let before = changes;
-        let mut stmts = ssa.ir.code.blocks[block].stmts.clone();
-        let next = ssa.ir.code.blocks.get(block + 1).map(|next| next.start);
-        for stmt in &mut stmts {
-            rewrite_stmt(stmt, &ranges, block, &mut changes);
+        let first = rewritten.len();
+        for (position, stmt) in contents.stmts.iter().enumerate() {
+            if let Some(stmt) = rewrite_stmt(stmt, &ranges, block, &mut changes) {
+                rewritten.push((block, position, Some(stmt)));
+            }
         }
-        terminate(&mut stmts, &ranges, block, next, &mut changes);
-        if changes != before {
-            rewritten.push((block, stmts));
+        if let Some((position, last)) = contents.stmts.iter().enumerate().next_back() {
+            let known = rewritten[first..]
+                .last()
+                .filter(|(_, at, _)| *at == position);
+            let last = known.and_then(|(_, _, stmt)| stmt.as_ref()).unwrap_or(last);
+            let next = ssa.ir.code.blocks.get(block + 1).map(|next| next.start);
+            if let Some(end) = terminate(last, &ranges, block, next, &mut changes) {
+                rewritten.push((block, position, end));
+            }
+        }
+        if changes == before {
+            rewritten.truncate(first);
         }
     }
-    for (block, stmts) in rewritten {
-        ssa.ir.code.blocks[block].stmts = stmts;
+    for (block, position, stmt) in rewritten {
+        let stmts = &mut ssa.ir.code.blocks[block].stmts;
+        match stmt {
+            Some(stmt) => stmts[position] = stmt,
+            None => stmts.truncate(position),
+        }
     }
     *ir = super::lower(ssa);
     if changes.branches + changes.cases + changes.defaults > 0 {
@@ -1797,46 +1812,43 @@ fn drop_unreachable(ir: &mut FunctionIr) {
     ir.code.blocks.retain(|_| reached.next() == Some(&true));
 }
 
-fn rewrite_stmt(stmt: &mut Stmt, ranges: &Ranges, block: usize, changes: &mut Changes) {
-    match stmt {
-        Stmt {
-            kind: StmtKind::Brif { cond, lhs, rhs, .. },
-            ..
-        } => {
-            rewrite(lhs, ranges, block, Width::Free, changes);
-            rewrite(rhs, ranges, block, Width::Free, changes);
-            // A value that is one or zero is above zero when it is not
-            // zero: the outcome of a comparison, tested as a signed number.
-            let truth = || {
-                ranges
-                    .eval(lhs, block, MAX_GUARD_DEPTH)
-                    .is_some_and(|fact| fact.hi <= 1)
-            };
-            if matches!(rhs, Expr::Const(0, _)) && matches!(cond, Cond::Gt | Cond::Le) && truth() {
-                *cond = if *cond == Cond::Gt {
-                    Cond::Ne
-                } else {
-                    Cond::Eq
-                };
-                changes.comparisons += 1;
+/// What `stmt` becomes, where anything in it changes.
+fn rewrite_stmt(stmt: &Stmt, ranges: &Ranges, block: usize, changes: &mut Changes) -> Option<Stmt> {
+    let mut rewritten = None;
+    for (position, expr) in stmt.operands().into_iter().enumerate() {
+        let expr = match &stmt.kind {
+            StmtKind::Assign { .. } | StmtKind::Ret { .. } => {
+                rewrite_value(expr, ranges, block, changes)
             }
-        }
-        Stmt {
-            kind: StmtKind::Assign { value, .. },
-            ..
-        }
-        | Stmt {
-            kind: StmtKind::Ret { value, .. },
-            ..
-        } => {
-            rewrite_value(value, ranges, block, changes);
-        }
-        other => {
-            for expr in other.operands_mut() {
-                rewrite(expr, ranges, block, Width::Typed, changes);
-            }
+            StmtKind::Brif { .. } => rewrite(expr, ranges, block, Width::Free, changes),
+            _ => rewrite(expr, ranges, block, Width::Typed, changes),
+        };
+        if let Some(expr) = expr {
+            let stmt = rewritten.get_or_insert_with(|| stmt.clone());
+            let operand = stmt.operands_mut().into_iter().nth(position);
+            *operand.expect("an operand of the same statement") = expr;
         }
     }
+    // A value that is one or zero is above zero when it is not
+    // zero: the outcome of a comparison, tested as a signed number.
+    if let StmtKind::Brif { cond, lhs, rhs, .. } = &rewritten.as_ref().unwrap_or(stmt).kind
+        && matches!(rhs, Expr::Const(0, _))
+        && matches!(cond, Cond::Gt | Cond::Le)
+        && ranges
+            .eval(lhs, block, MAX_GUARD_DEPTH)
+            .is_some_and(|fact| fact.hi <= 1)
+    {
+        if let StmtKind::Brif { cond, .. } = &mut rewritten.get_or_insert_with(|| stmt.clone()).kind
+        {
+            *cond = if *cond == Cond::Gt {
+                Cond::Ne
+            } else {
+                Cond::Eq
+            };
+        }
+        changes.comparisons += 1;
+    }
+    rewritten
 }
 
 /// Whether what a variable is assigned may take its type from the expression, or only
@@ -1847,12 +1859,17 @@ enum Width {
     Free,
 }
 
-/// Rewrites what a variable is assigned or the function returns, keeping
-/// the shapes its type is read from: a mask to a register's width, and the
+/// What a variable is assigned or the function returns becomes, where anything in it
+/// changes, keeping the shapes its type is read from: a mask to a register's width, and the
 /// bits a partial register write keeps.
-fn rewrite_value(value: &mut Expr, ranges: &Ranges, block: usize, changes: &mut Changes) {
-    if fold(value, ranges, block, changes) {
-        return;
+fn rewrite_value(
+    value: &Expr,
+    ranges: &Ranges,
+    block: usize,
+    changes: &mut Changes,
+) -> Option<Expr> {
+    if let Some(constant) = fold(value, ranges, block, changes) {
+        return Some(constant);
     }
     let kept = |expr: &Expr| {
         matches!(expr, Expr::Bin { op: BinOp::And, lhs, rhs, .. }
@@ -1862,90 +1879,95 @@ fn rewrite_value(value: &mut Expr, ranges: &Ranges, block: usize, changes: &mut 
     match value {
         Expr::Bin {
             op: BinOp::And,
-            lhs,
             rhs,
             ..
         } if matches!(rhs.as_ref(), Expr::Const(0xff | 0xffff | 0xffff_ffff, _)) => {
-            rewrite(lhs, ranges, block, Width::Typed, changes);
+            with_children(value, |position, lhs| {
+                (position == 0)
+                    .then(|| rewrite(lhs, ranges, block, Width::Typed, changes))
+                    .flatten()
+            })
         }
         Expr::Bin {
             op: BinOp::Or,
             lhs,
             rhs,
             ..
-        } if kept(lhs) => rewrite_value(rhs, ranges, block, changes),
-        Expr::Bin {
-            op: BinOp::Or,
-            lhs,
-            rhs,
-            ..
-        } if kept(rhs) => rewrite_value(lhs, ranges, block, changes),
+        } if kept(lhs) || kept(rhs) => {
+            let written = usize::from(kept(lhs));
+            with_children(value, |position, expr| {
+                (position == written)
+                    .then(|| rewrite_value(expr, ranges, block, changes))
+                    .flatten()
+            })
+        }
         other => rewrite(other, ranges, block, Width::Typed, changes),
     }
 }
 
+/// `expr` with what `rewrite` makes of its operands, each given with its position, where it
+/// makes anything of one.
+fn with_children(
+    expr: &Expr,
+    mut rewrite: impl FnMut(usize, &Expr) -> Option<Expr>,
+) -> Option<Expr> {
+    let mut rewritten = None;
+    for (position, child) in children(expr).into_iter().enumerate() {
+        if let Some(child) = rewrite(position, child) {
+            let expr = rewritten.get_or_insert_with(|| expr.clone());
+            let operand = children_mut(expr).into_iter().nth(position);
+            *operand.expect("an operand of the same expression") = child;
+        }
+    }
+    rewritten
+}
+
 /// A branch the facts decide becomes a jump or falls through; a switch
 /// loses the cases its index never takes, and its default when every value
-/// it takes has a case.
+/// it takes has a case. What the `last` statement becomes, where it changes; none in its place
+/// where the code only runs on.
 fn terminate(
-    stmts: &mut Vec<Stmt>,
+    last: &Stmt,
     ranges: &Ranges,
     block: usize,
     next: Option<u64>,
     changes: &mut Changes,
-) {
-    match stmts.last_mut() {
-        Some(Stmt {
-            kind:
-                StmtKind::Brif {
-                    cond,
-                    width,
-                    lhs,
-                    rhs,
-                    target,
-                    ..
-                },
+) -> Option<Option<Stmt>> {
+    let jump = |target| {
+        (Some(target) != next).then_some(Stmt {
+            at: last.at,
+            kind: StmtKind::Br { target },
+        })
+    };
+    match &last.kind {
+        StmtKind::Brif {
+            cond,
+            width,
+            lhs,
+            rhs,
+            target,
             ..
-        }) => {
-            let (Some(a), Some(b)) = (
-                ranges.eval(lhs, block, MAX_GUARD_DEPTH),
-                ranges.eval(rhs, block, MAX_GUARD_DEPTH),
-            ) else {
-                return;
-            };
-            let Some(taken) = decide(*cond, a, b, u32::from(*width)) else {
-                return;
-            };
-            let target = *target;
-            if next.is_none() || !ranges.starts.contains_key(&target) {
-                return;
-            }
-            let at = stmts.pop().and_then(|stmt| stmt.at);
-            if taken && Some(target) != next {
-                stmts.push(Stmt {
-                    at,
-                    kind: StmtKind::Br { target },
-                });
+        } => {
+            let a = ranges.eval(lhs, block, MAX_GUARD_DEPTH)?;
+            let b = ranges.eval(rhs, block, MAX_GUARD_DEPTH)?;
+            let taken = decide(*cond, a, b, u32::from(*width))?;
+            if next.is_none() || !ranges.starts.contains_key(target) {
+                return None;
             }
             changes.branches += 1;
+            Some(taken.then(|| jump(*target)).flatten())
         }
-        Some(Stmt {
-            kind:
-                StmtKind::Switch {
-                    width,
-                    index,
-                    cases,
-                    default,
-                    open,
-                    ..
-                },
+        StmtKind::Switch {
+            width,
+            index,
+            cases,
+            default,
+            open,
             ..
-        }) => {
-            let Some(fact) = ranges.eval(&index.clone().low(*width), block, MAX_GUARD_DEPTH) else {
-                return;
-            };
+        } => {
+            let fact = ranges.eval(&index.clone().low(*width), block, MAX_GUARD_DEPTH)?;
             if *open && !covered(fact, *width, cases) {
-                return;
+                return None;
             }
             let kept: Vec<(i64, u64)> = cases
                 .iter()
@@ -1968,7 +1990,7 @@ fn terminate(
             targets.dedup();
             let whole = kept.len() == cases.len() && default_kept == *default;
             if targets.is_empty() || whole && !*open && targets.len() > 1 {
-                return;
+                return None;
             }
             changes.cases += cases.len() - kept.len();
             if default_kept != *default || *open {
@@ -1976,25 +1998,28 @@ fn terminate(
             }
             if let [target] = targets[..] {
                 changes.branches += usize::from(whole);
-                let at = stmts.pop().and_then(|stmt| stmt.at);
-                if Some(target) != next {
-                    stmts.push(Stmt {
-                        at,
-                        kind: StmtKind::Br { target },
-                    });
-                }
-            } else {
+                return Some(jump(target));
+            }
+            let mut switch = last.clone();
+            if let StmtKind::Switch {
+                cases,
+                default,
+                open,
+                ..
+            } = &mut switch.kind
+            {
                 *cases = kept;
                 *default = default_kept;
                 *open = false;
             }
+            Some(Some(switch))
         }
-        _ => {}
+        _ => None,
     }
 }
 
-/// Puts the constant `expr` is in its place. The results of a function stay apart.
-fn fold(expr: &mut Expr, ranges: &Ranges, block: usize, changes: &mut Changes) -> bool {
+/// The constant `expr` is. The results of a function stay apart.
+fn fold(expr: &Expr, ranges: &Ranges, block: usize, changes: &mut Changes) -> Option<Expr> {
     if matches!(
         expr,
         Expr::Const(..)
@@ -2003,53 +2028,77 @@ fn fold(expr: &mut Expr, ranges: &Ranges, block: usize, changes: &mut Changes) -
                 ..
             }
     ) {
-        return false;
+        return None;
     }
-    let folded = ranges.folded(expr, block);
-    if let Some((value, origin)) = folded {
-        *expr = Expr::literal(value, origin);
-        changes.constants += 1;
-    }
-    folded.is_some()
+    let (value, origin) = ranges.folded(expr, block)?;
+    changes.constants += 1;
+    Some(Expr::literal(value, origin))
 }
 
-/// Rewrites one expression, keeping its width as `context` asks.
-fn rewrite(expr: &mut Expr, ranges: &Ranges, block: usize, context: Width, changes: &mut Changes) {
-    let outer = width(expr);
-    if fold(expr, ranges, block, changes) {
-        return;
+/// What `expr` becomes, where anything in it changes, keeping its width as `context` asks.
+fn rewrite(
+    expr: &Expr,
+    ranges: &Ranges,
+    block: usize,
+    context: Width,
+    changes: &mut Changes,
+) -> Option<Expr> {
+    if let Some(constant) = fold(expr, ranges, block, changes) {
+        return Some(constant);
     }
+    let rewritten = with_children(expr, |position, child| {
+        let part = match expr {
+            Expr::Bin {
+                op: BinOp::Sar | BinOp::DivS | BinOp::ModS,
+                ..
+            } => Width::Free,
+            Expr::Bin { .. } => context,
+            Expr::Select(_) if position < 2 => Width::Free,
+            Expr::Select(_) => context,
+            _ => Width::Typed,
+        };
+        rewrite(child, ranges, block, part, changes)
+    });
+    let outer = width(expr);
+    let operands_settled = rewritten.as_ref().unwrap_or(expr);
+    settle(operands_settled, outer, ranges, block, context, changes).or(rewritten)
+}
+
+/// What `expr` of the width `outer`, whose operands are rewritten already, becomes itself.
+fn settle(
+    expr: &Expr,
+    outer: u32,
+    ranges: &Ranges,
+    block: usize,
+    context: Width,
+    changes: &mut Changes,
+) -> Option<Expr> {
     match expr {
         Expr::Reg { index, width } => {
-            if let Some(value) = ranges
+            let value = ranges
                 .read(*index, u32::from(*width), block, MAX_GUARD_DEPTH)
-                .and_then(Fact::singleton)
-            {
-                let origin = ranges.origin(*index, value, block);
-                *expr = Expr::literal(value, origin);
-                changes.constants += 1;
-            }
+                .and_then(Fact::singleton)?;
+            changes.constants += 1;
+            Some(Expr::literal(value, ranges.origin(*index, value, block)))
         }
-        Expr::Const(..) => {}
-        Expr::Load { addr, .. } => rewrite(addr, ranges, block, Width::Typed, changes),
         Expr::SignExtend { value, width } => {
-            rewrite(value, ranges, block, Width::Typed, changes);
             let bits = u32::from(*width) * 8;
             if let Expr::Reg { index, width: read } = value.as_ref()
                 && u32::from(*read) == bits
                 && ranges.sign_extended(*index, bits)
             {
-                *expr = Expr::reg(*index, 64);
                 changes.extensions += 1;
-            } else if bits < 64
+                return Some(Expr::reg(*index, 64));
+            }
+            let extended = bits < 64
                 && vlk_ir::ir::semantics::width(value) == 64
                 && ranges
                     .eval(value, block, MAX_GUARD_DEPTH)
-                    .is_some_and(|fact| fact.hi < 1 << (bits - 1))
-            {
-                *expr = (**value).clone();
+                    .is_some_and(|fact| fact.hi < 1 << (bits - 1));
+            extended.then(|| {
                 changes.extensions += 1;
-            }
+                (**value).clone()
+            })
         }
         Expr::Bin {
             op,
@@ -2058,76 +2107,47 @@ fn rewrite(expr: &mut Expr, ranges: &Ranges, block: usize, context: Width, chang
             rhs,
             ..
         } => {
-            let part = if matches!(op, BinOp::Sar | BinOp::DivS | BinOp::ModS) {
-                Width::Free
-            } else {
-                context
-            };
-            rewrite(lhs, ranges, block, part, changes);
-            rewrite(rhs, ranges, block, part, changes);
+            let fits =
+                |expr: &Expr| vlk_ir::ir::semantics::width(expr) == outer || context == Width::Free;
             if *op == BinOp::And
                 && let Some(kept) = rhs.known_bits()
                 && let Some(fact) = ranges.eval(lhs, block, MAX_GUARD_DEPTH)
             {
                 let fact = fact.anywhere();
-                if fact.possible() & !kept == 0
-                    && (vlk_ir::ir::semantics::width(lhs) == outer || context == Width::Free)
-                {
-                    *expr = (**lhs).clone();
+                if fact.possible() & !kept == 0 && fits(lhs) {
                     changes.masks += 1;
-                    return;
+                    return Some((**lhs).clone());
                 }
                 if fact.possible() & kept == 0 {
-                    *expr = Expr::number(0);
                     changes.masks += 1;
-                    return;
+                    return Some(Expr::number(0));
                 }
             }
-            let shifted = *op == BinOp::Shr;
-            if let (Expr::Const(..), Expr::Const(..)) = (lhs.as_ref(), rhs.as_ref()) {
-                *expr = Expr::op(*op, *width, (**lhs).clone(), (**rhs).clone());
-            }
+            let computed = matches!((&**lhs, &**rhs), (Expr::Const(..), Expr::Const(..)))
+                .then(|| Expr::op(*op, *width, (**lhs).clone(), (**rhs).clone()));
             let highest =
                 |term: &Expr| Some(ranges.eval(term, block, MAX_GUARD_DEPTH)?.anywhere().hi);
-            if shifted
-                && let Some(shorter) = crate::ssa::multiples::shifted_back(expr, highest)
-                && (vlk_ir::ir::semantics::width(&shorter) == outer || context == Width::Free)
+            if *op == BinOp::Shr
+                && let Some(shorter) =
+                    crate::ssa::multiples::shifted_back(computed.as_ref().unwrap_or(expr), highest)
+                && fits(&shorter)
             {
-                *expr = shorter;
                 changes.shifts += 1;
+                return Some(shorter);
             }
+            computed
         }
         Expr::Select(select) => {
-            let Select {
-                cond,
-                width,
-                lhs,
-                rhs,
-                then,
-                els,
-                ..
-            } = &mut **select;
-            rewrite(lhs, ranges, block, Width::Free, changes);
-            rewrite(rhs, ranges, block, Width::Free, changes);
-            rewrite(then, ranges, block, context, changes);
-            rewrite(els, ranges, block, context, changes);
             // A choice the facts decide is the value chosen, as a branch
             // they decide is a jump.
-            if let (Some(a), Some(b)) = (
-                ranges.eval(lhs, block, MAX_GUARD_DEPTH),
-                ranges.eval(rhs, block, MAX_GUARD_DEPTH),
-            ) && let Some(holds) = decide(*cond, a, b, u32::from(*width))
-            {
-                let chosen = if holds { then } else { els };
-                *expr = chosen.clone();
-                changes.branches += 1;
-            }
+            let a = ranges.eval(&select.lhs, block, MAX_GUARD_DEPTH)?;
+            let b = ranges.eval(&select.rhs, block, MAX_GUARD_DEPTH)?;
+            let holds = decide(select.cond, a, b, u32::from(select.width))?;
+            changes.branches += 1;
+            let chosen = if holds { &select.then } else { &select.els };
+            Some(chosen.clone())
         }
-        Expr::Apply { args, .. } => {
-            for arg in args {
-                rewrite(arg, ranges, block, Width::Typed, changes);
-            }
-        }
+        Expr::Const(..) | Expr::Load { .. } | Expr::Apply { .. } => None,
     }
 }
 

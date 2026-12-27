@@ -263,17 +263,22 @@ pub fn build(ir: &FunctionIr) -> Option<Ssa> {
     })
 }
 
-/// [`build`] of the blocks of `ir` themselves, which it is left without. [`lower`] gives them
-/// back.
+/// [`build`] of a function nothing else reads.
+#[must_use]
+pub fn own(ir: FunctionIr) -> Option<Ssa> {
+    distinct_outputs(&ir).then(|| {
+        let flow = Flow::of(&ir);
+        of(ir, flow)
+    })
+}
+
+/// [`own`] of `ir`, which is left empty where there is a form. [`lower`] gives it back.
 pub(crate) fn take(ir: &mut FunctionIr) -> Option<Ssa> {
-    if !distinct_outputs(ir) {
-        return None;
-    }
-    let flow = Flow::of(ir);
-    let blocks = std::mem::take(&mut ir.code.blocks);
-    let mut taken = ir.clone();
-    taken.code.blocks = blocks;
-    Some(of(taken, flow))
+    distinct_outputs(ir).then(|| {
+        let flow = Flow::of(ir);
+        let empty = FunctionIr::new(ir.isa, ir.declaration.convention, Vec::new());
+        of(std::mem::replace(ir, empty), flow)
+    })
 }
 
 /// What the form is built from, which the function it is built of keeps for others.

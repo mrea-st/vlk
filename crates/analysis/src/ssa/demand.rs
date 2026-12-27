@@ -1,4 +1,6 @@
-use super::{Ssa, build, lower, take};
+use std::borrow::Borrow;
+
+use super::{Ssa, build, lower, own, take};
 use crate::registers::{RegisterMap, RegisterSet};
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::RegisterIndex;
@@ -480,23 +482,23 @@ fn demands_known(ir: &FunctionIr, returns: &[u64]) -> bool {
 /// An empty result mask list keeps every returned bit observable.
 pub fn entry_demands(ir: &FunctionIr, returns: &[u64]) -> Option<FxHashMap<RegisterIndex, u64>> {
     let built = std::cell::OnceCell::new();
-    let ssa = || built.get_or_init(|| build(ir)).as_ref();
+    let ssa = |ir| built.get_or_init(|| build(ir)).as_ref();
     let [demands] = entry_demands_in(ir, ssa, [returns])?;
     Some(demands)
 }
 
 /// The [`entry_demands`] for each of `returns`, all of one length, where `ssa` gives the SSA
-/// form of `ir`.
-pub(crate) fn entry_demands_in<'s, const N: usize>(
-    ir: &FunctionIr,
-    ssa: impl FnOnce() -> Option<&'s Ssa>,
+/// form of the function `ir` is or borrows.
+pub(crate) fn entry_demands_in<'s, F: Borrow<FunctionIr>, const N: usize>(
+    ir: F,
+    ssa: impl FnOnce(F) -> Option<&'s Ssa>,
     returns: [&[u64]; N],
 ) -> Option<[FxHashMap<RegisterIndex, u64>; N]> {
-    if !demands_known(ir, returns[0]) {
+    if !demands_known(ir.borrow(), returns[0]) {
         return None;
     }
-    let stores = private_store_demands(ir).unwrap_or_default();
-    let ssa = ssa()?;
+    let stores = private_store_demands(ir.borrow()).unwrap_or_default();
+    let ssa = ssa(ir)?;
     Some(returns.map(|returns| {
         let demand = demanded_bits(ssa, returns, &stores);
         ssa.entry
@@ -509,12 +511,12 @@ pub(crate) fn entry_demands_in<'s, const N: usize>(
 /// The bits observed of what the direct calls of each callee leave in the return register,
 /// for each of the masks `returned` of the bits observed of a value the function itself
 /// returns.
-pub fn result_demands(ir: &FunctionIr, returned: [u64; 2]) -> Option<FxHashMap<u64, [u64; 2]>> {
-    if !demands_known(ir, &returned[..1]) {
+pub fn result_demands(ir: FunctionIr, returned: [u64; 2]) -> Option<FxHashMap<u64, [u64; 2]>> {
+    if !demands_known(&ir, &returned[..1]) {
         return None;
     }
-    let stores = private_store_demands(ir).unwrap_or_default();
-    let ssa = build(ir)?;
+    let stores = private_store_demands(&ir).unwrap_or_default();
+    let ssa = own(ir)?;
     let demands = returned.map(|returned| demanded_bits(&ssa, &[returned], &stores));
     let mut observed: FxHashMap<u64, [u64; 2]> = FxHashMap::default();
     for (block, body) in ssa.ir.code.blocks.iter().enumerate() {

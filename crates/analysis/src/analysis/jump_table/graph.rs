@@ -317,7 +317,7 @@ impl<'a> Graph<'a> {
         let (sliced, kept) = slice(blocks, connected, &jumps);
         let mut ir = FunctionIr::single_block(image.isa, Vec::new());
         ir.code.blocks = sliced.into();
-        let mut ssa = crate::ssa::take(&mut ir)?;
+        let mut ssa = crate::ssa::own(ir)?;
         let bits = u32::from(vlk_arch::arch::pointer_bits(image.isa));
         let big_endian = image.byte_order() == Some(object::Endianness::Big);
         let memory = Memory::name(&mut ssa, bits, big_endian);

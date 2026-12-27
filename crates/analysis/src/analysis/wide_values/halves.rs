@@ -356,7 +356,7 @@ pub(crate) fn uses(program: &Program, addr: u64, blocks: &[Block], returns: bool
         }
     }
     keep_spills(&mut ir);
-    let Some(ssa) = crate::ssa::take(&mut ir) else {
+    let Some(ssa) = crate::ssa::own(ir) else {
         return Vec::new();
     };
     let mut values = Values::of(&ssa, &calls, &[]);
@@ -466,7 +466,7 @@ pub(crate) fn pass(program: &Program, address: u64, blocks: &mut [Block], passes
     if isa == Isa::X86_64 {
         keep_spills(&mut ir);
     }
-    let Some(ssa) = crate::ssa::take(&mut ir) else {
+    let Some(ssa) = crate::ssa::own(ir) else {
         return;
     };
     let mut values = Values::of(&ssa, &calls, &lows);

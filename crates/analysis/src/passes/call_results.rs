@@ -73,7 +73,7 @@ fn undefine_unset_reads_unchecked(ir: &mut FunctionIr) {
     }
     for stmt in ssa.ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         if let StmtKind::Assign { dest, .. } = &stmt.kind
-            && dest.width >= vlk_arch::arch::pointer_bits(ir.isa)
+            && dest.width >= vlk_arch::arch::pointer_bits(ssa.ir.isa)
             && holds_nothing(stmt)
         {
             undefined.insert(dest.index);

@@ -178,7 +178,7 @@ fn simplify_registers(
         .map(|ssa| {
             let whole = super::returned_width::returned_width(&ssa, &narrow_return);
             let with_words = super::returned_width::with_words;
-            let returned = with_words(program, ir, &ssa, ir.addr, whole.clone());
+            let returned = with_words(program, &ir, &ssa, ir.addr, whole.clone());
             (whole, returned)
         })
         .unzip();
