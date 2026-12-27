@@ -5,7 +5,7 @@ use rustc_hash::FxHashSet;
 use vlk_types::types::Registers;
 
 use vlk_ir::ir::cfg::Cfg;
-use vlk_ir::ir::visit::for_each_expr_read;
+use vlk_ir::ir::visit::{for_each_expr_read, for_each_write};
 use vlk_ir::ir::{Block, Expr, Stmt, StmtKind};
 
 use crate::analysis::sorted::Sorted;
@@ -71,7 +71,7 @@ pub(super) fn definite_writes(
             match &blocks[index].stmts[position].kind {
                 StmtKind::Assign { dest, value, .. } => {
                     let value = known(value);
-                    constants.retain(|register, _| !writes[index][position].contains(register));
+                    constants.remove(dest.index);
                     if let Some(value) = value {
                         let mask = vlk_ir::ir::semantics::mask(u32::from(dest.width));
                         constants.insert(dest.index, value & mask);
@@ -88,7 +88,12 @@ pub(super) fn definite_writes(
                         branch = Some(vlk_ir::ir::semantics::holds(*cond, a, b, u32::from(*width)));
                     }
                 }
-                _ => constants.retain(|register, _| !writes[index][position].contains(register)),
+                _ => {
+                    constants.retain(|register, _| !writes[index][position].contains(register));
+                    for_each_write(&blocks[index].stmts[position], |register| {
+                        constants.remove(register);
+                    });
+                }
             }
         }
         let key: Vec<_> = constants
@@ -146,7 +151,15 @@ fn deciding(stmts: &[Stmt], writes: &[Registers], guards: &FxHashSet<RegisterInd
             }
             StmtKind::Brif { lhs, rhs, .. } => [Some(lhs), Some(rhs)],
             _ if !writes[position].intersection(machine).is_empty() => [None, None],
-            _ => continue,
+            _ => {
+                // The sets hold no temporaries.
+                let mut changes = false;
+                for_each_write(stmt, |register| changes |= asked.contains(register));
+                if !changes {
+                    continue;
+                }
+                [None, None]
+            }
         };
         found.push(position);
         for value in read.into_iter().flatten() {

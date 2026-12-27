@@ -36,6 +36,46 @@ fn argument_reads_after_internal_calls_follow_the_callee_clobbers() {
 }
 
 #[test]
+fn a_temporary_holds_no_constant_after_an_unknown_value_replaces_it() {
+    let temporary = RegRef::new(vlk_ir::ir::TEMP_BASE, 32);
+    let load = Expr::load(Expr::number(0x2000), 4);
+    let machine = vlk_ir::ir::MachineInstruction::Cpuid;
+    for replaced in [
+        Stmt::assign(temporary, load),
+        Stmt::machine(machine, Vec::new(), vec![temporary]),
+    ] {
+        let blocks = [
+            Block {
+                start: 0,
+                stmts: vec![
+                    Stmt::assign(temporary, Expr::number(1)),
+                    replaced,
+                    Stmt::brif(
+                        vlk_ir::ir::Cond::Eq,
+                        Expr::reg(temporary.index, 32),
+                        Expr::number(0),
+                        8,
+                    ),
+                ],
+            },
+            Block {
+                start: 4,
+                stmts: vec![Stmt::assign(RegRef::new(7, 64), Expr::number(3))],
+            },
+            Block {
+                start: 8,
+                stmts: vec![
+                    Stmt::store(Expr::number(0x2000), Expr::reg(7, 32), 4),
+                    Stmt::ret(Expr::number(0)),
+                ],
+            },
+        ];
+        let signature = recover(&blocks, Isa::X86_64, Convention::SysV, false);
+        assert_eq!(signature.params.len(), 1, "{:?}", blocks[0].stmts[1]);
+    }
+}
+
+#[test]
 fn a_trap_does_not_reach_the_block_after_it() {
     let blocks = vec![
         Block {
