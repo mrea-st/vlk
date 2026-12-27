@@ -751,9 +751,13 @@ fn settle_direction(blocks: &mut [Block]) {
     if blocks.iter().flat_map(|block| &block.stmts).any(sets) {
         return;
     }
+    let reads = |stmt: &Stmt| {
+        let mut operands = stmt.operands().into_iter();
+        operands.any(|operand| vlk_ir::ir::visit::reads_register(operand, DIRECTION))
+    };
     for block in blocks {
         block.stmts.retain(|stmt| !writes(stmt));
-        for stmt in &mut block.stmts {
+        for stmt in block.stmts.iter_mut().filter(|stmt| reads(stmt)) {
             vlk_ir::ir::visit::replace_reads(stmt, &[(DIRECTION, Expr::number(0))]);
         }
     }

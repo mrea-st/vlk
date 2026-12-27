@@ -540,32 +540,37 @@ fn assigned_together(mut values: Vec<(RegisterIndex, Expr)>) -> Vec<Stmt> {
 /// Removes the copies of compare operands no branch went on to read: most
 /// instructions set flags that nothing tests.
 pub(super) fn drop_unread_compare_operands(blocks: &mut [Block]) {
-    let assigns = |blocks: &[Block], registers: &[RegisterIndex]| {
-        blocks.iter().flat_map(|block| &block.stmts).any(
-            |stmt| matches!(&stmt.kind, StmtKind::Assign { dest, .. } if registers.contains(&dest.index)),
-        )
+    let stmts = || blocks.iter().flat_map(|block| &block.stmts);
+    let assigned = |stmt: &Stmt| match &stmt.kind {
+        StmtKind::Assign { dest, .. } => Some(dest.index),
+        _ => None,
     };
-    if assigns(blocks, &FLAG_OPERANDS) {
-        let mut read = FxHashSet::default();
-        for stmt in blocks.iter().flat_map(|block| &block.stmts) {
-            vlk_ir::ir::visit::for_each_read(stmt, |register| {
-                if FLAG_OPERANDS.contains(&register) {
-                    read.insert(register);
-                }
-            });
+    let mut unread: Vec<RegisterIndex> = Vec::new();
+    for register in stmts().filter_map(assigned) {
+        if FLAG_OPERANDS.contains(&register) && !unread.contains(&register) {
+            unread.push(register);
         }
+    }
+    for stmt in stmts() {
+        if unread.is_empty() {
+            break;
+        }
+        vlk_ir::ir::visit::for_each_read(stmt, |register| {
+            unread.retain(|other| *other != register)
+        });
+    }
+    if !unread.is_empty() {
         for block in blocks.iter_mut() {
-            block.stmts.retain(|stmt| {
-                !matches!(&stmt.kind, StmtKind::Assign { dest, .. }
-                    if FLAG_OPERANDS.contains(&dest.index) && !read.contains(&dest.index))
-            });
+            let stmts = &mut block.stmts;
+            stmts.retain(|stmt| assigned(stmt).is_none_or(|register| !unread.contains(&register)));
         }
     }
     let saved = [
         vlk_ir::ir::temporaries::STRING_FLAGS,
         vlk_ir::ir::temporaries::STRING_OVERFLOW,
     ];
-    if !assigns(blocks, &saved) {
+    let mut stmts = blocks.iter().flat_map(|block| &block.stmts);
+    if !stmts.any(|stmt| assigned(stmt).is_some_and(|register| saved.contains(&register))) {
         return;
     }
     let bit = |register: RegisterIndex| {

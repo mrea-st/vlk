@@ -608,6 +608,23 @@ fn a_jump_through_a_table_of_places_in_the_function_is_no_tail_call() {
 }
 
 #[test]
+fn a_scan_for_table_cases_lifts_no_caller_where_nothing_jumps_through_a_register() {
+    // push {r4, lr}; bl 0x100c; pop {r4, pc}, and at 0x100c: bx lr
+    let words: [u32; 4] = [0xe92d_4010, 0xeb00_0000, 0xe8bd_8010, 0xe12f_ff1e];
+    let code = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+    let mut image = Image::from_code(Isa::Arm32, 0x1000, code);
+    image.functions.clear();
+    for (addr, size) in [(0x1000, 12), (0x100c, 4)] {
+        let scanned = vlk_loader::loader::NameSource::Prologue;
+        vlk_loader::loader::upsert(&mut image.functions, addr, None, Some(size), scanned);
+    }
+    let mut program = vlk_program::program::Program::new(image);
+    super::absorb_jump_table_cases(&mut program, None).expect("no deadline");
+    assert_eq!(program.image().functions.len(), 2);
+    assert_eq!(program.facts().word_pairs.calls.len(), 0);
+}
+
+#[test]
 fn an_arm_jump_through_a_loaded_word_is_a_tail_call() {
     let ends = |words: &[u32]| {
         let code = words.iter().flat_map(|word| word.to_le_bytes()).collect();

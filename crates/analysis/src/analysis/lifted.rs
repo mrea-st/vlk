@@ -51,15 +51,17 @@ pub fn absorb_jump_table_cases(
             let mut cases = FxHashSet::default();
             let size = size_of(program.image(), function);
             // Function extents are still settling, so no callee is summarized yet.
-            let Ok(blocks) = crate::analysis::lifts::lift_with(
-                program,
-                function.addr,
-                size,
-                &FxHashSet::default(),
-                &|_| Summary::default(),
-            ) else {
+            let summaries = &|_| Summary::default();
+            let starts = FxHashSet::default();
+            let lifted = lift::lift_unpaired(program, function.addr, size, &starts, summaries);
+            // Only a jump to a computed address goes through a table.
+            let Some(mut blocks) = lifted
+                .ok()
+                .filter(|blocks| blocks.iter().any(jump_table::ends_in_jump))
+            else {
                 return Ok(cases);
             };
+            super::lifts::complete_calls(program, function.addr, &mut blocks, summaries);
             let reach = function.addr..function.addr.saturating_add(0x1_0000);
             for table in jump_table::recover(&blocks, program, reach, &FxHashSet::default()) {
                 cases.extend(

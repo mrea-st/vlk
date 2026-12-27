@@ -114,28 +114,37 @@ pub fn lift_with(
     extra_targets: &FxHashSet<u64>,
     summaries: Summaries<'_>,
 ) -> Result<Vec<Block>, LiftError> {
+    let mut blocks = lift_unpaired(program, addr, size, extra_targets, summaries)?;
+    complete_calls(program, addr, &mut blocks, summaries);
+    Ok(blocks)
+}
+
+/// Completes the calls in `blocks`, the code of the function at `addr`, by what is known of
+/// the functions they reach.
+pub(super) fn complete_calls(
+    program: &Program,
+    addr: u64,
+    blocks: &mut [Block],
+    summaries: Summaries<'_>,
+) {
     let image = program.image();
-    let lifted = lift_unpaired(program, addr, size, extra_targets, summaries);
-    lifted.map(|mut blocks| {
-        if vlk_arch::arch::register_pairs(image.isa) {
-            for block in &mut blocks {
-                block.stmts = std::mem::take(&mut block.stmts)
-                    .into_iter()
-                    .flat_map(|stmt| {
-                        let target = called(image, &stmt);
-                        word_calls::split_call(program, addr, target, stmt)
-                    })
-                    .collect();
-            }
-        } else {
-            for stmt in blocks.iter_mut().flat_map(|block| &mut block.stmts) {
-                composites::call(program, stmt, summaries);
-            }
+    if vlk_arch::arch::register_pairs(image.isa) {
+        for block in &mut *blocks {
+            block.stmts = std::mem::take(&mut block.stmts)
+                .into_iter()
+                .flat_map(|stmt| {
+                    let target = called(image, &stmt);
+                    word_calls::split_call(program, addr, target, stmt)
+                })
+                .collect();
         }
-        drop_stack_probes(&mut blocks, program);
-        if image.isa == Isa::X86_64 {
-            clobber_wide_registers(&mut blocks);
+    } else {
+        for stmt in blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+            composites::call(program, stmt, summaries);
         }
-        blocks
-    })
+    }
+    drop_stack_probes(blocks, program);
+    if image.isa == Isa::X86_64 {
+        clobber_wide_registers(blocks);
+    }
 }

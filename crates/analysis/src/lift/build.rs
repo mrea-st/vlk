@@ -493,13 +493,15 @@ fn build<M: Machine>(
     {
         last.stmts.push(Stmt::trap());
     }
-    for stmt in blocks.iter_mut().flat_map(|block| &mut block.stmts) {
-        if let StmtKind::Br { target, .. }
-        | StmtKind::Brif { target, .. }
-        | StmtKind::BrifFlags { target, .. } = &mut stmt.kind
-        {
-            while let Some(next) = passed.get(target) {
-                *target = *next;
+    if !passed.is_empty() {
+        for stmt in blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+            if let StmtKind::Br { target, .. }
+            | StmtKind::Brif { target, .. }
+            | StmtKind::BrifFlags { target, .. } = &mut stmt.kind
+            {
+                while let Some(next) = passed.get(target) {
+                    *target = *next;
+                }
             }
         }
     }

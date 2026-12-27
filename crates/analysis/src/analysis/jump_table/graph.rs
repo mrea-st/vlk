@@ -78,7 +78,8 @@ fn leading_to(index: Expr, targets: impl IntoIterator<Item = u64>) -> Stmt {
     }
 }
 
-/// The function's blocks after the two, with every jump through a register going where it may.
+/// The two blocks and the last statement of each of the function's, which tells where it leads,
+/// with every jump through a register going where it may.
 fn connected(image: &Image, blocks: &[Block], known: &Known) -> Vec<Block> {
     let bits = u32::from(vlk_arch::arch::pointer_bits(image.isa));
     let mut all = vec![
@@ -91,7 +92,10 @@ fn connected(image: &Image, blocks: &[Block], known: &Known) -> Vec<Block> {
             stmts: Vec::new(),
         },
     ];
-    all.extend_from_slice(blocks);
+    all.extend(blocks.iter().map(|block| Block {
+        start: block.start,
+        stmts: block.stmts.last().cloned().into_iter().collect(),
+    }));
     let mut open = false;
     for block in &mut all[OWN..] {
         let Some(Stmt {
@@ -131,11 +135,24 @@ fn connected(image: &Image, blocks: &[Block], known: &Known) -> Vec<Block> {
     all
 }
 
-/// The blocks with only the statements that decide where a jump through a register goes,
-/// those that write memory among them, and where each was.
-fn slice(blocks: Vec<Block>, jumps: &[usize]) -> (Vec<Block>, Vec<Vec<usize>>) {
-    let cfg = Cfg::normal(&blocks);
-    let mut leads = vec![false; blocks.len()];
+/// The statements before the last of a block of the function whose own are `blocks`.
+fn before_last(blocks: &[Block], block: usize) -> &[Stmt] {
+    let own = block
+        .checked_sub(OWN)
+        .map(|own| blocks[own].stmts.as_slice());
+    own.and_then(<[Stmt]>::split_last)
+        .map_or(&[], |(_, before)| before)
+}
+
+/// The blocks of [`connected`] with only the statements that decide where a jump through a
+/// register goes, those that write memory among them, and where each was in its block.
+fn slice(
+    blocks: &[Block],
+    connected: Vec<Block>,
+    jumps: &[usize],
+) -> (Vec<Block>, Vec<Vec<usize>>) {
+    let cfg = Cfg::normal(&connected);
+    let mut leads = vec![false; connected.len()];
     let mut pending = jumps.to_vec();
     while let Some(block) = pending.pop() {
         if !std::mem::replace(&mut leads[block], true) {
@@ -150,54 +167,43 @@ fn slice(blocks: Vec<Block>, jumps: &[usize]) -> (Vec<Block>, Vec<Vec<usize>>) {
                 for next in &cfg.successors[block] {
                     live.unite(&entries[*next]);
                 }
-                for stmt in blocks[block].stmts.iter().rev() {
+                let last = &connected[block].stmts;
+                for stmt in before_last(blocks, block).iter().chain(last).rev() {
                     needed(stmt, live);
                 }
             }
         },
     );
-    blocks
+    connected
         .into_iter()
         .enumerate()
-        .map(|(index, block)| {
+        .map(|(index, Block { start, stmts: last })| {
             if !leads[index] {
                 let stmts = vec![Stmt::trap()];
-                return (
-                    Block {
-                        start: block.start,
-                        stmts,
-                    },
-                    vec![0],
-                );
+                return (Block { start, stmts }, vec![0]);
             }
             let mut after = RegisterSet::default();
             for next in &cfg.successors[index] {
                 after.unite(&live[*next]);
             }
-            let (mut kept, stmts): (Vec<usize>, Vec<Stmt>) = block
-                .stmts
-                .into_iter()
-                .enumerate()
-                .rev()
-                .filter_map(|(at, stmt)| {
-                    let written = needed(&stmt, &mut after)?;
-                    // Of what these do, only that they write memory and these registers matters.
-                    let kept = if opaque(&stmt) {
-                        Stmt::machine(MachineInstruction::ArmCacheZero, Vec::new(), written)
-                    } else {
-                        stmt
-                    };
-                    Some((at, kept))
-                })
-                .unzip();
+            let before = before_last(blocks, index);
+            let (mut kept, mut stmts) = (Vec::new(), Vec::new());
+            let ends = last.iter().map(|stmt| (before.len(), stmt));
+            for (at, stmt) in ends.chain(before.iter().enumerate().rev()) {
+                let Some(written) = needed(stmt, &mut after) else {
+                    continue;
+                };
+                kept.push(at);
+                // Of what these do, only that they write memory and these registers matters.
+                stmts.push(if opaque(stmt) {
+                    Stmt::machine(MachineInstruction::ArmCacheZero, Vec::new(), written)
+                } else {
+                    stmt.clone()
+                });
+            }
             kept.reverse();
-            (
-                Block {
-                    start: block.start,
-                    stmts: stmts.into_iter().rev().collect(),
-                },
-                kept,
-            )
+            stmts.reverse();
+            (Block { start, stmts }, kept)
         })
         .unzip()
 }
@@ -308,7 +314,7 @@ impl<'a> Graph<'a> {
                 )
             })
             .collect();
-        let (sliced, kept) = slice(connected, &jumps);
+        let (sliced, kept) = slice(blocks, connected, &jumps);
         let mut ir = FunctionIr::single_block(image.isa, Vec::new());
         ir.code.blocks = sliced.into();
         let mut ssa = crate::ssa::take(&mut ir)?;
@@ -343,8 +349,12 @@ impl<'a> Graph<'a> {
     pub fn spilled(&self, value: RegisterIndex) -> Option<u64> {
         let given = || {
             *self.given.get_or_init(|| {
-                let connected = connected(self.image, self.blocks, self.known);
-                lowest_given(&self.ssa.ir, &connected)
+                let mut whole = connected(self.image, self.blocks, self.known);
+                for (index, block) in whole.iter_mut().enumerate() {
+                    let before = before_last(self.blocks, index);
+                    block.stmts.splice(..0, before.iter().cloned());
+                }
+                lowest_given(&self.ssa.ir, &whole)
             })
         };
         self.memory.spilled(&self.ssa, value, given)
