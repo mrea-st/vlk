@@ -360,8 +360,19 @@ impl Setup {
                     base: Base::Entry(register),
                     offset: 0,
                 }) => {
-                    !convention.arguments().contains(&register)
-                        && !convention.float_arguments().contains(&register)
+                    let argument = |register| {
+                        convention.arguments().contains(&register)
+                            || convention.float_arguments().contains(&register)
+                    };
+                    // One that an instruction saves with others only keeps the stack aligned.
+                    let beside = || {
+                        let others = code.blocks[at.block].stmts.iter();
+                        others.filter(|other| other.at == stmt.at).any(|other| {
+                            matches!(&other.kind, StmtKind::Store { value: Expr::Reg { index, .. }, .. }
+                                if !argument(*index) && as_entered(state, *index))
+                        })
+                    };
+                    !argument(register) || stmt.at.is_some() && beside()
                 }
                 held => table.is_some() && held.number() == table,
             };
@@ -615,14 +626,16 @@ fn stored(
 ) -> FxHashMap<Place, Passed> {
     let own = Own::of(code, program);
     let mut found = FxHashMap::default();
-    let mut left: Vec<Setup> = Vec::with_capacity(code.blocks.len());
-    for (index, block) in code.blocks.iter().enumerate() {
+    let mut left: Vec<Option<Setup>> = vec![None; code.blocks.len()];
+    for &index in code.cfg.order() {
+        let block = &code.blocks[index];
         let entering = &code.cfg.predecessors[index];
-        let mut setup = if entering.iter().all(|before| *before < index) {
-            Setup::joined(entering.iter().map(|before| left[*before].clone()))
-        } else {
-            Setup::default()
-        };
+        // Nothing is known of what a loop leaves at its start.
+        let ways: Option<Vec<Setup>> = entering
+            .iter()
+            .map(|before| left[*before].clone())
+            .collect();
+        let mut setup = Setup::joined(ways.unwrap_or_default().into_iter());
         if let Some(mut state) = code.frame.entry(index).cloned() {
             let within = own
                 .unoptimized
@@ -643,7 +656,7 @@ fn stored(
                 state.step(at, stmt);
             }
         }
-        left.push(setup);
+        left[index] = Some(setup);
     }
     found
 }

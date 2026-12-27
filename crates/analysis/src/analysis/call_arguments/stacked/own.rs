@@ -36,19 +36,13 @@ pub(super) struct Access {
     pub(super) stores: bool,
 }
 
-/// Whether the load at `at` only takes a word off the stack as the function returns: a pop
-/// into a register that nothing reads after. The second result register is one only beside
-/// the first.
+/// Whether the load at `at` only takes a word off the stack: a pop into a register that
+/// nothing reads after.
 fn releases(code: &Code<'_>, at: Place) -> bool {
     let stmts = &code.blocks[at.block].stmts;
     let StmtKind::Assign { dest, .. } = &stmts[at.position].kind else {
         return false;
     };
-    let (register, convention) = (dest.index, code.convention);
-    let returns = matches!(
-        stmts.last().map(|stmt| &stmt.kind),
-        Some(StmtKind::Ret { .. })
-    );
     let popped = stmts[at.position..]
         .iter()
         .skip(1)
@@ -57,20 +51,78 @@ fn releases(code: &Code<'_>, at: Place) -> bool {
             let sp = vlk_arch::arch::stack_pointer(code.isa);
             vlk_ir::ir::visit::statement_writes_register(stmt, sp)
         });
-    let first_loaded = || {
-        let first = convention.results().first();
-        stmts.iter().any(|stmt| {
-            matches!(&stmt.kind, StmtKind::Assign { dest, value: Expr::Load { .. } }
-                if Some(&dest.index) == first)
-        })
+    popped && unread_after(code, at, dest.index)
+}
+
+/// Whether nothing after the statement at `at` reads what it leaves in `register`. The caller
+/// reads a register that calls keep. The second result register is one only beside the first,
+/// and an argument register passes something only with those before it.
+fn unread_after(code: &Code<'_>, at: Place, register: RegisterIndex) -> bool {
+    let (arguments, results) = (code.convention.arguments(), code.convention.results());
+    let kept = !code.convention.clobbers_register(None, register);
+    let position = arguments.iter().position(|argument| *argument == register);
+    let set = |set: &mut u16, stmt: &Stmt| {
+        for (position, argument) in arguments.iter().enumerate() {
+            if vlk_ir::ir::visit::statement_writes_register(stmt, *argument) {
+                *set |= 1 << position;
+            }
+        }
     };
-    returns
-        && popped
-        && convention.clobbers_register(None, register)
-        && !(convention.results().contains(&register) && first_loaded())
-        && !stmts[at.position + 1..]
-            .iter()
-            .any(|stmt| vlk_ir::ir::visit::statement_reads_register(stmt, register))
+    let mut before = 0;
+    for stmt in code.blocks[at.block].stmts[..at.position].iter().rev() {
+        if matches!(stmt.kind, StmtKind::Call(_)) {
+            break;
+        }
+        set(&mut before, stmt);
+    }
+    let mut seen = FxHashSet::default();
+    let mut left = vec![(at.block, at.position + 1, before)];
+    while let Some((block, from, mut written)) = left.pop() {
+        let stmts = &code.blocks[block].stmts;
+        let first_loaded = || {
+            let first = results.first()?;
+            let writes = |stmt: &&Stmt| vlk_ir::ir::visit::statement_writes_register(stmt, *first);
+            Some(&stmts.iter().rfind(writes)?.kind)
+        };
+        let mut goes_on = true;
+        for stmt in &stmts[from..] {
+            let named = || {
+                (stmt.operands().into_iter())
+                    .any(|operand| vlk_ir::ir::visit::reads_register(operand, register))
+            };
+            let reads = named()
+                || match &stmt.kind {
+                    StmtKind::Ret { .. } if kept || results.first() == Some(&register) => true,
+                    StmtKind::Ret { .. } if results.contains(&register) => matches!(
+                        first_loaded(),
+                        Some(StmtKind::Assign {
+                            value: Expr::Load { .. },
+                            ..
+                        })
+                    ),
+                    StmtKind::Call(call) if call.args.is_none() => position
+                        .is_some_and(|position| written.trailing_ones() as usize >= position),
+                    StmtKind::BrIndirect { .. } | StmtKind::Unsupported { .. } => true,
+                    _ => false,
+                };
+            if reads {
+                return false;
+            }
+            if !kept && matches!(stmt.kind, StmtKind::Call(_))
+                || vlk_ir::ir::visit::statement_writes_register(stmt, register)
+            {
+                goes_on = false;
+                break;
+            }
+            set(&mut written, stmt);
+        }
+        if goes_on {
+            let nexts = code.cfg.successors[block].iter();
+            let new = nexts.filter(|next| seen.insert((**next, written)));
+            left.extend(new.map(|next| (*next, 0, written)));
+        }
+    }
+    true
 }
 
 impl Own {

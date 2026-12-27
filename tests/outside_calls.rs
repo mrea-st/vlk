@@ -1313,3 +1313,34 @@ fn a_double_is_one_wherever_its_call_passes_it() {
         }
     }
 }
+
+/// What a call takes from the stack is told from a word that keeps the stack aligned, also
+/// where the words are popped before the function goes on.
+#[test]
+fn words_on_the_stack_of_a_call_through_a_pointer_are_counted() {
+    let registers = "movl $1, %edi; movl $2, %esi; movl $3, %edx; movl $4, %ecx; \
+        movl $5, %r8d; movl $6, %r9d";
+    let popped = format!(
+        "pushq %rbx; movq %rdi, %rbx; {registers}; subq $8, %rsp; pushq $7; call *(%rbx); \
+         popq %rdx; popq %rcx; testl %eax, %eax; je 1f; call *8(%rbx); 1: xorl %eax, %eax; \
+         popq %rbx; ret"
+    );
+    let aligned = "push {r3, lr}; ldr.w ip, [r0]; movs r0, #1; movs r1, #2; movs r2, #3; \
+        movs r3, #4; blx ip; adds r0, #1; pop {r3, pc}";
+    let seven = "(1, 2, 3, 4, 5, 6, 7)";
+    for (target, kind, body, passed) in [
+        ("x86_64-linux-gnu", "@function", &*popped, seven),
+        ("thumbv7m-none-eabi", "%function", aligned, "(1, 2, 3, 4)"),
+    ] {
+        let source =
+            format!("__asm__(\".text; .globl f; .type f, {kind}; f: {body}; .size f, .-f\");\n");
+        let flags = [&*format!("--target={target}")];
+        let Some(mut binary) = common::compiler::object("words-on-the-stack", &flags, &source)
+        else {
+            continue;
+        };
+        let address = binary.find("f").unwrap().addr;
+        let code = binary.decompile(address, None).unwrap();
+        assert!(code.contains(passed), "{target}:\n{code}");
+    }
+}
