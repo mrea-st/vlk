@@ -283,6 +283,53 @@ fn names_comments_and_parameters_preserve_computation() {
 }
 
 #[test]
+fn functions_printed_before_an_annotation_changed_are_printed_anew() {
+    let fixture = Fixture::native();
+    let mut binary = Binary::open(&fixture.binary).unwrap();
+    let functions = ["triple", "invoke", "add_pair", "relay_pair", "global_add"]
+        .map(|name| binary.find(name).unwrap().addr);
+    let [triple, _, add_pair, _, global_add] = functions;
+    let total = *(binary.image().data_symbols.iter())
+        .find(|(_, name)| name.ends_with("total"))
+        .unwrap()
+        .0;
+    let print = |binary: &mut Binary| functions.map(|addr| binary.decompile(addr, None).unwrap());
+    let mut before = print(&mut binary);
+    let mut check = |binary: &mut Binary, change: &str| {
+        let after = print(binary);
+        assert_eq!(
+            after,
+            print(&mut Binary::open(&fixture.binary).unwrap()),
+            "{change}"
+        );
+        assert_ne!(after, before, "{change}");
+        before = after;
+    };
+    let annotations = [
+        json!({"target":{"kind":"function","address":triple},"name":"multiply_three"}),
+        json!({"target":{"kind":"comment","address":add_pair},"text":"adds both"}),
+        json!({"target":{"kind":"signature","function":triple},"text":"int32_t (uint32_t value)"}),
+        json!({"target":{"kind":"global","address":total},"name":"sum","c_type":"uint32_t"}),
+        json!({"target":{"kind":"comment","address":global_add},"text":"adds the sum"}),
+    ];
+    for annotation in &annotations {
+        binary
+            .annotate(serde_json::from_value(annotation.clone()).unwrap())
+            .unwrap();
+        check(&mut binary, &format!("set {annotation}"));
+    }
+    for annotation in &annotations {
+        let target: Target = serde_json::from_value(annotation["target"].clone()).unwrap();
+        project::update(&fixture.binary, |project| {
+            project.remove(&target);
+            Ok(())
+        })
+        .unwrap();
+        check(&mut binary, &format!("removed by another {annotation}"));
+    }
+}
+
+#[test]
 fn structures_typedefs_enums_and_signatures_apply_and_compile() {
     let fixture = Fixture::native();
     let mut binary = Binary::open(&fixture.binary).unwrap();
