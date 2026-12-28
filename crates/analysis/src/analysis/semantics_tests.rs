@@ -1,5 +1,6 @@
 //! Each fixture function runs in the interpreter before and after the passes.
-//! Known mismatches are in tests/golden/semantics.txt; bless a fix with
+//! Known mismatches, and the functions that pass a register vlk finds unset on entry, are in
+//! tests/golden/semantics.txt; bless a fix with
 //! `VLK_BLESS=1 cargo test -p vlk-analysis semantics`.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -70,7 +71,7 @@ fn passes_preserve_behavior() {
         for reason in result.unknown {
             *unknown.entry(reason).or_default() += 1;
         }
-        mismatches.extend(result.mismatch);
+        mismatches.extend(result.mismatch.or(result.passes_unset));
     }
     mismatches.sort();
     let mut actual =
@@ -152,6 +153,7 @@ struct Check {
     lifted: bool,
     runs: usize,
     unknown: Vec<String>,
+    passes_unset: Option<String>,
     mismatch: Option<String>,
 }
 
@@ -224,6 +226,7 @@ fn check(fixture: &Path, program: &vlk_program::program::Program, function: &Fun
         lifted: false,
         runs: 0,
         unknown: Vec::new(),
+        passes_unset: None,
         mismatch: None,
     };
     let Ok(lifted) = lift_function(program, function) else {
@@ -319,6 +322,15 @@ fn check(fixture: &Path, program: &vlk_program::program::Program, function: &Fun
         }
         result.runs += 1;
         if !same(&old, &new, &after.declaration.ret_type) {
+            if passes_unset(&after, (&old, &new), &setup) {
+                result.passes_unset = Some(format!(
+                    "{} {} {}: passes a register unset on entry",
+                    fixture.display(),
+                    vlk_base::addr::format(function.addr),
+                    function.name.as_deref().unwrap_or("-"),
+                ));
+                continue;
+            }
             result.mismatch = Some(format!(
                 "{} {} {}: trial {trial}: {}",
                 fixture.display(),
@@ -410,6 +422,81 @@ fn open(path: &std::path::Path) -> vlk_program::program::Program {
     );
     super::absorb_jump_table_cases(&mut program, None).expect("no deadline");
     program
+}
+
+#[test]
+fn only_an_argument_may_differ_by_a_register_unset_on_entry() {
+    use vlk_ir::ir::{Block, Call, Cond, Expr, FunctionIr, Operation, RegRef, Stmt, StmtKind};
+    const RBX: vlk_arch::arch::RegisterIndex = 3;
+    const RSI: vlk_arch::arch::RegisterIndex = 6;
+    const RDI: vlk_arch::arch::RegisterIndex = 7;
+    let isa = vlk_base::target::Isa::X86_64;
+    let convention = vlk_types::types::Convention::SysV;
+    let reg = |index| Expr::reg(index, 64);
+    let call = |args: &[vlk_arch::arch::RegisterIndex]| {
+        let args = args.iter().map(|index| reg(*index)).collect();
+        Stmt::from(StmtKind::Call(Box::new(Call {
+            args: Some(args),
+            ..Call::to(0x1000, convention)
+        })))
+    };
+    let zero = || Stmt::ret(Expr::number(0));
+    let passes = vec![call(&[RDI, RSI]), zero()];
+    let returns = vec![Stmt::ret(reg(RSI))];
+    let stores = vec![Stmt::store(reg(RDI), reg(RSI), 64), zero()];
+    let both = vec![
+        Stmt::assign(RegRef::new(RBX, 64), reg(RSI)),
+        call(&[RDI, RSI]),
+        Stmt::ret(reg(RBX)),
+    ];
+    let branches = vec![Stmt::brif(Cond::Eq, reg(RSI), Expr::number(0), 0x20)];
+    for (name, stmts, allowed) in [
+        ("passes", passes, true),
+        ("returns", returns, false),
+        ("stores", stores, false),
+        ("passes and returns", both, false),
+        ("branches", branches, false),
+    ] {
+        let mut before = FunctionIr::single_block(isa, stmts);
+        before.declaration.convention = convention;
+        if name == "branches" {
+            before.code.blocks.extend([
+                Block {
+                    start: 0x10,
+                    stmts: vec![call(&[RDI, RSI]), zero()],
+                },
+                Block {
+                    start: 0x20,
+                    stmts: vec![zero()],
+                },
+            ]);
+        }
+        let mut after = before.clone();
+        let nothing = Expr::apply(Operation::Undefined, Vec::new());
+        let unset = Stmt::assign(RegRef::new(RSI, 64), nothing);
+        after.code.blocks[0].stmts.insert(0, unset);
+        let entered = [(RDI, 0x8000), (RSI, 0x1234_5678)];
+        let setup = eval::Setup {
+            seed: 0,
+            convention: eval::Convention {
+                arguments: convention.arguments(),
+                clobbered: convention.clobbered(),
+            },
+            registers: &entered,
+            memory: &[],
+            step_limit: 100,
+        };
+        let [old, new] = [&before, &after].map(|ir| eval::run(ir, &setup));
+        assert!(!same(&old, &new, &after.declaration.ret_type), "{name}");
+        assert_eq!(
+            passes_unset(&after, (&old, &new), &setup),
+            allowed,
+            "{name}"
+        );
+        let mut parameter = after.clone();
+        parameter.declaration.params = vec![vlk_types::types::Param::new(RSI, "a1", CType::I64)];
+        assert!(!passes_unset(&parameter, (&old, &new), &setup), "{name}");
+    }
 }
 
 /// Prints both versions of one function and their runs:
@@ -520,6 +607,71 @@ fn same(old: &Outcome, new: &Outcome, ret: &CType) -> bool {
         ) => calls_match(ca, cb) && ma == mb,
         _ => false,
     }
+}
+
+/// Whether the runs before and after the passes differ in nothing but arguments, and in those
+/// only because `after` passes the undefined value for what a register that is no parameter
+/// held on entry: with the registers in their places again it runs as before.
+fn passes_unset(
+    after: &vlk_ir::ir::FunctionIr,
+    (old, new): (&Outcome, &Outcome),
+    setup: &eval::Setup<'_>,
+) -> bool {
+    use vlk_ir::ir::{Expr, Operation, StmtKind};
+    let bare = |outcome: &Outcome| {
+        let mut outcome = outcome.clone();
+        if let Outcome::Return { calls, .. } | Outcome::Trap { calls, .. } = &mut outcome {
+            for call in calls {
+                call.arguments.clear();
+            }
+        }
+        outcome
+    };
+    let ret = &after.declaration.ret_type;
+    if !same(&bare(old), &bare(new), ret) {
+        return false;
+    }
+    let undefined = |value: &Expr| {
+        matches!(
+            value,
+            Expr::Apply {
+                op: Operation::Undefined,
+                ..
+            }
+        )
+    };
+    let params = &after.declaration.params;
+    let registers = after.declaration.convention.arguments();
+    let unset = |register| !params.iter().any(|param| param.index == register);
+    let mut restored = after.clone();
+    for stmt in &mut restored.code.blocks[0].stmts {
+        if stmt.at.is_none()
+            && let StmtKind::Assign { dest, value } = &mut stmt.kind
+            && undefined(value)
+        {
+            let register = after.code.variable_registers.get(&dest.index);
+            let register = register.copied().unwrap_or(dest.index);
+            if registers.contains(&register) && unset(register) {
+                *value = Expr::reg(register, 64);
+            }
+        }
+    }
+    for stmt in restored
+        .code
+        .blocks
+        .iter_mut()
+        .flat_map(|block| &mut block.stmts)
+    {
+        let StmtKind::Call(call) = &mut stmt.kind else {
+            continue;
+        };
+        for (arg, register) in call.args.iter_mut().flatten().zip(registers) {
+            if undefined(arg) && unset(*register) {
+                *arg = Expr::reg(*register, 64);
+            }
+        }
+    }
+    same(old, &eval::run(&restored, setup), ret)
 }
 
 fn describe(old: &Outcome, new: &Outcome, ret: &CType) -> String {

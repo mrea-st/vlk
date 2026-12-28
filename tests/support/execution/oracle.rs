@@ -346,6 +346,8 @@ pub struct Site {
     pub undefined: Vec<bool>,
     /// Which are 0, as vlk passes for what the call leaves unset and the callee ignores.
     pub zero: Vec<bool>,
+    /// The registers whose value on entry each may still be, of those vlk finds unset there.
+    pub entered: Vec<BTreeSet<RegisterIndex>>,
     pub floats: Option<Vec<u32>>,
 }
 
@@ -1390,6 +1392,11 @@ fn case(
     } else {
         BTreeMap::new()
     };
+    let unset = unset_on_entry(&optimized);
+    let entered = |arg: &Expr| match arg {
+        Expr::Reg { index, .. } => unset.get(index).cloned().unwrap_or_default(),
+        _ => BTreeSet::new(),
+    };
     let mut sites = BTreeMap::new();
     for stmt in optimized.code.blocks.iter().flat_map(|block| &block.stmts) {
         if let Some(at) = &stmt.at
@@ -1455,6 +1462,7 @@ fn case(
                     Site {
                         integers,
                         zero: vec![false; undefined.len()],
+                        entered: Vec::new(),
                         undefined,
                         floats: None,
                     },
@@ -1488,6 +1496,7 @@ fn case(
                 Site {
                     undefined: integers.iter().map(|(_, arg)| undefined(arg)).collect(),
                     zero: integers.iter().map(|(_, arg)| zero(arg)).collect(),
+                    entered: integers.iter().map(|(_, arg)| entered(arg)).collect(),
                     integers: integers.into_iter().map(width).collect(),
                     floats: floats_named.then(|| float_args.into_iter().map(width).collect()),
                 },
@@ -3982,8 +3991,68 @@ fn wanted(unit: &Unit, case: &Case, target: Option<u64>, site: Option<&Site>) ->
         .collect()
 }
 
+/// The registers each variable of `ir` may hold the entry value of, of those the code sets to
+/// the undefined value before its first instruction.
+fn unset_on_entry(ir: &FunctionIr) -> BTreeMap<RegisterIndex, BTreeSet<RegisterIndex>> {
+    let mut held: BTreeMap<RegisterIndex, BTreeSet<RegisterIndex>> = BTreeMap::new();
+    let entry = ir.code.blocks.iter().take(1).flat_map(|block| &block.stmts);
+    for stmt in entry.take_while(|stmt| stmt.at.is_none()) {
+        if let StmtKind::Assign {
+            dest,
+            value:
+                Expr::Apply {
+                    op: Operation::Undefined,
+                    ..
+                },
+        } = &stmt.kind
+        {
+            let register = ir.code.variable_registers.get(&dest.index);
+            held.entry(dest.index)
+                .or_default()
+                .insert(register.copied().unwrap_or(dest.index));
+        }
+    }
+    loop {
+        let mut changed = false;
+        for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
+            if let StmtKind::Assign {
+                dest,
+                value: Expr::Reg { index, .. },
+            } = &stmt.kind
+                && let Some(registers) = held.get(index).cloned()
+            {
+                let copy = held.entry(dest.index).or_default();
+                let before = copy.len();
+                copy.extend(registers);
+                changed |= copy.len() > before;
+            }
+        }
+        if !changed {
+            return held;
+        }
+    }
+}
+
 /// Whether two runs of the interpreter agree on what the comparison reads.
 fn same_run(unit: &Unit, case: &Case, a: &IrRun, b: &IrRun) -> bool {
+    same_run_passing(unit, case, [a, b], None)
+}
+
+/// Whether two runs agree, but for arguments that are what a register held on entry: in the
+/// second run the value `entered` gives, where vlk finds that register unset.
+fn same_run_passing(
+    unit: &Unit,
+    case: &Case,
+    [a, b]: [&IrRun; 2],
+    entered: Option<(RegisterIndex, u64)>,
+) -> bool {
+    let unset = |site: Option<&Site>, position: usize, bits: u32, passed: u64| {
+        let registers = site.and_then(|site| site.entered.get(position));
+        entered.is_some_and(|(register, value)| {
+            (passed ^ value) & mask(bits) == 0
+                && registers.is_some_and(|registers| registers.contains(&register))
+        })
+    };
     let bits = case
         .ret_bits
         .unwrap_or_else(|| case.ret.map_or(0, Kind::bits));
@@ -4014,8 +4083,10 @@ fn same_run(unit: &Unit, case: &Case, a: &IrRun, b: &IrRun) -> bool {
                 && x.strings == y.strings
                 && wanted(unit, case, x.target, site).iter().all(|want| {
                     want.of(x).is_none_or(|value| {
-                        want.of(y)
-                            .is_none_or(|other| (value ^ other) & mask(want.bits) == 0)
+                        want.of(y).is_none_or(|other| {
+                            (value ^ other) & mask(want.bits) == 0
+                                || !want.float && unset(site, want.position, want.bits, other)
+                        })
                     })
                 })
                 && site.is_none_or(|site| {
@@ -4025,7 +4096,10 @@ fn same_run(unit: &Unit, case: &Case, a: &IrRun, b: &IrRun) -> bool {
                             || unit
                                 .passed(x, named, position)
                                 .zip(unit.passed(y, named, position))
-                                .is_none_or(|(p, q)| (p ^ q) & mask(*bits) == 0)
+                                .is_none_or(|(p, q)| {
+                                    (p ^ q) & mask(*bits) == 0
+                                        || unset(Some(site), position, *bits, q)
+                                })
                     })
                 })
         })
@@ -4128,6 +4202,9 @@ pub struct Checked {
     pub verdict: Verdict,
     pub trials: usize,
     pub canonical: BTreeMap<&'static str, usize>,
+    /// Whether, on some ways only, an argument is what a register held on entry that vlk
+    /// finds unset there.
+    pub passes_unset: bool,
     /// Why the trials not compared were left out.
     pub skipped: BTreeMap<String, usize>,
     /// How many of the function's blocks as lifted the compared trials
@@ -4466,6 +4543,7 @@ fn check_batch(
             verdict: Verdict::NotComparable(String::new()),
             trials: 0,
             canonical: BTreeMap::new(),
+            passes_unset: false,
             skipped: BTreeMap::new(),
             coverage: (0, case.lifted.code.blocks.len()),
         };
@@ -4505,6 +4583,10 @@ fn check_batch(
                     registers.push((*register, value));
                     let other = interpret(unit, &unit.data, case, trial, &registers, Flip::None);
                     if same_run(unit, case, &run, &other) {
+                        return false;
+                    }
+                    if same_run_passing(unit, case, [&run, &other], Some((*register, value))) {
+                        result.passes_unset = true;
                         return false;
                     }
                     let word = unset_word(unit, case, [&run, &other], *register, value);
@@ -4748,6 +4830,7 @@ pub fn report(results: &[UnitResults<'_>]) -> (Counts, String) {
     let mut reasons: BTreeMap<String, usize> = BTreeMap::new();
     let mut skipped: BTreeMap<String, usize> = BTreeMap::new();
     let mut canonical: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut passing_unset = Vec::new();
     let mut disagreements = Vec::new();
     let mut uncompiled = Vec::new();
     let mut unknown = Vec::new();
@@ -4789,6 +4872,8 @@ pub fn report(results: &[UnitResults<'_>]) -> (Counts, String) {
                 Verdict::Agree { .. } => {}
             }
         }
+        let unset = checked.iter().filter(|checked| checked.passes_unset);
+        passing_unset.extend(unset.map(|checked| checked.label.clone()));
         for checked in checked {
             trials += checked.trials;
             if !matches!(checked.verdict, Verdict::NotComparable(_)) {
@@ -4835,6 +4920,15 @@ pub fn report(results: &[UnitResults<'_>]) -> (Counts, String) {
     text.push_str("\nequal once canonicalized (trials):\n");
     for (name, count) in &canonical {
         writeln!(text, "  {name}: {count}").expect("writing to a String");
+    }
+    writeln!(
+        text,
+        "\npass a register unset on entry on some ways ({}):",
+        passing_unset.len()
+    )
+    .expect("writing to a String");
+    for label in &passing_unset {
+        writeln!(text, "  {label}").expect("writing to a String");
     }
     writeln!(text, "\ndisagree ({}):", disagreements.len()).expect("writing to a String");
     for line in &disagreements {

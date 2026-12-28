@@ -75,6 +75,33 @@ fn no_longer_compared(
 /// agrees: the line goes with the fix.
 const KNOWN: &[(&str, &str)] = &[];
 
+/// How many functions of a fixture may, on some ways only, pass a register that vlk finds
+/// unset on entry.
+const PASS_UNSET: &[(&str, usize)] = &[];
+
+/// The fixtures with more such functions among `passing`, by label, than `recorded`.
+fn more_pass_unset(recorded: &[(&str, usize)], passing: &[String]) -> Vec<String> {
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for label in passing {
+        *counts
+            .entry(label.split(' ').next().unwrap_or(label))
+            .or_default() += 1;
+    }
+    let allowed = |fixture| {
+        let found = recorded.iter().find(|(recorded, _)| *recorded == fixture);
+        found.map_or(0, |(_, count)| *count)
+    };
+    (counts.into_iter())
+        .filter(|(fixture, count)| *count > allowed(*fixture))
+        .map(|(fixture, count)| {
+            let recorded = allowed(fixture);
+            format!(
+                "{count} functions pass a register unset on entry, {recorded} recorded: {fixture}"
+            )
+        })
+        .collect()
+}
+
 /// What is wrong with the `known` differences given the `verdicts`, by
 /// label, of the functions of `fixtures`. One whose printed C does not
 /// compile is wrong; any other that this host cannot compare says nothing
@@ -136,12 +163,13 @@ fn ready() -> Option<oracle::Host> {
 type Binary = (PathBuf, PathBuf, Option<BTreeSet<String>>);
 
 /// Runs the oracle over `binaries` and writes the report `name` and the
-/// table `correctness`. Gives each function's verdict too.
+/// table `correctness`. Gives each function's verdict too, and the labels of those that
+/// pass a register unset on entry on some ways.
 fn run(
     binaries: &[Binary],
     name: &str,
     correctness: &str,
-) -> (oracle::Counts, Vec<(String, oracle::Verdict)>) {
+) -> (oracle::Counts, Vec<(String, oracle::Verdict)>, Vec<String>) {
     let scratch = execution::scratch_dir(name);
     // Each binary is prepared and checked on one thread, the binaries side
     // by side: preparing decompiles every function, which costs the most.
@@ -193,6 +221,11 @@ fn run(
     let path = common::root().join(format!("target/reports/{correctness}.tsv"));
     std::fs::write(&path, table).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     eprintln!("{summary}");
+    let checked = results.iter().flat_map(|(_, _, checked)| checked);
+    let passing = checked
+        .filter(|checked| checked.passes_unset)
+        .map(|checked| checked.label.clone())
+        .collect();
     let verdicts = results
         .into_iter()
         .flat_map(|(_, settled, checked)| {
@@ -206,7 +239,7 @@ fn run(
                 )
         })
         .collect();
-    (counts, verdicts)
+    (counts, verdicts, passing)
 }
 
 #[test]
@@ -243,13 +276,14 @@ fn printed_code_runs_as_the_machine_code_does(part: usize) {
         .filter(|(index, _)| index % PARTS == part)
         .map(|(_, fixture)| (common::fixtures_dir().join(&fixture), fixture, None))
         .collect();
-    let (_, verdicts) = run(
+    let (_, verdicts, passing) = run(
         &paths,
         &format!("execution_{part}"),
         &format!("correctness_{part}"),
     );
     let fixtures: Vec<PathBuf> = paths.into_iter().map(|(_, label, _)| label).collect();
     let mut wrong = unexpected(KNOWN, &fixtures, &verdicts);
+    wrong.extend(more_pass_unset(PASS_UNSET, &passing));
     if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         wrong.extend(no_longer_compared(&compared_before(), &fixtures, &verdicts));
     }
@@ -1205,6 +1239,71 @@ fn an_argument_left_in_its_register_is_not_passed() {
             }
         }
     }
+}
+
+/// A register vlk finds unset on entry may be an argument on some ways, but no more: a
+/// function that branches on it, returns it, stores it or passes it where vlk does not say so
+/// reads a parameter.
+#[test]
+fn a_register_unset_on_entry_may_only_be_passed_on() {
+    let Some(host) = ready() else {
+        return;
+    };
+    let source = "long ext(long, long);\n\
+        long passes(long a, long b) { if (a & 1) b = a * 3; return ext(a, b); }\n\
+        long branches(long a, long b) { if (b & 1) a++; return ext(a, b); }\n\
+        long returns(long a, long b) { return ext(a, b) + b; }\n\
+        long stores(long *a, long b) { *a = b; return ext(1, b); }\n\
+        long moves(long a, long b) { return ext(b, a); }\n";
+    for target in ["x86_64-linux-gnu", "aarch64-linux-gnu"] {
+        let flags = [&*format!("--target={target}"), "-O1"];
+        let Some(object) = common::compiler::object_file("unset-on-entry", &flags, source) else {
+            continue;
+        };
+        let unit = oracle::prepare(&object, std::path::Path::new(target), None);
+        let cases: Vec<oracle::Case> = (unit.cases.iter().cloned())
+            .map(|mut case| {
+                let (register, _) = case.params.pop().expect("a second parameter");
+                case.param_types.pop();
+                case.arguments.pop();
+                case.proved.pop();
+                let head = (case.code.lines())
+                    .find(|line| line.starts_with("int64_t ") && line.ends_with(") {"))
+                    .expect("the definition")
+                    .to_owned();
+                let (first, second) = head[..head.len() - 3].rsplit_once(", ").expect("two");
+                let unset = format!("{first}) {{\n    {second} = 0;");
+                case.code = case.code.replace(&head, &unset);
+                for site in case.sites.values_mut() {
+                    site.entered[1].insert(register);
+                }
+                case
+            })
+            .collect();
+        assert_eq!(cases.len(), 5, "{target}: {:?}", unit.settled);
+        let scratch = execution::scratch_dir("execution-unset");
+        let checked = oracle::check_cases(&unit, &cases, &host, &scratch, 1);
+        std::fs::remove_dir_all(&scratch).ok();
+        for checked in checked {
+            let passes = checked.label.ends_with(" passes");
+            assert_eq!(checked.passes_unset, passes, "{target}: {checked:?}");
+            match &checked.verdict {
+                oracle::Verdict::Agree { .. } => assert!(passes, "{target}: {checked:?}"),
+                oracle::Verdict::Disagree { detail } => assert!(
+                    !passes && detail.contains("which is no parameter"),
+                    "{target}: {checked:?}"
+                ),
+                oracle::Verdict::NotComparable(_) => panic!("{target}: {checked:?}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn more_functions_that_pass_an_unset_register_are_reported() {
+    let passing = ["a.elf 0x0 f", "a.elf 0x8 g", "b.elf 0x0 f"].map(str::to_owned);
+    assert!(more_pass_unset(&[("a.elf", 2), ("b.elf", 1)], &passing).is_empty());
+    assert_eq!(more_pass_unset(&[("a.elf", 1)], &passing).len(), 2);
 }
 
 /// A register the machine code takes an argument from is a parameter, and
