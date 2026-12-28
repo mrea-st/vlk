@@ -1,38 +1,58 @@
 use vlk_arch::arch::RegisterIndex;
-use vlk_ir::ir::{Call, Expr, Stmt, StmtKind};
+use vlk_ir::ir::{Block, Call, Stmt, StmtKind};
+use vlk_loader::loader::Image;
 
 use super::Summaries;
+use super::constants::{Facts, Rules, apply};
 
-/// The address the statements leave whole in `register`, where the last
-/// write of it is a constant.
-fn left_in(stmts: &[Stmt], register: RegisterIndex) -> Option<u64> {
-    stmts.iter().fold(None, |held, stmt| match stmt {
-        Stmt {
-            kind:
-                StmtKind::Assign {
-                    dest,
-                    value: Expr::Const(value, _),
-                    ..
-                },
-            ..
-        } if dest.index == register => Some(*value),
-        other if vlk_ir::ir::visit::statement_writes_register(other, register) => None,
-        _ => held,
-    })
+/// The constant that the statements leave in `register`, by what they set themselves.
+fn left_in(image: &Image, rules: &Rules, stmts: &[Stmt], register: RegisterIndex) -> Option<u64> {
+    let mut known = Facts::default();
+    for stmt in stmts {
+        apply(&mut known, stmt, image, rules);
+    }
+    known.registers.get(&register).map(|(value, _)| *value)
 }
 
 fn calls(stmt: &Stmt) -> bool {
     matches!(&stmt.kind, StmtKind::Call(_))
 }
 
-/// Compilers merge calls of a function that reads a format; the shared block is copied
-/// to the end of each block that sets a format and jumps to it, so each copy gets its
-/// own arguments. A block that makes other calls too is more than a call's tail, and
-/// stays. `kept` names blocks reached in ways the statements do not show.
+/// Ends the block at `index` after the instruction of its call at `position`, and leaves what
+/// comes next to a block of its own. Tells whether that was possible.
+fn end_after(blocks: &mut Vec<Block>, index: usize, position: usize) -> bool {
+    let following = blocks.get(index + 1).map(|block| block.start);
+    let stmts = &mut blocks[index].stmts;
+    let called = stmts[position].at;
+    let mut after = stmts[position + 1..].iter().zip(position + 1..);
+    let next = match after.find(|(stmt, _)| stmt.at.is_some() && stmt.at != called) {
+        Some((stmt, from)) => stmt.at.map(|start| (start, from)),
+        None if vlk_ir::ir::cfg::runs_on(stmts.last()) => {
+            following.map(|start| (start, stmts.len()))
+        }
+        None => None,
+    };
+    let Some((start, from)) = next else {
+        return false;
+    };
+    let rest = stmts.split_off(from);
+    stmts.push(Stmt::branch(start));
+    if !rest.is_empty() {
+        blocks.insert(index + 1, Block { start, stmts: rest });
+    }
+    true
+}
+
+/// Compilers merge calls of a function that reads a format; the shared block, up to that call
+/// where it makes others after it, is copied to the end of each block that sets a format and
+/// goes on to it, so each copy gets its own arguments. `kept` names blocks reached in ways the
+/// statements do not show.
 pub(super) fn split_shared_calls(
+    image: &Image,
+    rules: &Rules,
     summaries: Summaries<'_>,
     kept: &rustc_hash::FxHashSet<u64>,
-    blocks: &mut Vec<vlk_ir::ir::Block>,
+    blocks: &mut Vec<Block>,
 ) {
     let mut index = 1;
     while index < blocks.len() {
@@ -56,35 +76,81 @@ pub(super) fn split_shared_calls(
             else {
                 return None;
             };
-            let named = summaries(*target).arguments?.counted(*convention);
-            let register = convention.arguments().get(named.checked_sub(1)?)?;
-            Some((at, *register))
+            let prototype = super::calls::format_prototype(image, stmt, None);
+            let declared = prototype.and_then(|prototype| prototype.format);
+            let format = match declared {
+                Some(format) => format,
+                None => {
+                    let named = summaries(*target).arguments?.counted(*convention);
+                    named.checked_sub(1)?
+                }
+            };
+            let register = *convention.arguments().get(format)?;
+            Some((at, register, declared.is_some()))
         });
-        let Some((_, register)) = call.filter(|(at, register)| {
-            ends && !shared.stmts[*at + 1..].iter().any(calls)
-                && !shared.stmts[..*at].iter().any(|stmt| {
-                    calls(stmt) || vlk_ir::ir::visit::statement_writes_register(stmt, *register)
-                })
+        let Some((position, register, declared)) = call.filter(|(at, register, _)| {
+            !shared.stmts[..*at].iter().any(|stmt| {
+                calls(stmt) || vlk_ir::ir::visit::statement_writes_register(stmt, *register)
+            })
         }) else {
             index += 1;
             continue;
         };
+        let whole = ends && !shared.stmts[position + 1..].iter().any(calls);
         let start = shared.start;
-        let jumps_here = |block: &vlk_ir::ir::Block| matches!(block.stmts.last(), Some(Stmt { kind: StmtKind::Br { target, .. }, .. }) if *target == start);
-        let setting: Vec<(usize, u64)> = blocks
+        let jumps_here =
+            |stmt: &Stmt| matches!(&stmt.kind, StmtKind::Br { target, .. } if *target == start);
+        let runs_into = |other: usize, block: &Block| {
+            let last = block.stmts.last();
+            other + 1 == index
+                && vlk_ir::ir::cfg::runs_on(last)
+                && last.is_none_or(|last| last.targets().next().is_none())
+        };
+        // A block may also hand on what one before it sets.
+        let format = |stmts: &[Stmt]| {
+            let set = left_in(image, rules, stmts, register);
+            let hands_on = |stmt: &Stmt| {
+                !calls(stmt) && !vlk_ir::ir::visit::statement_writes_register(stmt, register)
+            };
+            (set.is_some() || stmts.iter().all(hands_on)).then_some(set)
+        };
+        let setting: Vec<(usize, Option<u64>)> = blocks
             .iter()
             .enumerate()
-            .filter(|(other, block)| *other != index && jumps_here(block))
-            .filter_map(|(other, block)| Some((other, left_in(&block.stmts, register)?)))
+            .filter(|(other, block)| {
+                *other != index
+                    && (block.stmts.last().is_some_and(jumps_here) || runs_into(*other, block))
+            })
+            .filter_map(|(other, block)| Some((other, format(&block.stmts)?)))
             .collect();
-        if setting.len() < 2 || setting.iter().all(|(_, format)| *format == setting[0].1) {
+        // Only a conversion in it tells that such a constant is a format; one that a block
+        // hands on is not known yet.
+        let converts = || {
+            let set = setting.iter().filter_map(|(_, format)| *format);
+            let texts: Option<Vec<String>> = set
+                .map(|at| super::calls::format_string(image, at))
+                .collect();
+            let open = setting.iter().any(|(_, format)| format.is_none());
+            texts.is_some_and(|texts| open || texts.iter().any(|text| text.contains('%')))
+        };
+        let count = blocks.len();
+        if setting.len() < 2
+            || setting.iter().all(|(_, format)| *format == setting[0].1)
+            || !declared && !converts()
+            || !whole && !end_after(blocks, index, position)
+        {
             index += 1;
             continue;
         }
         let copied = blocks[index].stmts.clone();
         for (other, _) in &setting {
-            let stmts = &mut blocks[*other].stmts;
-            stmts.pop();
+            let moved = if *other > index {
+                blocks.len() - count
+            } else {
+                0
+            };
+            let stmts = &mut blocks[*other + moved].stmts;
+            stmts.pop_if(|stmt| jumps_here(stmt));
             stmts.extend(copied.iter().cloned());
         }
         let falls_in = vlk_ir::ir::cfg::runs_on(blocks[index - 1].stmts.last());
@@ -105,6 +171,9 @@ pub(super) fn split_shared_calls(
             index += 1;
         } else {
             blocks.remove(index);
+        }
+        if let Some((handing, _)) = setting.iter().find(|(_, format)| format.is_none()) {
+            index = index.min(*handing).max(1);
         }
     }
 }
@@ -203,7 +272,13 @@ mod tests {
     fn a_call_two_formats_reach_is_made_once_for_each() {
         let program = vlk_program::program::Program::new(image());
         let mut split = blocks(&program, START, START + 5);
-        super::split_shared_calls(&summaries, &FxHashSet::default(), &mut split);
+        super::split_shared_calls(
+            program.image(),
+            &crate::lift::constants::Rules::default(),
+            &summaries,
+            &FxHashSet::default(),
+            &mut split,
+        );
         count(&program, &mut split);
         assert_eq!(
             split.iter().map(|block| block.start).collect::<Vec<_>>(),
@@ -221,17 +296,118 @@ mod tests {
     }
 
     #[test]
+    fn a_call_whose_last_argument_is_no_format_stays_one() {
+        for (first, second) in [(1, 2), (START, 2), (START, START + 1)] {
+            let program = vlk_program::program::Program::new(image());
+            let mut shared = blocks(&program, first, second);
+            super::split_shared_calls(
+                program.image(),
+                &crate::lift::constants::Rules::default(),
+                &summaries,
+                &FxHashSet::default(),
+                &mut shared,
+            );
+            assert_eq!(shared.len(), 4);
+        }
+    }
+
+    #[test]
+    fn a_format_set_right_before_the_shared_call_is_one_of_them() {
+        let program = vlk_program::program::Program::new(image());
+        let mut split = blocks(&program, START, START + 5);
+        split[2].stmts.pop();
+        super::split_shared_calls(
+            program.image(),
+            &crate::lift::constants::Rules::default(),
+            &summaries,
+            &FxHashSet::default(),
+            &mut split,
+        );
+        count(&program, &mut split);
+        assert_eq!(split.len(), 3);
+        assert_eq!(arguments(&split[1]), 1);
+        assert_eq!(arguments(&split[2]), 3);
+    }
+
+    #[test]
+    fn what_follows_the_call_in_its_block_stays_shared() {
+        let program = vlk_program::program::Program::new(image());
+        let mut split = blocks(&program, START, START + 5);
+        split[3].stmts[0].at = Some(0x130);
+        let mut other = split[3].stmts[0].clone();
+        other.at = Some(0x134);
+        split[3].stmts.insert(1, other);
+        super::split_shared_calls(
+            program.image(),
+            &crate::lift::constants::Rules::default(),
+            &summaries,
+            &FxHashSet::default(),
+            &mut split,
+        );
+        count(&program, &mut split);
+        assert_eq!(
+            split.iter().map(|block| block.start).collect::<Vec<_>>(),
+            [0x100, 0x110, 0x120, 0x134]
+        );
+        assert_eq!(arguments(&split[1]), 1);
+        assert_eq!(arguments(&split[2]), 3);
+        for block in &split[1..3] {
+            assert_eq!(block.stmts.last().unwrap().targets().next(), Some(&0x134));
+        }
+    }
+
+    #[test]
+    fn a_block_between_may_hand_the_format_on() {
+        let program = vlk_program::program::Program::new(image());
+        let mut split = blocks(&program, START, START + 5);
+        let last = split.pop().unwrap();
+        split[2].stmts.pop();
+        let between = |start: u64, stmts| Block { start, stmts };
+        let move_other = Stmt::assign(RegRef::new(9, 64), Expr::number(1));
+        split.push(between(0x128, vec![move_other]));
+        split.push(last);
+        split.push(between(0x140, vec![set(START), jump(0x128)]));
+        super::split_shared_calls(
+            program.image(),
+            &crate::lift::constants::Rules::default(),
+            &summaries,
+            &FxHashSet::default(),
+            &mut split,
+        );
+        count(&program, &mut split);
+        assert_eq!(
+            split.iter().map(|block| block.start).collect::<Vec<_>>(),
+            [0x100, 0x110, 0x120, 0x140]
+        );
+        assert_eq!(arguments(&split[1]), 1);
+        assert_eq!(arguments(&split[2]), 3);
+        assert_eq!(arguments(&split[3]), 1);
+    }
+
+    #[test]
     fn a_shared_call_stays_where_copying_would_not_help() {
         let program = vlk_program::program::Program::new(image());
         let same = blocks(&program, START, START);
         let mut split = same.clone();
-        super::split_shared_calls(&summaries, &FxHashSet::default(), &mut split);
+        super::split_shared_calls(
+            program.image(),
+            &crate::lift::constants::Rules::default(),
+            &summaries,
+            &FxHashSet::default(),
+            &mut split,
+        );
         count(&program, &mut split);
         assert_eq!(split.len(), same.len());
         // A block reached in a way the statements do not show is kept
         // beside its copies.
         let mut split = blocks(&program, START, START + 5);
-        super::split_shared_calls(&summaries, &FxHashSet::from_iter([0x130]), &mut split);
+        super::split_shared_calls(
+            program.image(),
+            &crate::lift::constants::Rules::default(),
+            &summaries,
+            &FxHashSet::from_iter([0x130]),
+            &mut split,
+        );
         count(&program, &mut split);
         assert_eq!(split.len(), 4);
         assert_eq!(arguments(&split[1]), 1);
@@ -239,7 +415,13 @@ mod tests {
         let mut own = blocks(&program, START, START + 5);
         own[3].stmts.insert(0, set(START));
         let before = own.len();
-        super::split_shared_calls(&summaries, &FxHashSet::default(), &mut own);
+        super::split_shared_calls(
+            program.image(),
+            &crate::lift::constants::Rules::default(),
+            &summaries,
+            &FxHashSet::default(),
+            &mut own,
+        );
         assert_eq!(own.len(), before);
     }
 }

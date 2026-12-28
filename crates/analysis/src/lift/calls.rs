@@ -1575,7 +1575,7 @@ fn names_floats(convention: Convention) -> bool {
 /// The prototype of the library function `call` makes, where it reads a
 /// format. `through` is the slot the register it calls through was loaded
 /// from, where that is known.
-fn format_prototype(
+pub(super) fn format_prototype(
     image: &Image,
     call: &Stmt,
     through: Option<&Expr>,
