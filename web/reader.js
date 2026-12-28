@@ -15,7 +15,7 @@ let lines = [];
 /** @type {HTMLElement[]} */
 let marked = [];
 
-view(({ opened, arrived, isLate, changed }) => {
+view(({ opened, arrived, isLate, isElsewhere, changed }) => {
   const { here } = state;
   if (opened) {
     draw({ lines: [], folds: [] });
@@ -37,8 +37,8 @@ view(({ opened, arrived, isLate, changed }) => {
   }
   mark();
   if (!arrived || !here) return;
-  if (here.isWaiting) /** @type {HTMLElement} */ (document.activeElement).blur();
-  else arrive(arrived.place, isLate);
+  if (!here.isWaiting) arrive(arrived.place, isLate || isElsewhere);
+  else if (!isElsewhere) /** @type {HTMLElement} */ (document.activeElement).blur();
 });
 
 const LARGE = "This is a large program. Preparing its C takes several minutes and a lot of memory.";
@@ -205,8 +205,9 @@ code.onscroll = () => {
 
 reader.place = () => ({ ...held, open: [...code.querySelectorAll("details")].map((fold) => fold.open) });
 
-function arrive(place, isLate) {
-  if (!isLate || document.activeElement === document.body) code.focus({ preventScroll: true });
+/** @param {boolean} isBehind the focus stays where the reader has put it since */
+function arrive(place, isBehind) {
+  if (!isBehind || document.activeElement === document.body) code.focus({ preventScroll: true });
   if (place) {
     code.querySelectorAll("details").forEach((fold, at) => (fold.open = place.open[at]));
     return bring(place);

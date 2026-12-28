@@ -21,8 +21,8 @@ export const state = {
 const views = [];
 /**
  * Every part of the page draws itself from the state. A change says what is new: `opened` that the program
- * is, `arrived` is the stop just reached, `isLate` that only its code is new, `changed` the key of a note, or
- * "all".
+ * is, `arrived` is the stop just reached, `isLate` that only its code is new, `isElsewhere` that the reader
+ * went on to type or to choose something before it was reached, `changed` the key of a note, or "all".
  */
 export const view = (draw) => views.push(draw);
 export const update = (change = {}) => views.forEach((draw) => draw(change));
@@ -119,8 +119,10 @@ const SOON = 100;
 /**
  * Shows a stop. A new one follows the present one.
  * @param {Stop} stop
+ * @param {{ isNew?: boolean, follows?: boolean, from?: Element | null }} [how] `from` had the focus when it
+ *   was asked for
  */
-async function show(at, stop, { isNew = false, follows = false } = {}) {
+async function show(at, stop, { isNew = false, follows = false, from = document.activeElement } = {}) {
   const mine = ++wanted;
   clearTimeout(writing);
   const { address } = stop;
@@ -139,9 +141,10 @@ async function show(at, stop, { isNew = false, follows = false } = {}) {
     history.pushState({ at }, "", urlOf(address, stop.chosen.line));
   }
   state.stops[at] = stop;
+  const isElsewhere = ![from, document.body].includes(document.activeElement);
   if (isLate) {
     Object.assign(state, { at, here: body, chosen: {} });
-    arrive({ arrived: stop });
+    arrive({ arrived: stop, isElsewhere });
     body = await code;
     await reader.write(body);
     if (mine !== wanted) return;
@@ -151,21 +154,21 @@ async function show(at, stop, { isNew = false, follows = false } = {}) {
   if (body && stop.chosen.line > body.lines.length) stop.chosen = {};
   Object.assign(state, { at, here: body, chosen: stop.chosen });
   write();
-  arrive({ arrived: stop, isLate });
+  arrive({ arrived: stop, isLate, isElsewhere });
 }
 
 /**
  * Opens a function, or the overview without one. The place is a name, a line, a mark that a line carries, or
  * the address of an instruction. What is opened from the code of a function follows it in the visited ones.
  */
-export function go(address, { ref, line, mark, instruction, found, follows = false } = {}) {
+export function go(address, { ref, line, mark, instruction, found, follows = false, from } = {}) {
   const find = (body) => {
     if (instruction) line = lineOf(body, body.assembly.findIndex(([at]) => at === instruction));
     else if (mark) line = body.lines.findIndex(([own]) => own === mark) + 1;
     else if (ref) line ??= firstLineWith(ref, body);
     return { ref, line: line || undefined, found };
   };
-  return show(state.at + 1, { address, chosen: { line }, find }, { isNew: true, follows });
+  return show(state.at + 1, { address, chosen: { line }, find }, { isNew: true, follows, from });
 }
 
 function visit(address, before) {
@@ -202,6 +205,8 @@ export async function start(program, makeVisible) {
   if (everyNote().length) update({ changed: "all" });
   await shown;
   if (mine !== wanted) return;
-  if (!place?.address && program.things.has(last?.address)) await go(last.address, { line: last.line });
+  // The reader may have begun to look for something else by now.
+  const from = document.body;
+  if (!place?.address && program.things.has(last?.address)) await go(last.address, { line: last.line, from });
   else write();
 }

@@ -205,6 +205,23 @@ test("a long function comes back to the same place", async ({ page }) => {
   }
 });
 
+test("the last place does not take the focus from what is typed at once", async ({ page }) => {
+  await openProgram(page);
+  await openFunction(page, "main");
+  await page.evaluate(() => {
+    const watching = new MutationObserver(() => {
+      if (document.body.classList.contains("start")) return;
+      watching.disconnect();
+      document.getElementById("query").focus();
+    });
+    watching.observe(document.body, { attributeFilter: ["class"] });
+  });
+  await openProgram(page);
+  await expect(page.locator("#title")).toHaveText("main");
+  await expect(page.locator("#code")).toContainText("main(");
+  await expect(page.locator("#query")).toBeFocused();
+});
+
 test("another file leaves only its own workers", async ({ page }) => {
   await openProgram(page);
   await openFunction(page, "main");
