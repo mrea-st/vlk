@@ -351,26 +351,34 @@ struct Slot {
     value: Value,
 }
 
-/// How many registers a part of [`Values`] holds.
+/// The fewest registers a part of [`Values`] holds.
 const PART: usize = 16;
 
 /// What each register that is followed holds, by its position among them. The blocks of a
-/// function that set none of the registers of a part share it.
+/// function that set none of the registers of a part share it. A block then takes as long as
+/// there are parts, and as a part is, so that both grow with the root of the registers.
 #[derive(Debug, PartialEq)]
-struct Values(Vec<Arc<[Value; PART]>>);
+struct Values {
+    size: usize,
+    parts: Vec<Arc<[Value]>>,
+}
 
 impl Clone for Values {
     fn clone(&self) -> Self {
-        Self(self.0.clone())
+        Self {
+            size: self.size,
+            parts: self.parts.clone(),
+        }
     }
 
     /// Counts no owners of the parts both share, which are most from one block to the next.
     fn clone_from(&mut self, other: &Self) {
-        if self.0.len() != other.0.len() {
-            self.0.clone_from(&other.0);
+        self.size = other.size;
+        if self.parts.len() != other.parts.len() {
+            self.parts.clone_from(&other.parts);
             return;
         }
-        for (part, other) in self.0.iter_mut().zip(&other.0) {
+        for (part, other) in self.parts.iter_mut().zip(&other.parts) {
             if !Arc::ptr_eq(part, other) {
                 *part = Arc::clone(other);
             }
@@ -380,25 +388,28 @@ impl Clone for Values {
 
 impl Values {
     fn outside(count: usize) -> Self {
-        let part = Arc::new([Value::Outside; PART]);
-        let parts = (0..count.div_ceil(PART)).map(|_| Arc::clone(&part));
-        Self(parts.collect())
+        let size = count.isqrt().max(PART);
+        let part = vec![Value::Outside; size].into();
+        Self {
+            size,
+            parts: vec![part; count.div_ceil(size)],
+        }
     }
 
     fn get(&self, at: usize) -> Value {
-        self.0[at / PART][at % PART]
+        self.parts[at / self.size][at % self.size]
     }
 
     fn set(&mut self, at: usize, value: Value) {
         if self.get(at) != value {
-            Arc::make_mut(&mut self.0[at / PART])[at % PART] = value;
+            Arc::make_mut(&mut self.parts[at / self.size])[at % self.size] = value;
         }
     }
 
     /// Keeps what both know, and tells whether that is less than was known.
     fn join(&mut self, other: &Self) -> bool {
         let mut changed = false;
-        for (part, other) in self.0.iter_mut().zip(&other.0) {
+        for (part, other) in self.parts.iter_mut().zip(&other.parts) {
             if Arc::ptr_eq(part, other) {
                 continue;
             }

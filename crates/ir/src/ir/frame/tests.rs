@@ -362,8 +362,9 @@ fn joined_values_are_known_as_far_as_both_are() {
         .flat_map(|base| [0, 8].map(|offset| Value::At(Address { base, offset })))
         .chain([Value::Outside, Value::MayPoint])
         .collect();
+    let count = (PART + 1) * (PART + 1) + 1;
     let values = |at: usize, value| {
-        let mut values = Values::outside(PART + 1);
+        let mut values = Values::outside(count);
         values.set(at, value);
         values
     };
@@ -376,12 +377,12 @@ fn joined_values_are_known_as_far_as_both_are() {
             one.or(other) != one,
             "{one:?} {other:?}"
         );
-        for (at, place) in [(2, 2), (2, 5), (PART, 1)] {
+        for (at, place) in [(2, 2), (2, 5), (PART, 1), (count - 1, 1)] {
             let (mut joined, others) = (values(at, one), values(place, other));
             let before = joined.clone();
             let changed = joined.join(&others);
             assert_eq!(changed, joined != before);
-            for place in 0..=PART {
+            for place in 0..count {
                 assert_eq!(joined.get(place), before.get(place).or(others.get(place)));
             }
             let mut copied = before;
