@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'"
+    />
+    <title>vlk</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="style.css" />
+    <script src="theme.js"></script>
+    <script type="module" src="app.js"></script>
+  </head>
+  <body class="start">
+    <svg hidden>
+      <symbol id="i-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3.5 3.5" /></symbol>
+      <symbol id="i-list" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="1.5" /><path d="M6.5 3v10" /></symbol>
+      <symbol id="i-about" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="1.5" /><path d="M9.5 3v10" /></symbol>
+      <symbol id="i-back" viewBox="0 0 16 16"><path d="M13 8H3.5M7.5 4l-4 4 4 4" /></symbol>
+      <symbol id="i-sun" viewBox="0 0 16 16"><circle cx="8" cy="8" r="3" /><path d="M8 1.5v1M8 13.5v1M1.5 8h1M13.5 8h1M3.4 3.4l.7.7M11.9 11.9l.7.7M12.6 3.4l-.7.7M4.1 11.9l-.7.7" /></symbol>
+      <symbol id="i-moon" viewBox="0 0 16 16"><path d="M13.5 9.6A5.8 5.8 0 1 1 6.4 2.5a4.6 4.6 0 0 0 7.1 7.1Z" /></symbol>
+      <symbol id="i-forward" viewBox="0 0 16 16"><path d="M3 8h9.5M8.5 4l4 4-4 4" /></symbol>
+    </svg>
+
+    <header id="top">
+      <button class="icon" data-pane="list" aria-label="Lists" title="Show or hide the lists"><svg><use href="#i-list" /></svg></button>
+      <button id="file" title="Overview of this program"></button>
+      <small id="format"></small>
+      <button id="open">Open file</button>
+      <button id="save" title="Save this function as C with your names and comments">Save</button>
+      <span class="space"></span>
+      <small id="unkept" role="status" title="This browser does not let the page keep anything" hidden>Names are not kept</small>
+      <button data-action="undo"></button>
+      <button id="keys" popovertarget="help">Keys</button>
+      <button id="theme" class="icon"><svg><use /></svg></button>
+      <button class="icon" data-pane="about" aria-label="Details" title="Show or hide the details"><svg><use href="#i-about" /></svg></button>
+    </header>
+
+    <section id="start" aria-live="polite">
+      <h1></h1>
+      <p></p>
+      <div>
+        <span id="programs"></span>
+        <button id="choose" class="primary">Choose a file</button>
+        <button id="example" class="framed">Try an example</button>
+        <button id="cancel" class="framed" hidden></button>
+      </div>
+      <small>Windows, macOS, Linux and WebAssembly. The file stays on this computer.</small>
+    </section>
+
+    <nav id="list" aria-label="Find">
+      <label class="search">
+        <svg><use href="#i-search" /></svg>
+        <input id="query" type="search" placeholder="Name, text or address" autocomplete="off" spellcheck="false" aria-controls="results" />
+        <kbd>G</kbd>
+      </label>
+      <div id="kinds" class="tabs" role="tablist" aria-label="Kinds"></div>
+      <div id="results" class="rows" aria-label="Results"></div>
+      <section id="visited" hidden>
+        <h2>Visited</h2>
+        <div class="rows" aria-label="Visited functions"></div>
+      </section>
+    </nav>
+    <div role="separator" tabindex="0" aria-orientation="vertical" aria-label="Width of the lists" data-size="list"></div>
+
+    <main id="reading">
+      <header class="bar">
+        <button class="icon" data-action="back"><svg><use href="#i-back" /></svg></button>
+        <button class="icon" data-action="forward"><svg><use href="#i-forward" /></svg></button>
+        <h1 id="title"></h1>
+        <small id="address"></small>
+      </header>
+      <div id="caller" class="sub"></div>
+      <div id="code" class="text" tabindex="0" role="document" aria-label="C"></div>
+      <div id="waiting" hidden>
+        <p role="status"></p>
+        <progress aria-label="Preparing the C"></progress>
+      </div>
+      <div id="overview" hidden></div>
+    </main>
+    <div role="separator" tabindex="0" aria-orientation="vertical" aria-label="Width of the details" data-size="about"></div>
+
+    <aside id="about" aria-label="Details">
+      <header class="bar" aria-live="polite">
+        <h2 id="chosen"></h2>
+        <small id="kind"></small>
+      </header>
+      <div id="actions" class="sub">
+        <button class="framed" data-action="open"></button>
+        <button class="framed" data-action="rename"></button>
+        <button class="framed" data-action="comment"></button>
+      </div>
+      <div id="tabs" class="tabs" role="tablist" aria-label="Details"></div>
+      <div id="uses" class="rows" aria-label="Places"></div>
+      <div id="look" class="text" tabindex="0" role="document" aria-label="C of the chosen function"></div>
+      <div id="assembly" class="text" tabindex="0" role="document" aria-label="Assembly"></div>
+    </aside>
+
+    <div id="menu" role="menu" popover></div>
+    <div id="help" popover><dl></dl></div>
+  </body>
+</html>

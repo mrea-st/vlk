@@ -1,0 +1,175 @@
+// Opening a program: the order in which it appears, giving up, failing workers, and long functions.
+import { readFileSync } from "node:fs";
+import { chosenLine, drop, expect, find, fixture, line, openFunction } from "./page.js";
+import { openProgram, PROGRAM, tab, test } from "./page.js";
+
+/** Counts the workers, and can hold back or break one of them at a question. */
+function watchWorkers() {
+  const real = Worker;
+  window.running = new Set();
+  window.held = [];
+  window.Worker = class extends real {
+    constructor(...from) {
+      super(...from);
+      running.add(this);
+    }
+    postMessage(message) {
+      if (message.name && message.name === window.breaking) {
+        window.breaking = undefined;
+        this.dispatchEvent(new ErrorEvent("error", { message: "out of memory" }));
+      } else if (message.name && message.name === window.holding) held.push(() => super.postMessage(message));
+      else super.postMessage(message);
+    }
+    terminate() {
+      running.delete(this);
+      super.terminate();
+    }
+  };
+}
+const hold = (page, name) => page.evaluate((name) => (window.holding = name), name);
+const release = (page) =>
+  page.evaluate(() => {
+    window.holding = undefined;
+    for (const send of held.splice(0)) send();
+  });
+const running = (page) => page.evaluate(() => window.running.size);
+
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(watchWorkers);
+  await page.reload();
+});
+
+test("a file is chosen with the button", async ({ page }) => {
+  const choosing = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "Choose a file" }).click();
+  await (await choosing).setFiles(fixture(PROGRAM));
+  await expect(page.locator("#overview h2")).toHaveText(PROGRAM);
+});
+
+test("the instructions are there before the C", async ({ page }) => {
+  await hold(page, "findPart");
+  await openProgram(page);
+  await find(page, "main");
+  await expect(page.locator("#waiting")).toContainText("Preparing the C of all functions");
+  await expect(page.locator("#assembly .line").first()).toBeVisible();
+  await expect(page.locator("#caller")).toContainText("_start");
+  await page.keyboard.press("n");
+  await page.locator("#title .edit").fill("begin");
+  await page.keyboard.press("Enter");
+  await release(page);
+  await expect(line(page, "begin(")).toBeVisible();
+  await expect(page.locator("#waiting")).toBeHidden();
+  await expect.poll(() => running(page)).toBe(1);
+});
+
+test("the place in the address waits for the C", async ({ page }) => {
+  await openProgram(page);
+  await openFunction(page, "main");
+  await line(page, "file_size(").click({ position: { x: 90, y: 8 } });
+  await expect(page).toHaveURL(/:\d+$/);
+  const url = page.url();
+  await page.reload();
+  await hold(page, "findPart");
+  await page.evaluate(() => {
+    const title = document.getElementById("title");
+    const read = () => document.body.matches(".start") || (window.first ??= title.textContent);
+    new MutationObserver(read).observe(document.body, { attributeFilter: ["class"] });
+  });
+  await openProgram(page);
+  await expect(page.locator("#waiting")).toBeVisible();
+  expect(await page.evaluate(() => window.first)).toBe("main");
+  expect(page.url()).toBe(url);
+  await release(page);
+  await expect(chosenLine(page)).toContainText("file_size(");
+});
+
+test("giving up ends the workers", async ({ page }) => {
+  await hold(page, "index");
+  await openProgram(page);
+  await expect.poll(() => page.evaluate(() => held.length)).toBe(1);
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByRole("button", { name: "Choose a file" })).toBeVisible();
+  expect(await running(page)).toBe(0);
+});
+
+test("a function that fails says so, and the others are shown", async ({ page }) => {
+  await openProgram(page);
+  await openFunction(page, "report");
+  await page.evaluate(() => (window.breaking = "body"));
+  await find(page, "main");
+  await expect(page.locator("#code")).toContainText("out of memory");
+  await tab(page, "Assembly").click();
+  await expect(page.locator("#assembly .line").first()).toBeVisible();
+  await openFunction(page, "file_size");
+  await openFunction(page, "main");
+});
+
+test("a helper that fails is replaced", async ({ page }) => {
+  await page.evaluate(() => (window.breaking = "findPart"));
+  await openProgram(page);
+  await openFunction(page, "main");
+  await expect.poll(() => running(page)).toBe(1);
+});
+
+test("a file with several programs asks for one", async ({ page }) => {
+  const parts = [
+    [0x0100000c, 0, readFileSync(fixture("universal_arm64.o"))],
+    [0x01000007, 3, readFileSync(fixture("universal_x86_64.o"))],
+  ];
+  const bytes = Buffer.alloc(0x8000);
+  bytes.writeUInt32BE(0xcafebabe, 0);
+  bytes.writeUInt32BE(parts.length, 4);
+  parts.forEach(([type, subtype, content], at) => {
+    const from = 0x4000 * (at + 1) - (at ? 0x2000 : 0);
+    [type, subtype, from, content.length, 12].forEach((value, field) =>
+      bytes.writeUInt32BE(value, 8 + at * 20 + field * 4),
+    );
+    content.copy(bytes, from);
+  });
+  await drop(page, "universal.o", bytes);
+  await expect(page.locator("#start h1")).toHaveText("This file holds several programs");
+  await expect(page.locator("#programs button")).toHaveText(["arm64", "x86-64"]);
+  await page.getByRole("button", { name: "x86-64" }).click();
+  await expect(page.locator("#format")).toContainText(/x86.64/);
+});
+
+test("the example is the module, which is fetched once", async ({ page }) => {
+  await page.getByRole("button", { name: "Try an example" }).click();
+  await expect(page.locator("#overview h2")).toHaveText("vlk");
+  const fetched = await page.evaluate(() => performance.getEntriesByType("resource").map(({ name }) => name));
+  expect(fetched.filter((name) => name.endsWith(".wasm"))).toHaveLength(1);
+});
+
+test("a long function comes back to the same place", async ({ page }) => {
+  await openProgram(page, "long", "rust_probe_stripped");
+  const largest = page.getByRole("listbox", { name: "Largest functions" }).getByRole("option");
+  await largest.first().click();
+  await expect(page.locator("#code .line").first()).toBeAttached();
+  // The first line on screen. Lines of a block that is not laid out reach beyond it, but are not painted.
+  const place = () =>
+    page.evaluate(() => {
+      const { left, top, width } = document.getElementById("code").getBoundingClientRect();
+      const first = document.elementFromPoint(left + width / 2, top + 2).closest(".line");
+      return first && [first.dataset.line, Math.round(first.getBoundingClientRect().top - top)];
+    });
+  for (const part of [0.13, 0.52, 0.98]) {
+    await page.locator("#code").evaluate((code, part) => (code.scrollTop = code.scrollHeight * part), part);
+    await expect.poll(async () => String(await place()) === String(await place())).toBe(true);
+    await page.waitForTimeout(300);
+    const before = await place();
+    expect(before).not.toBeNull();
+    await page.locator("#file").click();
+    await expect(page.locator("#title")).toHaveText("Overview");
+    await page.goBack();
+    await expect(page.locator("#code")).toBeVisible();
+    await expect.poll(place).toEqual(before);
+  }
+});
+
+test("another file leaves only its own workers", async ({ page }) => {
+  await openProgram(page);
+  await openFunction(page, "main");
+  await openProgram(page);
+  await openFunction(page, "report");
+  await expect.poll(() => running(page)).toBe(1);
+});

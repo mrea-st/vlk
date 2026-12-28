@@ -30,3 +30,6 @@ tests/out*/
 # Disposable binary analysis results.
 *.vlk-cache
 *.vlk-cache.*.tmp
+
+# The browser tests of the page
+/web/node_modules/
