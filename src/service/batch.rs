@@ -7,7 +7,9 @@ use std::time::Instant;
 use super::spill::Spill;
 use super::{Binary, analyzed};
 use crate::analysis::shared_structures::{Sharing, Summary};
-use crate::analysis::sharing::{Placed, defined_callees, definition, neighbors, shared};
+use crate::analysis::sharing::{
+    Placed, declared_alone, defined_callees, definition, neighbors, shared,
+};
 use crate::analysis::{self, Analysis};
 use crate::deadline::passed;
 use crate::error::{Error, LiftError, Result};
@@ -499,9 +501,15 @@ impl Binary {
                 {
                     continue;
                 }
-                let placed = analysis(callee)?
-                    .ok()
-                    .and_then(|analysis| definition(&self.program, &analysis.ir));
+                let placed = match original(&self.program, request, callee)? {
+                    Ok(analysis) if declared_alone(&analysis.ir) => {
+                        definition(&self.program, &analysis.ir)
+                    }
+                    Ok(_) => analysis(callee)?
+                        .ok()
+                        .and_then(|analysis| definition(&self.program, &analysis.ir)),
+                    Err(_) => None,
+                };
                 ready.extend(place(callee, placed, None, &[]));
             }
             for (position, (analysis, callees)) in ready {

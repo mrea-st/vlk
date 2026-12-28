@@ -408,6 +408,41 @@ fn decompile_keeps_dependencies_from_cached_analysis() {
 }
 
 #[test]
+fn what_is_around_a_function_changes_its_parameters_only_where_it_may() {
+    use crate::analysis::sharing::{declared_alone, definition};
+
+    let mut alone = 0;
+    for name in [
+        "arm64_linked.elf",
+        "calls_a64.elf",
+        "cpp_virtual_x64.elf",
+        "library_types_gcc",
+        "member_types_a64.elf",
+        "member_types_x64.elf",
+        "metrics/calls.x86_64.O2.stripped.elf",
+        "mips32/calls.O2.elf",
+        "rust_demo",
+    ] {
+        let mut binary = fixture(name);
+        let sharing = binary.sharing(None).unwrap();
+        for addr in binary.code_functions() {
+            let Ok(shared) = binary.analysis(addr, None) else {
+                continue;
+            };
+            let shared = shared.ir.clone();
+            let mut made = binary.derived.analyses[&addr].as_ref().unwrap().ir.clone();
+            if declared_alone(&made) {
+                alone += 1;
+                sharing.apply(&mut made);
+                let [made, shared] = [&made, &shared].map(|ir| definition(&binary.program, ir));
+                assert_eq!(made, shared, "{name} {addr:x}");
+            }
+        }
+    }
+    assert!(alone > 500, "{alone}");
+}
+
+#[test]
 fn an_analysis_read_back_from_its_bytes_renders_as_it_did() {
     for name in [
         "calls_a64.elf",

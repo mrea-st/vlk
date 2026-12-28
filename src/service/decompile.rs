@@ -2,11 +2,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Instant;
 
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::Binary;
+use super::{Binary, Derived};
 use crate::analysis::Analysis;
-use crate::analysis::sharing::{defined_callees, definition};
+use crate::analysis::sharing::{Placed, declared_alone, defined_callees, definition};
 use crate::api_hashes::ApiHash;
 use crate::deadline::passed;
 use crate::error::{Error, Result};
@@ -76,14 +76,7 @@ impl Binary {
         let callees: Vec<u64> = defined_callees(self.program.image(), &analysis.ir)
             .into_iter()
             .collect();
-        self.prepare_analyses(&callees, deadline)?;
-        let parameters = callees
-            .into_iter()
-            .filter_map(|callee| {
-                let analysis = self.derived.shared_analyses.get(&callee)?.as_ref().ok()?;
-                Some((callee, definition(&self.program, &analysis.ir)?))
-            })
-            .collect();
+        let parameters = self.definitions(&callees, deadline)?;
         crate::analysis::sharing::apply(&mut analysis, &parameters);
         let kept = |addr| {
             let analysis = self.derived.analyses.get(&addr)?.as_ref().ok()?;
@@ -96,6 +89,50 @@ impl Binary {
         }
         self.close(&[addr], &mut [&mut unit], deadline)?;
         Ok((unit, api_hashes))
+    }
+
+    /// The parameters of each of `callees` as its definition declares them.
+    fn definitions(
+        &mut self,
+        callees: &[u64],
+        deadline: Option<Instant>,
+    ) -> Result<FxHashMap<u64, Placed>> {
+        if callees.is_empty() {
+            return Ok(FxHashMap::default());
+        }
+        let sharing = self.sharing(deadline)?;
+        let program = &self.program;
+        let Derived {
+            analyses, spill, ..
+        } = &mut self.derived;
+        let functions = callees
+            .iter()
+            .filter_map(|callee| program.image().functions.get(callee));
+        super::analyze_missing(analyses, program, spill.as_ref(), functions, deadline)?;
+        let (alone, shared): (Vec<u64>, Vec<u64>) = callees.iter().partition(|callee| {
+            let analysis = self.derived.analyses.get(callee);
+            analysis.is_none_or(|analysis| {
+                (analysis.as_ref()).map_or(true, |analysis| declared_alone(&analysis.ir))
+            })
+        });
+        self.prepare_analyses(&shared, deadline)?;
+        self.program.facts().lifts.clear();
+        let program = &self.program;
+        let Derived {
+            analyses,
+            shared_analyses,
+            ..
+        } = &self.derived;
+        let placed = crate::parallel::map(&alone, |callee| {
+            let mut ir = analyses.get(callee)?.as_ref().ok()?.ir.clone();
+            sharing.apply(&mut ir);
+            Some((*callee, definition(program, &ir)?))
+        });
+        let shared = shared.iter().filter_map(|callee| {
+            let analysis = shared_analyses.get(callee)?.as_ref().ok()?;
+            Some((*callee, definition(program, &analysis.ir)?))
+        });
+        Ok(placed.into_iter().flatten().chain(shared).collect())
     }
 
     /// Settles `units`, the functions printed at `addresses`, by what the rest of the program

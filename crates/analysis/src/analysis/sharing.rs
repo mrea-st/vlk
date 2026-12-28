@@ -86,7 +86,7 @@ pub fn neighbors(program: &Program, analysis: &Analysis) -> Vec<u64> {
 
 /// The types of the arguments a call of a definition passes, in the order it
 /// passes them, and which of them each parameter takes.
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Placed {
     convention: vlk_types::types::Convention,
     types: Vec<vlk_types::types::CType>,
@@ -280,6 +280,15 @@ pub fn definition(program: &Program, ir: &vlk_ir::ir::FunctionIr) -> Option<Plac
         ir,
         crate::analysis::word_calls::listed_as_declared(program, ir.addr),
     )
+}
+
+/// Whether [`definition`] gives the same for `ir` as made and after [`shared`], which
+/// changes how a function is declared only where it takes the address of its result.
+#[must_use]
+pub fn declared_alone(ir: &vlk_ir::ir::FunctionIr) -> bool {
+    let address = ir.declaration.convention.indirect_result();
+    let mut params = ir.declaration.params.iter();
+    ir.isa != vlk_base::target::Isa::AArch64 || !params.any(|param| Some(param.index) == address)
 }
 
 /// Types the calls `analysis` makes to the definitions of `placed`, and what they return.
