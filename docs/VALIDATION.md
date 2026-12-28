@@ -324,10 +324,11 @@ a time, the application is checked as a whole:
   product by a power of two as a left shift, which lets the solver compare the low bits of a sum.
 - An undefined value, such as a register a call leaves without a value, may be any value, chosen
   independently at each place. When both sides assign one alike at the same place, it has the same
-  value on both sides. Where the rewritten side has an undefined value in place of an expression
-  of the original, the check accepts it only when that expression is itself an undefined value or
-  a register a call left without a value: one computed from them, such as the low bit of one, does
-  not reach every value. Two undefined values are not taken as one that the original reads twice
+  value on both sides, in the concrete runs that rule out invariant candidates too; no such run is
+  made where the rewritten side has one that the original has not. Where it stands in place of an
+  expression of the original, the check accepts it only when that expression is itself an
+  undefined value or a register a call left without a value: one computed from them, such as the
+  low bit of one, does not reach every value. Two undefined values are not taken as one that the original reads twice
   in a block. A register is without a value in a block only when every way there
   leaves it so, the ways by which calls unwind into landing pads included.
 - No code may rely on an undefined value. Bits that the original may hold any value in are

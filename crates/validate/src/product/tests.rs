@@ -3814,6 +3814,19 @@ fn concrete_runs_break_only_equations_some_state_breaks() {
 }
 
 #[test]
+fn concrete_runs_give_an_undefined_value_both_sides_have_one_value() {
+    let side = |first: Option<Stmt>| {
+        let undefined = Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new());
+        let stmts = first.into_iter().chain([assign(1, undefined), br(1)]);
+        vec![block(0, stmts.collect()), block(1, vec![ret(r(1))])]
+    };
+    let candidates = [(r(1), r(1)), (r(1), Expr::number(5)), (r(2), r(2))];
+    let application = application(side(Some(assign(2, Expr::number(7)))), side(None));
+    let broken = samples::broken(&application, &candidates);
+    assert_eq!(broken[1], BTreeSet::from([1, 2]));
+}
+
+#[test]
 fn a_run_judges_again_what_changed_since_it_last_entered_a_block() {
     // Entering block 1 the second time, r2 and r4 hold what they held the first time;
     // the bytes at r2 differ on the two sides, and so does r3 past its low eight bits.

@@ -128,10 +128,10 @@ pub(super) fn followed(candidates: &[Candidate]) -> Vec<bool> {
         .collect()
 }
 
-/// Whether the rewritten side has no undefined value and every call of it changes the
-/// registers the original's in its place does and sets no others. A run gives
-/// a call's outputs by the registers they come from and a machine statement's by
-/// their places, so a rewrite may move them to other registers.
+/// Whether the rewritten side has no undefined value but in statements the original has too,
+/// and every call of it changes the registers the original's in its place does and sets no
+/// others. A run gives a call's outputs by the registers they come from and a machine
+/// statement's by their places, so a rewrite may move them to other registers.
 pub(super) fn runnable(application: &Application) -> bool {
     fn calls(block: &Block) -> Vec<&Stmt> {
         block
@@ -172,11 +172,10 @@ pub(super) fn runnable(application: &Application) -> bool {
                 old.start == new.start
                     && calls(old).len() == calls(new).len()
                     && calls(old).into_iter().zip(calls(new)).all(alike)
-                    && !new
-                        .stmts
-                        .iter()
-                        .flat_map(Stmt::operands)
-                        .any(applies_undefined)
+                    && new.stmts.iter().all(|stmt| {
+                        !stmt.operands().into_iter().any(applies_undefined)
+                            || old.stmts.contains(stmt)
+                    })
             })
 }
 
@@ -1033,18 +1032,24 @@ fn run(
     way: Option<usize>,
 ) -> Option<Option<usize>> {
     let mut made = 0;
-    let mut undefined_values = 0u64;
     let jump = |target: u64| index.get(&target).map(|&next| Some(next));
-    for (number, stmt) in block.stmts.iter().enumerate() {
+    for stmt in &block.stmts {
         if let Some(mut own) = state.own.take() {
             if own.reached(state, &accesses(stmt)) {
                 return None;
             }
             state.own = own.followed.step(stmt, own.sp).map(|()| own);
         }
+        // The same for the statement on both sides, wherever in the block it stands.
+        let dest = match &stmt.kind {
+            StmtKind::Assign { dest, .. } => u64::from(dest.index),
+            _ => 0,
+        };
+        let at = stmt.at.unwrap_or(0);
+        let mut undefined_values = 0u64;
         let mut undefined = || {
             undefined_values += 1;
-            chosen(&[key[0], key[1], key[2], 4, number as u64, undefined_values])
+            chosen(&[key[0], key[1], key[2], 4, at, dest, undefined_values])
         };
         match &stmt.kind {
             StmtKind::Assign { dest, value, .. } => {
