@@ -895,21 +895,26 @@ pub enum Expr {
     Bin {
         op: BinOp,
         width: u8,
+        #[serde(deserialize_with = "vlk_base::nesting::deserialize")]
         lhs: Box<Expr>,
+        #[serde(deserialize_with = "vlk_base::nesting::deserialize")]
         rhs: Box<Expr>,
     },
     Load {
+        #[serde(deserialize_with = "vlk_base::nesting::deserialize")]
         addr: Box<Expr>,
         width: u8,
         signed: bool,
     },
     SignExtend {
+        #[serde(deserialize_with = "vlk_base::nesting::deserialize")]
         value: Box<Expr>,
         width: u8,
     },
-    Select(Box<Select>),
+    Select(#[serde(deserialize_with = "vlk_base::nesting::deserialize")] Box<Select>),
     Apply {
         op: Operation,
+        #[serde(deserialize_with = "vlk_base::nesting::deserialize")]
         args: Box<[Expr]>,
     },
 }

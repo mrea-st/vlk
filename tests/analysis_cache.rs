@@ -67,7 +67,7 @@ fn c_and_navigation_match_uncached_results_on_every_architecture() {
         let header: Value =
             serde_json::from_slice(bytes.split(|byte| *byte == b'\n').next().unwrap()).unwrap();
         let sections = header["sections"].as_array().unwrap();
-        assert_eq!(sections.len(), 4, "{name}");
+        assert_eq!(sections.len(), 5, "{name}");
         for section in sections {
             assert!(section["checksum"].is_string(), "{name}: {header}");
         }

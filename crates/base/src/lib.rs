@@ -1,6 +1,7 @@
 pub mod addr;
 pub mod deadline;
 pub mod error;
+pub mod nesting;
 pub mod parallel;
 pub mod random;
 pub mod target;

@@ -633,6 +633,7 @@ impl Binary {
         if self.derived.shared_analyses.contains_key(&addr) {
             return Ok(());
         }
+        self.held_sharing();
         let Some(function) = self.program.image().functions.get(&addr) else {
             return Err(Error::NoFunctionAt(addr));
         };
@@ -835,13 +836,18 @@ impl Binary {
     /// does the same. Gives what stopped it, if anything did.
     pub fn save_cache(&mut self) -> Option<String> {
         let mut cache = self.cache.take()?;
-        let structures = self
-            .derived
-            .sharing
-            .as_ref()
-            .filter(|(_, unsaved)| *unsaved)
-            .map(|(sharing, _)| sharing.as_ref());
-        cache.write(&self.program, self.derived.navigation.as_ref(), structures);
+        let Derived {
+            navigation,
+            sharing,
+            spill,
+            ..
+        } = &self.derived;
+        // The pass that made the structures left every analysis in the spill.
+        let (structures, analyses) = match sharing {
+            Some((sharing, true)) => (Some(sharing.as_ref()), spill.as_ref()),
+            _ => (None, None),
+        };
+        cache.write(&self.program, navigation.as_ref(), structures, analyses);
         cache.into_warning()
     }
 }

@@ -244,10 +244,12 @@ pub enum CType {
         bytes: u8,
         signed: bool,
     },
-    Pointer(Box<CType>),
-    Array(Box<CType>),
+    Pointer(#[serde(deserialize_with = "vlk_base::nesting::deserialize")] Box<CType>),
+    Array(#[serde(deserialize_with = "vlk_base::nesting::deserialize")] Box<CType>),
     Function {
+        #[serde(deserialize_with = "vlk_base::nesting::deserialize")]
         params: Vec<CType>,
+        #[serde(deserialize_with = "vlk_base::nesting::deserialize")]
         ret: Box<CType>,
         variadic: bool,
         convention: Convention,

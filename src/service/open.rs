@@ -258,7 +258,7 @@ impl Binary {
         if let Some(cache) = &mut self.cache
             && !reused
         {
-            cache.write(&self.program, self.derived.navigation.as_ref(), None);
+            cache.write(&self.program, self.derived.navigation.as_ref(), None, None);
         }
         Ok(())
     }

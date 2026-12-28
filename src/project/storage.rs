@@ -1,5 +1,6 @@
 use std::fs;
 use std::fs::File;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use sha2::Sha256;
@@ -142,7 +143,8 @@ pub(crate) fn update_cached<T>(
     project.validate()?;
     let bytes = serde_json::to_vec_pretty(&project)
         .map_err(|cause| error("project_json", cause.to_string()))?;
-    crate::replace::file(destination, &bytes, true).map_err(|cause| io(destination, cause))?;
+    crate::replace::file(destination, |file| file.write_all(&bytes), true)
+        .map_err(|cause| io(destination, cause))?;
     Ok(value)
 }
 

@@ -2,6 +2,7 @@
 #![deny(missing_docs)]
 
 use std::collections::VecDeque;
+use std::io::Write;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -545,7 +546,7 @@ pub fn install(config: &std::path::Path) -> Result<String> {
     let mut text =
         serde_json::to_string_pretty(&top).map_err(|error| failure(error.to_string()))?;
     text.push('\n');
-    crate::replace::file(config, text.as_bytes(), true).map_err(io)?;
+    crate::replace::file(config, |file| file.write_all(text.as_bytes()), true).map_err(io)?;
     Ok(format!(
         "{}: registered vlk as {} --mcp",
         config.display(),

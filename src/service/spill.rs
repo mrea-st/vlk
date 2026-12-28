@@ -4,6 +4,7 @@ use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+use super::cache::Analyses;
 use crate::analysis::Analysis;
 use crate::error::{Error, LiftError, Result};
 
@@ -13,6 +14,8 @@ pub(super) struct Spill {
     path: Option<PathBuf>,
     file: Mutex<Box<dyn Bytes>>,
     stored: Mutex<FxHashMap<u64, Stored>>,
+    /// Those an earlier process made.
+    saved: Option<Analyses>,
 }
 
 trait Bytes: Read + Write + Seek + Send {}
@@ -38,7 +41,38 @@ impl Spill {
             path,
             file: Mutex::new(file),
             stored: Mutex::default(),
+            saved: None,
         }
+    }
+
+    /// The same, where `saved` holds analyses already.
+    pub(super) fn over(saved: Analyses) -> Self {
+        let mut spill = Self::new();
+        spill.saved = Some(saved);
+        spill
+    }
+
+    /// Where in what [`Self::copy`] writes the analysis of each function made here is.
+    pub(super) fn places(&self) -> Vec<(u64, u64, usize)> {
+        let stored = self.stored.lock().expect("spill lock");
+        let places = stored.iter().filter_map(|(addr, stored)| match stored {
+            Stored::At { start, len } => Some((*addr, *start, *len)),
+            Stored::Failed(_) => None,
+        });
+        places.collect()
+    }
+
+    /// The bytes [`Self::copy`] writes.
+    pub(super) fn length(&self) -> std::io::Result<u64> {
+        let mut file = self.file.lock().expect("spill file lock");
+        file.seek(SeekFrom::End(0))
+    }
+
+    /// Writes every analysis made here to `to`.
+    pub(super) fn copy(&self, to: &mut File) -> std::io::Result<()> {
+        let mut file = self.file.lock().expect("spill file lock");
+        file.seek(SeekFrom::Start(0))?;
+        std::io::copy(&mut *file, to).map(|_| ())
     }
 
     pub(super) fn store(&self, addr: u64, analysis: &Result<Analysis, LiftError>) -> Result<()> {
@@ -53,18 +87,22 @@ impl Spill {
         Ok(())
     }
 
-    /// The analysis stored for `addr`, or None for one not stored.
+    /// The analysis stored for `addr`, or None for one not stored or nested too deeply to be
+    /// read back, which is made again.
     pub(super) fn load(&self, addr: u64) -> Option<Result<Result<Analysis, LiftError>>> {
-        let stored = self.stored.lock().expect("spill lock").get(&addr)?.clone();
+        let stored = self.stored.lock().expect("spill lock").get(&addr).cloned();
+        let Some(stored) = stored else {
+            let analysis = self.saved.as_ref()?.load(addr)?;
+            return Some(Ok(Ok(analysis)));
+        };
         let (start, len) = match stored {
             Stored::At { start, len } => (start, len),
             Stored::Failed(error) => return Some(Ok(Err(error))),
         };
-        let read = self.read(start, len).and_then(|bytes| {
-            postcard::from_bytes::<Analysis>(&bytes)
-                .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
-        });
-        Some(read.map(Ok).map_err(|source| self.error(source)))
+        match self.read(start, len) {
+            Ok(bytes) => postcard::from_bytes(&bytes).ok().map(|read| Ok(Ok(read))),
+            Err(source) => Some(Err(self.error(source))),
+        }
     }
 
     fn append(&self, bytes: &[u8]) -> std::io::Result<Stored> {
@@ -75,7 +113,7 @@ impl Spill {
         Ok(Stored::At { start, len })
     }
 
-    fn read(&self, start: u64, len: usize) -> std::io::Result<Vec<u8>> {
+    pub(super) fn read(&self, start: u64, len: usize) -> std::io::Result<Vec<u8>> {
         let mut bytes = vec![0; len];
         let mut file = self.file.lock().expect("spill file lock");
         file.seek(SeekFrom::Start(start))?;

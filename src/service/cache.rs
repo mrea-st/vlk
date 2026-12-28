@@ -2,13 +2,15 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::OpenOptions;
+use super::spill::Spill;
+use crate::analysis::Analysis;
 use crate::analysis::shared_structures::Sharing;
 use crate::loader::{ArmMode, Function, Image};
 use crate::program::{Facts, Program};
@@ -94,9 +96,11 @@ enum Part {
     Navigation,
     /// As JSON, whose reader limits how deep the types nest.
     Structures,
+    /// Where the analysis of each function is in what follows the parts.
+    Analyses,
 }
 
-const PARTS: usize = 4;
+const PARTS: usize = 5;
 
 /// The first line of the file. The build stands for the format as well.
 #[derive(Serialize, Deserialize)]
@@ -116,6 +120,45 @@ struct Section {
 struct Placed {
     section: Section,
     offset: u64,
+}
+
+/// The analyses a pass over the whole binary made, each read only when asked for.
+pub(super) struct Analyses {
+    path: PathBuf,
+    /// Where in the file they begin.
+    offset: u64,
+    places: BTreeMap<u64, Place>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Place {
+    start: u64,
+    length: u64,
+    checksum: [u8; 32],
+}
+
+impl Analyses {
+    /// The analysis of the function at `addr`, if the file still holds it undamaged.
+    pub(super) fn load(&self, addr: u64) -> Option<Analysis> {
+        let place = self.places.get(&addr)?;
+        let start = self.offset.checked_add(place.start)?;
+        let bytes = read(&self.path, start, place.length)?;
+        (Sha256::digest(&bytes)[..] == place.checksum)
+            .then(|| postcard::from_bytes(&bytes).ok())
+            .flatten()
+    }
+}
+
+/// `length` bytes from `start` on in the file at `path`.
+fn read(path: &Path, start: u64, length: u64) -> Option<Vec<u8>> {
+    if length > MAX_SIZE {
+        return None;
+    }
+    let mut file = fs::File::open(path).ok()?;
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut bytes = Vec::new();
+    file.take(length).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 == length).then_some(bytes)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -310,15 +353,8 @@ impl Cache {
 
     fn section_bytes(&self, part: Part) -> Option<Vec<u8>> {
         let Placed { section, offset } = self.placed[part as usize].as_ref()?;
-        let mut file = fs::File::open(&self.path).ok()?;
-        if section.length > MAX_SIZE {
-            return None;
-        }
-        file.seek(SeekFrom::Start(*offset)).ok()?;
-        let mut bytes = Vec::new();
-        file.take(section.length).read_to_end(&mut bytes).ok()?;
-        (bytes.len() as u64 == section.length && digest(&bytes) == section.checksum)
-            .then_some(bytes)
+        let bytes = read(&self.path, *offset, section.length)?;
+        (digest(&bytes) == section.checksum).then_some(bytes)
     }
 
     pub(super) fn read_navigation(&mut self) -> Option<crate::xrefs::Index> {
@@ -341,6 +377,35 @@ impl Cache {
         saved
     }
 
+    pub(super) fn read_analyses(&mut self) -> Option<Analyses> {
+        let places = self
+            .section_bytes(Part::Analyses)
+            .and_then(|bytes| postcard::from_bytes(&bytes).ok());
+        let Some(places) = places else {
+            self.placed[Part::Analyses as usize] = None;
+            return None;
+        };
+        Some(Analyses {
+            path: self.path.clone(),
+            offset: self.end()?,
+            places,
+        })
+    }
+
+    /// Where the parts end, the last of which tells where each analysis is.
+    fn end(&self) -> Option<u64> {
+        let last = self.placed[Part::Analyses as usize].as_ref()?;
+        last.offset.checked_add(last.section.length)
+    }
+
+    /// The analyses the file holds, after the part that tells where each is.
+    fn kept_analyses(&self) -> Option<(Vec<u8>, Following<'static>)> {
+        let places = self.section_bytes(Part::Analyses)?;
+        let mut file = fs::File::open(&self.path).ok()?;
+        file.seek(SeekFrom::Start(self.end()?)).ok()?;
+        Some((places, Following::Kept(file)))
+    }
+
     /// What stopped the analysis from being saved.
     pub(super) fn into_warning(self) -> Option<String> {
         self.warning
@@ -352,6 +417,7 @@ impl Cache {
         program: &Program,
         navigation: Option<&crate::xrefs::Index>,
         structures: Option<&Sharing>,
+        analyses: Option<&Spill>,
     ) {
         if self.warning.is_some() {
             return;
@@ -378,7 +444,21 @@ impl Cache {
             Some(sharing) => serde_json::to_vec(sharing).ok(),
             None => kept(Part::Structures),
         };
-        let parts = [image, facts, navigation, structures];
+        let (places, mut analyses) = match analyses {
+            Some(analyses) => saved_analyses(analyses),
+            None => self.kept_analyses(),
+        }
+        .unzip();
+        let mut parts = [image, facts, navigation, structures, places];
+        let size = |parts: &[Option<Vec<u8>>]| -> u64 {
+            parts.iter().flatten().map(|part| part.len() as u64).sum()
+        };
+        // They only save time, and are most of the file.
+        let following = analyses.as_ref().map_or(Some(0), Following::length);
+        if following.is_none_or(|following| size(&parts) + following + MAX_HEADER > MAX_SIZE) {
+            parts[Part::Analyses as usize] = None;
+            analyses = None;
+        }
         let sections = std::array::from_fn(|part| {
             parts[part].as_ref().map(|bytes| Section {
                 checksum: digest(bytes),
@@ -395,8 +475,7 @@ impl Cache {
         };
         bytes.push(b'\n');
         let offset = bytes.len() as u64;
-        bytes.extend(parts.into_iter().flatten().flatten());
-        if bytes.len() as u64 > MAX_SIZE {
+        if offset + size(&parts) > MAX_SIZE {
             self.warning = Some(format!(
                 "cannot save {}: the analysis takes more than {} MiB",
                 self.path.display(),
@@ -404,13 +483,61 @@ impl Cache {
             ));
             return;
         }
+        let write = |file: &mut fs::File| {
+            file.write_all(&bytes)?;
+            for part in parts.iter().flatten() {
+                file.write_all(part)?;
+            }
+            analyses.map_or(Ok(()), |analyses| analyses.copy(file))
+        };
         if holds_other(&self.path) {
             self.warning = Some(format!("{}: {NOT_SAVED_HERE}", self.path.display()));
-        } else if let Err(error) = crate::replace::file(&self.path, &bytes, false) {
+        } else if let Err(error) = crate::replace::file(&self.path, write, false) {
             self.warning = Some(format!("cannot save {}: {error}", self.path.display()));
         } else {
             self.place(&header.sections, offset);
             self.found = found;
+        }
+    }
+}
+
+/// The analyses in `spill`, ahead of them where each is.
+fn saved_analyses(spill: &Spill) -> Option<(Vec<u8>, Following<'_>)> {
+    let mut places: BTreeMap<u64, Place> = BTreeMap::new();
+    for (addr, start, length) in spill.places() {
+        let place = Place {
+            start,
+            length: length as u64,
+            checksum: Sha256::digest(spill.read(start, length).ok()?).into(),
+        };
+        places.insert(addr, place);
+    }
+    Some((postcard::to_stdvec(&places).ok()?, Following::Made(spill)))
+}
+
+/// The analyses that follow the parts, copied without having them all in memory.
+enum Following<'a> {
+    Made(&'a Spill),
+    /// Those of the file before, from where it stands on.
+    Kept(fs::File),
+}
+
+impl Following<'_> {
+    fn length(&self) -> Option<u64> {
+        match self {
+            Self::Made(spill) => spill.length().ok(),
+            Self::Kept(file) => {
+                let mut file = file;
+                let start = file.stream_position().ok()?;
+                file.metadata().ok()?.len().checked_sub(start)
+            }
+        }
+    }
+
+    fn copy(self, to: &mut fs::File) -> std::io::Result<()> {
+        match self {
+            Self::Made(spill) => spill.copy(to),
+            Self::Kept(mut file) => std::io::copy(&mut file, to).map(|_| ()),
         }
     }
 }

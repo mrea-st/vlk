@@ -2,10 +2,11 @@
 
 Opening a binary saves discovered functions and boundaries, library signature
 matches, exception information, and completed call summaries. A completed
-navigation index is saved after its first query, and the structures the functions
-share after the first request for C. These results are reused by a
-later process; function C is still rendered on request. The navigation index is
-read only when a query needs it.
+navigation index is saved after its first query. The first request for C saves the
+structures the functions share and the analysis of each function. These results are
+reused by a later process; function C is still rendered on request, from the analyses of
+that function and of those its declarations depend on. The navigation index and each
+analysis are read only when a query needs them.
 
 The default file is `<binary>.vlk-cache`, beside the canonical binary,
 separate from the `<binary>.vlk.json` annotation project. You can delete the
@@ -48,7 +49,8 @@ are applied to what the cache holds and leave it valid. A damaged, incomplete, o
 is ignored and rebuilt without a diagnostic. A file that is not empty and does not begin as a saved
 analysis is never overwritten: opening the binary fails and names it. Cache reads are limited to 256
 MiB. Writes use a separate file and an atomic rename, so simultaneous processes see complete files.
-A failed write leaves analysis available; the command line reports it once per opened binary, and
+The analyses of the functions are left out where the file would be larger than that. A failed write
+leaves analysis available; the command line reports it once per opened binary, and
 `Binary::save_cache` returns it. Cache paths cannot replace the binary, project, or selected
 signature databases.
 

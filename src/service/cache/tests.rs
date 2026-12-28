@@ -265,7 +265,7 @@ fn cache_destinations_cannot_replace_analysis_inputs() {
         };
         let cache = Cache::new(&binary, &project, None, Some("digest"), &options, None);
         let mut cache = cache.unwrap();
-        cache.write(&program, None, None);
+        cache.write(&program, None, None, None);
         assert!(cache.into_warning().is_some());
     }
     assert_eq!(fs::read(&binary).unwrap(), b"input");
@@ -325,12 +325,26 @@ fn summaries_round_trip_full_register_masks_and_lazy_navigation_and_structures()
         serde_json::to_value(cache.read_structures().unwrap()).unwrap(),
         structures
     );
-    // The structures are saved last; a shortened file loses them alone.
+    // A shortened file loses what is saved last alone: an analysis, then the structures.
     let file = fs::OpenOptions::new()
         .write(true)
         .open(&cache.path)
         .unwrap();
+    let analyses = cache.read_analyses().unwrap();
+    let held = || -> Vec<u64> {
+        let addresses = analyses.places.keys().copied();
+        addresses
+            .filter(|addr| analyses.load(*addr).is_some())
+            .collect()
+    };
+    let all = held();
+    assert!(all.contains(&address));
     file.set_len(file.metadata().unwrap().len() - 1).unwrap();
+    assert_eq!(held().len(), all.len() - 1);
+    assert!(cache.read_structures().is_some());
+    let places = cache.placed[Part::Analyses as usize].as_ref().unwrap();
+    file.set_len(places.offset - 1).unwrap();
+    assert!(cache.read_analyses().is_none());
     assert!(cache.read_structures().is_none());
     assert!(cache.read_navigation().is_some());
 }
@@ -370,6 +384,7 @@ fn damage_under_a_right_checksum_changes_nothing() {
         (Part::Facts, longest.clone()),
         (Part::Navigation, longest),
         (Part::Structures, nested),
+        (Part::Analyses, vec![0xff; 9]),
     ] {
         let mut header: Header = serde_json::from_slice(&original[..line]).unwrap();
         let mut offset = line + 1;
@@ -392,6 +407,66 @@ fn damage_under_a_right_checksum_changes_nothing() {
         fs::write(&path, bytes).unwrap();
         assert_eq!(request(), expected, "part {}", part as usize);
     }
+}
+
+#[test]
+fn values_nested_without_end_are_not_read() {
+    let pointers = postcard::to_stdvec(&crate::types::CType::pointer_to(crate::types::CType::Void));
+    let extensions = postcard::to_stdvec(&crate::ir::Expr::SignExtend {
+        value: Box::new(crate::ir::Expr::Reg { index: 0, width: 8 }),
+        width: 4,
+    });
+    let nested = |bytes: Vec<u8>| vec![bytes[0]; 1 << 20];
+    assert!(postcard::from_bytes::<crate::types::CType>(&nested(pointers.unwrap())).is_err());
+    assert!(postcard::from_bytes::<crate::ir::Expr>(&nested(extensions.unwrap())).is_err());
+}
+
+#[test]
+fn analyses_are_kept_when_the_file_is_written_again() {
+    let directory = directory("analyses");
+    let binary_path = directory.join("input.o");
+    fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tail_calls.o"),
+        &binary_path,
+    )
+    .unwrap();
+    let options = OpenOptions {
+        cache: Some(Location::Path(directory.join("cache.json"))),
+        ..OpenOptions::default()
+    };
+    let kept = || {
+        let signatures = SignatureOptions::default();
+        let mut cache = context(&binary_path, &options, &signatures, None);
+        assert!(cache.read_header().is_some());
+        let navigation = cache.read_navigation().is_some();
+        let analyses = cache.read_analyses().unwrap();
+        let addresses = analyses.places.keys();
+        let printed: Vec<_> = addresses
+            .map(|addr| (*addr, format!("{:?}", analyses.load(*addr).unwrap())))
+            .collect();
+        (navigation, printed)
+    };
+    let mut binary = Binary::open_with(&binary_path, &options).unwrap();
+    let functions: Vec<u64> = binary.functions().iter().map(|f| f.addr).collect();
+    let expected: Vec<String> = (binary.decompile_many(&functions, None).unwrap().iter())
+        .map(|unit| unit.as_ref().unwrap().code())
+        .collect();
+    drop(binary);
+    let (navigation, analyses) = kept();
+    assert!(!navigation);
+    let program = Binary::open_with(&binary_path, &OpenOptions::default()).unwrap();
+    for (addr, printed) in &analyses {
+        let function = program.function(*addr).unwrap();
+        let made = crate::analysis::analyze(&program.program, function, None).unwrap();
+        assert_eq!(format!("{made:?}"), *printed, "{addr:x}");
+    }
+    let mut binary = Binary::open_with(&binary_path, &options).unwrap();
+    binary.navigation(None).unwrap();
+    for (addr, expected) in functions.iter().zip(&expected) {
+        assert_eq!(binary.decompile(*addr, None).unwrap(), *expected);
+    }
+    drop(binary);
+    assert_eq!(kept(), (true, analyses));
 }
 
 #[test]

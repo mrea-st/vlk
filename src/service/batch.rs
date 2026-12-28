@@ -210,7 +210,9 @@ impl Binary {
         let mut results = self.render_batch(addresses, kept, deadline)?;
         let mut units: Vec<&mut Unit> = results.iter_mut().flatten().collect();
         self.close(addresses, &mut units, deadline)?;
-        self.derived.spill = None;
+        if self.cache.is_none() {
+            self.derived.spill = None;
+        }
         Ok(results)
     }
 
@@ -280,13 +282,15 @@ impl Binary {
 
     /// The structures every function of the binary shares, if an earlier request made them
     /// or the analysis cache holds them.
-    fn held_sharing(&mut self) -> Option<Arc<Sharing>> {
-        if self.derived.sharing.is_none() {
-            self.derived.sharing = self
-                .cache
-                .as_mut()
-                .and_then(super::cache::Cache::read_structures)
-                .map(|sharing| (Arc::new(sharing), false));
+    pub(super) fn held_sharing(&mut self) -> Option<Arc<Sharing>> {
+        if self.derived.sharing.is_none()
+            && let Some(cache) = &mut self.cache
+            && let Some(sharing) = cache.read_structures()
+        {
+            self.derived.sharing = Some((Arc::new(sharing), false));
+            if self.derived.spill.is_none() {
+                self.derived.spill = cache.read_analyses().map(Spill::over);
+            }
         }
         self.derived
             .sharing

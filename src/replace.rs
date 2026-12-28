@@ -2,7 +2,7 @@
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io::{ErrorKind, Result, Write};
+use std::io::{ErrorKind, Result};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -23,16 +23,20 @@ pub(crate) fn unused<T>(stem: &OsStr, create: impl Fn(&Path) -> Result<T>) -> Re
     }
 }
 
-/// Puts a file with `bytes` at `destination` at once, so that a reader sees the one before
+/// Puts a file with what `write` writes at `destination` at once, so that a reader sees the one before
 /// or this one. A `durable` one is on the disk when this returns. The permissions of the one
 /// before and a symbolic link to it stay.
-pub(crate) fn file(destination: &Path, bytes: &[u8], durable: bool) -> Result<()> {
+pub(crate) fn file(
+    destination: &Path,
+    write: impl FnOnce(&mut File) -> Result<()>,
+    durable: bool,
+) -> Result<()> {
     let destination = &fs::canonicalize(destination).unwrap_or_else(|_| destination.to_owned());
     let permissions = fs::metadata(destination).map(|before| before.permissions());
     let (temporary, mut file) = unused(destination.as_os_str(), |path| File::create_new(path))?;
     let written = permissions
         .map_or(Ok(()), |permissions| file.set_permissions(permissions))
-        .and_then(|()| file.write_all(bytes))
+        .and_then(|()| write(&mut file))
         .and_then(|()| if durable { file.sync_all() } else { Ok(()) })
         .and_then(|()| fs::rename(&temporary, destination));
     if written.is_err() {
@@ -55,6 +59,7 @@ pub(crate) fn file(destination: &Path, bytes: &[u8], durable: bool) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
 
     #[test]
     fn a_name_a_killed_run_left_is_passed_over() {
@@ -66,7 +71,7 @@ mod tests {
             let left = format!("file.{}.{number}.tmp", std::process::id());
             fs::write(directory.join(left), "left").unwrap();
         }
-        file(&destination, b"new", true).unwrap();
+        file(&destination, |file| file.write_all(b"new"), true).unwrap();
         assert_eq!(fs::read(&destination).unwrap(), b"new");
         fs::remove_dir_all(directory).unwrap();
     }
@@ -82,7 +87,7 @@ mod tests {
         fs::write(&real, "old").unwrap();
         fs::set_permissions(&real, fs::Permissions::from_mode(0o600)).unwrap();
         symlink("real", &link).unwrap();
-        file(&link, b"new", false).unwrap();
+        file(&link, |file| file.write_all(b"new"), false).unwrap();
         assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
         assert_eq!(fs::read(&real).unwrap(), b"new");
         let mode = fs::metadata(&real).unwrap().permissions().mode();
