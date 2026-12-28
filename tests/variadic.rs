@@ -2262,3 +2262,43 @@ fn a_variadic_function_is_known_by_the_registers_it_saves() {
         assert!(code.contains(call), "{name}: {call}\n{code}");
     }
 }
+
+/// The registers of the further arguments are saved after the loop that makes a large frame.
+#[test]
+fn a_variadic_function_with_a_large_frame_is_known_as_one() {
+    let source = "typedef __builtin_va_list va_list;
+        int vsnprintf(char *, __SIZE_TYPE__, const char *, va_list);
+        long long keep(char *);
+        __attribute__((noinline)) long long report(const char *format, ...) {
+            char text[40000]; va_list l;
+            __builtin_va_start(l, format);
+            vsnprintf(text, sizeof text, format, l);
+            __builtin_va_end(l);
+            return keep(text);
+        }
+        long long use(void) { return report(\"%d %d\", 5, 6); }";
+    for target in ["x86_64-linux-gnu", "i386-linux-gnu", "aarch64-linux-gnu"] {
+        for optimization in ["-O0", "-O2"] {
+            let flags = [
+                &format!("--target={target}"),
+                optimization,
+                "-fno-stack-protector",
+                "-fstack-clash-protection",
+            ];
+            let Some(mut binary) = common::compiler::object("probed", &flags, source) else {
+                return;
+            };
+            let address = binary.find("report").unwrap().addr;
+            let code = binary.decompile(address, None).unwrap();
+            let name = format!("{target} {optimization}");
+            assert!(
+                code.contains(" a0, ...)") || code.contains(" *a0, ...)"),
+                "{name}\n{code}"
+            );
+            assert!(!code.contains("while"), "{name}\n{code}");
+            let address = binary.find("use").unwrap().addr;
+            let code = binary.decompile(address, None).unwrap();
+            assert!(code.contains("\"%d %d\", 5, 6)"), "{name}\n{code}");
+        }
+    }
+}

@@ -3,7 +3,7 @@ use vlk_arch::arch::RegisterIndex;
 
 use vlk_arch::arch::aarch64::LR;
 use vlk_base::target::{Format, Isa};
-use vlk_ir::ir::visit::for_each_write;
+use vlk_ir::ir::visit::{for_each_write, low_word, statement_writes_register};
 use vlk_ir::ir::{
     BinOp, Block, Call, Cond, Expr, Operation, RegRef, Stmt, StmtKind, cfg, is_temp, semantics,
 };
@@ -132,20 +132,15 @@ pub(crate) fn drop_stack_probes(blocks: &mut [Block], program: &Program) {
     }
 }
 
-/// A large frame may also be made page by page, touching each, until the stack pointer is
-/// where the code before the loop computed. Makes it at once, in the block it starts in.
-pub(super) fn join_probe_loops(blocks: &mut Vec<Block>, sp: RegisterIndex) {
+/// A large frame may also be made page by page, touching each. Makes it at once, in the block
+/// before the loop.
+pub(super) fn join_probe_loops(blocks: &mut Vec<Block>, isa: Isa) {
     let mut index = 1;
     while index < blocks.len() {
-        let Some((at, bytes)) = probe_loop(blocks, index, sp) else {
+        let Some(mut stmts) = probe_loop(blocks, index, isa) else {
             index += 1;
             continue;
         };
-        let made = Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::number(bytes));
-        let mut stmts = vec![Stmt {
-            at,
-            ..Stmt::assign(RegRef::new(sp, 64), made)
-        }];
         blocks.remove(index);
         let before = &mut blocks[index - 1].stmts;
         before.pop_if(|last| matches!(last.kind, StmtKind::Brif { .. }));
@@ -161,53 +156,219 @@ fn jumped_to(blocks: &[Block], start: u64) -> bool {
     stmts.any(|stmt| stmt.targets().any(|target| *target == start))
 }
 
-/// Where the block at `index` moves the stack pointer, if it is a loop that does nothing but
-/// make a frame, and the bytes it makes in all.
-fn probe_loop(blocks: &[Block], index: usize, sp: RegisterIndex) -> Option<(Option<u64>, u64)> {
+/// The least distance between two probes: a loop that moves less may fill what it makes.
+const PAGE: i64 = 4096;
+
+/// A number, past the value a register had before if one is named.
+#[derive(Clone, Copy, PartialEq)]
+struct Offset {
+    from: Option<RegisterIndex>,
+    by: i64,
+}
+
+/// What registers hold after some statements, by what they held before.
+struct Offsets {
+    pointer_bits: u8,
+    /// None where it is not known.
+    held: FxHashMap<RegisterIndex, Option<Offset>>,
+}
+
+impl Offsets {
+    fn new(isa: Isa) -> Self {
+        Self {
+            pointer_bits: vlk_arch::arch::pointer_bits(isa),
+            held: FxHashMap::default(),
+        }
+    }
+
+    fn register(&self, index: RegisterIndex) -> Option<Offset> {
+        let before = Offset {
+            from: Some(index),
+            by: 0,
+        };
+        self.held.get(&index).copied().unwrap_or(Some(before))
+    }
+
+    fn of(&self, expr: &Expr) -> Option<Offset> {
+        match expr {
+            Expr::Const(number, _) => Some(Offset {
+                from: None,
+                by: *number as i64,
+            }),
+            Expr::Reg { index, width } if *width >= self.pointer_bits => self.register(*index),
+            Expr::Bin {
+                op: BinOp::And,
+                lhs,
+                rhs,
+                ..
+            } if self.pointer_bits == 32 && matches!(**rhs, Expr::Const(0xffff_ffff, _)) => {
+                self.of(lhs)
+            }
+            Expr::Bin { op, lhs, rhs, .. } => {
+                let (lhs, rhs) = (self.of(lhs)?, self.of(rhs)?);
+                match op {
+                    BinOp::Add if lhs.from.is_none() || rhs.from.is_none() => Some(Offset {
+                        from: lhs.from.or(rhs.from),
+                        by: lhs.by.checked_add(rhs.by)?,
+                    }),
+                    BinOp::Sub if rhs.from.is_none() => Some(Offset {
+                        from: lhs.from,
+                        by: lhs.by.checked_sub(rhs.by)?,
+                    }),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn step(&mut self, stmt: &Stmt) {
+        let value = match &stmt.kind {
+            StmtKind::Assign { value, .. } => self.of(value),
+            _ => None,
+        };
+        for_each_write(stmt, |register| {
+            self.held.insert(register, value);
+        });
+    }
+}
+
+/// What the block at `index` does in all, if it is a loop that only makes a frame.
+fn probe_loop(blocks: &[Block], index: usize, isa: Isa) -> Option<Vec<Stmt>> {
     let Block { start, stmts } = &blocks[index];
     let (last, body) = stmts.split_last()?;
     let StmtKind::Brif {
         cond: Cond::Ne,
-        lhs: Expr::Reg { index: lhs, .. },
-        rhs: Expr::Reg { index: rhs, .. },
+        lhs,
+        rhs,
         target,
         ..
     } = &last.kind
     else {
         return None;
     };
-    let end = match (*lhs == sp, *rhs == sp) {
-        (true, false) => *rhs,
-        (false, true) => *lhs,
-        _ => return None,
+    if target != start
+        || jumped_to(&blocks[..index], *start)
+        || jumped_to(&blocks[index + 1..], *start)
+    {
+        return None;
+    }
+    let mut before = Offsets::new(isa);
+    for stmt in &blocks[index - 1].stmts {
+        before.step(stmt);
+    }
+    // One that would pass over the loop where nothing is left to make is never taken.
+    let enters = |last: &Stmt| match &last.kind {
+        StmtKind::Brif {
+            cond: Cond::Eq,
+            lhs,
+            rhs,
+            width,
+            ..
+        } => {
+            let sides = before.of(lhs).zip(before.of(rhs));
+            let apart = sides
+                .filter(|(lhs, rhs)| lhs.from == rhs.from)
+                .and_then(|(lhs, rhs)| lhs.by.checked_sub(rhs.by));
+            *width >= before.pointer_bits
+                && apart.is_some_and(|apart| apart != 0 && i32::try_from(apart).is_ok())
+        }
+        _ => cfg::runs_on(Some(last)) && last.targets().next().is_none(),
     };
-    let below = |expr: &Expr| {
-        let offset = vlk_ir::ir::frame::frame_slot(expr, 0, sp)?;
-        u64::try_from(offset.checked_neg()?).ok()
+    if !blocks[index - 1].stmts.last().is_none_or(enters) {
+        return None;
+    }
+    let sp = vlk_arch::arch::stack_pointer(isa);
+    let (mut once, held) = probe(body, &before, sp)?;
+    // How far each register is moved each time.
+    let mut moved: Vec<(RegisterIndex, i64)> = Vec::new();
+    for (register, held) in &held.held {
+        match held {
+            Some(Offset { from: None, .. }) => {}
+            Some(Offset { from, by }) if *from == Some(*register) => moved.push((*register, *by)),
+            _ if is_temp(*register) => {}
+            _ => return None,
+        }
+    }
+    moved.sort_unstable();
+    let by = |register| {
+        let found = moved.iter().find(|(moved, _)| *moved == register);
+        found.map_or(0, |(_, by)| *by)
     };
-    let mut page = None;
-    let mut held = None;
+    // Where each side is after the first time, and how far it moves from then on.
+    let side = |expr: &Expr| {
+        let end = held.of(expr)?;
+        let Some(register) = end.from else {
+            return Some((end, 0));
+        };
+        let start = before.register(register)?;
+        let first = Offset {
+            from: start.from,
+            by: start.by.checked_add(end.by)?,
+        };
+        Some((first, by(register)))
+    };
+    let ((lhs, lhs_by), (rhs, rhs_by)) = (side(lhs)?, side(rhs)?);
+    let apart = lhs.by.checked_sub(rhs.by)?;
+    let closer = rhs_by.checked_sub(lhs_by)?;
+    if by(sp) > -PAGE || lhs.from != rhs.from || i32::try_from(apart).is_err() {
+        return None;
+    }
+    if apart.checked_rem(closer)? != 0 || apart / closer < 0 {
+        return None;
+    }
+    let mut stmts = Vec::new();
+    for (register, by) in moved {
+        let by = by.checked_mul(apart / closer)?;
+        let op = if by < 0 { BinOp::Sub } else { BinOp::Add };
+        let value = Expr::bin(op, Expr::reg(register, 64), Expr::number(by.unsigned_abs()));
+        stmts.push(Stmt {
+            at: last.at,
+            ..Stmt::assign(RegRef::new(register, 64), value)
+        });
+    }
+    stmts.append(&mut once);
+    Some(stmts)
+}
+
+/// What the low `width` bytes of `expr` are, where `copies` holds temporaries.
+fn stored<'a>(expr: &'a Expr, copies: &FxHashMap<RegisterIndex, &'a Expr>, width: u8) -> &'a Expr {
+    let expr = match expr {
+        Expr::Reg { index, .. } => copies.get(index).copied().unwrap_or(expr),
+        _ => expr,
+    };
+    if width <= 4 { low_word(expr) } else { expr }
+}
+
+/// What the last run of a loop with `body` has to do of it, and what registers hold after one,
+/// if it does nothing but move registers and touch the stack it makes.
+fn probe(body: &[Stmt], before: &Offsets, sp: RegisterIndex) -> Option<(Vec<Stmt>, Offsets)> {
+    // A number stays one in the loop where that leaves the register alone.
+    let mut held = Offsets {
+        pointer_bits: before.pointer_bits,
+        held: (before.held.iter())
+            .filter(|(_, held)| held.is_some_and(|held| held.from.is_none()))
+            .filter(|(register, _)| {
+                !(body.iter()).any(|stmt| statement_writes_register(stmt, **register))
+            })
+            .map(|(register, held)| (*register, *held))
+            .collect(),
+    };
+    let mut once: Vec<Stmt> = Vec::new();
+    let mut copies: FxHashMap<RegisterIndex, &Expr> = FxHashMap::default();
     for stmt in body {
         match &stmt.kind {
-            StmtKind::Assign { dest, value } if dest.index == sp && page.is_none() => {
-                page = Some((stmt.at, below(value).filter(|bytes| *bytes != 0)?));
-            }
             StmtKind::Assign { dest, value } if is_temp(dest.index) => {
-                held = Some((dest.index, value));
+                copies.insert(dest.index, value);
             }
-            // It writes back what is there, or zero where nothing is yet.
-            StmtKind::Store { addr, value, .. }
-                if vlk_ir::ir::frame::frame_slot(addr, 0, sp).is_some() =>
-            {
+            StmtKind::Assign { .. } => once.push(stmt.clone()),
+            StmtKind::Store { addr, value, width } => {
+                let place = held.of(addr).filter(|at| at.from == Some(sp))?;
                 let same = |expr: &Expr| {
-                    let expr = match (expr, held) {
-                        (Expr::Reg { index, .. }, Some((dest, value))) if *index == dest => value,
-                        _ => expr,
-                    };
-                    matches!(expr, Expr::Load { addr: from, .. } if **from == *addr)
+                    matches!(stored(expr, &copies, *width), Expr::Load { addr, width: read, .. }
+                        if read >= width && held.of(addr) == Some(place))
                 };
-                let kept = match value {
-                    Expr::Const(0, _) => true,
+                let kept = match stored(value, &copies, *width) {
                     Expr::Bin {
                         op: BinOp::Or,
                         lhs,
@@ -216,38 +377,30 @@ fn probe_loop(blocks: &[Block], index: usize, sp: RegisterIndex) -> Option<(Opti
                     } => same(lhs) && matches!(**rhs, Expr::Const(0, _)),
                     value => same(value),
                 };
-                if !kept {
-                    return None;
+                // What the frame had there is unknown. The last page may keep the frame before.
+                let made = place.by.checked_add(i64::from(*width))? <= 0;
+                let link = |value: &Expr| {
+                    let link = (held.of(value)).and_then(|value| before.register(value.from?));
+                    link.is_some_and(|link| link.from == Some(sp))
+                };
+                match value {
+                    _ if kept => {}
+                    Expr::Const(0, _) if made => {}
+                    Expr::Reg { index, .. } if made && !is_temp(*index) && link(value) => {
+                        once.push(stmt.clone());
+                    }
+                    _ => return None,
                 }
             }
             _ => return None,
         }
+        held.step(stmt);
     }
-    let (at, page) = page?;
-    let before = &blocks[index - 1].stmts;
-    let writes =
-        |register| move |stmt: &Stmt| vlk_ir::ir::visit::statement_writes_register(stmt, register);
-    let set = before.iter().rposition(writes(end))?;
-    let StmtKind::Assign { value, .. } = &before[set].kind else {
-        return None;
+    let reads_temporary = |stmt: &Stmt| {
+        let mut operands = stmt.operands().into_iter();
+        operands.any(|expr| vlk_ir::ir::visit::reads_any(expr, is_temp))
     };
-    let bytes = below(value)?;
-    // One that would pass over the loop where nothing is left to make is never taken.
-    let is = |expr: &Expr, register| matches!(expr, Expr::Reg { index, .. } if *index == register);
-    let enters = before.last().is_none_or(|last| match &last.kind {
-        StmtKind::Brif { cond, lhs, rhs, .. } => {
-            *cond == Cond::Eq && (is(lhs, sp) && is(rhs, end) || is(lhs, end) && is(rhs, sp))
-        }
-        _ => cfg::runs_on(Some(last)) && last.targets().next().is_none(),
-    });
-    (target == start
-        && bytes != 0
-        && bytes.is_multiple_of(page)
-        && !before[set..].iter().any(writes(sp))
-        && enters
-        && !jumped_to(&blocks[..index], *start)
-        && !jumped_to(&blocks[index + 1..], *start))
-    .then_some((at, bytes))
+    (!once.iter().any(reads_temporary)).then_some((once, held))
 }
 
 fn link_restore(stmts: &[Stmt], call: usize, sp: RegisterIndex) -> Option<usize> {
@@ -284,3 +437,6 @@ fn link_save(stmts: &[Stmt], call: usize, sp: RegisterIndex) -> Option<usize> {
     };
     from_sp.then_some(position)
 }
+
+#[cfg(test)]
+mod tests;
