@@ -58,6 +58,37 @@ pub(super) struct Passed {
     pub(super) more: bool,
 }
 
+/// What calls pass on the stack, by their address and the start of their block: copies of a
+/// call that several ways shared have one address.
+#[derive(Default)]
+pub(super) struct PassedAt(FxHashMap<u64, Vec<(u64, Passed)>>);
+
+impl PassedAt {
+    fn insert(&mut self, start: u64, at: u64, passed: Passed) {
+        self.0.entry(at).or_default().push((start, passed));
+    }
+
+    /// What the call at `at` in the block at `start` passes. Where that block has become part
+    /// of another one, it is what every copy of the call does.
+    pub(super) fn get(&self, start: u64, at: u64) -> Option<Passed> {
+        let copies = self.0.get(&at)?;
+        let own = copies.iter().find(|(block, _)| *block == start);
+        if let Some((_, passed)) = own {
+            return Some(passed.clone());
+        }
+        let ((_, first), others) = copies.split_first()?;
+        let mut shared = first.clone();
+        for (_, other) in others {
+            let same = shared.places.iter().zip(&other.places);
+            let count = same.take_while(|(one, other)| one == other).count();
+            shared.more |= other.more || count != shared.places.len().max(other.places.len());
+            shared.certain &= other.certain;
+            shared.places.truncate(count);
+        }
+        Some(shared)
+    }
+}
+
 /// Where the significand is that the instruction at `at` stored before the sign and
 /// exponent it stores at `top`.
 fn significand(code: &Code<'_>, at: Place, state: &State, top: Address) -> Option<Address> {
@@ -465,7 +496,7 @@ struct Code<'a> {
 /// What the code as it was lifted passes on the stack to each call that does
 /// not tell, by the call's address. A call that shows its other arguments gets
 /// these too, where nothing speaks against them.
-pub(super) fn decide(ir: &mut FunctionIr, program: Option<&Program>) -> FxHashMap<u64, Passed> {
+pub(super) fn decide(ir: &mut FunctionIr, program: Option<&Program>) -> PassedAt {
     let mut shown_calls = FxHashMap::default();
     let mut open = false;
     let stores_extended = ir
@@ -492,7 +523,7 @@ pub(super) fn decide(ir: &mut FunctionIr, program: Option<&Program>) -> FxHashMa
         }
     }
     if !open && shown_calls.is_empty() {
-        return FxHashMap::default();
+        return PassedAt::default();
     }
     let code = Code {
         isa: ir.isa,
@@ -510,14 +541,15 @@ pub(super) fn decide(ir: &mut FunctionIr, program: Option<&Program>) -> FxHashMa
         },
     };
     let found = stored(&code, program, &shown_calls);
-    let mut left = FxHashMap::default();
+    let mut left = PassedAt::default();
     for (place, passed) in found {
+        let start = ir.code.blocks[place.block].start;
         let stmt = &mut ir.code.blocks[place.block].stmts[place.position];
         let (Some(at), StmtKind::Call(call)) = (stmt.at, &mut stmt.kind) else {
             continue;
         };
         let Some(mut shown) = shown_calls.remove(&place) else {
-            left.insert(at, passed);
+            left.insert(start, at, passed);
             continue;
         };
         // A word too many is never read where the caller removes the

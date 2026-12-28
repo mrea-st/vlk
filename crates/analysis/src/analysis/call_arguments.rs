@@ -112,8 +112,8 @@ pub(super) struct Consumed {
     /// a store to a slot nothing reloads, while the value written is no
     /// argument.
     writes: FxHashSet<(u64, RegisterIndex)>,
-    /// What each call that does not tell passes on the stack, by its address.
-    stacked: FxHashMap<u64, stacked::Passed>,
+    /// What each call that does not tell passes on the stack.
+    stacked: stacked::PassedAt,
     /// What the argument registers hold at each call through a pointer, by its address.
     at_pointer_calls: FxHashMap<u64, AtPointerCall>,
     /// Whether anything read what the block of a call wrote for it to an argument
@@ -263,6 +263,7 @@ pub(super) fn set_up_arguments(
     // can follow, as in an epilogue shared by tail calls.
     let mut exits: Vec<FxHashSet<RegisterIndex>> = vec![FxHashSet::default(); ir.code.blocks.len()];
     for (position, block) in ir.code.blocks.iter_mut().enumerate() {
+        let start = block.start;
         let mut written = if position == 0 && ir.declaration.convention == Convention::Win64 {
             incoming.clone()
         } else if position > 0
@@ -289,7 +290,7 @@ pub(super) fn set_up_arguments(
         for stmt in &mut block.stmts {
             let (stacked, certain, more) = match (&stmt.kind, stmt.at) {
                 (StmtKind::Call(call), Some(at)) => {
-                    let passed = consumed.stacked.get(&at);
+                    let passed = consumed.stacked.get(start, at);
                     passed.map_or((Vec::new(), true, false), |passed| {
                         (passed.loads(isa, call), passed.certain, passed.more)
                     })

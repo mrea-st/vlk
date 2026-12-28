@@ -1962,3 +1962,37 @@ fn further_arguments_on_the_stack_are_listed_or_told() {
         assert!(!code.contains("unresolved"), "{name}\n{code}");
     }
 }
+
+/// A call several ways share is copied to those that set a format of their own. What the way
+/// that is left stores for it is its argument, whatever the copies pass.
+#[test]
+fn a_copied_call_passes_what_its_own_way_stores() {
+    let stored = "str x2, [sp]\nmov x0, x8\n";
+    let shared = "3: bl _printf\nb 4f\n";
+    let first = "1: adrp x0, first@PAGE\nadd x0, x0, first@PAGEOFF\n";
+    let second = "2: adrp x0, second@PAGE\nadd x0, x0, second@PAGEOFF\n";
+    for (name, code) in [
+        (
+            "stored-first",
+            format!("{stored}{shared}{first}b 3b\n{second}b 3b\n"),
+        ),
+        (
+            "stored-last",
+            format!("b 5f\n{first}b 3f\n{second}b 3f\n5: {stored}{shared}"),
+        ),
+    ] {
+        let assembly = format!(
+            ".text\n.globl _f\n.p2align 2\n_f:\nsub sp, sp, #32\nstp x29, x30, [sp, #16]\n\
+             add x29, sp, #16\nldr x8, [x1]\ncmp w0, #1\nb.eq 1f\ncmp w0, #2\nb.eq 2f\n{code}\
+             4: ldp x29, x30, [sp, #16]\nadd sp, sp, #32\nret\n\
+             .cstring\nfirst: .asciz \"one\"\nsecond: .asciz \"two\"\n.subsections_via_symbols\n"
+        );
+        let mut binary = common::compiler::assembled(name, "arm64-apple-macos11", &assembly);
+        let function = binary.find("f").or_else(|_| binary.find("_f")).unwrap();
+        let code = binary.decompile(function.addr, None).unwrap();
+        for wanted in ["printf(\"one\")", "printf(\"two\")", "printf(format, a2)"] {
+            assert!(code.contains(wanted), "{name}: {wanted}\n{code}");
+        }
+        assert!(!code.contains("unknown call arguments"), "{name}\n{code}");
+    }
+}
