@@ -2129,6 +2129,39 @@ fn a_test_an_earlier_branch_decides_may_go() {
 }
 
 #[test]
+fn a_choice_an_earlier_branch_decides_may_go() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    // The value for 0 goes where a branch on the way there excludes it.
+    let count = || {
+        let op = vlk_ir::ir::Operation::CountTrailingZeros(64);
+        Expr::apply(op, vec![r(1)])
+    };
+    let chosen = || Expr::choice(Cond::Eq, r(1), Expr::number(0), Expr::number(7), count());
+    let blocks = |excluded: u64, value: Expr| {
+        vec![
+            block(0, vec![when(Cond::Eq, r(1), excluded, 2)]),
+            block(
+                1,
+                vec![
+                    store(plus(4, 16), r(1)),
+                    store(r(3), Expr::unfolded(BinOp::Add, value, r(5))),
+                ],
+            ),
+            block(2, vec![ret(r(1))]),
+        ]
+    };
+    let compared = |excluded| verdict(blocks(excluded, chosen()), blocks(excluded, count()));
+    assert_eq!(compared(0), Verdict::Proved);
+    assert!(not_proved(&compared(1)));
+    let application = application(blocks(0, chosen()), blocks(0, count()));
+    let (candidates, _) = super::candidates::candidates(&application, true);
+    let other = Expr::holds(Cond::Ne, 64, r(1), Expr::number(0));
+    assert!(candidates.contains(&(other, Expr::number(1))));
+}
+
+#[test]
 fn a_test_two_ways_that_meet_decide_may_go() {
     if !vlk_smt::smt::z3_available("product validation") {
         return;

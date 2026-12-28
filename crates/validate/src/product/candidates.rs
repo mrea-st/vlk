@@ -8,7 +8,7 @@ use crate::{determined, registers_read, shape};
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_ir::ir::cfg::{Cfg, backward};
 use vlk_ir::ir::semantics::mask;
-use vlk_ir::ir::visit::{for_each_write, reads_memory};
+use vlk_ir::ir::visit::{children, for_each_write, reads_memory};
 use vlk_ir::ir::{BinOp, Block, Cond, Expr, RegRef, Stmt, StmtKind};
 
 /// The statements of the two sides that come from the same instruction, in
@@ -62,6 +62,17 @@ fn by_instruction<'a>(old: &'a [Stmt], new: &'a [Stmt]) -> Option<Vec<(&'a Stmt,
         paired.extend(originals.into_iter().zip(members));
     }
     Some(paired)
+}
+
+/// The statements of `new` with those of `old` they are in place of.
+fn paired<'a>(old: &'a Block, new: &'a Block) -> Vec<(&'a Stmt, &'a Stmt)> {
+    if old.stmts.len() == new.stmts.len() {
+        return old.stmts.iter().zip(&new.stmts).collect();
+    }
+    by_instruction(&old.stmts, &new.stmts).unwrap_or_else(|| {
+        let [old, new] = [old, new].map(|block| block.stmts.iter().filter(|stmt| observable(stmt)));
+        old.zip(new).collect()
+    })
 }
 
 /// Every register equal on the two sides, and an equation for each pair of differing
@@ -224,15 +235,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
     // its place does not.
     let mut replaced: BTreeSet<RegisterIndex> = BTreeSet::new();
     for (old, new) in application.before.iter().zip(&application.after) {
-        let paired: Vec<(&Stmt, &Stmt)> = if old.stmts.len() == new.stmts.len() {
-            old.stmts.iter().zip(&new.stmts).collect()
-        } else if let Some(paired) = by_instruction(&old.stmts, &new.stmts) {
-            paired
-        } else {
-            let old: Vec<&Stmt> = old.stmts.iter().filter(|stmt| observable(stmt)).collect();
-            let new: Vec<&Stmt> = new.stmts.iter().filter(|stmt| observable(stmt)).collect();
-            old.into_iter().zip(new).collect()
-        };
+        let paired = paired(old, new);
         let mut written = (Written::new(*sp), Written::new(*sp));
         // With statements one side lacks, the paired ones are not all of
         // them: what each side has written counting the others too, which
@@ -426,7 +429,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
             push((holds, Expr::number(1)));
         }
     }
-    decided_branches(application, &mut push);
+    decided_tests(application, &mut push);
     // An assignment one side has and the other lacks: its register on that
     // side may hold what its expression computes on the other.
     let mut copies: Vec<(RegisterIndex, RegisterIndex)> = Vec::new();
@@ -939,11 +942,29 @@ fn copied_slots(
     }
 }
 
-/// What may say why a branch goes the one way the rewritten side leaves it, or a switch no way
-/// but those of its cases: the registers it compares may be copies of others or stay a constant
-/// apart from them, or never be equal in their low bits, and other branches on any of these may
-/// have gone either way.
-fn decided_branches(application: &Application, push: &mut impl FnMut(Candidate)) {
+/// Adds to `compared` the registers that the selects of `old` compare where `new` has one value.
+fn decided_selects(old: &Expr, new: &Expr, compared: &mut BTreeSet<RegisterIndex>) {
+    if old == new {
+        return;
+    }
+    if let (Expr::Select(select), false) = (old, matches!(new, Expr::Select(_))) {
+        registers_read(&select.lhs, compared);
+        registers_read(&select.rhs, compared);
+        return;
+    }
+    let [old, new] = [old, new].map(|expr| children(expr).into_iter().collect::<Vec<_>>());
+    if old.len() == new.len() {
+        for (old, new) in old.into_iter().zip(new) {
+            decided_selects(old, new, compared);
+        }
+    }
+}
+
+/// What may say why a branch goes the one way the rewritten side leaves it, a select has the one
+/// value it leaves, or a switch goes no way but those of its cases: the registers it compares may
+/// be copies of others or stay a constant apart from them, or never be equal in their low bits,
+/// and other branches on any of these may have gone either way.
+fn decided_tests(application: &Application, push: &mut impl FnMut(Candidate)) {
     let constant = |stmt: &&Stmt| {
         matches!(
             &stmt.kind,
@@ -956,6 +977,11 @@ fn decided_branches(application: &Application, push: &mut impl FnMut(Candidate))
     };
     let mut compared = BTreeSet::new();
     for (old, new) in application.before.iter().zip(&application.after) {
+        for (old, new) in paired(old, new) {
+            for (old, new) in old.operands().into_iter().zip(new.operands()) {
+                decided_selects(old, new, &mut compared);
+            }
+        }
         let (Some(old), Some(new)) = (old.stmts.last(), new.stmts.last()) else {
             continue;
         };
