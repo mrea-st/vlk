@@ -1,6 +1,7 @@
 //! What a call leaves in the register that passes the first float, for the next call, and in
 //! which argument registers it may leave a result.
 
+use std::cell::LazyCell;
 use std::collections::BTreeSet;
 use vlk_arch::arch::RegisterIndex;
 
@@ -12,7 +13,7 @@ use vlk_program::program::{FloatLeft, Program};
 use vlk_types::types::{CType, CallKind, Convention};
 
 use super::entries::{Entries, Places};
-use super::{Site, Source, for_each_source, lifted, pass, undeclared};
+use super::{Register, Site, Source, for_each_source, lifted, pass, undeclared};
 
 /// How many calls in a row may each return the float of the next.
 const PASSED_ON: u8 = 2;
@@ -58,13 +59,36 @@ fn left_within(program: &Program, stmt: &Stmt, passes: u8) -> FloatLeft {
     left.get_or((target, passes), || left_by(program, target, passes))
 }
 
+/// `site`, a call in `blocks`, with the registers that another call left changed told apart
+/// from those it may have returned a value in. Where `shown`, an import that nothing declares
+/// returns a second word only if a caller reads one.
+pub(super) fn holding_results(
+    program: &Program,
+    convention: Convention,
+    blocks: &[Block],
+    cfg: &LazyCell<Cfg, impl FnOnce() -> Cfg>,
+    shown: bool,
+    mut site: Site,
+) -> Site {
+    for (at, register) in convention.arguments().iter().enumerate() {
+        if matches!(site.integers.get(at), Some(Register::Lost | Register::Held))
+            && convention.integer_results().contains(register)
+            && may_return_in(program, (blocks, cfg), &site, *register, shown)
+        {
+            site.integers[at] = Register::Given;
+        }
+    }
+    site
+}
+
 /// Whether what `register` holds at `site`, a call in `blocks`, may be a result of another
-/// call, whose declaration does not tell otherwise.
-pub(super) fn may_return_in(
+/// call, whose declaration or code does not tell otherwise.
+fn may_return_in(
     program: &Program,
     (blocks, cfg): (&[Block], &Cfg),
     site: &Site,
     register: RegisterIndex,
+    shown: bool,
 ) -> bool {
     let image = program.image();
     let is_site = |stmt: &Stmt| stmt.call().is_some() && stmt.at == site.at;
@@ -83,9 +107,11 @@ pub(super) fn may_return_in(
             if let Some(call) = stmt.call() {
                 let results = call.convention.integer_results();
                 let place = results.iter().position(|result| *result == register);
-                if place.is_some_and(|place| {
-                    returned_words(program, stmt).is_none_or(|words| place < words)
-                }) {
+                let returned = |place| match returned_words(program, stmt) {
+                    Some(words) => place < words,
+                    None => place != 1 || leaves_second(program, stmt, shown),
+                };
+                if place.is_some_and(returned) {
                     return true;
                 }
             }
@@ -99,6 +125,17 @@ pub(super) fn may_return_in(
         );
     }
     false
+}
+
+/// Whether the function that `stmt` calls may leave a second integer result, as far as its
+/// code tells.
+fn leaves_second(program: &Program, stmt: &Stmt, shown: bool) -> bool {
+    let image = program.image();
+    crate::lift::called(image, stmt).is_none_or(|target| {
+        !shown && undeclared(image, target)
+            || image.go_code(target)
+            || crate::analysis::results::registers::second_left(program, target)
+    })
 }
 
 /// How many registers the integer that `stmt`, a call, is declared to return fills.

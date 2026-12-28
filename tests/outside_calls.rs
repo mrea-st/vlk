@@ -1729,6 +1729,43 @@ fn the_second_word_of_a_result_is_an_argument_of_what_only_hands_it_on() {
     }
 }
 
+/// Where a call left the second word of its result, a function may have an argument that it
+/// hands on to one nothing declares: the note for unknown arguments tells so.
+#[test]
+fn an_argument_left_by_a_result_of_two_words_may_be_handed_on() {
+    let source = "struct pair { long a, b; };\n\
+        struct pair make(void);\n\
+        long sink(long, long, long);\n\
+        long pass(struct pair);\n\
+        __attribute__((noinline)) long first(struct pair p, long k) {\n\
+            if (k == 0) return 1; return sink(p.a, p.b, 5) + 1; }\n\
+        __attribute__((noinline)) long second(long k, struct pair p) {\n\
+            if (k == 0) return 1; return sink(7, p.a, p.b) + 1; }\n\
+        long begins(long k) { return first(make(), k) + 1; }\n\
+        long ends(long k) { return second(k, make()) + 1; }\n\
+        long straight(void) { return pass(make()) + 1; }\n";
+    for target in ["x86_64-linux-gnu", "aarch64-linux-gnu", "riscv64-linux-gnu"] {
+        let flags = [&*format!("--target={target}"), "-O2"];
+        let Some(mut binary) = common::compiler::object("left-second", &flags, source) else {
+            continue;
+        };
+        for (name, call) in [
+            ("first", "sink("),
+            ("second", "sink("),
+            ("straight", "pass("),
+        ] {
+            let address = binary.find(name).unwrap().addr;
+            let code = binary.decompile(address, None).unwrap();
+            let body = code.split_once(") {").unwrap().1;
+            let line = body.lines().find(|line| line.contains(call)).unwrap();
+            let noted = line.contains("unknown call arguments");
+            let words = line.split_once(call).unwrap().1.matches(',').count() + 1;
+            let passed = if call == "sink(" { 3 } else { 2 };
+            assert!(noted || words == passed, "{target}: {code}");
+        }
+    }
+}
+
 /// A register that may hold a second result was left without a value only by a call that is
 /// declared to return none.
 #[test]

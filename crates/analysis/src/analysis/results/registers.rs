@@ -400,8 +400,9 @@ pub(super) fn precision_read(
 
 /// Whether the code of the function at `addr`, outside Go, leaves a value in the second
 /// integer result register for nothing but its return. Where it has callers, they tell
-/// whether it returns what a call left there.
-pub(super) fn second_left(program: &Program, addr: u64) -> bool {
+/// whether it returns what a call left there, and of an import that nothing declares,
+/// whether it returns anything there.
+pub(in crate::analysis) fn second_left(program: &Program, addr: u64) -> bool {
     second_left_within(program, addr, PASSED_ON)
 }
 
@@ -412,6 +413,10 @@ fn second_left_within(program: &Program, addr: u64, passes: u8) -> bool {
         let &[first, second, ..] = convention.integer_results() else {
             return false;
         };
+        if undeclared(image, addr) {
+            let uses = super::uses_by_callers(program, addr);
+            return uses.iter().any(|(_, uses)| uses.read & 1 != 0);
+        }
         let Some(shown) = body_shown::of_code(program, addr) else {
             return false;
         };
@@ -433,11 +438,8 @@ fn second_left_within(program: &Program, addr: u64, passes: u8) -> bool {
             else {
                 return false;
             };
-            if undeclared(image, callee) {
-                let uses = super::uses_by_callers(program, callee);
-                return uses.iter().any(|(_, uses)| uses.read & 1 != 0);
-            }
-            !super::declared(image, callee) && second_left_within(program, callee, passes)
+            (undeclared(image, callee) || !super::declared(image, callee))
+                && second_left_within(program, callee, passes)
         };
         blocks.iter().flat_map(|block| &block.stmts).any(of_call)
             && made_to_return(

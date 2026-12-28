@@ -1631,7 +1631,11 @@ fn all(program: &Program) -> ImportArguments {
         }
         read.insert(caller, reads_of(program, caller, &blocks));
         let through = register_calls(program, caller, &blocks);
-        for site in sites_of(image, &blocks, convention, &targets, &through, &leaves) {
+        let cfg = LazyCell::new(|| Cfg::normal(&blocks));
+        for mut site in sites_of(image, &blocks, convention, &targets, &through, &leaves) {
+            if !imports.contains(&site.target) {
+                site = given::holding_results(program, convention, &blocks, &cfg, true, site);
+            }
             sites.entry(site.target).or_default().push((caller, site));
         }
         drop_lift(program, caller);
@@ -2037,22 +2041,17 @@ fn states_in(
         Some(states[..=position].to_vec())
     };
     let cfg = LazyCell::new(|| Cfg::normal(&blocks));
-    let states = |site: &Site| {
-        let mut integers = site.integers.clone();
-        for (state, register) in integers.iter_mut().zip(convention.arguments()) {
-            if results
-                && matches!(state, Register::Lost | Register::Held)
-                && convention.integer_results().contains(register)
-                && given::may_return_in(program, (&blocks, &cfg), site, *register)
-            {
-                *state = Register::Given;
-            }
-        }
-        of(convention.arguments(), &integers)
+    let states = |site: Site| {
+        let site = if results {
+            given::holding_results(program, convention, &blocks, &cfg, false, site)
+        } else {
+            site
+        };
+        of(convention.arguments(), &site.integers)
             .or_else(|| of(float_registers(image, convention), &site.floats))
             .unwrap_or_default()
     };
-    Some(sites.iter().map(states).collect())
+    Some(sites.into_iter().map(states).collect())
 }
 
 /// [`left_unset`], or [`handed_unset`] where the function only has `handed` the register on;
@@ -2571,7 +2570,10 @@ impl Parameters<'_> {
                 let registers = argument_registers(image, convention);
                 let through = register_calls(self.program, caller, &blocks);
                 let leaves = |stmt: &Stmt| given::left(self.program, stmt);
+                let cfg = LazyCell::new(|| Cfg::normal(&blocks));
                 for site in sites_of(image, &blocks, convention, &targets, &through, &leaves) {
+                    let site =
+                        given::holding_results(self.program, convention, &blocks, &cfg, true, site);
                     let site = handing(site, &registers, |register| {
                         read.parameters.contains(register)
                     });

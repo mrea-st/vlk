@@ -49,6 +49,7 @@ compilers/rust_probe.rust1.100 0x3e510 <gimli::read::endian_slice::EndianSlice<g
 compilers/rust_probe.rust1.100 0x458ee rustc_demangle::v0::basic_type: prints an undefined value
 compilers/rust_probe.rust1.66 0x6060 core::slice::sort::break_patterns: reads rcx without assigning it
 compilers/rust_probe.rust1.66 0xc880 gimli::read::line::FileEntryFormat::parse: prints an undefined value
+compilers/rust_probe.rust1.66 0xef40 gimli::read::unit::Attribute<R>::value: prints an undefined value
 compilers/rust_probe.rust1.66 0xf390 gimli::read::unit::AttributeValue<R,Offset>::udata_value: prints an undefined value
 compilers/rust_probe.rust1.66 0x13860 addr2line::ResDwarf<R>::parse: prints an undefined value
 compilers/rust_probe.rust1.66 0x19630 addr2line::function::Function<R>::parse_children: prints an undefined value
