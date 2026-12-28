@@ -135,7 +135,8 @@ struct Derived {
     resolvers: crate::api_hashes::Resolvers,
     analyses: FxHashMap<u64, Result<Analysis, LiftError>>,
     shared_analyses: FxHashMap<u64, Result<Analysis, LiftError>>,
-    /// The functions printed to settle what others leave open, none where one is not printed.
+    /// The functions printed so far with what they leave open, which settles what others do;
+    /// none where one is not printed.
     unsettled: FxHashMap<u64, Option<render::Unit>>,
     /// The structures every function of the binary shares, and whether the
     /// analysis cache lacks them.

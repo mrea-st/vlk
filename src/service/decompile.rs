@@ -21,7 +21,29 @@ impl Binary {
 
     /// The printed function, to be joined with others into a program.
     pub fn decompile_unit(&mut self, addr: u64, deadline: Option<Instant>) -> Result<render::Unit> {
-        Ok(self.decompile_with_hashes(addr, deadline)?.0)
+        self.refresh_project(deadline)?;
+        let addr = self.program.image().code_address(addr);
+        let Some(mut unit) = self.printed_before(addr, deadline)? else {
+            return Ok(self.decompile_with_hashes(addr, deadline)?.0);
+        };
+        self.close(&[addr], &mut [&mut unit], deadline)?;
+        Ok(unit)
+    }
+
+    /// The function as it was printed for another, where what is asked for has nothing more.
+    fn printed_before(
+        &mut self,
+        addr: u64,
+        deadline: Option<Instant>,
+    ) -> Result<Option<render::Unit>> {
+        let Some(Some(unit)) = self.derived.unsettled.get(&addr) else {
+            return Ok(None);
+        };
+        let unit = unit.clone();
+        let plain = !self.printing.instruction_addresses
+            && !(self.printing.string_decoding
+                && !self.decoded_strings_at(addr, deadline)?.is_empty());
+        Ok(plain.then_some(unit))
     }
 
     /// Renders pseudo-C and the external segment-base reads its caller must bind.
@@ -69,6 +91,9 @@ impl Binary {
         };
         let (mut unit, api_hashes) =
             self.render_analysis(analysis, &overrides, &decoded_strings, &kept, deadline)?;
+        if decoded_strings.is_empty() && !self.printing.instruction_addresses {
+            self.derived.unsettled.insert(addr, Some(unit.clone()));
+        }
         self.close(&[addr], &mut [&mut unit], deadline)?;
         Ok((unit, api_hashes))
     }
