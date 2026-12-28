@@ -146,36 +146,34 @@ fn define_composites(ir: &mut FunctionIr, program: &Program) {
         .calls
         .callees
         .iter()
-        .filter(|(_, callee)| callee.composite.is_some());
-    for (target, _) in composites {
+        .filter(|(_, callee)| callee.composite.is_some())
+        .map(|(target, _)| *target)
+        .collect::<Vec<_>>();
+    for target in composites {
         if image.isa == vlk_base::target::Isa::Arm32
-            && dwarf::function_types(image, *target).is_some()
+            && dwarf::function_types(image, target).is_some()
         {
             continue;
         }
-        let Some(declared) = word_calls::declared(program, *target)
-            .or_else(|| super::wide_values::declaration(program, *target))
+        let Some(declared) = word_calls::declared(program, target)
+            .or_else(|| super::wide_values::declaration(program, target))
         else {
             continue;
         };
-        for definition in &declared.unit.definitions {
-            if !ir
-                .types
-                .definitions
-                .iter()
-                .any(|known| known.name == definition.name)
-            {
-                let structure = definition.name.trim_start_matches("struct ");
-                ir.types.members.extend(
-                    declared
-                        .unit
-                        .members
-                        .iter()
-                        .filter(|member| member.structure == structure)
-                        .cloned(),
-                );
-                ir.types.definitions.push(definition.clone());
-            }
+        define(ir, &declared.unit);
+    }
+}
+
+/// Defines here the structures that `unit` defines.
+pub(super) fn define(ir: &mut FunctionIr, unit: &dwarf::UnitTypes) {
+    for definition in &unit.definitions {
+        let known = &mut ir.types.definitions;
+        if !known.iter().any(|known| known.name == definition.name) {
+            let structure = definition.name.trim_start_matches("struct ");
+            let members = unit.members.iter();
+            let members = members.filter(|member| member.structure == structure);
+            ir.types.members.extend(members.cloned());
+            known.push(definition.clone());
         }
     }
 }

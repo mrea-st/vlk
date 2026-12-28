@@ -32,9 +32,18 @@ pub struct Callees {
     /// The positions at which a callee takes a `float`, the low half of the register, if
     /// a vector register passes the argument there. Another argument may be at one too.
     pub single_arguments: std::collections::BTreeMap<u64, Vec<usize>>,
-    /// The registers of all that the calls at some addresses pass, which the declaration of the
-    /// pointer each goes through tells.
-    pub pointer_arguments: std::collections::BTreeMap<u64, Vec<vlk_arch::arch::RegisterIndex>>,
+    /// All that the calls at some addresses pass, as the declaration of the pointer each goes
+    /// through tells.
+    pub pointer_arguments: std::collections::BTreeMap<u64, PointerArguments>,
+}
+
+/// What a call through a pointer passes: the values in the places the convention gives them.
+#[derive(Clone, Debug)]
+pub struct PointerArguments {
+    pub values: Vec<vlk_ir::ir::Expr>,
+    /// Whether a call that lists arguments passes as many of those instead, as other
+    /// variables may hold the values.
+    pub renamed: bool,
 }
 
 #[inline]

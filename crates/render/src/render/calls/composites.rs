@@ -19,15 +19,7 @@ use vlk_types::types::{
 };
 
 pub(super) fn signature<'a>(call: &Stmt, ctx: &'a Ctx<'_>) -> Option<&'a DeclaredSignature> {
-    let Some(Call {
-        target: Some(target),
-        through: None,
-        ..
-    }) = call.call()
-    else {
-        return None;
-    };
-    ctx.ir.callee_composite(*target)
+    ctx.ir.called_composite(call)
 }
 
 /// The declaration of the function a call reaches through a pointer whose type says that it

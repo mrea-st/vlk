@@ -10,7 +10,7 @@ use vlk_ir::ir::{BinOp, Call, CallOutput, Expr, RegRef, Stmt};
 use vlk_loader::loader::Image;
 use vlk_program::program::{Program, Summary, WideValues};
 use vlk_types::types::{
-    AbiLocation, AbiPiece, CallKind, Convention, Passing, RegisterClass, ValueAbi,
+    AbiLocation, AbiPiece, CallKind, Convention, Passing, RegisterClass, SignatureAbi, ValueAbi,
 };
 
 use crate::analysis::wide_values;
@@ -44,23 +44,16 @@ pub(super) fn call(program: &Program, stmt: &mut Stmt, summaries: crate::lift::S
         return;
     };
     let Ok(abi) = &signature.abi else { return };
-    let mut values = Vec::new();
-    for argument in &abi.arguments {
-        let passed: Option<Vec<Expr>> = match &argument.passing {
-            Passing::Direct(pieces) => pieces
-                .iter()
-                .map(|piece| piece_value(program.image(), *kind, *convention, argument, piece))
-                .collect(),
-            Passing::Indirect { pointer, .. } => {
-                word(program.image(), *kind, *convention, *pointer).map(|value| vec![value])
-            }
-        };
-        let Some(passed) = passed else { return };
-        values.extend(passed);
-    }
-    if signature.variadic {
-        values.extend(further(args.take(), &values, abi.result.as_ref()));
-    }
+    let unnamed = |values: &[Expr]| {
+        if signature.variadic {
+            further(args.take(), values, abi.result.as_ref())
+        } else {
+            Vec::new()
+        }
+    };
+    let Some(values) = passed(program.image(), *kind, *convention, abi, unnamed) else {
+        return;
+    };
     let returned: Vec<RegisterIndex> = match abi.result.as_ref().map(|result| &result.passing) {
         None => Vec::new(),
         Some(Passing::Direct(pieces)) => pieces
@@ -71,20 +64,8 @@ pub(super) fn call(program: &Program, stmt: &mut Stmt, summaries: crate::lift::S
             })
             .collect(),
         Some(Passing::Indirect {
-            pointer,
-            returned_pointer,
-        }) => {
-            let Some(address) = word(program.image(), *kind, *convention, *pointer) else {
-                return;
-            };
-            let at = if convention.indirect_result().is_some() {
-                values.len()
-            } else {
-                0
-            };
-            values.insert(at, address);
-            returned_pointer.iter().copied().collect()
-        }
+            returned_pointer, ..
+        }) => returned_pointer.iter().copied().collect(),
     };
     *args = Some(values);
     *floats_named = true;
@@ -99,6 +80,42 @@ pub(super) fn call(program: &Program, stmt: &mut Stmt, summaries: crate::lift::S
         })
         .collect();
     call.set_outputs(outputs);
+}
+
+/// What a call passes to a function whose parameters and result `abi` places: the words of
+/// each parameter, those that `further` adds to them, and the address of a result in memory,
+/// before all others or, where it has a register of its own, after them.
+pub(super) fn passed(
+    image: &Image,
+    kind: CallKind,
+    convention: Convention,
+    abi: &SignatureAbi,
+    further: impl FnOnce(&[Expr]) -> Vec<Expr>,
+) -> Option<Vec<Expr>> {
+    let mut values = Vec::new();
+    for argument in &abi.arguments {
+        match &argument.passing {
+            Passing::Direct(pieces) => {
+                for piece in pieces {
+                    values.push(piece_value(image, kind, convention, argument, piece)?);
+                }
+            }
+            Passing::Indirect { pointer, .. } => {
+                values.push(word(image, kind, convention, *pointer)?);
+            }
+        }
+    }
+    values.extend(further(&values));
+    if let Some(Passing::Indirect { pointer, .. }) = abi.result.as_ref().map(|value| &value.passing)
+    {
+        let at = if convention.indirect_result().is_some() {
+            values.len()
+        } else {
+            0
+        };
+        values.insert(at, word(image, kind, convention, *pointer)?);
+    }
+    Some(values)
 }
 
 /// Those of the arguments counted for a call of a variadic function that its declaration

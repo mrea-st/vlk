@@ -274,7 +274,10 @@ fn pointer_type<'a>(call: &Stmt, ctx: &'a Ctx<'_>) -> Option<&'a vlk_types::type
     at.and_then(|at| ctx.ir.calls.pointer_calls.get(&at))
         .or_else(|| declared_pointer(through, args.as_ref()?.len(), ctx))
         // Where a structure is returned takes its layout, which the type does not give.
-        .filter(|ty| !matches!(ty, CType::Function { ret, .. } if ret.record().is_some()))
+        .filter(|ty| {
+            ctx.ir.called_composite(call).is_some()
+                || !matches!(ty, CType::Function { ret, .. } if ret.record().is_some())
+        })
 }
 
 /// The function type `through` is declared to point to, where the call passes what such a

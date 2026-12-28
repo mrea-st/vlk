@@ -170,13 +170,15 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
             }
         };
         if let Some((_, arguments)) = super::composites::arguments(call, signature, &scalar, ctx) {
-            ctx.taken.borrow_mut().insert(callee.clone());
             let returns_used = returns_used(call, ctx);
-            ctx.call_returns_used
-                .borrow_mut()
-                .entry(callee.clone())
-                .and_modify(|seen| *seen |= returns_used)
-                .or_insert(returns_used);
+            if through.is_none() {
+                ctx.taken.borrow_mut().insert(callee.clone());
+                ctx.call_returns_used
+                    .borrow_mut()
+                    .entry(callee.clone())
+                    .and_modify(|seen| *seen |= returns_used)
+                    .or_insert(returns_used);
+            }
             let name = if known.recovered && through.is_none() {
                 super::open::callee(&callee, arguments.len(), returns_used, &ctx.opened)
             } else {

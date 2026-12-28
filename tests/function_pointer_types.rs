@@ -85,7 +85,7 @@ fn calls_through_declared_pointers_pass_nothing_else() {
 }
 
 /// Where the function returns its result in memory the address of that is an argument before
-/// the declared ones, unless the convention has a register of its own for it.
+/// the declared ones, or in a register of its own, and the object there takes the result.
 #[test]
 fn calls_through_declared_pointers_pass_the_address_of_a_result_in_memory() {
     let source = "struct big { long a, b, c, d, e; };\n\
@@ -101,17 +101,19 @@ fn calls_through_declared_pointers_pass_the_address_of_a_result_in_memory() {
                   long of_parameter(struct big (*f)(long, int *), long x, int *p) {\n\
                       struct big r = f(x, p); return r.a + r.e; }\n";
     // 32-bit PowerPC returns every structure in memory.
-    for (target, small) in [
-        ("x86_64-linux-gnu", false),
-        ("x86_64-pc-windows-gnu", false),
-        ("i686-linux-gnu", true),
-        ("armv7-linux-gnueabihf", false),
-        ("riscv64-linux-gnu", false),
-        ("riscv32-linux-gnu", false),
-        ("mips-linux-gnu", true),
-        ("mips64el-linux-gnuabi64", false),
-        ("powerpc-linux-gnu", true),
-        ("powerpc64le-linux-gnu", false),
+    for (target, words, small) in [
+        ("x86_64-linux-gnu", false, false),
+        ("x86_64-pc-windows-gnu", false, false),
+        ("aarch64-linux-gnu", false, false),
+        ("arm64-apple-macos", false, false),
+        ("i686-linux-gnu", true, true),
+        ("armv7-linux-gnueabihf", true, false),
+        ("riscv64-linux-gnu", false, false),
+        ("riscv32-linux-gnu", true, false),
+        ("mips-linux-gnu", true, true),
+        ("mips64el-linux-gnuabi64", false, false),
+        ("powerpc-linux-gnu", true, true),
+        ("powerpc64le-linux-gnu", false, false),
     ] {
         let target_flag = format!("--target={target}");
         let flags = [target_flag.as_str(), "-O2", "-g"];
@@ -125,7 +127,24 @@ fn calls_through_declared_pointers_pass_the_address_of_a_result_in_memory() {
             ("of_parameter", true),
         ] {
             let code = decompiled(&mut binary, name);
-            assert!(!code.contains("unknown call arguments"), "{target}\n{code}");
+            // Structures are not declared on this platform, and no list shows the register.
+            let unknown = target == "arm64-apple-macos" && address;
+            assert_eq!(
+                code.contains("unknown call arguments"),
+                unknown,
+                "{target}\n{code}"
+            );
+            if target == "arm64-apple-macos" {
+                continue;
+            }
+            // The 64-bit conventions print the call as C has it, with the structure as its value.
+            if !words {
+                let member = code.contains("(x, p).c");
+                let object =
+                    (code.lines()).any(|line| line.contains(" = ") && line.ends_with("(x, p);"));
+                assert!(if address { object } else { member }, "{target}\n{code}");
+                continue;
+            }
             let whole = code.contains("(x, p)");
             let after_address = code.contains(", x, p)");
             assert_eq!(

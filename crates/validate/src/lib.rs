@@ -10,6 +10,7 @@ use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use vlk_analysis::observer::PointerArguments;
 use vlk_arch::arch::RegisterIndex;
 
 pub mod boundary;
@@ -1047,40 +1048,36 @@ fn whole(
 fn declare_pointer_calls(
     before: &mut FunctionIr,
     after: &mut FunctionIr,
-    declared: &BTreeMap<u64, Vec<RegisterIndex>>,
+    declared: &BTreeMap<u64, PointerArguments>,
 ) {
-    let isa = before.isa;
-    let whole = |register: &RegisterIndex| {
-        Expr::reg(*register, vlk_arch::arch::register_bits(isa, *register))
-    };
-    for (call, registers) in calls_at(before, declared) {
+    for (call, passed) in calls_at(before, declared) {
         match &mut call.args {
-            Some(args) if args.len() < registers.len() => continue,
-            Some(args) => args.truncate(registers.len()),
-            args => *args = Some(registers.iter().map(whole).collect()),
+            Some(args) if passed.renamed && args.len() < passed.values.len() => continue,
+            Some(args) if passed.renamed => args.truncate(passed.values.len()),
+            args => *args = Some(passed.values.clone()),
         }
         call.floats_named = true;
         call.undecided = false;
     }
-    for (call, registers) in calls_at(after, declared) {
+    for (call, passed) in calls_at(after, declared) {
         if let Some(args) = &mut call.args
             && call.floats_named
-            && args.len() < registers.len()
+            && args.len() < passed.values.len()
         {
-            args.resize(registers.len(), Expr::number(0));
+            args.resize(passed.values.len(), Expr::number(0));
         }
     }
 }
 
 fn calls_at<'a>(
     ir: &'a mut FunctionIr,
-    declared: &'a BTreeMap<u64, Vec<RegisterIndex>>,
-) -> impl Iterator<Item = (&'a mut vlk_ir::ir::Call, &'a [RegisterIndex])> {
+    declared: &'a BTreeMap<u64, PointerArguments>,
+) -> impl Iterator<Item = (&'a mut vlk_ir::ir::Call, &'a PointerArguments)> {
     (ir.code.blocks.iter_mut())
         .flat_map(|block| &mut block.stmts)
         .filter_map(|stmt| {
-            let registers = declared.get(&stmt.at?)?;
-            Some((stmt.call_mut()?, &registers[..]))
+            let passed = declared.get(&stmt.at?)?;
+            Some((stmt.call_mut()?, passed))
         })
 }
 

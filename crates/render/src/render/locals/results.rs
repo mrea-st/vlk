@@ -110,16 +110,8 @@ pub(super) fn apply(
 /// The structure a call returns in the memory it passes last, if it calls
 /// a function the program declares so.
 fn returned<'a>(ir: &'a FunctionIr, stmt: &Stmt) -> Option<&'a Structure> {
-    let Some(Call {
-        target: Some(target),
-        through: None,
-        convention,
-        ..
-    }) = stmt.call()
-    else {
-        return None;
-    };
-    let signature = ir.callee_composite(*target)?;
+    let Call { convention, .. } = stmt.call()?;
+    let signature = ir.called_composite(stmt)?;
     let result = signature.abi.as_ref().ok()?.result.as_ref()?;
     let Passing::Indirect {
         pointer: AbiLocation::Register(register),

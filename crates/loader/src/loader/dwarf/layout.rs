@@ -12,10 +12,8 @@ use vlk_types::types::{AbiIssue, CType, Precision};
 
 type Reader<'a> = EndianSlice<'a, RunTimeEndian>;
 
-pub(super) fn plain_function(
-    unit: &Unit<Reader<'_>>,
-    function: &gimli::DebuggingInformationEntry<Reader<'_>>,
-) -> Result<(), AbiIssue> {
+/// Whether the unit is of C, whose structures a function takes and returns by layout alone.
+pub(super) fn plain_types(unit: &Unit<Reader<'_>>) -> Result<(), AbiIssue> {
     let mut entries = unit.entries();
     let dfs = entries.next_dfs().map_err(|_| AbiIssue::UnknownLayout)?;
     let root = dfs.ok_or(AbiIssue::UnknownLayout)?;
@@ -25,6 +23,14 @@ pub(super) fn plain_function(
     if Language::from_dwarf(language) != Language::C {
         return Err(AbiIssue::UnsupportedProfile);
     }
+    Ok(())
+}
+
+pub(super) fn plain_function(
+    unit: &Unit<Reader<'_>>,
+    function: &gimli::DebuggingInformationEntry<Reader<'_>>,
+) -> Result<(), AbiIssue> {
+    plain_types(unit)?;
     match attribute(function, gimli::DW_AT_calling_convention) {
         None | Some(AttributeValue::CallingConvention(gimli::DW_CC_normal)) => Ok(()),
         _ => Err(AbiIssue::UnsupportedProfile),

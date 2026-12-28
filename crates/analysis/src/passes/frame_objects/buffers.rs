@@ -191,17 +191,9 @@ pub(super) fn lowest_frame(frames: &Displacements) -> i64 {
 /// The bytes a call writes at the result address it passes last, to a
 /// callee returning a structure in memory: those of the structure it defines.
 fn returned_bytes(ir: &FunctionIr, stmt: &Stmt) -> Option<i64> {
-    let Some(Call {
-        target: Some(target),
-        through: None,
-        convention,
-        ..
-    }) = stmt.call()
-    else {
-        return None;
-    };
+    let Call { convention, .. } = stmt.call()?;
     let result = ir
-        .callee_composite(*target)?
+        .called_composite(stmt)?
         .abi
         .as_ref()
         .ok()?

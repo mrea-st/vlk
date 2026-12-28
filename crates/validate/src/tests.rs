@@ -550,12 +550,14 @@ fn a_call_through_a_declared_pointer_passes_all_that_the_declaration_names() {
         let ret = Stmt::ret(Expr::number(0));
         FunctionIr::single_block(vlk_base::target::Isa::X86_64, vec![call, ret])
     };
-    let named = |count: usize| {
-        let whole = |register: &RegisterIndex| Expr::reg(*register, 64);
-        Some(registers[..count].iter().map(whole).collect::<Vec<_>>())
-    };
+    let whole = |register: &RegisterIndex| Expr::reg(*register, 64);
+    let named = |count: usize| Some(registers[..count].iter().map(whole).collect::<Vec<_>>());
     let verdict = |before, args, declared: Option<usize>| {
-        let pointer_arguments = declared.map(|count| (0x10, registers[..count].to_vec()));
+        let pointer_arguments = declared.map(|count| {
+            let values = registers[..count].iter().map(whole).collect();
+            let renamed = false;
+            (0x10, PointerArguments { values, renamed })
+        });
         let callees = vlk_analysis::observer::Callees {
             pointer_arguments: pointer_arguments.into_iter().collect(),
             ..Default::default()

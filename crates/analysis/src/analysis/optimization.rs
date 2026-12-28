@@ -127,9 +127,9 @@ fn pass_declared(
     rewritten: bool,
 ) {
     let pointer_arguments = |ir: &FunctionIr| crate::observer::Callees {
-        pointer_arguments: super::call_arguments::declared_calls(ir, image, declared)
+        pointer_arguments: super::call_arguments::declared_calls(ir, image, declared, rewritten)
             .into_iter()
-            .map(|call| (call.at, call.registers))
+            .filter_map(super::call_arguments::DeclaredCall::arguments)
             .collect(),
         ..Default::default()
     };

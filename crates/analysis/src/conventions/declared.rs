@@ -124,16 +124,15 @@ pub(crate) fn places(types: &FunctionTypes, abi: Abi) -> Result<SignatureAbi, Ab
     abi.place(&arguments, named, result.as_ref())
 }
 
-/// The registers in which a call under `convention` of a function of the type `function` passes
-/// all it does, integers and the address of a result in memory; none where that needs another
-/// place, or where `types`, the declaration of the function that makes the call, does not tell.
-/// An address that has a register of its own is no argument.
-pub(crate) fn integers_passed(
+/// The declaration of a function of the type `function` as a call under `convention` in the
+/// function that `types` declares sees it; none where the places of all it takes and returns
+/// are not known.
+pub(crate) fn pointed(
     image: &Image,
     types: &FunctionTypes,
     function: &CType,
     convention: Convention,
-) -> Option<Vec<RegisterIndex>> {
+) -> Option<FunctionTypes> {
     let CType::Function {
         params,
         ret,
@@ -143,51 +142,63 @@ pub(crate) fn integers_passed(
     else {
         return None;
     };
-    let layout = |ty: &CType| super::undescribed::value_layout(ty, image.isa);
-    let integer = |ty: &&CType| ty.integer().is_some() || ty.is_pointer();
-    let arguments = params
-        .iter()
-        .map(|ty| Some(ty).filter(integer).and_then(layout));
-    let arguments = arguments.collect::<Option<Vec<_>>>()?;
-    let result = if **ret == CType::Void || convention.indirect_result().is_some() {
+    let layout = |ty: &CType| {
+        super::undescribed::value_layout(ty, image.isa).or_else(|| {
+            let unit = types.source.function.unit;
+            vlk_loader::loader::dwarf::record_layout(image, unit, ty.record()?)
+        })
+    };
+    let typed = |ty: &CType| Some((ty.clone(), layout(ty)?));
+    let params = params.iter().map(|ty| {
+        let (ty, layout) = typed(ty)?;
+        Some((ty, Ok(layout)))
+    });
+    let params = params.collect::<Option<Vec<_>>>()?;
+    let ret = if **ret == CType::Void {
         None
     } else {
-        Some(layout(ret).or_else(|| {
-            types.abi.ok()?;
-            let unit = types.source.function.unit;
-            vlk_loader::loader::dwarf::record_layout(image, unit, ret.record()?)
-        })?)
+        Some(typed(ret)?)
     };
-    let places = (image.abi(convention))
-        .place(&arguments, None, result.as_ref())
-        .ok()?;
-    let address = places
-        .result
-        .iter()
-        .filter_map(|value| match value.passing {
-            Passing::Indirect { pointer, .. } => Some(Some(pointer)),
-            Passing::Direct(_) => None,
-        });
-    let arguments = places.arguments.iter().map(|value| match &value.passing {
-        Passing::Direct(pieces) => match &pieces[..] {
-            [piece] => Some(piece.location),
-            _ => None,
-        },
-        Passing::Indirect { .. } => None,
+    let abi = image.abi(convention);
+    Some(super::undescribed::undescribed(params, ret, abi))
+}
+
+/// The registers that pass all a call of the function takes, integers and the address of a
+/// result in memory; none where that needs another place.
+pub(crate) fn integers_passed(
+    types: &FunctionTypes,
+    signature: &SignatureAbi,
+) -> Option<Vec<RegisterIndex>> {
+    let integer = |(_, ty): &(_, Option<CType>)| {
+        ty.as_ref()
+            .is_some_and(|ty| ty.integer().is_some() || ty.is_pointer())
+    };
+    if !types.params.iter().all(integer) {
+        return None;
+    }
+    let address = signature.result.iter().filter_map(|value| {
+        let Passing::Indirect { pointer, .. } = value.passing else {
+            return None;
+        };
+        Some(Some(pointer))
     });
-    let passed = address
-        .chain(arguments)
-        .zip(
-            convention
-                .arguments()
-                .iter()
-                .map(Some)
-                .chain(std::iter::repeat(None)),
-        )
-        .map(|(place, next)| match place? {
-            AbiLocation::Register(register) => next.copied().filter(|next| *next == register),
-            AbiLocation::Stack(_) => None,
+    let arguments = signature
+        .arguments
+        .iter()
+        .map(|value| match &value.passing {
+            Passing::Direct(pieces) => match &pieces[..] {
+                [piece] => Some(piece.location),
+                _ => None,
+            },
+            Passing::Indirect { .. } => None,
         });
+    let mut registers = signature.convention.arguments().iter();
+    let passed = address.chain(arguments).map(|place| match place? {
+        AbiLocation::Register(register) => {
+            registers.next().copied().filter(|next| *next == register)
+        }
+        AbiLocation::Stack(_) => None,
+    });
     passed.collect()
 }
 

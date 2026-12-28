@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use vlk_arch::arch::RegisterIndex;
 
-use super::{Block, Blocks, Callee, ConstantTable, ResultExtensions, Stmt};
+use super::{Block, Blocks, Call, Callee, ConstantTable, ResultExtensions, Stmt};
 use vlk_base::target::{FloatAbi, Isa};
 use vlk_types::types::{
     Access, CType, Convention, DebugLocal, DeclaredSignature, Definition, EntryAlignment,
@@ -128,6 +128,9 @@ pub struct Calls {
     /// The function type the debug information declares for the pointer
     /// each call, by its address, goes through.
     pub pointer_calls: BTreeMap<u64, CType>,
+    /// The declaration, with its places, of the function each of them reaches that takes or
+    /// returns a structure, a union or a scalar of 16 bytes.
+    pub pointer_signatures: BTreeMap<u64, DeclaredSignature>,
     /// The positions of the arguments each call, by address, passes as doubles
     /// where no declaration tells: those of a variadic function of the program,
     /// and the parameters handed on in floating-point registers.
@@ -188,6 +191,18 @@ impl FunctionIr {
     /// The declaration of the function at `address`, where it takes or returns a structure.
     pub fn callee_composite(&self, address: u64) -> Option<&DeclaredSignature> {
         self.callee(address)?.composite.as_ref()
+    }
+
+    /// The declaration of the function `stmt` calls, directly or through a pointer, where it
+    /// takes or returns a structure.
+    pub fn called_composite(&self, stmt: &Stmt) -> Option<&DeclaredSignature> {
+        let Call {
+            target, through, ..
+        } = stmt.call()?;
+        match through {
+            None => self.callee_composite((*target)?),
+            Some(_) => self.calls.pointer_signatures.get(&stmt.at?),
+        }
     }
 
     pub fn single_block(isa: Isa, stmts: Vec<Stmt>) -> Self {

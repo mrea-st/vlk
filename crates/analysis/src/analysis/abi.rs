@@ -119,6 +119,17 @@ fn called_by_types(
     Some(signature)
 }
 
+/// The declaration `types` of a function a pointer points to, as [`composite_call`] gives that
+/// of one with an address, where `unit` has the structures it names.
+pub(super) fn pointed_composite(
+    types: &FunctionTypes,
+    unit: &std::sync::Arc<vlk_loader::loader::dwarf::UnitTypes>,
+) -> Option<DeclaredSignature> {
+    let wide = |abi: vlk_types::types::Abi| !abi.convention.splits_wide_arguments();
+    (types.abi.is_ok_and(wide) && (has_aggregate(types) || has_wide_scalar(types)))
+        .then(|| called_by_types(types, || unit.clone()))?
+}
+
 /// The words a call of a function so declared passes.
 fn passed_words(abi: &SignatureAbi) -> usize {
     let value = |value: &ValueAbi| match &value.passing {

@@ -659,7 +659,7 @@ fn unit_at<'a>(dwarf: &Dwarf<Reader<'a>>, offset: usize) -> Option<Unit<Reader<'
 }
 
 /// The layout of the structure or union that types of the unit at `unit` call `name`, where all
-/// it defines of that name have the same.
+/// it defines of that name have the same and the language passes it by its layout alone.
 pub fn record_layout(
     image: &Image,
     unit: u64,
@@ -667,6 +667,7 @@ pub fn record_layout(
 ) -> Option<vlk_types::types::abi::TypeLayout> {
     let dwarf = load(image);
     let unit = unit_at(&dwarf, usize::try_from(unit).ok()?)?;
+    layout::plain_types(&unit).ok()?;
     let unit = Types::of_unit(unit).on(image, &dwarf);
     aggregates::layout_of(&dwarf, &unit, name)
 }

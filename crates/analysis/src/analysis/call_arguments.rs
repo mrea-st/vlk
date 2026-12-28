@@ -3,10 +3,11 @@ use vlk_arch::arch::RegisterIndex;
 
 use crate::analysis::word_calls::Declared;
 use crate::lift::system_calls::system_call;
+use crate::observer::PointerArguments;
 use vlk_ir::ir::visit::collect_used;
 use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
 use vlk_types::types::abi::LayoutKind;
-use vlk_types::types::{CType, CallKind, Convention, Registers};
+use vlk_types::types::{CType, CallKind, Convention, DeclaredSignature, Registers};
 
 use super::import_arguments::{AtPointerCall, at_pointer_calls, integers_passed};
 
@@ -541,20 +542,29 @@ pub(super) fn set_up_arguments(
     }
 }
 
-/// A call through a pointer to a declared function, which passes all it does in registers of
-/// integers.
+/// A call through a pointer to a declared function.
 pub(super) struct DeclaredCall {
     position: usize,
-    pub(super) at: u64,
+    at: u64,
     function: CType,
-    pub(super) registers: Vec<RegisterIndex>,
+    /// What it passes, where that is known, with the declaration of a function that takes or
+    /// returns a structure.
+    passed: Option<(Option<DeclaredSignature>, PointerArguments)>,
 }
 
-/// Those calls of the entry block, but for the ones whose declaration is known already.
+impl DeclaredCall {
+    pub(super) fn arguments(self) -> Option<(u64, PointerArguments)> {
+        Some((self.at, self.passed?.1))
+    }
+}
+
+/// Those calls of the entry block, but for the ones whose declaration is known already. Where
+/// the function was `rewritten` other variables may hold what was in the registers.
 pub(super) fn declared_calls(
     ir: &FunctionIr,
     image: &vlk_loader::loader::Image,
     declared: Option<&Declared>,
+    rewritten: bool,
 ) -> Vec<DeclaredCall> {
     let mut calls = Vec::new();
     let (Some(declared), Some(block)) = (declared, ir.code.blocks.first()) else {
@@ -566,31 +576,55 @@ pub(super) fn declared_calls(
         if let Some(at) = stmt
             .at
             .filter(|at| !ir.calls.pointer_calls.contains_key(at))
-            && let Some(Call {
+            && let Some(call) = stmt.call()
+            && let Call {
                 target: None,
                 through: Some(through),
                 convention,
                 ..
-            }) = stmt.call()
+            } = call
             && let Some(through) = entered.terms(through, word)
             && let Some(function) = declared_function(&through, declared, *convention, ir.isa)
-            && let Some(registers) = crate::conventions::declared::integers_passed(
-                image,
-                &declared.types,
-                &function,
-                *convention,
-            )
         {
             calls.push(DeclaredCall {
                 position,
                 at,
+                passed: declared_arguments(image, declared, &function, call, rewritten),
                 function,
-                registers,
             });
         }
         entered.follow(stmt, word);
     }
     calls
+}
+
+/// What [`DeclaredCall::passed`] has for `call` of a function of the type `function`.
+fn declared_arguments(
+    image: &vlk_loader::loader::Image,
+    declared: &Declared,
+    function: &CType,
+    call: &Call,
+    rewritten: bool,
+) -> Option<(Option<DeclaredSignature>, PointerArguments)> {
+    use crate::conventions::declared::{callee_declaration, integers_passed, pointed};
+    let types = pointed(image, &declared.types, function, call.convention)?;
+    if !rewritten && let Some(signature) = super::abi::pointed_composite(&types, &declared.unit) {
+        let abi = signature.abi.as_ref().ok()?;
+        let none = |_: &[Expr]| Vec::new();
+        let values = super::composites::passed(image, call.kind, call.convention, abi, none)?;
+        let arguments = PointerArguments {
+            values,
+            renamed: false,
+        };
+        return Some((Some(signature), arguments));
+    }
+    let registers = integers_passed(&types, callee_declaration(&types).abi.as_ref().ok()?)?;
+    let whole = |register| Expr::reg(register, vlk_arch::arch::register_bits(image.isa, register));
+    let arguments = PointerArguments {
+        values: registers.into_iter().map(whole).collect(),
+        renamed: rewritten,
+    };
+    Some((None, arguments))
 }
 
 /// Gives each of them the arguments the declaration has, whatever the code shows it to pass.
@@ -602,27 +636,36 @@ pub(super) fn pass_declared(
     declared: Option<&Declared>,
     rewritten: bool,
 ) {
-    let isa = ir.isa;
-    for declared in declared_calls(ir, image, declared) {
-        let Some(call) = ir.code.blocks[0].stmts[declared.position].call_mut() else {
+    for found in declared_calls(ir, image, declared, rewritten) {
+        let Some(call) = ir.code.blocks[0].stmts[found.position].call_mut() else {
             continue;
         };
-        let whole = |register: &RegisterIndex| {
-            Expr::reg(*register, vlk_arch::arch::register_bits(isa, *register))
+        let Some((signature, arguments)) = found.passed else {
+            // The address of a result in memory may be in a register no list shows.
+            let CType::Function { ret, .. } = &found.function else {
+                continue;
+            };
+            call.undecided |= ret.record().is_some() && call.convention.indirect_result().is_some();
+            continue;
         };
-        let count = declared.registers.len();
+        let PointerArguments { values, renamed } = arguments;
+        let count = values.len();
         match &mut call.args {
-            Some(args) if rewritten && !call.floats_named && args.len() >= count => {
+            Some(args) if renamed && !call.floats_named && args.len() >= count => {
                 args.truncate(count);
             }
-            Some(_) if rewritten => {}
-            args => *args = Some(declared.registers.iter().map(whole).collect()),
+            Some(_) if renamed => {}
+            args => *args = Some(values),
         }
         if call.args.as_ref().is_some_and(|args| args.len() == count) {
             call.floats_named = true;
             call.undecided = false;
         }
-        (ir.calls.pointer_calls).insert(declared.at, declared.function);
+        if let (Some(signature), Some(declared)) = (signature, declared) {
+            super::callees::define(ir, &declared.unit);
+            ir.calls.pointer_signatures.insert(found.at, signature);
+        }
+        ir.calls.pointer_calls.insert(found.at, found.function);
     }
 }
 
@@ -694,10 +737,9 @@ fn in_entry_terms(
 }
 
 /// The function type the debug information declares for the pointer
-/// `through`, written in the registers as the function was entered, where
-/// the call passes each parameter in an integer register: a parameter, a
-/// global, or a member of a global structure or of one a parameter points
-/// to.
+/// `through`, written in the registers as the function was entered: a
+/// parameter, a global, or a member of a global structure or of one a
+/// parameter points to.
 fn declared_function(
     through: &Expr,
     declared: &Declared,
@@ -744,7 +786,7 @@ fn declared_function(
                             .ty
                             .clone()
                     };
-                    return function(&pointer, registers.len(), in_registers);
+                    return function(&pointer);
                 }
                 Expr::Reg { index, .. } => (*index, 0),
                 Expr::Bin {
@@ -770,25 +812,13 @@ fn declared_function(
         }
         _ => return None,
     };
-    function(&pointer, registers.len(), in_registers)
+    function(&pointer)
 }
 
-fn function(
-    pointer: &CType,
-    registers: usize,
-    in_registers: impl Fn(&CType) -> bool,
-) -> Option<CType> {
-    let CType::Pointer(function) = pointer else {
-        return None;
-    };
-    let CType::Function {
-        params,
-        variadic: false,
-        ..
-    } = function.as_ref()
-    else {
-        return None;
-    };
-    (params.len() <= registers && params.iter().all(in_registers))
-        .then(|| function.as_ref().clone())
+fn function(pointer: &CType) -> Option<CType> {
+    match pointer {
+        CType::Pointer(function) => Some(function.as_ref().clone())
+            .filter(|function| matches!(function, CType::Function { .. })),
+        _ => None,
+    }
 }
