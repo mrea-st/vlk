@@ -226,6 +226,54 @@ fn a_called_member_is_that_of_the_parameter_in_the_register() {
     }
 }
 
+/// A float is passed in a register of its own, and what the registers have no room for on the
+/// stack: the call lists all in the order of the declaration.
+#[test]
+fn calls_through_declared_pointers_pass_floats_and_words_of_the_stack() {
+    let source = "struct ops { long tag; long (*mix)(double, long); double (*narrow)(float, int, double);\n\
+                      void (*last)(long, double); long (*floats)(double, double, double, double,\n\
+                      double, double, double, double, double); long (*words)(long, long, long, long,\n\
+                      long, long, long, long, long); };\n\
+                  long mix(double d, long x, struct ops *o) { return o->mix(d, x) + 1; }\n\
+                  double narrow(struct ops *o, int i, float f, double d) {\n\
+                      return o->narrow(f, i, d) + 1; }\n\
+                  void last(struct ops *o, long x, double d) { o->last(x, d); }\n\
+                  long floats(struct ops *o, double d, double e) {\n\
+                      return o->floats(d, d, d, d, d, d, d, d, e) + 1; }\n\
+                  long words(struct ops *o, long x, long y) {\n\
+                      return o->words(x, x, x, x, x, x, x, x, y) + 1; }\n";
+    for target in [
+        "x86_64-linux-gnu",
+        "x86_64-pc-windows-gnu",
+        "aarch64-linux-gnu",
+        "arm64-apple-macos",
+        "riscv64-linux-gnu",
+        "powerpc64le-linux-gnu",
+        "mips64el-linux-gnuabi64",
+    ] {
+        let target_flag = format!("--target={target}");
+        let flags = [target_flag.as_str(), "-O2", "-g"];
+        let Some(mut binary) = common::compiler::object("declared-floats", &flags, source) else {
+            continue;
+        };
+        for (name, call) in [
+            ("mix", "mix(d, x)"),
+            ("narrow", "narrow(f, i, d)"),
+            ("last", "last(x, d)"),
+            ("floats", "(d, d, d, d, d, d, d, d, e)"),
+            ("words", "(x, x, x, x, x, x, x, x, y)"),
+        ] {
+            // Where a Mach-O function has a parameter after a float is not known.
+            if name == "mix" && target.ends_with("macos") {
+                continue;
+            }
+            let code = decompiled(&mut binary, name);
+            assert!(code.contains(call), "{target}\n{code}");
+            assert!(!code.contains("unknown call arguments"), "{target}\n{code}");
+        }
+    }
+}
+
 /// A pointer still in its register where it is called is passed to the function it points
 /// to only where its type declares a parameter, and with it what the function was given for
 /// the next.

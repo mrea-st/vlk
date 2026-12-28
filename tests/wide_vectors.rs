@@ -512,10 +512,14 @@ fn floats_and_vectors_are_passed_through_pointers() {
                 assert!(given.contains(values), "{options:?}\n{given}");
             }
             let open = common::printed(&mut binary, "kept");
-            assert!(
-                open.contains("/* unknown call arguments */"),
-                "{options:?}\n{open}"
-            );
+            if debug == "-g0" {
+                assert!(
+                    open.contains("/* unknown call arguments */"),
+                    "{options:?}\n{open}"
+                );
+            } else {
+                assert!(open.contains(" = f(a);"), "{options:?}\n{open}");
+            }
             if !target.contains(std::env::consts::ARCH) {
                 continue;
             }

@@ -639,9 +639,16 @@ fn declared_arguments(
     call: &Call,
     rewritten: bool,
 ) -> Option<(Option<DeclaredSignature>, PointerArguments)> {
-    use crate::conventions::declared::{callee_declaration, integers_passed, pointed};
+    use crate::conventions::declared::{
+        callee_declaration, has_aggregate, has_wide_scalar, integers_passed, pointed,
+    };
     let types = pointed(image, &declared.types, function, call.convention)?;
-    if !rewritten && let Some(signature) = super::abi::pointed_composite(&types, &declared.unit) {
+    let plain = callee_declaration(&types);
+    let scalars = !call.convention.splits_wide_arguments()
+        && !has_aggregate(&types)
+        && !has_wide_scalar(&types);
+    let composite = super::abi::pointed_composite(&types, &declared.unit);
+    if !rewritten && let Some(signature) = composite.as_ref().or(scalars.then_some(&plain)) {
         let abi = signature.abi.as_ref().ok()?;
         let none = |_: &[Expr]| Vec::new();
         let values = super::composites::passed(image, call.kind, call.convention, abi, none)?;
@@ -649,9 +656,9 @@ fn declared_arguments(
             values,
             renamed: false,
         };
-        return Some((Some(signature), arguments));
+        return Some((composite, arguments));
     }
-    let registers = integers_passed(&types, callee_declaration(&types).abi.as_ref().ok()?)?;
+    let registers = integers_passed(&types, plain.abi.as_ref().ok()?)?;
     let whole = |register| Expr::reg(register, vlk_arch::arch::register_bits(image.isa, register));
     let arguments = PointerArguments {
         values: registers.into_iter().map(whole).collect(),
@@ -674,6 +681,11 @@ pub(super) fn pass_declared(
             continue;
         };
         let Some((signature, arguments)) = found.passed else {
+            // What is no integer may be in a register no list shows.
+            if let CType::Function { params, .. } = &found.function {
+                let shown = |ty: &CType| ty.integer().is_some() || ty.is_pointer();
+                call.undecided |= !params.iter().all(shown);
+            }
             continue;
         };
         let PointerArguments { values, renamed } = arguments;
