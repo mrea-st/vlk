@@ -71,18 +71,11 @@ impl SignEvidence {
         }
         // `x - low <=u high - low` tests `low <= x <= high` for either sign of `x`,
         // so the offset tells nothing of it.
+        let written_once = std::cell::LazyCell::new(|| written_once(ir));
         for (dest, value) in offsets {
-            let checked = self.range_checked.contains(&dest)
-                && ir
-                    .code
-                    .blocks
-                    .iter()
-                    .flat_map(|block| &block.stmts)
-                    .filter(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, dest))
-                    .count()
-                    == 1;
+            let checked = |dest| self.range_checked.contains(dest) && written_once.contains(dest);
             match constant_offset(value) {
-                Some(offset) if checked => self.walk(offset),
+                Some(offset) if checked(&dest) => self.walk(offset),
                 _ => self.walk(value),
             }
         }
@@ -390,6 +383,20 @@ impl SignEvidence {
             }
         }
     }
+}
+
+/// The registers that one statement of `ir` alone writes.
+fn written_once(ir: &FunctionIr) -> rustc_hash::FxHashSet<RegisterIndex> {
+    let mut writers = rustc_hash::FxHashMap::default();
+    let stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
+    for (position, stmt) in stmts.enumerate() {
+        vlk_ir::ir::visit::for_each_write(stmt, |register| {
+            let (first, alone) = writers.entry(register).or_insert((position, true));
+            *alone &= *first == position;
+        });
+    }
+    writers.retain(|_, (_, alone)| *alone);
+    writers.into_keys().collect()
 }
 
 /// From here on a word is a small negative number, such as the -1 or the error number a
