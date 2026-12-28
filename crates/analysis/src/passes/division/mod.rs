@@ -42,11 +42,11 @@ fn recover_divisions_unchecked(ir: &mut FunctionIr) -> bool {
     let Some(ssa) = crate::ssa::build(ir) else {
         return false;
     };
-    let values = Values::of(ir, &ssa);
-    let found = recognize::find(&values.graph);
+    let found = recognize::find(&Values::of(ir, &ssa, false).graph);
     if found.is_empty() {
         return false;
     }
+    let values = Values::of(ir, &ssa, true);
     let edits = Rewrite::new(ir, &ssa, &values, &found).edits();
     let any = !edits.replaced.is_empty();
     edits.apply(ir, &values);
@@ -149,6 +149,8 @@ enum Definition {
 struct Values {
     graph: Graph,
     of: FxHashMap<RegisterIndex, Id>,
+    /// Whether the rest is kept, which only a rewrite asks for.
+    placed: bool,
     defined: FxHashMap<RegisterIndex, Definition>,
     /// The nodes of each statement's operands and all they contain, outermost first.
     parts: FxHashMap<Place, Vec<Id>>,
@@ -165,10 +167,11 @@ struct Values {
 type Loaded = FxHashMap<(Id, u8), Id>;
 
 impl Values {
-    fn of(ir: &FunctionIr, ssa: &Ssa) -> Self {
+    fn of(ir: &FunctionIr, ssa: &Ssa, placed: bool) -> Self {
         let mut values = Self {
             graph: Graph::default(),
             of: FxHashMap::default(),
+            placed,
             defined: FxHashMap::default(),
             parts: FxHashMap::default(),
             names: FxHashMap::default(),
@@ -207,6 +210,7 @@ impl Values {
         let unreachable =
             (1..ir.code.blocks.len()).filter(|block| !ssa.cfg.dominators().reachable(*block));
         let mut pending: Vec<usize> = unreachable.chain([0]).collect();
+        let mut parts = Vec::new();
         while let Some(block) = pending.pop() {
             for phi in ssa.phis[block]
                 .iter()
@@ -222,7 +226,7 @@ impl Values {
                 .zip(&ssa.ir.code.blocks[block].stmts);
             for (position, (stmt, renamed)) in stmts.enumerate() {
                 let place = (block, position);
-                let mut parts = Vec::new();
+                parts.clear();
                 for (expr, renamed) in stmt.operands().into_iter().zip(renamed.operands()) {
                     values.read(expr, renamed, place, &volatile, &mut loaded, &mut parts);
                 }
@@ -249,7 +253,9 @@ impl Values {
                         }
                     }
                 }
-                values.parts.insert(place, parts);
+                if placed {
+                    values.parts.insert(place, parts.clone());
+                }
             }
             pending.extend(ssa.cfg.dominators().children(block));
         }
@@ -279,6 +285,9 @@ impl Values {
 
     fn define(&mut self, value: RegisterIndex, node: Id, definition: Definition) {
         self.of.insert(value, node);
+        if !self.placed {
+            return;
+        }
         self.defined.insert(value, definition);
         let width = recognize::whole(self.graph.bits(node)) as u8;
         self.names.entry(node).or_default().push((value, width));
@@ -295,9 +304,14 @@ impl Values {
     ) -> Id {
         let at = parts.len();
         parts.push(0);
-        let mut inner = Vec::new();
-        for (child, renamed) in children(expr).into_iter().zip(children(renamed)) {
-            inner.push(self.read(child, renamed, place, volatile, loaded, parts));
+        // No node is made of more, and none of the arguments of `Expr::Apply`.
+        let mut inner = [0; 4];
+        let children = children(expr).into_iter().zip(children(renamed));
+        for (position, (child, renamed)) in children.enumerate() {
+            let node = self.read(child, renamed, place, volatile, loaded, parts);
+            if let Some(inner) = inner.get_mut(position) {
+                *inner = node;
+            }
         }
         let graph = &mut self.graph;
         let node = match expr {
@@ -311,9 +325,11 @@ impl Values {
                     Some(node) => graph.low(*node, width),
                     None => graph.leaf(width),
                 };
-                let names = self.names.entry(node).or_default();
-                if !names.contains(&(index, width as u8)) {
-                    names.push((index, width as u8));
+                if self.placed {
+                    let names = self.names.entry(node).or_default();
+                    if !names.contains(&(index, width as u8)) {
+                        names.push((index, width as u8));
+                    }
                 }
                 node
             }
@@ -344,7 +360,7 @@ impl Values {
             Expr::Apply { .. } => graph.leaf(64),
         };
         parts[at] = node;
-        if !matches!(expr, Expr::Reg { .. } | Expr::Const(..)) {
+        if self.placed && !matches!(expr, Expr::Reg { .. } | Expr::Const(..)) {
             self.computed.entry(node).or_default().push((place, at));
         }
         node

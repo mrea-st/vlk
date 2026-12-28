@@ -37,8 +37,8 @@ struct Facts {
     /// The nearest value that decides this one alone.
     source: Option<Id>,
     depth: u32,
-    /// Whether a quotient may have been computed on the way here: something was
-    /// rounded, and something was scaled or depends on a sign.
+    /// Whether a quotient of a value that decides this one alone may have been computed on
+    /// the way here: something was rounded, and something was scaled or depends on a sign.
     rounds: bool,
     scales: bool,
 }
@@ -250,16 +250,17 @@ impl Graph {
 
     fn derive(&self, node: Node) -> Facts {
         let bits = |id: Id| self.facts[id].bits;
-        let operands: Vec<Id> = match node {
-            Node::Leaf { .. } | Node::Const(_) => Vec::new(),
-            Node::Low(a, _) | Node::Signed(a, _) => vec![a],
-            Node::Bin(_, _, a, b) => vec![a, b],
+        let (operands, count) = match node {
+            Node::Leaf { .. } | Node::Const(_) => ([0; 4], 0),
+            Node::Low(a, _) | Node::Signed(a, _) => ([a, 0, 0, 0], 1),
+            Node::Bin(_, _, a, b) => ([a, b, 0, 0], 2),
             Node::Select {
                 compared: [a, b],
                 chosen: [c, d],
                 ..
-            } => vec![a, b, c, d],
+            } => ([a, b, c, d], 4),
         };
+        let operands = &operands[..count];
         let known = |id: Id| self.known(id);
         let (rounds, scales) = match node {
             Node::Bin(op, _, a, b) => match op {
@@ -334,8 +335,11 @@ impl Graph {
             },
             source,
             depth: source.map_or(0, |source| self.facts[source].depth + 1),
-            rounds: rounds || operands.iter().any(|id| self.facts[*id].rounds),
-            scales: scales || operands.iter().any(|id| self.facts[*id].scales),
+            // A dividend is no further down than a value that no other decides alone.
+            rounds: source.is_some()
+                && (rounds || operands.iter().any(|id| self.facts[*id].rounds)),
+            scales: source.is_some()
+                && (scales || operands.iter().any(|id| self.facts[*id].scales)),
         }
     }
 
