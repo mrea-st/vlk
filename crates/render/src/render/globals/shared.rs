@@ -115,8 +115,9 @@ pub(in crate::render) struct Datum {
     pub(in crate::render) declaration: Arc<Definition>,
     /// It, where its declaration leaves it to be defined.
     pub(in crate::render) global: Option<Global>,
-    /// Where what the functions show of it lies.
-    pub(in crate::render) extent: Range<u64>,
+    /// Where what the functions show of it lies, unless a header declares it whatever they
+    /// show.
+    pub(in crate::render) extent: Option<Range<u64>>,
 }
 
 /// The declarations of what several functions name, and how each view is written under
@@ -203,7 +204,8 @@ impl Shared {
                     name: object.name.clone(),
                     address: *address,
                 }),
-                extent: *address..address.saturating_add(object.size.max(1)),
+                extent: (object.header.is_none())
+                    .then(|| *address..address.saturating_add(object.size.max(1))),
             });
         }
         for group in groups(base, &objects, &named, &views) {
@@ -345,7 +347,7 @@ impl Shared {
             self.data.push(Datum {
                 declaration: Definition::object(None, text).into(),
                 global: None,
-                extent,
+                extent: Some(extent),
             });
             return;
         }
@@ -362,7 +364,7 @@ impl Shared {
                 name: name.to_owned(),
                 address: start,
             }),
-            extent,
+            extent: Some(extent),
         });
     }
 
@@ -543,6 +545,23 @@ mod tests {
                 ["static const uint8_t g_b50[3] = {10, 20, 35}; /* address: 0xb50 */"]
             );
         }
+    }
+
+    #[test]
+    fn nothing_is_asked_of_others_about_what_a_header_declares() {
+        let object = |header| Object {
+            name: "stream".to_owned(),
+            ty: Some(CType::pointer_to(CType::Named("FILE".to_owned()))),
+            size: 8,
+            header,
+        };
+        let uses = Uses {
+            objects: [(0x10, object(Some("stdio.h"))), (0x20, object(None))].into(),
+            ..Uses::default()
+        };
+        let shared = Shared::of([(&uses, "f(stream)")].into_iter());
+        let extents: Vec<_> = shared.data.into_iter().map(|datum| datum.extent).collect();
+        assert_eq!(extents, [None, Some(0x20..0x28)]);
     }
 
     #[test]

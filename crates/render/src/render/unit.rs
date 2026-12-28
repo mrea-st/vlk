@@ -301,7 +301,7 @@ pub fn shown(units: &[&mut Unit], others: &[&Unit]) -> Shown {
     let own: BTreeSet<usize> = (0..units.len()).flat_map(named).collect();
     let data = own
         .into_iter()
-        .map(|datum| globals.data[datum].extent.clone());
+        .filter_map(|datum| globals.data[datum].extent.clone());
     let data: Vec<Range<u64>> = data.collect();
     let callees = others.iter().flat_map(|unit| {
         let places = unit.globals.places(&data);
