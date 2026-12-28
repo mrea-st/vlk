@@ -65,6 +65,9 @@ fn library_names_give_their_arity() {
     assert_eq!(lsda.map(|p| p.fixed()), Some(1));
     let printf = of("__printf_chk", false).expect("known");
     assert_eq!((printf.fixed(), printf.format), (2, Some(1)));
+    let syslog = of("__syslog_chk", false).expect("known");
+    assert_eq!((syslog.fixed(), syslog.format), (3, Some(2)));
+    assert_eq!(of("__recvfrom_chk", false).map(|p| p.fixed()), Some(7));
     let open = of("open", false).expect("known");
     assert_eq!((open.fixed(), open.variadic, open.format), (2, true, None));
 }

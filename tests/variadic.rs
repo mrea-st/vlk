@@ -1639,6 +1639,28 @@ fn a_long_double_passed_to_a_format_function_is_built_from_its_words() {
     }
 }
 
+#[test]
+fn a_format_tells_of_a_word_that_is_popped_into_the_result_register() {
+    let text = "__asm__(\".text\\n.globl pops\\n.type pops, @function\\npops: push %rbx\\n\"\n\
+                \"mov %rdi, %rbx\\n sub $8, %rsp\\n mov %rcx, %r9\\n mov %rdx, %r8\\n\"\n\
+                \"mov %rsi, %rcx\\n push %rbx\\n lea text(%rip), %rdx\\n mov $1, %esi\\n\"\n\
+                \"mov $3, %edi\\n xor %eax, %eax\\n call __syslog_chk@PLT\\n pop %rax\\n\"\n\
+                \"pop %rdx\\n pop %rbx\\n ret\\n.size pops, . - pops\\n\"\n\
+                \".section .rodata.str1.1,\\\"aMS\\\",@progbits,1\\n\"\n\
+                \"text: .string \\\"%s %s %s %s\\\"\\n\");\n";
+    let Some(mut binary) =
+        common::compiler::object("popped-word", &["--target=x86_64-linux-gnu"], text)
+    else {
+        return;
+    };
+    let address = binary.find("pops").expect("the fixture's function").addr;
+    let code = binary.decompile(address, None).expect("decompiled");
+    assert!(
+        code.contains(r#"__syslog_chk(3, 1, "%s %s %s %s", a1, a2, a3, a0);"#),
+        "{code}"
+    );
+}
+
 /// What `calls` print when `code` is compiled for this host.
 fn printed_text(code: &str, calls: &str) -> String {
     common::compiler::run_c(
