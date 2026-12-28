@@ -187,13 +187,12 @@ impl State {
         }
         found.joined.insert(block, apart);
         let single = plain(self).union(plain(other)).difference(both);
-        let listed = self.regs.iter().chain(other.regs.iter());
-        let listed = listed.map(|(index, _)| index);
-        let mut indexes: Vec<RegisterIndex> = single.iter().chain(listed).collect();
-        indexes.sort_unstable();
-        indexes.dedup();
-        for index in indexes {
-            let values = (self.reg(index), other.reg(index));
+        let single = single.iter().map(|index| (index, None, None));
+        for (index, one, other_one) in single.chain(self.regs.beside(&other.regs)) {
+            let values = (
+                one.unwrap_or_else(|| self.reg(index)),
+                other_one.unwrap_or_else(|| other.reg(index)),
+            );
             found.exposed |= values.0 != values.1 && (on_stack(values.0) || on_stack(values.1));
             let value = match values {
                 (Value::Const(a, from_a), Value::Const(b, from_b)) if a == b => {
@@ -684,8 +683,11 @@ impl Tracker<'_> {
         for block in (1..blocks.len()).rev() {
             if !std::mem::replace(&mut reached[block], true) {
                 starts.push((block, State::unknown(Rest::Join(block as u32))));
-                for (seen, after) in reached.iter_mut().zip(graph.after([block])) {
-                    *seen |= after;
+                let mut pending = graph.successors[block].to_vec();
+                while let Some(next) = pending.pop() {
+                    if !std::mem::replace(&mut reached[next], true) {
+                        pending.extend(&graph.successors[next]);
+                    }
                 }
             }
         }

@@ -60,22 +60,21 @@ impl<K: Copy + Ord, V: Copy + PartialEq> Sorted<K, V> {
         K: 'a,
         V: 'a,
     {
-        let (mut one, mut other) = (self.0.as_slice(), other.0.as_slice());
+        let differs = |(key, one, other): (K, Option<V>, Option<V>)| (one != other).then_some(key);
+        self.beside(other).filter_map(differs)
+    }
+
+    /// The keys, ascending, that this or `other` holds, with what each of them holds.
+    pub(super) fn beside(&self, other: &Self) -> impl Iterator<Item = (K, Option<V>, Option<V>)> {
+        let (mut one, mut other) = (self.iter().peekable(), other.iter().peekable());
         std::iter::from_fn(move || {
-            loop {
-                let (key, alike) = match (one.first(), other.first()) {
-                    (Some(first), Some(second)) => (first.0.min(second.0), first == second),
-                    (first, second) => (first.or(second)?.0, false),
-                };
-                for held in [&mut one, &mut other] {
-                    if held.first().is_some_and(|(first, _)| *first == key) {
-                        *held = &held[1..];
-                    }
-                }
-                if !alike {
-                    return Some(key);
-                }
-            }
+            let key = match (one.peek(), other.peek()) {
+                (Some(first), Some(second)) => first.0.min(second.0),
+                (first, second) => first.or(second)?.0,
+            };
+            let one = one.next_if(|(first, _)| *first == key);
+            let other = other.next_if(|(first, _)| *first == key);
+            Some((key, one.map(|held| held.1), other.map(|held| held.1)))
         })
     }
 
