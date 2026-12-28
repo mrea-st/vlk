@@ -192,6 +192,11 @@ impl Lifts {
         self.bodies.lock().expect("bodies lock").remove(&addr);
     }
 
+    /// The number of functions with a lift that is kept.
+    pub fn functions(&self) -> usize {
+        self.kept.lock().expect("lifts lock").len()
+    }
+
     pub fn clear(&self) {
         self.kept.lock().expect("lifts lock").clear();
         self.bodies.lock().expect("bodies lock").clear();

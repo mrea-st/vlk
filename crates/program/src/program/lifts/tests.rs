@@ -48,8 +48,10 @@ fn forgetting_a_function_drops_all_its_lifts_and_its_body() {
         },
     );
 
+    assert_eq!(lifts.functions(), 2);
     lifts.forget_function(0x1000);
 
+    assert_eq!(lifts.functions(), 1);
     assert!(!kept(0x1000, &[]), "lift without extra starts");
     assert!(!kept(0x1000, &[0x1010]), "lift with one extra start");
     assert!(

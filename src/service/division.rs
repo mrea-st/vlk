@@ -58,6 +58,8 @@ enum Found {
 const PARTS: u64 = 256;
 /// The least code worth a part.
 const LEAST: u64 = 256;
+/// How many functions stay lifted from one part to the next.
+const LIFTED: usize = 4096;
 
 impl Binary {
     /// Divides `step` into parts, in the order to begin them. This binary has to know what
@@ -143,6 +145,10 @@ impl Binary {
                 Found::Structures(summaries)
             }
         };
+        // Callers and callees that other processes settle are kept lifted here to the end.
+        if facts.lifts.functions() > LIFTED {
+            facts.lifts.clear();
+        }
         encoded(&found)
     }
 
