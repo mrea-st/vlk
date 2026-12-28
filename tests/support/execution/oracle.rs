@@ -264,6 +264,12 @@ fn mask(bits: u32) -> u64 {
 /// not pass: an address the driver can map, as one read as a string is.
 const UNPASSED: u64 = 0x5ead_beef_5a58;
 
+/// Whether `value`, of which `bits` are read, is what a place holds that a call does not pass.
+/// The lowest byte alone may be that of an address.
+pub fn unpassed(value: u64, bits: u32) -> bool {
+    (value ^ UNPASSED) & mask(bits.max(32)) == 0
+}
+
 /// The words of the stack a call on i386 is recorded with, where every
 /// argument is.
 const STACK_WORDS: usize = 16;
@@ -3580,7 +3586,7 @@ fn compare_calls(context: &mut Context, ir: &IrRun, c: &CRun) -> Option<Compared
                 want.position + 1
             );
             let host = match want.host(context.case, b) {
-                Some(host) if (host ^ UNPASSED) & mask(want.bits) != 0 => host,
+                Some(host) if !unpassed(host, want.bits) => host,
                 _ if (binary ^ UNPASSED) & mask(want.bits) == 0 => continue,
                 _ => {
                     return Some(Compared::Differ(format!(
@@ -3694,7 +3700,7 @@ fn compare_calls(context: &mut Context, ir: &IrRun, c: &CRun) -> Option<Compared
                 if site.zero[position] && context.unit.ignored(a.target, position) {
                     continue;
                 }
-                if (host ^ UNPASSED) & mask(bits) == 0 && !site.undefined[position] {
+                if unpassed(host, bits) && !site.undefined[position] {
                     return Some(Compared::Differ(format!(
                         "call {ordinal} passes no argument {} where the interpreter passes {}",
                         position + 1,
