@@ -45,31 +45,27 @@ pub fn absorb_jump_table_cases(
                     .sources
                     .contains(&vlk_loader::loader::NameSource::Prologue)
             })
+            .map(|function| (function.addr, size_of(program.image(), function)))
             .collect();
-        let found = vlk_base::parallel::map(&functions, |function| {
+        // Only a jump to a computed address goes through a table.
+        let functions = lift::indirect_jumps::reaching(program, &functions, deadline)?;
+        let found = vlk_base::parallel::map(&functions, |&(addr, size)| {
             vlk_base::deadline::passed(deadline)?;
             let mut cases = FxHashSet::default();
-            let size = size_of(program.image(), function);
             // Function extents are still settling, so no callee is summarized yet.
             let summaries = &|_| Summary::default();
             let starts = FxHashSet::default();
-            let lifted = lift::lift_unpaired(program, function.addr, size, &starts, summaries);
-            // Only a jump to a computed address goes through a table.
+            let lifted = lift::lift_unpaired(program, addr, size, &starts, summaries);
             let Some(mut blocks) = lifted
                 .ok()
                 .filter(|blocks| blocks.iter().any(jump_table::ends_in_jump))
             else {
                 return Ok(cases);
             };
-            super::lifts::complete_calls(program, function.addr, &mut blocks, summaries);
-            let reach = function.addr..function.addr.saturating_add(0x1_0000);
+            super::lifts::complete_calls(program, addr, &mut blocks, summaries);
+            let reach = addr..addr.saturating_add(0x1_0000);
             for table in jump_table::recover(&blocks, program, reach, &FxHashSet::default()) {
-                cases.extend(
-                    table
-                        .targets()
-                        .into_iter()
-                        .filter(|target| *target != function.addr),
-                );
+                cases.extend(table.targets().into_iter().filter(|target| *target != addr));
             }
             Ok(cases)
         });

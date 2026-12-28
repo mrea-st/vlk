@@ -20,6 +20,7 @@ mod float_bits;
 mod formats;
 #[cfg(test)]
 mod hardware;
+pub(crate) mod indirect_jumps;
 pub mod known_registers;
 mod lanes;
 mod machine;

@@ -178,6 +178,14 @@ fn direct_jumps(
     }
 }
 
+/// The code a branch to `target` may go on in, whatever the stack is there.
+pub(super) fn code_after(image: &Image, target: u64) -> Option<(u64, u64)> {
+    match leaving(image, target, target, Some(false)) {
+        Leaving::Continues(start, size) => Some((start, size)),
+        Leaving::TailCall => None,
+    }
+}
+
 /// Into another function's body, or to a start with a frame still set up, the code
 /// goes on there, as far as that function extends.
 fn leaving(image: &Image, function: u64, target: u64, at_entry: Option<bool>) -> Leaving {
