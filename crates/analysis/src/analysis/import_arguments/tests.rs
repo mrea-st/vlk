@@ -1123,6 +1123,15 @@ fn a_register_only_the_calls_of_an_import_read_holds_the_address_of_its_result()
     let sets = || vec![vec![assign(8, Expr::reg(SP, 64)), call(IMPORT), ret()]];
     // ldr x8, [x19, #8]; str x8, [x19]; bl make
     let scratch = || vec![vec![assign(8, load(19)), store(8), call(IMPORT), ret()]];
+    // mov x8, x20; str x8, [x19]; bl make
+    let copied = || {
+        vec![vec![
+            assign(8, Expr::reg(20, 64)),
+            store(8),
+            call(IMPORT),
+            ret(),
+        ]]
+    };
     // b make
     let handed = || vec![vec![call_as(CallKind::Tail, IMPORT)]];
     // bl other; bl make
@@ -1131,6 +1140,8 @@ fn a_register_only_the_calls_of_an_import_read_holds_the_address_of_its_result()
     assert!(shown(vec![sets(), handed()]));
     assert!(!shown(vec![handed()]));
     assert!(!shown(vec![sets(), scratch()]));
+    assert!(shown(vec![sets(), copied()]));
+    assert!(!shown(vec![copied()]));
     assert!(!shown(vec![sets(), lost()]));
 }
 

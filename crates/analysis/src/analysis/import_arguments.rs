@@ -3591,7 +3591,22 @@ fn sites_of(
                     let (words, floats) = shown.split_at_mut(integers.len());
                     name_copied_floats(&block.stmts, at.1, convention, words, floats);
                 }
-                let result_address = convention.indirect_result().and_then(|_| shown.pop());
+                // What is another register's too, as the address the function was given itself,
+                // may be in further use.
+                let copied = |source: &Source| match source {
+                    Source::Entered => true,
+                    Source::Write(block, position) => matches!(
+                        &blocks[*block].stmts[*position].kind,
+                        StmtKind::Assign { value, .. } if result_address::base(value).is_some()
+                    ),
+                    _ => false,
+                };
+                let result_address = (convention.indirect_result())
+                    .and_then(|_| Some((shown.pop()?, sources.last()?)))
+                    .map(|(state, sources)| match state {
+                        Register::Held if sources.iter().all(copied) => Register::Kept,
+                        _ => state,
+                    });
                 let floats = shown.split_off(integers.len());
                 Site {
                     target,

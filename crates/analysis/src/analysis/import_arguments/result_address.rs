@@ -109,7 +109,7 @@ pub(in crate::analysis) fn result_addresses(
 const STEPS: usize = 4;
 
 /// The register `expr` is, or is a constant from.
-fn base(expr: &Expr) -> Option<RegisterIndex> {
+pub(super) fn base(expr: &Expr) -> Option<RegisterIndex> {
     match expr {
         Expr::Reg { index, .. } => Some(*index),
         Expr::Bin {
