@@ -1,16 +1,18 @@
-//! What a call leaves in the register that passes the first float, for the next call.
+//! What a call leaves in the register that passes the first float, for the next call, and in
+//! which argument registers it may leave a result.
 
 use std::collections::BTreeSet;
 use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_ir::ir::cfg::Cfg;
 use vlk_ir::ir::visit::{for_each_expr_read, statement_reads_register, statement_writes_register};
 use vlk_ir::ir::{Block, Stmt, StmtKind};
 use vlk_program::program::{FloatLeft, Program};
 use vlk_types::types::{CType, CallKind, Convention};
 
 use super::entries::{Entries, Places};
-use super::{Source, lifted, pass, undeclared};
+use super::{Site, Source, for_each_source, lifted, pass, undeclared};
 
 /// How many calls in a row may each return the float of the next.
 const PASSED_ON: u8 = 2;
@@ -54,6 +56,68 @@ fn left_within(program: &Program, stmt: &Stmt, passes: u8) -> FloatLeft {
     };
     let left = &program.facts().float_left;
     left.get_or((target, passes), || left_by(program, target, passes))
+}
+
+/// Whether what `register` holds at `site`, a call in `blocks`, may be a result of another
+/// call, whose declaration does not tell otherwise.
+pub(super) fn may_return_in(
+    program: &Program,
+    (blocks, cfg): (&[Block], &Cfg),
+    site: &Site,
+    register: RegisterIndex,
+) -> bool {
+    let image = program.image();
+    let is_site = |stmt: &Stmt| stmt.call().is_some() && stmt.at == site.at;
+    let mut pending: Vec<At> = (blocks.iter().enumerate())
+        .filter_map(|(index, block)| Some((index, block.stmts.iter().position(is_site)?)))
+        .collect();
+    let mut seen = FxHashSet::default();
+    while let Some((index, end)) = pending.pop() {
+        let changes = |stmt: &&Stmt| {
+            let mut changed = false;
+            for_each_source(image, &[register], stmt, (0, 0), |_, _| changed = true);
+            changed
+        };
+        let before = &blocks[index].stmts[..end];
+        if let Some(stmt) = before.iter().rev().find(changes) {
+            if let Some(call) = stmt.call() {
+                let results = call.convention.integer_results();
+                let place = results.iter().position(|result| *result == register);
+                if place.is_some_and(|place| {
+                    returned_words(program, stmt).is_none_or(|words| place < words)
+                }) {
+                    return true;
+                }
+            }
+            continue;
+        }
+        let before = cfg.predecessors[index].iter().copied();
+        pending.extend(
+            before
+                .filter(|index| seen.insert(*index))
+                .map(|index| (index, blocks[index].stmts.len())),
+        );
+    }
+    false
+}
+
+/// How many registers the integer that `stmt`, a call, is declared to return fills.
+fn returned_words(program: &Program, stmt: &Stmt) -> Option<usize> {
+    let image = program.image();
+    let ret = match vlk_prototypes::prototypes::called(image, stmt) {
+        Some(prototype) => prototype.ret.clone(),
+        None => {
+            let target = crate::lift::called(image, stmt)?;
+            let declaration = crate::analysis::calls::declaration(image, target).ok()??;
+            declaration.signature.ret.clone()
+        }
+    };
+    let word = vlk_arch::arch::pointer_bits(image.isa);
+    match ret {
+        CType::Void => Some(0),
+        _ if ret.is_pointer() => Some(1),
+        _ => (ret.integer()).map(|(bits, _)| bits.div_ceil(u32::from(word)) as usize),
+    }
 }
 
 /// What the function at `target` leaves in that register, by its code.

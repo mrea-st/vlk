@@ -3230,6 +3230,8 @@ const UNMAPPED: &str = "reaches memory no page can map";
 
 const TAKEN: &str = "touches memory the host has something else at";
 
+const PASSED_UNSET: &str = "argument unset on entry";
+
 struct Context<'a> {
     unit: &'a Unit,
     case: &'a Case,
@@ -3251,6 +3253,18 @@ enum Above {
 }
 
 impl Context<'_> {
+    /// Whether `value` is what the register of the argument at `position` held on entry, where
+    /// the function has no parameter in it.
+    fn held_on_entry(&self, position: usize, value: u64, bits: u32) -> bool {
+        let register = self.unit.convention.arguments().get(position);
+        register.is_some_and(|register| {
+            let key = 0x1_0000 + u64::from(*register);
+            let set = |(index, _): &(RegisterIndex, u64)| index == register;
+            !self.trial.registers.iter().any(set)
+                && (eval::hash(self.trial.seed, key) ^ value) & mask(bits) == 0
+        })
+    }
+
     /// Why the register `seen` reads from a run holds other bits, `differing`,
     /// in the program. Bits that change with those above a narrow type are
     /// its garbage passed on, unless they lie within the narrow type: the
@@ -3713,8 +3727,13 @@ fn compare_calls(context: &mut Context, ir: &IrRun, c: &CRun) -> Option<Compared
                     position + 1,
                     shown(binary & mask(bits))
                 );
-                // Nothing but vlk says that the machine code passes garbage.
+                // Nothing but vlk says that the machine code passes garbage, unless it is what
+                // the register held before the function ran.
                 if site.undefined[position] {
+                    if context.held_on_entry(position, binary, bits) {
+                        context.canonical.push(PASSED_UNSET);
+                        continue;
+                    }
                     return Some(Compared::Unknown(format!("{detail}, undefined in the IR")));
                 }
                 let unit = context.unit;
@@ -4208,8 +4227,7 @@ pub struct Checked {
     pub verdict: Verdict,
     pub trials: usize,
     pub canonical: BTreeMap<&'static str, usize>,
-    /// Whether, on some ways only, an argument is what a register held on entry that vlk
-    /// finds unset there.
+    /// Whether an argument is what a register held on entry that vlk finds unset there.
     pub passes_unset: bool,
     /// Why the trials not compared were left out.
     pub skipped: BTreeMap<String, usize>,
@@ -4740,6 +4758,7 @@ fn check_batch(
             match compared {
                 Compared::Agree(canonical) => {
                     result.trials += 1;
+                    result.passes_unset |= canonical.contains(&PASSED_UNSET);
                     for name in canonical {
                         *result.canonical.entry(name).or_default() += 1;
                     }
@@ -4929,7 +4948,7 @@ pub fn report(results: &[UnitResults<'_>]) -> (Counts, String) {
     }
     writeln!(
         text,
-        "\npass a register unset on entry on some ways ({}):",
+        "\npass a register unset on entry ({}):",
         passing_unset.len()
     )
     .expect("writing to a String");

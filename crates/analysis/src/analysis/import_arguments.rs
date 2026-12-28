@@ -17,6 +17,7 @@ use vlk_arch::arch::RegisterIndex;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use super::results::kept::takes;
 use entries::{Entries, Places};
 use named::Named;
 use vlk_arch::arch::vector_half;
@@ -1885,7 +1886,15 @@ pub(super) fn named_registers(
 /// another call, and none writes it for this one or may hand a parameter on in it. One
 /// whose function was itself entered with what it holds shows what the calls of that do.
 pub(super) fn left_unset(program: &Program, addr: u64, register: RegisterIndex) -> bool {
-    unset_by_callers(program, addr, register, &mut FxHashSet::default())
+    unset_by_callers(program, addr, register, false, &mut FxHashSet::default()) == Some(true)
+}
+
+/// Whether a call of the function at `addr`, which does nothing with `register` but hand it to
+/// the functions it calls, shows that this is no argument: another call left the register
+/// changed, and no call of the function has anything put there for it, hands on a parameter
+/// that its own function takes, or finds there what another call may have returned.
+pub(super) fn handed_unset(program: &Program, addr: u64, register: RegisterIndex) -> bool {
+    unset_by_callers(program, addr, register, true, &mut FxHashSet::default()) == Some(true)
 }
 
 /// What the calls of a function in one of its callers have in an argument register.
@@ -1908,7 +1917,7 @@ pub(super) fn passed_in(
     callee: u64,
     register: RegisterIndex,
 ) -> Passed {
-    let Some(sites) = states_in(program, caller, callee, register) else {
+    let Some(sites) = states_in(program, caller, callee, register, false) else {
         return Passed::Nothing;
     };
     let passed = sites.iter().map(|states| match &states[..] {
@@ -1923,12 +1932,14 @@ pub(super) fn passed_in(
 
 /// What each call of `callee` in the function at `caller` has in the argument registers up to
 /// `register`, those of its kind; none for one that passes no argument there, and nothing where
-/// the caller has no body.
+/// the caller has no body. With `results`, a register another call may have returned a value
+/// in holds the result of that.
 fn states_in(
     program: &Program,
     caller: u64,
     callee: u64,
     register: RegisterIndex,
+    results: bool,
 ) -> Option<Vec<Vec<Register>>> {
     let image = program.image();
     let blocks = lifted(program, caller)?;
@@ -1941,44 +1952,58 @@ fn states_in(
         let position = registers.iter().position(|other| *other == register)?;
         Some(states[..=position].to_vec())
     };
+    let cfg = LazyCell::new(|| Cfg::normal(&blocks));
     let states = |site: &Site| {
-        of(convention.arguments(), &site.integers)
+        let mut integers = site.integers.clone();
+        for (state, register) in integers.iter_mut().zip(convention.arguments()) {
+            if results
+                && matches!(state, Register::Lost | Register::Held)
+                && convention.integer_results().contains(register)
+                && given::may_return_in(program, (&blocks, &cfg), site, *register)
+            {
+                *state = Register::Given;
+            }
+        }
+        of(convention.arguments(), &integers)
             .or_else(|| of(float_registers(image, convention), &site.floats))
             .unwrap_or_default()
     };
     Some(sites.iter().map(states).collect())
 }
 
+/// [`left_unset`], or [`handed_unset`] where the function only has `handed` the register on;
+/// nothing where a call passes an argument in it.
 fn unset_by_callers(
     program: &Program,
     addr: u64,
     register: RegisterIndex,
+    handed: bool,
     seen: &mut FxHashSet<u64>,
-) -> bool {
+) -> Option<bool> {
     if !seen.insert(addr) {
-        return false;
+        return Some(false);
     }
     let mut unset = false;
     for &caller in crate::lift::transfers::callers(program, addr).iter() {
-        let Some(sites) = states_in(program, caller, addr, register) else {
-            return false;
-        };
-        for states in sites {
-            if states.is_empty() {
-                return false;
+        for states in states_in(program, caller, addr, register, handed)? {
+            let entered = match states.last()? {
+                Register::Set | Register::Kept | Register::Handed => return None,
+                Register::Shared | Register::Given if handed => return None,
+                Register::Entered if handed && takes(program, caller, register) => return None,
+                state => *state == Register::Entered,
+            };
+            if states.contains(&Register::Lost) {
+                unset = true;
+            } else if entered {
+                match unset_by_callers(program, caller, register, handed, seen) {
+                    Some(above) => unset |= above,
+                    None if handed => return None,
+                    None => {}
+                }
             }
-            if matches!(
-                states.last(),
-                Some(Register::Set | Register::Kept | Register::Handed)
-            ) {
-                return false;
-            }
-            unset |= states.contains(&Register::Lost)
-                || states.last() == Some(&Register::Entered)
-                    && unset_by_callers(program, caller, register, seen);
         }
     }
-    unset
+    Some(unset)
 }
 
 /// Lists the arguments of the calls through pointers in `blocks`, the code of the function at

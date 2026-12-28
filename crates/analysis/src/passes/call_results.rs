@@ -8,17 +8,30 @@ use vlk_ir::ir::visit::{self, statement_registers};
 use vlk_ir::ir::{Expr, FunctionIr, RegRef, Stmt, StmtKind};
 
 /// A read of what a call leaves in a register it clobbers but returns nothing in, or of a
-/// register that is left without a value, reads the undefined value. A value a φ joins
-/// with others is left as it is.
+/// register that is left without a value, reads the undefined value, also where a φ joins
+/// only such values. A φ that joins one with others reads what is left in the register.
 pub fn undefine_unset_reads(ir: &mut FunctionIr) {
-    crate::observer::checked(
-        "passes::call_results::undefine_unset_reads",
-        ir,
-        undefine_unset_reads_unchecked,
-    )
+    let mut handed = handed_on_unset(ir);
+    crate::observer::checked("passes::call_results::undefine_unset_reads", ir, |ir| {
+        undefine_unset_reads_unchecked(ir, &mut handed)
+    });
+    // What is still read of them a φ joins with other values.
+    let liveness = Liveness::of(ir);
+    for register in (handed.into_iter()).filter(|index| liveness.enters(0, *index)) {
+        crate::observer::checked("passes::call_results::assign_on_entry", ir, |ir| {
+            let itself = Stmt::assign(RegRef::new(register, 64), Expr::reg(register, 64));
+            ir.code.blocks[0].stmts.insert(0, itself);
+        });
+        crate::observer::checked("passes::call_results::undefine_on_entry", ir, |ir| {
+            if let StmtKind::Assign { value, .. } = &mut ir.code.blocks[0].stmts[0].kind {
+                *value = Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new());
+            }
+        });
+    }
 }
 
-fn undefine_unset_reads_unchecked(ir: &mut FunctionIr) {
+/// Keeps in `handed` the registers whose value on entry nothing but calls read.
+fn undefine_unset_reads_unchecked(ir: &mut FunctionIr, handed: &mut Vec<RegisterIndex>) {
     // The registers of further results that arrive holding nothing. Go
     // returns in the registers of its arguments and is left alone, as is
     // the ARM standard's VFP variant, which passes floats in d0 to d7 and
@@ -36,30 +49,24 @@ fn undefine_unset_reads_unchecked(ir: &mut FunctionIr) {
                 ..
             } = &stmt.kind
             {
-                unset.extend(args.iter().skip(1).filter_map(|value| {
-                    match value {
-                        Expr::Reg { index, .. }
-                            if !ir
-                                .declaration
-                                .params
-                                .iter()
-                                .any(|param| param.index == *index) =>
-                        {
-                            Some(*index)
-                        }
-                        _ => None,
-                    }
+                unset.extend(args.iter().skip(1).filter_map(|value| match value {
+                    Expr::Reg { index, .. } if !is_parameter(ir, *index) => Some(*index),
+                    _ => None,
                 }));
             }
         }
     }
     let mut stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
-    if unset.is_empty() && !stmts.any(holds_nothing) && !reads_after_calls(ir) {
+    if unset.is_empty() && handed.is_empty() && !stmts.any(holds_nothing) && !reads_after_calls(ir)
+    {
         return;
     }
     let Some(mut ssa) = crate::ssa::take(ir) else {
+        handed.clear();
         return;
     };
+    handed.retain(|register| only_handed_on(&ssa, *register));
+    unset.extend(handed.iter().copied());
     let mut undefined: FxHashSet<RegisterIndex> = unset
         .iter()
         .filter_map(|register| ssa.entry.get(register).copied())
@@ -83,6 +90,21 @@ fn undefine_unset_reads_unchecked(ir: &mut FunctionIr) {
         {
             undefined.insert(dest.index);
         }
+    }
+    if !undefined.is_empty() {
+        let mut joined: FxHashMap<RegisterIndex, &[RegisterIndex]> = (ssa.phis.iter().flatten())
+            .map(|phi| (phi.value, &phi.args[..]))
+            .collect();
+        loop {
+            let known = joined.len();
+            let nothing: FxHashSet<RegisterIndex> =
+                undefined.iter().chain(joined.keys()).copied().collect();
+            joined.retain(|_, args| args.iter().all(|arg| nothing.contains(arg)));
+            if joined.len() == known {
+                break;
+            }
+        }
+        undefined.extend(joined.into_keys());
     }
     fn undefine(expr: &mut Expr, undefined: &FxHashSet<RegisterIndex>) {
         if let Expr::Reg { index, .. } = expr {
@@ -108,6 +130,69 @@ fn undefine_unset_reads_unchecked(ir: &mut FunctionIr) {
         }
     }
     *ir = crate::ssa::lower(ssa);
+}
+
+fn is_parameter(ir: &FunctionIr, register: RegisterIndex) -> bool {
+    let mut params = ir.declaration.params.iter();
+    params.any(|param| param.index == register)
+}
+
+/// Whether each read of what `register` held on entry, also where a φ joined it with other
+/// values, is an argument of a call.
+fn only_handed_on(ssa: &crate::ssa::Ssa, register: RegisterIndex) -> bool {
+    let Some(entered) = ssa.entry.get(&register) else {
+        return false;
+    };
+    let mut held = FxHashSet::from_iter([*entered]);
+    loop {
+        let known = held.len();
+        let joins = ssa.phis.iter().flatten();
+        let joined: Vec<_> = joins
+            .filter(|phi| phi.args.iter().any(|arg| held.contains(arg)))
+            .map(|phi| phi.value)
+            .collect();
+        held.extend(joined);
+        if held.len() == known {
+            break;
+        }
+    }
+    let itself = |expr: &Expr| matches!(expr, Expr::Reg { index, .. } if held.contains(index));
+    let stmts = ssa.ir.code.blocks.iter().flat_map(|block| &block.stmts);
+    let mut reads = FxHashSet::default();
+    for stmt in stmts {
+        let args = stmt.call().and_then(|call| call.args.as_deref());
+        let args = args.unwrap_or_default();
+        for operand in stmt.operands() {
+            if !(itself(operand) && args.iter().any(|arg| std::ptr::eq(arg, operand))) {
+                visit::collect_reads(operand, &mut reads);
+            }
+        }
+    }
+    reads.is_disjoint(&held)
+}
+
+/// The argument registers the function takes no parameter in, and which it names as
+/// arguments of its calls with what they held on entry.
+fn handed_on_unset(ir: &FunctionIr) -> Vec<RegisterIndex> {
+    // In a loop the entry block would leave the register unset again.
+    let once = |first: &vlk_ir::ir::Block| vlk_ir::ir::cfg::Cfg::of(ir).entries(first.start) == 0;
+    if !ir.code.blocks.first().is_some_and(once) || ir.declaration.variadic {
+        return Vec::new();
+    }
+    let liveness = Liveness::of(ir);
+    let passed = |register| {
+        let stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
+        let mut args = stmts
+            .filter_map(Stmt::call)
+            .flat_map(|call| call.args.iter().flatten());
+        args.any(|arg| matches!(arg, Expr::Reg { index, .. } if *index == register))
+    };
+    let arguments = ir.declaration.convention.arguments().iter().copied();
+    arguments
+        .filter(|register| {
+            liveness.enters(0, *register) && !is_parameter(ir, *register) && passed(*register)
+        })
+        .collect()
 }
 
 /// Whether `stmt` is a call that returns nothing in `register`, one of the machine's.

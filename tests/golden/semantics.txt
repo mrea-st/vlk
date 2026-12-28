@@ -10,3 +10,21 @@
 #   step limit (Rust): 6081
 #   switch without a matching case (Rust): 329
 #   unsupported instruction (Go): 36
+compilers/rust_probe.rust1.83 0x114a0 alloc::raw_vec::RawVec<T,A>::grow_one: passes a register unset on entry
+compilers/rust_probe.rust1.83 0x11570 alloc::raw_vec::RawVec<T,A>::grow_one: passes a register unset on entry
+compilers/rust_probe.rust1.83 0x11640 alloc::raw_vec::RawVec<T,A>::grow_one: passes a register unset on entry
+compilers/rust_probe.rust1.83 0x11710 alloc::raw_vec::RawVec<T,A>::grow_one: passes a register unset on entry
+compilers/rust_probe.rust1.83 0x117e0 alloc::raw_vec::RawVec<T,A>::grow_one: passes a register unset on entry
+compilers/rust_probe.rust1.83 0x11a10 alloc::raw_vec::RawVec<T,A>::grow_one: passes a register unset on entry
+compilers/rust_probe.rust1.83 0x11ae0 alloc::raw_vec::RawVec<T,A>::grow_one: passes a register unset on entry
+compilers/rust_probe.rust1.83 0x11bb0 alloc::raw_vec::RawVec<T,A>::grow_one: passes a register unset on entry
+compilers/rust_probe.rust1.83 0x11c70 alloc::raw_vec::RawVec<T,A>::grow_one: passes a register unset on entry
+compilers/rust_probe.rust1.83 0x11d40 alloc::raw_vec::RawVec<T,A>::grow_one: passes a register unset on entry
+compilers/rust_probe.rust1.83 0x11e10 alloc::raw_vec::RawVec<T,A>::grow_one: passes a register unset on entry
+compilers/rust_probe.rust1.83 0x11ee0 alloc::raw_vec::RawVec<T,A>::grow_one: passes a register unset on entry
+rust_demo_arm64 0x10001e400 <std::sys::sync::once::queue::WaiterQueue as core::ops::drop::Drop>::drop: passes a register unset on entry
+rust_demo_arm64 0x100024b34 <gimli::read::abbrev::Abbreviation>::new: passes a register unset on entry
+rust_probe_arm64 0x10001e400 <std::sys::sync::once::queue::WaiterQueue as core::ops::drop::Drop>::drop: passes a register unset on entry
+rust_probe_arm64 0x100024b34 <gimli::read::abbrev::Abbreviation>::new: passes a register unset on entry
+rust_probe_arm64_stripped 0x10001e400 <std::sys::sync::once::queue::WaiterQueue as core::ops::drop::Drop>::drop: passes a register unset on entry
+rust_probe_arm64_stripped 0x100024b34 <gimli::read::abbrev::Abbreviation>::new: passes a register unset on entry

@@ -1441,6 +1441,123 @@ fn a_word_pushed_in_a_loop_is_an_argument() {
     assert!(!code.contains("local_"), "{code}");
 }
 
+/// What a function only hands on to a call is no parameter where another call left the
+/// register changed before a call of the function. It is one where a caller puts something
+/// there or hands on its own parameter, or where the function reads it itself, whatever the
+/// callers leave in it.
+#[test]
+fn a_register_a_call_left_changed_is_no_parameter_of_what_only_hands_it_on() {
+    let fail = "fail: movq %rdi, first(%rip); movq %rsi, second(%rip); ud2";
+    let grow = "grow: pushq %rbx; movq %rdi, %rbx; cmpq $-1, (%rdi); je 1f; incq (%rbx); \
+        popq %rbx; ret; 1: xorl %edi, %edi; call fail";
+    let reads = "grow: pushq %rbx; movq %rdi, %rbx; cmpq $-1, (%rdi); je 1f; addq %rsi, (%rbx); \
+        popq %rbx; ret; 1: xorl %edi, %edi; call fail";
+    let left = "left: pushq %rbx; movq %rdi, %rbx; movq (%rsi), %rdi; testq %rdi, %rdi; je 1f; \
+        call ext; 1: movq %rbx, %rdi; call grow; popq %rbx; ret";
+    let sets = "sets: subq $8, %rsp; movl $7, %esi; call grow; addq $8, %rsp; ret";
+    let hands = "hands: subq $8, %rsp; addq %rsi, (%rdi); call grow; addq $8, %rsp; ret";
+    let relays = "relays: subq $8, %rsp; call grow; addq $8, %rsp; ret";
+    let starts = "starts: subq $8, %rsp; movl $7, %esi; call relays; addq $8, %rsp; ret";
+    for (functions, parameters) in [
+        (&[fail, grow, left][..], 1),
+        (&[fail, grow, left, sets], 2),
+        (&[fail, grow, left, hands], 2),
+        (&[fail, grow, left, relays, starts], 2),
+        (&[fail, reads, left], 2),
+        (&[fail, reads, left, sets], 2),
+    ] {
+        let mut source = String::from("long first, second;\n");
+        for function in functions {
+            let name = function.split(':').next().unwrap();
+            source += &format!(
+                "__asm__(\".text; .globl {name}; .type {name}, @function; {function}; \
+                 .size {name}, .-{name}\");\n"
+            );
+        }
+        let flags = ["--target=x86_64-linux-gnu"];
+        let Some(mut binary) = common::compiler::object("left-changed", &flags, &source) else {
+            return;
+        };
+        let address = binary.find("grow").unwrap().addr;
+        let code = binary.decompile(address, None).unwrap();
+        let head = code.lines().find(|line| line.ends_with(") {")).unwrap();
+        assert_eq!(head.matches(',').count() + 1, parameters, "{code}");
+        let unset = code.contains("fail(0, 0 /* undefined */)");
+        assert_eq!(unset, parameters == 1, "{code}");
+    }
+}
+
+/// Of a result of two words the second is left where the next call may take an argument: it is
+/// one of a function that only hands it on, with and without debug information.
+#[test]
+fn the_second_word_of_a_result_is_an_argument_of_what_only_hands_it_on() {
+    let source = "struct pair { long a, b; };\n\
+        void other(void);\n\
+        extern long total;\n\
+        __attribute__((noinline)) long sink(long a, long b, long c) {\n\
+            other(); return total += a * b ^ c; }\n\
+        extern struct pair kept;\n\
+        __attribute__((noinline)) struct pair make(void) { other(); return kept; }\n\
+        __attribute__((noinline)) long first(struct pair p, long k) {\n\
+            if (k == 0) return 1; return sink(p.a, p.b, 5) + 1; }\n\
+        __attribute__((noinline)) long second(long k, struct pair p) {\n\
+            if (k == 0) return 1; return sink(7, p.a, p.b) + 1; }\n\
+        long begins(long k) { return first(make(), k) + 1; }\n\
+        long ends(long k) { return second(k, make()) + 1; }\n";
+    for target in ["x86_64-linux-gnu", "aarch64-linux-gnu"] {
+        for debug in [&[][..], &["-g"]] {
+            let target = format!("--target={target}");
+            let flags = [&[target.as_str(), "-O2"], debug].concat();
+            let Some(mut binary) = common::compiler::object("second-word", &flags, source) else {
+                continue;
+            };
+            for name in ["first", "second"] {
+                let address = binary.find(name).unwrap().addr;
+                let code = binary.decompile(address, None).unwrap();
+                let head = code.lines().find(|line| line.ends_with(") {")).unwrap();
+                let words = head.matches(',').count() + 1 + head.matches("struct pair").count();
+                assert_eq!(words, 3, "{flags:?}: {code}");
+                assert!(!code.contains("undefined"), "{flags:?}: {code}");
+            }
+        }
+    }
+}
+
+/// A register that may hold a second result was left without a value only by a call that is
+/// declared to return none.
+#[test]
+fn a_call_declared_to_return_less_leaves_nothing_in_a_second_result_register() {
+    let fail = "fail: adrp x8, first; add x0, x0, x1; str x0, [x8, :lo12:first]; brk 1";
+    let grow = "grow: ldr x8, [x0]; cbz x8, 1f; add x8, x8, 1; str x8, [x0]; ret; \
+        1: stp x29, x30, [sp, -16]!; mov x0, xzr; bl fail";
+    for (called, parameters) in [("ext", 2), ("free", 1)] {
+        let left = format!(
+            "left: stp x29, x30, [sp, -32]!; str x19, [sp, 16]; mov x19, x0; ldr x0, [x1]; \
+             bl {called}; mov x0, x19; bl grow; ldr x19, [sp, 16]; ldp x29, x30, [sp], 32; ret"
+        );
+        let mut source = String::from("long first;\n");
+        for function in [fail, grow, &left] {
+            let name = function.split(':').next().unwrap();
+            source += &format!(
+                "__asm__(\".text; .globl {name}; .type {name}, @function; {function}; \
+                 .size {name}, .-{name}\");\n"
+            );
+        }
+        let flags = ["--target=aarch64-linux-gnu"];
+        let Some(mut binary) = common::compiler::object("no-second", &flags, &source) else {
+            return;
+        };
+        let address = binary.find("grow").unwrap().addr;
+        let code = binary.decompile(address, None).unwrap();
+        let head = code.lines().find(|line| line.ends_with(") {")).unwrap();
+        assert_eq!(
+            head.matches(',').count() + 1,
+            parameters,
+            "{called}: {code}"
+        );
+    }
+}
+
 /// How many arguments each call in `code` through a pointer cast to a function passes.
 fn arguments_through_pointers(code: &str) -> Vec<usize> {
     let after = |at: usize| {

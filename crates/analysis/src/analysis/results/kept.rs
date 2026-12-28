@@ -382,7 +382,7 @@ fn reads_float(program: &Program, caller: u64, callee: u64, registers: &[Registe
 
 /// Whether the function at `addr` reads `register` as it is on entry, other than to store it in
 /// its frame, where a variadic function saves all that may be arguments.
-fn takes(program: &Program, addr: u64, register: RegisterIndex) -> bool {
+pub(crate) fn takes(program: &Program, addr: u64, register: RegisterIndex) -> bool {
     let shown = body_shown::of_code(program, addr);
     if !shown.is_some_and(|shown| shown.read.contains(register)) {
         return false;

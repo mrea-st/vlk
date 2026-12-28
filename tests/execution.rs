@@ -75,9 +75,13 @@ fn no_longer_compared(
 /// agrees: the line goes with the fix.
 const KNOWN: &[(&str, &str)] = &[];
 
-/// How many functions of a fixture may, on some ways only, pass a register that vlk finds
-/// unset on entry.
-const PASS_UNSET: &[(&str, usize)] = &[];
+/// How many functions of a fixture may pass a register that vlk finds unset on entry.
+const PASS_UNSET: &[(&str, usize)] = &[
+    ("compilers/rust_probe.rust1.83", 11),
+    ("rust_demo_arm64", 2),
+    ("rust_probe_arm64", 2),
+    ("rust_probe_arm64_stripped", 2),
+];
 
 /// The fixtures with more such functions among `passing`, by label, than `recorded`.
 fn more_pass_unset(recorded: &[(&str, usize)], passing: &[String]) -> Vec<String> {
@@ -164,7 +168,7 @@ type Binary = (PathBuf, PathBuf, Option<BTreeSet<String>>);
 
 /// Runs the oracle over `binaries` and writes the report `name` and the
 /// table `correctness`. Gives each function's verdict too, and the labels of those that
-/// pass a register unset on entry on some ways.
+/// pass a register unset on entry.
 fn run(
     binaries: &[Binary],
     name: &str,
@@ -1241,9 +1245,17 @@ fn an_argument_left_in_its_register_is_not_passed() {
     }
 }
 
-/// A register vlk finds unset on entry may be an argument on some ways, but no more: a
-/// function that branches on it, returns it, stores it or passes it where vlk does not say so
-/// reads a parameter.
+/// The frame of the host moves from run to run, and with it the lowest byte of an address in it.
+#[test]
+fn an_address_that_ends_like_the_mark_is_passed() {
+    assert!(oracle::unpassed(0x5ead_beef_5a58, 8));
+    assert!(oracle::unpassed(0xbeef_5a58, 32));
+    assert!(!oracle::unpassed(0x0001_6fdf_e358, 8));
+}
+
+/// A register vlk finds unset on entry may be an argument, but no more: a function that
+/// branches on it, returns it, stores it or passes it where vlk does not say so reads a
+/// parameter. What the function computes is no such argument.
 #[test]
 fn a_register_unset_on_entry_may_only_be_passed_on() {
     let Some(host) = ready() else {
@@ -1254,7 +1266,9 @@ fn a_register_unset_on_entry_may_only_be_passed_on() {
         long branches(long a, long b) { if (b & 1) a++; return ext(a, b); }\n\
         long returns(long a, long b) { return ext(a, b) + b; }\n\
         long stores(long *a, long b) { *a = b; return ext(1, b); }\n\
-        long moves(long a, long b) { return ext(b, a); }\n";
+        long moves(long a, long b) { return ext(b, a); }\n\
+        long always(long a, long b) { return ext(a, b); }\n\
+        long computes(long a, long b) { return ext(a, a * 3); }\n";
     for target in ["x86_64-linux-gnu", "aarch64-linux-gnu"] {
         let flags = [&*format!("--target={target}"), "-O1"];
         let Some(object) = common::compiler::object_file("unset-on-entry", &flags, source) else {
@@ -1263,6 +1277,18 @@ fn a_register_unset_on_entry_may_only_be_passed_on() {
         let unit = oracle::prepare(&object, std::path::Path::new(target), None);
         let cases: Vec<oracle::Case> = (unit.cases.iter().cloned())
             .map(|mut case| {
+                let undefined = ["always", "computes"]
+                    .iter()
+                    .any(|name| case.label.ends_with(name));
+                if undefined {
+                    for site in case.sites.values_mut() {
+                        site.undefined[1] = true;
+                    }
+                }
+                if case.label.ends_with("computes") {
+                    case.code = case.code.replace("* 3", "* 5");
+                    return case;
+                }
                 let (register, _) = case.params.pop().expect("a second parameter");
                 case.param_types.pop();
                 case.arguments.pop();
@@ -1280,12 +1306,14 @@ fn a_register_unset_on_entry_may_only_be_passed_on() {
                 case
             })
             .collect();
-        assert_eq!(cases.len(), 5, "{target}: {:?}", unit.settled);
+        assert_eq!(cases.len(), 7, "{target}: {:?}", unit.settled);
         let scratch = execution::scratch_dir("execution-unset");
         let checked = oracle::check_cases(&unit, &cases, &host, &scratch, 1);
         std::fs::remove_dir_all(&scratch).ok();
         for checked in checked {
-            let passes = checked.label.ends_with(" passes");
+            let passes = [" passes", " always"]
+                .iter()
+                .any(|name| checked.label.ends_with(name));
             assert_eq!(checked.passes_unset, passes, "{target}: {checked:?}");
             match &checked.verdict {
                 oracle::Verdict::Agree { .. } => assert!(passes, "{target}: {checked:?}"),
@@ -1293,7 +1321,12 @@ fn a_register_unset_on_entry_may_only_be_passed_on() {
                     !passes && detail.contains("which is no parameter"),
                     "{target}: {checked:?}"
                 ),
-                oracle::Verdict::NotComparable(_) => panic!("{target}: {checked:?}"),
+                oracle::Verdict::NotComparable(_) => {
+                    assert!(
+                        checked.label.ends_with(" computes"),
+                        "{target}: {checked:?}"
+                    );
+                }
             }
         }
     }

@@ -447,7 +447,13 @@ pub(super) fn recover_for(
     };
     let convention = crate::lift::convention_of(program, function.addr);
     let stored = crate::lift::only_stored(program, function.addr);
-    let unset = |register| super::import_arguments::left_unset(program, function.addr, register);
+    let unset = |register, handed| {
+        if handed {
+            super::import_arguments::handed_unset(program, function.addr, register)
+        } else {
+            super::import_arguments::left_unset(program, function.addr, register)
+        }
+    };
     let mut signature = recover_in(
         blocks,
         landing_pads,
@@ -756,13 +762,14 @@ fn drop_stored(inputs: &mut RegisterInputs, blocks: &[Block], stored: Registers)
 /// unset: such a register follows one that nothing reads, or is a vector register
 /// stored with its upper half, which is not the caller's to set for a float. The calls
 /// have to show it `unset`, unless each instruction that stores it stores registers in a
-/// row and the one before it is no argument either.
+/// row and the one before it is no argument either. A register the body only hands to the
+/// functions it calls may hold nothing as well, where the calls show it.
 fn drop_unset(
     inputs: &mut RegisterInputs,
     blocks: &[Block],
     arguments: &[RegisterIndex],
     float_arguments: &[RegisterIndex],
-    unset: &dyn Fn(RegisterIndex) -> bool,
+    unset: &dyn Fn(RegisterIndex, bool) -> bool,
 ) {
     let unread_before = |registers: &[RegisterIndex], register: RegisterIndex| {
         registers
@@ -775,7 +782,11 @@ fn drop_unset(
         .iter()
         .copied()
         .filter(|register| {
-            let Some(stores) = stored_at(blocks, &inputs.read_at[register], *register) else {
+            let read_at = &inputs.read_at[register];
+            if only_handed(blocks, read_at, *register) {
+                return unset(*register, true);
+            }
+            let Some(stores) = stored_at(blocks, read_at, *register) else {
                 return false;
             };
             let whole = |registers: &[RegisterIndex]| {
@@ -790,10 +801,22 @@ fn drop_unset(
             }
             (float_arguments.contains(register) && whole(&[*register])
                 || unread_before(arguments, *register).is_some())
-                && unset(*register)
+                && unset(*register, false)
         })
         .collect();
     inputs.remove(dropped);
+}
+
+/// Whether each of the statements `read_at` is a call that names `register` itself as an
+/// argument.
+fn only_handed(blocks: &[Block], read_at: &[(usize, usize)], register: RegisterIndex) -> bool {
+    let itself = |arg: &Expr| matches!(arg, Expr::Reg { index, .. } if *index == register);
+    let hands = |(block, position): &(usize, usize)| {
+        let call = blocks[*block].stmts[*position].call();
+        let mut args = call.into_iter().flat_map(|call| call.args.iter().flatten());
+        args.any(itself)
+    };
+    !read_at.is_empty() && read_at.iter().all(hands)
 }
 
 /// Where the body stores what `register` holds on entry, if of the statements `read_at`
@@ -934,7 +957,7 @@ pub fn recover_with(
         callees,
         &|_, _| false,
         Registers::default(),
-        &|_| false,
+        &|_, _| false,
         &[],
     )
 }
@@ -990,7 +1013,7 @@ fn recover_in(
     callees: CalleePrototypeLookup<'_>,
     takes_single: &dyn Fn(&Stmt, RegisterIndex) -> bool,
     stored: Registers,
-    unset: &dyn Fn(RegisterIndex) -> bool,
+    unset: &dyn Fn(RegisterIndex, bool) -> bool,
     returned: &[(RegisterIndex, Option<Precision>)],
 ) -> Signature {
     let (arguments, float_arguments) = match isa {

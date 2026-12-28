@@ -1110,6 +1110,38 @@ fn vfp_results() -> FunctionIr {
 }
 
 #[test]
+fn a_register_both_paths_leave_changed_holds_nothing() {
+    const RCX: RegisterIndex = 1;
+    for returned in [false, true] {
+        let call = |outputs: &[RegisterIndex]| output_call(outputs, &[0, RCX]);
+        let mut ir = FunctionIr::single_block(
+            Isa::X86_64,
+            vec![Stmt::brif(
+                Cond::Eq,
+                Expr::reg(7, 64),
+                Expr::number(0),
+                0x20,
+            )],
+        );
+        let second = if returned { &[0, RCX][..] } else { &[0] };
+        let rest = [
+            (0x10, vec![call(&[0]), Stmt::branch(0x30)]),
+            (0x20, vec![call(second)]),
+            (
+                0x30,
+                vec![assign(0, Expr::reg(RCX, 64)), ret(Expr::reg(0, 64))],
+            ),
+        ];
+        ir.code
+            .blocks
+            .extend(rest.map(|(start, stmts)| Block { start, stmts }));
+        crate::passes::call_results::undefine_unset_reads(&mut ir);
+        let read = reads(&ir.code.blocks[3].stmts[0]);
+        assert_eq!(!read.is_empty(), returned, "{}", ir.render());
+    }
+}
+
+#[test]
 fn a_read_keeps_the_value_a_register_holds_only_where_the_abi_keeps_it() {
     use vlk_types::types::Convention::{GoAmd64, SysV};
     let rows = [

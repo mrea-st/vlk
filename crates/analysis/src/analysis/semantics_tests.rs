@@ -443,7 +443,7 @@ fn only_an_argument_may_differ_by_a_register_unset_on_entry() {
     let zero = || Stmt::ret(Expr::number(0));
     let passes = vec![call(&[RDI, RSI]), zero()];
     let returns = vec![Stmt::ret(reg(RSI))];
-    let stores = vec![Stmt::store(reg(RDI), reg(RSI), 64), zero()];
+    let stores = vec![Stmt::store(reg(RDI), reg(RSI), 8), zero()];
     let both = vec![
         Stmt::assign(RegRef::new(RBX, 64), reg(RSI)),
         call(&[RDI, RSI]),
