@@ -5,11 +5,13 @@
 use super::arguments::Parameters;
 use super::outputs;
 use crate::render::expr::Ctx;
+use crate::render::globals::View;
 use crate::render::int::{ALL, Int, Printed};
 use crate::render::lines::Body;
 use crate::render::stmt::Assignment;
 use vlk_analysis::types::layouts::Leaf;
 use vlk_arch::arch::RegisterIndex;
+use vlk_ir::ir::memory::split_offset;
 use vlk_ir::ir::{Call, CallOutput, Expr, Operation, Stmt};
 use vlk_types::types::{
     Abi, AbiLocation, AbiPiece, CType, Convention, DeclaredSignature, Passing, Precision,
@@ -185,6 +187,43 @@ fn word_bytes(pieces: &[AbiPiece], convention: Convention, big_endian: bool) -> 
     }
 }
 
+/// The structure or union of type `ty` that `words` are read from where they are its bytes in
+/// order, the first at an address with the alignment of the type. A scalar may be declared
+/// with less alignment than its printed type has.
+fn in_one_piece(
+    ty: &CType,
+    value: &ValueAbi,
+    pieces: &[AbiPiece],
+    words: &[&Expr],
+    ctx: &Ctx<'_>,
+) -> Option<String> {
+    if ty.record().is_none() || pieces.first()?.bytes < value.alignment {
+        return None;
+    }
+    let mut end = 0;
+    let mut start: Option<&Expr> = None;
+    for (piece, word) in pieces.iter().zip(words) {
+        let Expr::Load { addr, width, .. } = word else {
+            return None;
+        };
+        let (base, offset) = split_offset(addr);
+        let (first, from) = split_offset(start.get_or_insert(addr));
+        if piece.object_offset != end
+            || u64::from(*width) != piece.bytes
+            || crate::render::expr::copy_address(addr, *width, ctx).is_some()
+            || base != first
+            || offset.wrapping_sub(from) as u64 != end
+        {
+            return None;
+        }
+        end += piece.bytes;
+    }
+    // A global is declared by what else is read there.
+    let start = start.filter(|start| end == value.size && !matches!(start, Expr::Const(..)))?;
+    let text = crate::render::transfers::copy_address(start, end, View::Unsigned(1), ctx)?;
+    Some(format!("*({} *)({text})", ty.to_string().trim_end()))
+}
+
 /// A compound literal of `ty` naming each member with the bits of the word
 /// that holds it, or, where a member spans words, the words reinterpreted.
 fn aggregate(
@@ -195,6 +234,9 @@ fn aggregate(
     convention: Convention,
     ctx: &Ctx<'_>,
 ) -> String {
+    if let Some(object) = in_one_piece(ty, value, pieces, words, ctx) {
+        return object;
+    }
     let word = word_bytes(pieces, convention, ctx.ir.big_endian);
     if let Some(mut leaves) =
         vlk_analysis::types::layouts::leaves(&ctx.ir.types.members, ty, &value.defined_bits)

@@ -135,7 +135,7 @@ fn is_transfer_address(value: &Expr, bytes: u64, ctx: &Ctx<'_>) -> bool {
     is_pure_address(value, ctx)
 }
 
-fn copy_address(value: &Expr, bytes: u64, view: View, ctx: &Ctx<'_>) -> Option<String> {
+pub(super) fn copy_address(value: &Expr, bytes: u64, view: View, ctx: &Ctx<'_>) -> Option<String> {
     if !is_transfer_address(value, bytes, ctx) {
         return None;
     }

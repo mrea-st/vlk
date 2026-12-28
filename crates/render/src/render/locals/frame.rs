@@ -176,7 +176,10 @@ fn in_object(slot: i64, layout: &Layout, objects: &FxHashMap<i64, Local>) -> Pla
     let Some(local) = objects.get(&outer) else {
         return place;
     };
-    let from_start = |offset: i64| format!("(uint8_t *)&{} + 0x{offset:x}", local.name);
+    let from_start = |offset: i64| match offset {
+        0 => format!("(uint8_t *)&{}", local.name),
+        offset => format!("(uint8_t *)&{} + 0x{offset:x}", local.name),
+    };
     let offset = slot.saturating_sub(local.slot);
     if outer == slot && local.size == 0 {
         place.variable = Some(Variable::of(local));
@@ -207,10 +210,7 @@ fn in_object(slot: i64, layout: &Layout, objects: &FxHashMap<i64, Local>) -> Pla
     let indexed = layout.indexed.contains(&slot)
         || layout.frame_pointer_indexed && layout.buffers.contains(&slot);
     if indexed && !local.fields.is_empty() {
-        place.address = Some(match offset {
-            0 => format!("(uint8_t *)&{}", local.name),
-            offset => from_start(offset),
-        });
+        place.address = Some(from_start(offset));
     }
     if local.size > 0 && offset >= 0 && offset < local.size {
         place.transfer = Some((from_start(offset), (local.size - offset) as u64));

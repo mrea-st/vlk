@@ -561,7 +561,7 @@ fn a_copied_list_keeps_the_saved_registers_it_reads() {
 #[test]
 fn a_structure_a_function_is_declared_to_take_is_passed_as_one() {
     for (target, passed) in [
-        ("x86_64-linux-gnu", "ends((struct six){"),
+        ("x86_64-linux-gnu", "ends(*(struct six *)"),
         ("aarch64-linux-gnu", "ends(*(struct six *)"),
         ("riscv64-linux-gnu", "ends(*(struct six *)"),
         ("powerpc64le-linux-gnu", "ends((struct six){"),
@@ -576,6 +576,52 @@ fn a_structure_a_function_is_declared_to_take_is_passed_as_one() {
         let make = binary.find("make").unwrap().addr;
         let code = binary.decompile(make, None).unwrap();
         assert!(code.contains(passed), "{target}:\n{code}");
+    }
+}
+
+/// A type that needs more alignment than a word is not named for memory that is read by words.
+#[test]
+fn an_argument_read_by_words_is_not_said_to_be_aligned_further() {
+    let source = "typedef float four __attribute__((vector_size(16)));\n\
+        typedef long long loose __attribute__((vector_size(16), aligned(8)));\n\
+        struct held { four v; };\n\
+        struct beside { four v; float x; };\n\
+        struct lower { loose v; long long x; };\n\
+        struct raised { _Alignas(16) long long a; long long b, c; };\n\
+        extern float held(struct held), beside(struct beside);\n\
+        extern long long lower(struct lower), raised(struct raised);\n\
+        extern loose sum(loose, loose);\n\
+        float of_held(const char *p) { struct held s; __builtin_memcpy(&s, p, sizeof s);\n\
+            return held(s) + 1; }\n\
+        float of_beside(const char *p) { struct beside s; __builtin_memcpy(&s, p, sizeof s);\n\
+            return beside(s) + 1; }\n\
+        long long of_lower(const long long *p) { return lower(*(const struct lower *)p) + 1; }\n\
+        long long of_raised(const char *p) { struct raised s; __builtin_memcpy(&s, p, sizeof s);\n\
+            return raised(s) + 1; }\n\
+        loose of_sum(const long long *p) {\n\
+            return sum(*(const loose *)p, *(const loose *)(p + 3)) + 1; }\n\
+        float held(struct held s) { return s.v[0] + s.v[3]; }\n\
+        float beside(struct beside s) { return s.v[0] + s.x; }\n\
+        long long lower(struct lower s) { return s.v[0] + s.x; }\n\
+        long long raised(struct raised s) { return s.a + s.c; }\n\
+        loose sum(loose a, loose b) { return a * 3 + b; }\n";
+    let flags = [
+        "--target=x86_64-linux-gnu",
+        "-O2",
+        "-g",
+        "-fno-inline",
+        "-ffreestanding",
+    ];
+    let Some(mut binary) = common::compiler::object("words-of-aligned", &flags, source) else {
+        return;
+    };
+    for name in ["of_held", "of_beside", "of_lower", "of_raised", "of_sum"] {
+        let address = binary.find(name).unwrap().addr;
+        let code = binary.decompile(address, None).unwrap();
+        let body = code.rsplit_once("pseudo-C").unwrap().1;
+        for whole in ["*(struct", "*(vlk_vector"] {
+            assert!(!body.contains(whole), "{name}\n{code}");
+        }
     }
 }
 
