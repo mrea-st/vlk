@@ -1661,6 +1661,23 @@ fn a_format_tells_of_a_word_that_is_popped_into_the_result_register() {
     );
 }
 
+#[test]
+fn a_word_dropped_after_a_call_is_its_argument_where_no_caller_reads_the_result() {
+    let text = "__asm__(\".text\\n.globl drops\\n.type drops, @function\\ndrops: push %rbx\\n\"\n\
+                \"mov %rdi, %rbx\\n sub $8, %rsp\\n mov %rcx, %r9\\n mov %rdx, %r8\\n\"\n\
+                \"mov %rsi, %rcx\\n push %rbx\\n mov $2, %edx\\n mov $1, %esi\\n\"\n\
+                \"mov $3, %edi\\n xor %eax, %eax\\n call unknown@PLT\\n pop %rax\\n\"\n\
+                \"pop %rdx\\n pop %rbx\\n ret\\n.size drops, . - drops\\n\");\n";
+    let Some(mut binary) =
+        common::compiler::object("dropped-word", &["--target=x86_64-linux-gnu"], text)
+    else {
+        return;
+    };
+    let address = binary.find("drops").expect("the fixture's function").addr;
+    let code = binary.decompile(address, None).expect("decompiled");
+    assert!(code.contains("unknown(3, 1, 2, a1, a2, a3, a0);"), "{code}");
+}
+
 /// What `calls` print when `code` is compiled for this host.
 fn printed_text(code: &str, calls: &str) -> String {
     common::compiler::run_c(

@@ -92,6 +92,14 @@ fn unread_after(code: &Code<'_>, at: Place, register: RegisterIndex) -> bool {
                 (stmt.operands().into_iter())
                     .any(|operand| vlk_ir::ir::visit::reads_register(operand, register))
             };
+            // A word popped into a result register that no caller uses is only dropped.
+            if matches!(stmt.kind, StmtKind::Ret { .. })
+                && results.contains(&register)
+                && !(code.returns)(register)
+            {
+                goes_on = false;
+                break;
+            }
             let reads = named()
                 || match &stmt.kind {
                     StmtKind::Ret { .. } if kept || results.first() == Some(&register) => true,

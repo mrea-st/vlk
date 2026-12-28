@@ -14,7 +14,7 @@ use vlk_types::types::{CallKind, Convention, Registers};
 use own::Own;
 use vlk_arch::arch::x86::EXTENDED_BYTES;
 
-use crate::analysis::{Program, import_arguments, variadic};
+use crate::analysis::{Program, import_arguments, results, variadic};
 
 /// A value stored since the last call.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -458,6 +458,8 @@ struct Code<'a> {
     blocks: &'a [Block],
     cfg: &'a Cfg,
     frame: &'a Frame,
+    /// Whether the function may return a value in a register.
+    returns: &'a dyn Fn(RegisterIndex) -> bool,
 }
 
 /// What the code as it was lifted passes on the stack to each call that does
@@ -503,6 +505,9 @@ pub(super) fn decide(ir: &mut FunctionIr, program: Option<&Program>) -> FxHashMa
         blocks: &ir.code.blocks,
         frame: &Frame::of(ir),
         cfg: &Cfg::of(ir),
+        returns: &|register| {
+            program.is_none_or(|program| results::read_by_callers(program, ir.addr, register))
+        },
     };
     let found = stored(&code, program, &shown_calls);
     let mut left = FxHashMap::default();
@@ -609,6 +614,7 @@ pub(crate) fn place_stacked(
         blocks,
         frame: &Frame::new(blocks, &cfg, rules),
         cfg: &cfg,
+        returns: &|_| true,
     };
     let found = stored(&code, None, &least);
     for place in least.into_keys() {
@@ -651,6 +657,7 @@ pub(crate) fn pass_on_stack(
         blocks,
         frame: &Frame::new(blocks, &cfg, Rules::new(isa, convention, None)),
         cfg: &cfg,
+        returns: &|_| true,
     };
     stored(&code, None, &FxHashMap::default())
         .into_iter()
@@ -685,6 +692,7 @@ pub(crate) fn padding(
         blocks,
         frame: &Frame::new(blocks, &cfg, Rules::new(isa, convention, None)),
         cfg: &cfg,
+        returns: &|_| true,
     };
     let passed = stored(&code, None, &FxHashMap::default());
     let places = own::padding(&code, &passed, taken).into_iter();
