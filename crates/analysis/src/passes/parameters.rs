@@ -28,17 +28,7 @@ pub fn fold_saved_parameters(ir: &mut FunctionIr) {
     }
     let held = parameter_variables(ir).len();
     crate::observer::checked("passes::parameters::keep_entry_values", ir, |ir| {
-        let params: Vec<RegisterIndex> = ir
-            .declaration
-            .params
-            .iter()
-            .map(|param| param.index)
-            .collect();
-        for param in params {
-            if keep_entry_value(ir, param, &mut values) {
-                values = None;
-            }
-        }
+        keep_entry_values(ir, values);
     });
     // A value computed from a parameter before a call may now be read where
     // it is used after the call.
@@ -549,71 +539,68 @@ fn each_mut(expr: &mut Expr, edit: &mut impl FnMut(&mut Expr)) {
 /// A call or a write may change a parameter's register, while the C
 /// parameter keeps its value. A variable set from the register before any
 /// change and read where it may have happened reads it through a variable
-/// set from the register on entry, which nothing else writes. Says whether there is any;
-/// `values` are those of `ir`, where they are known.
-fn keep_entry_value(
-    ir: &mut FunctionIr,
-    param: RegisterIndex,
-    values: &mut Option<EntryValues>,
-) -> bool {
-    if !ir
-        .code
-        .blocks
-        .iter()
-        .flat_map(|block| &block.stmts)
-        .any(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, param))
-        || assigned(ir, param)
-        || parameter_variables(ir).values().any(|held| *held == param)
-    {
-        return false;
-    }
-    let copies_param = |stmt: &Stmt| {
-        matches!(&stmt.kind, StmtKind::Assign { dest, value }
-            if dest.index >= VARIABLE_BASE && vlk_ir::ir::visit::reads_register(value, param))
-    };
-    if !(ir.code.blocks.iter()).any(|block| block.stmts.iter().any(copies_param)) {
-        return false;
-    }
-    let values = values.get_or_insert_with(|| EntryValues::of(ir));
-    let changed = |state: &State| state.register(param).is_none();
-    let mut copies: FxHashSet<RegisterIndex> = FxHashSet::default();
-    values.visit(&ir.code.blocks, |state, stmt| {
-        if let StmtKind::Assign { dest, .. } = &stmt.kind
-            && !changed(state)
-            && copies_param(stmt)
-        {
-            copies.insert(dest.index);
+/// set from the register on entry, which nothing else writes. `values` are those of `ir`,
+/// where they are known.
+fn keep_entry_values(ir: &mut FunctionIr, values: Option<EntryValues>) {
+    let copied = |stmt: &Stmt, param: RegisterIndex| match &stmt.kind {
+        StmtKind::Assign { dest, value } if dest.index >= VARIABLE_BASE => {
+            vlk_ir::ir::visit::reads_register(value, param).then_some(dest.index)
         }
-    });
-    if copies.is_empty() {
-        return false;
-    }
-    let mut copy_read_after_change = false;
-    values.visit(&ir.code.blocks, |state, stmt| {
-        copy_read_after_change |= changed(state)
-            && vlk_ir::ir::visit::statement_reads(stmt)
-                .iter()
-                .any(|index| copies.contains(index));
-    });
-    if !copy_read_after_change {
-        return false;
-    }
-    let Some(holder) = ir
-        .unused_variable()
-        .filter(|_| has_entry_variable(ir, param))
-    else {
-        return false;
+        _ => None,
     };
-    let entry_value = FxHashMap::from_iter([(param, holder)]);
-    values.edit(&mut ir.code.blocks, |state, stmt| {
-        if !changed(state) {
-            for expr in stmt.operands_mut() {
-                vlk_ir::ir::visit::rename_registers(expr, &entry_value);
+    let held = std::cell::LazyCell::new(|| parameter_variables(ir));
+    let stmts = || ir.code.blocks.iter().flat_map(|block| &block.stmts);
+    let mut params: Vec<RegisterIndex> = (ir.declaration.params.iter())
+        .map(|param| param.index)
+        .filter(|param| {
+            stmts().any(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, *param))
+                && !assigned(ir, *param)
+                && !held.values().any(|held| held == param)
+                && stmts().any(|stmt| copied(stmt, *param).is_some())
+        })
+        .collect();
+    if params.is_empty() {
+        return;
+    }
+    let values = values.unwrap_or_else(|| EntryValues::of(ir));
+    let changed = |state: &State, param| state.register(param).is_none();
+    let mut copies: FxHashMap<RegisterIndex, Vec<RegisterIndex>> = FxHashMap::default();
+    values.visit(&ir.code.blocks, |state, stmt| {
+        for param in params.iter().filter(|param| !changed(state, **param)) {
+            if let Some(copy) = copied(stmt, *param) {
+                copies.entry(copy).or_default().push(*param);
             }
         }
     });
-    set_on_entry(ir, holder, param);
-    true
+    let mut read_late: FxHashSet<RegisterIndex> = FxHashSet::default();
+    if !copies.is_empty() {
+        values.visit(&ir.code.blocks, |state, stmt| {
+            vlk_ir::ir::visit::for_each_read(stmt, |register| {
+                let params = copies.get(&register).into_iter().flatten();
+                read_late.extend(params.filter(|param| changed(state, **param)));
+            });
+        });
+    }
+    params.retain(|param| read_late.contains(param) && has_entry_variable(ir, *param));
+    if params.is_empty() {
+        return;
+    }
+    let holders: Vec<_> = (params.into_iter())
+        .zip(ir.unused_variables())
+        .map(|holder| (holder, FxHashMap::from_iter([holder])))
+        .collect();
+    values.edit(&mut ir.code.blocks, |state, stmt| {
+        for ((param, _), renamed) in &holders {
+            if !changed(state, *param) {
+                for expr in stmt.operands_mut() {
+                    vlk_ir::ir::visit::rename_registers(expr, renamed);
+                }
+            }
+        }
+    });
+    for ((param, holder), _) in holders {
+        set_on_entry(ir, holder, param);
+    }
 }
 
 fn set_on_entry(ir: &mut FunctionIr, holder: RegisterIndex, param: RegisterIndex) {
