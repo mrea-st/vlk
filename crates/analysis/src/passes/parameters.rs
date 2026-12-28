@@ -307,7 +307,9 @@ fn fold_copies(
     for block in &mut ir.code.blocks {
         block.stmts.retain(|stmt| match &stmt.kind {
             // The parameter's register only gets a copy back.
-            StmtKind::Assign { dest, .. } => !folded.contains(&dest.index),
+            StmtKind::Assign { dest, .. } => {
+                !folded.contains(&dest.index) || copies.mixed.contains(&dest.index)
+            }
             _ => true,
         });
     }
@@ -346,6 +348,8 @@ struct Copies {
     held: FxHashMap<Copy, Copied>,
     /// The bits the type of each parameter has.
     bits: FxHashMap<RegisterIndex, u8>,
+    /// The parameters whose register is read where it holds a copy put back on some ways only.
+    mixed: FxHashSet<RegisterIndex>,
 }
 
 impl Copies {
@@ -368,6 +372,7 @@ impl Copies {
                     )
                 })
                 .collect(),
+            mixed: FxHashSet::default(),
         };
         let entry_held = parameter_variables(ir);
         let renamable = |index: RegisterIndex, param: RegisterIndex| {
@@ -407,6 +412,9 @@ impl Copies {
                         reads.push((copy, copies.whole_place(state, expr)));
                     }
                     if let Expr::Reg { index, .. } = expr {
+                        if copies.bits.contains_key(index) && !copies.intact(state, *index) {
+                            copies.mixed.insert(*index);
+                        }
                         named.insert(*index);
                     }
                 });

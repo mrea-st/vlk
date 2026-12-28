@@ -248,6 +248,53 @@ fn a_landing_pad_reads_no_parameter_in_a_register_the_unwinder_does_not_restore(
     );
 }
 
+/// A copy put back on one way only stays where the register is read after the ways meet: on
+/// the other it holds what a call left there. Put back on both, it goes.
+#[test]
+fn a_copy_put_back_on_one_way_stays_where_the_register_is_read() {
+    const PASSED: RegisterIndex = 7;
+    let copy = VARIABLE_BASE;
+    let block = |start, stmts| vlk_ir::ir::Block { start, stmts };
+    let call = |target, args| Stmt::from(Call::to(target, Convention::SysV).with_args(args));
+    let put_back = || Stmt::assign(RegRef::new(PASSED, 64), Expr::reg(copy, 64));
+    for (other_way, kept) in [(vec![], 1), (vec![put_back()], 0)] {
+        let mut ir = FunctionIr::single_block(Isa::X86_64, vec![]);
+        *ir.code.blocks = vec![
+            block(
+                0,
+                vec![
+                    Stmt::assign(RegRef::new(copy, 64), Expr::reg(PASSED, 64)),
+                    call(0x100, Vec::new()),
+                    Stmt::brif(
+                        vlk_ir::ir::Cond::Ne,
+                        Expr::load(Expr::number(0x4000), 8),
+                        Expr::number(0),
+                        0x20,
+                    ),
+                ],
+            ),
+            block(0x10, vec![put_back(), Stmt::branch(0x30)]),
+            block(0x20, other_way),
+            block(
+                0x30,
+                vec![
+                    call(0x200, vec![Expr::reg(PASSED, 64)]),
+                    Stmt::ret(Expr::number(0)),
+                ],
+            ),
+        ];
+        ir.declaration
+            .params
+            .push(Param::new(PASSED, "value", CType::U64));
+        fold_saved_parameters(&mut ir);
+        let mut stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
+        let put_back = stmts.by_ref().filter(
+            |stmt| matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == PASSED),
+        );
+        assert_eq!(put_back.count(), kept, "{}", ir.render());
+    }
+}
+
 /// How far a stack argument reaches says nothing of a slot no statement writes in between.
 #[test]
 fn a_reload_reads_its_spill_beside_an_argument_of_any_extent() {
