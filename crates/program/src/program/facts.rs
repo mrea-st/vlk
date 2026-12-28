@@ -27,6 +27,8 @@ pub struct EntryReads {
     pub parameters: FxHashSet<RegisterIndex>,
     /// Those that hold arguments past the named ones, which it only saves.
     pub further: FxHashSet<RegisterIndex>,
+    /// Those of them it does save: a compiler may leave out what nothing reads.
+    pub saved: FxHashSet<RegisterIndex>,
 }
 
 /// What is derived from an image, each part on first use. The parts that are not saved

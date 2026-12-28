@@ -2507,8 +2507,12 @@ fn read_on_entry(image: &Image, blocks: &[Block], convention: Convention) -> Ent
         })
         .map(|(register, _)| *register)
         .collect();
+    let saved = further
+        .iter()
+        .filter(|register| reads.contains_key(register));
     EntryReads {
         parameters,
+        saved: saved.copied().collect(),
         further,
     }
 }

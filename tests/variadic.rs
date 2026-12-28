@@ -2395,3 +2395,44 @@ fn arguments_taken_without_moving_the_list_are_read_from_it() {
         assert!(!code.contains("on entry"), "{name}\n{code}");
     }
 }
+
+/// A variadic function may be entered with every argument register set, so what it leaves in
+/// them for a callee nothing is known of is listed or told, whatever its callers set.
+#[test]
+fn a_variadic_function_hands_on_what_it_was_entered_with() {
+    let some = "subq $88, %rsp\nleaq 96(%rsp), %rax\nmovq %rsi, 40(%rsp)\nmovq %rax, 16(%rsp)\n\
+        leaq 32(%rsp), %rax\nmovl $8, 8(%rsp)\nmovq %rax, 24(%rsp)\ncall *handler(%rip)\n\
+        addq $88, %rsp\nret\n";
+    let every = "subq $88, %rsp\nleaq 96(%rsp), %rax\nmovq %rsi, 40(%rsp)\nmovq %rdx, 48(%rsp)\n\
+        movq %rcx, 56(%rsp)\nmovq %r8, 64(%rsp)\nmovq %r9, 72(%rsp)\nmovq %rax, 16(%rsp)\n\
+        leaq 32(%rsp), %rax\nmovl $8, 8(%rsp)\nmovq %rax, 24(%rsp)\ncall *handler(%rip)\n\
+        movl %eax, %edi\nleaq 8(%rsp), %rsi\ncall *other(%rip)\naddq $88, %rsp\nret\n";
+    let caller = ".globl caller\n.type caller,@function\ncaller:\npushq %rbx\nmovq %rdx, %rbx\n\
+        movl $2, %esi\nmovl $5, %edi\nxorl %eax, %eax\ncall taker\naddq %rbx, %rax\n\
+        popq %rbx\nret\n.size caller,.-caller\n";
+    let one_set = some.replace("call *", "movl $7, %edi\ncall *");
+    for (name, code, wanted) in [
+        ("some", some, ")(a0, va_arg(varargs, long long))"),
+        ("every", every, ")(a0)"),
+        ("one-set", &one_set, ")(7, va_arg(varargs, long long))"),
+    ] {
+        for (known, caller) in [("called", caller), ("alone", "")] {
+            let assembly = format!(
+                ".text\n.globl taker\n.type taker,@function\ntaker:\n{code}.size taker,.-taker\n\
+                 {caller}.section .note.GNU-stack,\"\",@progbits\n.bss\n.align 8\n\
+                 handler: .zero 8\nother: .zero 8\n"
+            );
+            let object = format!("{name}-{known}");
+            let mut binary = common::compiler::assembled(&object, "x86_64-linux-gnu", &assembly);
+            let address = binary.find("taker").unwrap().addr;
+            let code = binary.decompile(address, None).unwrap();
+            for wanted in [
+                "taker(int64_t a0, ...)",
+                "/* unknown call arguments */",
+                wanted,
+            ] {
+                assert!(code.contains(wanted), "{object}: {wanted}\n{code}");
+            }
+        }
+    }
+}

@@ -13,10 +13,10 @@ use vlk_ir::ir::visit::{for_each_expr_read, for_each_write, low_word};
 use vlk_ir::ir::{Block, Expr, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_loader::loader::discover::Reference;
-use vlk_program::program::{IntegersShown, PointerCall, Program};
+use vlk_program::program::{EntryReads, IntegersShown, PointerCall, Program};
 use vlk_types::types::Convention;
 
-use super::counts;
+use super::counts::{self, Count};
 use super::{
     Register, Site, argument_registers, arguments, drop_lift, float_given, float_registers, given,
     handing, is_target, last_set, lifted, may_pass, parameters_of, passed_by_each, reads_of,
@@ -231,8 +231,15 @@ fn find(program: &Program, address: u64) -> FxHashMap<u64, PointerCall> {
             let mut count = counts::count(site, shown, true);
             let next = site.integers.get(count.known);
             if matches!(next, Some(Register::Entered | Register::Handed)) {
-                hand_on(site, count.known, convention, &known, &read().parameters);
-                count = counts::count(site, shown, true);
+                let read = read();
+                let further = (count.known < shown.empty)
+                    .then(|| further_in_place(site, count.known, convention, &read));
+                if let Some(known) = further.flatten() {
+                    count = Count { known, open: true };
+                } else {
+                    hand_on(site, count.known, convention, &known, &read.parameters);
+                    count = counts::count(site, shown, true);
+                }
             }
             // Those on the stack come after every register.
             let all = count.known == site.integers.len();
@@ -253,6 +260,34 @@ fn find(program: &Program, address: u64) -> FxHashMap<u64, PointerCall> {
         found.insert(*at, call);
     }
     found
+}
+
+/// How many arguments the call at `site` lists that passes at least `passed`, where registers
+/// after those still hold further arguments of the function: the callee may take any of them.
+/// Where the function saves them all for a list, none of them is listed; where it saves some,
+/// it hands on those too that it uses for nothing else.
+fn further_in_place(
+    site: &Site,
+    passed: usize,
+    convention: Convention,
+    read: &EntryReads,
+) -> Option<usize> {
+    let registers = convention.arguments();
+    let named = (registers.iter()).position(|register| read.further.contains(register))?;
+    let from = named.max(passed);
+    let in_place = site.integers[passed..]
+        .iter()
+        .take_while(|state| matches!(state, Register::Entered | Register::Handed));
+    let end = passed + in_place.count();
+    if end <= from {
+        return None;
+    }
+    let every = read.saved.len() == read.further.len();
+    let used = site.values.computed | site.values.elsewhere;
+    let saved = (from..end)
+        .take_while(|&position| used >> position & 1 == 0)
+        .take_while(|&position| read.saved.contains(&registers[position]));
+    Some(from + if every { 0 } else { saved.count() })
 }
 
 /// Tells the registers of `site` past the first `passed` apart that still hold what the
