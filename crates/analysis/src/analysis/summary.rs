@@ -276,16 +276,31 @@ pub fn divide(program: &Program, functions: &[u64], share: u64) -> Result<Vec<Di
         }
         levels[level].push((component.iter().map(size).sum(), at));
     }
+    // The code from each component on, along the longest way up through its callers.
+    let mut above = vec![0; components.len()];
+    for level in levels.iter().rev() {
+        for (size, at) in level {
+            above[*at] += size;
+            for callee in callees(&components[*at]) {
+                if let Some(callee) = place.get(&callee).filter(|callee| *callee != at) {
+                    above[*callee] = above[*callee].max(above[*at]);
+                }
+            }
+        }
+    }
     // Functions of one level do not call each other, so that no two lists wait for one
     // another.
     let mut lists: Vec<(u64, Divided)> = Vec::new();
     for level in &mut levels {
-        level.sort_unstable_by_key(|(size, at)| (std::cmp::Reverse(*size), *at));
+        level.sort_unstable_by_key(|(_, at)| (std::cmp::Reverse(above[*at]), *at));
         let mut room = 0;
+        // What most waits for goes into short lists, which hold up nothing else.
+        let mut length = share / 8;
         for &(size, at) in &*level {
             if room == 0 {
                 lists.push((0, Divided::default()));
-                room = share;
+                room = length;
+                length = share.min(length * 2);
             }
             let (filled, list) = lists.last_mut().expect("a list was begun");
             list.functions.extend(&components[at]);
