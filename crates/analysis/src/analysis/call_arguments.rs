@@ -122,6 +122,8 @@ pub(super) struct Consumed {
     /// The address each call that does not tell its arguments passes for a result in
     /// memory, by the address of the call.
     result_addresses: FxHashMap<u64, Expr>,
+    /// The calls through pointers that may pass such an address, and whether they surely do.
+    addresses_at_pointers: FxHashMap<u64, bool>,
     /// How many integer registers a call passes, by its address, and whether it may pass
     /// more, where the code of the program tells.
     integers: FxHashMap<u64, (usize, bool)>,
@@ -194,6 +196,9 @@ pub(super) fn consumed_writes(
         }),
         result_addresses: program
             .map_or_else(FxHashMap::default, |program| result_addresses(program, ir)),
+        addresses_at_pointers: program.map_or_else(FxHashMap::default, |program| {
+            super::import_arguments::result_addresses(program.image(), ir)
+        }),
         integers: program.map_or_else(FxHashMap::default, |program| integers_passed(program, ir)),
         declared: program
             .and_then(|program| super::summary::declared_registers(program, ir.addr))
@@ -550,6 +555,17 @@ pub(super) fn set_up_arguments(
             if let Some(address) = result_address {
                 args.get_or_insert_default().push(address.clone());
             }
+            let address = at.filter(|at| !ir.calls.pointer_calls.contains_key(at));
+            if let Some(at) = address
+                && let Some(sure) = consumed.addresses_at_pointers.get(&at)
+                && let Some(register) = convention.indirect_result()
+            {
+                *undecided |= !sure || args.is_none();
+                if *sure {
+                    args.get_or_insert_default().push(Expr::reg(register, 64));
+                    ir.calls.result_addresses.insert(at);
+                }
+            }
             used = false;
             written.clear();
             addressed.clear();
@@ -658,11 +674,6 @@ pub(super) fn pass_declared(
             continue;
         };
         let Some((signature, arguments)) = found.passed else {
-            // The address of a result in memory may be in a register no list shows.
-            let CType::Function { ret, .. } = &found.function else {
-                continue;
-            };
-            call.undecided |= ret.record().is_some() && call.convention.indirect_result().is_some();
             continue;
         };
         let PointerArguments { values, renamed } = arguments;

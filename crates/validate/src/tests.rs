@@ -643,6 +643,54 @@ fn a_call_that_lists_more_passes_what_its_callee_finds_on_the_stack() {
     }
 }
 
+#[test]
+fn a_call_may_list_the_address_of_its_result_after_its_arguments() {
+    use vlk_ir::ir::Call;
+    use vlk_types::types::Convention;
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    let isa = vlk_base::target::Isa::AArch64;
+    let whole = |register: RegisterIndex| Expr::reg(register, 64);
+    let of = |set: Option<Expr>, args: Option<Vec<Expr>>| {
+        let mut call = Call {
+            target: None,
+            through: Some(whole(9)),
+            args,
+            ..Call::to(0, Convention::Aapcs64)
+        };
+        call.set_outputs(Vec::new());
+        let set = set.map(|value| {
+            Stmt::assign(
+                RegRef {
+                    index: 8,
+                    width: 64,
+                },
+                value,
+            )
+        });
+        let call = Stmt::from(call).with_origin(Some(0x10));
+        let stmts = set.into_iter().chain([call, Stmt::ret(Expr::number(0))]);
+        FunctionIr::single_block(isa, stmts.collect())
+    };
+    let verdict = |before: Option<Vec<Expr>>, set: Expr, args: Vec<Expr>| {
+        let before = of(Some(whole(1)), before);
+        let application = whole_application(before, &of(Some(set), Some(args)));
+        product::check(&application, 50_000_000, 1_000_000_000)
+    };
+    for before in [None, Some(vec![whole(0)])] {
+        let listed = verdict(before.clone(), whole(1), vec![whole(0), whole(8)]);
+        assert_eq!(listed, product::Verdict::Proved, "{before:?}");
+        let other = verdict(before.clone(), whole(2), vec![whole(0), whole(8)]);
+        assert!(
+            matches!(other, product::Verdict::NotProved { .. }),
+            "{before:?} {other:?}"
+        );
+        let other = verdict(before.clone(), whole(1), vec![whole(0), whole(10)]);
+        assert_ne!(other, product::Verdict::Proved, "{before:?}");
+    }
+}
+
 fn returning(value: Expr) -> FunctionIr {
     FunctionIr::single_block(vlk_base::target::Isa::X86_64, vec![Stmt::ret(value)])
 }

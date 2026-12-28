@@ -131,6 +131,9 @@ pub struct Calls {
     /// The declaration, with its places, of the function each of them reaches that takes or
     /// returns a structure, a union or a scalar of 16 bytes.
     pub pointer_signatures: BTreeMap<u64, DeclaredSignature>,
+    /// The calls through pointers that pass the address for a result in memory as their last
+    /// argument.
+    pub result_addresses: BTreeSet<u64>,
     /// The positions of the arguments each call, by address, passes as doubles
     /// where no declaration tells: those of a variadic function of the program,
     /// and the parameters handed on in floating-point registers.
@@ -191,6 +194,13 @@ impl FunctionIr {
     /// The declaration of the function at `address`, where it takes or returns a structure.
     pub fn callee_composite(&self, address: u64) -> Option<&DeclaredSignature> {
         self.callee(address)?.composite.as_ref()
+    }
+
+    /// Whether the call `stmt` passes the address for a result in memory as its last argument.
+    pub fn passes_result_address(&self, stmt: &Stmt) -> bool {
+        let target = stmt.call().and_then(|call| self.callee(call.target?));
+        target.is_some_and(|callee| callee.result_address)
+            || (stmt.at).is_some_and(|at| self.calls.result_addresses.contains(&at))
     }
 
     /// The declaration of the function `stmt` calls, directly or through a pointer, where it

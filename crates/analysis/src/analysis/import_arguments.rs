@@ -9,6 +9,7 @@ mod given;
 mod named;
 mod pairs;
 mod pointers;
+mod result_address;
 
 use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -20,6 +21,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::results::kept::takes;
 use entries::{Entries, Places};
 use named::Named;
+pub(super) use result_address::result_addresses;
 use vlk_arch::arch::vector_half;
 use vlk_base::target::Isa;
 use vlk_ir::ir::cfg::{Cfg, Place, analysis, forward, visit};
@@ -35,7 +37,7 @@ use vlk_types::types::{
 };
 
 /// Where the value of a register comes from.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Source {
     /// The caller of the function.
     Entered,

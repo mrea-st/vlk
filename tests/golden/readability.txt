@@ -1840,10 +1840,10 @@ riscv64/tail_indirect.O0.elf: 11 lines, 3 prelude lines, 1 variables, 2 casts, 0
 riscv64/tail_indirect.O2.elf: 11 lines, 3 prelude lines, 1 variables, 2 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 riscv64/tail_indirect.O2.nodebug.elf: 8 lines, 3 prelude lines, 0 variables, 2 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 1 indirect calls, 0 unknowns, 0 nesting
 rust_demo: 50930 lines, 2989 prelude lines, 9708 variables, 11409 casts, 3 registers, 0 unsigned, 33 traps, 733 gotos, 112 indirect calls, 21 unknowns, 1383 nesting
-rust_demo_arm64: 47094 lines, 3380 prelude lines, 9420 variables, 9623 casts, 0 registers, 0 unsigned, 31 traps, 780 gotos, 115 indirect calls, 24 unknowns, 1370 nesting
+rust_demo_arm64: 47092 lines, 3380 prelude lines, 9419 variables, 9616 casts, 0 registers, 0 unsigned, 31 traps, 780 gotos, 113 indirect calls, 24 unknowns, 1370 nesting
 rust_probe: 50930 lines, 2989 prelude lines, 9708 variables, 11409 casts, 3 registers, 0 unsigned, 33 traps, 733 gotos, 112 indirect calls, 21 unknowns, 1383 nesting
-rust_probe_arm64: 47094 lines, 3380 prelude lines, 9420 variables, 9623 casts, 0 registers, 0 unsigned, 31 traps, 780 gotos, 115 indirect calls, 24 unknowns, 1370 nesting
-rust_probe_arm64_stripped: 47061 lines, 3289 prelude lines, 9401 variables, 9604 casts, 0 registers, 0 unsigned, 31 traps, 780 gotos, 115 indirect calls, 26 unknowns, 1370 nesting
+rust_probe_arm64: 47092 lines, 3380 prelude lines, 9419 variables, 9616 casts, 0 registers, 0 unsigned, 31 traps, 780 gotos, 113 indirect calls, 24 unknowns, 1370 nesting
+rust_probe_arm64_stripped: 47059 lines, 3289 prelude lines, 9400 variables, 9597 casts, 0 registers, 0 unsigned, 31 traps, 780 gotos, 113 indirect calls, 26 unknowns, 1370 nesting
 rust_probe_stripped: 50725 lines, 3033 prelude lines, 9543 variables, 11420 casts, 3 registers, 0 unsigned, 33 traps, 730 gotos, 112 indirect calls, 21 unknowns, 1382 nesting
 seh.O0.dll: 92 lines, 8 prelude lines, 15 variables, 11 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 seh.O2.dll: 66 lines, 8 prelude lines, 4 variables, 2 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting

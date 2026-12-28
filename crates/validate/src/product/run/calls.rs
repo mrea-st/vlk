@@ -75,6 +75,19 @@ fn call_inputs(
             inputs.push((old.clone(), new, 64));
         }
     }
+    // Once a call is known to pass the address of a result in memory, that comes last, from
+    // the register the original reads unnamed.
+    let address = convention.indirect_result().filter(|register| {
+        let address = Expr::reg(*register, 64);
+        let lists =
+            |args: &Option<Vec<Expr>>| args.as_deref().and_then(<[_]>::last) == Some(&address);
+        !lists(old_args) && lists(&new_args)
+    });
+    if let Some(register) = address {
+        new_args.as_mut().and_then(Vec::pop);
+        inputs.push((Expr::reg(register, 64), Expr::reg(register, 64), 64));
+    }
+    let mut paired: Vec<RegisterIndex> = address.into_iter().collect();
     let named = match (old_args, &new_args) {
         (Some(old), Some(new)) if old.len() == new.len() => {
             let singles = target.and_then(|target| singles.get(&target));
@@ -88,9 +101,9 @@ fn call_inputs(
                         (old.clone(), new.clone(), if single { 32 } else { 64 })
                     }),
             );
-            return Ok((inputs, Vec::new()));
+            return Ok((inputs, paired));
         }
-        (None, None) => return Ok((inputs, Vec::new())),
+        (None, None) => return Ok((inputs, paired)),
         (Some(listed), Some(all)) if listed.len() < all.len() && convention.further_on_stack() => {
             let Some(words) = further_words(listed.len(), all, old, (sp, pointer_bits, big_endian))
             else {
@@ -99,7 +112,7 @@ fn call_inputs(
             inputs
                 .extend((listed.iter().zip(all)).map(|(old, new)| (old.clone(), new.clone(), 64)));
             inputs.extend(words);
-            return Ok((inputs, Vec::new()));
+            return Ok((inputs, paired));
         }
         (Some(_), Some(_)) => return Err("a call names another number of arguments"),
         (Some(named), None) | (None, Some(named)) => named,
@@ -117,10 +130,9 @@ fn call_inputs(
                 (read, arg, bits)
             }
         }));
-        let paired = named.len().min(registers.len());
-        return Ok((inputs, registers[..paired].to_vec()));
+        paired.extend(registers.iter().take(named.len()));
+        return Ok((inputs, paired));
     }
-    let mut paired = Vec::new();
     for (arg, &register) in named.iter().zip(registers) {
         let bits = match vlk_ir::ir::semantics::width(arg) {
             0 => pointer_bits,

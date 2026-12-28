@@ -383,11 +383,7 @@ fn derive(ir: &FunctionIr, stmt: &Stmt, state: &mut Derived) {
         return;
     }
     let returnable = |call: &Call| {
-        let result = usize::from(
-            call.target
-                .and_then(|target| ir.callee(target))
-                .is_some_and(|callee| callee.result_address),
-        );
+        let result = usize::from(ir.passes_result_address(stmt));
         let args = call.args.as_deref().unwrap_or_default();
         call.through
             .iter()

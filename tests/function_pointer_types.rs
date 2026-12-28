@@ -127,14 +127,11 @@ fn calls_through_declared_pointers_pass_the_address_of_a_result_in_memory() {
             ("of_parameter", true),
         ] {
             let code = decompiled(&mut binary, name);
-            // Structures are not declared on this platform, and no list shows the register.
-            let unknown = target == "arm64-apple-macos" && address;
-            assert_eq!(
-                code.contains("unknown call arguments"),
-                unknown,
-                "{target}\n{code}"
-            );
+            assert!(!code.contains("unknown call arguments"), "{target}\n{code}");
+            // Structures are not declared on this platform.
             if target == "arm64-apple-macos" {
+                let last = code.contains("last argument: result address");
+                assert_eq!(last, address, "{target}\n{code}");
                 continue;
             }
             // The 64-bit conventions print the call as C has it, with the structure as its value.
@@ -152,6 +149,47 @@ fn calls_through_declared_pointers_pass_the_address_of_a_result_in_memory() {
                 (!address, address),
                 "{target}\n{code}"
             );
+        }
+    }
+}
+
+/// Where nothing declares the pointer, the register that is only for the address of a result
+/// tells: it is passed where the code sets it, for the call alone, to a local or to what the
+/// function was given for its own result, and may be passed where it sets it to anything else.
+#[test]
+fn calls_through_pointers_pass_the_address_of_a_result_in_a_register_of_its_own() {
+    let source = "struct big { long a, b, c, d, e; };\n\
+                  struct ops { struct big (*big)(long); long (*count)(long); };\n\
+                  long local(struct ops *o, long x) {\n\
+                      struct big r = o->big(x); return r.a + r.e; }\n\
+                  struct big given(struct ops *o, long x) {\n\
+                      o->count(x); struct big r = o->big(x); r.b++; return r; }\n\
+                  struct big left(struct ops *o, long x) {\n\
+                      struct big r = o->big(x); r.b++; return r; }\n\
+                  long counted(struct ops *o, long x) { return o->count(x) + 1; }\n";
+    for target in ["aarch64-linux-gnu", "arm64-apple-macos"] {
+        for level in ["-O0", "-O2"] {
+            let target_flag = format!("--target={target}");
+            let flags = [target_flag.as_str(), level];
+            let Some(mut binary) = common::compiler::object("undeclared-result", &flags, source)
+            else {
+                continue;
+            };
+            // Unoptimized code keeps the address the function was given in the frame.
+            let optimized = level == "-O2";
+            for (name, passed, known) in [
+                ("local", true, Some(true)),
+                ("given", optimized, None),
+                ("left", false, Some(false)),
+                ("counted", false, Some(true)),
+            ] {
+                let code = decompiled(&mut binary, name);
+                let what = format!("{target} {level}\n{code}");
+                let listed = code.contains("last argument: result address");
+                assert_eq!(listed, passed, "{what}");
+                let sure = !code.contains("unknown call arguments");
+                assert!(known.is_none_or(|known| known == sure), "{what}");
+            }
         }
     }
 }
