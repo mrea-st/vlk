@@ -580,11 +580,11 @@ pub(super) fn declared_calls(
             && let Call {
                 target: None,
                 through: Some(through),
-                convention,
                 ..
             } = call
             && let Some(through) = entered.terms(through, word)
-            && let Some(function) = declared_function(&through, declared, *convention, ir.isa)
+            && let Some(function) =
+                declared_function(&through, declared, ir.declaration.convention, ir.isa)
         {
             calls.push(DeclaredCall {
                 position,
@@ -738,30 +738,19 @@ fn in_entry_terms(
 
 /// The function type the debug information declares for the pointer
 /// `through`, written in the registers as the function was entered: a
-/// parameter, a global, or a member of a global structure or of one a
-/// parameter points to.
+/// parameter of the function, whose convention is `own`, a global, or a
+/// member of a global structure or of one a parameter points to.
 fn declared_function(
     through: &Expr,
     declared: &Declared,
-    convention: Convention,
+    own: Convention,
     isa: vlk_base::target::Isa,
 ) -> Option<CType> {
-    let registers = convention.arguments();
-    let in_registers = |ty: &CType| ty.integer().is_some() || ty.is_pointer();
-    let parameter = |register: RegisterIndex| {
-        let position = registers
-            .iter()
-            .position(|argument| *argument == register)?;
-        let leading = declared.types.params.get(..=position)?;
-        leading
-            .iter()
-            .all(|(_, ty)| ty.as_ref().is_some_and(in_registers))
-            .then(|| leading[position].1.clone())
-            .flatten()
-    };
+    let parameter =
+        |register| crate::conventions::declared::parameter_in(&declared.types, own, register);
     let word = vlk_arch::arch::pointer_bytes(isa);
     let pointer = match through {
-        Expr::Reg { index, .. } => parameter(*index)?,
+        Expr::Reg { index, .. } => parameter(*index)?.clone(),
         Expr::Load { addr, width, .. } if *width == word => {
             let (base, offset) = match addr.as_ref() {
                 Expr::Const(address, _) => {

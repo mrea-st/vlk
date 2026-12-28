@@ -156,6 +156,38 @@ fn calls_through_declared_pointers_pass_the_address_of_a_result_in_memory() {
     }
 }
 
+/// The address of the function's own result comes before its parameters where it takes the
+/// first of their registers, and a structure or a wide integer takes more than one.
+#[test]
+fn a_called_member_is_that_of_the_parameter_in_the_register() {
+    let source = "struct big { long a, b, c, d, e; };\n\
+                  struct two { long a, b; };\n\
+                  struct first { long tag; long (*run)(struct two, long); };\n\
+                  struct second { long tag; int (*run)(void); };\n\
+                  struct big result(struct first *f, struct second *s, long x) {\n\
+                      struct two t = { x, 7 }; struct big r = { f->run(t, x) }; return r; }\n\
+                  long wide(__int128 y, struct first *f, long x) {\n\
+                      struct two t = { (long)y, 7 }; return f->run(t, x) + 1; }\n";
+    for target in [
+        "x86_64-linux-gnu",
+        "aarch64-linux-gnu",
+        "riscv64-linux-gnu",
+        "powerpc64le-linux-gnu",
+    ] {
+        let target_flag = format!("--target={target}");
+        let flags = [target_flag.as_str(), "-O2", "-g"];
+        let Some(mut binary) = common::compiler::object("own-result", &flags, source) else {
+            continue;
+        };
+        for name in ["result", "wide"] {
+            let code = decompiled(&mut binary, name);
+            assert!(code.contains("(struct two){ .a = "), "{target}\n{code}");
+            assert!(code.contains(".b = 7 }, x"), "{target}\n{code}");
+            assert!(!code.contains("unknown call arguments"), "{target}\n{code}");
+        }
+    }
+}
+
 /// A pointer still in its register where it is called is passed to the function it points
 /// to only where its type declares a parameter, and with it what the function was given for
 /// the next.

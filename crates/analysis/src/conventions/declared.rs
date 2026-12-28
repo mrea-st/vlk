@@ -202,6 +202,41 @@ pub(crate) fn integers_passed(
     passed.collect()
 }
 
+/// The type of the integer or pointer the function is declared to take in `register`: where the
+/// places of its parameters are not known, those before the first of another type have the
+/// leading registers.
+pub(crate) fn parameter_in(
+    types: &FunctionTypes,
+    convention: Convention,
+    register: RegisterIndex,
+) -> Option<&CType> {
+    let integer = |ty: &&CType| ty.integer().is_some() || ty.is_pointer();
+    let mut params = types
+        .params
+        .iter()
+        .map(|(_, ty)| ty.as_ref().filter(integer));
+    let position = match types.abi.and_then(|abi| places(types, abi)) {
+        Ok(places) => places.arguments.iter().position(|value| {
+            matches!(&value.passing, Passing::Direct(pieces)
+                if pieces.iter().any(|piece| piece.location == AbiLocation::Register(register)))
+        })?,
+        // The address of a result in memory may come first.
+        Err(_) if types.ret_aggregate_size.is_some() && convention.indirect_result().is_none() => {
+            return None;
+        }
+        Err(_) => {
+            let mut registers = convention.arguments().iter();
+            let position = registers.position(|argument| *argument == register)?;
+            params
+                .clone()
+                .take(position)
+                .all(|ty| ty.is_some())
+                .then_some(position)?
+        }
+    };
+    params.nth(position)?
+}
+
 /// Whether the function is declared to take something in `register`: where the places of its
 /// parameters are not known, each is taken to have one of the leading registers of integers.
 pub(crate) fn passes_in(
