@@ -3,7 +3,7 @@ use std::path::Path;
 fn fixture() -> crate::loader::Image {
     let path =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/swift_shapes_arm64.dylib");
-    crate::loader::load(&path, None, None, None, &|_| None, |_| false).unwrap()
+    crate::loader::load(&path.into(), None, None, None, &|_| None, |_| false).unwrap()
 }
 
 #[test]

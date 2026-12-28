@@ -8,7 +8,7 @@ use super::{Database, Entry};
 use vlk_base::deadline::passed;
 use vlk_base::error::{Error, Result};
 use vlk_base::target::Isa;
-use vlk_loader::loader::{ArmMode, Image, NameSource, isa_of};
+use vlk_loader::loader::{self, ArmMode, Image, NameSource, Source, isa_of};
 
 mod constants;
 mod discover;
@@ -185,17 +185,10 @@ pub fn image_entries(image: &Image, deadline: Option<Instant>) -> Result<Vec<Ent
 }
 
 /// Builds signatures directly from an object or archive without lifting its functions.
-pub fn build(path: &Path, deadline: Option<Instant>) -> Result<Database> {
+pub fn build(binary: &Source, deadline: Option<Instant>) -> Result<Database> {
     passed(deadline)?;
-    let file_bytes = match std::fs::read(path) {
-        Ok(file_bytes) => file_bytes,
-        Err(source) => {
-            return Err(Error::Io {
-                path: path.to_owned(),
-                source,
-            });
-        }
-    };
+    let path = binary.name();
+    let file_bytes = binary.read()?;
     let mut entries = Vec::new();
     let mut sources = Vec::new();
     let source = path
@@ -212,13 +205,15 @@ pub fn build(path: &Path, deadline: Option<Instant>) -> Result<Database> {
             &mut sources,
             deadline,
         )?;
-    } else if let Ok(file) = object::File::parse(file_bytes.as_slice())
+    } else if let Ok(file) = object::File::parse(&*file_bytes)
         && file.kind() == object::ObjectKind::Relocatable
     {
         object_entries(&file, &mut entries, deadline)?;
         sources.push(source);
     } else {
-        let image = vlk_analysis::lift::load(path)?;
+        let image = loader::load(binary, None, None, None, &vlk_analysis::lift::scan, |_| {
+            false
+        })?;
         entries = image_entries(&image, deadline)?;
         sources.push(source);
     }

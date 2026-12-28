@@ -5,7 +5,7 @@ mod transfer;
 pub use transfer::{Item as AnnotationTransfer, Report as TransferReport};
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 use vlk_arch::arch::RegisterIndex;
 
@@ -13,7 +13,7 @@ use serde::Serialize;
 
 use crate::deadline::passed;
 use crate::error::Result;
-use crate::loader::Function;
+use crate::loader::{Function, Source};
 use crate::project::Target;
 use crate::service::{Binary, Printing};
 use crate::similar;
@@ -74,8 +74,8 @@ struct StorageLayout {
 
 /// What a comparison reads of one binary.
 pub(crate) struct Snapshot {
-    path: PathBuf,
-    project_path: PathBuf,
+    source: Source,
+    project_path: Option<PathBuf>,
     entries: Vec<Entry>,
     references: Vec<Xref>,
     /// Why the functions that have no analysis or no C have none, by address.
@@ -126,8 +126,8 @@ impl Snapshot {
     pub(crate) fn read(binary: &mut Binary, deadline: Option<Instant>) -> Result<Self> {
         binary.refresh_project(deadline)?;
         let mut snapshot = Self {
-            path: binary.path().to_owned(),
-            project_path: binary.project_path().to_owned(),
+            source: binary.source().clone(),
+            project_path: binary.project_path().map(Path::to_owned),
             entries: Vec::new(),
             references: Vec::new(),
             failures: BTreeMap::new(),

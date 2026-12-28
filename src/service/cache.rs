@@ -12,7 +12,7 @@ use super::OpenOptions;
 use super::spill::Spill;
 use crate::analysis::Analysis;
 use crate::analysis::shared_structures::Sharing;
-use crate::loader::{ArmMode, Function, Image};
+use crate::loader::{self, ArmMode, Function, Image};
 use crate::program::{Facts, Program};
 use crate::project::Project;
 
@@ -45,12 +45,12 @@ impl Location {
 }
 
 /// The file the analysis of `binary` is kept in, if any.
-fn location(binary: &Path, options: &OpenOptions) -> Option<PathBuf> {
+fn location(binary: &loader::Source, options: &OpenOptions) -> Option<PathBuf> {
     match &options.cache {
         None | Some(Location::Enabled(false)) => None,
         Some(Location::Path(path)) => Some(path.clone()),
         Some(Location::Enabled(true)) => {
-            let mut name = binary.as_os_str().to_owned();
+            let mut name = binary.file()?.as_os_str().to_owned();
             name.push(".vlk-cache");
             Some(name.into())
         }
@@ -58,7 +58,10 @@ fn location(binary: &Path, options: &OpenOptions) -> Option<PathBuf> {
 }
 
 /// Fails where saving the analysis would replace a file that holds something else.
-pub(super) fn check_location(binary: &Path, options: &OpenOptions) -> crate::error::Result<()> {
+pub(super) fn check_location(
+    binary: &loader::Source,
+    options: &OpenOptions,
+) -> crate::error::Result<()> {
     match location(binary, options) {
         Some(path) if holds_other(&path) => Err(crate::error::Error::Io {
             path,
@@ -262,8 +265,8 @@ fn hash_file(hash: &mut Sha256, path: &Path) -> bool {
 
 impl Cache {
     pub(super) fn new(
-        binary: &Path,
-        project_path: &Path,
+        binary: &loader::Source,
+        project_path: Option<&Path>,
         debug_path: Option<&Path>,
         source_digest: Option<&str>,
         options: &OpenOptions,
@@ -273,17 +276,17 @@ impl Cache {
         let path = location(binary, options)?;
         // A cache must never replace an input, project, or signature database.
         let destination = resolved(&path);
-        let is_debug_file = |file: &Path| resolved(file) == destination;
-        let warning = if destination == resolved(project_path)
-            || destination == binary
+        let is_destination = |file: &Path| resolved(file) == destination;
+        let warning = if project_path.is_some_and(is_destination)
+            || binary.file() == Some(&*destination)
             || options
                 .signatures
                 .files
                 .iter()
-                .any(|file| resolved(file) == destination)
+                .any(|file| is_destination(file))
         {
             Some("destination is an input file; saving disabled".to_owned())
-        } else if debug_path.is_some_and(is_debug_file) {
+        } else if debug_path.is_some_and(is_destination) {
             Some("destination is a debug file; saving disabled".to_owned())
         } else {
             None

@@ -24,8 +24,8 @@ fn context(
         ..options.clone()
     };
     Cache::new(
-        binary,
-        &crate::project::path(binary),
+        &binary.into(),
+        Some(&crate::project::path(binary)),
         None,
         source.as_deref(),
         &options,
@@ -263,7 +263,14 @@ fn cache_destinations_cannot_replace_analysis_inputs() {
             signatures: signatures.clone(),
             ..OpenOptions::default()
         };
-        let cache = Cache::new(&binary, &project, None, Some("digest"), &options, None);
+        let cache = Cache::new(
+            &binary.as_path().into(),
+            Some(&project),
+            None,
+            Some("digest"),
+            &options,
+            None,
+        );
         let mut cache = cache.unwrap();
         cache.write(&program, None, None, None);
         assert!(cache.into_warning().is_some());

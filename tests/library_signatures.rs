@@ -554,7 +554,7 @@ fn scratch_register_match_names_printed_c_and_preserves_reference_results() {
             String::from_utf8_lossy(&output.stderr)
         );
     }
-    let database = vlk::sigs::build(&reference, None).unwrap();
+    let database = vlk::sigs::build(&reference.as_path().into(), None).unwrap();
     let database_path = directory.join("signatures.json");
     fs::write(&database_path, serde_json::to_vec(&database).unwrap()).unwrap();
     let options = SignatureOptions {

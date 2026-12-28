@@ -175,7 +175,7 @@ impl CodeViewData {
 }
 
 pub fn read(
-    path: &Path,
+    path: Option<&Path>,
     file: &object::File<'_>,
     bases: &crate::loader::relocate::Bases,
     unread: &mut Unread,
@@ -195,7 +195,7 @@ pub fn read(
     let machine = machine::Machine::of(file.architecture());
     let mut data = match file.pdb_info() {
         Ok(Some(pdb)) => {
-            let read = match inputs::sidecar(path, pdb.path()) {
+            let read = match path.and_then(|path| inputs::sidecar(path, pdb.path())) {
                 Some(Ok(bytes)) => {
                     let base = file.relative_address_base();
                     inputs::pdb(&bytes, machine, pdb.age(), pdb.guid(), &sections, base)

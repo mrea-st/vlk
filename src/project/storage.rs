@@ -7,6 +7,7 @@ use sha2::Sha256;
 
 use super::{Project, error, io};
 use crate::error::Result;
+use crate::loader::Source;
 
 #[must_use]
 pub fn path(binary: &Path) -> PathBuf {
@@ -49,13 +50,15 @@ pub(crate) fn passed_over(binary: &Path, member: Option<&str>, current: &Path) -
     (former != current && !current.exists() && former.exists()).then_some(former)
 }
 
-fn hash(binary: &Path) -> Result<String> {
+fn hash(binary: &Source) -> Result<String> {
     use sha2::Digest;
-    let bytes = fs::read(binary).map_err(|cause| io(binary, cause))?;
-    Ok(crate::loader::hex(&Sha256::digest(&bytes)))
+    let bytes = binary
+        .read()
+        .map_err(|cause| error("project_io", cause.to_string()))?;
+    Ok(crate::loader::hex(&Sha256::digest(&*bytes)))
 }
 
-fn initialize_digest(binary: &Path, digest: &mut Option<String>) -> Result<()> {
+fn initialize_digest(binary: &Source, digest: &mut Option<String>) -> Result<()> {
     if digest.is_none() {
         *digest = Some(hash(binary)?);
     }
@@ -65,11 +68,12 @@ fn initialize_digest(binary: &Path, digest: &mut Option<String>) -> Result<()> {
 /// A missing sidecar is an empty project. An existing, invalid sidecar is an error.
 pub fn load(binary: &Path) -> Result<Option<Project>> {
     let binary = fs::canonicalize(binary).map_err(|cause| io(binary, cause))?;
-    load_at(&binary, &path(&binary), &mut None)
+    let project_path = path(&binary);
+    load_at(&binary.into(), &project_path, &mut None)
 }
 
 pub(crate) fn load_at(
-    binary: &Path,
+    binary: &Source,
     project_path: &Path,
     digest: &mut Option<String>,
 ) -> Result<Option<Project>> {
@@ -96,37 +100,40 @@ pub(crate) fn load_at(
     Ok(Some(project))
 }
 
+pub(crate) fn no_file() -> crate::error::Error {
+    error(
+        "binary_in_memory",
+        "annotations are written only for a binary opened from a file",
+    )
+}
+
 /// All cooperating writers lock the binary's stable inode, then read, modify, and rename.
 /// Readers see either complete version; no lock file is needed beside the single sidecar.
 pub fn update<T>(binary: &Path, change: impl FnOnce(&mut Project) -> Result<T>) -> Result<T> {
     let binary = fs::canonicalize(binary).map_err(|cause| io(binary, cause))?;
-    update_at(&binary, &path(&binary), change)
-}
-
-pub(crate) fn update_at<T>(
-    binary: &Path,
-    destination: &Path,
-    change: impl FnOnce(&mut Project) -> Result<T>,
-) -> Result<T> {
-    update_cached(binary, destination, &mut None, change)
+    let destination = path(&binary);
+    update_cached(&binary.into(), Some(&destination), &mut None, change)
 }
 
 pub(crate) fn update_cached<T>(
-    binary: &Path,
-    destination: &Path,
+    binary: &Source,
+    destination: Option<&Path>,
     digest: &mut Option<String>,
     change: impl FnOnce(&mut Project) -> Result<T>,
 ) -> Result<T> {
-    let binary = fs::canonicalize(binary).map_err(|cause| io(binary, cause))?;
-    let lock = File::open(&binary).map_err(|cause| io(&binary, cause))?;
-    lock.lock().map_err(|cause| io(&binary, cause))?;
-    let mut project = match load_at(&binary, destination, digest)? {
+    let (Some(file), Some(destination)) = (binary.file(), destination) else {
+        return Err(no_file());
+    };
+    let file = fs::canonicalize(file).map_err(|cause| io(file, cause))?;
+    let lock = File::open(&file).map_err(|cause| io(&file, cause))?;
+    lock.lock().map_err(|cause| io(&file, cause))?;
+    let mut project = match load_at(binary, destination, digest)? {
         Some(project) => project,
         None => Project {
             raw: None,
             version: 1,
             binary_sha256: {
-                initialize_digest(&binary, digest)?;
+                initialize_digest(binary, digest)?;
                 digest.clone().expect("the binary hash was initialized")
             },
             annotations: Vec::new(),
@@ -172,7 +179,10 @@ mod tests {
             PathBuf::from("target").join(format!("absent-project-{}", std::process::id()));
         let binary = directory.join("missing-binary");
         let mut digest = None;
-        assert_eq!(load_at(&binary, &path(&binary), &mut digest).unwrap(), None);
+        assert_eq!(
+            load_at(&binary.as_path().into(), &path(&binary), &mut digest).unwrap(),
+            None
+        );
         assert_eq!(digest, None);
     }
 
@@ -184,13 +194,14 @@ mod tests {
         let destination = directory.join("annotations.json");
         fs::write(&binary, b"binary bytes").unwrap();
         let mut digest = None;
-        update_cached(&binary, &destination, &mut digest, |_| Ok(())).unwrap();
-        let first = load_at(&binary, &destination, &mut digest).unwrap();
+        let source = binary.as_path().into();
+        update_cached(&source, Some(&destination), &mut digest, |_| Ok(())).unwrap();
+        let first = load_at(&source, &destination, &mut digest).unwrap();
         // Cached reads need no binary handle once its immutable session identity is known.
         fs::remove_file(&binary).unwrap();
-        assert_eq!(load_at(&binary, &destination, &mut digest).unwrap(), first);
+        assert_eq!(load_at(&source, &destination, &mut digest).unwrap(), first);
         fs::write(&binary, b"binary bytes").unwrap();
-        update_cached(&binary, &destination, &mut digest, |_| Ok(())).unwrap();
+        update_cached(&source, Some(&destination), &mut digest, |_| Ok(())).unwrap();
         fs::remove_dir_all(directory).unwrap();
     }
 }

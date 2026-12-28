@@ -56,8 +56,8 @@ impl Binary {
     ) -> Result<T> {
         let raw = self.options.raw.as_ref();
         let result = crate::project::update_cached(
-            &self.path,
-            &self.project_path,
+            &self.source,
+            self.project_path.as_deref(),
             &mut self.project_digest,
             |project| {
                 project.set_raw_mapping(raw)?;

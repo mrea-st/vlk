@@ -1,6 +1,6 @@
 use std::fs;
 use std::ops::{Deref, Range};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 #[cfg(target_os = "linux")]
@@ -20,6 +20,55 @@ enum Storage {
     #[cfg(target_os = "linux")]
     Mapped(Arc<Mmap>),
     Owned(Arc<[u8]>),
+}
+
+/// What a binary is read from.
+#[derive(Debug, Clone)]
+pub enum Source {
+    File(PathBuf),
+    /// Bytes under a name for messages, which is never looked up as a file.
+    Memory {
+        name: PathBuf,
+        bytes: Bytes,
+    },
+}
+
+impl From<PathBuf> for Source {
+    fn from(path: PathBuf) -> Self {
+        Self::File(path)
+    }
+}
+
+impl From<&Path> for Source {
+    fn from(path: &Path) -> Self {
+        Self::File(path.to_owned())
+    }
+}
+
+impl Source {
+    /// The path of the file, or the name of the bytes.
+    #[must_use]
+    pub fn name(&self) -> &Path {
+        match self {
+            Self::File(path) | Self::Memory { name: path, .. } => path,
+        }
+    }
+
+    /// The file, beside which others that belong to it may lie.
+    #[must_use]
+    pub fn file(&self) -> Option<&Path> {
+        match self {
+            Self::File(path) => Some(path),
+            Self::Memory { .. } => None,
+        }
+    }
+
+    pub fn read(&self) -> Result<Bytes> {
+        match self {
+            Self::File(path) => Bytes::read(path),
+            Self::Memory { bytes, .. } => Ok(bytes.clone()),
+        }
+    }
 }
 
 impl From<Vec<u8>> for Bytes {

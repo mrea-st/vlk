@@ -424,7 +424,7 @@ pub fn build_signatures(
     deadline: Option<Instant>,
 ) -> Result<Database> {
     if !bin.options.select_image() {
-        return crate::sigs::build(&bin.path, deadline);
+        return crate::sigs::build(&bin.path.clone().into(), deadline);
     }
     bin.open(session, deadline)?.build_signatures(deadline)
 }

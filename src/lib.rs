@@ -1,9 +1,9 @@
 //! A decompiler that turns machine code back into C that compiles.
 //!
-//! [`service::Binary`] opens a file and answers questions about it; [`service::Session`]
-//! keeps several open. [`operations`] is the same as requests with JSON results, which the
-//! command line, scripts and the MCP server share. The other modules, hidden from this
-//! documentation, are the parts these are made of: they change in any release.
+//! [`service::Binary`] opens a file, or bytes in memory, and answers questions about it;
+//! [`service::Session`] keeps several files open. [`operations`] is the same as requests with
+//! JSON results, which the command line, scripts and the MCP server share. The other modules,
+//! hidden from this documentation, are the parts these are made of: they change in any release.
 //!
 //! The x86 decoder counts on arithmetic that wraps, which a build with overflow checks stops
 //! where the bytes of an instruction cross a 4 GiB boundary in memory. A program that is

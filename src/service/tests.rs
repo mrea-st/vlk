@@ -322,7 +322,7 @@ fn a_file_whose_opening_ran_out_of_time_is_opened_further_the_next_time() {
         cache: Some(CacheLocation::Enabled(false)),
         ..OpenOptions::default()
     };
-    let mut loaded = Binary::load(&path, None, &options).unwrap();
+    let mut loaded = Binary::load(path.clone().into(), None, &options).unwrap();
     // Tells this binary from one loaded again.
     loaded.printing.string_decoding = false;
     let mut session = Session::default();
@@ -568,7 +568,9 @@ fn relocations_not_applied_are_told_of_a_function_of_unknown_size() {
 #[test]
 fn identification_replaces_what_was_derived_from_the_old_names() {
     let database = crate::sigs::build(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/arm64_loops.o"),
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/arm64_loops.o")
+            .into(),
         None,
     )
     .unwrap();
@@ -710,6 +712,66 @@ fn a_request_prints_the_same_after_one_with_other_options() {
         assert!(binary.printing.string_decoding);
         assert_eq!(binary.decompile(addr, None).unwrap(), before);
     }
+}
+
+#[test]
+fn a_binary_in_memory_prints_what_its_file_does_and_reads_no_file_beside_its_name() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let code = |binary: &mut Binary| {
+        let functions = binary.code_functions();
+        let code = functions.iter().map(|addr| {
+            binary
+                .decompile(*addr, None)
+                .map_err(|error| error.to_string())
+        });
+        code.collect::<Vec<_>>()
+    };
+    let path = fixtures.join("arm64.o");
+    let options = OpenOptions::default();
+    let mut file = Binary::open_with(&path, &options).unwrap();
+    let mut memory =
+        Binary::from_bytes("no/such/file", std::fs::read(&path).unwrap(), &options).unwrap();
+    assert_eq!(code(&mut memory), code(&mut file));
+    assert_eq!(memory.path(), Path::new("no/such/file"));
+    let built = |binary: &mut Binary| binary.build_signatures(None).unwrap().entries.len();
+    assert_eq!(built(&mut memory), built(&mut file));
+    let error = memory.export_project().unwrap_err();
+    assert!(error.to_string().contains("binary_in_memory"), "{error}");
+
+    let path = fixtures.join("codeview/loops.O2.dll");
+    let file = Binary::open_with(&path, &options).unwrap();
+    assert!(file.image().debug_path.is_some());
+    let memory = Binary::from_bytes(&path, std::fs::read(&path).unwrap(), &options).unwrap();
+    assert!(memory.image().debug_path.is_none());
+}
+
+#[test]
+fn a_binary_in_memory_uses_the_annotations_its_options_name() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let directory = root.join(format!("target/memory-annotation-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("arm64.o");
+    std::fs::copy(root.join("tests/fixtures/arm64.o"), &path).unwrap();
+    let addr = Binary::open(&path).unwrap().find("pair_sum").unwrap().addr;
+    crate::project::update(&path, |project| {
+        project.annotations = serde_json::from_value(serde_json::json!([{
+            "target": {"kind": "function", "address": crate::addr::format(addr)},
+            "name": "renamed"
+        }]))
+        .unwrap();
+        Ok(())
+    })
+    .unwrap();
+    let options = OpenOptions {
+        project: Some(crate::project::path(&path)),
+        ..OpenOptions::default()
+    };
+    let mut binary =
+        Binary::from_bytes("arm64.o", std::fs::read(&path).unwrap(), &options).unwrap();
+    assert!(binary.decompile(addr, None).unwrap().contains("renamed("));
+    let other = Binary::from_bytes("other", b"\0asm\x01\0\0\0".to_vec(), &options);
+    assert!(other.err().unwrap().to_string().contains("binary_mismatch"));
+    std::fs::remove_dir_all(directory).unwrap();
 }
 
 #[test]

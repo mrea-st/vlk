@@ -28,7 +28,7 @@ impl Binary {
             let entries = sigs::image_entries(self.program.image(), deadline)?;
             let mut database = Database::new(entries);
             database.sources.push(
-                self.path
+                self.path()
                     .file_name()
                     .unwrap_or_default()
                     .to_string_lossy()
@@ -36,7 +36,7 @@ impl Binary {
             );
             Ok(database)
         } else {
-            sigs::build(&self.path, deadline)
+            sigs::build(&self.source, deadline)
         }
     }
 

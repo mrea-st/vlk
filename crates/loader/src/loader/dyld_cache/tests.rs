@@ -513,8 +513,15 @@ fn loading_a_cache_file_analyzes_the_member() {
     std::fs::create_dir_all(&directory).unwrap();
     let path = directory.join("dyld_shared_cache_arm64e");
     std::fs::write(&path, &cache.bytes).unwrap();
-    assert!(is_cache(&path));
-    let image = crate::loader::load(&path, None, Some(PATH), None, &|_| None, |_| false);
+    assert!(is_cache(&path.as_path().into()));
+    let image = crate::loader::load(
+        &path.as_path().into(),
+        None,
+        Some(PATH),
+        None,
+        &|_| None,
+        |_| false,
+    );
     std::fs::remove_dir_all(&directory).unwrap();
     let image = image.unwrap();
     let named = |name: &str| {

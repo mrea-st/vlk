@@ -513,7 +513,7 @@ fn archive_build_records_members_and_relocations() {
         archive_bytes.push(b'\n');
     }
     std::fs::write(&archive, archive_bytes).unwrap();
-    let database = build(&archive, None).unwrap();
+    let database = build(&archive.as_path().into(), None).unwrap();
     assert_eq!(database.entries.len(), 2);
     assert_eq!(database.sources, vec!["calls.a:calls.o"]);
     assert_eq!(
@@ -526,7 +526,7 @@ fn archive_build_records_members_and_relocations() {
         vec!["leaf"]
     );
     assert!(matches!(
-        build(&archive, Some(Instant::now())),
+        build(&archive.as_path().into(), Some(Instant::now())),
         Err(Error::TimedOut)
     ));
 }

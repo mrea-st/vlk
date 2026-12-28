@@ -17,7 +17,7 @@ use rustc_hash::FxHashMap;
 use sha2::Digest as _;
 
 use super::container::Container;
-use super::{Scan, Section};
+use super::{Scan, Section, Source};
 use vlk_base::error::{Error, Result};
 use vlk_base::target::Isa;
 
@@ -36,23 +36,29 @@ pub(super) struct Rebuilt {
     pub(super) outside: outside::Outside,
 }
 
-/// Whether the file at `path` starts as a dyld shared cache does.
-pub(super) fn is_cache(path: &Path) -> bool {
+/// Whether `source` starts as a dyld shared cache does.
+pub(super) fn is_cache(source: &Source) -> bool {
     use std::io::Read as _;
     let mut head = [0; MAGIC.len()];
-    std::fs::File::open(path)
-        .and_then(|mut file| file.read_exact(&mut head))
-        .is_ok()
-        && head == MAGIC
+    let read = match source {
+        Source::File(path) => {
+            std::fs::File::open(path).and_then(|mut file| file.read_exact(&mut head))
+        }
+        Source::Memory { bytes, .. } => bytes.as_slice().read_exact(&mut head),
+    };
+    read.is_ok() && head == MAGIC
 }
 
-/// Rebuilds the image `member` names from the cache whose main file is at
-/// `path`. The files are read by range, never whole.
+/// Rebuilds the image `member` names from the cache whose main file is
+/// `source`. The files are read by range, never whole.
 pub(super) fn open(
-    path: &Path,
+    source: &Source,
     member: Option<&str>,
     scan: &dyn Fn(Isa) -> Option<&'static dyn Scan>,
 ) -> Result<Rebuilt> {
+    let Some(path) = source.file() else {
+        return Err(malformed("a cache is several files; open it by its path"));
+    };
     let open = |path: &Path| match std::fs::File::open(path) {
         Ok(file) => Ok(object::ReadCache::new(file)),
         Err(source) => Err(Error::Io {

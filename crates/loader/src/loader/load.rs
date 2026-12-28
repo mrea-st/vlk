@@ -11,7 +11,7 @@ use super::discover::{self, Scan, estimate_sizes};
 use super::float_abi;
 use super::image::{Mips, Relocated, compressed_sections};
 use super::{
-    Architecture, ArmMode, Function, Image, NameSource, RawOptions, Section, Unread, upsert,
+    Architecture, ArmMode, Function, Image, NameSource, RawOptions, Section, Source, Unread, upsert,
 };
 use super::{
     bytes, classes, codeview, container, dyld_cache, img4, input, macho, objc, packed, pe, plt,
@@ -29,7 +29,7 @@ pub(crate) const MAX_EXPORTS: usize = 1 << 20;
 /// Loads a normal or explicitly described raw image. `restore` may put back what an
 /// earlier load found and return true, and the rest of loading is then left out.
 pub fn load(
-    path: &Path,
+    source: &Source,
     arch: Option<Architecture>,
     member: Option<&str>,
     raw: Option<&RawOptions>,
@@ -47,15 +47,15 @@ pub fn load(
                 "raw and archive member options conflict".to_owned(),
             ));
         }
-        return input::load_raw(path, raw, scan, restore);
+        return input::load_raw(source, raw, scan, restore);
     }
-    let input = Input::read(path, member, packed::UpxProgram::Refused, scan)?;
-    load_input(path, input, arch, scan, restore)
+    let input = Input::read(source, member, packed::UpxProgram::Refused, scan)?;
+    load_input(source, input, arch, scan, restore)
 }
 
-/// Loads what was taken out of the file at `path`, as [`load`] does.
+/// Loads what was taken out of `source`, as [`load`] does.
 pub fn load_input(
-    path: &Path,
+    source: &Source,
     file: Input,
     arch: Option<Architecture>,
     scan: &dyn Fn(Isa) -> Option<&'static dyn Scan>,
@@ -76,7 +76,7 @@ pub fn load_input(
                 "a WebAssembly module has no architectures to select".to_owned(),
             ));
         }
-        let mut image = super::wasm::load(path, &input, input_digest, restore)?;
+        let mut image = super::wasm::load(source.name(), &input, input_digest, restore)?;
         image.container = container;
         return Ok(image);
     }
@@ -85,9 +85,9 @@ pub fn load_input(
         None => input,
     };
     let (bytes, slices, slice_offset) = universal::select(&input, arch)?;
-    let object_error = |source| Error::Object {
-        path: path.to_owned(),
-        source,
+    let object_error = |cause| Error::Object {
+        path: source.name().to_owned(),
+        source: cause,
     };
     let kind = match object::FileKind::parse(bytes) {
         Ok(kind) => kind,
@@ -296,7 +296,7 @@ pub fn load_input(
     retain_code_functions(&sections, &mut functions);
     estimate_sizes(&sections, &mut functions);
 
-    let codeview = codeview::read(path, &file, &bases, &mut unread);
+    let codeview = codeview::read(source.file(), &file, &bases, &mut unread);
     // A public symbol in code that is no function is a label.
     for symbol in codeview.symbols() {
         if !symbol.function && !in_code(&sections, symbol.address) {
@@ -325,7 +325,7 @@ pub fn load_input(
     let mut image = Image {
         uncompressed,
         input_digest,
-        debug_path: debug_path(path, bytes),
+        debug_path: source.file().and_then(|path| debug_path(path, bytes)),
         slices,
         slice_offset,
         codeview,
@@ -513,17 +513,17 @@ struct Fileset {
 }
 
 impl Input {
-    /// Reads the file at `path`, takes the member out of an archive or a dyld
+    /// Reads `source`, takes the member out of an archive or a dyld
     /// shared cache and, when it is packed, unpacks it. The digest is of the
     /// file's bytes as read, or for a cache of the image taken out of it.
     pub fn read(
-        path: &Path,
+        source: &Source,
         member: Option<&str>,
         upx: packed::UpxProgram,
         scan: &dyn Fn(Isa) -> Option<&'static dyn Scan>,
     ) -> Result<Self> {
-        if dyld_cache::is_cache(path) {
-            let rebuilt = dyld_cache::open(path, member, scan)?;
+        if dyld_cache::is_cache(source) {
+            let rebuilt = dyld_cache::open(source, member, scan)?;
             return Ok(Self {
                 input: bytes::Bytes::from(rebuilt.bytes),
                 digest: rebuilt.digest,
@@ -534,7 +534,7 @@ impl Input {
                 fileset: None,
             });
         }
-        select_input(bytes::Bytes::read(path)?, member, upx)
+        select_input(source.read()?, member, upx)
     }
 
     /// The name of the slice loading takes for `arch`, when this is a universal
@@ -2028,12 +2028,11 @@ pub fn load_unpacked(
     recovered: Vec<u8>,
     scan: &dyn Fn(Isa) -> Option<&'static dyn Scan>,
 ) -> Result<Image> {
-    let input = select_input(
-        bytes::Bytes::from(recovered.clone()),
-        None,
-        packed::UpxProgram::Refused,
-    )?;
-    let mut unpacked = load_input(Path::new("unpacked image"), input, None, scan, |_| false)?;
+    let source = Source::Memory {
+        name: "unpacked image".into(),
+        bytes: recovered.clone().into(),
+    };
+    let mut unpacked = load(&source, None, None, None, scan, |_| false)?;
     unpacked.input_digest = packed.input_digest;
     unpacked.debug_path = packed.debug_path.clone();
     unpacked.packing = packed.packing.clone();
@@ -2057,5 +2056,5 @@ pub(crate) fn named<'a>(image: &'a Image, name: &str) -> &'a Function {
 /// Loads a file as the tests of this crate need it: nothing scans its code.
 #[cfg(test)]
 pub(crate) fn load_file(path: &Path) -> Result<Image> {
-    load(path, None, None, None, &|_| None, |_| false)
+    load(&path.into(), None, None, None, &|_| None, |_| false)
 }

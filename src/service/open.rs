@@ -8,7 +8,7 @@ use super::{
 };
 use crate::deadline::passed;
 use crate::error::{Error, Result};
-use crate::loader;
+use crate::loader::{self, Source};
 use crate::program::Program;
 use crate::project::{Annotation, Project};
 use crate::render;
@@ -94,7 +94,7 @@ impl Session {
                 let binary = entry.get_mut();
                 if !binary.sources.unchanged() {
                     passed(deadline)?;
-                    let loaded = Binary::load(&path, None, options)?;
+                    let loaded = Binary::load(path.clone().into(), None, options)?;
                     binary.cache = None;
                     *binary = loaded;
                 }
@@ -102,7 +102,7 @@ impl Session {
             }
             Entry::Vacant(entry) => {
                 passed(deadline)?;
-                entry.insert_entry(Binary::load(&path, None, options)?)
+                entry.insert_entry(Binary::load(path.clone().into(), None, options)?)
             }
         };
         match entry.get_mut().refresh_project(deadline) {
@@ -125,21 +125,40 @@ impl Binary {
 
     /// Opens a binary with a mapping, signature databases, annotations or a cache of its own.
     pub fn open_with(path: &Path, options: &OpenOptions) -> Result<Self> {
-        let mut binary = Self::load(path, None, options)?;
+        Self::open_source(canonicalize(path)?.into(), options)
+    }
+
+    /// Opens a binary held in memory. No file is read or written but those `options` name;
+    /// `name` stands for the binary in messages.
+    pub fn from_bytes(
+        name: impl Into<PathBuf>,
+        bytes: Vec<u8>,
+        options: &OpenOptions,
+    ) -> Result<Self> {
+        let source = Source::Memory {
+            name: name.into(),
+            bytes: bytes.into(),
+        };
+        Self::open_source(source, options)
+    }
+
+    fn open_source(source: Source, options: &OpenOptions) -> Result<Self> {
+        let mut binary = Self::load(source, None, options)?;
         binary.finish_opening(None)?;
         Ok(binary)
     }
 
-    /// Loads the file. [`Binary::finish_opening`] does the rest.
+    /// Loads the binary. [`Binary::finish_opening`] does the rest.
     pub(super) fn load(
-        path: &Path,
+        source: Source,
         mut project_digest: Option<String>,
         options: &OpenOptions,
     ) -> Result<Self> {
-        let path = canonicalize(path)?;
         // Before the file is read, so that a later change is seen.
         let mut sources = cache::Sources::default();
-        sources.add(&path);
+        if let Some(path) = source.file() {
+            sources.add(path);
+        }
         let member = options.member.as_deref();
         let input = match options.raw {
             Some(_) => None,
@@ -149,29 +168,39 @@ impl Binary {
                 } else {
                     loader::packed::UpxProgram::Refused
                 };
-                Some(loader::Input::read(&path, member, upx, &crate::lift::scan))
+                Some(loader::Input::read(
+                    &source,
+                    member,
+                    upx,
+                    &crate::lift::scan,
+                ))
             }
         };
-        let project_path = options.project.clone().unwrap_or_else(|| {
-            let slice = match &input {
-                Some(Ok(input)) => input.slice_name(options.arch),
-                _ => None,
-            };
-            crate::project::member_path(&path, member, slice.as_deref())
-        });
-        let former_project = match options.project {
-            Some(_) => None,
-            None => crate::project::passed_over(&path, member, &project_path),
+        let (project_path, former_project) = match (&options.project, source.file()) {
+            (Some(path), _) => (Some(path.clone()), None),
+            (None, Some(path)) => {
+                let slice = match &input {
+                    Some(Ok(input)) => input.slice_name(options.arch),
+                    _ => None,
+                };
+                let project = crate::project::member_path(path, member, slice.as_deref());
+                let former = crate::project::passed_over(path, member, &project);
+                (Some(project), former)
+            }
+            (None, None) => (None, None),
         };
-        let project = crate::project::load_at(&path, &project_path, &mut project_digest)?;
+        let project = match &project_path {
+            Some(path) => crate::project::load_at(&source, path, &mut project_digest)?,
+            None => None,
+        };
         let requested_mapping = options.raw.clone();
         let options = options_with_project(options, project.as_ref())?;
         for file in &options.signatures.files {
             sources.add(file);
         }
         let files = InputFiles {
-            path: &path,
-            project_path: &project_path,
+            source: &source,
+            project_path: project_path.as_deref(),
             project: project.as_ref(),
         };
         let Loaded {
@@ -196,7 +225,7 @@ impl Binary {
             reopened: None,
             cache: None,
             sources,
-            path: path.to_owned(),
+            source,
             project,
             project_path,
             former_project,
@@ -266,13 +295,16 @@ impl Binary {
     /// Finishes opening, and follows a change of the project file.
     pub(crate) fn refresh_project(&mut self, deadline: Option<Instant>) -> Result<()> {
         self.finish_opening(deadline)?;
+        let Some(project_path) = &self.project_path else {
+            return Ok(());
+        };
         if self.project.is_none()
-            && matches!(std::fs::symlink_metadata(&self.project_path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+            && matches!(std::fs::symlink_metadata(project_path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
         {
             return Ok(());
         }
         let current =
-            crate::project::load_at(&self.path, &self.project_path, &mut self.project_digest)?;
+            crate::project::load_at(&self.source, project_path, &mut self.project_digest)?;
         if current == self.project {
             return Ok(());
         }
@@ -299,7 +331,7 @@ impl Binary {
             _ => {
                 passed(deadline)?;
                 Box::new(Self::load(
-                    &self.path,
+                    self.source.clone(),
                     self.project_digest.clone(),
                     &options,
                 )?)
@@ -360,8 +392,8 @@ fn options_with_project(options: &OpenOptions, project: Option<&Project>) -> Res
 }
 
 struct InputFiles<'a> {
-    path: &'a Path,
-    project_path: &'a Path,
+    source: &'a Source,
+    project_path: Option<&'a Path>,
     project: Option<&'a Project>,
 }
 
@@ -380,7 +412,7 @@ fn load_program(
     options: &OpenOptions,
 ) -> Result<Loaded> {
     if options.unpack.is_none() {
-        cache::check_location(files.path, options)?;
+        cache::check_location(files.source, options)?;
     }
     let mut cache = None;
     let mut reused = false;
@@ -390,7 +422,7 @@ fn load_program(
         }
         let source_digest = cache::image_source_digest(image, &options.signatures);
         cache = cache::Cache::new(
-            files.path,
+            files.source,
             files.project_path,
             image.debug_path.as_deref(),
             source_digest.as_deref(),
@@ -405,10 +437,10 @@ fn load_program(
     let scan = &crate::lift::scan;
     let image = match input {
         Some(input) if options.raw.is_none() => {
-            loader::load_input(files.path, input?, options.arch, scan, restore)?
+            loader::load_input(files.source, input?, options.arch, scan, restore)?
         }
         _ => loader::load(
-            files.path,
+            files.source,
             options.arch,
             options.member.as_deref(),
             options.raw.as_ref(),

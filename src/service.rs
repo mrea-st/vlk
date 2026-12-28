@@ -105,9 +105,10 @@ pub struct Binary {
     cache: Option<cache::Cache>,
     sources: cache::Sources,
     printing: Printing,
-    path: PathBuf,
+    source: loader::Source,
     project: Option<crate::project::Project>,
-    project_path: PathBuf,
+    /// The annotation file; a binary held in memory has one only where the options name it.
+    project_path: Option<PathBuf>,
     /// An annotation file under a name no longer used, until that is told.
     former_project: Option<PathBuf>,
     pub(crate) project_digest: Option<String>,
@@ -167,8 +168,12 @@ impl Binary {
         &self.options
     }
 
-    pub(crate) fn project_path(&self) -> &Path {
-        &self.project_path
+    pub(crate) fn project_path(&self) -> Option<&Path> {
+        self.project_path.as_deref()
+    }
+
+    pub(crate) fn source(&self) -> &loader::Source {
+        &self.source
     }
 
     /// What to tell once of an annotation file that was not read.
@@ -216,8 +221,9 @@ impl Binary {
         sections.filter(|section| image.in_scope(section.vaddr))
     }
 
+    /// The path of the file, or the name given to one held in memory.
     pub fn path(&self) -> &Path {
-        &self.path
+        self.source.name()
     }
 
     pub fn image(&self) -> &Image {

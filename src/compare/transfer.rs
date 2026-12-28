@@ -217,26 +217,31 @@ pub(super) fn carry(
     pairs: &[Pair],
     deadline: Option<Instant>,
 ) -> Result<Report> {
+    let (Some(left_project), Some(right_project)) = (&left.project_path, &right.project_path)
+    else {
+        return Err(project::no_file());
+    };
     let same_project = match (
-        std::fs::canonicalize(&left.project_path),
-        std::fs::canonicalize(&right.project_path),
+        std::fs::canonicalize(left_project),
+        std::fs::canonicalize(right_project),
     ) {
         (Ok(first), Ok(second)) => first == second,
-        _ => left.project_path == right.project_path,
+        _ => left_project == right_project,
     };
-    if left.path == right.path || same_project {
+    let same_file = left.source.file().is_some() && left.source.file() == right.source.file();
+    if same_file || same_project {
         return Err(project::error(
             "comparison_destination",
             "annotation transfer requires distinct binaries and project files",
         ));
     }
-    let Some(source) = project::load_at(&left.path, &left.project_path, &mut None)? else {
+    let Some(source) = project::load_at(&left.source, left_project, &mut None)? else {
         return Ok(Report::default());
     };
     let globals = globals(left, right, pairs);
     let raw = second.input_options().raw.clone();
     project::update_cached(
-        second.path(),
+        second.source(),
         second.project_path(),
         &mut None,
         |destination| {

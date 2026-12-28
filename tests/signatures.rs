@@ -23,7 +23,7 @@ fn stripped_fixture_matches_agree_with_symbols_and_apply_names() {
             &source_path
         })
         .unwrap();
-        let db = sigs::build(&source_path, None).unwrap();
+        let db = sigs::build(&source_path.as_path().into(), None).unwrap();
         let mut binary = Binary::open(&target_path).unwrap();
         let result = binary.identify(&db, None).unwrap();
         let mut renamed = 0;
@@ -61,7 +61,7 @@ fn stripped_fixture_matches_agree_with_symbols_and_apply_names() {
 #[test]
 fn ambiguous_and_wrong_architecture_entries_are_rejected() {
     let path = Path::new("tests/fixtures/x64_loops.o");
-    let db = sigs::build(path, None).unwrap();
+    let db = sigs::build(&path.into(), None).unwrap();
     assert!(!db.entries.is_empty());
     let mut ambiguous = db.entries.clone();
     for entry in &db.entries {
@@ -94,7 +94,7 @@ fn ambiguous_and_wrong_architecture_entries_are_rejected() {
 #[test]
 fn changed_suffix_and_unresolved_calls_are_rejected() {
     let path = Path::new("tests/fixtures/go_probe");
-    let mut db = sigs::build(path, None).unwrap();
+    let mut db = sigs::build(&path.into(), None).unwrap();
     assert!(db.entries.iter().any(|entry| entry.bytes.len() > 128));
     for entry in &mut db.entries {
         if let Some(byte) = entry.bytes.last_mut() {
@@ -109,7 +109,7 @@ fn changed_suffix_and_unresolved_calls_are_rejected() {
             .matches
             .is_empty()
     );
-    let mut db = sigs::build(path, None).unwrap();
+    let mut db = sigs::build(&path.into(), None).unwrap();
     for entry in &mut db.entries {
         for call in &mut entry.calls {
             *call = "missing_destination".to_owned();
@@ -129,7 +129,7 @@ fn changed_suffix_and_unresolved_calls_are_rejected() {
 
 #[test]
 fn renamed_function_prints_c_that_runs() {
-    let db = sigs::build(Path::new("tests/fixtures/arm64_loops.o"), None).unwrap();
+    let db = sigs::build(&Path::new("tests/fixtures/arm64_loops.o").into(), None).unwrap();
     let mut binary = Binary::open(Path::new("tests/fixtures/arm64_loops_stripped.o")).unwrap();
     // Populate the analysis cache before identification to check its invalidation.
     let before = binary.decompile(0, None).unwrap();

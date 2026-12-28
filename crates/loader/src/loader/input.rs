@@ -1,10 +1,8 @@
 //! Explicit mapping of headerless code into the analysis address space.
 
-use std::path::Path;
-
 use serde::{Deserialize, Serialize};
 
-use super::{ArmMode, Image, NameSource, bytes, discover, upsert};
+use super::{ArmMode, Image, NameSource, Source, discover, upsert};
 use vlk_base::error::{Error, Result};
 use vlk_base::target::{Format, Isa};
 
@@ -152,7 +150,7 @@ fn deserialize_entries<'de, D: serde::Deserializer<'de>>(
 }
 
 pub(super) fn load_raw(
-    path: &Path,
+    source: &Source,
     options: &RawOptions,
     scan: &dyn Fn(vlk_base::target::Isa) -> Option<&'static dyn super::Scan>,
     restore: impl FnOnce(&mut Image) -> bool,
@@ -171,7 +169,7 @@ pub(super) fn load_raw(
                 .to_owned(),
         ));
     }
-    let bytes = bytes::Bytes::read(path)?;
+    let bytes = source.read()?;
     if bytes.is_empty() {
         return Err(Error::Raw("the file is empty".to_owned()));
     }

@@ -1234,7 +1234,8 @@ fn tail_calls_preserve_returns_and_require_exact_library_evidence() {
     }
     for arch in ["x86_64", "aarch64"] {
         let path = fixtures().join(format!("{arch}-O0.elf"));
-        let mut database = sigs::build(&path, None).expect("build instruction signatures");
+        let mut database =
+            sigs::build(&path.as_path().into(), None).expect("build instruction signatures");
         database
             .entries
             .retain(|entry| entry.name == "local_length");

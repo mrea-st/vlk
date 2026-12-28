@@ -121,7 +121,7 @@ pub fn load_with_arch(
     path: &std::path::Path,
     arch: Option<vlk_loader::loader::Architecture>,
 ) -> vlk_base::error::Result<Image> {
-    vlk_loader::loader::load(path, arch, None, None, &scan, |_| false)
+    vlk_loader::loader::load(&path.into(), arch, None, None, &scan, |_| false)
 }
 
 pub type Summaries<'a> = &'a dyn Fn(u64) -> Summary;

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Error, ProjectError, Result};
 
 pub use storage::{load, member_path, path, update};
-pub(crate) use storage::{load_at, passed_over, update_cached};
+pub(crate) use storage::{load_at, no_file, passed_over, update_cached};
 pub(crate) use types::Layout;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]

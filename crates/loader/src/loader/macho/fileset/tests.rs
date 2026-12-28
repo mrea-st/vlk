@@ -262,7 +262,16 @@ fn loading_a_collection_finds_every_entry_function_and_keeps_to_a_member() {
     std::fs::create_dir_all(&directory).unwrap();
     let path = directory.join("kernelcache");
     std::fs::write(&path, collection()).unwrap();
-    let load = |member| crate::loader::load(&path, None, member, None, &|_| None, |_| false);
+    let load = |member| {
+        crate::loader::load(
+            &path.as_path().into(),
+            None,
+            member,
+            None,
+            &|_| None,
+            |_| false,
+        )
+    };
     let whole = load(None);
     let driver = load(Some("com.example.driver"));
     let missing = load(Some("com.example.none"));
