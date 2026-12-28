@@ -6,7 +6,7 @@ apple_object_references_x86_64.o: 22 lines, 8 prelude lines, 0 variables, 3 cast
 arm32/aggregate_abi.arm.O0.elf: 225 lines, 16 prelude lines, 139 variables, 116 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 arm32/aggregate_abi.arm.O2.elf: 213 lines, 16 prelude lines, 129 variables, 110 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 arm32/aggregate_abi.thumb.O0.elf: 267 lines, 16 prelude lines, 164 variables, 136 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
-arm32/aggregate_abi.thumb.O2.elf: 262 lines, 16 prelude lines, 159 variables, 145 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
+arm32/aggregate_abi.thumb.O2.elf: 254 lines, 16 prelude lines, 155 variables, 143 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 arm32/alt_names.arm.O0.elf: 12 lines, 3 prelude lines, 2 variables, 2 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 arm32/alt_names.arm.O2.elf: 13 lines, 3 prelude lines, 2 variables, 6 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 arm32/alt_names.thumb.O0.elf: 12 lines, 3 prelude lines, 2 variables, 2 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
@@ -115,7 +115,7 @@ arm32/vectors.thumb.O2.elf: 2147 lines, 512 prelude lines, 611 variables, 968 ca
 arm32be/aggregate_abi.arm.O0.elf: 222 lines, 16 prelude lines, 138 variables, 114 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 arm32be/aggregate_abi.arm.O2.elf: 214 lines, 16 prelude lines, 130 variables, 110 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 arm32be/aggregate_abi.thumb.O0.elf: 267 lines, 16 prelude lines, 164 variables, 136 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
-arm32be/aggregate_abi.thumb.O2.elf: 262 lines, 16 prelude lines, 159 variables, 145 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
+arm32be/aggregate_abi.thumb.O2.elf: 254 lines, 16 prelude lines, 155 variables, 143 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 arm32be/alt_names.arm.O0.elf: 12 lines, 3 prelude lines, 2 variables, 2 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 arm32be/alt_names.arm.O2.elf: 13 lines, 3 prelude lines, 2 variables, 6 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 arm32be/alt_names.thumb.O0.elf: 12 lines, 3 prelude lines, 2 variables, 2 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting

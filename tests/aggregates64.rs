@@ -304,6 +304,80 @@ long long use_two(int x) { return two(made(x), 5); }
     }
 }
 
+/// A structure passed on the stack that the function indexes, or whose address it gives to a
+/// call, is the parameter its callers pass, also where registers pass the start of it.
+/// Skipped for a target the compiler does not have.
+#[test]
+fn structures_passed_on_the_stack_that_cannot_be_followed_are_parameters() {
+    let program = common::Program::default();
+    let source = "struct table { int v[24]; };
+struct named { long long a; char name[40]; int n; };
+int length(const char *s, int k) { int i = 0; while (s[i] && i < k) i++; return i; }
+void bump(int *p, int n) { for (int i = 0; i < n; i++) p[i] += i * 3; }
+long long element(struct table s, int k) { return s.v[k]; }
+long long before(struct table s, int k) { return s.v[k - 1]; }
+long long sum(struct table s, int n) { long long r = 0; for (int i = 0; i < n; i++) r = r * 3 + s.v[i]; return r; }
+int inner(struct named s, int k) { return length(s.name, k) + s.n; }
+int both(struct table a, struct table b, int k) { return a.v[k] * 5 + b.v[k + 1]; }
+int written(struct table s, int k) { s.v[k] = 7; return s.v[0] + s.v[5]; }
+int changed(struct table s, int k) { bump(s.v, k); return s.v[2] * 7 + s.v[k - 1]; }
+int beside(long long a, long long b, long long c, long long d, long long e, long long f, long long g, long long h, long long i, struct named s, int k) { return s.name[k] + i + s.n; }
+struct table made(int x) { struct table s; for (int i = 0; i < 24; i++) s.v[i] = x * i + (i ^ 5); return s; }
+struct named names(int x) { struct named s; s.a = x; for (int i = 0; i < 40; i++) s.name[i] = i < 20 + x ? 'a' + i % 7 : 0; s.n = x * 9; return s; }
+long long use_element(int x) { return element(made(x), (x & 15) + 3); }
+long long use_before(int x) { return before(made(x), (x & 15) + 3); }
+long long use_sum(int x) { return sum(made(x), 20); }
+long long use_inner(int x) { return inner(names(x), 33); }
+long long use_both(int x) { return both(made(x), made(x + 1), x & 7); }
+long long use_written(int x) { return written(made(x), x & 7); }
+long long use_changed(int x) { return changed(made(x), (x & 7) + 4); }
+long long use_beside(int x) { return beside(1, 2, 3, 4, 5, 6, 7, 8, x, names(x), 5); }
+";
+    let functions = functions(source);
+    let driver = driver(&functions);
+    let expected = run(&format!("{source}{driver}"));
+    let levels = ["-O0", "-O1", "-O2"];
+    let builds = TARGETS
+        .iter()
+        .flat_map(|build| levels.map(|level| (build, level)));
+    for ((target, flags), level) in builds {
+        let argument = format!("--target={target}");
+        let mut all = vec![
+            argument.as_str(),
+            "-g",
+            level,
+            "-ffreestanding",
+            "-fno-inline",
+        ];
+        all.extend(*flags);
+        let Some(mut binary) = common::compiler::object("stacked-structures", &all, source) else {
+            continue;
+        };
+        let mut code = String::new();
+        for (name, _) in &functions {
+            let address = binary.find(name).unwrap().addr;
+            code.push_str(&program.decompile(&mut binary, address, None).unwrap());
+        }
+        for heading in [
+            "long long element(struct table s, int k) {",
+            "long long before(struct table s, int k) {",
+            "long long sum(struct table s, int n) {",
+            "int inner(struct named s, int k) {",
+            "int both(struct table a, struct table b, int k) {",
+            "int written(struct table s, int k) {",
+            "int changed(struct table s, int k) {",
+            "long long i, struct named s, int k) {",
+        ] {
+            assert!(
+                code.contains(heading),
+                "{target}{level}: no `{heading}`: {code}"
+            );
+        }
+        let printed = run(&format!("{}{driver}", program.joined(&code)));
+        assert_eq!(printed, expected, "{target}{level}: {code}");
+    }
+}
+
 /// A float that comes back beside an integer the function reads is told where it may be the
 /// argument of the next call, through a pointer or not.
 /// Skipped for a target the compiler does not have.

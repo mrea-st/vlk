@@ -6,11 +6,12 @@
 use vlk_ir::ir::{FunctionIr, PARAMETER_BASE};
 use vlk_types::types::{AbiLocation, Param, Passing, ValueAbi};
 
-use super::{Capture, Fixed, Storage};
+use super::{Capture, Fixed, Home, Storage};
 
 pub(super) fn storage(
     ir: &FunctionIr,
     arguments: &[ValueAbi],
+    homes: &[Home],
 ) -> Option<(Storage, Vec<Param>, Vec<Fixed>)> {
     let mut storage = Storage::default();
     let mut kept = Vec::new();
@@ -87,7 +88,11 @@ pub(super) fn storage(
                 AbiLocation::Stack(_) => {}
             }
         }
-        if let Some(tail) = super::stack_tail(value, pieces)? {
+        if let Some(tail) = super::stack_tail(
+            value,
+            pieces,
+            homes.iter().any(|home| home.parameter == position),
+        )? {
             storage.objects.push(tail);
             storage.pointer_parameters.push(Some(position));
         }

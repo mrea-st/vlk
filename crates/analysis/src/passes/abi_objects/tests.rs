@@ -611,3 +611,161 @@ fn a_narrow_stack_value_read_as_its_whole_word_is_read_and_extended() {
         assert_eq!(addr.as_ref(), &Expr::reg(bindings[0].register, 64));
     }
 }
+
+/// `base` with an index of eight-byte elements and `offset` added.
+fn indexed(base: RegisterIndex, offset: i64) -> Expr {
+    let index = Expr::bin(BinOp::Shl, Expr::reg(6, 64), Expr::number(3));
+    Expr::bin(BinOp::Add, at(base, offset), index)
+}
+
+#[test]
+fn an_address_that_is_not_followed_lies_in_the_object_it_can_only_be_in() {
+    let sp = vlk_arch::arch::stack_pointer(Isa::X86_64);
+    let read = |addr: Expr| Stmt::ret(Expr::load(addr, 8));
+    let keep = |addr: Expr| assign(VARIABLE_BASE + 1, addr);
+    let own = || Stmt::store(indexed(sp, -32), Expr::number(1), 8);
+    // The objects, their starts on the stack, what the function does, and the object the
+    // address in its last statement is in.
+    for (name, starts, stmts, expected) in [
+        (
+            "an index",
+            vec![8],
+            vec![read(indexed(sp, 8))],
+            Some(Some(0)),
+        ),
+        (
+            "an element before",
+            vec![8],
+            vec![read(indexed(sp, 0))],
+            Some(Some(0)),
+        ),
+        (
+            "the second",
+            vec![8, 40],
+            vec![read(indexed(sp, 40))],
+            Some(Some(1)),
+        ),
+        (
+            "inside the first of two",
+            vec![8, 40],
+            vec![read(indexed(sp, 16))],
+            None,
+        ),
+        (
+            "its own",
+            vec![8],
+            vec![own(), read(indexed(sp, -32))],
+            Some(None),
+        ),
+        (
+            "its own end or an element before",
+            vec![8],
+            vec![own(), read(indexed(sp, 0))],
+            None,
+        ),
+        ("an address", vec![8], vec![keep(at(sp, 16))], Some(Some(0))),
+        ("the end", vec![8], vec![keep(at(sp, 40))], Some(Some(0))),
+        (
+            "the start of the second",
+            vec![8, 40],
+            vec![keep(at(sp, 40))],
+            Some(Some(1)),
+        ),
+        (
+            "the end of the first or the start of the second",
+            vec![8, 40],
+            vec![keep(at(sp, 8)), keep(at(sp, 40))],
+            None,
+        ),
+        (
+            "the end of its own or the start",
+            vec![0],
+            vec![own(), keep(at(sp, 0))],
+            None,
+        ),
+        ("the start", vec![0], vec![keep(at(sp, 0))], Some(Some(0))),
+    ] {
+        let objects: Vec<_> = starts
+            .iter()
+            .map(|&start| object(Source::Stack(start)))
+            .collect();
+        let arrays = vec![Some(vec![0]); objects.len()];
+        let mut ir = FunctionIr::single_block(Isa::X86_64, stmts);
+        let bindings = super::hold(&mut ir, &objects, &arrays);
+        let found = bindings.map(|bindings| {
+            let last = ir.code.blocks[0].stmts.last().unwrap();
+            let mut read = std::collections::BTreeSet::new();
+            vlk_ir::ir::visit::for_each_read(last, |register| {
+                read.insert(register);
+            });
+            bindings
+                .iter()
+                .position(|binding| read.contains(&binding.register))
+        });
+        assert_eq!(found, expected, "{name}: {}", ir.render());
+    }
+}
+
+#[test]
+fn no_memory_the_function_indexes_ends_at_an_object_above_a_saved_register() {
+    let sp = vlk_arch::arch::stack_pointer(Isa::X86_64);
+    for (saved, found) in [(vec![], false), (vec![-8], true), (vec![-16], false)] {
+        let own = Stmt::store(indexed(sp, -32), Expr::number(1), 8);
+        let start = assign(VARIABLE_BASE + 1, at(sp, 0));
+        let mut ir = FunctionIr::single_block(Isa::X86_64, vec![own, start]);
+        ir.frame.saved_slots = saved;
+        let objects = [object(Source::Stack(0))];
+        let bindings = super::hold(&mut ir, &objects, &[Some(vec![0])]);
+        assert_eq!(bindings.is_some(), found, "{}", ir.render());
+    }
+}
+
+#[test]
+fn an_address_passed_on_the_stack_is_read_from_its_variable() {
+    let sp = vlk_arch::arch::stack_pointer(Isa::X86_64);
+    let index = Expr::bin(BinOp::Shl, Expr::reg(6, 64), Expr::number(3));
+    let element = |start: Expr| Expr::load(Expr::bin(BinOp::Add, start, index.clone()), 8);
+    let mut ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(element(load(sp, 8)))]);
+    let object = object(Source::StackAddress(8));
+    let bindings = super::hold(&mut ir, &[object], &[Some(vec![0])]).unwrap();
+    let held = Expr::reg(bindings[0].register, 64);
+    assert_eq!(
+        ir.code.blocks[0].stmts,
+        [
+            assign(bindings[0].register, load(sp, 8)),
+            Stmt::ret(element(held))
+        ]
+    );
+}
+
+#[test]
+fn registers_are_stored_as_the_caller_left_them() {
+    let sp = vlk_arch::arch::stack_pointer(Isa::X86_64);
+    let words = [(7, -16, 8), (6, -8, 8)];
+    let first = || Stmt::store(at(sp, -16), Expr::reg(7, 64), 8);
+    let second = || Stmt::store(at(sp, -8), Expr::reg(6, 64), 8);
+    for (stmts, expected) in [
+        (vec![second(), first()], Some(vec![0, 1])),
+        (vec![first()], None),
+        (vec![first(), assign(6, Expr::number(1)), second()], None),
+        (
+            vec![
+                Stmt::store(at(sp, -12), Expr::number(1), 8),
+                first(),
+                second(),
+            ],
+            None,
+        ),
+        (vec![first(), unknown_call(), second()], None),
+    ] {
+        let mut stmts = stmts;
+        stmts.push(Stmt::ret(Expr::number(0)));
+        let ir = FunctionIr::single_block(Isa::X86_64, stmts);
+        assert_eq!(
+            super::entry_stores(&ir, &words),
+            expected,
+            "{}",
+            ir.render()
+        );
+    }
+}

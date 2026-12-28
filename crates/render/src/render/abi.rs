@@ -45,6 +45,8 @@ pub(super) struct Plan {
     kept: Vec<Param>,
     ret: CType,
     addresses: Vec<Address>,
+    /// The addresses of `pointers` that those computed from are not all followed.
+    held: Vec<abi_plan::Address>,
     /// The variables the declarations of the plan set.
     pub declared: Vec<RegisterIndex>,
 }
@@ -228,6 +230,10 @@ impl Plan {
                 *name = Some(vacant_name(&base, names));
             }
         }
+        let held = pointers
+            .iter()
+            .filter_map(abi_plan::Pointer::address)
+            .collect();
         let captures = captures
             .into_iter()
             .zip(captured)
@@ -259,7 +265,7 @@ impl Plan {
                     .clone(),
             })
             .collect();
-        let pointers = abi_objects::bindings(&pointers, &objects, names);
+        let pointers = abi_objects::bindings(&pointers, &objects, ir, names);
         Self {
             params,
             captures,
@@ -270,14 +276,22 @@ impl Plan {
             kept,
             ret,
             addresses,
+            held,
             declared,
         }
     }
 
     /// The variables of `ir` that hold an address outside an object, which no pointer may.
     pub fn outside_objects(&self, ir: &FunctionIr) -> impl Iterator<Item = RegisterIndex> {
-        let addresses = self.addresses.iter();
-        addresses.flat_map(|address| address.facts.variables_outside(ir))
+        let addresses = self.addresses.iter().map(|address| &address.facts);
+        let held = self.held.iter();
+        addresses
+            .flat_map(|address| address.variables_outside(ir))
+            .chain(held.flat_map(|address| {
+                let mut variables = address.variables_outside(ir);
+                variables.remove(&address.register);
+                variables
+            }))
     }
 
     /// The registers the body reads the parameters through: those that
@@ -300,7 +314,7 @@ impl Plan {
             .chain(self.pointers.iter().map(|binding| Param {
                 index: binding.register,
                 name: binding.name.clone(),
-                ty: CType::pointer_to(CType::int(1, false)),
+                ty: binding.ty.clone(),
             }))
             .collect()
     }
@@ -471,17 +485,13 @@ impl Plan {
             ));
         }
         for binding in &self.pointers {
-            if binding.offset == 0 {
-                declarations.push(format!(
-                    "uint8_t *{} = (uint8_t *)&{};",
-                    binding.name, binding.object
-                ));
+            let variable = declaration(&binding.ty, &binding.name);
+            let start = format!("({})&{}", binding.ty, binding.object);
+            declarations.push(if binding.offset == 0 {
+                format!("{variable} = {start};")
             } else {
-                declarations.push(format!(
-                    "uint8_t *{} = (uint8_t *)&{} + 0x{:x};",
-                    binding.name, binding.object, binding.offset
-                ));
-            }
+                format!("{variable} = {start} + 0x{:x};", binding.offset)
+            });
         }
         declarations
     }

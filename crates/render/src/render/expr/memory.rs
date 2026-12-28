@@ -91,7 +91,8 @@ pub(super) fn byte_sum(value: &Expr, ctx: &Ctx<'_>) -> Option<String> {
     Some(text)
 }
 
-fn object_address(addr: &Expr, ctx: &Ctx<'_>) -> bool {
+/// Whether `addr` is a known distance from the start of an object of the signature.
+pub(in crate::render) fn object_address(addr: &Expr, ctx: &Ctx<'_>) -> bool {
     address_base(addr, ctx).is_some_and(|base| {
         ctx.abi
             .is_some_and(|abi| abi.pointers.iter().any(|binding| binding.register == base))

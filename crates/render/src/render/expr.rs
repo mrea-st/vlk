@@ -14,7 +14,9 @@ use condition::logic;
 pub(crate) use condition::{condition, switch_index};
 pub(crate) use memo::Memo;
 pub(crate) use memory::local_plus_offset;
-pub(super) use memory::{as_pointer, byte_pointer, copy_address, local_offset_integer, lvalue};
+pub(super) use memory::{
+    as_pointer, byte_pointer, copy_address, local_offset_integer, lvalue, object_address,
+};
 use memory::{byte_sum, load};
 pub(in crate::render) use operation::float_argument;
 use operation::operation;

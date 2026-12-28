@@ -56,10 +56,6 @@ struct abi_pair abi_pair_adjust(struct abi_pair value, unsigned long long tail) 
 /* vlk pseudo-C: abi_mixed_adjust @ 0x20154 */
 struct abi_mixed abi_mixed_adjust(struct abi_mixed value, unsigned long long delta, double bias) {
     struct abi_mixed result = {0};
-    uint32_t value_bits = 0;
-    __builtin_memcpy(&value_bits, &value, 4);
-    uint32_t value_bits_2 = 0;
-    __builtin_memcpy(&value_bits_2, (unsigned char *)&value + 0x4, 4);
     uint8_t *value_address = (uint8_t *)&value + 0x8;
     uint8_t *result_address = (uint8_t *)&result;
 
@@ -78,10 +74,6 @@ struct abi_mixed abi_mixed_adjust(struct abi_mixed value, unsigned long long del
 /* vlk pseudo-C: abi_hfa1_adjust @ 0x20178 */
 struct abi_hfa1 abi_hfa1_adjust(struct abi_hfa1 value, double bias) {
     struct abi_hfa1 result = {0};
-    uint32_t value_bits = 0;
-    __builtin_memcpy(&value_bits, &value, 4);
-    uint32_t value_bits_2 = 0;
-    __builtin_memcpy(&value_bits_2, (unsigned char *)&value + 0x4, 4);
     uint8_t *result_address = (uint8_t *)&result;
 
     int32_t v1 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, (uint8_t *)&bias + 0x4, 4);

@@ -128,8 +128,10 @@ fn declare_entry_values(input: Input<'_>, out: &mut Vec<Declaration>) {
     if let Some(logical) = logical {
         for declaration in logical.declarations() {
             if logical.pointers.iter().any(|binding| {
-                declaration.starts_with(&format!("uint8_t *{} =", binding.name))
-                    && !mentions.contains(&binding.name)
+                declaration.starts_with(&format!(
+                    "{} =",
+                    super::super::declaration(&binding.ty, &binding.name)
+                )) && !mentions.contains(&binding.name)
             }) {
                 continue;
             }

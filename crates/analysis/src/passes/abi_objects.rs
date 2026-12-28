@@ -9,6 +9,10 @@ use vlk_ir::ir::memory::address;
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 use vlk_types::types::Extension;
 
+mod held;
+
+pub use held::hold;
+
 #[derive(Clone, Copy)]
 pub enum Source {
     Register(RegisterIndex),
@@ -142,8 +146,8 @@ pub fn prepare(ir: &mut FunctionIr, objects: &[Object]) -> Option<Vec<Binding>> 
     Some(bindings)
 }
 
-/// The bindings, and whether an address is kept in the frame.
-fn prepare_inner(ir: &mut FunctionIr, objects: &[Object]) -> Option<(Vec<Binding>, bool)> {
+/// What is known as the function is entered; `None` where the objects cannot be told apart.
+fn entry_state(ir: &FunctionIr, objects: &[Object]) -> Option<State> {
     if ir.code.blocks.is_empty() || !ir.code.landing_pads.is_empty() {
         return None;
     }
@@ -200,11 +204,59 @@ fn prepare_inner(ir: &mut FunctionIr, objects: &[Object]) -> Option<(Vec<Binding
             entry.insert(*variable, Origin::Unknown);
         }
     }
-    let entries = block_entries(ir, &entry)?;
-    narrow_loads(ir, objects, &entries, &entry);
-    validate_object_initialization(ir, objects, &entries, &entry)?;
+    Some(entry)
+}
+
+/// The statements of the first block that store each of the registers in `words` as the caller
+/// left it in as many bytes at the place on the stack given with it; `None` where one is not
+/// stored there, or not before something else may be.
+pub fn entry_stores(ir: &FunctionIr, words: &[(RegisterIndex, i64, u8)]) -> Option<Vec<usize>> {
+    let cfg = vlk_ir::ir::cfg::Cfg::of(ir);
+    if cfg.successors.iter().flatten().any(|&next| next == 0) {
+        return None;
+    }
+    let mut state = entry_state(ir, &[])?;
+    let mut left: Vec<_> = words.to_vec();
+    let mut stores = Vec::new();
+    for (at, stmt) in ir.code.blocks[0].stmts.iter().enumerate() {
+        match &stmt.kind {
+            StmtKind::Store {
+                addr, value, width, ..
+            } => {
+                let Some(Origin::Stack(place)) = origin(addr, &state) else {
+                    break;
+                };
+                let value = if state.narrow {
+                    vlk_ir::ir::visit::low_word(value)
+                } else {
+                    value
+                };
+                let stored = left.iter().position(|word| {
+                    matches!(value, Expr::Reg { index, .. } if *word == (*index, place, *width))
+                });
+                if let Some(stored) = stored {
+                    left.swap_remove(stored);
+                    stores.push(at);
+                } else if (left.iter()).any(|(_, start, bytes)| {
+                    place < start + i64::from(*bytes) && *start < place + i64::from(*width)
+                }) {
+                    break;
+                }
+            }
+            StmtKind::Call(_) => break,
+            _ => vlk_ir::ir::visit::for_each_write(stmt, |register| {
+                left.retain(|(index, ..)| *index != register);
+            }),
+        }
+        transfer(stmt, &mut state);
+    }
+    (stores.len() == words.len()).then_some(stores)
+}
+
+/// A variable for the address of each of `objects`.
+fn variables(ir: &FunctionIr, objects: &[Object]) -> Option<Vec<Binding>> {
     let mut variables = ir.unused_variables();
-    let bindings: Vec<Binding> = objects
+    objects
         .iter()
         .map(|object| {
             Some(Binding {
@@ -212,7 +264,17 @@ fn prepare_inner(ir: &mut FunctionIr, objects: &[Object]) -> Option<(Vec<Binding
                 offset: object.offset,
             })
         })
-        .collect::<Option<_>>()?;
+        .collect()
+}
+
+/// The bindings, and whether an address is kept in the frame.
+fn prepare_inner(ir: &mut FunctionIr, objects: &[Object]) -> Option<(Vec<Binding>, bool)> {
+    let sp = vlk_arch::arch::stack_pointer(ir.isa);
+    let entry = entry_state(ir, objects)?;
+    let entries = block_entries(ir, &entry)?;
+    narrow_loads(ir, objects, &entries, &entry);
+    validate_object_initialization(ir, objects, &entries, &entry)?;
+    let bindings = variables(ir, objects)?;
     let mut rewritten = Vec::new();
     let mut spilled = false;
     for (index, block) in ir.code.blocks.iter().enumerate() {
@@ -235,6 +297,13 @@ fn prepare_inner(ir: &mut FunctionIr, objects: &[Object]) -> Option<(Vec<Binding
     for (block, stmts) in ir.code.blocks.iter_mut().zip(rewritten) {
         block.stmts = stmts;
     }
+    set_bindings(ir, objects, &bindings);
+    Some((bindings, spilled))
+}
+
+/// Sets each variable to the address of its object where the function starts.
+fn set_bindings(ir: &mut FunctionIr, objects: &[Object], bindings: &[Binding]) {
+    let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let pointer = vlk_arch::arch::pointer_bits(ir.isa);
     let entry_stmts = bindings.iter().zip(objects).map(|(binding, object)| {
         Stmt::assign(
@@ -254,7 +323,6 @@ fn prepare_inner(ir: &mut FunctionIr, objects: &[Object]) -> Option<(Vec<Binding
         )
     });
     ir.code.blocks[0].stmts.splice(0..0, entry_stmts);
-    Some((bindings, spilled))
 }
 
 /// Reads a narrow value from its own bytes where the body reads the whole
@@ -310,6 +378,18 @@ fn narrow_loads(ir: &mut FunctionIr, objects: &[Object], entries: &[Option<State
 }
 
 fn block_entries(ir: &FunctionIr, entry: &State) -> Option<Vec<Option<State>>> {
+    block_entries_with(ir, entry, |stmt, state| {
+        transfer(stmt, state);
+        Some(())
+    })
+}
+
+/// What is known as each block is entered, where `step` tells what each statement changes.
+fn block_entries_with(
+    ir: &FunctionIr,
+    entry: &State,
+    mut step: impl FnMut(&Stmt, &mut State) -> Option<()>,
+) -> Option<Vec<Option<State>>> {
     let cfg = vlk_ir::ir::cfg::Cfg::of(ir);
     let successors = &cfg.successors;
     let mut entries = vec![None; ir.code.blocks.len()];
@@ -324,7 +404,7 @@ fn block_entries(ir: &FunctionIr, entry: &State) -> Option<Vec<Option<State>>> {
             ) {
                 return None;
             }
-            transfer(stmt, &mut state);
+            step(stmt, &mut state)?;
         }
         for &successor in &successors[index] {
             let changed = match &mut entries[successor] {
@@ -611,8 +691,11 @@ fn rewrite_argument(
     objects: &[Object],
     bindings: &[Binding],
 ) -> Option<()> {
+    let within =
+        |object: &Object, at: i64| matches!(object.source, Source::Stack(start) if start <= at);
     if let Some(Origin::Stack(offset)) = origin(expr, state)
         && offset < 0
+        && !objects.iter().any(|object| within(object, offset))
     {
         *expr = address(sp, from_stack_pointer(offset, state, sp)?);
         return Some(());

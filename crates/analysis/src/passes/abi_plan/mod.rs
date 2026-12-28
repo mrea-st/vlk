@@ -52,6 +52,21 @@ pub struct Pointer {
     pub offset: u64,
     /// The logical parameter the object is; `None` for the result.
     pub parameter: Option<usize>,
+    /// The bytes of an object that addresses computed from the variable are in, where they
+    /// are not all followed.
+    pub held: Option<u64>,
+}
+
+impl Pointer {
+    /// The address the variable holds, where the ones computed from it are not all followed.
+    #[must_use]
+    pub fn address(&self) -> Option<Address> {
+        Some(Address {
+            register: self.register,
+            parameter: self.parameter,
+            size: self.held?,
+        })
+    }
 }
 
 /// A register that holds the address of an object on entry which the body goes on reading
@@ -76,6 +91,45 @@ impl Address {
     pub fn variables_outside(&self, ir: &FunctionIr) -> FxHashSet<RegisterIndex> {
         let stmts = || ir.code.blocks.iter().flat_map(|block| &block.stmts);
         let pointer = vlk_arch::arch::pointer_bytes(ir.isa);
+        let places = self.places(ir);
+        let leaves = |value: &Expr| self.leaves(value, false, pointer, &places);
+        if stmts().any(|stmt| match &stmt.kind {
+            StmtKind::Store { addr, value, .. } => {
+                self.leaves(addr, true, pointer, &places) || leaves(value)
+            }
+            _ => stmt.operands().into_iter().any(leaves),
+        }) {
+            places.into_keys().collect()
+        } else {
+            FxHashSet::default()
+        }
+    }
+
+    /// Whether `ir` reads or writes memory outside the object at a known distance from it,
+    /// which is then no memory of the object's.
+    fn strays(&self, ir: &FunctionIr) -> bool {
+        let pointer = vlk_arch::arch::pointer_bytes(ir.isa);
+        let places = self.places(ir);
+        let outside = |addr: &Expr| {
+            let place = place(addr, pointer, &places).flatten();
+            place.is_some_and(|at| u64::try_from(at).map_or(true, |at| at >= self.size))
+        };
+        fn reads(expr: &Expr, outside: &impl Fn(&Expr) -> bool) -> bool {
+            matches!(expr, Expr::Load { addr, .. } if outside(addr))
+                || (vlk_ir::ir::visit::children(expr).into_iter())
+                    .any(|child| reads(child, outside))
+        }
+        let mut stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
+        stmts.any(|stmt| {
+            matches!(&stmt.kind, StmtKind::Store { addr, .. } if outside(addr))
+                || (stmt.operands().into_iter()).any(|operand| reads(operand, &outside))
+        })
+    }
+
+    /// The variables of `ir` that hold this address or one computed from it.
+    fn places(&self, ir: &FunctionIr) -> FxHashMap<RegisterIndex, Place> {
+        let stmts = || ir.code.blocks.iter().flat_map(|block| &block.stmts);
+        let pointer = vlk_arch::arch::pointer_bytes(ir.isa);
         let mut places = FxHashMap::from_iter([(self.register, Some(0))]);
         loop {
             let known = places.len();
@@ -88,19 +142,8 @@ impl Address {
                 }
             }
             if places.len() == known {
-                break;
+                return places;
             }
-        }
-        let leaves = |value: &Expr| self.leaves(value, false, pointer, &places);
-        if stmts().any(|stmt| match &stmt.kind {
-            StmtKind::Store { addr, value, .. } => {
-                self.leaves(addr, true, pointer, &places) || leaves(value)
-            }
-            _ => stmt.operands().into_iter().any(leaves),
-        }) {
-            places.into_keys().collect()
-        } else {
-            FxHashSet::default()
         }
     }
 
@@ -515,6 +558,71 @@ fn held_float(
 /// that hold their addresses and words of several members as a variable
 /// for each; `None` leaves the function as it was.
 pub fn prepare(ir: &mut FunctionIr) -> Option<Plan> {
+    let homes = homes(ir);
+    if homes.is_empty() {
+        return plan(ir, &homes);
+    }
+    let before = ir.code.blocks.clone();
+    let mut stores: Vec<usize> = homes
+        .iter()
+        .flat_map(|home| &home.stores)
+        .copied()
+        .collect();
+    stores.sort_unstable();
+    for at in stores.into_iter().rev() {
+        ir.code.blocks[0].stmts.remove(at);
+    }
+    let plan = plan(ir, &homes);
+    if plan.is_none() {
+        ir.code.blocks = before;
+    }
+    plan
+}
+
+/// The memory right below the part of a structure passed on the stack where the function puts
+/// the words of it that registers pass: the parameter, which holds them already.
+struct Home {
+    parameter: usize,
+    /// The statements of the first block that store the words.
+    stores: Vec<usize>,
+}
+
+fn homes(ir: &FunctionIr) -> Vec<Home> {
+    let signature = ir.declaration.signature.as_ref();
+    let Some(abi) = signature.and_then(|signature| signature.abi.as_ref().ok()) else {
+        return Vec::new();
+    };
+    let split = abi
+        .arguments
+        .iter()
+        .enumerate()
+        .filter(|(_, value)| value.aggregate);
+    split
+        .filter_map(|(parameter, value)| {
+            let Passing::Direct(pieces) = &value.passing else {
+                return None;
+            };
+            let tail = stack_tail(value, pieces, false)??;
+            let abi_objects::Source::Stack(start) = tail.source else {
+                return None;
+            };
+            let words: Vec<_> = pieces
+                .iter()
+                .filter_map(|piece| match piece.location {
+                    AbiLocation::Register(register) => {
+                        let place = start - tail.offset as i64 + piece.object_offset as i64;
+                        Some((register, place, piece.bytes as u8))
+                    }
+                    AbiLocation::Stack(_) => None,
+                })
+                .collect();
+            let stores = abi_objects::entry_stores(ir, &words)?;
+            (!stores.is_empty()).then_some(Home { parameter, stores })
+        })
+        .collect()
+}
+
+fn plan(ir: &mut FunctionIr, homes: &[Home]) -> Option<Plan> {
     let Some(ValidatedAbi {
         signature,
         params,
@@ -532,9 +640,13 @@ pub fn prepare(ir: &mut FunctionIr) -> Option<Plan> {
     let words = abi.convention.splits_wide_arguments();
     let arguments = &abi.arguments;
     let (mut storage, kept, fixed) = if words {
-        words::storage(ir, &abi.arguments)?
+        words::storage(ir, &abi.arguments, homes)?
     } else {
-        (parameter_storage(&abi.arguments)?, Vec::new(), Vec::new())
+        (
+            parameter_storage(&abi.arguments, homes)?,
+            Vec::new(),
+            Vec::new(),
+        )
     };
     let result = result_object(abi.result.as_ref(), &ret, &mut storage)?;
     let Storage {
@@ -582,7 +694,21 @@ pub fn prepare(ir: &mut FunctionIr) -> Option<Plan> {
     }) {
         return None;
     }
-    let (pointers, addresses) = reached(ir, objects, pointer_parameters)?;
+    let arrays: Vec<_> = (objects.iter().zip(&pointer_parameters))
+        .map(|(object, parameter)| {
+            let parameter = parameter.filter(|parameter| arguments[*parameter].aggregate)?;
+            Some(arrays_in(ir, &params[parameter].1, object.offset))
+        })
+        .collect();
+    let mut named = FxHashSet::default();
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
+        named.extend(vlk_ir::ir::visit::statement_writes(stmt));
+        vlk_ir::ir::visit::for_each_read(stmt, |register| {
+            named.insert(register);
+        });
+    }
+    captures.retain(|capture| named.contains(&capture.register));
+    let (pointers, addresses) = reached(ir, objects, pointer_parameters, arrays)?;
     let mut plan = Plan {
         params,
         captures,
@@ -607,8 +733,18 @@ pub fn prepare(ir: &mut FunctionIr) -> Option<Plan> {
         }
     }
     fields::split(ir, &mut plan);
-    mark_direct_captures(ir, &mut plan);
+    mark_direct_captures(ir, &mut plan, homes);
     Some(plan)
+}
+
+/// Where the arrays in the structure `ty` start, from its byte `from` on.
+fn arrays_in(ir: &FunctionIr, ty: &CType, from: u64) -> Vec<u64> {
+    let members = ir.types.members.iter();
+    members
+        .filter(|member| ty.structure() == Some(member.structure.as_str()))
+        .filter(|member| matches!(member.ty, CType::Array(_)))
+        .filter_map(|member| u64::try_from(member.offset).ok()?.checked_sub(from))
+        .collect()
 }
 
 /// The variables that hold the addresses of `objects`, each of the parameter in
@@ -617,6 +753,7 @@ fn reached(
     ir: &mut FunctionIr,
     objects: Vec<abi_objects::Object>,
     parameters: Vec<Option<usize>>,
+    arrays: Vec<Option<Vec<u64>>>,
 ) -> Option<(Vec<Pointer>, Vec<Address>)> {
     let mut follow = |objects: &[abi_objects::Object], parameters: &[Option<usize>]| {
         let bindings = abi_objects::prepare(ir, objects)?;
@@ -627,6 +764,7 @@ fn reached(
                     register: binding.register,
                     offset: binding.offset,
                     parameter,
+                    held: None,
                 })
                 .collect(),
         )
@@ -636,7 +774,8 @@ fn reached(
     }
     let mut addresses = Vec::new();
     let (mut stacked, mut stacked_parameters) = (Vec::new(), Vec::new());
-    for (object, parameter) in objects.into_iter().zip(parameters) {
+    let mut stacked_arrays = Vec::new();
+    for ((object, parameter), arrays) in objects.into_iter().zip(parameters).zip(arrays) {
         if let abi_objects::Source::Register(register) = object.source {
             addresses.push(Address {
                 register,
@@ -646,9 +785,33 @@ fn reached(
         } else {
             stacked.push(object);
             stacked_parameters.push(parameter);
+            stacked_arrays.push(arrays);
         }
     }
-    Some((follow(&stacked, &stacked_parameters)?, addresses))
+    if let Some(pointers) = follow(&stacked, &stacked_parameters) {
+        return Some((pointers, addresses));
+    }
+    let before = ir.code.blocks.clone();
+    let Some(bindings) = crate::observer::checked("passes::abi_objects::hold", ir, |ir| {
+        abi_objects::hold(ir, &stacked, &stacked_arrays)
+    }) else {
+        ir.code.blocks = before;
+        return None;
+    };
+    let pointers: Vec<Pointer> = (bindings.into_iter().zip(&stacked).zip(stacked_parameters))
+        .map(|((binding, object), parameter)| Pointer {
+            register: binding.register,
+            offset: binding.offset,
+            parameter,
+            held: Some(object.size),
+        })
+        .collect();
+    let mut held = pointers.iter().filter_map(Pointer::address);
+    if held.any(|address| address.strays(ir)) {
+        ir.code.blocks = before;
+        return None;
+    }
+    Some((pointers, addresses))
 }
 
 /// The plan of a function that returns by value the structure its result
@@ -704,7 +867,7 @@ fn returned_object(ir: &mut FunctionIr) -> Option<Plan> {
         extension: None,
         defined_bits: vec![(0, size * 8)],
     };
-    let (pointers, addresses) = reached(ir, vec![object], vec![None])?;
+    let (pointers, addresses) = reached(ir, vec![object], vec![None], vec![None])?;
     Some(Plan {
         params: kept
             .iter()
@@ -745,8 +908,13 @@ struct Storage {
 }
 
 /// The part of a value its stack pieces hold, from the first of them on;
-/// the outer `None` where they do not line up.
-fn stack_tail(value: &ValueAbi, pieces: &[AbiPiece]) -> Option<Option<abi_objects::Object>> {
+/// the outer `None` where they do not line up. All of the value where the
+/// function puts the rest of it below them.
+fn stack_tail(
+    value: &ValueAbi,
+    pieces: &[AbiPiece],
+    whole: bool,
+) -> Option<Option<abi_objects::Object>> {
     let mut tail: Option<(u64, i64)> = None;
     for piece in pieces {
         let AbiLocation::Stack(offset) = piece.location else {
@@ -762,6 +930,7 @@ fn stack_tail(value: &ValueAbi, pieces: &[AbiPiece]) -> Option<Option<abi_object
     let Some((start, base)) = tail else {
         return Some(None);
     };
+    let start = if whole { 0 } else { start };
     Some(Some(abi_objects::Object {
         offset: start,
         size: value.size.checked_sub(start)?,
@@ -797,7 +966,7 @@ fn in_memory(value: &ValueAbi, pointer: AbiLocation) -> abi_objects::Object {
 
 /// The storage of each parameter; `None` where its stack pieces do not line
 /// up.
-fn parameter_storage(arguments: &[ValueAbi]) -> Option<Storage> {
+fn parameter_storage(arguments: &[ValueAbi], homes: &[Home]) -> Option<Storage> {
     let mut storage = Storage::default();
     for (parameter, value) in arguments.iter().enumerate() {
         match &value.passing {
@@ -817,7 +986,11 @@ fn parameter_storage(arguments: &[ValueAbi]) -> Option<Storage> {
                         });
                     }
                 }
-                if let Some(tail) = stack_tail(value, pieces)? {
+                if let Some(tail) = stack_tail(
+                    value,
+                    pieces,
+                    homes.iter().any(|home| home.parameter == parameter),
+                )? {
                     storage.objects.push(tail);
                     storage.pointer_parameters.push(Some(parameter));
                 }
@@ -874,7 +1047,7 @@ fn result_object(
 
 /// Lets a capture read as its parameter or the member it holds where the body never writes
 /// its register: neither changes, so that is what the register holds at every read.
-fn mark_direct_captures(ir: &FunctionIr, plan: &mut Plan) {
+fn mark_direct_captures(ir: &FunctionIr, plan: &mut Plan, homes: &[Home]) {
     let writes: FxHashSet<_> = ir
         .code
         .blocks
@@ -890,7 +1063,9 @@ fn mark_direct_captures(ir: &FunctionIr, plan: &mut Plan) {
         };
         // The entry alone sets a member's variable.
         let written = capture.field.is_none() && writes.contains(&capture.register);
-        if written || parameter.is_volatile() || ty.is_volatile() {
+        // The function may write the parameter where it has all of it in memory.
+        let kept = homes.iter().any(|home| home.parameter == capture.parameter);
+        if written || kept || parameter.is_volatile() || ty.is_volatile() {
             continue;
         }
         capture.ty = ty.unqualified();

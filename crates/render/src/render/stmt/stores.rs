@@ -53,7 +53,8 @@ pub(super) fn assignment(
     };
     let mut printed = conformed(value, printed, pointer.then_some(&place.ty), ctx);
     let sp = vlk_arch::arch::stack_pointer(ctx.isa);
-    let local = *vlk_ir::ir::memory::split_offset(value).0 == Expr::reg(sp, 64);
+    let local = *vlk_ir::ir::memory::split_offset(value).0 == Expr::reg(sp, 64)
+        || expr::object_address(value, ctx);
     if (matches!(value, Expr::Const(..)) || local) && !printed.is_literal() {
         printed.form = Form::Address;
     }
