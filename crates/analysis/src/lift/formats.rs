@@ -3,11 +3,16 @@ use vlk_ir::ir::{Block, Call, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 
 use super::Summaries;
-use super::constants::{Facts, Rules, apply};
+use super::constants::{Facts, Rules, apply, entries};
 
-/// The constant that the statements leave in `register`, by what they set themselves.
-fn left_in(image: &Image, rules: &Rules, stmts: &[Stmt], register: RegisterIndex) -> Option<u64> {
-    let mut known = Facts::default();
+/// The constant that the statements leave in `register`, where `known` holds before them.
+fn left_in(
+    image: &Image,
+    rules: &Rules,
+    mut known: Facts,
+    stmts: &[Stmt],
+    register: RegisterIndex,
+) -> Option<u64> {
     for stmt in stmts {
         apply(&mut known, stmt, image, rules);
     }
@@ -54,6 +59,7 @@ pub(super) fn split_shared_calls(
     kept: &rustc_hash::FxHashSet<u64>,
     blocks: &mut Vec<Block>,
 ) {
+    let begins = std::cell::OnceCell::new();
     let mut index = 1;
     while index < blocks.len() {
         let shared = &blocks[index];
@@ -106,13 +112,19 @@ pub(super) fn split_shared_calls(
                 && vlk_ir::ir::cfg::runs_on(last)
                 && last.is_none_or(|last| last.targets().next().is_none())
         };
-        // A block may also hand on what one before it sets.
-        let format = |stmts: &[Stmt]| {
-            let set = left_in(image, rules, stmts, register);
+        // A block may also hand on what one before it sets, or take a format that another
+        // register holds, as over a loop.
+        let format = |Block { start, stmts }: &Block| {
+            let set = left_in(image, rules, Facts::default(), stmts, register);
             let hands_on = |stmt: &Stmt| {
                 !calls(stmt) && !vlk_ir::ir::visit::statement_writes_register(stmt, register)
             };
-            (set.is_some() || stmts.iter().all(hands_on)).then_some(set)
+            if set.is_some() || stmts.iter().all(hands_on) {
+                return Some(set);
+            }
+            let begins = begins.get_or_init(|| entries(image, blocks, kept, rules));
+            let known = begins.get(start).cloned().unwrap_or_default();
+            left_in(image, rules, known, stmts, register).map(Some)
         };
         let setting: Vec<(usize, Option<u64>)> = blocks
             .iter()
@@ -121,7 +133,7 @@ pub(super) fn split_shared_calls(
                 *other != index
                     && (block.stmts.last().is_some_and(jumps_here) || runs_into(*other, block))
             })
-            .filter_map(|(other, block)| Some((other, format(&block.stmts)?)))
+            .filter_map(|(other, block)| Some((other, format(block)?)))
             .collect();
         // Only a conversion in it tells that such a constant is a format; one that a block
         // hands on is not known yet.
@@ -353,6 +365,31 @@ mod tests {
         assert_eq!(arguments(&split[2]), 3);
         for block in &split[1..3] {
             assert_eq!(block.stmts.last().unwrap().targets().next(), Some(&0x134));
+        }
+    }
+
+    #[test]
+    fn a_register_may_hold_the_format_from_an_earlier_block() {
+        let program = vlk_program::program::Program::new(image());
+        let mut split = blocks(&program, START, START + 5);
+        for (block, register, format) in [(1, 16, START), (2, 17, START + 5)] {
+            let held = Stmt::assign(RegRef::new(register, 64), Expr::number(format));
+            split[0].stmts.insert(0, held);
+            let StmtKind::Assign { value, .. } = &mut split[block].stmts[0].kind else {
+                panic!("{:?}", split[block]);
+            };
+            *value = Expr::reg(register, 64);
+        }
+        super::split_shared_calls(
+            program.image(),
+            &crate::lift::constants::Rules::default(),
+            &summaries,
+            &FxHashSet::default(),
+            &mut split,
+        );
+        assert_eq!(split.len(), 3);
+        for block in &split[1..] {
+            assert!(block.stmts.iter().any(super::calls), "{block:?}");
         }
     }
 
