@@ -292,9 +292,9 @@ pub fn exports(mapped: Mapped<'_, '_>, table: (u32, u32)) -> Result<Vec<Export>,
         if count == 0 {
             return Ok(&[][..]);
         }
-        let length = count as usize * width as usize;
+        let length = usize::try_from(u64::from(count) * u64::from(width)).ok();
         mapped(field(offset))
-            .and_then(|bytes| bytes.get(..length))
+            .and_then(|bytes| bytes.get(..length?))
             .ok_or("PE export table exceeds the image")
     };
     let addresses = column(28, functions, 4)?;

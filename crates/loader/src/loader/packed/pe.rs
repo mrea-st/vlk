@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use super::format::{Checksum, number, slice};
+use super::format::{Checksum, number, slice, word};
 use super::{DecodeError, MAX_FILE_SIZE, decompress, filter};
 use crate::loader::pe::{Headers, SECTION_HEADER};
 
@@ -95,7 +95,7 @@ pub(super) fn recognizes(bytes: &[u8]) -> bool {
     locate(bytes, &header).is_ok()
 }
 
-fn put(bytes: &mut [u8], offset: usize, value: usize, width: usize) -> Result<(), DecodeError> {
+fn put(bytes: &mut [u8], offset: usize, value: u64, width: usize) -> Result<(), DecodeError> {
     let end = offset.checked_add(width);
     let Some(output) = end.and_then(|end| bytes.get_mut(offset..end)) else {
         return Err(DecodeError::invalid(
@@ -103,7 +103,7 @@ fn put(bytes: &mut [u8], offset: usize, value: usize, width: usize) -> Result<()
             "PE write outside recovered image",
         ));
     };
-    output.copy_from_slice(&(value as u64).to_le_bytes()[..width]);
+    output.copy_from_slice(&value.to_le_bytes()[..width]);
     Ok(())
 }
 
@@ -157,7 +157,7 @@ fn imports(
     slice(image, descriptor, size)?;
     enum Import<'input> {
         Name { thunk: usize, name: &'input [u8] },
-        Ordinal { thunk: usize, ordinal: usize },
+        Ordinal { thunk: usize, ordinal: u64 },
     }
     let mut functions = Vec::new();
     loop {
@@ -178,8 +178,8 @@ fn imports(
         let library = string(packed_imports, library)?;
         let names_offset = image_offset(names, base)?;
         copy(image, names_offset, library)?;
-        put(image, descriptor + 12, names, 4)?;
-        put(image, descriptor + 16, thunk + base, 4)?;
+        put(image, descriptor + 12, names as u64, 4)?;
+        put(image, descriptor + 16, (thunk + base) as u64, 4)?;
         names += library.len();
         loop {
             let kind = number(source, position, 1)?;
@@ -192,7 +192,7 @@ fn imports(
                     Import::Name { thunk, name }
                 }
                 0xff => {
-                    let ordinal = number(source, position, 2)?;
+                    let ordinal = word(source, position, 2)?;
                     position += 2;
                     Import::Ordinal { thunk, ordinal }
                 }
@@ -216,11 +216,11 @@ fn imports(
                 let offset = image_offset(names, base)?;
                 put(image, offset, 0, 2)?;
                 copy(image, offset + 2, name)?;
-                put(image, thunk, names, header.word)?;
+                put(image, thunk, names as u64, header.word)?;
                 names += 2 + name.len();
             }
             Import::Ordinal { thunk, ordinal } => {
-                let value = ordinal | (1usize << (header.word * 8 - 1));
+                let value = ordinal | (1 << (header.word * 8 - 1));
                 put(image, thunk, value, header.word)?;
             }
         }
@@ -235,12 +235,12 @@ fn relocations(
     base: usize,
     mut position: usize,
 ) -> Result<usize, DecodeError> {
-    let image_base = number(
+    let image_base = word(
         source,
         header.optional + if header.word == 8 { 24 } else { 28 },
         header.word,
     )?;
-    let Some(address_base) = image_base.checked_add(base) else {
+    let Some(address_base) = image_base.checked_add(base as u64) else {
         return Err(DecodeError::invalid(
             header.optional,
             "PE image base overflow",
@@ -280,21 +280,12 @@ fn relocations(
         }
         slice(image, start, header.word)?;
         previous_end = start + header.word;
-        let mut relative = 0usize;
         let table_bytes = slice(source, start, header.word)?;
-        for byte in table_bytes {
-            let Some(value) = relative
-                .checked_mul(256)
-                .and_then(|value| value.checked_add(usize::from(*byte)))
-            else {
-                return Err(DecodeError::invalid(start, "PE relocation value overflow"));
-            };
-            relative = value;
-        }
+        let relative = crate::loader::image_reads::unsigned(table_bytes, false);
         let Some(value) = address_base.checked_add(relative) else {
             return Err(DecodeError::invalid(start, "PE relocated address overflow"));
         };
-        if header.word == 4 && value > u32::MAX as usize {
+        if header.word == 4 && value > u64::from(u32::MAX) {
             return Err(DecodeError::invalid(start, "PE relocation exceeds 32 bits"));
         }
         put(image, start, value, header.word)?;
@@ -584,7 +575,7 @@ mod proofs {
         let mut bytes: [u8; 8] = kani::any();
         let original = bytes;
         let offset: usize = kani::any();
-        let value: usize = kani::any();
+        let value: u64 = kani::any();
         let width: usize = kani::any();
         // Callers write fields of at most eight bytes.
         kani::assume(width <= 8);
@@ -598,10 +589,7 @@ mod proofs {
                     "a full-width write fills the image"
                 );
                 assert!(in_range, "a write succeeds only inside the image");
-                assert_eq!(
-                    bytes[offset..offset + width],
-                    (value as u64).to_le_bytes()[..width]
-                );
+                assert_eq!(bytes[offset..offset + width], value.to_le_bytes()[..width]);
                 assert_eq!(bytes[..offset], original[..offset]);
                 assert_eq!(bytes[offset + width..], original[offset + width..]);
             }

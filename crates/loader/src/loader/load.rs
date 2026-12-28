@@ -948,7 +948,7 @@ fn branch_or_table(
     if relocate::got::reaches_through(file.architecture(), relocation) {
         return matches!(isa, Isa::I386 | Isa::X86_64)
             && section.file_range().is_some_and(|(start, _)| {
-                let at = start.saturating_add(offset) as usize;
+                let at = usize::try_from(start.saturating_add(offset)).unwrap_or(usize::MAX);
                 at >= 2 && bytes.get(at - 2..at) == Some(&[0xff, 0x15])
                     || bytes.get(at.saturating_sub(2)..at) == Some(&[0xff, 0x25])
             });

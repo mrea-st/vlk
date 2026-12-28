@@ -30,11 +30,10 @@ pub(super) fn step(bytes: &[u8], address: u64, bitness: u32) -> Option<Step> {
 /// True when `target` decodes to padding, where an unresolved jump lands.
 fn is_padding(bytes: &[u8], base: u64, target: u64, bitness: u32) -> bool {
     use iced_x86::{Decoder, DecoderOptions, Mnemonic};
-    if target < base {
-        return false;
-    }
-    let offset = (target - base) as usize;
-    let Some(rest) = bytes.get(offset..) else {
+    let rest = target
+        .checked_sub(base)
+        .and_then(|offset| bytes.get(usize::try_from(offset).ok()?..));
+    let Some(rest) = rest else {
         return false;
     };
     let mut decoder = Decoder::with_ip(bitness, rest, target, DecoderOptions::NONE);

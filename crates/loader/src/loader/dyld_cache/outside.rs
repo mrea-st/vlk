@@ -277,16 +277,21 @@ fn method_list_selectors(endian: Endianness, bytes: &[u8], base: u64, addresses:
     const SMALL: u32 = 0x8000_0000;
     const SELECTOR_OFFSETS: u32 = 0x4000_0000;
     let word = |at: usize| {
-        bytes
-            .get(at..at + 4)
-            .map(|field| endian.read_u32(field.try_into().expect("4")))
+        let field = bytes.get(at..)?.first_chunk()?;
+        Some(endian.read_u32(*field))
     };
-    let mut at = 0;
+    let mut at: usize = 0;
     while let (Some(flags), Some(count)) = (word(at), word(at + 4)) {
         let stride = (flags & 0xfffc) as usize;
         if stride == 0 {
             return;
         }
+        let end = (count as usize)
+            .checked_mul(stride)
+            .and_then(|size| size.checked_add(at + 8));
+        let Some(end) = end else {
+            return;
+        };
         if flags & (SMALL | SELECTOR_OFFSETS) == SMALL | SELECTOR_OFFSETS {
             for index in 0..count as usize {
                 let Some(offset) = word(at + 8 + index * stride) else {
@@ -295,7 +300,7 @@ fn method_list_selectors(endian: Endianness, bytes: &[u8], base: u64, addresses:
                 addresses.push(base.wrapping_add_signed(i64::from(offset as i32)));
             }
         }
-        at += 8 + count as usize * stride;
+        at = end;
     }
 }
 

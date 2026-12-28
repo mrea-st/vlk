@@ -11,9 +11,13 @@ pub(super) fn slice(bytes: &[u8], offset: usize, length: usize) -> Result<&[u8],
     }
 }
 
+pub(super) fn word(bytes: &[u8], offset: usize, length: usize) -> Result<u64, DecodeError> {
+    let bytes = slice(bytes, offset, length)?;
+    Ok(crate::loader::image_reads::unsigned(bytes, true))
+}
+
 pub(super) fn number(bytes: &[u8], offset: usize, length: usize) -> Result<usize, DecodeError> {
-    let value = crate::loader::image_reads::unsigned(slice(bytes, offset, length)?, true);
-    match usize::try_from(value) {
+    match usize::try_from(word(bytes, offset, length)?) {
         Ok(value) => Ok(value),
         Err(_) => Err(DecodeError::invalid(
             offset,
