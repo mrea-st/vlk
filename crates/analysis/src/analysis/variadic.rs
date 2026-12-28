@@ -48,10 +48,18 @@ pub(crate) fn further_arguments(
     let arguments = convention.arguments();
     // A System V function saves the vector registers in a block of its own.
     let entry = if convention == Convention::SysV { 3 } else { 1 };
+    // What the block itself put in the register is no argument.
     let stores = |block: &vlk_ir::ir::Block, register: Option<&RegisterIndex>| {
-        block.stmts.iter().any(|stmt| {
+        let Some(&register) = register else {
+            return false;
+        };
+        let mut before = block
+            .stmts
+            .iter()
+            .take_while(|stmt| !vlk_ir::ir::visit::statement_writes_register(stmt, register));
+        before.any(|stmt| {
             matches!(&stmt.kind, StmtKind::Store { value: Expr::Reg { index, .. }, .. }
-                if Some(index) == register)
+                if *index == register)
         })
     };
     let saves = |block| {

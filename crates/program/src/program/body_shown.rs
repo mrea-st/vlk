@@ -30,6 +30,9 @@ pub struct BodyShown {
     /// The argument registers no result comes back in that it reads after a call of a function,
     /// before anything else is there, each with that function.
     pub read_over_calls: Box<[(u64, RegisterIndex)]>,
+    /// The integer argument registers it writes right before a call and for that alone, by
+    /// their place from the lowest bit.
+    pub written_for: ByCallee<u16>,
     pub after_calls: ReadAfterCalls,
     pub floats: FloatsShown,
     /// Whether it may use a vector in a register, apart from what the functions it calls take

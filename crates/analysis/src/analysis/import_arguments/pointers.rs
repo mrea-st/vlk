@@ -18,9 +18,9 @@ use vlk_types::types::Convention;
 
 use super::counts;
 use super::{
-    Read, Register, Site, argument_registers, arguments, drop_lift, float_given, float_registers,
-    given, handing, is_target, last_set, lifted, may_pass, parameters_of, passed_by_each, sites_of,
-    through_pointer,
+    Register, Site, argument_registers, arguments, drop_lift, float_given, float_registers, given,
+    handing, is_target, last_set, lifted, may_pass, parameters_of, passed_by_each, reads_of,
+    sites_of, through_pointer,
 };
 use crate::analysis::indirect::{self, Pointer};
 use crate::registers::RegisterSet;
@@ -58,7 +58,7 @@ impl Calls {
             return None;
         }
         let registers = argument_registers(image, convention);
-        let read = LazyCell::new(|| Read::of(image, blocks, convention).parameters);
+        let read = LazyCell::new(|| reads_of(program, address, blocks));
         let leaves = |stmt: &_| given::left(program, stmt);
         let targets = calls.values().copied().collect();
         let pointers: FxHashMap<u64, Pointer> = indirect::pointers(program, blocks)
@@ -67,7 +67,9 @@ impl Calls {
             .collect();
         let mut sites: BTreeMap<u64, Vec<Site>> = BTreeMap::new();
         for site in sites_of(image, blocks, convention, &targets, &calls, &leaves) {
-            let mut site = handing(site, &registers, |register| read.contains(register));
+            let mut site = handing(site, &registers, |register| {
+                read.parameters.contains(register)
+            });
             let holders = &holders[&site.target];
             let integers = site.integers.len();
             let states = site.integers.iter_mut().chain(&mut site.floats);
@@ -215,8 +217,8 @@ fn find(program: &Program, address: u64) -> FxHashMap<u64, PointerCall> {
     };
     let image = program.image();
     let convention = crate::lift::convention_of(program, address);
-    let known = LazyCell::new(|| parameters_of(program, address, &blocks));
-    let read = LazyCell::new(|| Read::of(image, &blocks, convention).parameters);
+    let read = || reads_of(program, address, &blocks);
+    let known = LazyCell::new(|| parameters_of(program, address, read()));
     for (at, sites) in &calls.sites {
         let shown = calls.shown(program, address, *at);
         let mut sites = sites.clone();
@@ -229,7 +231,7 @@ fn find(program: &Program, address: u64) -> FxHashMap<u64, PointerCall> {
             let mut count = counts::count(site, shown, true);
             let next = site.integers.get(count.known);
             if matches!(next, Some(Register::Entered | Register::Handed)) {
-                hand_on(site, count.known, convention, &known, &read);
+                hand_on(site, count.known, convention, &known, &read().parameters);
                 count = counts::count(site, shown, true);
             }
             // Those on the stack come after every register.

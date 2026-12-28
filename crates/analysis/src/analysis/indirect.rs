@@ -642,10 +642,40 @@ impl Tracker<'_> {
         }
     }
 
+    fn solve(&self, blocks: &[Block], pads: &cfg::LandingPads) -> Vec<Option<State>> {
+        self.solve_on(blocks, &cfg::Cfg::new(blocks, pads), &mut &*self)
+    }
+
+    /// [`Self::solve`] for the blocks that hold a statement that is `asked` about and those
+    /// before them. Of the others the result tells nothing.
+    fn solve_before(&self, blocks: &[Block], asked: impl Fn(&Stmt) -> bool) -> Vec<Option<State>> {
+        let graph = cfg::Cfg::normal(blocks);
+        let mut needed = vec![false; graph.len()];
+        // Any block may follow a switch with cases its table does not show.
+        let ends = |block: &Block| cfg::has_unknown_cases(block) || block.stmts.iter().any(&asked);
+        let mut pending: Vec<usize> = (0..blocks.len())
+            .filter(|block| ends(&blocks[*block]))
+            .collect();
+        while let Some(block) = pending.pop() {
+            if !std::mem::replace(&mut needed[block], true) {
+                pending.extend(&graph.predecessors[block]);
+            }
+        }
+        let mut analysis = Needed {
+            tracker: self,
+            blocks: needed,
+        };
+        self.solve_on(blocks, &graph, &mut analysis)
+    }
+
     /// A block only an exception or an unresolved jump reaches starts knowing
     /// nothing.
-    fn solve(&self, blocks: &[Block], pads: &cfg::LandingPads) -> Vec<Option<State>> {
-        let graph = cfg::Cfg::new(blocks, pads);
+    fn solve_on<A: cfg::Forward<State = State>>(
+        &self,
+        blocks: &[Block],
+        graph: &cfg::Cfg,
+        analysis: &mut A,
+    ) -> Vec<Option<State>> {
         let mut reached = graph.reached().to_vec();
         let mut starts = Vec::new();
         if !blocks.is_empty() {
@@ -659,7 +689,27 @@ impl Tracker<'_> {
                 }
             }
         }
-        cfg::forward(&mut &*self, blocks, &graph, starts)
+        cfg::forward(analysis, blocks, graph, starts)
+    }
+}
+
+/// The tracker on some of the blocks of a function.
+struct Needed<'a> {
+    tracker: &'a Tracker<'a>,
+    blocks: Vec<bool>,
+}
+
+impl cfg::Forward for Needed<'_> {
+    type State = State;
+
+    fn step(&mut self, state: &mut State, at: cfg::Place, stmt: &Stmt) {
+        if self.blocks[at.block] {
+            cfg::Forward::step(&mut &*self.tracker, state, at, stmt);
+        }
+    }
+
+    fn join(&self, known: &mut State, other: &State, block: usize) -> bool {
+        self.blocks[block] && cfg::Forward::join(&self.tracker, known, other, block)
     }
 }
 
@@ -1231,8 +1281,8 @@ fn trace(
         constructors: false,
         returns: None,
     };
-    let entries = tracker.solve(blocks, &[]);
     let asked = |stmt: &Stmt| through(stmt).is_some();
+    let entries = tracker.solve_before(blocks, asked);
     tracker.visit(blocks, entries, asked, |site, state, stmt| {
         if let Some(through) = through(stmt) {
             let value = tracker.eval(state, through, site, &mut 0);

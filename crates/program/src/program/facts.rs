@@ -16,6 +16,19 @@ pub type ObservedResults = FxHashMap<u64, [u64; 2]>;
 /// a float where its callers tell it.
 pub type ReturnedArguments = Arc<[(RegisterIndex, Option<Precision>)]>;
 
+/// The function or the slot of the import that each call through a register in a function
+/// reaches, by the block and the position of the call.
+pub type RegisterCalls = FxHashMap<(usize, usize), u64>;
+
+/// What the code of a function tells of its argument registers.
+#[derive(Debug, Default)]
+pub struct EntryReads {
+    /// Those it reads a parameter from.
+    pub parameters: FxHashSet<RegisterIndex>,
+    /// Those that hold arguments past the named ones, which it only saves.
+    pub further: FxHashSet<RegisterIndex>,
+}
+
 /// What is derived from an image, each part on first use. The parts that are not saved
 /// are cheap to find again, or are needed only while a whole image is analyzed.
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -61,6 +74,19 @@ pub struct Facts {
     /// Whether each function uses what it finds in a register on entry.
     #[serde(skip)]
     pub takes: Memo<(u64, RegisterIndex), bool>,
+    /// What each function reads of its argument registers, by its code alone.
+    #[serde(skip)]
+    pub entry_reads: Memo<u64, Arc<EntryReads>>,
+    /// Where the calls through registers in each function go.
+    #[serde(skip)]
+    pub register_calls: Memo<u64, Arc<RegisterCalls>>,
+    /// Whether the name of each function called tells that it does not return.
+    #[serde(skip)]
+    pub noreturn_names: Memo<u64, bool>,
+    /// Whether the calls of each function show a register to pass it nothing, where it only
+    /// hands the register on, or else only stores it.
+    #[serde(skip)]
+    pub unset: Memo<(u64, RegisterIndex, bool), bool>,
     /// Whether callers keep values in registers they know a function to leave alone.
     #[serde(skip)]
     pub values_stay_over_calls: OnceLock<bool>,
@@ -229,6 +255,10 @@ impl Facts {
         self.float_left.clear();
         self.float_reads.clear();
         self.takes.clear();
+        self.unset.clear();
+        self.noreturn_names.clear();
+        self.register_calls.clear();
+        self.entry_reads.clear();
         self.used_floats.clear();
         self.upper_uses.clear();
         self.read_after_calls.clear();

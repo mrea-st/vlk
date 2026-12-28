@@ -41,10 +41,9 @@ impl Known {
         state[self.start + bit / 64] |= 1 << (bit % 64);
     }
 
-    fn of(&self, state: &[u64]) -> Vec<Source> {
+    fn read(&self, state: &[u64], held: &mut Vec<Source>) {
+        held.clear();
         let words = state[self.start..self.end()].iter();
-        let mut held =
-            Vec::with_capacity(words.clone().map(|word| word.count_ones() as usize).sum());
         for (sources, &word) in self.sources.chunks(64).zip(words) {
             let holds = |(bit, _): &(usize, &Source)| word >> bit & 1 != 0;
             if word != 0 {
@@ -57,7 +56,6 @@ impl Known {
                 );
             }
         }
-        held
     }
 }
 
@@ -77,23 +75,20 @@ impl Entries {
         places: Places,
     ) -> Self {
         // Only the last change of a register in a block leaves it.
-        let left: Vec<Vec<Option<Source>>> = blocks
-            .iter()
-            .enumerate()
-            .map(|(index, block)| {
-                let mut left = vec![None; registers.len()];
-                for (position, stmt) in block.stmts.iter().enumerate() {
-                    let at = match places {
-                        Places::Each => (index, position),
-                        Places::One => (0, 0),
-                    };
-                    for_each_source(image, registers, stmt, at, |register, source| {
-                        left[register] = Some(source);
-                    });
-                }
-                left
-            })
-            .collect();
+        let count = registers.len();
+        let mut left: Vec<Option<Source>> = vec![None; blocks.len() * count];
+        for (index, block) in blocks.iter().enumerate() {
+            let left = &mut left[index * count..][..count];
+            for (position, stmt) in block.stmts.iter().enumerate() {
+                let at = match places {
+                    Places::Each => (index, position),
+                    Places::One => (0, 0),
+                };
+                for_each_source(image, registers, stmt, at, |register, source| {
+                    left[register] = Some(source);
+                });
+            }
+        }
         let set = Convention::of(image.isa, image.format, image.go).landing_pad_registers();
         let thrown = |register: &RegisterIndex| {
             let given =
@@ -110,7 +105,7 @@ impl Entries {
             .enumerate()
             .map(|(index, register)| {
                 let mut sources = vec![Source::Entered, thrown(register)];
-                sources.extend(left.iter().filter_map(|left| left[index]));
+                sources.extend(left.iter().skip(index).step_by(count).flatten());
                 let known = Known::new(sources, words);
                 words = known.end();
                 known
@@ -133,7 +128,7 @@ impl Entries {
             if at.position + 1 != blocks[at.block].stmts.len() {
                 return;
             }
-            for (known, left) in known.iter().zip(&left[at.block]) {
+            for (known, left) in known.iter().zip(&left[at.block * count..]) {
                 if let Some(source) = left {
                     state[known.start..known.end()].fill(0);
                     known.insert(state, *source);
@@ -162,7 +157,19 @@ impl Entries {
 
     /// What `block` starts with, or none where no path is seen to reach it.
     pub(super) fn sources(&self, block: usize) -> Option<Sources> {
-        let state = self.states[block].as_ref()?;
-        Some(self.registers.iter().map(|known| known.of(state)).collect())
+        let mut sources = Sources::new();
+        self.enter(block, &mut sources).then_some(sources)
+    }
+
+    /// Makes `sources` what `block` starts with; false where no path is seen to reach it.
+    pub(super) fn enter(&self, block: usize, sources: &mut Sources) -> bool {
+        let Some(state) = &self.states[block] else {
+            return false;
+        };
+        sources.resize_with(self.registers.len(), Vec::new);
+        for (known, held) in self.registers.iter().zip(sources) {
+            known.read(state, held);
+        }
+        true
     }
 }

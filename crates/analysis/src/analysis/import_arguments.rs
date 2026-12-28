@@ -26,8 +26,8 @@ use vlk_ir::ir::cfg::{Cfg, Place, analysis, forward, visit};
 use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_program::program::{
-    Arguments, FloatLeft, FloatReads, Further, ImportArguments, Paired, PointerCall, Program,
-    Summary, Undecided, UsedFloats,
+    Arguments, ByCallee, EntryReads, FloatLeft, FloatReads, Further, ImportArguments, Paired,
+    PointerCall, Program, RegisterCalls, Summary, Undecided, UsedFloats,
 };
 use vlk_types::types::{
     AbiLocation, AbiPiece, CType, CallKind, Convention, Passing, Precision, RegisterClass,
@@ -1589,7 +1589,7 @@ fn all(program: &Program) -> ImportArguments {
     let mut sites: FxHashMap<u64, Vec<(u64, Site)>> = FxHashMap::default();
     let mut results: FxHashMap<u64, BTreeSet<u8>> = FxHashMap::default();
     let mut returned = Vec::new();
-    let mut read: FxHashMap<u64, Read> = FxHashMap::default();
+    let mut read: FxHashMap<u64, Arc<EntryReads>> = FxHashMap::default();
     let left = std::cell::RefCell::new(FxHashMap::default());
     let leaves = |stmt: &Stmt| {
         let Some(target) = crate::lift::called(image, stmt) else {
@@ -1623,8 +1623,8 @@ fn all(program: &Program) -> ImportArguments {
             let of_caller = &program.facts().used_floats;
             of_caller.get_or(caller, || Arc::new(used_floats(image, &blocks, slot)));
         }
-        read.insert(caller, Read::of(image, &blocks, convention));
-        let through = super::indirect::register_calls(program, &blocks);
+        read.insert(caller, reads_of(program, caller, &blocks));
+        let through = register_calls(program, caller, &blocks);
         for site in sites_of(image, &blocks, convention, &targets, &through, &leaves) {
             sites.entry(site.target).or_default().push((caller, site));
         }
@@ -1886,7 +1886,7 @@ pub(super) fn named_registers(
 /// another call, and none writes it for this one or may hand a parameter on in it. One
 /// whose function was itself entered with what it holds shows what the calls of that do.
 pub(super) fn left_unset(program: &Program, addr: u64, register: RegisterIndex) -> bool {
-    unset_by_callers(program, addr, register, false, &mut FxHashSet::default()) == Some(true)
+    shown_unset(program, addr, register, false)
 }
 
 /// Whether a call of the function at `addr`, which does nothing with `register` but hand it to
@@ -1894,7 +1894,68 @@ pub(super) fn left_unset(program: &Program, addr: u64, register: RegisterIndex) 
 /// changed, and no call of the function has anything put there for it, hands on a parameter
 /// that its own function takes, or finds there what another call may have returned.
 pub(super) fn handed_unset(program: &Program, addr: u64, register: RegisterIndex) -> bool {
-    unset_by_callers(program, addr, register, true, &mut FxHashSet::default()) == Some(true)
+    shown_unset(program, addr, register, true)
+}
+
+fn shown_unset(program: &Program, addr: u64, register: RegisterIndex, handed: bool) -> bool {
+    let unset = &program.facts().unset;
+    unset.get_or((addr, register, handed), || {
+        unset_by_callers(program, addr, register, handed, &mut FxHashSet::default()) == Some(true)
+    })
+}
+
+/// The integer argument registers, by their place from the lowest bit, that a function writes
+/// right before a call and for that alone, for each function called: what tells, without the
+/// states of all its calls, that they are [`Register::Set`].
+pub(super) fn written_for(program: &Program, addr: u64, blocks: &[Block]) -> ByCallee<u16> {
+    let image = program.image();
+    let convention = crate::lift::convention_of(program, addr);
+    let mut found: BTreeMap<u64, u16> = BTreeMap::new();
+    // These may pass a float in them.
+    if matches!(convention, Convention::Win64 | Convention::Elfv2) {
+        return found.into();
+    }
+    let registers = convention.arguments();
+    for (index, block) in blocks.iter().enumerate() {
+        let mut written: Vec<Option<usize>> = vec![None; registers.len()];
+        for (position, stmt) in block.stmts.iter().enumerate() {
+            let known = written.iter().any(Option::is_some);
+            if let Some(call) = stmt.call()
+                && known
+                && call.args.is_none()
+                && let Some(callee) = crate::lift::called(image, stmt)
+            {
+                let clobbered = call.convention.clobbered_by(call.clobbers);
+                let at = (index, position);
+                for (place, write) in written.iter().enumerate() {
+                    if let Some(write) = write
+                        && clobbered.contains(registers[place])
+                        && passes_a_value(blocks, (index, *write), at, call.kind, convention)
+                    {
+                        *found.entry(callee).or_default() |= 1 << place;
+                    }
+                }
+            }
+            if matches!(stmt.kind, StmtKind::Call(_) | StmtKind::Unsupported { .. }) {
+                written.fill(None);
+                continue;
+            }
+            let place = |register| registers.iter().position(|each| *each == register);
+            if known {
+                vlk_ir::ir::visit::for_each_read(stmt, |register| {
+                    if let Some(place) = place(register) {
+                        written[place] = None;
+                    }
+                });
+            }
+            vlk_ir::ir::visit::for_each_write(stmt, |register| {
+                if let Some(place) = place(register) {
+                    written[place] = Some(position);
+                }
+            });
+        }
+    }
+    found.into()
 }
 
 /// What the calls of a function in one of its callers have in an argument register.
@@ -1944,7 +2005,7 @@ fn states_in(
     let image = program.image();
     let blocks = lifted(program, caller)?;
     let convention = crate::lift::convention_of(program, caller);
-    let through = super::indirect::register_calls(program, &blocks);
+    let through = register_calls(program, caller, &blocks);
     let targets = FxHashSet::from_iter([callee]);
     let leaves = |stmt: &Stmt| given::left(program, stmt);
     let sites = sites_of(image, &blocks, convention, &targets, &through, &leaves);
@@ -1983,8 +2044,23 @@ fn unset_by_callers(
     if !seen.insert(addr) {
         return Some(false);
     }
+    let callers = crate::lift::transfers::callers(program, addr);
+    // The states of all calls of a caller cost much more than what its body shows.
+    let written = |caller: &u64| {
+        let convention = crate::lift::convention_of(program, *caller);
+        let registers = convention.arguments();
+        let Some(place) = registers.iter().position(|each| *each == register) else {
+            return !float_registers(program.image(), convention).contains(&register);
+        };
+        super::body_shown::of(program, *caller)
+            .and_then(|shown| shown.written_for.get(addr).copied())
+            .is_some_and(|written| written >> place & 1 != 0)
+    };
+    if callers.iter().any(written) {
+        return None;
+    }
     let mut unset = false;
-    for &caller in crate::lift::transfers::callers(program, addr).iter() {
+    for &caller in callers.iter() {
         for states in states_in(program, caller, addr, register, handed)? {
             let entered = match states.last()? {
                 Register::Set | Register::Kept | Register::Handed => return None,
@@ -2140,7 +2216,9 @@ pub(super) fn listed_doubles(
 fn lifted(program: &Program, addr: u64) -> Option<Arc<Vec<Block>>> {
     let image = program.image();
     let noreturn = |target| Summary {
-        noreturn: crate::conventions::named::by_name(image, target).noreturn,
+        noreturn: (program.facts().noreturn_names).get_or(target, || {
+            crate::conventions::named::by_name(image, target).noreturn
+        }),
         ..Summary::default()
     };
     // Which registers make a pair, and on ARM hold a float, is inferred from what this finds.
@@ -2150,6 +2228,8 @@ fn lifted(program: &Program, addr: u64) -> Option<Arc<Vec<Block>>> {
     } else {
         // The lift that others ask for as well, cut where a call does not return.
         let mut blocks = super::summary::body(program, addr, &|_| Summary::default())?;
+        // Read of the same lift, which is not kept for it.
+        super::body_shown::of(program, addr);
         let ends = |stmt: &Stmt| {
             matches!(
                 &stmt.kind,
@@ -2170,6 +2250,14 @@ fn lifted(program: &Program, addr: u64) -> Option<Arc<Vec<Block>>> {
     };
     super::summary::name_jumps(program, addr, &mut blocks);
     Some(blocks)
+}
+
+/// Where the calls through registers go in `blocks`, those [`lifted`] gives for `addr`.
+fn register_calls(program: &Program, addr: u64, blocks: &[Block]) -> Arc<RegisterCalls> {
+    let known = &program.facts().register_calls;
+    known.get_or(addr, || {
+        Arc::new(super::indirect::register_calls(program, blocks))
+    })
 }
 
 /// Drops the lift of the function at `addr`, one of very many that are asked something. What
@@ -2194,30 +2282,34 @@ fn entry_reads<'a>(
         return found;
     }
     let entries = Entries::of(image, blocks, &registers, Places::One);
+    let mut sources = Sources::new();
     for (index, block) in blocks.iter().enumerate() {
-        let Some(mut sources) = entries.sources(index) else {
+        if !entries.enter(index, &mut sources) {
             continue;
-        };
+        }
         for stmt in &block.stmts {
-            let mut used = FxHashSet::default();
+            let mut used = Registers::default();
+            let mut uses = |expr: &Expr| {
+                vlk_ir::ir::visit::for_each_expr_read(expr, &mut |register| used.insert(register));
+            };
             match &stmt.kind {
                 StmtKind::Assign { dest, value, .. } => {
                     let source = super::signature::assigned_source(value, dest.index);
-                    vlk_ir::ir::visit::collect_reads(source, &mut used);
+                    uses(source);
                 }
                 StmtKind::Call(call) => {
                     if let Some(through) = &call.through {
-                        vlk_ir::ir::visit::collect_reads(through, &mut used);
+                        uses(through);
                     }
                 }
                 _ => {
                     for operand in stmt.operands() {
-                        vlk_ir::ir::visit::collect_reads(operand, &mut used);
+                        uses(operand);
                     }
                 }
             }
             for (register, sources) in registers.iter().zip(&sources) {
-                if used.contains(register) && **sources == [Source::Entered] {
+                if used.contains(*register) && **sources == [Source::Entered] {
                     found.entry(*register).or_default().push(stmt);
                 }
             }
@@ -2227,61 +2319,60 @@ fn entry_reads<'a>(
     found
 }
 
-/// What the code of a function tells of its argument registers.
-#[derive(Default)]
-struct Read {
-    /// Those it reads a parameter from.
-    parameters: FxHashSet<RegisterIndex>,
-    /// Those that hold arguments past the named ones, which it only saves.
-    further: FxHashSet<RegisterIndex>,
+/// What `blocks`, the code of a function, tell of its argument registers.
+fn read_on_entry(image: &Image, blocks: &[Block], convention: Convention) -> EntryReads {
+    let reads = entry_reads(image, blocks, convention);
+    let layout = convention.variadic();
+    // One that stores an aggregate it takes in registers looks the same where the saves
+    // join the arguments on the stack.
+    let named = layout
+        .filter(|layout| layout.has_register_area())
+        .map_or(0, |_| {
+            let further = super::variadic::further_arguments(
+                image.isa,
+                crate::conventions::words::high_first(image),
+                None,
+                convention,
+                blocks,
+                &landing_pads(image, blocks),
+            );
+            usize::from(further.from)
+        });
+    let further: FxHashSet<RegisterIndex> = match named {
+        0 => FxHashSet::default(),
+        named => convention.arguments()[named..].iter().copied().collect(),
+    };
+    let floats = float_registers(image, convention);
+    let saved = |register: &RegisterIndex, reads: &[&Stmt]| {
+        floats.contains(register)
+            && matches!(
+                reads,
+                [Stmt {
+                    kind: StmtKind::Store { .. },
+                    ..
+                }]
+            )
+    };
+    let parameters = reads
+        .iter()
+        .filter(|(register, reads)| {
+            named == 0 || !further.contains(register) && !saved(register, reads)
+        })
+        .map(|(register, _)| *register)
+        .collect();
+    EntryReads {
+        parameters,
+        further,
+    }
 }
 
-impl Read {
-    fn of(image: &Image, blocks: &[Block], convention: Convention) -> Self {
-        let reads = entry_reads(image, blocks, convention);
-        let layout = convention.variadic();
-        // One that stores an aggregate it takes in registers looks the same where the saves
-        // join the arguments on the stack.
-        let named = layout
-            .filter(|layout| layout.has_register_area())
-            .map_or(0, |_| {
-                let further = super::variadic::further_arguments(
-                    image.isa,
-                    crate::conventions::words::high_first(image),
-                    None,
-                    convention,
-                    blocks,
-                    &landing_pads(image, blocks),
-                );
-                usize::from(further.from)
-            });
-        let further: FxHashSet<RegisterIndex> = match named {
-            0 => FxHashSet::default(),
-            named => convention.arguments()[named..].iter().copied().collect(),
-        };
-        let floats = float_registers(image, convention);
-        let saved = |register: &RegisterIndex, reads: &[&Stmt]| {
-            floats.contains(register)
-                && matches!(
-                    reads,
-                    [Stmt {
-                        kind: StmtKind::Store { .. },
-                        ..
-                    }]
-                )
-        };
-        let parameters = reads
-            .iter()
-            .filter(|(register, reads)| {
-                named == 0 || !further.contains(register) && !saved(register, reads)
-            })
-            .map(|(register, _)| *register)
-            .collect();
-        Self {
-            parameters,
-            further,
-        }
-    }
+/// [`read_on_entry`] for `blocks`, those [`lifted`] gives for `addr`.
+fn reads_of(program: &Program, addr: u64, blocks: &[Block]) -> Arc<EntryReads> {
+    let known = &program.facts().entry_reads;
+    known.get_or(addr, || {
+        let convention = crate::lift::convention_of(program, addr);
+        Arc::new(read_on_entry(program.image(), blocks, convention))
+    })
 }
 
 /// The registers the debug information puts the parameters of a function in, where it
@@ -2338,20 +2429,21 @@ pub(crate) fn register_parameters(
     function: u64,
     blocks: &[Block],
 ) -> FxHashMap<RegisterIndex, bool> {
-    parameters_of(program, function, blocks).0
+    let convention = crate::lift::convention_of(program, function);
+    let read = read_on_entry(program.image(), blocks, convention);
+    parameters_of(program, function, Arc::new(read)).0
 }
 
-/// What [`register_parameters`] tells, and which of the parameters no call sets: a caller only
-/// leaves one of its own there.
+/// What [`register_parameters`] tells of a function whose code has `read` so much, and which of
+/// the parameters no call sets: a caller only leaves one of its own there.
 fn parameters_of(
     program: &Program,
     function: u64,
-    blocks: &[Block],
+    read: Arc<EntryReads>,
 ) -> (FxHashMap<RegisterIndex, bool>, FxHashSet<RegisterIndex>) {
     let image = program.image();
     let convention = crate::lift::convention_of(program, function);
     let registers = argument_registers(image, convention).into_iter().collect();
-    let read = Read::of(image, blocks, convention);
     let mut parameters = Parameters {
         program,
         lifted: BTreeSet::new(),
@@ -2370,7 +2462,7 @@ struct Parameters<'a> {
     program: &'a Program,
     /// The functions whose calls `calls` has.
     lifted: BTreeSet<u64>,
-    read: FxHashMap<u64, Read>,
+    read: FxHashMap<u64, Arc<EntryReads>>,
     calls: FxHashMap<u64, Vec<Site>>,
     known: FxHashMap<u64, FxHashMap<RegisterIndex, bool>>,
     /// Those of them that a caller may only have left there.
@@ -2440,12 +2532,14 @@ impl Parameters<'_> {
         for caller in further {
             if let Some(blocks) = lifted(self.program, caller) {
                 let convention = crate::lift::convention_of(self.program, caller);
-                let read = LazyCell::new(|| Read::of(image, &blocks, convention).parameters);
+                let read = LazyCell::new(|| reads_of(self.program, caller, &blocks));
                 let registers = argument_registers(image, convention);
-                let through = super::indirect::register_calls(self.program, &blocks);
+                let through = register_calls(self.program, caller, &blocks);
                 let leaves = |stmt: &Stmt| given::left(self.program, stmt);
                 for site in sites_of(image, &blocks, convention, &targets, &through, &leaves) {
-                    let site = handing(site, &registers, |register| read.contains(register));
+                    let site = handing(site, &registers, |register| {
+                        read.parameters.contains(register)
+                    });
                     self.calls.entry(site.target).or_default().push(site);
                 }
             }
@@ -2985,11 +3079,12 @@ fn sites_of(
     let mut calls = Vec::new();
     let mut floats_given = given::Floats::default();
     let mut read = Vec::new();
+    let mut sources = Sources::new();
     for block in 0..blocks.len() {
         // Code nothing is seen to reach shows nothing.
-        let Some(mut sources) = entries.sources(block) else {
+        if !entries.enter(block, &mut sources) {
             continue;
-        };
+        }
         // A function jumped to as the last call may have its code lifted in place.
         if block != 0 && targets.contains(&blocks[block].start) {
             let at = (block, usize::MAX);

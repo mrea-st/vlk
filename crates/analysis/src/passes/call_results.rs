@@ -15,6 +15,9 @@ pub fn undefine_unset_reads(ir: &mut FunctionIr) {
     crate::observer::checked("passes::call_results::undefine_unset_reads", ir, |ir| {
         undefine_unset_reads_unchecked(ir, &mut handed)
     });
+    if handed.is_empty() {
+        return;
+    }
     // What is still read of them a φ joins with other values.
     let liveness = Liveness::of(ir);
     for register in (handed.into_iter()).filter(|index| liveness.enters(0, *index)) {
@@ -174,25 +177,29 @@ fn only_handed_on(ssa: &crate::ssa::Ssa, register: RegisterIndex) -> bool {
 /// The argument registers the function takes no parameter in, and which it names as
 /// arguments of its calls with what they held on entry.
 fn handed_on_unset(ir: &FunctionIr) -> Vec<RegisterIndex> {
+    let arguments = ir.declaration.convention.arguments();
+    let mut passed = Vec::new();
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
+        let args = stmt.call().and_then(|call| call.args.as_deref());
+        for arg in args.unwrap_or_default() {
+            if let Expr::Reg { index, .. } = arg
+                && arguments.contains(index)
+                && !passed.contains(index)
+                && !is_parameter(ir, *index)
+            {
+                passed.push(*index);
+            }
+        }
+    }
     // In a loop the entry block would leave the register unset again.
-    let once = |first: &vlk_ir::ir::Block| vlk_ir::ir::cfg::Cfg::of(ir).entries(first.start) == 0;
-    if !ir.code.blocks.first().is_some_and(once) || ir.declaration.variadic {
+    let once = || vlk_ir::ir::cfg::Cfg::of(ir).entries(ir.code.blocks[0].start) == 0;
+    if passed.is_empty() || ir.declaration.variadic || !once() {
         return Vec::new();
     }
     let liveness = Liveness::of(ir);
-    let passed = |register| {
-        let stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
-        let mut args = stmts
-            .filter_map(Stmt::call)
-            .flat_map(|call| call.args.iter().flatten());
-        args.any(|arg| matches!(arg, Expr::Reg { index, .. } if *index == register))
-    };
-    let arguments = ir.declaration.convention.arguments().iter().copied();
-    arguments
-        .filter(|register| {
-            liveness.enters(0, *register) && !is_parameter(ir, *register) && passed(*register)
-        })
-        .collect()
+    passed.retain(|register| liveness.enters(0, *register));
+    passed.sort_unstable_by_key(|register| arguments.iter().position(|each| each == register));
+    passed
 }
 
 /// Whether `stmt` is a call that returns nothing in `register`, one of the machine's.

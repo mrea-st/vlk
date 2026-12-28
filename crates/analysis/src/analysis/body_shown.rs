@@ -63,6 +63,7 @@ fn shown(program: &Program, addr: u64, blocks: &[Block]) -> BodyShown {
         floats: super::results::registers::floats_shown(image, addr, blocks, written),
         untouched: super::results::kept::untouched(image, addr, blocks),
         read_over_calls: super::results::kept::read_over_calls(image, addr, blocks),
+        written_for: super::import_arguments::written_for(program, addr, blocks),
         after_calls: super::float_result::after_calls(image, blocks),
         vectors: super::wide_values::uses_vectors(program, blocks),
         ..super::results::shown_by(image, blocks)

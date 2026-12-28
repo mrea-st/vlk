@@ -10,12 +10,13 @@ use vlk_loader::loader::Image;
 
 pub use arguments::{Arguments, Further, Source};
 pub use body_shown::{
-    BodyShown, Callees, FloatHeld, FloatOfCall, FloatsShown, ReadAfterCalls, ResultFate, ResultUse,
+    BodyShown, ByCallee, Callees, FloatHeld, FloatOfCall, FloatsShown, ReadAfterCalls, ResultFate,
+    ResultUse,
 };
 pub use facts::{
-    Facts, FloatLeft, FloatReads, I386, I386Inputs, I386Scan, ImportArguments, IntegersShown,
-    Outlined, Paired, PointerCall, ReturnedArguments, Undecided, UsedFloats, VirtualTables,
-    WholeArguments,
+    EntryReads, Facts, FloatLeft, FloatReads, I386, I386Inputs, I386Scan, ImportArguments,
+    IntegersShown, Outlined, Paired, PointerCall, RegisterCalls, ReturnedArguments, Undecided,
+    UsedFloats, VirtualTables, WholeArguments,
 };
 pub use lifts::{Answers, Body, JumpTable, JumpTables, Lifts};
 pub use memo::Memo;
