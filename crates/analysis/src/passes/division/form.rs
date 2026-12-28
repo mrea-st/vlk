@@ -1,6 +1,8 @@
 //! A value as an exact function of a dividend `u` over a range of it: a sum of `u`, a
 //! constant and quotients rounded down, each with a factor.
 
+use std::cell::OnceCell;
+
 use rustc_hash::FxHashMap;
 
 use vlk_ir::ir::semantics::{mask, sign_extend};
@@ -198,6 +200,8 @@ pub(super) struct Terms {
 struct Floor {
     of: Linear,
     by: Wide,
+    /// The two as one quotient, once it was asked for.
+    single: OnceCell<Option<Single>>,
 }
 
 /// The values of a graph as functions of one of them, over a range of its values.
@@ -255,8 +259,7 @@ impl Forms {
                 by: Wide::ONE,
             }),
             [(floor, times)] => {
-                let Floor { of, by } = &self.floors[*floor];
-                let inner = self.divided(of, *by)?;
+                let inner = self.numbered_single(*floor)?;
                 Single {
                     constant: linear.constant.add(inner.constant.multiply(*times)?)?,
                     unit: linear.unit.add(inner.unit.multiply(*times)?)?,
@@ -267,6 +270,12 @@ impl Forms {
             }
             _ => None,
         }
+    }
+
+    /// The quotient with the number `floor`. It is made of earlier ones, so it stays the same.
+    fn numbered_single(&self, floor: usize) -> Option<Single> {
+        let Floor { of, by, single } = &self.floors[floor];
+        *single.get_or_init(|| self.divided(of, *by))
     }
 
     /// `linear` as its quotient at `at`, whose factor divides all the others.
@@ -280,15 +289,18 @@ impl Forms {
         for (_, times) in &mut rest.floors {
             *times = times.floor(factor)?;
         }
-        let Floor { of, by } = &self.floors[floor];
-        let of = if times.is_negative() {
+        let Floor { of, by, .. } = &self.floors[floor];
+        let value = if times.is_negative() {
             // `-floor(n / d)` is `floor((-n + d - 1) / d)`.
-            of.scaled(Wide::ONE.negate()?)?
-                .plus(&Linear::constant(by.subtract(Wide::ONE)?))?
+            let of = of
+                .scaled(Wide::ONE.negate()?)?
+                .plus(&Linear::constant(by.subtract(Wide::ONE)?))?;
+            self.divided(&of.plus(&rest.scaled(*by)?)?, *by)?
+        } else if rest == Linear::default() {
+            self.numbered_single(floor)?
         } else {
-            of.clone()
+            self.divided(&of.plus(&rest.scaled(*by)?)?, *by)?
         };
-        let value = self.divided(&of.plus(&rest.scaled(*by)?)?, *by)?;
         Some(Single {
             constant: value.constant.multiply(factor)?.add(left)?,
             unit: value.unit.multiply(factor)?,
@@ -445,7 +457,11 @@ impl Forms {
     fn numbered(&mut self, of: &Linear, by: Wide) -> Linear {
         let same = |floor: &Floor| floor.of == *of && floor.by == by;
         let number = self.floors.iter().position(same).unwrap_or_else(|| {
-            self.floors.push(Floor { of: of.clone(), by });
+            self.floors.push(Floor {
+                of: of.clone(),
+                by,
+                single: OnceCell::new(),
+            });
             self.floors.len() - 1
         });
         Linear {
@@ -570,7 +586,7 @@ impl Forms {
         let whole = |forms: &Self, linear: &Linear| match linear.floors.as_slice() {
             [] => Some(None),
             [(floor, times)] => {
-                let Floor { of, by } = &forms.floors[*floor];
+                let Floor { of, by, .. } = &forms.floors[*floor];
                 let sign = of.unit;
                 let whole = of.floors.is_empty() && sign.magnitude()? == Wide::ONE;
                 whole.then_some(Some(Terms {
