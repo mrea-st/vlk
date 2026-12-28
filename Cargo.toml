@@ -97,6 +97,9 @@ categories = ["command-line-utilities", "development-tools"]
 include = ["/src", "/build.rs", "/README.md", "/LICENSE"]
 
 [features]
+default = ["cli"]
+# The command line, with the script engine and the servers it runs.
+cli = ["dep:clap", "dep:indexmap", "dep:libc", "dep:rquickjs", "dep:tikv-jemallocator", "vlk-loader/clap"]
 timing = ["vlk-base/timing"]
 fuzzing = []
 # Checks each rewrite with z3 as decompilation applies it (tests/validate.rs).
@@ -108,7 +111,7 @@ vlk-arch.workspace = true
 vlk-base.workspace = true
 vlk-eval.workspace = true
 vlk-ir.workspace = true
-vlk-loader = { workspace = true, features = ["clap"] }
+vlk-loader.workspace = true
 vlk-program.workspace = true
 vlk-prototypes.workspace = true
 vlk-render.workspace = true
@@ -116,22 +119,22 @@ vlk-sigs.workspace = true
 vlk-smt.workspace = true
 vlk-types.workspace = true
 vlk-validate = { workspace = true, optional = true }
-clap.workspace = true
+clap = { workspace = true, optional = true }
 iced-x86.workspace = true
-libc.workspace = true
+libc = { workspace = true, optional = true }
 object.workspace = true
-rquickjs.workspace = true
+rquickjs = { workspace = true, optional = true }
 rustc-hash.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
-indexmap.workspace = true
+indexmap = { workspace = true, optional = true }
 sha2.workspace = true
 yaxpeax-arch.workspace = true
 yaxpeax-arm.workspace = true
 postcard.workspace = true
 
 [target.'cfg(not(any(target_env = "msvc", target_family = "wasm")))'.dependencies]
-tikv-jemallocator.workspace = true
+tikv-jemallocator = { workspace = true, optional = true }
 
 [build-dependencies]
 sha2.workspace = true
@@ -142,16 +145,22 @@ vlk-ir = { path = "crates/ir", features = ["testing"] }
 gimli.workspace = true
 rustc-demangle.workspace = true
 
+[[bin]]
+name = "vlk"
+path = "src/main.rs"
+required-features = ["cli"]
+
 # The integration tests are modules of one crate, so that vlk is linked for
 # them once.
 [[test]]
 name = "suite"
 path = "tests/suite.rs"
+required-features = ["cli"]
 
 [[test]]
 name = "validate"
 path = "tests/validate.rs"
-required-features = ["validate"]
+required-features = ["cli", "validate"]
 
 [lints.clippy]
 expect_used = "allow"

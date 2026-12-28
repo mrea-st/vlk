@@ -42,6 +42,7 @@ The repository is a Cargo workspace. Each crate depends only on the crates liste
 | `vlk-eval` | `eval`, `emulation`, `symbolic`, `unpack` | interpretation, emulation and symbolic evaluation |
 | `vlk-sigs` | `sigs` | signatures of library functions |
 | `vlk` | `service`, `xrefs`, `script`, `mcp`, `serve`, the command line, … | the public library and the `vlk` binary; re-exports the modules above |
+| `vlk-wasm` | | the interface for WebAssembly hosts |
 
 ## Loader
 

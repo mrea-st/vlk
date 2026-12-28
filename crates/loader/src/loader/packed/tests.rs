@@ -4,7 +4,7 @@ fn fixture(name: &str) -> Vec<u8> {
     let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
         .join("tests/data/upx")
         .join(name);
-    fs::read(path).unwrap()
+    std::fs::read(path).unwrap()
 }
 
 #[test]
@@ -71,4 +71,18 @@ fn truncated_images_and_mutated_headers_never_return_partial_output() {
             }
         }
     }
+}
+
+#[test]
+fn version_strings_are_read_without_inventing_a_release_number() {
+    let mut bytes = b"MZ\0\0".to_vec();
+    bytes.extend_from_slice(b"5.21\0UPX!");
+    assert_eq!(detect(&bytes).unwrap().version.as_deref(), Some("5.21"));
+    let mut elf = b"\x7fELFUPX!".to_vec();
+    elf.extend_from_slice(b"$Id: UPX 5.21 Copyright");
+    assert_eq!(detect(&elf).unwrap().version.as_deref(), Some("5.21"));
+    for length in 0..bytes.len() {
+        let _ = detect(&bytes[..length]);
+    }
+    assert!(detect(b"\x7fELFUPX!").unwrap().version.is_none());
 }

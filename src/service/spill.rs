@@ -31,11 +31,15 @@ enum Stored {
 impl Spill {
     /// One in a new file, or in memory where none can be made.
     pub(super) fn new() -> Self {
-        let stem = std::env::temp_dir().join("vlk");
-        let made = crate::replace::unused(stem.as_os_str(), |path| File::create_new(path));
+        // A browser has no files, and the standard library panics where it is asked for the
+        // directory of temporary ones.
+        let made = (!cfg!(target_family = "wasm")).then(|| {
+            let stem = std::env::temp_dir().join("vlk");
+            crate::replace::unused(stem.as_os_str(), |path| File::create_new(path))
+        });
         let (path, file): (_, Box<dyn Bytes>) = match made {
-            Ok((path, file)) => (Some(path), Box::new(file)),
-            Err(_) => (None, Box::new(Cursor::new(Vec::new()))),
+            Some(Ok((path, file))) => (Some(path), Box::new(file)),
+            _ => (None, Box::new(Cursor::new(Vec::new()))),
         };
         Self {
             path,

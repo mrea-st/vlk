@@ -5,6 +5,9 @@
 //! JSON results, which the command line, scripts and the MCP server share. The other modules,
 //! hidden from this documentation, are the parts these are made of: they change in any release.
 //!
+//! The feature `cli`, on by default, builds the command line with its script engine and servers.
+//! A program that uses the library alone turns the default features off and needs no C compiler.
+//!
 //! The x86 decoder counts on arithmetic that wraps, which a build with overflow checks stops
 //! where the bytes of an instruction cross a 4 GiB boundary in memory. A program that is
 //! built with them, as debug builds are, turns them off for that package:
@@ -32,6 +35,7 @@ pub mod compare;
 pub mod disasm;
 #[doc(hidden)]
 pub mod iocs;
+#[cfg(feature = "cli")]
 #[doc(hidden)]
 pub mod mcp;
 #[doc(hidden)]
@@ -39,8 +43,10 @@ pub mod memory;
 #[doc(hidden)]
 pub mod project;
 mod replace;
+#[cfg(feature = "cli")]
 #[doc(hidden)]
 pub mod script;
+#[cfg(feature = "cli")]
 #[doc(hidden)]
 pub mod serve;
 mod shape;
