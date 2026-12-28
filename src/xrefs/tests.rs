@@ -122,6 +122,24 @@ fn packed_narrow_strings_are_not_read_as_wide_text() {
 }
 
 #[test]
+fn short_narrow_strings_are_not_read_as_wide_text() {
+    let packed = b"%s\n\0Warning: %s\n\0no\0\0yes\0";
+    let at = |bytes: &[u8]| strings::at_bytes(bytes, 0x100, 0x100, ".data", Endianness::Little);
+    assert_eq!(at(packed), None);
+    let mut found = Vec::new();
+    extract(packed, 0x100, ".data", Endianness::Little, &mut found);
+    let texts: Vec<_> = found.iter().map(|literal| literal.text.as_str()).collect();
+    assert_eq!(texts, ["Warning: %s\n"]);
+    let wide = "\u{4e2d}abc";
+    let bytes: Vec<u8> = wide
+        .encode_utf16()
+        .chain([0])
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    assert_eq!(at(&bytes).as_deref(), Some(wide));
+}
+
+#[test]
 fn targeted_string_reads_require_the_exact_start_and_handle_utf16() {
     assert_eq!(
         strings::at_bytes(

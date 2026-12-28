@@ -128,6 +128,7 @@ pub(super) fn extract(
             || !text
                 .chars()
                 .all(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t'))
+            || encoding == wide && packs_narrow_strings(&bytes[start..end])
         {
             return;
         }
@@ -223,4 +224,13 @@ pub(super) fn extract(
         at += 1;
         at <= first || literal.encoding != wide || !inside(literal.addr)
     });
+}
+
+/// Whether `bytes`, taken for wide text, are ASCII strings one after the other, each ended by a
+/// NUL. The last may be cut off. Wide text in ASCII has a NUL beside every character.
+fn packs_narrow_strings(bytes: &[u8]) -> bool {
+    let ascii = |byte: &u8| matches!(byte, 0 | b'\t' | b'\n' | b'\r' | b' '..=b'~');
+    let mut texts = bytes.split(|byte| *byte == 0);
+    texts.next_back();
+    bytes.contains(&0) && bytes.iter().all(ascii) && texts.all(|text| text.len() != 1)
 }
