@@ -106,7 +106,7 @@ impl Target {
             .stdout(Stdio::null())
             .status()
             .is_ok_and(|status| status.success());
-        let container = format!("vlk-pairs-{}-{}", std::process::id(), self.name);
+        let container = super::container_name();
         let output = if installed {
             let mut command = Command::new(emulator);
             command

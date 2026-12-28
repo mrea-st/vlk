@@ -361,11 +361,7 @@ impl Platform {
         use std::process::Command;
 
         let path = directory.join(executable);
-        let container = format!(
-            "vlk-hardware-{}-{}",
-            std::process::id(),
-            executable.replace(|c: char| !c.is_ascii_alphanumeric(), "-")
-        );
+        let container = container_name();
         let command = match runner {
             Runner::Native => Command::new(&path),
             Runner::Emulator => {
@@ -396,6 +392,15 @@ impl Platform {
         )
         .expect("the runner was available")
     }
+}
+
+/// A name no other container of this process has: checks run beside each other.
+fn container_name() -> String {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static STARTED: AtomicUsize = AtomicUsize::new(0);
+    let count = STARTED.fetch_add(1, Ordering::Relaxed);
+    format!("vlk-hardware-{}-{count}", std::process::id())
 }
 
 /// Runs `command`, in `container` when it starts one, and fails the check when it takes
