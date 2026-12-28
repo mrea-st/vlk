@@ -457,6 +457,18 @@ pub(super) fn recover_for(
             super::import_arguments::left_unset(program, function.addr, register)
         }
     };
+    let set = |register| {
+        super::import_arguments::set_by_callers(program, function.addr, register) == (true, true)
+    };
+    // The bytes a call takes from the stack, where its callee tells.
+    let taken = |stmt: &Stmt| {
+        let call = stmt.call()?;
+        let arguments = summaries(call.target?).arguments?;
+        let words = arguments.stack(call.convention);
+        let end = words.map(|(at, bytes)| at + i64::from(bytes)).max();
+        (arguments.source != vlk_program::program::Source::Calls && arguments.further.is_none())
+            .then_some(end.unwrap_or(0))
+    };
     let mut signature = recover_in(
         blocks,
         landing_pads,
@@ -469,6 +481,8 @@ pub(super) fn recover_for(
         &takes_single,
         stored,
         &unset,
+        &set,
+        &taken,
         &super::results::kept::returned_arguments(program, function.addr),
     );
     let outside = convention.outside_arguments();
@@ -825,6 +839,31 @@ fn only_handed(blocks: &[Block], read_at: &[(usize, usize)], register: RegisterI
     !read_at.is_empty() && read_at.iter().all(hands)
 }
 
+/// Takes from `inputs` the registers that the body only pushes to keep the stack aligned,
+/// unless each call has `set` one: what a function does not use may still be passed to it.
+fn drop_padding(
+    inputs: &mut RegisterInputs,
+    blocks: &[Block],
+    landing_pads: &[(u64, Vec<(u64, u64)>)],
+    isa: Isa,
+    convention: Convention,
+    set: &dyn Fn(RegisterIndex) -> bool,
+    taken: &dyn Fn(&Stmt) -> Option<i64>,
+) {
+    let padding = super::call_arguments::padding(isa, convention, landing_pads, blocks, taken);
+    let dropped: Vec<RegisterIndex> = inputs
+        .inputs
+        .iter()
+        .copied()
+        .filter(|register| {
+            stored_at(blocks, &inputs.read_at[register], *register)
+                .is_some_and(|stores| stores.iter().all(|store| padding.contains(store)))
+                && !set(*register)
+        })
+        .collect();
+    inputs.remove(dropped);
+}
+
 /// Where the body stores what `register` holds on entry, if of the statements `read_at`
 /// none does anything else with it. A call that names no arguments does not tell that it
 /// passes the register on.
@@ -964,6 +1003,8 @@ pub fn recover_with(
         &|_, _| false,
         Registers::default(),
         &|_, _| false,
+        &|_| false,
+        &|_| None,
         &[],
     )
 }
@@ -1002,9 +1043,10 @@ fn only_saved(blocks: &[Block], registers: &[RegisterIndex]) -> bool {
 }
 
 /// `takes_single` tells whether a call takes a float of single precision in a register,
-/// `stored` are the registers whose value on entry the body stores and never reads, and
-/// `unset` tells of another whether the calls show that nothing passes one. In the registers
-/// of `returned` the function returns what it finds there.
+/// and `stored` are the registers whose value on entry the body stores and never reads. Of
+/// another, `unset` tells whether the calls show that nothing passes one there, and `set`
+/// whether each puts something there for it alone. `taken` gives the bytes a call takes from the
+/// stack. In the registers of `returned` the function returns what it finds there.
 #[expect(
     clippy::too_many_arguments,
     reason = "The registers a body reads depend on its blocks, its convention and the prototypes of the functions it calls together."
@@ -1020,6 +1062,8 @@ fn recover_in(
     takes_single: &dyn Fn(&Stmt, RegisterIndex) -> bool,
     stored: Registers,
     unset: &dyn Fn(RegisterIndex, bool) -> bool,
+    set: &dyn Fn(RegisterIndex) -> bool,
+    taken: &dyn Fn(&Stmt) -> Option<i64>,
     returned: &[(RegisterIndex, Option<Precision>)],
 ) -> Signature {
     let (arguments, float_arguments) = match isa {
@@ -1040,6 +1084,15 @@ fn recover_in(
     );
     drop_stored(&mut recovered, blocks, stored);
     let unset = drop_unset(&mut recovered, blocks, arguments, float_arguments, unset);
+    drop_padding(
+        &mut recovered,
+        blocks,
+        landing_pads,
+        isa,
+        convention,
+        set,
+        taken,
+    );
     let RegisterInputs {
         inputs,
         read_at,

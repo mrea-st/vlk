@@ -13,7 +13,7 @@ use super::import_arguments::{AtPointerCall, at_pointer_calls, integers_passed};
 mod closure;
 mod stacked;
 
-pub(crate) use stacked::{pass_on_stack, place_stacked};
+pub(crate) use stacked::{padding, pass_on_stack, place_stacked};
 
 /// The registers the target of a call uses. The one it is loaded from holds a table and
 /// is used, while the one the table is loaded from holds the object the call is given.

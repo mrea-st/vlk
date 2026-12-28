@@ -108,6 +108,28 @@ fn first(isa: vlk_base::target::Isa, call: &Call) -> Option<i64> {
 }
 
 impl Passed {
+    /// Where in the frame those are that are known to be arguments, `sp` being the stack
+    /// pointer at `call`, which takes the bytes `taken`.
+    fn sure(
+        &self,
+        isa: vlk_base::target::Isa,
+        call: &Call,
+        sp: Address,
+        taken: Option<i64>,
+    ) -> Vec<Address> {
+        let sure = self.places.len() - usize::from(!self.certain && !self.places.is_empty());
+        let start = first(isa, call).unwrap_or(0);
+        let address = |(at, _): &(i64, u8)| Address {
+            base: sp.base,
+            offset: sp.offset + start + at,
+        };
+        let places = self.places[..sure].iter();
+        places
+            .filter(|(at, _)| taken.is_none_or(|taken| *at < taken))
+            .map(address)
+            .collect()
+    }
+
     pub(super) fn loads(&self, isa: vlk_base::target::Isa, call: &Call) -> Vec<Expr> {
         let Some(first) = first(isa, call) else {
             return Vec::new();
@@ -615,6 +637,38 @@ pub(crate) fn pass_on_stack(
         .filter(|(_, passed)| passed.certain && !passed.places.is_empty())
         .map(|(place, _)| (place.block, place.position))
         .collect()
+}
+
+/// The stores in `blocks`, by their block and position, that push an argument register only for
+/// the room it takes, as code does to keep the stack aligned: nothing reads what they store,
+/// and no call is passed it. `taken` gives the bytes a call takes from the stack, where that is
+/// known.
+pub(crate) fn padding(
+    isa: vlk_base::target::Isa,
+    convention: Convention,
+    landing_pads: &LandingPads,
+    blocks: &[Block],
+    taken: &dyn Fn(&Stmt) -> Option<i64>,
+) -> FxHashSet<(usize, usize)> {
+    let pushes = |stmts: &[Stmt]| {
+        (0..stmts.len()).any(|position| own::pushed(isa, convention, stmts, position).is_some())
+    };
+    if !blocks.iter().any(|block| pushes(&block.stmts)) {
+        return FxHashSet::default();
+    }
+    let cfg = Cfg::new(blocks, landing_pads);
+    let code = Code {
+        isa,
+        big_endian: false,
+        convention,
+        table: None,
+        blocks,
+        frame: &Frame::new(blocks, &cfg, Rules::new(isa, convention, None)),
+        cfg: &cfg,
+    };
+    let passed = stored(&code, None, &FxHashMap::default());
+    let places = own::padding(&code, &passed, taken).into_iter();
+    places.map(|place| (place.block, place.position)).collect()
 }
 
 /// What each call of `code` passes on the stack, those of `shown` no less than

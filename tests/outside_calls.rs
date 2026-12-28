@@ -1558,6 +1558,77 @@ fn an_unmodelled_instruction_ends_the_flags_it_sets() {
     }
 }
 
+/// A register pushed only to keep the stack aligned is no parameter, on whatever way it is
+/// pushed. One whose slot is read again is, one that a call is passed on the stack, one that
+/// each call sets, and those of a structure that is passed on by its address.
+#[test]
+fn a_register_pushed_for_alignment_is_no_parameter() {
+    let arm = [
+        (
+            "aligned",
+            "push {r3, lr}; bl ext; adds r0, #1; pop {r3, pc}",
+            1,
+        ),
+        (
+            "later",
+            "cbz r0, 1f; push {r3, r4, r5, lr}; mov r4, r1; bl ext; mov r0, r4; bl ext; \
+             pop {r3, r4, r5, pc}; 1: bx lr",
+            2,
+        ),
+        (
+            "inherits",
+            "push {r4, lr}; mov r4, r0; bl aligned; add r0, r4; pop {r4, pc}",
+            1,
+        ),
+        (
+            "loaded",
+            "push {r3, lr}; bl ext; ldr r1, [sp]; add r0, r1; pop {r3, pc}",
+            4,
+        ),
+        (
+            "ignored",
+            "push {r3, lr}; bl ext; adds r0, #2; pop {r3, pc}",
+            4,
+        ),
+        (
+            "spilled",
+            "push {r0, r1, r2, r3, r4, lr}; mov r0, sp; bl ext; add sp, #16; pop {r4, pc}",
+            4,
+        ),
+    ];
+    let callers = "long loaded(long, long, long, long), spilled(long, long, long, long);\n\
+        long ignored(long, long, long, long);\n\
+        long all(long a) { return loaded(a, 1, 2, 3) + spilled(a, 4, 5, 6) + ignored(a, 7, 8, 9); }";
+    assert_parameters(
+        "thumbv7m-none-eabi",
+        ".thumb; .syntax unified;",
+        &arm,
+        callers,
+    );
+    let x86 = [
+        ("plain", "leal 1(%rdi), %eax; ret", 1),
+        (
+            "aligned",
+            "pushq %rcx; call plain; addl $1, %eax; popq %rcx; ret",
+            1,
+        ),
+        (
+            "loaded",
+            "pushq %rcx; call ext; addq (%rsp), %rax; popq %rcx; ret",
+            4,
+        ),
+        (
+            "passed",
+            "subq $8, %rsp; xorl %r9d, %r9d; movl $8, %r8d; pushq %rcx; movl $15, %ecx; \
+             pushq %rdx; movl $8, %edx; call sink; addq $24, %rsp; ret",
+            4,
+        ),
+    ];
+    let callers = "long loaded(long, long, long, long);\n\
+        long all(long a) { return loaded(a, 1, 2, 3); }";
+    assert_parameters("x86_64-linux-gnu", "", &x86, callers);
+}
+
 /// A word pushed for a call in a loop is no variable of the function.
 #[test]
 fn a_word_pushed_in_a_loop_is_an_argument() {

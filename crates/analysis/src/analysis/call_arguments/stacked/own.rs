@@ -2,12 +2,14 @@
 //! arguments of a call: those it loads again, and those at or above an address in
 //! the frame that something may reach them by.
 
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::RegisterIndex;
 
+use vlk_base::target::Isa;
 use vlk_ir::ir::cfg::{Cfg, Place, backward};
 use vlk_ir::ir::frame::{Address, State, Value};
 use vlk_ir::ir::{Call, Expr, Stmt, StmtKind};
+use vlk_types::types::Convention;
 
 use super::{Code, as_entered};
 use crate::analysis::{Program, summary, variadic};
@@ -123,6 +125,76 @@ fn unread_after(code: &Code<'_>, at: Place, register: RegisterIndex) -> bool {
         }
     }
     true
+}
+
+/// The stores that save an argument register, as the function was entered with it, by an
+/// instruction that also moves the stack pointer, where nothing reads what they store and it is
+/// none of what the calls are `passed`.
+pub(super) fn padding(
+    code: &Code<'_>,
+    passed: &FxHashMap<Place, super::Passed>,
+    bytes: &dyn Fn(&Stmt) -> Option<i64>,
+) -> FxHashSet<Place> {
+    let own = Own::of(code, None);
+    let sp = vlk_arch::arch::stack_pointer(code.isa);
+    let mut found = FxHashMap::default();
+    let mut taken = FxHashSet::default();
+    for (index, block) in code.blocks.iter().enumerate() {
+        let Some(mut state) = code.frame.entry(index).cloned() else {
+            continue;
+        };
+        for (position, stmt) in block.stmts.iter().enumerate() {
+            let at = Place {
+                block: index,
+                position,
+            };
+            if let Some((addr, register)) =
+                pushed(code.isa, code.convention, &block.stmts, position)
+                && as_entered(&state, register)
+                && let Some(place) = state.value(addr).in_frame()
+                && !own.holds(at, place)
+            {
+                found.insert(at, place);
+            }
+            if let StmtKind::Call(call) = &stmt.kind
+                && let Some(passed) = passed.get(&at)
+                && let Some(sp) = state.register(sp).in_frame()
+            {
+                taken.extend(passed.sure(code.isa, call, sp, bytes(stmt)));
+            }
+            state.step(at, stmt);
+        }
+    }
+    found.retain(|_, place| !taken.contains(place));
+    found.into_keys().collect()
+}
+
+/// Where the statement at `position` stores an argument register, and which, if its
+/// instruction moves the stack pointer too.
+pub(super) fn pushed(
+    isa: Isa,
+    convention: Convention,
+    stmts: &[Stmt],
+    position: usize,
+) -> Option<(&Expr, RegisterIndex)> {
+    let Stmt {
+        at: Some(at),
+        kind:
+            StmtKind::Store {
+                addr,
+                value: Expr::Reg { index, .. },
+                ..
+            },
+    } = &stmts[position]
+    else {
+        return None;
+    };
+    let sp = vlk_arch::arch::stack_pointer(isa);
+    let of_one = |stmt: &&Stmt| stmt.at == Some(*at);
+    let moves = |stmt: &Stmt| vlk_ir::ir::visit::statement_writes_register(stmt, sp);
+    let (before, after) = stmts.split_at(position);
+    let mut one = (before.iter().rev().take_while(of_one)).chain(after.iter().take_while(of_one));
+    (convention.arguments().contains(index) && one.any(moves)).then_some((addr, *index))
 }
 
 impl Own {

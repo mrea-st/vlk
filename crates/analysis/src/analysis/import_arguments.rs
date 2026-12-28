@@ -1903,6 +1903,22 @@ pub(super) fn handed_unset(program: &Program, addr: u64, register: RegisterIndex
     shown_unset(program, addr, register, true)
 }
 
+/// Whether some call of the function at `addr` has something in `register` that was put there
+/// for it alone, and whether each has.
+pub(super) fn set_by_callers(
+    program: &Program,
+    addr: u64,
+    register: RegisterIndex,
+) -> (bool, bool) {
+    let callers = crate::lift::transfers::callers(program, addr);
+    callers
+        .iter()
+        .filter_map(|caller| states_in(program, *caller, addr, register, false))
+        .flatten()
+        .map(|states| states.last() == Some(&Register::Set))
+        .fold((false, true), |(some, each), set| (some | set, each & set))
+}
+
 fn shown_unset(program: &Program, addr: u64, register: RegisterIndex, handed: bool) -> bool {
     let unset = &program.facts().unset;
     unset.get_or((addr, register, handed), || {
@@ -2364,8 +2380,15 @@ fn read_on_entry(image: &Image, blocks: &[Block], convention: Convention) -> Ent
                 }]
             )
     };
+    let pads = landing_pads(image, blocks);
+    let padding = super::call_arguments::padding(image.isa, convention, &pads, blocks, &|_| None);
+    let pushed = |stmt: &&Stmt| {
+        let mut stores = padding.iter().map(|(block, at)| &blocks[*block].stmts[*at]);
+        stores.any(|store| std::ptr::eq(store, *stmt))
+    };
     let parameters = reads
         .iter()
+        .filter(|(_, reads)| !reads.iter().all(pushed))
         .filter(|(register, reads)| {
             named == 0 || !further.contains(register) && !saved(register, reads)
         })
