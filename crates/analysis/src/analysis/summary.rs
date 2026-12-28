@@ -645,9 +645,8 @@ fn settle_parts(
     };
     let work = |index: usize| {
         let part = &parts[index];
-        let cyclic = part.len() > 1 || recursive.contains(&part[0]);
         // The callers of a part given up on are given up on too.
-        let Ok(found) = settle(program, part, cyclic, edges, &outside, deadline) else {
+        let Ok(found) = settle(program, part, recursive, edges, &outside, deadline) else {
             return;
         };
         for (addr, summary) in found {
@@ -742,7 +741,7 @@ fn told<'a>(
 fn settle(
     program: &Program,
     part: &[u64],
-    cyclic: bool,
+    recursive: &FxHashSet<u64>,
     edges: &FxHashMap<u64, Vec<u64>>,
     outside: &(dyn Fn(u64) -> Option<Summary> + Sync),
     deadline: Option<Instant>,
@@ -750,7 +749,7 @@ fn settle(
     passed(deadline)?;
     let image = program.image();
     let word = vlk_arch::arch::pointer_bytes(image.isa);
-    if !cyclic {
+    if part.len() == 1 && !recursive.contains(&part[0]) {
         let addr = part[0];
         let initial = assumed(image, addr, /* cyclic */ false);
         let outside = told(program, addr, outside);
@@ -774,32 +773,25 @@ fn settle(
         }
         return Ok(FxHashMap::from_iter([(addr, (found, kinds))]));
     }
-    let members: FxHashSet<u64> = part.iter().copied().collect();
-    let mut callers: FxHashMap<u64, Vec<u64>> = FxHashMap::default();
-    for caller in part {
-        for callee in edges.get(caller).into_iter().flatten() {
-            if members.contains(callee) {
-                callers.entry(*callee).or_default().push(*caller);
-            }
-        }
-        callers.entry(*caller).or_default().push(*caller);
-    }
+    let cycle = Cycle::of(part, recursive, edges);
     // Settle register changes before recovering arguments across calls in
     // the cycle, which may preserve argument registers.
-    let clobbers = settle_clobbers(program, part, &callers, outside, deadline)?;
+    let clobbers = settle_clobbers(program, part, &cycle.callers, outside, deadline)?;
     let mut current: FxHashMap<u64, Summary> = part
         .iter()
         .map(|addr| (*addr, assumed(image, *addr, /* cyclic */ true)))
         .collect();
-    let mut kinds: FxHashMap<u64, ParameterKinds> = part
-        .iter()
-        .map(|addr| (*addr, kinds_by_name(image, *addr)))
-        .collect();
-    // Start from what can only grow: no arguments, and returning unless the name says
-    // otherwise. What a pass finds joins what is known, so the work ends.
+    let mut kinds: FxHashMap<u64, ParameterKinds> = FxHashMap::default();
+    // Start from the least: no arguments, and returning unless the name says otherwise. What
+    // is found of a member takes the place of what was found while less was known of those it
+    // calls, so that in the end each has what its code shows with the final facts of the others.
+    // Where members change each other in turns, what is found joins what is known instead,
+    // which can only grow, so the work ends.
+    let mut changes: FxHashMap<u64, usize> = part.iter().map(|addr| (*addr, 0)).collect();
     let mut pending: Vec<u64> = part.to_vec();
     let mut seen: FxHashMap<u64, CachedSignature> = FxHashMap::default();
     while !pending.is_empty() {
+        let (first, mut next) = cycle.first(pending);
         let found = {
             let lookup = |target: u64| {
                 let mut summary = current
@@ -815,7 +807,7 @@ fn settle(
                 }
                 summary
             };
-            vlk_base::parallel::map(&pending, |addr| {
+            vlk_base::parallel::map(&first, |addr| {
                 passed(deadline)?;
                 let known = |target| Some(lookup(target));
                 let told = told(program, *addr, &known);
@@ -828,18 +820,23 @@ fn settle(
                 ))
             })
         };
-        let mut next = Vec::new();
-        for (addr, found) in pending.iter().zip(found) {
+        for (addr, found) in first.iter().zip(found) {
             let (found, found_kinds, lifted) = found?;
             if let Some(lifted) = lifted {
                 seen.insert(*addr, lifted);
             }
-            let gathered = kinds.get_mut(addr).expect("a member");
-            *gathered = merge_kinds(*gathered, found_kinds);
+            kinds.insert(*addr, merge_kinds(kinds_by_name(image, *addr), found_kinds));
+            let changes = changes.get_mut(addr).expect("a member");
+            let known = if *changes < IN_TURNS {
+                assumed(image, *addr, /* cyclic */ true)
+            } else {
+                current[addr].clone()
+            };
             let convention = crate::lift::convention_of(program, *addr);
-            let merged = merge(current[addr].clone(), found, convention);
+            let merged = merge(known, found, convention);
             if merged != current[addr] {
-                next.extend(callers.get(addr).into_iter().flatten());
+                *changes += 1;
+                next.extend(&cycle.callers[addr]);
             }
             current.insert(*addr, merged);
         }
@@ -880,6 +877,58 @@ fn settle(
         .into_iter()
         .map(|(addr, summary)| (addr, (summary, kinds[&addr])))
         .collect())
+}
+
+/// How often what is known of a member of a cycle may change before it can only grow.
+const IN_TURNS: usize = 8;
+
+/// The members of a cycle of calls.
+struct Cycle {
+    /// The members that call each.
+    callers: FxHashMap<u64, Vec<u64>>,
+    /// The place of each in an order that has callees first, but for the calls that close
+    /// the cycle.
+    places: FxHashMap<u64, usize>,
+}
+
+impl Cycle {
+    fn of(part: &[u64], recursive: &FxHashSet<u64>, edges: &FxHashMap<u64, Vec<u64>>) -> Self {
+        let itself = |addr: &u64| recursive.get(addr).copied().into_iter().collect();
+        let mut callers: FxHashMap<u64, Vec<u64>> =
+            part.iter().map(|addr| (*addr, itself(addr))).collect();
+        for caller in part {
+            for callee in edges.get(caller).into_iter().flatten() {
+                if let Some(callers) = callers.get_mut(callee) {
+                    callers.push(*caller);
+                }
+            }
+        }
+        let mut entered = FxHashSet::from_iter([part[0]]);
+        let mut places = FxHashMap::default();
+        let mut walk = vec![(part[0], edges.get(&part[0]).into_iter().flatten())];
+        while let Some((addr, callees)) = walk.last_mut() {
+            let entering = |callee: &&u64| callers.contains_key(callee) && entered.insert(**callee);
+            if let Some(callee) = callees.find(entering) {
+                walk.push((*callee, edges.get(callee).into_iter().flatten()));
+            } else {
+                places.insert(*addr, places.len());
+                walk.pop();
+            }
+        }
+        Self { callers, places }
+    }
+
+    /// The members of `pending` that call none before them there, and the others, which
+    /// wait for what those come to.
+    fn first(&self, pending: Vec<u64>) -> (Vec<u64>, Vec<u64>) {
+        let after = |addr: &u64| {
+            let place = self.places[addr];
+            let callers = self.callers[addr].iter();
+            callers.filter(move |caller| self.places[*caller] > place)
+        };
+        let waiting: FxHashSet<u64> = pending.iter().flat_map(after).copied().collect();
+        (pending.into_iter()).partition(|addr| !waiting.contains(addr))
+    }
 }
 
 fn assumed(image: &Image, addr: u64, cyclic: bool) -> Summary {

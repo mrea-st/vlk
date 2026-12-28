@@ -191,6 +191,17 @@ fn go_results_types_and_returned_strings_read_by_name() {
     }
 }
 
+/// `allocMSpanLocked` takes one register, and is in a cycle of calls with those that report
+/// its failures.
+#[test]
+fn a_function_in_a_cycle_of_calls_takes_what_its_code_reads() {
+    let code = named_function("go_probe_arm64_1_27", "runtime.(*mheap).allocSpan");
+    assert!(
+        code.contains("(uint64_t)runtime___mheap__allocMSpanLocked((uint8_t *)local_0);"),
+        "{code}"
+    );
+}
+
 /// A value of two words comes back in two registers under the System V
 /// and `AArch64` conventions, as a Rust slice does.
 #[test]

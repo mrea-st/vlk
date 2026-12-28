@@ -622,6 +622,51 @@ fn an_argument_is_found_all_the_way_around_a_long_cycle() {
     }
 }
 
+/// A function reads its caller's frame only after a call of one that never returns and calls
+/// it back.
+#[test]
+fn what_is_read_after_a_call_that_never_returns_is_no_argument() {
+    let bl = |from: usize, to: usize| 0x9400_0000 | (to.wrapping_sub(from) as u32 & 0x3ff_ffff);
+    let reader = |at: usize, fails: usize| {
+        // stp x29, x30, [sp, #-16]!; cbz x0, 1f; ldp x29, x30, [sp], #16; ret
+        // 1: bl fails; ldr x0, [sp, #16]; ldp x29, x30, [sp], #16; ret
+        let called = bl(at + 4, fails);
+        [
+            0xa9bf_7bfd,
+            0xb400_0060,
+            0xa8c1_7bfd,
+            0xd65f_03c0,
+            called,
+            0xf940_0be0,
+            0xa8c1_7bfd,
+            0xd65f_03c0,
+        ]
+    };
+    // stp x29, x30, [sp, #-16]!; bl reader; brk #0
+    let failing = |at: usize, reads: usize| [0xa9bf_7bfd, bl(at + 1, reads), 0xd420_0000];
+    let reader_first = [&reader(0, 8)[..], &failing(8, 0)].concat();
+    let reader_last = [&failing(0, 3)[..], &reader(3, 0)].concat();
+    for (words, reads, fails) in [(reader_first, 0, 8), (reader_last, 3, 0)] {
+        let mut image = image(&words);
+        let template = image.functions[&0].clone();
+        for (at, words) in [(reads, 8), (fails, 3)] {
+            let addr = at * 4;
+            let function = Function {
+                addr,
+                size: Some(words * 4),
+                ..template.clone()
+            };
+            image.functions.insert(addr, function);
+        }
+        let program = vlk_program::program::Program::new(image);
+        assert!(super::summary(&program, fails * 4).noreturn);
+        let arguments = super::summary(&program, reads * 4)
+            .arguments
+            .expect("known");
+        assert_eq!(arguments.values.len(), 1, "{:?}", arguments.values);
+    }
+}
+
 #[test]
 fn summaries_that_a_deadline_interrupts_are_not_kept() {
     let program = cycle_of_twelve();

@@ -383,7 +383,7 @@ frame_bounds_a64.o: 19 lines, 3 prelude lines, 4 variables, 4 casts, 0 registers
 frame_bounds_x64.o: 18 lines, 3 prelude lines, 3 variables, 4 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 go_probe: 54909 lines, 7088 prelude lines, 11197 variables, 13692 casts, 97 registers, 0 unsigned, 35 traps, 30 gotos, 107 indirect calls, 91 unknowns, 1894 nesting
 go_probe_arm64: 59882 lines, 7300 prelude lines, 13266 variables, 13648 casts, 12 registers, 0 unsigned, 35 traps, 40 gotos, 122 indirect calls, 64 unknowns, 1990 nesting
-go_probe_arm64_1_27: 72352 lines, 8864 prelude lines, 16411 variables, 17406 casts, 17 registers, 0 unsigned, 35 traps, 44 gotos, 131 indirect calls, 16 unknowns, 2435 nesting
+go_probe_arm64_1_27: 72351 lines, 8864 prelude lines, 16410 variables, 17405 casts, 17 registers, 0 unsigned, 35 traps, 44 gotos, 131 indirect calls, 16 unknowns, 2435 nesting
 go_stripped: 54830 lines, 7086 prelude lines, 11186 variables, 13682 casts, 97 registers, 0 unsigned, 35 traps, 30 gotos, 107 indirect calls, 91 unknowns, 1890 nesting
 go_stripped_arm64: 59816 lines, 7298 prelude lines, 13257 variables, 13637 casts, 12 registers, 0 unsigned, 35 traps, 40 gotos, 122 indirect calls, 64 unknowns, 1986 nesting
 i386/aggregate_abi.O0.elf: 261 lines, 10 prelude lines, 140 variables, 119 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
