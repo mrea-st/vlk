@@ -255,6 +255,7 @@ fn code_nothing_reaches_shows_nothing() {
         kind: StmtKind::Unsupported {
             text: String::new(),
             writes: None,
+            reads: None,
         },
     };
     assert_eq!(

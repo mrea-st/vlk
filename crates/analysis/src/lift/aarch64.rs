@@ -1170,6 +1170,10 @@ impl Machine for Lifter<'_> {
         (!undecodable(instruction)).then(|| possibly_written_registers(instruction))
     }
 
+    fn used(&mut self, instruction: &Instruction) -> Option<Vec<RegisterIndex>> {
+        (instruction.opcode == a64::Opcode::MRS).then(Vec::new)
+    }
+
     fn sets_flags(&self, instruction: &Instruction) -> bool {
         sets_flags(instruction)
     }

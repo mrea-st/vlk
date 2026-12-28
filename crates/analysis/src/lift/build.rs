@@ -12,7 +12,7 @@ use super::machine::{Decoded, Machine};
 use super::{Summaries, calls, constants, exits, origins, rounding};
 
 /// Fills in what an instruction's statements leave open: the registers an unsupported
-/// instruction may write, and unknown flags where the lifter did not say.
+/// instruction may write and read, and unknown flags where the lifter did not say.
 fn finish_instruction<M: Machine>(machine: &mut M, instruction: &M::Instruction, from: usize) {
     let from = from.min(machine.out().stmts.len());
     let open = |stmt: &Stmt| matches!(&stmt.kind, StmtKind::Unsupported { writes: None, .. });
@@ -36,6 +36,14 @@ fn finish_instruction<M: Machine>(machine: &mut M, instruction: &M::Instruction,
     let unsupported = machine.out().stmts[from..]
         .iter()
         .any(|stmt| matches!(&stmt.kind, StmtKind::Unsupported { .. }));
+    if unsupported {
+        let used = machine.used(instruction);
+        for stmt in &mut machine.out().stmts[from..] {
+            if let StmtKind::Unsupported { reads, .. } = &mut stmt.kind {
+                reads.clone_from(&used);
+            }
+        }
+    }
     let sets = machine.sets_flags(instruction);
     let reads = machine.reads_flags(instruction);
     let state = &mut machine.out().flags;

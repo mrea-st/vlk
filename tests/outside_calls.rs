@@ -1423,6 +1423,141 @@ fn words_on_the_stack_of_a_call_through_a_pointer_are_counted() {
     }
 }
 
+/// Asserts how many parameters each of `functions`, given as assembly, is printed with in an
+/// object for `target` that `callers`, in C, are part of too.
+fn assert_parameters(target: &str, before: &str, functions: &[(&str, &str, usize)], callers: &str) {
+    let kind = if target.starts_with("arm") || target.starts_with("thumb") {
+        "%function"
+    } else {
+        "@function"
+    };
+    let mut source = String::new();
+    for (name, body, _) in functions {
+        source += &format!(
+            "__asm__(\".text; {before} .globl {name}; .type {name}, {kind}; {name}: {body}; \
+             .size {name}, .-{name}\");\n"
+        );
+    }
+    source += callers;
+    let flags = [&*format!("--target={target}"), "-O2"];
+    let Some(mut binary) = common::compiler::object("parameters", &flags, &source) else {
+        return;
+    };
+    for (name, _, count) in functions {
+        let address = binary.find(name).unwrap().addr;
+        let code = binary.decompile(address, None).unwrap();
+        let line = code
+            .lines()
+            .find(|line| line.contains(&format!(" {name}(")));
+        let list = line.unwrap().split_once('(').unwrap().1;
+        let listed = if list.starts_with("void)") {
+            0
+        } else {
+            list.split(", ").count()
+        };
+        assert_eq!(listed, *count, "{target} {name}:\n{code}");
+    }
+}
+
+/// A register that an instruction without a model writes holds no argument after it, unless
+/// the instruction also uses what it held or may not run. What it reads is one.
+#[test]
+fn a_register_an_unmodelled_instruction_writes_is_no_parameter() {
+    let system = [
+        ("special", "mrs r1, basepri; adds r0, r1; bx lr", 1),
+        (
+            "before",
+            "adds r0, r1; mrs r1, basepri; adds r0, r1; bx lr",
+            2,
+        ),
+        (
+            "perhaps",
+            "cmp r0, #0; it ne; mrsne r1, basepri; adds r0, r1; bx lr",
+            2,
+        ),
+        ("written", "msr basepri, r1; movs r0, #1; bx lr", 2),
+        (
+            "exclusive",
+            "1: ldrex r1, [r0]; adds r2, r1, #1; strex r3, r2, [r0]; cmp r3, #0; bne 1b; \
+             mov r0, r1; bx lr",
+            1,
+        ),
+        (
+            "stacked",
+            "push {r4, lr}; msr basepri, r0; mov r4, r1; bl ext; add r0, r4; pop {r4, pc}",
+            2,
+        ),
+    ];
+    assert_parameters(
+        "thumbv7m-none-eabi",
+        ".thumb; .syntax unified;",
+        &system,
+        "",
+    );
+    let coprocessor = [
+        ("pair", "ldrexd r2, r3, [r0]; add r0, r2, r3; bx lr", 1),
+        (
+            "counter",
+            "mrrc p15, 1, r2, r3, c14; add r0, r2, r3; bx lr",
+            0,
+        ),
+        ("one", "mrc p15, 0, r1, c0, c0, 0; add r0, r0, r1; bx lr", 1),
+        (
+            "perhaps",
+            "cmp r0, #0; mrcne p15, 0, r1, c0, c0, 0; add r0, r0, r1; bx lr",
+            2,
+        ),
+        ("sum", "crc32w r1, r1, r0; mov r0, r1; bx lr", 2),
+        ("moved", "ldc p14, c5, [r1], #4; mov r0, r1; bx lr", 2),
+        ("called", "svc #1; mov r0, r1; bx lr", 2),
+    ];
+    let arm = ".syntax unified; .arch armv8-a; .arch_extension crc; .arm;";
+    assert_parameters("armv8a-linux-gnueabi", arm, &coprocessor, "");
+    let others = [
+        ("aarch64-linux-gnu", "mrs x1, nzcv; add x0, x0, x1; ret", 1),
+        ("aarch64-linux-gnu", "msr nzcv, x1; add x0, x0, x1; ret", 2),
+        (
+            "mipsel-linux-gnu",
+            ".set noreorder; rdhwr $5, $2; jr $31; addu $2, $4, $5",
+            1,
+        ),
+        (
+            "powerpc64le-linux-gnu",
+            ".long 0x7c8c42e6; add 3, 3, 4; blr",
+            1,
+        ),
+        ("x86_64-linux-gnu", "rdmsr; leal (%rdi, %rdx), %eax; ret", 4),
+        (
+            "x86_64-linux-gnu",
+            "movl %edi, %ecx; rdmsr; leal (%rdi, %rdx), %eax; ret",
+            1,
+        ),
+    ];
+    for (target, body, count) in others {
+        assert_parameters(target, "", &[("unmodelled", body, count)], "");
+    }
+}
+
+/// Flags an instruction without a model sets are not those of the comparison before it.
+#[test]
+fn an_unmodelled_instruction_ends_the_flags_it_sets() {
+    let source = "__asm__(\".text; .syntax unified; .arm; \
+        .globl set; .type set, %function; set: cmp r0, r1; msr cpsr_fc, r2; moveq r0, #1; bx lr; \
+        .globl taken; .type taken, %function; taken: cmp r0, r1; \
+        mrc p14, 0, apsr_nzcv, c0, c1, 0; moveq r0, #1; bx lr; \
+        .globl kept; .type kept, %function; kept: cmp r0, r1; msr cpsr_c, r2; moveq r0, #1; \
+        bx lr\");";
+    let flags = ["--target=armv7a-linux-gnueabi", "-O2"];
+    let Some(mut binary) = common::compiler::object("flags_set", &flags, source) else {
+        return;
+    };
+    for (name, compared) in [("set", false), ("taken", false), ("kept", true)] {
+        let address = binary.find(name).unwrap().addr;
+        let code = binary.decompile(address, None).unwrap();
+        assert_eq!(code.contains("a0 == a1"), compared, "{name}:\n{code}");
+    }
+}
+
 /// A word pushed for a call in a loop is no variable of the function.
 #[test]
 fn a_word_pushed_in_a_loop_is_an_argument() {

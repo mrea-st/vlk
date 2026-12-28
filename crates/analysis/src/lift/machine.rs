@@ -44,6 +44,11 @@ pub(super) trait Machine {
     fn written(&mut self, _: &Self::Instruction) -> Option<Vec<RegisterIndex>> {
         None
     }
+    /// The registers whose values the instruction may use or keep in part, for a
+    /// statement that leaves it unsupported.
+    fn used(&mut self, _: &Self::Instruction) -> Option<Vec<RegisterIndex>> {
+        None
+    }
     fn sets_flags(&self, _: &Self::Instruction) -> bool {
         false
     }

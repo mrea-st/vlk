@@ -167,7 +167,7 @@ pub(super) fn is_multimedia(instruction: &Instruction) -> bool {
     })
 }
 
-fn is_x87(instruction: &Instruction) -> bool {
+pub(super) fn is_x87(instruction: &Instruction) -> bool {
     instruction.mnemonic() == Mnemonic::Fisttp
         || instruction.cpuid_features().iter().any(|feature| {
             matches!(
@@ -856,6 +856,7 @@ fn unmodeled(lifter: &mut Lifter, instruction: &Instruction, live: u16) {
         kind: StmtKind::Unsupported {
             text: format!("{:?} at 0x{:x}", instruction.mnemonic(), instruction.ip()),
             writes: Some(writes),
+            reads: None,
         },
     });
 }
@@ -878,6 +879,7 @@ pub(super) fn call_leaving_results(lifter: &mut Lifter, instruction: &Instructio
                         .flat_map(|position| [st(position, false), st(position, true)])
                         .collect(),
                 ),
+                reads: None,
             },
         });
     }

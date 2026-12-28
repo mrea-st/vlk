@@ -193,6 +193,7 @@ fn printed_frame_join_values_keep_uncertain_reads() {
                 Stmt::from(StmtKind::Unsupported {
                     text: "opaque".into(),
                     writes: Some(Vec::new()),
+                    reads: None,
                 }),
             ),
             "exception" | "unknown_exception" => {

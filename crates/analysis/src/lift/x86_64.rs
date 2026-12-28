@@ -145,14 +145,22 @@ fn written_registers(
     instruction: &Instruction,
 ) -> Vec<RegisterIndex> {
     use iced_x86::OpAccess;
-    let mut out = Vec::new();
-    for used in instruction_info_factory.info(instruction).used_registers() {
-        if !matches!(
+    accessed_registers(instruction_info_factory, instruction, |used| {
+        matches!(
             used.access(),
             OpAccess::Write | OpAccess::ReadWrite | OpAccess::CondWrite | OpAccess::ReadCondWrite
-        ) {
-            continue;
-        }
+        )
+    })
+}
+
+fn accessed_registers(
+    instruction_info_factory: &mut iced_x86::InstructionInfoFactory,
+    instruction: &Instruction,
+    counts: impl Fn(&iced_x86::UsedRegister) -> bool,
+) -> Vec<RegisterIndex> {
+    let mut out = Vec::new();
+    let used = instruction_info_factory.info(instruction).used_registers();
+    for used in used.iter().filter(|used| counts(used)) {
         let register = used.register();
         if let Some((index, _)) = gpr(register.full_register()) {
             out.push(index);
@@ -858,6 +866,18 @@ impl Machine for Lifter<'_> {
             written.extend(x87::multimedia_writes(self, instruction));
         }
         Some(written)
+    }
+
+    fn used(&mut self, instruction: &Instruction) -> Option<Vec<RegisterIndex>> {
+        // A write of 8 or 16 bits keeps the rest of the register.
+        let used = |used: &iced_x86::UsedRegister| {
+            used.access() != iced_x86::OpAccess::Write || used.register().size() < 4
+        };
+        // What the system does with the registers when called is not known.
+        let known = instruction.flow_control() == FlowControl::Next
+            && !x87::is_multimedia(instruction)
+            && !x87::is_x87(instruction);
+        known.then(|| accessed_registers(&mut self.info, instruction, used))
     }
 
     fn sets_flags(&self, instruction: &Instruction) -> bool {

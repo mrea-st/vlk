@@ -207,6 +207,7 @@ fn opaque_protected_blocks_keep_the_exception_edge() {
             stmts: vec![Stmt::from(StmtKind::Unsupported {
                 text: "opaque".to_owned(),
                 writes: Some(Vec::new()),
+                reads: None,
             })],
         },
         Block {
@@ -350,6 +351,7 @@ fn live_registers_flow_back_through_writes_calls_and_opaque_blocks() {
                 Stmt::from(StmtKind::Unsupported {
                     text: "opaque".to_owned(),
                     writes: Some(Vec::new()),
+                    reads: None,
                 }),
                 ret(),
             ],

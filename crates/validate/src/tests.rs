@@ -387,6 +387,7 @@ fn rewrites_are_checked_against_the_statements_before_them() {
     let unknown = Stmt::from(StmtKind::Unsupported {
         text: String::new(),
         writes: None,
+        reads: None,
     });
     assert!(refuted(answer(
         &[five, unknown],

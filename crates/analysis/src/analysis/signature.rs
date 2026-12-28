@@ -1799,6 +1799,7 @@ fn register_inputs(
                         }
                     }
                 }
+                StmtKind::Unsupported { reads, .. } => used.extend(reads.iter().flatten()),
                 _ => {}
             }
             if matches!(&stmt.kind, StmtKind::Ret { .. }) {
@@ -1893,7 +1894,13 @@ fn written_by(stmt: &Stmt, float_arguments: &[RegisterIndex], go: bool) -> Regis
         StmtKind::Call(_) => call_writes(stmt, go),
         // Unsupported instructions are mostly vector ones, which
         // may write any floating-point register.
-        StmtKind::Unsupported { .. } => float_arguments.iter().copied().collect(),
+        StmtKind::Unsupported { writes, .. } => {
+            let fresh = |register: &&RegisterIndex| {
+                vlk_ir::ir::visit::unsupported_reads(stmt, **register) == Some(false)
+            };
+            let named = writes.iter().flatten().filter(fresh);
+            float_arguments.iter().chain(named).copied().collect()
+        }
         _ => {
             let mut written = Registers::default();
             vlk_ir::ir::visit::for_each_write(stmt, |register| written.insert(register));

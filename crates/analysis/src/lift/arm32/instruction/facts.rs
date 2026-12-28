@@ -3,7 +3,7 @@
 
 use super::{
     Address, Alu, Amount, Coprocessor, Index, Instruction, LR, Offset, Op, Operand, PC, SP, Shift,
-    float, media,
+    Special, float, media,
 };
 
 impl Operand {
@@ -122,6 +122,73 @@ impl Instruction {
         }
     }
 
+    /// All registers that are others after an instruction the lifter leaves out, each a bit,
+    /// where only general ones may be. That is not known of a call into the system or a
+    /// monitor, nor of the coprocessors 10 and 11, which hold the floating-point registers.
+    pub fn changed(&self) -> Option<u16> {
+        // What each processor mode has of its own.
+        let banked = 0x7f00;
+        Some(match self.op {
+            Op::WriteSpecial { to, .. } => match to {
+                Special::Status {
+                    saved: false,
+                    fields,
+                } if fields & 1 != 0 => banked,
+                // MSP, PSP and CONTROL, which says which of the two is the stack pointer.
+                Special::System {
+                    number: 8 | 9 | 20, ..
+                } => 1 << SP,
+                _ => 0,
+            },
+            Op::ChangeState { mode: Some(_), .. } => banked,
+            Op::SupervisorCall(_)
+            | Op::HypervisorCall(_)
+            | Op::MonitorCall(_)
+            | Op::Coprocessor {
+                number: 10 | 11, ..
+            }
+            | Op::Float(_)
+            | Op::Simd(_) => return None,
+            _ if self.leaves() => return None,
+            _ => self.written(),
+        })
+    }
+
+    /// The general registers whose values an instruction the lifter leaves out may use, each
+    /// a bit, where that is known.
+    pub fn used(&self) -> Option<u16> {
+        let of = |registers: &[Option<u8>]| {
+            let registers = registers.iter().flatten();
+            registers.fold(0, |mask, register| mask | 1u16 << register)
+        };
+        Some(match self.op {
+            Op::ReadSpecial { .. }
+            | Op::ChangeState { .. }
+            | Op::SetEndian { .. }
+            | Op::ClearExclusive => 0,
+            Op::WriteSpecial { source, .. } => match source {
+                media::Status::Register(n) => of(&[Some(n)]),
+                media::Status::Immediate(_) => 0,
+            },
+            Op::Synchronize { load, t, t2, n, .. } => {
+                of(&[Some(n)]) | if load { 0 } else { of(&[Some(t), t2]) }
+            }
+            Op::Swap { m, n, .. } | Op::Checksum { m, n, .. } => of(&[Some(m), Some(n)]),
+            Op::TransferMultiple { load, n, list, .. } => {
+                of(&[Some(n)]) | if load { 0 } else { list }
+            }
+            Op::Coprocessor { operation, .. } => match operation {
+                Coprocessor::Transfer { load: false, t, .. } => of(&[Some(t)]),
+                Coprocessor::TransferPair {
+                    load: false, t, t2, ..
+                } => of(&[Some(t), Some(t2)]),
+                Coprocessor::Memory { address, .. } => of(&address.reads()),
+                _ => 0,
+            },
+            _ => return None,
+        })
+    }
+
     /// Whether what the instruction writes is an address a constant away from
     /// the stack pointer, or, when false, words from the stack. None for
     /// anything else.
@@ -238,8 +305,12 @@ impl Instruction {
             | Op::CallRegister { .. }
             | Op::SupervisorCall(_)
             | Op::HypervisorCall(_)
-            | Op::MonitorCall(_)
-            | Op::WriteSpecial { .. } => true,
+            | Op::MonitorCall(_) => true,
+            Op::WriteSpecial { to, .. } => match to {
+                Special::Status { saved, fields } => !saved && fields & 8 != 0,
+                Special::System { number, .. } => number <= 3,
+                Special::Banked { .. } => false,
+            },
             // MRC to the flags.
             Op::Coprocessor {
                 operation: Coprocessor::Transfer { load, t, .. },

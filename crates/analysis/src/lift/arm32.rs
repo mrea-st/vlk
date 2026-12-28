@@ -236,6 +236,25 @@ impl Machine for Lifter<'_> {
         self.step_instruction(instruction, pc)
     }
 
+    fn written(&mut self, instruction: &Step) -> Option<Vec<RegisterIndex>> {
+        let Step::Execute { instruction, .. } = instruction else {
+            return None;
+        };
+        instruction.changed().map(registers)
+    }
+
+    fn sets_flags(&self, instruction: &Step) -> bool {
+        matches!(instruction, Step::Execute { instruction, .. }
+            if instruction.changes_flags() && !instruction.leaves())
+    }
+
+    fn used(&mut self, instruction: &Step) -> Option<Vec<RegisterIndex>> {
+        let Step::Execute { instruction, .. } = instruction else {
+            return None;
+        };
+        instruction.used().map(registers)
+    }
+
     fn returned(&self, instruction: &Step) -> Option<ReturnInstruction> {
         let Step::Execute { instruction, .. } = instruction else {
             return None;
@@ -278,6 +297,13 @@ impl Machine for Lifter<'_> {
         self.float_compared = false;
         self.guarded = false;
     }
+}
+
+/// The registers of a mask of the general ones.
+fn registers(mask: u16) -> Vec<RegisterIndex> {
+    (0..16)
+        .filter(|register| mask >> register & 1 != 0)
+        .collect()
 }
 
 impl Lifter<'_> {

@@ -252,6 +252,7 @@ fn temporary_slots_exclude_all_fixed_roles_and_actual_register_uses() {
             Stmt::from(StmtKind::Unsupported {
                 text: String::new(),
                 writes: Some(vec![TEMP_BASE + 2]),
+                reads: None,
             }),
             Stmt::ret(Expr::reg(TEMP_BASE + 3, 64)),
         ],

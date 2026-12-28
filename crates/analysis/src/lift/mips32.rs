@@ -248,6 +248,7 @@ impl<'a> Lifter<'a> {
             kind: StmtKind::Unsupported {
                 text: format!("{} at 0x{pc:x}", text::text(instruction, pc)),
                 writes,
+                reads: None,
             },
         });
     }
@@ -1646,6 +1647,10 @@ impl<'a> Lifter<'a> {
 
 impl Machine for Lifter<'_> {
     type Instruction = Step;
+
+    fn used(&mut self, step: &Step) -> Option<Vec<RegisterIndex>> {
+        matches!(step.instruction.op, Op::ReadHardware).then(Vec::new)
+    }
 
     fn out(&mut self) -> &mut super::Emitter {
         &mut self.out

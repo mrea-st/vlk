@@ -1663,6 +1663,9 @@ pub enum StmtKind {
         /// The registers it may write, when known; otherwise it may write any machine
         /// register.
         writes: Option<Vec<RegisterIndex>>,
+        /// The registers whose values it may use or keep in part, when known. One it
+        /// writes that is not among them holds nothing of what it held before.
+        reads: Option<Vec<RegisterIndex>>,
     },
     /// A trap the CPU cannot return from (`int3`, `ud2`, `brk`).
     Trap(Trap),

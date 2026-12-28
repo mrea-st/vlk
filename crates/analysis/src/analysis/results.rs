@@ -1198,7 +1198,13 @@ fn event(
         Stmt {
             kind: StmtKind::Unsupported { .. },
             ..
-        } => Some(Fate::Read),
+        } => {
+            if vlk_ir::ir::visit::unsupported_reads(stmt, register) == Some(true) {
+                Some(Fate::Read)
+            } else {
+                vlk_ir::ir::visit::statement_writes_register(stmt, register).then_some(Fate::Unused)
+            }
+        }
         // A call whose arguments are unknown may take the result as one,
         // where the register also passes one.
         Stmt {

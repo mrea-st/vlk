@@ -102,8 +102,8 @@ fn unread_after(code: &Code<'_>, at: Place, register: RegisterIndex) -> bool {
                     ),
                     StmtKind::Call(call) if call.args.is_none() => position
                         .is_some_and(|position| written.trailing_ones() as usize >= position),
-                    StmtKind::BrIndirect { .. } | StmtKind::Unsupported { .. } => true,
-                    _ => false,
+                    StmtKind::BrIndirect { .. } => true,
+                    _ => vlk_ir::ir::visit::unsupported_reads(stmt, register) == Some(true),
                 };
             if reads {
                 return false;

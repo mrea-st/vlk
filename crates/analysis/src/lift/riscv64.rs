@@ -197,6 +197,7 @@ impl<'a> Lifter<'a> {
             kind: StmtKind::Unsupported {
                 text: format!("{} at 0x{pc:x}", text::text(instruction, pc)),
                 writes: Some(writes),
+                reads: None,
             },
         });
     }

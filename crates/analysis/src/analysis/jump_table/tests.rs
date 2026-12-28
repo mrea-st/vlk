@@ -404,6 +404,7 @@ fn table_data_keeps_normal_exceptional_and_unknown_entries() {
         Stmt::from(StmtKind::Unsupported {
             text: "unknown call".into(),
             writes: Some(Vec::new()),
+            reads: None,
         }),
     );
     drop_data(&mut exceptional, &[table], &[(10, vec![(0, 1)])]);

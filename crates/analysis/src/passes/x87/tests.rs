@@ -152,6 +152,7 @@ fn a_place_written_otherwise_is_no_float_known() {
     let unmodeled = Stmt::from(StmtKind::Unsupported {
         text: String::new(),
         writes: Some(vec![st(0, false), st(0, true)]),
+        reads: None,
     });
     let top = assign(st(0, true), Expr::number(0x3fff));
     for written in [unmodeled, top] {

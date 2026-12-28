@@ -543,6 +543,7 @@ fn entry_demands_cover_every_bit_the_function_reads() {
             single(Stmt::from(StmtKind::Unsupported {
                 text: "unknown".to_owned(),
                 writes: Some(Vec::new()),
+                reads: None,
             })),
             Vec::new(),
             None,

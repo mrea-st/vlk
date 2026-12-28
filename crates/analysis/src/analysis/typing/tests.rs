@@ -294,6 +294,7 @@ fn call_output_width_follows_the_reads_of_the_high_half() {
                     Stmt::from(StmtKind::Unsupported {
                         text: "unknown".to_owned(),
                         writes: Some(vec![1]),
+                        reads: None,
                     }),
                 );
             }),

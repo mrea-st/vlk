@@ -381,6 +381,7 @@ impl<'a> Lifter<'a> {
             kind: StmtKind::Unsupported {
                 text: format!("{} at 0x{pc:x}", text::text(instruction, pc, self.wide)),
                 writes: Some(writes),
+                reads: None,
             },
         });
     }
@@ -1660,6 +1661,10 @@ pub(super) fn decode_words(
 
 impl Machine for Lifter<'_> {
     type Instruction = Instruction;
+
+    fn used(&mut self, instruction: &Instruction) -> Option<Vec<RegisterIndex>> {
+        matches!(instruction.op, Op::TimeBase | Op::MoveFromSpecial).then(Vec::new)
+    }
 
     fn out(&mut self) -> &mut super::Emitter {
         &mut self.out

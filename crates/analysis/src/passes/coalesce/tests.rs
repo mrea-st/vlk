@@ -402,6 +402,7 @@ fn a_loaded_definition_stays_before_what_may_write_memory() {
         Stmt::from(StmtKind::Unsupported {
             text: "unknown".into(),
             writes: Some(Vec::new()),
+            reads: None,
         }),
     ];
     for writer in writers.clone() {

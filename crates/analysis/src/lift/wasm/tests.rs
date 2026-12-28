@@ -892,7 +892,7 @@ fn code_goes_on_after_an_operation_on_vectors() {
         .iter()
         .flat_map(|block| &block.stmts)
         .filter_map(|stmt| match &stmt.kind {
-            StmtKind::Unsupported { text, writes } => {
+            StmtKind::Unsupported { text, writes, .. } => {
                 assert_eq!(writes.as_ref().map(Vec::len), Some(1));
                 Some(text.as_str())
             }

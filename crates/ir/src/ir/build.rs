@@ -370,6 +370,7 @@ impl Stmt {
         StmtKind::Unsupported {
             text: text.into(),
             writes: None,
+            reads: None,
         }
         .into()
     }

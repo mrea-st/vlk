@@ -518,6 +518,15 @@ pub fn statement_writes_register(stmt: &Stmt, register: RegisterIndex) -> bool {
     }
 }
 
+/// Whether the unmodelled instruction of `stmt` may use what `register` holds: it may, unless
+/// it says what it uses. None for any other statement.
+pub fn unsupported_reads(stmt: &Stmt, register: RegisterIndex) -> Option<bool> {
+    let StmtKind::Unsupported { reads, .. } = &stmt.kind else {
+        return None;
+    };
+    Some(reads.as_ref().is_none_or(|reads| reads.contains(&register)))
+}
+
 /// The registers some statement of `stmts` writes or reads.
 pub fn statements_registers<'a>(
     stmts: impl IntoIterator<Item = &'a Stmt>,

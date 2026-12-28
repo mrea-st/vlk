@@ -62,6 +62,7 @@ fn an_unsupported_statement_keeps_the_registers_it_names() {
     machine.out.stmts.push(Stmt::from(StmtKind::Unsupported {
         text: "frob".to_owned(),
         writes: Some(vec![9]),
+        reads: None,
     }));
     finish_instruction(&mut machine, &(), 0);
     assert!(

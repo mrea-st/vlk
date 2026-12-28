@@ -370,6 +370,7 @@ impl<'a> Lifter<'a> {
             kind: StmtKind::Unsupported {
                 text: text::text(op),
                 writes: Some(writes),
+                reads: None,
             },
         });
     }

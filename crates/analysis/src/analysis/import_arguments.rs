@@ -2308,6 +2308,11 @@ fn entry_reads<'a>(
                         uses(through);
                     }
                 }
+                StmtKind::Unsupported { reads, .. } => {
+                    for register in reads.iter().flatten() {
+                        used.insert(*register);
+                    }
+                }
                 _ => {
                     for operand in stmt.operands() {
                         uses(operand);
@@ -3634,7 +3639,10 @@ fn may_read(
 ) -> bool {
     match &stmt.kind {
         // Where it goes is not known, nor what the code there reads.
-        StmtKind::BrIndirect { .. } | StmtKind::Unsupported { .. } => true,
+        StmtKind::BrIndirect { .. } => true,
+        StmtKind::Unsupported { .. } => {
+            vlk_ir::ir::visit::unsupported_reads(stmt, register) == Some(true)
+        }
         // The IR lists no floating-point register among those an ARM call reads.
         StmtKind::Call(call)
             if call.args.is_none()
@@ -3673,7 +3681,11 @@ fn for_each_source(
     let call = match &stmt.kind {
         StmtKind::Call(call) => call,
         StmtKind::Unsupported { .. } => {
-            (0..registers.len()).for_each(|index| see(index, Source::Lost));
+            for (index, register) in registers.iter().enumerate() {
+                if vlk_ir::ir::visit::statement_writes_register(stmt, *register) {
+                    see(index, Source::Lost);
+                }
+            }
             return;
         }
         _ => {

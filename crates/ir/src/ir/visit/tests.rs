@@ -56,10 +56,12 @@ fn asking_about_one_register_agrees_with_the_set_of_writes() {
         Stmt::from(StmtKind::Unsupported {
             text: String::new(),
             writes: None,
+            reads: None,
         }),
         Stmt::from(StmtKind::Unsupported {
             text: String::new(),
             writes: Some(vec![5, 200]),
+            reads: None,
         }),
         Stmt::trap(),
     ];

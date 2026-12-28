@@ -1115,6 +1115,7 @@ fn opaque(writes: Vec<RegisterIndex>) -> Stmt {
     Stmt::from(StmtKind::Unsupported {
         text: "opaque".to_owned(),
         writes: Some(writes),
+        reads: None,
     })
 }
 

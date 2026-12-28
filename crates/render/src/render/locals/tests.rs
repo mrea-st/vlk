@@ -176,6 +176,7 @@ fn legacy_stack_binding_requires_a_stable_frame_origin() {
         Stmt::from(StmtKind::Unsupported {
             text: "opaque".to_owned(),
             writes: Some(Vec::new()),
+            reads: None,
         }),
     );
     let mut transient_entry = invariant_unknown_entry();
