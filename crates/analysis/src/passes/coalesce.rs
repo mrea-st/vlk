@@ -159,11 +159,11 @@ fn coalesce(
         types.is_none_or(|types| types.get(&a).is_some_and(|ty| types.get(&b) == Some(ty)))
     };
 
-    let mut groups = Groups::default();
+    let mut groups = Groups::new(interferes, entry);
     let mut joined = false;
     for (dest, source) in copies {
         if same_type(dest, source) {
-            joined |= groups.join(dest, source, &interferes, &entry);
+            joined |= groups.join(dest, source);
         }
     }
     // Values a register held one after another, of one width, are one
@@ -191,23 +191,17 @@ fn coalesce(
         }
         let mut kinds: Vec<Vec<RegisterIndex>> = kinds.into_values().collect();
         kinds.sort();
+        // None of these groups is joined below.
+        let addressed: FxHashSet<RegisterIndex> =
+            (addresses.iter().map(|variable| groups.find(*variable))).collect();
         for kind in kinds {
             let mut heads: Vec<RegisterIndex> = Vec::new();
             for variable in kind {
-                let addressed = |head: &RegisterIndex| {
-                    groups
-                        .group(head)
-                        .iter()
-                        .any(|member| addresses.contains(member))
-                };
                 let head = groups.find(variable);
-                if addressed(&head) {
+                if addressed.contains(&head) {
                     continue;
                 }
-                heads.retain(|other| !addressed(other));
-                let earlier = heads
-                    .iter()
-                    .position(|other| groups.join(*other, head, &interferes, &entry));
+                let earlier = heads.iter().position(|other| groups.join(*other, head));
                 match earlier {
                     Some(at) => {
                         joined = true;
@@ -346,14 +340,28 @@ fn interference(
     (interferes, copies, entry)
 }
 
-#[derive(Default)]
+/// Variables that are to be one.
 struct Groups {
     /// What each variable that is not its group's first is renamed to.
     leader: FxHashMap<RegisterIndex, RegisterIndex>,
     members: FxHashMap<RegisterIndex, Vec<RegisterIndex>>,
+    /// What the members of each group interfere with, by the group's first.
+    interferes: Interference,
+    /// The first of each group that holds what the caller left.
+    entry: FxHashSet<RegisterIndex>,
 }
 
 impl Groups {
+    /// Each variable alone. `entry` holds what the caller left.
+    fn new(interferes: Interference, entry: FxHashSet<RegisterIndex>) -> Self {
+        Self {
+            leader: FxHashMap::default(),
+            members: FxHashMap::default(),
+            interferes,
+            entry,
+        }
+    }
+
     /// The variables of the group `leader` leads.
     fn group<'a>(&'a self, leader: &'a RegisterIndex) -> &'a [RegisterIndex] {
         self.members
@@ -367,27 +375,19 @@ impl Groups {
 
     /// Joins the groups of `a` and `b` unless a member of one interferes
     /// with a member of the other, or both hold what the caller left.
-    fn join(
-        &mut self,
-        a: RegisterIndex,
-        b: RegisterIndex,
-        interferes: &FxHashMap<RegisterIndex, FxHashSet<RegisterIndex>>,
-        entry: &FxHashSet<RegisterIndex>,
-    ) -> bool {
+    fn join(&mut self, a: RegisterIndex, b: RegisterIndex) -> bool {
         let (a, b) = (self.find(a), self.find(b));
-        if a == b {
+        if a == b || self.entry.contains(&a) && self.entry.contains(&b) {
             return false;
         }
-        let (first, second) = (self.group(&a), self.group(&b));
-        if first.iter().any(|x| entry.contains(x)) && second.iter().any(|x| entry.contains(x)) {
-            return false;
-        }
-        let clash = first.iter().any(|x| {
-            interferes
-                .get(x)
-                .is_some_and(|others| second.iter().any(|y| others.contains(y)))
-        });
-        if clash {
+        let (few, many) = if self.group(&a).len() < self.group(&b).len() {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        if let Some(others) = self.interferes.get(&many)
+            && self.group(&few).iter().any(|one| others.contains(one))
+        {
             return false;
         }
         let (keep, drop) = if a < b { (a, b) } else { (b, a) };
@@ -398,6 +398,16 @@ impl Groups {
             .entry(keep)
             .or_insert_with(|| vec![keep])
             .extend(dropped);
+        if let Some(mut less) = self.interferes.remove(&drop) {
+            let all = self.interferes.entry(keep).or_default();
+            if all.len() < less.len() {
+                std::mem::swap(all, &mut less);
+            }
+            all.extend(less);
+        }
+        if self.entry.remove(&drop) {
+            self.entry.insert(keep);
+        }
         true
     }
 }

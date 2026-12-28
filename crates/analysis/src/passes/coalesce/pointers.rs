@@ -78,13 +78,11 @@ pub(crate) fn reuse_pointers(ir: &mut FunctionIr) {
         return;
     }
     let (interferes, _, entry) = interference(ir, &|_| None);
-    let mut groups = Groups::default();
+    let mut groups = Groups::new(interferes, entry);
     for variables in origins.values() {
         for (at, variable) in variables.iter().enumerate() {
             for earlier in &variables[..at] {
-                if types[earlier] == types[variable]
-                    && groups.join(*earlier, *variable, &interferes, &entry)
-                {
+                if types[earlier] == types[variable] && groups.join(*earlier, *variable) {
                     break;
                 }
             }

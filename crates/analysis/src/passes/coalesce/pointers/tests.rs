@@ -245,9 +245,20 @@ fn entry_values_cannot_be_joined_even_through_a_non_entry_leader() {
         .stmts
         .splice(0..0, [store(FIRST, 8), store(SECOND, 8)]);
     assert_separate(ir);
-    let mut groups = Groups::default();
     let entry = [SECOND, SECOND + 1].into_iter().collect();
-    let interferes = FxHashMap::default();
-    assert!(groups.join(FIRST, SECOND, &interferes, &entry));
-    assert!(!groups.join(FIRST, SECOND + 1, &interferes, &entry));
+    let mut groups = Groups::new(FxHashMap::default(), entry);
+    assert!(groups.join(FIRST, SECOND));
+    assert!(!groups.join(FIRST, SECOND + 1));
+}
+
+#[test]
+fn a_group_interferes_with_what_each_of_its_variables_does() {
+    let (third, fourth) = (SECOND + 1, SECOND + 2);
+    let pairs = [(SECOND, third), (third, SECOND)];
+    let interferes = pairs.map(|(one, other)| (one, [other].into_iter().collect()));
+    let mut groups = Groups::new(interferes.into_iter().collect(), Default::default());
+    assert!(groups.join(FIRST, SECOND));
+    assert!(groups.join(third, fourth));
+    assert!(!groups.join(FIRST, fourth));
+    assert!(!groups.join(fourth, FIRST));
 }
