@@ -11,7 +11,7 @@ mod open;
 mod signatures;
 mod spill;
 
-pub use cache::Location as CacheLocation;
+pub use cache::{Location as CacheLocation, Storage};
 pub(crate) use description::signature as function_signature;
 pub use description::{
     Argument, ArgumentValue, Call, CallSite, CallSites, Gaps, Parameter, Signature, Summary,

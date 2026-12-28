@@ -278,11 +278,15 @@ impl Pass<'_> {
 
 impl Binary {
     /// What each of `functions` contributes to the structures the functions of the binary
-    /// share.
-    pub(super) fn summarize(&self, functions: &[u64]) -> Result<Vec<(u64, Option<Summary>)>> {
+    /// share. Their analyses go into `spill`.
+    pub(super) fn summarize(
+        &self,
+        functions: &[u64],
+        spill: Option<&Spill>,
+    ) -> Result<Vec<(u64, Option<Summary>)>> {
         let pass = Pass {
             binary: self,
-            stored: None,
+            stored: spill.map(|spill| (spill, false)),
             summarized: true,
             deadline: None,
             started: AtomicUsize::new(0),

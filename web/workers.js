@@ -8,9 +8,14 @@ const STEPS = [0.15, 0.2, 0.6];
 /** The bytes of a file that are worth another worker. */
 const LEAST = 64 << 10;
 
+/** The memory of the device in GB, as far as the browser tells it. */
+const MEMORY = /** @type {any} */ (navigator).deviceMemory ?? 8;
+/** The most bytes of analyses to keep. A function without one is analyzed when it is asked for. */
+const KEPT = Math.min(MEMORY / 8, 1) * (256 << 20);
+
 /** Together the workers take a quarter of the memory, each up to 80 MB and four times the file. */
 function helpersFor({ size }) {
-  const memory = (/** @type {any} */ (navigator).deviceMemory ?? 8) * 2 ** 28;
+  const memory = MEMORY * 2 ** 28;
   const fitting = Math.floor(memory / ((80 << 20) + 4 * size)) - 1;
   return Math.max(Math.min(navigator.hardwareConcurrency, MOST, fitting, Math.ceil(size / LEAST)), 1);
 }
@@ -58,20 +63,26 @@ class Instance {
     this.opened.catch(() => {});
   }
 
-  #send(message) {
+  #send(message, moved = []) {
     if (this.#ended) return Promise.reject(this.#ended);
     return new Promise((resolve, reject) => {
       this.#waiting.push({ resolve, reject });
-      this.#worker.postMessage(message);
+      this.#worker.postMessage(message, moved);
     });
   }
 
-  /** @param {Question} question */
-  async ask(question, found) {
+  /**
+   * @param {Question} question
+   * @param {Uint8Array[]} found
+   * @param {Uint8Array[]} analyses are moved to the worker, and leave the list
+   */
+  async ask(question, found, analyses = []) {
     await this.opened;
     const news = found.slice(this.given);
     this.given = found.length;
-    return this.#send({ ...question, found: news });
+    const moved = analyses.splice(0);
+    const buffers = moved.map(({ buffer }) => buffer);
+    return this.#send({ ...question, found: news, analyses: moved }, buffers);
   }
 
   end(reason = new DOMException("Stopped", "AbortError")) {
@@ -92,6 +103,9 @@ export class Workers {
   #isEnded = false;
   /** What every instance has to know, in the order it was found. */
   #found = [];
+  /** The analyses the first instance is still to be given, and the bytes there is room for. */
+  #analyses = [];
+  #room = KEPT;
 
   /** @param {string} [arch] which program of a file that holds several */
   constructor(file, arch) {
@@ -121,7 +135,7 @@ export class Workers {
     while (this.#questions.length) {
       const { question, resolve, reject } = this.#questions.shift();
       try {
-        resolve(await this.#first.ask(question, this.#found));
+        resolve(await this.#first.ask(question, this.#found, this.#analyses));
       } catch (error) {
         if (error.broken) this.#first = this.#replace(this.#first);
         reject(error);
@@ -175,8 +189,13 @@ export class Workers {
         }
         left.delete(next);
         try {
-          const found = await helper.ask({ name: "findPart", args: [parts[next].work] }, this.#found);
+          const question = { name: "findPart", args: [parts[next].work, this.#room > 0] };
+          const { found, analyses } = await helper.ask(question, this.#found);
           (awaited.has(next) ? this.#found : late).push(found);
+          if (analyses.length && analyses.length <= this.#room) {
+            this.#room -= analyses.length;
+            this.#analyses.push(analyses);
+          }
         } catch (error) {
           if (error.broken) {
             this.#helpers.delete(helper);

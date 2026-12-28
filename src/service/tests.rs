@@ -583,7 +583,7 @@ fn a_binary_divided_between_processes_shares_the_structures_of_one() {
                     functions.extend(of);
                 }
                 let by = at % processes.len();
-                let found = processes[by].find_part(&parts[at].work).unwrap();
+                let found = processes[by].find_part(&parts[at].work, None).unwrap();
                 for binary in &mut processes {
                     binary.add_found(&found).unwrap();
                 }
@@ -606,6 +606,80 @@ fn a_binary_divided_between_processes_shares_the_structures_of_one() {
             assert_eq!(divided, whole.decompile(addr, None).unwrap());
         }
         assert!(processes[0].add_found(&[0xff]).is_err());
+    }
+}
+
+/// Bytes that count how often they are read, one of them changed where they are `damaged`.
+struct Counted {
+    bytes: Vec<u8>,
+    damaged: bool,
+    reads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Storage for Counted {
+    fn read(&self, start: u64, length: u64) -> Option<Vec<u8>> {
+        self.reads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let range = start as usize..(start + length) as usize;
+        let mut bytes = self.bytes.get(range)?.to_vec();
+        if self.damaged && start > 8 {
+            bytes[0] ^= 1;
+        }
+        Some(bytes)
+    }
+}
+
+#[test]
+fn a_function_is_printed_alike_from_all_some_or_no_analyses_of_another_process() {
+    for name in ["rust_probe", "go_probe_arm64"] {
+        let mut other = fixture(name);
+        let mut found = Vec::new();
+        let mut analyses = Vec::new();
+        for step in Step::ALL {
+            let parts = other.divide(step).unwrap();
+            let mut done = vec![false; parts.len()];
+            while let Some(at) = (0..parts.len())
+                .find(|at| !done[*at] && parts[*at].after.iter().all(|before| done[*before]))
+            {
+                done[at] = true;
+                let mut made = Vec::new();
+                let part = other.find_part(&parts[at].work, Some(&mut made)).unwrap();
+                other.add_found(&part).unwrap();
+                found.push(part);
+                assert_eq!(made.is_empty(), step != Step::Structures);
+                analyses.extend((!made.is_empty()).then_some(made));
+            }
+        }
+        let all: usize = analyses.iter().map(Vec::len).sum();
+        let mut whole = fixture(name);
+        for (limit, damaged) in [(all, false), (16 << 10, false), (0, false), (all, true)] {
+            let mut binary = fixture(name);
+            for part in &found {
+                binary.add_found(part).unwrap();
+            }
+            let reads = std::sync::Arc::default();
+            let mut room = limit;
+            let mut kept = 0;
+            for bytes in &analyses {
+                if bytes.len() <= room {
+                    room -= bytes.len();
+                    kept += 1;
+                    binary.add_analyses(Box::new(Counted {
+                        bytes: bytes.clone(),
+                        damaged,
+                        reads: std::sync::Arc::clone(&reads),
+                    }));
+                }
+            }
+            let added = reads.load(std::sync::atomic::Ordering::Relaxed);
+            assert_eq!(kept > 0, limit > 0, "{name}");
+            for addr in whole.code_functions().into_iter().step_by(40) {
+                let printed = binary.decompile(addr, None).unwrap();
+                assert_eq!(printed, whole.decompile(addr, None).unwrap(), "{name}");
+            }
+            let read = reads.load(std::sync::atomic::Ordering::Relaxed) - added;
+            assert!(read > 0 || limit < all, "{name}: none is read");
+        }
     }
 }
 

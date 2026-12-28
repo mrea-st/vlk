@@ -6,6 +6,7 @@
 
 mod body;
 mod index;
+mod outside;
 
 use vlk::service::Step;
 use wasm_bindgen::prelude::wasm_bindgen;
@@ -45,6 +46,28 @@ pub struct Part {
     /// The parts of the step, by their places, that have to be done before.
     #[wasm_bindgen(readonly)]
     pub after: Vec<u32>,
+}
+
+/// What `findPart` gives. Each is there once.
+#[wasm_bindgen]
+pub struct Found {
+    found: Vec<u8>,
+    analyses: Vec<u8>,
+}
+
+#[wasm_bindgen]
+impl Found {
+    /// What `addFound` of the others takes.
+    #[wasm_bindgen(js_name = takeFound)]
+    pub fn take_found(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.found)
+    }
+
+    /// What `addAnalyses` takes; empty where there are none.
+    #[wasm_bindgen(js_name = takeAnalyses)]
+    pub fn take_analyses(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.analyses)
+    }
 }
 
 #[wasm_bindgen]
@@ -105,15 +128,29 @@ impl Binary {
         parts.collect::<Result<_, JsError>>().map(Some)
     }
 
-    /// Does the work of a part. The result is for `addFound` of the others.
+    /// Does the work of a part. With `analyses` it gives those it made too.
     #[wasm_bindgen(js_name = findPart)]
-    pub fn find_part(&self, work: &[u8]) -> Result<Vec<u8>, JsError> {
-        Ok(self.0.find_part(&postcard::from_bytes(work)?)?)
+    pub fn find_part(&self, work: &[u8], analyses: bool) -> Result<Found, JsError> {
+        let mut made = Vec::new();
+        let work = postcard::from_bytes(work)?;
+        let found = self.0.find_part(&work, analyses.then_some(&mut made))?;
+        Ok(Found {
+            found,
+            analyses: made,
+        })
     }
 
     #[wasm_bindgen(js_name = addFound)]
     pub fn add_found(&mut self, found: &[u8]) -> Result<(), JsError> {
         Ok(self.0.add_found(found)?)
+    }
+
+    /// Takes analyses another instance made, so that this one need not make them again. They
+    /// stay outside the memory of the module, which reads each when a function needs it.
+    #[wasm_bindgen(js_name = addAnalyses)]
+    pub fn add_analyses(&mut self, analyses: outside::Bytes) {
+        self.0
+            .add_analyses(Box::new(outside::Outside::new(analyses)));
     }
 
     /// Joins what was found, so that `decompile` need not.

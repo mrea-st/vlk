@@ -41,6 +41,9 @@ const code = binary.decompile(address);
 - The first `decompile`, `body` or `places` waits until the structures all functions
   share are found. `divide`, `findPart`, `addFound` and `share` have several instances do that together, as
   [`workers.js`](../../web/workers.js) does. Their number does not change the result.
+- `findPart` also gives the analyses it made, which `addAnalyses` takes. They stay outside the
+  module, and a function is printed two to four times as fast where those it asks for are there. Any of
+  them may be left out to save memory: the C is the same.
 - A failure vlk reports is thrown as an `Error`. Any other exception, such as a `RangeError` where
   the stack ran out, leaves the instance unusable.
 

@@ -13,9 +13,15 @@ async function open({ module, file, arch }) {
   return undefined;
 }
 
-function answer({ found, name, args }) {
+function answer({ found, analyses, name, args }) {
   for (const part of found) binary.addFound(part);
+  for (const part of analyses) binary.addAnalyses(part);
   const result = binary[name](...args);
+  if (name === "findPart") {
+    const part = { found: result.takeFound(), analyses: result.takeAnalyses() };
+    result.free();
+    return part;
+  }
   if (name !== "divide") return result;
   return result?.map((part) => {
     const { work, after } = part;
@@ -26,7 +32,8 @@ function answer({ found, name, args }) {
 
 onmessage = async ({ data }) => {
   try {
-    postMessage({ result: await (data.module ? open(data) : answer(data)) });
+    const result = await (data.module ? open(data) : answer(data));
+    postMessage({ result }, data.name === "findPart" ? [result.found.buffer, result.analyses.buffer] : []);
   } catch (error) {
     // After anything but an error that vlk reports the instance cannot be used.
     postMessage({ error: error.message, broken: error.constructor !== Error });

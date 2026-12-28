@@ -125,10 +125,16 @@ struct Placed {
     offset: u64,
 }
 
-/// The analyses a pass over the whole binary made, each read only when asked for.
+/// Bytes that lie outside of a [`super::Binary`].
+pub trait Storage: Send + Sync {
+    /// The `length` bytes from `start` on, if they are there.
+    fn read(&self, start: u64, length: u64) -> Option<Vec<u8>>;
+}
+
+/// Analyses that a pass over functions made, each read only when asked for.
 pub(super) struct Analyses {
-    path: PathBuf,
-    /// Where in the file they begin.
+    storage: Box<dyn Storage>,
+    /// Where in it they begin.
     offset: u64,
     places: BTreeMap<u64, Place>,
 }
@@ -141,14 +147,40 @@ struct Place {
 }
 
 impl Analyses {
-    /// The analysis of the function at `addr`, if the file still holds it undamaged.
+    /// Those that [`packed`] put into `storage`.
+    pub(super) fn unpacked(storage: Box<dyn Storage>) -> Option<Self> {
+        let length = u64::from_le_bytes(storage.read(0, 8)?.try_into().ok()?);
+        Some(Self {
+            places: postcard::from_bytes(&storage.read(8, length)?).ok()?,
+            offset: length.checked_add(8)?,
+            storage,
+        })
+    }
+
+    /// The analysis of the function at `addr`, if the storage still holds it undamaged.
     pub(super) fn load(&self, addr: u64) -> Option<Analysis> {
         let place = self.places.get(&addr)?;
         let start = self.offset.checked_add(place.start)?;
-        let bytes = read(&self.path, start, place.length)?;
+        let bytes = self.storage.read(start, place.length)?;
         (Sha256::digest(&bytes)[..] == place.checksum)
             .then(|| postcard::from_bytes(&bytes).ok())
             .flatten()
+    }
+}
+
+/// The analyses in `spill` as one run of bytes, for [`Analyses::unpacked`].
+pub(super) fn packed(spill: &Spill) -> Option<Vec<u8>> {
+    let (places, _) = saved_analyses(spill)?;
+    let analyses = spill.read(0, spill.length().ok()?.try_into().ok()?).ok()?;
+    let length = (places.len() as u64).to_le_bytes();
+    Some([&length[..], &places, &analyses].concat())
+}
+
+struct File(PathBuf);
+
+impl Storage for File {
+    fn read(&self, start: u64, length: u64) -> Option<Vec<u8>> {
+        read(&self.0, start, length)
     }
 }
 
@@ -388,7 +420,7 @@ impl Cache {
             return None;
         };
         Some(Analyses {
-            path: self.path.clone(),
+            storage: Box::new(File(self.path.clone())),
             offset: self.end()?,
             places,
         })

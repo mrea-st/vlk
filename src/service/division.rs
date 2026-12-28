@@ -8,6 +8,8 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use super::Binary;
+use super::cache::{Analyses, Storage, packed};
+use super::spill::Spill;
 use crate::analysis::{import_arguments, shared_structures, summary};
 use crate::error::{Error, Result};
 use crate::program::{BodyShown, ImportArguments, ParameterKinds, Summary};
@@ -109,8 +111,9 @@ impl Binary {
     }
 
     /// Does a part, and gives what it found for [`Self::add_found`] of another process of
-    /// the same build.
-    pub fn find_part(&self, work: &Work) -> Result<Vec<u8>> {
+    /// the same build. Where the part analyzes whole functions, `analyses` takes what
+    /// [`Self::add_analyses`] of that process needs to print them without doing so again.
+    pub fn find_part(&self, work: &Work, analyses: Option<&mut Vec<u8>>) -> Result<Vec<u8>> {
         let facts = self.program.facts();
         let found = match work {
             Work::Bodies(functions) => {
@@ -131,7 +134,14 @@ impl Binary {
                 });
                 Found::Summaries(summaries.collect())
             }
-            Work::Structures(functions) => Found::Structures(self.summarize(functions)?),
+            Work::Structures(functions) => {
+                let spill = analyses.is_some().then(Spill::new);
+                let summaries = self.summarize(functions, spill.as_ref())?;
+                if let (Some(analyses), Some(spill)) = (analyses, spill) {
+                    *analyses = packed(&spill).unwrap_or_default();
+                }
+                Found::Structures(summaries)
+            }
         };
         encoded(&found)
     }
@@ -163,6 +173,15 @@ impl Binary {
             }
         }
         Ok(())
+    }
+
+    /// Reads analyses that [`Self::find_part`] of another process gave from `storage` when a
+    /// function needs them. One the storage has no more is made again.
+    pub fn add_analyses(&mut self, storage: Box<dyn Storage>) {
+        if let Some(analyses) = Analyses::unpacked(storage) {
+            let spill = self.derived.spill.get_or_insert_with(Spill::new);
+            spill.add(analyses);
+        }
     }
 }
 

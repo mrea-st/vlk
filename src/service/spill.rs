@@ -15,7 +15,7 @@ pub(super) struct Spill {
     file: Mutex<Box<dyn Bytes>>,
     stored: Mutex<FxHashMap<u64, Stored>>,
     /// Those an earlier process made.
-    saved: Option<Analyses>,
+    saved: Vec<Analyses>,
 }
 
 trait Bytes: Read + Write + Seek + Send {}
@@ -45,15 +45,19 @@ impl Spill {
             path,
             file: Mutex::new(file),
             stored: Mutex::default(),
-            saved: None,
+            saved: Vec::new(),
         }
     }
 
     /// The same, where `saved` holds analyses already.
     pub(super) fn over(saved: Analyses) -> Self {
         let mut spill = Self::new();
-        spill.saved = Some(saved);
+        spill.add(saved);
         spill
+    }
+
+    pub(super) fn add(&mut self, saved: Analyses) {
+        self.saved.push(saved);
     }
 
     /// Where in what [`Self::copy`] writes the analysis of each function made here is.
@@ -96,7 +100,7 @@ impl Spill {
     pub(super) fn load(&self, addr: u64) -> Option<Result<Result<Analysis, LiftError>>> {
         let stored = self.stored.lock().expect("spill lock").get(&addr).cloned();
         let Some(stored) = stored else {
-            let analysis = self.saved.as_ref()?.load(addr)?;
+            let analysis = self.saved.iter().find_map(|saved| saved.load(addr))?;
             return Some(Ok(Ok(analysis)));
         };
         let (start, len) = match stored {

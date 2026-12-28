@@ -1,10 +1,11 @@
 // Compares what the WebAssembly build prints with what the native build does:
 //
-//     node compare.mjs [--functions N] [--instances N] VLK PACKAGE FILE...
+//     node compare.mjs [--functions N] [--instances N] [--kept BYTES] VLK PACKAGE FILE...
 //
 // VLK is the native program, PACKAGE the directory wasm-bindgen wrote and N how many functions
 // of each file to take, spread over all of them; without it all are. Several instances divide
-// between them what the first function waits for. The native program reads a copy of each
+// between them what the first function waits for, and the first keeps up to BYTES of the
+// analyses the others made, all unless told. The native program reads a copy of each
 // file that lies alone, since the other build sees no debug file beside it.
 
 import { spawn } from "node:child_process";
@@ -20,6 +21,7 @@ const { values, positionals } = parseArgs({
   options: {
     functions: { type: "string", default: "Infinity" },
     instances: { type: "string", default: "1" },
+    kept: { type: "string", default: "Infinity" },
   },
 });
 const [vlk, packageDirectory, ...files] = positionals;
@@ -40,14 +42,22 @@ for (let at = 0; at < Number(values.instances); at += 1) Binaries.push(await ins
 /** Has the instances do in turn what the first function waits for. */
 function divide(binary, others) {
   const all = [binary, ...others];
+  let room = Number(values.kept);
   for (let step = 0; ; step += 1) {
     const parts = binary.divide(step);
     if (!parts) break;
     const left = new Map(parts.entries());
     for (let turn = 0; left.size; turn += 1) {
       const [at, part] = [...left].find(([, part]) => part.after.every((before) => !left.has(before)));
-      const found = all[turn % all.length].findPart(part.work);
+      const result = all[turn % all.length].findPart(part.work, room > 0);
+      const found = result.takeFound();
+      const analyses = result.takeAnalyses();
+      result.free();
       for (const instance of all) instance.addFound(found);
+      if (analyses.length && analyses.length <= room) {
+        room -= analyses.length;
+        binary.addAnalyses(analyses);
+      }
       left.delete(at);
     }
   }
