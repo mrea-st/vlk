@@ -2,6 +2,9 @@
 //! accesses share and the members that name each of them. Stack regions and
 //! recovered structures declare their overlapping accesses this way.
 
+use std::borrow::Cow;
+use std::cmp::Reverse;
+
 /// The size of the aligned cell of one, two, four or eight bytes that the
 /// overlapping accesses `group` (offset from the object's start, width)
 /// fill, each a whole number of its widths into the object.
@@ -74,20 +77,54 @@ pub fn members(size: u8, views: &[(i64, u8, bool)]) -> Vec<String> {
 
 type Fields = Vec<(u64, super::CType)>;
 
-pub fn cells(fields: &[(u64, super::CType)], pointer: u8) -> Vec<(u64, u64, Fields)> {
-    let width = |ty: &super::CType| ty.size(pointer).map_or(0, u64::from);
-    let mut sorted: Fields = fields.to_vec();
-    sorted.sort_by_key(|(offset, ty)| (*offset, std::cmp::Reverse(width(ty))));
-    let mut cells: Vec<(u64, u64, Fields)> = Vec::new();
-    for (offset, ty) in sorted {
-        let end = offset.saturating_add(width(&ty));
-        match cells.last_mut() {
-            Some((start, size, members)) if offset < start.saturating_add(*size) => {
-                *size = (*size).max(end.saturating_sub(*start));
-                members.push((offset, ty));
-            }
-            _ => cells.push((offset, end.saturating_sub(offset), vec![(offset, ty)])),
+/// The fields of a structure by the cells they share: those that overlap have one.
+pub struct Cells<'f> {
+    /// By offset, the widest first.
+    fields: Cow<'f, [(u64, super::CType)]>,
+    pointer: u8,
+}
+
+impl<'f> Cells<'f> {
+    #[must_use]
+    pub fn of(fields: &'f [(u64, super::CType)], pointer: u8) -> Self {
+        let place = |(offset, ty): &(u64, super::CType)| (*offset, Reverse(width(ty, pointer)));
+        let mut fields = Cow::Borrowed(fields);
+        if !fields.is_sorted_by_key(place) {
+            fields.to_mut().sort_by_key(place);
         }
+        Self { fields, pointer }
     }
-    cells
+
+    /// Where each begins, its bytes and its fields.
+    pub fn iter(&self) -> impl Iterator<Item = (u64, u64, &[(u64, super::CType)])> {
+        let mut left = &*self.fields;
+        std::iter::from_fn(move || {
+            let (start, ty) = left.first()?;
+            let bytes = |(offset, ty): &(u64, super::CType)| {
+                let end = offset.saturating_add(width(ty, self.pointer));
+                end.saturating_sub(*start)
+            };
+            let mut size = width(ty, self.pointer).min(u64::MAX - start);
+            let mut count = 1;
+            while let Some(field) = left.get(count)
+                && field.0 < start.saturating_add(size)
+            {
+                size = size.max(bytes(field));
+                count += 1;
+            }
+            let (cell, rest) = left.split_at(count);
+            left = rest;
+            Some((*start, size, cell))
+        })
+    }
+}
+
+fn width(ty: &super::CType, pointer: u8) -> u64 {
+    ty.size(pointer).map_or(0, u64::from)
+}
+
+pub fn cells(fields: &[(u64, super::CType)], pointer: u8) -> Vec<(u64, u64, Fields)> {
+    (Cells::of(fields, pointer).iter())
+        .map(|(start, size, fields)| (start, size, fields.to_vec()))
+        .collect()
 }

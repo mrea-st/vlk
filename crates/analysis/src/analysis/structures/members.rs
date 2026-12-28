@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use vlk_arch::arch::RegisterIndex;
 
+use vlk_types::types::unions::{Cells, cell};
 use vlk_types::types::{CType, Structure};
 
 /// An access through the structure's pointer at `constant` plus an index scaled by
@@ -144,7 +145,7 @@ impl Layout {
 
     /// How many members the structure declares.
     pub(crate) fn members(&self, pointer: u8) -> usize {
-        vlk_types::types::unions::cells(&self.fields, pointer).len() + self.arrays.len()
+        Cells::of(&self.fields, pointer).iter().count() + self.arrays.len()
     }
 }
 
@@ -212,8 +213,7 @@ pub(super) fn place(
             // The fields of an element sit where C would place them.
             !crossed
                 && start >= previous_end
-                && Layout::scalars(settled.clone())
-                    .alignment(Some(stride), 0)
+                && alignment(settled, &[], Some(stride), 0)
                     .is_some_and(|alignment| start.is_multiple_of(alignment))
         }) else {
             continue;
@@ -235,16 +235,17 @@ pub(super) fn place(
 /// signed when one of them extends its sign, and one read as a pointer elsewhere is
 /// that pointer when it is as wide as `pointer`, the target's pointer, while a
 /// different width there conflicts.
-pub(crate) fn view(
-    fields: &mut BTreeMap<u64, CType>,
-    offset: u64,
-    ty: &CType,
-    pointer: u8,
-) -> bool {
-    let Some(known) = fields.get_mut(&offset) else {
-        fields.insert(offset, ty.clone());
-        return true;
-    };
+fn view(fields: &mut Vec<(u64, CType)>, offset: u64, ty: &CType, pointer: u8) -> bool {
+    match fields.binary_search_by_key(&offset, |(known, _)| *known) {
+        Ok(at) => view_as(&mut fields[at].1, ty, pointer),
+        Err(at) => {
+            fields.insert(at, (offset, ty.clone()));
+            true
+        }
+    }
+}
+
+fn view_as(known: &mut CType, ty: &CType, pointer: u8) -> bool {
     match (known, ty) {
         (
             CType::Int {
@@ -287,6 +288,7 @@ fn word_wide(ty: &CType, pointer: u8) -> bool {
 fn width(ty: &CType, pointer: u8) -> Option<u64> {
     match ty {
         CType::Pointer(_) => Some(u64::from(pointer)),
+        CType::Int { bytes, .. } => Some(u64::from(*bytes)),
         other => other.integer().map(|(bits, _)| u64::from(bits / 8)),
     }
 }
@@ -336,22 +338,32 @@ impl Layout {
     /// or members past the element size of an array of them. A union one of them reads
     /// stays a union where the other reads one of its views or none.
     pub(crate) fn merged(&self, other: &Layout, size: Option<u64>, pointer: u8) -> Option<Layout> {
-        let mut arrays: BTreeMap<u64, (u64, BTreeMap<u64, CType>, u64)> = BTreeMap::new();
+        let mut arrays: Vec<ArrayMember> = Vec::with_capacity(self.arrays.len());
         for array in self.arrays.iter().chain(&other.arrays) {
-            let (stride, fields, reach) = arrays
-                .entry(array.offset)
-                .or_insert_with(|| (array.stride, BTreeMap::new(), 1));
-            if *stride != array.stride {
+            let at = arrays
+                .binary_search_by_key(&array.offset, |known| known.offset)
+                .unwrap_or_else(|at| {
+                    let fields = Vec::with_capacity(array.fields.len());
+                    let first = ArrayMember {
+                        fields,
+                        reach: 1,
+                        ..*array
+                    };
+                    arrays.insert(at, first);
+                    at
+                });
+            let known = &mut arrays[at];
+            if known.stride != array.stride {
                 return None;
             }
-            *reach = (*reach).max(array.reach);
+            known.reach = known.reach.max(array.reach);
             for (offset, ty) in &array.fields {
-                if !view(fields, *offset, ty, pointer) {
+                if !view(&mut known.fields, *offset, ty, pointer) {
                     return None;
                 }
             }
         }
-        let mut fields: Vec<(u64, CType)> = Vec::new();
+        let mut fields: Vec<(u64, CType)> = Vec::with_capacity(self.fields.len());
         let mut ours = 0;
         for (side, (offset, ty)) in self
             .fields
@@ -360,12 +372,13 @@ impl Layout {
             .chain(other.fields.iter().map(|field| (1, field)))
         {
             // A field inside the first element of an array is a field of its elements.
-            if let Some((start, (_, element, _))) = arrays
-                .range_mut(..=*offset)
-                .next_back()
-                .filter(|(start, (stride, _, _))| offset - **start < *stride)
+            let after = arrays.partition_point(|array| array.offset <= *offset);
+            if let Some(array) = arrays[..after]
+                .last_mut()
+                .filter(|array| offset - array.offset < array.stride)
             {
-                if !view(element, offset - *start, ty, pointer) {
+                let within = offset - array.offset;
+                if !view(&mut array.fields, within, ty, pointer) {
                     return None;
                 }
                 continue;
@@ -377,37 +390,24 @@ impl Layout {
                 continue;
             }
             let overlapping = |(known, ty): &(u64, CType)| {
-                width_or_zero(ty, pointer).saturating_add(*known) > *offset
-                    && *known < offset.saturating_add(width)
+                *known < offset.saturating_add(width)
+                    && width_or_zero(ty, pointer).saturating_add(*known) > *offset
             };
             let same = fields.iter().position(|(known, known_ty)| {
                 *known == *offset && width_or_zero(known_ty, pointer) == width
             });
             match same {
                 Some(at) => {
-                    let mut one = BTreeMap::from([(0, fields[at].1.clone())]);
-                    if !view(&mut one, 0, ty, pointer) {
+                    if !view_as(&mut fields[at].1, ty, pointer) {
                         return None;
                     }
-                    fields[at].1 = one.remove(&0).expect("the field viewed");
                 }
                 None if fields[..ours].iter().any(overlapping) => return None,
                 None => fields.push((*offset, ty.clone())),
             }
         }
         fields.sort_by_key(|(offset, ty)| (*offset, std::cmp::Reverse(width_or_zero(ty, pointer))));
-        let layout = Layout {
-            fields,
-            arrays: arrays
-                .into_iter()
-                .map(|(offset, (stride, fields, reach))| ArrayMember {
-                    offset,
-                    stride,
-                    fields: fields.into_iter().collect(),
-                    reach,
-                })
-                .collect(),
-        };
+        let layout = Layout { fields, arrays };
         layout.placed(size, pointer).then_some(layout)
     }
 
@@ -419,46 +419,56 @@ impl Layout {
 
     /// The alignment of a structure whose members are [`Layout::placed`].
     fn alignment(&self, size: Option<u64>, pointer: u8) -> Option<u64> {
-        let mut spans: Vec<(u64, u64, u64)> = Vec::new();
-        for (start, span, fields) in vlk_types::types::unions::cells(&self.fields, pointer) {
-            let views = fields
-                .iter()
-                .map(|(offset, ty)| {
-                    let width = u8::try_from(width(ty, pointer)?).ok()?;
-                    Some((i64::try_from(offset.checked_sub(start)?).ok()?, width))
-                })
-                .collect::<Option<Vec<(i64, u8)>>>()?;
-            let alignment = match views.as_slice() {
-                [(_, width)] => u64::from(*width),
-                _ => u64::from(vlk_types::types::unions::cell(&views)?),
-            };
-            spans.push((start, span, alignment));
-        }
-        for array in &self.arrays {
-            let element = Layout::scalars(array.fields.clone());
-            let alignment = element.alignment(Some(array.stride), pointer)?;
-            spans.push((array.offset, array.end() - array.offset, alignment));
-        }
-        spans.sort_unstable();
-        let mut end = 0;
-        for (offset, span, alignment) in &spans {
-            if *offset < end || !offset.is_multiple_of(*alignment) {
-                return None;
-            }
-            end = offset.checked_add(*span)?;
-        }
-        let alignment = spans.iter().map(|(_, _, alignment)| *alignment).max();
-        let alignment = alignment.unwrap_or(1);
-        size.is_none_or(|size| end <= size && size.is_multiple_of(alignment))
-            .then_some(alignment)
+        alignment(&self.fields, &self.arrays, size, pointer)
     }
 
     /// Whether some of its fields overlap.
     pub(super) fn has_union(&self, pointer: u8) -> bool {
-        vlk_types::types::unions::cells(&self.fields, pointer).len() < self.fields.len()
+        Cells::of(&self.fields, pointer).iter().count() < self.fields.len()
     }
 }
 
 fn width_or_zero(ty: &CType, pointer: u8) -> u64 {
     width(ty, pointer).unwrap_or(0)
+}
+
+fn alignment(
+    fields: &[(u64, CType)],
+    arrays: &[ArrayMember],
+    size: Option<u64>,
+    pointer: u8,
+) -> Option<u64> {
+    let cells = Cells::of(fields, pointer);
+    let mut spans: Vec<(u64, u64, u64)> = Vec::with_capacity(fields.len() + arrays.len());
+    for (start, span, fields) in cells.iter() {
+        let width = |ty| u8::try_from(width(ty, pointer)?).ok();
+        let alignment = match fields {
+            [(_, ty)] => width(ty)?,
+            _ => {
+                let views = (fields.iter())
+                    .map(|(offset, ty)| {
+                        Some((i64::try_from(offset.checked_sub(start)?).ok()?, width(ty)?))
+                    })
+                    .collect::<Option<Vec<(i64, u8)>>>()?;
+                cell(&views)?
+            }
+        };
+        spans.push((start, span, u64::from(alignment)));
+    }
+    for array in arrays {
+        let alignment = alignment(&array.fields, &[], Some(array.stride), pointer)?;
+        spans.push((array.offset, array.end() - array.offset, alignment));
+    }
+    spans.sort_unstable();
+    let mut end = 0;
+    for (offset, span, alignment) in &spans {
+        if *offset < end || !offset.is_multiple_of(*alignment) {
+            return None;
+        }
+        end = offset.checked_add(*span)?;
+    }
+    let alignment = spans.iter().map(|(_, _, alignment)| *alignment).max();
+    let alignment = alignment.unwrap_or(1);
+    size.is_none_or(|size| end <= size && size.is_multiple_of(alignment))
+        .then_some(alignment)
 }

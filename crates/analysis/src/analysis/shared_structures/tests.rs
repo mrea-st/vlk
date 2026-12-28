@@ -576,6 +576,28 @@ fn equal_layouts_whose_fields_point_to_other_types_have_names_of_their_own() {
 }
 
 #[test]
+fn a_field_known_as_a_pointer_is_alike_one_shown_to_hold_it() {
+    let bytes = CType::pointer_to(CType::int(1, false));
+    let reader = |addr, field: &CType| {
+        let mut ir = function(addr, &[(8, 8)]);
+        let pointer = RegRef::new(VARIABLE_BASE, 64);
+        ir.code.blocks[0].stmts.extend([
+            Stmt::assign(pointer, Expr::load(Expr::reg(7, 64), 8)),
+            Stmt::ret(Expr::load(Expr::reg(VARIABLE_BASE, 64), 1)),
+        ]);
+        ir.declaration.ret_type = CType::U64;
+        recover(&mut ir);
+        ir.types.structures[0].fields[0].1 = field.clone();
+        ir
+    };
+    let (mut known, mut shown) = (reader(1, &bytes), reader(2, &CType::U64));
+    share(&mut [&mut known, &mut shown], &[]);
+    let [known, shown] = [known, shown].map(|ir| ir.types.structures[0].clone());
+    assert_eq!(shown.fields[0].1, bytes);
+    assert_eq!(known, shown);
+}
+
+#[test]
 fn adding_fields_keeps_the_tag() {
     let mut first = function(1, &[(0, 4), (8, 4)]);
     let mut middle = function(2, &[(16, 4)]);

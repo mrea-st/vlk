@@ -999,38 +999,69 @@ fn held_fields(
 
 /// Gives each field of `structure` as wide as a pointer and outside a union the pointer
 /// type of what `seen` says it holds, where it says it holds only pointers.
-pub fn settle_pointer_fields(
+fn settle_pointer_fields(
     structure: &mut vlk_types::types::Structure,
     pointer: u8,
     seen: impl Fn(u64) -> Option<Vec<CType>>,
 ) {
-    // A field sharing its cell with others is a member of a union.
-    let shared: FxHashSet<u64> = vlk_types::types::unions::cells(&structure.fields, pointer)
-        .into_iter()
-        .filter(|(_, _, fields)| fields.len() > 1)
-        .flat_map(|(_, _, fields)| fields.into_iter().map(|(offset, _)| offset))
-        .collect();
-    for (offset, ty) in &mut structure.fields {
-        if ty.integer().map(|(bits, _)| bits) != Some(8 * u32::from(pointer))
-            || shared.contains(offset)
-        {
-            continue;
-        }
+    for field in pointer_wide_fields(structure, pointer) {
+        let (offset, ty) = &mut structure.fields[field];
         let Some(seen) = seen(*offset) else {
             continue;
         };
-        // Where some say only that it is a pointer, the others say to what.
-        let specific: Vec<&CType> = seen
-            .iter()
-            .filter(|seen| !vlk_prototypes::prototypes::void_pointer(seen))
-            .collect();
-        *ty = match specific.split_first() {
-            Some((first, rest)) if rest.iter().all(|other| other == first) => (*first).clone(),
-            Some(_) => CType::pointer_to(CType::Void),
-            None if seen.is_empty() => continue,
-            None => CType::pointer_to(CType::Void),
+        *ty = match held(&seen, |seen| vlk_prototypes::prototypes::void_pointer(seen)) {
+            Held::Nothing => continue,
+            Held::Any => CType::pointer_to(CType::Void),
+            Held::To(one) => one.clone(),
         };
     }
+}
+
+/// The places of the fields as wide as a pointer, but for members of a union: fields that
+/// share their cell with others.
+pub fn pointer_wide_fields(structure: &vlk_types::types::Structure, pointer: u8) -> Vec<usize> {
+    let cells = vlk_types::types::unions::Cells::of(&structure.fields, pointer);
+    let shared: FxHashSet<u64> = cells
+        .iter()
+        .filter(|(_, _, fields)| fields.len() > 1)
+        .flat_map(|(_, _, fields)| fields.iter().map(|(offset, _)| *offset))
+        .collect();
+    let wide = |(offset, ty): &(u64, CType)| {
+        ty.integer().map(|(bits, _)| bits) == Some(8 * u32::from(pointer))
+            && !shared.contains(offset)
+    };
+    (structure.fields.iter().enumerate())
+        .filter(|(_, field)| wide(field))
+        .map(|(at, _)| at)
+        .collect()
+}
+
+/// The pointers a field holds.
+#[derive(PartialEq, Eq, Hash)]
+pub enum Held<T> {
+    Nothing,
+    Any,
+    To(T),
+}
+
+/// What a field holds that was `seen` to hold these: where some say only that it `is_any`
+/// pointer, the others say to what.
+pub fn held<T: PartialEq>(
+    seen: impl IntoIterator<Item = T>,
+    is_any: impl Fn(&T) -> bool,
+) -> Held<T> {
+    let mut held = Held::Nothing;
+    let mut to = None;
+    for one in seen {
+        if is_any(&one) {
+            held = Held::Any;
+        } else if to.as_ref().is_some_and(|to| *to != one) {
+            return Held::Any;
+        } else {
+            to = Some(one);
+        }
+    }
+    to.map_or(held, Held::To)
 }
 
 /// Notes the fields whose value `expr` reads through: the pointer to an access of the

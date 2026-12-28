@@ -9,6 +9,7 @@ use vlk_types::types::{CType, CallKind, Structure};
 
 use super::structures::{Accesses, Copies, Layout, Settings, Strides, constant_of, element_name};
 use crate::types::declared_pointers::{FrameSlots, holds_pointer};
+use crate::types::variables::{Held, held};
 
 #[cfg(test)]
 mod tests;
@@ -539,7 +540,9 @@ enum Evidence {
 #[derive(Clone)]
 struct Class {
     nodes: Vec<usize>,
-    layout: Layout,
+    /// Those whose evidence the layout was made from; that of the others was in it.
+    telling: Rc<[usize]>,
+    layout: Rc<Layout>,
     size: Option<u64>,
     seeded: bool,
     accessed: usize,
@@ -549,20 +552,34 @@ struct Class {
 }
 
 /// What the evidence of some nodes shows together for an element size.
-struct Shown<'c> {
+struct Shown {
     size: Option<u64>,
-    layout: Cow<'c, Layout>,
+    telling: Rc<[usize]>,
+    layout: Rc<Layout>,
     seeded: bool,
     accessed: usize,
 }
 
-impl Shown<'_> {
+impl Shown {
     fn nothing(size: Option<u64>) -> Self {
         Self {
             size,
-            layout: Cow::Owned(Layout::default()),
+            telling: Rc::default(),
+            layout: Rc::default(),
             seeded: false,
             accessed: 0,
+        }
+    }
+}
+
+impl Class {
+    fn shown(&self) -> Shown {
+        Shown {
+            size: self.size,
+            telling: Rc::clone(&self.telling),
+            layout: Rc::clone(&self.layout),
+            seeded: self.seeded,
+            accessed: self.accessed,
         }
     }
 }
@@ -674,7 +691,7 @@ impl<'s> Unifier<'_, 's> {
     }
 
     /// `shown` with what `nodes` show, or None where their evidence conflicts.
-    fn extended<'c>(&mut self, mut shown: Shown<'c>, nodes: &[usize]) -> Option<Shown<'c>> {
+    fn extended(&mut self, mut shown: Shown, nodes: &[usize]) -> Option<Shown> {
         let (size, pointer) = (shown.size, self.pointer);
         for &node in nodes {
             let seeded = self.flow.seeds[node].is_some();
@@ -683,7 +700,8 @@ impl<'s> Unifier<'_, 's> {
                 Evidence::Fixed => return None,
                 Evidence::Layout { layout, accessed } => {
                     if !shown.layout.includes(layout, pointer) {
-                        shown.layout = Cow::Owned(shown.layout.merged(layout, size, pointer)?);
+                        shown.layout = Rc::new(shown.layout.merged(layout, size, pointer)?);
+                        shown.telling = shown.telling.iter().copied().chain([node]).collect();
                     }
                     shown.seeded |= seeded;
                     shown.accessed += usize::from(*accessed);
@@ -707,7 +725,8 @@ impl<'s> Unifier<'_, 's> {
         let shown = shown.unwrap_or_else(|| Shown::nothing(size));
         Class {
             nodes: vec![node],
-            layout: shown.layout.into_owned(),
+            telling: shown.telling,
+            layout: shown.layout,
             size,
             seeded: shown.seeded,
             accessed: shown.accessed,
@@ -734,34 +753,28 @@ impl<'s> Unifier<'_, 's> {
             self.classes.of[b] = Some(second);
             return false;
         };
-        let (size, seeded, accessed) = (shown.size, shown.seeded, shown.accessed);
-        let layout = match shown.layout {
-            Cow::Owned(layout) => Some(layout),
-            Cow::Borrowed(_) => None,
+        let mut nodes = match Rc::try_unwrap(first) {
+            Ok(first) => first.nodes,
+            Err(first) => first.nodes.clone(),
         };
-        let mut first = Rc::unwrap_or_clone(first);
-        first.layout = layout.unwrap_or(first.layout);
-        first.nodes.extend(&second.nodes);
+        nodes.extend(&second.nodes);
         let (keep, gone) = (a.min(b), a.max(b));
         self.classes.root[gone] = keep;
         self.classes.of[keep] = Some(Rc::new(Class {
-            size,
-            seeded,
-            accessed,
+            nodes,
+            telling: shown.telling,
+            layout: shown.layout,
+            size: shown.size,
+            seeded: shown.seeded,
+            accessed: shown.accessed,
             agrees: true,
-            ..first
         }));
         true
     }
 
     /// What the nodes of `first` and `second` show together, or None where their evidence
     /// conflicts.
-    fn merged<'c>(
-        &mut self,
-        first: &'c Class,
-        second: &Class,
-        argument: bool,
-    ) -> Option<Shown<'c>> {
+    fn merged(&mut self, first: &Class, second: &Class, argument: bool) -> Option<Shown> {
         if argument
             && second.layout.first_member_only()
             && (first.layout.fields.iter().any(|(offset, _)| *offset != 0)
@@ -783,16 +796,26 @@ impl<'s> Unifier<'_, 's> {
         // The nodes add their evidence in order, so with the same element size
         // the second class goes on from what the first already found.
         let shown = if first.size == size {
-            first.agrees.then_some(Shown {
-                size,
-                layout: Cow::Borrowed(&first.layout),
-                seeded: first.seeded,
-                accessed: first.accessed,
-            })
+            first.agrees.then(|| first.shown())
         } else {
             self.extended(Shown::nothing(size), &first.nodes)
+        }?;
+        if second.size != size || !second.agrees {
+            return self.extended(shown, &second.nodes);
+        }
+        // What was in the evidence before a node of the second class is so with that of the
+        // first as well.
+        let (seeded, accessed) = (shown.seeded, shown.accessed);
+        let together = if shown.layout.is_empty() {
+            second.shown()
+        } else {
+            self.extended(shown, &second.telling)?
         };
-        self.extended(shown?, &second.nodes)
+        Some(Shown {
+            seeded: seeded || second.seeded,
+            accessed: accessed + second.accessed,
+            ..together
+        })
     }
 
     /// Whether a node of `class` shows anything of what it points at.
@@ -919,6 +942,31 @@ impl Shared {
             nodes,
         }
     }
+
+    /// The functions that recovered a layout for it, each with its tag there.
+    fn seeds(&self) -> impl Iterator<Item = (usize, &str)> {
+        (self.nodes.iter()).filter_map(|(node, seed)| Some((node.function()?, seed.as_deref()?)))
+    }
+
+    /// It and the elements of its arrays that are structures.
+    fn structures(&self) -> impl Iterator<Item = &Structure> {
+        std::iter::once(&self.declared).chain(&self.inner)
+    }
+
+    /// What each of [`Self::structures`] is.
+    fn parts(&self) -> impl Iterator<Item = Part> {
+        let elements = self
+            .declared
+            .fields
+            .iter()
+            .filter_map(|(offset, ty)| match ty {
+                CType::Array(element) => {
+                    matches!(**element, CType::Named(_)).then_some(Some(*offset))
+                }
+                _ => None,
+            });
+        std::iter::once(None).chain(elements)
+    }
 }
 
 /// The structures a set of functions share along the pointer flow between them.
@@ -1012,7 +1060,7 @@ impl Sharing {
                     .push((*size, layout.as_ref()));
             }
         }
-        let mut layouts: Vec<(Layout, Option<u64>)> = Vec::new();
+        let mut layouts: Vec<(Rc<Layout>, Option<u64>)> = Vec::new();
         let mut shared: Vec<Shared> = Vec::new();
         let mut by_function: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         for class in classes {
@@ -1048,32 +1096,9 @@ impl Sharing {
             shared.push(Shared::named("", &class.layout, class.size, nodes));
             layouts.push((class.layout, class.size));
         }
-        let declare = |shared: &mut [Shared], name: &dyn Fn(usize) -> String| {
-            for (at, (one, (layout, size))) in shared.iter_mut().zip(&layouts).enumerate() {
-                *one = Shared::named(&name(at), layout, *size, std::mem::take(&mut one.nodes));
-            }
-            settle_fields(shared, &summaries, pointer);
-        };
-        // Structures have one name only where they are declared alike, down to what their
-        // fields point to: each round takes those apart that the names of the round
-        // before, in the types of their fields, still tell from one another.
-        let mut groups = vec![0; shared.len()];
-        let mut count = 0;
-        loop {
-            declare(&mut shared, &|at| format!("?{}", groups[at]));
-            let mut known: BTreeMap<String, usize> = BTreeMap::new();
-            groups = (shared.iter().zip(&groups))
-                .map(|(one, group)| {
-                    let next = known.len();
-                    let declared = format!("{group} {:?} {:?}", one.declared, one.inner);
-                    *known.entry(declared).or_insert(next)
-                })
-                .collect();
-            if known.len() == count {
-                break;
-            }
-            count = known.len();
-        }
+        // Structures have one name only where they are declared alike.
+        let pointers = field_pointers_of(&shared, &summaries);
+        let groups = declared_alike(&shared, &pointers);
         let mut names: Vec<String> = Vec::new();
         let mut serial = 1;
         for (group, (layout, size)) in groups.iter().zip(&layouts) {
@@ -1098,7 +1123,28 @@ impl Sharing {
                 }
             });
         }
-        declare(&mut shared, &|at| names[groups[at]].clone());
+        let name = |at: usize| names[groups[at]].as_str();
+        for (at, (one, (layout, size))) in shared.iter_mut().zip(&layouts).enumerate() {
+            *one = Shared::named(name(at), layout, *size, std::mem::take(&mut one.nodes));
+            for field in &pointers[at] {
+                let seen = field.seen.iter().map(|seen| match *seen {
+                    FieldType::Own(ty) => ty.clone(),
+                    FieldType::Shared(at, part) => {
+                        CType::pointer_to(CType::Named(format!("struct {}", tag(name(at), part))))
+                    }
+                });
+                let ty = match held(seen, vlk_prototypes::prototypes::void_pointer) {
+                    Held::Nothing => continue,
+                    Held::Any => CType::pointer_to(CType::Void),
+                    Held::To(ty) => ty,
+                };
+                let mut structures = std::iter::once(&mut one.declared).chain(&mut one.inner);
+                let structure = structures
+                    .nth(field.of)
+                    .expect("a structure it was found in");
+                structure.fields[field.at].1 = ty;
+            }
+        }
         let mut named: Vec<(u64, u8, u32)> = (summaries.iter().zip(0..))
             .flat_map(|(summary, function)| {
                 let own = summary.named.iter();
@@ -1157,74 +1203,138 @@ fn field_pointers(ir: &FunctionIr) -> crate::types::variables::FieldPointers {
     crate::types::variables::field_pointers(&folded, &types)
 }
 
-/// The tags of a shared structure and of the elements of its arrays, each with the
-/// tag a function that recovered the structure as `seed` gave it.
-fn tags<'s>(shared: &'s Shared, seed: &str) -> Vec<(&'s str, String)> {
-    let mut tags = vec![(shared.name.as_str(), seed.to_owned())];
-    for element in &shared.inner {
-        if let Some(offset) = shared.declared.fields.iter().find_map(|(offset, ty)| {
-            matches!(ty, CType::Array(inner) if **inner == CType::Named(format!("struct {}", element.name)))
-                .then_some(*offset)
-        }) {
-            tags.push((element.name.as_str(), element_name(seed, offset)));
-        }
+/// A structure or, with the offset of one of its arrays, the element of that.
+type Part = Option<u64>;
+
+/// The tag of `part` of the structure `name`.
+fn tag(name: &str, part: Part) -> String {
+    match part {
+        None => name.to_owned(),
+        Some(offset) => element_name(name, offset),
     }
-    tags
 }
 
-/// Gives the fields of each shared structure that may hold pointers the types all
-/// the functions sharing it show, with their own tags for the shared structures
-/// read as the shared ones.
-fn settle_fields(shared: &mut [Shared], summaries: &[&Summary], pointer: u8) {
-    let mut renamed: BTreeMap<(usize, String), String> = BTreeMap::new();
-    for one in shared.iter() {
-        for (node, seed) in &one.nodes {
-            if let (Some(i), Some(seed)) = (node.function(), seed) {
-                for (tag, own) in tags(one, seed) {
-                    renamed.insert((i, own), tag.to_owned());
-                }
+/// The type of a field.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum FieldType<'s> {
+    /// One that a function shows.
+    Own(&'s CType),
+    /// A pointer to a structure that functions share.
+    Shared(usize, Part),
+}
+
+impl FieldType<'_> {
+    fn is_any(&self) -> bool {
+        matches!(self, FieldType::Own(ty) if vlk_prototypes::prototypes::void_pointer(ty))
+    }
+}
+
+/// What all the functions that share a structure show together of a field that may hold
+/// pointers.
+struct SeenField<'s> {
+    /// The structure or element, in the order of [`Shared::structures`], and the place of
+    /// the field in it.
+    of: usize,
+    at: usize,
+    seen: Vec<FieldType<'s>>,
+}
+
+/// What the functions of `summaries` show of the fields of each shared structure that may
+/// hold pointers, with their own tags for the shared structures read as the shared ones.
+fn field_pointers_of<'s>(shared: &[Shared], summaries: &[&'s Summary]) -> Vec<Vec<SeenField<'s>>> {
+    let mut renamed: FxHashMap<(usize, String), (usize, Part)> = FxHashMap::default();
+    for (at, one) in shared.iter().enumerate() {
+        for (i, seed) in one.seeds() {
+            for part in one.parts() {
+                renamed.insert((i, tag(seed, part)), (at, part));
             }
         }
     }
-    let read = |i: usize, ty: &CType| match ty.pointee_struct() {
-        Some(own) => match renamed.get(&(i, own.to_owned())) {
-            Some(tag) => CType::pointer_to(CType::Named(format!("struct {tag}"))),
-            None => ty.clone(),
-        },
-        None => ty.clone(),
+    let read = |i: usize, ty: &'s CType| {
+        let known = ty
+            .pointee_struct()
+            .and_then(|own| renamed.get(&(i, own.to_owned())));
+        known.map_or(FieldType::Own(ty), |(at, part)| {
+            FieldType::Shared(*at, *part)
+        })
     };
-    for one in shared.iter_mut() {
-        let mut sources: BTreeMap<String, Vec<(usize, String)>> = BTreeMap::new();
-        for (node, seed) in &one.nodes {
-            if let (Some(i), Some(seed)) = (node.function(), seed) {
-                for (tag, own) in tags(one, seed) {
-                    sources.entry(tag.to_owned()).or_default().push((i, own));
+    let of_one = |one: &Shared| {
+        let pointer = summaries[0].pointer;
+        let mut found = Vec::new();
+        for (of, (part, structure)) in one.parts().zip(one.structures()).enumerate() {
+            let mut sources: Vec<(usize, (String, u64))> = one
+                .seeds()
+                .map(|(i, seed)| (i, (tag(seed, part), 0)))
+                .collect();
+            for at in crate::types::variables::pointer_wide_fields(structure, pointer) {
+                let mut seen = Vec::new();
+                let pointers = sources.iter_mut().all(|(i, key)| {
+                    key.1 = structure.fields[at].0;
+                    match summaries[*i].fields.get(key) {
+                        Some(None) => return false,
+                        Some(Some(types)) => seen.extend(types.iter().map(|ty| read(*i, ty))),
+                        None => {}
+                    }
+                    true
+                });
+                if pointers && !seen.is_empty() {
+                    found.push(SeenField { of, at, seen });
                 }
             }
         }
-        let seen = |tag: &str, offset: u64| {
-            let mut seen: Option<Vec<CType>> = None;
-            for (i, own) in sources.get(tag).into_iter().flatten() {
-                match summaries[*i].fields.get(&(own.clone(), offset)) {
-                    Some(None) => return None,
-                    Some(Some(types)) => seen
-                        .get_or_insert_with(Vec::new)
-                        .extend(types.iter().map(|ty| read(*i, ty))),
-                    None => {}
+        found
+    };
+    shared.iter().map(of_one).collect()
+}
+
+type Fields<'s> = Vec<(u64, FieldType<'s>)>;
+
+fn field_types(structure: &Structure) -> Fields<'_> {
+    let fields = structure.fields.iter();
+    fields
+        .map(|(offset, ty)| (*offset, FieldType::Own(ty)))
+        .collect()
+}
+
+/// A number for each of `shared`, the same for those that are declared alike down to what
+/// their fields point to. Each round takes those apart that the numbers of the round before
+/// still tell from one another.
+fn declared_alike(shared: &[Shared], pointers: &[Vec<SeenField<'_>>]) -> Vec<usize> {
+    let any = CType::pointer_to(CType::Void);
+    // Every field of each, and the bytes of the structures they are in.
+    let declared: Vec<(Vec<Option<u64>>, Vec<Fields<'_>>)> = (shared.iter())
+        .map(|one| {
+            let sizes = one.structures().map(|structure| structure.size);
+            (sizes.collect(), one.structures().map(field_types).collect())
+        })
+        .collect();
+    let mut groups = vec![0; shared.len()];
+    let mut count = 0;
+    loop {
+        let mut known = FxHashMap::default();
+        let next = (declared.iter().zip(pointers).zip(&groups))
+            .map(|(((sizes, fields), pointers), group)| {
+                let mut fields = fields.clone();
+                for field in pointers {
+                    let seen = field.seen.iter().map(|seen| match *seen {
+                        FieldType::Shared(at, part) => FieldType::Shared(groups[at], part),
+                        own @ FieldType::Own(_) => own,
+                    });
+                    fields[field.of][field.at].1 = match held(seen, FieldType::is_any) {
+                        Held::Nothing => continue,
+                        Held::Any => FieldType::Own(&any),
+                        Held::To(one) => one,
+                    };
                 }
-            }
-            seen
-        };
-        let name = one.name.clone();
-        crate::types::variables::settle_pointer_fields(&mut one.declared, pointer, |offset| {
-            seen(&name, offset)
-        });
-        for element in &mut one.inner {
-            let tag = element.name.clone();
-            crate::types::variables::settle_pointer_fields(element, pointer, |offset| {
-                seen(&tag, offset)
-            });
+                let next = known.len();
+                *known.entry((*group, sizes, fields)).or_insert(next)
+            })
+            .collect();
+        groups = next;
+        if known.len() == count {
+            return groups;
         }
+        count = known.len();
     }
 }
 
