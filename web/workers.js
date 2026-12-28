@@ -7,14 +7,21 @@ const MOST = 8;
 const STEPS = [0.15, 0.2, 0.6];
 /** The functions that are worth another worker. */
 const LEAST = 64;
+/** The functions of a large program that a worker gets through in a minute. */
+const PER_MINUTE = 7000;
+/** The share of the work before the step that compares all functions. */
+const APART = 0.4;
 
 /** The memory of the device in GB, as far as the browser tells it. */
 const MEMORY = /** @type {any} */ (navigator).deviceMemory ?? 8;
 /** The most bytes of analyses to keep. A function without one is analyzed when it is asked for. */
 const KEPT = Math.min(MEMORY / 8, 1) * (256 << 20);
 
-/** The bytes a worker takes at most for the module, the file, and what it finds of the functions. */
-const memoryFor = (size, functions) => (20 << 20) + 4 * size + (functions * 12 << 10);
+/** About the bytes a worker takes for the module, the file, and what it finds of the functions. */
+const memoryFor = (size, functions) => (20 << 20) + 3 * size + functions * 9 * 1024;
+
+/** Whether a worker cannot compare all functions: a module has at most 4 GB, a small device less. */
+const isTooLarge = (size, functions) => memoryFor(size, functions) > Math.min(MEMORY / 2, 4) * 2 ** 30;
 
 /** Whether the page is to say that the program takes long and much memory. */
 export const isLarge = (size, functions) => memoryFor(size, functions) > 512 << 20;
@@ -24,6 +31,10 @@ function helpersFor(size, functions) {
   const fitting = Math.floor((MEMORY * 2 ** 28) / memoryFor(size, functions)) - 1;
   return Math.max(Math.min(navigator.hardwareConcurrency, MOST, fitting, Math.ceil(functions / LEAST)), 1);
 }
+
+/** About how many minutes it takes to find what the functions share, as fives. */
+export const minutesFor = (size, functions) =>
+  Math.ceil(functions / PER_MINUTE / helpersFor(size, functions) / 5) * 5;
 
 /**
  * The module, which is fetched once: to be run, and as a file, which is the example.
@@ -106,9 +117,9 @@ export class Workers {
   #questions = [];
   #isAnswering = false;
   #isEnded = false;
-  /** Whether the first instance knows what all functions share. */
+  /** Whether the first instance knows all it is to know before the first function is written. */
   #isShared = false;
-  /** Whether it goes on without, since its memory ran out before it knew. */
+  /** Whether it goes on without what all functions share, since the memory is not enough for that. */
   isAlone = false;
   /** What every instance has to know, in the order it was found. */
   #found = [];
@@ -185,14 +196,20 @@ export class Workers {
    * @param {(done: number) => void} tell how much is done, up to 1
    */
   async prepare(functions, tell) {
+    if (isTooLarge(this.#size, functions)) {
+      this.isAlone = true;
+      await this.ask("shareNothing");
+    }
+    const first = this.#first;
+    const steps = this.isAlone ? STEPS.slice(0, -1).map((share) => share / APART) : STEPS;
     this.#helpers = new Set(Array.from({ length: helpersFor(this.#size, functions) }, this.#create));
     try {
       let before = 0;
-      for (const [step, share] of STEPS.entries()) {
+      for (const [step, share] of steps.entries()) {
         const parts = await this.ask("divide", [step]);
-        const isLast = step === STEPS.length - 1;
+        const isLast = step === steps.length - 1;
         await this.#find(parts, isLast, (done) => tell(before + (share * done) / parts.length));
-        if (this.isAlone) return;
+        if (this.#first !== first) return;
         before += share;
       }
     } finally {
@@ -206,6 +223,7 @@ export class Workers {
    * @param {boolean} isLast a helper that finds no part left ends
    */
   async #find(parts, isLast, tell) {
+    const first = this.#first;
     const awaited = new Set(parts.flatMap(({ after }) => after));
     const left = new Set(parts.keys());
     const done = new Set();
@@ -247,7 +265,7 @@ export class Workers {
       if (isLast && this.#helpers.delete(helper)) helper.end();
     };
     await Promise.all([...this.#helpers].map(help));
-    if (!this.isAlone) this.#found.push(...late);
+    if (this.#first === first) this.#found.push(...late);
   }
 
   end() {

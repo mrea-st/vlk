@@ -1,6 +1,6 @@
 // @ts-check
 // A program as the page knows it, and the questions the page has about it.
-import { Workers, isLarge, load } from "./workers.js";
+import { Workers, isLarge, load, minutesFor } from "./workers.js";
 
 /** @typedef {[kind: string, text: string, ref?: string]} Token */
 /** @typedef {[mark: string | null, indent: number, tokens: Token[], instructions?: [number, number]]} Line */
@@ -96,6 +96,7 @@ export class Program {
 
     this.#workers = workers;
     this.isLarge = isLarge(file.size, this.functions.length);
+    this.minutes = minutesFor(file.size, this.functions.length);
     /** The same for the same content, whatever the file is called; nothing where it cannot be told. */
     this.identity = hashOf(file).then(
       (hash) => `${hash} ${index.format}`,

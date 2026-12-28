@@ -127,12 +127,22 @@ for (const times of [1, 1000]) {
 
 test("a large program says that it takes long", async ({ page }) => {
   await hold(page, "divide");
-  await page.evaluate(() => Object.defineProperty(File.prototype, "size", { value: 150 << 20 }));
+  await page.evaluate(() => Object.defineProperty(File.prototype, "size", { value: 200 << 20 }));
   await openProgram(page);
-  await expect(page.locator("#notice")).toContainText("This is a large program");
+  await expect(page.locator("#notice")).toContainText("Preparing its C takes about 5 minutes");
   await release(page);
   await openFunction(page, "main");
   await expect(page.locator("#notice")).toBeHidden();
+});
+
+test("a program too large to compare all functions says so before it starts", async ({ page }) => {
+  await hold(page, "divide");
+  await page.evaluate(() => Object.defineProperty(File.prototype, "size", { value: 1400 << 20 }));
+  await openProgram(page);
+  await expect(page.locator("#notice")).toContainText("not enough memory to compare all functions");
+  await release(page);
+  await openFunction(page, "main");
+  await expect.poll(() => running(page)).toBe(1);
 });
 
 test("a program is shown where the memory is not enough for all functions together", async ({ page }) => {
@@ -144,7 +154,7 @@ test("a program is shown where the memory is not enough for all functions togeth
   await breaking(page, "findPart", 1000);
   await openProgram(page, "go", "go_probe");
   await openFunction(page, "main::sumSlice", "main_sumSlice");
-  await expect(page.locator("#notice")).toContainText("not enough to compare all functions");
+  await expect(page.locator("#notice")).toContainText("not enough memory to compare all functions");
   await expect(page.locator("#assembly .line").first()).toBeAttached();
   await openFunction(page, "main::add", "main_add");
   await expect.poll(() => running(page)).toBe(1);

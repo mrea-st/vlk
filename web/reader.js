@@ -41,9 +41,10 @@ view(({ opened, arrived, isLate, isElsewhere, changed }) => {
   else if (!isElsewhere) /** @type {HTMLElement} */ (document.activeElement).blur();
 });
 
-const LARGE = "This is a large program. Preparing its C takes several minutes and a lot of memory.";
+const large = (minutes) =>
+  `This is a large program. Preparing its C takes about ${minutes} minutes and a lot of memory.`;
 const ALONE =
-  "The memory was not enough to compare all functions. The C of each has only the types it shows itself.";
+  "There is not enough memory to compare all functions. The C of each has only the types it shows itself.";
 
 /** What is done before the first function can be shown, and then the function itself. */
 export function drawWaiting() {
@@ -51,7 +52,7 @@ export function drawWaiting() {
   const isPrepared = program.progress === 1;
   let notice = "";
   if (program.isAlone) notice = ALONE;
-  else if (program.isLarge && !isPrepared) notice = LARGE;
+  else if (program.isLarge && !isPrepared) notice = large(program.minutes);
   if (get("notice").textContent !== notice) get("notice").textContent = notice;
   get("notice").hidden = !notice;
   get("waiting").hidden = !here?.isWaiting;
