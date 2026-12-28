@@ -287,7 +287,6 @@ impl Pointers<'_> {
         let Some(Call {
             target: None,
             through: Some(through),
-            args: None,
             kind,
             ..
         }) = call.call()
@@ -461,7 +460,6 @@ pub(super) fn place_arguments(ir: &mut FunctionIr, image: &Image, declared: Opti
             stmt.call(),
             Some(Call {
                 through: Some(_),
-                args: None,
                 ..
             })
         )
@@ -517,9 +515,10 @@ pub(super) fn place_arguments(ir: &mut FunctionIr, image: &Image, declared: Opti
         };
         if let Stmt {
             at: Some(at),
-            kind: StmtKind::Call(_),
+            kind: StmtKind::Call(call),
         } = stmt
         {
+            call.undecided = false;
             ir.calls.pointer_calls.insert(*at, site.function);
         }
         added.push((site.block, site.position + 1, after));

@@ -174,8 +174,8 @@ fn only_handed_on(ssa: &crate::ssa::Ssa, register: RegisterIndex) -> bool {
     reads.is_disjoint(&held)
 }
 
-/// The argument registers the function takes no parameter in, and which it names as
-/// arguments of its calls with what they held on entry.
+/// The argument registers known to hold nothing on entry that the function names as arguments
+/// of its calls with what they held then.
 fn handed_on_unset(ir: &FunctionIr) -> Vec<RegisterIndex> {
     let arguments = ir.declaration.convention.arguments();
     let mut passed = Vec::new();
@@ -184,6 +184,7 @@ fn handed_on_unset(ir: &FunctionIr) -> Vec<RegisterIndex> {
         for arg in args.unwrap_or_default() {
             if let Expr::Reg { index, .. } = arg
                 && arguments.contains(index)
+                && ir.declaration.unset.contains(index)
                 && !passed.contains(index)
                 && !is_parameter(ir, *index)
             {

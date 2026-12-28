@@ -7,6 +7,7 @@ use crate::loader::aggregates::{
 };
 use crate::loader::qualifiers::assignable;
 use gimli::{Dwarf, EndianSlice, RunTimeEndian};
+use vlk_types::types::abi::TypeLayout;
 use vlk_types::types::calls::CallMember;
 use vlk_types::types::{Abi, Convention, Definition};
 
@@ -69,6 +70,26 @@ pub(super) fn definitions_with_sources(
         }
     }
     found
+}
+
+/// The layout of the structure or union `name`, with its keyword, where every one the unit
+/// defines under that name has the same.
+pub(super) fn layout_of(
+    dwarf: &Dwarf<EndianSlice<'_, RunTimeEndian>>,
+    unit: &Types<'_>,
+    name: &str,
+) -> Option<TypeLayout> {
+    let mut layouts = named_aggregates(dwarf, unit)
+        .into_iter()
+        .filter(|(_, tag, union, _)| {
+            let keyword = if *union { "union " } else { "struct " };
+            name.strip_prefix(keyword) == Some(tag)
+        })
+        .map(|(offset, ..)| layout::read(unit, offset, 16).ok());
+    let first = layouts.next()??;
+    layouts
+        .all(|other| other.as_ref() == Some(&first))
+        .then_some(first)
 }
 
 /// The structures and unions the unit defines with a name and a size: the

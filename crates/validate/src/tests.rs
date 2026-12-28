@@ -500,6 +500,15 @@ fn application_of(
     before: FunctionIr,
     after: &FunctionIr,
 ) -> product::Application {
+    application_with(site, before, after, &Default::default())
+}
+
+fn application_with(
+    site: &'static str,
+    before: FunctionIr,
+    after: &FunctionIr,
+    callees: &vlk_analysis::observer::Callees,
+) -> product::Application {
     let _serial = SERIAL.lock().expect("serial validation tests");
     let taken = std::sync::Arc::new(Mutex::new(Vec::new()));
     let sink = std::sync::Arc::clone(&taken);
@@ -511,17 +520,72 @@ fn application_of(
             sink.lock().expect("applications").push(application);
         },
     );
-    applied(
-        site,
-        0,
-        before,
-        after,
-        &vlk_analysis::observer::Callees::default(),
-    );
+    applied(site, 0, before, after, callees);
     take();
     let mut taken = taken.lock().expect("applications");
     assert_eq!(taken.len(), 1, "the application goes to the whole check");
     taken.pop().expect("one application")
+}
+
+#[test]
+fn a_call_through_a_declared_pointer_passes_all_that_the_declaration_names() {
+    use vlk_ir::ir::Call;
+    use vlk_types::types::Convention;
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    let registers = Convention::SysV.arguments();
+    let of = |args: Option<Vec<Expr>>, told: bool| {
+        let mut call = Call {
+            target: None,
+            through: Some(Expr::reg(registers[5], 64)),
+            args,
+            floats_named: told,
+            undecided: !told,
+            ..Call::to(0, Convention::SysV)
+        };
+        call.set_outputs(Vec::new());
+        let call = Stmt::from(call).with_origin(Some(0x10));
+        let ret = Stmt::ret(Expr::number(0));
+        FunctionIr::single_block(vlk_base::target::Isa::X86_64, vec![call, ret])
+    };
+    let named = |count: usize| {
+        let whole = |register: &RegisterIndex| Expr::reg(*register, 64);
+        Some(registers[..count].iter().map(whole).collect::<Vec<_>>())
+    };
+    let verdict = |before, args, declared: Option<usize>| {
+        let pointer_arguments = declared.map(|count| (0x10, registers[..count].to_vec()));
+        let callees = vlk_analysis::observer::Callees {
+            pointer_arguments: pointer_arguments.into_iter().collect(),
+            ..Default::default()
+        };
+        let application = application_with("test", of(before, false), &of(args, true), &callees);
+        product::check(&application, 50_000_000, 1_000_000_000)
+    };
+    for before in [None, named(2), named(3)] {
+        assert_eq!(
+            verdict(before.clone(), named(2), Some(2)),
+            product::Verdict::Proved,
+            "{before:?}"
+        );
+    }
+    // The address of a result in memory is the first of them: the list of the declared
+    // parameters alone is one short.
+    let short = verdict(None, named(1), Some(2));
+    assert!(
+        matches!(short, product::Verdict::NotProved { .. }),
+        "{short:?}"
+    );
+    let swapped = named(2).map(|args| args.into_iter().rev().collect());
+    let swapped = verdict(None, swapped, Some(2));
+    assert!(
+        matches!(swapped, product::Verdict::NotProved { .. }),
+        "{swapped:?}"
+    );
+    for (args, declared) in [(named(2), None), (named(3), Some(2))] {
+        let verdict = verdict(None, args, declared);
+        assert_ne!(verdict, product::Verdict::Proved, "{declared:?}");
+    }
 }
 
 fn returning(value: Expr) -> FunctionIr {

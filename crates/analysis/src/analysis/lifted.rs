@@ -651,12 +651,11 @@ fn recover_signature(
     // past them, as one handed on to a callee is, is no parameter.
     if let Some(listed) = vlk_loader::loader::go::argument_registers(image, function.addr) {
         let arguments = lift::convention_of(program, function.addr).arguments();
-        signature.params.retain(|param| {
-            arguments
-                .iter()
-                .position(|register| *register == param.index)
-                .is_none_or(|position| position < listed)
-        });
+        let past = arguments.get(listed..).unwrap_or_default();
+        signature
+            .params
+            .retain(|param| !past.contains(&param.index));
+        signature.unset.extend(past);
     }
     signature
 }
@@ -1083,6 +1082,13 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
     ir.code.landing_pads = landing_pads;
     ir.calls.double_arguments = double_arguments;
     ir.declaration.params = signature.params;
+    ir.declaration.unset = signature.unset;
+    if let Some(types) = types {
+        let passes = |register: &RegisterIndex| {
+            crate::conventions::declared::passes_in(types, convention, *register)
+        };
+        ir.declaration.unset.retain(|register| !passes(register));
+    }
     ir.declaration.stack_params = stack_params;
     ir.declaration.ret_type = returned
         .ty

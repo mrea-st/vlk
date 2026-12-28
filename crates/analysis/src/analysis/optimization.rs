@@ -120,6 +120,27 @@ pub(super) fn optimize(
     })
 }
 
+fn pass_declared(
+    ir: &mut FunctionIr,
+    image: &vlk_loader::loader::Image,
+    declared: Option<&Declared>,
+    rewritten: bool,
+) {
+    let pointer_arguments = |ir: &FunctionIr| crate::observer::Callees {
+        pointer_arguments: super::call_arguments::declared_calls(ir, image, declared)
+            .into_iter()
+            .map(|call| (call.at, call.registers))
+            .collect(),
+        ..Default::default()
+    };
+    crate::observer::checked_assuming(
+        "analysis::call_arguments::pass_declared",
+        ir,
+        pointer_arguments,
+        |ir| super::call_arguments::pass_declared(ir, image, declared, rewritten),
+    );
+}
+
 fn prepare_frame(
     ir: &mut FunctionIr,
     image: &vlk_loader::loader::Image,
@@ -128,6 +149,7 @@ fn prepare_frame(
     crate::observer::checked("analysis::pointer_calls::place_arguments", ir, |ir| {
         super::pointer_calls::place_arguments(ir, image, declared)
     });
+    pass_declared(ir, image, declared, false);
     // Before the stack adjustments a call reads unseen, such as the push of an argument,
     // are dropped as dead.
     crate::observer::checked(
@@ -208,6 +230,8 @@ fn split_into_variables(
     // Guessed register arguments do not bound a callee's stack arguments.
     // Calls that save execution state can also reach the frame implicitly.
     let promote_slots = may_promote_frame_slots(ir, image);
+    // Some pointers are followed only now that slots of the frame are variables.
+    pass_declared(ir, image, declared, true);
     checked_in_time(deadline, "analysis::set_up_arguments", ir, |ir| {
         set_up_arguments(ir, Some(image), declared, consumed)
     })?;

@@ -21,6 +21,9 @@ use stack::{StackFrame, stack_arguments};
 #[derive(Debug, Clone, PartialEq)]
 pub struct Signature {
     pub params: Vec<Param>,
+    /// The argument registers the body reads that are none of them, since calls of the
+    /// function show that they hold nothing.
+    pub unset: Vec<RegisterIndex>,
     pub inputs: Option<vlk_types::types::Registers>,
     /// Argument registers actually read, excluding unchanged implicit results.
     pub(super) arguments: vlk_types::types::Registers,
@@ -763,21 +766,22 @@ fn drop_stored(inputs: &mut RegisterInputs, blocks: &[Block], stored: Registers)
 /// stored with its upper half, which is not the caller's to set for a float. The calls
 /// have to show it `unset`, unless each instruction that stores it stores registers in a
 /// row and the one before it is no argument either. A register the body only hands to the
-/// functions it calls may hold nothing as well, where the calls show it.
+/// functions it calls may hold nothing as well, where the calls show it. Gives the registers
+/// it drops.
 fn drop_unset(
     inputs: &mut RegisterInputs,
     blocks: &[Block],
     arguments: &[RegisterIndex],
     float_arguments: &[RegisterIndex],
     unset: &dyn Fn(RegisterIndex, bool) -> bool,
-) {
+) -> Vec<RegisterIndex> {
     let unread_before = |registers: &[RegisterIndex], register: RegisterIndex| {
         registers
             .windows(2)
             .find(|pair| pair[1] == register && !inputs.inputs.contains(&pair[0]))
             .map(|pair| pair[0])
     };
-    let dropped: Vec<RegisterIndex> = inputs
+    let mut dropped: Vec<RegisterIndex> = inputs
         .inputs
         .iter()
         .copied()
@@ -804,7 +808,9 @@ fn drop_unset(
                 && unset(*register, false)
         })
         .collect();
-    inputs.remove(dropped);
+    dropped.sort_unstable();
+    inputs.remove(dropped.iter().copied());
+    dropped
 }
 
 /// Whether each of the statements `read_at` is a call that names `register` itself as an
@@ -1033,7 +1039,7 @@ fn recover_in(
         returned,
     );
     drop_stored(&mut recovered, blocks, stored);
-    drop_unset(&mut recovered, blocks, arguments, float_arguments, unset);
+    let unset = drop_unset(&mut recovered, blocks, arguments, float_arguments, unset);
     let RegisterInputs {
         inputs,
         read_at,
@@ -1210,6 +1216,7 @@ fn recover_in(
     };
     Signature {
         params,
+        unset,
         inputs: known_inputs.then_some(incoming),
         only_passed: read_at
             .iter()

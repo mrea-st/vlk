@@ -1,6 +1,7 @@
 //! Where a convention places what a declaration names.
 
 use vlk_arch::arch::RegisterIndex;
+use vlk_loader::loader::Image;
 use vlk_loader::loader::dwarf::FunctionTypes;
 use vlk_program::program::Returned;
 use vlk_types::types::abi::{LayoutKind, TypeLayout};
@@ -121,6 +122,94 @@ pub(crate) fn places(types: &FunctionTypes, abi: Abi) -> Result<SignatureAbi, Ab
     }
     let named = types.variadic.then_some(arguments.len());
     abi.place(&arguments, named, result.as_ref())
+}
+
+/// The registers in which a call under `convention` of a function of the type `function` passes
+/// all it does, integers and the address of a result in memory; none where that needs another
+/// place, or where `types`, the declaration of the function that makes the call, does not tell.
+/// An address that has a register of its own is no argument.
+pub(crate) fn integers_passed(
+    image: &Image,
+    types: &FunctionTypes,
+    function: &CType,
+    convention: Convention,
+) -> Option<Vec<RegisterIndex>> {
+    let CType::Function {
+        params,
+        ret,
+        variadic: false,
+        ..
+    } = function
+    else {
+        return None;
+    };
+    let layout = |ty: &CType| super::undescribed::value_layout(ty, image.isa);
+    let integer = |ty: &&CType| ty.integer().is_some() || ty.is_pointer();
+    let arguments = params
+        .iter()
+        .map(|ty| Some(ty).filter(integer).and_then(layout));
+    let arguments = arguments.collect::<Option<Vec<_>>>()?;
+    let result = if **ret == CType::Void || convention.indirect_result().is_some() {
+        None
+    } else {
+        Some(layout(ret).or_else(|| {
+            types.abi.ok()?;
+            let unit = types.source.function.unit;
+            vlk_loader::loader::dwarf::record_layout(image, unit, ret.record()?)
+        })?)
+    };
+    let places = (image.abi(convention))
+        .place(&arguments, None, result.as_ref())
+        .ok()?;
+    let address = places
+        .result
+        .iter()
+        .filter_map(|value| match value.passing {
+            Passing::Indirect { pointer, .. } => Some(Some(pointer)),
+            Passing::Direct(_) => None,
+        });
+    let arguments = places.arguments.iter().map(|value| match &value.passing {
+        Passing::Direct(pieces) => match &pieces[..] {
+            [piece] => Some(piece.location),
+            _ => None,
+        },
+        Passing::Indirect { .. } => None,
+    });
+    let passed = address
+        .chain(arguments)
+        .zip(
+            convention
+                .arguments()
+                .iter()
+                .map(Some)
+                .chain(std::iter::repeat(None)),
+        )
+        .map(|(place, next)| match place? {
+            AbiLocation::Register(register) => next.copied().filter(|next| *next == register),
+            AbiLocation::Stack(_) => None,
+        });
+    passed.collect()
+}
+
+/// Whether the function is declared to take something in `register`: where the places of its
+/// parameters are not known, each is taken to have one of the leading registers of integers.
+pub(crate) fn passes_in(
+    types: &FunctionTypes,
+    convention: Convention,
+    register: RegisterIndex,
+) -> bool {
+    let Ok(places) = types.abi.and_then(|abi| places(types, abi)) else {
+        let mut leading = convention.arguments().iter().take(types.params.len());
+        return leading.any(|argument| *argument == register);
+    };
+    let register = AbiLocation::Register(register);
+    let pointer = |value: &ValueAbi| matches!(&value.passing, Passing::Indirect { pointer, .. } if *pointer == register);
+    let direct = |value: &ValueAbi| {
+        matches!(&value.passing, Passing::Direct(pieces)
+            if pieces.iter().any(|piece| piece.location == register))
+    };
+    places.result.iter().any(pointer)
+        || (places.arguments.iter()).any(|value| pointer(value) || direct(value))
 }
 
 /// Where a convention of 32-bit words places each parameter of the

@@ -46,6 +46,9 @@ pub struct Code {
 pub struct Declaration {
     pub convention: Convention,
     pub params: Vec<Param>,
+    /// The argument registers that are no parameters since calls of the function leave them
+    /// without a value for it.
+    pub unset: Vec<RegisterIndex>,
     /// Parameters the debug info places in the caller's stack frame.
     pub stack_params: Vec<StackParam>,
     /// The debug info declares further, variadic, parameters.
@@ -141,6 +144,7 @@ impl Declaration {
         Self {
             convention,
             params: Vec::new(),
+            unset: Vec::new(),
             stack_params: Vec::new(),
             variadic: false,
             ret_type: CType::U64,

@@ -1041,16 +1041,68 @@ fn whole(
     }
 }
 
+/// Has each call of `before` that is declared to pass what `declared` lists pass that and
+/// nothing more, which is true of it before the pass too. Where `after` lists less, it passes a
+/// value of no register for the rest.
+fn declare_pointer_calls(
+    before: &mut FunctionIr,
+    after: &mut FunctionIr,
+    declared: &BTreeMap<u64, Vec<RegisterIndex>>,
+) {
+    let isa = before.isa;
+    let whole = |register: &RegisterIndex| {
+        Expr::reg(*register, vlk_arch::arch::register_bits(isa, *register))
+    };
+    for (call, registers) in calls_at(before, declared) {
+        match &mut call.args {
+            Some(args) if args.len() < registers.len() => continue,
+            Some(args) => args.truncate(registers.len()),
+            args => *args = Some(registers.iter().map(whole).collect()),
+        }
+        call.floats_named = true;
+        call.undecided = false;
+    }
+    for (call, registers) in calls_at(after, declared) {
+        if let Some(args) = &mut call.args
+            && call.floats_named
+            && args.len() < registers.len()
+        {
+            args.resize(registers.len(), Expr::number(0));
+        }
+    }
+}
+
+fn calls_at<'a>(
+    ir: &'a mut FunctionIr,
+    declared: &'a BTreeMap<u64, Vec<RegisterIndex>>,
+) -> impl Iterator<Item = (&'a mut vlk_ir::ir::Call, &'a [RegisterIndex])> {
+    (ir.code.blocks.iter_mut())
+        .flat_map(|block| &mut block.stmts)
+        .filter_map(|stmt| {
+            let registers = declared.get(&stmt.at?)?;
+            Some((stmt.call_mut()?, &registers[..]))
+        })
+}
+
 fn record(
     site: &'static str,
     application: ApplicationKey,
-    before: FunctionIr,
+    mut before: FunctionIr,
     ir: &FunctionIr,
     callees: &vlk_analysis::observer::Callees,
     variable_arguments: VariableArguments,
     constant_reads: &BTreeMap<u64, u8>,
 ) {
     let changed = differ(&before, ir);
+    let told;
+    let ir = if changed && !callees.pointer_arguments.is_empty() {
+        let mut after = ir.clone();
+        declare_pointer_calls(&mut before, &mut after, &callees.pointer_arguments);
+        told = after;
+        &told
+    } else {
+        ir
+    };
     // The checks see what the architecture does where the IR leaves it
     // open.
     let checked;

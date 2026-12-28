@@ -261,7 +261,6 @@ pub(super) fn set_up_arguments(
     // What each block leaves written, for the blocks it jumps to: a call
     // can follow, as in an epilogue shared by tail calls.
     let mut exits: Vec<FxHashSet<RegisterIndex>> = vec![FxHashSet::default(); ir.code.blocks.len()];
-    let mut pointer_calls = Vec::new();
     for (position, block) in ir.code.blocks.iter_mut().enumerate() {
         let mut written = if position == 0 && ir.declaration.convention == Convention::Win64 {
             incoming.clone()
@@ -280,10 +279,7 @@ pub(super) fn set_up_arguments(
             FxHashSet::default()
         };
         let mut constants = Constants::default();
-        let mut touched: FxHashSet<RegisterIndex> = FxHashSet::default();
-        // What the entry block left in registers, in terms of the registers
-        // as the function was entered, for a call through one.
-        let mut entry_values: FxHashMap<RegisterIndex, Expr> = FxHashMap::default();
+        let mut entered = Entered::default();
         // Whether the block wrote a register since the previous call only
         // for a later statement to read.
         let mut used = false;
@@ -299,29 +295,8 @@ pub(super) fn set_up_arguments(
                 }
                 _ => (Vec::new(), true),
             };
-            // What a call writes, it writes after it reads its arguments.
-            let writes = vlk_ir::ir::visit::statement_writes(stmt);
             if !matches!(&mut stmt.kind, StmtKind::Call(_)) {
-                let value = match &mut stmt.kind {
-                    StmtKind::Assign { value, .. } if position == 0 => {
-                        in_entry_terms(value, word, &entry_values, &touched)
-                    }
-                    _ => None,
-                };
-                touched.extend(writes.iter());
-                for register in writes.iter() {
-                    entry_values.remove(&register);
-                }
-                if let (
-                    Stmt {
-                        kind: StmtKind::Assign { dest, .. },
-                        ..
-                    },
-                    Some(value),
-                ) = (&*stmt, value)
-                {
-                    entry_values.insert(dest.index, value);
-                }
+                entered.follow(stmt, word);
             }
             let assigned = match &mut stmt.kind {
                 StmtKind::Assign {
@@ -402,7 +377,7 @@ pub(super) fn set_up_arguments(
                     *number,
                     registers.get(2).and_then(|second| {
                         constants.get(second).copied().or_else(|| {
-                            (!touched.contains(second))
+                            (!entered.touched.contains(second))
                                 .then(|| carried_constant(&entering, &left, position, *second))
                                 .flatten()
                         })
@@ -415,7 +390,7 @@ pub(super) fn set_up_arguments(
             let through = through
                 .as_ref()
                 .filter(|_| position == 0)
-                .and_then(|through| in_entry_terms(through, word, &entry_values, &touched));
+                .and_then(|through| entered.terms(through, word));
             // The parameter that holds where the call goes, in Go through its closure.
             let holder = match &through {
                 Some(Expr::Load { addr, .. }) if convention.go_registers() => match **addr {
@@ -425,16 +400,6 @@ pub(super) fn set_up_arguments(
                 Some(Expr::Reg { index, .. }) => Some(*index),
                 _ => None,
             };
-            let declared = through.zip(declared).and_then(|(through, declared)| {
-                declared_function(&through, declared, *convention, isa)
-            });
-            if let (Some(function), Some(at)) = (&declared, &at) {
-                pointer_calls.push((*at, function.clone()));
-            }
-            let declared = declared.and_then(|function| match function {
-                CType::Function { params, .. } => Some(params.len()),
-                _ => None,
-            });
             let last = |among: &[RegisterIndex], shows: &dyn Fn(&RegisterIndex) -> bool| {
                 let last = among
                     .iter()
@@ -456,7 +421,6 @@ pub(super) fn set_up_arguments(
                 None if cut => (last(&registers[..known], &|_| true), true),
                 None => (set, false),
             };
-            let open = open && declared.is_none();
             // A tail call that sets no argument passes on every argument of
             // its caller, the variadic ones too.
             let fixed = Some(fixed)
@@ -473,22 +437,20 @@ pub(super) fn set_up_arguments(
                 .as_deref()
                 .filter(|_| {
                     args.is_none()
-                        && declared.is_none()
                         && !registers.is_empty()
                         && set.max(fixed) != Some(registers.len())
                 })
                 .map_or(Vec::new(), |stacked| stacked::in_memory(stacked).to_vec());
             if args.is_none()
-                && let Some(count) = declared
-                    .or(set.max(fixed))
+                && let Some(count) = set
+                    .max(fixed)
                     .or(beside_registers.then_some(0))
                     .filter(|count| *count <= registers.len())
-                && let (Some(stacked), sure) =
-                    if declared.is_none() && (count == registers.len() || beside_registers) {
-                        (stacked, certain)
-                    } else {
-                        (Some(Vec::new()), true)
-                    }
+                && let (Some(stacked), sure) = if count == registers.len() || beside_registers {
+                    (stacked, certain)
+                } else {
+                    (Some(Vec::new()), true)
+                }
             {
                 *undecided |= !sure || open;
                 *args = Some(
@@ -573,14 +535,123 @@ pub(super) fn set_up_arguments(
             used = false;
             written.clear();
             addressed.clear();
-            for register in writes.iter() {
-                entry_values.remove(&register);
-            }
-            touched.extend(writes);
+            entered.follow(stmt, word);
         }
         exits[position] = written;
     }
-    ir.calls.pointer_calls.extend(pointer_calls);
+}
+
+/// A call through a pointer to a declared function, which passes all it does in registers of
+/// integers.
+pub(super) struct DeclaredCall {
+    position: usize,
+    pub(super) at: u64,
+    function: CType,
+    pub(super) registers: Vec<RegisterIndex>,
+}
+
+/// Those calls of the entry block, but for the ones whose declaration is known already.
+pub(super) fn declared_calls(
+    ir: &FunctionIr,
+    image: &vlk_loader::loader::Image,
+    declared: Option<&Declared>,
+) -> Vec<DeclaredCall> {
+    let mut calls = Vec::new();
+    let (Some(declared), Some(block)) = (declared, ir.code.blocks.first()) else {
+        return calls;
+    };
+    let word = u32::from(vlk_arch::arch::pointer_bits(ir.isa));
+    let mut entered = Entered::default();
+    for (position, stmt) in block.stmts.iter().enumerate() {
+        if let Some(at) = stmt
+            .at
+            .filter(|at| !ir.calls.pointer_calls.contains_key(at))
+            && let Some(Call {
+                target: None,
+                through: Some(through),
+                convention,
+                ..
+            }) = stmt.call()
+            && let Some(through) = entered.terms(through, word)
+            && let Some(function) = declared_function(&through, declared, *convention, ir.isa)
+            && let Some(registers) = crate::conventions::declared::integers_passed(
+                image,
+                &declared.types,
+                &function,
+                *convention,
+            )
+        {
+            calls.push(DeclaredCall {
+                position,
+                at,
+                function,
+                registers,
+            });
+        }
+        entered.follow(stmt, word);
+    }
+    calls
+}
+
+/// Gives each of them the arguments the declaration has, whatever the code shows it to pass.
+/// Where the function was `rewritten` a list is only cut short: what sets a register no list
+/// has may be gone.
+pub(super) fn pass_declared(
+    ir: &mut FunctionIr,
+    image: &vlk_loader::loader::Image,
+    declared: Option<&Declared>,
+    rewritten: bool,
+) {
+    let isa = ir.isa;
+    for declared in declared_calls(ir, image, declared) {
+        let Some(call) = ir.code.blocks[0].stmts[declared.position].call_mut() else {
+            continue;
+        };
+        let whole = |register: &RegisterIndex| {
+            Expr::reg(*register, vlk_arch::arch::register_bits(isa, *register))
+        };
+        let count = declared.registers.len();
+        match &mut call.args {
+            Some(args) if rewritten && !call.floats_named && args.len() >= count => {
+                args.truncate(count);
+            }
+            Some(_) if rewritten => {}
+            args => *args = Some(declared.registers.iter().map(whole).collect()),
+        }
+        if call.args.as_ref().is_some_and(|args| args.len() == count) {
+            call.floats_named = true;
+            call.undecided = false;
+        }
+        (ir.calls.pointer_calls).insert(declared.at, declared.function);
+    }
+}
+
+/// What the statements of a block so far left in the registers, in terms of the registers as
+/// it was entered.
+#[derive(Default)]
+struct Entered {
+    values: FxHashMap<RegisterIndex, Expr>,
+    touched: FxHashSet<RegisterIndex>,
+}
+
+impl Entered {
+    fn terms(&self, expr: &Expr, word: u32) -> Option<Expr> {
+        in_entry_terms(expr, word, &self.values, &self.touched)
+    }
+
+    fn follow(&mut self, stmt: &Stmt, word: u32) {
+        let value = match &stmt.kind {
+            StmtKind::Assign { dest, value, .. } => {
+                self.terms(value, word).map(|value| (dest.index, value))
+            }
+            _ => None,
+        };
+        for register in vlk_ir::ir::visit::statement_writes(stmt) {
+            self.values.remove(&register);
+            self.touched.insert(register);
+        }
+        self.values.extend(value);
+    }
 }
 
 /// `expr` in terms of the registers as the function was entered, where it

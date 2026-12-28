@@ -57,19 +57,105 @@ fn calls_through_declared_pointers_pass_their_parameters() {
     }
 }
 
+/// What the function hands on beside the declared parameters, as the structure it found the
+/// pointer in, is no argument.
+#[test]
+fn calls_through_declared_pointers_pass_nothing_else() {
+    let source = "struct ops { long tag; short (*one)(int); int (*none)(void); };\n\
+                  int pass_member(int x, struct ops *o) { return o->one(x) + 1; }\n\
+                  int pass_nothing(int x, struct ops *o) { return o->none() + 1; }\n";
+    for target in [
+        "x86_64-linux-gnu",
+        "aarch64-linux-gnu",
+        "powerpc64le-linux-gnu",
+        "mips64el-linux-gnuabi64",
+        "mipsel-linux-gnu",
+    ] {
+        let target_flag = format!("--target={target}");
+        let flags = [target_flag.as_str(), "-O2", "-g"];
+        let Some(mut binary) = common::compiler::object("declared-only", &flags, source) else {
+            continue;
+        };
+        for (name, call) in [("pass_member", "(x) + 1"), ("pass_nothing", "() + 1")] {
+            let code = decompiled(&mut binary, name);
+            assert!(code.contains(call), "{target}\n{code}");
+            assert!(!code.contains("unknown call arguments"), "{target}\n{code}");
+        }
+    }
+}
+
+/// Where the function returns its result in memory the address of that is an argument before
+/// the declared ones, unless the convention has a register of its own for it.
+#[test]
+fn calls_through_declared_pointers_pass_the_address_of_a_result_in_memory() {
+    let source = "struct big { long a, b, c, d, e; };\n\
+                  struct one { char c; };\n\
+                  union wide { long w[6]; char c; };\n\
+                  struct ops { long tag; struct big (*big)(long, int *);\n\
+                      struct one (*one)(long, int *); union wide (*wide)(long, int *); };\n\
+                  long in_memory(struct ops *o, long x, int *p) {\n\
+                      struct big r = o->big(x, p); return r.a + r.e; }\n\
+                  long in_register(struct ops *o, long x, int *p) { return o->one(x, p).c; }\n\
+                  long in_union(struct ops *o, long x, int *p) {\n\
+                      union wide r = o->wide(x, p); return r.w[0] + r.w[5]; }\n\
+                  long of_parameter(struct big (*f)(long, int *), long x, int *p) {\n\
+                      struct big r = f(x, p); return r.a + r.e; }\n";
+    // 32-bit PowerPC returns every structure in memory.
+    for (target, small) in [
+        ("x86_64-linux-gnu", false),
+        ("x86_64-pc-windows-gnu", false),
+        ("i686-linux-gnu", true),
+        ("armv7-linux-gnueabihf", false),
+        ("riscv64-linux-gnu", false),
+        ("riscv32-linux-gnu", false),
+        ("mips-linux-gnu", true),
+        ("mips64el-linux-gnuabi64", false),
+        ("powerpc-linux-gnu", true),
+        ("powerpc64le-linux-gnu", false),
+    ] {
+        let target_flag = format!("--target={target}");
+        let flags = [target_flag.as_str(), "-O2", "-g"];
+        let Some(mut binary) = common::compiler::object("result-in-memory", &flags, source) else {
+            continue;
+        };
+        for (name, address) in [
+            ("in_memory", true),
+            ("in_register", small),
+            ("in_union", true),
+            ("of_parameter", true),
+        ] {
+            let code = decompiled(&mut binary, name);
+            assert!(!code.contains("unknown call arguments"), "{target}\n{code}");
+            let whole = code.contains("(x, p)");
+            let after_address = code.contains(", x, p)");
+            assert_eq!(
+                (whole, after_address),
+                (!address, address),
+                "{target}\n{code}"
+            );
+        }
+    }
+}
+
 /// A pointer still in its register where it is called is passed to the function it points
-/// to only where its type declares a parameter.
+/// to only where its type declares a parameter, and with it what the function was given for
+/// the next.
 #[test]
 fn a_called_parameter_is_passed_where_its_type_declares_a_parameter() {
     let source = "void itself(void (*f)(void *)) { f((void *)f); }\n\
-                  void nothing(void (*f)(void)) { f(); }\n";
+                  void nothing(void (*f)(void)) { f(); }\n\
+                  long beside(long (*f)(void *, long), long x) { return f((void *)f, x) + 1; }\n";
     for target in ["x86_64-linux-gnu", "aarch64-linux-gnu", "riscv64-linux-gnu"] {
         let target_flag = format!("--target={target}");
         let flags = [target_flag.as_str(), "-O2", "-g"];
         let Some(mut binary) = common::compiler::object("called-parameter", &flags, source) else {
             continue;
         };
-        for (name, call) in [("itself", "    f((void *)f);"), ("nothing", "    f();")] {
+        for (name, call) in [
+            ("itself", "    f((void *)f);"),
+            ("nothing", "    f();"),
+            ("beside", "f((void *)f, x) + 1;"),
+        ] {
             let code = decompiled(&mut binary, name);
             assert!(code.contains(call), "{target}\n{code}");
             assert!(!code.contains("unknown call arguments"), "{target}\n{code}");
