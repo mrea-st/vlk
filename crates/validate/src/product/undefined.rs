@@ -51,8 +51,9 @@ fn operands_mut(stmt: &mut Stmt) -> Vec<&mut Expr> {
 
 /// `application` with each operand that has an undefined value on either side, in a
 /// statement other than an assignment, assigned to a register before the statement on both
-/// sides and read from it. The assignments then pair as any two of one place do. None when
-/// there is no such operand, or the statements it is in do not pair.
+/// sides and read from it. The assignments then pair as any two of one place do. Where one
+/// side of a block has more stores, those without such an operand are left out. None when there
+/// is no such operand, or the statements it is in do not pair.
 pub(super) fn assigned(application: &Application) -> Option<Application> {
     let sides = [&application.before, &application.after];
     let mut registers = BTreeSet::new();
@@ -80,12 +81,21 @@ pub(super) fn assigned(application: &Application) -> Option<Application> {
         .zip(&application.after)
         .enumerate()
     {
-        let paired = |block: &Block| -> Vec<usize> {
+        let paired = |block: &Block, stores: bool| -> Vec<usize> {
+            let pairs = |stmt: &Stmt| {
+                observable(stmt)
+                    && (stores
+                        || !matches!(stmt.kind, StmtKind::Store { .. })
+                        || applies_undefined(stmt))
+            };
             (0..block.stmts.len())
-                .filter(|&at| observable(&block.stmts[at]))
+                .filter(|&at| pairs(&block.stmts[at]))
                 .collect()
         };
-        let (at_old, at_new) = (paired(old), paired(new));
+        let (mut at_old, mut at_new) = (paired(old, true), paired(new, true));
+        if at_old.len() != at_new.len() {
+            (at_old, at_new) = (paired(old, false), paired(new, false));
+        }
         if at_old.len() != at_new.len() {
             return None;
         }

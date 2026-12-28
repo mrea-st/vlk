@@ -4026,6 +4026,37 @@ fn undefined_bits_handed_on_may_be_anything() {
 }
 
 #[test]
+fn an_undefined_value_handed_on_pairs_beside_a_store_that_is_removed() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    let undefined = || Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new());
+    let handed = |stored: Expr, removed: bool| {
+        let mut stmts = vec![
+            call_of(Convention::SysV, Some(vec![undefined()])),
+            ret(Expr::number(0)),
+        ];
+        if !removed {
+            stmts.insert(0, store(r(3), stored));
+        }
+        vec![block(0, stmts)]
+    };
+    let removed = |stored: Expr| verdict(handed(stored.clone(), false), handed(stored, true));
+    assert_eq!(removed(Expr::load(r(3), 8)), Verdict::Proved);
+    assert_ne!(removed(Expr::number(1)), Verdict::Proved);
+    assert_ne!(removed(undefined()), Verdict::Proved);
+    // The value of a store.
+    let kept = |removed: bool| {
+        let mut stmts = vec![store(r(4), undefined()), ret(Expr::number(0))];
+        if !removed {
+            stmts.insert(0, store(r(3), Expr::load(r(3), 8)));
+        }
+        vec![block(0, stmts)]
+    };
+    assert_eq!(verdict(kept(false), kept(true)), Verdict::Proved);
+}
+
+#[test]
 fn only_what_undefined_bits_reach_may_be_anything() {
     if !vlk_smt::smt::z3_available("product validation") {
         return;
