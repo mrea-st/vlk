@@ -2,36 +2,65 @@
 //! slots: a pointer into an object may reach all of it, so the slots reached from one
 //! address are one object.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
+use std::collections::btree_map::{BTreeMap, Entry};
+
+use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::RegisterIndex;
 
 use super::buffers::Bounded;
 use vlk_ir::ir::cfg::{Liveness, Place};
 use vlk_ir::ir::frame::{Frame, State};
-use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 
 /// The frame addresses a value may point from, with how far past each it points,
 /// or `None` where that is not one constant.
 pub(super) type Held = BTreeMap<i64, Option<i64>>;
 
-/// Merges `from` into `into`; whether that changed it.
-fn merge(into: &mut Held, from: &Held) -> bool {
-    let mut changed = false;
-    for (start, offset) in from {
-        match into.get_mut(start) {
-            None => {
-                into.insert(*start, *offset);
-                changed = true;
-            }
-            Some(known) if known.is_some() && known != offset => {
-                *known = None;
-                changed = true;
-            }
-            Some(_) => {}
+/// Adds an address with how far past it a value points. Gives what is known of that now, where
+/// it changed.
+fn add(held: &mut Held, start: i64, offset: Option<i64>) -> Option<Option<i64>> {
+    match held.entry(start) {
+        Entry::Vacant(entry) => {
+            entry.insert(offset);
+            Some(offset)
         }
+        Entry::Occupied(mut entry) if entry.get().is_some() && *entry.get() != offset => {
+            entry.insert(None);
+            Some(None)
+        }
+        Entry::Occupied(_) => None,
     }
-    changed
 }
+
+fn merge(into: &mut Held, from: &Held) {
+    for (start, offset) in from {
+        add(into, *start, *offset);
+    }
+}
+
+fn past(offset: Option<i64>, delta: Option<i64>) -> Option<i64> {
+    offset?.checked_add(delta?)
+}
+
+/// What a value may take an address from.
+enum Source {
+    Register(RegisterIndex),
+    Slot(i64),
+}
+
+/// What holds addresses while [`Kept::solve`] finds them.
+#[derive(Clone, Copy)]
+enum Holder {
+    /// The register on entry to the block.
+    Entry(usize, RegisterIndex),
+    /// What an assignment gives its register, by the number of the assignment.
+    Assigned(usize),
+    Slot(i64),
+}
+
+/// Who takes over what a holder holds, each with how much it adds.
+type Uses = Vec<(Holder, Option<i64>)>;
 
 pub(super) struct Kept<'a> {
     ir: &'a FunctionIr,
@@ -60,38 +89,49 @@ impl<'a> Kept<'a> {
         state: &State,
         registers: &BTreeMap<RegisterIndex, Held>,
     ) -> Held {
-        let past = |value: &Expr, delta: Option<i64>| -> Held {
-            self.held(value, state, registers)
-                .into_iter()
-                .map(|(start, offset)| {
-                    let offset = offset
-                        .zip(delta)
-                        .and_then(|(offset, delta)| offset.checked_add(delta));
-                    (start, offset)
-                })
-                .collect()
-        };
+        let mut found = Held::new();
+        self.sources(value, state, Some(0), &mut |source, delta| {
+            let held = match source {
+                Source::Register(index) => registers.get(&index),
+                Source::Slot(slot) => self.slots.get(&slot),
+            };
+            for (start, offset) in held.into_iter().flatten() {
+                add(&mut found, *start, past(*offset, delta));
+            }
+        });
+        found
+    }
+
+    /// Calls `see` with each source of the addresses `value` may point from and how much is
+    /// added to them, beside `delta`.
+    fn sources(
+        &self,
+        value: &Expr,
+        state: &State,
+        delta: Option<i64>,
+        see: &mut dyn FnMut(Source, Option<i64>),
+    ) {
         match value {
             Expr::Reg { index, width } if *width >= self.pointer * 8 => {
-                registers.get(index).cloned().unwrap_or_default()
+                see(Source::Register(*index), delta);
             }
-            Expr::Load { addr, width, .. } if *width == self.pointer => state
-                .stack(addr)
-                .and_then(|slot| self.slots.get(&slot).cloned())
-                .unwrap_or_default(),
+            Expr::Load { addr, width, .. } if *width == self.pointer => {
+                if let Some(slot) = state.stack(addr) {
+                    see(Source::Slot(slot), delta);
+                }
+            }
             Expr::Bin {
                 op: BinOp::Add,
                 lhs,
                 rhs,
                 ..
             } => match (lhs.as_ref(), rhs.as_ref()) {
-                (value, Expr::Const(delta, _)) | (Expr::Const(delta, _), value) => {
-                    past(value, Some(*delta as i64))
+                (value, Expr::Const(by, _)) | (Expr::Const(by, _), value) => {
+                    self.sources(value, state, past(delta, Some(*by as i64)), see);
                 }
                 _ => {
-                    let mut held = past(lhs, None);
-                    merge(&mut held, &past(rhs, None));
-                    held
+                    self.sources(lhs, state, None, see);
+                    self.sources(rhs, state, None, see);
                 }
             },
             Expr::Bin {
@@ -99,10 +139,13 @@ impl<'a> Kept<'a> {
                 lhs,
                 rhs,
                 ..
-            } => match rhs.as_ref() {
-                Expr::Const(delta, _) => past(lhs, (*delta as i64).checked_neg()),
-                _ => past(lhs, None),
-            },
+            } => {
+                let by = match rhs.as_ref() {
+                    Expr::Const(by, _) => (*by as i64).checked_neg(),
+                    _ => None,
+                };
+                self.sources(lhs, state, past(delta, by), see);
+            }
             // A 32-bit address keeps its value under a mask of its bits.
             Expr::Bin {
                 op: BinOp::And,
@@ -110,14 +153,13 @@ impl<'a> Kept<'a> {
                 rhs,
                 ..
             } if self.pointer == 4 && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _)) => {
-                self.held(lhs, state, registers)
+                self.sources(lhs, state, delta, see);
             }
             Expr::Select(select) => {
-                let mut held = self.held(&select.then, state, registers);
-                merge(&mut held, &self.held(&select.els, state, registers));
-                held
+                self.sources(&select.then, state, delta, see);
+                self.sources(&select.els, state, delta, see);
             }
-            _ => Held::new(),
+            _ => {}
         }
     }
 
@@ -170,33 +212,19 @@ impl<'a> Kept<'a> {
     pub fn walk(
         &self,
         registers: &[BTreeMap<RegisterIndex, Held>],
-        visit: impl FnMut(Place, &Stmt, &State, &BTreeMap<RegisterIndex, Held>),
-    ) {
-        self.walk_blocks(0..registers.len(), registers, visit, |_, _| {});
-    }
-
-    /// [`Self::walk`] over `blocks` alone, with what the registers hold at the end of each
-    /// given to `leave`.
-    fn walk_blocks(
-        &self,
-        blocks: impl IntoIterator<Item = usize>,
-        registers: &[BTreeMap<RegisterIndex, Held>],
         mut visit: impl FnMut(Place, &Stmt, &State, &BTreeMap<RegisterIndex, Held>),
-        mut leave: impl FnMut(usize, BTreeMap<RegisterIndex, Held>),
     ) {
-        for block in blocks {
+        for (block, registers) in registers.iter().enumerate() {
             let code = &self.ir.code.blocks[block];
             let Some(mut state) = self.frame.entry(block).cloned() else {
                 continue;
             };
-            let mut registers = registers[block].clone();
+            let mut registers = registers.clone();
             for (position, stmt) in code.stmts.iter().enumerate() {
                 let at = Place { block, position };
                 visit(at, stmt, &state, &registers);
                 let assigned = match &stmt.kind {
-                    StmtKind::Assign { dest, value, .. }
-                        if dest.width >= self.pointer * 8 && dest.index != self.sp =>
-                    {
+                    StmtKind::Assign { dest, value, .. } if self.takes_address(dest) => {
                         Some((dest.index, self.addresses(value, &state, &registers)))
                     }
                     _ => None,
@@ -211,76 +239,155 @@ impl<'a> Kept<'a> {
                 }
                 state.step(at, stmt);
             }
-            leave(block, registers);
         }
     }
 
-    /// What the registers may hold on entry to each block, `slots` growing by what
-    /// is stored back.
+    fn takes_address(&self, dest: &RegRef) -> bool {
+        dest.width >= self.pointer * 8 && dest.index != self.sp
+    }
+
+    /// What the registers may hold on entry to each block, `slots` growing by what is stored
+    /// back. Each address is followed on its own from where the frame shows it to all that
+    /// take it over.
     pub fn solve(&mut self) -> Vec<BTreeMap<RegisterIndex, Held>> {
         let cfg = vlk_ir::ir::cfg::Cfg::of(self.ir);
-        let successors = &cfg.successors;
         let count = self.ir.code.blocks.len();
-        let mut entries = vec![BTreeMap::new(); count];
+        let mut entries: Vec<BTreeMap<RegisterIndex, Held>> = vec![BTreeMap::new(); count];
+        let mut flow = Flow::default();
+        for block in 0..count {
+            flow.read(self, block);
+        }
+        let Flow {
+            entered,
+            assigned,
+            slots,
+            mut news,
+            left,
+        } = flow;
         let live = std::cell::OnceCell::new();
-        // A block adds nothing new unless what it starts with or a slot it reads changed.
-        let readers = self.readers();
-        let mut pending: BTreeSet<usize> = (0..count).collect();
-        while !pending.is_empty() {
-            let mut stored: Vec<(i64, Held)> = Vec::new();
-            let mut left = Vec::new();
-            self.walk_blocks(
-                std::mem::take(&mut pending),
-                &entries,
-                |_, stmt, state, registers| {
-                    if let StmtKind::Store {
-                        addr, value, width, ..
-                    } = &stmt.kind
-                        && *width == self.pointer
-                        && let Some(slot) = state.stack(addr)
-                    {
-                        stored.push((slot, self.addresses(value, state, registers)));
-                    }
-                },
-                |position, registers| left.push((position, registers)),
-            );
-            for (slot, held) in stored {
-                if !held.is_empty() && merge(self.slots.entry(slot).or_default(), &held) {
-                    pending.extend(readers.get(&slot).into_iter().flatten());
+        let mut held = vec![Held::new(); assigned.len()];
+        while let Some((holder, start, offset)) = news.pop() {
+            let into = match holder {
+                Holder::Entry(block, register) => entries[block].entry(register).or_default(),
+                Holder::Assigned(number) => &mut held[number],
+                Holder::Slot(slot) => self.slots.entry(slot).or_default(),
+            };
+            let Some(offset) = add(into, start, offset) else {
+                continue;
+            };
+            let (uses, leaves) = match holder {
+                Holder::Entry(block, register) => {
+                    let stays = left[block]
+                        .as_ref()
+                        .is_some_and(|written| !written.contains_key(&register));
+                    let uses = entered.get(&(block, register));
+                    (uses, stays.then_some((block, register)))
                 }
+                Holder::Assigned(number) => {
+                    let (block, register, uses) = &assigned[number];
+                    let stays = left[*block]
+                        .as_ref()
+                        .is_some_and(|written| written.get(register) == Some(&Some(number)));
+                    (Some(uses), stays.then_some((*block, *register)))
+                }
+                Holder::Slot(slot) => (slots.get(&slot), None),
+            };
+            for (holder, delta) in uses.into_iter().flatten() {
+                news.push((*holder, start, past(offset, *delta)));
             }
-            for (position, registers) in left {
-                for &next in &successors[position] {
-                    for (register, held) in &registers {
-                        let live = live.get_or_init(|| Liveness::of(self.ir));
-                        if live.enters(next, *register)
-                            && merge(entries[next].entry(*register).or_default(), held)
-                        {
-                            pending.insert(next);
-                        }
-                    }
-                }
+            if let Some((block, register)) = leaves {
+                let live = live.get_or_init(|| Liveness::of(self.ir));
+                let next = cfg.successors[block].iter();
+                let next = next.filter(|next| live.enters(**next, register));
+                news.extend(next.map(|next| (Holder::Entry(*next, register), start, offset)));
             }
         }
         entries
     }
+}
 
-    /// The blocks that load an address from each slot.
-    fn readers(&self) -> BTreeMap<i64, BTreeSet<usize>> {
-        let mut readers: BTreeMap<i64, BTreeSet<usize>> = BTreeMap::new();
-        self.frame.visit(&self.ir.code.blocks, |state, at, stmt| {
-            let mut pending: Vec<&Expr> = stmt.operands().into_iter().collect();
-            while let Some(value) = pending.pop() {
-                if let Expr::Load { addr, width, .. } = value
-                    && *width == self.pointer
-                    && let Some(slot) = state.stack(addr)
-                {
-                    readers.entry(slot).or_default().insert(at.block);
+/// The registers a block writes, each with the assignment that may give it an address.
+type Written = FxHashMap<RegisterIndex, Option<usize>>;
+
+/// How addresses go from one holder to the others.
+#[derive(Default)]
+struct Flow {
+    entered: FxHashMap<(usize, RegisterIndex), Uses>,
+    /// Each assignment that may give its register an address, with its block.
+    assigned: Vec<(usize, RegisterIndex, Uses)>,
+    slots: FxHashMap<i64, Uses>,
+    /// The registers each block that is reached writes, with the assignment left at its end.
+    left: Vec<Option<Written>>,
+    /// The addresses to give to a holder.
+    news: Vec<(Holder, i64, Option<i64>)>,
+}
+
+impl Flow {
+    fn read(&mut self, kept: &Kept, block: usize) {
+        let Some(mut state) = kept.frame.entry(block).cloned() else {
+            self.left.push(None);
+            return;
+        };
+        let mut written = Written::default();
+        // The assignments whose value is known to come from the frame by this block alone.
+        let mut framed = FxHashSet::default();
+        for (position, stmt) in kept.ir.code.blocks[block].stmts.iter().enumerate() {
+            let taken = match &stmt.kind {
+                StmtKind::Assign { dest, value, .. } if kept.takes_address(dest) => {
+                    Some((Holder::Assigned(self.assigned.len()), value))
                 }
-                pending.extend(vlk_ir::ir::visit::children(value));
+                StmtKind::Store {
+                    addr, value, width, ..
+                } if *width == kept.pointer => {
+                    state.stack(addr).map(|slot| (Holder::Slot(slot), value))
+                }
+                _ => None,
+            };
+            let mut assigned = None;
+            if let Some((holder, value)) = taken {
+                let mut found = false;
+                let mut from_frame = false;
+                kept.sources(value, &state, Some(0), &mut |source, delta| {
+                    let uses = match source {
+                        Source::Slot(slot) => self.slots.entry(slot).or_default(),
+                        Source::Register(register) => match written.get(&register) {
+                            None => self.entered.entry((block, register)).or_default(),
+                            Some(Some(number)) => {
+                                from_frame |= framed.contains(number);
+                                &mut self.assigned[*number].2
+                            }
+                            Some(None) => return,
+                        },
+                    };
+                    found = true;
+                    uses.push((holder, delta));
+                });
+                if !from_frame
+                    && let Some(address) = state.stack(value).filter(|address| *address < 0)
+                {
+                    self.news.push((holder, address, Some(0)));
+                    found = true;
+                    from_frame = true;
+                }
+                if let (true, Holder::Assigned(number), StmtKind::Assign { dest, .. }) =
+                    (found, holder, &stmt.kind)
+                {
+                    self.assigned.push((block, dest.index, Uses::new()));
+                    assigned = Some((dest.index, number));
+                    if from_frame {
+                        framed.insert(number);
+                    }
+                }
             }
-        });
-        readers
+            vlk_ir::ir::visit::for_each_write(stmt, |register| {
+                written.insert(register, None);
+            });
+            if let Some((register, number)) = assigned {
+                written.insert(register, Some(number));
+            }
+            state.step(Place { block, position }, stmt);
+        }
+        self.left.push(Some(written));
     }
 }
 
