@@ -1889,8 +1889,9 @@ pub(super) fn named_registers(
 
 /// Whether the calls of the function at `addr` show that nothing passes an argument in
 /// `register`: one of them leaves it, or one an argument before it goes in, changed by
-/// another call, and none writes it for this one or may hand a parameter on in it. One
-/// whose function was itself entered with what it holds shows what the calls of that do.
+/// another call that is not seen to return a value there, and none writes it for this one or
+/// may hand a parameter on in it. One whose function was itself entered with what it holds
+/// shows what the calls of that do.
 pub(super) fn left_unset(program: &Program, addr: u64, register: RegisterIndex) -> bool {
     shown_unset(program, addr, register, false)
 }
@@ -2083,7 +2084,7 @@ fn unset_by_callers(
     }
     let mut unset = false;
     for &caller in callers.iter() {
-        for states in states_in(program, caller, addr, register, handed)? {
+        for states in states_in(program, caller, addr, register, true)? {
             let entered = match states.last()? {
                 Register::Set | Register::Kept | Register::Handed => return None,
                 Register::Shared | Register::Given if handed => return None,

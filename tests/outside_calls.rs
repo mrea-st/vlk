@@ -1733,10 +1733,17 @@ fn the_second_word_of_a_result_is_an_argument_of_what_only_hands_it_on() {
 /// declared to return none.
 #[test]
 fn a_call_declared_to_return_less_leaves_nothing_in_a_second_result_register() {
-    let fail = "fail: adrp x8, first; add x0, x0, x1; str x0, [x8, :lo12:first]; brk 1";
+    let adds = "fail: adrp x8, first; add x0, x0, x1; str x0, [x8, :lo12:first]; brk 1";
+    let stores =
+        "fail: adrp x8, first; str x0, [x8, :lo12:first]; str x1, [x8, :lo12:first]; brk 1";
     let grow = "grow: ldr x8, [x0]; cbz x8, 1f; add x8, x8, 1; str x8, [x0]; ret; \
         1: stp x29, x30, [sp, -16]!; mov x0, xzr; bl fail";
-    for (called, parameters) in [("ext", 2), ("free", 1)] {
+    for (fail, called, parameters) in [
+        (adds, "ext", 2),
+        (adds, "free", 1),
+        (stores, "ext", 2),
+        (stores, "free", 1),
+    ] {
         let left = format!(
             "left: stp x29, x30, [sp, -32]!; str x19, [sp, 16]; mov x19, x0; ldr x0, [x1]; \
              bl {called}; mov x0, x19; bl grow; ldr x19, [sp, 16]; ldp x29, x30, [sp], 32; ret"
@@ -1753,14 +1760,17 @@ fn a_call_declared_to_return_less_leaves_nothing_in_a_second_result_register() {
         let Some(mut binary) = common::compiler::object("no-second", &flags, &source) else {
             return;
         };
-        let address = binary.find("grow").unwrap().addr;
-        let code = binary.decompile(address, None).unwrap();
-        let head = code.lines().find(|line| line.ends_with(") {")).unwrap();
-        assert_eq!(
-            head.matches(',').count() + 1,
-            parameters,
-            "{called}: {code}"
-        );
+        for name in ["grow", "fail"] {
+            let address = binary.find(name).unwrap().addr;
+            let code = binary.decompile(address, None).unwrap();
+            let head = code.lines().find(|line| line.ends_with(") {")).unwrap();
+            let kept = if fail == adds && name == "fail" {
+                2
+            } else {
+                parameters
+            };
+            assert_eq!(head.matches(',').count() + 1, kept, "{called}: {code}");
+        }
     }
 }
 
