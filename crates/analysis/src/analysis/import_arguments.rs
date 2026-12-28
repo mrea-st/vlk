@@ -1926,6 +1926,24 @@ pub(super) fn set_by_callers(
         .fold((false, true), |(some, each), set| (some | set, each & set))
 }
 
+/// Whether the calls of the function at `addr` show that `register` passes it nothing: none has
+/// anything put there for it alone, and one finds there what other code left. What each still
+/// holds from the entry of its own function may be a parameter that it hands on.
+pub(super) fn left_over(program: &Program, addr: u64, register: RegisterIndex) -> bool {
+    let callers = crate::lift::transfers::callers(program, addr);
+    if written_by(program, &callers, addr, register) {
+        return false;
+    }
+    let states: Vec<Vec<Register>> = callers
+        .iter()
+        .filter_map(|caller| states_in(program, *caller, addr, register, false))
+        .flatten()
+        .collect();
+    let mut last = states.iter().filter_map(|states| states.last());
+    last.clone().all(|state| *state != Register::Set)
+        && last.any(|state| *state != Register::Entered)
+}
+
 fn shown_unset(program: &Program, addr: u64, register: RegisterIndex, handed: bool) -> bool {
     let unset = &program.facts().unset;
     unset.get_or((addr, register, handed), || {
@@ -2124,6 +2142,21 @@ fn states_in(
     Some(sites.into_iter().map(states).collect())
 }
 
+/// Whether one of `callers` writes `register` right before a call of the function at `addr` and
+/// for that alone. The states of all calls of a caller cost much more than what its body shows.
+fn written_by(program: &Program, callers: &[u64], addr: u64, register: RegisterIndex) -> bool {
+    callers.iter().any(|caller| {
+        let convention = crate::lift::convention_of(program, *caller);
+        let registers = convention.arguments();
+        let Some(place) = registers.iter().position(|each| *each == register) else {
+            return !float_registers(program.image(), convention).contains(&register);
+        };
+        super::body_shown::of(program, *caller)
+            .and_then(|shown| Some(shown.written_for.get(addr)?.some))
+            .is_some_and(|written| written >> place & 1 != 0)
+    })
+}
+
 /// [`left_unset`], or [`handed_unset`] where the function only has `handed` the register on;
 /// nothing where a call passes an argument in it.
 fn unset_by_callers(
@@ -2137,18 +2170,7 @@ fn unset_by_callers(
         return Some(false);
     }
     let callers = crate::lift::transfers::callers(program, addr);
-    // The states of all calls of a caller cost much more than what its body shows.
-    let written = |caller: &u64| {
-        let convention = crate::lift::convention_of(program, *caller);
-        let registers = convention.arguments();
-        let Some(place) = registers.iter().position(|each| *each == register) else {
-            return !float_registers(program.image(), convention).contains(&register);
-        };
-        super::body_shown::of(program, *caller)
-            .and_then(|shown| Some(shown.written_for.get(addr)?.some))
-            .is_some_and(|written| written >> place & 1 != 0)
-    };
-    if callers.iter().any(written) {
+    if written_by(program, &callers, addr, register) {
         return None;
     }
     let mut unset = false;

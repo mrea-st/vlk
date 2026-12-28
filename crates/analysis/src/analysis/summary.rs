@@ -1145,8 +1145,11 @@ impl CachedSignature {
     }
 }
 
-/// On the 64-bit ARM and RISC-V conventions, a function that never writes the return
-/// register and whose callers ignore it returns nothing.
+/// Where the first argument comes in the register of the result, a function that never writes
+/// that register, or does nothing with what it holds on entry but return it on some path,
+/// returns nothing if its callers ignore the result. Except on 64-bit ARM, RISC-V and PowerPC
+/// for a function that never writes it, the calls have to show as well that the register
+/// passes nothing.
 fn recover_signature(
     program: &Program,
     function: &vlk_loader::loader::Function,
@@ -1158,43 +1161,41 @@ fn recover_signature(
     let recover = |blocks: &[Block]| {
         signature::recover_for(program, function, blocks, landing_pads, summaries)
     };
-    let may_return_nothing = matches!(
-        crate::lift::convention_of(program, function.addr),
-        vlk_types::types::Convention::Aapcs64
-            | vlk_types::types::Convention::AppleArm64
-            | vlk_types::types::Convention::WindowsArm64
-            | vlk_types::types::Convention::Lp64
-            | vlk_types::types::Convention::Ilp32
-            | vlk_types::types::Convention::PowerPc
-            | vlk_types::types::Convention::Elfv2
-            | vlk_types::types::Convention::GoArm64
-    ) && !blocks
-        .iter()
-        .flat_map(|block| &block.stmts)
-        .any(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, vlk_arch::arch::RETURN));
+    let signature = recover(blocks);
+    let convention = crate::lift::convention_of(program, function.addr);
+    let result = vlk_arch::arch::RETURN;
+    let writes = |stmt: &Stmt| vlk_ir::ir::visit::statement_writes_register(stmt, result);
+    let kept = !blocks.iter().flat_map(|block| &block.stmts).any(writes);
+    let may_return_nothing = convention.arguments().contains(&result)
+        && (kept || signature.only_returned.contains(result));
     if !may_return_nothing {
-        return recover(blocks);
+        return signature;
+    }
+    // The first argument left in the integer register is no result beside a float, but
+    // where both may be the members of a structure and a caller reads it.
+    let beside = float
+        && !(convention.mixed_results()
+            && super::results::first_integer_read(program, function.addr));
+    let alone = kept
+        && matches!(
+            convention,
+            vlk_types::types::Convention::Aapcs64
+                | vlk_types::types::Convention::AppleArm64
+                | vlk_types::types::Convention::WindowsArm64
+                | vlk_types::types::Convention::Lp64
+                | vlk_types::types::Convention::Ilp32
+                | vlk_types::types::Convention::PowerPc
+                | vlk_types::types::Convention::Elfv2
+                | vlk_types::types::Convention::GoArm64
+        );
+    let nothing = super::results::ignored_by_callers(program, function.addr)
+        && (alone || super::import_arguments::left_over(program, function.addr, result));
+    if !beside && !nothing {
+        return signature;
     }
     let mut returning_nothing = blocks.to_vec();
     super::lifted::set_returns(&mut returning_nothing, &vlk_ir::ir::Expr::number(0));
-    let without = recover(&returning_nothing);
-    // The first argument left in the integer register is no result beside a float, but
-    // where both may be the members of a structure and a caller reads it.
-    let convention = crate::lift::convention_of(program, function.addr);
-    if float
-        && !(convention.mixed_results()
-            && super::results::first_integer_read(program, function.addr))
-    {
-        return without;
-    }
-    let signature = recover(blocks);
-    // Whether the callers read the result is asked only where it decides the
-    // signature: answering it lifts them.
-    if without != signature && super::results::ignored_by_callers(program, function.addr) {
-        without
-    } else {
-        signature
-    }
+    recover(&returning_nothing)
 }
 
 fn argument_count(

@@ -1707,6 +1707,34 @@ fn a_register_each_call_sets_is_a_parameter_the_function_ignores() {
     );
 }
 
+/// A function that returns with the register of its first argument as it came, on some path,
+/// takes none if its callers ignore the result, none sets one, and one has something else there
+/// than what its own function was entered with.
+#[test]
+fn an_unread_result_left_as_it_came_is_no_parameter() {
+    let functions = [
+        ("quiet", "cpsid i; bx lr", 0),
+        (
+            "perhaps",
+            "push {r4, lr}; ldr r4, =ext; ldr r3, [r4]; cbz r3, 1f; pop {r4, pc}; \
+             1: movs r0, #3; bl ext; pop {r4, pc}",
+            0,
+        ),
+        ("handed", "cpsid i; bx lr", 1),
+        ("ignores", "bx lr", 1),
+        ("same", "nop; bx lr", 1),
+    ];
+    let callers = "void quiet(void), perhaps(void), handed(int), ignores(int); int same(int); int ext(int);\n\
+        void one(int a) { ext(a); quiet(); perhaps(); ignores(1); ext(5); }\n\
+        int two(int a) { handed(a); quiet(); perhaps(); ignores(2); return same(a) + 1; }";
+    assert_parameters(
+        "thumbv7m-none-eabi",
+        ".thumb; .syntax unified;",
+        &functions,
+        callers,
+    );
+}
+
 /// A word pushed for a call in a loop is no variable of the function.
 #[test]
 fn a_word_pushed_in_a_loop_is_an_argument() {
