@@ -134,6 +134,7 @@ pub struct Binary {
 struct Derived {
     decoded_strings: FxHashMap<u64, Vec<crate::eval::emulation::DecodedString>>,
     navigation: Option<crate::xrefs::Index>,
+    users: OnceLock<crate::xrefs::users::Users>,
     similarity: Option<crate::similar::Index>,
     resolvers: crate::api_hashes::Resolvers,
     analyses: FxHashMap<u64, Result<Analysis, LiftError>>,
@@ -356,6 +357,13 @@ impl Binary {
             .navigation
             .as_ref()
             .expect("index was inserted"))
+    }
+
+    /// The functions that use each function, import and datum, as their instructions alone
+    /// show it.
+    pub fn users(&self) -> &crate::xrefs::users::Users {
+        let users = || crate::xrefs::users::Users::build(self.program.image());
+        self.derived.users.get_or_init(users)
     }
 
     /// The navigation index, whose references carry the names of the binary, and the

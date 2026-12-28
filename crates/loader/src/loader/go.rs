@@ -46,18 +46,43 @@ pub fn argument_registers(image: &Image, addr: u64) -> Option<usize> {
 /// The version of Go the build information names, such as `go1.24.3`, with the
 /// experiments that changed it. Go before 1.18 keeps only pointers to it there.
 fn version(image: &Image) -> Option<&str> {
+    let (version, _) = sized(build_information(image)?)?;
+    std::str::from_utf8(version).ok()
+}
+
+/// The path of the module that the program was built from.
+pub(crate) fn module_path(image: &Image) -> Option<&str> {
+    let (_, rest) = sized(build_information(image)?)?;
+    let (modules, _) = sized(rest)?;
+    // It lies between marks of 16 bytes, which are no text.
+    let text = std::str::from_utf8(modules.get(16..modules.len().checked_sub(16)?)?).ok()?;
+    let line = text.lines().find_map(|line| line.strip_prefix("mod\t"))?;
+    line.split('\t').next()
+}
+
+/// The text that `bytes` begins with after its length, and what follows it.
+fn sized(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
+    let mut length = 0;
+    for (at, byte) in bytes.iter().enumerate().take(4) {
+        length |= usize::from(byte & 0x7f) << (7 * at);
+        if byte & 0x80 == 0 {
+            return bytes[at + 1..].split_at_checked(length);
+        }
+    }
+    None
+}
+
+/// The version and the modules, each after its length.
+fn build_information(image: &Image) -> Option<&[u8]> {
     const MARK: &[u8] = b"\xff Go buildinf:";
     // On Windows it starts the data, aligned like everywhere to 16 bytes.
-    let (length, rest) = [".go.buildinfo", "__go_buildinfo", ".data"]
+    [".go.buildinfo", "__go_buildinfo", ".data"]
         .into_iter()
         .filter_map(|name| image.section_data(name))
         .find_map(|data| {
             let at = data.chunks(16).position(|chunk| chunk.starts_with(MARK))?;
-            data[at * 16..].get(32..)?.split_first()
-        })?;
-    // A length below 128 is one byte.
-    let text = rest.get(..usize::from(*length))?;
-    std::str::from_utf8(text).ok()
+            data[at * 16..].get(32..)
+        })
 }
 
 const MODULE_NAMES: u64 = 8;

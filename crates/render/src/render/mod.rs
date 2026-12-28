@@ -24,6 +24,7 @@ mod interface;
 mod jumps;
 mod layouts;
 mod lines;
+pub mod listing;
 mod locals;
 mod machine;
 mod names;

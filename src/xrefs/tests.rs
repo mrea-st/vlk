@@ -493,3 +493,41 @@ fn references_to_a_thumb_function_name_its_address() {
         );
     }
 }
+
+#[test]
+fn instructions_tell_the_users_of_functions_imports_and_texts() {
+    let mut bytes = vec![0xe8, 0x1b, 0, 0, 0]; // call 0x1020
+    bytes.extend([0x48, 0x8d, 0x3d, 0x34, 0, 0, 0]); // lea rdi, [0x1040]
+    bytes.extend([0xff, 0x15, 0x36, 0, 0, 0]); // call [0x1048]
+    bytes.extend([0xe8, 0x09, 0, 0, 0, 0xc3]); // call 0x1020; ret
+    bytes.resize(0x40, 0xc3);
+    bytes.extend(b"hello\0\0\0\0\0\0\0\0\0\0\0");
+    let mut image = image(bytes);
+    let mut code = image.sections.iter().next().unwrap().clone();
+    let mut data = code.clone();
+    (code.size, code.file_size) = (0x40, 0x40);
+    (data.vaddr, data.file_offset) = (0x1040, code.file_offset.map(|at| at + 0x40));
+    (data.size, data.file_size, data.executable) = (0x10, 0x10, false);
+    image.sections = vec![code, data].into();
+    image.imports.insert(0x1048, "puts".into());
+    image.import_libraries.insert(0x1048, "libc.so.6".into());
+    image.functions.get_mut(&0x1000).unwrap().size = Some(0x18);
+    let mut helper = image.functions[&0x1000].clone();
+    (helper.addr, helper.size) = (0x1020, Some(1));
+    image.functions.insert(0x1020, helper);
+
+    let users = users::Users::build(&image);
+    assert_eq!(users.of(0x1020), [(0x1000, 2)]);
+    assert_eq!(users.of(0x1000), []);
+    let [text] = users.texts.as_slice() else {
+        panic!("{:?}", users.texts);
+    };
+    assert_eq!((text.address, text.text.as_str()), (0x1040, "hello"));
+    assert_eq!(users.of(0x1040), [(0x1000, 1)]);
+    let [import] = users.imports.as_slice() else {
+        panic!("{:?}", users.imports);
+    };
+    let library = import.library.as_deref();
+    assert_eq!((import.address, library), (0x1048, Some("libc.so.6")));
+    assert_eq!(users.of(0x1048), [(0x1000, 1)]);
+}

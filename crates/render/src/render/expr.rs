@@ -98,6 +98,12 @@ pub(crate) fn print_value_at(value: &Expr, ctx: &Ctx<'_>, bits: u32, integer: bo
     }
 }
 
+/// `text` in quotes.
+pub(super) fn quoted(text: &str) -> String {
+    let escaped: String = text.chars().flat_map(char::escape_default).collect();
+    format!("\"{escaped}\"")
+}
+
 fn value_at(value: &Expr, ctx: &Ctx<'_>, bits: u32, integer: bool) -> Printed {
     if let Some(address) = local_address(value, ctx, bits, integer) {
         return address;
@@ -112,16 +118,7 @@ fn value_at(value: &Expr, ctx: &Ctx<'_>, bits: u32, integer: bool) -> Printed {
             if let Some(address) = value.place()
                 && let Some(text) = ctx.strings.get(&address) =>
         {
-            Printed::pointer(
-                format!(
-                    "\"{}\"",
-                    text.chars()
-                        .flat_map(char::escape_default)
-                        .collect::<String>()
-                ),
-                13,
-                Some(CType::Named("char".to_owned())),
-            )
+            Printed::pointer(quoted(text), 13, Some(CType::Named("char".to_owned())))
         }
         Expr::Const(..)
             if let Some(address) = value.place()

@@ -41,6 +41,42 @@ pub(super) fn at(image: &Image, address: u64) -> Option<String> {
     )
 }
 
+/// The text that begins at `address`, whole unless it is very long.
+pub(crate) fn whole_at(image: &Image, address: u64) -> Option<String> {
+    const LONGEST: u64 = 4096;
+    const SHORTEST: usize = 4;
+    let section = image
+        .section_at(address)
+        .filter(|section| !section.executable)?;
+    let before = address
+        .checked_sub(1)
+        .filter(|before| *before >= section.vaddr);
+    let before = before.and_then(|before| image.read_vaddr(before, 1));
+    if before.is_some_and(|before| textual(before[0])) {
+        return None;
+    }
+    let left = section.vaddr.saturating_add(section.size) - address;
+    let bytes = image.bytes_from(address, left.min(LONGEST))?;
+    let end = bytes.iter().position(|byte| !textual(*byte));
+    let bytes = match end {
+        Some(end) if end >= SHORTEST => &bytes[..end],
+        Some(1) if bytes.get(1) == Some(&0) => bytes,
+        None => bytes,
+        _ => return None,
+    };
+    let order = image.byte_order().unwrap_or(Endianness::Little);
+    let mut literals = Vec::new();
+    extract(bytes, address, &section.name, order, &mut literals);
+    let literal = literals
+        .into_iter()
+        .find(|literal| literal.addr == address)?;
+    Some(literal.text)
+}
+
+fn textual(byte: u8) -> bool {
+    byte >= 0x20 || matches!(byte, b'\n' | b'\r' | b'\t')
+}
+
 pub(super) fn at_bytes(
     bytes: &[u8],
     base: u64,
@@ -55,11 +91,7 @@ pub(super) fn at_bytes(
     if offset >= bytes.len() {
         return None;
     }
-    if offset != 0
-        && bytes.get(offset - 1).is_some_and(|byte| {
-            *byte != 0 && (*byte >= 0x20 || matches!(*byte, b'\n' | b'\r' | b'\t'))
-        })
-    {
+    if offset != 0 && bytes.get(offset - 1).is_some_and(|byte| textual(*byte)) {
         return None;
     }
     let end = offset.saturating_add(WINDOW).min(bytes.len());
@@ -131,7 +163,7 @@ pub(super) fn extract(
     };
     let mut start = 0;
     for (at, byte) in bytes.iter().enumerate() {
-        if *byte != 0 && (*byte >= 0x20 || matches!(*byte, b'\n' | b'\r' | b'\t')) {
+        if textual(*byte) {
             continue;
         }
         utf8(start, at);

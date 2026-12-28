@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -10,6 +10,7 @@ use crate::analysis::sharing::{Placed, declared_alone, defined_callees, definiti
 use crate::api_hashes::ApiHash;
 use crate::deadline::passed;
 use crate::error::{Error, Result};
+use crate::loader::discover::Reference;
 use crate::project::{Prepared, Project};
 use crate::render;
 use crate::types::DeclaredSignature;
@@ -44,6 +45,45 @@ impl Binary {
             && !(self.printing.string_decoding
                 && !self.decoded_strings_at(addr, deadline)?.is_empty());
         Ok(plain.then_some(unit))
+    }
+
+    /// The printed function line by line, with what each word of it is and the instruction
+    /// each line is read from.
+    pub fn listing(
+        &mut self,
+        addr: u64,
+        deadline: Option<Instant>,
+    ) -> Result<render::listing::Listing> {
+        let printing = super::Printing {
+            instruction_addresses: true,
+            ..self.printing
+        };
+        let unit = self.print_with(printing, |binary| binary.decompile_unit(addr, deadline))?;
+        let addr = self.program.image().code_address(addr);
+        let image = self.program.image();
+        let mut texts = HashMap::new();
+        if let Some(Ok(analysis)) = self.derived.analyses.get(&addr) {
+            let references = analysis.references.iter();
+            for reference in references.filter(|reference| reference.pointer.is_none()) {
+                if let Some(text) = &reference.text {
+                    texts.entry(text.clone()).or_insert(reference.addr);
+                }
+            }
+        }
+        // One that is copied in parts has lost its address.
+        if let Some(function) = image.functions.get(&addr) {
+            crate::disasm::references(image, function, &mut |reference| {
+                if let Reference::Data(address) = reference
+                    && let Some(text) = crate::xrefs::strings::whole_at(image, address)
+                {
+                    texts.entry(text).or_insert(address);
+                }
+            });
+        }
+        let symbols = self
+            .annotations()?
+            .map_or(&self.symbols, |(_, prepared)| &prepared.symbols);
+        Ok(unit.listing(symbols, texts))
     }
 
     /// Renders pseudo-C and the external segment-base reads its caller must bind.

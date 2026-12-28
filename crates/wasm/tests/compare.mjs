@@ -111,7 +111,8 @@ for (const file of files) {
   time.wasm += performance.now() - start;
   start = performance.now();
   const known = await ask(
-    `globalThis.binary = vlk.open(${path}, {cache: false}); binary.functions().map((f) => f.addr)`,
+    `globalThis.binary = vlk.open(${path}, {cache: false});
+    binary.functions().filter((f) => !f.nameSources.includes("plt")).map((f) => f.addr)`,
   );
   time.native += performance.now() - start;
   if (known.error || opened.error) {
@@ -120,23 +121,27 @@ for (const file of files) {
     rmSync(copy);
     continue;
   }
-  const listed = binary.functions();
-  const addresses = listed.map((f) => `0x${f.address.toString(16)}`);
-  if (known.join() !== addresses.join()) {
-    differs(file, "functions", { code: known.join("\n") }, { code: addresses.join("\n") });
+  // The index leaves out what the file has no code for, which has no C either.
+  const listed = new Set(JSON.parse(binary.index()).functions.map(([address]) => address));
+  const natives = new Set(known);
+  for (const address of listed) {
+    if (!natives.has(address)) differs(file, address, { error: "no function" }, { code: "a function" });
   }
-  for (const address of spread(listed.filter((f) => f.hasCode).map((f) => f.address))) {
+  for (const hex of spread(known)) {
     count.functions += 1;
-    const hex = `0x${address.toString(16)}`;
     start = performance.now();
-    const actual = await attempt(() => binary.decompile(address));
+    const actual = await attempt(() => binary.decompile(BigInt(hex)));
     time.wasm += performance.now() - start;
     start = performance.now();
     let expected = await ask(`binary.getFunction("${hex}").decompile()`);
     time.native += performance.now() - start;
     if (typeof expected === "string") expected = { code: expected };
     if (expected.error) count.failed += 1;
-    if (expected.code !== actual.code || expected.error !== actual.error) {
+    if (
+      expected.code !== actual.code ||
+      expected.error !== actual.error ||
+      (expected.code !== undefined && !listed.has(hex))
+    ) {
       differs(file, hex, expected, actual);
     }
     if (actual.stopped) binary = new Binaries[0](copy, bytes);

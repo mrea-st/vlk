@@ -8,6 +8,7 @@ use yaxpeax_arm::armv8::a64;
 use crate::error::LiftError;
 use crate::lift::{RawInstruction, Reference, ReferenceKind};
 use crate::loader::Image;
+use crate::loader::discover::Reference as Reached;
 use crate::target::Isa;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -23,6 +24,9 @@ pub struct DisassemblyLine {
     pub addr: u64,
     pub instruction: String,
     pub comment: Option<String>,
+    /// What the instruction names, or what a pointer that it loads does.
+    #[serde(skip)]
+    pub names: Option<u64>,
 }
 
 pub fn listing(
@@ -45,6 +49,7 @@ pub fn listing(
                 .map(|comment| vlk_base::text::visible(&comment).into_owned());
             DisassemblyLine {
                 addr: instruction.addr,
+                names: instruction.reference.map(|it| named(image, it).0),
                 instruction: instruction.text,
                 comment,
             }
@@ -141,6 +146,59 @@ fn decode(
         Isa::PowerPc | Isa::PowerPc64 => Ok(powerpc(image, bytes, addr, max_lines, extent)),
         Isa::Wasm32 => wasm(image, addr, bytes.len() as u64, max_lines, extent),
         Isa::Arm32 | Isa::Unsupported => Err(LiftError::UnsupportedIsa),
+    }
+}
+
+/// The address `reference` names, or the pointer there does where it is one of a literal pool,
+/// and whether the instruction branches to it.
+fn named(image: &Image, reference: Reference) -> (u64, bool) {
+    let Reference { address, kind } = reference;
+    let address = match (kind, image.read_pointer(address)) {
+        (ReferenceKind::LiteralPool, Some(crate::loader::Pointer::Address(target))) => target,
+        _ => address,
+    };
+    (address, matches!(kind, ReferenceKind::Branch))
+}
+
+/// Gives `found` what each instruction of `function` reaches by itself.
+pub(crate) fn references(
+    image: &Image,
+    function: &crate::loader::Function,
+    found: &mut dyn FnMut(Reached),
+) {
+    let start = image.code_address(function.addr);
+    let size = crate::analysis::size_of(image, function);
+    let Some(code) = image.read_vaddr(start, size) else {
+        return;
+    };
+    let mut reached = |reference: Option<Reference>| match reference.map(|it| named(image, it)) {
+        Some((address, true)) => found(Reached::Branch(address)),
+        Some((address, false)) => found(Reached::Data(address)),
+        None => {}
+    };
+    match image.isa {
+        Isa::I386 | Isa::X86_64 => {
+            let bitness = if image.isa == Isa::I386 { 32 } else { 64 };
+            for instruction in Decoder::with_ip(bitness, code, start, DecoderOptions::NONE) {
+                reached(x86_reference(&instruction, bitness));
+            }
+        }
+        Isa::AArch64 => {
+            if let Some(scan) = crate::lift::scan(image.isa) {
+                scan.references(code, start, found);
+            }
+        }
+        Isa::Wasm32 => {
+            if let Some(module) = &image.wasm {
+                crate::lift::wasm::references(module, code, found);
+            }
+        }
+        _ => {
+            let decoded = decode(image, code, start, usize::MAX, Extent::Whole);
+            for instruction in decoded.unwrap_or_default() {
+                reached(instruction.reference);
+            }
+        }
     }
 }
 

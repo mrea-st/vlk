@@ -2,8 +2,9 @@
 //! statement ordinals, not instruction addresses.
 
 pub mod constants;
-mod strings;
+pub(crate) mod strings;
 pub mod tables;
+pub mod users;
 
 use vlk_arch::arch::RegisterIndex;
 

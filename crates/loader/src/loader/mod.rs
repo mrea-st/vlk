@@ -15,9 +15,12 @@ mod img4;
 mod input;
 pub mod language;
 pub mod library;
+mod linkage;
 mod load;
 mod macho;
+pub mod names;
 mod objc;
+pub mod origin;
 pub mod packed;
 pub mod pe;
 mod plt;
@@ -50,7 +53,7 @@ pub use load::{Input, debug_path, isa_of, load, load_input, load_unpacked};
 #[cfg(test)]
 pub(crate) use load::{load_file, named};
 pub use sections::Sections;
-pub use universal::{Architecture, Slice};
+pub use universal::{Architecture, Slice, architectures};
 pub use unread::Unread;
 pub use x87::X87Precision;
 

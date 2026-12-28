@@ -260,7 +260,8 @@ struct Parsed {
     module: Module,
     /// Each defined function's entry, as its offset in the file and length.
     bodies: Vec<(usize, usize)>,
-    import_names: Vec<String>,
+    /// The module and the name of each imported function.
+    imports: Vec<(String, String)>,
     function_names: BTreeMap<u32, String>,
     global_names: BTreeMap<u32, String>,
     exports: Vec<(String, u8, u32)>,
@@ -290,7 +291,7 @@ fn parse(bytes: &[u8]) -> Result<Parsed> {
     let mut parsed = Parsed {
         module: Module::default(),
         bodies: Vec::new(),
-        import_names: Vec::new(),
+        imports: Vec::new(),
         function_names: BTreeMap::new(),
         global_names: BTreeMap::new(),
         exports: Vec::new(),
@@ -483,7 +484,7 @@ fn imports(section: &mut Reader<'_>, parsed: &mut Parsed) -> Option<()> {
                 let index = parsed.module.functions.len() as u64;
                 parsed.module.functions.push((ty, IMPORTS + 8 * index));
                 parsed.module.imported_functions += 1;
-                parsed.import_names.push(field);
+                parsed.imports.push((module, field));
             }
             1 => {
                 section.byte()?;
@@ -775,7 +776,9 @@ pub(super) fn load(
         let index = index as u32;
         let named = parsed.function_names.get(&index).cloned();
         if (index as usize) < module.imported_functions {
-            let name = named.unwrap_or_else(|| parsed.import_names[index as usize].clone());
+            let (library, name) = &parsed.imports[index as usize];
+            image.import_libraries.insert(*address, library.clone());
+            let name = named.unwrap_or_else(|| name.clone());
             upsert(
                 &mut image.functions,
                 *address,
@@ -784,6 +787,9 @@ pub(super) fn load(
                 NameSource::Plt,
             );
             continue;
+        }
+        if exports.contains_key(&(0, index)) {
+            image.exports.insert(*address);
         }
         let (_, length) = parsed.bodies[index as usize - module.imported_functions];
         let (name, source) = match (named, export_name(0, index)) {

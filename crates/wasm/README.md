@@ -1,0 +1,61 @@
+# vlk in a browser
+
+This crate builds vlk as a WebAssembly module, for a page that decompiles a file where it is
+opened: nothing is sent anywhere.
+
+## Building
+
+The build needs the target `wasm32-unknown-unknown`, Node.js, and `wasm-bindgen` in the version
+[Cargo.lock](../../Cargo.lock) names:
+
+```bash
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.131 --locked
+node crates/wasm/build.mjs
+```
+
+`target/wasm` then holds the module and the page of [`web`](../../web), which any static web server
+can serve.
+
+## Interface
+
+`vlk_wasm.js` has the class `Binary`, a file that is open:
+
+```js
+import init, { Binary, architectures } from "./vlk_wasm.js";
+
+await init();
+const binary = new Binary(name, bytes, JSON.stringify({ arch: "arm64" }));
+const { functions } = JSON.parse(binary.index());
+const address = BigInt(functions[0][0]);
+const instructions = JSON.parse(binary.assembly(address));
+const code = binary.decompile(address);
+```
+
+- The options are those of [`vlk.open`](../../src/script/api/binary.d.ts), and may be left out. A
+  universal Mach-O file with several architectures needs `arch`, one of those `architectures(bytes)`
+  lists.
+- `index`, `assembly` and `users` read instructions and take part of a second for large files.
+- `body` gives the C of `decompile` line by line, with what each word is and stands for, without the
+  comments that only name the program and its texts. `places` gives the lines that use an address.
+- The first `decompile`, `body` or `places` waits until the structures all functions
+  share are found. `divide`, `findPart`, `addFound` and `share` have several instances do that together, as
+  [`workers.js`](../../web/workers.js) does. Their number does not change the result.
+- A failure vlk reports is thrown as an `Error`. Any other exception, such as a `RangeError` where
+  the stack ran out, leaves the instance unusable.
+
+## What is left out
+
+- Files beside the input: PDB files, annotations and the saved analysis.
+- The `upx` program; the built-in decoder works.
+- Dyld shared caches, which are several files.
+- Scripts, the servers and the solver.
+
+## Comparing with the native build
+
+```bash
+node crates/wasm/tests/compare.mjs target/release/vlk target/wasm tests/fixtures/*.o
+```
+
+prints each function of the files whose C is not the same in both. With `--instances 3` that many
+instances share the work, as the workers do.

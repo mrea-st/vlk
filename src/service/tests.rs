@@ -610,6 +610,37 @@ fn a_binary_divided_between_processes_shares_the_structures_of_one() {
 }
 
 #[test]
+fn a_listing_is_the_printed_function_line_by_line() {
+    for name in ["rust_probe", "arm64_loops.o"] {
+        let mut binary = fixture(name);
+        let functions = binary.code_functions();
+        for addr in functions.iter().step_by(functions.len() / 12 + 1) {
+            let Ok(code) = binary.decompile(*addr, None) else {
+                continue;
+            };
+            let listing = binary.listing(*addr, None).unwrap();
+            let left_out = ["/* vlk p", "/* end vlk p", "/* ref:"];
+            let kept = code
+                .lines()
+                .filter(|line| !left_out.iter().any(|start| line.starts_with(start)));
+            let listed = listing.lines.iter().map(|line| {
+                let words = line.tokens.iter().map(|token| token.text.as_str());
+                format!("{}{}", " ".repeat(line.indent), words.collect::<String>())
+            });
+            assert!(kept.eq(listed), "{name} {addr:#x}");
+            let heading = &listing.lines[listing.heading].tokens;
+            assert!(heading.iter().any(|token| {
+                token.target == Some(crate::render::listing::Target::Address(*addr))
+            }));
+            let of_function = |at: u64| binary.image().function_containing(at).unwrap().addr;
+            let origins = listing.lines.iter().filter_map(|line| line.origin);
+            assert!(origins.clone().next().is_some());
+            assert!(origins.map(of_function).all(|function| function == *addr));
+        }
+    }
+}
+
+#[test]
 fn identification_replaces_what_was_derived_from_the_old_names() {
     let database = crate::sigs::build(
         &Path::new(env!("CARGO_MANIFEST_DIR"))

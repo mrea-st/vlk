@@ -21,6 +21,7 @@ use vlk_loader::loader::wasm::{FuncType, Module, ValType};
 use vlk_program::program::Program;
 use vlk_types::types::{CType, CallKind, Convention, Precision, Registers};
 
+pub use decode::references;
 use decode::{Instruction, Op, Target, Whole};
 use opcodes::{Meaning, Relation, Row};
 

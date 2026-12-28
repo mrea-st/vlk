@@ -4,6 +4,9 @@
 //! A panic throws a `WebAssembly.RuntimeError` with its message. The module cannot be used
 //! after it, nor after the stack or the memory ran out, and is to be instantiated again.
 
+mod body;
+mod index;
+
 use vlk::service::Step;
 use wasm_bindgen::prelude::wasm_bindgen;
 use wasm_bindgen::{JsError, throw_val};
@@ -26,25 +29,11 @@ fn start() {
 #[wasm_bindgen]
 pub struct Binary(vlk::service::Binary);
 
-#[wasm_bindgen(getter_with_clone)]
-pub struct Function {
-    #[wasm_bindgen(readonly)]
-    pub address: u64,
-    #[wasm_bindgen(readonly)]
-    pub name: Option<String>,
-    /// Whether the file holds its code, which an imported function has elsewhere.
-    #[wasm_bindgen(readonly, js_name = hasCode)]
-    pub has_code: bool,
-}
-
-#[wasm_bindgen(getter_with_clone)]
-pub struct Line {
-    #[wasm_bindgen(readonly)]
-    pub address: u64,
-    #[wasm_bindgen(readonly)]
-    pub instruction: String,
-    #[wasm_bindgen(readonly)]
-    pub comment: Option<String>,
+/// The architectures of a universal file that `arch` in the options of a `Binary` can name,
+/// as a JSON list. Any other file has none.
+#[wasm_bindgen]
+pub fn architectures(bytes: &[u8]) -> Result<String, JsError> {
+    Ok(serde_json::to_string(&vlk::loader::architectures(bytes)?)?)
 }
 
 /// Work that one instance does without another.
@@ -69,26 +58,35 @@ impl Binary {
         Ok(Self(binary))
     }
 
-    pub fn functions(&self) -> Vec<Function> {
-        let image = self.0.image();
-        let functions = self.0.functions().into_iter();
-        let functions = functions.map(|function| Function {
-            address: function.addr,
-            has_code: image.has_code(function.addr),
-            name: function.name,
-        });
-        functions.collect()
+    /// The functions, texts, imports and exports with how often each is used, as JSON.
+    pub fn index(&self) -> String {
+        index::of(&self.0).to_string()
     }
 
-    /// The instructions of the function at `address`, which wait for nothing.
-    pub fn disassemble(&self, address: u64) -> Result<Vec<Line>, JsError> {
-        let lines = self.0.disasm(address, usize::MAX)?.into_iter();
-        let lines = lines.map(|line| Line {
-            address: line.addr,
-            instruction: line.instruction,
-            comment: line.comment,
-        });
-        Ok(lines.collect())
+    /// The instructions of the function at `address`, which wait for nothing, as a JSON list.
+    pub fn assembly(&self, address: u64) -> Result<String, JsError> {
+        Ok(index::assembly(&self.0, address)?.to_string())
+    }
+
+    /// The functions whose instructions use what is at `address`, each with how often, as a
+    /// JSON list.
+    pub fn users(&self, address: u64) -> String {
+        let users = self.0.users().of(address).iter();
+        let users = users.map(|(user, times)| serde_json::json!([index::hex(*user), times]));
+        users.collect::<serde_json::Value>().to_string()
+    }
+
+    /// The C of the function at `address` line by line, as JSON: the words of each line with
+    /// what they are and stand for, the instructions it is read from, the parts to fold, and
+    /// what it calls how often.
+    pub fn body(&mut self, address: u64) -> Result<String, JsError> {
+        Ok(body::of(&mut self.0, address)?.to_string())
+    }
+
+    /// The lines of the C of the function `user` that use what is at `address`, as a JSON
+    /// list.
+    pub fn places(&mut self, address: u64, user: u64) -> Result<String, JsError> {
+        Ok(body::places(&mut self.0, address, user)?.to_string())
     }
 
     /// Divides one of the steps 0, 1 and 2 of what the first `decompile` otherwise does

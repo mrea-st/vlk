@@ -83,50 +83,78 @@ fn slices<F: FatArch>(arches: &[F]) -> Vec<Slice> {
     slices
 }
 
+/// The architectures a universal file has code for; none for any other file.
+fn available(bytes: &[u8]) -> Result<Option<Vec<Slice>>> {
+    match object::FileKind::parse(bytes) {
+        Ok(object::FileKind::MachOFat32) => match MachOFatFile32::parse(bytes) {
+            Ok(file) => Ok(Some(slices(file.arches()))),
+            Err(error) => Err(Error::Architecture(format!("invalid fat header: {error}"))),
+        },
+        Ok(object::FileKind::MachOFat64) => match MachOFatFile64::parse(bytes) {
+            Ok(file) => Ok(Some(slices(file.arches()))),
+            Err(error) => Err(Error::Architecture(format!(
+                "invalid fat64 header: {error}"
+            ))),
+        },
+        _ => Ok(None),
+    }
+}
+
+/// The architectures of the universal file `bytes` that can be opened; none for any other
+/// file.
+pub fn architectures(bytes: &[u8]) -> Result<Vec<Architecture>> {
+    let slices = available(bytes)?.unwrap_or_default();
+    let known = [
+        Architecture::Arm64,
+        Architecture::Arm64e,
+        Architecture::X86_64,
+    ];
+    let has = |known: &Architecture| {
+        slices.iter().any(|slice| match known {
+            Architecture::Arm64 => {
+                known.matches(slice.cpu_type, slice.cpu_subtype)
+                    && !Architecture::Arm64e.matches(slice.cpu_type, slice.cpu_subtype)
+            }
+            _ => known.matches(slice.cpu_type, slice.cpu_subtype),
+        })
+    };
+    Ok(known.into_iter().filter(has).collect())
+}
+
 pub(super) fn select(
     bytes: &[u8],
     requested: Option<Architecture>,
 ) -> Result<(&[u8], Vec<Slice>, u64)> {
-    let available = match object::FileKind::parse(bytes) {
-        Ok(object::FileKind::MachOFat32) => match MachOFatFile32::parse(bytes) {
-            Ok(file) => slices(file.arches()),
-            Err(error) => return Err(Error::Architecture(format!("invalid fat header: {error}"))),
-        },
-        Ok(object::FileKind::MachOFat64) => match MachOFatFile64::parse(bytes) {
-            Ok(file) => slices(file.arches()),
-            Err(error) => {
+    let Some(available) = available(bytes)? else {
+        if let Some(requested) = requested {
+            use object::Object as _;
+            let matches = match object::File::parse(bytes) {
+                Ok(file) => match requested {
+                    Architecture::Arm64 => file.architecture() == object::Architecture::Aarch64,
+                    Architecture::X86_64 => file.architecture() == object::Architecture::X86_64,
+                    Architecture::Arm64e => {
+                        matches!(&file, object::File::MachO64(macho) if requested.matches(macho.macho_header().cputype.get(macho.endian()).0, macho.macho_header().cpusubtype.get(macho.endian()).0))
+                    }
+                },
+                Err(_) => return Ok((bytes, Vec::new(), 0)),
+            };
+            if !matches {
                 return Err(Error::Architecture(format!(
-                    "invalid fat64 header: {error}"
+                    "requested {requested:?} does not match the input architecture"
                 )));
             }
-        },
-        _ => {
-            if let Some(requested) = requested {
-                use object::Object as _;
-                let matches = match object::File::parse(bytes) {
-                    Ok(file) => match requested {
-                        Architecture::Arm64 => file.architecture() == object::Architecture::Aarch64,
-                        Architecture::X86_64 => file.architecture() == object::Architecture::X86_64,
-                        Architecture::Arm64e => {
-                            matches!(&file, object::File::MachO64(macho) if requested.matches(macho.macho_header().cputype.get(macho.endian()).0, macho.macho_header().cpusubtype.get(macho.endian()).0))
-                        }
-                    },
-                    Err(_) => return Ok((bytes, Vec::new(), 0)),
-                };
-                if !matches {
-                    return Err(Error::Architecture(format!(
-                        "requested {requested:?} does not match the input architecture"
-                    )));
-                }
-            }
-            return Ok((bytes, Vec::new(), 0));
         }
+        return Ok((bytes, Vec::new(), 0));
     };
     let names: Vec<&str> = available.iter().map(|slice| slice.arch.as_str()).collect();
     let error = |detail: String| {
         Error::Architecture(format!("{detail}; available slices: {}", names.join(", ")))
     };
-    let Some(wanted) = requested.or_else(Architecture::host) else {
+    let only = || match architectures(bytes).as_deref() {
+        Ok([only]) => Some(*only),
+        _ => None,
+    };
+    let Some(wanted) = requested.or_else(Architecture::host).or_else(only) else {
         return Err(error(
             "host architecture is unsupported; select --arch explicitly".to_owned(),
         ));
@@ -178,4 +206,31 @@ pub(super) fn select(
     }
     let offset = slice.offset;
     Ok((slice_bytes, available, offset))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_universal_file_names_what_can_be_opened() {
+        let file = |kinds: &[(u32, u32)]| {
+            let mut bytes = 0xcafe_babe_u32.to_be_bytes().to_vec();
+            bytes.extend((kinds.len() as u32).to_be_bytes());
+            for (cpu, subtype) in kinds {
+                for word in [*cpu, *subtype, 0x1000, 0, 12] {
+                    bytes.extend(word.to_be_bytes());
+                }
+            }
+            bytes
+        };
+        let arm64 = object::macho::CPU_TYPE_ARM64.0;
+        let x86_64 = object::macho::CPU_TYPE_X86_64.0;
+        let i386 = object::macho::CPU_TYPE_X86.0;
+        let both = architectures(&file(&[(i386, 3), (x86_64, 3), (arm64, 0)])).unwrap();
+        assert_eq!(both, [Architecture::Arm64, Architecture::X86_64]);
+        let later = architectures(&file(&[(arm64, 0x8000_0002)])).unwrap();
+        assert_eq!(later, [Architecture::Arm64e]);
+        assert_eq!(architectures(b"\0asm\x01\0\0\0").unwrap(), []);
+    }
 }

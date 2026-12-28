@@ -308,6 +308,11 @@ pub struct Image {
     pub qualified_imports: FxHashMap<u64, String>,
     /// The same by name. Built on first use.
     pub(super) import_names: std::sync::OnceLock<ImportNames>,
+    /// The library of each import whose file names one, by its slot, or by its function
+    /// in a WebAssembly module, where it is the module.
+    pub import_libraries: FxHashMap<u64, String>,
+    /// The functions that a library or a WebAssembly module offers to others.
+    pub exports: BTreeSet<u64>,
     /// The entries of a MIPS global offset table that hold local addresses,
     /// as the dynamic tags give them.
     pub(crate) local_table: Option<std::ops::Range<u64>>,
@@ -662,6 +667,8 @@ impl Image {
             imports: BTreeMap::new(),
             import_addends: BTreeMap::new(),
             qualified_imports: FxHashMap::default(),
+            import_libraries: FxHashMap::default(),
+            exports: BTreeSet::new(),
             import_names: std::sync::OnceLock::new(),
             local_table: None,
             guards: Vec::new(),

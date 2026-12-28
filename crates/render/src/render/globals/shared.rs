@@ -113,8 +113,9 @@ struct Group {
 /// A datum as every function that names it declares it.
 pub(in crate::render) struct Datum {
     pub(in crate::render) declaration: Arc<Definition>,
-    /// It, where its declaration leaves it to be defined.
-    pub(in crate::render) global: Option<Global>,
+    pub(in crate::render) global: Global,
+    /// Whether its declaration defines it.
+    pub(in crate::render) defined: bool,
     /// Where what the functions show of it lies, unless a header declares it whatever they
     /// show.
     pub(in crate::render) extent: Option<Range<u64>>,
@@ -200,10 +201,11 @@ impl Shared {
                 declaration: definition
                     .unwrap_or_else(|| object.declaration(*address))
                     .into(),
-                global: (!defined).then(|| Global {
+                global: Global {
                     name: object.name.clone(),
                     address: *address,
-                }),
+                },
+                defined,
                 extent: (object.header.is_none())
                     .then(|| *address..address.saturating_add(object.size.max(1))),
             });
@@ -342,11 +344,16 @@ impl Shared {
             address.saturating_add(view.width().max(indexed.unwrap_or(0)))
         });
         let extent = first..last.fold(end, u64::max);
+        let global = Global {
+            name: name.to_owned(),
+            address: start,
+        };
         if let Some(table) = table {
             let text = table_definition(ty, name, table, /* signed */ false);
             self.data.push(Datum {
                 declaration: Definition::object(None, text).into(),
-                global: None,
+                global,
+                defined: true,
                 extent: Some(extent),
             });
             return;
@@ -360,10 +367,8 @@ impl Shared {
         }
         self.data.push(Datum {
             declaration: Definition::object(None, text).into(),
-            global: Some(Global {
-                name: name.to_owned(),
-                address: start,
-            }),
+            global,
+            defined: false,
             extent: Some(extent),
         });
     }

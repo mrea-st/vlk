@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_ir::ir::BinOp;
+use vlk_loader::loader::discover::Reference;
 use vlk_loader::loader::wasm::{FuncType, Module, Reader, ValType};
 
 use super::super::machine::Decoded;
@@ -620,6 +621,50 @@ pub(super) fn written_tables(bytes: &[u8], written: &mut BTreeSet<u32>) -> Optio
         }
     }
     Some(())
+}
+
+/// Gives `found` what the instructions of the function whose entry is `bytes` reach. A
+/// constant may be an address in the memory as well as a number.
+pub fn references(module: &Module, bytes: &[u8], found: &mut dyn FnMut(Reference)) {
+    let mut reader = Reader::new(bytes, 0);
+    if reader.u32().is_none() || locals(&mut reader, &[]).is_none() {
+        return;
+    }
+    // The constant that the instruction before has put on the stack.
+    let mut base = None;
+    while !reader.done() {
+        let Some(op) = operation(&mut reader) else {
+            return;
+        };
+        let constant = base.take();
+        if let Op::Plain(row, immediates) = &op
+            && matches!(row.follows, Follows::Access | Follows::AccessLane)
+        {
+            let offset = u64::from(immediates[0]);
+            found(Reference::Data(constant.unwrap_or(0) + offset));
+            continue;
+        }
+        if let Some(constant) = constant {
+            found(Reference::Data(constant));
+        }
+        match op {
+            Op::I32Const(value) => base = Some(u64::from(value as u32)),
+            Op::Call(function) | Op::ReturnCall(function) => {
+                if let Some((_, address)) = module.functions.get(function as usize) {
+                    found(Reference::Branch(*address));
+                }
+            }
+            Op::RefFunc(function) => {
+                if let Some((_, address)) = module.functions.get(function as usize) {
+                    found(Reference::Data(*address));
+                }
+            }
+            Op::GlobalGet(global) | Op::GlobalSet(global) => {
+                found(Reference::Data(Module::global_address(global)));
+            }
+            _ => {}
+        }
+    }
 }
 
 /// The instructions of the function whose entry in the code section is at

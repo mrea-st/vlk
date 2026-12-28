@@ -14,8 +14,8 @@ use super::{
     Architecture, ArmMode, Function, Image, NameSource, RawOptions, Section, Source, Unread, upsert,
 };
 use super::{
-    bytes, classes, codeview, container, dyld_cache, img4, input, macho, objc, packed, pe, plt,
-    relocate, seh, swift, symbols, universal, unwind,
+    bytes, classes, codeview, container, dyld_cache, img4, input, linkage, macho, objc, packed, pe,
+    plt, relocate, seh, swift, symbols, universal, unwind,
 };
 
 pub(crate) fn limited_exports<T>(exports: impl Iterator<Item = T>) -> impl Iterator<Item = T> {
@@ -476,6 +476,11 @@ pub fn load_input(
         image.imports.insert(address, binding.name);
         image.import_addends.insert(address, binding.addend);
     }
+    image.import_libraries = linkage::libraries(&file, &image.imports, &image.qualified_imports);
+    image.exports = linkage::exports(&file)
+        .into_iter()
+        .map(|address| physical(address, arm))
+        .collect();
     if restore(&mut image) {
         return Ok(image);
     }

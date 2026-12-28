@@ -29,8 +29,8 @@ pub struct Unit {
     pub(super) platform: Platform,
     pub(super) definitions: Definitions,
     pub(super) globals: Uses,
-    /// The data it names that its declarations leave to be defined, once that is settled.
-    data: Vec<Global>,
+    /// The data it names, once their declarations are settled, and whether those define each.
+    data: Vec<(Global, bool)>,
     /// Its name and how it is declared to the functions that call it.
     pub(super) prototype: Option<(Arc<str>, Arc<Prototype>)>,
     pub(super) open: Parts,
@@ -181,17 +181,42 @@ impl Unit {
         join([self])
     }
 
+    /// What it is printed as when it compiles on its own, without the comments before and
+    /// after it and the addresses of its lines.
+    pub(super) fn alone(&self) -> Alone {
+        let program = Program::of(&[self], codes(&[self]));
+        let settled = self.data.iter().map(|(global, _)| global);
+        let own = program.globals.data.iter().map(|datum| &datum.global);
+        Alone {
+            code: program.globals.written(&self.globals, &program.closed[0]),
+            declarations: program.declarations(),
+            data: settled
+                .chain(own)
+                .map(|global| (global.name.clone(), global.address))
+                .collect(),
+        }
+    }
+
     #[must_use]
     pub fn rendered(mut self) -> Rendered {
         close(&mut [&mut self], &[]);
+        let code = self.code();
+        let left = self.data.into_iter().filter(|(_, defined)| !defined);
         Rendered {
-            code: self.code(),
-            globals: self.data,
+            code,
+            globals: left.map(|(global, _)| global).collect(),
             entry_reads: self.entry_reads,
             segment_bases: self.segment_bases,
             inline_functions: self.inline_functions,
         }
     }
+}
+
+pub(super) struct Alone {
+    pub(super) declarations: String,
+    pub(super) code: String,
+    /// The address of each datum declared, by its name.
+    pub(super) data: FxHashMap<String, u64>,
 }
 
 /// The declarations and the open parts of calls that several units have.
@@ -214,7 +239,7 @@ pub struct Joined {
 pub fn join<'u>(units: impl IntoIterator<Item = &'u Unit>) -> String {
     let units: Vec<&Unit> = units.into_iter().collect();
     let program = Program::of(&units, codes(&units));
-    let mut text = program.declarations();
+    let mut text = program.prelude();
     for (unit, code) in units.iter().zip(&program.closed) {
         text.push_str(&written(&program.globals, unit, code));
     }
@@ -228,7 +253,7 @@ pub fn joined<'u>(units: impl IntoIterator<Item = &'u Unit>) -> Joined {
     let program = Program::of(&units, codes(&units));
     let functions = units.iter().zip(&program.closed);
     Joined {
-        declarations: program.declarations(),
+        declarations: program.prelude(),
         functions: functions
             .map(|(unit, code)| written(&program.globals, unit, code))
             .collect(),
@@ -240,7 +265,7 @@ pub fn joined<'u>(units: impl IntoIterator<Item = &'u Unit>) -> Joined {
 pub fn pieces(mut units: Vec<Unit>) -> impl Iterator<Item = String> {
     let codes = owned_codes(&mut units);
     let program = Program::of(&units.iter().collect::<Vec<_>>(), codes);
-    let declarations = program.declarations();
+    let declarations = program.prelude();
     let Program {
         closed, globals, ..
     } = program;
@@ -272,7 +297,7 @@ pub fn close(units: &mut [&mut Unit], others: &[&Unit]) {
         for datum in globals.named(&unit.globals, &code) {
             let datum = &globals.data[datum];
             unit.definitions.insert(Arc::clone(&datum.declaration));
-            unit.data.extend(datum.global.clone());
+            unit.data.push((datum.global.clone(), datum.defined));
         }
         unit.definitions.declare_as(&prototypes);
         unit.definitions.complete(&records);
@@ -397,9 +422,13 @@ impl<'u> Program<'u> {
                 definitions.add(definition);
             }
         }
-        let declarations = definitions.print(self.platform);
+        definitions.print(self.platform)
+    }
+
+    fn prelude(&self) -> String {
+        let declarations = self.declarations();
         if declarations.is_empty() {
-            return String::new();
+            return declarations;
         }
         format!("{START}{declarations}{END}")
     }
