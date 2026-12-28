@@ -273,11 +273,12 @@ fn abi_spills_and_stack_outputs_compile_and_match_memory() {
 
 #[test]
 fn go_register_spills_disappear() {
-    for (fixture, address) in [
-        ("go_probe", 0x466d00),
-        ("go_probe_arm64", 0x77490),
-        ("go_stripped", 0x466cc0),
-        ("go_stripped_arm64", 0x77430),
+    // Only the caller on arm64 sets the capacity of the slice for the call alone.
+    for (fixture, address, arguments) in [
+        ("go_probe", 0x466d00, "data,n"),
+        ("go_probe_arm64", 0x77490, "data,n,64"),
+        ("go_stripped", 0x466cc0, ""),
+        ("go_stripped_arm64", 0x77430, ""),
     ] {
         let path = common::root().join("tests/fixtures").join(fixture);
         let mut binary = Binary::open(&path).unwrap();
@@ -296,7 +297,7 @@ fn go_register_spills_disappear() {
             continue;
         }
         let source_text = format!(
-            "{code}\nint main(void) {{ uint64_t data[64]; for (uint64_t i=0;i<1024;++i) {{ uint64_t sum=0; for (int j=0;j<64;++j) data[j]=(i+j)*UINT64_C(0x9e3779b97f4a7c15); for (int n=0;n<=64;++n) {{ if ((uint64_t)main_sumSlice(data,n) != sum) return 1; if (n<64) sum+=data[n]; }} }} return 0; }}\n"
+            "{code}\nint main(void) {{ uint64_t data[64]; for (uint64_t i=0;i<1024;++i) {{ uint64_t sum=0; for (int j=0;j<64;++j) data[j]=(i+j)*UINT64_C(0x9e3779b97f4a7c15); for (int n=0;n<=64;++n) {{ if ((uint64_t)main_sumSlice({arguments}) != sum) return 1; if (n<64) sum+=data[n]; }} }} return 0; }}\n"
         );
         common::compiler::run_c("go-register-spills", &source_text);
     }

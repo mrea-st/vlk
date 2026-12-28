@@ -33,12 +33,24 @@ pub struct BodyShown {
     pub read_over_calls: Box<[(u64, RegisterIndex)]>,
     /// The integer argument registers it writes right before a call and for that alone, by
     /// their place from the lowest bit.
-    pub written_for: ByCallee<u16>,
+    pub written_for: ByCallee<Written>,
     pub after_calls: ReadAfterCalls,
     pub floats: FloatsShown,
     /// Whether it may use a vector in a register, apart from what the functions it calls take
     /// and return.
     pub vectors: bool,
+}
+
+/// The integer argument registers, by their place from the lowest bit, that a function writes
+/// for its calls of another and nothing else.
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize)]
+pub struct Written {
+    /// For one of the calls.
+    pub some: u16,
+    /// For each of them, by an instruction with no other result.
+    pub each: u16,
+    /// Those it reads after one of them before it writes them.
+    pub kept: u16,
 }
 
 /// Something for each of some functions called, by ascending address.

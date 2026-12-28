@@ -1494,7 +1494,7 @@ extern uint8_t type_string; /* address: 0x4811e0 */
 
 int32_t main_kindName(uint32_t *a0, int64_t a1);
 int64_t main_add(uint64_t a0, uint64_t a1);
-int64_t main_sumSlice(uint64_t *a0, int64_t a1);
+int64_t main_sumSlice(uint64_t *a0, int64_t a1, int64_t a2);
 int64_t runtime_gwrite(int64_t a0, int64_t a1, int64_t a2);
 struct vlk_results2 main_divmod(int64_t a0, int64_t a1);
 _Noreturn void runtime_panicdivide(void);
@@ -1547,7 +1547,7 @@ struct vlk_results2 main_divmod(int64_t a0, int64_t a1) {
 == 0x47a780 main.sumSlice
 -- decompile
 /* vlk pseudo-C: main.sumSlice @ 0x47a780 */
-int64_t main_sumSlice(uint64_t *a0, int64_t a1) {
+int64_t main_sumSlice(uint64_t *a0, int64_t a1, int64_t a2) {
     int64_t result = 0;
     for (int64_t v1 = 0; a1 > v1; v1++) {
         result += a0[v1];
@@ -1605,7 +1605,7 @@ void main_main(void) {
     local_2.f_0 = 1;
     local_2.f_8 = 2;
     local_2.f_10 = 3;
-    local_3 = (uint64_t)main_sumSlice((uint64_t *)(&local_2.f_0), 3);
+    local_3 = (uint64_t)main_sumSlice((uint64_t *)(&local_2.f_0), 3, 3);
     local_2.f_18 = (uint64_t)main_add(1, 2);
     runtime_printlock();
     runtime_printint(local_3);

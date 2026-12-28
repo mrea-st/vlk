@@ -1629,6 +1629,38 @@ fn a_register_pushed_for_alignment_is_no_parameter() {
     assert_parameters("x86_64-linux-gnu", "", &x86, callers);
 }
 
+/// A register that each call of a function has something put in for it alone holds a parameter
+/// the function ignores. The lower half of a product is no such thing, nor what one call of
+/// several has there, nor a value a caller keeps there over the call.
+#[test]
+fn a_register_each_call_sets_is_a_parameter_the_function_ignores() {
+    let functions = [
+        ("ignores", "adds r0, #1; bx lr", 2),
+        ("once", "adds r0, #2; bx lr", 1),
+        ("some", "adds r0, #3; bx lr", 1),
+        ("keeps", "adds r0, #4; bx lr", 1),
+        (
+            "halves",
+            "push {r4, lr}; umull r1, r0, r0, r2; bl once; pop {r4, pc}",
+            3,
+        ),
+    ];
+    let callers = "int ignores(int, int), some(int, int);\n\
+        int ext(int);\n\
+        int sets(int a) { return ignores(a, 5) + some(ext(a), 6) + 1; }\n\
+        int more(int a) { return ignores(ext(a), a) + 1; }\n\
+        int leaves(int a) { return ((int (*)(int))some)(ext(a)) + 1; }\n\
+        int kept(int a) { register int low __asm__(\"r0\") = a, high __asm__(\"r1\") = 5;\n\
+        __asm__ volatile (\"bl keeps\" : \"+r\" (low), \"+r\" (high) : : \"lr\", \"cc\", \"memory\");\n\
+        return low * high; }";
+    assert_parameters(
+        "thumbv7m-none-eabi",
+        ".thumb; .syntax unified;",
+        &functions,
+        callers,
+    );
+}
+
 /// A word pushed for a call in a loop is no variable of the function.
 #[test]
 fn a_word_pushed_in_a_loop_is_an_argument() {

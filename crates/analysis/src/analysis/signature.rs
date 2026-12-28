@@ -563,6 +563,22 @@ pub(super) fn recover_for(
     if called {
         declare_registers_before_stack(&mut signature, image.isa, convention);
     }
+    let arguments = convention.arguments();
+    let declared = |register: &&RegisterIndex| {
+        signature
+            .params
+            .iter()
+            .any(|param| param.index == **register)
+    };
+    let declared = arguments.iter().take_while(declared).count();
+    for (position, register) in arguments.iter().enumerate().skip(declared) {
+        if !super::import_arguments::ignored_parameter(program, function.addr, *register) {
+            break;
+        }
+        declare_registers(&mut signature, image.isa, &[*register], |param| {
+            arguments[..position].contains(&param.index)
+        });
+    }
     let read = signature.params.iter().map(|param| param.index).collect();
     if let Some(named) =
         super::import_arguments::named_registers(image, function, convention, &read)

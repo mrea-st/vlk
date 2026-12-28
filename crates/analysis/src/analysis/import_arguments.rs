@@ -27,7 +27,7 @@ use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, Operation, Stmt, StmtKind
 use vlk_loader::loader::Image;
 use vlk_program::program::{
     Arguments, ByCallee, EntryReads, FloatLeft, FloatReads, Further, ImportArguments, Paired,
-    PointerCall, Program, RegisterCalls, Summary, Undecided, UsedFloats,
+    PointerCall, Program, RegisterCalls, Summary, Undecided, UsedFloats, Written,
 };
 use vlk_types::types::{
     AbiLocation, AbiPiece, CType, CallKind, Convention, Passing, Precision, RegisterClass,
@@ -1931,13 +1931,34 @@ fn shown_unset(program: &Program, addr: u64, register: RegisterIndex, handed: bo
     })
 }
 
+/// Whether each call of the function at `addr`, whose code does nothing with `register`, has
+/// something put there for it alone. A compiler leaves out what nothing takes, so this is a
+/// parameter the function ignores, unless a caller reads there after the call what the function
+/// leaves alone.
+pub(super) fn ignored_parameter(program: &Program, addr: u64, register: RegisterIndex) -> bool {
+    let callers = crate::lift::transfers::callers(program, addr);
+    let own = super::body_shown::of(program, addr);
+    let changes = own.is_some_and(|own| own.written.contains(register));
+    let written = |caller: &u64| {
+        let registers = crate::lift::convention_of(program, *caller).arguments();
+        let place = registers.iter().position(|each| *each == register);
+        let shown = super::body_shown::of(program, *caller);
+        place.zip(shown).is_some_and(|(place, shown)| {
+            shown.written_for.get(addr).is_some_and(|written| {
+                written.each >> place & 1 != 0 && (changes || written.kept >> place & 1 == 0)
+            })
+        })
+    };
+    !callers.is_empty() && callers.iter().all(written)
+}
+
 /// The integer argument registers, by their place from the lowest bit, that a function writes
 /// right before a call and for that alone, for each function called: what tells, without the
-/// states of all its calls, that they are [`Register::Set`].
-pub(super) fn written_for(program: &Program, addr: u64, blocks: &[Block]) -> ByCallee<u16> {
+/// states of all its calls, that they are [`Register::Set`]. With those it reads after a call.
+pub(super) fn written_for(program: &Program, addr: u64, blocks: &[Block]) -> ByCallee<Written> {
     let image = program.image();
     let convention = crate::lift::convention_of(program, addr);
-    let mut found: BTreeMap<u64, u16> = BTreeMap::new();
+    let mut found: BTreeMap<u64, Written> = BTreeMap::new();
     // These may pass a float in them.
     if matches!(convention, Convention::Win64 | Convention::Elfv2) {
         return found.into();
@@ -1945,23 +1966,55 @@ pub(super) fn written_for(program: &Program, addr: u64, blocks: &[Block]) -> ByC
     let registers = convention.arguments();
     for (index, block) in blocks.iter().enumerate() {
         let mut written: Vec<Option<usize>> = vec![None; registers.len()];
+        // The last function called, and the registers nothing wrote since.
+        let mut after: Option<(u64, Registers)> = None;
         for (position, stmt) in block.stmts.iter().enumerate() {
             let known = written.iter().any(Option::is_some);
             if let Some(call) = stmt.call()
-                && known
-                && call.args.is_none()
                 && let Some(callee) = crate::lift::called(image, stmt)
             {
                 let clobbered = call.convention.clobbered_by(call.clobbers);
                 let at = (index, position);
+                let mut here = Written::default();
                 for (place, write) in written.iter().enumerate() {
                     if let Some(write) = write
+                        && call.args.is_none()
                         && clobbered.contains(registers[place])
                         && passes_a_value(blocks, (index, *write), at, call.kind, convention)
                     {
-                        *found.entry(callee).or_default() |= 1 << place;
+                        here.some |= 1 << place;
+                        if only_result(&block.stmts, *write, registers[place]) {
+                            here.each |= 1 << place;
+                        }
                     }
                 }
+                found
+                    .entry(callee)
+                    .and_modify(|written| {
+                        written.some |= here.some;
+                        written.each &= here.each;
+                    })
+                    .or_insert(here);
+            }
+            if let Some((callee, left)) = &mut after {
+                let mut read = false;
+                vlk_ir::ir::visit::for_each_read(stmt, |register| read |= left.contains(register));
+                if read && stmt.call().is_none() {
+                    let used = super::results::kept::values_used(stmt);
+                    let used = |register| left.contains(register) && used.contains(&register);
+                    let kept = (registers.iter().enumerate())
+                        .filter(|(_, register)| used(**register))
+                        .fold(0, |kept, (place, _)| kept | 1 << place);
+                    found
+                        .entry(*callee)
+                        .and_modify(|written| written.kept |= kept);
+                }
+                vlk_ir::ir::visit::for_each_write(stmt, |register| left.remove(register));
+            }
+            if let StmtKind::Call(call) = &stmt.kind {
+                let callee = call.target.filter(|_| call.through.is_none());
+                after =
+                    callee.map(|callee| (callee, Registers::from_iter(registers.iter().copied())));
             }
             if matches!(stmt.kind, StmtKind::Call(_) | StmtKind::Unsupported { .. }) {
                 written.fill(None);
@@ -1983,6 +2036,21 @@ pub(super) fn written_for(program: &Program, addr: u64, blocks: &[Block]) -> ByC
         }
     }
     found.into()
+}
+
+/// Whether the instruction of the statement at `position` writes no other register than
+/// `register`: one of two results may be left because nothing takes it.
+fn only_result(stmts: &[Stmt], position: usize, register: RegisterIndex) -> bool {
+    let of_one = |stmt: &&Stmt| stmt.at == stmts[position].at;
+    let (before, after) = stmts.split_at(position);
+    let mut one = (before.iter().rev().take_while(of_one)).chain(after.iter().take_while(of_one));
+    !one.any(|stmt| {
+        let mut other = false;
+        vlk_ir::ir::visit::for_each_write(stmt, |written| {
+            other |= written != register && vlk_arch::arch::machine_registers().contains(&written);
+        });
+        other
+    })
 }
 
 /// What the calls of a function in one of its callers have in an argument register.
@@ -2075,7 +2143,7 @@ fn unset_by_callers(
             return !float_registers(program.image(), convention).contains(&register);
         };
         super::body_shown::of(program, *caller)
-            .and_then(|shown| shown.written_for.get(addr).copied())
+            .and_then(|shown| Some(shown.written_for.get(addr)?.some))
             .is_some_and(|written| written >> place & 1 != 0)
     };
     if callers.iter().any(written) {

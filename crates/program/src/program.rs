@@ -11,7 +11,7 @@ use vlk_loader::loader::Image;
 pub use arguments::{Arguments, Further, Source};
 pub use body_shown::{
     BodyShown, ByCallee, Callees, FloatHeld, FloatOfCall, FloatsShown, ReadAfterCalls, ResultFate,
-    ResultUse,
+    ResultUse, Written,
 };
 pub use facts::{
     EntryReads, Facts, FloatLeft, FloatReads, I386, I386Inputs, I386Scan, ImportArguments,

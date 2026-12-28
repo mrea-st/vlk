@@ -182,7 +182,7 @@ fn followed_registers_of(image: &Image, addr: u64) -> Registers {
 }
 
 /// The registers whose values `stmt` uses, other than to keep a part of the one it writes.
-fn values_used(stmt: &Stmt) -> FxHashSet<RegisterIndex> {
+pub(in crate::analysis) fn values_used(stmt: &Stmt) -> FxHashSet<RegisterIndex> {
     let mut used = FxHashSet::default();
     match &stmt.kind {
         StmtKind::Assign { dest, value } => {

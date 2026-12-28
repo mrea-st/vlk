@@ -15,7 +15,7 @@ passes::call_results::take_results_directly	0	0	13
 passes::call_results::undefine_unset_reads	0	1	20
 passes::coalesce::coalesce_copies	0	2	90
 passes::coalesce::reuse_pointers	0	0	4
-passes::copies::copy_propagate	5	53	267
+passes::copies::copy_propagate	5	54	267
 passes::copies::inline_local_copies	10	31	113
 passes::copies::integer_expression_candidate	0	0	1
 passes::cse::cse	0	2	36
@@ -23,11 +23,11 @@ passes::dce::dce	38	13	157
 passes::dce::drop_unset	0	0	16
 passes::deobfuscation::dispatcher	0	0	10
 passes::division::recover_divisions	0	17	4
-passes::frame::drop_dead_frame_stores	15	2	72
+passes::frame::drop_dead_frame_stores	15	2	71
 passes::frame::elide_callee_saves	15	0	116
-passes::frame_objects::place	0	0	6934
+passes::frame_objects::place	0	0	6939
 passes::frame_slots::name_addresses	1	1	95
-passes::frame_slots::settle	76	32	143
+passes::frame_slots::settle	76	33	143
 passes::induction::count_stepped_loops	0	3	0
 passes::memory::forward_stored_values	220	27	70
 passes::memory::promote_frame_slots	2	16	1

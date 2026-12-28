@@ -109,7 +109,7 @@ fn go_functions_keep_the_go_convention() {
             (
                 GO_CHECKSUM,
                 &[
-                    "int32_t main_checksum(int64_t a0, int64_t a1) {",
+                    "int32_t main_checksum(int64_t a0, int64_t a1, int64_t a2) {",
                     "(a0, a1);",
                 ],
             ),
