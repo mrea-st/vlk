@@ -5,6 +5,8 @@
 //! reach, where the frame analysis forgets every slot at a store through it.
 
 use std::collections::BTreeSet;
+
+use rustc_hash::FxHashMap;
 use vlk_arch::arch::RegisterIndex;
 
 use super::go_entry::{GOROUTINE, goroutine_slot};
@@ -834,7 +836,13 @@ pub(crate) fn clobbers(
     convention: Convention,
     sp: RegisterIndex,
 ) -> Option<Registers> {
-    clobbers_knowing(blocks, convention, sp, &|_| None)
+    clobbers_knowing(
+        blocks,
+        convention,
+        sp,
+        &|_| None,
+        &mut Indifferent::default(),
+    )
 }
 
 /// Joins `state`, which leaves the block `from`, into what holds on entry to
@@ -862,11 +870,16 @@ fn enter(
     Some(())
 }
 
+/// For each function called, the registers that held nothing known at every call of it: that it
+/// changes those too tells nothing new.
+pub(crate) type Indifferent = FxHashMap<u64, Registers>;
+
 pub(crate) fn clobbers_knowing(
     blocks: &[Block],
     convention: Convention,
     sp: RegisterIndex,
     known: &dyn Fn(u64) -> Option<Option<Registers>>,
+    indifferent: &mut Indifferent,
 ) -> Option<Registers> {
     if blocks.is_empty() {
         return None;
@@ -937,6 +950,14 @@ pub(crate) fn clobbers_knowing(
                     }
                 }
                 StmtKind::Call(call) => {
+                    if let Some(target) = call.target {
+                        let mut unknown = state.unknown;
+                        if state.goroutine.is_some_and(|held| held != Value::Other) {
+                            unknown.remove(GOROUTINE);
+                        }
+                        let kept = indifferent.entry(target).or_insert(unknown);
+                        *kept = kept.intersection(unknown);
+                    }
                     state.call(stmt, call.target.and_then(known), clobbered);
                 }
                 StmtKind::Unsupported { writes, .. } => {

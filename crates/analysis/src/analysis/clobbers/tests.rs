@@ -6,6 +6,9 @@ use vlk_ir::ir::RegRef;
 const RSP: RegisterIndex = 4;
 const RBX: RegisterIndex = 3;
 const RBP: RegisterIndex = 5;
+const RCX: RegisterIndex = 1;
+const RDX: RegisterIndex = 2;
+const RDI: RegisterIndex = 7;
 
 fn reg(index: RegisterIndex) -> Expr {
     Expr::reg(index, 64)
@@ -755,10 +758,10 @@ fn a_frame_pointer_saved_below_the_stack_pointer_is_kept_over_calls_of_go() {
 #[test]
 fn precise_callee_effects_override_stale_fallback_outputs() {
     let blocks = [block(0x1000, vec![call(), ret()])];
-    let changed = super::clobbers_knowing(&blocks, Convention::SysV, RSP, &|_| {
-        Some(Some(Registers::default()))
-    })
-    .unwrap();
+    let nothing = |_| Some(Some(Registers::default()));
+    let mut indifferent = Indifferent::default();
+    let changed =
+        clobbers_knowing(&blocks, Convention::SysV, RSP, &nothing, &mut indifferent).unwrap();
     assert_eq!(changed, Registers::default());
 }
 
@@ -991,8 +994,37 @@ fn a_function_that_puts_another_goroutine_in_the_slot_changes_the_register() {
         vec![call(), assign(14, Expr::load(slot(), 8)), ret()],
     )];
     let callee = |_| Some(Some([14].into_iter().collect()));
-    let changed = clobbers_knowing(&caller, Convention::GoAmd64, 4, &callee).unwrap();
+    let changed = clobbers_knowing(
+        &caller,
+        Convention::GoAmd64,
+        4,
+        &callee,
+        &mut Indifferent::default(),
+    )
+    .unwrap();
     assert!(changed.contains(14));
+}
+
+#[test]
+fn a_callee_that_changes_what_held_nothing_known_tells_nothing() {
+    let callee = |changed: &[RegisterIndex]| {
+        let changed: Registers = changed.iter().copied().collect();
+        let known = move |_| Some(Some(changed));
+        let blocks = [block(
+            0x1000,
+            vec![assign(RCX, Expr::load(reg(RDI), 8)), call(), ret()],
+        )];
+        let mut indifferent = Indifferent::default();
+        let found =
+            clobbers_knowing(&blocks, Convention::SysV, RSP, &known, &mut indifferent).unwrap();
+        (found, indifferent)
+    };
+    let (before, indifferent) = callee(&[]);
+    let target = call().call().unwrap().target.unwrap();
+    assert!(indifferent[&target].contains(RCX));
+    assert!(!indifferent[&target].contains(RDX));
+    assert_eq!(callee(&[RCX]).0, before);
+    assert_ne!(callee(&[RDX]).0, before);
 }
 
 #[test]

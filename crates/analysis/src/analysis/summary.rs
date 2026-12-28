@@ -7,6 +7,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 use vlk_arch::arch::RegisterIndex;
 
+use super::clobbers::{Indifferent, clobbers_knowing};
 use super::jump_table::ends_in_jump;
 use super::lifted::{Searched, apply_tables, known_tables, search_tables};
 use super::results::left::{Left, left};
@@ -932,27 +933,44 @@ fn settle_clobbers(
         .iter()
         .map(|addr| (*addr, Some(super::results::kept::registers(program, *addr))))
         .collect();
+    let mut indifferent: FxHashMap<u64, Indifferent> = FxHashMap::default();
     let mut pending: Vec<u64> = part.to_vec();
     while !pending.is_empty() {
         passed(deadline)?;
         let found = {
             let known = |target: u64| current.get(&target).copied();
             vlk_base::parallel::map(&pending, |addr| {
-                bodies[addr].as_ref().and_then(|blocks| {
-                    super::clobbers::clobbers_knowing(blocks, convention(*addr), sp, &known)
-                })
+                let mut asked = Indifferent::default();
+                let found = bodies[addr].as_ref().and_then(|blocks| {
+                    clobbers_knowing(blocks, convention(*addr), sp, &known, &mut asked)
+                });
+                (found, asked)
             })
         };
-        let mut next = Vec::new();
-        for (addr, found) in pending.iter().zip(found) {
+        let mut changed = Vec::new();
+        for (addr, (found, asked)) in pending.iter().zip(found) {
             let merged = match (current[addr], found) {
                 (Some(a), Some(b)) => Some(a.union(b)),
                 _ => None,
             };
-            if merged != current[addr] {
-                next.extend(callers.get(addr).into_iter().flatten());
+            let before = current.insert(*addr, merged).expect("a member");
+            if merged != before {
+                changed.push((*addr, before, merged));
             }
-            current.insert(*addr, merged);
+            indifferent.insert(*addr, asked);
+        }
+        let mut next = Vec::new();
+        for (addr, before, after) in changed {
+            let tells = |caller: &&u64| {
+                current[*caller].is_some()
+                    && (indifferent[*caller].get(&addr)).is_some_and(|kept| match (before, after) {
+                        (Some(before), Some(after)) => {
+                            !after.difference(before).difference(*kept).is_empty()
+                        }
+                        _ => true,
+                    })
+            };
+            next.extend(callers.get(&addr).into_iter().flatten().filter(tells));
         }
         next.sort_unstable();
         next.dedup();
