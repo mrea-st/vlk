@@ -6,7 +6,7 @@ use vlk_arch::arch::RegisterIndex;
 
 use super::{List, add, address, fresh_register, mentions_list, reads_slots, sets_up, slot};
 use crate::passes::register_saves::register_saves;
-use vlk_ir::ir::cfg::{Cfg, UnusedStarts};
+use vlk_ir::ir::cfg::{self, Cfg, UnusedStarts};
 use vlk_ir::ir::{Block, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 
 /// The width and the sign of a load.
@@ -169,60 +169,67 @@ fn read_setup(ir: &mut FunctionIr, list: &List) {
     let fields = (list.fields().into_iter())
         .filter_map(|field| Some((field, written_once(ir, list.sp, field)?)))
         .collect::<Vec<_>>();
-    let mut held = Vec::new();
-    for (at, block) in ir.code.blocks.iter_mut().enumerate() {
-        for (position, stmt) in block.stmts.iter_mut().enumerate() {
-            let loads = matches!(
-                &stmt.kind,
-                StmtKind::Assign {
-                    value: Expr::Load { .. },
-                    ..
-                }
-            );
-            for operand in stmt.operands_mut() {
-                read(operand, list.sp, &fields);
-            }
-            if let StmtKind::Assign { dest, value } = &stmt.kind
-                && loads
-                && dest.width == 64
-                && known(value, list.sp)
-            {
-                held.push(((at, position), dest.index, value.clone()));
-            }
+    for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+        for operand in stmt.operands_mut() {
+            read(operand, list.sp, &fields);
         }
     }
-    let cfg = Cfg::of(ir);
-    held.retain(|(at, register, _)| only_value(ir, &cfg, *at, *register));
-    let held: Vec<(RegisterIndex, Expr)> = (held.into_iter())
-        .map(|(_, register, value)| (register, value))
-        .collect();
-    let number = |expr: &Expr| vlk_ir::ir::semantics::evaluate(expr, &|_| None);
-    for block in &mut ir.code.blocks {
-        for stmt in &mut block.stmts {
-            vlk_ir::ir::visit::replace_reads(stmt, &held);
-        }
-        if let Some(Stmt {
-            kind:
-                StmtKind::Brif {
-                    cond,
-                    width,
-                    lhs,
-                    rhs,
-                    target,
-                },
-            ..
-        }) = block.stmts.last()
-            && let (Some(lhs), Some(rhs)) = (number(lhs), number(rhs))
-        {
-            let target = *target;
-            let taken = vlk_ir::ir::semantics::holds(*cond, lhs, rhs, u32::from(*width));
-            block.stmts.pop();
-            block.stmts.extend(taken.then(|| Stmt::branch(target)));
+    let step = |held: &mut Vec<(RegisterIndex, Expr)>, _, stmt: &Stmt| {
+        let value = match &stmt.kind {
+            StmtKind::Assign { dest, value } if dest.width == 64 => {
+                let found = vlk_ir::ir::visit::substitute_values(value.clone(), held);
+                known(&found, list.sp).then_some((dest.index, found))
+            }
+            _ => None,
+        };
+        held.retain(|(register, _)| !vlk_ir::ir::visit::statement_writes_register(stmt, *register));
+        held.extend(value);
+    };
+    let mut analysis = cfg::analysis(step, |held: &mut Vec<_>, other: &Vec<_>| {
+        let before = held.len();
+        held.retain(|value| other.contains(value));
+        held.len() != before
+    });
+    // A way the code never takes may bring another value, so each branch that goes has them
+    // found anew.
+    loop {
+        let graph = Cfg::of(ir);
+        let blocks = &ir.code.blocks;
+        let entries = cfg::forward(&mut analysis, blocks, &graph, [(0, Vec::new())]);
+        let mut replaced = blocks.clone();
+        cfg::visit(&mut analysis, blocks, &entries, |held, at, _| {
+            let stmt = &mut replaced[at.block].stmts[at.position];
+            vlk_ir::ir::visit::replace_reads(stmt, held);
+        });
+        let decided = replaced.iter_mut().filter_map(drop_decided_branch).count();
+        ir.code.blocks = replaced;
+        if decided == 0 {
+            break;
         }
     }
-    let cfg = Cfg::of(ir);
-    let mut reached = cfg.reached().iter();
+    let graph = Cfg::of(ir);
+    let mut reached = graph.reached().iter();
     ir.code.blocks.retain(|_| reached.next() == Some(&true));
+}
+
+/// Leaves out the branch `block` ends in where it compares two constants.
+fn drop_decided_branch(block: &mut Block) -> Option<()> {
+    let number = |expr: &Expr| vlk_ir::ir::semantics::evaluate(expr, &|_| None);
+    let StmtKind::Brif {
+        cond,
+        width,
+        lhs,
+        rhs,
+        target,
+    } = &block.stmts.last()?.kind
+    else {
+        return None;
+    };
+    let (lhs, rhs, target) = (number(lhs)?, number(rhs)?, *target);
+    let taken = vlk_ir::ir::semantics::holds(*cond, lhs, rhs, u32::from(*width));
+    block.stmts.pop();
+    block.stmts.extend(taken.then(|| Stmt::branch(target)));
+    Some(())
 }
 
 /// What `field` of the frame holds from its only store on, where that is known on entry.
@@ -239,24 +246,6 @@ fn written_once(ir: &FunctionIr, sp: RegisterIndex, (at, bytes): (i64, u8)) -> O
     let (written, value) = stores.next()?;
     let only = stores.next().is_none() && written == (at, bytes) && known(value, sp);
     only.then(|| value.clone())
-}
-
-/// Whether every read of `register` finds what the statement `at` assigns it.
-fn only_value(ir: &FunctionIr, cfg: &Cfg, at: (usize, usize), register: RegisterIndex) -> bool {
-    let mut stmts = ir.code.blocks.iter().enumerate().flat_map(|(block, body)| {
-        let stmts = body.stmts.iter().enumerate();
-        stmts.map(move |(position, stmt)| ((block, position), stmt))
-    });
-    stmts.all(|(place, stmt)| {
-        let after = if place.0 == at.0 {
-            place.1 > at.1
-        } else {
-            cfg.dominators().dominates(at.0, place.0)
-        };
-        let reads = vlk_ir::ir::visit::statement_reads_register(stmt, register);
-        let writes = vlk_ir::ir::visit::statement_writes_register(stmt, register);
-        (!reads || after) && (!writes || place == at)
-    })
 }
 
 /// Whether `value` is known on entry.

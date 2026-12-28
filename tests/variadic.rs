@@ -2341,14 +2341,41 @@ fn arguments_taken_without_moving_the_list_are_read_from_it() {
         leaq 32(%rsp), %rax\nmovl %ebp, %esi\nmovl $8, 8(%rsp)\nmovq %rax, 24(%rsp)\n\
         call *handler(%rip)\nmovl %ebp, %edi\nmovl %eax, %ebx\nmovl %eax, %esi\n\
         call *handler(%rip)\naddq $88, %rsp\naddl %ebx, %eax\npopq %rbx\npopq %rbp\nret\n";
-    for (name, code, wanted) in [
-        ("whole", whole.as_str(), "(a0, va_arg(varargs, long long))"),
+    let counted = format!(
+        "{set_up}xorl %esi, %esi\ncall *handler(%rip)\nmovl 8(%rsp), %ecx\ncmpl $47, %ecx\n\
+         ja 1f\naddq 24(%rsp), %rcx\n0: addl (%rcx), %eax\naddq $88, %rsp\nret\n\
+         1: movq 16(%rsp), %rcx\njmp 0b\n"
+    );
+    let set_up_on_one_way = "subq $88, %rsp\nmovq %rdx, 48(%rsp)\nxorl %edx, %edx\n\
+        testb $64, %sil\njne 1f\n0: xorl %eax, %eax\ncall *handler(%rip)\naddq $88, %rsp\n\
+        ret\n1: leaq 96(%rsp), %rax\nmovl $16, (%rsp)\nmovl 48(%rsp), %edx\n\
+        movq %rax, 8(%rsp)\nleaq 32(%rsp), %rax\nmovq %rax, 16(%rsp)\njmp 0b\n";
+    for (name, code, last, wanted) in [
+        (
+            "whole",
+            whole.as_str(),
+            "a0",
+            "(a0, va_arg(varargs, long long))",
+        ),
         (
             "one-way",
             &on_one_way,
+            "a0",
             "(a0, va_arg(varargs, unsigned int))",
         ),
-        ("early", before_the_setup_ends, " = va_arg(varargs, int);"),
+        (
+            "early",
+            before_the_setup_ends,
+            "a0",
+            " = va_arg(varargs, int);",
+        ),
+        ("counted", &counted, "a0", "va_arg(varargs, int)"),
+        (
+            "late",
+            set_up_on_one_way,
+            "a1",
+            "va_arg(varargs, unsigned int)",
+        ),
     ] {
         let assembly = format!(
             ".text\n.globl taker\n.type taker,@function\ntaker:\n{code}.size taker,.-taker\n\
@@ -2358,8 +2385,8 @@ fn arguments_taken_without_moving_the_list_are_read_from_it() {
         let address = binary.find("taker").unwrap().addr;
         let code = binary.decompile(address, None).unwrap();
         for wanted in [
-            "a0, ...)",
-            "va_start(varargs, a0)",
+            &format!("{last}, ...)"),
+            &format!("va_start(varargs, {last})"),
             wanted,
             "va_end(varargs)",
         ] {
