@@ -312,7 +312,10 @@ fn doubles_past_the_registers_are_read_whole() {
             };
             (Address::stack(first + at), word)
         };
-        let stored: Stored = stored.iter().map(word).collect();
+        let setup = Setup {
+            stored: stored.iter().map(word).collect(),
+            ..Setup::default()
+        };
         let shown = Shown {
             registers: Vec::new(),
             words: 0,
@@ -320,8 +323,9 @@ fn doubles_past_the_registers_are_read_whole() {
             doubles_follow: doubles,
             registers_left: false,
             undecided: false,
+            further_on_stack: false,
         };
-        let passed = super::passed(&code, &stored, entry, call, Some(&shown));
+        let passed = super::passed(&code, &setup, entry, call, Some(&shown));
         let widths = passed.places.iter().map(|(_, width)| *width);
         widths.collect::<Vec<_>>()
     };

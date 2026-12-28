@@ -20,7 +20,8 @@ type Input = (Expr, Expr, u32);
 /// an argument one side names and the other reads where the convention passes it.
 /// An error for arguments that do not pair so: a different number named on each side,
 /// or more named than travel in registers one each, unless those are the registers
-/// themselves and what follows is loaded from the stack.
+/// themselves and what follows is loaded from the stack. A call may also list more than it did
+/// before of what its convention passes on the stack: each is what the callee finds there.
 fn call_inputs(
     old: &Stmt,
     new: &Stmt,
@@ -90,6 +91,16 @@ fn call_inputs(
             return Ok((inputs, Vec::new()));
         }
         (None, None) => return Ok((inputs, Vec::new())),
+        (Some(listed), Some(all)) if listed.len() < all.len() && convention.further_on_stack() => {
+            let Some(words) = further_words(listed.len(), all, old, (sp, pointer_bits, big_endian))
+            else {
+                return Err("a call lists further arguments that are no words of the stack");
+            };
+            inputs
+                .extend((listed.iter().zip(all)).map(|(old, new)| (old.clone(), new.clone(), 64)));
+            inputs.extend(words);
+            return Ok((inputs, Vec::new()));
+        }
         (Some(_), Some(_)) => return Err("a call names another number of arguments"),
         (Some(named), None) | (None, Some(named)) => named,
     };
@@ -136,17 +147,7 @@ fn stack_words(
     unnaming: &Stmt,
     (sp, pointer_bits, big_endian): (RegisterIndex, u32, bool),
 ) -> Option<Vec<Input>> {
-    let Call {
-        kind, convention, ..
-    } = unnaming.call()?;
-    let pushed = match kind {
-        vlk_types::types::CallKind::Invoke => convention.pushed_by_call(),
-        vlk_types::types::CallKind::Tail => 0,
-        vlk_types::types::CallKind::Syscall => return None,
-    };
-    let first = convention.stack_arguments()? - pushed - stack_depth(unnaming);
-    let word = u8::try_from(pointer_bits / 8).ok()?;
-    let registers = convention.arguments();
+    let registers = unnaming.call()?.convention.arguments();
     let mut inputs = Vec::new();
     for (position, arg) in named.iter().enumerate() {
         inputs.push(match (registers.get(position), arg) {
@@ -155,23 +156,74 @@ fn stack_words(
             {
                 (arg.clone(), Expr::reg(*register, 64), u32::from(*width))
             }
-            (None, Expr::Load { width, .. }) if *width == word || *width < word && !big_endian => {
-                let past = i64::try_from(position - registers.len()).ok()? * i64::from(word);
-                let read = Expr::Load {
-                    addr: Box::new(Expr::bin(
-                        vlk_ir::ir::BinOp::Add,
-                        Expr::reg(sp, 64),
-                        Expr::number((first + past) as u64),
-                    )),
-                    width: *width,
-                    signed: false,
-                };
-                (arg.clone(), read, u32::from(*width) * 8)
+            (None, arg) => {
+                let past = position - registers.len();
+                let (read, bits) = stack_word(arg, past, unnaming, (sp, pointer_bits, big_endian))?;
+                (arg.clone(), read, bits)
             }
             _ => return None,
         });
     }
     Some(inputs)
+}
+
+/// The words of the stack that `all` lists past the first `listed` arguments, each after what
+/// the callee of `call` finds in its place. None where one after the registers is no word.
+fn further_words(
+    listed: usize,
+    all: &[Expr],
+    call: &Stmt,
+    frame: (RegisterIndex, u32, bool),
+) -> Option<Vec<Input>> {
+    let in_registers = all
+        .iter()
+        .take_while(|arg| matches!(arg, Expr::Reg { .. }))
+        .count();
+    let mut inputs = Vec::new();
+    for (past, arg) in all[in_registers..].iter().enumerate() {
+        let (read, bits) = stack_word(arg, past, call, frame)?;
+        if in_registers + past >= listed {
+            inputs.push((read, arg.clone(), bits));
+        }
+    }
+    (in_registers <= listed).then_some(inputs)
+}
+
+/// What the callee of `call` reads for `arg`, `past` words after the first its convention
+/// places on the stack, and how wide. None where `arg` is no load of a word or of its low part.
+fn stack_word(
+    arg: &Expr,
+    past: usize,
+    call: &Stmt,
+    (sp, pointer_bits, big_endian): (RegisterIndex, u32, bool),
+) -> Option<(Expr, u32)> {
+    let Call {
+        kind, convention, ..
+    } = call.call()?;
+    let pushed = match kind {
+        vlk_types::types::CallKind::Invoke => convention.pushed_by_call(),
+        vlk_types::types::CallKind::Tail => 0,
+        vlk_types::types::CallKind::Syscall => return None,
+    };
+    let first = convention.stack_arguments()? - pushed - stack_depth(call);
+    let word = u8::try_from(pointer_bits / 8).ok()?;
+    let Expr::Load { width, .. } = arg else {
+        return None;
+    };
+    if *width != word && (*width > word || big_endian) {
+        return None;
+    }
+    let at = first + i64::try_from(past).ok()? * i64::from(word);
+    let read = Expr::Load {
+        addr: Box::new(Expr::bin(
+            vlk_ir::ir::BinOp::Add,
+            Expr::reg(sp, 64),
+            Expr::number(at as u64),
+        )),
+        width: *width,
+        signed: false,
+    };
+    Some((read, u32::from(*width) * 8))
 }
 
 /// How far below the stack pointer a call was made, where the frame is settled.

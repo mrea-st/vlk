@@ -76,7 +76,7 @@ pub(super) fn split_shared_calls(
             else {
                 return None;
             };
-            let prototype = super::calls::format_prototype(image, stmt, None);
+            let prototype = super::calls::variadic_prototype(image, stmt, None);
             let declared = prototype.and_then(|prototype| prototype.format);
             let format = match declared {
                 Some(format) => format,

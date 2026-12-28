@@ -287,14 +287,14 @@ pub(super) fn set_up_arguments(
         // The registers written since the previous call that a load took its address from.
         let mut addressed: FxHashSet<RegisterIndex> = FxHashSet::default();
         for stmt in &mut block.stmts {
-            let (stacked, certain) = match (&stmt.kind, stmt.at) {
+            let (stacked, certain, more) = match (&stmt.kind, stmt.at) {
                 (StmtKind::Call(call), Some(at)) => {
                     let passed = consumed.stacked.get(&at);
-                    passed.map_or((Vec::new(), true), |passed| {
-                        (passed.loads(isa, call), passed.certain)
+                    passed.map_or((Vec::new(), true, false), |passed| {
+                        (passed.loads(isa, call), passed.certain, passed.more)
                     })
                 }
-                _ => (Vec::new(), true),
+                _ => (Vec::new(), true, false),
             };
             if !matches!(&mut stmt.kind, StmtKind::Call(_)) {
                 entered.follow(stmt, word);
@@ -313,9 +313,8 @@ pub(super) fn set_up_arguments(
                 });
                 constants.extend(assigned);
             }
-            let fixed = variadic_fixed_arguments(
-                image.and_then(|image| vlk_prototypes::prototypes::called(image, stmt)),
-            );
+            let prototype = image.and_then(|image| vlk_prototypes::prototypes::called(image, stmt));
+            let fixed = variadic_fixed_arguments(prototype);
             let result_address = stmt.at.and_then(|at| consumed.result_addresses.get(&at));
             let at = stmt.at;
             let Some(Call {
@@ -324,6 +323,7 @@ pub(super) fn set_up_arguments(
                 args,
                 closure,
                 through,
+                floats_named,
                 undecided,
                 ..
             }) = stmt.call_mut()
@@ -367,6 +367,22 @@ pub(super) fn set_up_arguments(
                 written.retain(|register| !read.contains(register));
             }
             let registers = convention.arguments();
+            // Where every further argument goes on the stack, the registers hold the named
+            // ones, and what is stored for the call follows them.
+            if args.is_none()
+                && *kind != CallKind::Tail
+                && !registers.is_empty()
+                && convention.further_on_stack()
+                && let Some(prototype) = prototype.filter(|prototype| prototype.variadic)
+            {
+                let named = registers.iter().take(prototype.fixed());
+                let named = named.map(|register| {
+                    Expr::reg(*register, vlk_arch::arch::register_bits(isa, *register))
+                });
+                *args = Some(named.chain(stacked.iter().cloned()).collect());
+                *floats_named = true;
+                *undecided |= !certain || more;
+            }
             // A system call of a known number reads the arguments it
             // takes, whether or not the block set them.
             if *kind == CallKind::Syscall

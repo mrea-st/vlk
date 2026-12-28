@@ -1913,3 +1913,52 @@ fn arguments_through_pointers(code: &str) -> Vec<usize> {
         .map(|(at, cast)| at + cast.len());
     casts.filter_map(after).collect()
 }
+
+/// Where the arguments past the named ones all go on the stack, a call of a library function
+/// lists what every way to it stores for it, and tells where only some store more.
+#[test]
+fn further_arguments_on_the_stack_are_listed_or_told() {
+    let two_formats = |second: &str| {
+        format!(
+            "ldp x8, x9, [x4]\ncbz w1, 1f\nstr x2, [sp]\nmov x1, x8\nb 2f\n\
+             1: {second}mov x1, x9\n2: bl _fprintf\n"
+        )
+    };
+    let agree = two_formats("str x3, [sp]\n");
+    let differ = two_formats("stp x3, x2, [sp]\n");
+    let none = two_formats("");
+    let note = "/* unknown call arguments */";
+    for (name, code, arguments, noted) in [
+        ("agree", agree.as_str(), 3, false),
+        ("differ", &differ, 3, true),
+        ("none", &none, 2, true),
+        (
+            "mode",
+            "mov w8, #420\nstr x8, [sp]\nmov w1, #1537\nbl _open\n",
+            3,
+            false,
+        ),
+        ("plain", "mov w1, #0\nbl _open\n", 2, false),
+    ] {
+        let assembly = format!(
+            ".text\n.globl _f\n.p2align 2\n_f:\nsub sp, sp, #32\nstp x29, x30, [sp, #16]\n\
+             add x29, sp, #16\n{code}ldp x29, x30, [sp, #16]\nadd sp, sp, #32\nret\n\
+             .subsections_via_symbols\n"
+        );
+        let mut binary = common::compiler::assembled(name, "arm64-apple-macos11", &assembly);
+        let function = binary.find("f").or_else(|_| binary.find("_f")).unwrap();
+        let code = binary.decompile(function.addr, None).unwrap();
+        let call = code
+            .lines()
+            .find(|line| line.contains("fprintf(") || line.contains("open("))
+            .unwrap_or_else(|| panic!("{name}\n{code}"));
+        let passed = call.rsplit_once(')').unwrap().0;
+        assert_eq!(
+            passed.matches(", ").count() + 1,
+            arguments,
+            "{name}\n{code}"
+        );
+        assert_eq!(call.contains(note), noted, "{name}\n{code}");
+        assert!(!code.contains("unresolved"), "{name}\n{code}");
+    }
+}

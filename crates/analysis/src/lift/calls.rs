@@ -562,7 +562,7 @@ pub(super) fn count_formats(
                     call.args.is_none()
                         && (matches!(call.through, Some(Expr::Reg { index, .. })
                             if settled.may_hold_slot(index))
-                            || format_prototype(image, stmt, None).is_some())
+                            || variadic_prototype(image, stmt, None).is_some())
                 });
                 if Some(position) < last {
                     settled.pass(stmt);
@@ -595,7 +595,7 @@ pub(super) fn count_formats(
                     _ => None,
                 };
                 let mut call = stmt.clone();
-                format_call_lifted(image, &mut call, through.as_ref(), |expr| {
+                variadic_call_lifted(image, &mut call, through.as_ref(), |expr| {
                     super::constants::value(&known, expr, image, rules).map(|(value, _)| value)
                 });
                 if let Some(held) = &held {
@@ -1572,10 +1572,10 @@ fn names_floats(convention: Convention) -> bool {
     !convention.splits_wide_arguments() || !convention.unnamed_floats_take_integer_places()
 }
 
-/// The prototype of the library function `call` makes, where it reads a
-/// format. `through` is the slot the register it calls through was loaded
-/// from, where that is known.
-pub(super) fn format_prototype(
+/// The prototype of the library function `call` makes, where it reads a format or finds
+/// every further argument on the stack. `through` is the slot the register it calls through
+/// was loaded from, where that is known.
+pub(super) fn variadic_prototype(
     image: &Image,
     call: &Stmt,
     through: Option<&Expr>,
@@ -1584,20 +1584,25 @@ pub(super) fn format_prototype(
     let through = through.or(call.through.as_ref());
     vlk_prototypes::prototypes::called_name(image, call.target, through)
         .and_then(|name| vlk_prototypes::prototypes::for_image(name, image))
-        .filter(|prototype| prototype.format.is_some())
+        .filter(|prototype| {
+            let on_stack =
+                || call.convention.further_on_stack() && !call.convention.arguments().is_empty();
+            prototype.format.is_some() || prototype.variadic && on_stack()
+        })
 }
 
 /// The arguments of a call to a library function that reads a format the
 /// code holds as a constant. Only the format tells where the unnamed ones
 /// are: on the stack, in vector registers or in pairs of registers, which
-/// a call that names no arguments does not read.
-fn format_call_lifted(
+/// a call that names no arguments does not read. Of a function without a format
+/// the named ones are known where the others are all on the stack.
+fn variadic_call_lifted(
     image: &Image,
     call: &mut Stmt,
     through: Option<&Expr>,
     value: impl Fn(&Expr) -> Option<u64>,
 ) {
-    let Some(prototype) = format_prototype(image, call, through) else {
+    let Some(prototype) = variadic_prototype(image, call, through) else {
         return;
     };
     let Some(Call {
@@ -1610,6 +1615,13 @@ fn format_call_lifted(
     else {
         return;
     };
+    if prototype.format.is_none() {
+        if *kind != CallKind::Tail {
+            *args = arguments(*kind, *convention, image.isa, Some(prototype.fixed()), 0);
+            *floats_named = args.is_some();
+        }
+        return;
+    }
     let Some(format) = prototype
         .format
         .and_then(|format| convention.arguments().get(format))

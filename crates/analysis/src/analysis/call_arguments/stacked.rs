@@ -42,6 +42,8 @@ struct Shown {
     registers_left: bool,
     /// Whether registers may hold more than the call names.
     undecided: bool,
+    /// Whether the callee is variadic and finds every further argument on the stack.
+    further_on_stack: bool,
 }
 
 /// The arguments a call passes on the stack past its registers.
@@ -52,6 +54,8 @@ pub(super) struct Passed {
     /// Whether all of them are known to be arguments: the last may be a
     /// variable of the caller.
     pub(super) certain: bool,
+    /// Whether some way to the call stores another one, which the others do not.
+    pub(super) more: bool,
 }
 
 /// Where the significand is that the instruction at `at` stored before the sign and
@@ -182,7 +186,11 @@ fn shown(program: &Program, stmt: &Stmt, stores_extended: bool) -> Option<Shown>
     else {
         return None;
     };
-    let further = callee.is_some_and(|callee| variadic::of_program(program, callee));
+    let further = callee.is_some_and(|callee| variadic::of_program(program, callee))
+        || convention.further_on_stack()
+            && !convention.arguments().is_empty()
+            && vlk_prototypes::prototypes::called(image, stmt)
+                .is_some_and(|prototype| prototype.variadic && prototype.format.is_none());
     let pointer = callee.is_none() && through.is_some() && *floats_named;
     let (registers, floats) = (convention.arguments(), convention.float_arguments());
     let import = callee.filter(|callee| !further && import_arguments::undeclared(image, *callee));
@@ -196,9 +204,7 @@ fn shown(program: &Program, stmt: &Stmt, stores_extended: bool) -> Option<Shown>
         || import_arguments::floats_fill_places(program, stmt, import)
         || pointer && convention.counts_floats_with_integers() && args.len() >= registers.len();
     let doubles = convention.counts_floats_apart() && full(args, floats);
-    let stacked = convention
-        .variadic()
-        .is_some_and(|variadic| variadic.saves.is_none());
+    let stacked = convention.further_on_stack();
     let more = if further {
         integers || doubles || stacked
     } else {
@@ -235,6 +241,7 @@ fn shown(program: &Program, stmt: &Stmt, stores_extended: bool) -> Option<Shown>
             && import_arguments::may_pass_more(program, stmt).is_some(),
         doubles_follow: doubles && !integers && !(further && stacked),
         registers_left: !further && !integers && !doubles,
+        further_on_stack: further && stacked,
     })
 }
 
@@ -335,21 +342,31 @@ fn within_calls(stmts: &[Stmt], convention: Convention, entry: bool) -> Vec<bool
 #[derive(Clone, Default)]
 struct Setup {
     stored: Stored,
+    /// Where only some of the ways here stored a value.
+    on_some_way: FxHashSet<Address>,
     /// The argument registers written for it.
     set: Registers,
 }
 
 impl Setup {
-    /// What every way into a block that leaves one of `ways` agrees on.
-    fn joined(mut ways: impl Iterator<Item = Self>) -> Self {
-        let Some(mut joined) = ways.next() else {
-            return Self::default();
+    /// What every way into a block that leaves one of `ways` agrees on. One that is not
+    /// known, as from the end of a loop to its start, agrees on nothing.
+    fn joined(ways: &[Option<&Self>]) -> Self {
+        let mut joined = match ways {
+            [Some(first), ..] if ways.iter().all(Option::is_some) => (*first).clone(),
+            _ => Self::default(),
         };
-        for way in ways {
+        for way in ways.iter().flatten() {
             joined
                 .stored
                 .retain(|place, word| way.stored.get(place) == Some(word));
             joined.set = joined.set.intersection(way.set);
+        }
+        for way in ways.iter().flatten() {
+            let places = way.stored.keys().chain(&way.on_some_way);
+            joined
+                .on_some_way
+                .extend(places.filter(|place| !joined.stored.contains_key(place)));
         }
         joined
     }
@@ -377,6 +394,7 @@ impl Setup {
         {
             self.stored
                 .retain(|other, word| other.apart(word.width, place, *width));
+            self.on_some_way.remove(&place);
             let saved = match state.value(value) {
                 Value::At(Address {
                     base: Base::Entry(register),
@@ -529,7 +547,8 @@ pub(super) fn decide(ir: &mut FunctionIr, program: Option<&Program>) -> FxHashMa
                 .chain(address)
                 .collect(),
         );
-        call.undecided |= !passed.certain || shown.undecided;
+        call.undecided |=
+            !passed.certain || shown.undecided || shown.further_on_stack && passed.more;
     }
     left
 }
@@ -571,6 +590,7 @@ pub(crate) fn place_stacked(
                     undecided: false,
                     doubles_follow: false,
                     registers_left: false,
+                    further_on_stack: false,
                 };
                 least.insert(Place { block, position }, shown);
             }
@@ -684,12 +704,11 @@ fn stored(
     for &index in code.cfg.order() {
         let block = &code.blocks[index];
         let entering = &code.cfg.predecessors[index];
-        // Nothing is known of what a loop leaves at its start.
-        let ways: Option<Vec<Setup>> = entering
+        let ways: Vec<Option<&Setup>> = entering
             .iter()
-            .map(|before| left[*before].clone())
+            .map(|before| left[*before].as_ref())
             .collect();
-        let mut setup = Setup::joined(ways.unwrap_or_default().into_iter());
+        let mut setup = Setup::joined(&ways);
         if let Some(mut state) = code.frame.entry(index).cloned() {
             let within = own
                 .unoptimized
@@ -700,7 +719,7 @@ fn stored(
                     position,
                 };
                 if let StmtKind::Call(call) = &stmt.kind {
-                    let passed = passed(code, &setup.stored, &state, call, shown.get(&at));
+                    let passed = passed(code, &setup, &state, call, shown.get(&at));
                     found.insert(at, passed);
                     setup = Setup::default();
                 } else {
@@ -729,7 +748,11 @@ fn pairs_aligned(convention: Convention) -> bool {
 /// where only doubles follow.
 fn passed(
     code: &Code<'_>,
-    stored: &Stored,
+    Setup {
+        stored,
+        on_some_way,
+        ..
+    }: &Setup,
     state: &State,
     call: &Call,
     shown: Option<&Shown>,
@@ -738,6 +761,7 @@ fn passed(
     let none = Passed {
         places: Vec::new(),
         certain: true,
+        more: false,
     };
     let (least, doubles) = shown.map_or((0, false), |shown| (shown.words, shown.doubles_follow));
     let sp = state
@@ -824,6 +848,7 @@ fn passed(
             at = next;
         } else {
             found.certain &= replaced.is_none_or(|replaced| at <= replaced);
+            found.more = place(at).is_some_and(|place| on_some_way.contains(&place));
             return found;
         }
         pair = doubles;

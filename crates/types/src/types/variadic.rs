@@ -241,6 +241,14 @@ impl Variadic {
 }
 
 impl Convention {
+    /// Whether every argument past the named ones of a variadic function is on the stack,
+    /// whatever registers those leave.
+    #[must_use]
+    pub fn further_on_stack(self) -> bool {
+        self.variadic()
+            .is_some_and(|variadic| variadic.saves.is_none())
+    }
+
     /// How a variadic function of the convention takes its further arguments.
     /// None for a convention without variadic functions of C.
     #[must_use]

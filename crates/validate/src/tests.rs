@@ -591,6 +591,58 @@ fn a_call_through_a_declared_pointer_passes_all_that_the_declaration_names() {
     }
 }
 
+#[test]
+fn a_call_that_lists_more_passes_what_its_callee_finds_on_the_stack() {
+    use vlk_ir::ir::Call;
+    use vlk_types::types::Convention;
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    let word = |at: u64, width: u8| Expr::Load {
+        addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(31, 64), Expr::number(at))),
+        width,
+        signed: false,
+    };
+    let verdict = |convention: Convention, further: &[Expr]| {
+        let named = [Expr::reg(0, 64), Expr::reg(1, 64)];
+        let of = |further: &[Expr]| {
+            let mut call = Call {
+                args: Some(named.iter().chain(further).cloned().collect()),
+                floats_named: true,
+                ..Call::to(0x1000, convention)
+            };
+            call.set_outputs(Vec::new());
+            let store = Stmt::from(StmtKind::Store {
+                addr: Expr::reg(31, 64),
+                value: Expr::reg(2, 64),
+                width: 8,
+            });
+            let call = Stmt::from(call).with_origin(Some(0x10));
+            let ret = Stmt::ret(Expr::number(0));
+            FunctionIr::single_block(vlk_base::target::Isa::AArch64, vec![store, call, ret])
+        };
+        let application = application_with("test", of(&[]), &of(further), &Default::default());
+        product::check(&application, 50_000_000, 1_000_000_000)
+    };
+    let apple = Convention::AppleArm64;
+    for further in [vec![word(0, 8)], vec![word(0, 4), word(8, 8)]] {
+        assert_eq!(verdict(apple, &further), product::Verdict::Proved);
+    }
+    let other = verdict(apple, &[word(8, 8)]);
+    assert!(
+        matches!(other, product::Verdict::NotProved { .. }),
+        "{other:?}"
+    );
+    // A value of no known place on the stack, and a convention that has registers left.
+    for (convention, further) in [(apple, Expr::reg(2, 64)), (Convention::Aapcs64, word(0, 8))] {
+        let verdict = verdict(convention, &[further]);
+        assert!(
+            matches!(verdict, product::Verdict::Unchecked(_)),
+            "{verdict:?}"
+        );
+    }
+}
+
 fn returning(value: Expr) -> FunctionIr {
     FunctionIr::single_block(vlk_base::target::Isa::X86_64, vec![Stmt::ret(value)])
 }
