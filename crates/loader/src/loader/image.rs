@@ -237,7 +237,7 @@ pub struct Image {
     /// The regular symbol table has no named, defined code symbols.
     pub stripped: bool,
     pub bytes: bytes::Bytes,
-    pub input_digest: [u8; 32],
+    pub input_digest: bytes::Digest,
     pub debug_path: Option<std::path::PathBuf>,
     pub sections: super::Sections,
     pub load_segments: super::Sections,

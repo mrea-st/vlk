@@ -27,7 +27,7 @@ fn context(
         &binary.into(),
         Some(&crate::project::path(binary)),
         None,
-        source.as_deref(),
+        || source,
         &options,
         project,
     )
@@ -203,7 +203,8 @@ fn sessions_notice_content_changes_with_unchanged_timestamps() {
         .open_with(&binary, &options)
         .unwrap()
         .image()
-        .input_digest;
+        .input_digest
+        .get();
     let modified = fs::metadata(&binary).unwrap().modified().unwrap();
     let mut bytes = fs::read(&binary).unwrap();
     bytes.push(0);
@@ -218,7 +219,8 @@ fn sessions_notice_content_changes_with_unchanged_timestamps() {
         .open_with(&binary, &options)
         .unwrap()
         .image()
-        .input_digest;
+        .input_digest
+        .get();
     assert_ne!(first, second);
 }
 
@@ -267,7 +269,7 @@ fn cache_destinations_cannot_replace_analysis_inputs() {
             &binary.as_path().into(),
             Some(&project),
             None,
-            Some("digest"),
+            || Some("digest".to_owned()),
             &options,
             None,
         );
@@ -698,7 +700,7 @@ fn sessions_open_a_settled_input_again_without_reading_it() {
         .unwrap();
     let opened = session.open_with(&binary, &options).unwrap();
     assert!(opened.sources.unchanged());
-    let first = opened.image().input_digest;
+    let first = opened.image().input_digest.get();
     let modified = fs::metadata(&binary).unwrap().modified().unwrap();
     let mut bytes = fs::read(&binary).unwrap();
     bytes.push(0);
@@ -713,7 +715,8 @@ fn sessions_open_a_settled_input_again_without_reading_it() {
         .open_with(&binary, &options)
         .unwrap()
         .image()
-        .input_digest;
+        .input_digest
+        .get();
     assert_ne!(first, second);
 }
 

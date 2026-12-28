@@ -420,12 +420,11 @@ fn load_program(
         if options.unpack.is_some() {
             return false;
         }
-        let source_digest = cache::image_source_digest(image, &options.signatures);
         cache = cache::Cache::new(
             files.source,
             files.project_path,
             image.debug_path.as_deref(),
-            source_digest.as_deref(),
+            || cache::image_source_digest(image, &options.signatures),
             options,
             files.project,
         );

@@ -268,11 +268,10 @@ impl Cache {
         binary: &loader::Source,
         project_path: Option<&Path>,
         debug_path: Option<&Path>,
-        source_digest: Option<&str>,
+        source_digest: impl FnOnce() -> Option<String>,
         options: &OpenOptions,
         project: Option<&Project>,
     ) -> Option<Self> {
-        let source_digest = source_digest?;
         let path = location(binary, options)?;
         // A cache must never replace an input, project, or signature database.
         let destination = resolved(&path);
@@ -291,7 +290,7 @@ impl Cache {
         } else {
             None
         };
-        let key = analysis_key(source_digest, options, project)?;
+        let key = analysis_key(&source_digest()?, options, project)?;
         Some(Self {
             path,
             key,
@@ -656,7 +655,11 @@ pub(super) fn image_source_digest(
     image: &Image,
     signatures: &super::SignatureOptions,
 ) -> Option<String> {
-    dependency_digest(image.input_digest, image.debug_path.as_deref(), signatures)
+    dependency_digest(
+        image.input_digest.get(),
+        image.debug_path.as_deref(),
+        signatures,
+    )
 }
 
 fn dependency_digest(

@@ -233,7 +233,7 @@ impl State {
         let files = crate::eval::stdio::Files::new(BTreeMap::new()).map_err(invalid)?;
         let mut state = Self {
             solver,
-            source_digest: image.input_digest,
+            source_digest: image.input_digest.get(),
             isa: image.isa,
             convention: vlk_analysis::lift::convention_of(binary.program(), address),
             registers: BTreeMap::new(),
@@ -561,7 +561,8 @@ impl State {
     }
 
     fn check_binary(&self, binary: &dyn crate::emulation::Executable) -> Result<()> {
-        if binary.image().input_digest != self.source_digest || binary.image().isa != self.isa {
+        if binary.image().input_digest.get() != self.source_digest || binary.image().isa != self.isa
+        {
             return Err(invalid("state belongs to another binary or architecture"));
         }
         Ok(())

@@ -501,7 +501,7 @@ pub fn load_input(
 /// What was taken out of a file to load.
 pub struct Input {
     input: bytes::Bytes,
-    digest: [u8; 32],
+    digest: bytes::Digest,
     packing: Option<packed::Report>,
     recovered: Option<Vec<u8>>,
     container: Option<container::Container>,
@@ -531,7 +531,7 @@ impl Input {
             let rebuilt = dyld_cache::open(source, member, scan)?;
             return Ok(Self {
                 input: bytes::Bytes::from(rebuilt.bytes),
-                digest: rebuilt.digest,
+                digest: rebuilt.digest.into(),
                 packing: None,
                 recovered: None,
                 container: Some(rebuilt.container),
@@ -539,7 +539,13 @@ impl Input {
                 fileset: None,
             });
         }
-        select_input(source.read()?, member, upx)
+        let input = source.read()?;
+        let digest = match source {
+            // The bytes would stay in memory for it alone.
+            Source::File(_) => input.digest().get().into(),
+            Source::Memory { .. } => input.digest(),
+        };
+        select_input(input, digest, member, upx)
     }
 
     /// The name of the slice loading takes for `arch`, when this is a universal
@@ -557,10 +563,10 @@ impl Input {
 /// Takes the member out of an archive in memory, and unpacks it.
 fn select_input(
     input: bytes::Bytes,
+    input_digest: bytes::Digest,
     member: Option<&str>,
     upx: packed::UpxProgram,
 ) -> Result<Input> {
-    let input_digest = input.digest();
     let (input, image4) = match img4::payload(&input)? {
         Some((bytes, container)) => (bytes::Bytes::from(bytes), Some(container)),
         None => (input, None),
@@ -597,7 +603,7 @@ fn select_input(
 
 /// A kernel collection rebuilt as one image. `member`, the id of one of
 /// its entries, limits listings to that entry.
-fn read_fileset(input: &[u8], digest: [u8; 32], member: Option<&str>) -> Result<Input> {
+fn read_fileset(input: &[u8], digest: bytes::Digest, member: Option<&str>) -> Result<Input> {
     let rebuilt = macho::fileset::rebuild(input).map_err(Error::KernelCollection)?;
     let modules: Vec<super::Module> = rebuilt
         .entries
@@ -2038,7 +2044,7 @@ pub fn load_unpacked(
         bytes: recovered.clone().into(),
     };
     let mut unpacked = load(&source, None, None, None, scan, |_| false)?;
-    unpacked.input_digest = packed.input_digest;
+    unpacked.input_digest = packed.input_digest.clone();
     unpacked.debug_path = packed.debug_path.clone();
     unpacked.packing = packed.packing.clone();
     unpacked.relocated.complete = false;

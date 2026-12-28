@@ -1,7 +1,7 @@
 use std::fs;
 use std::ops::{Deref, Range};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 #[cfg(target_os = "linux")]
 use memmap2::Mmap;
@@ -110,9 +110,11 @@ impl Bytes {
         })
     }
 
-    pub(super) fn digest(&self) -> [u8; 32] {
-        use sha2::Digest;
-        sha2::Sha256::digest(self.as_slice()).into()
+    pub(super) fn digest(&self) -> Digest {
+        Digest {
+            bytes: self.clone(),
+            value: OnceLock::new(),
+        }
     }
 
     pub(super) fn as_slice(&self) -> &[u8] {
@@ -122,6 +124,32 @@ impl Bytes {
     #[cfg(test)]
     pub(super) fn extend(&mut self, bytes: Vec<u8>) {
         *self = Self::from([self.as_slice(), &bytes].concat());
+    }
+}
+
+/// The SHA-256 of a file, found when it is first asked for.
+#[derive(Debug, Clone)]
+pub struct Digest {
+    bytes: Bytes,
+    value: OnceLock<[u8; 32]>,
+}
+
+impl From<[u8; 32]> for Digest {
+    fn from(value: [u8; 32]) -> Self {
+        Self {
+            bytes: Bytes::from(Vec::new()),
+            value: value.into(),
+        }
+    }
+}
+
+impl Digest {
+    #[must_use]
+    pub fn get(&self) -> [u8; 32] {
+        use sha2::Digest;
+        *self
+            .value
+            .get_or_init(|| sha2::Sha256::digest(self.bytes.as_slice()).into())
     }
 }
 

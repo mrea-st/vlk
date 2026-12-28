@@ -674,7 +674,7 @@ pub(super) fn is_module(bytes: &[u8]) -> bool {
 pub(super) fn load(
     path: &Path,
     input: &bytes::Bytes,
-    input_digest: [u8; 32],
+    input_digest: bytes::Digest,
     restore: impl FnOnce(&mut Image) -> bool,
 ) -> Result<Image> {
     let file: &[u8] = input;
