@@ -44,8 +44,11 @@ const code = binary.decompile(address);
 - `findPart` also gives the analyses it made, which `addAnalyses` takes. They stay outside the
   module, and a function is printed two to four times as fast where those it asks for are there. Any of
   them may be left out to save memory: the C is the same.
+- After `shareNothing` a function waits only for those it calls, and its C has only the structures
+  it shows itself. This is for hosts whose memory is not enough for what all functions share.
 - A failure vlk reports is thrown as an `Error`. Any other exception, such as a `RangeError` where
-  the stack ran out, leaves the instance unusable.
+  the stack ran out or a `WebAssembly.RuntimeError` where the memory did, leaves the instance
+  unusable.
 
 ## What is left out
 

@@ -548,6 +548,11 @@ main > .bar .icon:nth-child(2) {
 .text:focus-visible {
   outline: none;
 }
+#notice {
+  padding: 8px 16px;
+  background: var(--side);
+  border-bottom: 1px solid var(--rule);
+}
 /* The reader holds its line itself. */
 #waiting {
   margin: auto;

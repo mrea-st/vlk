@@ -2,8 +2,9 @@
 import { readFileSync } from "node:fs";
 import { chosenLine, drop, expect, find, fixture, line, openFunction } from "./page.js";
 import { openProgram, PROGRAM, tab, test } from "./page.js";
+import { limited } from "./limited.js";
 
-/** Counts the workers, and can hold back or break one of them at a question. */
+/** Counts the workers, and can hold back a question or have it break its worker, some times or always. */
 function watchWorkers() {
   const real = Worker;
   window.running = new Set();
@@ -14,8 +15,7 @@ function watchWorkers() {
       running.add(this);
     }
     postMessage(message) {
-      if (message.name && message.name === window.breaking) {
-        window.breaking = undefined;
+      if (message.name && message.name === window.breaking?.name && window.breaking.times-- > 0) {
         this.dispatchEvent(new ErrorEvent("error", { message: "out of memory" }));
       } else if (message.name && message.name === window.holding) held.push(() => super.postMessage(message));
       else super.postMessage(message);
@@ -32,6 +32,8 @@ const release = (page) =>
     window.holding = undefined;
     for (const send of held.splice(0)) send();
   });
+const breaking = (page, name, times) =>
+  page.evaluate((breaking) => (window.breaking = breaking), { name, times });
 const running = (page) => page.evaluate(() => window.running.size);
 
 test.beforeEach(async ({ page }) => {
@@ -95,7 +97,7 @@ test("giving up ends the workers", async ({ page }) => {
 test("a function that fails says so, and the others are shown", async ({ page }) => {
   await openProgram(page);
   await openFunction(page, "report");
-  await page.evaluate(() => (window.breaking = "body"));
+  await breaking(page, "body", 2);
   await find(page, "main");
   await expect(page.locator("#code")).toContainText("out of memory");
   await tab(page, "Assembly").click();
@@ -104,10 +106,47 @@ test("a function that fails says so, and the others are shown", async ({ page })
   await openFunction(page, "main");
 });
 
-test("a helper that fails is replaced", async ({ page }) => {
-  await page.evaluate(() => (window.breaking = "findPart"));
+test("a function is tried again in a new worker", async ({ page }) => {
   await openProgram(page);
+  await openFunction(page, "report");
+  await breaking(page, "body", 1);
   await openFunction(page, "main");
+  await expect(page.locator("#notice")).toBeHidden();
+  await expect.poll(() => running(page)).toBe(1);
+});
+
+for (const times of [1, 1000]) {
+  test(`what a helper fails at is done without it, ${times} times`, async ({ page }) => {
+    await breaking(page, "findPart", times);
+    await openProgram(page);
+    await openFunction(page, "main");
+    await expect(page.locator("#notice")).toBeHidden();
+    await expect.poll(() => running(page)).toBe(1);
+  });
+}
+
+test("a large program says that it takes long", async ({ page }) => {
+  await hold(page, "divide");
+  await page.evaluate(() => Object.defineProperty(File.prototype, "size", { value: 150 << 20 }));
+  await openProgram(page);
+  await expect(page.locator("#notice")).toContainText("This is a large program");
+  await release(page);
+  await openFunction(page, "main");
+  await expect(page.locator("#notice")).toBeHidden();
+});
+
+test("a program is shown where the memory is not enough for all functions together", async ({ page }) => {
+  await page.route("**/vlk_wasm_bg.wasm", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, body: limited(await response.body(), 26 * 16) });
+  });
+  // All the work is left to the first worker, which the memory is enough for only without it.
+  await breaking(page, "findPart", 1000);
+  await openProgram(page, "go", "go_probe");
+  await openFunction(page, "main::sumSlice", "main_sumSlice");
+  await expect(page.locator("#notice")).toContainText("not enough to compare all functions");
+  await expect(page.locator("#assembly .line").first()).toBeAttached();
+  await openFunction(page, "main::add", "main_add");
   await expect.poll(() => running(page)).toBe(1);
 });
 

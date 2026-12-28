@@ -5,19 +5,24 @@
 const MOST = 8;
 /** The share of the work that each step has in large programs. Joining the results is the rest. */
 const STEPS = [0.15, 0.2, 0.6];
-/** The bytes of a file that are worth another worker. */
-const LEAST = 64 << 10;
+/** The functions that are worth another worker. */
+const LEAST = 64;
 
 /** The memory of the device in GB, as far as the browser tells it. */
 const MEMORY = /** @type {any} */ (navigator).deviceMemory ?? 8;
 /** The most bytes of analyses to keep. A function without one is analyzed when it is asked for. */
 const KEPT = Math.min(MEMORY / 8, 1) * (256 << 20);
 
-/** Together the workers take a quarter of the memory, each up to 80 MB and four times the file. */
-function helpersFor({ size }) {
-  const memory = MEMORY * 2 ** 28;
-  const fitting = Math.floor(memory / ((80 << 20) + 4 * size)) - 1;
-  return Math.max(Math.min(navigator.hardwareConcurrency, MOST, fitting, Math.ceil(size / LEAST)), 1);
+/** The bytes a worker takes at most for the module, the file, and what it finds of the functions. */
+const memoryFor = (size, functions) => (20 << 20) + 4 * size + (functions * 12 << 10);
+
+/** Whether the page is to say that the program takes long and much memory. */
+export const isLarge = (size, functions) => memoryFor(size, functions) > 512 << 20;
+
+/** Together the workers take a quarter of the memory. */
+function helpersFor(size, functions) {
+  const fitting = Math.floor((MEMORY * 2 ** 28) / memoryFor(size, functions)) - 1;
+  return Math.max(Math.min(navigator.hardwareConcurrency, MOST, fitting, Math.ceil(functions / LEAST)), 1);
 }
 
 /**
@@ -51,7 +56,7 @@ class Instance {
   /** How many of the results of others it was given. */
   given = 0;
 
-  constructor(file, arch) {
+  constructor(options) {
     this.#worker.onmessage = ({ data }) => {
       const { resolve, reject } = this.#waiting.shift();
       if ("error" in data) reject(Object.assign(new Error(data.error), { broken: data.broken }));
@@ -59,7 +64,7 @@ class Instance {
     };
     this.#worker.onerror = ({ message }) =>
       this.end(Object.assign(new Error(message || "A worker could not be started."), { broken: true }));
-    this.opened = load().then(({ module }) => this.#send({ module, file, arch }));
+    this.opened = load().then(({ module }) => this.#send({ module, ...options }));
     this.opened.catch(() => {});
   }
 
@@ -94,13 +99,17 @@ class Instance {
 
 export class Workers {
   #create;
-  #helperCount;
+  #size;
   #first;
   /** @type {Set<Instance>} */
   #helpers = new Set();
   #questions = [];
   #isAnswering = false;
   #isEnded = false;
+  /** Whether the first instance knows what all functions share. */
+  #isShared = false;
+  /** Whether it goes on without, since its memory ran out before it knew. */
+  isAlone = false;
   /** What every instance has to know, in the order it was found. */
   #found = [];
   /** The analyses the first instance is still to be given, and the bytes there is room for. */
@@ -109,8 +118,8 @@ export class Workers {
 
   /** @param {string} [arch] which program of a file that holds several */
   constructor(file, arch) {
-    this.#create = () => new Instance(file, arch);
-    this.#helperCount = helpersFor(file);
+    this.#create = () => new Instance({ file, arch, isAlone: this.isAlone });
+    this.#size = file.size;
     this.#first = this.#create();
   }
 
@@ -133,46 +142,70 @@ export class Workers {
   async #answer() {
     this.#isAnswering = true;
     while (this.#questions.length) {
-      const { question, resolve, reject } = this.#questions.shift();
+      const asked = this.#questions.shift();
+      const { question, resolve, reject, isAgain } = asked;
       try {
-        resolve(await this.#first.ask(question, this.#found, this.#analyses));
+        const answer = await this.#first.ask(question, this.#found, this.#analyses);
+        if (question.name === "share") this.#isShared = true;
+        resolve(answer);
       } catch (error) {
-        if (error.broken) this.#first = this.#replace(this.#first);
-        reject(error);
+        const isStep = ["divide", "share"].includes(question.name);
+        // The memory may have been full of what was asked before.
+        if (error.broken && !isAgain && !isStep) this.#questions.unshift({ ...asked, isAgain: true });
+        else reject(error);
+        if (error.broken) this.#restart();
       }
     }
     this.#isAnswering = false;
   }
 
-  #replace(instance) {
-    instance.end();
-    return this.#isEnded ? instance : this.#create();
+  /** The new first instance takes in what all functions share, unless the one before failed at that. */
+  #restart() {
+    if (this.#isShared) {
+      this.#isShared = false;
+      this.#questions.unshift({ question: { name: "share", args: [] }, resolve() {}, reject() {} });
+    } else {
+      this.isAlone = true;
+      this.#found = [];
+      this.#endHelpers();
+    }
+    this.#first.end();
+    if (!this.#isEnded) this.#first = this.#create();
+  }
+
+  #endHelpers() {
+    for (const helper of this.#helpers) helper.end();
+    this.#helpers.clear();
   }
 
   /**
    * Finds what the C of every function needs, step by step. What a helper fails to find is left to the
    * first instance.
+   * @param {number} functions how many there are
    * @param {(done: number) => void} tell how much is done, up to 1
    */
-  async prepare(tell) {
-    const helpers = Array.from({ length: this.#helperCount }, this.#create);
-    this.#helpers = new Set(helpers);
+  async prepare(functions, tell) {
+    this.#helpers = new Set(Array.from({ length: helpersFor(this.#size, functions) }, this.#create));
     try {
       let before = 0;
       for (const [step, share] of STEPS.entries()) {
         const parts = await this.ask("divide", [step]);
-        await this.#find(parts, (done) => tell(before + (share * done) / parts.length));
+        const isLast = step === STEPS.length - 1;
+        await this.#find(parts, isLast, (done) => tell(before + (share * done) / parts.length));
+        if (this.isAlone) return;
         before += share;
       }
     } finally {
-      for (const helper of this.#helpers) helper.end();
-      this.#helpers.clear();
+      this.#endHelpers();
     }
     await this.ask("share");
   }
 
-  /** @param {{ work: Uint8Array, after: number[] }[]} parts `after` tells which parts come before one */
-  async #find(parts, tell) {
+  /**
+   * @param {{ work: Uint8Array, after: number[] }[]} parts `after` tells which parts come before one
+   * @param {boolean} isLast a helper that finds no part left ends
+   */
+  async #find(parts, isLast, tell) {
     const awaited = new Set(parts.flatMap(({ after }) => after));
     const left = new Set(parts.keys());
     const done = new Set();
@@ -181,7 +214,8 @@ export class Workers {
     let changed = Promise.withResolvers();
 
     const help = async (helper) => {
-      while (left.size && !this.#isEnded) {
+      let isProven = false;
+      while (left.size && this.#helpers.has(helper)) {
         const next = [...left].find((at) => parts[at].after.every((before) => done.has(before)));
         if (next === undefined) {
           await changed.promise;
@@ -191,16 +225,18 @@ export class Workers {
         try {
           const question = { name: "findPart", args: [parts[next].work, this.#room > 0] };
           const { found, analyses } = await helper.ask(question, this.#found);
+          isProven = true;
           (awaited.has(next) ? this.#found : late).push(found);
           if (analyses.length && analyses.length <= this.#room) {
             this.#room -= analyses.length;
             this.#analyses.push(analyses);
           }
         } catch (error) {
-          if (error.broken) {
-            this.#helpers.delete(helper);
-            helper = this.#replace(helper);
-            this.#helpers.add(helper);
+          if (error.broken && this.#helpers.delete(helper)) {
+            helper.end();
+            // Where one breaks at its first part, another would too.
+            if (isProven) this.#helpers.add((helper = this.#create()));
+            isProven = false;
           }
         }
         done.add(next);
@@ -208,13 +244,15 @@ export class Workers {
         changed.resolve();
         changed = Promise.withResolvers();
       }
+      if (isLast && this.#helpers.delete(helper)) helper.end();
     };
     await Promise.all([...this.#helpers].map(help));
-    this.#found.push(...late);
+    if (!this.isAlone) this.#found.push(...late);
   }
 
   end() {
     this.#isEnded = true;
-    for (const instance of [this.#first, ...this.#helpers]) instance.end();
+    this.#endHelpers();
+    this.#first.end();
   }
 }

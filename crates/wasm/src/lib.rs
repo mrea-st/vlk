@@ -158,6 +158,13 @@ impl Binary {
         Ok(self.0.share(None)?)
     }
 
+    /// Gives up what functions share, where the memory to find it is missing: the C of each
+    /// then has the structures it shows itself.
+    #[wasm_bindgen(js_name = shareNothing)]
+    pub fn share_nothing(&mut self) {
+        self.0.share_nothing();
+    }
+
     /// The C of the function at `address`.
     pub fn decompile(&mut self, address: u64) -> Result<String, JsError> {
         Ok(self.0.decompile(address, None)?)

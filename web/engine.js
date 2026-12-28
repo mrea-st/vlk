@@ -1,6 +1,6 @@
 // @ts-check
 // A program as the page knows it, and the questions the page has about it.
-import { Workers, load } from "./workers.js";
+import { Workers, isLarge, load } from "./workers.js";
 
 /** @typedef {[kind: string, text: string, ref?: string]} Token */
 /** @typedef {[mark: string | null, indent: number, tokens: Token[], instructions?: [number, number]]} Line */
@@ -95,6 +95,7 @@ export class Program {
     this.things = new Map(things.map((item) => [item.address, item]));
 
     this.#workers = workers;
+    this.isLarge = isLarge(file.size, this.functions.length);
     /** The same for the same content, whatever the file is called; nothing where it cannot be told. */
     this.identity = hashOf(file).then(
       (hash) => `${hash} ${index.format}`,
@@ -102,9 +103,14 @@ export class Program {
     );
     // Where this fails, the first function that is asked for finds it, or tells what is wrong.
     this.#prepared = workers
-      .prepare((done) => this.#tell(done))
+      .prepare(this.functions.length, (done) => this.#tell(done))
       .catch(() => {})
       .then(() => this.#tell(1));
+  }
+
+  /** Whether the memory was not enough for what functions share. */
+  get isAlone() {
+    return this.#workers.isAlone;
   }
 
   #tell(done) {

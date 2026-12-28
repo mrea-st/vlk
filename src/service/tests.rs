@@ -609,6 +609,18 @@ fn a_binary_divided_between_processes_shares_the_structures_of_one() {
     }
 }
 
+#[test]
+fn a_function_is_printed_without_what_others_share() {
+    let mut binary = fixture("rust_probe");
+    let functions = binary.code_functions();
+    binary.share_nothing();
+    for addr in functions.into_iter().step_by(40) {
+        assert!(!binary.decompile(addr, None).unwrap().is_empty());
+    }
+    // The pass over all functions would have put what it made there.
+    assert!(matches!(binary.derived.sharing, Some((_, false))));
+}
+
 /// Bytes that count how often they are read, one of them changed where they are `damaged`.
 struct Counted {
     bytes: Vec<u8>,

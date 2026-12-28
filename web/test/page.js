@@ -41,11 +41,11 @@ export async function find(page, words) {
   await page.locator("#query").press("Enter");
 }
 
-/** Opens a function of the program by its name and waits for its C. */
-export async function openFunction(page, name) {
+/** Opens a function of the program by its name and waits for its C, which may write the name otherwise. */
+export async function openFunction(page, name, printed = name) {
   await find(page, name);
   await expect(page.locator("#title")).toHaveText(name);
-  await expect(page.locator("#code")).toContainText(`${name}(`);
+  await expect(page.locator("#code")).toContainText(`${printed}(`);
 }
 
 /** The line of C with the words, outside of what is folded. */

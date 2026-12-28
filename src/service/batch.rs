@@ -307,6 +307,12 @@ impl Binary {
         Ok(())
     }
 
+    /// Leaves unknown what functions share, for hosts without the memory to find it: each is
+    /// printed with the structures it shows itself.
+    pub fn share_nothing(&mut self) {
+        self.derived.sharing = Some((Arc::new(Sharing::of(&[])), false));
+    }
+
     /// Renders functions concurrently, returning one result per requested address in order:
     /// each as it is printed alone and in the whole program. `render::join` puts them together.
     /// `deadline` limits the entire batch.

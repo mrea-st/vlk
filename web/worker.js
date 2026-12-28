@@ -4,12 +4,13 @@ import { Binary, architectures, initSync } from "./vlk_wasm.js";
 let binary;
 
 /** Opens the file, or tells between which architectures to choose. */
-async function open({ module, file, arch }) {
+async function open({ module, file, arch, isAlone }) {
   initSync({ module });
   const bytes = new Uint8Array(await file.arrayBuffer());
   const found = arch ? [arch] : JSON.parse(architectures(bytes));
   if (found.length > 1) return found;
   binary = new Binary(file.name, bytes, JSON.stringify({ arch }));
+  if (isAlone) binary.shareNothing();
   return undefined;
 }
 
@@ -30,12 +31,20 @@ function answer({ found, analyses, name, args }) {
   });
 }
 
+/** A module that gets no more memory only stops. */
+function reasonOf({ message }) {
+  if (/unreachable|allocation|memory/i.test(message)) return "There was not enough memory.";
+  if (/stack|recursion/i.test(message)) return "This is nested too deeply for the browser.";
+  return message;
+}
+
 onmessage = async ({ data }) => {
   try {
     const result = await (data.module ? open(data) : answer(data));
     postMessage({ result }, data.name === "findPart" ? [result.found.buffer, result.analyses.buffer] : []);
   } catch (error) {
     // After anything but an error that vlk reports the instance cannot be used.
-    postMessage({ error: error.message, broken: error.constructor !== Error });
+    const broken = error.constructor !== Error;
+    postMessage({ error: broken ? reasonOf(error) : error.message, broken });
   }
 };

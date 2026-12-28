@@ -41,12 +41,21 @@ view(({ opened, arrived, isLate, changed }) => {
   else arrive(arrived.place, isLate);
 });
 
+const LARGE = "This is a large program. Preparing its C takes several minutes and a lot of memory.";
+const ALONE =
+  "The memory was not enough to compare all functions. The C of each has only the types it shows itself.";
+
 /** What is done before the first function can be shown, and then the function itself. */
 export function drawWaiting() {
   const { here, program } = state;
+  const isPrepared = program.progress === 1;
+  let notice = "";
+  if (program.isAlone) notice = ALONE;
+  else if (program.isLarge && !isPrepared) notice = LARGE;
+  if (get("notice").textContent !== notice) get("notice").textContent = notice;
+  get("notice").hidden = !notice;
   get("waiting").hidden = !here?.isWaiting;
   if (!here?.isWaiting) return;
-  const isPrepared = program.progress === 1;
   const words = isPrepared ? "Writing this function as C" : "Preparing the C of all functions";
   const [text, bar] = get("waiting").children;
   if (text.textContent !== words) text.textContent = words;
