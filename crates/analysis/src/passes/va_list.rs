@@ -26,6 +26,7 @@ mod passed;
 mod region;
 mod registers;
 mod setups;
+mod unmoved;
 mod ways;
 
 pub(crate) use kept::{is_kept, keep, release};
@@ -685,7 +686,17 @@ fn recover_reads(ir: &FunctionIr, layout: Variadic, facts: &Facts<'_>) -> Option
         .iter()
         .map(|split| Some(split.code.blocks.get(1)?.start))
         .collect();
+    let taken = (init_blocks == 1 && layout.list == ListLayout::SysV)
+        .then(|| {
+            let list = first_list(&candidates[0], layout, sp, named_registers(ir) as i64)?;
+            unmoved::moved(&candidates[0], &list, &mut used)
+        })
+        .flatten();
     rests[0] = split_after_setup(&mut candidates[0], layout, setup_block, sp);
+    if let Some((candidate, rest)) = taken {
+        candidates.push(candidate);
+        rests.push(rest);
+    }
     for (candidate, rest) in candidates.iter().zip(rests) {
         let saves = crate::passes::register_saves::register_saves(candidate);
         if layout.saves.is_some() && saves.is_none() {
@@ -763,6 +774,49 @@ fn recover_reads(ir: &FunctionIr, layout: Variadic, facts: &Facts<'_>) -> Option
         }
     }
     None
+}
+
+/// Whether `ir`, which has `saves`, sets a list up and takes arguments without moving it.
+pub(crate) fn takes_unmoved(ir: &FunctionIr, saves: &RegisterSaves) -> bool {
+    let convention = ir.declaration.convention;
+    let Some(layout) = (convention.variadic()).filter(|layout| layout.list == ListLayout::SysV)
+    else {
+        return false;
+    };
+    let sp = vlk_arch::arch::stack_pointer(ir.isa);
+    let mut ir = ir.clone();
+    for block in &mut ir.code.blocks {
+        block.stmts.retain(|stmt| !is_kept(stmt));
+    }
+    propagate_frame_addresses(&mut ir, layout, sp);
+    let named = convention.arguments().len() - saves.unnamed.len();
+    first_list(&ir, layout, sp, named as i64)
+        .and_then(|list| unmoved::moved(&ir, &list, &mut registers_of(&ir)))
+        .is_some()
+}
+
+/// The first list that is given the arguments on the stack.
+fn first_list(ir: &FunctionIr, layout: Variadic, sp: RegisterIndex, named: i64) -> Option<List> {
+    let descriptor = layout.list.descriptor();
+    let mut stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
+    let at = stmts.find_map(|stmt| {
+        let StmtKind::Store {
+            addr, value, width, ..
+        } = &stmt.kind
+        else {
+            return None;
+        };
+        let given = *width == descriptor.pointer && slot(value, sp) == Some(layout.incoming(named));
+        given.then(|| slot(addr, sp)).flatten()
+    })?;
+    Some(List {
+        floating: false,
+        pair: false,
+        layout,
+        base: at.checked_sub(descriptor.stack)?,
+        sp,
+        named,
+    })
 }
 
 /// The first list a function sets up, and where.

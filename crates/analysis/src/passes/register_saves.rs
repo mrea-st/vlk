@@ -4,6 +4,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::RegisterIndex;
 
+use vlk_ir::ir::frame::{Address, Base, Value};
 use vlk_ir::ir::visit::low_word;
 use vlk_ir::ir::{BinOp, Block, Cond, Expr, FunctionIr, Stmt, StmtKind, cfg};
 use vlk_types::types::Convention;
@@ -52,12 +53,16 @@ pub fn register_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
         return None;
     }
     match ir.declaration.convention {
-        Convention::SysV | Convention::Aapcs64 | Convention::AppleArm64 => sysv_saves(ir),
+        // The unnamed registers are read nowhere else: they hold no parameter.
+        Convention::SysV | Convention::Aapcs64 | Convention::AppleArm64 => {
+            sysv_saves(ir).filter(|saves| !read_elsewhere(ir, &saves.stores, &saves.unnamed))
+        }
         Convention::PowerPc => powerpc_saves(ir),
         convention => pointer_saves(ir, convention.variadic()?.joined_saves()?),
     }
 }
 
+/// The saves, whether or not other code reads the registers too.
 fn sysv_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let index = |start: u64| ir.code.blocks.iter().position(|block| block.start == start);
@@ -216,10 +221,6 @@ fn sysv_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
                 .filter(|stmt| !crate::passes::va_list::is_kept(stmt))
                 .count()
     {
-        return None;
-    }
-    // The unnamed registers are read nowhere else: they hold no parameter.
-    if read_elsewhere(ir, &stores, &unnamed) {
         return None;
     }
     Some(RegisterSaves {
@@ -582,15 +583,84 @@ pub(crate) fn slot(addr: &Expr, sp: RegisterIndex) -> Option<u64> {
     vlk_ir::ir::frame::frame_slot(addr, 0, sp).map(|at| at as u64)
 }
 
-/// The register saves of `ir`, which stores the registers themselves from then on
-/// where it saves some from copies.
+/// The register saves of `ir`, which from then on stores the registers themselves where it
+/// saves some from copies, and reads a saved one from its save.
 pub(crate) fn saves_made_direct(ir: &mut FunctionIr) -> Option<RegisterSaves> {
     register_saves(ir).or_else(|| {
-        let direct = with_saves_first(ir)?;
-        let saves = register_saves(&direct)?;
+        let first = with_saves_first(ir);
+        let found = first.as_ref().and_then(register_saves);
+        let (direct, saves) = match (first, found) {
+            (Some(direct), Some(saves)) => (direct, saves),
+            (first, _) => {
+                let direct = with_saves_read(first.as_ref().unwrap_or(ir))?;
+                let saves = register_saves(&direct)
+                    .filter(|saves| super::va_list::takes_unmoved(&direct, saves))?;
+                (direct, saves)
+            }
+        };
         *ir = direct;
         Some(saves)
     })
+}
+
+/// The function with what reads an unnamed register it has saved reading the save: code that
+/// takes an argument from its list right away finds it in the register still. Without such a
+/// list, the register holds a parameter.
+fn with_saves_read(ir: &FunctionIr) -> Option<FunctionIr> {
+    if ir.declaration.convention != Convention::SysV {
+        return None;
+    }
+    let saves = sysv_saves(ir)?;
+    let saved = |register: RegisterIndex| {
+        saves.stores.iter().find_map(|(block, position)| {
+            match &ir.code.blocks[*block].stmts[*position].kind {
+                StmtKind::Store {
+                    addr,
+                    value: Expr::Reg { index, .. },
+                    ..
+                } if *index == register => Some(addr),
+                _ => None,
+            }
+        })
+    };
+    let unnamed: Vec<(RegisterIndex, &Expr)> = (saves.unnamed.iter())
+        .filter_map(|register| Some((*register, saved(*register)?)))
+        .collect();
+    let mut direct = ir.clone();
+    vlk_ir::ir::frame::Frame::of(ir).edit(&mut direct.code.blocks, |state, stmt| {
+        for (register, addr) in &unnamed {
+            let on_entry = Value::At(Address {
+                base: Base::Entry(*register),
+                offset: 0,
+            });
+            let kept = (state.value(addr).in_frame())
+                .is_some_and(|at| state.slot(at, 8) == Some(on_entry));
+            if !kept || state.value(&Expr::reg(*register, 64)) != on_entry {
+                continue;
+            }
+            for operand in stmt.operands_mut() {
+                read_save(operand, *register, addr);
+            }
+        }
+    });
+    Some(direct)
+}
+
+fn read_save(expr: &mut Expr, register: RegisterIndex, addr: &Expr) {
+    match expr {
+        Expr::Reg { index, width } if *index == register => {
+            *expr = Expr::Load {
+                addr: Box::new(addr.clone()),
+                width: *width / 8,
+                signed: false,
+            };
+        }
+        _ => {
+            for child in vlk_ir::ir::visit::children_mut(expr) {
+                read_save(child, register, addr);
+            }
+        }
+    }
 }
 
 /// The function with what its first block saves of the argument registers stored first,

@@ -2302,3 +2302,47 @@ fn a_variadic_function_with_a_large_frame_is_known_as_one() {
         }
     }
 }
+
+/// Code that reads its arguments where they were saved, or in the registers they came in, sets
+/// the list up all the same and never moves it.
+#[test]
+fn arguments_taken_without_moving_the_list_are_read_from_it() {
+    let set_up = "subq $88, %rsp\nleaq 96(%rsp), %rax\nmovq %rsi, 40(%rsp)\n\
+        movq %rax, 16(%rsp)\nleaq 32(%rsp), %rax\nmovl $8, 8(%rsp)\nmovq %rax, 24(%rsp)\n";
+    let whole = format!("{set_up}call *handler(%rip)\naddq $88, %rsp\nret\n");
+    let on_one_way = format!(
+        "{set_up}movl $1, %eax\ncmpl $3, %edi\njle 0f\nmovq 24(%rsp), %rax\n\
+         movl 8(%rax), %esi\ncall *handler(%rip)\naddl $1, %eax\n0: addq $88, %rsp\nret\n"
+    );
+    let before_the_setup_ends = "pushq %rbp\npushq %rbx\nsubq $88, %rsp\nmovq %rsi, 40(%rsp)\n\
+        leaq 112(%rsp), %rax\nmovl 40(%rsp), %ebp\nmovq %rax, 16(%rsp)\n\
+        leaq 32(%rsp), %rax\nmovl %ebp, %esi\nmovl $8, 8(%rsp)\nmovq %rax, 24(%rsp)\n\
+        call *handler(%rip)\nmovl %ebp, %edi\nmovl %eax, %ebx\nmovl %eax, %esi\n\
+        call *handler(%rip)\naddq $88, %rsp\naddl %ebx, %eax\npopq %rbx\npopq %rbp\nret\n";
+    for (name, code, wanted) in [
+        ("whole", whole.as_str(), "(a0, va_arg(varargs, long long))"),
+        (
+            "one-way",
+            &on_one_way,
+            "(a0, va_arg(varargs, unsigned int))",
+        ),
+        ("early", before_the_setup_ends, " = va_arg(varargs, int);"),
+    ] {
+        let assembly = format!(
+            ".text\n.globl taker\n.type taker,@function\ntaker:\n{code}.size taker,.-taker\n\
+             .section .note.GNU-stack,\"\",@progbits\n.bss\n.align 8\nhandler: .zero 8\n"
+        );
+        let mut binary = common::compiler::assembled(name, "x86_64-linux-gnu", &assembly);
+        let address = binary.find("taker").unwrap().addr;
+        let code = binary.decompile(address, None).unwrap();
+        for wanted in [
+            "a0, ...)",
+            "va_start(varargs, a0)",
+            wanted,
+            "va_end(varargs)",
+        ] {
+            assert!(code.contains(wanted), "{name}: {wanted}\n{code}");
+        }
+        assert!(!code.contains("on entry"), "{name}\n{code}");
+    }
+}
