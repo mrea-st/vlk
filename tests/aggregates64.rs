@@ -267,6 +267,43 @@ long long use_beside(long long x) { struct words p = { x, 7 }; struct large r = 
     }
 }
 
+/// A call passes a structure on the stack as its callee declares it, however large it is.
+/// Skipped for a target the compiler does not have.
+#[test]
+fn large_structures_are_passed_on_the_stack_by_declaration() {
+    let program = common::Program::default();
+    let source = "struct table { int v[24]; };
+struct table made(int x) { struct table s; for (int i = 0; i < 24; i++) s.v[i] = x * i + (i ^ 5); return s; }
+long long two(struct table s, int k) { return s.v[3] * 7 + s.v[17] + k; }
+long long use_two(int x) { return two(made(x), 5); }
+";
+    let functions = functions(source);
+    let driver = driver(&functions);
+    let expected = run(&format!("{source}{driver}"));
+    for (target, flags) in TARGETS {
+        let argument = format!("--target={target}");
+        let mut all = vec![
+            argument.as_str(),
+            "-g",
+            "-O2",
+            "-ffreestanding",
+            "-fno-inline",
+        ];
+        all.extend(flags);
+        let Some(mut binary) = common::compiler::object("large-structures", &all, source) else {
+            continue;
+        };
+        let mut code = String::new();
+        for (name, _) in &functions {
+            let address = binary.find(name).unwrap().addr;
+            code.push_str(&program.decompile(&mut binary, address, None).unwrap());
+        }
+        assert!(!code.contains("(*)("), "{target}: {code}");
+        let printed = run(&format!("{}{driver}", program.joined(&code)));
+        assert_eq!(printed, expected, "{target}: {code}");
+    }
+}
+
 /// A float that comes back beside an integer the function reads is told where it may be the
 /// argument of the next call, through a pointer or not.
 /// Skipped for a target the compiler does not have.

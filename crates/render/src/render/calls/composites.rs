@@ -239,6 +239,7 @@ fn aggregate(
                 } else {
                     let whole =
                         crate::render::expr::print_value_at(value, ctx, word as u32 * 8, false)
+                            .address_integer()
                             .text;
                     format!(
                         "({})(({whole}) >> {shift})",

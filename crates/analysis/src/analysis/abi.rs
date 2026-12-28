@@ -39,9 +39,6 @@ pub(super) fn in_narrow_registers(
     narrow && !wide
 }
 
-/// The most words of one structure a call is shown to pass on the stack.
-const STACK_WORDS: u64 = 8;
-
 /// The declaration of the function at `target` where it takes or returns a
 /// structure, a union or a scalar of 16 bytes under a 64-bit convention, with an entry for
 /// each word a call passes on the stack.
@@ -108,9 +105,6 @@ fn called_by_types(
                 placed.push(piece);
                 continue;
             };
-            if piece.bytes > STACK_WORDS * 8 {
-                return None;
-            }
             placed.extend(words(piece.bytes).map(|(at, bytes)| AbiPiece {
                 location: AbiLocation::Stack(offset + at as i64),
                 low: 0,
