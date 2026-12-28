@@ -566,6 +566,50 @@ fn relocations_not_applied_are_told_of_a_function_of_unknown_size() {
 }
 
 #[test]
+fn a_binary_divided_between_processes_shares_the_structures_of_one() {
+    for name in ["rust_probe", "go_probe", "arm64_loops.o"] {
+        let mut processes = [fixture(name), fixture(name), fixture(name)];
+        for step in Step::ALL {
+            let parts = processes[0].divide(step).unwrap();
+            let mut functions: Vec<u64> = Vec::new();
+            let mut done = vec![false; parts.len()];
+            while let Some(at) = (0..parts.len())
+                .find(|at| !done[*at] && parts[*at].after.iter().all(|before| done[*before]))
+            {
+                done[at] = true;
+                if let Work::Bodies(of) | Work::Summaries(of) | Work::Structures(of) =
+                    &parts[at].work
+                {
+                    functions.extend(of);
+                }
+                let by = at % processes.len();
+                let found = processes[by].find_part(&parts[at].work).unwrap();
+                for binary in &mut processes {
+                    binary.add_found(&found).unwrap();
+                }
+            }
+            assert!(
+                done.iter().all(|done| *done),
+                "{name}: parts wait for one another"
+            );
+            functions.sort_unstable();
+            assert!(functions.iter().eq(processes[0].image().functions.keys()));
+        }
+        let sharing = |binary: &mut Binary| {
+            binary.share(None).unwrap();
+            serde_json::to_value(binary.sharing(None).unwrap().as_ref()).unwrap()
+        };
+        let mut whole = fixture(name);
+        assert_eq!(sharing(&mut processes[0]), sharing(&mut whole));
+        for addr in whole.code_functions().into_iter().step_by(40) {
+            let divided = processes[0].decompile(addr, None).unwrap();
+            assert_eq!(divided, whole.decompile(addr, None).unwrap());
+        }
+        assert!(processes[0].add_found(&[0xff]).is_err());
+    }
+}
+
+#[test]
 fn identification_replaces_what_was_derived_from_the_old_names() {
     let database = crate::sigs::build(
         &Path::new(env!("CARGO_MANIFEST_DIR"))

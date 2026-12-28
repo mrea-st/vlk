@@ -1152,6 +1152,12 @@ pub(super) fn floats_fill_places(program: &Program, stmt: &Stmt, target: Option<
         })
 }
 
+/// What the calls of all imports that nothing declares show.
+pub fn found(program: &Program) -> &ImportArguments {
+    let found = &program.facts().import_arguments;
+    found.get_or_init(|| all(program))
+}
+
 /// What the call at `at` of an import passes, where the calls of that differ in it and floats
 /// are among it.
 pub(crate) fn passed_of(program: &Program, at: Option<u64>) -> Option<&Arc<Arguments>> {

@@ -78,6 +78,7 @@ impl Node {
 
 /// An edge of the pointer flow as one function shows it. A call's edges reach the
 /// callee only where the callee is among the functions that share layouts.
+#[derive(serde::Serialize, serde::Deserialize)]
 enum Edge {
     Flow(Node, Node),
     /// An argument for the parameter in a register of the callee at an address.
@@ -89,6 +90,7 @@ enum Edge {
 }
 
 /// A layout a function already recovered for one of its pointers.
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Seed {
     name: String,
     size: Option<u64>,
@@ -97,6 +99,7 @@ struct Seed {
 
 /// What a node's own accesses show: its element size, its evidence for no element
 /// size, and what gives its evidence for any element size.
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Facts {
     size: Option<u64>,
     anywhere: Evidence,
@@ -106,6 +109,7 @@ struct Facts {
 /// What one function contributes to the structures shared along the pointer flow,
 /// read from its IR alone, so that the IR need not be kept while the layouts of many
 /// functions are unified.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Summary {
     addr: u64,
     pointer: u8,
@@ -517,7 +521,7 @@ fn flow<'s>(summaries: &[&'s Summary]) -> Flow<'s> {
 }
 
 /// What a node's own accesses show of the structure it points at.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 enum Evidence {
     /// Nothing: the node only passes the pointer on.
     Nothing,

@@ -1,33 +1,59 @@
 // Compares what the WebAssembly build prints with what the native build does:
 //
-//     node compare.mjs [--functions N] VLK PACKAGE FILE...
+//     node compare.mjs [--functions N] [--instances N] VLK PACKAGE FILE...
 //
 // VLK is the native program, PACKAGE the directory wasm-bindgen wrote and N how many functions
-// of each file to take, spread over all of them; without it all are. The native program reads a
-// copy of each file that lies alone, since the other build sees no debug file beside it.
+// of each file to take, spread over all of them; without it all are. Several instances divide
+// between them what the first function waits for. The native program reads a copy of each
+// file that lies alone, since the other build sees no debug file beside it.
 
 import { spawn } from "node:child_process";
 import { copyFileSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
-  options: { functions: { type: "string", default: "Infinity" } },
+  options: {
+    functions: { type: "string", default: "Infinity" },
+    instances: { type: "string", default: "1" },
+  },
 });
 const [vlk, packageDirectory, ...files] = positionals;
 const limit = Number(values.functions);
 
 const module = new WebAssembly.Module(readFileSync(join(packageDirectory, "vlk_wasm_bg.wasm")));
-const glue = readFileSync(join(packageDirectory, "vlk_wasm.js"), "utf8");
-function instantiate() {
-  const instance = new Function(`${glue}; return wasm_bindgen;`)();
+const glue = pathToFileURL(join(packageDirectory, "vlk_wasm.js"));
+let loaded = 0;
+/** A module of its own for each instance, as a worker has it. */
+async function instantiate() {
+  const instance = await import(`${glue}?${(loaded += 1)}`);
   instance.initSync({ module });
   return instance.Binary;
 }
-let Binary = instantiate();
+const Binaries = [];
+for (let at = 0; at < Number(values.instances); at += 1) Binaries.push(await instantiate());
+
+/** Has the instances do in turn what the first function waits for. */
+function divide(binary, others) {
+  const all = [binary, ...others];
+  for (let step = 0; ; step += 1) {
+    const parts = binary.divide(step);
+    if (!parts) break;
+    const left = new Map(parts.entries());
+    for (let turn = 0; left.size; turn += 1) {
+      const [at, part] = [...left].find(([, part]) => part.after.every((before) => !left.has(before)));
+      const found = all[turn % all.length].findPart(part.work);
+      for (const instance of all) instance.addFound(found);
+      left.delete(at);
+    }
+  }
+  for (const instance of others) instance.free();
+  binary.share();
+}
 
 const native = spawn(vlk, ["--serve"], { stdio: ["pipe", "pipe", "inherit"] });
 const replies = createInterface({ input: native.stdout })[Symbol.asyncIterator]();
@@ -44,12 +70,12 @@ function spread(items) {
 }
 
 /** What `work` returns or why it fails. A module that was stopped is replaced. */
-function attempt(work) {
+async function attempt(work) {
   try {
     return { code: work() };
   } catch (error) {
     if (error.constructor === Error) return { error: error.message };
-    Binary = instantiate();
+    for (const at of Binaries.keys()) Binaries[at] = await instantiate();
     return { error: `${error.name}: ${error.message}`, stopped: true };
   }
 }
@@ -76,8 +102,10 @@ for (const file of files) {
 
   let start = performance.now();
   let binary;
-  const opened = attempt(() => {
-    binary = new Binary(copy, bytes);
+  const opened = await attempt(() => {
+    const [first, ...others] = Binaries.map((Binary) => new Binary(copy, bytes));
+    binary = first;
+    if (others.length) divide(binary, others);
     return "";
   });
   time.wasm += performance.now() - start;
@@ -101,7 +129,7 @@ for (const file of files) {
     count.functions += 1;
     const hex = `0x${address.toString(16)}`;
     start = performance.now();
-    const actual = attempt(() => binary.decompile(address));
+    const actual = await attempt(() => binary.decompile(address));
     time.wasm += performance.now() - start;
     start = performance.now();
     let expected = await ask(`binary.getFunction("${hex}").decompile()`);
@@ -111,7 +139,7 @@ for (const file of files) {
     if (expected.code !== actual.code || expected.error !== actual.error) {
       differs(file, hex, expected, actual);
     }
-    if (actual.stopped) binary = new Binary(copy, bytes);
+    if (actual.stopped) binary = new Binaries[0](copy, bytes);
   }
   binary.free();
   rmSync(copy);

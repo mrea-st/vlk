@@ -1,11 +1,12 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
+use serde::{Deserialize, Serialize};
 use vlk_arch::arch::RegisterIndex;
 use vlk_types::types::{Convention, Precision, Registers};
 
 /// What the body of a function shows without the summaries of the functions it calls.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct BodyShown {
     pub callees: Callees,
     /// The machine registers its statements read.
@@ -41,7 +42,7 @@ pub struct BodyShown {
 }
 
 /// Something for each of some functions called, by ascending address.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct ByCallee<T>(Box<[(u64, T)]>);
 
 impl<T> ByCallee<T> {
@@ -63,7 +64,7 @@ impl<T> From<BTreeMap<u64, T>> for ByCallee<T> {
 }
 
 /// The functions a function calls, ascending.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Callees {
     pub others: Box<[u64]>,
     pub itself: bool,
@@ -95,7 +96,7 @@ impl Callees {
 }
 
 /// What becomes of a value a call leaves in the return register, the most of all paths.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum ResultFate {
     Unused,
     Returned,
@@ -104,7 +105,7 @@ pub enum ResultFate {
 
 /// A bit for each result register past the first integer one, from the lowest up, and
 /// outside Go one more for that.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResultUse {
     pub read: u32,
     /// Those it returns with as the call left them.
@@ -115,7 +116,7 @@ pub struct ResultUse {
 
 /// What a function does right after its calls with the registers that may hold a result, by
 /// callee and register, ascending.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct ReadAfterCalls {
     pub read: Box<[(u64, RegisterIndex)]>,
     /// The function ends in the call, or returns after it before it writes the register.
@@ -124,13 +125,13 @@ pub struct ReadAfterCalls {
 
 /// What a function leaves in the registers that return floats, each as every return finds it,
 /// up to the first that some path leaves without one.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct FloatsShown {
     returned: Box<[FloatReturned]>,
     calls: Box<[FloatOfCall]>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 struct FloatReturned {
     /// The place of the register among those that return floats.
     register: u8,
@@ -183,7 +184,7 @@ impl FromIterator<Vec<(FloatHeld, Vec<FloatOfCall>)>> for FloatsShown {
 }
 
 /// What a register that returns a float holds.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FloatHeld {
     #[default]
     Unknown,
@@ -205,7 +206,7 @@ impl FloatHeld {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum FloatOfCall {
     /// What the prototype of the function states.
     Stated(Option<Precision>),

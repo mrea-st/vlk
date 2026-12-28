@@ -18,7 +18,7 @@ pub(super) struct Indexed {
 /// An array inside a structure: where it starts, the size of its elements, the fields
 /// read in them and how many elements the constant parts of the accesses reach. An
 /// index says nothing of how many there are: the array extends to the next member.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ArrayMember {
     pub offset: u64,
     pub stride: u64,
@@ -49,7 +49,7 @@ pub fn extent(structure: &Structure, offset: u64, stride: u64) -> Option<u64> {
 }
 
 /// A structure's layout: its fields at fixed offsets and the arrays inside it.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Layout {
     pub fields: Vec<(u64, CType)>,
     pub arrays: Vec<ArrayMember>,

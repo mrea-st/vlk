@@ -95,14 +95,14 @@ fn gcd(a: u64, b: u64) -> u64 {
     if b == 0 { a } else { gcd(b, a % b) }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 enum Base {
     Register(RegisterIndex),
     Slot,
 }
 
 /// An address taken apart at the pointer it adds to.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct Place {
     base: Base,
     /// The constants its indexes are scaled by.
@@ -1289,6 +1289,7 @@ struct Array {
 /// into, apart from the IR they come from: each access split at the pointer or at a
 /// register stepping it, with its width and sign, and the definitions of those
 /// registers.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct Strides {
     param: RegisterIndex,
     direct: bool,

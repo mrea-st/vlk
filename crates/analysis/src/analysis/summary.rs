@@ -232,12 +232,111 @@ fn takes_float_or_structure(arguments: &Arguments) -> bool {
         })
 }
 
+/// Functions to find something of together.
+#[derive(Default)]
+pub struct Divided {
+    pub functions: Vec<u64>,
+    /// The places of the others that are to be done before.
+    pub after: Vec<usize>,
+}
+
+/// Finds what the bodies of `functions` show, which their summaries are made from.
+pub fn read_bodies(program: &Program, functions: &[u64]) {
+    vlk_base::parallel::map(functions, |&addr| {
+        body_shown::of(program, addr);
+    });
+}
+
+/// Divides `functions` for [`prepare_some`] into lists of about `share` bytes of code, each
+/// with the places of those that hold functions it calls. The list most others wait for
+/// comes first.
+pub fn divide(program: &Program, functions: &[u64], share: u64) -> Result<Vec<Divided>> {
+    let image = program.image();
+    let (edges, _) = call_graph(program, functions, &mut FxHashMap::default(), None)?;
+    let components = strongly_connected_components(functions, &edges);
+    let size = |addr: &u64| {
+        let function = image.functions.get(addr);
+        function.map_or(1, |function| super::size_of(image, function).max(1))
+    };
+    let mut place: FxHashMap<u64, usize> = FxHashMap::default();
+    let mut levels: Vec<Vec<(u64, usize)>> = Vec::new();
+    let mut level_of = Vec::with_capacity(components.len());
+    let callees = |component: &[u64]| -> Vec<u64> {
+        let called = component.iter().filter_map(|addr| edges.get(addr));
+        called.flatten().copied().collect()
+    };
+    for (at, component) in components.iter().enumerate() {
+        let below = callees(component);
+        let below = below.iter().filter_map(|callee| place.get(callee));
+        let level = below.map(|below| level_of[*below] + 1).max().unwrap_or(0);
+        level_of.push(level);
+        place.extend(component.iter().map(|addr| (*addr, at)));
+        if levels.len() == level {
+            levels.push(Vec::new());
+        }
+        levels[level].push((component.iter().map(size).sum(), at));
+    }
+    // Functions of one level do not call each other, so that no two lists wait for one
+    // another.
+    let mut lists: Vec<(u64, Divided)> = Vec::new();
+    for level in &mut levels {
+        level.sort_unstable_by_key(|(size, at)| (std::cmp::Reverse(*size), *at));
+        let mut room = 0;
+        for &(size, at) in &*level {
+            if room == 0 {
+                lists.push((0, Divided::default()));
+                room = share;
+            }
+            let (filled, list) = lists.last_mut().expect("a list was begun");
+            list.functions.extend(&components[at]);
+            *filled += size;
+            room = room.saturating_sub(size);
+        }
+    }
+    for (at, (_, list)) in lists.iter().enumerate() {
+        place.extend(list.functions.iter().map(|addr| (*addr, at)));
+    }
+    let mut left: Vec<u64> = lists.iter().map(|(size, _)| *size).collect();
+    for at in (0..lists.len()).rev() {
+        let mut after: Vec<usize> = callees(&lists[at].1.functions)
+            .iter()
+            .filter_map(|callee| place.get(callee).copied())
+            .filter(|callee| *callee != at)
+            .collect();
+        after.sort_unstable();
+        after.dedup();
+        for &callee in &after {
+            left[callee] = left[callee].max(lists[callee].0 + left[at]);
+        }
+        lists[at].1.after = after;
+    }
+    let mut order: Vec<usize> = (0..lists.len()).collect();
+    order.sort_by_key(|at| std::cmp::Reverse(left[*at]));
+    let mut moved = vec![0; order.len()];
+    for (to, from) in order.iter().enumerate() {
+        moved[*from] = to;
+    }
+    let ordered = order.into_iter().map(|at| {
+        let mut list = std::mem::take(&mut lists[at].1);
+        for callee in &mut list.after {
+            *callee = moved[*callee];
+        }
+        list
+    });
+    Ok(ordered.collect())
+}
+
 /// Settles the summaries of all functions, those that do not reach each other on
 /// different threads.
 pub fn prepare(program: &Program, deadline: Option<Instant>) -> Result<()> {
+    let functions: Vec<u64> = program.image().functions.keys().copied().collect();
+    prepare_some(program, &functions, deadline)
+}
+
+/// Settles the summaries of `functions` and of those they reach.
+pub fn prepare_some(program: &Program, functions: &[u64], deadline: Option<Instant>) -> Result<()> {
     const TOGETHER: usize = 512;
     let summaries = &program.facts().summaries;
-    let functions: Vec<u64> = program.image().functions.keys().copied().collect();
     for chunk in functions.chunks(TOGETHER) {
         passed(deadline)?;
         let mut roots = Vec::new();

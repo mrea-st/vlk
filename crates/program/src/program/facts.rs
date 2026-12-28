@@ -315,7 +315,7 @@ pub struct VirtualTables {
 
 /// What the calls of the imports that nothing declares show, by the address of the
 /// import's linkage stub or else of the slot that holds its address.
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct ImportArguments {
     /// The arguments each import takes, and its result.
     pub shown: BTreeMap<u64, Summary>,

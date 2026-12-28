@@ -5,6 +5,7 @@ pub(crate) mod cache;
 mod declarations;
 mod decompile;
 mod description;
+mod division;
 mod indicators;
 mod open;
 mod signatures;
@@ -15,6 +16,7 @@ pub(crate) use description::signature as function_signature;
 pub use description::{
     Argument, ArgumentValue, Call, CallSite, CallSites, Gaps, Parameter, Signature, Summary,
 };
+pub use division::{Part, Step, Work};
 
 use rustc_hash::FxHashMap;
 use std::borrow::Cow;
@@ -142,6 +144,8 @@ struct Derived {
     /// The structures every function of the binary shares, and whether the
     /// analysis cache lacks them.
     sharing: Option<(std::sync::Arc<analysis::shared_structures::Sharing>, bool)>,
+    /// What another process found of functions for a pass of sharing, by their addresses.
+    summaries: std::sync::Mutex<FxHashMap<u64, Option<analysis::shared_structures::Summary>>>,
     /// The analyses a pass over the whole binary made, or a batch that ran out of time, for
     /// what is asked next.
     spill: Option<spill::Spill>,

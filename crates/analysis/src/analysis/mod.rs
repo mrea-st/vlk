@@ -18,7 +18,7 @@ mod extensions;
 pub(crate) mod float_result;
 mod go_entry;
 pub mod go_types;
-pub(crate) mod import_arguments;
+pub mod import_arguments;
 mod indirect;
 pub mod indirect_result;
 pub use declared_result::returns_any_pointer;
