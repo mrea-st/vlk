@@ -114,6 +114,13 @@ test("a new version replaces all files at once, and none of a page that is open"
     .toEqual([["second", "second"], ["vlk-second"]]);
 });
 
+test("a page without one of its files says so", async ({ page, site }) => {
+  await page.route("**/notes.js", (route) => route.abort());
+  await page.goto(site.url);
+  await expect(page.locator("#start h1")).toHaveText("The page could not be loaded");
+  await expect(page.getByRole("button", { name: "Choose a file" })).toBeHidden();
+});
+
 test("a version that is published in part is not taken", async ({ page, site }) => {
   await visit(page, site.url);
   site.publish("second", false);
