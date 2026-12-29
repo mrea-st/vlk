@@ -2,12 +2,34 @@
 
 use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::Expr;
+use vlk_prototypes::prototypes::syscalls::SystemCall;
 use vlk_types::types::{CallKind, Convention};
 
 /// Whether how many arguments the call of `number` takes depends on the second.
 fn asks_operation(isa: vlk_base::target::Isa, convention: Convention, number: u64) -> bool {
     vlk_prototypes::prototypes::syscalls::called(isa, convention, number)
         .is_some_and(|call| call.name == "futex")
+}
+
+/// How many arguments `call` takes for `operation`.
+fn arguments_read(call: &SystemCall, operation: Option<u64>) -> usize {
+    // futex(address, operation, value): waking takes no more, and
+    // waiting takes a timeout. The operation's low bits say which.
+    match operation.map(|operation| operation & 0x7f) {
+        Some(1) if call.name == "futex" => 3,
+        Some(0) if call.name == "futex" => 4,
+        _ => call.arguments,
+    }
+}
+
+/// How many arguments the library function `syscall` reads, given the constants that a call
+/// passes at a position: the number of the system call and then what that takes.
+pub(crate) fn read_by_library_function(
+    isa: vlk_base::target::Isa,
+    constant: impl Fn(usize) -> Option<u64>,
+) -> Option<usize> {
+    let call = vlk_prototypes::prototypes::syscalls::of(isa, constant(0)?)?;
+    Some(1 + arguments_read(&call, constant(2)))
 }
 
 /// How many arguments, in registers or on the stack, the call of `number` takes.
@@ -21,11 +43,7 @@ fn system_call_arity(
 ) -> Option<usize> {
     let call = vlk_prototypes::prototypes::syscalls::called(isa, convention, number);
     Some(match call {
-        // futex(address, operation, value): waking takes no more, and
-        // waiting takes a timeout. The operation's low bits say which.
-        Some(call) if call.name == "futex" && operation.map(|op| op & 0x7f) == Some(1) => 3,
-        Some(call) if call.name == "futex" && operation.map(|op| op & 0x7f) == Some(0) => 4,
-        Some(call) => call.arguments,
+        Some(call) => arguments_read(&call, operation),
         // A MIPS system call that is not known is given every register,
         // so that a function that only makes the call keeps its parameters.
         None if matches!(

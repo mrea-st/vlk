@@ -9,6 +9,8 @@ use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, Operation, Stmt, StmtKind
 use vlk_types::types::abi::LayoutKind;
 use vlk_types::types::{CType, CallKind, Convention, DeclaredSignature, Registers};
 
+use vlk_prototypes::prototypes::optional::{self, End};
+
 use super::import_arguments::{AtPointerCall, at_pointer_calls, integers_passed};
 
 mod closure;
@@ -300,6 +302,28 @@ fn result_addresses(program: &crate::analysis::Program, ir: &FunctionIr) -> FxHa
     stmts.filter_map(address).collect()
 }
 
+/// Where the arguments end that the library function reads that `call` reaches, given the
+/// constants its registers `hold`.
+fn last_argument(
+    image: &vlk_loader::loader::Image,
+    call: &Call,
+    hold: impl Fn(RegisterIndex) -> Option<u64>,
+) -> Option<End> {
+    let through = call.through.as_ref();
+    let name = vlk_prototypes::prototypes::called_name(image, call.target, through)?;
+    let registers = call.convention.arguments();
+    let constant = |position: usize| hold(*registers.get(position)?);
+    let mut end = optional::end(name, image.isa, constant)?;
+    if name == "syscall"
+        && image.format == vlk_base::target::Format::Elf
+        && let Some(read) = crate::lift::system_calls::read_by_library_function(image.isa, constant)
+    {
+        end.read = read;
+        end.certain = true;
+    }
+    Some(end)
+}
+
 /// The fixed arguments of a variadic function without a format string,
 /// whose calls pass those and whatever more the caller sets; none for any
 /// other.
@@ -394,6 +418,17 @@ pub(super) fn set_up_arguments(
             }
             let prototype = image.and_then(|image| vlk_prototypes::prototypes::called(image, stmt));
             let fixed = variadic_fixed_arguments(prototype);
+            let end = image
+                .filter(|_| prototype.is_some_and(|prototype| prototype.variadic))
+                .and_then(|image| {
+                    last_argument(image, stmt.call()?, |register| {
+                        let here = constants.get(&register).copied();
+                        here.or_else(|| {
+                            (!entered.touched.contains(&register))
+                                .then(|| carried_constant(&entering, &left, position, register))?
+                        })
+                    })
+                });
             let result_address = stmt.at.and_then(|at| consumed.result_addresses.get(&at));
             let at = stmt.at;
             let Some(Call {
@@ -517,6 +552,17 @@ pub(super) fn set_up_arguments(
                 Some((count, open)) => (Some(count), open),
                 None if cut => (last(&registers[..known], &|_| true), true),
                 None => (set, false),
+            };
+            let ended =
+                |set: Option<usize>| end.is_some_and(|end| set.max(Some(fixed)) >= Some(end.read));
+            let (set, open) = match end {
+                Some(end) if ended(set) => {
+                    let further = registers.iter().skip(end.read);
+                    let further = further.take_while(|register| written.contains(register));
+                    let count = end.most.min(end.read + further.count());
+                    (set.map(|_| count), open && !end.certain)
+                }
+                _ => (set, open),
             };
             // A tail call that sets no argument passes on every argument of
             // its caller, the variadic ones too.

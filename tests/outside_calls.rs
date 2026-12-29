@@ -2043,3 +2043,42 @@ fn a_copied_call_passes_what_its_own_way_stores() {
         assert!(!code.contains("unknown call arguments"), "{name}\n{code}");
     }
 }
+
+/// What a call passes to `open`, `fcntl` and their like tells whether they read one more
+/// argument: what else lies in the registers is none, and nothing is left to tell.
+#[test]
+fn a_call_ends_where_its_library_function_reads_no_more() {
+    for (callee, second, arguments) in [
+        ("open", "xor %esi, %esi", 3),
+        ("open", "mov $0x241, %esi", 3),
+        ("open", "mov last(%rip), %esi", 3),
+        ("fcntl", "mov $3, %esi", 3),
+        ("fcntl", "mov $4, %esi", 3),
+        ("syslog", "mov text(%rip), %rsi", 4),
+        ("execlp", "xor %esi, %esi", 4),
+        ("mremap", "mov $1, %ecx\n xor %r9d, %r9d", 4),
+    ] {
+        let assembly = format!(
+            ".text\n.globl f\n.type f, @function\nf:\n push %rbx\n call other@PLT\n \
+             mov text(%rip), %rdi\n mov $0x1b6, %edx\n mov $7, %ecx\n {second}\n xor %eax, %eax\n \
+             call {callee}@PLT\n pop %rbx\n ret\n.size f, .-f\n\
+             .comm last, 4, 4\n.comm text, 8, 8\n.section .note.GNU-stack,\"\",@progbits\n"
+        );
+        let mut binary = common::compiler::assembled(callee, "x86_64-unknown-linux-gnu", &assembly);
+        let address = binary.find("f").unwrap().addr;
+        let code = binary.decompile(address, None).unwrap();
+        let named = format!("{callee}(");
+        let (_, body) = code.split_once("other();").unwrap();
+        let call = body.lines().find(|line| line.contains(&named)).unwrap();
+        let (_, passed) = call.split_once(&named).unwrap();
+        assert_eq!(
+            passed.split(", ").count(),
+            arguments,
+            "{callee} {second}\n{code}"
+        );
+        assert!(
+            !call.contains("unknown call arguments"),
+            "{callee} {second}\n{code}"
+        );
+    }
+}

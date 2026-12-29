@@ -14,6 +14,7 @@ mod control;
 pub mod effects;
 mod generated;
 pub mod headers;
+pub mod optional;
 pub mod syscalls;
 mod tables;
 pub use generated::variable;
