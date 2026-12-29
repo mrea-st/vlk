@@ -7,7 +7,9 @@ use crate::types::{AbiIssue, CType, Convention, DeclaredSignature, Definition, M
 
 use super::{Project, Target, error};
 
-pub(super) fn identifier(name: &str) -> bool {
+/// Whether an annotation can give `name`: an identifier of C that vlk does not use itself.
+#[must_use]
+pub fn is_name(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with(|c: char| c.is_ascii_digit())
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
@@ -82,7 +84,7 @@ impl Types {
         for entry in &project.annotations {
             if let Target::Declaration { name } = &entry.target
                 && let Some(tag) = name.strip_prefix("struct ")
-                && identifier(tag)
+                && is_name(tag)
             {
                 types
                     .known
@@ -172,7 +174,7 @@ impl Types {
             .rfind(|c: char| !c.is_ascii_alphanumeric() && c != '_')
             .map_or(0, |index| index + 1);
         let name = &text[start..];
-        if !identifier(name) {
+        if !is_name(name) {
             return Err(error(
                 "invalid_declaration",
                 format!("expected a named scalar declaration: {text}"),
@@ -283,7 +285,7 @@ impl Types {
         body: &str,
         emitted: String,
     ) -> Result<()> {
-        if !identifier(tag) || body.trim().is_empty() {
+        if !is_name(tag) || body.trim().is_empty() {
             return Err(error("invalid_declaration", "invalid enum"));
         }
         let mut names = FxHashSet::default();
@@ -299,8 +301,7 @@ impl Types {
                     "enum values must be decimal signed 32-bit integers",
                 ));
             };
-            if !identifier(key) || !names.insert(key) || !self.ordinary_names.insert(key.to_owned())
-            {
+            if !is_name(key) || !names.insert(key) || !self.ordinary_names.insert(key.to_owned()) {
                 return Err(error(
                     "invalid_declaration",
                     "invalid or duplicate enum member",
@@ -321,7 +322,7 @@ impl Types {
         body: &str,
         emitted: String,
     ) -> Result<()> {
-        if !identifier(tag) || body.trim().is_empty() {
+        if !is_name(tag) || body.trim().is_empty() {
             return Err(error("invalid_declaration", "invalid struct"));
         }
         let mut offset = 0u64;

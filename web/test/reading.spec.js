@@ -74,6 +74,20 @@ test("a variable gets another name everywhere, and the old one back", async ({ p
   await expect(places).toHaveText(Array(await places.count()).fill(ref));
 });
 
+test("a name that vlk takes for no function or variable is refused", async ({ page }) => {
+  await openFunction(page, "file_size");
+  await page.keyboard.press("n");
+  const field = page.locator("#title .edit");
+  for (const name of ["_size", "sub_12", "int", "2nd", "a-b"]) {
+    await field.fill(name);
+    await page.keyboard.press("Enter");
+    await expect(field).toBeFocused();
+  }
+  await field.fill("size_of_file");
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#title")).toHaveText("size_of_file");
+});
+
 test("names and comments stay, are found and are saved", async ({ page }) => {
   await openFunction(page, "main");
   await line(page, "report(").locator(".call").click();

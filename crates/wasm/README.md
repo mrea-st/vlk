@@ -50,6 +50,7 @@ const code = binary.decompile(address);
   them may be left out to save memory: the C is the same.
 - After `shareNothing` a function waits only for those it calls, and its C has only the structures
   it shows itself. This is for hosts whose memory is not enough for what all functions share.
+- `isName` tells whether a name can be given in a project file.
 - A failure vlk reports is thrown as an `Error`. Any other exception, such as a `RangeError` where
   the stack ran out or a `WebAssembly.RuntimeError` where the memory did, leaves the instance
   unusable.

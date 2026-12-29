@@ -2,6 +2,13 @@
 // A program as the page knows it, and the questions the page has about it.
 import { Workers, isLarge, load, minutesFor } from "./workers.js";
 
+/**
+ * Whether vlk takes a name, known once a program is open. The page asks it itself, as the worker may be busy
+ * with a long function.
+ * @type {(name: string) => boolean}
+ */
+export let isName;
+
 /** @typedef {[kind: string, text: string, ref?: string]} Token */
 /** @typedef {[mark: string | null, indent: number, tokens: Token[], instructions?: [number, number]]} Line */
 /** @typedef {[address: string, operation: string, operands: string, comment: string | null]} Instruction */
@@ -35,6 +42,10 @@ export async function open(file, choose, signal) {
       signal.throwIfAborted();
       workers = new Workers(file, arch);
     }
+    const { module } = await load();
+    const vlk = await import("./vlk_wasm.js");
+    await vlk.default({ module_or_path: module });
+    isName = vlk.isName;
     return new Program(JSON.parse(await workers.ask("index")), file, workers);
   } catch (error) {
     end();

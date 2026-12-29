@@ -37,6 +37,13 @@ pub fn architectures(bytes: &[u8]) -> Result<String, JsError> {
     Ok(serde_json::to_string(&vlk::loader::architectures(bytes)?)?)
 }
 
+/// Whether vlk takes `name` for a function, a variable or data in a project file.
+#[wasm_bindgen(js_name = isName)]
+#[must_use]
+pub fn is_name(name: &str) -> bool {
+    vlk::project::is_name(name)
+}
+
 /// Work that one instance does without another.
 #[wasm_bindgen(getter_with_clone)]
 pub struct Part {

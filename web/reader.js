@@ -1,6 +1,7 @@
 // @ts-check
 // The middle: the C of the open function, its marks, and the names and comments written into it.
 import { showCallersHere } from "./about.js";
+import { isName } from "./engine.js";
 import { keyOf, note } from "./notes.js";
 import { setOpen } from "./panes.js";
 import { choose, go, kind, reader, state, view } from "./state.js";
@@ -323,7 +324,8 @@ function edit(box, value, label, check = () => "") {
 }
 
 function wrongName(ref, name) {
-  if (name && !/^[A-Za-z_]\w*$/.test(name)) return "Use letters, digits and _, not a digit first.";
+  if (name && !isName(name))
+    return "Use letters, digits and _, a letter first, and no word of C or name like sub_12.";
   const shown = (text, target) => note(keyOf(target, drawn.address)) ?? text;
   const taken = drawn?.lines.some(([, , tokens]) =>
     tokens.some(

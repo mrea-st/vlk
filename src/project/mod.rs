@@ -14,6 +14,7 @@ use crate::error::{Error, ProjectError, Result};
 pub use storage::{load, member_path, path, update};
 pub(crate) use storage::{load_at, no_file, passed_over, update_cached};
 pub(crate) use types::Layout;
+pub use types::is_name;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -167,7 +168,7 @@ impl Project {
                 ));
             }
             if let Some(name) = &entry.name
-                && !types::identifier(name)
+                && !is_name(name)
             {
                 return Err(error(
                     "invalid_identifier",
