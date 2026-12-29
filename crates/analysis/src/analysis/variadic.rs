@@ -602,7 +602,17 @@ pub(crate) fn mark_variadic(ir: &mut FunctionIr) {
     let unnamed = |register: &RegisterIndex| {
         saves.unnamed.contains(register) || saves.unnamed_floats.contains(register)
     };
+    let taken = ir.declaration.params.len();
     ir.declaration.params.retain(|param| !unnamed(&param.index));
+    let removed = taken - ir.declaration.params.len();
+    // Those on the stack follow the registers.
+    for param in &mut ir.declaration.stack_params {
+        let position = param.position - removed;
+        if param.name == format!("a{}", param.position) {
+            param.name = format!("a{position}");
+        }
+        param.position = position;
+    }
     ir.types
         .accesses
         .retain(|access| !unnamed(&access.register));

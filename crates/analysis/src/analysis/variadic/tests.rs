@@ -1,7 +1,7 @@
 use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::{Format, Isa};
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, RegRef, Stmt, StmtKind};
-use vlk_types::types::{CType, Param};
+use vlk_types::types::{CType, Param, StackParam};
 
 fn drop_register_saves(ir: &mut FunctionIr) {
     let saves = crate::passes::register_saves::register_saves(ir)
@@ -205,6 +205,37 @@ fn the_saved_registers_past_the_named_ones_are_the_further_arguments() {
     assert!(!ir.declaration.variadic);
     assert_eq!(ir.declaration.params.len(), 8);
 }
+
+/// A float register that is only saved is no named parameter, one the code reads is. A
+/// parameter on the stack comes after those left.
+#[test]
+fn a_saved_float_register_that_nothing_else_reads_is_no_parameter() {
+    let mut ir = saves_from_register(1);
+    let end = ir.code.blocks[0].stmts.len() - 1;
+    let read = Stmt::assign(RegRef::new(64, 64), Expr::reg(32, 64));
+    ir.code.blocks[0].stmts.insert(end, read);
+    for register in [32, 34] {
+        let name = format!("a{}", ir.declaration.params.len());
+        let param = Param::new(register, name, CType::Named("double".into()));
+        ir.declaration.params.push(param);
+    }
+    ir.declaration.stack_params.push(StackParam {
+        offset: 0,
+        size: 8,
+        name: "a10".into(),
+        ty: CType::U64,
+        position: 10,
+    });
+    super::mark_variadic(&mut ir);
+    assert!(ir.declaration.variadic);
+    let registers: Vec<RegisterIndex> = (ir.declaration.params.iter())
+        .map(|param| param.index)
+        .collect();
+    assert_eq!(registers, [0, 32]);
+    let stacked = &ir.declaration.stack_params[0];
+    assert_eq!((stacked.name.as_str(), stacked.position), ("a2", 2));
+}
+
 #[test]
 fn a_call_that_reads_only_the_named_argument_keeps_the_saves_variadic() {
     let program = vlk_program::program::Program::new(vlk_loader::loader::Image::from_code(

@@ -223,9 +223,17 @@ fn sysv_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
     {
         return None;
     }
+    // The named ones come first, and something other than its save reads each.
+    let named = |register: &RegisterIndex| read_elsewhere(ir, &stores, &[*register, register + 1]);
+    let unnamed_floats = if saves_floats {
+        let named = floats.iter().rposition(named).map_or(0, |last| last + 1);
+        floats[named..].to_vec()
+    } else {
+        Vec::new()
+    };
     Some(RegisterSaves {
         unnamed,
-        unnamed_floats: Vec::new(),
+        unnamed_floats,
         stores,
         floats: saves_floats,
         guard: guard.is_some(),
