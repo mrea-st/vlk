@@ -1725,7 +1725,13 @@ fn register_inputs(
         .then(|| needed_assignments(blocks, &cfg, isa, convention))
         .flatten();
     // A register read before it is written is an argument.
-    let entry = (known_inputs && cfg.unwinds.items().is_empty())
+    let followed = if known_inputs {
+        cfg.unwinds.items().is_empty()
+    } else {
+        landing_pads.is_empty()
+            && vlk_ir::ir::cfg::closed(blocks, landing_pads, vlk_ir::ir::cfg::Closure::Named)
+    };
+    let entry = followed
         .then(|| paths::definite_writes(blocks, &cfg, &writes))
         .flatten()
         .unwrap_or_else(|| {

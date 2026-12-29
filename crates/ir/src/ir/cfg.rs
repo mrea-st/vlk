@@ -557,6 +557,9 @@ pub fn unwinds_into(blocks: &[Block], block: usize, at: Option<u64>, sites: &[(u
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Closure {
+    /// As [`Closure::Branches`], where an instruction the lifter does not model says which
+    /// registers it reads and writes.
+    Named,
     /// Every branch and every landing pad names one of the blocks.
     Branches,
     /// Every branch names one of the blocks, no call unwinds to a landing
@@ -580,16 +583,26 @@ pub fn closed(blocks: &[Block], landing_pads: &LandingPads, closure: Closure) ->
         !cfg.leaves(block)
             && (!whole || cfg.unwinds[block].is_empty())
             && blocks[block].stmts.iter().all(|stmt| {
-                !matches!(
-                    &stmt.kind,
-                    StmtKind::Unsupported { .. }
-                        | StmtKind::BrifFlags { .. }
-                        | StmtKind::Switch {
-                            default: None,
-                            open: true,
+                let named = closure == Closure::Named
+                    && matches!(
+                        &stmt.kind,
+                        StmtKind::Unsupported {
+                            reads: Some(_),
+                            writes: Some(_),
                             ..
                         }
-                )
+                    );
+                named
+                    || !matches!(
+                        &stmt.kind,
+                        StmtKind::Unsupported { .. }
+                            | StmtKind::BrifFlags { .. }
+                            | StmtKind::Switch {
+                                default: None,
+                                open: true,
+                                ..
+                            }
+                    )
             })
     })
 }

@@ -1962,6 +1962,47 @@ fn a_register_stored_whole_with_the_ones_before_it_is_no_argument() {
 }
 
 #[test]
+fn a_read_no_way_from_the_entry_leads_to_unwritten_is_no_argument() {
+    // r1 = 1; an instruction not modelled; again: if r1 != 0 goto set; return r0 + r2;
+    // set: r0 = 6; r2 = 5; r1 = 0; goto again
+    let arguments = |writes: Option<Vec<RegisterIndex>>, reads: Vec<RegisterIndex>| {
+        let unmodelled = Stmt::from(StmtKind::Unsupported {
+            text: "mrs".to_owned(),
+            writes,
+            reads: Some(reads),
+        });
+        let register = |index| Expr::reg(index, 64);
+        let set = |index, value| stack_assign(index, Expr::number(value));
+        let blocks = [
+            block(0, vec![set(1, 1), unmodelled]),
+            block(
+                8,
+                vec![Stmt::branch_if(
+                    vlk_ir::ir::Cond::Ne,
+                    32,
+                    register(1),
+                    Expr::number(0),
+                    24,
+                )],
+            ),
+            block(
+                16,
+                vec![Stmt::ret(Expr::bin(BinOp::Add, register(0), register(2)))],
+            ),
+            block(24, vec![set(0, 6), set(2, 5), set(1, 0), br(8)]),
+        ];
+        let signature = super::recover(&blocks, Isa::Arm32, Convention::Aapcs32, false);
+        let found: Vec<_> = signature.params.iter().map(|param| param.index).collect();
+        found
+    };
+    assert!(arguments(Some(vec![3]), vec![]).is_empty());
+    assert_eq!(arguments(Some(vec![3]), vec![0]), [0]);
+    // Where r1 may no longer be 1, r0 and r2 may be read as they came.
+    assert_eq!(arguments(Some(vec![1]), vec![]), [0, 1, 2]);
+    assert_eq!(arguments(None, vec![]), [0, 1, 2]);
+}
+
+#[test]
 fn a_case_no_table_shows_reads_no_argument() {
     let params = |cases: Vec<(i64, u64)>| -> Vec<RegisterIndex> {
         let table = Stmt::from(StmtKind::Switch {
