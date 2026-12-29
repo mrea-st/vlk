@@ -448,7 +448,7 @@ pub(super) fn set_up_arguments(
         .collect();
     let written_before = written_on_every_way(ir, &flow, &incoming, consumed);
     let at_library_calls = image.map_or_else(FxHashMap::default, |image| {
-        library::held_at_calls(ir, image, &flow, consumed.unoptimized)
+        library::held_at_calls(ir, image, &flow, consumed)
     });
     for (position, (block, written)) in (ir.code.blocks.iter_mut().zip(written_before)).enumerate()
     {

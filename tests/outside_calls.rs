@@ -2112,6 +2112,21 @@ fn a_call_with_an_unknown_format_tells_what_may_be_left_for_it() {
     let unoptimized = " push %rbp\n mov %rsp, %rbp\n mov last(%rip), %eax\n mov text(%rip), %rdx\n \
                        mov %eax, %esi\n mov %rdx, %rdi\n mov $0, %eax\n call printf@PLT\n \
                        pop %rbp\n ret\n";
+    let constant = " push %rbp\n mov %rsp, %rbp\n mov text(%rip), %rax\n lea last(%rip), %rdx\n \
+                    mov %rdx, %rsi\n mov %rax, %rdi\n mov $0, %eax\n call printf@PLT\n \
+                    pop %rbp\n ret\n";
+    // It takes a narrow parameter through a register and a branch between two arguments.
+    let branched = " push %rbp\n mov %rsp, %rbp\n mov %edi, %eax\n mov %ax, -4(%rbp)\n \
+                    mov $4, %esi\n cmpw $0, -4(%rbp)\n je 1f\n mov text(%rip), %rax\n jmp 2f\n\
+                    1: mov last(%rip), %rax\n2: mov %rax, %rdi\n call access@PLT\n \
+                    mov text(%rip), %rax\n lea last(%rip), %rdx\n mov %rdx, %rsi\n \
+                    mov %rax, %rdi\n mov $0, %eax\n call printf@PLT\n leave\n ret\n";
+    // A value that depends on a condition waits in a register for the one of its argument.
+    let waiting = " push %rbp\n mov %rsp, %rbp\n push %rbx\n sub $8, %rsp\n call other@PLT\n \
+                   test %eax, %eax\n je 1f\n mov text(%rip), %rbx\n jmp 2f\n\
+                   1: mov last(%rip), %rbx\n2: mov text(%rip), %rax\n lea last(%rip), %rcx\n \
+                   mov %rbx, %rdx\n mov %rcx, %rsi\n mov %rax, %rdi\n mov $0, %eax\n \
+                   call printf@PLT\n mov -8(%rbp), %rbx\n leave\n ret\n";
     for (name, body, arguments, noted) in [
         ("word", word.as_str(), 7, true),
         ("aligned", aligned.as_str(), 6, false),
@@ -2119,6 +2134,9 @@ fn a_call_with_an_unknown_format_tells_what_may_be_left_for_it() {
         ("last", last, 1, true),
         ("source", source, 2, true),
         ("unoptimized", unoptimized, 2, false),
+        ("constant", constant, 2, false),
+        ("branched", branched, 2, false),
+        ("waiting", waiting, 3, false),
     ] {
         let assembly = format!(
             ".text\n.globl f\n.type f, @function\nf:\n{body}.size f, .-f\n\
