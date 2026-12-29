@@ -293,8 +293,9 @@ impl Binary {
         for (target, results) in callee_results {
             ir.callee_mut(target).results = Some(results);
         }
+        let mut missing = Vec::new();
         if let Some((project, prepared)) = annotations {
-            project.apply(prepared, &mut ir, &mut symbols)?;
+            missing = project.apply(prepared, &mut ir, &mut symbols)?;
             apply_overrides(&mut ir, overrides)?;
         }
         let api_hashes = crate::api_hashes::recover(
@@ -319,7 +320,9 @@ impl Binary {
                 .or_default()
                 .push(text);
         }
-        let heading = self.heading(&ir, annotations);
+        let mut heading = self.heading(&ir, annotations);
+        let missing = missing.into_iter();
+        heading.extend(missing.map(|entry| crate::project::missing_comment(entry, &ir)));
         let mut unit = render::render_owned(
             ir,
             &analysis.references,

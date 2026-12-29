@@ -394,7 +394,7 @@ fn classification_is_persistent_and_reversible() {
 }
 
 #[test]
-fn unsupported_types_and_ambiguous_storage_fail_explicitly() {
+fn unsupported_types_fail_explicitly() {
     let fixture = Fixture::new();
     fixture.set(json!({"target":{"kind":"comment","address":0},"text":"keep"}));
     let before = std::fs::read(project::path(&fixture.binary)).unwrap();
@@ -404,12 +404,51 @@ fn unsupported_types_and_ambiguous_storage_fail_explicitly() {
         std::fs::read(project::path(&fixture.binary)).unwrap(),
         before
     );
-    fixture.set(json!({"target":{"kind":"local","function":0,"storage":{"kind":"register","register":65535}},"name":"missing"}));
-    let error = Binary::open(&fixture.binary)
-        .unwrap()
-        .decompile(0, None)
-        .unwrap_err();
-    assert!(error.to_string().contains("unknown_storage"));
+}
+
+#[test]
+fn annotations_of_variables_that_are_gone_are_told_and_left_out() {
+    let fixture = Fixture::new();
+    let mut binary = Binary::open(&fixture.binary).unwrap();
+    let address = binary.find("sum3").unwrap().addr;
+    let before = binary.decompile(address, None).unwrap();
+    let signature = json!(binary.signature(address, None).unwrap());
+    let storages = [
+        (
+            "parameter",
+            "register",
+            json!({"kind":"register","register":60}),
+        ),
+        ("parameter", "slot", json!({"kind":"stack","offset":4096})),
+        (
+            "local",
+            "value",
+            json!({"kind":"register","register":65535}),
+        ),
+        ("local", "frame", json!({"kind":"stack","offset":-4096})),
+        (
+            "local",
+            "sum",
+            json!({"kind":"definition","register":0,"block":address,"statement":999}),
+        ),
+    ];
+    for (kind, name, storage) in &storages {
+        fixture.set(json!({"target":{"kind":kind,"function":address,"storage":storage},"name":format!("old_{name}")}));
+    }
+    let output = fixture.cli(&["-D", "sum3"]);
+    let code = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success(), "{code}");
+    for (kind, name, _) in &storages {
+        let told =
+            format!("/* `old_{name}` is not applied: sum3 at 0x{address:x} has no {kind} at {{");
+        assert_eq!(code.matches(&told).count(), 1, "{code}");
+    }
+    let lines = code.lines().filter(|line| !line.contains("is not applied"));
+    assert_eq!(
+        lines.collect::<Vec<_>>(),
+        before.lines().collect::<Vec<_>>()
+    );
+    assert_eq!(json!(binary.signature(address, None).unwrap()), signature);
 }
 
 #[test]

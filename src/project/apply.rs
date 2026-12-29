@@ -127,13 +127,14 @@ impl Project {
     }
 
     /// Applies the annotations to `ir`. `symbols` start as those of `prepared` and
-    /// take the names of the function's own parameters and locals.
+    /// take the names of the function's own parameters and locals. Gives those for
+    /// variables that the function does not have.
     pub(crate) fn apply(
         &self,
         prepared: &Prepared,
         ir: &mut FunctionIr,
         symbols: &mut Cow<'_, Symbols>,
-    ) -> Result<()> {
+    ) -> Result<Vec<&Annotation>> {
         let types = &prepared.types;
         for definition in &types.definitions {
             if let Some(tag) = definition.name.strip_prefix("struct ")
@@ -185,14 +186,15 @@ impl Project {
                 .map(|ty| types.parse(ty))
                 .transpose()
         };
+        let mut missing = Vec::new();
         for entry in signatures.chain(others) {
-            match &entry.target {
+            let is_there = match &entry.target {
                 Target::Parameter { function, storage } if *function == ir.addr => {
-                    annotate_parameter(entry, ty(entry)?, storage, ir, symbols)?;
+                    annotate_parameter(entry, ty(entry)?, storage, ir, symbols)?
                 }
                 Target::Local { function, storage } if *function == ir.addr => match storage {
                     Storage::Stack { offset } => {
-                        annotate_stack_local(entry, ty(entry)?, *offset, types, ir, symbols)?;
+                        annotate_stack_local(entry, ty(entry)?, *offset, types, ir, symbols)?
                     }
                     _ => annotate_register_local(entry, ty(entry)?, storage, ir, symbols)?,
                 },
@@ -204,8 +206,12 @@ impl Project {
                         ir,
                         symbols,
                     )?;
+                    true
                 }
-                _ => {}
+                _ => true,
+            };
+            if !is_there {
+                missing.push(entry);
             }
         }
         if self.annotations.iter().any(|entry| {
@@ -213,7 +219,7 @@ impl Project {
         }) {
             name_parameters_apart(ir, symbols);
         }
-        Ok(())
+        Ok(missing)
     }
 
     pub(crate) fn validate_names(&self, unit: &crate::render::Unit) -> Result<()> {
@@ -259,6 +265,25 @@ impl Project {
     }
 }
 
+/// The comment that `entry` is for a variable the function `ir` does not have.
+pub(crate) fn missing_comment(entry: &Annotation, ir: &FunctionIr) -> String {
+    let (kind, storage) = match &entry.target {
+        Target::Parameter { storage, .. } => ("parameter", storage),
+        Target::Local { storage, .. } => ("local", storage),
+        _ => unreachable!("only variables can be missing"),
+    };
+    let given = entry.name.as_ref().or(entry.c_type.as_ref());
+    let unnamed = format!("sub_{:x}", ir.addr);
+    let text = format!(
+        "`{}` is not applied: {} at 0x{:x} has no {kind} at {}",
+        given.map_or("", String::as_str),
+        ir.name.as_ref().unwrap_or(&unnamed),
+        ir.addr,
+        serde_json::json!(storage),
+    );
+    format!("/* {} */\n", vlk_base::text::in_comment(&text))
+}
+
 /// A project read for one binary.
 pub(crate) struct Prepared {
     types: Types,
@@ -289,7 +314,7 @@ fn scalar_convention(convention: Convention) -> bool {
     )
 }
 
-fn resolve_local_storage(ir: &FunctionIr, storage: &Storage) -> Result<RegisterIndex> {
+fn resolve_local_storage(ir: &FunctionIr, storage: &Storage) -> Result<Option<RegisterIndex>> {
     let register = match storage {
         Storage::Register { register } | Storage::Definition { register, .. } => *register,
         Storage::Stack { .. } => unreachable!(),
@@ -334,11 +359,7 @@ fn resolve_local_storage(ir: &FunctionIr, storage: &Storage) -> Result<RegisterI
             _ => true,
         });
     match (candidates.next(), candidates.next()) {
-        (Some(index), None) => Ok(index),
-        (None, _) => Err(error(
-            "unknown_storage",
-            format!("no local at {storage:?} in 0x{:x}", ir.addr),
-        )),
+        (index, None) => Ok(index),
         _ => Err(error(
             "ambiguous_storage",
             format!("multiple locals at {storage:?}; select a definition origin"),
@@ -564,7 +585,7 @@ fn name_parameters_apart(ir: &mut FunctionIr, symbols: &mut Cow<'_, Symbols>) {
 }
 
 /// Gives the parameter of `ir` at `storage` the name and the type of the
-/// annotation. The type must be an integer or a pointer, and the declared
+/// annotation; false where there is none. The type must be an integer or a pointer, and the declared
 /// signature must pass no aggregate.
 fn annotate_parameter(
     entry: &Annotation,
@@ -572,7 +593,7 @@ fn annotate_parameter(
     storage: &Storage,
     ir: &mut FunctionIr,
     symbols: &mut Cow<'_, Symbols>,
-) -> Result<()> {
+) -> Result<bool> {
     if ir
         .declaration
         .signature
@@ -608,10 +629,7 @@ fn annotate_parameter(
         Storage::Definition { .. } => None,
     };
     let Some((name, param_type)) = param else {
-        return Err(error(
-            "unknown_storage",
-            format!("no parameter at {storage:?} in 0x{function:x}"),
-        ));
+        return Ok(false);
     };
     if let Some(given) = &entry.name {
         *name = given.clone();
@@ -631,11 +649,11 @@ fn annotate_parameter(
         }
         *param_type = ty;
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Gives the local of `ir` at stack `offset` the name and the type of the
-/// annotation. The type must fill one existing local exactly.
+/// annotation; false where there is none. The type must fill one existing local exactly.
 fn annotate_stack_local(
     entry: &Annotation,
     ty: Option<CType>,
@@ -643,14 +661,10 @@ fn annotate_stack_local(
     types: &Types,
     ir: &mut FunctionIr,
     symbols: &mut Cow<'_, Symbols>,
-) -> Result<()> {
-    let function = ir.addr;
+) -> Result<bool> {
     let locals = crate::render::project_locals(ir);
     if !locals.iter().any(|(slot, _, _, _)| *slot == offset) {
-        return Err(error(
-            "unknown_storage",
-            format!("no local at stack offset {offset} in 0x{function:x}"),
-        ));
+        return Ok(false);
     }
     if let Some(name) = &entry.name {
         symbols
@@ -659,7 +673,7 @@ fn annotate_stack_local(
             .insert((ir.addr, offset), name.clone());
     }
     let Some(ty) = ty else {
-        return Ok(());
+        return Ok(true);
     };
     let (size, _) = types.layout(&ty)?;
     if !locals
@@ -695,19 +709,22 @@ fn annotate_stack_local(
         slot: offset,
         size,
     });
-    Ok(())
+    Ok(true)
 }
 
 /// Gives the local of `ir` that `storage` holds in a register the name and
-/// the type of the annotation. The type must be an integer or a pointer.
+/// the type of the annotation; false where there is none. The type must be an integer or a
+/// pointer.
 fn annotate_register_local(
     entry: &Annotation,
     ty: Option<CType>,
     storage: &Storage,
     ir: &FunctionIr,
     symbols: &mut Cow<'_, Symbols>,
-) -> Result<()> {
-    let index = resolve_local_storage(ir, storage)?;
+) -> Result<bool> {
+    let Some(index) = resolve_local_storage(ir, storage)? else {
+        return Ok(false);
+    };
     if let Some(name) = &entry.name {
         symbols
             .to_mut()
@@ -723,5 +740,5 @@ fn annotate_register_local(
         }
         symbols.to_mut().variable_types.insert((ir.addr, index), ty);
     }
-    Ok(())
+    Ok(true)
 }

@@ -1,6 +1,6 @@
 mod apply;
 pub use apply::origins;
-pub(crate) use apply::{Prepared, scalar_parameters};
+pub(crate) use apply::{Prepared, missing_comment, scalar_parameters};
 mod storage;
 mod types;
 
