@@ -2324,7 +2324,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
                 || low.number.is_some() && low.number == high.number)
     };
     let returning =
-        crate::analysis::results::cleared::without_clearing(image.isa, convention, &blocks);
+        crate::analysis::results::cleared::without_clearing(image, address, convention, &blocks);
     let left = written.iter().all(|[_, second]| *second)
         && !returns.iter().any(|(low, high)| copied(low, high))
         && (convention.arguments().contains(&second)

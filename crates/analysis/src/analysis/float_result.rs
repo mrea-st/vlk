@@ -32,7 +32,7 @@ pub(super) fn float_result_of(
     callee_float: &dyn Fn(u64) -> u8,
 ) -> Option<Precision> {
     let image = program.image();
-    let blocks = &without_clearing(image, blocks);
+    let blocks = &without_clearing(image, addr, blocks);
     let slot = float_return_slot(image);
     let returned = super::results::kept::returned_arguments(program, addr);
     let argument = returned.iter().find(|(kept, _)| Some(*kept) == slot);
@@ -68,7 +68,7 @@ pub(crate) fn float_result_shown(
     addr: u64,
     callee_float: &dyn Fn(u64) -> u8,
 ) -> Option<Precision> {
-    let blocks = &without_clearing(image, blocks);
+    let blocks = &without_clearing(image, addr, blocks);
     let serving = |results, last| serving(blocks, image, addr, callee_float, results, |_| last);
     in_registers(
         image,
@@ -76,9 +76,13 @@ pub(crate) fn float_result_shown(
     )
 }
 
-fn without_clearing<'a>(image: &Image, blocks: &'a [Block]) -> std::borrow::Cow<'a, [Block]> {
+fn without_clearing<'a>(
+    image: &Image,
+    addr: u64,
+    blocks: &'a [Block],
+) -> std::borrow::Cow<'a, [Block]> {
     let convention = vlk_types::types::Convention::of(image.isa, image.format, false);
-    super::results::cleared::without_clearing(image.isa, convention, blocks)
+    super::results::cleared::without_clearing(image, addr, convention, blocks)
 }
 
 fn in_registers(image: &Image, float: Option<Precision>) -> Option<Precision> {
@@ -495,6 +499,17 @@ pub(crate) fn leaves_float_alone(image: &Image, addr: u64, blocks: &[Block]) -> 
         image.float_abi.in_registers(4)
             && made_to_return(image, whole, addr, &registers, &|_| None)
                 .is_some_and(|made| made == [Made::Nothing, Made::Own])
+    })
+}
+
+/// Whether the function at `addr` itself makes a value for nothing but its return in the
+/// integer register.
+pub(super) fn makes_integer(image: &Image, addr: u64, blocks: &[Block]) -> bool {
+    float_return_slot(image).is_some_and(|slot| {
+        let registers = [vlk_arch::arch::RETURN, slot];
+        let whole = super::summary::whole(image, addr, blocks);
+        made_to_return(image, whole, addr, &registers, &|_| None)
+            .is_some_and(|made| made[0] == Made::Own)
     })
 }
 

@@ -1032,6 +1032,42 @@ long use(long a, long b, double x) {
     }
 }
 
+/// Where the first float register is among those a function clears, the integer it computed is
+/// still its result, also where no caller tells.
+#[test]
+fn an_integer_result_beside_a_cleared_float_register_is_returned() {
+    let source = "
+#define F __attribute__((noinline, weak))
+extern long g; extern double d; double make(long);
+F long scratch(double a, long b) { d = a * 2 + d; g = b; return 0; }
+F long kept(double a, long b) { d = make(b) + a; return 0; }
+F double nil(double a, long b) { d = a; g = b * 3; return 0.0; }
+long sum(long a, double x) { long r = scratch(x, a) + kept(x, a); kept(x, a); return r; }
+long after(long a, double x) { long r = scratch(x, a); d = nil(x, a); return r + a; }
+";
+    for target in ["x86_64-linux-gnu", "aarch64-linux-gnu"] {
+        for level in ["-O0", "-O2"] {
+            for cleared in ["skip", "used-gpr", "used", "all"] {
+                let cleared = format!("-fzero-call-used-regs={cleared}");
+                let options = [level, "-fno-optimize-sibling-calls", &cleared];
+                let mut binary = functions(target, "beside", &options, source);
+                for head in [
+                    "int32_t scratch(",
+                    "int32_t kept(",
+                    "double nil(",
+                    "int64_t sum(",
+                    "int64_t after(",
+                ] {
+                    let name = head.split([' ', '(']).nth(1).unwrap();
+                    let code = printed(&mut binary, name);
+                    let own = code.lines().any(|line| line.starts_with(head));
+                    assert!(own, "{target} {level} {cleared}: {code}");
+                }
+            }
+        }
+    }
+}
+
 /// A function nothing declares may take a further argument, which is no use of what the call
 /// before it left in that register: the function called there returns nothing more.
 #[test]
