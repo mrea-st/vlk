@@ -171,6 +171,64 @@ fn a_call_below_a_block_of_unknown_size_keeps_the_saves_above_it() {
 }
 
 #[test]
+fn a_store_at_an_index_into_a_block_of_unknown_size_keeps_the_saves_above_it() {
+    // push rbp; rbp = rsp; push rbx; rsp = rsp - rcx; [at] = 0 (one byte); rbx = 7;
+    // rsp = rbp - 8; pop rbx; pop rbp; ret
+    let lost = |at: Expr| {
+        let mut stmts: Vec<Stmt> = push(RBP).into();
+        stmts.push(assign(RBP, reg(RSP)));
+        stmts.extend(push(RBX));
+        stmts.push(assign(RSP, Expr::bin(BinOp::Sub, reg(RSP), reg(RCX))));
+        stmts.push(Stmt::store(at, Expr::number(0), 1));
+        stmts.push(assign(RBX, Expr::number(7)));
+        stmts.push(assign(
+            RSP,
+            Expr::bin(BinOp::Sub, reg(RBP), Expr::number(8)),
+        ));
+        stmts.extend(pop(RBX));
+        stmts.extend(pop(RBP));
+        stmts.push(ret());
+        let changed = clobbers(&[block(0x1000, stmts)], Convention::SysV, RSP).unwrap();
+        changed.contains(RBX)
+    };
+    assert!(!lost(Expr::bin(BinOp::Add, reg(RSP), reg(RDX))));
+    // The save's own address is still written through.
+    assert!(lost(Expr::bin(BinOp::Sub, reg(RBP), Expr::number(8))));
+}
+
+#[test]
+fn an_address_of_either_of_two_stack_arguments_keeps_the_saves_below_them() {
+    // push rbx; rdx = rsp + 24; if (rdi == 0) skip; rdx = rsp + second; skip: [rdx] = 0;
+    // rbx = 7; pop rbx; ret
+    let lost = |second: u64| {
+        let at = |offset: u64| assign(RDX, Expr::bin(BinOp::Add, reg(RSP), Expr::number(offset)));
+        let mut entry: Vec<Stmt> = push(RBX).into();
+        entry.push(at(24));
+        entry.push(Stmt::brif(
+            vlk_ir::ir::Cond::Eq,
+            reg(RDI),
+            Expr::number(0),
+            0x1020,
+        ));
+        let mut rest = vec![
+            Stmt::store(reg(RDX), Expr::number(0), 8),
+            assign(RBX, Expr::number(7)),
+        ];
+        rest.extend(pop(RBX));
+        rest.push(ret());
+        let blocks = [
+            block(0x1000, entry),
+            block(0x1010, vec![at(second)]),
+            block(0x1020, rest),
+        ];
+        let changed = clobbers(&blocks, Convention::SysV, RSP).unwrap();
+        changed.contains(RBX)
+    };
+    assert!(!lost(16));
+    assert!(lost(0));
+}
+
+#[test]
 fn a_block_taken_on_one_path_only_keeps_the_saves_where_the_paths_meet() {
     // push rbp; rbp = rsp; push rbx; if (rdi == 0) skip;
     // rsp = rsp - rcx; skip: f(); rbx = 7; rsp = rbp - 8; pop rbx;

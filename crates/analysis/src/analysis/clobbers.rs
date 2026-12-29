@@ -381,8 +381,9 @@ impl State {
             }
             Expr::Bin { op, lhs, rhs, .. } if matches!(op, BinOp::Add | BinOp::Sub) => {
                 let (left, right) = (self.class(lhs), self.class(rhs));
-                let based =
-                    |(value, indexed): (Value, bool)| indexed || matches!(value, Value::Frame(_));
+                let based = |(value, indexed): (Value, bool)| {
+                    indexed || matches!(value, Value::Frame(_) | Value::Beneath(_))
+                };
                 let involved = |(value, indexed): (Value, bool)| {
                     indexed
                         || matches!(
@@ -530,11 +531,14 @@ impl State {
     ) -> Value {
         // A stack pointer lowered on one way in, or by another amount,
         // is at or below the higher of the two; so is an address another
-        // way in brings lower, as one stepping down through a buffer.
+        // way in brings lower, as one stepping down through a buffer,
+        // but not from one argument on the stack to another.
         let bounded = match (held, incoming) {
             (Value::Beneath(a), Value::Beneath(b) | Value::Frame(b))
             | (Value::Frame(a), Value::Beneath(b)) => Some(a.max(b)),
-            (Value::Frame(a), Value::Frame(b)) if index == self.rules.sp || b < a => Some(a.max(b)),
+            (Value::Frame(a), Value::Frame(b)) if index == self.rules.sp || b < a && b < 0 => {
+                Some(a.max(b))
+            }
             _ => None,
         };
         // An address a loop moves up has no bound, but like one plus an
