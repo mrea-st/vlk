@@ -51,6 +51,13 @@ information the function prints without `...`.
 A call to a variadic library function takes its arguments from the format string where that is
 known. For other variadic functions the arguments of a call are an estimate.
 
+Where nothing declares an imported function, its calls together show how many arguments it takes. A
+call that shows fewer, because the next register still holds a parameter of the calling function,
+takes the count of the others on x86-64 System V, where a variadic call sets `al`, and on Apple's
+AArch64, where further arguments go on the stack. Elsewhere the function may be variadic, and the
+call is an estimate. Where a register shows that a call may pass more than it lists, the call is
+printed with `/* unknown call arguments */`.
+
 ## Narrow integers in registers
 
 Most ABIs have the caller extend an integer argument narrower than its register, and many have
@@ -134,6 +141,10 @@ something in the register and a caller uses it after the call. Without a direct 
 compiler keeps other values in registers over calls it knows to leave them alone, such a result and
 its parameter are not printed.
 
+A program may be compiled to clear registers before a function returns. Where every return clears a
+register that no result comes back in, a cleared register is no further result. The first integer
+register still counts as one, so a function that returns nothing may print `return 0`.
+
 ## Calls through pointers
 
 vlk follows function addresses stored in memory and constant data words of the target's
@@ -145,3 +156,5 @@ discard stored values, and unknown pointers or disagreeing paths can prevent res
 Without a usable declaration, counts and types are estimates, and unused source parameters
 may not be recoverable. Convention names describe the analysis's model, not a guarantee
 that every function follows the platform's default ABI.
+
+For a function without callers a dropped word may stay a result: nothing shows otherwise.
