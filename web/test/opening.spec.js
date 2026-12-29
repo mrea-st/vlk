@@ -4,7 +4,7 @@ import { chosenLine, drop, expect, find, fixture, line, openFunction } from "./p
 import { openProgram, PROGRAM, tab, test } from "./page.js";
 import { limited } from "./limited.js";
 
-/** Counts the workers, and can hold back a question or have it break its worker, some times or always. */
+/** Counts the workers, and can keep some from starting, hold back a question or have it break its worker. */
 function watchWorkers() {
   const real = Worker;
   window.running = new Set();
@@ -13,6 +13,7 @@ function watchWorkers() {
     constructor(...from) {
       super(...from);
       running.add(this);
+      if (window.unstarted-- > 0) queueMicrotask(() => this.dispatchEvent(new Event("error")));
     }
     postMessage(message) {
       if (message.name && message.name === window.breaking?.name && window.breaking.times-- > 0) {
@@ -34,6 +35,7 @@ const release = (page) =>
   });
 const breaking = (page, name, times) =>
   page.evaluate((breaking) => (window.breaking = breaking), { name, times });
+const unstarted = (page, times) => page.evaluate((times) => (window.unstarted = times), times);
 const running = (page) => page.evaluate(() => window.running.size);
 
 test.beforeEach(async ({ page }) => {
@@ -46,6 +48,15 @@ test("a file is chosen with the button", async ({ page }) => {
   await page.getByRole("button", { name: "Choose a file" }).click();
   await (await choosing).setFiles(fixture(PROGRAM));
   await expect(page.locator("#overview h2")).toHaveText(PROGRAM);
+});
+
+test("a worker that does not start is started once more", async ({ page }) => {
+  await unstarted(page, 1);
+  await openProgram(page);
+  await openFunction(page, "main");
+  await unstarted(page, 2);
+  await openProgram(page);
+  await expect(page.locator("#start p")).toHaveText("A worker could not be started.");
 });
 
 test("the instructions are there before the C", async ({ page }) => {

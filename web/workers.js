@@ -61,28 +61,45 @@ async function fetchModule() {
 
 /** A worker with the file open. */
 class Instance {
-  #worker = new Worker(new URL("worker.js", import.meta.url), { type: "module" });
+  #worker;
   #waiting = [];
   #ended;
   /** How many of the results of others it was given. */
   given = 0;
 
   constructor(options) {
+    this.#start(true);
+    this.opened = load().then(({ module }) => this.#send({ module, ...options }));
+    this.opened.catch(() => {});
+  }
+
+  /**
+   * WebKit may fail to load the files of a worker where another was ended while it loaded them.
+   * @param {boolean} mayFail whether it is started again then
+   */
+  #start(mayFail) {
+    this.#worker = new Worker(new URL("worker.js", import.meta.url), { type: "module" });
     this.#worker.onmessage = ({ data }) => {
       const { resolve, reject } = this.#waiting.shift();
       if ("error" in data) reject(Object.assign(new Error(data.error), { broken: data.broken }));
       else resolve(data.result);
     };
-    this.#worker.onerror = ({ message }) =>
-      this.end(Object.assign(new Error(message || "A worker could not be started."), { broken: true }));
-    this.opened = load().then(({ module }) => this.#send({ module, ...options }));
-    this.opened.catch(() => {});
+    this.#worker.onerror = ({ message }) => {
+      if (message || !mayFail) {
+        this.end(Object.assign(new Error(message || "A worker could not be started."), { broken: true }));
+        return;
+      }
+      this.#worker.terminate();
+      this.#start(false);
+      // Until it has the file open it is asked for nothing else.
+      for (const { message } of this.#waiting) this.#worker.postMessage(message);
+    };
   }
 
   #send(message, moved = []) {
     if (this.#ended) return Promise.reject(this.#ended);
     return new Promise((resolve, reject) => {
-      this.#waiting.push({ resolve, reject });
+      this.#waiting.push({ message, resolve, reject });
       this.#worker.postMessage(message, moved);
     });
   }

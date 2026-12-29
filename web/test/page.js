@@ -9,17 +9,23 @@ export { expect };
 export const PROGRAM = "library_types_gcc";
 export const fixture = (name) => fileURLToPath(new URL(`../../tests/fixtures/${name}`, import.meta.url));
 
-/** What WebKit says of a file that was still loading when the page was left: all are of the page's own origin. */
-const LEFT = /^Cannot load .* due to access control checks\.$/;
+/**
+ * What WebKit says of a file that was still loading when the page was left, all of which are of the page's own
+ * origin, and where a worker was ended while it loaded what the next one needs too, which is started again.
+ */
+const LEFT = [
+  /^Cannot load .* due to access control checks\.$/,
+  /^Failed to load resource: WebKit encountered an internal error$/,
+  /^Importing a module script failed\.$/,
+];
 
 /** No test may leave an error in the page. */
 export const test = base.extend({
   page: async ({ page }, use) => {
     const errors = [];
-    page.on("pageerror", (error) => errors.push(error.message));
-    page.on("console", (message) => {
-      if (message.type() === "error" && !LEFT.test(message.text())) errors.push(message.text());
-    });
+    const add = (text) => LEFT.some((known) => known.test(text)) || errors.push(text);
+    page.on("pageerror", (error) => add(error.message));
+    page.on("console", (message) => message.type() === "error" && add(message.text()));
     await page.goto("/");
     await use(page);
     expect(errors).toEqual([]);
