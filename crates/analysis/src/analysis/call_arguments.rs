@@ -5,7 +5,7 @@ use crate::analysis::word_calls::Declared;
 use crate::lift::system_calls::system_call;
 use crate::observer::PointerArguments;
 use vlk_ir::ir::visit::collect_used;
-use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, Operation, Stmt, StmtKind, cfg};
 use vlk_types::types::abi::LayoutKind;
 use vlk_types::types::{CType, CallKind, Convention, DeclaredSignature, Registers};
 
@@ -14,6 +14,7 @@ use vlk_prototypes::prototypes::optional::{self, End};
 use super::import_arguments::{AtPointerCall, at_pointer_calls, integers_passed};
 
 mod closure;
+mod library;
 mod stacked;
 
 pub(crate) use stacked::{padding, pass_on_stack, place_stacked};
@@ -129,8 +130,19 @@ pub(super) struct Consumed {
     /// How many integer registers a call passes, by its address, and whether it may pass
     /// more, where the code of the program tells.
     integers: FxHashMap<u64, (usize, bool)>,
+    /// Whether the code, where it calls a variadic library function that does not tell its
+    /// arguments, is unoptimized.
+    unoptimized: bool,
     /// The registers of the parameters the function is declared with, read or not.
     declared: Registers,
+}
+
+impl Consumed {
+    /// Whether what `stmt` writes to `register` is there for a later statement of its block.
+    fn reads_write(&self, stmt: &Stmt, register: RegisterIndex) -> bool {
+        stmt.at
+            .is_some_and(|at| self.writes.contains(&(at, register)))
+    }
 }
 
 pub(super) fn consumed_writes(
@@ -140,6 +152,8 @@ pub(super) fn consumed_writes(
     closure::pass(ir, |stmt| {
         program.is_some_and(|program| crate::lift::called(program.image(), stmt).is_some())
     });
+    let unoptimized =
+        program.is_some_and(|program| library::unoptimized_with_open_calls(ir, program.image()));
     let stacked = stacked::decide(ir, program);
     let mut consumed = FxHashSet::default();
     let mut set = FxHashMap::default();
@@ -209,6 +223,7 @@ pub(super) fn consumed_writes(
             .map_or_else(FxHashMap::default, |program| result_addresses(program, ir)),
         addresses_at_pointers,
         integers: program.map_or_else(FxHashMap::default, |program| integers_passed(program, ir)),
+        unoptimized,
         declared: program
             .and_then(|program| super::summary::declared_registers(program, ir.addr))
             .unwrap_or_default(),
@@ -335,6 +350,75 @@ pub(super) fn variadic_fixed_arguments(
         .map_or(0, vlk_prototypes::prototypes::Prototype::fixed)
 }
 
+/// The registers each block finds written since the previous call and not used again, on every
+/// way that leads there: a call can follow, as in an epilogue shared by tail calls.
+fn written_on_every_way(
+    ir: &FunctionIr,
+    flow: &cfg::Cfg,
+    incoming: &FxHashSet<RegisterIndex>,
+    consumed: &Consumed,
+) -> Vec<Option<FxHashSet<RegisterIndex>>> {
+    let mut analysis = cfg::analysis(
+        |written: &mut FxHashSet<RegisterIndex>, _, stmt| {
+            if stmt.call().is_some() {
+                written.clear();
+            } else {
+                forget_used(written, stmt);
+                add_written(written, stmt, consumed);
+            }
+        },
+        |known: &mut FxHashSet<RegisterIndex>, other: &FxHashSet<RegisterIndex>| {
+            let before = known.len();
+            known.retain(|register| other.contains(register));
+            known.len() != before
+        },
+    );
+    let convention = ir.declaration.convention;
+    let first = match convention {
+        Convention::Win64 => incoming.clone(),
+        _ => FxHashSet::default(),
+    };
+    // Go computes in the registers for arguments: what a loop leaves in them is for no call.
+    let loops = (0..flow.len())
+        .filter(|block| {
+            convention.go_registers() && flow.predecessors[*block].iter().any(|from| from >= block)
+        })
+        .map(|block| (block, FxHashSet::default()));
+    let starts = std::iter::once((0, first)).chain(loops);
+    cfg::forward(&mut analysis, &ir.code.blocks, flow, starts)
+}
+
+fn forget_used(written: &mut FxHashSet<RegisterIndex>, stmt: &Stmt) {
+    let mut reads = FxHashSet::default();
+    for operand in stmt.operands() {
+        collect_used(operand, &mut reads);
+    }
+    written.retain(|register| !reads.contains(register));
+}
+
+fn add_written(written: &mut FxHashSet<RegisterIndex>, stmt: &Stmt, consumed: &Consumed) {
+    let undefined = matches!(
+        &stmt.kind,
+        StmtKind::Assign {
+            value: Expr::Apply {
+                op: Operation::Undefined,
+                ..
+            },
+            ..
+        }
+    );
+    for register in vlk_ir::ir::visit::statement_writes(stmt) {
+        if consumed.reads_write(stmt, register) {
+            continue;
+        }
+        if undefined {
+            written.remove(&register);
+        } else {
+            written.insert(register);
+        }
+    }
+}
+
 /// Up to the last argument register written since the previous call and not used
 /// again before it; a load through a register, as a virtual call's, is no such use.
 /// A variadic library function without a format string takes at least its
@@ -352,7 +436,8 @@ pub(super) fn set_up_arguments(
     // Only the operation of a system call is looked up in the blocks
     // before its own.
     let left = constants_left(&ir.code.blocks);
-    let entering = vlk_ir::ir::cfg::Cfg::normal(&ir.code.blocks).predecessors;
+    let flow = cfg::Cfg::normal(&ir.code.blocks);
+    let entering = &flow.predecessors;
     let now = image.map_or_else(FxHashMap::default, |image| at_pointer_calls(image, ir));
     let parameters: FxHashSet<RegisterIndex> = ir
         .declaration
@@ -361,27 +446,14 @@ pub(super) fn set_up_arguments(
         .map(|param| param.index)
         .chain(consumed.declared.iter())
         .collect();
-    // What each block leaves written, for the blocks it jumps to: a call
-    // can follow, as in an epilogue shared by tail calls.
-    let mut exits: Vec<FxHashSet<RegisterIndex>> = vec![FxHashSet::default(); ir.code.blocks.len()];
-    for (position, block) in ir.code.blocks.iter_mut().enumerate() {
+    let written_before = written_on_every_way(ir, &flow, &incoming, consumed);
+    let at_library_calls = image.map_or_else(FxHashMap::default, |image| {
+        library::held_at_calls(ir, image, &flow, consumed.unoptimized)
+    });
+    for (position, (block, written)) in (ir.code.blocks.iter_mut().zip(written_before)).enumerate()
+    {
         let start = block.start;
-        let mut written = if position == 0 && ir.declaration.convention == Convention::Win64 {
-            incoming.clone()
-        } else if position > 0
-            && let Some((first, rest)) = entering[position].split_first()
-            && entering[position]
-                .iter()
-                .all(|previous| *previous < position)
-        {
-            exits[*first]
-                .iter()
-                .filter(|register| rest.iter().all(|other| exits[*other].contains(register)))
-                .copied()
-                .collect()
-        } else {
-            FxHashSet::default()
-        };
+        let mut written = written.unwrap_or_default();
         let mut constants = Constants::default();
         let mut entered = Entered::default();
         // Whether the block wrote a register since the previous call only
@@ -425,7 +497,7 @@ pub(super) fn set_up_arguments(
                         let here = constants.get(&register).copied();
                         here.or_else(|| {
                             (!entered.touched.contains(&register))
-                                .then(|| carried_constant(&entering, &left, position, register))?
+                                .then(|| carried_constant(entering, &left, position, register))?
                         })
                     })
                 });
@@ -443,37 +515,15 @@ pub(super) fn set_up_arguments(
                 ..
             }) = stmt.call_mut()
             else {
-                let mut reads = FxHashSet::default();
-                for operand in stmt.operands() {
-                    collect_used(operand, &mut reads);
-                }
-                for read in reads {
-                    written.remove(&read);
-                }
+                forget_used(&mut written, stmt);
                 addressed.extend(written.iter().copied().filter(|register| {
                     vlk_ir::ir::visit::statement_reads_register(stmt, *register)
                 }));
-                let at = stmt.at;
-                let undefined = matches!(
-                    &stmt.kind,
-                    StmtKind::Assign {
-                        value: Expr::Apply {
-                            op: Operation::Undefined,
-                            ..
-                        },
-                        ..
-                    }
-                );
                 for register in vlk_ir::ir::visit::statement_writes(stmt) {
                     addressed.remove(&register);
-                    if at.is_some_and(|at| consumed.writes.contains(&(at, register))) {
-                        used = true;
-                    } else if undefined {
-                        written.remove(&register);
-                    } else {
-                        written.insert(register);
-                    }
+                    used |= consumed.reads_write(stmt, register);
                 }
+                add_written(&mut written, stmt, consumed);
                 continue;
             };
             if let Some(through) = through {
@@ -510,7 +560,7 @@ pub(super) fn set_up_arguments(
                     registers.get(2).and_then(|second| {
                         constants.get(second).copied().or_else(|| {
                             (!entered.touched.contains(second))
-                                .then(|| carried_constant(&entering, &left, position, *second))
+                                .then(|| carried_constant(entering, &left, position, *second))
                                 .flatten()
                         })
                     }),
@@ -555,6 +605,18 @@ pub(super) fn set_up_arguments(
             };
             let ended =
                 |set: Option<usize>| end.is_some_and(|end| set.max(Some(fixed)) >= Some(end.read));
+            // The registers of the named arguments hold those of a library function.
+            let held = at
+                .filter(|_| (*kind != CallKind::Tail || set.is_some()) && !ended(set))
+                .and_then(|at| at_library_calls.get(&(position, at)));
+            let (set, open) = match (held, prototype) {
+                (Some(held), Some(prototype)) => {
+                    let named = prototype.fixed().min(registers.len());
+                    let (count, more) = held.integers(registers, set.unwrap_or(0).max(named));
+                    (Some(count), open || more)
+                }
+                _ => (set, open),
+            };
             let (set, open) = match end {
                 Some(end) if ended(set) => {
                     let further = registers.iter().skip(end.read);
@@ -596,12 +658,19 @@ pub(super) fn set_up_arguments(
                 }
             {
                 *undecided |= !sure || open;
+                let floats = held.filter(|_| end.is_none());
+                let floats = floats.map(|held| held.floats(*convention));
+                *floats_named |= floats.flatten().is_some();
+                *undecided |= floats == Some(None);
+                let in_floats = floats.flatten().unwrap_or(0);
+                let in_floats = convention.float_arguments().iter().take(in_floats);
                 *args = Some(
                     registers[..count]
                         .iter()
                         .map(|register| {
                             Expr::reg(*register, vlk_arch::arch::register_bits(isa, *register))
                         })
+                        .chain(in_floats.map(|register| Expr::reg(*register, 64)))
                         .chain(stacked)
                         .collect(),
                 );
@@ -689,7 +758,6 @@ pub(super) fn set_up_arguments(
             addressed.clear();
             entered.follow(stmt, word);
         }
-        exits[position] = written;
     }
 }
 

@@ -2044,6 +2044,84 @@ fn a_copied_call_passes_what_its_own_way_stores() {
     }
 }
 
+/// A call of a variadic library function whose format is not known lists what every way to it
+/// sets, a value the code checked where it lies too, and as many floats as it says it passes.
+/// It tells where there may be more.
+#[test]
+fn a_call_with_an_unknown_format_lists_or_tells_what_the_registers_hold() {
+    let note = "/* unknown call arguments */";
+    let double = " mov kept(%rip), %rax\n movq %rax, %xmm0\n";
+    let of_unknown_count = format!("{double} mov last(%rip), %eax\n");
+    let one_double = format!("{double} mov $1, %eax\n");
+    for (name, set, arguments, noted) in [
+        ("plain", " xor %eax, %eax\n", 1, false),
+        ("set", " mov last(%rip), %esi\n xor %eax, %eax\n", 2, false),
+        (
+            "checked",
+            " mov last(%rip), %esi\n cmp $3, %esi\n je 1f\n xor %eax, %eax\n",
+            2,
+            true,
+        ),
+        (
+            "some-ways",
+            " cmpl $3, last(%rip)\n je 2f\n mov $7, %esi\n2: xor %eax, %eax\n",
+            1,
+            true,
+        ),
+        ("double", &one_double, 2, false),
+        ("unknown-count", &of_unknown_count, 1, true),
+    ] {
+        let assembly = format!(
+            ".text\n.globl f\n.type f, @function\nf:\n push %rbx\n call other@PLT\n{set} \
+             mov text(%rip), %rdi\n call printf@PLT\n1: pop %rbx\n ret\n.size f, .-f\n\
+             .comm last, 4, 4\n.comm kept, 8, 8\n.comm text, 8, 8\n\
+             .section .note.GNU-stack,\"\",@progbits\n"
+        );
+        let mut binary = common::compiler::assembled(name, "x86_64-unknown-linux-gnu", &assembly);
+        let address = binary.find("f").unwrap().addr;
+        let code = binary.decompile(address, None).unwrap();
+        let call = code.lines().find(|line| line.contains("printf(")).unwrap();
+        let (_, passed) = call.split_once("printf(").unwrap();
+        assert_eq!(passed.split(", ").count(), arguments, "{name}\n{code}");
+        assert_eq!(call.contains(note), noted, "{name}\n{code}");
+        assert!(!code.contains("unresolved"), "{name}\n{code}");
+    }
+}
+
+/// Such a call tells too that a register still holds what the function was entered with, and
+/// that a register another argument was made from may be one itself.
+#[test]
+fn a_call_with_an_unknown_format_tells_what_may_be_left_for_it() {
+    let entered = " sub $8, %rsp\n xor %eax, %eax\n call printf@PLT\n add $8, %rsp\n ret\n";
+    let last = " push %rbx\n call other@PLT\n cmpl $3, last(%rip)\n je 2f\n mov $7, %esi\n\
+                2: mov text(%rip), %rdi\n xor %eax, %eax\n pop %rbx\n jmp printf@PLT\n";
+    let source = " push %rbx\n call other@PLT\n mov last(%rip), %esi\n mov text(%rip), %rdx\n \
+                  mov %rdx, %rdi\n xor %eax, %eax\n call printf@PLT\n pop %rbx\n ret\n";
+    // Unoptimized code puts every value back in memory: what it moves on is no argument.
+    let unoptimized = " push %rbp\n mov %rsp, %rbp\n mov last(%rip), %eax\n mov text(%rip), %rdx\n \
+                       mov %eax, %esi\n mov %rdx, %rdi\n mov $0, %eax\n call printf@PLT\n \
+                       pop %rbp\n ret\n";
+    for (name, body, arguments, noted) in [
+        ("entered", entered, 1, true),
+        ("last", last, 1, true),
+        ("source", source, 2, true),
+        ("unoptimized", unoptimized, 2, false),
+    ] {
+        let assembly = format!(
+            ".text\n.globl f\n.type f, @function\nf:\n{body}.size f, .-f\n\
+             .comm last, 8, 8\n.comm text, 8, 8\n.section .note.GNU-stack,\"\",@progbits\n"
+        );
+        let mut binary = common::compiler::assembled(name, "x86_64-unknown-linux-gnu", &assembly);
+        let address = binary.find("f").unwrap().addr;
+        let code = binary.decompile(address, None).unwrap();
+        let call = code.lines().find(|line| line.contains("printf(")).unwrap();
+        let note = call.contains("/* unknown call arguments */");
+        assert_eq!(note, noted, "{name}\n{code}");
+        let (_, passed) = call.split_once("printf(").unwrap();
+        assert_eq!(passed.split(", ").count(), arguments, "{name}\n{code}");
+    }
+}
+
 /// What a call passes to `open`, `fcntl` and their like tells whether they read one more
 /// argument: what else lies in the registers is none, and nothing is left to tell.
 #[test]
