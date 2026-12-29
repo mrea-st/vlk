@@ -23,7 +23,7 @@ passes::dce::dce	38	13	157
 passes::dce::drop_unset	0	0	16
 passes::deobfuscation::dispatcher	0	0	10
 passes::division::recover_divisions	0	17	4
-passes::frame::drop_dead_frame_stores	15	2	71
+passes::frame::drop_dead_frame_stores	16	2	71
 passes::frame::elide_callee_saves	15	0	116
 passes::frame_objects::place	0	0	6939
 passes::frame_slots::name_addresses	1	1	95
