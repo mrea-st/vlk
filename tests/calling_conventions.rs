@@ -963,6 +963,24 @@ long some(long a, long b) { report(\"%ld\", b); return a; }
     }
 }
 
+/// A function nothing declares may take a further argument, which is no use of what the call
+/// before it left in that register: the function called there returns nothing more.
+#[test]
+fn a_possible_argument_of_an_undeclared_import_is_no_second_result() {
+    let source = "
+extern long g; long sink(long); void release(long, ...);
+__attribute__((noinline)) void note(long a) { g = sink(a) + 1; }
+long use(long a, long b) { note(a); release(b); return a + b; }
+";
+    for target in ["x86_64-linux-gnu", "aarch64-linux-gnu", "riscv64-linux-gnu"] {
+        for level in ["-O0", "-O2"] {
+            let mut binary = functions(target, "further", &[level], source);
+            let code = printed(&mut binary, "note");
+            assert!(!code.contains("vlk_results"), "{target} {level}: {code}");
+        }
+    }
+}
+
 /// A function that fills what its first parameter points at and returns it reads like
 /// one returning a structure in memory: a declared parameter keeps its name.
 #[test]

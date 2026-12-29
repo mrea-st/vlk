@@ -540,12 +540,19 @@ fn further_used(program: &Program, addr: u64) -> Uses {
             let Some(arguments) = summary.arguments else {
                 continue;
             };
+            // That it may take further arguments is no use of the register.
+            let takes = |register| {
+                if go {
+                    arguments.may_take(*convention, register)
+                } else {
+                    arguments.registers().any(|taken| taken == register)
+                }
+            };
             let taken = results
                 .iter()
                 .enumerate()
                 .filter(|(_, register)| {
-                    arguments.may_take(*convention, **register)
-                        && arguments.read.is_none_or(|read| read.contains(**register))
+                    takes(**register) && arguments.read.is_none_or(|read| read.contains(**register))
                 })
                 .fold(0, |taken, (position, _)| taken | 1 << position);
             used = used.max(furthest(handed & taken));
