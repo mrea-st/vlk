@@ -207,7 +207,7 @@ fn the_saved_registers_past_the_named_ones_are_the_further_arguments() {
 }
 
 /// A float register that is only saved is no named parameter, one the code reads is. A
-/// parameter on the stack comes after those left.
+/// parameter on the stack keeps its place among those left.
 #[test]
 fn a_saved_float_register_that_nothing_else_reads_is_no_parameter() {
     let mut ir = saves_from_register(1);
@@ -219,21 +219,24 @@ fn a_saved_float_register_that_nothing_else_reads_is_no_parameter() {
         let param = Param::new(register, name, CType::Named("double".into()));
         ir.declaration.params.push(param);
     }
-    ir.declaration.stack_params.push(StackParam {
-        offset: 0,
-        size: 8,
-        name: "a10".into(),
-        ty: CType::U64,
-        position: 10,
-    });
+    for (offset, position) in [(0, 0), (8, 11)] {
+        ir.declaration.stack_params.push(StackParam {
+            offset,
+            size: 8,
+            name: format!("a{position}"),
+            ty: CType::U64,
+            position,
+        });
+    }
     super::mark_variadic(&mut ir);
     assert!(ir.declaration.variadic);
     let registers: Vec<RegisterIndex> = (ir.declaration.params.iter())
         .map(|param| param.index)
         .collect();
     assert_eq!(registers, [0, 32]);
-    let stacked = &ir.declaration.stack_params[0];
-    assert_eq!((stacked.name.as_str(), stacked.position), ("a2", 2));
+    let stacked = ir.declaration.stack_params.iter();
+    let stacked: Vec<_> = (stacked.map(|param| (param.name.as_str(), param.position))).collect();
+    assert_eq!(stacked, [("a0", 0), ("a3", 3)]);
 }
 
 #[test]

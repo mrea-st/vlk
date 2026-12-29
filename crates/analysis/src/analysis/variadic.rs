@@ -1,6 +1,8 @@
 //! A variadic function saves argument registers on entry; those past its named parameters are
 //! no parameters, and the pseudo-C reads `...` for them.
 
+use std::collections::BTreeSet;
+
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::frame::{Address, Base, Frame, Value};
@@ -602,12 +604,16 @@ pub(crate) fn mark_variadic(ir: &mut FunctionIr) {
     let unnamed = |register: &RegisterIndex| {
         saves.unnamed.contains(register) || saves.unnamed_floats.contains(register)
     };
-    let taken = ir.declaration.params.len();
+    let params = ir.declaration.params.iter();
+    let removed: Vec<bool> = params.map(|param| unnamed(&param.index)).collect();
     ir.declaration.params.retain(|param| !unnamed(&param.index));
-    let removed = taken - ir.declaration.params.len();
-    // Those on the stack follow the registers.
-    for param in &mut ir.declaration.stack_params {
-        let position = param.position - removed;
+    let stack = &mut ir.declaration.stack_params;
+    let stacked: BTreeSet<usize> = stack.iter().map(|param| param.position).collect();
+    for param in stack {
+        // The registers declared before it.
+        let registers = param.position - stacked.range(..param.position).count();
+        let gone = removed.iter().take(registers).filter(|removed| **removed);
+        let position = param.position - gone.count();
         if param.name == format!("a{}", param.position) {
             param.name = format!("a{position}");
         }

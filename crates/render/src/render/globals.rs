@@ -112,6 +112,8 @@ pub struct Base {
     headers: FxHashMap<u64, Option<&'static str>>,
     names: FxHashMap<u64, String>,
     repeated: FxHashSet<String>,
+    /// Those whose name for want of one, by the address, something else has.
+    misnamed: FxHashSet<u64>,
     bindings: FxHashMap<u64, (String, i64)>,
     /// Named data of a known size and no known type: the places inside one
     /// are its parts.
@@ -158,6 +160,12 @@ impl Base {
             .into_iter()
             .filter(|(_, count)| *count > 1)
             .map(|(name, _)| name.to_owned())
+            .collect();
+        let misnamed = (names.iter())
+            .filter_map(|(at, name)| {
+                let named = u64::from_str_radix(name.strip_prefix("g_")?, 16).ok()?;
+                (named != *at).then_some(named)
+            })
             .collect();
         let variables: Vec<_> = symbols
             .library_variables
@@ -208,6 +216,7 @@ impl Base {
             undefined: symbols.undefined.clone(),
             names,
             repeated,
+            misnamed,
             bindings: symbols
                 .import_addends
                 .iter()
@@ -312,10 +321,12 @@ impl<'shared> Globals<'shared> {
             let name = super::vacant_name(&name, &mut used.names);
             used.view_names.insert(start, name);
         }
-        let base = self
-            .name(&address)
-            .cloned()
-            .unwrap_or_else(|| format!("g_{address:x}"));
+        let known = self.name(&address);
+        let elsewhere = known.map_or_else(
+            || self.base.misnamed.contains(&address),
+            |name| self.base.repeated.contains(name),
+        );
+        let base = known.cloned().unwrap_or_else(|| format!("g_{address:x}"));
         let mut name = base.clone();
         let viewed = used
             .views
@@ -339,7 +350,7 @@ impl<'shared> Globals<'shared> {
         }
         if let Some(name_at_address) = used.view_names.get(&address) {
             name = format!("{name_at_address}_{}", view.suffix());
-        } else if self.base.repeated.contains(&base) || used.names.contains(&name) {
+        } else if elsewhere || used.names.contains(&name) {
             name = format!("{base}_{address:x}");
         }
         let name = super::vacant_name(&name, &mut used.names);
@@ -782,6 +793,29 @@ mod tests {
         );
         assert!(declared(&globals, "value_10_u32_20").0.is_empty());
         assert_eq!(declared(&globals, &view).0.matches("extern ").count(), 1);
+    }
+
+    #[test]
+    fn a_datum_without_a_name_takes_none_that_another_has() {
+        let symbols = super::super::Symbols {
+            data: FxHashMap::from_iter([
+                (0x1000, "g_2000".to_owned()),
+                (0x3000, "g_3000".to_owned()),
+            ]),
+            ..Default::default()
+        };
+        // Alone as beside the other.
+        for (address, name) in [
+            (0x2000, "g_2000_2000"),
+            (0x1000, "g_2000"),
+            (0x3000, "g_3000"),
+        ] {
+            let globals = Globals::new(&symbols, [], []);
+            assert_eq!(
+                globals.pointer(address, View::Unsigned(4)),
+                placeholder(name)
+            );
+        }
     }
 
     #[test]
