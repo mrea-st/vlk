@@ -969,3 +969,29 @@ fn a_type_annotation_lays_its_fields_out_for_the_target() {
     let code = binary.decompile(0x401840, None).unwrap();
     assert!(code.contains("n->value"), "{code}");
 }
+
+#[test]
+fn a_request_for_several_functions_takes_the_saved_analyses() {
+    let directory = std::env::temp_dir().join(format!("vlk-saved-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let options = crate::service::OpenOptions {
+        cache: Some(CacheLocation::Path(directory.join("saved"))),
+        ..crate::service::OpenOptions::default()
+    };
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/arm64.o");
+    let open = || Binary::open_with(&path, &options).unwrap();
+    let mut binary = open();
+    let addresses: Vec<u64> = binary.program.image().functions.keys().copied().collect();
+    let made = binary.decompile_many(&addresses, None).unwrap();
+    drop(binary);
+
+    let mut binary = open();
+    let some = binary.decompile_many(&addresses[..2], None).unwrap();
+    for (some, made) in some.iter().zip(&made) {
+        assert_eq!(some.as_ref().unwrap().code(), made.as_ref().unwrap().code());
+    }
+    let spill = binary.derived.spill.as_ref().unwrap();
+    assert!(addresses.iter().all(|addr| spill.load(*addr).is_some()));
+    drop(binary);
+    std::fs::remove_dir_all(&directory).unwrap();
+}

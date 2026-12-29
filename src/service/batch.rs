@@ -355,8 +355,10 @@ impl Binary {
         }
         let overrides = self.declared_signatures(deadline)?;
         self.prepare_summaries(deadline)?;
+        // The analyses a cache holds come with the structures.
+        let held = self.held_sharing();
         let spill = self.derived.spill.take().unwrap_or_else(Spill::new);
-        let results = self.render_spilled(addresses, &overrides, (&spill, kept), deadline);
+        let results = self.render_spilled(addresses, &overrides, (&spill, kept), held, deadline);
         self.derived.spill = Some(spill);
         results
     }
@@ -366,9 +368,9 @@ impl Binary {
         addresses: &[u64],
         overrides: &std::collections::BTreeMap<u64, crate::types::DeclaredSignature>,
         (spill, kept): (&Spill, bool),
+        held: Option<Arc<Sharing>>,
         deadline: Option<Instant>,
     ) -> Result<Vec<Result<Unit>>> {
-        let held = self.held_sharing();
         let (made_sharing, made) =
             self.share_program(addresses, (spill, kept), held.is_none(), deadline)?;
         let sharing = match held {
