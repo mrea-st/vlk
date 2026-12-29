@@ -63,6 +63,8 @@ async function openFile(file) {
     program.onprogress = drawWaiting;
     state.program?.close();
     await start(program, () => signal.aborted || showProgram());
+    // From now on the page opens without a network, where the browser and the server allow it.
+    navigator.serviceWorker?.register("offline.js").catch(() => {});
   } catch (error) {
     if (!signal.aborted) showStart({ title: "This file cannot be shown", text: error.message });
   }

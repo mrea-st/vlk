@@ -6,7 +6,8 @@
 // has to be the one in Cargo.lock.
 
 import { execFileSync } from "node:child_process";
-import { copyFileSync, readdirSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { copyFileSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -28,6 +29,17 @@ run(process.env.CARGO ?? "cargo", "build", "--release", "--locked", "--package",
 run(process.env.WASM_BINDGEN ?? "wasm-bindgen", "--target", "web", "--out-dir", directory,
   join(target, "wasm32-unknown-unknown/release/vlk_wasm.wasm"));
 const page = join(root, "web");
-for (const name of readdirSync(page).filter((name) => /\.(html|css|js)$/.test(name))) {
-  copyFileSync(join(page, name), join(directory, name));
-}
+const names = readdirSync(page).filter((name) => /\.(html|css|js)$/.test(name));
+for (const name of names) copyFileSync(join(page, name), join(directory, name));
+
+const digest = (content) => `sha256-${createHash("sha256").update(content).digest("base64")}`;
+const kept = [...names, "vlk_wasm.js", "vlk_wasm_bg.wasm"].filter((name) => name !== "offline.js");
+const files = Object.fromEntries(
+  kept.map((name) => [name === "index.html" ? "./" : name, digest(readFileSync(join(directory, name)))]),
+);
+const version = createHash("sha256").update(JSON.stringify(files)).digest("hex").slice(0, 16);
+const offline = readFileSync(join(page, "offline.js"), "utf8");
+writeFileSync(
+  join(directory, "offline.js"),
+  `const VERSION = "${version}";\nconst FILES = ${JSON.stringify(files, null, 2)};\n${offline}`,
+);

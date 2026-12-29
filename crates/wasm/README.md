@@ -17,6 +17,10 @@ node crates/wasm/build.mjs
 `target/wasm` then holds the module and the page of [`web`](../../web), which any static web server
 can serve.
 
+Served over HTTPS or from this computer, the page opens without a network once it has opened a
+program. The browser keeps its files, and takes those of a new version together once the page is
+closed. It never keeps the file that is opened. Without `offline.js` in the directory it keeps nothing.
+
 ## Interface
 
 `vlk_wasm.js` has the class `Binary`, a file that is open:

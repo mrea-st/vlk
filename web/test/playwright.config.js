@@ -10,7 +10,12 @@ export default defineConfig({
   workers: process.env.CI ? 2 : 1,
   timeout: 120_000,
   expect: { timeout: 60_000 },
-  use: { baseURL: `http://127.0.0.1:${PORT}`, viewport: { width: 1470, height: 800 } },
+  use: {
+    baseURL: `http://127.0.0.1:${PORT}`,
+    viewport: { width: 1470, height: 800 },
+    // Only the tests of the page without a network let it keep its files.
+    serviceWorkers: "block",
+  },
   webServer: { command: `node serve.js ${PORT}`, port: PORT },
   projects: [
     { name: "chromium", use: { browserName: "chromium" } },
