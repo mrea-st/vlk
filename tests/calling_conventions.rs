@@ -1490,3 +1490,24 @@ fn an_argument_of_one_word_is_not_passed_as_two() {
         assert!(code.contains("(1, (uint32_t)("), "{target}: {code}");
     }
 }
+
+/// A block of a size computed as the function runs is taken from the stack page by page, and
+/// what lies there is written back as it is: the registers saved above it stay saved.
+#[test]
+fn registers_saved_above_a_probed_block_are_kept() {
+    let source = r#"
+        __asm__(".text; .globl probed; .type probed, @function; probed: pushq %rbp;"
+                "movq %rsp, %rbp; pushq %r15; pushq %rbx; subq $24, %rsp; movq %rdi, %r15;"
+                "leaq 23(%rdi), %rcx; andq $-16, %rcx; subq %rcx, %rsp;"
+                "testq %rcx, %rcx; je 1f; orq $0, -8(%rsp,%rcx);"
+                "1: leaq 15(%rsp), %rdi; andq $-16, %rdi; movq %r15, %rsi; call fill;"
+                "leaq -16(%rbp), %rsp; popq %rbx; popq %r15; popq %rbp; ret;"
+                ".size probed, .-probed");
+        long probed(long);
+        long holds(long a, long b) { probed(a); return a + 2 * b; }
+    "#;
+    let mut binary = functions("x86_64-linux-gnu", "probed-block", &[], source);
+    let code = printed(&mut binary, "holds");
+    assert!(code.contains("holds(int64_t a0, int64_t a1)"), "{code}");
+    assert!(!code.contains("undefined"), "{code}");
+}

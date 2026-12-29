@@ -271,6 +271,44 @@ fn a_block_taken_page_by_page_keeps_the_saves_above_it() {
 }
 
 #[test]
+fn only_a_store_of_what_its_place_holds_leaves_the_saves() {
+    // push rbx; rbp = rsp * rcx, which may be any place in the frame; `between`, which may
+    // read [rbp] into rax; [rbp] = rax; rbx = 7; pop rbx; ret
+    let anywhere = || assign(RBP, Expr::bin(BinOp::Mul, reg(RSP), reg(RCX)));
+    let lost = |between: Vec<Stmt>, width: u8| {
+        let mut stmts: Vec<Stmt> = push(RBX).into();
+        stmts.push(anywhere());
+        stmts.extend(between);
+        stmts.push(Stmt::store(reg(RBP), reg(0), width));
+        stmts.push(assign(RBX, Expr::number(7)));
+        stmts.extend(pop(RBX));
+        stmts.push(ret());
+        clobbers(&[block(0x1000, stmts)], Convention::SysV, RSP)
+            .unwrap()
+            .contains(RBX)
+    };
+    let read = || assign(0, Expr::load(reg(RBP), 8));
+    let set = |index| assign(index, Expr::number(1));
+    assert!(!lost(vec![read()], 8));
+    assert!(!lost(vec![read(), set(RDX)], 8));
+    let plus = |of, amount| Expr::bin(BinOp::Add, reg(of), Expr::number(amount));
+    let elsewhere = assign(0, Expr::load(plus(RBP, 8), 8));
+    let moved = vec![assign(RBP, reg(RDI)), read(), anywhere()];
+    let stored = Stmt::store(reg(RDI), reg(RDX), 8);
+    for (what, between, width) in [
+        ("another width", vec![read()], 4),
+        ("another place", vec![elsewhere], 8),
+        ("another address since", moved, 8),
+        ("a changed value", vec![read(), assign(0, plus(0, 1))], 8),
+        ("another value", vec![read(), set(0)], 8),
+        ("a store between", vec![read(), stored], 8),
+        ("a call between", vec![read(), call()], 8),
+    ] {
+        assert!(lost(between, width), "{what}");
+    }
+}
+
+#[test]
 fn an_address_rising_through_a_loop_is_given_up_soon() {
     // push rbp; rbp = rsp; push rbx; rsp = rsp - 64; rdi = rsp;
     // down: rdi = rdi - 1; if (rcx != 0) goto down;
@@ -437,6 +475,10 @@ fn cache_zeroing_invalidates_saved_registers_in_the_same_block() {
 }
 
 fn atomic_add(addr: Expr) -> Stmt {
+    atomic_added(addr, 1)
+}
+
+fn atomic_added(addr: Expr, amount: u64) -> Stmt {
     use vlk_ir::ir::{AtomicOp, MachineInstruction, Ordering};
     Stmt::machine(
         MachineInstruction::Atomic {
@@ -444,7 +486,7 @@ fn atomic_add(addr: Expr) -> Stmt {
             width: 8,
             ordering: Ordering::SeqCst,
         },
-        vec![addr, Expr::number(1)],
+        vec![addr, Expr::number(amount)],
         Vec::new(),
     )
 }
@@ -474,6 +516,11 @@ fn writes_that_may_reach_a_save_slot_change_the_register() {
             "an atomic on the save slot",
             vec![seven(), atomic_add(reg(RSP))],
             true,
+        ),
+        (
+            "an atomic that adds nothing to the save slot",
+            vec![seven(), atomic_added(reg(RSP), 0)],
+            false,
         ),
         (
             "an atomic inside the save slot",

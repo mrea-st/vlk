@@ -684,6 +684,8 @@ impl State {
         let addressed = match (instruction.access(), inputs.first()) {
             (MachineAccess::None, _) => 0,
             (MachineAccess::Known(accessed), Some(_)) if !accessed.writes => 1,
+            // Compilers order memory with an atomic that changes nothing on the stack.
+            (MachineAccess::Known(_), Some(_)) if changes_nothing(instruction, inputs) => 1,
             // It writes its own address as a store does; its ordering only makes
             // visible other threads' writes, which reach no slot of this function.
             (MachineAccess::Known(accessed), Some(addr)) => {
@@ -845,6 +847,52 @@ pub(crate) fn clobbers(
     )
 }
 
+/// Whether `instruction` is an atomic that writes back what it read.
+fn changes_nothing(instruction: &MachineInstruction, inputs: &[Expr]) -> bool {
+    use vlk_ir::ir::AtomicOp;
+    matches!(
+        instruction,
+        MachineInstruction::Atomic {
+            op: AtomicOp::Add | AtomicOp::Sub | AtomicOp::Or | AtomicOp::Xor,
+            ..
+        }
+    ) && matches!(inputs, [_, Expr::Const(0, _)])
+}
+
+/// Whether the store at `position` leaves memory as it is: what it stores was read from the
+/// same place, and only registers have been set since, none of them the one that holds it or
+/// one the address is made of.
+fn writes_back(stmts: &[Stmt], position: usize) -> bool {
+    let StmtKind::Store {
+        addr, value, width, ..
+    } = &stmts[position].kind
+    else {
+        return false;
+    };
+    let read_there = |value: &Expr| {
+        matches!(value, Expr::Load { addr: from, width: read, .. }
+            if from.as_ref() == addr && read == width)
+    };
+    let whole = |bits: u8| u32::from(bits) >= u32::from(*width) * 8;
+    let Expr::Reg { index, width: bits } = value else {
+        return read_there(value);
+    };
+    whole(*bits)
+        && stmts[..position]
+            .iter()
+            .rev()
+            .map_while(|stmt| match &stmt.kind {
+                StmtKind::Assign { dest, value, .. }
+                    if !vlk_ir::ir::visit::reads_register(addr, dest.index) =>
+                {
+                    Some((dest, value))
+                }
+                _ => None,
+            })
+            .find(|(dest, _)| dest.index == *index)
+            .is_some_and(|(dest, value)| whole(dest.width) && read_there(value))
+}
+
 /// Joins `state`, which leaves the block `from`, into what holds on entry to
 /// the block at `target`, queueing the block when that grows; None when no
 /// block starts there.
@@ -907,7 +955,8 @@ pub(crate) fn clobbers_knowing(
             .clone()
             .expect("a block is queued once entered");
         let mut block_terminated = false;
-        for stmt in &blocks[index].stmts {
+        let stmts = &blocks[index].stmts;
+        for (position, stmt) in stmts.iter().enumerate() {
             match &stmt.kind {
                 StmtKind::Machine {
                     instruction,
@@ -917,17 +966,7 @@ pub(crate) fn clobbers_knowing(
                 } => state.run_machine(instruction, inputs, outputs, clobbered),
                 StmtKind::Assign { dest, value, .. } => state.assign(*dest, value),
                 // Touching a page of the stack stores what it already holds.
-                StmtKind::Store {
-                    addr,
-                    value:
-                        Expr::Load {
-                            addr: from,
-                            width: read,
-                            ..
-                        },
-                    width,
-                    ..
-                } if from.as_ref() == addr && read == width => {}
+                StmtKind::Store { .. } if writes_back(stmts, position) => {}
                 StmtKind::Store {
                     addr, value, width, ..
                 } => {
