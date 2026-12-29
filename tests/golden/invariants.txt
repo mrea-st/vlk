@@ -49,8 +49,9 @@ compilers/rust_probe.rust1.100 0x3e510 <gimli::read::endian_slice::EndianSlice<g
 compilers/rust_probe.rust1.100 0x458ee rustc_demangle::v0::basic_type: prints an undefined value
 compilers/rust_probe.rust1.66 0x6060 core::slice::sort::break_patterns: reads rcx without assigning it
 compilers/rust_probe.rust1.66 0xc880 gimli::read::line::FileEntryFormat::parse: prints an undefined value
-compilers/rust_probe.rust1.66 0xef40 gimli::read::unit::Attribute<R>::value: prints an undefined value
 compilers/rust_probe.rust1.66 0xf390 gimli::read::unit::AttributeValue<R,Offset>::udata_value: prints an undefined value
+compilers/rust_probe.rust1.66 0xf3f0 gimli::read::unit::AttributeValue<R,Offset>::u8_value: prints an undefined value
+compilers/rust_probe.rust1.66 0xf460 gimli::read::unit::AttributeValue<R,Offset>::u16_value: prints an undefined value
 compilers/rust_probe.rust1.66 0x13860 addr2line::ResDwarf<R>::parse: prints an undefined value
 compilers/rust_probe.rust1.66 0x19630 addr2line::function::Function<R>::parse_children: prints an undefined value
 compilers/rust_probe.rust1.66 0x1f280 std::sys_common::backtrace::_print_fmt::{{closure}}: prints an undefined value
@@ -61,6 +62,8 @@ compilers/rust_probe.rust1.75 0x6190 core::slice::sort::break_patterns: reads rc
 compilers/rust_probe.rust1.75 0xa380 core::str::validations::next_code_point: prints an undefined value
 compilers/rust_probe.rust1.75 0xd9a0 gimli::read::line::FileEntryFormat::parse: prints an undefined value
 compilers/rust_probe.rust1.75 0xead0 gimli::read::unit::parse_attribute: prints an undefined value
+compilers/rust_probe.rust1.75 0x11160 gimli::read::unit::AttributeValue<R,Offset>::u8_value: prints an undefined value
+compilers/rust_probe.rust1.75 0x111c0 gimli::read::unit::AttributeValue<R,Offset>::u16_value: prints an undefined value
 compilers/rust_probe.rust1.75 0x16350 gimli::read::rnglists::RngListIter<R>::next: prints an undefined value
 compilers/rust_probe.rust1.75 0x17e00 addr2line::ResUnit<R>::dwarf_and_unit_dwo: prints an undefined value
 compilers/rust_probe.rust1.75 0x18190 addr2line::ResUnit<R>::find_function_or_location::{{closure}}: prints an undefined value

@@ -1086,6 +1086,7 @@ fn saved_float_result() -> FunctionIr {
         ],
     );
     ir.declaration.convention = vlk_types::types::Convention::SysV;
+    ir.declaration.unset = vec![second];
     ir
 }
 
@@ -1213,6 +1214,36 @@ fn a_read_keeps_the_value_a_register_holds_only_where_the_abi_keeps_it() {
             ir.render()
         );
     }
+}
+
+#[test]
+fn a_second_result_no_caller_sets_holds_one_unknown_value_from_the_entry() {
+    use vlk_types::types::Convention::SysV;
+    const RDX: RegisterIndex = 2;
+    let small = Expr::holds(Cond::Cc, 64, Expr::reg(RDX, 64), Expr::number(0x100));
+    let results = vec![Expr::reg(0, 64), Expr::reg(RDX, 64)];
+    let stmts = vec![
+        assign(0, small),
+        ret(Expr::apply(Operation::Results, results)),
+    ];
+    let mut ir = FunctionIr::single_block(Isa::X86_64, stmts);
+    ir.declaration.convention = SysV;
+    ir.declaration.unset = vec![RDX];
+    crate::passes::call_results::undefine_unset_reads(&mut ir);
+    let undefined = Expr::apply(Operation::Undefined, Vec::new());
+    let [entered, compared, returned] = &ir.code.blocks[0].stmts[..] else {
+        panic!("{}", ir.render());
+    };
+    assert_eq!(*entered, assign(RDX, undefined.clone()));
+    assert!(reads(compared).contains(&RDX), "{}", ir.render());
+    let StmtKind::Ret { value, .. } = &returned.kind else {
+        panic!("{}", ir.render());
+    };
+    assert!(
+        vlk_ir::ir::visit::children(value)
+            .into_iter()
+            .any(|part| *part == undefined)
+    );
 }
 
 #[test]

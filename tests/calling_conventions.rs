@@ -935,6 +935,34 @@ int leave(int a) { if (a) errx(a, \"left\"); return sink(a) * 5; }
     }
 }
 
+/// A function that clears the registers it used before it returns seems to return values in
+/// them. The float arguments that a variadic one saves stay what it finds there.
+#[test]
+fn a_variadic_function_that_clears_its_registers_keeps_its_further_arguments() {
+    let source = "typedef __builtin_va_list list; void sink(const char *, list);
+__attribute__((noinline)) void report(const char *format, ...) {
+    list l; __builtin_va_start(l, format); sink(format, l); __builtin_va_end(l); }
+long none(long a) { report(\"a\"); report(\"b\"); return a; }
+long some(long a, long b) { report(\"%ld\", b); return a; }
+";
+    let options = ["-fzero-call-used-regs=used"];
+    for target in ["x86_64-linux-gnu", "aarch64-linux-gnu"] {
+        let mut binary = functions(target, "cleared-variadic", &options, source);
+        let code = printed(&mut binary, "report");
+        let head = code
+            .lines()
+            .find(|line| line.contains(" report(") && line.ends_with('{'));
+        let head = head.unwrap_or_else(|| panic!("{target}\n{code}"));
+        assert!(head.ends_with(", ...) {"), "{target}\n{code}");
+        for (name, count) in [("none", 1), ("some", 2)] {
+            let code = printed(&mut binary, name);
+            let (arguments, noted) =
+                printed_call(&code, "report").unwrap_or_else(|| panic!("{target}\n{code}"));
+            assert!(!noted && arguments.len() == count, "{target}\n{code}");
+        }
+    }
+}
+
 /// A function that fills what its first parameter points at and returns it reads like
 /// one returning a structure in memory: a declared parameter keeps its name.
 #[test]

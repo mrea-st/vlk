@@ -790,19 +790,20 @@ fn drop_stored(inputs: &mut RegisterInputs, blocks: &[Block], stored: Registers)
     inputs.remove(dropped);
 }
 
-/// Takes from `inputs` the registers whose value on entry the body only stores and nobody
-/// set. A compiler stores what a register happens to hold where the source leaves a value
-/// unset: such a register follows one that nothing reads, or is a vector register
-/// stored with its upper half, which is not the caller's to set for a float. The calls
-/// have to show it `unset`, unless each instruction that stores it stores registers in a
-/// row and the one before it is no argument either. A register the body only hands to the
-/// functions it calls may hold nothing as well, where the calls show it. Gives the registers
-/// it drops.
+/// Takes from `inputs` the registers whose value on entry nobody set. A compiler stores what a
+/// register happens to hold where the source leaves a value unset, or returns it where it is
+/// one of `results`: such a register follows one that nothing reads, or is a vector register
+/// that the body only stores, with its upper half, which is not the caller's to set for a
+/// float. The calls have to show it `unset`, unless each instruction that stores it stores
+/// registers in a row and the one before it is no argument either. A register the body only
+/// hands to the functions it calls may hold nothing as well, where the calls show it. Gives
+/// the registers it drops.
 fn drop_unset(
     inputs: &mut RegisterInputs,
     blocks: &[Block],
     arguments: &[RegisterIndex],
     float_arguments: &[RegisterIndex],
+    results: &[RegisterIndex],
     unset: &dyn Fn(RegisterIndex, bool) -> bool,
 ) -> Vec<RegisterIndex> {
     let unread_before = |registers: &[RegisterIndex], register: RegisterIndex| {
@@ -821,7 +822,9 @@ fn drop_unset(
                 return unset(*register, true);
             }
             let Some(stores) = stored_at(blocks, read_at, *register) else {
-                return false;
+                return results.contains(register)
+                    && unread_before(arguments, *register).is_some()
+                    && unset(*register, false);
             };
             let whole = |registers: &[RegisterIndex]| {
                 stores.iter().all(|(block, position)| {
@@ -1099,7 +1102,14 @@ fn recover_in(
         returned,
     );
     drop_stored(&mut recovered, blocks, stored);
-    let unset = drop_unset(&mut recovered, blocks, arguments, float_arguments, unset);
+    let unset = drop_unset(
+        &mut recovered,
+        blocks,
+        arguments,
+        float_arguments,
+        convention.integer_results(),
+        unset,
+    );
     drop_padding(
         &mut recovered,
         blocks,

@@ -1735,6 +1735,25 @@ fn an_unread_result_left_as_it_came_is_no_parameter() {
     );
 }
 
+/// The second word of a result that a function leaves as it came on one way, with a test of it
+/// that changes nothing there, is no parameter where no call sets it. It is one where they do.
+#[test]
+fn a_word_returned_as_it_came_is_no_parameter_where_no_call_sets_it() {
+    let word = "movq (%rdi), %rax; testq %rax, %rax; je 1f; movq 8(%rdi), %rdx; \
+        1: cmpq $256, %rdx; setb %cl; andb %cl, %al; ret";
+    // No result comes back in the third register, so what it holds is part of the first.
+    let mixed = "movq (%rdi), %rax; testq %rax, %rax; je 1f; movq 8(%rdi), %rcx; \
+        1: shlq $16, %rcx; orq %rcx, %rax; ret";
+    let functions = [("left", word, 1), ("carried", word, 3), ("mixed", mixed, 4)];
+    let callers = "struct pair { long a, b; }; void ext(void);\n\
+        struct pair left(long *), carried(long *, long, long);\n\
+        long one(long *p) { ext(); return left(p).a; }\n\
+        long two(long *p, long k) { ext(); return carried(p, 1, k).a; }\n\
+        long mixed(long *); long four(long *p) { ext(); return mixed(p) + 1; }\n\
+        long three(long *p, long b, long c) { return carried(p, b, c).b; }";
+    assert_parameters("x86_64-linux-gnu", "", &functions, callers);
+}
+
 /// A word pushed for a call in a loop is no variable of the function.
 #[test]
 fn a_word_pushed_in_a_loop_is_an_argument() {

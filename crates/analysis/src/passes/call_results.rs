@@ -12,14 +12,17 @@ use vlk_ir::ir::{Expr, FunctionIr, RegRef, Stmt, StmtKind};
 /// only such values. A φ that joins one with others reads what is left in the register.
 pub fn undefine_unset_reads(ir: &mut FunctionIr) {
     let mut handed = handed_on_unset(ir);
+    let mut returned = returned_unset(ir);
     crate::observer::checked("passes::call_results::undefine_unset_reads", ir, |ir| {
-        undefine_unset_reads_unchecked(ir, &mut handed)
+        undefine_unset_reads_unchecked(ir, &mut handed, &returned)
     });
-    if handed.is_empty() {
+    if handed.is_empty() && returned.is_empty() {
         return;
     }
-    // What is still read of them a φ joins with other values.
+    // What is still read of them a φ joins with other values, or the body computes with.
     let liveness = Liveness::of(ir);
+    returned.retain(|register| !handed.contains(register));
+    handed.extend(returned);
     for register in (handed.into_iter()).filter(|index| liveness.enters(0, *index)) {
         crate::observer::checked("passes::call_results::assign_on_entry", ir, |ir| {
             let itself = Stmt::assign(RegRef::new(register, 64), Expr::reg(register, 64));
@@ -33,32 +36,16 @@ pub fn undefine_unset_reads(ir: &mut FunctionIr) {
     }
 }
 
-/// Keeps in `handed` the registers whose value on entry nothing but calls read.
-fn undefine_unset_reads_unchecked(ir: &mut FunctionIr, handed: &mut Vec<RegisterIndex>) {
-    // The registers of further results that arrive holding nothing. Go
-    // returns in the registers of its arguments and is left alone, as is
-    // the ARM standard's VFP variant, which passes floats in d0 to d7 and
-    // returns them in d0 to d3.
-    let mut unset: FxHashSet<RegisterIndex> = FxHashSet::default();
-    let vfp = ir.isa == vlk_base::target::Isa::Arm32 && ir.float_abi.in_registers(8);
-    if !ir.declaration.convention.go_registers() && !vfp {
-        for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
-            if let StmtKind::Ret {
-                value:
-                    Expr::Apply {
-                        op: vlk_ir::ir::Operation::Results,
-                        args,
-                    },
-                ..
-            } = &stmt.kind
-            {
-                unset.extend(args.iter().skip(1).filter_map(|value| match value {
-                    Expr::Reg { index, .. } if !is_parameter(ir, *index) => Some(*index),
-                    _ => None,
-                }));
-            }
-        }
-    }
+/// Keeps in `handed` the registers whose value on entry nothing but calls read. That of the
+/// registers `returned` stays where the body computes with it: it is one value, however often
+/// it is read.
+fn undefine_unset_reads_unchecked(
+    ir: &mut FunctionIr,
+    handed: &mut Vec<RegisterIndex>,
+    returned: &[RegisterIndex],
+) {
+    // The registers of further results that arrive holding nothing.
+    let mut unset: FxHashSet<RegisterIndex> = further_results(ir).into_iter().collect();
     let mut stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
     if unset.is_empty() && handed.is_empty() && !stmts.any(holds_nothing) && !reads_after_calls(ir)
     {
@@ -94,7 +81,10 @@ fn undefine_unset_reads_unchecked(ir: &mut FunctionIr, handed: &mut Vec<Register
             undefined.insert(dest.index);
         }
     }
-    if !undefined.is_empty() {
+    let spread = |undefined: &mut FxHashSet<RegisterIndex>| {
+        if undefined.is_empty() {
+            return;
+        }
         let mut joined: FxHashMap<RegisterIndex, &[RegisterIndex]> = (ssa.phis.iter().flatten())
             .map(|phi| (phi.value, &phi.args[..]))
             .collect();
@@ -108,7 +98,15 @@ fn undefine_unset_reads_unchecked(ir: &mut FunctionIr, handed: &mut Vec<Register
             }
         }
         undefined.extend(joined.into_keys());
+    };
+    let mut computed = undefined.clone();
+    for register in returned {
+        if let Some(entered) = ssa.entry.get(register) {
+            computed.remove(entered);
+        }
     }
+    spread(&mut undefined);
+    spread(&mut computed);
     fn undefine(expr: &mut Expr, undefined: &FxHashSet<RegisterIndex>) {
         if let Expr::Reg { index, .. } = expr {
             if undefined.contains(index) {
@@ -127,12 +125,84 @@ fn undefine_unset_reads_unchecked(ir: &mut FunctionIr, handed: &mut Vec<Register
             {
                 continue;
             }
+            if let StmtKind::Ret {
+                value:
+                    Expr::Apply {
+                        op: vlk_ir::ir::Operation::Results,
+                        args,
+                    },
+                ..
+            } = &mut stmt.kind
+            {
+                for value in args.iter_mut() {
+                    if matches!(value, Expr::Reg { .. }) {
+                        undefine(value, &undefined);
+                    }
+                }
+            }
             for operand in stmt.operands_mut() {
-                undefine(operand, &undefined);
+                undefine(operand, &computed);
             }
         }
     }
     *ir = crate::ssa::lower(ssa);
+}
+
+/// The registers the function returns after the first that are no parameters. Go returns in the
+/// registers of its arguments and is left alone, as is the ARM standard's VFP variant, which
+/// passes floats in d0 to d7 and returns them in d0 to d3.
+fn further_results(ir: &FunctionIr) -> Vec<RegisterIndex> {
+    let mut found = Vec::new();
+    let vfp = ir.isa == vlk_base::target::Isa::Arm32 && ir.float_abi.in_registers(8);
+    if ir.declaration.convention.go_registers() || vfp {
+        return found;
+    }
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
+        let StmtKind::Ret {
+            value:
+                Expr::Apply {
+                    op: vlk_ir::ir::Operation::Results,
+                    args,
+                },
+            ..
+        } = &stmt.kind
+        else {
+            continue;
+        };
+        for value in args.iter().skip(1) {
+            if let Expr::Reg { index, .. } = value
+                && !is_parameter(ir, *index)
+                && !found.contains(index)
+            {
+                found.push(*index);
+            }
+        }
+    }
+    found
+}
+
+/// Those of [`further_results`] that the callers show to hold nothing on entry.
+fn returned_unset(ir: &FunctionIr) -> Vec<RegisterIndex> {
+    if ir.declaration.unset.is_empty() {
+        return Vec::new();
+    }
+    let mut found = further_results(ir);
+    // A variadic function saves the float arguments it may have, which tells it from others.
+    let floats = ir.declaration.convention.float_arguments();
+    let saved = |register| {
+        let mut stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
+        floats.contains(&register)
+            && stmts.any(|stmt| {
+                matches!(&stmt.kind, StmtKind::Store { value: Expr::Reg { index, .. }, .. }
+                    if *index == register)
+            })
+    };
+    found.retain(|register| ir.declaration.unset.contains(register) && !saved(*register));
+    // In a loop the entry block would leave the register unset again.
+    if !found.is_empty() && vlk_ir::ir::cfg::Cfg::of(ir).entries(ir.code.blocks[0].start) != 0 {
+        found.clear();
+    }
+    found
 }
 
 fn is_parameter(ir: &FunctionIr, register: RegisterIndex) -> bool {
