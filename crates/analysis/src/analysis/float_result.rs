@@ -32,6 +32,7 @@ pub(super) fn float_result_of(
     callee_float: &dyn Fn(u64) -> u8,
 ) -> Option<Precision> {
     let image = program.image();
+    let blocks = &without_clearing(image, blocks);
     let slot = float_return_slot(image);
     let returned = super::results::kept::returned_arguments(program, addr);
     let argument = returned.iter().find(|(kept, _)| Some(*kept) == slot);
@@ -67,11 +68,17 @@ pub(crate) fn float_result_shown(
     addr: u64,
     callee_float: &dyn Fn(u64) -> u8,
 ) -> Option<Precision> {
+    let blocks = &without_clearing(image, blocks);
     let serving = |results, last| serving(blocks, image, addr, callee_float, results, |_| last);
     in_registers(
         image,
         float_result_read(blocks, image, callee_float, || false, || false, serving),
     )
+}
+
+fn without_clearing<'a>(image: &Image, blocks: &'a [Block]) -> std::borrow::Cow<'a, [Block]> {
+    let convention = vlk_types::types::Convention::of(image.isa, image.format, false);
+    super::results::cleared::without_clearing(image.isa, convention, blocks)
 }
 
 fn in_registers(image: &Image, float: Option<Precision>) -> Option<Precision> {
@@ -694,6 +701,18 @@ fn written_at_returns(blocks: &[Block], image: &Image, slot: RegisterIndex) -> A
                 value: Expr::Load { addr, width: 8, .. },
                 ..
             } if pushed && dest.index == vlk_arch::arch::RETURN && at_stack(addr) => {}
+            // One that is cleared holds nothing.
+            StmtKind::Assign { dest, .. } if vlk_ir::ir::cfg::holds_nothing(stmt) => {
+                if dest.index == vlk_arch::arch::RETURN {
+                    state.int = false;
+                } else if dest.index == slot {
+                    state.float = false;
+                    state.entered = false;
+                    state.held = FloatHeld::Unknown;
+                    state.calls.clear();
+                    state.calls_last.clear();
+                }
+            }
             StmtKind::Assign { dest, .. } if dest.index == vlk_arch::arch::RETURN => {
                 state.int = true;
                 state.float_last = Some(false);

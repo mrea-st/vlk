@@ -963,6 +963,75 @@ long some(long a, long b) { report(\"%ld\", b); return a; }
     }
 }
 
+/// Compiled so that every function clears the registers it used, or all that a call may change,
+/// a function still returns what it did: the cleared registers are no further results. One
+/// whose second word is zero, which its callers read, keeps it.
+#[test]
+fn registers_cleared_before_a_return_are_no_results() {
+    let source = "
+#define F __attribute__((noinline))
+typedef struct { long a, b; } pair; typedef struct { double a, b; } doubles;
+typedef struct { long a; double b; } mixed;
+extern long g; extern double d; long sink(long, long); void eat(double);
+F void nothing(long a) { g = sink(a, 3) + 4; }
+F long word(long a, long b) { return sink(a, b) * 3 + b; }
+F long zero(long a) { g = sink(a, 7); return 0; }
+F pair two(long a, long b) { pair p = { sink(a, b) + 1, a * b }; return p; }
+__attribute__((weak)) pair half(long a) { pair p = { sink(a, 1) + 1, 0 }; return p; }
+F double real(double a) { eat(a); return d * 2 + a; }
+F doubles reals(double a) { eat(a); doubles r = { d * a, d + a }; return r; }
+F mixed both(long a, double b) { mixed m = { sink(a, 2) + 5, d + b }; return m; }
+long use(long a, long b, double x) {
+    nothing(a); long r = word(a, b); zero(a); pair p = two(a, b), q = half(b);
+    r += p.a * p.b + q.a - q.b; d = real(x); doubles s = reals(x); mixed m = both(a, x);
+    d = m.b + s.a - s.b; return r + m.a; }
+";
+    for (target, both) in [
+        ("x86_64-linux-gnu", "struct vlk_results_int64_double "),
+        ("aarch64-linux-gnu", "struct vlk_results2 "),
+        ("i386-linux-gnu", ""),
+    ] {
+        let words = both.is_empty();
+        for level in ["-O0", "-O2"] {
+            for cleared in ["skip", "used-gpr", "used", "all"] {
+                let cleared = format!("-fzero-call-used-regs={cleared}");
+                let options = [level, "-fno-optimize-sibling-calls", &cleared];
+                let mut binary = functions(target, "cleared", &options, source);
+                let mut head = |name: &str| {
+                    let code = printed(&mut binary, name);
+                    let start = format!(" {name}(");
+                    let mut lines = code.lines();
+                    let head = lines.find(|line| line.contains(&start) && line.ends_with('{'));
+                    head.unwrap_or_else(|| panic!("{code}")).to_owned()
+                };
+                let of = format!("{target} {level} {cleared}");
+                for name in ["nothing", "word", "zero"] {
+                    let head = head(name);
+                    let wide = head.starts_with("struct") || words && head.contains("int64_t ");
+                    assert!(!wide, "{of}: {head}");
+                }
+                if words {
+                    continue;
+                }
+                let expected = [
+                    ("two", "struct vlk_results2 "),
+                    ("half", "struct vlk_results2 "),
+                    ("reals", "struct vlk_results_double_double "),
+                    ("both", both),
+                ];
+                for (name, result) in expected {
+                    let head = head(name);
+                    assert!(head.starts_with(result), "{of}: {head}");
+                }
+                if cleared.ends_with("all") {
+                    let head = head("real");
+                    assert!(head.starts_with("double "), "{of}: {head}");
+                }
+            }
+        }
+    }
+}
+
 /// A function nothing declares may take a further argument, which is no use of what the call
 /// before it left in that register: the function called there returns nothing more.
 #[test]

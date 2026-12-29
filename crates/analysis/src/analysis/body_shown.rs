@@ -50,10 +50,11 @@ fn shown(program: &Program, addr: u64, blocks: &[Block]) -> BodyShown {
         for_each_read(stmt, |register| read.insert(register));
         for_each_write(stmt, |register| written.insert(register));
     }
-    let results = crate::lift::language_convention(image, addr).integer_results();
+    let convention = crate::lift::language_convention(image, addr);
+    let returning = super::results::cleared::without_clearing(image.isa, convention, blocks);
     let leaves_second = [false, true].map(|constants| {
-        let second = results.get(1);
-        second.is_some_and(|second| super::results::leaves(program, blocks, *second, constants))
+        let second = convention.integer_results().get(1);
+        second.is_some_and(|second| super::results::leaves(program, &returning, *second, constants))
     });
     BodyShown {
         callees: callees(image, addr, blocks),

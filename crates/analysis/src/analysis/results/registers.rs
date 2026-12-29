@@ -432,6 +432,7 @@ fn second_left_within(program: &Program, addr: u64, passes: u8) -> bool {
         let Some(blocks) = super::body(program, addr) else {
             return false;
         };
+        let blocks = super::cleared::without_clearing(image.isa, convention, &blocks);
         let of_call = |stmt: &Stmt| {
             let (Some(callee), Some(passes)) =
                 (crate::lift::called(image, stmt), passes.checked_sub(1))
@@ -473,6 +474,7 @@ fn floats_made(program: &Program, addr: u64, passes: u8) -> usize {
             return 0;
         };
         let convention = crate::lift::language_convention(image, addr);
+        let blocks = super::cleared::without_clearing(image.isa, convention, &blocks);
         let integers = convention.integer_results();
         let floats = float_registers(convention);
         let of_call = |stmt: &Stmt| {

@@ -1242,6 +1242,7 @@ fn event(
     }
 }
 
+pub(crate) mod cleared;
 pub(crate) mod kept;
 pub(crate) mod left;
 pub(crate) mod registers;
