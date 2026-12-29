@@ -5,6 +5,8 @@ use std::process::{Command, Stdio};
 use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{Block, Expr, FunctionIr, RegRef, Stmt};
+use vlk_loader::loader::{Function, Image};
+use vlk_program::program::Program;
 
 pub(crate) fn assign(index: RegisterIndex, value: Expr) -> Stmt {
     Stmt::assign(RegRef::new(index, 64), value)
@@ -56,4 +58,27 @@ pub(crate) fn compile_and_run(name: &str, source: &str) {
     let status = Command::new(&executable).status().expect("a program");
     std::fs::remove_file(executable).expect("written above");
     assert!(status.success(), "{source}");
+}
+
+/// A program of functions of `AArch64` code, one after another from address 0.
+pub(crate) fn program(functions: &[&[u32]]) -> Program {
+    let words = functions.concat();
+    let code = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+    let mut image = Image::from_code(Isa::AArch64, 0, code);
+    let mut addr = 0;
+    for words in functions {
+        let size = 4 * words.len() as u64;
+        let function = Function {
+            addr,
+            size: Some(size),
+            size_estimated: false,
+            name: None,
+            aliases: Vec::new(),
+            library: None,
+            sources: Vec::new(),
+        };
+        image.functions.insert(addr, function);
+        addr += size;
+    }
+    Program::new(image)
 }

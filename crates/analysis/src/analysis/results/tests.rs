@@ -59,6 +59,27 @@ fn a_go_function_returns_as_many_values_as_its_callers_read() {
     }
 }
 
+/// Its code runs on into bytes that are no function, which may read anything.
+#[test]
+fn a_result_handed_to_a_function_of_padding_is_read() {
+    let program = crate::testing::program(&[
+        // ldr w0, [x0]; ret
+        &[0xb940_0000, 0xd65f_03c0],
+        // stp x29, x30, [sp, #-16]!; bl 0; bl 0x1c; ldp x29, x30, [sp], #16; ret
+        &[
+            0xa9bf_7bfd,
+            0x97ff_fffd,
+            0x9400_0003,
+            0xa8c1_7bfd,
+            0xd65f_03c0,
+        ],
+        // nop; nop
+        &[0xd503_201f, 0xd503_201f],
+    ]);
+    let result = Followed::integer(program.image());
+    assert!(super::reads(&program, 0, result, &mut Default::default()).0);
+}
+
 /// A saved analysis may hold any number.
 #[test]
 fn a_known_count_of_results_ends_with_the_registers() {

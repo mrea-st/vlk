@@ -1,29 +1,4 @@
-use vlk_base::target::Isa;
-use vlk_loader::loader::{Function, Image};
-use vlk_program::program::Program;
-
-/// A program of functions of `AArch64` code, one after another from address 0.
-fn program(functions: &[&[u32]]) -> Program {
-    let words = functions.concat();
-    let code = words.iter().flat_map(|word| word.to_le_bytes()).collect();
-    let mut image = Image::from_code(Isa::AArch64, 0, code);
-    let mut addr = 0;
-    for words in functions {
-        let size = 4 * words.len() as u64;
-        let function = Function {
-            addr,
-            size: Some(size),
-            size_estimated: false,
-            name: None,
-            aliases: Vec::new(),
-            library: None,
-            sources: Vec::new(),
-        };
-        image.functions.insert(addr, function);
-        addr += size;
-    }
-    Program::new(image)
-}
+use crate::testing::program;
 
 #[test]
 fn an_argument_is_needed_whole_where_a_function_it_reaches_reads_its_upper_half() {

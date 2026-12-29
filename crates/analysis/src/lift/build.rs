@@ -479,7 +479,8 @@ fn build<M: Machine>(
     {
         pending.push(Stmt::branch(expected));
     }
-    if !pending.is_empty() {
+    // A function that only passes over its bytes still runs through one block.
+    if !pending.is_empty() || blocks.is_empty() {
         blocks.push(end(
             &mut machine,
             image.isa,
