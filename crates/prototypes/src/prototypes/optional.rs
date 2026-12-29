@@ -47,8 +47,8 @@ pub fn end(name: &str, isa: Isa, constant: impl Fn(usize) -> Option<u64>) -> Opt
         // Reading the flags of a descriptor or of its file takes no argument.
         "fcntl" | "fcntl64" => one_less(constant(1).map(|command| matches!(command, 1 | 3)), 3),
         "ioctl" => one_less(None, 3),
-        // The new address is read only where the flags fix it.
-        "mremap" => one_less(lacks(3, 2), 5),
+        // The new address is read only where the flags fix it or leave the old pages mapped.
+        "mremap" => one_less(lacks(3, 6), 5),
         "prctl" => one_less(None, 5),
         "syscall" => one_less(None, 7),
         "execl" | "execlp" => return after_null(0),
@@ -70,6 +70,8 @@ mod tests {
             ("open", vec![None, Some(0x241)], Some((3, 3))),
             ("open", vec![None, None], Some((3, 3))),
             ("openat", vec![None, Some(0), Some(0)], Some((3, 4))),
+            ("mremap", vec![None, None, None, Some(1)], Some((4, 5))),
+            ("mremap", vec![None, None, None, Some(5)], Some((5, 5))),
             ("fcntl", vec![None, Some(3)], Some((2, 3))),
             ("fcntl", vec![None, Some(4)], Some((3, 3))),
             (
