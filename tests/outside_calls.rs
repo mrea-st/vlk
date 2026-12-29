@@ -2088,20 +2088,33 @@ fn a_call_with_an_unknown_format_lists_or_tells_what_the_registers_hold() {
     }
 }
 
-/// Such a call tells too that a register still holds what the function was entered with, and
-/// that a register another argument was made from may be one itself.
+/// Such a call tells too that a register still holds what the function was entered with, that
+/// only one way to it stores a further word, and that a register another argument was made from
+/// may be one itself. What a call left is pushed only to align the stack.
 #[test]
 fn a_call_with_an_unknown_format_tells_what_may_be_left_for_it() {
+    let full = "mov $1, %esi\n mov $2, %edx\n mov $3, %ecx\n mov $4, %r8d\n mov $5, %r9d\n";
+    let word = format!(
+        " push %rbx\n call other@PLT\n test %eax, %eax\n je 1f\n sub $8, %rsp\n\
+         2: push last(%rip)\n mov text(%rip), %rdi\n {full} xor %eax, %eax\n call printf@PLT\n \
+         add $16, %rsp\n pop %rbx\n ret\n1: push last(%rip)\n jmp 2b\n"
+    );
     let entered = " sub $8, %rsp\n xor %eax, %eax\n call printf@PLT\n add $8, %rsp\n ret\n";
     let last = " push %rbx\n call other@PLT\n cmpl $3, last(%rip)\n je 2f\n mov $7, %esi\n\
                 2: mov text(%rip), %rdi\n xor %eax, %eax\n pop %rbx\n jmp printf@PLT\n";
     let source = " push %rbx\n call other@PLT\n mov last(%rip), %esi\n mov text(%rip), %rdx\n \
                   mov %rdx, %rdi\n xor %eax, %eax\n call printf@PLT\n pop %rbx\n ret\n";
+    let aligned = format!(
+        " push %rbx\n call other@PLT\n push %rcx\n mov text(%rip), %rdi\n {full} \
+         xor %eax, %eax\n call printf@PLT\n add $8, %rsp\n pop %rbx\n ret\n"
+    );
     // Unoptimized code puts every value back in memory: what it moves on is no argument.
     let unoptimized = " push %rbp\n mov %rsp, %rbp\n mov last(%rip), %eax\n mov text(%rip), %rdx\n \
                        mov %eax, %esi\n mov %rdx, %rdi\n mov $0, %eax\n call printf@PLT\n \
                        pop %rbp\n ret\n";
     for (name, body, arguments, noted) in [
+        ("word", word.as_str(), 7, true),
+        ("aligned", aligned.as_str(), 6, false),
         ("entered", entered, 1, true),
         ("last", last, 1, true),
         ("source", source, 2, true),

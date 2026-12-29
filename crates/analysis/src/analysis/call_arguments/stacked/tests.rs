@@ -310,6 +310,7 @@ fn doubles_past_the_registers_are_read_whole() {
             let word = Word {
                 width: *width,
                 certain: true,
+                leftover: false,
             };
             (Address::stack(first + at), word)
         };

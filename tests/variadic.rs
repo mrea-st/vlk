@@ -1678,6 +1678,28 @@ fn a_word_dropped_after_a_call_is_its_argument_where_no_caller_reads_the_result(
     assert!(code.contains("unknown(3, 1, 2, a1, a2, a3, a0);"), "{code}");
 }
 
+/// Where one way to a call pushes a register that the call before left, as code does to keep the
+/// stack aligned, and another way a value, the value is an argument. Where every way does, there
+/// is none.
+#[test]
+fn a_word_that_only_keeps_the_stack_aligned_on_one_way_to_a_call_is_its_argument() {
+    let set = "mov $6, %r9d\n mov $5, %r8d\n mov $4, %ecx\n mov $3, %edx\n mov $2, %esi\n \
+               mov $1, %edi\n xor %eax, %eax\n";
+    for (name, pushed, arguments) in [("one-way", "%rbx", 7), ("every-way", "%rcx", 6)] {
+        let assembly = format!(
+            ".text\n.globl f\n.type f, @function\nf:\n push %rbx\n mov %rdi, %rbx\n \
+             call other@PLT\n test %eax, %eax\n je 1f\n sub $8, %rsp\n push {pushed}\n jmp 2f\n\
+             1: sub $8, %rsp\n push %rcx\n2: {set} call unknown@PLT\n add $16, %rsp\n pop %rbx\n \
+             ret\n.size f, .-f\n.section .note.GNU-stack,\"\",@progbits\n"
+        );
+        let mut binary = common::compiler::assembled(name, "x86_64-linux-gnu", &assembly);
+        let address = binary.find("f").expect("the fixture's function").addr;
+        let code = binary.decompile(address, None).expect("decompiled");
+        let (_, passed) = code.split_once("return unknown(").expect("the call");
+        assert_eq!(passed.split(", ").count(), arguments, "{name}\n{code}");
+    }
+}
+
 /// What `calls` print when `code` is compiled for this host.
 fn printed_text(code: &str, calls: &str) -> String {
     common::compiler::run_c(

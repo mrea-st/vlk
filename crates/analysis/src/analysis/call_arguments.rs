@@ -652,7 +652,7 @@ pub(super) fn set_up_arguments(
                     .or(beside_registers.then_some(0))
                     .filter(|count| *count <= registers.len())
                 && let (Some(stacked), sure) = if count == registers.len() || beside_registers {
-                    (stacked, certain)
+                    (stacked, certain && !(more && !registers.is_empty()))
                 } else {
                     (Some(Vec::new()), true)
                 }

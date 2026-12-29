@@ -23,6 +23,20 @@ struct Word {
     /// Whether it can only be there for a call. Unoptimized code also stores
     /// variables it never reads.
     certain: bool,
+    /// Whether it is only what the previous call left in an argument register, on every way:
+    /// code pushes any register to align the stack.
+    leftover: bool,
+}
+
+impl Word {
+    /// What is known where another way stores `other` in its place.
+    fn joined(self, other: Self) -> Option<Self> {
+        let same = (self.width, self.certain) == (other.width, other.certain);
+        same.then_some(Self {
+            leftover: self.leftover && other.leftover,
+            ..self
+        })
+    }
 }
 
 /// The values stored since the last call, by where they are.
@@ -377,9 +391,33 @@ struct Setup {
     on_some_way: FxHashSet<Address>,
     /// The argument registers written for it.
     set: Registers,
+    /// Those that hold only what the previous call left there. One that it is known to spare may
+    /// still hold a value.
+    leftover: Registers,
 }
 
 impl Setup {
+    /// What is known behind `call`.
+    fn after(call: &Stmt) -> Self {
+        let mut leftover = Registers::default();
+        if let Some(call) = call.call() {
+            let results = call.convention.results();
+            let arguments = call.convention.arguments().iter();
+            leftover = arguments
+                .copied()
+                .filter(|register| {
+                    let convention = call.convention;
+                    !results.contains(register)
+                        && convention.clobbers_register(call.clobbers, *register)
+                })
+                .collect();
+        }
+        Self {
+            leftover,
+            ..Self::default()
+        }
+    }
+
     /// What every way into a block that leaves one of `ways` agrees on. One that is not
     /// known, as from the end of a loop to its start, agrees on nothing.
     fn joined(ways: &[Option<&Self>]) -> Self {
@@ -388,13 +426,19 @@ impl Setup {
             _ => Self::default(),
         };
         for way in ways.iter().flatten() {
-            joined
-                .stored
-                .retain(|place, word| way.stored.get(place) == Some(word));
+            joined.stored.retain(|place, word| {
+                let both = way.stored.get(place).and_then(|other| word.joined(*other));
+                both.is_some_and(|both| {
+                    *word = both;
+                    true
+                })
+            });
             joined.set = joined.set.intersection(way.set);
+            joined.leftover = joined.leftover.intersection(way.leftover);
         }
         for way in ways.iter().flatten() {
-            let places = way.stored.keys().chain(&way.on_some_way);
+            let stored = way.stored.iter().filter(|(_, word)| !word.leftover);
+            let places = stored.map(|(place, _)| place).chain(&way.on_some_way);
             joined
                 .on_some_way
                 .extend(places.filter(|place| !joined.stored.contains_key(place)));
@@ -451,6 +495,8 @@ impl Setup {
                 let word = Word {
                     width: *width,
                     certain: certain || !self.set.is_empty(),
+                    leftover: matches!(value, Expr::Reg { index, .. }
+                        if self.leftover.contains(*index)),
                 };
                 match significand(code, at, state, place)
                     .and_then(|start| self.stored.get_mut(&start))
@@ -474,6 +520,7 @@ impl Setup {
         vlk_ir::ir::visit::for_each_write(stmt, |register| {
             if convention.arguments().contains(&register) {
                 self.set.insert(register);
+                self.leftover.remove(register);
             }
         });
     }
@@ -761,7 +808,7 @@ fn stored(
                 if let StmtKind::Call(call) = &stmt.kind {
                     let passed = passed(code, &setup, &state, call, shown.get(&at));
                     found.insert(at, passed);
-                    setup = Setup::default();
+                    setup = Setup::after(stmt);
                 } else {
                     let certain = within.as_ref().is_none_or(|within| within[position]);
                     setup.step(code, &own, at, &state, stmt, certain);
@@ -822,7 +869,8 @@ fn passed(
     // A value narrower than its place leaves the rest of it undefined.
     let whole = |at: i64| {
         let start = place(at)?;
-        stored.get(&start).copied().filter(|Word { width, .. }| {
+        let word_there = stored.get(&start).copied().filter(|word| !word.leftover);
+        word_there.filter(|Word { width, .. }| {
             *width == word
                 || word == 4 && *width == 8
                 || *width == EXTENDED_BYTES
