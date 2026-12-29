@@ -9,12 +9,17 @@ export { expect };
 export const PROGRAM = "library_types_gcc";
 export const fixture = (name) => fileURLToPath(new URL(`../../tests/fixtures/${name}`, import.meta.url));
 
+/** What WebKit says of a file that was still loading when the page was left: all are of the page's own origin. */
+const LEFT = /^Cannot load .* due to access control checks\.$/;
+
 /** No test may leave an error in the page. */
 export const test = base.extend({
   page: async ({ page }, use) => {
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
-    page.on("console", (message) => message.type() === "error" && errors.push(message.text()));
+    page.on("console", (message) => {
+      if (message.type() === "error" && !LEFT.test(message.text())) errors.push(message.text());
+    });
     await page.goto("/");
     await use(page);
     expect(errors).toEqual([]);
