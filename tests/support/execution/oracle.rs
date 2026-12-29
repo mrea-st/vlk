@@ -1120,7 +1120,23 @@ fn case(
     }
     let result = match signature {
         Some(signature) => declared_result(signature),
-        None => several_results(&rendered.code, &optimized, &own_results(&lifted)),
+        None => several_results(&rendered.code, &optimized, &own_results(&lifted))
+            .or_else(|| result_in_memory(&optimized)),
+    };
+    let result_register = match &result {
+        Some(Object {
+            abi:
+                ValueAbi {
+                    passing:
+                        Passing::Indirect {
+                            pointer: AbiLocation::Register(register),
+                            ..
+                        },
+                    ..
+                },
+            ..
+        }) if signature.is_none() => Some(*register),
+        _ => None,
     };
     let ret = match signature.map_or(&optimized.declaration.ret_type, |signature| &signature.ret) {
         _ if result.is_some() => None,
@@ -1253,6 +1269,9 @@ fn case(
         }
     } else {
         for param in &optimized.declaration.params {
+            if Some(param.index) == result_register {
+                continue;
+            }
             let kind = Kind::of(&param.ty, model).ok_or_else(|| UNPASSABLE.to_owned())?;
             params.push((param.index, kind));
             param_types.push(param.ty.to_string());
@@ -1938,6 +1957,29 @@ fn several_results(code: &str, ir: &FunctionIr, own: &[RegisterIndex]) -> Option
                 .map(|piece| (8 * piece.object_offset, 8 * piece.bytes))
                 .collect(),
             passing: Passing::Direct(pieces),
+        },
+    })
+}
+
+/// The structure the printed code returns by value where the machine code takes the address
+/// for it in a register of its own. What it holds is read as far as either side writes it.
+fn result_in_memory(ir: &FunctionIr) -> Option<Object> {
+    let pointer = ir.declaration.convention.indirect_result()?;
+    let ty = &ir.declaration.ret_type;
+    ty.structure()?;
+    let mut params = ir.declaration.params.iter();
+    params.any(|param| param.index == pointer).then(|| Object {
+        ty: ty.to_string(),
+        layout: None,
+        abi: ValueAbi {
+            aggregate: true,
+            size: OBJECT_SPAN,
+            alignment: 8,
+            defined_bits: vec![(0, 8 * OBJECT_SPAN)],
+            passing: Passing::Indirect {
+                pointer: AbiLocation::Register(pointer),
+                returned_pointer: None,
+            },
         },
     })
 }
@@ -3522,6 +3564,14 @@ fn compare_run(unit: &Unit, case: &Case, trial: &Trial, ir: &IrRun, c: &CRun) ->
             // The callee's own copy of a structure passed by address.
             _ if objects_place(unit.isa).contains(&address) => continue,
             _ if ir.unset.iter().any(|word| word.contains(&address)) => continue,
+            // The machine code leaves the byte undefined, and the printed code clears it.
+            Some(_)
+                if (result..result + OBJECT_SPAN).contains(&address)
+                    && !memory.contains_key(&address)
+                    && c.written.get(&address) == Some(&0) =>
+            {
+                continue;
+            }
             Some(object) if (result..result + object.abi.size).contains(&address) => {
                 object.defined(address - result)
             }
