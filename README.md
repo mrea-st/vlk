@@ -88,7 +88,7 @@ repository instead:
 ```bash
 git clone https://github.com/mrea-st/vlk
 cd vlk
-git checkout v0.4.1    # latest release; omit to build the development branch
+git checkout v0.4.2    # latest release; omit to build the development branch
 cargo build --release --locked
 ```
 
