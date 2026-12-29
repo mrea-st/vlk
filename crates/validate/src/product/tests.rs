@@ -85,7 +85,6 @@ fn application(before: Vec<Block>, after: Vec<Block>) -> Application {
         entry_alignment: None,
         returned: Some(64),
         narrow_results: BTreeSet::new(),
-        without_result_address: BTreeSet::new(),
         single_arguments: BTreeMap::new(),
         scratch_reads: BTreeMap::new(),
         narrow_registers: BTreeSet::new(),
@@ -1998,9 +1997,9 @@ fn a_result_address_register_is_read_unless_the_callee_takes_none() {
         return;
     }
     // A value left in x8 before a call that reads it as a result address
-    // unless the callee's summary says it takes none.
-    let checked = |calling: Stmt, without: BTreeSet<u64>| {
-        let mut application = Application {
+    // unless the callee is known to take none.
+    let checked = |calling: Stmt| {
+        let application = Application {
             ..application(
                 vec![
                     block(0, vec![assign(8, Expr::number(5)), calling.clone()]),
@@ -2012,7 +2011,6 @@ fn a_result_address_register_is_read_unless_the_callee_takes_none() {
                 ],
             )
         };
-        application.without_result_address = without;
         check(&application, 50_000_000, 1_000_000_000)
     };
     for convention in [Convention::Aapcs64, Convention::AppleArm64] {
@@ -2027,15 +2025,17 @@ fn a_result_address_register_is_read_unless_the_callee_takes_none() {
             calling
         };
         let direct = calling(Some(0x2000), None);
-        assert_eq!(checked(direct.clone(), [0x2000].into()), Verdict::Proved);
-        assert!(not_proved(&checked(direct, BTreeSet::new())));
+        assert!(not_proved(&checked(direct.clone())));
+        let mut known = direct;
+        known.call_mut().expect("a call").result_address_known = true;
+        assert_eq!(checked(known), Verdict::Proved);
         // Through a pointer, only a function known to keep the register takes none in it.
         for (clobbers, proved) in [
             (Some(&[0, 16, 17, 30][..]), true),
             (Some(&[0, 8, 16, 17, 30]), false),
             (None, false),
         ] {
-            let verdict = checked(calling(None, clobbers), BTreeSet::new());
+            let verdict = checked(calling(None, clobbers));
             assert_eq!(verdict == Verdict::Proved, proved, "{verdict:?}");
         }
     }

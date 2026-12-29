@@ -1011,7 +1011,6 @@ fn whole(
             .entry_alignment
             .map(|alignment| (sp, alignment)),
         narrow_results: callees.narrow_results.iter().copied().collect(),
-        without_result_address: callees.without_result_address.iter().copied().collect(),
         single_arguments: single_arguments(original, &callees.single_arguments),
         scratch_reads,
         narrow_registers: vlk_arch::arch::narrow_registers(original.isa)
@@ -1058,6 +1057,7 @@ fn declare_pointer_calls(
         }
         call.floats_named = true;
         call.undecided = false;
+        call.result_address_known = call.convention.indirect_result().is_some();
     }
     for (call, passed) in calls_at(after, declared) {
         if let Some(args) = &mut call.args

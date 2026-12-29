@@ -1208,8 +1208,15 @@ pub(crate) fn resolve(blocks: &mut [Block], pads: &[(u64, Vec<(u64, u64)>)], pro
                 let mut call = crate::lift::call(kind, program, &summaries, Some(target), target);
                 keep_placed(&mut call);
                 call.at = at;
-                if let Some(Call { via, .. }) = call.call_mut() {
+                if let Some(Call {
+                    via,
+                    result_address_known,
+                    ..
+                }) = call.call_mut()
+                {
                     *via = Some(Box::new(self::via(program, found, go)));
+                    *result_address_known = convention.indirect_result().is_some()
+                        && !summaries(target).indirect_result;
                 }
                 stmts[position] = call;
                 // A tail call's results go to this function's caller.

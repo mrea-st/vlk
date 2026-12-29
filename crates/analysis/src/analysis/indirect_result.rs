@@ -5,8 +5,6 @@ use vlk_ir::ir::frame::Frame;
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_program::program::Program;
 
-use super::summary;
-
 /// A function returning a structure too large for registers writes it
 /// through a pointer its caller passes first and returns that pointer: the
 /// first parameter is the result, no parameter of the source. The register
@@ -50,85 +48,6 @@ pub(super) fn name_indirect_result(ir: &mut FunctionIr) -> Option<RegisterIndex>
         ir.declaration.params[param].name = "result".to_owned();
         first
     })
-}
-
-/// Drops values `AArch64` code leaves in x8 that no path reads: a call reads x8 only
-/// when its callee may return through memory, which no declared import does.
-pub(super) fn drop_unread_indirect_result(ir: &mut FunctionIr, program: &Program) {
-    const INDIRECT: RegisterIndex = 8;
-    if ir.isa != vlk_base::target::Isa::AArch64 {
-        return;
-    }
-    let declared = |through: &Expr| {
-        crate::lift::import_called(program.image(), through)
-            .is_some_and(|summary| summary.arguments.is_some())
-    };
-    let before = |stmt: &Stmt, after: bool| match &stmt.kind {
-        _ if stmt
-            .operands()
-            .into_iter()
-            .any(|expr| vlk_ir::ir::visit::count_register(expr, INDIRECT) > 0) =>
-        {
-            true
-        }
-        StmtKind::Call(call)
-            if let Call {
-                target: Some(target),
-                args: Some(_),
-                ..
-            } = &**call
-                && !summary::summary(program, *target).indirect_result =>
-        {
-            after && !stmt.call_clobbers().contains(INDIRECT)
-        }
-        StmtKind::Call(call)
-            if let Call {
-                target: None,
-                through: Some(through),
-                args: Some(_),
-                ..
-            } = &**call
-                && declared(through) =>
-        {
-            after && !stmt.call_clobbers().contains(INDIRECT)
-        }
-        _ => {
-            vlk_ir::ir::visit::statement_reads_register(stmt, INDIRECT)
-                || (after && !vlk_ir::ir::visit::statement_writes_register(stmt, INDIRECT))
-        }
-    };
-    let cfg = vlk_ir::ir::cfg::Cfg::of(ir);
-    let out = |index: usize, live: &[bool]| {
-        cfg.successors[index].iter().any(|next| live[*next])
-            || vlk_ir::ir::cfg::opaque(&ir.code.blocks[index])
-    };
-    let live = vlk_ir::ir::cfg::backward(&cfg, &false, |index, entries, live| {
-        let unwound = cfg.landing_pads(index).iter().any(|pad| entries[*pad]);
-        *live = ir.code.blocks[index]
-            .stmts
-            .iter()
-            .rev()
-            .fold(out(index, entries), |after, stmt| {
-                before(stmt, after) || unwound && matches!(&stmt.kind, StmtKind::Call(_))
-            });
-    });
-    let outs: Vec<bool> = (0..ir.code.blocks.len())
-        .map(|index| out(index, &live))
-        .collect();
-    for (block, mut after) in ir.code.blocks.iter_mut().zip(outs) {
-        let mut dead = Vec::new();
-        for (position, stmt) in block.stmts.iter().enumerate().rev() {
-            if matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == INDIRECT)
-                && !after
-            {
-                dead.push(position);
-            }
-            after = before(stmt, after);
-        }
-        for position in dead {
-            block.stmts.remove(position);
-        }
-    }
 }
 
 /// Where a function keeps the address of the result memory its caller

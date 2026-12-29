@@ -32,7 +32,7 @@ pub enum Assumption {
     NarrowCallee,
     /// A callee extends a narrow result as the convention has it.
     ExtendedResult,
-    /// A callee takes no result address, as its summary has it.
+    /// A callee takes no result address, as its summary or declaration has it.
     NoResultAddress,
     /// A callee takes a single-precision float in the low half of a register, as its
     /// declaration or summary has it.

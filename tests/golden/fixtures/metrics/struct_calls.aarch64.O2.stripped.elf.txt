@@ -90,11 +90,11 @@ int32_t sub_21025c(struct S1 *a0, int64_t a1) {
         return -1;
     }
     sub_2101cc(a0, a0->f_8[a0->f_20]);
-    uint64_t v5 = vlk_add_lanes32(*(uint64_t *)((uint8_t *)a0 + 0x1c), 0x1ffffffff);
+    uint64_t v4 = vlk_add_lanes32(*(uint64_t *)((uint8_t *)a0 + 0x1c), 0x1ffffffff);
     a0->f_64 = a0->f_18 & 0x1 | a0->f_64 << 1;
-    *(uint64_t *)((uint8_t *)a0 + 0x1c) = v5;
+    *(uint64_t *)((uint8_t *)a0 + 0x1c) = v4;
     if ((a0->f_70 & 0x8000000000000000) != 0) {
-        a0->f_70 = v5 >> 32;
+        a0->f_70 = v4 >> 32;
     }
     return a0->f_68;
 }
@@ -107,7 +107,7 @@ int32_t sub_2102dc(struct S2 *a0, int64_t a1) {
     if (v1 == 0 || v1->f_0 != a0) {
         return -2;
     }
-    int32_t v3 = sub_21025c(v1, a1);
+    int32_t v2 = sub_21025c(v1, a1);
     a0->f_18 += v1->f_10;
-    return v3;
+    return v2;
 }

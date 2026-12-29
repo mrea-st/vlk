@@ -184,6 +184,7 @@ pub(super) fn same_kind(old: &Stmt, new: &Stmt) -> bool {
             pushed_args,
             stack_depth,
             undecided,
+            result_address_known,
             ..
         }) = kind.call_mut()
         {
@@ -192,6 +193,7 @@ pub(super) fn same_kind(old: &Stmt, new: &Stmt) -> bool {
             *pushed_args = 0;
             *stack_depth = 0;
             *undecided = false;
+            *result_address_known = false;
             outputs.clear();
         }
         kind
@@ -214,6 +216,25 @@ pub(super) fn same_kind(old: &Stmt, new: &Stmt) -> bool {
     shape(&original) == shape(&kind(new))
         && keeps_outputs(old, new)
         && (marked(new) || !marked(old))
+        && (tells_address(old) || !tells_address(new) || lists_address(new))
+}
+
+fn tells_address(stmt: &Stmt) -> bool {
+    stmt.call().is_some_and(|call| call.result_address_known)
+}
+
+/// Whether a call passes the address of a result in memory from the register for it.
+fn lists_address(stmt: &Stmt) -> bool {
+    let Some(Call {
+        args: Some(args),
+        convention,
+        ..
+    }) = stmt.call()
+    else {
+        return false;
+    };
+    let register = convention.indirect_result();
+    register.is_some_and(|register| args.last() == Some(&Expr::reg(register, 64)))
 }
 
 /// Whether the outputs of `new` are some of those of `old`, in their order.

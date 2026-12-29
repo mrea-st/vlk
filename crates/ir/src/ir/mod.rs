@@ -1713,6 +1713,9 @@ pub struct Call {
     /// The call may pass more arguments than `args` lists, or fewer: the code
     /// does not tell those handed on from what was merely left in their place.
     pub undecided: bool,
+    /// The call is known to pass the address of a result in memory only where `args` lists it,
+    /// under a convention that has a register of its own for that.
+    pub result_address_known: bool,
     pub outputs: Vec<CallOutput>,
     /// The registers the callee may leave changed, when its summary
     /// knows them; else the call changes those its convention lets it.
@@ -1783,8 +1786,9 @@ impl Call {
 
     /// The registers the call reads that it does not name: its arguments where `args` lists
     /// none, the floating-point ones unless it names those, the goroutine and
-    /// [`Convention::call_extra`]. `SysV`'s vector count in al is left out beside `args`:
-    /// only a variadic callee reads it, and the pseudo-C leaves its setting out.
+    /// [`Convention::call_extra`], unless it is known to pass no address there. `SysV`'s vector
+    /// count in al is left out beside `args`: only a variadic callee reads it, and the
+    /// pseudo-C leaves its setting out.
     pub fn unnamed_reads(&self) -> impl Iterator<Item = RegisterIndex> {
         const NONE: &[RegisterIndex] = &[];
         let convention = self.convention;
@@ -1793,7 +1797,11 @@ impl Call {
         } else {
             convention.float_arguments()
         };
-        let extra = convention.call_extra();
+        let extra = if self.result_address_known {
+            NONE
+        } else {
+            convention.call_extra()
+        };
         let (arguments, before, after) = match (&self.args, convention) {
             (None, _) => (convention.arguments(), NONE, extra),
             (Some(_), Convention::SysV) => (NONE, NONE, NONE),

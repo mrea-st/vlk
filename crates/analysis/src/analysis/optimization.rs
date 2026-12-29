@@ -15,7 +15,7 @@ use vlk_ir::ir::{Call, FunctionIr, StmtKind};
 use super::call_arguments::set_up_arguments;
 use super::call_return::apply_call_return;
 use super::dead_code::{drop_dead_constant_reads, drop_folded_away};
-use super::indirect_result::{drop_unread_indirect_result, name_indirect_result};
+use super::indirect_result::name_indirect_result;
 use super::lifted::Lifted;
 use super::stack_protector::drop_stack_protector;
 use super::{Analysis, constant_spills, go_types, refs, structures, summary, typing, variadic};
@@ -250,13 +250,6 @@ fn split_into_variables(
     )?;
     passed(deadline)?;
     crate::ssa::narrow_partial_writes(ir);
-    passed(deadline)?;
-    crate::observer::checked_assuming(
-        "analysis::drop_unread_indirect_result",
-        ir,
-        |ir| callees(ir, program),
-        |ir| drop_unread_indirect_result(ir, program),
-    );
     passed(deadline)?;
     crate::observer::checked_assuming(
         "ssa::split_variables",
@@ -738,9 +731,6 @@ fn callees(ir: &FunctionIr, program: &Program) -> crate::observer::Callees {
             let summary = summary::summary(program, *target);
             if summary.narrow_return {
                 callees.narrow_results.push(*target);
-            }
-            if !summary.indirect_result {
-                callees.without_result_address.push(*target);
             }
         }
     }

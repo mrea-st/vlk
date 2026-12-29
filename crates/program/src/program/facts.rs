@@ -317,6 +317,8 @@ pub struct VirtualTables {
 /// import's linkage stub or else of the slot that holds its address.
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct ImportArguments {
+    /// Those that may return their result in memory, where their calls do not agree.
+    pub may_return_in_memory: FxHashSet<u64>,
     /// The arguments each import takes, and its result.
     pub shown: BTreeMap<u64, Summary>,
     /// The calls, by address, whose next argument register may be one more argument.

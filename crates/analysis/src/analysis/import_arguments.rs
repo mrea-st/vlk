@@ -149,11 +149,20 @@ fn returns_in_memory<'a>(sites: impl Iterator<Item = &'a Site>) -> bool {
     for site in sites {
         match site.result_address {
             Some(Register::Set) => set = true,
-            Some(Register::Kept | Register::Entered) => {}
+            Some(Register::Kept | Register::Shared | Register::Entered) => {}
             _ => return false,
         }
     }
     set
+}
+
+/// Whether they leave that open: some call puts what may be such an address in the register,
+/// and none leaves it what another call did.
+fn may_return_in_memory<'a>(mut sites: impl Iterator<Item = &'a Site> + Clone) -> bool {
+    let address =
+        |site: &Site| matches!(site.result_address, Some(Register::Set | Register::Shared));
+    let lost = |site: &Site| matches!(site.result_address, Some(Register::Lost | Register::Given));
+    sites.clone().any(address) && !sites.any(lost)
 }
 
 /// How many arguments of one kind every call of an import passes: the
@@ -1198,6 +1207,15 @@ pub(super) fn may_pass_more<'a>(program: &'a Program, stmt: &Stmt) -> Option<&'a
     calls.undecided.get(at)
 }
 
+/// Whether the calls of the import at `addr` leave open that it returns its result in memory.
+pub(super) fn result_place_open(program: &Program, addr: u64) -> bool {
+    let calls = program
+        .facts()
+        .import_arguments
+        .get_or_init(|| all(program));
+    calls.may_return_in_memory.contains(&addr)
+}
+
 /// `summary`, that of the import at `addr`, with what the calls of it show
 /// where nothing declares it.
 pub(crate) fn shown(program: &Program, addr: u64, summary: Summary) -> Summary {
@@ -1698,6 +1716,9 @@ fn all(program: &Program) -> ImportArguments {
             continue;
         }
         let indirect_result = returns_in_memory(sites.iter().map(|(_, site)| site));
+        if !indirect_result && may_return_in_memory(sites.iter().map(|(_, site)| site)) {
+            found.may_return_in_memory.insert(target);
+        }
         // Calls that show the same registers tell the same, however many there are.
         let mut different: Vec<Site> = Vec::new();
         let mut places = FxHashMap::default();
@@ -3592,18 +3613,21 @@ fn sites_of(
                     name_copied_floats(&block.stmts, at.1, convention, words, floats);
                 }
                 // What is another register's too, as the address the function was given itself,
-                // may be in further use.
-                let copied = |source: &Source| match source {
-                    Source::Entered => true,
-                    Source::Write(block, position) => matches!(
-                        &blocks[*block].stmts[*position].kind,
-                        StmtKind::Assign { value, .. } if result_address::base(value).is_some()
-                    ),
-                    _ => false,
+                // may be in further use. That of a local may be kept, as a pointer to it is.
+                let base = |source: &Source| match source {
+                    Source::Write(block, position) => match &blocks[*block].stmts[*position].kind {
+                        StmtKind::Assign { value, .. } => result_address::base(value),
+                        _ => None,
+                    },
+                    _ => None,
                 };
+                let copied = |source: &Source| *source == Source::Entered || base(source).is_some();
+                let local =
+                    |source: &Source| base(source).is_some_and(|from| frame.contains(&from));
                 let result_address = (convention.indirect_result())
                     .and_then(|_| Some((shown.pop()?, sources.last()?)))
                     .map(|(state, sources)| match state {
+                        Register::Kept if sources.iter().all(local) => Register::Shared,
                         Register::Held if sources.iter().all(copied) => Register::Kept,
                         _ => state,
                     });

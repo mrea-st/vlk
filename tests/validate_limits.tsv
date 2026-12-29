@@ -3,7 +3,6 @@ analysis::constant_spills::forward	0	0	1
 analysis::drop_dead_constant_reads	0	0	21
 analysis::drop_folded_away	0	0	31
 analysis::drop_stack_protector	0	0	22
-analysis::drop_unread_indirect_result	0	0	12
 analysis::fold_constant_data	0	10	0
 analysis::pointer_calls::place_arguments	0	0	6
 analysis::set_up_arguments	0	0	15

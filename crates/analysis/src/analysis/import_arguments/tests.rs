@@ -1,6 +1,6 @@
 use super::{
-    Leading, Register, Site, count, count_floats, entry_reads, leading_floats, positions,
-    results_of, returns_in_memory, sites_of, undecided, unshown,
+    Leading, Register, Site, count, count_floats, entry_reads, leading_floats,
+    may_return_in_memory, positions, results_of, returns_in_memory, sites_of, undecided, unshown,
 };
 use rustc_hash::FxHashSet;
 use vlk_arch::arch::RegisterIndex;
@@ -1143,6 +1143,32 @@ fn a_register_only_the_calls_of_an_import_read_holds_the_address_of_its_result()
     assert!(shown(vec![sets(), copied()]));
     assert!(!shown(vec![copied()]));
     assert!(!shown(vec![sets(), lost()]));
+
+    let open = |functions: Vec<Vec<Vec<Stmt>>>| {
+        let sites: Vec<Site> = functions.into_iter().flat_map(sites).collect();
+        !returns_in_memory(sites.iter()) && may_return_in_memory(sites.iter())
+    };
+    let slot = |value: RegisterIndex| Stmt::store(Expr::reg(SP, 64), Expr::reg(value, 64), 8);
+    // add x8, sp, #16; str x8, [sp]; bl make
+    let kept = || {
+        let local = Expr::bin(BinOp::Add, Expr::reg(SP, 64), Expr::number(16));
+        vec![vec![assign(8, local), slot(8), call(IMPORT), ret()]]
+    };
+    // mov x8, sp; str x8, [x19]; bl make
+    let stored = || {
+        vec![vec![
+            assign(8, Expr::reg(SP, 64)),
+            store(8),
+            call(IMPORT),
+            ret(),
+        ]]
+    };
+    assert!(open(vec![kept()]));
+    assert!(open(vec![sets(), scratch()]));
+    assert!(!open(vec![kept(), lost()]));
+    assert!(!open(vec![stored()]));
+    assert!(!open(vec![handed()]));
+    assert!(shown(vec![sets(), kept()]));
 }
 
 #[test]

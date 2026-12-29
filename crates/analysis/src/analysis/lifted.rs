@@ -1116,6 +1116,7 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
     add_returned_parameters(&mut ir);
     super::runtime::apply(&mut ir, program);
     split_at_unwinding_calls(&mut ir);
+    super::call_arguments::tell_result_addresses(&mut ir, program);
     Ok(Lifted {
         ir,
         declared: declaration,

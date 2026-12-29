@@ -187,6 +187,15 @@ pub(super) fn consumed_writes(
             }
         }
     }
+    let open = |call: &Call| call.through.is_some() && !call.result_address_known;
+    let mut stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
+    let open = stmts.any(|stmt| stmt.call().is_some_and(open));
+    let mut addresses_at_pointers = program
+        .filter(|_| open)
+        .map_or_else(FxHashMap::default, |program| {
+            super::import_arguments::result_addresses(program.image(), ir)
+        });
+    list_addresses(ir, &mut addresses_at_pointers);
     Consumed {
         writes: consumed,
         stacked,
@@ -196,14 +205,78 @@ pub(super) fn consumed_writes(
         }),
         result_addresses: program
             .map_or_else(FxHashMap::default, |program| result_addresses(program, ir)),
-        addresses_at_pointers: program.map_or_else(FxHashMap::default, |program| {
-            super::import_arguments::result_addresses(program.image(), ir)
-        }),
+        addresses_at_pointers,
         integers: program.map_or_else(FxHashMap::default, |program| integers_passed(program, ir)),
         declared: program
             .and_then(|program| super::summary::declared_registers(program, ir.addr))
             .unwrap_or_default(),
     }
+}
+
+/// Marks the calls known to pass no address of a result in memory, or to list it: a function
+/// tells it by its summary or by what all calls of it show, a call through a pointer by the
+/// code before it.
+pub(super) fn tell_result_addresses(ir: &mut FunctionIr, program: &crate::analysis::Program) {
+    let image = program.image();
+    let own = ir.declaration.convention;
+    let at_pointers = super::import_arguments::result_addresses(image, ir);
+    for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+        let target = crate::lift::called(image, stmt);
+        let none_shown = stmt.at.is_some_and(|at| !at_pointers.contains_key(&at));
+        let Some(call) = stmt.call_mut() else {
+            continue;
+        };
+        let Some(register) = call.convention.indirect_result() else {
+            continue;
+        };
+        let lists = |arg: &Expr| matches!(arg, Expr::Reg { index, .. } if *index == register);
+        call.result_address_known = match target {
+            Some(target) => {
+                call.args.iter().flatten().any(lists)
+                    || !super::summary::summary(program, target).indirect_result
+                        && !super::import_arguments::result_place_open(program, target)
+            }
+            None => none_shown && call.through.is_some() && call.convention == own,
+        };
+    }
+}
+
+/// Adds the address to those calls through pointers in `ir` that list their arguments already,
+/// and leaves the others in `addresses`.
+fn list_addresses(ir: &mut FunctionIr, addresses: &mut FxHashMap<u64, bool>) {
+    let mut listed = FxHashSet::default();
+    for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+        if let Some(at) = stmt.at
+            && let Some(sure) = addresses.get(&at)
+            && let Some(call) = stmt.call_mut()
+            && call.args.is_some()
+        {
+            listed.insert(at);
+            if pass_address(call.convention, &mut call.args, &mut call.undecided, *sure) {
+                call.result_address_known = true;
+                ir.calls.result_addresses.insert(at);
+            }
+        }
+    }
+    addresses.retain(|at, _| !listed.contains(at));
+}
+
+/// Adds the address of a result in memory to the arguments of a call that is `sure` to pass
+/// one, and marks one that only may.
+fn pass_address(
+    convention: Convention,
+    args: &mut Option<Vec<Expr>>,
+    undecided: &mut bool,
+    sure: bool,
+) -> bool {
+    let Some(register) = convention.indirect_result() else {
+        return false;
+    };
+    *undecided |= !sure || args.is_none();
+    if sure {
+        args.get_or_insert_default().push(Expr::reg(register, 64));
+    }
+    sure
 }
 
 fn result_addresses(program: &crate::analysis::Program, ir: &FunctionIr) -> FxHashMap<u64, Expr> {
@@ -331,6 +404,7 @@ pub(super) fn set_up_arguments(
                 through,
                 floats_named,
                 undecided,
+                result_address_known,
                 ..
             }) = stmt.call_mut()
             else {
@@ -554,17 +628,15 @@ pub(super) fn set_up_arguments(
             }
             if let Some(address) = result_address {
                 args.get_or_insert_default().push(address.clone());
+                *result_address_known = true;
             }
             let address = at.filter(|at| !ir.calls.pointer_calls.contains_key(at));
             if let Some(at) = address
                 && let Some(sure) = consumed.addresses_at_pointers.get(&at)
-                && let Some(register) = convention.indirect_result()
+                && pass_address(*convention, args, undecided, *sure)
             {
-                *undecided |= !sure || args.is_none();
-                if *sure {
-                    args.get_or_insert_default().push(Expr::reg(register, 64));
-                    ir.calls.result_addresses.insert(at);
-                }
+                *result_address_known = true;
+                ir.calls.result_addresses.insert(at);
             }
             used = false;
             written.clear();
@@ -700,11 +772,13 @@ pub(super) fn pass_declared(
         if call.args.as_ref().is_some_and(|args| args.len() == count) {
             call.floats_named = true;
             call.undecided = false;
+            call.result_address_known = call.convention.indirect_result().is_some();
         }
         if let (Some(signature), Some(declared)) = (signature, declared) {
             super::callees::define(ir, &declared.unit);
             ir.calls.pointer_signatures.insert(found.at, signature);
         }
+        ir.calls.result_addresses.remove(&found.at);
         ir.calls.pointer_calls.insert(found.at, found.function);
     }
 }

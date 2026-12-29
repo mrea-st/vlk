@@ -159,14 +159,16 @@ fn calls_through_declared_pointers_pass_the_address_of_a_result_in_memory() {
 #[test]
 fn calls_through_pointers_pass_the_address_of_a_result_in_a_register_of_its_own() {
     let source = "struct big { long a, b, c, d, e; };\n\
-                  struct ops { struct big (*big)(long); long (*count)(long); };\n\
+                  struct ops { struct big (*big)(long); long (*count)(long); struct big (*scaled)(double); };\n\
                   long local(struct ops *o, long x) {\n\
                       struct big r = o->big(x); return r.a + r.e; }\n\
                   struct big given(struct ops *o, long x) {\n\
                       o->count(x); struct big r = o->big(x); r.b++; return r; }\n\
                   struct big left(struct ops *o, long x) {\n\
                       struct big r = o->big(x); r.b++; return r; }\n\
-                  long counted(struct ops *o, long x) { return o->count(x) + 1; }\n";
+                  long counted(struct ops *o, long x) { return o->count(x) + 1; }\n\
+                  long scaled(struct ops *o, double x) {\n\
+                      struct big r = o->scaled(x * 2); return r.a + r.e; }\n";
     for target in ["aarch64-linux-gnu", "arm64-apple-macos"] {
         for level in ["-O0", "-O2"] {
             let target_flag = format!("--target={target}");
@@ -182,6 +184,7 @@ fn calls_through_pointers_pass_the_address_of_a_result_in_a_register_of_its_own(
                 ("given", optimized, None),
                 ("left", false, Some(false)),
                 ("counted", false, Some(true)),
+                ("scaled", true, None),
             ] {
                 let code = decompiled(&mut binary, name);
                 let what = format!("{target} {level}\n{code}");

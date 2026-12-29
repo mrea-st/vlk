@@ -111,7 +111,6 @@ fn application_of_blocks(
         entry_alignment: None,
         returned: Some(64),
         narrow_results: BTreeSet::new(),
-        without_result_address: BTreeSet::new(),
         single_arguments: BTreeMap::new(),
         scratch_reads: BTreeMap::new(),
         narrow_registers: BTreeSet::new(),

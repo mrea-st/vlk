@@ -43,6 +43,7 @@ void sub_210558(void);
 == 0x210334 -
 -- decompile
 /* vlk pseudo-C: sub_210334 @ 0x210334 */
+/* ref: 0x200158 .rodata */
 /* ref: 0x2205e8 .bss */
 int32_t sub_210334(int32_t a0) {
     switch (a0) {
@@ -101,6 +102,7 @@ int32_t sub_210334(int32_t a0) {
     return g_2205e8;
 }
 -- references
+0x200158 .rodata
 0x2205e8 .bss
 
 == 0x210418 -

@@ -410,9 +410,9 @@ int64_t Virtual___Virtual_884(int64_t a0) {
 -- decompile
 /* vlk pseudo-C: virtual thunk to Virtual::~Virtual() @ 0x88c */
 int64_t virtual_thunk_to_Virtual___Virtual_88c(uint64_t *a0) {
-    int64_t v2 = (uintptr_t)((uint8_t *)a0 + *(uint64_t *)(*a0 - 0x20));
-    Virtual___Virtual_884(v2);
-    return v2;
+    int64_t v1 = (uintptr_t)((uint8_t *)a0 + *(uint64_t *)(*a0 - 0x20));
+    Virtual___Virtual_884(v1);
+    return v1;
 }
 
 == 0x89c _dispatch
@@ -492,25 +492,25 @@ L_9ac:;
 /* vlk pseudo-C: _catch_many @ 0x9c0 */
 int64_t catch_many(int64_t a0) {
     uint32_t *v4;
-    uint32_t v8;
+    uint32_t v5;
 
     return imported_value(a0);
 /* landing pad: an exception thrown by a call at 0x9cc-0x9d0 arrives here */
 L_9dc:;
-    void *v6 = vlk_exception_value();
+    void *v7 = vlk_exception_value();
     int32_t v3 = vlk_exception_selector();
     if (v3 == 3) {
-        v4 = __cxa_begin_catch(v6);
-        v8 = 1;
+        v4 = __cxa_begin_catch(v7);
+        v5 = 1;
     } else {
-        v4 = __cxa_begin_catch(v6);
+        v4 = __cxa_begin_catch(v7);
         if (v3 != 2) {
             __cxa_end_catch();
             return 0xffffffff;
         }
-        v8 = 2;
+        v5 = 2;
     }
-    uint32_t v9 = *v4 + v8;
+    uint32_t v9 = *v4 + v5;
     __cxa_end_catch();
     return v9;
 }
@@ -542,8 +542,7 @@ L_a3c:;
             _Unwind_Resume(v9);
         }
         uint32_t *v8 = __cxa_begin_catch(v9);
-        uint32_t v5 = *v8;
-        v10 = v5 + 3;
+        v10 = *v8 + 3;
     }
     __cxa_end_catch();
     return v10;
@@ -556,10 +555,9 @@ L_a64:;
         _Unwind_Resume(v12);
     }
     uint32_t *v13 = __cxa_begin_catch(v12);
-    uint32_t v14 = *v13;
-    uint32_t v15 = v14 + 3;
+    uint32_t v14 = *v13 + 3;
     __cxa_end_catch();
-    return v15;
+    return v14;
 }
 
 == 0xa98 _catch_cleanup

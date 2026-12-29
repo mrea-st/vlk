@@ -88,7 +88,7 @@ int stream_run(struct stream *strm, int flush) {
     if (v1 == 0 || v1->owner != strm) {
         return -2;
     }
-    int32_t v4 = state_step(v1, flush);
+    int32_t v2 = state_step(v1, flush);
     strm->total += v1->pending;
-    return v4;
+    return v2;
 }

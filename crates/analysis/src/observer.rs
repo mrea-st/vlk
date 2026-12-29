@@ -27,8 +27,6 @@ fn control_within(ir: &FunctionIr) -> Option<(u64, &Stmt)> {
 #[derive(Clone, Debug, Default)]
 pub struct Callees {
     pub narrow_results: Vec<u64>,
-    /// The callees that take no result address in `AArch64`'s x8.
-    pub without_result_address: Vec<u64>,
     /// The positions at which a callee takes a `float`, the low half of the register, if
     /// a vector register passes the argument there. Another argument may be at one too.
     pub single_arguments: std::collections::BTreeMap<u64, Vec<usize>>,

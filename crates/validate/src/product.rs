@@ -145,9 +145,6 @@ pub struct Application {
     /// Callees the pass takes to return 32-bit values, as their summaries
     /// find them.
     pub narrow_results: BTreeSet<u64>,
-    /// Callees the pass takes to read no result address in `AArch64`'s x8,
-    /// as their summaries find them.
-    pub without_result_address: BTreeSet<u64>,
     /// The arguments, by position and the vector register that holds each, of which a
     /// callee takes a single-precision float.
     pub single_arguments: BTreeMap<u64, BTreeSet<(usize, RegisterIndex)>>,
@@ -245,7 +242,6 @@ impl Application {
             entry_alignment,
             returned,
             narrow_results,
-            without_result_address,
             single_arguments,
             scratch_reads,
             narrow_registers,
@@ -281,7 +277,6 @@ impl Application {
              frames {frames:?}\nconvention {convention:?}\n\
              entry_alignment {entry_alignment:?}\nreturned {returned:?}\n\
              narrow_results {narrow_results:?}\n\
-             without_result_address {without_result_address:?}\n\
              single_arguments {single_arguments:?}\n\
              scratch_reads {scratch_reads:?}\nnarrow_registers {narrow_registers:?}\n\
              entry_pairs {entry_pairs:?}\nentry_halves {entry_halves:?}\n\

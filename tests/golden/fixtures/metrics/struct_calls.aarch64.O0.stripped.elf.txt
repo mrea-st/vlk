@@ -81,7 +81,7 @@ int32_t sub_2103a0(struct S3 *a0, int32_t a1) {
     if (v1 == 0 || v1->f_0 != a0) {
         return -2;
     }
-    int32_t v4 = sub_2102c0(v1, a1);
+    int32_t v2 = sub_2102c0(v1, a1);
     a0->f_18 += v1->f_10;
-    return v4;
+    return v2;
 }

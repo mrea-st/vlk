@@ -14,7 +14,6 @@
 extern uint64_t g_1000081e0; /* address: 0x1000081e0 */
 extern uint8_t _NSConcreteGlobalBlock_100004020; /* address: 0x100004020 */
 /* Initial pointer: _NSConcreteGlobalBlock, byte addend 0. */
-extern uint8_t g_100008000; /* address: 0x100008000 */
 
 int64_t sub_1000009dc(int64_t a0, uint64_t a1);
 uint64_t objc_msgSend();
@@ -60,15 +59,12 @@ int64_t _Counter_twice__(int64_t a0, int64_t a1, uint64_t a2) {
 -- decompile
 /* vlk pseudo-C: sub_100000960 @ 0x100000960 */
 /* ref: 0x100004060 __got */
-/* ref: 0x100008000 __objc_const */
 /* ref: 0x1000081e0 -> 0x100000a3a "add:with:" */
 int64_t sub_100000960(int64_t a0, int64_t a1, int64_t a2) {
-    uint32_t v2 = (uintptr_t)&g_100008000;
     return /* unknown call arguments */ objc_msgSend(a0, g_1000081e0 /* @selector(add:with:) */, a1, a2);
 }
 -- references
 0x100004060 __got
-0x100008000 __objc_const
 0x1000081e0 -> 0x100000a3a "add:with:"
 
 == 0x1000009a4 -

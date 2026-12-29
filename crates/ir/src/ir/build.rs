@@ -397,6 +397,7 @@ impl Call {
             argument_bytes: None,
             next: None,
             undecided: false,
+            result_address_known: false,
         }
     }
 
