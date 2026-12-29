@@ -81,7 +81,8 @@ fn call_inputs(
         let address = Expr::reg(*register, 64);
         let lists =
             |args: &Option<Vec<Expr>>| args.as_deref().and_then(<[_]>::last) == Some(&address);
-        !lists(old_args) && lists(&new_args)
+        let longer = (old_args.iter().zip(&new_args)).all(|(old, new)| old.len() < new.len());
+        longer && !lists(old_args) && lists(&new_args)
     });
     if let Some(register) = address {
         new_args.as_mut().and_then(Vec::pop);

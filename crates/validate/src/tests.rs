@@ -689,6 +689,15 @@ fn a_call_may_list_the_address_of_its_result_after_its_arguments() {
         let other = verdict(before.clone(), whole(1), vec![whole(0), whole(10)]);
         assert_ne!(other, product::Verdict::Proved, "{before:?}");
     }
+    // A last argument may come from that register and be no such address.
+    let before = Some(vec![whole(0), whole(1)]);
+    let copied = verdict(before.clone(), whole(1), vec![whole(0), whole(8)]);
+    assert_eq!(copied, product::Verdict::Proved);
+    let other = verdict(before, whole(2), vec![whole(0), whole(8)]);
+    assert!(
+        matches!(other, product::Verdict::NotProved { .. }),
+        "{other:?}"
+    );
 }
 
 fn returning(value: Expr) -> FunctionIr {
