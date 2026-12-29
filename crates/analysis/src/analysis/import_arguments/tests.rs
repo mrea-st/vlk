@@ -63,8 +63,12 @@ fn image() -> vlk_loader::loader::Image {
     vlk_loader::loader::Image::from_code(vlk_base::target::Isa::AArch64, 0, Vec::new())
 }
 
-/// Each statement as an instruction of its own.
 fn sites(blocks: Vec<Vec<Stmt>>) -> Vec<Site> {
+    sites_to(blocks, &[IMPORT])
+}
+
+/// Each statement as an instruction of its own.
+fn sites_to(blocks: Vec<Vec<Stmt>>, targets: &[u64]) -> Vec<Site> {
     let mut next = 0;
     let blocks: Vec<Block> = blocks
         .into_iter()
@@ -96,7 +100,7 @@ fn sites(blocks: Vec<Vec<Stmt>>) -> Vec<Site> {
         &image(),
         &blocks,
         Convention::Aapcs64,
-        &std::iter::once(IMPORT).collect(),
+        &targets.iter().copied().collect(),
         &Default::default(),
         &|_| vlk_program::program::FloatLeft::Float,
     )
@@ -1696,4 +1700,15 @@ fn a_path_that_never_reaches_the_call_hides_no_argument() {
     let falls = vec![vec![call(OTHER), assign(0, load(19)), call(IMPORT), ret()]];
     assert_eq!(passed(vec![sets(19), falls.clone()]), (2, false));
     assert_eq!(passed(vec![falls, sets(19)]), (1, true));
+}
+
+#[test]
+fn a_loop_goes_back_to_a_block_that_is_a_call() {
+    // mov x0, #1; b: bl make; mov x0, #0; cbz x9, b; ret
+    let blocks = vec![
+        vec![assign(0, Expr::number(1))],
+        vec![call(IMPORT), assign(0, Expr::number(0)), branch(9, 0x1100)],
+        vec![ret()],
+    ];
+    assert!(!sites_to(blocks, &[IMPORT, 0x1100]).is_empty());
 }

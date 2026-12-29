@@ -3,7 +3,7 @@
 //! it or one member of what that points to.
 
 use std::cell::LazyCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -30,6 +30,8 @@ struct Calls {
     /// What each shows, once for every way its code is laid out.
     sites: BTreeMap<u64, Vec<Site>>,
     pointers: FxHashMap<u64, Pointer>,
+    /// What those through each pointer show together.
+    shown: BTreeMap<Pointer, IntegersShown>,
 }
 
 impl Calls {
@@ -90,47 +92,44 @@ impl Calls {
             site.values.dropped = 0;
             sites.entry(!site.target).or_default().push(site);
         }
-        Some(Self { sites, pointers })
-    }
-
-    /// What the calls show together that go through the same pointer as the one at `at`.
-    fn shown(&self, program: &Program, address: u64, at: u64) -> IntegersShown {
-        let own = &self.sites[&at];
-        let Some(pointer) = self.pointers.get(&at) else {
-            return counts::shown(own);
-        };
-        let beside = self.through(pointer);
-        let Some(variable) = pointer.variable() else {
-            return beside;
-        };
-        let others = reaching(program, variable);
-        (others.iter().filter(|other| **other != address)).fold(beside, |shown, other| {
-            let calls = program.facts().variable_calls.get_or(*other, || {
-                let blocks = lifted(program, *other);
-                let calls = blocks.and_then(|blocks| Self::of(program, *other, &blocks));
-                let calls = calls.map_or_else(Vec::new, |calls| {
-                    let variables = calls.pointers.values().filter_map(Pointer::variable);
-                    let variables: BTreeSet<u64> = variables.collect();
-                    let shown = |variable| {
-                        let held = |pointer: &&Pointer| pointer.variable() == Some(variable);
-                        let pointer = calls.pointers.values().find(held)?;
-                        Some((variable, calls.through(pointer)))
-                    };
-                    variables.into_iter().filter_map(shown).collect()
-                });
-                drop_lift(program, *other);
-                calls.into()
-            });
-            let here = calls.iter().filter(|(held, _)| *held == variable);
-            here.fold(shown, |shown, (_, calls)| shown.with(*calls))
+        let mut through: BTreeMap<&Pointer, Vec<&Site>> = BTreeMap::new();
+        for (at, sites) in &sites {
+            if let Some(pointer) = pointers.get(at) {
+                through.entry(pointer).or_default().extend(sites);
+            }
+        }
+        let shown = (through.into_iter())
+            .map(|(pointer, sites)| (pointer.clone(), counts::shown(sites)))
+            .collect();
+        Some(Self {
+            sites,
+            pointers,
+            shown,
         })
     }
 
-    fn through(&self, pointer: &Pointer) -> IntegersShown {
-        let same = |at: &u64| self.pointers.get(at) == Some(pointer);
-        counts::shown(
-            (self.sites.iter()).flat_map(|(at, sites)| sites.iter().filter(move |_| same(at))),
-        )
+    /// Adds what the other functions of the program show of the variables this one, at
+    /// `address`, calls through.
+    fn join(&mut self, program: &Program, address: u64) {
+        for (pointer, shown) in &mut self.shown {
+            let Some(variable) = pointer.variable() else {
+                continue;
+            };
+            let others = reaching(program, variable).iter();
+            for other in others.filter(|other| **other != address) {
+                let calls = program.facts().variable_calls.get_or(*other, || {
+                    let blocks = lifted(program, *other);
+                    let calls = blocks.and_then(|blocks| Self::of(program, *other, &blocks));
+                    drop_lift(program, *other);
+                    let shown = calls.into_iter().flat_map(|calls| calls.shown);
+                    shown
+                        .filter_map(|(pointer, shown)| Some((pointer.variable()?, shown)))
+                        .collect()
+                });
+                let here = calls.iter().filter(|(held, _)| *held == variable);
+                *shown = here.fold(*shown, |shown, (_, calls)| shown.with(*calls));
+            }
+        }
     }
 }
 
@@ -212,15 +211,17 @@ fn find(program: &Program, address: u64) -> FxHashMap<u64, PointerCall> {
     let Some(blocks) = lifted(program, address) else {
         return found;
     };
-    let Some(calls) = Calls::of(program, address, &blocks) else {
+    let Some(mut calls) = Calls::of(program, address, &blocks) else {
         return found;
     };
+    calls.join(program, address);
     let image = program.image();
     let convention = crate::lift::convention_of(program, address);
     let read = || reads_of(program, address, &blocks);
     let known = LazyCell::new(|| parameters_of(program, address, read()));
     for (at, sites) in &calls.sites {
-        let shown = calls.shown(program, address, *at);
+        let shown = calls.pointers.get(at).map(|pointer| calls.shown[pointer]);
+        let shown = shown.unwrap_or_else(|| counts::shown(sites));
         let mut sites = sites.clone();
         let (mut open, mut handed) = (false, false);
         for site in &mut sites {

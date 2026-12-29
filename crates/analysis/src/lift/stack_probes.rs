@@ -135,25 +135,40 @@ pub(crate) fn drop_stack_probes(blocks: &mut [Block], program: &Program) {
 /// A large frame may also be made page by page, touching each. Makes it at once, in the block
 /// before the loop.
 pub(super) fn join_probe_loops(blocks: &mut Vec<Block>, isa: Isa) {
+    let again = |block: &Block| {
+        let last = block.stmts.last();
+        last.is_some_and(|last| last.targets().any(|target| *target == block.start))
+    };
+    if !blocks.iter().any(again) {
+        return;
+    }
+    // How many branches lead to each block.
+    let mut branches: FxHashMap<u64, usize> = FxHashMap::default();
+    for target in (blocks.iter().flat_map(|block| &block.stmts)).flat_map(Stmt::targets) {
+        *branches.entry(*target).or_default() += 1;
+    }
     let mut index = 1;
     while index < blocks.len() {
-        let Some(mut stmts) = probe_loop(blocks, index, isa) else {
+        let found = (branches.get(&blocks[index].start) == Some(&1))
+            .then(|| probe_loop(blocks, index, isa))
+            .flatten();
+        let Some(mut stmts) = found else {
             index += 1;
             continue;
         };
         blocks.remove(index);
         let before = &mut blocks[index - 1].stmts;
-        before.pop_if(|last| matches!(last.kind, StmtKind::Brif { .. }));
-        if (blocks.get(index)).is_some_and(|next| !jumped_to(blocks, next.start)) {
+        if let Some(last) = before.pop_if(|last| matches!(last.kind, StmtKind::Brif { .. })) {
+            for target in last.targets() {
+                branches.entry(*target).and_modify(|count| *count -= 1);
+            }
+        }
+        let next = blocks.get(index).map(|next| next.start);
+        if next.is_some_and(|next| branches.get(&next).is_none_or(|count| *count == 0)) {
             stmts.extend(blocks.remove(index).stmts);
         }
         blocks[index - 1].stmts.extend(stmts);
     }
-}
-
-fn jumped_to(blocks: &[Block], start: u64) -> bool {
-    let mut stmts = blocks.iter().flat_map(|block| &block.stmts);
-    stmts.any(|stmt| stmt.targets().any(|target| *target == start))
 }
 
 /// The least distance between two probes: a loop that moves less may fill what it makes.
@@ -233,7 +248,8 @@ impl Offsets {
     }
 }
 
-/// What the block at `index` does in all, if it is a loop that only makes a frame.
+/// What the block at `index`, which no other block branches to, does in all, if it is a loop
+/// that only makes a frame.
 fn probe_loop(blocks: &[Block], index: usize, isa: Isa) -> Option<Vec<Stmt>> {
     let Block { start, stmts } = &blocks[index];
     let (last, body) = stmts.split_last()?;
@@ -247,10 +263,7 @@ fn probe_loop(blocks: &[Block], index: usize, isa: Isa) -> Option<Vec<Stmt>> {
     else {
         return None;
     };
-    if target != start
-        || jumped_to(&blocks[..index], *start)
-        || jumped_to(&blocks[index + 1..], *start)
-    {
+    if target != start {
         return None;
     }
     let mut before = Offsets::new(isa);

@@ -3366,7 +3366,12 @@ fn sites_of(
                             if matches!(vlk_ir::ir::visit::low_word(value), Expr::Reg { .. }) =>
                         {
                             let mut after = blocks[block].stmts[position + 1..].iter();
-                            let next = after.find(|stmt| given::reads_itself(stmt, dest.index));
+                            let next = after.find(|stmt| {
+                                given::reads_itself(stmt, dest.index)
+                                    || vlk_ir::ir::visit::statement_writes_register(
+                                        stmt, dest.index,
+                                    )
+                            });
                             if integers.contains(&dest.index) {
                                 entry_elsewhere |= 1 << argument;
                             } else if next
@@ -4033,7 +4038,12 @@ fn passes_a_value(
         && match value {
             // Nothing is set up after what is cleared.
             Expr::Const(0, _) => {
-                let end = if call.0 == block { call.1 } else { stmts.len() };
+                // One in a loop may come after the call, or go on to the block that is the call.
+                let end = if call.0 == block && call.1 > position {
+                    call.1.min(stmts.len())
+                } else {
+                    stmts.len()
+                };
                 stmts[position + 1..end].iter().all(|stmt| {
                     matches!(&stmt.kind, StmtKind::Assign { value, .. }
                         if matches!(value, Expr::Const(0, _)))

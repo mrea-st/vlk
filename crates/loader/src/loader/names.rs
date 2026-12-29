@@ -156,14 +156,11 @@ impl<'a> Bracketed<'a> {
 fn cpp(name: &str) -> NameParts {
     let mut name = simpler(name);
     let mut cold = String::new();
-    while let Some(start) = name.find(" [clone ") {
-        let end = name[start..].find(']').map_or(name.len(), |at| start + at);
-        let copy = &name[start + " [clone ".len()..end];
+    name = without_marks(&name, " [clone ", |copy| {
         if copy.starts_with(".cold") {
             cold = copy.to_owned();
         }
-        name.replace_range(start..name.len().min(end + 1), "");
-    }
+    });
     if let Some(at) = name.find(".cold") {
         cold = name.split_off(at);
     }
@@ -229,18 +226,25 @@ fn after_decltype(text: &str) -> &str {
     text
 }
 
+/// `name` without the parts from `mark` to the bracket after it, each of which `seen` is given.
+fn without_marks(name: &str, mark: &str, mut seen: impl FnMut(&str)) -> String {
+    let mut parts = name.split(mark);
+    let mut kept = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let (inside, after) = part.split_once(']').unwrap_or((part, ""));
+        seen(inside);
+        kept.push_str(after);
+    }
+    kept
+}
+
 /// A C++ name with the standard library's own as the source has them.
 fn simpler(name: &str) -> String {
     let mut name = name
         .replace("(anonymous namespace)", "{anon}")
         .replace("std::__1::", "std::")
         .replace("std::__cxx11::", "std::");
-    while let Some(start) = name.find("[abi:") {
-        let end = name[start..]
-            .find(']')
-            .map_or(name.len(), |at| start + at + 1);
-        name.replace_range(start..end, "");
-    }
+    name = without_marks(&name, "[abi:", |_| {});
     for space in ["", " "] {
         let long =
             format!("std::basic_string<char, std::char_traits<char>, std::allocator<char>{space}>");
@@ -367,7 +371,14 @@ struct RustPath {
 }
 
 impl RustPath {
+    /// The types within types that are taken apart; a file may nest any number.
+    const NESTED: usize = 64;
+
     fn of(name: &str) -> Self {
+        Self::within(name, Self::NESTED)
+    }
+
+    fn within(name: &str, left: usize) -> Self {
         let bracketed = Bracketed::new(name);
         let mut path = Self::default();
         let mut start = 0;
@@ -382,10 +393,10 @@ impl RustPath {
             {
                 owner = pointed;
             }
-            if owner.starts_with(['(', '[']) {
+            if left == 0 || owner.starts_with(['(', '[']) {
                 path.names.push(owner.to_owned());
             } else {
-                path = Self::of(owner);
+                path = Self::within(owner, left - 1);
             }
             path.implemented = parts
                 .get(1)
@@ -414,6 +425,19 @@ mod tests {
     fn of(name: &str, language: Language) -> [String; 3] {
         let parts = parts(name, Some(language));
         [parts.scope, parts.own, parts.rest]
+    }
+
+    #[test]
+    fn a_name_nested_without_end_is_taken_apart() {
+        let depth = 20_000;
+        let name = format!("{}a{}::own", "<".repeat(depth), ">".repeat(depth));
+        assert_eq!(of(&name, Language::Rust)[1], "own");
+        assert_eq!(
+            crates("<<<a::B as c::D>::E as f::G>::H as i::J>::own"),
+            ["a", "i"]
+        );
+        let name = format!("own{}", "[abi:x]".repeat(depth));
+        assert_eq!(of(&name, Language::Cpp)[1], "own");
     }
 
     #[test]

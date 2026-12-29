@@ -74,6 +74,10 @@ pub(crate) fn reaching(
     let mut known: FxHashSet<Piece> = functions.iter().copied().collect();
     let mut from: FxHashMap<Piece, Vec<Piece>> = FxHashMap::default();
     let mut jumping: Vec<Piece> = Vec::new();
+    // Pieces overlap where branches lead to many places in one function. Those past what any
+    // program needs count as jumping, which only has more code lifted.
+    let code = (functions.iter()).fold(0_u64, |code, (_, size)| code.saturating_add(*size));
+    let mut allowed = code.saturating_mul(16).saturating_add(1 << 24);
     let mut unread: Vec<Piece> = known.iter().copied().collect();
     while !unread.is_empty() {
         let read = vlk_base::parallel::map(&unread, |&(start, size)| {
@@ -99,7 +103,12 @@ pub(crate) fn reaching(
                 for to in after(image, target) {
                     from.entry(to).or_default().push(piece);
                     if known.insert(to) {
-                        next.push(to);
+                        if to.1 <= allowed {
+                            allowed -= to.1;
+                            next.push(to);
+                        } else {
+                            jumping.push(to);
+                        }
                     }
                 }
             }
@@ -150,5 +159,31 @@ mod tests {
         let program = Program::new(image);
         let found = reaching(&program, &functions, None).expect("no deadline");
         assert_eq!(found, [functions[0], functions[2]]);
+    }
+
+    #[test]
+    fn branches_all_over_a_function_are_read_in_bounded_time() {
+        // One function branches to each instruction of another, which only returns.
+        let (branches, size) = (20_000_u32, 40_000_u32);
+        let words = (0..branches + size).map(|at| {
+            // b .+4*(branches+1), or ret
+            let branch = 0x1400_0000 | (branches + 1);
+            if at < branches { branch } else { 0xd65f_03c0 }
+        });
+        let code = words.flat_map(u32::to_le_bytes).collect();
+        let mut image = Image::from_code(Isa::AArch64, 0x1000, code);
+        image.functions.clear();
+        let first = u64::from(branches) * 4;
+        let functions = [(0x1000, first), (0x1000 + first, u64::from(size) * 4)];
+        for (addr, size) in functions {
+            let source = NameSource::Prologue;
+            upsert(&mut image.functions, addr, None, Some(size), source);
+        }
+        let program = Program::new(image);
+        // More than any program has to be read counts as a jump.
+        assert_eq!(
+            reaching(&program, &functions, None).unwrap(),
+            [functions[0]]
+        );
     }
 }
