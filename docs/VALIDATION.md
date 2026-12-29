@@ -53,7 +53,7 @@ run does not check it again, even after the checker changed, while it allows no 
 run that left it undecided: it took the whole time limit and proved nothing, and such checks were
 two fifths of the checking time of one large fixture measured without kept answers. This never
 keeps a proof; it only delays finding a check a changed checker would refute.
-`VLK_VALIDATE_RETRY=1` checks them again, with four times the time limit.
+`VLK_VALIDATE_RETRY=1` checks them again, with ten times the time limit.
 
 The workflow takes what to check from its option `again`:
 

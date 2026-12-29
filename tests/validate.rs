@@ -493,10 +493,14 @@ fn carried<'a>(
 /// 0.50 and 1.86 times the first run's time.
 const SLOWER: u64 = 4;
 
-/// The time a check gets: `SLOWER` times the run's when an earlier run proved it
-/// in at least one part in `SLOWER` of that, so that a slower machine proves it too.
+/// How many times longer a marked check may take: a few of the largest functions need
+/// more than `SLOWER` times the run's time on every machine of the workflow.
+const LONGER: u64 = 10;
+
+/// The time a check gets: `LONGER` times the run's when an earlier run proved it near
+/// that, so that a slower machine proves it too, or left it undecided.
 fn allowed(seconds: Option<u64>, marked: bool) -> Option<u64> {
-    seconds.map(|seconds| if marked { SLOWER * seconds } else { seconds })
+    seconds.map(|seconds| if marked { LONGER * seconds } else { seconds })
 }
 
 /// Whether a check proved in `elapsed` seconds could run out of `seconds` on a
@@ -508,7 +512,7 @@ fn near(elapsed: f64, seconds: Option<u64>) -> bool {
 #[test]
 fn a_check_proved_near_the_limit_gets_more_time() {
     assert_eq!(allowed(Some(60), false), Some(60));
-    assert_eq!(allowed(Some(60), true), Some(240));
+    assert_eq!(allowed(Some(60), true), Some(600));
     assert_eq!(allowed(None, true), None);
     assert!(near(15.0, Some(60)));
     assert!(!near(14.9, Some(60)));
