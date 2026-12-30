@@ -140,7 +140,7 @@ pub fn collect(ir: &FunctionIr, program: &Program) -> Vec<Reference> {
                     ..
                 } => {
                     for pair in args.windows(2) {
-                        found.sized((block, index), pair, literals == Some(true));
+                        found.sized((block, index), pair);
                     }
                 }
                 _ => {}
@@ -319,30 +319,19 @@ impl Found<'_> {
                 });
             }
         }
-        // Without the language of the code, the callee decides: a library
-        // function no prototype describes takes text as C does, up to its
-        // zero byte, so a number passed after the text is its length only
-        // where that zero byte follows. Any other callee given a pointer and
-        // a length reads that many bytes, whatever follows them.
-        let terminated = self.literals.unwrap_or_else(|| {
-            prototype.is_none()
-                && (through.is_some_and(|through| {
-                    vlk_prototypes::prototypes::import_name(image, through).is_some()
-                }) || target
-                    .and_then(|target| image.functions.get(&target))
-                    .is_some_and(|function| function.is_import_stub()))
-        });
         for (position, pair) in args.windows(2).enumerate() {
             if c_string(position) {
                 continue;
             }
-            self.sized(at, pair, terminated);
+            self.sized(at, pair);
         }
     }
 
     /// A pointer and a length, as Go and Rust pass a string, name that many characters
-    /// with no terminating zero.
-    fn sized(&mut self, (block, index): (usize, usize), pair: &[Expr], terminated: bool) {
+    /// with no terminating zero. Where the language is not known, the number may be anything
+    /// else: the text up to its zero byte has the bytes a callee reads either way, and only
+    /// one that no zero byte follows is as long as the number tells.
+    fn sized(&mut self, (block, index): (usize, usize), pair: &[Expr]) {
         for (addr, length) in constant_pairs(
             self.ir,
             &self.cfg.predecessors,
@@ -351,6 +340,8 @@ impl Found<'_> {
             &pair[0],
             &pair[1],
         ) {
+            let terminated =
+                (self.literals).unwrap_or_else(|| self.image.c_string(addr, u64::MAX).is_some());
             self.measured.push(Measured {
                 addr,
                 length,
@@ -746,7 +737,7 @@ mod tests {
     #[test]
     fn a_length_chosen_with_its_pointer_names_that_many_bytes() {
         let data = 0x20000;
-        let program = program(data);
+        let program = in_language(data, vlk_loader::loader::language::Language::Rust);
         let assign = |register: RegisterIndex, value: Expr| {
             Stmt::assign(vlk_ir::ir::RegRef::new(register, 8), value)
         };
@@ -826,7 +817,8 @@ mod tests {
             Stmt::ret(Expr::number(0)),
         ]);
         let ir = crate::testing::function(Isa::X86_64, bodies);
-        let found = collect(&ir, &program(data));
+        let program = in_language(data, vlk_loader::loader::language::Language::Rust);
+        let found = collect(&ir, &program);
         assert_eq!(found[0].text.as_deref(), Some("%s: f"));
     }
 
@@ -899,13 +891,29 @@ mod tests {
                 },
                 &[(0, FULL), (TAIL, UNLOCK)],
             ),
-            // Go and Rust pass a string as a pointer and a length, and the
-            // bytes after it are often the next string rather than a zero byte.
             (
-                "a pointer passed with its length names that many bytes",
+                "a number after text passed to a function is no length",
                 &[None],
                 |d| vec![call(INTERNAL, vec![Expr::address(d), Expr::number(5)])],
-                &[(0, FIVE)],
+                &[(0, FULL)],
+            ),
+            (
+                "a number after text passed through a pointer is no length",
+                &[None],
+                |d| {
+                    let args = vec![Expr::address(d), Expr::number(5)];
+                    let through = Expr::reg(0, 64);
+                    vec![Stmt::from(
+                        Call::through(through, Convention::SysV).with_args(args),
+                    )]
+                },
+                &[(0, FULL)],
+            ),
+            (
+                "a number returned after text is no length",
+                &[None],
+                |d| vec![returned(d, 5)],
+                &[(0, FULL)],
             ),
             (
                 "a string also used without a length ends at its zero byte",
@@ -920,7 +928,7 @@ mod tests {
             ),
             (
                 "the longest of the lengths passed with a string counts",
-                &[None, Some(Language::Rust)],
+                rust_go,
                 |d| {
                     vec![
                         call(INTERNAL, vec![Expr::address(d), Expr::number(2)]),
@@ -1000,7 +1008,7 @@ mod tests {
                 &[(0, FIVE)],
             ),
             (
-                "a language of unknown strings follows the callee",
+                "a language of unknown strings reads them to their zero byte",
                 &[Some(Language::Other)],
                 |d| {
                     vec![
@@ -1008,7 +1016,7 @@ mod tests {
                         call(INTERNAL, vec![Expr::address(d + TAIL), Expr::number(3)]),
                     ]
                 },
-                &[(0, FULL), (TAIL, Some("unl"))],
+                &[(0, FULL), (TAIL, UNLOCK)],
             ),
             (
                 "Go returns a string with its length",
@@ -1090,6 +1098,35 @@ mod tests {
                         "{name}: {language:?} {data:#x}"
                     );
                 }
+            }
+        }
+    }
+
+    /// A program of Go or Rust that nothing shows to be one may keep a text that no zero byte
+    /// follows.
+    #[test]
+    fn a_text_that_no_zero_byte_follows_is_as_long_as_the_number_after_it() {
+        use vlk_loader::loader::language::Language;
+        let data = 0x20000;
+        for (language, expected) in [
+            (None, Some("%s: f")),
+            (Some(Language::Other), Some("%s: f")),
+            (Some(Language::Go), Some("%s: f")),
+            (Some(Language::C), None),
+        ] {
+            for callee in [INTERNAL, UNKNOWN_IMPORT] {
+                let mut program = match language {
+                    Some(language) => in_language(data, language),
+                    None => program(data),
+                };
+                let section = program.image_mut().sections.last_mut().unwrap();
+                (section.size, section.file_size) = (TAIL + 10, TAIL + 10);
+                let passed = call(callee, vec![Expr::address(data), Expr::number(5)]);
+                assert_eq!(
+                    texts(&program, vec![passed]),
+                    [(data, expected.map(str::to_owned))],
+                    "{language:?} {callee:#x}"
+                );
             }
         }
     }
