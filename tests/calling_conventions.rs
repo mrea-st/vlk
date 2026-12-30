@@ -1066,6 +1066,33 @@ __asm__(".text; .type other, @function; other: movl $9, %eax; ret; .size other, 
     assert_passed(&mut binary, "one", "full", &[8]);
 }
 
+/// The vector register that copies a structure is no result, also where the integer one holds
+/// only what a check of the stack guard left. One that a function loads for nothing else is.
+#[test]
+fn a_vector_that_is_only_copied_is_no_result() {
+    let source = r#"
+#define ENTER "subq $24, %rsp; movq %fs:40, %rax; movq %rax, 8(%rsp);"
+#define LEAVE "movq 8(%rsp), %rax; subq %fs:40, %rax; jne 1f; addq $24, %rsp; ret;" \
+    "1: call __stack_chk_fail;"
+#define FUNCTION(name, body) ".globl " name "; .type " name ", @function; " name ": " body \
+    ".size " name ", .-" name ";"
+#define COPY "movups (%rsi), %xmm0; movups %xmm0, (%rdi);"
+__asm__(".text;" FUNCTION("copied", COPY "ret;") FUNCTION("checked", ENTER COPY LEAVE)
+    FUNCTION("loaded", ENTER "movsd (%rdi), %xmm0;" LEAVE)
+    FUNCTION("both", ENTER "movsd (%rsi), %xmm0; movsd %xmm0, (%rdi);" LEAVE));
+"#;
+    let mut binary = functions("x86_64-linux-gnu", "vector-copied", &[], source);
+    for (name, result) in [
+        ("copied", "void"),
+        ("checked", "void"),
+        ("loaded", "double"),
+        ("both", "double"),
+    ] {
+        let code = printed(&mut binary, name);
+        assert!(code.contains(&format!("\n{result} {name}(")), "{code}");
+    }
+}
+
 /// A register pushed before a call of a variadic function only to keep the stack aligned is no
 /// parameter where the format asks for no more, whatever another call finds in its place. One
 /// that it asks for is, one that each caller sets, and the format itself.

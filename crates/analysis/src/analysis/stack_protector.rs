@@ -117,9 +117,8 @@ fn compared(stmts: &[Stmt]) -> FxHashSet<RegisterIndex> {
     found
 }
 
-/// What a register holds at the end of the block at `index`, where one assignment alone reaches
-/// it.
-fn held(blocks: &[Block], cfg: &vlk_ir::ir::cfg::Cfg, index: usize, expr: &Expr) -> Option<Expr> {
+/// What a register holds before the statement at `place`, where one assignment alone reaches it.
+fn held(blocks: &[Block], cfg: &vlk_ir::ir::cfg::Cfg, place: Place, expr: &Expr) -> Option<Expr> {
     let Expr::Reg {
         index: register, ..
     } = expr
@@ -128,17 +127,19 @@ fn held(blocks: &[Block], cfg: &vlk_ir::ir::cfg::Cfg, index: usize, expr: &Expr)
     };
     let mut found: Option<&Stmt> = None;
     let mut seen = FxHashSet::default();
-    let mut pending = vec![index];
-    while let Some(index) = pending.pop() {
-        if !seen.insert(index) {
-            continue;
-        }
+    let mut pending = vec![(place.block, &blocks[place.block].stmts[..place.position])];
+    while let Some((index, stmts)) = pending.pop() {
         let writes = |stmt: &&Stmt| vlk_ir::ir::visit::statement_writes_register(stmt, *register);
-        let Some(stmt) = blocks[index].stmts.iter().rev().find(writes) else {
+        let Some(stmt) = stmts.iter().rev().find(writes) else {
             if index == 0 {
                 return None;
             }
-            pending.extend(cfg.predecessors[index].iter().copied());
+            let before = cfg.predecessors[index].iter().copied();
+            pending.extend(
+                before
+                    .filter(|block| seen.insert(*block))
+                    .map(|block| (block, &blocks[block].stmts[..])),
+            );
             continue;
         };
         if found.is_some_and(|found| !std::ptr::eq(found, stmt)) {
@@ -202,7 +203,11 @@ fn checks(ir: &FunctionIr, cfg: &vlk_ir::ir::cfg::Cfg, failing: &FxHashSet<u64>)
             }
             _ => false,
         };
-        let held = |expr: &Expr| held(blocks, cfg, index, expr);
+        let end = Place {
+            block: index,
+            position: before.len(),
+        };
+        let held = |expr: &Expr| held(blocks, cfg, end, expr);
         // Code that subtracts the two compares the difference with what it took away: the
         // sum of both is the other, whatever reads them.
         let whole = |side: &Expr| {
@@ -282,7 +287,7 @@ pub(super) fn reads_guard(image: &Image, expr: &Expr) -> bool {
 
 /// Where `ir` stores the guard, which `is_guard` tells, in its frame, if that is one slot and
 /// nothing else uses it.
-fn unread_copies(ir: &FunctionIr, is_guard: impl Fn(&Expr) -> bool) -> Vec<Place> {
+fn unread_copies(ir: &FunctionIr, is_guard: impl Fn(Place, &Expr) -> bool) -> Vec<Place> {
     fn uses(state: &State, expr: &Expr, slot: Address, bytes: u8) -> bool {
         state.value(expr) == Value::At(slot)
             || matches!(expr, Expr::Load { addr, width, .. }
@@ -298,7 +303,7 @@ fn unread_copies(ir: &FunctionIr, is_guard: impl Fn(&Expr) -> bool) -> Vec<Place
         if let StmtKind::Store {
             addr, value, width, ..
         } = &stmt.kind
-            && is_guard(value)
+            && is_guard(at, value)
             && let Some(slot) = state.value(addr).in_frame()
         {
             slots.insert((slot, *width));
@@ -335,7 +340,7 @@ pub(super) fn drop_stack_protector(ir: &mut FunctionIr, image: &Image) {
     let failing = failing(image, &ir.code.blocks);
     if failing.is_empty() {
         if never_checks(ir, image) {
-            let copies = unread_copies(ir, |value| reads_guard(image, value));
+            let copies = unread_copies(ir, |_, value| reads_guard(image, value));
             remove(&mut ir.code.blocks, &copies);
         }
         return;
@@ -350,9 +355,29 @@ pub(super) fn drop_stack_protector(ir: &mut FunctionIr, image: &Image) {
         .filter(|check| check.copy == check.guard)
         .map(|check| &check.guard)
         .collect();
-    if !known.is_empty() {
-        let copies = unread_copies(ir, |value| known.contains(&value));
-        remove(&mut ir.code.blocks, &copies);
+    let blocks = &ir.code.blocks;
+    // A register holds the guard where a check reads it from there too.
+    let is = |guard: &Expr, at: Place, value: &Expr| {
+        value == guard || held(blocks, &before, at, value).as_ref() == Some(guard)
+    };
+    let mut copies: Vec<Place> = Vec::new();
+    for (block, code) in blocks.iter().enumerate() {
+        for (position, stmt) in code.stmts.iter().enumerate() {
+            let at = Place { block, position };
+            if let StmtKind::Store { addr, value, .. } = &stmt.kind
+                && checks.iter().any(|Check { copy, guard, .. }| {
+                    matches!(copy, Expr::Load { addr: slot, .. } if slot.as_ref() == addr)
+                        && is(guard, at, value)
+                })
+            {
+                copies.push(at);
+            }
+        }
+    }
+    if copies.is_empty() && !known.is_empty() {
+        copies = unread_copies(ir, |at, value| {
+            known.iter().any(|guard| is(guard, at, value))
+        });
     }
     for check in &checks {
         *ir.code.blocks[check.block]
@@ -360,15 +385,26 @@ pub(super) fn drop_stack_protector(ir: &mut FunctionIr, image: &Image) {
             .last_mut()
             .expect("a branch") = Stmt::branch(check.continues);
     }
-    for block in &mut ir.code.blocks {
-        block.stmts.retain(|stmt| {
-            !matches!(&stmt.kind, StmtKind::Store { addr, value, .. }
-            if checks.iter().any(|Check { copy, guard, .. }| {
-                matches!(copy, Expr::Load { addr: slot, .. } if slot.as_ref() == addr)
-                    && guard == value
-            }))
-        });
-    }
+    remove(&mut ir.code.blocks, &copies);
+    // No case that a switch does not show leads to a report.
+    let checked = |block: &usize| checks.iter().any(|check| check.block == *block);
+    let from =
+        |start: u64| (before.index.get(&start)).map_or(&[][..], |at| &before.predecessors[*at]);
+    let reported: FxHashSet<u64> = (failing.iter().copied())
+        .filter(|start| {
+            let leads = |block: &usize| {
+                let start = ir.code.blocks[*block].start;
+                failing.contains(&start)
+                    && !from(start).is_empty()
+                    && from(start).iter().all(checked)
+            };
+            let from = from(*start);
+            !from.is_empty() && from.iter().all(|block| checked(block) || leads(block))
+        })
+        .collect();
+    ir.code
+        .blocks
+        .retain(|block| !reported.contains(&block.start));
     super::dead_code::drop_folded_away(ir, image, &before);
     // What only the check read of the two.
     super::dead_code::drop_dead(ir, &mut |_, value| {
@@ -563,6 +599,77 @@ mod tests {
         assert_eq!(left(reads(slot(20))), 1);
         // Which of two is the copy is not known.
         assert_eq!(left(Stmt::store(slot(32), guard(), 8)), 2);
+    }
+
+    #[test]
+    fn a_copy_that_one_check_reads_and_another_is_known_to_hold_is_dropped() {
+        let isa = Isa::X86_64;
+        let sp = vlk_arch::arch::stack_pointer(isa);
+        let slot = || Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::number(16));
+        let guard = || load(Expr::address(0x3000), 8);
+        let held = vlk_ir::ir::RegRef::new(vlk_ir::ir::VARIABLE_BASE, 64);
+        let left = |stored: Expr| {
+            let mut ir = crate::testing::function(
+                isa,
+                vec![
+                    vec![
+                        Stmt::assign(held, stored),
+                        Stmt::store(slot(), Expr::reg(held.index, 64), 8),
+                        Stmt::brif(
+                            Cond::Eq,
+                            load(Expr::address(0x4000), 4),
+                            Expr::number(0),
+                            0x20,
+                        ),
+                    ],
+                    vec![Stmt::brif(Cond::Ne, load(slot(), 8), guard(), 0x40)],
+                    vec![Stmt::brif(
+                        Cond::Ne,
+                        Expr::reg(held.index, 64),
+                        guard(),
+                        0x40,
+                    )],
+                    vec![Stmt::ret(Expr::number(0))],
+                    vec![Stmt::from(Call::to(0x1000, Convention::Cdecl))],
+                ],
+            );
+            drop_stack_protector(&mut ir, &protected(isa));
+            (stores(&ir), calls(&ir))
+        };
+        assert_eq!(left(guard()), (0, 0));
+        assert_eq!(left(load(Expr::address(0x5000), 8)).0, 1);
+    }
+
+    #[test]
+    fn a_report_only_checks_lead_to_is_dropped_beside_a_switch_with_unknown_cases() {
+        let isa = Isa::X86_64;
+        let sp = vlk_arch::arch::stack_pointer(isa);
+        let slot = || Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::number(16));
+        let guard = || load(Expr::address(0x3000), 8);
+        let left = |case| {
+            let mut ir = crate::testing::function(
+                isa,
+                vec![
+                    vec![
+                        Stmt::store(slot(), guard(), 8),
+                        Stmt::from(StmtKind::Switch {
+                            width: 64,
+                            index: load(Expr::address(0x4000), 8),
+                            cases: vec![(0, 0x10), (1, case)],
+                            default: None,
+                            open: true,
+                        }),
+                    ],
+                    vec![Stmt::brif(Cond::Ne, load(slot(), 8), guard(), 0x30)],
+                    vec![Stmt::ret(Expr::number(0))],
+                    vec![Stmt::from(Call::to(0x1000, Convention::Cdecl))],
+                ],
+            );
+            drop_stack_protector(&mut ir, &protected(isa));
+            calls(&ir)
+        };
+        assert_eq!(left(0x20), 0);
+        assert_eq!(left(0x30), 1);
     }
 
     #[test]

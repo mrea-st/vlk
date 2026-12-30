@@ -579,6 +579,8 @@ struct Written {
     /// Some path leaves the float register as the caller passed it.
     entered: bool,
     held: FloatHeld,
+    /// Some path leaves a whole vector that one instruction loaded.
+    vector: bool,
     /// The calls that may have left what the float register holds. `float` and `held` tell of
     /// the other paths.
     calls: Calls,
@@ -636,11 +638,13 @@ impl Written {
         let int = self.int && other.int;
         let entered = self.entered || other.entered;
         let held = self.held.join(other.held);
+        let vector = self.vector || other.vector;
         let mut changed = replace(&mut self.float, float);
         changed |= replace(&mut self.int, int);
         changed |= replace(&mut self.float_last, float_last);
         changed |= replace(&mut self.entered, entered);
         changed |= replace(&mut self.held, held);
+        changed |= replace(&mut self.vector, vector);
         changed |= self.calls.unite(&other.calls);
         changed |= self.calls_last.unite(&other.calls_last);
         changed
@@ -724,6 +728,7 @@ fn written_at_returns(blocks: &[Block], image: &Image, slot: RegisterIndex) -> A
                     state.float = false;
                     state.entered = false;
                     state.held = FloatHeld::Unknown;
+                    state.vector = false;
                     state.calls.clear();
                     state.calls_last.clear();
                 }
@@ -740,6 +745,7 @@ fn written_at_returns(blocks: &[Block], image: &Image, slot: RegisterIndex) -> A
                 state.entered = false;
                 state.calls.clear();
                 state.calls_last.clear();
+                state.vector = loads_vector(image.isa, &blocks[at.block].stmts, at.position, slot);
                 state.held = match (half_kept(value, slot), value) {
                     (Some((LOWER, _)), _) => FloatHeld::Upper,
                     // A word beside it is the other half, but no result of arithmetic is.
@@ -765,6 +771,7 @@ fn written_at_returns(blocks: &[Block], image: &Image, slot: RegisterIndex) -> A
                     state.float_last = Some(true);
                     state.entered = false;
                     state.held = FloatHeld::Either;
+                    state.vector = false;
                     state.calls.set_only(number);
                     state.calls_last.set_only(number);
                 }
@@ -802,6 +809,21 @@ fn written_at_returns(blocks: &[Block], image: &Image, slot: RegisterIndex) -> A
         calls,
         told,
     }
+}
+
+/// Whether the instruction of the statement at `position`, which writes the register `slot`,
+/// loads both halves of the vector whose lower one that is.
+fn loads_vector(isa: Isa, stmts: &[Stmt], position: usize, slot: RegisterIndex) -> bool {
+    let at = stmts[position].at;
+    let loads = |register: RegisterIndex| {
+        stmts.iter().any(|stmt| {
+            stmt.at == at
+                && matches!(&stmt.kind, StmtKind::Assign { dest, value: Expr::Load { width: 8, .. } }
+                    if dest.index == register)
+        })
+    };
+    let lower = vlk_arch::arch::vector_half(isa, slot) == Some(false);
+    at.is_some() && lower && loads(slot) && loads(slot + 1)
 }
 
 fn always_left(returns: &[Written]) -> bool {
@@ -937,9 +959,14 @@ pub(super) fn float_result_read(
                     && matches!(state.held, FloatHeld::Float(_))
             });
         if integer_unwritten_or_float_last && !ignored {
-            // A float written last may only be stored, and the integer be the result.
-            !returns.iter().any(|state| state.int)
-                || serving(results, computed_last) != Some(Returned::Integer)
+            // A float written last may only be stored, and the integer be the result. A vector
+            // that is only copied is none.
+            let served = || serving(results, computed_last);
+            if returns.iter().any(|state| state.int) {
+                served() != Some(Returned::Integer)
+            } else {
+                !returns.iter().any(|state| state.vector) || served() == Some(Returned::Float)
+            }
         } else {
             serving(results, computed_last) == Some(Returned::Float)
         }

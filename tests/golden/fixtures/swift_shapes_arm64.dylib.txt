@@ -80,7 +80,6 @@ struct shapes_record_Swift_Int8__Swift_Int____Swift_Int_s1 {
     uint64_t f_18;
 };
 struct vlk_results2 { int64_t r0; int64_t r1; };
-struct vlk_vector { union { uint64_t u64; int64_t s64; uint32_t u32; int32_t s32; uint16_t u16; int16_t s16; uint8_t u8; int8_t s8; float f32; double f64; } low, high; };
 
 extern uint64_t _swiftEmptyArrayStorage_41d8; /* address: 0x41d8 */
 /* Initial pointer: _swiftEmptyArrayStorage, byte addend 0. */
@@ -514,11 +513,9 @@ int64_t sub_e34(int32_t a0, int64_t a1, int32_t a2, struct S3 *a3) {
 == 0xf4c -
 -- decompile
 /* vlk pseudo-C: sub_f4c @ 0xf4c */
-double sub_f4c(struct S4 *a0, struct S4 *a1) {
-    struct vlk_vector vector = { .low.f64 = *(double *)a1, .high.s64 = a1->f_8 };
-    a0->f_0 = ((union { double value; uint64_t bits; }){ .value = vector.low.f64 }).bits;
-    a0->f_8 = vector.high.s64;
-    return vector.low.f64;
+struct S4 *sub_f4c(struct S4 *a0, struct S4 *a1) {
+    __builtin_memmove(a0, a1, 16);
+    return a0;
 }
 
 == 0xf58 -

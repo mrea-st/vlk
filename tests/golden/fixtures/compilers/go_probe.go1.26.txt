@@ -1485,15 +1485,15 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S491 { uint8_t gap_0x0[0x10]; uint32_t f_10; };
+struct S511 { uint8_t gap_0x0[0x10]; uint32_t f_10; };
 struct go_string { uint8_t * ptr; int64_t len; };
 struct vlk_results2 { int64_t r0; int64_t r1; };
 
-extern struct S491 type_int; /* address: 0x481420 */
+extern struct S511 type_int; /* address: 0x481420 */
 extern uint8_t g_497c20; /* address: 0x497c20 */
 extern uint8_t type_string; /* address: 0x4811e0 */
 
-int32_t main_kindName(struct S491 *a0, int64_t a1);
+int32_t main_kindName(struct S511 *a0, int64_t a1);
 int64_t main_add(uint64_t a0, uint64_t a1);
 int64_t main_sumSlice(uint64_t *a0, int64_t a1, int64_t a2);
 int64_t runtime_gwrite(int64_t a0, int64_t a1, int64_t a2);
@@ -1561,7 +1561,7 @@ int64_t main_sumSlice(uint64_t *a0, int64_t a1, int64_t a2) {
 /* vlk pseudo-C: main.kindName @ 0x47a7a0 */
 /* ref: 0x4811e0 .rodata */
 /* ref: 0x481420 .rodata */
-int32_t main_kindName(struct S491 *a0, int64_t a1) {
+int32_t main_kindName(struct S511 *a0, int64_t a1) {
     if (a0 == 0) {
         return 0;
     }

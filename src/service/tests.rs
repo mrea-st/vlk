@@ -1017,7 +1017,7 @@ fn every_kind_of_variable_keeps_its_name() {
     std::fs::create_dir_all(&directory).unwrap();
     for (file, addr, variables) in [
         ("library_types_gcc", 0x1450, &["v7"][..]),
-        ("swift_shapes_arm64.dylib", 0xf4c, &["vector"]),
+        ("arm32/neon_float.arm.O2.elf", 0x2_0218, &["vector"]),
         ("i386/aggregate_abi.O2.elf", 0x40_1260, &["a0", "a1"]),
     ] {
         let path = directory.join(Path::new(file).file_name().unwrap());

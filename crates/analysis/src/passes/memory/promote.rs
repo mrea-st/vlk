@@ -18,8 +18,7 @@ use super::writes::Writes;
 /// Settles the frame first.
 pub fn promote_frame_slots(ir: &mut FunctionIr) {
     crate::observer::checked("passes::memory::promote_frame_slots", ir, |ir| {
-        let ends_here =
-            |stmt: &Stmt| matches!(&stmt.kind, StmtKind::Trap(_) | StmtKind::ExceptionReturn);
+        let ends_here = |stmt: &Stmt| matches!(&stmt.kind, StmtKind::ExceptionReturn);
         if ir.code.blocks.iter().any(opaque)
             || ir
                 .code
@@ -77,6 +76,23 @@ fn slots(ir: &FunctionIr, frame: &Frame) -> Vec<Slot> {
     });
     if !known {
         return Vec::new();
+    }
+    // A system may go on after a trap, in code no path shows to run.
+    let unreached =
+        (ir.code.blocks.iter().enumerate()).filter(|(at, _)| frame.entry(*at).is_none());
+    for (block, code) in unreached {
+        let mut state = frame.start().clone();
+        for (position, stmt) in code.stmts.iter().enumerate() {
+            let stored = match &stmt.kind {
+                StmtKind::Store { addr, width, .. } => Some((addr, *width)),
+                _ => None,
+            };
+            let touched = statement_loads(stmt).into_iter().chain(stored);
+            machine.extend(
+                touched.filter_map(|(addr, bytes)| Some((state.value(addr).in_frame()?, bytes))),
+            );
+            state.step(Place { block, position }, stmt);
+        }
     }
     // The parts of an object the function has a pointer to stay together.
     let pointed = |at: Address| {

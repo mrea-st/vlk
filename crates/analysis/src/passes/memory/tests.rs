@@ -1176,6 +1176,35 @@ fn a_slot_becomes_a_variable_unless_code_after_an_exception_reads_it() {
     assert!(stored.contains(&Some(-16)), "{}", ir.render());
 }
 
+/// The system may go on behind a trap, where no path of the code leads.
+#[test]
+fn a_slot_becomes_a_variable_beside_a_trap_unless_the_code_behind_it_uses_the_slot() {
+    let sp = vlk_arch::arch::stack_pointer(Isa::X86_64);
+    let slot = || Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::number(16));
+    let left = |behind: Stmt| {
+        let entry = vec![
+            Stmt::store(slot(), Expr::reg(7, 64), 8),
+            Stmt::brif(Cond::Eq, Expr::reg(6, 64), Expr::number(0), 0x30),
+        ];
+        let returned = Stmt::ret(Expr::load(slot(), 8));
+        let blocks = vec![
+            entry,
+            vec![Stmt::trap()],
+            vec![behind, Stmt::branch(0x30)],
+            vec![returned],
+        ];
+        let mut ir = crate::testing::function(Isa::X86_64, blocks);
+        super::promote_frame_slots(&mut ir);
+        let stmts = ir.code.blocks[0].stmts.iter();
+        stmts
+            .filter(|stmt| matches!(stmt.kind, StmtKind::Store { .. }))
+            .count()
+    };
+    let global = Expr::address(0x3000);
+    assert_eq!(left(Stmt::store(global, Expr::number(1), 8)), 0);
+    assert_eq!(left(Stmt::store(slot(), Expr::number(1), 8)), 1);
+}
+
 #[test]
 fn a_slot_stored_whole_becomes_a_variable_where_a_part_of_it_is_read() {
     // *(u32 *)(sp - 8) = r3; if (r4) *(u32 *)(sp - 8) = 5; return the byte at sp - 8 + n.

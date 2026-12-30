@@ -105,12 +105,11 @@ int main(int argc, char **argv) {
 /* ref: 0x3fd8 .got */
 void _start(int64_t a0, int64_t a1, void (*a2)(void)) {
     uint64_t rsp = vlk_entry_stack_pointer();
-    uint64_t v2; /* rax on entry */
+    uint64_t v1; /* rax on entry */
     _Alignas(16) struct __attribute__((packed)) { int64_t f_0; } local_0; /* [sp-8] */
 
-    int64_t v1 = *(uint64_t *)rsp;
-    local_0.f_0 = v2;
-    __libc_start_main((int (*)(int, char **, char **))main, v1, (char **)(rsp + 8), 0, 0, a2, &local_0.f_0);
+    local_0.f_0 = v1;
+    __libc_start_main((int (*)(int, char **, char **))main, *(uint64_t *)rsp, (char **)(rsp + 8), 0, 0, a2, &local_0.f_0);
     __builtin_trap();
 }
 -- references
