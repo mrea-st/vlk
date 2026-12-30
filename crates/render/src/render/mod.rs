@@ -50,6 +50,7 @@ mod variadic;
 mod vector_helpers;
 mod vector_values;
 mod virtual_calls;
+mod written;
 
 pub use abi::prints_declaration;
 pub use addresses::instruction_addresses;
@@ -62,7 +63,10 @@ pub use function::{
 use names::{vacant_name, variable_name};
 use stmt::{argument, conformed, narrow_write, render_stmt, returned};
 pub use symbols::{FunctionSymbols, Symbols, callee_names};
-pub use unit::{Common, Joined, Printed, Shown, Unit, close, join, joined, pieces, shown};
+pub use unit::{
+    Common, Joined, Printed, Shown, Unit, Variable, close, join, joined, pieces, shown,
+};
+pub use written::{Given, Write, Written};
 
 /// An x86 segment base supplied by the target execution context.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]

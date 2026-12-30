@@ -323,6 +323,8 @@ impl Binary {
         let mut heading = self.heading(&ir, annotations);
         let missing = missing.into_iter();
         heading.extend(missing.map(|entry| crate::project::missing_comment(entry, &ir)));
+        let written = annotations.filter(|_| !function_symbols.written.is_empty());
+        let written = written.map_or(Vec::new(), |(project, _)| project.write_comments(&ir));
         let mut unit = render::render_owned(
             ir,
             &analysis.references,
@@ -333,6 +335,10 @@ impl Binary {
         if let Some((project, _)) = annotations {
             project.validate_names(&unit)?;
         }
+        let unprinted = written
+            .into_iter()
+            .filter(|(write, _)| unit.unprinted.contains(write));
+        heading.extend(unprinted.map(|(_, comment)| comment));
         for comment in heading {
             unit.comment(&comment);
         }

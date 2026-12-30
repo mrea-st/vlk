@@ -45,6 +45,8 @@ pub struct Symbols {
     pub original_functions: FxHashMap<u64, String>,
     pub variable_names: FxHashMap<(u64, RegisterIndex), String>,
     pub variable_types: FxHashMap<(u64, RegisterIndex), vlk_types::types::CType>,
+    /// What the variables of the function being printed are given by their writes.
+    pub written: Vec<super::Given>,
     pub stack_types: FxHashMap<(u64, i64), vlk_types::types::CType>,
     pub stack_names: FxHashMap<(u64, i64), String>,
     /// Named parameter counts for functions declared variadic in debug information.

@@ -1,4 +1,4 @@
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
 use vlk_arch::arch::RegisterIndex;
 
@@ -107,6 +107,7 @@ pub(crate) fn shape(name: &str) -> Option<&'static str> {
 pub(super) fn groups(
     ir: &FunctionIr,
     symbols: &Symbols,
+    given: &FxHashMap<RegisterIndex, String>,
     types: &mut BTreeMap<RegisterIndex, CType>,
     reserved: &mut super::names::Names<'_>,
 ) -> Vec<Group> {
@@ -208,7 +209,8 @@ pub(super) fn groups(
         if indices.len() != fields.len() {
             continue;
         }
-        let name = vacant_name(ty.trim_start_matches("struct go_"), reserved);
+        let name = (given.get(&indices[0]).cloned())
+            .unwrap_or_else(|| vacant_name(ty.trim_start_matches("struct go_"), reserved));
         let mut group = Group {
             name,
             ty,

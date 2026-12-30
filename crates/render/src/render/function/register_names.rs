@@ -1,4 +1,4 @@
-use super::{CType, FunctionIr, FunctionSymbols, FxHashMap, Locals, declared, naming, stack_bytes};
+use super::{Annotated, CType, FunctionIr, FxHashMap, Locals, declared, naming, stack_bytes};
 use crate::render::interface::Interface;
 use crate::render::names::{Names, vacant_name, variable_name};
 use crate::render::{SegmentBase, SegmentBaseRead};
@@ -30,19 +30,16 @@ pub(super) fn add_types(
 }
 
 pub(super) fn project_names(
-    ir: &FunctionIr,
-    symbols: &FunctionSymbols<'_>,
+    annotated: &Annotated,
     variable_types: &std::collections::BTreeMap<RegisterIndex, CType>,
     names: &FxHashMap<RegisterIndex, &str>,
     reserved: &mut impl super::super::names::Taken,
 ) -> Vec<(RegisterIndex, String)> {
-    symbols
-        .variable_names
+    annotated
+        .names
         .iter()
-        .filter(|((addr, index), _)| {
-            *addr == ir.addr && variable_types.contains_key(index) && !names.contains_key(index)
-        })
-        .map(|((_, index), name)| (*index, vacant_name(name, reserved)))
+        .filter(|(index, _)| variable_types.contains_key(index) && !names.contains_key(index))
+        .map(|(index, name)| (*index, vacant_name(name, reserved)))
         .collect()
 }
 
@@ -157,6 +154,24 @@ pub(super) fn variable_reservations(
     (renamed, stack_name)
 }
 
+/// The names a project gives variables, and the length of the one each has without it.
+pub(super) fn given_names(ir: &FunctionIr, annotated: &Annotated) -> Vec<(String, usize)> {
+    let usual = |index: RegisterIndex| {
+        let params = ir.declaration.params.iter();
+        let params = params.map(|param| (param.index, param.name.len()));
+        let registers = ir.code.debug_registers.iter();
+        let registers = registers.map(|(register, name)| (*register, name.len()));
+        params
+            .chain(registers)
+            .find_map(|(known, length)| (known == index).then_some(length))
+            .unwrap_or_else(|| vlk_ir::ir::reg_name(ir.isa, index, 64).len())
+    };
+    let names = annotated.names.iter();
+    names
+        .map(|(index, name)| (name.clone(), usual(*index)))
+        .collect()
+}
+
 /// The source names of the variables that are the only one held in a
 /// register the debug information names once.
 pub(super) fn debug_register_names(
@@ -206,7 +221,7 @@ pub(super) fn debug_register_names(
 
 pub(super) fn machine_names(
     ir: &FunctionIr,
-    symbols: &FunctionSymbols<'_>,
+    annotated: &Annotated,
     roles: &naming::roles::Roles,
     used_registers: std::collections::BTreeSet<RegisterIndex>,
     names: &FxHashMap<RegisterIndex, &str>,
@@ -216,7 +231,7 @@ pub(super) fn machine_names(
         .into_iter()
         .filter(|index| !names.contains_key(index))
         .map(|index| {
-            let name = if let Some(name) = symbols.variable_names.get(&(ir.addr, index)) {
+            let name = if let Some(name) = annotated.names.get(&index) {
                 vacant_name(name, reserved)
             } else if ir.declaration.convention.goroutine() == Some(index) {
                 vacant_name("g", reserved)
@@ -242,6 +257,7 @@ pub(super) struct SegmentValue {
 /// reads, and declares the register that holds it.
 pub(super) fn name_segment_bases(
     ir: &FunctionIr,
+    annotated: &Annotated,
     names: &FxHashMap<RegisterIndex, &str>,
     reserved: &mut Names<'_>,
     registers: &mut super::super::registers::Registers,
@@ -266,10 +282,12 @@ pub(super) fn name_segment_bases(
     .map(|(segment, register, base)| {
         let provider = vacant_name(&format!("vlk_x86_{base}_base"), reserved);
         registers.at(register).declared = declared(&CType::U64, false);
+        let usual = format!("{base}_base");
+        let name = annotated.names.get(&register).unwrap_or(&usual);
         SegmentValue {
             register,
             base: SegmentBaseRead { segment, provider },
-            name: vacant_name(&format!("{base}_base"), reserved),
+            name: vacant_name(name, reserved),
         }
     })
     .collect()

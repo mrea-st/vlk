@@ -94,7 +94,7 @@ impl Session {
                 let binary = entry.get_mut();
                 if !binary.sources.unchanged() {
                     passed(deadline)?;
-                    let loaded = Binary::load(path.clone().into(), None, options)?;
+                    let loaded = Binary::load(path.clone().into(), None, options, None)?;
                     binary.cache = None;
                     *binary = loaded;
                 }
@@ -102,7 +102,7 @@ impl Session {
             }
             Entry::Vacant(entry) => {
                 passed(deadline)?;
-                entry.insert_entry(Binary::load(path.clone().into(), None, options)?)
+                entry.insert_entry(Binary::load(path.clone().into(), None, options, None)?)
             }
         };
         match entry.get_mut().refresh_project(deadline) {
@@ -143,16 +143,18 @@ impl Binary {
     }
 
     fn open_source(source: Source, options: &OpenOptions) -> Result<Self> {
-        let mut binary = Self::load(source, None, options)?;
+        let mut binary = Self::load(source, None, options, None)?;
         binary.finish_opening(None)?;
         Ok(binary)
     }
 
-    /// Loads the binary. [`Binary::finish_opening`] does the rest.
+    /// Loads the binary, with the project `held` where no file keeps one.
+    /// [`Binary::finish_opening`] does the rest.
     pub(super) fn load(
         source: Source,
         mut project_digest: Option<String>,
         options: &OpenOptions,
+        held: Option<Project>,
     ) -> Result<Self> {
         // Before the file is read, so that a later change is seen.
         let mut sources = cache::Sources::default();
@@ -191,7 +193,7 @@ impl Binary {
         };
         let project = match &project_path {
             Some(path) => crate::project::load_at(&source, path, &mut project_digest)?,
-            None => None,
+            None => held,
         };
         let requested_mapping = options.raw.clone();
         let options = options_with_project(options, project.as_ref())?;
@@ -305,6 +307,16 @@ impl Binary {
         }
         let current =
             crate::project::load_at(&self.source, project_path, &mut self.project_digest)?;
+        self.replace_project(current, deadline)
+    }
+
+    /// Takes the annotations `current` for those before. What does not follow from them stays;
+    /// where they mark code or data otherwise, the binary is opened again.
+    pub(super) fn replace_project(
+        &mut self,
+        current: Option<Project>,
+        deadline: Option<Instant>,
+    ) -> Result<()> {
         if current == self.project {
             return Ok(());
         }
@@ -334,6 +346,7 @@ impl Binary {
                     self.source.clone(),
                     self.project_digest.clone(),
                     &options,
+                    current,
                 )?)
             }
         };

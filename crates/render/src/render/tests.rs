@@ -1,12 +1,12 @@
 use super::{
-    FunctionSymbols, SegmentBase, SegmentBaseRead, Symbols, callee_names, render,
-    render_with_dependencies, render_with_symbols,
+    FunctionSymbols, Given, SegmentBase, SegmentBaseRead, Symbols, Write, callee_names, render,
+    render_owned, render_with_dependencies, render_with_symbols,
 };
 use rustc_hash::FxHashMap;
 use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{
-    BinOp, Call, Cond, Expr, FunctionIr, Operation, RegRef, ResultRegister, Stmt, StmtKind,
+    BinOp, Block, Call, Cond, Expr, FunctionIr, Operation, RegRef, ResultRegister, Stmt, StmtKind,
     VARIABLE_BASE,
 };
 use vlk_types::types::{CType, Param, Precision};
@@ -3092,6 +3092,134 @@ fn annotated_local_name_stays_on_its_first_value_after_splitting() {
         assert!(!text.contains("saved_value = 9;"), "{text}");
         assert!(!text.contains("return saved_value;"), "{text}");
     }
+}
+
+#[test]
+fn a_long_name_changes_nothing_but_its_own_places() {
+    let call = |at, target, dest, args| Stmt {
+        at: Some(at),
+        kind: StmtKind::Call(Box::new(Call {
+            outputs: vec![vlk_ir::ir::CallOutput {
+                register: 0,
+                dest: RegRef::new(dest, 64),
+            }],
+            ..Call::to(target, vlk_types::types::Convention::SysV).with_args(args)
+        })),
+    };
+    let (first, second) = (VARIABLE_BASE, VARIABLE_BASE + 1);
+    let store = |at| Stmt::store(Expr::address(at), Expr::reg(second, 64), 8);
+    let stmts = vec![
+        call(0, 0x2000, first, Vec::new()),
+        call(4, 0x3000, second, vec![Expr::reg(first, 64)]),
+        store(0x5000),
+        store(0x5008),
+        Stmt::ret(Expr::number(0)),
+    ];
+    let mut ir = FunctionIr::single_block(Isa::X86_64, stmts);
+    ir.code.variable_registers.extend([(first, 0), (second, 0)]);
+    let usual = rendered(&ir);
+    assert!(
+        usual.contains(" v2 = sub_3000((int64_t)sub_2000());"),
+        "{usual}"
+    );
+    let name = "named".repeat(20);
+    let mut symbols = Symbols::default();
+    symbols
+        .variable_names
+        .insert((ir.addr, second), name.clone());
+    let text = render(&ir, &[], &symbols, &[]);
+    assert_eq!(text.replace(&name, "v2"), usual);
+}
+
+#[test]
+fn a_write_names_the_variable_that_is_printed_for_it() {
+    let variable = VARIABLE_BASE;
+    let assign = |at, value| {
+        let assigned = Stmt::assign(RegRef::new(variable, 64), Expr::number(value));
+        Stmt {
+            at: Some(at),
+            ..assigned
+        }
+    };
+    let store = |address| Stmt::store(Expr::address(address), Expr::reg(variable, 64), 8);
+    let given = |at, is_first, name: &str| Given {
+        write: Write {
+            variable,
+            at: Some(at),
+            is_first,
+        },
+        name: Some(name.to_owned()),
+        ty: None,
+    };
+    let unit = |blocks: Vec<Block>, written: Vec<Given>| {
+        let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
+        ir.code.blocks[0].stmts = blocks[0].stmts.clone();
+        ir.code.blocks.extend(blocks.into_iter().skip(1));
+        ir.code.variable_registers.insert(variable, 0);
+        let symbols = Symbols {
+            written,
+            ..Symbols::default()
+        };
+        let symbols = FunctionSymbols::new(&symbols);
+        render_owned(ir, &[], &symbols, &[], None).unwrap()
+    };
+    let apart = || {
+        let mut stmts = vec![assign(1, 7), store(0x2000), assign(2, 9), store(0x2008)];
+        stmts.push(Stmt::ret(Expr::number(0)));
+        vec![Block {
+            start: 0x1000,
+            stmts,
+        }]
+    };
+    let named = unit(
+        apart(),
+        vec![given(1, true, "one"), given(2, false, "other")],
+    );
+    let code = named.code();
+    assert!(
+        code.contains("one = 7;") && code.contains("other = 9;"),
+        "{code}"
+    );
+    assert_eq!((named.conflict, named.unprinted), (None, Vec::new()));
+
+    let missing = given(3, false, "third");
+    let write = missing.write;
+    assert_eq!(unit(apart(), vec![missing]).unprinted, [write]);
+
+    // Both write the variable of a loop.
+    let next = Expr::bin(BinOp::Add, Expr::reg(variable, 64), Expr::number(3));
+    let next = Stmt::assign(RegRef::new(variable, 64), next);
+    let (counter, end) = (Expr::reg(variable, 64), Expr::reg(7, 64));
+    let again = Stmt::branch_if(Cond::Ne, 64, counter, end, 0x1004);
+    let blocks = [
+        (0x1000, vec![assign(1, 7)]),
+        (
+            0x1004,
+            vec![
+                store(0x2000),
+                Stmt {
+                    at: Some(2),
+                    ..next
+                },
+                again,
+            ],
+        ),
+        (0x1010, vec![Stmt::ret(Expr::reg(variable, 64))]),
+    ];
+    let looped = |written| {
+        let blocks = blocks.iter().map(|(start, stmts)| Block {
+            start: *start,
+            stmts: stmts.clone(),
+        });
+        unit(blocks.collect(), written)
+    };
+    let code = looped(vec![given(2, false, "count")]).code();
+    assert!(
+        code.contains("count = 7;") && code.contains("return count;"),
+        "{code}"
+    );
+    let named = looped(vec![given(1, true, "one"), given(2, false, "other")]);
+    assert_eq!(named.conflict, Some(("one".to_owned(), "other".to_owned())));
 }
 
 #[test]

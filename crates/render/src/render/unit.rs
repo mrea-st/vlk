@@ -6,11 +6,13 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_arch::arch::RegisterIndex;
 use vlk_prototypes::prototypes::headers::Platform;
 use vlk_types::types::CType;
 
 use super::calls::{Part, Parts};
 use super::globals::{Shared, Uses};
+use super::written::{Write, Written};
 use super::{EntryRead, Global, InlineFunction, Rendered, SegmentBaseRead};
 
 mod definition;
@@ -41,12 +43,30 @@ pub struct Unit {
     pub(super) jumps: usize,
     /// The instruction each line of the body is read from, where they are printed.
     pub(super) origins: Option<Vec<Option<u64>>>,
+    /// Its variables by their names, where the instructions are printed too.
+    pub(super) variables: Vec<(String, Variable)>,
+    /// The variables its writes are of, where the instructions are printed too.
+    pub(super) written: Written,
+    /// The writes a project annotates that stand for no variable of it.
+    pub unprinted: Vec<Write>,
+    /// Two names a project gives one variable.
+    pub conflict: Option<(String, String)>,
     pub entry_reads: Vec<EntryRead>,
     pub segment_bases: Vec<SegmentBaseRead>,
     /// Memory and string effects replaced by standard function calls.
     pub inline_functions: Vec<InlineFunction>,
     /// The calls, by address, whose comments are in `code`.
     pub(super) commented: Vec<u64>,
+}
+
+/// What a variable of the printed code holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Variable {
+    Register(RegisterIndex),
+    /// The parameter at an offset on the stack.
+    Argument(i64),
+    /// The local at an offset in the frame.
+    Local(i64),
 }
 
 /// How each function is declared, by its name.
@@ -114,6 +134,10 @@ impl Unit {
             after: String::new(),
             jumps: 0,
             origins: None,
+            variables: Vec::new(),
+            written: Written::default(),
+            unprinted: Vec::new(),
+            conflict: None,
             entry_reads: Vec::new(),
             segment_bases: Vec::new(),
             inline_functions: Vec::new(),

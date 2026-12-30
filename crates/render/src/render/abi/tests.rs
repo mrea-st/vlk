@@ -22,7 +22,7 @@ fn prepare_beside(ir: &mut FunctionIr, locals: &[&str]) -> Option<Plan> {
     let symbols = Symbols::default();
     let mut names = crate::render::naming::roles::reserved(ir, &symbols);
     names.extend(plan.params.iter().map(|(name, _)| name.clone()));
-    Some(Plan::named(plan, ir, &mut names))
+    Some(Plan::named(plan, ir, &Default::default(), &mut names))
 }
 
 fn value(size: u64, register: RegisterIndex, aggregate: bool) -> ValueAbi {

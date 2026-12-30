@@ -1,6 +1,6 @@
 use super::{
-    CType, FunctionIr, FunctionSymbols, FxHashMap, MemberIndex, StmtKind, abi, expr, naming,
-    stack_bytes, stack_pointer, union_views,
+    Annotated, CType, FunctionIr, FxHashMap, MemberIndex, StmtKind, abi, expr, naming, stack_bytes,
+    stack_pointer, union_views,
 };
 use crate::render::interface::Interface;
 use crate::render::registers::Registers;
@@ -34,18 +34,12 @@ pub(super) fn capture_declaration(
 pub(super) fn declare_types(
     ir: &FunctionIr,
     interface: &Interface,
-    symbols: &FunctionSymbols<'_>,
+    annotated: &Annotated,
     incoming: Option<&stack_bytes::Plan>,
     logical: Option<&abi::Plan>,
     variable_types: &mut std::collections::BTreeMap<RegisterIndex, CType>,
 ) {
-    variable_types.extend(
-        symbols
-            .variable_types
-            .iter()
-            .filter(|((addr, _), _)| *addr == ir.addr)
-            .map(|((_, index), ty)| (*index, ty.clone())),
-    );
+    variable_types.extend(annotated.types.clone());
     // A parameter's variable is the parameter, of the parameter's type.
     for (variable, parameter) in vlk_analysis::passes::parameters::parameter_variables(ir) {
         if let Some(param) = interface

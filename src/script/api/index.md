@@ -323,6 +323,8 @@ with `function` and `storage`, `signature` with `function`, or `declaration` wit
 `{kind:"register",register:N}`, `{kind:"stack",offset:N}`, or
 `{kind:"definition",register:N,block:ADDR,statement:N}`. Origins are stable across
 annotation edits and restarts with the same analysis version, not across upgrades.
+Any write of a variable is a `definition` of it, of which `origins()` gives the first;
+where the printer has several variables for its independent values, each write names its own.
 A name or type for a variable the function no longer has is not applied; a comment
 before the function says which.
 Function names use `name`; parameters, locals and globals use `name`/`c_type`;

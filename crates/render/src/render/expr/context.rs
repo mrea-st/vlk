@@ -72,6 +72,8 @@ pub(crate) struct Ctx<'a> {
     pub(in crate::render) sign_extended:
         FxHashMap<RegisterIndex, vlk_analysis::types::value_width::SignExtended>,
     pub(in crate::render) read_once: rustc_hash::FxHashSet<RegisterIndex>,
+    /// The names a project gives variables, and the length of the one each has without it.
+    pub(in crate::render) given: Vec<(String, usize)>,
     /// What is known of the loops, once asked for.
     pub(in crate::render) loops: std::cell::OnceCell<vlk_analysis::analysis::loop_tests::Loops>,
     pub(in crate::render) scales: Scales<'a>,

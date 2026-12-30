@@ -3,7 +3,7 @@ use vlk_ir::ir::FunctionIr;
 use vlk_types::types::{AbiPiece, CType, Param};
 
 use super::names::Names;
-use super::{abi_objects, declaration, expr, vacant_name};
+use super::{Symbols, abi_objects, declaration, expr, vacant_name};
 use vlk_analysis::passes::abi_plan;
 
 #[derive(Clone)]
@@ -133,7 +133,12 @@ impl Plan {
     /// The plan the analysis recorded for `ir`, its parameters named by
     /// [`name_parameters`], with names for the variables the body reads the entry
     /// values through.
-    pub fn named(facts: abi_plan::Plan, ir: &FunctionIr, names: &mut Names<'_>) -> Self {
+    pub fn named(
+        facts: abi_plan::Plan,
+        ir: &FunctionIr,
+        symbols: &Symbols,
+        names: &mut Names<'_>,
+    ) -> Self {
         let declared = facts.declared().collect();
         let abi_plan::Plan {
             params,
@@ -205,7 +210,10 @@ impl Plan {
                     register.name = format!("(&{object})");
                     None
                 } else {
-                    register.name = vacant_name(&format!("{object}_address"), names);
+                    let given = symbols.variable_names.get(&(ir.addr, address.register));
+                    register.name = given
+                        .cloned()
+                        .unwrap_or_else(|| vacant_name(&format!("{object}_address"), names));
                     Some(if same {
                         format!("&{object}")
                     } else if register.ty.is_pointer() {

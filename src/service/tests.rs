@@ -322,7 +322,7 @@ fn a_file_whose_opening_ran_out_of_time_is_opened_further_the_next_time() {
         cache: Some(CacheLocation::Enabled(false)),
         ..OpenOptions::default()
     };
-    let mut loaded = Binary::load(path.clone().into(), None, &options).unwrap();
+    let mut loaded = Binary::load(path.clone().into(), None, &options, None).unwrap();
     // Tells this binary from one loaded again.
     loaded.printing.string_decoding = false;
     let mut session = Session::default();
@@ -896,8 +896,6 @@ fn a_binary_in_memory_prints_what_its_file_does_and_reads_no_file_beside_its_nam
     assert_eq!(memory.path(), Path::new("no/such/file"));
     let built = |binary: &mut Binary| binary.build_signatures(None).unwrap().entries.len();
     assert_eq!(built(&mut memory), built(&mut file));
-    let error = memory.export_project().unwrap_err();
-    assert!(error.to_string().contains("binary_in_memory"), "{error}");
 
     let path = fixtures.join("codeview/loops.O2.dll");
     let file = Binary::open_with(&path, &options).unwrap();
@@ -933,6 +931,198 @@ fn a_binary_in_memory_uses_the_annotations_its_options_name() {
     let other = Binary::from_bytes("other", b"\0asm\x01\0\0\0".to_vec(), &options);
     assert!(other.err().unwrap().to_string().contains("binary_mismatch"));
     std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn a_binary_in_memory_holds_annotations_as_a_file_keeps_them() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let directory = root.join(format!("target/held-annotation-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("arm64.o");
+    std::fs::copy(root.join("tests/fixtures/arm64.o"), &path).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    let options = OpenOptions::default();
+    let mut file = Binary::open(&path).unwrap();
+    let mut memory = Binary::from_bytes("no/such/file", bytes.clone(), &options).unwrap();
+    let code = |binary: &mut Binary| -> Vec<_> {
+        let functions = binary.code_functions();
+        let code = functions.iter().map(|addr| {
+            let code = binary.decompile(*addr, None);
+            (*addr, code.map_err(|error| error.to_string()))
+        });
+        code.collect()
+    };
+    let addr = file.find("pair_sum").unwrap().addr;
+    let other = file.find("sum3").unwrap().addr;
+    let parameter = &crate::project::origins(&file.analysis(other, None).unwrap().ir)[0]["target"];
+    let annotations = serde_json::json!([
+        {"target": {"kind": "function", "address": addr}, "name": "renamed"},
+        {"target": {"kind": "comment", "address": addr}, "text": "adds both"},
+        {"target": parameter, "name": "first", "c_type": "uint32_t"},
+        {"target": {"kind": "declaration", "name": "count"}, "text": "typedef uint32_t count;"},
+        {"target": {"kind": "signature", "function": other}, "text": "count (count a, count b, count c)"},
+        {"target": {"kind": "classification", "address": addr}, "text": "data"},
+        {"target": {"kind": "classification", "address": addr}, "text": "code"},
+    ]);
+    let annotations: Vec<crate::project::Annotation> = serde_json::from_value(annotations).unwrap();
+    let mut before = code(&mut memory);
+    for annotation in annotations {
+        file.annotate(annotation.clone()).unwrap();
+        memory.annotate(annotation.clone()).unwrap();
+        let after = code(&mut memory);
+        assert!(after == code(&mut file), "{annotation:?}");
+        assert!(after != before, "{annotation:?}");
+        before = after;
+    }
+    let project = memory.export_project().unwrap();
+    assert_eq!(project, file.export_project().unwrap());
+
+    let mut again = Binary::from_bytes("no/such/file", bytes, &options).unwrap();
+    again.import_project(project.clone()).unwrap();
+    assert!(code(&mut again) == before);
+    let mut foreign = project.clone();
+    foreign.binary_sha256 = "0".repeat(64);
+    let mut twice = project.clone();
+    twice.annotations.push(twice.annotations[0].clone());
+    let mut unmapped = project.clone();
+    unmapped.annotations.push(
+        serde_json::from_value(serde_json::json!({
+            "target": {"kind": "classification", "address": "0xffffffff0000"}, "text": "code"
+        }))
+        .unwrap(),
+    );
+    for (refused, code) in [
+        (foreign, "binary_mismatch"),
+        (twice, "duplicate_target"),
+        (unmapped, "invalid_address"),
+    ] {
+        let error = again.import_project(refused).unwrap_err();
+        assert!(error.to_string().contains(code), "{error}");
+        assert_eq!(again.project(), Some(&project));
+    }
+    assert!(code(&mut again) == before);
+    assert!(again.unannotate(&project.annotations[0].target).unwrap());
+    assert!(code(&mut again) != before);
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+/// A variable the printer splits, a value in two registers and a parameter where structures
+/// are passed: each name is kept in the file, alone and in the whole program.
+#[test]
+fn every_kind_of_variable_keeps_its_name() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let directory = root.join(format!("target/kept-names-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    for (file, addr, variables) in [
+        ("library_types_gcc", 0x1450, &["v7"][..]),
+        ("swift_shapes_arm64.dylib", 0xf4c, &["vector"]),
+        ("i386/aggregate_abi.O2.elf", 0x40_1260, &["a0", "a1"]),
+    ] {
+        let path = directory.join(Path::new(file).file_name().unwrap());
+        std::fs::copy(root.join("tests/fixtures").join(file), &path).unwrap();
+        let mut binary = Binary::open(&path).unwrap();
+        let listing = binary.listing(addr, None).unwrap();
+        let targets = binary.variables(addr, &listing, None).unwrap();
+        let named = |variable: &str, name: &str| crate::project::Annotation {
+            target: targets[variable].clone(),
+            name: Some(name.to_owned()),
+            c_type: None,
+            text: None,
+        };
+        for variable in variables {
+            let name = format!("given_{variable}");
+            binary.annotate(named(variable, &name)).unwrap();
+        }
+        let mut again = Binary::open(&path).unwrap();
+        let alone = again.decompile(addr, None).unwrap();
+        let functions = again.code_functions();
+        let whole = again.decompile_many(&functions, None).unwrap();
+        let at = functions.iter().position(|other| *other == addr).unwrap();
+        let whole = whole[at].as_ref().unwrap().code();
+        for variable in variables {
+            let name = format!("given_{variable}");
+            assert!(alone.contains(&name), "{file} {name}\n{alone}");
+            assert!(whole.contains(&name), "{file} {name}\n{whole}");
+        }
+        assert!(!alone.contains("is not applied"), "{alone}");
+    }
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+/// Each variable gets its new name wherever it has the old one, and nowhere else.
+#[test]
+fn a_variable_is_renamed_by_what_its_name_stands_for() {
+    use crate::render::listing::{Listing, Target};
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let variables = |listing: &Listing| -> BTreeMap<String, Vec<(usize, usize)>> {
+        let mut places: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for (line, content) in listing.lines.iter().enumerate() {
+            for (at, token) in content.tokens.iter().enumerate() {
+                if token.target == Some(Target::Variable) {
+                    places
+                        .entry(token.text.clone())
+                        .or_default()
+                        .push((line, at));
+                }
+            }
+        }
+        places
+    };
+    // Some print one write several times, or name what is no variable of the analysis.
+    for (file, are_all_named) in [
+        ("go_probe", false),
+        ("arm64.o", true),
+        ("library_types_gcc", false),
+        ("arm64_loops0.o", true),
+        ("l6_abi_x64.o", true),
+        ("x64_loops.o", true),
+        ("seh.O2.dll", true),
+        ("objc_arm64_O2", true),
+        ("swift_shapes_arm64.dylib", false),
+        ("i386/aggregate_abi.O2.elf", false),
+    ] {
+        let bytes = std::fs::read(fixtures.join(file)).unwrap();
+        let mut binary = Binary::from_bytes(file, bytes, &OpenOptions::default()).unwrap();
+        let mut without = Vec::new();
+        let mut renamed = 0;
+        // Calls that also write what they leave undefined, and a string from a parameter.
+        let functions = match file {
+            "go_probe" => vec![0x40_8220, 0x43_0e20],
+            _ => binary.code_functions(),
+        };
+        for addr in functions {
+            let Ok(listing) = binary.listing(addr, None) else {
+                continue;
+            };
+            let targets = binary.variables(addr, &listing, None).unwrap();
+            for (name, places) in variables(&listing) {
+                let Some(target) = targets.get(&name) else {
+                    without.push((addr, name));
+                    continue;
+                };
+                let annotation = crate::project::Annotation {
+                    target: target.clone(),
+                    name: Some("given_here".to_owned()),
+                    c_type: None,
+                    text: None,
+                };
+                binary.annotate(annotation).unwrap();
+                let after = binary.listing(addr, None).unwrap();
+                let place = format!("{file} {addr:#x} {name} {target:?}");
+                assert_eq!(
+                    variables(&after).get("given_here"),
+                    Some(&places),
+                    "{place}"
+                );
+                let again = binary.variables(addr, &after, None).unwrap();
+                assert_eq!(again.get("given_here"), Some(target), "{place}");
+                binary.unannotate(target).unwrap();
+                renamed += 1;
+            }
+        }
+        assert!(renamed > 0, "{file}");
+        assert!(without.is_empty() || !are_all_named, "{file} {without:?}");
+    }
 }
 
 #[test]

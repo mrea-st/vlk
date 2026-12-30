@@ -10,13 +10,14 @@ mod types;
 use super::expr::Scales;
 use super::host_addresses::{Addresses, Slot};
 use super::names::Names;
-use super::unit::{Definition, Unit};
+use super::unit::{Definition, Unit, Variable};
+use super::written::{Annotated, Written};
 use definitions::{debug_definitions, union_views};
 pub use definitions::{element_size, structure_definition};
 use register_names::{
     ReceivedValue, SegmentValue, add_types, debug_register_names, entry_names, exception_providers,
-    machine_names, name_segment_bases, project_names, return_slot_provider, role_names,
-    variable_reservations,
+    given_names, machine_names, name_segment_bases, project_names, return_slot_provider,
+    role_names, variable_reservations,
 };
 pub(crate) use signature::declaration;
 use signature::{definition_heading, union_declaration};
@@ -293,7 +294,7 @@ fn prepare<'a>(
         &roles,
         &mut names,
     );
-    let logical = plan.map(|plan| abi::Plan::named(plan, ir, &mut names));
+    let logical = plan.map(|plan| abi::Plan::named(plan, ir, symbols, &mut names));
     let variadic = super::variadic::plan(ir, &mut names);
     let incoming = incoming.map(|incoming| stack_bytes::Plan::new(incoming, &mut names));
     for ir in [&mut folded].into_iter().chain(&mut structured) {
@@ -338,16 +339,23 @@ impl Prepared<'_> {
         let logical = logical.as_ref();
         let landing_pads = folded.code.landing_pads.clone();
         let structured = structured.unwrap_or(folded);
+        let mut writes = (symbols.addresses || !symbols.written.is_empty()).then(Vec::new);
         let (mut split, split_locations) =
             match super::structure::lower::split_variables_before_copy_coalescing(
                 &structured,
                 &mut nodes,
+                &mut writes,
             ) {
                 Some((split, locations)) => {
                     drop(structured);
                     (split, Some(locations))
                 }
-                None => (structured, None),
+                None => {
+                    if let Some(writes) = &mut writes {
+                        *writes = super::structure::lower::unsplit(&structured);
+                    }
+                    (structured, None)
+                }
             };
         let prototypes = variables::prototypes(&split, symbols);
         let returned = logical
@@ -371,6 +379,7 @@ impl Prepared<'_> {
                 &mut nodes,
                 &locations,
                 &variable_types,
+                &mut writes,
             );
             // A variable may be read where only another part of it was set.
             super::structure::drop_unread_constants(&mut nodes, |variable| {
@@ -418,6 +427,7 @@ impl Prepared<'_> {
                 names,
                 block_addresses,
                 landing_pads,
+                written: writes.map(Written::new),
             },
         );
         (unit, steps)
@@ -441,6 +451,8 @@ struct PreparedBody<'a> {
     landing_pads: Vec<(u64, Vec<(u64, u64)>)>,
     roles: naming::roles::Roles,
     names: Names<'a>,
+    /// What the writes of variables are of, where it is asked for.
+    written: Option<Written>,
 }
 
 fn render_with(
@@ -460,6 +472,7 @@ fn render_with(
         names: mut taken,
         block_addresses,
         landing_pads,
+        written,
     } = body;
     let EntryStorage {
         variadic,
@@ -476,10 +489,25 @@ fn render_with(
         }
     }
     let registers_read_narrow = registers_read_narrow(ir);
+    let params = &ir.declaration.params;
+    let is_parameter = |index: &RegisterIndex| params.iter().any(|param| param.index == *index);
+    let written_registers = std::cell::LazyCell::new(|| {
+        let mut found: FxHashSet<RegisterIndex> = FxHashSet::default();
+        for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
+            vlk_ir::ir::visit::for_each_write(stmt, |register| {
+                found.insert(register);
+            });
+        }
+        found
+    });
+    let annotated = Annotated::new(ir, symbols, written.as_ref(), |variable| {
+        !is_parameter(&variable)
+            && (variable_types.contains_key(&variable) || written_registers.contains(&variable))
+    });
     declare_types(
         ir,
         interface,
-        symbols,
+        &annotated,
         incoming,
         logical,
         &mut variable_types,
@@ -491,7 +519,7 @@ fn render_with(
     // Go keeps the running goroutine in r14.
     let (used_registers, written_registers) = machine_registers(ir);
     let readonly_floats = readonly_floats(ir, interface, &float_entries);
-    let project_names = project_names(ir, symbols, &variable_types, &names, &mut taken);
+    let project_names = project_names(&annotated, &variable_types, &names, &mut taken);
     for (index, name) in &project_names {
         names.insert(*index, name);
     }
@@ -503,7 +531,7 @@ fn render_with(
     for (index, name) in &role_names {
         names.insert(*index, name);
     }
-    let machine = machine_names(ir, symbols, &roles, used_registers, &names, &mut taken);
+    let machine = machine_names(ir, &annotated, &roles, used_registers, &names, &mut taken);
     for (index, name) in &machine {
         names.insert(*index, name);
     }
@@ -522,13 +550,7 @@ fn render_with(
         &registers_read_narrow,
         &mut variable_types,
     );
-    variable_types.extend(
-        symbols
-            .variable_types
-            .iter()
-            .filter(|((addr, _), _)| *addr == ir.addr)
-            .map(|((_, index), ty)| (*index, ty.clone())),
-    );
+    variable_types.extend(annotated.types.clone());
     let original_word_types = variable_types
         .iter()
         .map(|(index, ty)| (*index, ty.clone()))
@@ -539,8 +561,13 @@ fn render_with(
                 .map(|param| (param.index, param.ty.clone())),
         )
         .collect::<FxHashMap<_, _>>();
-    let go_groups = super::go_values::groups(ir, symbols, &mut variable_types, &mut taken);
-    let vector_groups = super::vector_values::groups(ir, &mut variable_types, &mut taken);
+    // A value in several registers has the name of the first where that is no parameter.
+    let given: FxHashMap<RegisterIndex, String> = (annotated.names.keys())
+        .filter(|index| !is_parameter(index))
+        .filter_map(|index| Some((*index, (*names.get(index)?).to_owned())))
+        .collect();
+    let go_groups = super::go_values::groups(ir, symbols, &given, &mut variable_types, &mut taken);
+    let vector_groups = super::vector_values::groups(ir, &given, &mut variable_types, &mut taken);
     for group in &vector_groups {
         for (index, name) in &group.fields {
             names.insert(*index, name);
@@ -629,7 +656,7 @@ fn render_with(
             .map(|index| vlk_ir::ir::reg_name(ir.isa, *index, 64)),
     );
     let return_slot = return_slot_provider(ir, &mut taken);
-    let segment_bases = name_segment_bases(ir, &names, &mut taken, &mut registers);
+    let segment_bases = name_segment_bases(ir, &annotated, &names, &mut taken, &mut registers);
     for value in &segment_bases {
         names.insert(value.register, &value.name);
     }
@@ -808,6 +835,7 @@ fn render_with(
         value_bits,
         sign_extended,
         read_once: Default::default(),
+        given: given_names(ir, &annotated),
         loops: Default::default(),
         scales,
         transfer_values,
@@ -1091,6 +1119,22 @@ fn render_with(
     unit.before = output.comments;
     unit.jumps = lines.jumps();
     unit.origins = symbols.addresses.then(|| lines.origins());
+    if symbols.addresses {
+        unit.variables = named_variables(&ctx, &variable_types, &decls);
+        let vectors = vector_groups
+            .iter()
+            .map(|group| (&group.name, group.fields[0].0));
+        let values = go_groups
+            .iter()
+            .filter_map(|group| Some((&group.name, group.fields.first()?.0)));
+        let groups = vectors.chain(values);
+        let groups = groups.filter(|(_, first)| !is_parameter(first));
+        unit.variables
+            .extend(groups.map(|(name, first)| (name.clone(), Variable::Register(first))));
+        unit.written = written.unwrap_or_default();
+    }
+    unit.unprinted = annotated.unprinted;
+    unit.conflict = annotated.conflict;
     unit.commented = lines.commented;
     unit.inline_functions = ctx.inline_functions.take();
     unit.entry_reads = entry_reads;
@@ -1099,6 +1143,23 @@ fn render_with(
         .map(|value| value.base.clone())
         .collect();
     unit
+}
+
+/// The variables of the function and its parameters, by the names they are printed with.
+fn named_variables(
+    ctx: &Ctx<'_>,
+    variable_types: &std::collections::BTreeMap<RegisterIndex, CType>,
+    locals: &[super::locals::Local],
+) -> Vec<(String, Variable)> {
+    let unnamed = variable_types.keys();
+    let unnamed = unnamed.filter(|index| !ctx.names.contains_key(index));
+    let registers = ctx.names.keys().chain(unnamed);
+    let registers = registers.map(|index| (ctx.register(*index, 64), Variable::Register(*index)));
+    let arguments = ctx.interface.stack_params.iter();
+    let arguments = arguments.map(|param| (param.name.clone(), Variable::Argument(param.offset)));
+    let locals = locals.iter();
+    let locals = locals.map(|local| (local.name.clone(), Variable::Local(local.slot)));
+    registers.chain(arguments).chain(locals).collect()
 }
 
 /// The text of each referenced string that is not reached through a

@@ -1,6 +1,6 @@
 mod apply;
 pub use apply::origins;
-pub(crate) use apply::{Prepared, missing_comment, scalar_parameters};
+pub(crate) use apply::{Prepared, missing_comment, scalar_parameters, targets};
 mod storage;
 mod types;
 
@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, ProjectError, Result};
 
+pub(crate) use storage::{changed, load_at, no_file, passed_over, update_cached};
 pub use storage::{load, member_path, path, update};
-pub(crate) use storage::{load_at, no_file, passed_over, update_cached};
 pub(crate) use types::Layout;
 pub use types::is_name;
 
@@ -64,7 +64,7 @@ pub enum Storage {
     Stack {
         offset: i64,
     },
-    /// A split value identified by its machine register and first definition.
+    /// A split value identified by its machine register and one of its definitions.
     Definition {
         register: RegisterIndex,
         #[serde(with = "address")]

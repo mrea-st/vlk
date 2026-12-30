@@ -103,7 +103,7 @@ pub(crate) fn load_at(
 pub(crate) fn no_file() -> crate::error::Error {
     error(
         "binary_in_memory",
-        "annotations are written only for a binary opened from a file",
+        "a project file is written only for a binary opened from a file",
     )
 }
 
@@ -127,7 +127,23 @@ pub(crate) fn update_cached<T>(
     let file = fs::canonicalize(file).map_err(|cause| io(file, cause))?;
     let lock = File::open(&file).map_err(|cause| io(&file, cause))?;
     lock.lock().map_err(|cause| io(&file, cause))?;
-    let mut project = match load_at(binary, destination, digest)? {
+    let project = load_at(binary, destination, digest)?;
+    let (project, value) = changed(project, binary, digest, change)?;
+    let bytes = serde_json::to_vec_pretty(&project)
+        .map_err(|cause| error("project_json", cause.to_string()))?;
+    crate::replace::file(destination, |file| file.write_all(&bytes), true)
+        .map_err(|cause| io(destination, cause))?;
+    Ok(value)
+}
+
+/// `project`, or a new one for `binary`, after `change`, where it is still valid.
+pub(crate) fn changed<T>(
+    project: Option<Project>,
+    binary: &Source,
+    digest: &mut Option<String>,
+    change: impl FnOnce(&mut Project) -> Result<T>,
+) -> Result<(Project, T)> {
+    let mut project = match project {
         Some(project) => project,
         None => Project {
             raw: None,
@@ -148,11 +164,7 @@ pub(crate) fn update_cached<T>(
         ));
     }
     project.validate()?;
-    let bytes = serde_json::to_vec_pretty(&project)
-        .map_err(|cause| error("project_json", cause.to_string()))?;
-    crate::replace::file(destination, |file| file.write_all(&bytes), true)
-        .map_err(|cause| io(destination, cause))?;
-    Ok(value)
+    Ok((project, value))
 }
 
 #[cfg(test)]

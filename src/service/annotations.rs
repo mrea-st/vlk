@@ -1,12 +1,30 @@
-//! Reading and changing the annotations of an open binary.
+//! Reading and changing the annotations of an open binary, which a file keeps, or the binary
+//! itself where it is held in memory and its options name none.
 
 use super::Binary;
+use std::collections::BTreeMap;
+use std::time::Instant;
+
 use crate::error::Result;
 use crate::project::{Annotation, Project, Target};
+use crate::render::listing::Listing;
 
 impl Binary {
     pub fn project(&self) -> Option<&Project> {
         self.project.as_ref()
+    }
+
+    /// What annotates each variable of the function at `addr`, by its name in `listing`. One
+    /// that no annotation can name is left out.
+    pub fn variables(
+        &mut self,
+        addr: u64,
+        listing: &Listing,
+        deadline: Option<Instant>,
+    ) -> Result<BTreeMap<String, Target>> {
+        let addr = self.program.image().code_address(addr);
+        let ir = self.annotated_ir(addr, deadline)?;
+        Ok(crate::project::targets(&ir, listing))
     }
 
     /// Sets one annotation in place of any other of the same target.
@@ -55,16 +73,19 @@ impl Binary {
         change: impl FnOnce(&mut Project) -> Result<T>,
     ) -> Result<T> {
         let raw = self.options.raw.as_ref();
-        let result = crate::project::update_cached(
-            &self.source,
-            self.project_path.as_deref(),
-            &mut self.project_digest,
-            |project| {
-                project.set_raw_mapping(raw)?;
-                change(project)
-            },
-        )?;
-        self.refresh_project(None)?;
+        let change = |project: &mut Project| {
+            project.set_raw_mapping(raw)?;
+            change(project)
+        };
+        let digest = &mut self.project_digest;
+        if let Some(path) = &self.project_path {
+            let result = crate::project::update_cached(&self.source, Some(path), digest, change)?;
+            self.refresh_project(None)?;
+            return Ok(result);
+        }
+        let current = self.project.clone();
+        let (project, result) = crate::project::changed(current, &self.source, digest, change)?;
+        self.replace_project(Some(project), None)?;
         Ok(result)
     }
 }

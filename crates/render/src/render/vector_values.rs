@@ -1,7 +1,7 @@
 use super::int::Printed;
 use super::lines::{Body, Code, Line};
 use super::stmt::Assignment;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
 use vlk_arch::arch::RegisterIndex;
 
@@ -22,6 +22,7 @@ enum Use {
 
 pub(super) fn groups(
     ir: &FunctionIr,
+    given: &FxHashMap<RegisterIndex, String>,
     types: &mut BTreeMap<RegisterIndex, CType>,
     reserved: &mut super::names::Names<'_>,
 ) -> Vec<Group> {
@@ -106,7 +107,8 @@ pub(super) fn groups(
                     }
                 }
             }
-            let name = super::names::vacant_name("vector", reserved);
+            let name = (given.get(&low.index).cloned())
+                .unwrap_or_else(|| super::names::vacant_name("vector", reserved));
             let member = |index, half| {
                 let lane = member(&types[&index]).expect("candidate types have a lane member");
                 (index, format!("{name}.{half}.{lane}"))
@@ -279,7 +281,15 @@ mod tests {
             ],
         );
         let mut types = [(18, CType::U64), (19, CType::U64)].into();
-        assert!(groups(&ir, &mut types, &mut crate::render::names::Names::default()).is_empty());
+        assert!(
+            groups(
+                &ir,
+                &FxHashMap::default(),
+                &mut types,
+                &mut crate::render::names::Names::default()
+            )
+            .is_empty()
+        );
     }
 
     #[test]
@@ -293,7 +303,12 @@ mod tests {
             ],
         );
         let mut types = [(18, CType::int(1, false)), (19, CType::U64)].into();
-        let groups = groups(&ir, &mut types, &mut crate::render::names::Names::default());
+        let groups = groups(
+            &ir,
+            &FxHashMap::default(),
+            &mut types,
+            &mut crate::render::names::Names::default(),
+        );
         assert_eq!(groups[0].fields[0].1, "vector.low.u64");
         assert_eq!(types[&18], CType::U64);
     }

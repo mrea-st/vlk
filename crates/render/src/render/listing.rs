@@ -7,7 +7,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_prototypes::prototypes::headers::{Declared, Platform, header};
 
 use super::Symbols;
-use super::unit::{Alone, Unit};
+use super::unit::{Alone, Unit, Variable};
+use super::written::Written;
 
 /// The code of a function without the comments that only repeat what the lines or their
 /// marks tell.
@@ -22,6 +23,10 @@ pub struct Listing {
     pub heading: usize,
     /// Those that declare its variables, with the blank one after them.
     pub variables: Range<usize>,
+    /// What the names of its variables stand for; several registers can have one name.
+    pub names: Vec<(String, Variable)>,
+    /// Which of them its writes are of.
+    pub written: Written,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -131,12 +136,17 @@ impl Unit {
             own: self.prototype.as_ref().map(|(name, _)| &**name),
             data,
             texts,
+            variables: self.variables.iter().map(|(name, _)| &**name).collect(),
             types: FxHashSet::default(),
             functions: FxHashSet::default(),
         };
         words.declare(&declarations);
 
-        let mut listing = Listing::default();
+        let mut listing = Listing {
+            names: self.variables.clone(),
+            written: self.written.clone(),
+            ..Listing::default()
+        };
         let mut reader = Reader::default();
         for line in declarations.lines() {
             let mut line = reader.line(line, &words);
@@ -190,6 +200,8 @@ struct Words<'a> {
     data: FxHashMap<String, u64>,
     /// The address of each text as it is printed.
     texts: HashMap<String, u64>,
+    /// The variables the printer gave their names.
+    variables: FxHashSet<&'a str>,
     /// What the declarations define.
     types: FxHashSet<String>,
     functions: FxHashSet<String>,
@@ -267,14 +279,19 @@ impl Words<'_> {
         if let [address, ..] = self.symbols.addresses(word).as_slice() {
             return (Kind::Function, Some(Target::Address(*address)));
         }
+        if self.variables.contains(word) {
+            return (Kind::Name, Some(Target::Variable));
+        }
         // Two underscores begin the names that the compiler keeps for itself.
+        let is_kept = word.starts_with("__");
         let function = self.own == Some(word)
             || self.functions.contains(word)
-            || called
-                && (word.starts_with("__")
-                    || header(self.platform, Declared::Function, word).is_some());
+            || called && (is_kept || header(self.platform, Declared::Function, word).is_some());
         if function {
             return (Kind::Function, None);
+        }
+        if is_kept {
+            return (Kind::Other, None);
         }
         if word.starts_with("L_") || before == "goto" {
             return (Kind::Other, None);
@@ -554,6 +571,7 @@ mod tests {
             own: Some("own"),
             data: [("g_20".to_owned(), 0x20)].into_iter().collect(),
             texts: [("\"hi\"".to_owned(), 0x30)].into_iter().collect(),
+            variables: ["v1", "__first"].into_iter().collect(),
             types: FxHashSet::default(),
             functions: FxHashSet::default(),
         };
@@ -592,6 +610,14 @@ mod tests {
                 token("\"hi\"", Kind::Text, Some(Target::Address(0x30))),
                 token("helper", Kind::Function, None),
                 token("count", Kind::Name, variable.clone()),
+            ]
+        );
+        assert_eq!(
+            read("__first = __sync_add(v1, __ORDER);"),
+            [
+                token("__first", Kind::Name, variable.clone()),
+                token("__sync_add", Kind::Function, None),
+                token("v1", Kind::Name, variable.clone()),
             ]
         );
         assert_eq!(

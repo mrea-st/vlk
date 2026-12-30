@@ -653,7 +653,7 @@ pub(super) fn call_in_reader(
         return None;
     }
     let captured = captured(call, ctx)?;
-    if condition && open::length(&captured.text) > CONDITION_CALL {
+    if condition && length(&captured.text, ctx) > CONDITION_CALL {
         return None;
     }
     // A byte or halfword kept from a call not known to return it reads
@@ -691,7 +691,7 @@ pub(super) fn call_in_reader(
     let first = rendered.lines.first()?.code.text();
     if !reads_once([first.as_ref()], &value, &ctx.register(dest, 64))
         || rendered.lines.len() > 1
-        || open::length(&first) > WIDTH
+        || length(&first, ctx) > WIDTH
         || cast_text.is_some_and(|cast| first.contains(&cast))
     {
         return None;
@@ -713,6 +713,17 @@ pub(super) fn read_in<T>(
     let rendered = ctx.memo.paused(render);
     ctx.fused.take();
     rendered
+}
+
+/// How long `text` is with the names its variables have where no project names them, so that
+/// a name changes nothing but its own places.
+fn length(text: &str, ctx: &Ctx<'_>) -> usize {
+    let given = ctx.given.iter().map(|(name, usual)| {
+        let places = words(text, name).count();
+        (places * name.len(), places * usual)
+    });
+    let (longer, usual) = given.fold((0, 0), |all, one| (all.0 + one.0, all.1 + one.1));
+    open::length(text) + usual - longer
 }
 
 /// Whether `lines` name `value` just once and `variable`, which holds it,

@@ -9,7 +9,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::error::Result;
 use crate::ir::FunctionIr;
 use crate::loader::{Function, Image};
-use crate::render::Symbols;
+use crate::render::listing::Listing;
+use crate::render::{Given, Symbols, Variable, Write};
 use crate::types::{CType, Convention, DebugLocal};
 
 use super::types::{Layout, Types};
@@ -236,7 +237,30 @@ impl Project {
                 ));
             }
         }
+        if let Some((name, other)) = &unit.conflict {
+            return Err(error(
+                "name_collision",
+                format!("{name} and {other} name one variable"),
+            ));
+        }
         Ok(())
+    }
+
+    /// The comment for each annotated write of `ir`, should it stand for no printed variable.
+    pub(crate) fn write_comments(&self, ir: &FunctionIr) -> Vec<(Write, String)> {
+        let locals = self
+            .annotations
+            .iter()
+            .filter_map(|entry| match &entry.target {
+                Target::Local { function, storage } if *function == ir.addr => {
+                    Some((entry, storage))
+                }
+                _ => None,
+            });
+        let comments = locals.filter_map(|(entry, storage)| {
+            Some((write_at(ir, storage)?, missing_comment(entry, ir)))
+        });
+        comments.collect()
     }
 
     pub(crate) fn comments(&self, ir: &FunctionIr) -> String {
@@ -367,6 +391,126 @@ fn resolve_local_storage(ir: &FunctionIr, storage: &Storage) -> Result<Option<Re
     }
 }
 
+/// The writes of the locals of `ir` in registers, and where each is. A call also writes the
+/// registers it leaves undefined, of which only the first write has a place.
+fn writes(ir: &FunctionIr) -> Vec<(Write, Storage)> {
+    let mut found = Vec::new();
+    let mut seen = FxHashSet::default();
+    let params = &ir.declaration.params;
+    for block in &ir.code.blocks {
+        for (statement, stmt) in block.stmts.iter().enumerate() {
+            let named: FxHashSet<_> = crate::ir::visit::statement_destinations(stmt)
+                .map(|dest| dest.index)
+                .collect();
+            let mut here = Vec::new();
+            for index in crate::ir::visit::statement_writes(stmt) {
+                let register = ir
+                    .code
+                    .variable_registers
+                    .get(&index)
+                    .copied()
+                    .unwrap_or(index);
+                if register == crate::arch::stack_pointer(ir.isa) {
+                    continue;
+                }
+                let block = block.start;
+                let storage = Storage::Definition {
+                    register,
+                    block,
+                    statement,
+                };
+                let write = Write {
+                    variable: index,
+                    at: stmt.at,
+                    // A parameter's variable is the parameter.
+                    is_first: !params.iter().any(|param| param.index == index)
+                        && seen.insert(index),
+                };
+                if write.is_first || named.contains(&index) {
+                    here.push((write, storage));
+                }
+            }
+            // Of a register and the variable that came from it, the variable is meant, but the
+            // first write of either before a later one.
+            let rank = |write: &Write| (write.is_first, write.variable);
+            let kept = here.iter().filter(|(write, storage)| {
+                let mut same = here.iter().filter(|(_, other)| other == storage);
+                write.is_first || same.all(|(other, _)| rank(other) <= rank(write))
+            });
+            found.extend(kept.cloned());
+        }
+    }
+    found
+}
+
+/// The write of a local of `ir` that is at `storage`.
+fn write_at(ir: &FunctionIr, storage: &Storage) -> Option<Write> {
+    if !matches!(storage, Storage::Definition { .. }) {
+        return None;
+    }
+    let mut writes = writes(ir).into_iter();
+    writes.find_map(|(write, at)| (at == *storage).then_some(write))
+}
+
+/// The storage of a local the function only reads, where it is the only one in its register.
+fn never_written(ir: &FunctionIr, index: RegisterIndex) -> Option<Storage> {
+    let registers = &ir.code.variable_registers;
+    let register = registers.get(&index).copied().unwrap_or(index);
+    let storage = Storage::Register { register };
+    let is_only = matches!(resolve_local_storage(ir, &storage), Ok(Some(found)) if found == index);
+    is_only.then_some(storage)
+}
+
+/// What annotates each of the `variables` that `ir` is printed with, by its name. Registers
+/// that share a name are those of one parameter, or no annotation names all of them.
+pub(crate) fn targets(ir: &FunctionIr, listing: &Listing) -> BTreeMap<String, Target> {
+    let function = ir.addr;
+    let variables = &listing.names;
+    let printed: FxHashSet<_> = variables.iter().map(|(_, variable)| *variable).collect();
+    let is_printed = |index| printed.contains(&Variable::Register(index));
+    let mut definitions = FxHashMap::default();
+    for (write, storage) in writes(ir) {
+        if let Some(variable) = listing.written.variable(write, is_printed) {
+            definitions.entry(variable).or_insert(storage);
+        }
+    }
+    let mut found: BTreeMap<String, Vec<Target>> = BTreeMap::new();
+    for (name, variable) in variables {
+        let target = match *variable {
+            Variable::Register(register) => {
+                let mut params = ir.declaration.params.iter();
+                if params.any(|param| param.index == register) {
+                    let storage = Storage::Register { register };
+                    Some(Target::Parameter { function, storage })
+                } else {
+                    let storage = definitions.get(&register).cloned();
+                    let storage = storage.or_else(|| never_written(ir, register));
+                    storage.map(|storage| Target::Local { function, storage })
+                }
+            }
+            Variable::Argument(offset) => {
+                let storage = Storage::Stack { offset };
+                Some(Target::Parameter { function, storage })
+            }
+            Variable::Local(offset) => {
+                let storage = Storage::Stack { offset };
+                Some(Target::Local { function, storage })
+            }
+        };
+        let targets = found.entry(name.clone()).or_default();
+        targets.extend(target.filter(|target| !targets.contains(target)));
+    }
+    let one = |(name, mut targets): (String, Vec<Target>)| {
+        let of_parameter = |target: &Target| matches!(target, Target::Parameter { .. });
+        let at = match targets.iter().position(of_parameter) {
+            Some(at) => at,
+            None => (targets.len() == 1).then_some(0)?,
+        };
+        Some((name, targets.swap_remove(at)))
+    };
+    found.into_iter().filter_map(one).collect()
+}
+
 #[must_use]
 pub fn origins(ir: &FunctionIr) -> Vec<serde_json::Value> {
     use serde_json::json;
@@ -377,25 +521,8 @@ pub fn origins(ir: &FunctionIr) -> Vec<serde_json::Value> {
     for param in &ir.declaration.stack_params {
         result.push(json!({"target": Target::Parameter { function: ir.addr, storage: Storage::Stack { offset: param.offset } }, "name": param.name, "c_type": param.ty.to_string()}));
     }
-    let mut seen = FxHashSet::default();
-    for block in &ir.code.blocks {
-        for (statement, stmt) in block.stmts.iter().enumerate() {
-            for index in crate::ir::visit::statement_writes(stmt) {
-                if !seen.insert(index) || ir.declaration.params.iter().any(|p| p.index == index) {
-                    continue;
-                }
-                let register = ir
-                    .code
-                    .variable_registers
-                    .get(&index)
-                    .copied()
-                    .unwrap_or(index);
-                if register == crate::arch::stack_pointer(ir.isa) {
-                    continue;
-                }
-                result.push(json!({"target": Target::Local { function: ir.addr, storage: Storage::Definition { register, block: block.start, statement } }}));
-            }
-        }
+    for (_, storage) in writes(ir).into_iter().filter(|(write, _)| write.is_first) {
+        result.push(json!({"target": Target::Local { function: ir.addr, storage }}));
     }
     for (offset, name, ty, _) in crate::render::project_locals(ir) {
         result.push(json!({"target": Target::Local { function: ir.addr, storage: Storage::Stack { offset } }, "name": name, "c_type": ty.to_string()}));
@@ -584,9 +711,22 @@ fn name_parameters_apart(ir: &mut FunctionIr, symbols: &mut Cow<'_, Symbols>) {
     }
 }
 
+/// Whether the declared signature passes a structure, or nothing tells how it passes what it does.
+fn passes_aggregate(ir: &FunctionIr) -> bool {
+    let signature = ir.declaration.signature.as_ref();
+    signature.is_some_and(|signature| match &signature.abi {
+        Ok(abi) => abi
+            .arguments
+            .iter()
+            .chain(&abi.result)
+            .any(|value| value.aggregate),
+        Err(_) => true,
+    })
+}
+
 /// Gives the parameter of `ir` at `storage` the name and the type of the
-/// annotation; false where there is none. The type must be an integer or a pointer, and the declared
-/// signature must pass no aggregate.
+/// annotation; false where there is none. The type must be an integer or a pointer, and where there
+/// is one, the declared signature must pass no aggregate.
 fn annotate_parameter(
     entry: &Annotation,
     ty: Option<CType>,
@@ -594,19 +734,7 @@ fn annotate_parameter(
     ir: &mut FunctionIr,
     symbols: &mut Cow<'_, Symbols>,
 ) -> Result<bool> {
-    if ir
-        .declaration
-        .signature
-        .as_ref()
-        .is_some_and(|signature| match &signature.abi {
-            Ok(abi) => abi
-                .arguments
-                .iter()
-                .chain(&abi.result)
-                .any(|value| value.aggregate),
-            Err(_) => true,
-        })
-    {
+    if ty.is_some() && passes_aggregate(ir) {
         return Err(error(
             "unsupported_signature",
             "parameter storage has an aggregate or unresolved source ABI",
@@ -722,23 +850,30 @@ fn annotate_register_local(
     ir: &FunctionIr,
     symbols: &mut Cow<'_, Symbols>,
 ) -> Result<bool> {
-    let Some(index) = resolve_local_storage(ir, storage)? else {
+    let index = resolve_local_storage(ir, storage)?;
+    let write = write_at(ir, storage);
+    if index.is_none() && write.is_none() {
         return Ok(false);
-    };
-    if let Some(name) = &entry.name {
-        symbols
-            .to_mut()
-            .variable_names
-            .insert((ir.addr, index), name.clone());
     }
-    if let Some(ty) = ty {
-        if !ty.is_pointer() && ty.integer().is_none() {
-            return Err(error(
-                "unsupported_type",
-                "register locals require integer or pointer types",
-            ));
-        }
-        symbols.to_mut().variable_types.insert((ir.addr, index), ty);
+    if ty
+        .as_ref()
+        .is_some_and(|ty| !ty.is_pointer() && ty.integer().is_none())
+    {
+        return Err(error(
+            "unsupported_type",
+            "register locals require integer or pointer types",
+        ));
+    }
+    let symbols = symbols.to_mut();
+    let name = entry.name.clone();
+    if let Some(write) = write {
+        symbols.written.push(Given { write, name, ty });
+    } else if let Some(index) = index {
+        let variable = (ir.addr, index);
+        symbols
+            .variable_names
+            .extend(name.map(|name| (variable, name)));
+        symbols.variable_types.extend(ty.map(|ty| (variable, ty)));
     }
     Ok(true)
 }

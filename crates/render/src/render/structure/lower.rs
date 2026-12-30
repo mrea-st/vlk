@@ -3,6 +3,7 @@
 //! addresses of their own.
 
 use super::Node;
+use rustc_hash::FxHashMap;
 use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::function::Code;
 use vlk_ir::ir::{Block, Cond, Expr, FunctionIr, Stmt, StmtKind};
@@ -278,17 +279,20 @@ fn with_blocks(ir: &FunctionIr, blocks: Vec<Block>) -> FunctionIr {
 
 /// Splits independent values after all control-flow transformations have finished.
 pub fn split_variables(ir: &FunctionIr, nodes: &mut Vec<Node>) -> FunctionIr {
-    let Some((mut lowered, locations)) = split_variables_before_copy_coalescing(ir, nodes) else {
+    let Some((mut lowered, locations)) =
+        split_variables_before_copy_coalescing(ir, nodes, &mut None)
+    else {
         return ir.clone();
     };
     let types = vlk_analysis::types::variables::types(&lowered);
-    coalesce_render_variables(&mut lowered, nodes, &locations, &types);
+    coalesce_render_variables(&mut lowered, nodes, &locations, &types, &mut None);
     lowered
 }
 
 pub(crate) fn split_variables_before_copy_coalescing(
     ir: &FunctionIr,
     nodes: &mut Vec<Node>,
+    writes: &mut Option<Writes>,
 ) -> Option<(FunctionIr, Vec<(usize, usize)>)> {
     if !vlk_analysis::passes::printed_variables::splits(ir) {
         return None;
@@ -296,7 +300,7 @@ pub(crate) fn split_variables_before_copy_coalescing(
     let (mut lowered, mut locations) = lowered(ir, nodes);
     let statements =
         vlk_analysis::passes::printed_variables::split(ir, &mut lowered, &mut locations);
-    rewrite(nodes, &mut statements.into_iter());
+    rewrite(nodes, &mut statements.into_iter(), writes);
     Some((lowered, locations))
 }
 
@@ -306,21 +310,54 @@ pub(crate) fn coalesce_render_variables(
     nodes: &mut Vec<Node>,
     locations: &[(usize, usize)],
     types: &std::collections::BTreeMap<RegisterIndex, vlk_types::types::CType>,
+    writes: &mut Option<Writes>,
 ) -> bool {
     let coalesced = vlk_analysis::passes::printed_variables::coalesce(lowered, locations, types);
     let Some(statements) = coalesced else {
         return false;
     };
-    rewrite(nodes, &mut statements.into_iter());
+    let mut joined = writes.is_some().then(Writes::new);
+    rewrite(nodes, &mut statements.into_iter(), &mut joined);
+    if let (Some(writes), Some(joined)) = (writes, joined) {
+        let joined: FxHashMap<_, _> = joined.into_iter().map(|(_, of, to)| (of, to)).collect();
+        for (_, _, variable) in writes {
+            *variable = joined.get(variable).copied().unwrap_or(*variable);
+        }
+    }
     true
 }
 
-fn rewrite(nodes: &mut Vec<Node>, statements: &mut impl Iterator<Item = (Stmt, bool)>) {
+/// Which variable each write is of, by its instruction and the variable it was of before.
+pub(crate) type Writes = Vec<(u64, RegisterIndex, RegisterIndex)>;
+
+/// The writes of a function whose variables stay as they are.
+pub(crate) fn unsplit(ir: &FunctionIr) -> Writes {
+    let statements = ir.code.blocks.iter().flat_map(|block| &block.stmts);
+    let instructions = statements.filter_map(|stmt| Some((stmt.at?, stmt)));
+    let writes = instructions.flat_map(|(at, stmt)| {
+        let destinations = vlk_ir::ir::visit::statement_destinations(stmt);
+        destinations.map(move |dest| (at, dest.index, dest.index))
+    });
+    writes.collect()
+}
+
+/// Puts `statements` in place of those of `nodes`, and notes in `writes` what they write.
+fn rewrite(
+    nodes: &mut Vec<Node>,
+    statements: &mut impl Iterator<Item = (Stmt, bool)>,
+    writes: &mut Option<Writes>,
+) {
     let mut index = 0;
     while index < nodes.len() {
         match &mut nodes[index] {
             Node::Stmt(stmt) => {
                 let (mut renamed, remove) = statements.next().expect("recorded statement");
+                if let (Some(writes), Some(at)) = (writes.as_mut(), stmt.at) {
+                    let before = vlk_ir::ir::visit::statement_destinations(stmt);
+                    let after = vlk_ir::ir::visit::statement_destinations(&renamed);
+                    let both = before.zip(after);
+                    writes.extend(both.map(|(before, after)| (at, before.index, after.index)));
+                }
                 if remove {
                     nodes.remove(index);
                     continue;
@@ -344,8 +381,8 @@ fn rewrite(nodes: &mut Vec<Node>, statements: &mut impl Iterator<Item = (Stmt, b
                 ..
             } => {
                 rewrite_test(lhs, rhs, statements);
-                rewrite(els, statements);
-                rewrite(then, statements);
+                rewrite(els, statements, writes);
+                rewrite(then, statements, writes);
             }
             Node::While {
                 prefix,
@@ -354,15 +391,15 @@ fn rewrite(nodes: &mut Vec<Node>, statements: &mut impl Iterator<Item = (Stmt, b
                 body,
                 ..
             } => {
-                rewrite(prefix, statements);
+                rewrite(prefix, statements, writes);
                 rewrite_test(lhs, rhs, statements);
-                rewrite(body, statements);
+                rewrite(body, statements, writes);
             }
             Node::DoWhile { lhs, rhs, body, .. } => {
-                rewrite(body, statements);
+                rewrite(body, statements, writes);
                 rewrite_test(lhs, rhs, statements);
             }
-            Node::Forever { body } => rewrite(body, statements),
+            Node::Forever { body } => rewrite(body, statements, writes),
             Node::Switch {
                 index,
                 arms,
@@ -381,10 +418,10 @@ fn rewrite(nodes: &mut Vec<Node>, statements: &mut impl Iterator<Item = (Stmt, b
                 };
                 *index = renamed;
                 for (_, body) in arms {
-                    rewrite(body, statements);
+                    rewrite(body, statements, writes);
                 }
                 if let Some(body) = default {
-                    rewrite(body, statements);
+                    rewrite(body, statements, writes);
                 }
             }
             Node::Label(_) | Node::Break { .. } | Node::Continue { .. } => {}
