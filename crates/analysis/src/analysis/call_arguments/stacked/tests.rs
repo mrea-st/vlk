@@ -320,12 +320,14 @@ fn doubles_past_the_registers_are_read_whole() {
         };
         let shown = Shown {
             registers: Vec::new(),
+            listed: 0,
             words: 0,
             pairs: Vec::new(),
             doubles_follow: doubles,
             registers_left: false,
             undecided: false,
             further_on_stack: false,
+            formatted: false,
         };
         let passed = super::passed(&code, &setup, entry, call, Some(&shown));
         let widths = passed.places.iter().map(|(_, width)| *width);

@@ -646,6 +646,16 @@ pub(super) fn set_up_arguments(
                         && set.max(fixed) != Some(registers.len())
                 })
                 .map_or(Vec::new(), |stacked| stacked::in_memory(stacked).to_vec());
+            // What is stored where the convention has further arguments follows the named ones,
+            // of which there is at least one.
+            let further = stacked.clone().filter(|stacked| {
+                args.is_none()
+                    && certain
+                    && !stacked.is_empty()
+                    && in_memory.is_empty()
+                    && convention.further_on_stack()
+                    && set.max(fixed) < Some(registers.len())
+            });
             if args.is_none()
                 && let Some(count) = set
                     .max(fixed)
@@ -736,6 +746,19 @@ pub(super) fn set_up_arguments(
                         if registers.contains(index) || floats.contains(index))
                 });
                 args.insert(in_registers.count(), closure);
+            }
+            if let Some(further) = further
+                && let Some(first) = registers.first()
+            {
+                let args = args.get_or_insert_default();
+                if args.is_empty() {
+                    args.push(Expr::reg(
+                        *first,
+                        vlk_arch::arch::register_bits(isa, *first),
+                    ));
+                }
+                args.extend(further);
+                *undecided = true;
             }
             if !in_memory.is_empty() {
                 *undecided |= !certain;

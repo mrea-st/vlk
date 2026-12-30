@@ -1716,6 +1716,8 @@ pub struct Call {
     /// The call is known to pass the address of a result in memory only where `args` lists it,
     /// under a convention that has a register of its own for that.
     pub result_address_known: bool,
+    /// `args` lists what a format asks for.
+    pub formatted: bool,
     pub outputs: Vec<CallOutput>,
     /// The registers the callee may leave changed, when its summary
     /// knows them; else the call changes those its convention lets it.

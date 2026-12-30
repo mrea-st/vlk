@@ -51,6 +51,11 @@ pub struct Written {
     pub each: u16,
     /// Those it reads after one of them before it writes them.
     pub kept: u16,
+    /// Whether one of them gets a count of vector registers, as only one of a function with
+    /// further arguments or without a prototype does.
+    pub counted: bool,
+    /// Whether one of them has something else where the count would be.
+    pub uncounted: bool,
 }
 
 /// Something for each of some functions called, by ascending address.

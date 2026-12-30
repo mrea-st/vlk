@@ -206,14 +206,20 @@ fn the_saved_registers_past_the_named_ones_are_the_further_arguments() {
     assert_eq!(ir.declaration.params.len(), 8);
 }
 
-/// A float register that is only saved is no named parameter, one the code reads is. A
-/// parameter on the stack keeps its place among those left.
+/// A float register that is saved holds no named argument, whatever else reads it, and those
+/// before the first one saved do. A parameter on the stack keeps its place among those left.
 #[test]
-fn a_saved_float_register_that_nothing_else_reads_is_no_parameter() {
+fn a_float_register_that_is_not_saved_holds_a_named_argument() {
+    let sp = vlk_arch::arch::stack_pointer(Isa::AArch64);
+    let place = |at: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(at as u64));
     let mut ir = saves_from_register(1);
-    let end = ir.code.blocks[0].stmts.len() - 1;
-    let read = Stmt::assign(RegRef::new(64, 64), Expr::reg(32, 64));
-    ir.code.blocks[0].stmts.insert(end, read);
+    let stmts = &mut ir.code.blocks[0].stmts;
+    // The first save is that of the first float register, whose value goes elsewhere.
+    stmts.drain(7..9);
+    let end = stmts.len() - 1;
+    let list = Stmt::store(place(-0xe0), place(-0x40), 8);
+    let read = Stmt::assign(RegRef::new(64, 64), Expr::reg(34, 64));
+    stmts.splice(end..end, [list, read]);
     for register in [32, 34] {
         let name = format!("a{}", ir.declaration.params.len());
         let param = Param::new(register, name, CType::Named("double".into()));

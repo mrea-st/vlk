@@ -208,8 +208,10 @@ impl Arguments {
     pub fn counted(&self, convention: Convention) -> usize {
         if !self.counted_by_call() {
             0
-        } else if self.source == Source::Code || convention.counts_floats_with_integers() {
+        } else if convention.counts_floats_with_integers() {
             self.values.len()
+        } else if self.source == Source::Code {
+            self.values.len() - self.count_in(convention.float_arguments())
         } else {
             // A float o32 passes takes the places of integers before the next one.
             let registers = convention.arguments();

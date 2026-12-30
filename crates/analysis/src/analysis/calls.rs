@@ -209,6 +209,10 @@ fn recover_named_parameters(program: &Program, target: u64) -> Option<Vec<CType>
             }
         }
     }
+    let integers = crate::lift::convention_of(program, target).arguments();
+    let at = named.min(integers.len());
+    let floats = super::summary::named_floats(program, target);
+    types.splice(at..at, vec![CType::Named("double".into()); floats]);
     Some(types)
 }
 

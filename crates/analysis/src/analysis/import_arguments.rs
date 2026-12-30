@@ -2011,6 +2011,36 @@ pub(super) fn ignored_parameter(program: &Program, addr: u64, register: Register
     !callers.is_empty() && callers.iter().all(written)
 }
 
+/// Whether the function at `addr` reads no argument register and its calls give a count of
+/// vector registers: one that ignores its further arguments, which only the calls
+/// tell.
+pub(super) fn ignores_further(program: &Program, addr: u64) -> bool {
+    let convention = crate::lift::convention_of(program, addr);
+    if crate::lift::counts_floats_in(convention).is_none() {
+        return false;
+    }
+    let mut arguments = convention
+        .arguments()
+        .iter()
+        .chain(convention.float_arguments());
+    let own = super::body_shown::of_code(program, addr);
+    if own.is_none_or(|own| arguments.any(|register| own.read.contains(*register))) {
+        return false;
+    }
+    let mut counted = false;
+    for caller in crate::lift::transfers::callers(program, addr).iter() {
+        let shown = super::body_shown::of(program, *caller);
+        let Some(written) = shown.as_ref().and_then(|shown| shown.written_for.get(addr)) else {
+            return false;
+        };
+        if written.uncounted {
+            return false;
+        }
+        counted |= written.counted;
+    }
+    counted
+}
+
 /// The integer argument registers, by their place from the lowest bit, that a function writes
 /// right before a call and for that alone, for each function called: what tells, without the
 /// states of all its calls, that they are [`Register::Set`]. With those it reads after a call.
@@ -2027,6 +2057,9 @@ pub(super) fn written_for(program: &Program, addr: u64, blocks: &[Block]) -> ByC
         let mut written: Vec<Option<usize>> = vec![None; registers.len()];
         // The last function called, and the registers nothing wrote since.
         let mut after: Option<(u64, Registers)> = None;
+        let counts = crate::lift::counts_floats_in(convention);
+        // Whether the block has put a count there, or something else.
+        let mut counted = None;
         for (position, stmt) in block.stmts.iter().enumerate() {
             let known = written.iter().any(Option::is_some);
             if let Some(call) = stmt.call()
@@ -2034,7 +2067,11 @@ pub(super) fn written_for(program: &Program, addr: u64, blocks: &[Block]) -> ByC
             {
                 let clobbered = call.convention.clobbered_by(call.clobbers);
                 let at = (index, position);
-                let mut here = Written::default();
+                let mut here = Written {
+                    counted: counted == Some(true),
+                    uncounted: counted == Some(false),
+                    ..Written::default()
+                };
                 for (place, write) in written.iter().enumerate() {
                     if let Some(write) = write
                         && call.args.is_none()
@@ -2052,6 +2089,8 @@ pub(super) fn written_for(program: &Program, addr: u64, blocks: &[Block]) -> ByC
                     .and_modify(|written| {
                         written.some |= here.some;
                         written.each &= here.each;
+                        written.counted |= here.counted;
+                        written.uncounted |= here.uncounted;
                     })
                     .or_insert(here);
             }
@@ -2077,7 +2116,20 @@ pub(super) fn written_for(program: &Program, addr: u64, blocks: &[Block]) -> ByC
             }
             if matches!(stmt.kind, StmtKind::Call(_) | StmtKind::Unsupported { .. }) {
                 written.fill(None);
+                counted = Some(false);
                 continue;
+            }
+            if let Some(counts) = counts {
+                vlk_ir::ir::visit::for_each_read(stmt, |read| {
+                    counted = counted.filter(|_| read != counts);
+                });
+                if vlk_ir::ir::visit::statement_writes_register(stmt, counts) {
+                    let count = match &stmt.kind {
+                        StmtKind::Assign { value, .. } => crate::lift::low_byte(value),
+                        _ => None,
+                    };
+                    counted = Some(count.is_some_and(|count| count <= 8));
+                }
             }
             let place = |register| registers.iter().position(|each| *each == register);
             if known {
@@ -2498,7 +2550,7 @@ fn read_on_entry(image: &Image, blocks: &[Block], convention: Convention) -> Ent
         });
     let further: FxHashSet<RegisterIndex> = match named {
         0 => FxHashSet::default(),
-        named => convention.arguments()[named..].iter().copied().collect(),
+        named => (convention.arguments().iter().skip(named).copied()).collect(),
     };
     let floats = float_registers(image, convention);
     let saved = |register: &RegisterIndex, reads: &[&Stmt]| {

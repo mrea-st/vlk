@@ -60,6 +60,16 @@ pub(super) fn counted(program: &Program, addr: u64) -> usize {
         .map_or(0, |arguments| arguments.counted(convention))
 }
 
+/// How many floats the function at `addr` names where each call tells how many arguments it
+/// passes, and else zero.
+pub(super) fn named_floats(program: &Program, addr: u64) -> usize {
+    let floats = crate::lift::convention_of(program, addr).float_arguments();
+    let arguments = summary(program, addr).arguments;
+    arguments
+        .filter(|arguments| arguments.counted_by_call())
+        .map_or(0, |arguments| arguments.count_in(floats))
+}
+
 /// The parameter kinds of the function at `addr`, which settle with its summary: every
 /// caller that is analyzed reads them.
 pub fn parameter_kinds(program: &Program, addr: u64) -> ParameterKinds {
@@ -1455,6 +1465,14 @@ fn compute(
     } else {
         Default::default()
     };
+    let further = match further.from {
+        0 if runtime.is_none() && declared.is_none() => match count(convention.arguments()) {
+            0 => further,
+            _ if !super::import_arguments::ignores_further(program, addr) => further,
+            named => super::variadic::Further::past(named as u8),
+        },
+        _ => further,
+    };
     let unknown = signature.stack_unknown && declared.is_none() && further.from == 0;
     let arguments = {
         let integers = count(convention.arguments());
@@ -1609,6 +1627,7 @@ fn taken(
                 floats: convention.counts_floats_apart() && !further.skips_floats,
             }),
             ..Arguments::leading(convention, named, 0)
+                .with_floats(&convention.float_arguments()[..usize::from(further.floats)])
         };
     }
     let mut arguments = Arguments::leading(convention, places.integers, 0);

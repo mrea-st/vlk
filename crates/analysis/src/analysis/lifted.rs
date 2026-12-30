@@ -9,8 +9,8 @@ use vlk_ir::ir::{Block, Call, Expr, FunctionIr, Operation, ResultRegister, Stmt,
 use vlk_loader::loader::{Function, Image};
 use vlk_program::program::{JumpTable, JumpTables, Program, Summary};
 use vlk_types::types::{
-    AbiLocation, CType, Convention, DebugLocal, Passing, Precision, SignatureAbi, StackParam,
-    Structure, ValueAbi,
+    AbiLocation, CType, Convention, DebugLocal, Param, Passing, Precision, SignatureAbi,
+    StackParam, Structure, ValueAbi,
 };
 
 use super::dead_code::drop_unreached;
@@ -656,6 +656,41 @@ fn recover_signature(
     signature
 }
 
+/// Gives a variadic function a parameter for each argument it names, read or not, and no
+/// more on the stack than those.
+fn fill_named(program: &Program, addr: u64, signature: &mut signature::Signature) {
+    let convention = lift::convention_of(program, addr);
+    let named = summary::counted(program, addr);
+    if named == 0 || !matches!(convention, Convention::SysV | Convention::Aapcs64) {
+        return;
+    }
+    let (registers, floats) = (convention.arguments(), convention.float_arguments());
+    let double = CType::Named("double".into());
+    let integers = registers.iter().take(named).map(|one| (one, CType::U64));
+    let floats =
+        (floats.iter().take(summary::named_floats(program, addr))).map(|one| (one, double.clone()));
+    for (position, (register, ty)) in integers.chain(floats).enumerate() {
+        let known = signature
+            .params
+            .iter()
+            .position(|param| param.index == *register);
+        let param = match known {
+            Some(known) => signature.params.remove(known),
+            None => Param::new(*register, String::new(), ty),
+        };
+        signature.params.insert(position, param);
+    }
+    for (position, param) in signature.params.iter_mut().enumerate() {
+        param.name = format!("a{position}");
+    }
+    if let Some(stacked) = named.checked_sub(registers.len()) {
+        let end = convention.pushed_by_call() + 8 * stacked as i64;
+        let kept = signature.stack.partition_point(|offset| *offset < end);
+        signature.stack.truncate(kept);
+        signature.aggregate = false;
+    }
+}
+
 fn stack_parameters(
     signature: &signature::Signature,
     function: &Function,
@@ -1066,6 +1101,7 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
             signature.ret = CType::int(*width, *width > 1);
         }
     }
+    fill_named(program, function.addr, &mut signature);
     let (stack_params, structures) = stack_parameters(&signature, function, program);
     let double_arguments = super::import_arguments::listed_doubles(program, &blocks, &floats);
     let convention = lift::convention_of(program, function.addr);

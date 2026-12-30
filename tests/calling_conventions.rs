@@ -966,6 +966,324 @@ long some(long a, long b) { report(\"%ld\", b); return a; }
     }
 }
 
+/// A variadic function whose named arguments go on past the argument registers names those on
+/// the stack too, and a call passes them before the further ones, in registers or not.
+#[test]
+fn a_variadic_function_names_arguments_on_the_stack() {
+    let source = "typedef __builtin_va_list list; void sink(const char *, list); extern long g;
+#define F __attribute__((noinline)) void
+#define PASS(l, format) list l; __builtin_va_start(l, format); sink(format, l); __builtin_va_end(l);
+F seven(long a, long b, long c, long d, long e, long f, const char *format, ...) {
+    g = a + b * c - d + e * f; PASS(l, format) }
+F nine(long a, long b, long c, long d, long e, long f, long i, long j, const char *format, ...) {
+    g = a + b * c - d + e * f + i * 3 - j; PASS(l, format) }
+F mixed(long a, double b) { seven(a, 2, 3, 4, 5, 6, \"%ld %f\", a, b); }
+F alone(long a) { seven(a, 2, 3, 4, 5, 6, \"none\"); }
+F more(long a, long b) { nine(a, b, 3, 4, 5, 6, 7, 8, \"%ld %ld\", b, a); }
+";
+    let calls = [
+        ("mixed", "seven", 9, 6),
+        ("alone", "seven", 7, 6),
+        ("more", "nine", 11, 8),
+    ];
+    for target in ["x86_64-linux-gnu", "aarch64-linux-gnu"] {
+        for level in ["-O0", "-O2"] {
+            let mut binary = functions(target, "variadic-named-stacked", &[level], source);
+            for (name, count) in [("seven", 7), ("nine", 9)] {
+                let code = printed(&mut binary, name);
+                let head = code
+                    .lines()
+                    .find(|line| line.contains(&format!(" {name}(")));
+                let list = head
+                    .and_then(|head| head.split_once('('))
+                    .expect("a head")
+                    .1;
+                assert_eq!(
+                    list.split(", ").count(),
+                    count + 1,
+                    "{target} {level}\n{code}"
+                );
+                assert!(list.ends_with(", ...) {"), "{target} {level}\n{code}");
+            }
+            for (name, callee, count, format) in calls {
+                let code = printed(&mut binary, name);
+                let (arguments, noted) =
+                    printed_call(&code, callee).unwrap_or_else(|| panic!("{target}\n{code}"));
+                assert!(
+                    !noted && arguments.len() == count,
+                    "{target} {level}\n{code}"
+                );
+                assert!(arguments[format].contains('"'), "{target} {level}\n{code}");
+                if name != "alone" {
+                    let further = if name == "mixed" {
+                        ["a0", "a1"]
+                    } else {
+                        ["a1", "a0"]
+                    };
+                    assert_eq!(arguments[format + 1..], further, "{target} {level}\n{code}");
+                }
+            }
+        }
+    }
+}
+
+/// Asserts that `name` passes `counts` arguments to `callee`, in the order of its calls, and
+/// has no note.
+fn assert_passed(binary: &mut vlk::service::Binary, name: &str, callee: &str, counts: &[usize]) {
+    let code = printed(binary, name);
+    let name = format!("{callee}(");
+    // Through a cast where the definition has another list.
+    let direct = code.replace(&format!("{callee})("), &name);
+    let body = direct.split_once("{\n").expect("a body").1;
+    let calls: Vec<usize> = body
+        .split(&name)
+        .skip(1)
+        .filter_map(|after| printed_call(&format!(" {name}{after}"), callee))
+        .map(|(arguments, _)| arguments.len())
+        .collect();
+    assert_eq!(calls, counts, "{callee}\n{code}");
+    assert!(!code.contains("unknown call arguments"), "{code}");
+}
+
+/// A register pushed before the arguments of a call to keep the stack aligned is none of them
+/// where the format asks for no more.
+#[test]
+fn a_word_pushed_for_alignment_is_not_what_a_format_asks_for() {
+    let source = r#"
+__attribute__((noinline)) void full(long a, long b, long c, long d, long e, long f,
+    const char *format, ...) {
+    extern long g; extern void sink(const char *, __builtin_va_list);
+    __builtin_va_list l; g = a + b * c - d + e * f; __builtin_va_start(l, format);
+    sink(format, l); __builtin_va_end(l); }
+#define PASS "movq %rax, %rdi; movl $2, %esi; movl $3, %edx; movl $4, %ecx; movl $5, %r8d;" \
+    "movl $6, %r9d;"
+__asm__(".text; .type other, @function; other: movl $9, %eax; ret; .size other, .-other;"
+    ".globl none; .type none, @function; none: pushq %rbx; call other; pushq %rax;"
+    PASS "leaq plain(%rip), %rax; pushq %rax; xorl %eax, %eax; call full; addq $16, %rsp;"
+    "popq %rbx; ret; .size none, .-none;"
+    ".globl one; .type one, @function; one: call other; pushq %rax; pushq $7;" PASS
+    "leaq number(%rip), %rax; pushq %rax; xorl %eax, %eax; call full; addq $24, %rsp; ret;"
+    ".size one, .-one; .section .rodata.str1.1, \"aMS\", @progbits, 1;"
+    "plain: .asciz \"nothing asked for\"; number: .asciz \"%ld units\";");
+"#;
+    let mut binary = functions("x86_64-linux-gnu", "variadic-filled", &[], source);
+    assert_passed(&mut binary, "none", "full", &[7]);
+    assert_passed(&mut binary, "one", "full", &[8]);
+}
+
+/// A System V variadic function may move the stack by a push and a pop of the register with the
+/// count of float registers before it looks at that.
+#[test]
+fn a_variadic_function_may_push_the_count_of_float_registers() {
+    let source = r#"
+__asm__(".text; .globl moved; .type moved, @function; moved: pushq %rax; popq %rax;"
+    "subq $216, %rsp; movq 224(%rsp), %r10; testb %al, %al; je 1f;"
+    "movaps %xmm0, 80(%rsp); movaps %xmm1, 96(%rsp); movaps %xmm2, 112(%rsp);"
+    "movaps %xmm3, 128(%rsp); movaps %xmm4, 144(%rsp); movaps %xmm5, 160(%rsp);"
+    "movaps %xmm6, 176(%rsp); movaps %xmm7, 192(%rsp); 1: leaq 232(%rsp), %rax;"
+    "movl $48, (%rsp); movl $48, 4(%rsp); movq %rax, 8(%rsp); leaq 32(%rsp), %rax;"
+    "movq %rax, 16(%rsp); movq %rsp, %rax; pushq %rax; pushq %r10; call sink;"
+    "addq $232, %rsp; ret; .size moved, .-moved;");
+void moved(long, long, long, long, long, long, const char *, ...); extern long g;
+void none(long a) { moved(a, 2, 3, 4, 5, 6, "none\n"); g = a; }
+void some(long a, double b) { moved(a, 2, 3, 4, 5, 6, "%ld %f units\n", a, b); g = a; }
+void more(long a, long b) { moved(a, b, 3, 4, 5, 6, "%ld %ld %ld units\n", a, b, 3L); g = a; }
+"#;
+    let mut binary = functions("x86_64-linux-gnu", "variadic-pushed", &[], source);
+    let code = printed(&mut binary, "moved");
+    assert!(code.contains(" a5, uint64_t a6, ...) {"), "{code}");
+    for (name, count) in [("none", 7), ("some", 9), ("more", 10)] {
+        assert_passed(&mut binary, name, "moved", &[count]);
+    }
+}
+
+const LIST_SINK: &str = "extern int g; __attribute__((noinline)) int sink(const char *f, \
+    __builtin_va_list l) { return g + *f + __builtin_va_arg(l, int); }\n";
+
+/// The list of a variadic function of 32-bit ARM starts at the first further argument, which
+/// may be past the registers. Code that returns early saves them later.
+#[test]
+fn a_variadic_function_of_arm_may_save_its_registers_late() {
+    let source = r#"
+__asm__(".text; .thumb; .syntax unified;"
+    ".globl late; .type late, %function; late: tst.w r0, #16; beq 1f; cbnz r1, 2f;"
+    "1: push {r2, r3}; push {lr}; sub sp, #12; add r1, sp, #20; str r1, [sp, #4];"
+    "ldr r0, [sp, #16]; bl sink; movs r0, #1; add sp, #12; ldr lr, [sp], #4; add sp, #8;"
+    "bx lr; 2: movs r0, #0; bx lr; .size late, .-late;"
+    ".globl past; .type past, %function; past: push {r3}; push {r4, lr}; sub sp, #12;"
+    "add r3, sp, #20; adds r4, r0, r1; ldr r0, [r3], #4; add r4, r2; str r3, [sp, #4];"
+    "mov r1, r3; bl sink; add r0, r4; add sp, #12; pop.w {r4, lr}; add sp, #4; bx lr;"
+    ".size past, .-past;");
+int late(int, int, const char *, ...), past(int, int, int, const char *, ...);
+int some(int a, int b) {
+    return late(16, 0, "%d %d %d\n", a, b, 7) + past(a, b, 3, "%d %d units\n", b, a) + 1; }
+int none(int a, int b) { return late(a, b, "none\n") + past(1, 2, 3, "none\n") + 1; }
+"#;
+    let source = [LIST_SINK, source].concat();
+    let mut binary = functions("thumbv7m-none-eabi", "variadic-late", &[], &source);
+    for (callee, some, none) in [("late", 6, 3), ("past", 6, 4)] {
+        assert_passed(&mut binary, "some", callee, &[some]);
+        assert_passed(&mut binary, "none", callee, &[none]);
+    }
+}
+
+/// The format of a call tells its arguments also where a relocation moves its address, which
+/// the code loads from beside itself.
+#[test]
+fn a_format_whose_address_is_relocated_is_read() {
+    let source = r#"
+__attribute__((noinline)) int report(const char *format, ...) {
+    __builtin_va_list l; __builtin_va_start(l, format); int r = sink(format, l);
+    __builtin_va_end(l); return r; }
+int some(int a, int b) {
+    return report("%d %d %d %d units\n", a, b, 3, 4) + report("%d units\n", a) + 1; }
+int left(int a, int b) { return report("%d units\n", b) + 1; }
+"#;
+    let source = [LIST_SINK, source].concat();
+    let target = "--target=armv5te-linux-gnueabi";
+    let flags = [target, "-O2", "-fno-pic", "-ffreestanding"];
+    let Some(object) = common::compiler::object_file("relocated-format", &flags, &source) else {
+        return;
+    };
+    let flags = ["-shared", "-z", "notext"];
+    let image = common::compiler::link("relocated-format", &flags, &[&object]);
+    let mut binary = vlk::service::Binary::open(&image).unwrap();
+    assert_passed(&mut binary, "some", "report", &[5, 2]);
+    assert_passed(&mut binary, "left", "report", &[2]);
+}
+
+/// A variadic function that ignores its arguments reads no register at all, but its calls give
+/// the count of float registers. The calls of others that ignore theirs give none.
+#[test]
+fn a_function_whose_calls_count_float_registers_takes_further_arguments() {
+    let source = r#"
+__asm__(".text; .globl quiet; .type quiet, @function; quiet: ret; .size quiet, .-quiet;"
+    ".globl plain; .type plain, @function; plain: ret; .size plain, .-plain;");
+void quiet(const char *, ...), plain(long, long); extern long g;
+void none(long a) { quiet("none\n"); g = a; }
+void some(long a, double b) { quiet("%ld %f units\n", a, b); plain(a, 3); g = a; }
+void more(long a, long b, long c) { quiet("%ld %ld units\n", c, a); plain(7, a); g = a; }
+"#;
+    let mut binary = functions("x86_64-linux-gnu", "variadic-ignored", &[], source);
+    assert!(printed(&mut binary, "plain").contains(" plain(int64_t a0, int64_t a1) {"));
+    for (name, count) in [("none", 1), ("some", 3), ("more", 3)] {
+        assert_passed(&mut binary, name, "quiet", &[count]);
+    }
+    assert_passed(&mut binary, "more", "plain", &[2]);
+}
+
+/// A variadic function saves no float register that holds a named argument. The call passes it
+/// before every further argument.
+#[test]
+fn a_variadic_function_names_the_floats_it_does_not_save() {
+    let source = "typedef __builtin_va_list list; void sink(const char *, list);
+extern long g; extern double h;
+#define F __attribute__((noinline))
+#define PASS(l, format) list l; __builtin_va_start(l, format); sink(format, l); __builtin_va_end(l);
+F void scaled(double by, const char *format, ...) { h = by * 3; PASS(l, format) }
+F void plain(const char *format, ...) { PASS(l, format) }
+F int sum(double by, int count, double other, ...) {
+    list l; __builtin_va_start(l, other); double s = other;
+    for (int i = 0; i < count; i++)
+        s += by * __builtin_va_arg(l, double) + __builtin_va_arg(l, int);
+    __builtin_va_end(l); h = s; return count; }
+F void full(long a, long b, long c, long d, long e, long f, double x, long s, double y,
+            const char *format, ...) {
+    g = a + b * c - d + e * f - s; h = x - y; PASS(l, format) }
+F void one(long a, double c) { scaled(c, \"%ld %f\", a, c * 2); g = a; }
+F void two(double c) { plain(\"%f units\", c); h = c; }
+F int three(double c, double d) { return sum(c, 2, d, 1.5, 7, d * d, 9); }
+F void four(long a, double c, double d) { full(a, 2, 3, 4, 5, 6, c, 7, d, \"%f %ld\", c * d, a); }
+";
+    let calls = [
+        ("one", "scaled", "\"%ld %f\", a1, a0, "),
+        ("two", "plain", "\"%f units\", a0)"),
+        ("three", "sum", "(2, a0, a1, 7, 9, 1.5"),
+    ];
+    for target in ["x86_64-linux-gnu", "aarch64-linux-gnu"] {
+        for level in ["-O0", "-O2"] {
+            let mut binary = functions(target, "variadic-named-floats", &[level], source);
+            for (name, integers, doubles) in [
+                ("scaled", 1, 1),
+                ("plain", 1, 0),
+                ("sum", 1, 2),
+                ("full", 8, 2),
+            ] {
+                let code = printed(&mut binary, name);
+                let head = code
+                    .lines()
+                    .find(|line| line.contains(&format!(" {name}(")));
+                let list = head
+                    .and_then(|head| head.split_once('('))
+                    .expect("a head")
+                    .1;
+                assert_eq!(
+                    list.matches("double a").count(),
+                    doubles,
+                    "{target} {level}\n{code}"
+                );
+                assert_eq!(
+                    list.matches(", ").count(),
+                    integers + doubles,
+                    "{target}\n{code}"
+                );
+                assert!(list.ends_with(", ...) {"), "{target} {level}\n{code}");
+            }
+            for (name, callee, passed) in calls {
+                let code = printed(&mut binary, name);
+                let mut lines = code.lines().filter(|line| line.starts_with(' '));
+                let line = lines.find(|line| line.contains(&format!("{callee}(")));
+                assert!(
+                    line.is_some_and(|line| line.contains(passed)),
+                    "{target} {level}\n{code}"
+                );
+            }
+            let code = printed(&mut binary, "four");
+            let (arguments, noted) = printed_call(&code, "full").expect("a call");
+            assert!(!noted && arguments.len() == 12, "{target} {level}\n{code}");
+        }
+    }
+}
+
+/// This convention has every further argument on the stack while registers are left. A function
+/// nothing declares may take some, so a call passes what the code stores there for it.
+#[test]
+fn calls_of_undeclared_functions_pass_further_arguments_on_the_stack() {
+    let source = "void one(long, ...), text(const char *, long, ...), plain(long, long);
+void fill(void *), many(long, long, long, long, long, long, long, long, int, int, short, long);
+extern void (*pointer)(long, ...);
+void a(long x) { one(x, 2); }
+void b(long x) { one(x, 2, x * 3); }
+void c(long x) { one(x); }
+void d(long x, const char *s) { text(\"%s %d\", x, s, 7); }
+void e(long x) { long y = 3; fill(&y); one(x, y); }
+void f(long x, int y) { many(x, 2, 3, 4, 5, 6, 7, 8, y, 10, 11, x); }
+void g(long x) { pointer(x, 3, x); }
+void h(long x) { long y[4] = { 1, 2, 3, x }; fill(y); plain(x, y[1]); }
+";
+    let calls = [
+        ("a", "one", 2),
+        ("b", "one", 3),
+        ("c", "one", 1),
+        ("d", "text", 4),
+        ("e", "one", 2),
+        ("e", "fill", 1),
+        ("f", "many", 12),
+        ("g", "pointer)", 3),
+        ("h", "fill", 1),
+        ("h", "plain", 2),
+    ];
+    for level in ["-O0", "-O2"] {
+        let mut binary = functions("arm64-apple-macosx", "apple-further", &[level], source);
+        for (name, callee, count) in calls {
+            let code = printed(&mut binary, &format!("_{name}"));
+            let (arguments, _) =
+                printed_call(&code, callee).unwrap_or_else(|| panic!("{level}\n{code}"));
+            assert_eq!(arguments.len(), count, "{level}\n{code}");
+        }
+    }
+}
+
 /// Compiled so that every function clears the registers it used, or all that a call may change,
 /// a function still returns what it did: the cleared registers are no further results. One
 /// whose second word is zero, which its callers read, keeps it.

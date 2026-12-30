@@ -45,6 +45,9 @@ type Stored = FxHashMap<Address, Word>;
 /// The arguments known of a call that may pass more on the stack.
 struct Shown {
     registers: Vec<Expr>,
+    /// How many of `words` are among `registers`, as named ones before further ones in
+    /// registers are.
+    listed: usize,
     /// How many words of the stack it passes at least.
     words: usize,
     /// Where those of two words that the callee names start, from the first word.
@@ -58,6 +61,8 @@ struct Shown {
     undecided: bool,
     /// Whether the callee is variadic and finds every further argument on the stack.
     further_on_stack: bool,
+    /// Whether a format told the arguments.
+    formatted: bool,
 }
 
 /// The arguments a call passes on the stack past its registers.
@@ -226,6 +231,7 @@ fn shown(program: &Program, stmt: &Stmt, stores_extended: bool) -> Option<Shown>
         args: Some(args),
         through,
         floats_named,
+        formatted,
         ..
     }) = stmt.call()
     else {
@@ -250,16 +256,25 @@ fn shown(program: &Program, stmt: &Stmt, stores_extended: bool) -> Option<Shown>
         || pointer && convention.counts_floats_with_integers() && args.len() >= registers.len();
     let doubles = convention.counts_floats_apart() && full(args, floats);
     let stacked = convention.further_on_stack();
+    // One nothing declares may be variadic.
+    let may_take_further = !further && stacked && !registers.is_empty() && (undeclared || pointer);
     let more = if further {
         integers || doubles || stacked
     } else {
         (integers || doubles || stores_extended) && !registers.is_empty() && (undeclared || pointer)
+            || may_take_further
     };
     if !more {
         return None;
     }
     let word = vlk_arch::arch::pointer_bytes(image.isa);
-    let (words, registers): (Vec<Expr>, Vec<Expr>) = args.iter().cloned().partition(on_stack);
+    let (words, mut registers): (Vec<Expr>, Vec<Expr>) = args.iter().cloned().partition(on_stack);
+    let address = |arg: &Expr| matches!(arg, Expr::Reg { index, .. } if convention.indirect_result() == Some(*index));
+    let in_between =
+        (args.iter().skip_while(|arg| !on_stack(arg))).any(|arg| !on_stack(arg) && !address(arg));
+    if in_between {
+        registers.clone_from(args);
+    }
     let pairs_aligned = pairs_aligned(*convention);
     let mut pairs = Vec::new();
     let mut count = 0usize;
@@ -278,6 +293,7 @@ fn shown(program: &Program, stmt: &Stmt, stores_extended: bool) -> Option<Shown>
     }
     Some(Shown {
         registers,
+        listed: if in_between { count } else { 0 },
         words: count,
         pairs,
         undecided: undeclared
@@ -285,8 +301,9 @@ fn shown(program: &Program, stmt: &Stmt, stores_extended: bool) -> Option<Shown>
             && !integers
             && import_arguments::may_pass_more(program, stmt).is_some(),
         doubles_follow: doubles && !integers && !(further && stacked),
-        registers_left: !further && !integers && !doubles,
-        further_on_stack: further && stacked,
+        registers_left: !further && !may_take_further && !integers && !doubles,
+        further_on_stack: (further || may_take_further) && stacked,
+        formatted: *formatted,
     })
 }
 
@@ -470,26 +487,27 @@ impl Setup {
             self.stored
                 .retain(|other, word| other.apart(word.width, place, *width));
             self.on_some_way.remove(&place);
+            let argument = |register| {
+                convention.arguments().contains(&register)
+                    || convention.float_arguments().contains(&register)
+            };
+            // What an instruction stores with registers it saves only keeps the stack aligned.
+            let beside = || {
+                let others = code.blocks[at.block].stmts.iter();
+                others.filter(|other| other.at == stmt.at).any(|other| {
+                    matches!(&other.kind, StmtKind::Store { value: Expr::Reg { index, .. }, .. }
+                        if !argument(*index) && as_entered(state, *index))
+                })
+            };
             let saved = match state.value(value) {
                 Value::At(Address {
                     base: Base::Entry(register),
                     offset: 0,
-                }) => {
-                    let argument = |register| {
-                        convention.arguments().contains(&register)
-                            || convention.float_arguments().contains(&register)
-                    };
-                    // One that an instruction saves with others only keeps the stack aligned.
-                    let beside = || {
-                        let others = code.blocks[at.block].stmts.iter();
-                        others.filter(|other| other.at == stmt.at).any(|other| {
-                            matches!(&other.kind, StmtKind::Store { value: Expr::Reg { index, .. }, .. }
-                                if !argument(*index) && as_entered(state, *index))
-                        })
-                    };
-                    !argument(register) || stmt.at.is_some() && beside()
+                }) => !argument(register) || stmt.at.is_some() && beside(),
+                held => {
+                    table.is_some() && held.number() == table
+                        || held.number() == Some(0) && stmt.at.is_some() && beside()
                 }
-                held => table.is_some() && held.number() == table,
             };
             if !saved && !own.holds(at, place) {
                 let word = Word {
@@ -607,7 +625,14 @@ pub(super) fn decide(ir: &mut FunctionIr, program: Option<&Program>) -> PassedAt
             call.floats_named = false;
             continue;
         }
+        // One word more than a format asks for keeps the stack aligned.
+        if shown.formatted && passed.places.len() <= shown.words + 1 {
+            continue;
+        }
+        let word = i64::from(vlk_arch::arch::pointer_bytes(ir.isa));
+        let listed = |(at, _): &&(i64, u8)| *at < shown.listed as i64 * word;
         let mut stacked = passed.loads(ir.isa, call);
+        stacked.drain(..passed.places.iter().take_while(listed).count());
         if shown.registers_left {
             stacked.truncate(in_memory(&stacked).len());
             if stacked.is_empty() {
@@ -669,12 +694,14 @@ pub(crate) fn place_stacked(
                 };
                 let shown = Shown {
                     registers: Vec::new(),
+                    listed: 0,
                     words,
                     pairs: Vec::new(),
                     undecided: false,
                     doubles_follow: false,
                     registers_left: false,
                     further_on_stack: false,
+                    formatted: false,
                 };
                 least.insert(Place { block, position }, shown);
             }
@@ -866,6 +893,17 @@ fn passed(
             offset: sp.offset + first + at,
         })
     };
+    // Where the next value in the word at `at` starts, under a convention that packs them.
+    let beside = |at: i64| {
+        let start = place(at).filter(|_| call.convention == Convention::AppleArm64)?;
+        let end = start.offset + (step - at % step);
+        let inside = stored.keys().filter(|other| other.base == start.base);
+        let next = inside
+            .map(|other| other.offset)
+            .filter(|other| (start.offset + 1..end).contains(other))
+            .min()?;
+        Some(at + next - start.offset)
+    };
     // A value narrower than its place leaves the rest of it undefined.
     let whole = |at: i64| {
         let start = place(at)?;
@@ -874,12 +912,13 @@ fn passed(
             *width == word
                 || word == 4 && *width == 8
                 || *width == EXTENDED_BYTES
+                || beside(at).is_some()
                 || !code.big_endian
                     && *width < word
                     && !stored.keys().any(|other| {
                         other.base == start.base
                             && other.offset > start.offset
-                            && other.offset < start.offset + step
+                            && other.offset < start.offset + (step - at % step)
                     })
         })
     };
@@ -908,6 +947,8 @@ fn passed(
     let known = (step * least as i64).max(replaced.unwrap_or(0));
     let mut found = none;
     let mut pair = doubles;
+    // Whether one store is seen to hold several values.
+    let mut merged = false;
     let mut at = 0;
     loop {
         let next = at + step;
@@ -922,7 +963,9 @@ fn passed(
         } else if let Some(value) = whole(at) {
             found.places.push((at, value.width));
             found.certain = value.certain;
-            at += i64::from(value.width.next_multiple_of(word));
+            merged |= at % step + i64::from(value.width) > step && at % step != 0;
+            let end = at + i64::from(value.width);
+            at = beside(at).unwrap_or((end + step - 1) / step * step);
         } else if word == 4
             && aligned(next)
             && (whole(next).is_some_and(|value| value.width == 8) || halves(next).is_some())
@@ -936,7 +979,7 @@ fn passed(
             at = next;
         } else {
             found.certain &= replaced.is_none_or(|replaced| at <= replaced);
-            found.more = place(at).is_some_and(|place| on_some_way.contains(&place));
+            found.more = merged || place(at).is_some_and(|place| on_some_way.contains(&place));
             return found;
         }
         pair = doubles;

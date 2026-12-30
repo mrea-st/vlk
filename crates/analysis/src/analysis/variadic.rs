@@ -12,7 +12,7 @@ use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::Convention;
 
 use crate::passes::register_saves::{
-    RegisterSaves, address_taken, read_elsewhere, saves_made_direct, slot,
+    RegisterSaves, address_taken, lists_of, read_elsewhere, saves_made_direct, slot, stored_at,
 };
 
 /// The further arguments a function's code shows it takes.
@@ -21,6 +21,8 @@ pub(crate) struct Further {
     /// How many integer arguments it names before them, or zero where it
     /// takes none.
     pub from: u8,
+    /// How many floats it names, where it saves the registers of the others.
+    pub floats: u8,
     /// Whether it takes no integers among them from registers.
     pub skips_integers: bool,
     /// Whether it takes no floats at all from registers.
@@ -28,7 +30,7 @@ pub(crate) struct Further {
 }
 
 impl Further {
-    fn past(from: u8) -> Self {
+    pub(super) fn past(from: u8) -> Self {
         Self {
             from,
             ..Self::default()
@@ -66,7 +68,8 @@ pub(crate) fn further_arguments(
     };
     let saves = |block| {
         stores(block, arguments.last())
-            || convention == Convention::SysV && stores(block, convention.float_arguments().first())
+            || matches!(convention, Convention::SysV | Convention::Aapcs64)
+                && stores(block, convention.float_arguments().last())
     };
     // Code that takes one further integer saves no register but that of it, and counts those
     // before it.
@@ -85,7 +88,18 @@ pub(crate) fn further_arguments(
         return Further::default();
     }
     let apple = apple.filter(|_| addresses_frame(isa, blocks));
-    if !(on_stack || apple.is_some() || blocks.iter().take(entry).any(saves) || counted()) {
+    let later = || {
+        blocks
+            .iter()
+            .skip(entry)
+            .any(|block| saves_last(convention, isa, block))
+    };
+    if !(on_stack
+        || apple.is_some()
+        || blocks.iter().take(entry).any(saves)
+        || counted()
+        || later())
+    {
         return Further::default();
     }
     let mut ir = FunctionIr::new(isa, convention, blocks.to_vec());
@@ -102,9 +116,9 @@ pub(crate) fn further_arguments(
         && (read >= arguments.len() || !may_address_arguments(&ir))
     {
         return Further {
-            from: 0,
             skips_integers: true,
             skips_floats: true,
+            ..Further::default()
         };
     }
     crate::passes::va_list::keep(&mut ir);
@@ -133,17 +147,104 @@ pub(crate) fn further_arguments(
             from: apple_arguments_from(&ir, read, record),
             skips_integers: true,
             skips_floats: true,
+            ..Further::default()
         };
     }
     let Some(saves) = saves_made_direct(&mut ir) else {
         return Further::default();
     };
     let (skips_integers, skips_floats) = skipped(&ir, &saves);
+    let stacked = if saves.unnamed.is_empty() {
+        named_on_stack(&ir, &saves)
+    } else {
+        0
+    };
+    let floats = if convention.counts_floats_apart() && saves.floats {
+        convention.float_arguments().len() - saves.unnamed_floats.len()
+    } else {
+        0
+    };
     Further {
-        from: (arguments.len() - saves.unnamed.len()) as u8,
+        from: (arguments.len() - saves.unnamed.len()) as u8 + stacked,
+        floats: floats as u8,
         skips_integers,
         skips_floats,
     }
+}
+
+/// Whether `block`, entered with the stack pointer as on entry, saves the last argument
+/// register where the arguments on the stack follow it.
+fn saves_last(
+    convention: Convention,
+    isa: vlk_base::target::Isa,
+    block: &vlk_ir::ir::Block,
+) -> bool {
+    let sp = vlk_arch::arch::stack_pointer(isa);
+    let area = convention
+        .variadic()
+        .and_then(|layout| layout.joined_saves());
+    let (Some((area, word)), Some(last)) = (area, convention.arguments().last()) else {
+        return false;
+    };
+    let place = area + i64::from(word) * (convention.arguments().len() as i64 - 1);
+    let mut moved = Some(0i64);
+    block.stmts.iter().any(|stmt| {
+        let past = |addr: &Expr| match split_offset(low_word(addr)) {
+            (Expr::Reg { index, .. }, offset) if *index == sp => Some(moved?.wrapping_add(offset)),
+            _ => None,
+        };
+        match &stmt.kind {
+            StmtKind::Store {
+                addr,
+                value: Expr::Reg { index, .. },
+                ..
+            } => index == last && past(addr) == Some(place),
+            StmtKind::Assign { dest, value } if dest.index == sp => {
+                moved = past(value);
+                false
+            }
+            _ => false,
+        }
+    })
+}
+
+/// Where `saves` keep `register`.
+fn save_of(ir: &FunctionIr, saves: &RegisterSaves, register: RegisterIndex) -> Option<u64> {
+    let sp = vlk_arch::arch::stack_pointer(ir.isa);
+    saves.stores.iter().find_map(|(block, position)| {
+        match &ir.code.blocks[*block].stmts[*position].kind {
+            StmtKind::Store {
+                addr,
+                value: Expr::Reg { index, .. },
+                ..
+            } if *index == register => slot(addr, sp),
+            _ => None,
+        }
+    })
+}
+
+/// How many words of the stack hold named arguments of a function whose named ones fill the
+/// argument registers: the list it sets up starts past them.
+fn named_on_stack(ir: &FunctionIr, saves: &RegisterSaves) -> u8 {
+    let convention = ir.declaration.convention;
+    // Where the list keeps its place on the stack.
+    let next = match convention {
+        Convention::SysV => 8,
+        Convention::Aapcs64 => 0,
+        // The list is a pointer, to the first of them where the last register is saved.
+        _ => return 0,
+    };
+    let sp = vlk_arch::arch::stack_pointer(ir.isa);
+    let lists = saves
+        .float_base
+        .map_or_else(Vec::new, |base| lists_of(ir, base));
+    let starts = lists.into_iter().filter_map(|list| {
+        let start =
+            stored_at(ir, list.wrapping_add(next)).find_map(|(value, _)| slot(value, sp))?;
+        let past = start.checked_sub(convention.pushed_by_call() as u64)?;
+        (past % 8 == 0 && past < 256).then_some((past / 8) as u8)
+    });
+    starts.max().unwrap_or(0)
 }
 
 /// Whether a function whose list counts integers and floats apart leaves
@@ -170,18 +271,7 @@ fn skipped(ir: &FunctionIr, saves: &RegisterSaves) -> (bool, bool) {
     }
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let floats = ir.declaration.convention.float_arguments();
-    let place = |register: RegisterIndex| {
-        saves.stores.iter().find_map(|(block, position)| {
-            match &ir.code.blocks[*block].stmts[*position].kind {
-                StmtKind::Store {
-                    addr,
-                    value: Expr::Reg { index, .. },
-                    ..
-                } if *index == register => slot(addr, sp),
-                _ => None,
-            }
-        })
-    };
+    let place = |register: RegisterIndex| save_of(ir, saves, register);
     let integers = |word: u64| {
         let first = ir.declaration.convention.arguments().len() - saves.unnamed.len();
         Some(place(*saves.unnamed.first()?)?.wrapping_sub(word * first as u64))
@@ -192,7 +282,7 @@ fn skipped(ir: &FunctionIr, saves: &RegisterSaves) -> (bool, bool) {
         Convention::SysV => (integers(8), 16, [(0, 4), (4, 8)], 24),
         Convention::PowerPc => (integers(4), 8, [(0, 1), (1, 2)], 12),
         Convention::Aapcs64 => (
-            place(floats[0]).map(|first| first.wrapping_add(16 * floats.len() as u64)),
+            (saves.float_base).map(|first| first.wrapping_add(16 * floats.len() as u64)),
             16,
             [(24, 28), (28, 32)],
             32,
@@ -604,19 +694,29 @@ pub(crate) fn mark_variadic(ir: &mut FunctionIr) {
     let unnamed = |register: &RegisterIndex| {
         saves.unnamed.contains(register) || saves.unnamed_floats.contains(register)
     };
-    let params = ir.declaration.params.iter();
-    let removed: Vec<bool> = params.map(|param| unnamed(&param.index)).collect();
-    ir.declaration.params.retain(|param| !unnamed(&param.index));
+    let renamed = |name: &mut String, from: usize, to: usize| {
+        if *name == format!("a{from}") {
+            *name = format!("a{to}");
+        }
+    };
     let stack = &mut ir.declaration.stack_params;
     let stacked: BTreeSet<usize> = stack.iter().map(|param| param.position).collect();
-    for param in stack {
-        // The registers declared before it.
-        let registers = param.position - stacked.range(..param.position).count();
-        let gone = removed.iter().take(registers).filter(|removed| **removed);
-        let position = param.position - gone.count();
-        if param.name == format!("a{}", param.position) {
-            param.name = format!("a{position}");
+    // The places of the registers in the declaration, and those of the ones that go.
+    let places = (0..).filter(|place| !stacked.contains(place));
+    let mut gone = Vec::new();
+    let params = std::mem::take(&mut ir.declaration.params);
+    for (mut param, place) in params.into_iter().zip(places) {
+        if unnamed(&param.index) {
+            gone.push(place);
+        } else {
+            renamed(&mut param.name, place, place - gone.len());
+            ir.declaration.params.push(param);
         }
+    }
+    for param in stack {
+        let before = gone.iter().filter(|place| **place < param.position);
+        let position = param.position - before.count();
+        renamed(&mut param.name, param.position, position);
         param.position = position;
     }
     ir.types

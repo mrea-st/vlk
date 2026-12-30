@@ -669,13 +669,9 @@ fn counted_for(isa: Isa, text: &[u8], set: &[usize], indirect_result: bool) -> O
         stmts: Vec::new(),
     }];
     let handed = super::Handed::new(&program, &code);
-    super::count_further(
-        &|_| summary.clone(),
-        &mut call,
-        &held,
-        &handed,
-        |register| (register == registers[0]).then_some(START + 64),
-    );
+    super::count_further(&|_| summary.clone(), &mut call, &held, &handed, |last| {
+        (*last == Expr::reg(registers[0], 64)).then_some(START + 64)
+    });
     let StmtKind::Call(call) = call.kind else {
         unreachable!()
     };

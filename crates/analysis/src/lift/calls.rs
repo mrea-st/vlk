@@ -588,6 +588,8 @@ pub(super) fn count_formats(
         // address is known: a call through one reaches what the slot holds.
         let mut loaded = FxHashMap::<RegisterIndex, Expr>::default();
         let mut held = holds.as_ref().map(|holds| holds.entries[index]);
+        let mut stored = Stored::new(image.isa);
+        let mut literals = FxHashMap::<RegisterIndex, u64>::default();
         for (position, stmt) in block.stmts.iter().enumerate() {
             if let Some(call) = stmt.call() {
                 let through = match &call.through {
@@ -599,8 +601,13 @@ pub(super) fn count_formats(
                     super::constants::value(&known, expr, image, rules).map(|(value, _)| value)
                 });
                 if let Some(held) = &held {
-                    let constant =
-                        |register| known.registers.get(&register).map(|(value, _)| *value);
+                    let constant = |expr: &Expr| match expr {
+                        Expr::Reg { index, .. } => {
+                            let value = known.registers.get(index).map(|(value, _)| *value);
+                            value.or_else(|| literals.get(index).copied())
+                        }
+                        _ => stored.value(expr),
+                    };
                     drop_unset(summaries, &mut call, held, &handed);
                     count_further(summaries, &mut call, held, &handed, constant);
                 }
@@ -612,10 +619,112 @@ pub(super) fn count_formats(
             note_loaded(&mut loaded, stmt, |_, expr| {
                 super::constants::value(&known, expr, image, rules).map(|(value, _)| value)
             });
+            stored.pass(stmt, |expr| {
+                super::constants::value(&known, expr, image, rules).map(|(value, _)| value)
+            });
+            let literal = match &stmt.kind {
+                StmtKind::Assign { dest, value } => literal(image, value, |addr| {
+                    super::constants::value(&known, addr, image, rules).map(|(value, _)| value)
+                })
+                .map(|address| (dest.index, address)),
+                _ => None,
+            };
+            vlk_ir::ir::visit::for_each_write(stmt, |register| {
+                literals.remove(&register);
+            });
+            literals.extend(literal);
             apply(&mut known, stmt, image, rules);
         }
     }
     place(blocks, calls);
+}
+
+/// The constants that a block stores on the stack for the next call. Places count from where
+/// the stack pointer was as the block began.
+struct Stored {
+    /// The registers that point to the stack.
+    pointers: FxHashMap<RegisterIndex, i64>,
+    constants: FxHashMap<i64, u64>,
+}
+
+impl Stored {
+    fn new(isa: Isa) -> Self {
+        Self {
+            pointers: [(vlk_arch::arch::stack_pointer(isa), 0)]
+                .into_iter()
+                .collect(),
+            constants: FxHashMap::default(),
+        }
+    }
+
+    fn place(&self, addr: &Expr) -> Option<i64> {
+        match addr {
+            Expr::Reg { index, .. } => self.pointers.get(index).copied(),
+            Expr::Bin { op, lhs, rhs, .. } => {
+                let Expr::Const(offset, _) = **rhs else {
+                    return None;
+                };
+                let base = self.place(lhs)?;
+                match op {
+                    BinOp::Add => Some(base.wrapping_add(offset as i64)),
+                    BinOp::Sub => Some(base.wrapping_sub(offset as i64)),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn value(&self, expr: &Expr) -> Option<u64> {
+        let Expr::Load { addr, .. } = expr else {
+            return None;
+        };
+        self.constants.get(&self.place(addr)?).copied()
+    }
+
+    fn pass(&mut self, stmt: &Stmt, value: impl Fn(&Expr) -> Option<u64>) {
+        let pointer = match &stmt.kind {
+            StmtKind::Assign { dest, value, .. } => self.place(value).map(|at| (dest.index, at)),
+            _ => None,
+        };
+        match &stmt.kind {
+            StmtKind::Store {
+                addr,
+                value: stored,
+                width,
+                ..
+            } => {
+                if let Some(place) = self.place(addr) {
+                    let end = place.wrapping_add(i64::from(*width));
+                    self.constants
+                        .retain(|other, _| *other >= end || other.wrapping_add(8) <= place);
+                    self.constants
+                        .extend(value(stored).map(|constant| (place, constant)));
+                }
+            }
+            StmtKind::Call(_) => self.constants.clear(),
+            _ => {}
+        }
+        vlk_ir::ir::visit::for_each_write(stmt, |register| {
+            self.pointers.remove(&register);
+        });
+        self.pointers.extend(pointer);
+    }
+}
+
+/// The address that code loads from beside itself, before a relocation moves both.
+fn literal(image: &Image, loaded: &Expr, constant: impl Fn(&Expr) -> Option<u64>) -> Option<u64> {
+    let Expr::Load { addr, width, .. } = low_word(loaded) else {
+        return None;
+    };
+    if *width != vlk_arch::arch::pointer_bytes(image.isa) {
+        return None;
+    }
+    let slot = constant(addr).filter(|slot| image.is_code(*slot))?;
+    match image.read_pointer(slot)? {
+        vlk_loader::loader::Pointer::Address(address) => Some(address),
+        vlk_loader::loader::Pointer::Import { .. } => None,
+    }
 }
 
 /// Calls to stand in the place of those at their blocks and positions.
@@ -947,7 +1056,7 @@ pub(crate) fn counts_floats_in(convention: Convention) -> Option<RegisterIndex> 
 
 /// The low byte of `value`, where it is known: a write of the byte alone
 /// keeps the bits above it.
-fn low_byte(value: &Expr) -> Option<u8> {
+pub(crate) fn low_byte(value: &Expr) -> Option<u8> {
     match value {
         Expr::Const(value, _) => Some(*value as u8),
         Expr::Bin {
@@ -1154,16 +1263,23 @@ fn settle_arguments(
         }
         let mut held = holds.entries[index];
         let mut constants = FxHashMap::<RegisterIndex, u64>::default();
+        let mut stored = Stored::new(handed.program.image().isa);
         for (position, stmt) in block.stmts.iter().enumerate() {
             if stmt.call().is_some() {
                 let mut call = stmt.clone();
                 drop_unset(summaries, &mut call, &held, handed);
-                count_further(summaries, &mut call, &held, handed, |register| {
-                    constants.get(&register).copied()
+                count_further(summaries, &mut call, &held, handed, |expr| match expr {
+                    Expr::Reg { index, .. } => constants.get(index).copied(),
+                    _ => stored.value(expr),
                 });
                 calls.push(((index, position), call));
             }
             held.pass(stmt, counts);
+            stored.pass(stmt, |expr| match expr {
+                Expr::Const(value, _) => Some(*value),
+                Expr::Reg { index, .. } => constants.get(index).copied(),
+                _ => None,
+            });
             vlk_ir::ir::visit::for_each_write(stmt, |register| {
                 constants.remove(&register);
             });
@@ -1387,7 +1503,7 @@ fn count_further(
     call: &mut Stmt,
     held: &Held,
     handed: &Handed<'_>,
-    constant: impl Fn(RegisterIndex) -> Option<u64>,
+    constant: impl Fn(&Expr) -> Option<u64>,
 ) {
     let image = handed.program.image();
     let Some(target) = crate::lift::called(image, call) else {
@@ -1400,6 +1516,7 @@ fn count_further(
         args: args @ None,
         floats_named,
         undecided,
+        formatted,
         ..
     }) = call.call_mut()
     else {
@@ -1500,13 +1617,24 @@ fn count_further(
     if named == 0 {
         return;
     }
-    let format = registers
-        .get(named - 1)
-        .and_then(|register| constant(*register))
-        .and_then(|address| format_string(image, address));
+    let named_floats = taken.count_in(convention.float_arguments());
+    let last_named = match registers.get(named - 1) {
+        Some(register) => Some(Expr::reg(*register, 64)),
+        None => {
+            let words = (named - 1 - registers.len()) as i64;
+            let word = i64::from(vlk_arch::arch::pointer_bytes(image.isa));
+            stack_argument(*kind, *convention, image.isa, words * word)
+        }
+    };
+    let format = last_named
+        .and_then(|last| constant(&last))
+        .and_then(|address| format_string(image, address))
+        .filter(|format| format.contains('%') || is_text(format));
     if let Some(format) = format {
+        let mut params = vec![CType::pointer_to(CType::Void); named];
+        params.resize(named + named_floats, CType::Named("double".into()));
         let prototype = vlk_prototypes::prototypes::Prototype {
-            params: vec![CType::pointer_to(CType::Void); named],
+            params,
             parameter_names: Vec::new(),
             ret: CType::I32,
             variadic: true,
@@ -1530,6 +1658,7 @@ fn count_further(
         {
             *args = Some(placed.into_iter().chain(address).collect());
             *floats_named = names_floats(*convention);
+            *formatted = true;
             return;
         }
     }
@@ -1547,8 +1676,11 @@ fn count_further(
         }
         set => set,
     };
-    *args = arguments(*kind, *convention, image.isa, Some(named + count), 0);
+    let stacked = named.saturating_sub(registers.len());
+    *args = arguments(*kind, *convention, image.isa, Some(named + count), stacked);
     if convention.counts_floats_apart() {
+        let first = named.min(registers.len());
+        let listed = args.as_ref().map_or(0, Vec::len);
         let registers = convention.float_arguments();
         let floats = match (*convention, held.count, last_set(registers)) {
             _ if taken.further.is_some_and(|further| !further.floats) => 0,
@@ -1559,7 +1691,11 @@ fn count_further(
             (_, None, 0) => hand_on(registers, true),
             (_, None, set) => set,
         };
-        *floats_named = append_float_arguments(args, *convention, Some(floats));
+        *floats_named = append_float_arguments(args, *convention, Some(floats.max(named_floats)));
+        // Those it names come before any further argument and any on the stack.
+        if let Some(args) = args {
+            args[first..listed + named_floats].rotate_right(named_floats);
+        }
     }
     if let Some(args) = args {
         args.extend(address);
@@ -1634,6 +1770,13 @@ fn variadic_call_lifted(
     *floats_named = args.is_some() && names_floats(*convention);
 }
 
+/// Whether `string` is text and not what an argument that is no address leads to.
+fn is_text(string: &str) -> bool {
+    // The first of these starts the level of a message of the Linux kernel.
+    let odd = |one: char| one < ' ' && !matches!(one, '\x01' | '\x07'..='\r' | '\x1b');
+    !string.is_empty() && !string.contains(odd)
+}
+
 /// The format string at `address`.
 pub(crate) fn format_string(image: &Image, address: u64) -> Option<String> {
     // Its conversions are ASCII, whatever encoding the text between them has.
@@ -1657,8 +1800,13 @@ pub(crate) fn format_call_arguments(
         convention,
         model,
     )?;
-    let named: Vec<_> = prototype.integer_params().cloned().collect();
-    variadic_arguments(image.isa, kind, image.abi(convention), &named, &unnamed)
+    variadic_arguments(
+        image.isa,
+        kind,
+        image.abi(convention),
+        &prototype.params,
+        &unnamed,
+    )
 }
 
 /// The address a call of the function of `summary` passes for a result in memory, after
