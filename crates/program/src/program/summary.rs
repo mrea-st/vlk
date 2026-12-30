@@ -20,6 +20,10 @@ pub struct Summary {
     /// The bytes those arguments and results take, where its code shows every access to
     /// its caller's frame.
     pub stack_bytes: Option<u32>,
+    /// The word of the stack arguments from which on it may read more than `arguments` lists,
+    /// as it keeps the address or hands it on.
+    #[serde(default)]
+    pub stack_reached: Option<u8>,
     /// It reads `AArch64`'s indirect result register: it returns through
     /// memory the caller points it at.
     pub indirect_result: bool,

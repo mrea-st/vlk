@@ -2055,6 +2055,64 @@ fn a_register_arm_code_hands_on_is_its_parameter() {
     assert_eq!(arguments.len(), 2, "{code}");
 }
 
+/// A function that hands on the address of an argument on the stack may read any number of them
+/// there. Its calls list what they store, and one that takes the address of a parameter gets no
+/// `...`.
+#[test]
+fn arguments_a_function_reaches_by_their_address_are_passed() {
+    let source = "#define FUNCTION __attribute__((noinline)) int
+int take(int *); int list(__builtin_va_list);
+FUNCTION last(int a, int b, int c, int d, int e, int f, int g, int h, int i) {
+    return take(&i) + a + b + c + d + e + f + g + h;
+}
+FUNCTION further(int a, int b, int c, int d, int e, int f, int g, int h, ...) {
+    __builtin_va_list args;
+    __builtin_va_start(args, h);
+    int found = list(args) + a + b + c + d + e + f + g + h;
+    __builtin_va_end(args);
+    return found;
+}
+int one(int x) { return last(101, 102, 103, 104, 105, 106, 107, 108, x) + 1; }
+int two(int x) { return further(101, 102, 103, 104, 105, 106, 107, 108, x, 110) + 1; }
+int three(int x) { return further(101, 102, 103, 104, 105, 106, 107, 108, x, 110, 111) + 1; }
+";
+    for (target, options) in [
+        ("armv7-linux-gnueabihf", &[][..]),
+        ("mips-linux-gnu", &[]),
+        ("mipsel-linux-gnu", &[]),
+        ("powerpc-linux-gnu", &[]),
+        ("riscv32-linux-gnu", &["-march=rv32gc", "-mabi=ilp32d"]),
+        ("riscv64-linux-gnu", &["-march=rv64gc", "-mabi=lp64d"]),
+    ] {
+        let mut binary = functions(target, "reached", options, source);
+        for (caller, callee, after) in [
+            ("one", "last", &[][..]),
+            ("two", "further", &["110"]),
+            ("three", "further", &["110", "111"]),
+        ] {
+            let code = printed(&mut binary, caller);
+            assert!(
+                code.contains(callee) && !code.contains("unknown"),
+                "{target}: {code}"
+            );
+            // A name called with more than it declares is cast.
+            let (_, passed) = code.split_once("(101, ").expect("the call");
+            let (passed, _) = passed.split_once(") + 1").expect("the end of the call");
+            let passed: Vec<&str> = passed.split(", ").collect();
+            assert_eq!(passed.len(), 8 + after.len(), "{target}: {code}");
+            assert_eq!(passed[6], "108", "{target}: {code}");
+            assert!(passed[7].contains("a0"), "{target}: {code}");
+            assert_eq!(passed[8..], *after, "{target}: {code}");
+        }
+        let code = printed(&mut binary, "last");
+        let declared = code.lines().find(|line| line.starts_with("int32_t last("));
+        assert!(
+            !declared.expect("its head").contains("..."),
+            "{target}: {code}"
+        );
+    }
+}
+
 /// An argument on the stack comes after those in all the registers. One of them only aligns the
 /// double after it, the last in `handed` and the second in `padded`, which a comment leaves
 /// open: the code is the same where another word is passed in it.

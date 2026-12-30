@@ -71,6 +71,8 @@ struct Shown {
     aligns: bool,
     /// Whether so may one between them, as nothing declares the callee.
     undeclared: bool,
+    /// The word on the stack from which on the callee may read more than it is known to.
+    reached: Option<u8>,
 }
 
 /// The arguments a call passes on the stack past its registers.
@@ -346,8 +348,12 @@ fn shown(program: &Program, stmt: &Stmt, stores_extended: bool) -> Option<Shown>
         && (registers.len().checked_sub(2)).is_some_and(|last| full(args, &registers[last..=last]));
     let doubles = convention.counts_floats_apart() && full(args, floats);
     let stacked = convention.further_on_stack();
+    let reached = callee
+        .filter(|callee| !further && variadic::defined(program, *callee))
+        .and_then(|callee| crate::analysis::summary::summary(program, callee).stack_reached);
     // One nothing declares may be variadic.
-    let may_take_further = !further && stacked && !registers.is_empty() && (undeclared || pointer);
+    let may_take_further = !further
+        && (stacked && !registers.is_empty() && (undeclared || pointer) || reached.is_some());
     let more = if further {
         integers || doubles || stacked || last_left
     } else {
@@ -399,6 +405,7 @@ fn shown(program: &Program, stmt: &Stmt, stores_extended: bool) -> Option<Shown>
         last_left,
         aligns,
         undeclared: aligns && undeclared,
+        reached,
     })
 }
 
@@ -753,6 +760,7 @@ pub(super) fn decide(ir: &mut FunctionIr, program: Option<&Program>) -> PassedAt
         } else {
             passed.last_set
         };
+        let end = (passed.places.last()).map_or(0, |(at, width)| at + i64::from(*width));
         let mut stacked = passed.loads(ir.isa, call);
         stacked.drain(..passed.places.iter().take_while(listed).count());
         if shown.registers_left {
@@ -794,7 +802,10 @@ pub(super) fn decide(ir: &mut FunctionIr, program: Option<&Program>) -> PassedAt
             || shown.undecided
             || shown.may_go_on && passed.more
             || pair && !certain
-            || aligns_pair;
+            || aligns_pair
+            || shown
+                .reached
+                .is_some_and(|reached| end <= i64::from(reached) * word);
     }
     // No path is known to lead to the rest.
     for (place, shown) in shown_calls {
@@ -963,6 +974,7 @@ pub(crate) fn place_stacked(
                     last_left: false,
                     aligns: false,
                     undeclared: false,
+                    reached: None,
                 };
                 least.insert(Place { block, position }, shown);
             }

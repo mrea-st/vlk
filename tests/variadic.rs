@@ -1535,6 +1535,43 @@ int calls_structure(int value, long long all) {{
 
 /// A function that gives its list to one nothing declares passes no saved register with it.
 /// It gives the address where it goes on with the list.
+/// Sections of an object file start at address 0, where a text may lie at a small number that a
+/// call passes for the last named parameter. It asks for no arguments.
+#[test]
+fn a_number_is_no_format_where_a_text_lies_at_it() {
+    for (target, named) in [
+        ("aarch64-unknown-linux-gnu", 8),
+        ("x86_64-unknown-linux-gnu", 6),
+    ] {
+        let parameters: String = (1..named).map(|at| format!("int n{at}, ")).collect();
+        let numbers: String = (1..named).map(|at| format!("{at}, ")).collect();
+        let source = format!(
+            "__asm__(\".text\\n.ascii \\\"texttexttext\\\\0\\\\0\\\\0\\\\0\\\"\");
+int sink(__builtin_va_list);
+int further({parameters}int last, ...) {{
+    __builtin_va_list args;
+    __builtin_va_start(args, last);
+    int found = sink(args) + last;
+    __builtin_va_end(args);
+    return found;
+}}
+int calls(int x) {{ return further({numbers}8, x) + 1; }}
+"
+        );
+        let flag = format!("--target={target}");
+        let Some(mut binary) = common::compiler::object("number", &[&flag, "-O0"], &source) else {
+            continue;
+        };
+        let address = binary.find("calls").expect("the compiled function").addr;
+        let code = binary.decompile(address, None).expect("pseudo-C");
+        let (_, passed) = code
+            .split_once(&format!("further({numbers}8, "))
+            .unwrap_or_else(|| panic!("{target}: {code}"));
+        let (passed, _) = passed.split_once(" + 1").expect("the end of the call");
+        assert!(passed.contains("a0"), "{target}: {code}");
+    }
+}
+
 #[test]
 fn a_list_given_to_an_unknown_function_is_its_only_argument() {
     let source = "int sink(__builtin_va_list *args);

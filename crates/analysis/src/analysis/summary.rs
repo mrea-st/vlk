@@ -1099,6 +1099,7 @@ fn merge(current: Summary, next: Summary, convention: Convention) -> Summary {
         stack_results: current.stack_results.max(next.stack_results),
         first_unsettled: next.first_unsettled,
         stack_bytes: next.stack_bytes,
+        stack_reached: next.stack_reached,
         indirect_result: current.indirect_result || next.indirect_result,
         narrow_return: current.narrow_return && next.narrow_return,
         float_return: current.float_return.max(next.float_return),
@@ -1541,7 +1542,8 @@ fn compute(
         },
         _ => further,
     };
-    let unknown = signature.stack_unknown && declared.is_none() && further.from == 0;
+    let counted = further.from != 0;
+    let unknown = signature.stack_unknown && declared.is_none() && !counted;
     let arguments = {
         let integers = count(convention.arguments());
         let floats = count(convention.float_arguments()).min(argument_bytes);
@@ -1617,6 +1619,9 @@ fn compute(
         }),
         first_unsettled: signature.first_unsettled,
         stack_bytes: signature.stack_bytes,
+        stack_reached: (signature.stack_reached)
+            .filter(|_| declared.is_none() && !counted)
+            .and_then(|word| u8::try_from(word).ok()),
         indirect_result: signature.indirect_result,
         narrow_return,
         // One returning on the stack leaves no float either.

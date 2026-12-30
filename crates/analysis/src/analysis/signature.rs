@@ -60,6 +60,8 @@ pub struct Signature {
     pub stack_pair: bool,
     /// The body reads arguments further up the stack than `stack` could list.
     pub stack_unknown: bool,
+    /// The first stack argument whose address the body keeps or hands on.
+    pub stack_reached: Option<usize>,
 }
 
 /// The new bits of `r = (r & keep) | value`, a write of part of a register
@@ -1344,6 +1346,7 @@ fn recover_in(
         stack_extended: frame.extended,
         stack_pair: false,
         stack_unknown: frame.unknown,
+        stack_reached: frame.reached,
         indirect_result: convention
             .indirect_result()
             .is_some_and(|register| inputs.contains(&register)),

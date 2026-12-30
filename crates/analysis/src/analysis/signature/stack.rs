@@ -26,6 +26,9 @@ pub(super) struct StackFrame {
     pub(super) extended: Vec<i64>,
     /// The body reads past the slots that are followed, so its arguments are not known.
     pub(super) unknown: bool,
+    /// The first argument whose address the body keeps or hands on: it may read more there
+    /// than `offsets` lists.
+    pub(super) reached: Option<usize>,
 }
 
 /// The slots followed: an offset in the code would else decide how many there are.
@@ -51,6 +54,10 @@ struct FrameUses {
     extent: FxHashMap<i64, i64>,
     written: Vec<(i64, i64)>,
     handed: Vec<i64>,
+    /// The first argument whose address a callee gets.
+    given: Option<i64>,
+    /// The addresses of arguments put in a register or in memory.
+    kept: Vec<i64>,
     /// A callee gets the address of the first argument.
     hands_first: bool,
     pointees: FxHashMap<i64, u8>,
@@ -304,6 +311,9 @@ impl CallerFrame {
                 }
             }
             uses.lost |= self.go_assembly && self.hands_caller(stmt, &state);
+            if !self.go_assembly && !self.passes_on_stack {
+                self.reach(stmt, &state, uses);
+            }
             match &stmt.kind {
                 StmtKind::Store { addr, width, .. } if self.go_assembly && effects => {
                     if let Some(at) = self.located(addr, &state) {
@@ -339,6 +349,31 @@ impl CallerFrame {
             if let Some((register, Some(slot))) = loaded {
                 arguments.insert(register, slot);
             }
+        }
+    }
+
+    /// Notes the addresses of arguments that `stmt` hands to a callee or keeps.
+    fn reach(&self, stmt: &Stmt, state: &State, uses: &mut FrameUses) {
+        let argument = |value: Value| value.stack().filter(|at| *at >= self.start);
+        match &stmt.kind {
+            StmtKind::Call(call) => {
+                let values: Vec<Value> = match &call.args {
+                    Some(args) => args.iter().map(|arg| state.value(arg)).collect(),
+                    None => (call.convention.arguments().iter())
+                        .map(|register| state.register(*register))
+                        .collect(),
+                };
+                let given = values.into_iter().filter_map(argument);
+                uses.given = given.chain(uses.given).min();
+            }
+            StmtKind::Store { value, .. } => uses.kept.extend(argument(state.value(value))),
+            StmtKind::Assign { dest, value }
+                if dest.index != vlk_arch::arch::stack_pointer(self.isa)
+                    && dest.index != vlk_arch::arch::frame_pointer(self.isa) =>
+            {
+                uses.kept.extend(argument(state.value(value)));
+            }
+            _ => {}
         }
     }
 
@@ -410,6 +445,10 @@ impl CallerFrame {
             };
         }
         let last = uses.last.or(uses.hands_first.then_some(self.start));
+        // The end of the frame is the address of the first argument too.
+        let kept = (uses.kept.iter().copied())
+            .filter(|at| *at > self.start && last.is_none_or(|last| *at > last));
+        let reached = kept.chain(uses.given).min();
         // A result follows every argument read. An address handed on may be
         // that of the arguments, unless some argument is read before it.
         let past = |at: i64| last.is_none_or(|last| at > last);
@@ -466,6 +505,7 @@ impl CallerFrame {
             results,
             bytes,
             unknown: false,
+            reached: reached.map(|at| ((at - self.start) / self.slot_bytes) as usize),
         }
     }
 }

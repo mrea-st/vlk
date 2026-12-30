@@ -598,6 +598,8 @@ pub(super) fn count_formats(
     } else {
         FxHashMap::default()
     };
+    // A number is no format, though a text may lie there in an object file.
+    let address = |(value, origin)| Expr::literal(value, origin).place();
     for (index, block) in blocks.iter().enumerate().filter(|(index, _)| asks[*index]) {
         let mut known = begins.get(&block.start).cloned().unwrap_or_default();
         // The slots whose words registers were loaded from, where the
@@ -619,7 +621,7 @@ pub(super) fn count_formats(
                 if let Some(held) = &held {
                     let constant = |expr: &Expr| match expr {
                         Expr::Reg { index, .. } => {
-                            let value = known.registers.get(index).map(|(value, _)| *value);
+                            let value = known.registers.get(index).copied().and_then(address);
                             value.or_else(|| literals.get(index).copied())
                         }
                         _ => stored.value(expr),
@@ -636,7 +638,7 @@ pub(super) fn count_formats(
                 super::constants::value(&known, expr, image, rules).map(|(value, _)| value)
             });
             stored.pass(stmt, |expr| {
-                super::constants::value(&known, expr, image, rules).map(|(value, _)| value)
+                super::constants::value(&known, expr, image, rules).and_then(address)
             });
             let literal = match &stmt.kind {
                 StmtKind::Assign { dest, value } => literal(image, value, |addr| {
@@ -1376,19 +1378,17 @@ fn settle_arguments(
             }
             held.pass(stmt, counts, handed.program, summaries);
             stored.pass(stmt, |expr| match expr {
-                Expr::Const(value, _) => Some(*value),
+                Expr::Const(..) => expr.place(),
                 Expr::Reg { index, .. } => constants.get(index).copied(),
                 _ => None,
             });
             vlk_ir::ir::visit::for_each_write(stmt, |register| {
                 constants.remove(&register);
             });
-            if let StmtKind::Assign {
-                dest,
-                value: Expr::Const(value, _),
-            } = &stmt.kind
+            if let StmtKind::Assign { dest, value } = &stmt.kind
+                && let Some(place) = value.place()
             {
-                constants.insert(dest.index, *value);
+                constants.insert(dest.index, place);
             }
         }
     }
