@@ -378,12 +378,10 @@ impl Known<'_> {
         Some(part(&stored.value, below, bytes, signed))
     }
 
-    /// The value a load reads from several narrower stores that cover its bytes between
-    /// them. As for [`Known::part`], only a big-endian target needs it.
+    /// The value a load reads from several stores that cover its bytes between them.
+    /// As for [`Known::part`], a little-endian target needs it for constants only, of which
+    /// it takes parts as well.
     fn joined(&self, at: Address, bytes: u8, signed: bool) -> Option<Expr> {
-        if !self.big_endian {
-            return None;
-        }
         let mut left = bytes;
         let mut joined: Option<Expr> = None;
         while left > 0 {
@@ -391,12 +389,24 @@ impl Known<'_> {
                 offset: at.offset.checked_add(i64::from(bytes - left))?,
                 ..at
             })?;
-            left = left.checked_sub(stored.bytes).filter(|_| within == 0)?;
-            let part = low(stored.value.clone(), stored.bytes * 8);
-            let placed = if left == 0 {
+            let within = u8::try_from(within).ok()?;
+            let taken = left.min(stored.bytes - within);
+            let whole = self.big_endian && taken == stored.bytes;
+            if !whole && !matches!(stored.value, Expr::Const(..)) {
+                return None;
+            }
+            let within = below((stored.bytes, within), taken, self.big_endian);
+            let below = below((bytes, bytes - left), taken, self.big_endian);
+            left -= taken;
+            let mut part = stored.value.clone();
+            if within > 0 {
+                part = Expr::bin(BinOp::Shr, part, Expr::number(u64::from(within) * 8));
+            }
+            let part = low(part, taken * 8);
+            let placed = if below == 0 {
                 part
             } else {
-                Expr::bin(BinOp::Shl, part, Expr::number(u64::from(left) * 8))
+                Expr::bin(BinOp::Shl, part, Expr::number(u64::from(below) * 8))
             };
             joined = Some(match joined {
                 None => placed,

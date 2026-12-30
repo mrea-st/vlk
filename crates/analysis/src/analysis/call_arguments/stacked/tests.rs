@@ -330,6 +330,7 @@ fn doubles_past_the_registers_are_read_whole() {
             formatted: false,
             last_left: false,
             aligns: false,
+            undeclared: false,
         };
         let passed = super::passed(&code, &setup, entry, call, Some(&shown));
         let widths = passed.places.iter().map(|(_, width)| *width);

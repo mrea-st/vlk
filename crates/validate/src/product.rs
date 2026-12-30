@@ -151,6 +151,8 @@ pub struct Application {
     /// The calls of the original side, by address, that pass what the type declared for their
     /// pointer takes.
     pub declared_calls: BTreeSet<u64>,
+    /// The calls that leave out a register before a value of two words.
+    pub passing_by: BTreeSet<u64>,
     /// Registers each call of the original side, by block start and
     /// position, reads unnamed that hold only scratch it passes by, as
     /// `split_variables` takes them.
@@ -247,6 +249,7 @@ impl Application {
             narrow_results,
             single_arguments,
             declared_calls,
+            passing_by,
             scratch_reads,
             narrow_registers,
             entry_pairs,
@@ -282,6 +285,7 @@ impl Application {
              entry_alignment {entry_alignment:?}\nreturned {returned:?}\n\
              narrow_results {narrow_results:?}\n\
              single_arguments {single_arguments:?}\ndeclared_calls {declared_calls:?}\n\
+             passing_by {passing_by:?}\n\
              scratch_reads {scratch_reads:?}\nnarrow_registers {narrow_registers:?}\n\
              entry_pairs {entry_pairs:?}\nentry_halves {entry_halves:?}\n\
              entry_extensions {entry_extensions:?}\ntyped_parameters {typed_parameters:?}\nresult_extensions {result_extensions:?}\n\

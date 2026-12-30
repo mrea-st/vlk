@@ -129,6 +129,17 @@ pub struct StackFrame {
     pub pointed_ranges: Vec<(i64, i64)>,
 }
 
+/// Two words next to each other among the arguments of a call, in places where its convention
+/// passes a value of 64 bits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct WordPair {
+    /// The position of the first.
+    pub first: usize,
+    /// Whether the argument before it is a register the code does not set for the call, which
+    /// passes nothing if the two are one value.
+    pub left_out: bool,
+}
+
 /// What is known of the calls beside what each lists.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Calls {
@@ -146,6 +157,9 @@ pub struct Calls {
     /// where no declaration tells: those of a variadic function of the program,
     /// and the parameters handed on in floating-point registers.
     pub double_arguments: BTreeMap<u64, Vec<usize>>,
+    /// Where each call, by address, lists two words that may be one value of 64 bits, as no
+    /// declaration tells.
+    pub word_pairs: BTreeMap<u64, Vec<WordPair>>,
     /// The calls whose callees are declared to return integers narrower
     /// than the result register, and how the convention has them extend
     /// the result, where C extends it in the same way.

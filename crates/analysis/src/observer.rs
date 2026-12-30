@@ -33,6 +33,8 @@ pub struct Callees {
     /// All that the calls at some addresses pass, as the declaration of the pointer each goes
     /// through tells.
     pub pointer_arguments: std::collections::BTreeMap<u64, PointerArguments>,
+    /// The words that calls, each by the start of its block and its address, pass as one value.
+    pub joined_arguments: std::collections::BTreeMap<(u64, u64), Vec<vlk_ir::ir::WordPair>>,
 }
 
 /// What a call through a pointer passes: the values in the places the convention gives them.

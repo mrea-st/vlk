@@ -12,7 +12,7 @@ pub mod testing;
 pub use blocks::Blocks;
 pub use build::Origin;
 pub use callee::{Callee, FloatBits, Passed, ResultRegister, Unread};
-pub use function::FunctionIr;
+pub use function::{FunctionIr, WordPair};
 pub use print::*;
 pub use registers::{
     EXCEPTION, EXCHANGE, FLAG_CARRIED, FLAG_OPERANDS, PARAMETER_BASE, SELECTOR,

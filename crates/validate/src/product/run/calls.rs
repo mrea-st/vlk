@@ -444,6 +444,9 @@ impl Execution<'_> {
         if (old_stmt.at).is_some_and(|at| application.declared_calls.contains(&at)) {
             self.script.trust(Assumption::DeclaredPointer);
         }
+        if (old_stmt.at).is_some_and(|at| application.passing_by.contains(&at)) {
+            self.script.trust(Assumption::PassedByScratch);
+        }
         if paired.is_empty()
             && inputs
                 .iter()

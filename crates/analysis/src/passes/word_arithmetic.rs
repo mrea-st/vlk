@@ -7,50 +7,112 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::memory::{disjoint, loads_avoid};
-use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Select, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Select, Stmt, StmtKind, WordPair};
 
 const WORD: u64 = 0xffff_ffff;
 
 /// The most steps the search for one joined value takes.
 const BUDGET: usize = 4096;
 
+/// The words each call, by the start of its block and its address, passes as one value.
+type Joined = std::collections::BTreeMap<(u64, u64), Vec<WordPair>>;
+
 /// Rewrites each value joined from the words of a 64-bit sum, difference
-/// or shift into that operation on 64-bit values.
+/// or shift into that operation on 64-bit values, and passes the two words of
+/// one value to a call as that value. Of the words that may be one value those
+/// stay noted that a later step may put where the call can read it.
 pub fn join(ir: &mut FunctionIr) -> bool {
     if !vlk_arch::arch::register_pairs(ir.isa) {
         return false;
     }
-    crate::observer::checked("passes::word_arithmetic::join", ir, join_unchecked)
+    retain_computed_words(ir);
+    let found = joined(ir);
+    ir.calls.word_pairs.clear();
+    let Some(Found {
+        ssa,
+        joined,
+        changed,
+        later,
+    }) = found
+    else {
+        return false;
+    };
+    if !changed {
+        ir.calls.word_pairs = later;
+        return false;
+    }
+    let callees = crate::observer::Callees {
+        joined_arguments: joined,
+        ..Default::default()
+    };
+    crate::observer::checked_assuming(
+        "passes::word_arithmetic::join",
+        ir,
+        |_| callees,
+        |ir| *ir = crate::ssa::lower(ssa),
+    );
+    ir.calls.word_pairs = later;
+    true
 }
 
-fn join_unchecked(ir: &mut FunctionIr) -> bool {
+/// Forgets the pairs of words with a constant among them, or a load of anything but the stack:
+/// they may be two values.
+fn retain_computed_words(ir: &mut FunctionIr) {
+    let pairs = &mut ir.calls.word_pairs;
+    if pairs.is_empty() {
+        return;
+    }
+    let sp = vlk_arch::arch::stack_pointer(ir.isa);
+    let may_be_two = |word: &Expr| match word {
+        Expr::Const(..) => true,
+        Expr::Load { addr, .. } => vlk_ir::ir::memory::sp_offset(addr, sp).is_none(),
+        _ => false,
+    };
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
+        let args = stmt.call().and_then(|call| call.args.as_deref());
+        if let Some(pairs) = stmt.at.and_then(|at| pairs.get_mut(&at)) {
+            pairs.retain(|pair| {
+                let words = args.and_then(|args| args.get(pair.first..pair.first + 2));
+                words.is_some_and(|words| !words.iter().any(may_be_two))
+            });
+        }
+    }
+    pairs.retain(|_, pairs| !pairs.is_empty());
+}
+
+struct Found {
+    ssa: crate::ssa::Ssa,
+    joined: Joined,
+    changed: bool,
+    /// The words that are one value which the call cannot read yet.
+    later: std::collections::BTreeMap<u64, Vec<WordPair>>,
+}
+
+fn joined(ir: &FunctionIr) -> Option<Found> {
     fn joins(expr: &Expr) -> bool {
         vlk_ir::ir::visit::halves(expr).is_some()
             || vlk_ir::ir::visit::children(expr).into_iter().any(joins)
     }
-    if !ir
-        .code
-        .blocks
-        .iter()
-        .flat_map(|block| &block.stmts)
-        .any(|stmt| {
+    let mut stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
+    if ir.calls.word_pairs.is_empty()
+        && !stmts.any(|stmt| {
             matches!(&stmt.kind, StmtKind::Store { width: 4, .. })
                 || stmt.operands().into_iter().any(joins)
         })
     {
-        return false;
+        return None;
     }
     let mut kept = FxHashSet::default();
     loop {
-        let Some(joined) = join_keeping(ir, &kept) else {
-            return false;
-        };
-        let again = read_again(&joined);
+        let joined = join_keeping(ir, &kept)?;
+        if !joined.changed {
+            return Some(joined);
+        }
+        let again = read_again(&joined.ssa);
         let known = kept.len();
         kept.extend(again);
         if kept.len() == known {
-            *ir = crate::ssa::lower(joined);
-            return true;
+            return Some(joined);
         }
     }
 }
@@ -125,9 +187,9 @@ fn live_values(ssa: &crate::ssa::Ssa) -> FxHashSet<RegisterIndex> {
     live
 }
 
-/// The function with its words joined, None where none are. A value of `kept` stays in use as
+/// The function with its words joined. A value of `kept` stays in use as
 /// a word, and is not loaded again as part of a longer one.
-fn join_keeping(ir: &FunctionIr, kept: &FxHashSet<RegisterIndex>) -> Option<crate::ssa::Ssa> {
+fn join_keeping(ir: &FunctionIr, kept: &FxHashSet<RegisterIndex>) -> Option<Found> {
     let mut assignments: FxHashMap<RegisterIndex, usize> = FxHashMap::default();
     for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
         for register in vlk_ir::ir::visit::statement_writes(stmt) {
@@ -234,6 +296,13 @@ fn join_keeping(ir: &FunctionIr, kept: &FxHashSet<RegisterIndex>) -> Option<crat
             .iter()
             .map(|param| (param.offset, param.size))
             .collect(),
+        parameters: (ssa.ir.declaration.params.iter())
+            .filter(|param| {
+                !crate::conventions::words::wide(&param.ty)
+                    && param.ty.precision() != Some(vlk_types::types::Precision::Double)
+            })
+            .filter_map(|param| ssa.entry.get(&param.index).copied())
+            .collect(),
         defined,
         writes,
         at: std::cell::Cell::new((0, 0)),
@@ -241,17 +310,77 @@ fn join_keeping(ir: &FunctionIr, kept: &FxHashSet<RegisterIndex>) -> Option<crat
         known: std::cell::RefCell::default(),
     };
     words.number_definitions(&ssa.ir);
+    let in_place = in_place(&ssa);
     let mut changed = false;
+    let mut joined = Joined::new();
+    let mut later = std::collections::BTreeMap::new();
+    let calls = &mut ssa.ir.calls;
     for (index, block) in ssa.ir.code.blocks.iter_mut().enumerate() {
         for (at, stmt) in block.stmts.iter_mut().enumerate() {
             words.at.set((index, at));
             for operand in stmt.operands_mut() {
                 changed |= words.rewrite(operand);
             }
+            if let Some(in_place) = in_place.get(&(index, at))
+                && let Some(at) = stmt.at
+                && let Some(pairs) = calls.word_pairs.get(&at)
+                && let Some(call) = stmt.call_mut()
+            {
+                let doubles = calls.double_arguments.entry(at).or_default();
+                let (pairs, left) =
+                    words.join_arguments(call, pairs, doubles, in_place, ir.big_endian);
+                if !pairs.is_empty() {
+                    joined.insert((block.start, at), pairs);
+                }
+                if !left.is_empty() {
+                    later.insert(at, left);
+                }
+            }
         }
         changed |= words.join_stores(index, &mut block.stmts);
     }
-    changed.then_some(ssa)
+    calls
+        .double_arguments
+        .retain(|_, doubles| !doubles.is_empty());
+    calls.word_pairs.clear();
+    changed |= !joined.is_empty();
+    Some(Found {
+        ssa,
+        joined,
+        changed,
+        later,
+    })
+}
+
+/// The values that the registers written since the start of the block hold at each call with
+/// words that may be one value, by its block and position, and at one in the first block those
+/// they held on entry.
+fn in_place(ssa: &crate::ssa::Ssa) -> FxHashMap<(usize, usize), FxHashSet<RegisterIndex>> {
+    let mut found = FxHashMap::default();
+    if ssa.ir.calls.word_pairs.is_empty() {
+        return found;
+    }
+    for (index, block) in ssa.ir.code.blocks.iter().enumerate() {
+        let pairs =
+            |stmt: &Stmt| (stmt.at).is_some_and(|at| ssa.ir.calls.word_pairs.contains_key(&at));
+        if !block.stmts.iter().any(pairs) {
+            continue;
+        }
+        let mut values = if index == 0 {
+            ssa.entry.clone()
+        } else {
+            FxHashMap::default()
+        };
+        for (at, stmt) in block.stmts.iter().enumerate() {
+            if pairs(stmt) {
+                found.insert((index, at), values.values().copied().collect());
+            }
+            for value in ssa.defined((index, at)) {
+                values.insert(ssa.register_of(value), value);
+            }
+        }
+    }
+    found
 }
 
 struct Words<'k> {
@@ -277,6 +406,8 @@ struct Words<'k> {
     /// Where each stack argument lies from the stack pointer on entry, and
     /// its size.
     arguments: Vec<(i64, u64)>,
+    /// The registers that hold a parameter of one word each on entry.
+    parameters: FxHashSet<RegisterIndex>,
     /// The block and statement a joined value is computed at.
     at: std::cell::Cell<(usize, usize)>,
     /// The number of the low word of each value assigned at 32 bits or more.
@@ -406,6 +537,18 @@ impl Words<'_> {
     /// The 64-bit value whose low word is `low` and whose high word is
     /// `high`, where both are the words of an operation the search joins.
     fn whole_of(&self, low: &Expr, high: &Expr) -> Option<Expr> {
+        self.operation_of(low, high)
+            .filter(|whole| self.reads_only(whole, |value| self.held.contains(&value)))
+    }
+
+    fn reads_only(&self, expr: &Expr, held: impl Fn(RegisterIndex) -> bool) -> bool {
+        let mut reads = FxHashSet::default();
+        vlk_ir::ir::visit::collect_reads(expr, &mut reads);
+        reads.into_iter().all(held)
+    }
+
+    /// [`Self::whole_of`], whether or not the values it reads are still in their registers.
+    fn operation_of(&self, low: &Expr, high: &Expr) -> Option<Expr> {
         if vlk_ir::ir::semantics::value_width_in(low, &self.widths) > 32 {
             return None;
         }
@@ -418,9 +561,94 @@ impl Words<'_> {
             let terms = search.borrowing(&terms)?;
             search.whole(low, &terms)
         })?;
-        let mut reads = FxHashSet::default();
-        vlk_ir::ir::visit::collect_reads(&whole, &mut reads);
-        (joined && reads.iter().all(|value| self.held.contains(value))).then_some(whole)
+        joined.then_some(whole)
+    }
+
+    /// Joins those of `pairs` among the arguments of `call` that are the words of one value,
+    /// and gives them, and those that are the words of a value not in its registers there, by
+    /// where they come to be listed. `doubles` are the positions of its doubles, and
+    /// `in_place` the values their registers hold there.
+    fn join_arguments(
+        &self,
+        call: &mut vlk_ir::ir::Call,
+        pairs: &[WordPair],
+        doubles: &mut [usize],
+        in_place: &FxHashSet<RegisterIndex>,
+        high_first: bool,
+    ) -> (Vec<WordPair>, Vec<WordPair>) {
+        let Some(args) = &mut call.args else {
+            return Default::default();
+        };
+        let held = |value| self.held.contains(&value) || in_place.contains(&value);
+        let mut found: Vec<(WordPair, Expr)> = Vec::new();
+        let mut open = false;
+        let mut left = Vec::new();
+        let (mut end, mut gone) = (0, 0);
+        for pair in pairs.iter().filter(|pair| pair.first + 1 < args.len()) {
+            let places = [pair.first, pair.first + 1];
+            if pair.first < end || places.iter().any(|place| doubles.contains(place)) {
+                continue;
+            }
+            let [low, high] = if high_first {
+                [places[1], places[0]]
+            } else {
+                places
+            };
+            let Some(value) = self.one_value(&args[low], &args[high]) else {
+                continue;
+            };
+            // A parameter is more likely handed on.
+            let left_out =
+                pair.left_out && pair.first > end && !self.is_parameter(&args[pair.first - 1]);
+            if self.reads_only(&value, held) {
+                // Only the words before the pair tell the checker that it is aligned.
+                let shown = crate::conventions::words::aligned_words(&args[..pair.first]) % 2 == 0;
+                open |= left_out;
+                let left_out = left_out && shown;
+                found.push((WordPair { left_out, ..*pair }, value));
+                gone += 1 + usize::from(left_out);
+            } else {
+                let first = pair.first - gone;
+                left.push(WordPair { first, left_out });
+            }
+            end = pair.first + 2;
+        }
+        for (pair, value) in found.iter().rev() {
+            let gone = 1 + usize::from(pair.left_out);
+            let start = pair.first - usize::from(pair.left_out);
+            args.splice(start..pair.first + 2, [value.clone()]);
+            for double in doubles.iter_mut().filter(|double| **double > pair.first) {
+                *double -= gone;
+            }
+        }
+        call.undecided |= open;
+        (found.into_iter().map(|(pair, _)| pair).collect(), left)
+    }
+
+    fn is_parameter(&self, word: &Expr) -> bool {
+        matches!(self.view(word), Expr::Reg { index, .. } if self.parameters.contains(index))
+    }
+
+    /// The value the words `low` and `high` are the halves of, where the code shows that they
+    /// are: two constants, or two words from memory, may be two values.
+    fn one_value(&self, low: &Expr, high: &Expr) -> Option<Expr> {
+        let constant = |word: &Expr| matches!(self.view(word), Expr::Const(..));
+        if constant(low) || constant(high) {
+            return None;
+        }
+        let value = self.operation_of(low, high).or_else(|| {
+            let search = Search {
+                words: self,
+                steps: 0,
+            };
+            search.high_of(low, high)
+        })?;
+        let from_memory = matches!(&value, Expr::Load { addr, .. } if {
+            let (base, offset) = self.layout.place(addr);
+            !matches!(base, Expr::Reg { index, .. } if *index == self.stack)
+                || !self.arguments.contains(&(offset, 8))
+        });
+        (!from_memory).then_some(value)
     }
 
     /// `expr` as a word: without a mask to 32 bits, and as the value a
@@ -1302,9 +1530,7 @@ impl Search<'_> {
                 rhs,
                 ..
             } if **rhs == Expr::number(32) && **lhs == whole => Some(whole),
-            high if super::simplify::sign_copied(high, 32)
-                .is_some_and(|value| words.same(value, low)) =>
-            {
+            high if sign_word(high).is_some_and(|value| words.same(value, low)) => {
                 Some(Expr::SignExtend {
                     value: Box::new(low.clone()),
                     width: 4,
@@ -1344,6 +1570,22 @@ impl Search<'_> {
                 }
             }),
         }
+    }
+}
+
+/// The word whose sign fills the word `high`.
+fn sign_word(high: &Expr) -> Option<&Expr> {
+    match high {
+        Expr::Bin {
+            op: BinOp::Sar,
+            width: 64,
+            lhs,
+            rhs,
+        } if matches!(rhs.as_ref(), Expr::Const(31 | 32, _)) => match lhs.as_ref() {
+            Expr::SignExtend { value, width: 4 } => Some(value),
+            _ => None,
+        },
+        _ => super::simplify::sign_copied(high, 32),
     }
 }
 

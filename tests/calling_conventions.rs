@@ -2055,9 +2055,9 @@ fn a_register_arm_code_hands_on_is_its_parameter() {
     assert_eq!(arguments.len(), 2, "{code}");
 }
 
-/// An argument on the stack comes after those in all the registers. The last of them only
-/// aligns the double after it in `handed`, which a comment leaves open: the code is the same
-/// where a fourth word is passed in it.
+/// An argument on the stack comes after those in all the registers. One of them only aligns the
+/// double after it, the last in `handed` and the second in `padded`, which a comment leaves
+/// open: the code is the same where another word is passed in it.
 #[test]
 fn an_argument_on_the_stack_follows_every_register() {
     let target = "armv7-linux-gnueabi";
@@ -2077,7 +2077,7 @@ fn an_argument_on_the_stack_follows_every_register() {
         "{code}"
     );
     let (arguments, noted, code) = arguments_of(target, &[], PASSED_ON, "padded", "trio");
-    assert!(!noted, "{code}");
+    assert!(noted, "{code}");
     assert_eq!(arguments.len(), 5, "{code}");
     assert_eq!(arguments[4], "5", "{code}");
 }

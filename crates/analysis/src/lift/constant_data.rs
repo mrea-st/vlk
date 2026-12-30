@@ -4,8 +4,8 @@ use vlk_ir::ir::{BinOp, Block, Expr, FunctionIr, Stmt};
 use vlk_loader::loader::Image;
 
 /// Loads whose value is the same on every run. Printed as a reference instead, such a
-/// value would need a definition only the binary holds.
-pub fn fold_constant_data(ir: &mut FunctionIr, image: &Image) {
+/// value would need a definition only the binary holds. Tells whether there were any.
+pub fn fold_constant_data(ir: &mut FunctionIr, image: &Image) -> bool {
     fn fold(expr: &mut Expr, image: &Image) {
         for child in children_mut(expr) {
             fold(child, image);
@@ -30,7 +30,7 @@ pub fn fold_constant_data(ir: &mut FunctionIr, image: &Image) {
         operands.any(|operand| folds(operand, image))
     };
     let Some(first) = ir.code.blocks.iter().position(holds_one) else {
-        return;
+        return false;
     };
     let blocks = &mut ir.code.blocks[first..];
     for stmt in blocks.iter_mut().flat_map(|block| &mut block.stmts) {
@@ -38,6 +38,7 @@ pub fn fold_constant_data(ir: &mut FunctionIr, image: &Image) {
             fold(operand, image);
         }
     }
+    true
 }
 
 /// What a load gives on every run, if that is known: read-only data, and the entries of

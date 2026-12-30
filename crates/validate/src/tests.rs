@@ -113,6 +113,7 @@ fn application_of_blocks(
         narrow_results: BTreeSet::new(),
         single_arguments: BTreeMap::new(),
         declared_calls: BTreeSet::new(),
+        passing_by: BTreeSet::new(),
         scratch_reads: BTreeMap::new(),
         narrow_registers: BTreeSet::new(),
         entry_pairs: BTreeMap::new(),
@@ -607,6 +608,77 @@ fn a_call_through_a_declared_pointer_passes_all_that_the_declaration_names() {
     for (args, declared) in [(named(2), None), (named(3), Some(2))] {
         let verdict = verdict(None, args, declared);
         assert_ne!(verdict, product::Verdict::Proved, "{declared:?}");
+    }
+}
+
+#[test]
+fn a_call_passes_two_words_as_the_value_they_are_the_halves_of() {
+    use vlk_ir::ir::Call;
+    use vlk_types::types::Convention;
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    let value = || Expr::reg(4, 64);
+    let low = || Expr::bin(BinOp::And, value(), Expr::number(0xffff_ffff));
+    let high = || Expr::bin(BinOp::Shr, value(), Expr::number(32));
+    let arm = (vlk_base::target::Isa::Arm32, Convention::Aapcs32);
+    let check_at = |(isa, convention), first, before: Vec<Expr>, after: Vec<Expr>, left_out| {
+        let of = |args: Vec<Expr>| {
+            let call = Call {
+                args: Some(args),
+                floats_named: true,
+                ..Call::to(0x1000, convention)
+            };
+            let call = Stmt::from(call).with_origin(Some(0x10));
+            FunctionIr::single_block(isa, vec![call, Stmt::ret(Expr::number(0))])
+        };
+        let (before, after) = (of(before), of(after));
+        let pair = WordPair { first, left_out };
+        let block = before.code.blocks[0].start;
+        let callees = vlk_analysis::observer::Callees {
+            joined_arguments: BTreeMap::from([((block, 0x10), vec![pair])]),
+            ..Default::default()
+        };
+        let application = application_with("test", before, &after, &callees);
+        product::check_measured(&application, 50_000_000, 1_000_000_000, None, None)
+    };
+    let check = |before, after, left_out| check_at(arm, 2, before, after, left_out);
+    let one = || Expr::number(1);
+    let other = || Expr::reg(1, 32);
+    let words = || vec![one(), other(), low(), high()];
+    let kept = check(words(), vec![one(), other(), value()], false);
+    assert_eq!(kept.verdict, product::Verdict::Proved);
+    let passed_by = product::Assumption::PassedByScratch;
+    assert!(!kept.assumed.contains(&passed_by));
+    let left_out = check(words(), vec![one(), value()], true);
+    assert_eq!(left_out.verdict, product::Verdict::Proved);
+    assert!(left_out.assumed.contains(&passed_by));
+    let swapped = vec![one(), other(), high(), low()];
+    for (before, after, left_out) in [
+        (swapped, vec![one(), other(), value()], false),
+        (words(), vec![one(), other(), low()], false),
+        (words(), vec![one(), value()], false),
+    ] {
+        let check = check(before, after, left_out);
+        assert_ne!(check.verdict, product::Verdict::Proved);
+    }
+    // Two arguments after a value of two words, the pair is aligned; one after it, not.
+    let long = || vec![value(), one(), other(), low(), high()];
+    let after_long = check_at(arm, 3, long(), vec![value(), one(), value()], true);
+    assert_eq!(after_long.verdict, product::Verdict::Proved);
+    let long = || vec![value(), other(), low(), high()];
+    let i386 = (vlk_base::target::Isa::I386, Convention::Regparm);
+    let odd = vec![one(), other(), other(), low(), high()];
+    let start = vec![low(), high()];
+    for (target, first, before, after) in [
+        (arm, 3, odd, vec![one(), other(), value()]),
+        (arm, 1, vec![other(), low(), high()], vec![value()]),
+        (arm, 0, start, vec![value()]),
+        (arm, 2, long(), vec![value(), value()]),
+        (i386, 2, words(), vec![one(), value()]),
+    ] {
+        let check = check_at(target, first, before, after, true);
+        assert_ne!(check.verdict, product::Verdict::Proved, "at {first}");
     }
 }
 

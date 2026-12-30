@@ -8,7 +8,7 @@ use vlk_arch::arch::RegisterIndex;
 
 use vlk_ir::ir::cfg::{Cfg, LandingPads, Place};
 use vlk_ir::ir::frame::{Address, Base, Frame, Rules, State, Value};
-use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, Operation, Stmt, StmtKind, WordPair};
 use vlk_types::types::{CallKind, Convention, Registers};
 
 use own::Own;
@@ -69,6 +69,8 @@ struct Shown {
     last_left: bool,
     /// Whether the last register may be left out so, whether or not the call names it.
     aligns: bool,
+    /// Whether so may one between them, as nothing declares the callee.
+    undeclared: bool,
 }
 
 /// The arguments a call passes on the stack past its registers.
@@ -86,6 +88,8 @@ pub(super) struct Passed {
     last_unset: bool,
     /// Whether it is written for nothing but the call.
     last_set: bool,
+    /// The registers written before the call for another use.
+    used: Registers,
 }
 
 impl Passed {
@@ -140,6 +144,26 @@ fn significand(code: &Code<'_>, at: Place, state: &State, top: Address) -> Optio
     let addr = halves(&code.blocks[at.block].stmts[before..=at.position])?;
     let place = state.value(addr).in_frame()?;
     (place.base == top.base && place.offset + 8 == top.offset).then_some(place)
+}
+
+/// Whether the instruction at `at` stores both halves of a vector, under a convention of words
+/// of 32 bits.
+fn vector_stored(code: &Code<'_>, at: Place) -> bool {
+    let stmts = &code.blocks[at.block].stmts;
+    let half = |stmt: &Stmt| match &stmt.kind {
+        StmtKind::Store {
+            value: Expr::Reg { index, .. },
+            width: 8,
+            ..
+        } => vlk_arch::arch::vector_half(code.isa, *index),
+        _ => None,
+    };
+    let instruction = stmts[at.position].at;
+    code.isa == vlk_base::target::Isa::I386
+        && instruction.is_some()
+        && stmts
+            .iter()
+            .any(|stmt| stmt.at == instruction && half(stmt) == Some(true))
 }
 
 /// The address of the significand where one instruction stores it and then the sign and
@@ -374,6 +398,7 @@ fn shown(program: &Program, stmt: &Stmt, stores_extended: bool) -> Option<Shown>
         formatted: *formatted,
         last_left,
         aligns,
+        undeclared: aligns && undeclared,
     })
 }
 
@@ -478,6 +503,8 @@ struct Setup {
     on_some_way: FxHashSet<Address>,
     /// The argument registers written for it.
     set: Registers,
+    /// Those written since the last call and read on some way.
+    used: Registers,
     /// Those that hold only what the previous call left there. One that it is known to spare may
     /// still hold a value.
     leftover: Registers,
@@ -522,6 +549,7 @@ impl Setup {
             });
             joined.set = joined.set.intersection(way.set);
             joined.leftover = joined.leftover.intersection(way.leftover);
+            joined.used = joined.used.union(way.used);
         }
         for way in ways.iter().flatten() {
             let stored = way.stored.iter().filter(|(_, word)| !word.leftover);
@@ -590,6 +618,13 @@ impl Setup {
                     .and_then(|start| self.stored.get_mut(&start))
                 {
                     Some(value) => value.width = EXTENDED_BYTES,
+                    // What a vector holds may be any values: only the words are known.
+                    None if *width == 8 && vector_stored(code, at) => {
+                        for offset in [place.offset, place.offset + 4] {
+                            let word = Word { width: 4, ..word };
+                            self.stored.insert(Address { offset, ..place }, word);
+                        }
+                    }
                     None => {
                         self.stored.insert(place, word);
                     }
@@ -602,12 +637,16 @@ impl Setup {
                 vlk_ir::ir::visit::collect_used(operand, &mut reads);
             }
             for register in reads {
-                self.set.remove(register);
+                if self.set.contains(register) {
+                    self.set.remove(register);
+                    self.used.insert(register);
+                }
             }
         }
         vlk_ir::ir::visit::for_each_write(stmt, |register| {
             if convention.arguments().contains(&register) {
                 self.set.insert(register);
+                self.used.remove(register);
                 self.leftover.remove(register);
             }
         });
@@ -658,6 +697,7 @@ pub(super) fn decide(ir: &mut FunctionIr, program: Option<&Program>) -> PassedAt
         }
     }
     if !open && shown_calls.is_empty() {
+        pair_words(ir, program);
         return PassedAt::default();
     }
     let code = Code {
@@ -721,6 +761,18 @@ pub(super) fn decide(ir: &mut FunctionIr, program: Option<&Program>) -> PassedAt
                 continue;
             }
         }
+        let registers = call.convention.arguments();
+        let aligns_pair = shown.undeclared
+            && !stacked.is_empty()
+            && registers.windows(3).skip(1).step_by(2).any(|words| {
+                let listed = |register: &RegisterIndex| {
+                    shown
+                        .registers
+                        .iter()
+                        .any(|arg| matches!(arg, Expr::Reg { index, .. } if index == register))
+                };
+                passed.used.contains(words[0]) && words.iter().all(listed)
+            });
         let address = crate::lift::take_result_address(call.convention, &mut shown.registers);
         if shown.doubles_follow {
             let first = shown.registers.len();
@@ -741,7 +793,8 @@ pub(super) fn decide(ir: &mut FunctionIr, program: Option<&Program>) -> PassedAt
         call.undecided |= !passed.certain
             || shown.undecided
             || shown.may_go_on && passed.more
-            || pair && !certain;
+            || pair && !certain
+            || aligns_pair;
     }
     // No path is known to lead to the rest.
     for (place, shown) in shown_calls {
@@ -750,7 +803,121 @@ pub(super) fn decide(ir: &mut FunctionIr, program: Option<&Program>) -> PassedAt
             call.undecided |= shown.may_go_on && !shown.formatted;
         }
     }
+    pair_words(ir, program);
     left
+}
+
+/// Notes the words that calls list next to each other where a value of 64 bits may be.
+fn pair_words(ir: &mut FunctionIr, program: Option<&Program>) {
+    let Some(program) = program.filter(|_| vlk_arch::arch::register_pairs(ir.isa)) else {
+        return;
+    };
+    let mut pairs = std::collections::BTreeMap::new();
+    for (index, block) in ir.code.blocks.iter().enumerate() {
+        for (position, stmt) in block.stmts.iter().enumerate() {
+            let Some(at) = stmt.at.filter(|_| stmt.call().is_some()) else {
+                continue;
+            };
+            let found = pairs_of(program, stmt, &block.stmts[..position], index == 0);
+            // Copies of a call that several ways shared have one address.
+            match pairs.entry(at) {
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(found);
+                }
+                std::collections::btree_map::Entry::Occupied(mut entry) => {
+                    if *entry.get() != found {
+                        entry.get_mut().clear();
+                    }
+                }
+            }
+        }
+    }
+    pairs.retain(|_, pairs| !pairs.is_empty());
+    ir.calls.word_pairs = pairs;
+}
+
+/// Whether `register` is known to hold something else than an argument at a call: `before`,
+/// the code before it in its block, reads what it writes there or calls another function, or
+/// it is as the function was `entered` with it.
+fn not_set_for_call(before: &[Stmt], register: RegisterIndex, entered: bool) -> bool {
+    for stmt in before.iter().rev() {
+        if vlk_ir::ir::visit::statement_writes_register(stmt, register) {
+            return stmt.call().is_some();
+        }
+        if vlk_ir::ir::visit::statement_reads(stmt).contains(&register) {
+            return true;
+        }
+    }
+    entered
+}
+
+/// The words `stmt` lists that may be one value, `before` being the code before it in its
+/// block, which is the first of the function where `entry` is set.
+fn pairs_of(program: &Program, stmt: &Stmt, before: &[Stmt], entry: bool) -> Vec<WordPair> {
+    let image = program.image();
+    let Some(
+        call @ Call {
+            convention,
+            args: Some(args),
+            formatted: false,
+            ..
+        },
+    ) = stmt.call()
+    else {
+        return Vec::new();
+    };
+    let callee = crate::lift::called(image, stmt);
+    let undeclared = callee.is_some_and(|callee| import_arguments::undeclared(image, callee));
+    let prototype = || {
+        let prototype = vlk_prototypes::prototypes::called(image, stmt)?;
+        (prototype.variadic && prototype.format.is_none()).then_some(prototype.params.len())
+    };
+    // The words of the named arguments come first.
+    let named = match callee {
+        Some(callee) if variadic::of_program(program, callee) => {
+            crate::analysis::summary::counted(program, callee)
+        }
+        _ if undeclared => 0,
+        _ => match prototype() {
+            Some(named) => named,
+            None => return Vec::new(),
+        },
+    };
+    let registers = convention.arguments();
+    let sp = vlk_arch::arch::stack_pointer(image.isa);
+    let first = first(image.isa, call);
+    let word = |arg: &Expr| match arg {
+        Expr::Reg { index, .. } => registers.iter().position(|register| register == index),
+        Expr::Load { addr, width: 4, .. } => {
+            let past = vlk_ir::ir::memory::sp_offset(addr, sp)?.checked_sub(first?)?;
+            (past >= 0 && past % 4 == 0).then_some(registers.len() + past as usize / 4)
+        }
+        _ => None,
+    };
+    let words: Vec<Option<usize>> = args.iter().map(word).collect();
+    // RISC-V aligns only a further argument.
+    let aligned = image.isa != vlk_base::target::Isa::I386
+        && pairs_aligned(*convention)
+        && !convention.apcs(image.float_abi)
+        && !(undeclared && *convention == Convention::Ilp32);
+    let mut pairs = Vec::new();
+    for (first, two) in words.windows(2).enumerate() {
+        let [Some(low), Some(high)] = *two else {
+            continue;
+        };
+        if low < named || high != low + 1 || aligned && low % 2 != 0 {
+            continue;
+        }
+        let left_out = aligned
+            && low > named
+            && first > 0
+            && words[first - 1] == Some(low - 1)
+            && registers
+                .get(low - 1)
+                .is_some_and(|register| not_set_for_call(before, *register, entry));
+        pairs.push(WordPair { first, left_out });
+    }
+    pairs
 }
 
 /// Gives each call that names no arguments and whose convention passes all of
@@ -795,6 +962,7 @@ pub(crate) fn place_stacked(
                     formatted: false,
                     last_left: false,
                     aligns: false,
+                    undeclared: false,
                 };
                 least.insert(Place { block, position }, shown);
             }
@@ -960,6 +1128,7 @@ fn passed(
         on_some_way,
         leftover,
         set,
+        used,
     }: &Setup,
     state: &State,
     call: &Call,
@@ -973,6 +1142,7 @@ fn passed(
         more: false,
         last_unset: last.is_some_and(|last| leftover.contains(*last)),
         last_set: last.is_some_and(|last| set.contains(*last)),
+        used: *used,
     };
     let (least, doubles) = shown.map_or((0, false), |shown| (shown.words, shown.doubles_follow));
     let sp = state

@@ -123,6 +123,19 @@ pub(crate) fn pair_starts(isa: Isa, convention: Convention, floats: FloatAbi) ->
     }
 }
 
+/// How many words `args` take where each value of two starts at an even one. A constant
+/// counts as one word, as it does not tell its width.
+pub fn aligned_words(args: &[Expr]) -> usize {
+    let widths = rustc_hash::FxHashMap::default();
+    args.iter().fold(0, |words, arg| {
+        if vlk_ir::ir::semantics::value_width_in(arg, &widths) > 32 {
+            words.next_multiple_of(2) + 2
+        } else {
+            words + 1
+        }
+    })
+}
+
 /// Whether an i386 function may take only the address of its result off the stack, as
 /// System V has it: it reads no register, and the caller removes the arguments.
 pub(crate) fn removes_result_address(convention: Convention, removed: u16) -> bool {

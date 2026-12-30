@@ -648,3 +648,77 @@ fn long_chains_of_equal_shape_are_told_apart_at_once() {
     let before = stmts.clone();
     assert_eq!(run(stmts).code.blocks[0].stmts, before);
 }
+
+/// What a call that lists `args` after `stmts` passes, where the pair of words at `first` may be
+/// one value, and whether that leaves its list open.
+fn passed(
+    mut stmts: Vec<Stmt>,
+    args: Vec<Expr>,
+    first: usize,
+    left_out: bool,
+) -> (Vec<Expr>, bool) {
+    let convention = vlk_types::types::Convention::Aapcs32;
+    let call = vlk_ir::ir::Call {
+        args: Some(args),
+        ..vlk_ir::ir::Call::to(0x1000, convention)
+    };
+    stmts.push(Stmt::from(call).with_origin(Some(0x10)));
+    stmts.push(Stmt::ret(Expr::number(0)));
+    let mut ir = FunctionIr::single_block(Isa::Arm32, stmts);
+    let pair = vlk_ir::ir::WordPair { first, left_out };
+    ir.calls.word_pairs.insert(0x10, vec![pair]);
+    super::join(&mut ir);
+    let mut calls = ir.code.blocks[0].stmts.iter().filter_map(Stmt::call);
+    let call = calls.next().expect("the call");
+    (call.args.clone().expect("its arguments"), call.undecided)
+}
+
+#[test]
+fn a_call_passes_the_words_of_one_value_as_that_value() {
+    let count = || Expr::number(1);
+    let halves = || vec![count(), word(9), low(reg(A)), high(reg(A))];
+    // The register before them may be left out, or be an argument of its own.
+    assert_eq!(
+        passed(Vec::new(), halves(), 2, true),
+        (vec![count(), reg(A)], true)
+    );
+    let kept = (vec![count(), word(9), reg(A)], false);
+    assert_eq!(passed(Vec::new(), halves(), 2, false), kept);
+    // One of the constants takes two words, which only the convention tells.
+    let after_wide = vec![count(), count(), word(9), low(reg(A)), high(reg(A))];
+    assert_eq!(
+        passed(Vec::new(), after_wide, 3, true),
+        (vec![count(), count(), word(9), reg(A)], true)
+    );
+    // The sum reads registers that the call overwrites.
+    let mut stmts = flag_sum();
+    let Some(StmtKind::Ret { value, .. }) = stmts.pop().map(|stmt| stmt.kind) else {
+        unreachable!("the sum is returned");
+    };
+    let (sum, carried) = vlk_ir::ir::visit::halves(&value).expect("two words");
+    let args = vec![count(), word(9), sum.clone(), carried.clone()];
+    let whole = bin(BinOp::Add, reg(A), reg(B));
+    assert_eq!(passed(stmts, args, 2, true), (vec![count(), whole], true));
+    let signed = Expr::SignExtend {
+        value: Box::new(word(2)),
+        width: 4,
+    };
+    let sign = low(Expr::op(BinOp::Sar, 32, word(2), Expr::number(31)));
+    let args = vec![count(), word(9), word(2), sign];
+    assert_eq!(
+        passed(Vec::new(), args, 2, true),
+        (vec![count(), signed], true)
+    );
+    // Nothing tells of two constants or two words in memory.
+    let load = |at| Expr::load(offset(word(8), at), 4);
+    for (one, other) in [
+        (Expr::number(2), Expr::number(0)),
+        (word(9), Expr::number(0)),
+        (load(0), load(4)),
+        (word(9), word(10)),
+        (high(reg(A)), low(reg(A))),
+    ] {
+        let args = vec![count(), word(9), one, other];
+        assert_eq!(passed(Vec::new(), args.clone(), 2, true), (args, false));
+    }
+}

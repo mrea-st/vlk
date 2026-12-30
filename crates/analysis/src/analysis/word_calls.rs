@@ -138,20 +138,26 @@ pub(super) fn remainder_registers(image: &Image) -> (RegisterIndex, RegisterInde
     (low + 2, high + 2)
 }
 
+/// The parameters that `types` declares and its result, where none is an aggregate and every
+/// parameter has a type.
+fn scalars(types: &FunctionTypes) -> Option<(Vec<CType>, Option<CType>)> {
+    if crate::conventions::declared::has_aggregate(types) {
+        return None;
+    }
+    let params = types.params.iter().map(|(_, ty)| ty.clone());
+    Some((params.collect::<Option<_>>()?, types.ret.clone()))
+}
+
 /// The parameters and the result of the function at `address` where debug information or a
 /// prototype declares every one of them, and none is an aggregate.
 pub(super) fn declared_scalars(program: &Program, address: u64) -> Option<(Vec<CType>, CType)> {
     let image = program.image();
     if let Some(types) = dwarf::function_types(image, address) {
-        if types.variadic || crate::conventions::declared::has_aggregate(&types) {
+        if types.variadic {
             return None;
         }
-        let params = types
-            .params
-            .iter()
-            .map(|(_, ty)| ty.clone())
-            .collect::<Option<_>>()?;
-        return Some((params, types.ret.clone()?));
+        let (params, ret) = scalars(&types)?;
+        return Some((params, ret?));
     }
     let (name, outside) = callee_name(image, address)?;
     let prototype = if outside {
@@ -288,6 +294,7 @@ pub(crate) fn doubles_in_registers(
 pub(super) fn call(program: &Program, caller: u64, target: Option<u64>, stmt: &mut Stmt) -> bool {
     let image = program.image();
     let Some(target) = target else { return false };
+    let mut named = None;
     if let Some(types) = function_types(program, target)
         && (types.variadic || crate::conventions::declared::has_aggregate(&types))
     {
@@ -297,14 +304,18 @@ pub(super) fn call(program: &Program, caller: u64, target: Option<u64>, stmt: &m
         {
             return composite_call(image, target, &types, stmt);
         }
-        if types.variadic && types.ret.as_ref().is_some_and(wide) {
+        named = Some(&types)
+            .filter(|types| types.variadic)
+            .and_then(|types| scalars(types));
+        if named.is_none() && types.variadic && types.ret.as_ref().is_some_and(wide) {
             logical_result(stmt, 64);
             return true;
         }
     }
+    let variadic = named.is_some();
     let own = crate::analysis::import_arguments::declared_by_call(program, stmt);
     let inferred = types(program, target).map(|(params, ret)| (params, Some(ret)));
-    let (params, ret) = match own.or(inferred) {
+    let (params, ret) = match named.or(own).or(inferred) {
         Some(types) => types,
         None => match inference::parameters(program, target) {
             Some(params) => (params, None),
@@ -349,6 +360,15 @@ pub(super) fn call(program: &Program, caller: u64, target: Option<u64>, stmt: &m
                 .collect::<Option<Vec<_>>>()
         });
     if let Some(mut values) = values {
+        if variadic {
+            let registers = convention.arguments();
+            values.extend(super::composites::further(
+                args.take(),
+                &values,
+                None,
+                registers,
+            ));
+        }
         values.extend(outside);
         *args = Some(values);
         *floats_named |= matches!(

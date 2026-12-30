@@ -311,7 +311,7 @@ impl Argument<'_> {
         }
         let plain = || match self.number {
             Some(precision) => float(value, precision, ctx),
-            None => argument(value, ctx),
+            None => in_both_words(value, argument(value, ctx), ctx),
         };
         match &self.kind {
             Kind::List { taken: true, .. } => Printed::opaque(variadic::handed(value, ctx), 13),
@@ -353,6 +353,19 @@ impl Argument<'_> {
             }
             Kind::Value => plain(),
         }
+    }
+}
+
+/// `value`, printed as `printed`, where C would pass the low word alone of one extended to two.
+fn in_both_words(value: &Expr, printed: Printed, ctx: &Ctx<'_>) -> Printed {
+    if vlk_arch::arch::register_pairs(ctx.isa)
+        && matches!(value, Expr::SignExtend { width: 4, .. })
+        && printed.kind == ValueKind::Integer
+        && printed.ty.bits <= 32
+    {
+        printed.cast(64, true, 64)
+    } else {
+        printed
     }
 }
 

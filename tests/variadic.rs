@@ -1294,6 +1294,116 @@ int stored(int *from, long long *wide) {
     }
 }
 
+/// The two words of a value that the code computes are one argument, and a register left out
+/// before them none. Two constants and two words from memory may be two arguments.
+#[test]
+fn the_words_of_a_computed_value_are_one_argument_of_a_variadic_function() {
+    let source = "long long give(void);
+#define FUNCTION __attribute__((noinline)) long long
+FUNCTION sum(int count, ...) {
+    __builtin_va_list args;
+    __builtin_va_start(args, count);
+    long long total = 0;
+    while (count--) total += __builtin_va_arg(args, long long);
+    __builtin_va_end(args);
+    return total;
+}
+long long passes(long long value) { return sum(1, value); }
+long long adds(long long value, int more) { return sum(1, value + more) + 1; }
+long long extends(int more) { return sum(3, 1LL, 2LL, (long long)more) + 1; }
+long long after(int kept, long long value) { return sum(kept, 7, value) + 1; }
+long long constants(void) { return sum(2, 1LL, 0x500000003LL) + 1; }
+long long copies(long long *from) { return sum(1, *from) + 1; }
+";
+    for target in [
+        "armv7-unknown-linux-gnueabihf",
+        "mipsel-unknown-linux-gnu",
+        "mips-unknown-linux-gnu",
+        "powerpc-unknown-linux-gnu",
+        "riscv32-unknown-linux-gnu",
+        "i686-unknown-linux-gnu",
+    ] {
+        let flag = format!("--target={target}");
+        let flags = [flag.as_str(), "-O2", "-g", "-fno-pic", "-mno-sse"];
+        let flags = &flags[..if target.starts_with("i686") { 5 } else { 4 }];
+        let Some(mut binary) = common::compiler::object("one-value", flags, source) else {
+            continue;
+        };
+        let high_first = matches!(target.split('-').next(), Some("mips" | "powerpc"));
+        let words = |low: &str, high: &str| match high_first {
+            true => format!("{high}, {low}"),
+            false => format!("{low}, {high}"),
+        };
+        for (function, last) in [
+            ("passes", "1, value".to_owned()),
+            ("adds", "1, value + more".to_owned()),
+            ("extends", "(int64_t)more".to_owned()),
+            ("after", "7, value".to_owned()),
+            ("constants", words("3", "5")),
+        ] {
+            let code = common::printed(&mut binary, function);
+            let call = code.rsplit_once("sum(").expect("the call").1;
+            let (passed, _) = call.split_once(';').expect("the end of the call");
+            let passed = passed.trim_end_matches(" + 1").trim_end_matches(')');
+            assert!(passed.ends_with(&last), "{target}: {code}");
+        }
+        let code = common::printed(&mut binary, "copies");
+        let call = code.rsplit_once("sum(").expect("the call").1;
+        assert!(call.matches(", ").count() >= 2, "{target}: {code}");
+    }
+}
+
+/// One instruction may store the words of several arguments, which it does not show to be of 64
+/// bits.
+#[test]
+fn constants_that_i386_code_stores_together_are_arguments_of_their_own() {
+    let source = "int outside();
+int printf(const char *, ...);
+__attribute__((noinline)) int sum(int count, long long first, ...) {
+    __builtin_va_list args;
+    __builtin_va_start(args, first);
+    int total = first;
+    while (count--) total += __builtin_va_arg(args, int);
+    __builtin_va_end(args);
+    return total;
+}
+__attribute__((noinline)) int product(int a, int b, int c, int d) { return a * b + c * d; }
+int unknown(void) { return outside(1, 2, 3, 4) + 1; }
+int further(void) { return sum(1, 2, 3, 4) + 1; }
+int named(void) { return product(1, 2, 3, 4) + 1; }
+int formatted(void) { return printf(\"%d %d %d %d\", 1, 2, 3, 4) + 1; }
+int wide(void) { return printf(\"%lld %d %d\", 1LL << 32 | 2, 3, 4) + 1; }
+";
+    for target in ["i686-unknown-linux-gnu", "i686-pc-windows-msvc"] {
+        for debug in ["-g", "-g0"] {
+            let flag = format!("--target={target}");
+            let flags = [flag.as_str(), "-O2", "-msse2", "-fno-pic", debug];
+            let Some(mut binary) = common::compiler::object("together", &flags, source) else {
+                continue;
+            };
+            for (function, arguments) in [
+                ("unknown", "(1, 2, 3, 4)"),
+                // Without its declaration, no more is known of `first` than its words.
+                (
+                    "further",
+                    if debug == "-g" {
+                        "(1, 2, 3, 4)"
+                    } else {
+                        "(1, 2, 0, 3, 4)"
+                    },
+                ),
+                ("named", "(1, 2, 3, 4)"),
+                ("formatted", "%d\", 1, 2, 3, 4)"),
+                ("wide", ", 3, 4)"),
+            ] {
+                let code = common::printed(&mut binary, function);
+                assert!(code.contains(arguments), "{target}: {code}");
+                assert!(!code.contains("local_"), "{target}: {code}");
+            }
+        }
+    }
+}
+
 /// A parameter that the code only stores for a call, as a further argument past the registers,
 /// is one also where the function returns a value of two words.
 #[test]

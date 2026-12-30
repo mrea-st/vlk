@@ -533,9 +533,14 @@ fn settle_frame(
 ) -> Result<Vec<refs::Reference>, Error> {
     let image = program.image();
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
-    checked_in_time(deadline, "analysis::fold_constant_data", ir, |ir| {
+    let folded = checked_in_time(deadline, "analysis::fold_constant_data", ir, |ir| {
         crate::lift::constant_data::fold_constant_data(ir, image)
     })?;
+    // Arguments are read in words where a vector stores constants.
+    if folded && vlk_arch::arch::register_pairs(ir.isa) {
+        passes::copies::copy_propagate(ir);
+        passes::memory::forward_stored_values(ir);
+    }
     // A multiplier may be constant data, and a quotient right only in the bits the type of
     // the result keeps.
     if passes::division::recover_divisions(ir) {
@@ -569,6 +574,11 @@ fn settle_frame(
     passes::copies::read_stack_parameters(ir);
     // The stores of a value's words leave their halves unread.
     if passes::simplify::join_words(ir) {
+        passes::dce::dce(ir);
+    }
+    // A call may read now what the words it passes are computed from.
+    if !ir.calls.word_pairs.is_empty() && passes::word_arithmetic::join(ir) {
+        passes::simplify::simplify(ir);
         passes::dce::dce(ir);
     }
     // Folding the last frame loads can leave their stores unused.

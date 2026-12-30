@@ -24,7 +24,7 @@ pub mod product;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_ir::ir::semantics::mask;
-use vlk_ir::ir::{BinOp, Cond, Expr, ExtendedOp, FunctionIr, Operation, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Cond, Expr, ExtendedOp, FunctionIr, Operation, Stmt, StmtKind, WordPair};
 use vlk_smt::smt::term::{Op, Sort, Term, Terms};
 use vlk_smt::smt::{self, COUNT8, memory_meaning};
 
@@ -1013,6 +1013,10 @@ fn whole(
         narrow_results: callees.narrow_results.iter().copied().collect(),
         single_arguments: single_arguments(original, &callees.single_arguments),
         declared_calls: declared_calls(original, &callees.pointer_arguments),
+        passing_by: (callees.joined_arguments.iter())
+            .filter(|(_, pairs)| pairs.iter().any(|pair| pair.left_out))
+            .map(|((_, at), _)| *at)
+            .collect(),
         scratch_reads,
         narrow_registers: vlk_arch::arch::narrow_registers(original.isa)
             .chain(vlk_arch::arch::word_registers(original.isa))
@@ -1064,6 +1068,58 @@ fn declare_pointer_calls(before: &mut FunctionIr, declared: &BTreeMap<u64, Point
     }
 }
 
+/// Whether a call of `convention` may pass nothing in the register before the value of two
+/// words that `args` lists at `first`: the value starts at an even word, and the register is
+/// the odd one before it. RISC-V aligns only the further arguments of a variadic function,
+/// which `args` does not tell from the others.
+fn may_leave_out(convention: vlk_types::types::Convention, args: &[Expr], first: usize) -> bool {
+    use vlk_types::types::Convention;
+    let aligns = matches!(
+        convention,
+        Convention::Aapcs32 | Convention::O32 | Convention::PowerPc | Convention::Ilp32
+    );
+    let Some(before) = args.get(..first).filter(|_| aligns) else {
+        return false;
+    };
+    let start = vlk_analysis::conventions::words::aligned_words(before);
+    start >= 2 && start.is_multiple_of(2) && start <= convention.arguments().len()
+}
+
+/// Has each call of `before` pass the pairs of words that `joined` lists for it as one value,
+/// without what is left out before them where its convention may leave that out.
+fn join_arguments(before: &mut FunctionIr, joined: &BTreeMap<(u64, u64), Vec<WordPair>>) {
+    let high_first = before.big_endian;
+    for block in &mut before.code.blocks {
+        for stmt in &mut block.stmts {
+            let pairs = stmt.at.and_then(|at| joined.get(&(block.start, at)));
+            let Some((pairs, call)) = pairs.zip(stmt.call_mut()) else {
+                continue;
+            };
+            let convention = call.convention;
+            let Some(args) = &mut call.args else {
+                continue;
+            };
+            for pair in pairs.iter().rev() {
+                if pair.left_out && !may_leave_out(convention, args, pair.first) {
+                    continue;
+                }
+                let [Some(first), Some(second)] =
+                    [pair.first, pair.first + 1].map(|at| args.get(at).cloned())
+                else {
+                    continue;
+                };
+                let value = if high_first {
+                    vlk_analysis::conventions::words::join(second, first)
+                } else {
+                    vlk_analysis::conventions::words::join(first, second)
+                };
+                let start = pair.first - usize::from(pair.left_out);
+                args.splice(start..pair.first + 2, [value]);
+            }
+        }
+    }
+}
+
 /// The calls of `ir` that [`declare_pointer_calls`] has pass what `declared` lists.
 fn declared_calls(ir: &FunctionIr, declared: &BTreeMap<u64, PointerArguments>) -> BTreeSet<u64> {
     (ir.code.blocks.iter().flat_map(|block| &block.stmts))
@@ -1088,6 +1144,7 @@ fn record(
     let changed = differ(&before, ir);
     if changed {
         declare_pointer_calls(&mut before, &callees.pointer_arguments);
+        join_arguments(&mut before, &callees.joined_arguments);
     }
     // The checks see what the architecture does where the IR leaves it
     // open.
