@@ -487,6 +487,11 @@ impl Settings {
         Settings { counts, params }
     }
 
+    /// Whether `register` is a parameter or a variable, and none of the machine.
+    pub(crate) fn is_variable(&self, register: RegisterIndex) -> bool {
+        self.params.contains(&register) || register >= vlk_ir::ir::TEMP_BASE
+    }
+
     /// Whether `register` is a parameter that is never set or a variable set once.
     pub(crate) fn single(&self, register: RegisterIndex) -> bool {
         let count = self.counts.get(&register).copied().unwrap_or(0);

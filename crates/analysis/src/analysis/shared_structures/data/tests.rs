@@ -204,3 +204,22 @@ fn bytes_an_index_moves_between_are_no_words_to_whom_they_are_passed() {
     assert_eq!(widths(0), [0, 1]);
     assert_eq!(widths(3), [0, 4, 8]);
 }
+
+#[test]
+fn a_variable_that_takes_one_of_several_pointers_holds_one_type() {
+    let chosen = |other: Expr| {
+        let mut ir = function(1, &[]);
+        let held = RegRef::new(VARIABLE_BASE, 64);
+        ir.code.blocks[0].stmts.extend([
+            Stmt::assign(held, Expr::address(DATA)),
+            Stmt::assign(held, other),
+            put(held.index, 0, 4),
+            put(held.index, 8, 8),
+        ]);
+        recover(&mut ir);
+        found(&[&ir])
+    };
+    assert_eq!(chosen(Expr::reg(7, 64)), [(0, 16)]);
+    let next = Expr::bin(BinOp::Add, Expr::reg(VARIABLE_BASE, 64), Expr::number(8));
+    assert_eq!(chosen(Expr::load(next, 8)), []);
+}

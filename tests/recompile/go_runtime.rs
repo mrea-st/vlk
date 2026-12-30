@@ -188,6 +188,7 @@ fn go_spilled_pointer_arguments_preserve_full_and_partial_writes() {
 fn go_interface_conversions_return_full_pointers_and_copy_values() {
     for fixture in ["go_probe", "go_stripped"] {
         let mut binary = Binary::open(&common::fixtures_dir().join(fixture)).unwrap();
+        let mut structures = String::new();
         let mut bodies = String::new();
         for name in ["runtime.convT", "runtime.convTnoptr"] {
             let address = binary.find(name).unwrap().addr;
@@ -198,6 +199,10 @@ fn go_interface_conversions_return_full_pointers_and_copy_values() {
             );
             assert!(code.contains("return v"), "{code}");
             assert!(!code.contains("return (uintptr_t)"), "{code}");
+            // The descriptor of the type, which both take.
+            let start = code.find("\nstruct ").expect("the descriptor");
+            let end = code.rfind("\n};\n").expect("its end");
+            structures = code[start..end + 4].to_owned();
             bodies.push_str(common::body(&code));
         }
         let code = format!(
@@ -211,17 +216,18 @@ fn go_interface_conversions_return_full_pointers_and_copy_values() {
              }}\n\
              static void runtime_memmove(void *dst, const void *src, uint64_t size) {{\n\
                  memmove(dst, src, size);\n\
-             }}\n{bodies}"
+             }}\n{structures}\n{bodies}"
         );
         syntax::run_printed(
             &code,
             "",
             "uint8_t input[256]; for (unsigned i = 0; i < 256; ++i) input[i] = (uint8_t)(i * 193); \
              for (uint64_t size = 0; size <= sizeof(input); ++size) { \
+                 uint64_t type[32] = {size}; \
                  memset(storage, 0, sizeof(storage)); \
-                 if (runtime_convT(&size, input) != storage || memcmp(input, storage, size)) return 1; \
+                 if (runtime_convT((void *)type, input) != storage || memcmp(input, storage, size)) return 1; \
                  memset(storage, 0, sizeof(storage)); \
-                 if (runtime_convTnoptr(&size, input) != storage || memcmp(input, storage, size)) return 2; \
+                 if (runtime_convTnoptr((void *)type, input) != storage || memcmp(input, storage, size)) return 2; \
              } return 0;",
         );
     }

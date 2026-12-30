@@ -1,4 +1,4 @@
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -153,7 +153,6 @@ impl Summary {
         let pointer = vlk_arch::arch::pointer_bytes(ir.isa);
         let bits = pointer * 8;
         let settings = Settings::of(ir);
-        let stable = |register: RegisterIndex| settings.single(register);
         let data_address = |address: u64| {
             data_ranges
                 .iter()
@@ -162,6 +161,8 @@ impl Summary {
         // At -O0 a pointer passes through the frame slot holding it.
         let frame = FrameSlots::of(ir);
         let copies = Copies::of(ir, &frame);
+        let chosen = chosen(ir, &settings, &frame, &data_address);
+        let stable = |register| settings.single(register) || chosen.contains(&register);
         let slot_node = |slot: i64| match frame.held.get(&slot) {
             Some(register) => stable(*register).then_some(Node::Register(0, *register)),
             None => Some(Node::Slot(0, slot)),
@@ -197,7 +198,7 @@ impl Summary {
             .flat_map(Stmt::operands)
         {
             if matches!(value, Expr::Bin { .. })
-                && (immutable(value, bits, &stable) || in_data(value))
+                && (immutable(value, bits, &|register| settings.single(register)) || in_data(value))
             {
                 let next = computed.len();
                 computed.entry(value).or_insert(next);
@@ -428,6 +429,56 @@ impl Summary {
                     )
                 })
                 .collect(),
+        }
+    }
+}
+
+/// The variables that are set more than once, to one of several pointers each time: their type is
+/// that of all of them, as with a slot of the frame. What memory holds is none of them: code that
+/// walks along a list starts at its head, which is no element.
+fn chosen(
+    ir: &FunctionIr,
+    settings: &Settings,
+    frame: &FrameSlots,
+    is_data: &dyn Fn(u64) -> bool,
+) -> FxHashSet<RegisterIndex> {
+    let bits = vlk_arch::arch::pointer_bits(ir.isa);
+    let mut copied: FxHashMap<RegisterIndex, Vec<RegisterIndex>> = FxHashMap::default();
+    let mut others: FxHashSet<RegisterIndex> = FxHashSet::default();
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
+        let set = match &stmt.kind {
+            StmtKind::Assign { dest, value } if holds_pointer(dest.width, bits) => match value {
+                Expr::Reg { index, width } if holds_pointer(*width, bits) => {
+                    Some((dest.index, Some(*index)))
+                }
+                Expr::Const(value, _) if *value == 0 || is_data(*value) => Some((dest.index, None)),
+                _ => frame.loaded(value).map(|_| (dest.index, None)),
+            },
+            StmtKind::Call(call) => (call.outputs.iter())
+                .find(|output| Some(&output.register) == call.convention.results().first())
+                .filter(|output| holds_pointer(output.dest.width, bits))
+                .map(|output| (output.dest.index, None)),
+            _ => None,
+        };
+        vlk_ir::ir::visit::for_each_write(stmt, |register| {
+            if set.is_none_or(|(dest, _)| dest != register) {
+                others.insert(register);
+            }
+        });
+        if let Some((dest, source)) = set
+            && !settings.single(dest)
+            && settings.is_variable(dest)
+        {
+            copied.entry(dest).or_default().extend(source);
+        }
+    }
+    copied.retain(|register, _| !others.contains(register));
+    loop {
+        let known: FxHashSet<RegisterIndex> = copied.keys().copied().collect();
+        let holds = |source: &RegisterIndex| settings.single(*source) || known.contains(source);
+        copied.retain(|_, sources| sources.iter().all(holds));
+        if copied.len() == known.len() {
+            return known;
         }
     }
 }
