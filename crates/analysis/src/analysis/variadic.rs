@@ -11,8 +11,10 @@ use vlk_ir::ir::visit::low_word;
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::Convention;
 
+use super::import_arguments;
 use crate::passes::register_saves::{
-    RegisterSaves, address_taken, lists_of, read_elsewhere, saves_made_direct, slot, stored_at,
+    RegisterSaves, address_taken, keeps_list, lists_of, own_area, read_elsewhere, register_saves,
+    saves_made_direct, slot, stored_at,
 };
 
 /// The further arguments a function's code shows it takes.
@@ -683,14 +685,41 @@ fn name_unread(ir: &mut FunctionIr, named: usize) {
 
 pub(crate) fn mark_variadic(ir: &mut FunctionIr) {
     // A function stores an aggregate it takes in registers to its argument
-    // save area the same way: only its declaration tells them apart.
+    // save area the same way: only a list it keeps and its calls tell them apart.
     let layout = ir.declaration.convention.variadic();
     if layout.is_some_and(|layout| layout.joined_saves().is_some()) {
         return;
     }
-    let Some(saves) = saves_made_direct(ir) else {
+    if let Some(saves) = saves_made_direct(ir) {
+        name_no_further(ir, &saves);
+    }
+}
+
+/// Marks a function that saves its registers right below the arguments on the stack for a list:
+/// where one of its calls passes nothing in the last, or where it keeps the list and its calls
+/// do not all set them.
+pub(crate) fn mark_listed(ir: &mut FunctionIr, program: &super::Program) {
+    let convention = ir.declaration.convention;
+    if ir.declaration.variadic || own_area(convention).is_none() {
+        return;
+    }
+    let named = super::summary::counted(program, ir.addr);
+    let further = convention.arguments().get(named..).unwrap_or_default();
+    let Some(mut saves) = register_saves(ir).filter(|_| named != 0) else {
         return;
     };
+    // The last named one may be saved with them.
+    saves.unnamed.retain(|register| further.contains(register));
+    let lost = |last: &RegisterIndex| import_arguments::some_lose(program, ir.addr, *last);
+    if keeps_list(ir, &saves) && import_arguments::some_leave(program, ir.addr, &saves.unnamed)
+        || saves.unnamed.last().is_some_and(lost)
+    {
+        name_no_further(ir, &saves);
+    }
+}
+
+/// Takes the registers `saves` keeps for a list from the parameters of `ir`, which gets `...`.
+fn name_no_further(ir: &mut FunctionIr, saves: &RegisterSaves) {
     let unnamed = |register: &RegisterIndex| {
         saves.unnamed.contains(register) || saves.unnamed_floats.contains(register)
     };

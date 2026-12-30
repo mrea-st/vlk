@@ -11,6 +11,7 @@
 0x11276 30 call_sum9 symtab,unwind
 0x11294 56 sum_varargs symtab,unwind
 /* vlk prelude */
+#include <stdarg.h>
 #include <stdint.h>
 
 int32_t is_even(uint32_t a0);
@@ -119,22 +120,21 @@ int32_t call_sum9(int32_t a0) {
 == 0x11294 sum_varargs
 -- decompile
 /* vlk pseudo-C: sum_varargs @ 0x11294 */
-int32_t sum_varargs(int32_t a0, int32_t a1, int32_t a2, int32_t a3, int32_t a4, int32_t a5, int32_t a6, int32_t a7) {
-    _Alignas(16) struct __attribute__((packed)) { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; uint32_t f_10; uint32_t f_14; uint32_t f_18; } local_0; /* [sp-1c] */
-    uint8_t *local_1; /* [sp-24] */
+int32_t sum_varargs(int32_t a0, ...) {
+    va_list varargs;
+    va_start(varargs, a0);
 
-    local_0 = (__typeof__(local_0)){ a1, a2, a3, a4, a5, a6, a7 };
     int32_t result = 0;
     if (0 >= a0) {
+        va_end(varargs);
         return result;
     }
-    uintptr_t v3 = (uintptr_t)(&local_0.f_4);
     uint32_t v6 = 0;
     while (v6 != ((uint32_t)a0 - 1 & 0x3fffffff) + 1) {
-        local_1 = (uint8_t *)(v3 + ((uint64_t)(int32_t)v6 << 2));
-        uint32_t v5 = *(uint32_t *)(v3 + ((uint64_t)(int32_t)v6 << 2) - 0x4);
+        int32_t v5 = (int32_t)va_arg(varargs, int);
         ++v6;
-        result += v5;
+        result += (uint32_t)v5;
     }
+    va_end(varargs);
     return result;
 }

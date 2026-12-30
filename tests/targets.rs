@@ -1158,7 +1158,6 @@ const KNOWN: &[(&str, &[&str], &str)] = &[(
         "mips64r6/calls.O2.nodebug.elf",
         "mips64r6be/calls.O2.nodebug.elf",
         "powerpc64/calls.O2.nodebug.elf",
-        "riscv64/calls.O2.nodebug.elf",
     ],
     "without debug information the function is printed without `...`",
 )];

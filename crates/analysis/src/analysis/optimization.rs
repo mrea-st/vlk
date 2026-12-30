@@ -644,6 +644,7 @@ fn apply_prototype_types(
     });
     checked_in_time(deadline, "analysis::variadic::mark_variadic", ir, |ir| {
         variadic::mark_variadic(ir);
+        variadic::mark_listed(ir, program);
         variadic::mark_stack_variadic(ir, program);
     })?;
     checked_in_time(deadline, "passes::coalesce::reuse_pointers", ir, |ir| {

@@ -583,7 +583,11 @@ fn recover_unchecked(ir: &mut FunctionIr, facts: &Facts<'_>) -> Option<()> {
     // Another system may use the registers of a convention with a list of its
     // own.
     let described = match ir.declaration.convention {
-        Convention::Cdecl | Convention::AppleArm64 | Convention::PowerPc => true,
+        Convention::Cdecl
+        | Convention::AppleArm64
+        | Convention::Aapcs32
+        | Convention::AppleArm32
+        | Convention::PowerPc => true,
         Convention::SysV => matches!(
             facts.format,
             Some(Format::Elf | Format::MachO | Format::Raw)

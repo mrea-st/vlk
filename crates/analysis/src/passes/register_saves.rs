@@ -4,7 +4,8 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::RegisterIndex;
 
-use vlk_ir::ir::frame::{Address, Base, Value};
+use vlk_ir::ir::cfg::LandingPads;
+use vlk_ir::ir::frame::{Address, Base, Frame, Rules, Value};
 use vlk_ir::ir::visit::low_word;
 use vlk_ir::ir::{BinOp, Block, Cond, Expr, FunctionIr, Stmt, StmtKind, cfg};
 use vlk_types::types::Convention;
@@ -30,7 +31,7 @@ pub fn save_areas(ir: &FunctionIr) -> Vec<(i64, i64)> {
         return Vec::new();
     };
     let mut slots = Vec::new();
-    vlk_ir::ir::frame::Frame::of(ir).visit(&ir.code.blocks, |state, at, stmt| {
+    Frame::of(ir).visit(&ir.code.blocks, |state, at, stmt| {
         if saves.stores.contains(&(at.block, at.position))
             && let StmtKind::Store { addr, width, .. } = &stmt.kind
             && let Some(start) = state.stack(addr)
@@ -656,6 +657,101 @@ fn powerpc_count(ir: &FunctionIr, area: u64) -> Option<usize> {
     })
 }
 
+/// The addresses among the arguments on the stack and the saves before them, from `area` on,
+/// that the code keeps in its frame, each with the slot it is in.
+fn addresses_kept(
+    isa: vlk_base::target::Isa,
+    convention: Convention,
+    blocks: &[Block],
+    landing_pads: &LandingPads,
+    area: i64,
+) -> FxHashSet<(i64, i64)> {
+    let cfg = cfg::Cfg::new(blocks, landing_pads);
+    let frame = Frame::new(blocks, &cfg, Rules::new(isa, convention, None));
+    let mut kept = FxHashSet::default();
+    frame.visit(blocks, |state, _, stmt| {
+        if let StmtKind::Store { addr, value, .. } = &stmt.kind
+            && let Some(slot) = state.stack(addr).filter(|slot| *slot < area)
+            && let Some(address) = state.stack(value).filter(|address| *address >= area)
+        {
+            kept.insert((slot, address));
+        }
+    });
+    kept
+}
+
+/// Where a variadic function makes the area itself that it saves its registers in, right below
+/// the arguments on the stack: how far that starts from them, and the bytes of each register.
+pub(crate) fn own_area(convention: Convention) -> Option<(i64, u8)> {
+    let area = convention.variadic()?.joined_saves()?;
+    (area.0 < 0).then_some(area)
+}
+
+/// Whether `ir`, which has `saves`, keeps a list that starts at the first of them. An aggregate
+/// that is saved so is reached in its place.
+pub(crate) fn keeps_list(ir: &FunctionIr, saves: &RegisterSaves) -> bool {
+    let convention = ir.declaration.convention;
+    let Some((area, word)) = own_area(convention) else {
+        return false;
+    };
+    let first = convention.arguments().len() - saves.unnamed.len();
+    let start = area + i64::from(word) * first as i64;
+    addresses_kept(
+        ir.isa,
+        convention,
+        &ir.code.blocks,
+        &ir.code.landing_pads,
+        area,
+    )
+    .iter()
+    .any(|(_, address)| *address == start)
+}
+
+/// The place of the first argument register that a function saves as it starts for a list it
+/// keeps and has not taken from there itself, else past the last one.
+pub(crate) fn first_listed(
+    isa: vlk_base::target::Isa,
+    convention: Convention,
+    blocks: &[Block],
+    landing_pads: &LandingPads,
+) -> usize {
+    let arguments = convention.arguments();
+    let count = arguments.len();
+    let (Some((area, word)), Some(last), Some(block)) =
+        (own_area(convention), arguments.last(), blocks.first())
+    else {
+        return count;
+    };
+    let mut written = FxHashSet::default();
+    let mut saved = FxHashSet::default();
+    for stmt in &block.stmts {
+        if let StmtKind::Store {
+            value: Expr::Reg { index, .. },
+            ..
+        } = &stmt.kind
+            && !written.contains(index)
+        {
+            saved.insert(*index);
+        }
+        written.extend(vlk_ir::ir::visit::statement_writes(stmt));
+    }
+    if !saved.contains(last) {
+        return count;
+    }
+    let kept = addresses_kept(isa, convention, blocks, landing_pads, area);
+    let saves = arguments
+        .iter()
+        .rev()
+        .take_while(|register| saved.contains(register));
+    let place = |position: usize| area + i64::from(word) * position as i64;
+    let first = (count - saves.count()).max(1);
+    // The list starts there or has moved on.
+    let next = kept.iter().map(|(_, address)| *address).max();
+    (first..count)
+        .find(|position| next == Some(place(*position)))
+        .unwrap_or(count)
+}
+
 /// A function whose list is a pointer into its argument save area stores
 /// the registers past its named ones to their places there, and keeps the
 /// address of the first. The named ones may be stored there too.
@@ -756,7 +852,7 @@ fn with_saves_read(ir: &FunctionIr) -> Option<FunctionIr> {
         .filter_map(|register| Some((*register, saved(*register)?)))
         .collect();
     let mut direct = ir.clone();
-    vlk_ir::ir::frame::Frame::of(ir).edit(&mut direct.code.blocks, |state, stmt| {
+    Frame::of(ir).edit(&mut direct.code.blocks, |state, stmt| {
         for (register, addr) in &unnamed {
             let on_entry = Value::At(Address {
                 base: Base::Entry(*register),

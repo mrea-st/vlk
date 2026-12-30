@@ -2222,6 +2222,37 @@ pub(super) fn passed_in(
     passed.max().unwrap_or(Passed::Argument)
 }
 
+/// Whether some calls of the function at `addr` leave one of `registers` alone, or there are
+/// none that would tell: those of one that takes an aggregate there always set them all.
+pub(super) fn some_leave(program: &Program, addr: u64, registers: &[RegisterIndex]) -> bool {
+    let callers = crate::lift::transfers::callers(program, addr);
+    let leaves = |caller: &u64| {
+        let arguments = crate::lift::convention_of(program, *caller).arguments();
+        let shown = super::body_shown::of(program, *caller);
+        let written = shown.as_ref().and_then(|shown| shown.written_for.get(addr));
+        written.is_some_and(|written| {
+            registers.iter().any(|register| {
+                let place = arguments.iter().position(|each| each == register);
+                place.is_some_and(|place| written.some >> place & 1 == 0)
+            })
+        })
+    };
+    registers.is_empty() || callers.is_empty() || callers.iter().any(leaves)
+}
+
+/// Whether a call of the function at `addr` passes nothing in `register`, in which no result
+/// comes back, as another call changed it.
+pub(super) fn some_lose(program: &Program, addr: u64, register: RegisterIndex) -> bool {
+    let results = crate::lift::convention_of(program, addr).integer_results();
+    let callers = crate::lift::transfers::callers(program, addr);
+    !results.contains(&register)
+        && callers.iter().any(|caller| {
+            let sites = states_in(program, *caller, addr, register, false);
+            let mut sites = sites.iter().flatten();
+            sites.any(|states| states.last() == Some(&Register::Lost))
+        })
+}
+
 /// The argument registers that the function at `caller` writes for its call of `callee` at `at`
 /// alone.
 pub(super) fn set_for_call(
@@ -3401,6 +3432,13 @@ fn sites_of(
     // The writes whose value the function may return.
     let mut results: FxHashSet<(usize, usize)> = FxHashSet::default();
     let mut calls = Vec::new();
+    // Further arguments, which the function has no name for and takes from its list.
+    let unnamed = crate::passes::register_saves::first_listed(
+        image.isa,
+        convention,
+        blocks,
+        &landing_pads(image, blocks),
+    );
     let mut floats_given = given::Floats::default();
     let mut read = Vec::new();
     let mut sources = Sources::new();
@@ -3648,6 +3686,18 @@ fn sites_of(
         .zip(counting)
         .map(
             |((target, origin, kind, at, mut sources), counts_vectors)| {
+                let further = &mut sources[unnamed..integers.len()];
+                // One it takes from the list may still be in the first of them.
+                if further
+                    .first()
+                    .is_some_and(|first| *first != [Source::Entered])
+                {
+                    for sources in further {
+                        if *sources == [Source::Entered] {
+                            *sources = vec![Source::Lost];
+                        }
+                    }
+                }
                 if let Some(float) = float_result {
                     let passes = |write: (usize, usize), register| {
                         let place = registers.iter().position(|each| *each == register);
@@ -3852,7 +3902,7 @@ fn sites_of(
                     integers: shown,
                     floats,
                     result_address,
-                    full: full.contains(&at),
+                    full: full.contains(&at) && unnamed == integers.len(),
                     unused: 0,
                     values,
                     counts_vectors,

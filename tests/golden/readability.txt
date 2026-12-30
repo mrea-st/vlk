@@ -20,8 +20,8 @@ arm32/calls.arm.O2.elf: 148 lines, 41 prelude lines, 29 variables, 31 casts, 0 r
 arm32/calls.ios.O2.macho: 145 lines, 40 prelude lines, 26 variables, 21 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 8 nesting
 arm32/calls.thumb.O0.elf: 66 lines, 12 prelude lines, 4 variables, 14 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 4 nesting
 arm32/calls.thumb.O2.elf: 118 lines, 10 prelude lines, 14 variables, 28 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 7 nesting
-arm32/calls.windows.O0.dll: 72 lines, 13 prelude lines, 6 variables, 14 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 4 nesting
-arm32/calls.windows.O2.dll: 150 lines, 40 prelude lines, 27 variables, 23 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 8 nesting
+arm32/calls.windows.O0.dll: 69 lines, 14 prelude lines, 5 variables, 11 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 4 nesting
+arm32/calls.windows.O2.dll: 154 lines, 41 prelude lines, 28 variables, 27 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 8 nesting
 arm32/control.arm.O0.elf: 103 lines, 3 prelude lines, 12 variables, 12 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 12 nesting
 arm32/control.arm.O2.elf: 146 lines, 36 prelude lines, 32 variables, 24 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 14 nesting
 arm32/control.thumb.O0.elf: 104 lines, 3 prelude lines, 13 variables, 13 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 12 nesting
@@ -1689,8 +1689,8 @@ riscv32/arith_mixed.O2.elf: 32 lines, 5 prelude lines, 6 variables, 6 casts, 0 r
 riscv32/arith_mixed.O2.nodebug.elf: 32 lines, 5 prelude lines, 6 variables, 4 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 2 nesting
 riscv32/calls.O0.elf: 70 lines, 12 prelude lines, 5 variables, 18 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 5 nesting
 riscv32/calls.O2.elf: 85 lines, 10 prelude lines, 9 variables, 13 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 6 nesting
-riscv32/calls.O2.nodebug.elf: 86 lines, 9 prelude lines, 10 variables, 13 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 6 nesting
-riscv32/calls.O2.o: 86 lines, 9 prelude lines, 10 variables, 13 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 6 nesting
+riscv32/calls.O2.nodebug.elf: 85 lines, 10 prelude lines, 9 variables, 8 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 6 nesting
+riscv32/calls.O2.o: 85 lines, 10 prelude lines, 9 variables, 8 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 6 nesting
 riscv32/control.O0.elf: 101 lines, 3 prelude lines, 13 variables, 12 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 12 nesting
 riscv32/control.O2.elf: 121 lines, 5 prelude lines, 22 variables, 17 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 13 nesting
 riscv32/control.O2.nodebug.elf: 121 lines, 5 prelude lines, 22 variables, 14 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 13 nesting
@@ -1769,8 +1769,8 @@ riscv64/arith_mixed.O2.elf: 30 lines, 5 prelude lines, 4 variables, 8 casts, 0 r
 riscv64/arith_mixed.O2.nodebug.elf: 30 lines, 5 prelude lines, 4 variables, 6 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 2 nesting
 riscv64/calls.O0.elf: 70 lines, 12 prelude lines, 5 variables, 14 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 5 nesting
 riscv64/calls.O2.elf: 85 lines, 10 prelude lines, 9 variables, 15 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 6 nesting
-riscv64/calls.O2.nodebug.elf: 91 lines, 9 prelude lines, 9 variables, 12 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 1 indirect calls, 0 unknowns, 6 nesting
-riscv64/calls.O2.o: 91 lines, 9 prelude lines, 9 variables, 12 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 1 indirect calls, 0 unknowns, 6 nesting
+riscv64/calls.O2.nodebug.elf: 85 lines, 10 prelude lines, 9 variables, 9 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 1 indirect calls, 0 unknowns, 6 nesting
+riscv64/calls.O2.o: 85 lines, 10 prelude lines, 9 variables, 9 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 1 indirect calls, 0 unknowns, 6 nesting
 riscv64/control.O0.elf: 105 lines, 3 prelude lines, 19 variables, 7 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 12 nesting
 riscv64/control.O2.elf: 120 lines, 5 prelude lines, 23 variables, 11 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 13 nesting
 riscv64/control.O2.nodebug.elf: 120 lines, 5 prelude lines, 23 variables, 16 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 13 nesting

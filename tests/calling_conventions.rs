@@ -1230,6 +1230,94 @@ __attribute__((noinline)) int say(int to, const char *format, ...) {
     }
 }
 
+/// A function that keeps the start of a list right below the arguments on the stack is variadic,
+/// and hands none of its further arguments on in place. One that keeps the address of a
+/// structure there is not, as all its calls fill the registers.
+#[test]
+fn a_list_kept_below_the_arguments_makes_a_function_variadic() {
+    let source = r#"
+typedef __builtin_va_list List;
+extern int g; int outside(const char *, List); void take(int *);
+struct five { int v[5]; };
+__attribute__((noinline)) int plain(const char *format, ...) {
+    List l; __builtin_va_start(l, format); int result = outside(format, l) + 1;
+    __builtin_va_end(l); return result; }
+__attribute__((noinline)) int second(int n, const char *format, ...) {
+    List l; if (!n) return 0;
+    __builtin_va_start(l, format); int result = outside(format, l) + n;
+    __builtin_va_end(l); return result; }
+__attribute__((noinline)) int whole(int n, struct five all) {
+    int *volatile kept = all.v; take(kept); return n + all.v[1]; }
+int calls(int a, int b) {
+    struct five all = {{a, b, 3, 4, 5}};
+    return plain("%d %d\n", a, b) + plain("none\n") + second(a, "%d\n", b) + whole(a, all); }
+"#;
+    for target in [
+        "thumbv7m-none-eabi",
+        "armv7-linux-gnueabihf",
+        "thumbv7-windows-msvc",
+        "armv7-apple-ios",
+        "riscv32-unknown-elf",
+    ] {
+        for optimization in ["-O0", "-O2"] {
+            let options = [optimization];
+            let mut binary = functions(target, "variadic-listed", &options, source);
+            for (name, named) in [("plain", 1), ("second", 2)] {
+                let code = printed(&mut binary, name);
+                let header = code.lines().find(|line| line.ends_with(") {")).unwrap();
+                assert!(
+                    header.ends_with(", ...) {"),
+                    "{target} {optimization}\n{code}"
+                );
+                assert_eq!(
+                    header.matches(", ").count(),
+                    named,
+                    "{target} {optimization}\n{code}"
+                );
+                assert!(
+                    code.contains("va_start(") && !code.contains(" on entry */"),
+                    "{target} {optimization}\n{code}"
+                );
+                let (passed, _) = printed_call(&code, "outside").unwrap();
+                assert_eq!(passed.len(), 2, "{target} {optimization}\n{code}");
+            }
+            assert!(
+                !printed(&mut binary, "whole").contains("..."),
+                "{target} {optimization}"
+            );
+            assert_passed(&mut binary, "calls", "plain", &[3, 1]);
+            assert_passed(&mut binary, "calls", "second", &[3]);
+        }
+    }
+}
+
+/// The last named argument saved with the further ones stays a parameter, whether or not the
+/// function keeps the list.
+#[test]
+fn a_named_argument_saved_for_the_list_stays_named() {
+    let source = r#"
+__asm__(".text; .thumb; .syntax unified; .globl kept; .type kept, %function;"
+    "kept: push {r1, r2, r3}; push {r4, lr}; sub sp, #12; add r1, sp, #24; str r1, [sp, #4];"
+    "mov r4, r0; ldr r0, [sp, #20]; bl sink; add r0, r4; add sp, #12; pop.w {r4, lr};"
+    "add sp, #12; bx lr; .size kept, .-kept;"
+    ".globl loose; .type loose, %function; loose: push {r1, r2, r3}; push {r4, lr}; sub sp, #12;"
+    "add r1, sp, #24; mov r4, r0; ldr r0, [sp, #20]; bl sink; add r0, r4; add sp, #12;"
+    "pop.w {r4, lr}; add sp, #12; bx lr; .size loose, .-loose;");
+int kept(int, const char *, ...), loose(int, const char *, ...);
+int calls(int a, int b) {
+    int first = kept(a, "none\n") + kept(b, "%d units\n", a);
+    return first + loose(a, "%d units\n", b) + loose(b, "none\n"); }
+"#;
+    let source = [LIST_SINK, source].concat();
+    let mut binary = functions("thumbv7m-none-eabi", "variadic-named", &[], &source);
+    for (name, counts) in [("kept", [2, 3]), ("loose", [3, 2])] {
+        let code = printed(&mut binary, name);
+        let header = code.lines().find(|line| line.ends_with(") {")).unwrap();
+        assert!(header.ends_with(" a1, ...) {"), "{code}");
+        assert_passed(&mut binary, "calls", name, &counts);
+    }
+}
+
 /// The format of a call tells its arguments also where a relocation moves its address, which
 /// the code loads from beside itself.
 #[test]
