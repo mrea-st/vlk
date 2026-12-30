@@ -29,6 +29,10 @@ pub(crate) trait WholeProgram {
     /// How many integer registers the call at `at` of an import passes, where its calls tell.
     fn integers_at(&self, at: Option<u64>) -> Option<usize>;
 
+    /// The argument registers that `caller` writes for its call of `callee` at `at` alone;
+    /// none where that is not known.
+    fn set_for_call(&self, caller: u64, callee: u64, at: Option<u64>) -> Option<Registers>;
+
     /// Whether the call at `at` of an import passes a value in two integer registers.
     fn passes_pairs(&self, at: Option<u64>) -> bool;
 

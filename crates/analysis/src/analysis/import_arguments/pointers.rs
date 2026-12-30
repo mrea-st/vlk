@@ -242,6 +242,7 @@ fn find(program: &Program, address: u64) -> FxHashMap<u64, PointerCall> {
                     count = counts::count(site, shown, true);
                 }
             }
+            count = counts::with_unused(site, count, shown);
             // Those on the stack come after every register.
             let all = count.known == site.integers.len();
             handed |= !all

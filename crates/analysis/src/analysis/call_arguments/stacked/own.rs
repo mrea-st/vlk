@@ -45,21 +45,44 @@ fn releases(code: &Code<'_>, at: Place) -> bool {
     let StmtKind::Assign { dest, .. } = &stmts[at.position].kind else {
         return false;
     };
-    let popped = stmts[at.position..]
-        .iter()
-        .skip(1)
-        .take_while(|stmt| stmt.at == stmts[at.position].at)
-        .any(|stmt| {
-            let sp = vlk_arch::arch::stack_pointer(code.isa);
-            vlk_ir::ir::visit::statement_writes_register(stmt, sp)
-        });
-    popped && unread_after(code, at, dest.index)
+    pops(code.isa, stmts, at.position)
+        && unread_after(code, at, dest.index, drops(code.isa, stmts, at.position))
+}
+
+/// Whether the instruction of the statement at `position` moves the stack pointer after it.
+fn pops(isa: Isa, stmts: &[Stmt], position: usize) -> bool {
+    let sp = vlk_arch::arch::stack_pointer(isa);
+    (stmts[position..].iter().skip(1))
+        .take_while(|stmt| stmt.at == stmts[position].at)
+        .any(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, sp))
+}
+
+/// Whether the statement at `position` pops a word that was on the stack for the call right
+/// before, and is no register the code saved over it.
+pub(in crate::analysis) fn drops(isa: Isa, stmts: &[Stmt], position: usize) -> bool {
+    let sp = vlk_arch::arch::stack_pointer(isa);
+    let StmtKind::Assign { dest, .. } = &stmts[position].kind else {
+        return false;
+    };
+    let from_stack = |stmt: &&Stmt| {
+        matches!(&stmt.kind, StmtKind::Assign { dest, value } if dest.index == sp
+            || matches!(value, Expr::Load { addr, .. } if vlk_ir::ir::visit::reads_register(addr, sp)))
+    };
+    let mut before = stmts[..position].iter().rev().skip_while(from_stack);
+    let called = before.next().is_some_and(|stmt| stmt.call().is_some());
+    called
+        && pops(isa, stmts, position)
+        && before.all(|stmt| {
+            !matches!(&stmt.kind, StmtKind::Store { value: Expr::Reg { index, .. }, .. }
+                if *index == dest.index)
+        })
 }
 
 /// Whether nothing after the statement at `at` reads what it leaves in `register`. The caller
 /// reads a register that calls keep. The second result register is one only beside the first,
-/// and an argument register passes something only with those before it.
-fn unread_after(code: &Code<'_>, at: Place, register: RegisterIndex) -> bool {
+/// and an argument register passes something only with those before it, and nothing where the
+/// statement only `drops` a word.
+fn unread_after(code: &Code<'_>, at: Place, register: RegisterIndex, drops: bool) -> bool {
     let (arguments, results) = (code.convention.arguments(), code.convention.results());
     let kept = !code.convention.clobbers_register(None, register);
     let position = arguments.iter().position(|argument| *argument == register);
@@ -110,8 +133,12 @@ fn unread_after(code: &Code<'_>, at: Place, register: RegisterIndex) -> bool {
                             ..
                         })
                     ),
-                    StmtKind::Call(call) if call.args.is_none() => position
-                        .is_some_and(|position| written.trailing_ones() as usize >= position),
+                    StmtKind::Call(call) if call.args.is_none() => {
+                        !drops
+                            && position.is_some_and(|position| {
+                                written.trailing_ones() as usize >= position
+                            })
+                    }
                     StmtKind::BrIndirect { .. } => true,
                     _ => vlk_ir::ir::visit::unsupported_reads(stmt, register) == Some(true),
                 };

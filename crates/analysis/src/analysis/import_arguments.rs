@@ -2205,6 +2205,36 @@ pub(super) fn passed_in(
     passed.max().unwrap_or(Passed::Argument)
 }
 
+/// The argument registers that the function at `caller` writes for its call of `callee` at `at`
+/// alone.
+pub(super) fn set_for_call(
+    program: &Program,
+    caller: u64,
+    callee: u64,
+    at: u64,
+) -> Option<Registers> {
+    let image = program.image();
+    let blocks = lifted(program, caller)?;
+    let convention = crate::lift::convention_of(program, caller);
+    let through = register_calls(program, caller, &blocks);
+    let targets = FxHashSet::from_iter([callee]);
+    let leaves = |stmt: &Stmt| given::left(program, stmt);
+    let sites = sites_of(image, &blocks, convention, &targets, &through, &leaves);
+    let site = sites.into_iter().find(|site| site.at == Some(at))?;
+    let registers = |registers: &[RegisterIndex], states: &[Register]| {
+        let set =
+            |state: &Register| matches!(state, Register::Set | Register::Kept | Register::Shared);
+        let states = registers.iter().zip(states);
+        states
+            .filter(|(_, state)| set(state))
+            .map(|(register, _)| *register)
+            .collect::<Vec<_>>()
+    };
+    let integers = registers(convention.arguments(), &site.integers);
+    let floats = registers(float_registers(image, convention), &site.floats);
+    Some(integers.into_iter().chain(floats).collect())
+}
+
 /// What each call of `callee` in the function at `caller` has in the argument registers up to
 /// `register`, those of its kind; none for one that passes no argument there, and nothing where
 /// the caller has no body. With `results`, a register another call may have returned a value
@@ -3300,12 +3330,14 @@ fn sites_of(
     // The writes that set an argument register to what another one holds, by that of it.
     let mut copies: FxHashMap<(usize, usize), Vec<(usize, usize)>> = FxHashMap::default();
     let mut readers: FxHashMap<(usize, usize), Reader> = FxHashMap::default();
-    // Where the code first computes with what a write leaves, and where it reaches memory by it.
-    let mut computed: FxHashMap<(usize, usize), (usize, usize)> = FxHashMap::default();
-    let mut addressed: FxHashMap<(usize, usize), (usize, usize)> = FxHashMap::default();
-    let mut stored = 0;
-    // The integer registers that it so uses, or copies, as the function was entered.
-    let (mut entry_computed, mut entry_elsewhere) = (0u16, 0u16);
+    // Where the code computes with what a write leaves, and where it reaches memory by it.
+    let mut computed: FxHashMap<(usize, usize), Vec<(usize, usize)>> = FxHashMap::default();
+    let mut addressed: FxHashMap<(usize, usize), Vec<(usize, usize)>> = FxHashMap::default();
+    // Where it so uses, copies or keeps in its frame an integer register as the function was
+    // entered.
+    let mut entry_computed: Vec<(usize, (usize, usize))> = Vec::new();
+    let mut entry_elsewhere: Vec<(usize, (usize, usize))> = Vec::new();
+    let mut stored: Vec<(usize, (usize, usize))> = Vec::new();
     // The writes whose value the function may return.
     let mut results: FxHashSet<(usize, usize)> = FxHashSet::default();
     let mut calls = Vec::new();
@@ -3416,9 +3448,9 @@ fn sites_of(
                 };
                 if stores_to_frame(stmt, *register, &frame) {
                     if *sources == [Source::Entered]
-                        && let Some(position) = integers.iter().position(|each| each == register)
+                        && let Some(argument) = integers.iter().position(|each| each == register)
                     {
-                        stored |= 1 << position;
+                        stored.push((argument, (block, position)));
                     }
                     kept.extend(sources.iter().filter_map(|source| match source {
                         Source::Write(at, write) => Some((*at, *write)),
@@ -3451,21 +3483,25 @@ fn sites_of(
                                     )
                             });
                             if integers.contains(&dest.index) {
-                                entry_elsewhere |= 1 << argument;
+                                entry_elsewhere.push((argument, (block, position)));
                             } else if next
                                 .is_some_and(|stmt| stores_to_frame(stmt, dest.index, &frame))
                             {
-                                stored |= 1 << argument;
+                                stored.push((argument, (block, position)));
                             }
                         }
-                        StmtKind::Assign { .. } => entry_computed |= 1 << argument,
+                        StmtKind::Assign { .. } => {
+                            entry_computed.push((argument, (block, position)));
+                        }
                         _ => {}
                     }
                 }
                 if let Some(used) = used {
                     for source in sources {
                         if let Source::Write(at, write) = source {
-                            used.entry((*at, *write)).or_insert((block, position));
+                            used.entry((*at, *write))
+                                .or_default()
+                                .push((block, position));
                         }
                     }
                 }
@@ -3531,6 +3567,7 @@ fn sites_of(
     }
     let places = calls.iter().map(|(_, _, _, at, _)| *at);
     let entered = LazyCell::new(|| counts::entered_from(blocks));
+    let mut ways = counts::Ways::default();
     let counting = counts::counting_vectors(image, convention, blocks, places);
     calls
         .into_iter()
@@ -3547,10 +3584,18 @@ fn sites_of(
                     sources[float] =
                         floats_given.settled(&sources[float], blocks, convention, leaves, &passes);
                 }
+                let mut before =
+                    |used: &(usize, usize)| *used < at && ways.lead(&entered, *used, at);
+                let mut of_entry = |uses: &[(usize, (usize, usize))]| {
+                    let uses = uses.iter().filter(|(_, used)| before(used));
+                    uses.fold(0u16, |all, (argument, _)| all | 1 << argument)
+                };
                 let mut values = counts::Values {
-                    stored,
+                    stored: of_entry(&stored),
                     ..Default::default()
                 };
+                let (entry_computed, entry_elsewhere) =
+                    (of_entry(&entry_computed), of_entry(&entry_elsewhere));
                 for (position, sources) in sources.iter().take(integers.len()).enumerate() {
                     let writes = || {
                         sources.iter().map(|source| match source {
@@ -3558,9 +3603,9 @@ fn sites_of(
                             _ => None,
                         })
                     };
-                    let before = |uses: &FxHashMap<(usize, usize), (usize, usize)>| {
-                        let mut writes = writes().flatten();
-                        writes.any(|write| uses.get(&write).is_some_and(|used| *used < at))
+                    let mut used = |uses: &FxHashMap<(usize, usize), Vec<(usize, usize)>>| {
+                        let uses = writes().flatten().filter_map(|write| uses.get(&write));
+                        uses.flatten().any(&mut before)
                     };
                     let all = !sources.is_empty() && writes().all(|write| write.is_some());
                     values.written |= u16::from(all) << position;
@@ -3574,9 +3619,17 @@ fn sites_of(
                     let lost =
                         sources.contains(&Source::Lost) && writes().flatten().next().is_some();
                     values.lost_on_some |= u16::from(lost) << position;
-                    values.computed |= u16::from(before(&computed)) << position;
-                    let copied = writes().flatten().any(|write| copies.contains_key(&write));
-                    values.elsewhere |= u16::from(copied || before(&addressed)) << position;
+                    values.computed |= u16::from(used(&computed)) << position;
+                    let elsewhere = used(&copies) || used(&addressed);
+                    values.elsewhere |= u16::from(elsewhere) << position;
+                    let popped = writes().flatten().any(|(block, write)| {
+                        super::call_arguments::stacked::drops(
+                            image.isa,
+                            &blocks[block].stmts,
+                            write,
+                        )
+                    });
+                    values.popped |= u16::from(popped) << position;
                     if *sources == [Source::Entered] {
                         values.computed |= entry_computed & 1 << position;
                         values.elsewhere |= entry_elsewhere & 1 << position;

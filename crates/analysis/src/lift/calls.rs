@@ -1517,6 +1517,7 @@ struct Handed<'a> {
     program: &'a vlk_program::program::Program,
     blocks: &'a [vlk_ir::ir::Block],
     parameters: std::cell::OnceCell<FxHashMap<RegisterIndex, bool>>,
+    set_for_calls: std::cell::RefCell<FxHashMap<Option<u64>, Option<Registers>>>,
 }
 
 impl<'a> Handed<'a> {
@@ -1525,6 +1526,7 @@ impl<'a> Handed<'a> {
             program,
             blocks,
             parameters: std::cell::OnceCell::new(),
+            set_for_calls: std::cell::RefCell::default(),
         }
     }
 
@@ -1539,6 +1541,47 @@ impl<'a> Handed<'a> {
                 .register_parameters(self.blocks[0].start, self.blocks)
         });
         parameters.get(&register).copied()
+    }
+
+    /// The other argument registers that the instruction writes which last writes `register`
+    /// before the call at `at`, on the one way there.
+    fn beside(&self, register: RegisterIndex, at: Option<u64>) -> Vec<RegisterIndex> {
+        use vlk_ir::ir::visit::{statement_writes, statement_writes_register};
+        let call = |stmt: &Stmt| stmt.at == at && stmt.call().is_some();
+        let found = (self.blocks.iter().enumerate())
+            .find_map(|(index, block)| Some((index, block.stmts.iter().position(call)?)));
+        let Some((mut index, mut end)) = found else {
+            return Vec::new();
+        };
+        let cfg = vlk_ir::ir::cfg::Cfg::normal(self.blocks);
+        for _ in 0..self.blocks.len() {
+            let before = &self.blocks[index].stmts[..end];
+            let writes = |stmt: &&Stmt| statement_writes_register(stmt, register);
+            if let Some(write) = before.iter().rfind(writes) {
+                let convention = crate::lift::convention_of(self.program, self.blocks[0].start);
+                let argument = |other: &RegisterIndex| {
+                    *other != register
+                        && (convention.arguments().contains(other)
+                            || convention.float_arguments().contains(other))
+                };
+                let same = before.iter().filter(|stmt| stmt.at == write.at);
+                return same.flat_map(statement_writes).filter(argument).collect();
+            }
+            let [only] = cfg.predecessors[index][..] else {
+                break;
+            };
+            index = only;
+            end = self.blocks[only].stmts.len();
+        }
+        Vec::new()
+    }
+
+    /// The argument registers that the code writes for its call of `callee` at `at` alone.
+    fn set_for_call(&self, callee: u64, at: Option<u64>) -> Option<Registers> {
+        let mut known = self.set_for_calls.borrow_mut();
+        *known
+            .entry(at)
+            .or_insert_with(|| (self.program).set_for_call(self.blocks[0].start, callee, at))
     }
 
     /// How many of `registers` a call hands on: up to the last known parameter, or
@@ -1737,11 +1780,21 @@ fn count_further(
         for arg in placed.iter().flatten() {
             vlk_ir::ir::visit::collect_reads(arg, &mut passed);
         }
-        // A register skipped to align a value of two passes nothing, whatever is left in it.
+        // A register skipped to align a value of two passes nothing, whatever is left in it, and
+        // neither does one past them that the code writes for something else as well, or only with
+        // one it needs.
         let within = |registers: &[RegisterIndex]| {
             let last = (registers.iter()).rposition(|register| passed.contains(register));
             let further = registers.get(last.map_or(0, |last| last + 1)..);
-            (further.into_iter().flatten()).all(|register| !held.set.contains(*register))
+            let written = std::cell::LazyCell::new(|| handed.set_for_call(target, at));
+            (further.into_iter().flatten()).all(|register| {
+                !held.set.contains(*register)
+                    || written.is_some_and(|written| {
+                        !written.contains(*register)
+                            || (handed.beside(*register, at).iter())
+                                .any(|other| passed.contains(other) || !written.contains(*other))
+                    })
+            })
         };
         if let Some(placed) = placed
             && within(registers)

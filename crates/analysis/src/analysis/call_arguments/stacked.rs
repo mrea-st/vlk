@@ -12,6 +12,7 @@ use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, Operation, Stmt, StmtKind
 use vlk_types::types::{CallKind, Convention, Registers};
 
 use own::Own;
+pub(in crate::analysis) use own::drops;
 use vlk_arch::arch::x86::EXTENDED_BYTES;
 
 use crate::analysis::{Program, import_arguments, results, variadic};

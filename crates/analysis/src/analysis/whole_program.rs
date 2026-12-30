@@ -32,6 +32,10 @@ impl WholeProgram for Program {
         import_arguments::passed_of(self, at)
     }
 
+    fn set_for_call(&self, caller: u64, callee: u64, at: Option<u64>) -> Option<Registers> {
+        import_arguments::set_for_call(self, caller, callee, at?)
+    }
+
     fn integers_at(&self, at: Option<u64>) -> Option<usize> {
         import_arguments::integers_at(self, at)
     }

@@ -15,7 +15,7 @@ use super::import_arguments::{AtPointerCall, at_pointer_calls, integers_passed};
 
 mod closure;
 mod library;
-mod stacked;
+pub(super) mod stacked;
 
 pub(crate) use stacked::{padding, pass_on_stack, place_stacked};
 

@@ -1122,6 +1122,39 @@ int none(int a, int b) { return late(a, b, "none\n") + past(1, 2, 3, "none\n") +
     }
 }
 
+/// A register past what the format asks for that serves something else as well is not passed: one
+/// popped to move the stack, one a system register is set from, and the half of a product nothing
+/// reads. One written for the call alone is, as the text may then be no format.
+#[test]
+fn what_the_code_leaves_past_a_format_is_not_passed() {
+    let source = r#"
+__asm__(".text; .thumb; .syntax unified;"
+    ".globl popped; .type popped, %function; popped: push {r3, lr}; bl other; pop.w {r3, lr};"
+    "movs r2, #7; ldr r1, 1f; movs r0, #1; b.w say; .align 2; 1: .word number;"
+    ".size popped, .-popped;"
+    ".globl masked; .type masked, %function; masked: push {r4, lr}; movs r3, #95;"
+    "msr basepri, r3; ldr r1, 1f; movs r0, #1; bl say; pop {r4, pc}; .align 2; 1: .word plain;"
+    ".size masked, .-masked;"
+    ".globl halved; .type halved, %function; halved: push {r4, lr}; umull r3, r2, r0, r1;"
+    "ldr r1, 1f; movs r0, #1; bl say; pop {r4, pc}; .align 2; 1: .word number;"
+    ".size halved, .-halved;"
+    ".globl passed; .type passed, %function; passed: push {r4, lr}; ldrd r2, r3, [r0];"
+    "ldr r1, 1f; movs r0, #1; bl say; pop {r4, pc}; .align 2; 1: .word plain;"
+    ".size passed, .-passed; .section .rodata.str1.1, \"aMS\", %progbits, 1;"
+    "number: .asciz \"%d units\"; plain: .asciz \"nothing asked for\"; .text;");
+__attribute__((noinline)) int other(void) { return g; }
+__attribute__((noinline)) int say(int to, const char *format, ...) {
+    __builtin_va_list l; __builtin_va_start(l, format);
+    int result = sink(format, l) + to; __builtin_va_end(l); return result; }
+"#;
+    let source = [LIST_SINK, source].concat();
+    let target = "thumbv7em-none-eabi";
+    let mut binary = functions(target, "variadic-left", &[], &source);
+    for (name, count) in [("popped", 3), ("masked", 2), ("halved", 3), ("passed", 4)] {
+        assert_passed(&mut binary, name, "say", &[count]);
+    }
+}
+
 /// The format of a call tells its arguments also where a relocation moves its address, which
 /// the code loads from beside itself.
 #[test]

@@ -1,5 +1,6 @@
 //! How many integers a call passes, from its own code and the other calls of its callee.
 
+use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::RegisterIndex;
 use vlk_ir::ir::visit::low_word;
 use vlk_ir::ir::{BinOp, Block, Cond, Expr, Stmt, StmtKind, cfg};
@@ -31,6 +32,8 @@ pub(super) struct Values {
     pub stored: u16,
     /// The first, where the function is found from what it holds.
     pub led: u16,
+    /// Those that hold a word popped after an earlier call that took it from the stack.
+    pub popped: u16,
     /// Those that hold something else.
     pub dropped: u16,
 }
@@ -199,6 +202,47 @@ pub(super) fn count(site: &Site, shown: IntegersShown, fixed: bool) -> Count {
     found
 }
 
+/// The register `expr` reads the low word of.
+fn read(expr: &Expr) -> Option<RegisterIndex> {
+    match low_word(expr) {
+        Expr::Reg { index, .. } => Some(*index),
+        _ => None,
+    }
+}
+
+/// Whether one of the two registers is still a copy of the other at the end of `stmts`.
+fn copied(stmts: &[Stmt], [one, other]: [RegisterIndex; 2]) -> bool {
+    let writes = |stmt: &&Stmt| {
+        [one, other]
+            .iter()
+            .any(|each| vlk_ir::ir::visit::statement_writes_register(stmt, *each))
+    };
+    let last = stmts.iter().rfind(writes);
+    matches!(last.map(|stmt| &stmt.kind), Some(StmtKind::Assign { dest, value })
+        if read(value).is_some_and(|from| [[dest.index, from], [from, dest.index]].contains(&[one, other])))
+}
+
+/// What the call at `site` through a pointer passes that surely passes `count`. What it writes to
+/// the next registers on every way and does not use before is mostly there for it, though other
+/// code reads it too. Of a function called by its name the other calls would show that.
+pub(super) fn with_unused(site: &Site, mut count: Count, shown: IntegersShown) -> Count {
+    let limit = shown.empty.max(shown.set).min(site.integers.len());
+    let used = site.values.computed | site.values.elsewhere | site.values.popped;
+    while count.known < limit
+        && matches!(
+            site.integers[count.known],
+            Register::Held | Register::Shared
+        )
+        && Values::has(site.values.written & !used, count.known)
+    {
+        count = Count {
+            known: count.known + 1,
+            open: true,
+        };
+    }
+    count
+}
+
 /// Whether each of the calls at `places` in `blocks` tells in al how many vector registers it
 /// uses.
 pub(super) fn counting_vectors(
@@ -267,23 +311,57 @@ pub(super) fn entered_from(blocks: &[Block]) -> Vec<Vec<usize>> {
     from
 }
 
+/// The blocks from which the code may go on to each block that was asked about.
+#[derive(Default)]
+pub(super) struct Ways(FxHashMap<usize, FxHashSet<usize>>);
+
+impl Ways {
+    /// Whether the code may go from `used` on to the call at `at`, which comes after it.
+    /// `entered` tells what each block is entered from.
+    pub fn lead(
+        &mut self,
+        entered: &[Vec<usize>],
+        used: (usize, usize),
+        at: (usize, usize),
+    ) -> bool {
+        if used.0 == at.0 || at.0 >= entered.len() {
+            return true;
+        }
+        let before = self.0.entry(at.0).or_insert_with(|| {
+            let mut before = FxHashSet::default();
+            let mut left = vec![at.0];
+            while let Some(block) = left.pop() {
+                let from = entered[block].iter().copied();
+                left.extend(from.filter(|from| before.insert(*from)));
+            }
+            before
+        });
+        before.contains(&used.0)
+    }
+}
+
 /// Whether the code tests `register` before the call at `at` for a constant and only reaches
-/// the call where it is that one. It would set an argument to the constant. `entered` tells
-/// what each block is entered from.
+/// the call where it is that one, which a copy of it tells too. It would set an argument to the
+/// constant. `entered` tells what each block is entered from.
 pub(super) fn tested(
     blocks: &[Block],
     entered: &[Vec<usize>],
     register: RegisterIndex,
     at: (usize, usize),
 ) -> bool {
-    let holds = |expr: &Expr| match low_word(expr) {
+    let tested = |expr: &Expr| match low_word(expr) {
         Expr::Bin {
             op: BinOp::And,
             lhs,
             rhs,
             ..
-        } => lhs == rhs && matches!(low_word(lhs), Expr::Reg { index, .. } if *index == register),
-        expr => matches!(expr, Expr::Reg { index, .. } if *index == register),
+        } if lhs == rhs => read(lhs),
+        expr => read(expr),
+    };
+    let holds = |from: usize, expr: &Expr| {
+        tested(expr).is_some_and(|tested| {
+            tested == register || copied(&blocks[from].stmts, [tested, register])
+        })
     };
     let keeps = |stmts: &[Stmt]| {
         (stmts.iter()).all(|stmt| !vlk_ir::ir::visit::statement_writes_register(stmt, register))
@@ -291,7 +369,7 @@ pub(super) fn tested(
     let equal = |from: usize, start: u64| {
         matches!(blocks[from].stmts.last().map(|stmt| &stmt.kind),
         Some(StmtKind::Brif { cond, lhs, rhs: Expr::Const(..), target, .. })
-        if holds(lhs)
+        if holds(from, lhs)
             && match cond {
                 Cond::Eq => *target == start,
                 Cond::Ne => *target != start,

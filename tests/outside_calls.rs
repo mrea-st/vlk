@@ -1402,6 +1402,54 @@ fn a_call_through_a_pointer_keeps_an_argument_used_elsewhere() {
     }
 }
 
+/// What the code does with a value on a way that does not lead to the call says nothing of the
+/// call.
+#[test]
+fn a_call_through_a_pointer_keeps_an_argument_used_instead_of_it() {
+    let source = "struct io { int (*read)(struct io *, long, int, void *); };\n\
+        struct channel { struct io *io; long bits; unsigned long bytes; struct io *other; };\n\
+        void *clear(void *, int, unsigned long);\n\
+        int instead(struct channel *c, long at, void *to) {\n\
+        if (c->bits & 32 && c->io == c->other) { clear(to, 0, c->bytes); return 0; }\n\
+        return c->io->read(c->io, at, 1, to); }\n";
+    for target in ["x86_64-linux-gnu", "aarch64-linux-gnu", "riscv64-linux-gnu"] {
+        let flags = [&*format!("--target={target}"), "-O2"];
+        let Some(mut binary) = common::compiler::object("used-instead", &flags, source) else {
+            continue;
+        };
+        let address = binary.find("instead").unwrap().addr;
+        let code = binary.decompile(address, None).unwrap();
+        assert!(code.contains(", a1, 1, a2"), "{target}:\n{code}");
+    }
+}
+
+/// A copy of a value that was tested for zero passes nothing where it is zero, and one that is
+/// stored as well is passed with the note.
+#[test]
+fn a_call_through_a_pointer_tells_what_a_copy_or_a_store_leaves() {
+    let copied = "pushq %rbp; pushq %rbx; movq %rdi, %rbx; subq $8, %rsp; movq (%rdi), %rax; \
+        movq %rsi, %rdi; call *(%rax); movq %rax, %rbp; movl $40, %edi; call take; \
+        movq %rax, %rsi; testq %rax, %rax; je 1f; movq %rbx, %rdi; movq %rbp, 8(%rax); \
+        call add; 2: addq $8, %rsp; popq %rbx; popq %rbp; ret; \
+        1: movq (%rbx), %rax; movq %rbp, %rdi; call *8(%rax); jmp 2b";
+    let stored = "subq $8, %rsp; movq %rdi, %rax; leaq 1(%rdx), %rcx; movq %rcx, 16(%rsi); \
+        movq %rcx, %rsi; movq %rsi, 24(%rdx); movl $1, %edi; call *%rax; addl $1, %eax; \
+        addq $8, %rsp; ret";
+    for (body, last, noted) in [(copied, 1, false), (stored, 2, true)] {
+        let source =
+            format!("__asm__(\".text; .globl f; .type f, @function; f: {body}; .size f, .-f\");\n");
+        let flags = ["--target=x86_64-linux-gnu"];
+        let Some(mut binary) = common::compiler::object("copy-or-store", &flags, &source) else {
+            return;
+        };
+        let address = binary.find("f").unwrap().addr;
+        let code = binary.decompile(address, None).unwrap();
+        let calls = arguments_through_pointers(&code);
+        assert_eq!(calls.last(), Some(&last), "{code}");
+        assert_eq!(code.contains("/* unknown"), noted, "{code}");
+    }
+}
+
 /// What a function only hands on to a call through a pointer is a parameter of it, as its
 /// callers set it.
 #[test]
@@ -1447,12 +1495,29 @@ fn words_on_the_stack_of_a_call_through_a_pointer_are_counted() {
         "pushq %rbx; movq %rdi, %rbx; subq $8, %rsp; {registers}; pushq $7; jmp 3f; \
          2: call *(%rbx); addq $16, %rsp; popq %rbx; ret; 3: testq %rbx, %rbx; jne 2b; ud2"
     );
+    // The call the function ends in could take a third argument.
+    let handed = popped.replace(
+        "je 1f; call *8(%rbx); 1:",
+        "movl $8, %edi; movl $9, %esi; call *8(%rbx);",
+    );
+    let saved = format!(
+        "pushq %rbx; movq %rdi, %rbx; {registers}; subq $8, %rsp; pushq %r9; call *(%rbx); \
+         popq %r9; popq %rcx; {}; call *8(%rbx); popq %rbx; ret",
+        registers.replace("; movl $6, %r9d", "")
+    );
     let aligned = "push {r3, lr}; ldr.w ip, [r0]; movs r0, #1; movs r1, #2; movs r2, #3; \
         movs r3, #4; blx ip; adds r0, #1; pop {r3, pc}";
     let seven = "(1, 2, 3, 4, 5, 6, 7)";
     for (target, kind, body, passed) in [
         ("x86_64-linux-gnu", "@function", &*popped, seven),
         ("x86_64-linux-gnu", "@function", &*before, seven),
+        ("x86_64-linux-gnu", "@function", &*handed, seven),
+        (
+            "x86_64-linux-gnu",
+            "@function",
+            &*saved,
+            "(1, 2, 3, 4, 5, 6)",
+        ),
         ("thumbv7m-none-eabi", "%function", aligned, "(1, 2, 3, 4)"),
     ] {
         let source =
