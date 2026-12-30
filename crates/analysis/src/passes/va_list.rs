@@ -1372,9 +1372,7 @@ fn split_setups(
     let pointer = descriptor.pointer;
     let step = descriptor.stack_slots[0].0;
     let first = layout.incoming(named_registers(ir) as i64);
-    let ir = crate::passes::register_saves::with_saves_first(ir)
-        .filter(|direct| crate::passes::register_saves::register_saves(direct).is_some())
-        .unwrap_or_else(|| ir.clone());
+    let ir = crate::passes::register_saves::with_saves_first(ir).unwrap_or_else(|| ir.clone());
     let ir = &ir;
     let stmts = &ir.code.blocks[0].stmts;
     let initial = |stmt: &Stmt, at: i64| {

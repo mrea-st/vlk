@@ -655,25 +655,37 @@ pub(super) fn count_formats(
     place(blocks, calls);
 }
 
-/// The constants that a block stores on the stack for the next call. Places count from where
-/// the stack pointer was as the block began.
-struct Stored {
+/// What a block stores on the stack for the next call. Places count from where the stack
+/// pointer was as the block began.
+pub(super) struct Stored {
     /// The registers that point to the stack.
     pointers: FxHashMap<RegisterIndex, i64>,
-    constants: FxHashMap<i64, u64>,
+    /// Where each value stored ends, and which it is if it is a constant that nothing stored
+    /// over.
+    values: FxHashMap<i64, (i64, Option<u64>)>,
 }
 
 impl Stored {
-    fn new(isa: Isa) -> Self {
+    pub(super) fn new(isa: Isa) -> Self {
         Self {
             pointers: [(vlk_arch::arch::stack_pointer(isa), 0)]
                 .into_iter()
                 .collect(),
-            constants: FxHashMap::default(),
+            values: FxHashMap::default(),
         }
     }
 
-    fn place(&self, addr: &Expr) -> Option<i64> {
+    /// What the block stored at `place`, none where it stored nothing there.
+    pub(super) fn at(&self, place: i64) -> Option<Option<u64>> {
+        if let Some((_, value)) = self.values.get(&place) {
+            return Some(*value);
+        }
+        let mut values = self.values.iter();
+        let within = values.any(|(start, (end, _))| *start < place && place < *end);
+        within.then_some(None)
+    }
+
+    pub(super) fn place(&self, addr: &Expr) -> Option<i64> {
         match addr {
             Expr::Reg { index, .. } => self.pointers.get(index).copied(),
             Expr::Bin { op, lhs, rhs, .. } => {
@@ -695,10 +707,10 @@ impl Stored {
         let Expr::Load { addr, .. } = expr else {
             return None;
         };
-        self.constants.get(&self.place(addr)?).copied()
+        self.at(self.place(addr)?)?
     }
 
-    fn pass(&mut self, stmt: &Stmt, value: impl Fn(&Expr) -> Option<u64>) {
+    pub(super) fn pass(&mut self, stmt: &Stmt, value: impl Fn(&Expr) -> Option<u64>) {
         let pointer = match &stmt.kind {
             StmtKind::Assign { dest, value, .. } => self.place(value).map(|at| (dest.index, at)),
             _ => None,
@@ -711,14 +723,19 @@ impl Stored {
                 ..
             } => {
                 if let Some(place) = self.place(addr) {
-                    let end = place.wrapping_add(i64::from(*width));
-                    self.constants
-                        .retain(|other, _| *other >= end || other.wrapping_add(8) <= place);
-                    self.constants
-                        .extend(value(stored).map(|constant| (place, constant)));
+                    let mut end = place.saturating_add(i64::from(*width));
+                    for (other, (other_end, held)) in &mut self.values {
+                        if *other < end && place < *other_end {
+                            *held = None;
+                        }
+                    }
+                    if let Some((before, _)) = self.values.get(&place) {
+                        end = end.max(*before);
+                    }
+                    self.values.insert(place, (end, value(stored)));
                 }
             }
-            StmtKind::Call(_) => self.constants.clear(),
+            StmtKind::Call(_) => self.values.clear(),
             _ => {}
         }
         vlk_ir::ir::visit::for_each_write(stmt, |register| {

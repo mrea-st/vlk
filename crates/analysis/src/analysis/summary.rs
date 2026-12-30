@@ -1265,6 +1265,63 @@ fn declared_places(program: &Program, addr: u64) -> Option<(Registers, usize)> {
     )
 }
 
+/// The arguments that the variadic function at `addr` names by its declaration. Its code shows no
+/// further ones where these fill the registers, so that it saves none, or where it reads none.
+fn declared_further(program: &Program, addr: u64) -> Option<super::variadic::Further> {
+    let image = program.image();
+    let convention = crate::lift::convention_of(program, addr);
+    let types = vlk_loader::loader::dwarf::function_types(image, addr)?;
+    if !types.variadic {
+        return None;
+    }
+    let abi = vlk_types::types::Abi {
+        convention,
+        floats: crate::conventions::runtime::declared_float_abi(image, addr, true),
+        ..image.abi(convention)
+    };
+    let placed = crate::conventions::declared::places(&types, abi).ok()?;
+    let mut registers = Registers::default();
+    let mut take = |location: &AbiLocation| {
+        if let AbiLocation::Register(register) = location {
+            registers.insert(*register);
+        }
+    };
+    for value in &placed.arguments {
+        match &value.passing {
+            Passing::Direct(pieces) => pieces.iter().for_each(|piece| take(&piece.location)),
+            Passing::Indirect { pointer, .. } => take(pointer),
+        }
+    }
+    if let Some(Passing::Indirect { pointer, .. }) = placed.result.as_ref().map(|it| &it.passing) {
+        take(pointer);
+    }
+    let last = |all: &[RegisterIndex]| {
+        let last = all
+            .iter()
+            .rposition(|register| registers.contains(*register));
+        last.map_or(0, |last| last + 1)
+    };
+    let floats = last(convention.float_arguments());
+    let slot = convention.stack_slot_bytes() as u64;
+    let stack = placed.stack_bytes().div_ceil(slot) as usize;
+    let every = convention.arguments().len();
+    // A value on the stack ends the use of the registers where one of two words may be left out.
+    let integers = match last(convention.arguments()) {
+        _ if stack != 0 && convention.splits_wide_arguments() => every,
+        integers => integers,
+    };
+    if floats != 0 && !convention.counts_floats_apart() || stack != 0 && integers < every {
+        return None;
+    }
+    let on_stack = convention.further_on_stack();
+    Some(super::variadic::Further {
+        from: u8::try_from(integers + stack).ok()?,
+        floats: floats as u8,
+        skips_integers: on_stack,
+        skips_floats: on_stack,
+    })
+}
+
 pub(crate) fn declared_registers(program: &Program, addr: u64) -> Option<Registers> {
     declared_places(program, addr).map(|(registers, _)| registers)
 }
@@ -1464,6 +1521,17 @@ fn compute(
         )
     } else {
         Default::default()
+    };
+    let further = match further.from {
+        0 => {
+            let registers = convention.arguments();
+            let used = count(registers);
+            // One that saves only some of the others reads those.
+            declared_further(program, addr)
+                .filter(|named| used <= usize::from(named.from) || used == registers.len())
+                .unwrap_or(further)
+        }
+        _ => further,
     };
     let further = match further.from {
         0 if runtime.is_none() && declared.is_none() => match count(convention.arguments()) {

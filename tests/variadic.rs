@@ -1278,7 +1278,7 @@ int stored(int *from, long long *wide) {
                 outside && (target.starts_with("riscv32") || target.starts_with("powerpc"));
             let expected = (function == "given" || either) && !stacked;
             assert_eq!(open, expected, "{target}: {code}");
-            if open || stacked {
+            if open && !(outside && target.starts_with("powerpc")) || stacked {
                 continue;
             }
             assert!(!code.contains("undefined"), "{target}: {code}");
@@ -1291,6 +1291,135 @@ int stored(int *from, long long *wide) {
         let call = code.rsplit_once("sum(").expect("the call").1;
         let open = code.contains("/* unknown call arguments */");
         assert!(open || call.contains("value"), "{target}: {code}");
+    }
+}
+
+/// A parameter that the code only stores for a call, as a further argument past the registers,
+/// is one also where the function returns a value of two words.
+#[test]
+fn parameters_handed_on_over_the_stack_alone_are_declared() {
+    let source = "__attribute__((noinline)) long long sum(int count, ...) {
+    __builtin_va_list args;
+    __builtin_va_start(args, count);
+    long long total = 0;
+    while (count--) total += __builtin_va_arg(args, long long);
+    __builtin_va_end(args);
+    return total;
+}
+long long both(long long first, long long second) { return sum(2, first, second) + 1; }
+long long first(long long first) { return sum(1, first) + 1; }
+";
+    for target in [
+        "armv7-unknown-linux-gnueabihf",
+        "mipsel-unknown-linux-gnu",
+        "mips-unknown-linux-gnu",
+    ] {
+        let flag = format!("--target={target}");
+        let flags = [flag.as_str(), "-O2", "-g0", "-fno-pic"];
+        let Some(mut binary) = common::compiler::object("over-the-stack", &flags, source) else {
+            continue;
+        };
+        for (function, words) in [("both", 4), ("first", 2)] {
+            let address = binary.find(function).expect("the compiled function").addr;
+            let code = binary.decompile(address, None).expect("pseudo-C");
+            let head = format!("{function}(");
+            let parameters = code
+                .lines()
+                .filter(|line| line.ends_with('{'))
+                .find_map(|line| line.split_once(&head))
+                .expect("the definition")
+                .1;
+            let declared = parameters.split(", ").count();
+            assert_eq!(declared, words, "{target}: {code}");
+            let call = code.rsplit_once("sum)(").or(code.rsplit_once("sum("));
+            let (passed, _) = (call.expect("the call").1)
+                .split_once(';')
+                .expect("the end of the call");
+            for word in 0..words {
+                assert!(passed.contains(&format!("a{word}")), "{target}: {code}");
+            }
+        }
+    }
+}
+
+/// The named parameters may fill the registers, so that the function saves none, or leave one
+/// out before a value of two. Each call still lists each of them once and what it passes past
+/// them.
+#[test]
+fn further_arguments_follow_the_named_ones_of_a_declaration() {
+    let body = |last: &str, named: &str| {
+        format!(
+            "{{
+    __builtin_va_list args;
+    __builtin_va_start(args, {last});
+    int total = {named};
+    while (a--) total += __builtin_va_arg(args, int);
+    __builtin_va_end(args);
+    return total;
+}}
+"
+        )
+    };
+    let source = format!(
+        "struct three {{ int x, y, z; }};
+#define FUNCTION __attribute__((noinline)) int
+FUNCTION full(int a, int b, int c, int d, int e, int f, int g, int h, ...) {}
+FUNCTION wide(int a, int b, int c, int d, int e, long long f, ...) {}
+FUNCTION apart(int a, long long b, ...) {}
+FUNCTION structure(int a, struct three b, int c, int d, int e, ...) {}
+FUNCTION unread(int a, ...) {{ return a * 3; }}
+int calls_full(int value, long long all) {{ return full(3, 12, 13, 14, 15, 16, 17, 18, value, 19, (int)all) + 1; }}
+int calls_wide(int value, long long all) {{ return wide(3, 12, 13, 14, 15, 16, value, 19, (int)all) + 1; }}
+int calls_apart(int value, long long all) {{ return apart(3, 12, value, 19, (int)all) + 1; }}
+int calls_unread(long long all, int value) {{ return unread(12, value, 19, (int)all) + 1; }}
+int calls_structure(int value, long long all) {{
+    struct three b = {{21, 22, 23}};
+    return structure(3, b, 13, 14, 15, value, 19, (int)all) + 1;
+}}
+",
+        body("h", "b + c + d + e + f + g + h"),
+        body("f", "b + c + d + e + f"),
+        body("b", "b"),
+        body("e", "b.x + b.y + b.z + c + d + e"),
+    );
+    for target in [
+        "armv7-unknown-linux-gnueabihf",
+        "mipsel-unknown-linux-gnu",
+        "powerpc-unknown-linux-gnu",
+        "riscv32-unknown-linux-gnu",
+        "riscv64-unknown-linux-gnu",
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        "arm64-apple-macos",
+    ] {
+        let flag = format!("--target={target}");
+        let flags = [flag.as_str(), "-O2", "-g", "-fno-pic"];
+        let Some(mut binary) = common::compiler::object("named-first", &flags, &source) else {
+            continue;
+        };
+        for (callee, last) in [
+            ("full", &["18"][..]),
+            // The constant may be stored as two words.
+            ("wide", &["15, 16", "15, local_0"]),
+            ("apart", &["12"]),
+            ("structure", &["15"]),
+            ("unread", &["12"]),
+        ] {
+            let code = common::printed(&mut binary, &format!("calls_{callee}"));
+            let call = code.rsplit_once(&format!("{callee}(")).expect("the call").1;
+            let (passed, _) = call.split_once(';').expect("the end of the call");
+            let mut parts = passed.rsplitn(4, ", ");
+            let mut further: Vec<&str> = parts.by_ref().take(3).collect();
+            further.reverse();
+            let named = parts.next().unwrap_or_else(|| panic!("{target}: {code}"));
+            let ends = last.iter().any(|last| named.ends_with(last));
+            assert!(ends, "{target}: {code}");
+            assert!(further[0].contains("value"), "{target}: {code}");
+            assert_eq!(further[1], "19", "{target}: {code}");
+            // Without a cast it takes two words of 32 bits.
+            let cast = target.contains("64") || further[2].starts_with("(uint32_t)");
+            assert!(cast && further[2].contains("all"), "{target}: {code}");
+        }
     }
 }
 

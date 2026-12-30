@@ -496,14 +496,8 @@ const IMPORT_GAPS: &[(&str, &str)] = &[
     ("between i386-linux-gnu", TWO_WORDS),
     ("constants i386-linux-gnu", TWO_WORDS),
     ("handed i386-linux-gnu", TWO_WORDS),
-    ("beside mips-linux-gnu", SPLIT_DOUBLE),
-    ("beside mipsel-linux-gnu", SPLIT_DOUBLE),
-    ("kept mips-linux-gnu", SPLIT_DOUBLE),
-    ("kept mipsel-linux-gnu", SPLIT_DOUBLE),
 ];
 const TWO_WORDS: &str = "a constant double is stored as two words, passed as two arguments";
-const SPLIT_DOUBLE: &str =
-    "a double after an integer goes in two general registers under o32, printed as two arguments";
 
 const IMPORTS: &str = "double scale(double, double); double plot(double, double, double);
 double mix(int, double); double last(double, int); double three(double, int, double);
@@ -586,7 +580,13 @@ fn calls_of_undeclared_imports_leave_no_argument_out_without_a_note() {
                 if right { Ok(()) } else { Err(code) },
             ));
         }
-        for (caller, declared) in [("after", "double get()"), ("later", "float little()")] {
+        // The register left out before the double of its call is no parameter.
+        let declarations = [
+            ("after", "double get()"),
+            ("later", "float little()"),
+            ("constants", "double constants(void) {"),
+        ];
+        for (caller, declared) in declarations {
             let code = printed(caller);
             assert!(code.contains(declared), "{target}: {code}");
         }

@@ -457,7 +457,9 @@ fn composite_call(image: &Image, target: u64, types: &FunctionTypes, stmt: &mut 
     }
     if types.variadic {
         let result = signature.result.as_ref();
-        values.extend(super::composites::further(args.take(), &values, result));
+        let registers = convention.arguments();
+        let further = super::composites::further(args.take(), &values, result, registers);
+        values.extend(further);
     }
     *args = Some(values);
     *floats_named |= !convention.float_arguments().is_empty();

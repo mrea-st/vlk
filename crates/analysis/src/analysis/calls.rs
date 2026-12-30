@@ -167,6 +167,14 @@ fn recover_named_parameters(program: &Program, target: u64) -> Option<Vec<CType>
     if !super::variadic::of_program(program, target) {
         return None;
     }
+    // A value of two words is one argument of the call.
+    if crate::lift::convention_of(program, target).splits_wide_arguments()
+        && let Some(types) = vlk_loader::loader::dwarf::function_types(program.image(), target)
+        && types.variadic
+        && !crate::conventions::declared::has_aggregate(&types)
+    {
+        return types.params.iter().map(|(_, ty)| ty.clone()).collect();
+    }
     let kinds = super::summary::parameter_kinds(program, target);
     let named = super::summary::counted(program, target);
     let has = |kind: u32, position: usize| position < 32 && kind >> position & 1 != 0;

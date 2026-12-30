@@ -336,6 +336,7 @@ fn float_registers(program: &Program, address: u64, result: bool, depth: u8) -> 
             params,
             ret: Some(ret),
             homogeneous: None,
+            list: false,
         }),
         None => super::inference::declaration(program, address, depth),
     };

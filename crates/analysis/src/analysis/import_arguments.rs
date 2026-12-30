@@ -1799,10 +1799,10 @@ fn all(program: &Program) -> ImportArguments {
             .map(|(place, site)| match own.get(place) {
                 Some(own) if count_floats(own) != 0 => Default::default(),
                 Some(_) => pairs::paired(site, convention, aligned),
-                // What they pass is not told together, and so listed as it is.
+                // The calls contradict each other, so that it may be passed as well.
                 None => {
                     let (paired, open) = pairs::paired(site, convention, aligned);
-                    (Paired::default(), open | paired.skipped)
+                    (paired, open | paired.skipped)
                 }
             })
             .collect();
@@ -1855,6 +1855,8 @@ fn all(program: &Program) -> ImportArguments {
                 let (paired, open) = paired[place];
                 let known = match own {
                     Some(own) => own.counted(convention),
+                    // It lists every register it sets with the pairs among them.
+                    None if paired != Paired::default() => last_set(&site.integers).unwrap_or(0),
                     None => counts[place].map_or(0, |count| count.known),
                 };
                 let unknown = open != 0
@@ -1876,6 +1878,11 @@ fn all(program: &Program) -> ImportArguments {
                 .into_iter()
                 .filter_map(|(at, place)| Some((at, undecided[place].clone()?))),
         );
+        // Calls that contradict each other tell their own arguments, with the pairs among them.
+        let pairs = paired
+            .iter()
+            .any(|(paired, _)| *paired != Paired::default());
+        let shown = shown.or_else(|| pairs.then(|| least(convention, std::iter::empty(), false)));
         let summary = Summary {
             arguments: shown.map(Arc::new),
             indirect_result,

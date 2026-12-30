@@ -12,6 +12,9 @@ pub struct Declaration {
     /// A result of two to four floats or doubles, which the VFP variant of
     /// the ARM standard returns in s0 to s3 or d0 to d3 as a structure.
     pub homogeneous: Option<(Precision, u8)>,
+    /// Whether it saves the registers past its named parameters below the arguments on the
+    /// stack, for a list of further ones.
+    pub list: bool,
 }
 
 /// What the code after calls of a function does with the single registers

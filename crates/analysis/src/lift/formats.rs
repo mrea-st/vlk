@@ -1,22 +1,62 @@
 use vlk_arch::arch::RegisterIndex;
-use vlk_ir::ir::{Block, Call, Stmt, StmtKind};
+use vlk_ir::ir::{Block, Call, Expr, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 
 use super::Summaries;
-use super::constants::{Facts, Rules, apply, entries};
+use super::calls::Stored;
+use super::constants::{Facts, Rules, apply, entries, value};
 
-/// The constant that the statements leave in `register`, where `known` holds before them.
+/// Where a call takes its format from.
+#[derive(Clone, Copy)]
+enum Held {
+    Register(RegisterIndex),
+    /// A word of the stack, by its distance from the stack pointer as a block starts.
+    Stack(i64),
+}
+
+/// What statements do with a format.
+#[derive(Clone, Copy, PartialEq)]
+enum Format {
+    Set(u64),
+    /// They leave it as it was.
+    HandedOn,
+}
+
+/// What the statements leave where the code after them takes its format from, none where they
+/// may leave anything. `known` holds before them.
 fn left_in(
     image: &Image,
     rules: &Rules,
     mut known: Facts,
     stmts: &[Stmt],
-    register: RegisterIndex,
-) -> Option<u64> {
+    held: Held,
+) -> Option<Format> {
+    let mut stored = Stored::new(image.isa);
+    let on_stack = matches!(held, Held::Stack(_));
     for stmt in stmts {
+        if on_stack {
+            stored.pass(stmt, |expr| {
+                value(&known, expr, image, rules).map(|(value, _)| value)
+            });
+        }
         apply(&mut known, stmt, image, rules);
     }
-    known.registers.get(&register).map(|(value, _)| *value)
+    let left = match held {
+        Held::Register(register) => match known.registers.get(&register) {
+            Some((value, _)) => Some(Some(*value)),
+            None => (stmts.iter())
+                .any(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, register))
+                .then_some(None),
+        },
+        Held::Stack(offset) => {
+            let sp = Expr::reg(vlk_arch::arch::stack_pointer(image.isa), 64);
+            stored.at(stored.place(&sp)?.wrapping_add(offset))
+        }
+    };
+    match left {
+        Some(format) => format.map(Format::Set),
+        None => (!stmts.iter().any(calls)).then_some(Format::HandedOn),
+    }
 }
 
 fn calls(stmt: &Stmt) -> bool {
@@ -77,6 +117,7 @@ pub(super) fn split_shared_calls(
             let Some(Call {
                 target: Some(target),
                 convention,
+                kind,
                 ..
             }) = stmt.call()
             else {
@@ -91,12 +132,35 @@ pub(super) fn split_shared_calls(
                     named.checked_sub(1)?
                 }
             };
-            let register = *convention.arguments().get(format)?;
-            Some((at, register, declared.is_some()))
+            let registers = convention.arguments();
+            let held = match registers.get(format) {
+                Some(register) => Held::Register(*register),
+                None => {
+                    let mut stored = Stored::new(image.isa);
+                    for stmt in &shared.stmts[..at] {
+                        stored.pass(stmt, |_| None);
+                    }
+                    let word = usize::from(vlk_arch::arch::pointer_bytes(image.isa));
+                    let offset = i64::try_from((format - registers.len()) * word).ok()?;
+                    let argument =
+                        super::calls::stack_argument(*kind, *convention, image.isa, offset)?;
+                    let Expr::Load { addr, .. } = argument else {
+                        return None;
+                    };
+                    let place = stored.place(&addr)?;
+                    if stored.at(place).is_some() {
+                        return None;
+                    }
+                    Held::Stack(place)
+                }
+            };
+            Some((at, held, declared.is_some()))
         });
-        let Some((position, register, declared)) = call.filter(|(at, register, _)| {
+        let Some((position, held, declared)) = call.filter(|(at, held, _)| {
             !shared.stmts[..*at].iter().any(|stmt| {
-                calls(stmt) || vlk_ir::ir::visit::statement_writes_register(stmt, *register)
+                calls(stmt)
+                    || matches!(held, Held::Register(register)
+                        if vlk_ir::ir::visit::statement_writes_register(stmt, *register))
             })
         }) else {
             index += 1;
@@ -115,18 +179,13 @@ pub(super) fn split_shared_calls(
         // A block may also hand on what one before it sets, or take a format that another
         // register holds, as over a loop.
         let format = |Block { start, stmts }: &Block| {
-            let set = left_in(image, rules, Facts::default(), stmts, register);
-            let hands_on = |stmt: &Stmt| {
-                !calls(stmt) && !vlk_ir::ir::visit::statement_writes_register(stmt, register)
-            };
-            if set.is_some() || stmts.iter().all(hands_on) {
-                return Some(set);
-            }
-            let begins = begins.get_or_init(|| entries(image, blocks, kept, rules));
-            let known = begins.get(start).cloned().unwrap_or_default();
-            left_in(image, rules, known, stmts, register).map(Some)
+            left_in(image, rules, Facts::default(), stmts, held).or_else(|| {
+                let begins = begins.get_or_init(|| entries(image, blocks, kept, rules));
+                let known = begins.get(start).cloned().unwrap_or_default();
+                left_in(image, rules, known, stmts, held)
+            })
         };
-        let setting: Vec<(usize, Option<u64>)> = blocks
+        let setting: Vec<(usize, Format)> = blocks
             .iter()
             .enumerate()
             .filter(|(other, block)| {
@@ -138,11 +197,14 @@ pub(super) fn split_shared_calls(
         // Only a conversion in it tells that such a constant is a format; one that a block
         // hands on is not known yet.
         let converts = || {
-            let set = setting.iter().filter_map(|(_, format)| *format);
+            let set = setting.iter().filter_map(|(_, format)| match format {
+                Format::Set(at) => Some(*at),
+                Format::HandedOn => None,
+            });
             let texts: Option<Vec<String>> = set
                 .map(|at| super::calls::format_string(image, at))
                 .collect();
-            let open = setting.iter().any(|(_, format)| format.is_none());
+            let open = (setting.iter()).any(|(_, format)| *format == Format::HandedOn);
             texts.is_some_and(|texts| open || texts.iter().any(|text| text.contains('%')))
         };
         let count = blocks.len();
@@ -184,7 +246,8 @@ pub(super) fn split_shared_calls(
         } else {
             blocks.remove(index);
         }
-        if let Some((handing, _)) = setting.iter().find(|(_, format)| format.is_none()) {
+        if let Some((handing, _)) = (setting.iter()).find(|(_, format)| *format == Format::HandedOn)
+        {
             index = index.min(*handing).max(1);
         }
     }
@@ -195,7 +258,7 @@ mod tests {
     use rustc_hash::FxHashSet;
 
     use vlk_base::target::Isa;
-    use vlk_ir::ir::{Block, Cond, Expr, RegRef, Stmt, StmtKind};
+    use vlk_ir::ir::{BinOp, Block, Cond, Expr, RegRef, Stmt, StmtKind};
     use vlk_loader::loader::Image;
     use vlk_program::program::{Arguments, Further, Summary};
     use vlk_types::types::{CallKind, Convention};
@@ -209,6 +272,11 @@ mod tests {
     }
 
     fn summaries(target: u64) -> Summary {
+        naming(1, target)
+    }
+
+    /// The callee reads a format after `named - 1` other arguments.
+    fn naming(named: usize, target: u64) -> Summary {
         Summary {
             arguments: (target == CALLEE).then(|| {
                 std::sync::Arc::new(Arguments {
@@ -216,7 +284,7 @@ mod tests {
                         integers: true,
                         floats: false,
                     }),
-                    ..Arguments::leading(Convention::O32, 1, 0)
+                    ..Arguments::leading(Convention::O32, named, 0)
                 })
             }),
             ..Summary::default()
@@ -305,6 +373,66 @@ mod tests {
         ));
         assert_eq!(arguments(&split[1]), 1);
         assert_eq!(arguments(&split[2]), 3);
+    }
+
+    #[test]
+    fn a_format_on_the_stack_is_found_there() {
+        let program = vlk_program::program::Program::new(image());
+        let summaries = |target| naming(5, target);
+        let sp = Expr::reg(vlk_arch::arch::stack_pointer(Isa::Mips32), 64);
+        let up = |by: u64| Expr::bin(BinOp::Add, sp.clone(), Expr::number(by));
+        let mut split = blocks(&program, START, START + 5);
+        for (block, format) in [(1, START), (2, START + 5)] {
+            split[block].stmts[0] = Stmt::store(up(16), Expr::number(format), 4);
+        }
+        // One of them stores it before it moves the stack pointer.
+        let lower = Expr::bin(BinOp::Sub, sp.clone(), Expr::number(8));
+        split[1].stmts[0] = Stmt::store(up(8), Expr::number(START), 4);
+        split[1].stmts.insert(
+            1,
+            Stmt::assign(
+                RegRef::new(vlk_arch::arch::stack_pointer(Isa::Mips32), 64),
+                lower,
+            ),
+        );
+        super::split_shared_calls(
+            program.image(),
+            &crate::lift::constants::Rules::default(),
+            &summaries,
+            &FxHashSet::default(),
+            &mut split,
+        );
+        crate::lift::count_further_arguments(&program, &summaries, Convention::O32, &mut split);
+        assert_eq!(split.len(), 3);
+        assert_eq!(arguments(&split[1]), 5);
+        assert_eq!(arguments(&split[2]), 7);
+    }
+
+    #[test]
+    fn a_word_stored_beside_a_format_leaves_it() {
+        let image = image();
+        let sp = Expr::reg(vlk_arch::arch::stack_pointer(Isa::Mips32), 64);
+        let store = |at: u64, value: u64, width: u8| {
+            let addr = Expr::bin(BinOp::Add, sp.clone(), Expr::number(at));
+            Stmt::store(addr, Expr::number(value), width)
+        };
+        let left = |stmts: &[Stmt]| {
+            let rules = crate::lift::constants::Rules::default();
+            super::left_in(
+                &image,
+                &rules,
+                super::Facts::default(),
+                stmts,
+                super::Held::Stack(16),
+            )
+        };
+        let set = Some(super::Format::Set(START));
+        assert!(left(&[store(16, START, 4), store(20, 7, 4)]) == set);
+        assert!(left(&[store(20, 7, 4), store(16, START, 4)]) == set);
+        assert!(left(&[store(20, 7, 4)]) == Some(super::Format::HandedOn));
+        // A wider value covers it.
+        assert!(left(&[store(16, START, 4), store(12, 7, 8)]).is_none());
+        assert!(left(&[store(12, 7, 8)]).is_none());
     }
 
     #[test]

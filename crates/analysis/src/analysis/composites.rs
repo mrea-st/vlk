@@ -46,7 +46,12 @@ pub(super) fn call(program: &Program, stmt: &mut Stmt, summaries: crate::lift::S
     let Ok(abi) = &signature.abi else { return };
     let unnamed = |values: &[Expr]| {
         if signature.variadic {
-            further(args.take(), values, abi.result.as_ref())
+            further(
+                args.take(),
+                values,
+                abi.result.as_ref(),
+                convention.arguments(),
+            )
         } else {
             Vec::new()
         }
@@ -119,15 +124,28 @@ pub(super) fn passed(
 }
 
 /// Those of the arguments counted for a call of a variadic function that its declaration
-/// does not name: neither among `named` nor the address of `result`.
+/// does not name: not the address of `result`, and past the last of `named` in `registers`
+/// and on the stack. One left out before a value of two passes nothing.
 pub(super) fn further(
     counted: Option<Vec<Expr>>,
     named: &[Expr],
     result: Option<&ValueAbi>,
+    registers: &[RegisterIndex],
 ) -> Vec<Expr> {
+    // Those on the stack are loads from the stack pointer or past it.
+    let place = |addr: &Expr| match addr {
+        Expr::Bin { rhs, .. } => match **rhs {
+            Expr::Const(offset, _) => Some(offset),
+            _ => None,
+        },
+        _ => Some(0),
+    };
     let mut known = rustc_hash::FxHashSet::default();
+    let mut last = None;
     for value in named {
         vlk_ir::ir::visit::collect_reads(value, &mut known);
+        let loads = vlk_ir::ir::visit::loads(value).into_iter();
+        last = last.max(loads.filter_map(|(addr, _)| place(addr)).max());
     }
     if let Some(Passing::Indirect {
         pointer: AbiLocation::Register(register),
@@ -136,8 +154,14 @@ pub(super) fn further(
     {
         known.insert(*register);
     }
+    let taken = registers.iter().rposition(|it| known.contains(it));
+    known.extend(&registers[..taken.unwrap_or(0)]);
     let mut counted = counted.unwrap_or_default();
-    counted.retain(|arg| !matches!(arg, Expr::Reg { index, .. } if known.contains(index)));
+    counted.retain(|arg| match arg {
+        Expr::Reg { index, .. } => !known.contains(index),
+        Expr::Load { addr, .. } => place(addr).is_none_or(|at| Some(at) > last),
+        _ => true,
+    });
     counted
 }
 

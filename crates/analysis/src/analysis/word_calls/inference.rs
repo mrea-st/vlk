@@ -31,6 +31,7 @@ pub(crate) fn declaration(program: &Program, address: u64, depth: u8) -> Option<
             params,
             ret,
             homogeneous: None,
+            list: false,
         });
     }
     let size = function.size?;
@@ -1504,6 +1505,7 @@ impl Evidence {
                 params,
                 ret: Some(ret),
                 homogeneous: None,
+                list: false,
             })
             .or_else(|| {
                 if depth == 0 {
@@ -1514,6 +1516,7 @@ impl Evidence {
                         params,
                         ret,
                         homogeneous: None,
+                        list: false,
                     })
                     .or_else(|| target.and_then(|target| declaration(program, target, depth - 1)))
                 }
@@ -1522,6 +1525,7 @@ impl Evidence {
             params,
             ret,
             homogeneous,
+            list,
         }) = declared
         else {
             state.invalidate_call_registers(*convention);
@@ -1611,6 +1615,9 @@ impl Evidence {
                 inputs |= high.inputs;
             }
         }
+        if list {
+            inputs |= self.further_on_stack(*kind, *convention, state);
+        }
         self.used |= inputs;
         state.invalidate_call_registers(*convention);
         state.floats_written = u16::MAX;
@@ -1694,6 +1701,29 @@ impl Evidence {
             }
         }
         Some((ret.is_none(), narrow))
+    }
+
+    /// The argument words that the code stored from where the first argument on the stack of
+    /// a call belongs, up to a word it did not store.
+    fn further_on_stack(
+        &mut self,
+        kind: vlk_types::types::CallKind,
+        convention: Convention,
+        state: &State,
+    ) -> u64 {
+        let first = crate::conventions::words::stack_first(self.isa);
+        let first = kind
+            .stack_offset(self.isa, convention, first)
+            .and_then(|first| {
+                let sp = Expr::reg(vlk_arch::arch::stack_pointer(self.isa), 64);
+                self.eval(&sp, state).frame?.checked_add(first)
+            });
+        first.map_or(0, |first| {
+            (first..)
+                .step_by(4)
+                .map_while(|at| state.stack.get(&at))
+                .fold(0, |inputs, value| inputs | value.inputs)
+        })
     }
 
     /// Counts what `registers` still hold of the parameters as used.
@@ -2195,9 +2225,14 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
     let mut entries: Vec<Option<State>> = vec![None; blocks.len()];
     entries[0] = Some(entry);
     let successors = vlk_ir::ir::cfg::Cfg::normal(&blocks).successors;
+    let padding =
+        crate::analysis::call_arguments::padding(image.isa, convention, &[], &blocks, &|_| None);
     let follow = |evidence: &mut Evidence, index: usize, state: &State, observed: &mut Observed| {
         let mut state = state.clone();
         for (position, stmt) in blocks[index].stmts.iter().enumerate() {
+            if padding.contains(&(index, position)) {
+                continue;
+            }
             evidence.values = ((first_statements[index] + position) as u32) << 12;
             evidence.step(program, stmt, &mut state, observed, depth)?;
         }
@@ -2520,6 +2555,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
             .unwrap_or_else(|| word_params(&evidence, words, 0)),
         ret,
         homogeneous: None,
+        list,
     })
 }
 
@@ -2876,6 +2912,7 @@ fn float_declaration(
         params,
         ret,
         homogeneous,
+        list: false,
     })
 }
 
