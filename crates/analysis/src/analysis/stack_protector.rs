@@ -1,76 +1,208 @@
 use rustc_hash::FxHashSet;
 
-use vlk_ir::ir::{Call, FunctionIr, Stmt, StmtKind};
-use vlk_loader::loader::Image;
+use vlk_arch::arch::RegisterIndex;
+use vlk_base::target::{Format, Isa};
+use vlk_ir::ir::cfg::Place;
+use vlk_ir::ir::frame::{Address, Frame, State, Value};
+use vlk_ir::ir::{BinOp, Block, Call, Cond, Expr, FunctionIr, Stmt, StmtKind};
+use vlk_loader::loader::{Function, Image};
 
-/// Drops the stack protector's guard copy on entry and its check before each return,
-/// with the blocks only that check reached.
-pub(super) fn drop_stack_protector(ir: &mut FunctionIr, image: &Image) {
-    use vlk_ir::ir::{BinOp, Expr};
-    let fails = |block: &vlk_ir::ir::Block| {
-        block.stmts.iter().any(|stmt| {
-            matches!(stmt.call(), Some(Call { target: Some(target), .. })
-                if image.functions.get(target).and_then(|function| function.name.as_deref())
-                    .is_some_and(|name| matches!(name.trim_start_matches('_'),
-                        "stack_chk_fail" | "stack_chk_fail_local")))
-        })
+/// Whether `function` reports a changed guard.
+fn reports(function: &Function) -> bool {
+    (function.name.as_deref()).is_some_and(|name| {
+        matches!(
+            name.trim_start_matches('_'),
+            "stack_chk_fail" | "stack_chk_fail_local"
+        )
+    })
+}
+
+/// The starts of the blocks that report a changed guard, or do nothing but jump to one that does.
+fn failing(image: &Image, blocks: &[Block]) -> FxHashSet<u64> {
+    let fails = |stmt: &Stmt| {
+        matches!(stmt.call(), Some(Call { target: Some(target), .. })
+            if image.functions.get(target).is_some_and(reports))
     };
-    let failing: FxHashSet<u64> = ir
-        .code
-        .blocks
+    let mut failing: FxHashSet<u64> = blocks
         .iter()
-        .filter(|block| fails(block))
+        .filter(|block| block.stmts.iter().any(fails))
         .map(|block| block.start)
         .collect();
+    let leads = |block: &&Block| {
+        matches!(&block.stmts[..], [Stmt { kind: StmtKind::Br { target, .. }, .. }]
+            if failing.contains(target))
+    };
+    let leading: Vec<u64> = blocks
+        .iter()
+        .filter(leads)
+        .map(|block| block.start)
+        .collect();
+    failing.extend(leading);
+    failing
+}
+
+/// Where `block`, with `next` after it, goes on if it ends in a check of the guard that leads
+/// to one of `failing`.
+fn passes_to(block: &Block, next: Option<u64>, failing: &FxHashSet<u64>) -> Option<u64> {
+    match &block.stmts.last()?.kind {
+        StmtKind::Brif { cond, target, .. } => match cond {
+            Cond::Ne if failing.contains(target) => next,
+            Cond::Eq if next.is_some_and(|next| failing.contains(&next)) => Some(*target),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Leaves no value in the result registers a check of the guard compares, as no function
+/// returns the guard, its copy or their difference.
+pub(crate) fn forget_compared(image: &Image, addr: u64, blocks: &mut [Block]) {
+    let failing = failing(image, blocks);
     if failing.is_empty() {
         return;
     }
-    let sp = vlk_arch::arch::stack_pointer(ir.isa);
-    let in_frame = |expr: &Expr| match expr {
-        Expr::Load { addr, .. } => {
-            let mut read = FxHashSet::default();
-            vlk_ir::ir::visit::collect_reads(addr, &mut read);
-            read.contains(&sp)
-        }
-        _ => false,
-    };
-    // What a register that is set once holds.
-    let held = |ir: &FunctionIr, expr: &Expr| {
-        let Expr::Reg { index, .. } = expr else {
-            return None;
-        };
-        let mut definitions = ir
-            .code
-            .blocks
-            .iter()
-            .flat_map(|block| &block.stmts)
-            .filter(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, *index));
-        match (
-            definitions.next().map(|stmt| &stmt.kind),
-            definitions.next(),
-        ) {
-            (Some(StmtKind::Assign { value, .. }), None) => Some(value.clone()),
-            _ => None,
-        }
-    };
-    let before = vlk_ir::ir::cfg::Cfg::of(ir);
-    let mut guarded: Vec<(Expr, Expr)> = Vec::new();
-    for index in 0..ir.code.blocks.len() {
-        let next = ir.code.blocks.get(index + 1).map(|block| block.start);
-        let Some(Stmt {
-            kind:
-                StmtKind::Brif {
-                    cond,
-                    lhs,
-                    rhs,
-                    target,
-                    width,
-                },
-            ..
-        }) = ir.code.blocks[index].stmts.last()
+    let cfg = vlk_ir::ir::cfg::Cfg::normal(blocks);
+    let convention = crate::lift::language_convention(image, addr);
+    for index in 0..blocks.len() {
+        let next = blocks.get(index + 1).map(|block| block.start);
+        let Some(after) = passes_to(&blocks[index], next, &failing)
+            .and_then(|start| blocks.iter().position(|block| block.start == start))
+            .filter(|after| cfg.predecessors[*after] == [index])
         else {
             continue;
         };
+        let compared = compared(&blocks[index].stmts);
+        for register in convention.integer_results() {
+            if compared.contains(register) {
+                super::results::forget_unread(
+                    image,
+                    blocks,
+                    &cfg.successors,
+                    (after, 0),
+                    *register,
+                );
+            }
+        }
+    }
+}
+
+/// The registers that hold at the end of `stmts` what went into the comparison they end in.
+fn compared(stmts: &[Stmt]) -> FxHashSet<RegisterIndex> {
+    let mut found = FxHashSet::default();
+    let mut written = FxHashSet::default();
+    let mut needed = FxHashSet::default();
+    let Some((branch, before)) = stmts.split_last() else {
+        return found;
+    };
+    vlk_ir::ir::visit::for_each_read(branch, |register| {
+        needed.insert(register);
+    });
+    for stmt in before.iter().rev() {
+        match &stmt.kind {
+            StmtKind::Call(_) => break,
+            StmtKind::Assign { dest, .. } => {
+                let feeds = needed.remove(&dest.index);
+                if written.insert(dest.index) && feeds {
+                    found.insert(dest.index);
+                }
+                if feeds {
+                    vlk_ir::ir::visit::for_each_read(stmt, |register| {
+                        needed.insert(register);
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// What a register holds at the end of the block at `index`, where one assignment alone reaches
+/// it.
+fn held(blocks: &[Block], cfg: &vlk_ir::ir::cfg::Cfg, index: usize, expr: &Expr) -> Option<Expr> {
+    let Expr::Reg {
+        index: register, ..
+    } = expr
+    else {
+        return None;
+    };
+    let mut found: Option<&Stmt> = None;
+    let mut seen = FxHashSet::default();
+    let mut pending = vec![index];
+    while let Some(index) = pending.pop() {
+        if !seen.insert(index) {
+            continue;
+        }
+        let writes = |stmt: &&Stmt| vlk_ir::ir::visit::statement_writes_register(stmt, *register);
+        let Some(stmt) = blocks[index].stmts.iter().rev().find(writes) else {
+            if index == 0 {
+                return None;
+            }
+            pending.extend(cfg.predecessors[index].iter().copied());
+            continue;
+        };
+        if found.is_some_and(|found| !std::ptr::eq(found, stmt)) {
+            return None;
+        }
+        found = Some(stmt);
+    }
+    match &found?.kind {
+        StmtKind::Assign { value, .. } => Some(value.clone()),
+        _ => None,
+    }
+}
+
+/// A comparison of the guard with its copy that leads to a report where they differ.
+struct Check {
+    block: usize,
+    /// Where the function goes on when both are the same.
+    continues: u64,
+    /// The slot of the copy, or the guard itself where the copy is known to be it.
+    copy: Expr,
+    guard: Expr,
+}
+
+fn checks(ir: &FunctionIr, cfg: &vlk_ir::ir::cfg::Cfg, failing: &FxHashSet<u64>) -> Vec<Check> {
+    let blocks = &ir.code.blocks;
+    let sp = vlk_arch::arch::stack_pointer(ir.isa);
+    let frame = Frame::of(ir);
+    let mut found = Vec::new();
+    for (index, block) in blocks.iter().enumerate() {
+        let next = blocks.get(index + 1).map(|block| block.start);
+        let Some(continues) = passes_to(block, next, failing) else {
+            continue;
+        };
+        let Some((
+            Stmt {
+                kind: StmtKind::Brif {
+                    lhs, rhs, width, ..
+                },
+                ..
+            },
+            before,
+        )) = block.stmts.split_last()
+        else {
+            continue;
+        };
+        let state = frame.entry(index).map(|entry| {
+            let mut state = entry.clone();
+            for (position, stmt) in before.iter().enumerate() {
+                let block = index;
+                state.step(Place { block, position }, stmt);
+            }
+            state
+        });
+        // Where the stack pointer moves by an unknown amount, another register leads to the slot.
+        let in_frame = |expr: &Expr| match expr {
+            Expr::Load { addr, .. } => {
+                let mut read = FxHashSet::default();
+                vlk_ir::ir::visit::collect_reads(addr, &mut read);
+                read.contains(&sp)
+                    || (state.as_ref()).is_some_and(|state| state.value(addr).in_frame().is_some())
+            }
+            _ => false,
+        };
+        let held = |expr: &Expr| held(blocks, cfg, index, expr);
         // Code that subtracts the two compares the difference with what it took away: the
         // sum of both is the other, whatever reads them.
         let whole = |side: &Expr| {
@@ -83,7 +215,7 @@ pub(super) fn drop_stack_protector(ir: &mut FunctionIr, image: &Image) {
             else {
                 return None;
             };
-            match held(ir, lhs).unwrap_or_else(|| lhs.as_ref().clone()) {
+            match held(lhs).unwrap_or_else(|| lhs.as_ref().clone()) {
                 Expr::Bin {
                     op: BinOp::Sub,
                     lhs: whole,
@@ -95,38 +227,143 @@ pub(super) fn drop_stack_protector(ir: &mut FunctionIr, image: &Image) {
         };
         let compared = |side: &Expr| {
             let side = whole(side).unwrap_or_else(|| side.clone());
-            held(ir, &side).unwrap_or(side)
+            held(&side).unwrap_or(side)
         };
         let (lhs, rhs) = (compared(lhs), compared(rhs));
-        // The slot of the copy, or the guard itself where the copy stayed in a register.
-        let kept = matches!(lhs, Expr::Load { .. }) && lhs == rhs;
-        let (copy, guard) = if kept || in_frame(&lhs) && !in_frame(&rhs) {
+        let same = matches!(lhs, Expr::Load { .. }) && lhs == rhs;
+        let (copy, guard) = if same || in_frame(&lhs) && !in_frame(&rhs) {
             (lhs, rhs)
         } else if in_frame(&rhs) && !in_frame(&lhs) {
             (rhs, lhs)
         } else {
             continue;
         };
-        let continues = match cond {
-            vlk_ir::ir::Cond::Ne if failing.contains(target) => next,
-            vlk_ir::ir::Cond::Eq if next.is_some_and(|next| failing.contains(&next)) => {
-                Some(*target)
-            }
-            _ => continue,
-        };
-        let Some(continues) = continues else {
-            continue;
-        };
-        *ir.code.blocks[index].stmts.last_mut().expect("a branch") = Stmt::branch(continues);
-        guarded.push((copy, guard));
+        found.push(Check {
+            block: index,
+            continues,
+            copy,
+            guard,
+        });
     }
-    if guarded.is_empty() {
+    found
+}
+
+/// Whether `expr` reads the guard from where the platform keeps it.
+pub(super) fn reads_guard(image: &Image, expr: &Expr) -> bool {
+    use vlk_arch::arch::x86::{FS_BASE, GS_BASE};
+    let Expr::Load { addr, .. } = expr else {
+        return false;
+    };
+    match addr.as_ref() {
+        Expr::Const(at, _) => image.stack_guards().contains(at),
+        Expr::Bin {
+            op: BinOp::Add,
+            lhs,
+            rhs,
+            ..
+        } => {
+            image.format == Format::Elf
+                && matches!(
+                    (image.isa, lhs.as_ref(), rhs.as_ref()),
+                    (
+                        Isa::X86_64,
+                        Expr::Reg { index: FS_BASE, .. },
+                        Expr::Const(0x28, _)
+                    ) | (
+                        Isa::I386,
+                        Expr::Reg { index: GS_BASE, .. },
+                        Expr::Const(0x14, _)
+                    )
+                )
+        }
+        _ => false,
+    }
+}
+
+/// Where `ir` stores the guard, which `is_guard` tells, in its frame, if that is one slot and
+/// nothing else uses it.
+fn unread_copies(ir: &FunctionIr, is_guard: impl Fn(&Expr) -> bool) -> Vec<Place> {
+    fn uses(state: &State, expr: &Expr, slot: Address, bytes: u8) -> bool {
+        state.value(expr) == Value::At(slot)
+            || matches!(expr, Expr::Load { addr, width, .. }
+                if state.value(addr).in_frame().is_some_and(|at| !at.apart(*width, slot, bytes)))
+            || vlk_ir::ir::visit::children(expr)
+                .into_iter()
+                .any(|child| uses(state, child, slot, bytes))
+    }
+    let frame = Frame::of(ir);
+    let mut slots = FxHashSet::default();
+    let mut stores = Vec::new();
+    frame.visit(&ir.code.blocks, |state, at, stmt| {
+        if let StmtKind::Store {
+            addr, value, width, ..
+        } = &stmt.kind
+            && is_guard(value)
+            && let Some(slot) = state.value(addr).in_frame()
+        {
+            slots.insert((slot, *width));
+            stores.push(at);
+        }
+    });
+    let mut slots = slots.into_iter();
+    let (Some((slot, bytes)), None) = (slots.next(), slots.next()) else {
+        return Vec::new();
+    };
+    let mut used = false;
+    frame.visit(&ir.code.blocks, |state, at, stmt| {
+        used |= !stores.contains(&at)
+            && (stmt.operands().into_iter()).any(|operand| uses(state, operand, slot, bytes));
+    });
+    if used { Vec::new() } else { stores }
+}
+
+/// Whether `ir` is of a function with a stack protector that checks nothing, as it never
+/// returns.
+fn never_checks(ir: &FunctionIr, image: &Image) -> bool {
+    let stores_guard = |stmt: &Stmt| match &stmt.kind {
+        StmtKind::Store { value, .. } => reads_guard(image, value),
+        _ => false,
+    };
+    (ir.code.blocks.iter().flat_map(|block| &block.stmts)).any(stores_guard)
+        && !super::summary::can_return(&ir.code.blocks)
+        && image.functions.values().any(reports)
+}
+
+/// Drops the stack protector's guard copy on entry and its check before each return,
+/// with the blocks only that check reached.
+pub(super) fn drop_stack_protector(ir: &mut FunctionIr, image: &Image) {
+    let failing = failing(image, &ir.code.blocks);
+    if failing.is_empty() {
+        if never_checks(ir, image) {
+            let copies = unread_copies(ir, |value| reads_guard(image, value));
+            remove(&mut ir.code.blocks, &copies);
+        }
         return;
+    }
+    let before = vlk_ir::ir::cfg::Cfg::of(ir);
+    let checks = checks(ir, &before, &failing);
+    if checks.is_empty() {
+        return;
+    }
+    // Where the copy is known to be the guard, the check does not name its slot.
+    let known: Vec<&Expr> = (checks.iter())
+        .filter(|check| check.copy == check.guard)
+        .map(|check| &check.guard)
+        .collect();
+    if !known.is_empty() {
+        let copies = unread_copies(ir, |value| known.contains(&value));
+        remove(&mut ir.code.blocks, &copies);
+    }
+    for check in &checks {
+        *ir.code.blocks[check.block]
+            .stmts
+            .last_mut()
+            .expect("a branch") = Stmt::branch(check.continues);
     }
     for block in &mut ir.code.blocks {
         block.stmts.retain(|stmt| {
             !matches!(&stmt.kind, StmtKind::Store { addr, value, .. }
-            if guarded.iter().any(|(copy, guard)| {
+            if checks.iter().any(|Check { copy, guard, .. }| {
                 matches!(copy, Expr::Load { addr: slot, .. } if slot.as_ref() == addr)
                     && guard == value
             }))
@@ -136,7 +373,7 @@ pub(super) fn drop_stack_protector(ir: &mut FunctionIr, image: &Image) {
     // What only the check read of the two.
     super::dead_code::drop_dead(ir, &mut |_, value| {
         vlk_ir::ir::visit::loads(value).iter().all(|(addr, _)| {
-            guarded.iter().any(|(copy, guard)| {
+            checks.iter().any(|Check { copy, guard, .. }| {
                 [copy, guard]
                     .iter()
                     .any(|read| matches!(read, Expr::Load { addr: of, .. } if of.as_ref() == *addr))
@@ -145,12 +382,15 @@ pub(super) fn drop_stack_protector(ir: &mut FunctionIr, image: &Image) {
     });
 }
 
+fn remove(blocks: &mut [Block], places: &[Place]) {
+    for place in places.iter().rev() {
+        blocks[place.block].stmts.remove(place.position);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vlk_base::target::Isa;
-    use vlk_ir::ir::{BinOp, Cond, Expr};
-    use vlk_loader::loader::Function;
     use vlk_types::types::Convention;
 
     fn load(addr: Expr, width: u8) -> Expr {
@@ -233,15 +473,123 @@ mod tests {
         );
     }
 
-    /// That neither what stores and reads the guard nor the call for a changed one is left
-    /// of a function that begins with `entry`.
-    fn assert_dropped(isa: Isa, entry: Vec<Stmt>) {
-        let failure = Stmt::from(Call::to(0x1000, Convention::Cdecl));
-        let returned = Stmt::from(StmtKind::Ret {
-            value: Expr::number(0),
-            instruction: None,
-        });
-        let mut ir = crate::testing::function(isa, vec![entry, vec![returned], vec![failure]]);
+    #[test]
+    fn a_guard_checked_in_a_register_of_other_values_is_dropped() {
+        let isa = Isa::X86_64;
+        let sp = vlk_arch::arch::stack_pointer(isa);
+        let slot = || Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::number(16));
+        let guard = || load(Expr::address(0x3000), 8);
+        let shared = vlk_ir::ir::RegRef::new(vlk_ir::ir::VARIABLE_BASE, 64);
+        assert_dropped(
+            isa,
+            vec![
+                Stmt::store(slot(), guard(), 8),
+                Stmt::assign(shared, Expr::number(7)),
+                Stmt::assign(shared, load(slot(), 8)),
+                Stmt::brif(Cond::Ne, Expr::reg(shared.index, 64), guard(), 0x20),
+            ],
+        );
+    }
+
+    #[test]
+    fn only_what_goes_into_the_comparison_is_compared() {
+        let isa = Isa::X86_64;
+        let sp = vlk_arch::arch::stack_pointer(isa);
+        let (rax, rdx) = (vlk_arch::arch::RETURN, 2);
+        let set = |index, value| Stmt::assign(vlk_ir::ir::RegRef::new(index, 64), value);
+        let branch = |index| Stmt::brif(Cond::Ne, Expr::reg(index, 64), Expr::number(0), 0x20);
+        let guard = || load(Expr::address(0x3000), 8);
+        let difference = |index| Expr::bin(BinOp::Sub, Expr::reg(index, 64), guard());
+        let copy = || load(Expr::reg(sp, 64), 8);
+        let beside = [
+            set(rax, Expr::number(1)),
+            set(rdx, copy()),
+            set(rdx, difference(rdx)),
+            branch(rdx),
+        ];
+        assert_eq!(compared(&beside), FxHashSet::from_iter([rdx]));
+        // The register held the copy before it got the result.
+        let after = [
+            set(rax, copy()),
+            set(rdx, difference(rax)),
+            set(rax, Expr::number(1)),
+            branch(rdx),
+        ];
+        assert_eq!(compared(&after), FxHashSet::from_iter([rdx]));
+    }
+
+    #[test]
+    fn a_guard_kept_through_the_frame_pointer_is_dropped() {
+        let sp = vlk_arch::arch::stack_pointer(Isa::X86_64);
+        let frame = vlk_arch::arch::x86::RBP;
+        let word = |index| vlk_ir::ir::RegRef::new(index, 64);
+        let slot = || Expr::bin(BinOp::Sub, Expr::reg(frame, 64), Expr::number(16));
+        let guard = || load(Expr::address(0x3000), 8);
+        let size = load(Expr::address(0x4000), 8);
+        let entry = vec![
+            Stmt::assign(word(frame), Expr::reg(sp, 64)),
+            Stmt::store(slot(), guard(), 8),
+            Stmt::assign(word(sp), Expr::bin(BinOp::Sub, Expr::reg(sp, 64), size)),
+            Stmt::brif(Cond::Ne, load(slot(), 8), guard(), 0x20),
+        ];
+        let left = without_guard(Isa::X86_64, entry);
+        assert_eq!((stores(&left), calls(&left)), (0, 0), "{left:?}");
+    }
+
+    #[test]
+    fn a_copy_known_to_be_the_guard_is_dropped_where_nothing_else_uses_its_slot() {
+        let isa = Isa::X86_64;
+        let sp = vlk_arch::arch::stack_pointer(isa);
+        let slot = |below| Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::number(below));
+        let guard = || load(Expr::address(0x3000), 8);
+        let left = |between: Stmt| {
+            let check = Stmt::brif(Cond::Ne, guard(), guard(), 0x20);
+            let entry = vec![Stmt::store(slot(16), guard(), 8), between, check];
+            stores(&without_guard(isa, entry))
+        };
+        let passes = |address| {
+            let mut call = Call::to(0x2000, Convention::SysV);
+            call.args = Some(vec![address]);
+            Stmt::from(call)
+        };
+        let reads = |address| {
+            Stmt::assign(
+                vlk_ir::ir::RegRef::new(vlk_ir::ir::VARIABLE_BASE, 64),
+                load(address, 8),
+            )
+        };
+        assert_eq!(left(passes(slot(64))), 0);
+        assert_eq!(left(passes(slot(16))), 1);
+        assert_eq!(left(reads(slot(20))), 1);
+        // Which of two is the copy is not known.
+        assert_eq!(left(Stmt::store(slot(32), guard(), 8)), 2);
+    }
+
+    #[test]
+    fn a_guard_never_checked_is_dropped_only_where_the_function_never_returns() {
+        let isa = Isa::X86_64;
+        let sp = vlk_arch::arch::stack_pointer(isa);
+        let segment = Expr::reg(vlk_arch::arch::x86::FS_BASE, 64);
+        let place = |at| Expr::bin(BinOp::Add, segment.clone(), Expr::number(at));
+        let slot = || Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::number(16));
+        let left = |at, end: Stmt, image: &Image| {
+            let entry = vec![Stmt::store(slot(), load(place(at), 8), 8), end];
+            let mut ir = crate::testing::function(isa, vec![entry]);
+            drop_stack_protector(&mut ir, image);
+            stores(&ir)
+        };
+        let mut image = protected(isa);
+        image.format = Format::Elf;
+        let returned = || Stmt::ret(Expr::number(0));
+        assert_eq!(left(0x28, Stmt::trap(), &image), 0);
+        assert_eq!(left(0x28, returned(), &image), 1);
+        assert_eq!(left(0x30, Stmt::trap(), &image), 1);
+        image.functions.clear();
+        assert_eq!(left(0x28, Stmt::trap(), &image), 1);
+    }
+
+    /// An image with the function that reports a changed guard at 0x1000.
+    fn protected(isa: Isa) -> Image {
         let mut image = Image::from_code(isa, 0, Vec::new());
         image.functions.insert(
             0x1000,
@@ -255,19 +603,40 @@ mod tests {
                 library: None,
             },
         );
-        drop_stack_protector(&mut ir, &image);
-        let left: Vec<&StmtKind> = ir
-            .code
-            .blocks
-            .iter()
-            .flat_map(|block| &block.stmts)
-            .map(|stmt| &stmt.kind)
-            .collect();
-        assert!(
-            !left.iter().any(|kind| matches!(
-                kind,
-                StmtKind::Store { .. } | StmtKind::Assign { .. } | StmtKind::Call(_)
-            )),
+        image
+    }
+
+    /// What is left of a function that begins with `entry`, returns in its second block and
+    /// reports a changed guard in its third.
+    fn without_guard(isa: Isa, entry: Vec<Stmt>) -> FunctionIr {
+        let failure = Stmt::from(Call::to(0x1000, Convention::Cdecl));
+        let returned = Stmt::ret(Expr::number(0));
+        let mut ir = crate::testing::function(isa, vec![entry, vec![returned], vec![failure]]);
+        drop_stack_protector(&mut ir, &protected(isa));
+        ir
+    }
+
+    fn count(ir: &FunctionIr, counted: impl Fn(&StmtKind) -> bool) -> usize {
+        let stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
+        stmts.filter(|stmt| counted(&stmt.kind)).count()
+    }
+
+    fn stores(ir: &FunctionIr) -> usize {
+        count(ir, |kind| matches!(kind, StmtKind::Store { .. }))
+    }
+
+    fn calls(ir: &FunctionIr) -> usize {
+        count(ir, |kind| matches!(kind, StmtKind::Call(_)))
+    }
+
+    /// That neither what stores and reads the guard nor the call for a changed one is left
+    /// of a function that begins with `entry`.
+    fn assert_dropped(isa: Isa, entry: Vec<Stmt>) {
+        let left = without_guard(isa, entry);
+        let assigned = count(&left, |kind| matches!(kind, StmtKind::Assign { .. }));
+        assert_eq!(
+            (stores(&left), calls(&left), assigned),
+            (0, 0, 0),
             "{left:?}"
         );
     }

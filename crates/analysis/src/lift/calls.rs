@@ -405,11 +405,12 @@ impl Calls {
                 class: None,
             }));
         }
+        let exits = target.is_some_and(|target| self.exits(image, target));
         apply(&mut self.known, &call, image, &self.rules);
         self.loaded.clear();
         let mut made = vec![call];
-        let ends =
-            kind == CallKind::Invoke && target.is_some_and(|target| summaries(target).noreturn);
+        let ends = kind == CallKind::Invoke
+            && (exits || target.is_some_and(|target| summaries(target).noreturn));
         let tail_ends =
             kind == CallKind::Tail && target.is_some_and(|target| summaries(target).noreturn);
         if ends {
@@ -454,6 +455,21 @@ impl Calls {
             }
         }
         Some(index + count)
+    }
+
+    /// Whether the function at `target` is one of the C library that exits with the status it
+    /// is given.
+    fn exits(&self, image: &Image, target: u64) -> bool {
+        let function = image.functions.get(&target);
+        let name = function
+            .filter(|function| function.is_import_stub())
+            .and_then(|function| function.name.as_deref())
+            .filter(|name| vlk_prototypes::prototypes::exits_with_status(name));
+        let convention = Convention::of(image.isa, image.format, false);
+        name.is_some_and(|name| image.imports_from_c_library(name))
+            && (convention.arguments().first())
+                .and_then(|status| value(&self.known, &Expr::reg(*status, 32), image, &self.rules))
+                .is_some_and(|(status, _)| status != 0)
     }
 
     /// Completes the calls among `stmts[from..]`, the statements of one

@@ -83,7 +83,7 @@ pub fn record(name: &str, image: &Image) -> Option<LibraryRecord> {
     generated::record(name, image)
 }
 
-pub use control::{moves_control, never_returns};
+pub use control::{exits_with_status, moves_control, never_returns};
 pub use generated::{LibraryRecords, apply_records, i386_import, library_functions, record_name};
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

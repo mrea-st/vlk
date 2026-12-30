@@ -15,7 +15,7 @@ pub(crate) fn without_clearing<'a>(
     convention: Convention,
     blocks: &'a [Block],
 ) -> Cow<'a, [Block]> {
-    let cleared = cleared(image, addr, convention, blocks);
+    let (cleared, _) = cleared(image, addr, convention, blocks);
     if cleared.is_empty() {
         return Cow::Borrowed(blocks);
     }
@@ -30,6 +30,17 @@ pub(crate) fn without_clearing<'a>(
         }
     }
     Cow::Owned(blocks)
+}
+
+/// Whether the zero every return of `blocks` leaves in the first integer result register may be
+/// there only because the function clears its registers.
+pub(crate) fn clears_first(
+    image: &Image,
+    addr: u64,
+    convention: Convention,
+    blocks: &[Block],
+) -> bool {
+    cleared(image, addr, convention, blocks).1
 }
 
 /// Whether `block` returns with more than what a call right before that left, as a jump to
@@ -83,14 +94,20 @@ fn zeros(block: &Block) -> Vec<Zero> {
 /// The result registers that every return leaves cleared, where each clears one as well that no
 /// result comes back in: nothing else would set that. Nor would a function that makes an integer
 /// for nothing but its return set the first float one. A zero in the first integer one may be
-/// the result, unless float registers are cleared but not the first of them, which then has it.
-fn cleared(image: &Image, addr: u64, convention: Convention, blocks: &[Block]) -> Registers {
+/// the result, unless float registers are cleared but not the first of them, which then has it:
+/// it is not among them, and whether it is cleared is given beside them.
+fn cleared(
+    image: &Image,
+    addr: u64,
+    convention: Convention,
+    blocks: &[Block],
+) -> (Registers, bool) {
     let isa = image.isa;
     let none = Registers::default();
     let integers = convention.integer_results();
     let floats = convention.float_results();
     if convention.go_registers() || convention.go_assembly() {
-        return none;
+        return (none, false);
     }
     let mut cleared: Option<Registers> = None;
     for block in blocks.iter().filter(|block| returns(block)) {
@@ -105,7 +122,9 @@ fn cleared(image: &Image, addr: u64, convention: Convention, blocks: &[Block]) -
         }
         cleared = Some(cleared.map_or(here, |cleared| cleared.intersection(here)));
     }
-    let Some(cleared) = cleared else { return none };
+    let Some(cleared) = cleared else {
+        return (none, false);
+    };
     let low = |register| vlk_arch::arch::vector_half(isa, register) == Some(false);
     let high = |register| vlk_arch::arch::vector_half(isa, register) == Some(true);
     let scratch = convention.clobbered();
@@ -121,7 +140,7 @@ fn cleared(image: &Image, addr: u64, convention: Convention, blocks: &[Block]) -
             && crate::analysis::float_result::makes_integer(image, addr, blocks)
     };
     if !cleared.iter().any(shows) && !beside_result() {
-        return none;
+        return (none, false);
     }
     let written = |register: RegisterIndex| {
         let mut stmts = blocks.iter().flat_map(|block| &block.stmts);
@@ -136,5 +155,5 @@ fn cleared(image: &Image, addr: u64, convention: Convention, blocks: &[Block]) -
             results.insert(*register);
         }
     }
-    results
+    (results, first.is_some_and(|first| cleared.contains(*first)))
 }

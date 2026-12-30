@@ -1,7 +1,7 @@
 use crate::analysis::word_calls::Declared;
 use rustc_hash::FxHashSet;
 use std::time::Instant;
-use vlk_arch::arch::RegisterIndex;
+use vlk_arch::arch::{RETURN, RegisterIndex};
 use vlk_program::program::Program;
 use vlk_prototypes::prototypes;
 
@@ -430,9 +430,15 @@ fn apply_types(
         })
     });
     let never_returns = summary::summary(program, ir.addr).noreturn;
-    checked_in_time(deadline, "analysis::typing::apply_void_return", ir, |ir| {
-        typing::apply_void_return(ir, never_returns)
-    })?;
+    // The passes drop the copies of an argument that is put back to be returned.
+    let put_back = !never_returns
+        && ir.declaration.convention.arguments().contains(&RETURN)
+        && super::body_shown::of_code(program, ir.addr).is_some_and(|shown| shown.sets_result);
+    if !put_back {
+        checked_in_time(deadline, "analysis::typing::apply_void_return", ir, |ir| {
+            typing::apply_void_return(ir, never_returns)
+        })?;
+    }
     checked_in_time(
         deadline,
         "analysis::typing::apply_partial_return",

@@ -214,6 +214,37 @@ fn a_jump_to_a_function_ends_as_the_function_does() {
 }
 
 #[test]
+fn a_call_that_exits_with_its_status_ends_the_block() {
+    let ends = |library: Option<&str>, name: &str, status: Option<u64>| {
+        let mut image = Image::from_code(Isa::X86_64, START, vec![0; 64]);
+        image.imports.insert(0x3000, name.to_owned());
+        if let Some(library) = library {
+            image.import_libraries.insert(0x3000, library.to_owned());
+        }
+        let name = Some(name.to_owned());
+        upsert(&mut image.functions, CALLEE, name, None, NameSource::Plt);
+        let program = Program::new(image);
+        let call = bare(CallKind::Invoke, &program, Some(CALLEE));
+        let status =
+            status.map(|status| assign(Convention::SysV.arguments()[0], Expr::number(status)));
+        let mut stmts: Vec<Stmt> = status.into_iter().chain([call]).collect();
+        let ended = settle(&program, Rules::default(), Summary::default(), &mut stmts);
+        let trap = matches!(stmts.last().unwrap().kind, StmtKind::Trap(_));
+        assert_eq!(ended, trap, "{stmts:?}");
+        ended
+    };
+    let libc = Some("libc.so.6");
+    assert!(ends(libc, "error", Some(2)));
+    assert!(ends(libc, "error_at_line", Some(1)));
+    assert!(!ends(libc, "error", Some(0)));
+    assert!(!ends(libc, "error", None));
+    assert!(!ends(libc, "warning", Some(2)));
+    // Another library's function of the name may take a number and return.
+    assert!(!ends(Some("libreport.so.1"), "error", Some(2)));
+    assert!(!ends(None, "error", Some(2)));
+}
+
+#[test]
 fn what_is_known_is_written_into_the_statements_where_the_rules_fold() {
     let program = program(Isa::Mips32);
     let gp = 0x5a_4c90u64;

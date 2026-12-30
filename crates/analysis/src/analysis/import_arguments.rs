@@ -2068,6 +2068,7 @@ pub(super) fn written_for(program: &Program, addr: u64, blocks: &[Block]) -> ByC
         let counts = crate::lift::counts_floats_in(convention);
         // Whether the block has put a count there, or something else.
         let mut counted = None;
+        let mut guard = false;
         for (position, stmt) in block.stmts.iter().enumerate() {
             let known = written.iter().any(Option::is_some);
             if let Some(call) = stmt.call()
@@ -2132,11 +2133,16 @@ pub(super) fn written_for(program: &Program, addr: u64, blocks: &[Block]) -> ByC
                     counted = counted.filter(|_| read != counts);
                 });
                 if vlk_ir::ir::visit::statement_writes_register(stmt, counts) {
-                    let count = match &stmt.kind {
-                        StmtKind::Assign { value, .. } => crate::lift::low_byte(value),
+                    let value = match &stmt.kind {
+                        StmtKind::Assign { value, .. } => Some(value),
                         _ => None,
                     };
-                    counted = Some(count.is_some_and(|count| count <= 8));
+                    let count = value.and_then(crate::lift::low_byte);
+                    // Code leaves no copy of the guard of its frame in a register, call or not.
+                    counted =
+                        (!guard || count != Some(0)).then(|| count.is_some_and(|count| count <= 8));
+                    guard = value
+                        .is_some_and(|value| super::stack_protector::reads_guard(image, value));
                 }
             }
             let place = |register| registers.iter().position(|each| *each == register);

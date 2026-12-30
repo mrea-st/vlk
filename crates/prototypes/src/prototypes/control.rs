@@ -45,6 +45,13 @@ pub fn never_returns(name: &str) -> bool {
     NORETURN.binary_search(&name).is_ok()
 }
 
+/// Whether the C library's function of the name exits where its first argument, a status, is
+/// not zero.
+#[must_use]
+pub fn exits_with_status(name: &str) -> bool {
+    matches!(name, "error" | "error_at_line")
+}
+
 /// Whether a call may return more than once, or go on where another call did: what the
 /// caller keeps in its frame must then stay there.
 #[must_use]

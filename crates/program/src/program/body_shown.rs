@@ -15,6 +15,9 @@ pub struct BodyShown {
     pub written: Registers,
     /// Whether it returns a value of its own.
     pub returns_value: bool,
+    /// Whether an instruction that does nothing else puts a value in the return register that
+    /// a return finds there, no constant.
+    pub sets_result: bool,
     /// Whether it assigns the return register or calls anything.
     pub writes_result: bool,
     /// Whether it leaves a value in the second integer result register for nothing but its

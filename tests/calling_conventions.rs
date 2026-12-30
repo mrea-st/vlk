@@ -1200,6 +1200,24 @@ void more(long a, long b, long c) { quiet("%ld %ld units\n", c, a); plain(7, a);
     assert_passed(&mut binary, "more", "plain", &[2]);
 }
 
+/// Code clears the register that held the guard of its frame, which is no count of float
+/// registers for the call after it.
+#[test]
+fn a_cleared_guard_is_no_count_of_float_registers() {
+    let source = r#"
+__asm__(".text; .globl stub; .type stub, @function; stub: xorl %eax, %eax; ret; .size stub, .-stub;");
+int stub(const char *, long); void use(long *); extern long g;
+#define GUARD(slot) __asm__ volatile("movq %%fs:0x28, %%rax; movq %%rax, %0; xorl %%eax, %%eax" \
+    : "=m"(slot) : : "rax", "cc")
+long first(long a, long b, long c) { long slot; GUARD(slot); g = stub("one", 5); use(&slot); return c; }
+long later(long a, long b, long c) { use(&a); if (g) g = stub("two", 7); return c; }
+"#;
+    let mut binary = functions("x86_64-linux-gnu", "guard-cleared", &[], source);
+    for name in ["first", "later"] {
+        assert_passed(&mut binary, name, "stub", &[2]);
+    }
+}
+
 /// A variadic function saves no float register that holds a named argument. The call passes it
 /// before every further argument.
 #[test]
@@ -1378,6 +1396,120 @@ long use(long a, long b, double x) {
                 }
             }
         }
+    }
+}
+
+/// The first result register is cleared as well. A function whose zero there no caller reads
+/// returns nothing, and one whose zero a caller reads returns it.
+#[test]
+fn a_cleared_register_no_caller_reads_is_no_result() {
+    let source = "
+#define F __attribute__((noinline, weak))
+extern long g, h;
+F void nothing(long a) { g = a + h; }
+F long zero(long a) { g = a * h; return 0; }
+long use(long a) { nothing(a); g = h * 3; return zero(a) + a; }
+";
+    for (target, levels) in [
+        ("x86_64-linux-gnu", &["-O0", "-O2"][..]),
+        // Optimized, a store comes after the zero, as it may after that of `return 0`.
+        ("aarch64-linux-gnu", &["-O0"]),
+    ] {
+        for level in levels {
+            for cleared in ["used-gpr", "used", "all"] {
+                let cleared = format!("-fzero-call-used-regs={cleared}");
+                let mut binary = functions(target, "cleared-first", &[level, &cleared], source);
+                for head in ["void nothing(", "int32_t zero("] {
+                    let name = head.split([' ', '(']).nth(1).unwrap();
+                    let code = printed(&mut binary, name);
+                    let own = code.lines().any(|line| line.starts_with(head));
+                    assert!(own, "{target} {level} {cleared}: {code}");
+                }
+            }
+        }
+    }
+}
+
+/// The check of the stack guard leaves the guard, its copy or their difference in a register,
+/// which is no result of a function that returns nothing.
+#[test]
+fn what_a_check_of_the_guard_compares_is_no_result() {
+    let source = "
+void fill(char *); void *out; int print(void *, const char *, __builtin_va_list); long g;
+void note(const char *format, ...) {
+    __builtin_va_list list; __builtin_va_start(list, format); print(out, format, list);
+    __builtin_va_end(list); }
+int level(int n, const char *format, ...) {
+    if (n > 3) return 0;
+    __builtin_va_list list; __builtin_va_start(list, format); int r = print(out, format, list);
+    __builtin_va_end(list); return r; }
+void clear(long a) { char b[64]; fill(b); g = a + b[3]; }
+long word(long a) { char b[64]; fill(b); return a + b[3]; }
+";
+    for target in ["x86_64-linux-gnu", "i386-linux-gnu"] {
+        for level in ["-O0", "-O2"] {
+            let options = [level, "-fstack-protector-all"];
+            let mut binary = functions(target, "guarded", &options, source);
+            for head in ["void note(", "int level(", "void clear(", "int word("] {
+                let (kind, name) = head.trim_end_matches('(').split_once(' ').unwrap();
+                let code = printed(&mut binary, name);
+                let start = format!(" {name}(");
+                let mut lines = code.lines();
+                let own = lines.any(|line| line.starts_with(kind) && line.contains(&start));
+                let checked = code.contains("stack_chk");
+                assert!(own && !checked, "{target} {level} {name}: {code}");
+            }
+        }
+    }
+}
+
+/// The same where the difference is taken in the register of the result, over a block that
+/// only jumps to the failure, and beside a call the function ends in.
+#[test]
+fn the_difference_of_the_guard_from_its_copy_is_no_result() {
+    let entry = "subq $24, %rsp; movq %fs:40, %rax; movq %rax, 8(%rsp); xorl %eax, %eax";
+    let check = "movq 8(%rsp), %rax; subq %fs:40, %rax";
+    let last = "movq g(%rip), %rax; movq %rax, h(%rip); ret";
+    let fails = "call __stack_chk_fail";
+    let bodies = [
+        (
+            "plain",
+            format!("{entry}; call other; {check}; jne 1f; addq $24, %rsp; ret; 1: {fails}"),
+        ),
+        (
+            "over",
+            format!(
+                "{entry}; call other; {check}; je 2f; jmp 1f; 3: ud2; 1: {fails}; 2: addq $24, %rsp; ret"
+            ),
+        ),
+        (
+            "ends",
+            format!(
+                "{entry}; testl %edi, %edi; je 2f; call other; {check}; jne 1f; addq $24, %rsp; ret; \
+            2: {check}; jne 1f; addq $24, %rsp; jmp last; 1: {fails}"
+            ),
+        ),
+        ("last", last.to_owned()),
+        (
+            "user",
+            "subq $8, %rsp; movl $1, %edi; call ends; movl $1, %eax; addq $8, %rsp; ret".to_owned(),
+        ),
+    ];
+    let source: String = bodies
+        .iter()
+        .map(|(name, body)| {
+            format!(
+                "__asm__(\".text; .globl {name}; .type {name}, @function; {name}: {body}; \
+                 .size {name}, .-{name}\");\n"
+            )
+        })
+        .collect();
+    let mut binary = functions("x86_64-linux-gnu", "difference", &["-O2"], &source);
+    for (name, _) in &bodies[..4] {
+        let code = printed(&mut binary, name);
+        let head = format!("void {name}(");
+        let nothing = code.lines().any(|line| line.starts_with(&head));
+        assert!(nothing && !code.contains("stack_chk"), "{code}");
     }
 }
 

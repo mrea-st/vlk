@@ -116,6 +116,7 @@ pub fn lift_with(
 ) -> Result<Vec<Block>, LiftError> {
     let mut blocks = lift_unpaired(program, addr, size, extra_targets, summaries)?;
     complete_calls(program, addr, &mut blocks, summaries);
+    super::stack_protector::forget_compared(program.image(), addr, &mut blocks);
     Ok(blocks)
 }
 

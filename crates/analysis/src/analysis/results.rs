@@ -245,6 +245,7 @@ fn integers_taken(
 pub(super) fn shown_by(image: &Image, blocks: &[Block]) -> BodyShown {
     BodyShown {
         returns_value: returns_value(image.isa, blocks),
+        sets_result: kept::sets_result(blocks),
         writes_result: writes_result(blocks),
         results: result_fates(image, blocks).into(),
         further_results: further_uses(image, blocks).into(),
@@ -896,7 +897,18 @@ pub(super) fn returns_value(isa: Isa, blocks: &[Block]) -> bool {
                 continue;
             }
             if vlk_ir::ir::visit::statement_writes_register(stmt, RETURN) {
-                if matches!(&stmt.kind, StmtKind::Assign { value, .. }
+                let nothing = matches!(
+                    &stmt.kind,
+                    StmtKind::Assign {
+                        value: Expr::Apply {
+                            op: Operation::Undefined,
+                            ..
+                        },
+                        ..
+                    }
+                );
+                if !nothing
+                    && matches!(&stmt.kind, StmtKind::Assign { value, .. }
                     if !used || matches!(value, Expr::Const(value, _)
                         if vlk_arch::arch::stores_constant(isa, *value)))
                 {
@@ -1121,37 +1133,49 @@ pub(super) fn forget_jump_targets(
     let successors = vlk_ir::ir::cfg::Cfg::normal(blocks).successors;
     for &(block, register) in held {
         let jump = blocks[block].stmts.len() - 1;
-        let result = Followed {
-            register,
-            instead: None,
-        };
-        // A call that counts the floats it passes there sets the count itself.
-        let mut handed = |call: &Stmt| match &call.kind {
-            StmtKind::Call(call)
-                if crate::lift::counts_floats_in(call.convention) == Some(register) =>
-            {
-                Fate::Unused
-            }
-            _ if crate::lift::called(image, call)
-                .and_then(|target| named_callee(image, target).arguments)
-                .is_some_and(|named| named.registers().any(|taken| taken == register)) =>
-            {
-                Fate::Read
-            }
-            _ => Fate::Unused,
-        };
-        if fate(blocks, &successors, (block, jump), result, &mut handed) == Fate::Read {
-            continue;
-        }
-        let forgotten = Stmt::assign(
-            vlk_ir::ir::RegRef {
-                index: register,
-                width: vlk_arch::arch::pointer_bits(image.isa),
-            },
-            Expr::apply(Operation::Undefined, Vec::new()),
-        );
-        blocks[block].stmts.insert(jump, forgotten);
+        forget_unread(image, blocks, &successors, (block, jump), register);
     }
+}
+
+/// Leaves no value in `register` at `from`, a block and a position in it, where nothing after
+/// it reads the register but returns and calls not known to take it.
+pub(super) fn forget_unread(
+    image: &Image,
+    blocks: &mut [Block],
+    successors: &vlk_ir::ir::cfg::Lists<usize>,
+    from: (usize, usize),
+    register: RegisterIndex,
+) {
+    let result = Followed {
+        register,
+        instead: None,
+    };
+    // A call that counts the floats it passes there sets the count itself.
+    let mut handed = |call: &Stmt| match &call.kind {
+        StmtKind::Call(call)
+            if crate::lift::counts_floats_in(call.convention) == Some(register) =>
+        {
+            Fate::Unused
+        }
+        _ if crate::lift::called(image, call)
+            .and_then(|target| named_callee(image, target).arguments)
+            .is_some_and(|named| named.registers().any(|taken| taken == register)) =>
+        {
+            Fate::Read
+        }
+        _ => Fate::Unused,
+    };
+    if fate(blocks, successors, from, result, &mut handed) == Fate::Read {
+        return;
+    }
+    let forgotten = Stmt::assign(
+        vlk_ir::ir::RegRef {
+            index: register,
+            width: vlk_arch::arch::pointer_bits(image.isa),
+        },
+        Expr::apply(Operation::Undefined, Vec::new()),
+    );
+    blocks[from.0].stmts.insert(from.1, forgotten);
 }
 
 /// Whether `register` is an argument register of a call, or where it counts the floats it

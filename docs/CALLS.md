@@ -143,7 +143,8 @@ its parameter are not printed.
 
 A program may be compiled to clear registers before a function returns. Where every return clears a
 register that no result comes back in, a cleared register is no further result. The first integer
-register still counts as one, so a function that returns nothing may print `return 0`.
+register counts as one where a caller reads it, or where no code calls the function directly, which
+then prints `return 0` though it may return nothing.
 
 ## Calls through pointers
 

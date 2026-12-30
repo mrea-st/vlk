@@ -991,6 +991,16 @@ impl Image {
             .collect()
     }
 
+    /// Whether the file takes `name` from the C library of an ELF system: its version tells,
+    /// or that the file needs no other library.
+    pub fn imports_from_c_library(&self, name: &str) -> bool {
+        self.imports.iter().any(|(slot, import)| {
+            import == name
+                && (self.import_libraries.get(slot))
+                    .is_some_and(|library| library == "libc.so" || library.starts_with("libc.so."))
+        })
+    }
+
     /// Where the values are that the code compares to see its stack frames intact.
     pub fn stack_guards(&self) -> &[u64] {
         self.stack_guards.get_or_init(|| {

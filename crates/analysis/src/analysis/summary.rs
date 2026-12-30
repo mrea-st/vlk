@@ -1834,7 +1834,7 @@ pub(super) fn whole(image: &Image, addr: u64, blocks: &[Block]) -> vlk_ir::ir::F
 
 /// Whether some path from the entry reaches a return, an unknown jump, or
 /// the end of the code; a call that does not return ends its block in a trap.
-fn can_return(blocks: &[Block]) -> bool {
+pub(super) fn can_return(blocks: &[Block]) -> bool {
     let cfg = vlk_ir::ir::cfg::Cfg::normal(blocks);
     let runs_off = |block: usize| {
         block + 1 == blocks.len() && vlk_ir::ir::cfg::runs_on(blocks[block].stmts.last())

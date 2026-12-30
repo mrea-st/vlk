@@ -1845,6 +1845,62 @@ fn a_call_whose_only_argument_nothing_settles_is_noted() {
     }
 }
 
+/// An argument that a function keeps elsewhere and puts back is its result, whatever a call in
+/// between takes. What it only leaves where it came is none.
+#[test]
+fn an_argument_put_back_for_the_return_is_returned() {
+    let functions = [
+        ("quiet", "push {r4, lr}; movs r4, #0; pop {r4, pc}"),
+        (
+            "saved",
+            "push {r4, lr}; mov r4, r0; bl quiet; mov r0, r4; pop {r4, pc}",
+        ),
+        (
+            "spilled",
+            "push {r7, lr}; sub sp, #8; str r0, [sp, #4]; bl quiet; ldr r0, [sp, #4]; \
+             add sp, #8; pop {r7, pc}",
+        ),
+        (
+            "moved",
+            "mov r3, r0; movs r0, #1; str r0, [r1]; mov r0, r3; bx lr",
+        ),
+        (
+            "either",
+            "cmp r1, #0; beq 1f; push {r4, lr}; mov r4, r0; bl quiet; movs r0, r4; \
+             pop {r4, pc}; 1: bx lr",
+        ),
+        // The word after it reads as `subs r0, #0x5f`.
+        ("stored", "str r1, [r2]; bx lr; .short 0x385f, 0x4770"),
+    ];
+    let mut source = String::new();
+    for (name, body) in functions {
+        source += &format!(
+            "__asm__(\".text; .thumb; .syntax unified; .globl {name}; .type {name}, %function; \
+             {name}: {body}; .size {name}, .-{name}\");\n"
+        );
+    }
+    let flags = ["--target=thumbv7m-none-eabi", "-O2"];
+    let Some(mut binary) = common::compiler::object("put-back", &flags, &source) else {
+        return;
+    };
+    for (name, returned) in [
+        ("saved", true),
+        ("spilled", true),
+        ("moved", true),
+        ("either", true),
+        ("stored", false),
+    ] {
+        let address = binary.find(name).unwrap().addr;
+        let code = binary.decompile(address, None).unwrap();
+        assert_eq!(code.contains("return a0;"), returned, "{code}");
+        assert_eq!(
+            code.contains(&format!(" {name}(int32_t a0")),
+            returned,
+            "{code}"
+        );
+    }
+}
+
 /// The second word of a result that a function leaves as it came on one way, with a test of it
 /// that changes nothing there, is no parameter where no call sets it. It is one where they do.
 #[test]

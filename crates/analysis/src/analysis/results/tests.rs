@@ -277,6 +277,13 @@ fn explicit_return_assignment_is_not_an_incidental_result() {
         &block(vec![result.clone(), store.clone(), ret.clone()])
     ));
     assert!(!super::returns_value(AArch64, &block(vec![ret.clone()])));
+    // What a jump through a table or a check of the guard left.
+    let nothing = Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new());
+    let left = assign(vlk_arch::arch::RETURN, nothing);
+    assert!(!super::returns_value(
+        AArch64,
+        &block(vec![left, ret.clone()])
+    ));
     // AArch64 stores zero from its zero register, and 32-bit ARM has none.
     for (isa, constant, explicit) in [(AArch64, 0, true), (AArch64, 1, false), (Arm32, 0, false)] {
         let stored = block(vec![

@@ -56,7 +56,11 @@ fn shown(program: &Program, addr: u64, blocks: &[Block]) -> BodyShown {
         let second = convention.integer_results().get(1);
         second.is_some_and(|second| super::results::leaves(program, &returning, *second, constants))
     });
+    let by_blocks = super::results::shown_by(image, blocks);
     BodyShown {
+        // Of a zero that may only clear the register, the callers tell.
+        returns_value: by_blocks.returns_value
+            && !super::results::cleared::clears_first(image, addr, convention, blocks),
         callees: callees(image, addr, blocks),
         read,
         written,
@@ -67,7 +71,7 @@ fn shown(program: &Program, addr: u64, blocks: &[Block]) -> BodyShown {
         written_for: super::import_arguments::written_for(program, addr, blocks),
         after_calls: super::float_result::after_calls(image, blocks),
         vectors: super::wide_values::uses_vectors(program, blocks),
-        ..super::results::shown_by(image, blocks)
+        ..by_blocks
     }
 }
 

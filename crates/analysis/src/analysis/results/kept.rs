@@ -9,8 +9,8 @@ use std::sync::Arc;
 use vlk_arch::arch::{RETURN, RegisterIndex};
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use vlk_ir::ir::visit::{for_each_read, for_each_write};
-use vlk_ir::ir::{Block, Expr, Stmt, StmtKind};
+use vlk_ir::ir::visit::{for_each_read, for_each_write, low_word, statement_writes_register};
+use vlk_ir::ir::{Block, Expr, Operation, Stmt, StmtKind, is_temp};
 use vlk_loader::loader::Image;
 use vlk_program::program::{BodyShown, Program, ResultUse, ReturnedArguments};
 use vlk_types::types::{Convention, Registers};
@@ -81,6 +81,51 @@ pub(in crate::analysis) fn untouched(image: &Image, addr: u64, blocks: &[Block])
                 }
             },
         );
+    }
+    found
+}
+
+/// Whether an instruction that does nothing else puts a value in the return register that a
+/// return of `blocks` finds there. A constant may only clear it, and a load of several
+/// registers may only free their stack.
+pub(super) fn sets_result(blocks: &[Block]) -> bool {
+    let sets = |block: &Block, stmt: &Stmt| {
+        let StmtKind::Assign { dest, value } = &stmt.kind else {
+            return false;
+        };
+        let nothing = matches!(
+            low_word(value),
+            Expr::Const(..)
+                | Expr::Reg { index: RETURN, .. }
+                | Expr::Apply {
+                    op: Operation::Undefined,
+                    ..
+                }
+        );
+        let besides = |other: &Stmt| {
+            other.at == stmt.at
+                && matches!(&other.kind, StmtKind::Assign { dest, .. }
+                    if dest.index != RETURN && !is_temp(dest.index))
+        };
+        dest.index == RETURN && !nothing && !block.stmts.iter().any(besides)
+    };
+    // What follows a function up to the next one may be data that reads as code.
+    let mut found = false;
+    let mut seen = FxHashSet::default();
+    let mut work = vec![(0, false)];
+    let successors = LazyCell::new(|| vlk_ir::ir::cfg::Cfg::normal(blocks).successors);
+    while let Some((index, mut set)) = work.pop() {
+        if found || index >= blocks.len() || !seen.insert((index, set)) {
+            continue;
+        }
+        for stmt in &blocks[index].stmts {
+            if matches!(stmt.kind, StmtKind::Ret { .. }) {
+                found |= set;
+            } else if statement_writes_register(stmt, RETURN) {
+                set = sets(&blocks[index], stmt);
+            }
+        }
+        work.extend(successors[index].iter().map(|next| (*next, set)));
     }
     found
 }
