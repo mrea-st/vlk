@@ -247,13 +247,8 @@ return 0;
                 ranges: Vec::new(),
             };
             let scratch = scratch_dir(&format!("com-{arch}-{function}"));
-            let flags: &[&str] = if cfg!(target_os = "macos") {
-                &["-arch", "x86_64", "-Wl,-pagezero_size,0x1000"]
-            } else {
-                &[]
-            };
             for level in LEVELS {
-                let executable = build(&program, &scratch, level, flags);
+                let executable = build(&program, &scratch, level, LOW_PAGES);
                 let output = Command::new(executable).output().unwrap();
                 assert!(
                     output.status.success(),

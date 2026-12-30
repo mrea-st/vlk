@@ -117,18 +117,13 @@ static uint64_t vlk_call(int k, const uint64_t *a) {
         text: format!("{HEADER}{support}{driver}"),
         ranges: Vec::new(),
     };
-    let args: &[&str] = if cfg!(target_os = "macos") {
-        &["-arch", "x86_64", "-Wl,-pagezero_size,0x1000"]
-    } else {
-        &[]
-    };
     let address = 0x3002_0000 - 4;
     let mut requests = String::new();
     for (function, seed) in [(0, 2), (1, 3), (2, 4), (0, 2)] {
         requests.push_str(&request_run(function, seed, &[address]));
     }
     for level in LEVELS {
-        let executable = build(&source, &scratch, level, args);
+        let executable = build(&source, &scratch, level, LOW_PAGES);
         let output = run_once(&executable, &requests);
         let rows: Vec<_> = output.lines().collect();
         assert_eq!(rows.len(), 4, "{level}: {output}");
@@ -198,5 +193,24 @@ static uint64_t vlk_call(int k, const uint64_t *a) {
     for index in [4, 5] {
         assert_eq!(rows[index], "no answer within 10 s", "{output}");
     }
+    std::fs::remove_dir_all(scratch).unwrap();
+}
+
+/// Code of a 32-bit target writes at fixed addresses, which are to be none of the driver's own.
+#[test]
+fn a_program_for_low_pages_keeps_its_own_data_away_from_them() {
+    let scratch = scratch_dir("low-pages");
+    let source = Program {
+        text: "#include <stdio.h>\nstatic char own[1 << 17];\n\
+               int main(void) { printf(\"%zx\\n\", (size_t)own); return 0; }\n"
+            .to_owned(),
+        ranges: Vec::new(),
+    };
+    let program = build(&source, &scratch, "-O0", LOW_PAGES);
+    let places: BTreeSet<u64> = (0..8)
+        .map(|_| u64::from_str_radix(run_once(&program, "").trim(), 16).unwrap())
+        .collect();
+    let apart = |at: &u64| (0x10_0000..0x20_0000).contains(at) || *at > u64::from(u32::MAX);
+    assert!(places.iter().all(apart), "{places:x?}");
     std::fs::remove_dir_all(scratch).unwrap();
 }

@@ -183,13 +183,8 @@ fn i386_stack_protected_register_inputs_preserve_bytes() {
             ),
             ranges: Vec::new(),
         };
-        let flags: &[&str] = if cfg!(target_os = "macos") {
-            &["-arch", "x86_64", "-Wl,-pagezero_size,0x1000"]
-        } else {
-            &[]
-        };
         for level in LEVELS {
-            let executable = build(&program, &scratch, level, flags);
+            let executable = build(&program, &scratch, level, LOW_PAGES);
             let output = Command::new(executable).output().unwrap();
             assert!(output.status.success(), "{:?}\n{code}", output.status);
         }

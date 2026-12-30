@@ -32,6 +32,16 @@ pub fn compiler() -> PathBuf {
 }
 pub const FLAGS: [&str; 4] = ["-fwrapv", "-fno-strict-aliasing", "-ffp-contract=off", "-w"];
 
+/// What a program needs to map the pages a 32-bit target has. macOS puts all that a program
+/// has itself right after the page it leaves out at zero, moved up by some random distance:
+/// not moved, it lies between the pages below 0x100000, which the driver never maps, and the
+/// addresses of the fixtures.
+pub const LOW_PAGES: &[&str] = if cfg!(target_os = "macos") {
+    &["-arch", "x86_64", "-Wl,-pagezero_size,0x100000,-no_pie"]
+} else {
+    &[]
+};
+
 /// What compiling a target's code on the host needs beyond `FLAGS`: a 32-bit
 /// target's structures keep its 4-byte pointers through the qualifier that
 /// extension gives.
@@ -1425,12 +1435,11 @@ pub fn check_batch(
     if let Some(candidate) = candidates.first() {
         arguments.extend(target_flags(candidate.ir.isa));
     }
-    if cfg!(target_os = "macos")
-        && candidates
-            .first()
-            .is_some_and(|candidate| vlk::arch::pointer_bytes(candidate.ir.isa) == 4)
+    if candidates
+        .first()
+        .is_some_and(|candidate| vlk::arch::pointer_bytes(candidate.ir.isa) == 4)
     {
-        arguments.extend(["-arch", "x86_64", "-Wl,-pagezero_size,0x1000"]);
+        arguments.extend(LOW_PAGES);
     }
     let compiler_args = arguments.as_slice();
     let started = std::time::Instant::now();
@@ -2249,7 +2258,9 @@ pub fn describe(ran: &ExecutionOutcome, mask: u64) -> String {
 
 pub fn parse_execution_outcome(line: &str) -> ExecutionOutcome {
     let mut words = line.split_whitespace().peekable();
-    let hex = |word: &str| u64::from_str_radix(word, 16).expect("a hex value");
+    let hex = |word: &str| {
+        u64::from_str_radix(word, 16).unwrap_or_else(|error| panic!("{line:?}: {error}"))
+    };
     let kind = words.next();
     let value = match kind {
         Some("v") => hex(words.next().expect("a value")),
