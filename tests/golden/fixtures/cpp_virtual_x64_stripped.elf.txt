@@ -27,7 +27,7 @@ struct S3 { uint8_t gap_0x0[0x8]; uint32_t f_8; uint32_t f_c; };
 extern uint64_t g_204610; /* address: 0x204610 */
 extern uint8_t g_202588; /* address: 0x202588 */
 extern uint8_t g_2025b8; /* address: 0x2025b8 */
-extern uint8_t g_203610; /* address: 0x203610 */
+extern uint8_t g_203610[]; /* address: 0x203610 */
 
 int32_t sub_201430(struct S1 *a0);
 int32_t sub_201470(struct S2 *a0, uint32_t a1);
@@ -51,7 +51,7 @@ void sub_2013a0(void) {
 int64_t sub_2013b0(uint64_t a0) {
     uint64_t v1 = g_204610;
     g_204610 = (a0 + 15 & 0xfffffffffffffff0) + v1;
-    return (uintptr_t)&g_203610 + v1;
+    return (uintptr_t)g_203610 + v1;
 }
 -- references
 0x203610 .bss
@@ -138,7 +138,7 @@ int32_t sub_201470(struct S2 *a0, uint32_t a1) {
 /* ref: 0x204610 .bss */
 int32_t sub_201480(int32_t a0) {
     uint64_t v1 = g_204610;
-    struct S1 *v2 = (struct S1 *)((uintptr_t)&g_203610 + v1);
+    struct S1 *v2 = (struct S1 *)((uintptr_t)g_203610 + v1);
     g_204610 = v1 + 16;
     sub_201420(v2, a0);
     int32_t v3 = sub_201430(v2); /* via vtable slot 2 */
@@ -156,7 +156,7 @@ int32_t sub_201480(int32_t a0) {
 /* ref: 0x204610 .bss */
 int32_t sub_2014e0(int32_t a0, int32_t a1, int32_t a2) {
     uint64_t v2 = g_204610;
-    struct S2 *v3 = (struct S2 *)((uintptr_t)&g_203610 + v2);
+    struct S2 *v3 = (struct S2 *)((uintptr_t)g_203610 + v2);
     g_204610 = v2 + 16;
     sub_201440(v3, a0, a1);
     return sub_201470(v3, a2); /* via vtable slot 3 */

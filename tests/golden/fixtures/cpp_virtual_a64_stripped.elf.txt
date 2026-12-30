@@ -27,7 +27,7 @@ struct S3 { uint8_t gap_0x0[0x8]; uint32_t f_8; uint32_t f_c; };
 extern uint64_t g_2315c8; /* address: 0x2315c8 */
 extern uint8_t g_220548; /* address: 0x220548 */
 extern uint8_t g_220578; /* address: 0x220578 */
-extern uint8_t g_2305c8; /* address: 0x2305c8 */
+extern uint8_t g_2305c8[]; /* address: 0x2305c8 */
 
 int32_t sub_21040c(struct S1 *a0);
 int32_t sub_210438(struct S2 *a0, uint32_t a1);
@@ -51,7 +51,7 @@ void sub_210394(void) {
 int64_t sub_210398(uint64_t a0) {
     uint64_t v1 = g_2315c8;
     g_2315c8 = v1 + (a0 + 15 & 0xfffffffffffffff0);
-    return (uintptr_t)&g_2305c8 + v1;
+    return (uintptr_t)g_2305c8 + v1;
 }
 -- references
 0x2305c8 .bss
@@ -139,9 +139,9 @@ int32_t sub_210438(struct S2 *a0, uint32_t a1) {
 int32_t sub_21044c(int32_t a0) {
     uint64_t v1 = g_2315c8;
     g_2315c8 = v1 + 16;
-    sub_2103f8((void *)((uintptr_t)&g_2305c8 + v1), a0);
-    int32_t v2 = sub_21040c((void *)((uintptr_t)&g_2305c8 + v1)); /* via vtable slot 2 */
-    sub_210530((uintptr_t)&g_2305c8 + v1); /* via vtable slot 1 */
+    sub_2103f8((void *)((uintptr_t)g_2305c8 + v1), a0);
+    int32_t v2 = sub_21040c((void *)((uintptr_t)g_2305c8 + v1)); /* via vtable slot 2 */
+    sub_210530((uintptr_t)g_2305c8 + v1); /* via vtable slot 1 */
     return v2;
 }
 -- references
@@ -156,8 +156,8 @@ int32_t sub_21044c(int32_t a0) {
 int32_t sub_2104b8(int32_t a0, int32_t a1, int32_t a2) {
     uint64_t v1 = g_2315c8;
     g_2315c8 = v1 + 16;
-    sub_210418((void *)((uintptr_t)&g_2305c8 + v1), a0, a1);
-    return sub_210438((void *)((uintptr_t)&g_2305c8 + v1), a2); /* via vtable slot 3 */
+    sub_210418((void *)((uintptr_t)g_2305c8 + v1), a0, a1);
+    return sub_210438((void *)((uintptr_t)g_2305c8 + v1), a2); /* via vtable slot 3 */
 }
 -- references
 0x2305c8 .bss

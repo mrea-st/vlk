@@ -1292,14 +1292,15 @@
 /* vlk prelude */
 #include <stdint.h>
 
+struct S462 { uint8_t gap_0x0[0x10]; uint32_t f_10; };
 struct go_string { uint8_t * ptr; int64_t len; };
 struct vlk_results2 { int64_t r0; int64_t r1; };
 
+extern struct S462 type_int; /* address: 0x46d4a0 */
 extern uint8_t g_4968b8; /* address: 0x4968b8 */
-extern uint8_t type_int; /* address: 0x46d4a0 */
 extern uint8_t type_string; /* address: 0x46d260 */
 
-int32_t main_kindName(uint32_t *a0, int64_t a1);
+int32_t main_kindName(struct S462 *a0, int64_t a1);
 int64_t main_add(uint64_t a0, uint64_t a1);
 int64_t main_sumSlice(uint64_t *a0, int64_t a1);
 int64_t runtime_gwrite(int64_t a0, int64_t a1, int64_t a2);
@@ -1370,11 +1371,11 @@ int64_t main_sumSlice(uint64_t *a0, int64_t a1) {
 /* vlk pseudo-C: main.kindName @ 0x466ce0 */
 /* ref: 0x46d260 .rodata */
 /* ref: 0x46d4a0 .rodata */
-int32_t main_kindName(uint32_t *a0, int64_t a1) {
+int32_t main_kindName(struct S462 *a0, int64_t a1) {
     if (a0 == 0) {
         return 0;
     }
-    int32_t v1 = a0[4];
+    int32_t v1 = a0->f_10;
     switch (v1) {
     case 125357496:
         if ((uintptr_t)a0 == (uintptr_t)&type_string) {
@@ -1427,7 +1428,7 @@ void main_main(void) {
     runtime_printint(local_1);
     runtime_printnl();
     runtime_printunlock();
-    local_3 = main_kindName((uint32_t *)&type_int, (uintptr_t)&g_4968b8);
+    local_3 = main_kindName(&type_int, (uintptr_t)&g_4968b8);
     runtime_printlock();
     runtime_printint(local_3);
     runtime_printnl();

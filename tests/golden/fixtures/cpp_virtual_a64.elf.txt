@@ -29,7 +29,7 @@ struct vlk_scaled_slot_3_object { struct vlk_scaled_slot_3_vtable *vtable; };
 struct vlk_scaled_slot_3_vtable { uint64_t slots[3]; uint64_t (*scaled)(); };
 
 extern uint64_t _ZL4used; /* address: 0x2315c8 */
-extern uint8_t _ZL5arena; /* address: 0x2305c8 */
+extern uint8_t _ZL5arena[]; /* address: 0x2305c8 */
 extern uint8_t _ZTV4Rect[]; /* address: 0x220568 */
 extern uint8_t _ZTV6Square[]; /* address: 0x220538 */
 
@@ -55,7 +55,7 @@ void __cxa_pure_virtual_210394(void) {
 int64_t operator_new_210398(uint64_t a0) {
     uint64_t v1 = _ZL4used;
     _ZL4used = v1 + (a0 + 15 & 0xfffffffffffffff0);
-    return (uintptr_t)&_ZL5arena + v1;
+    return (uintptr_t)_ZL5arena + v1;
 }
 -- references
 0x2305c8 .bss
@@ -143,9 +143,9 @@ int32_t Rect__scaled(struct S2 *a0, uint32_t a1) {
 int32_t square_area(int32_t a0) {
     uint64_t v1 = _ZL4used;
     _ZL4used = v1 + 16;
-    Square__Square((void *)((uintptr_t)&_ZL5arena + v1), a0);
-    int32_t v2 = Square__area((void *)((uintptr_t)&_ZL5arena + v1)); /* via vtable slot 2 */
-    Square___Square((uintptr_t)&_ZL5arena + v1); /* via vtable slot 1 */
+    Square__Square((void *)((uintptr_t)_ZL5arena + v1), a0);
+    int32_t v2 = Square__area((void *)((uintptr_t)_ZL5arena + v1)); /* via vtable slot 2 */
+    Square___Square((uintptr_t)_ZL5arena + v1); /* via vtable slot 1 */
     return v2;
 }
 -- references
@@ -160,8 +160,8 @@ int32_t square_area(int32_t a0) {
 int32_t rect_scaled(int32_t a0, int32_t a1, int32_t a2) {
     uint64_t v1 = _ZL4used;
     _ZL4used = v1 + 16;
-    Rect__Rect((void *)((uintptr_t)&_ZL5arena + v1), a0, a1);
-    return Rect__scaled((void *)((uintptr_t)&_ZL5arena + v1), a2); /* via vtable slot 3 */
+    Rect__Rect((void *)((uintptr_t)_ZL5arena + v1), a0, a1);
+    return Rect__scaled((void *)((uintptr_t)_ZL5arena + v1), a2); /* via vtable slot 3 */
 }
 -- references
 0x2305c8 .bss
