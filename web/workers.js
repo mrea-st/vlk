@@ -24,7 +24,7 @@ const MEMORY = /** @type {any} */ (navigator).deviceMemory ?? 8;
 const KEPT = Math.min(MEMORY / 8, 1) * (256 << 20);
 
 /** About the bytes a worker takes for the module, the file, and what it finds of the functions. */
-const memoryFor = (size, functions) => (20 << 20) + 3 * size + functions * 9 * 1024;
+const memoryFor = (size, functions) => (20 << 20) + size + functions * 9 * 1024;
 
 /** Whether a worker cannot compare all functions: a module has at most 4 GB, a small device less. */
 const isTooLarge = (size, functions) => memoryFor(size, functions) > Math.min(MEMORY / 2, 4) * 2 ** 30;

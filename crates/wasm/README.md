@@ -16,7 +16,11 @@ node crates/wasm/build.mjs
 
 `target/wasm` then holds the page of [`web`](../../web), which any static web server can serve, and
 `target/wasm-module` the module alone. The files of the page are in a directory named by their version. A
-page that is open when a new version is published goes on where that of its own is still there.
+page that is open when a new version is published goes on where that of its own is still there:
+`node crates/wasm/keep.mjs URL` puts the version published at `URL` beside the new one.
+
+`licenses.txt`, which the page links to, has the license of every crate in the module, of the standard
+library and of the data. The build fails where a crate comes without one.
 
 Served over HTTPS or from this computer, the page opens without a network once it has opened a
 program. The browser keeps its files, and takes those of a new version together once the page is

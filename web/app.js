@@ -211,6 +211,9 @@ get("save-notes").onclick = async () => {
   save(text, "application/json", program.projectName);
 };
 
+/** Words that nothing in them ends a comment of C, as vlk writes them. */
+const inComment = (words) => words.replace(/\*(?=[/\\?])/g, "* ").replace(/[^\P{Cc}\n\t]/gu, " ");
+
 get("save-code").onclick = () => {
   const { address, lines } = state.here;
   const comments = commentsIn(state.here);
@@ -218,8 +221,9 @@ get("save-code").onclick = () => {
     ...comments
       .filter((comment) => comment.line === at + 1)
       .map(({ address, text, isAbove }) => {
-        const words = (isAbove ? `${address}: ${text}` : text).replaceAll("*/", "* /");
-        return `${" ".repeat(line[1])}/* ${words} */`;
+        const indent = " ".repeat(line[1]);
+        const words = inComment(isAbove ? `${address}: ${text}` : text);
+        return `${indent}/* ${words.replaceAll("\n", `\n${indent}   `)} */`;
       }),
     plain(line),
   ]);

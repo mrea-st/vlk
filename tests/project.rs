@@ -273,7 +273,11 @@ fn names_comments_and_parameters_preserve_computation() {
     fixture.set(json!({"target":{"kind":"function","address":address},"name":"multiply_three"}));
     fixture.set(json!({"target":parameter["target"],"name":"input"}));
     fixture.set(json!({"target":{"kind":"comment","address":address},"text":"checked */ *??/\n/ return 99; /* \\\nreturn 99; /*"}));
+    let instructions = binary.disasm(address, usize::MAX).unwrap();
+    let last = instructions.last().unwrap().addr;
+    fixture.set(json!({"target":{"kind":"comment","address":last},"text":"returns */ *\\\n/ return 98; /* C:\\"}));
     let code = binary.decompile(address, None).unwrap();
+    assert!(code.contains("    /* returns * / * \\\n       / return 98; /* C:\\ */\n    return "));
     assert!(
         code.contains(&format!("multiply_three({parameter_type} input)")),
         "{code}"
@@ -286,6 +290,61 @@ fn names_comments_and_parameters_preserve_computation() {
     })
     .unwrap();
     assert!(binary.decompile(address, None).unwrap().contains("triple("));
+}
+
+#[test]
+fn a_comment_stands_above_the_first_line_read_from_its_instruction() {
+    let fixture = Fixture::native();
+    let mut binary = Binary::open(&fixture.binary).unwrap();
+    let address = binary.find("invoke").unwrap().addr;
+    let plain = binary.decompile(address, None).unwrap();
+    let mut listing = binary.listing(address, None).unwrap();
+    listing.lines[listing.heading].origin = Some(address);
+    let origins: Vec<_> = listing.lines.iter().map(|line| line.origin).collect();
+    let instructions = binary.disasm(address, usize::MAX).unwrap();
+    let mut inside = 0;
+    for at in instructions.iter().map(|line| line.addr) {
+        let annotation = json!({"target":{"kind":"comment","address":at},"text":"0x10\nlooked at"});
+        fixture.set(annotation);
+        let code = binary.decompile(address, None).unwrap();
+        project::update(&fixture.binary, |project| {
+            project.annotations.clear();
+            Ok(())
+        })
+        .unwrap();
+        let end = origins.iter().flatten().filter(|end| **end >= at).min();
+        let line = end.map(|end| origins.iter().position(|own| own == &Some(*end)).unwrap());
+        let (before, after) = code.split_once("looked at */\n").unwrap();
+        let (before, opening) = before.rsplit_once("/* ").unwrap();
+        let words: String = match line {
+            Some(line) => {
+                let tokens = listing.lines[line].tokens.iter();
+                tokens.map(|token| token.text.as_str()).collect()
+            }
+            None => plain
+                .lines()
+                .find(|line| line.contains("invoke("))
+                .unwrap()
+                .to_owned(),
+        };
+        assert_eq!(
+            after.lines().next().unwrap().trim(),
+            words.trim(),
+            "{at:#x}\n{code}"
+        );
+        assert_eq!(
+            opening.starts_with(&format!("{at:#x}: ")),
+            line.is_none(),
+            "{code}"
+        );
+        assert_eq!(format!("{}{after}", before.trim_end_matches(' ')), plain);
+        assert!(
+            vlk::render::instruction_addresses(&code).is_empty(),
+            "{code}"
+        );
+        inside += usize::from(line.is_some_and(|line| line > listing.heading));
+    }
+    assert!(inside > 0);
 }
 
 #[test]
@@ -937,7 +996,7 @@ fn shows(code: &str, given: &str) -> bool {
 
 #[test]
 fn a_given_type_shows_or_is_told_and_changes_nothing_of_what_is_computed() {
-    const TYPES: [&str; 14] = [
+    const TYPES: [&str; 16] = [
         "char",
         "int8_t",
         "unsigned char",
@@ -952,6 +1011,8 @@ fn a_given_type_shows_or_is_told_and_changes_nothing_of_what_is_computed() {
         "const char *",
         "int const *",
         "void *",
+        "const struct stat *",
+        "struct timeval *",
     ];
     let fixture = Fixture::of_source(&[], GIVEN);
     let mut binary = Binary::open(&fixture.binary).unwrap();

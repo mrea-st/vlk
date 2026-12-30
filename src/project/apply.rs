@@ -258,8 +258,9 @@ impl Project {
         .collect()
     }
 
-    pub(crate) fn comments(&self, ir: &FunctionIr) -> String {
-        let mut text = String::new();
+    /// The comments on instructions of `ir`, each with the address.
+    pub(crate) fn comments(&self, ir: &FunctionIr) -> Vec<(u64, String)> {
+        let mut comments = Vec::new();
         for entry in &self.annotations {
             if let Target::Comment { address } = entry.target
                 && (address == ir.addr
@@ -267,20 +268,19 @@ impl Project {
                         .checked_sub(ir.addr)
                         .is_some_and(|offset| offset < ir.size))
             {
+                // A backslash, also written as a trigraph, joins what the next line begins with.
                 let comment = entry
                     .text
                     .as_deref()
                     .unwrap_or_default()
                     .replace("*/", "* /")
-                    .replace('?', "? ")
-                    .replace(
-                        |c: char| c == '\\' || c.is_control() && c != '\n' && c != '\t',
-                        " ",
-                    );
-                text.push_str(&format!("/* 0x{address:x}: {comment} */\n"));
+                    .replace("*\\", "* \\")
+                    .replace("*?", "* ?")
+                    .replace(|c: char| c.is_control() && c != '\n' && c != '\t', " ");
+                comments.push((address, comment));
             }
         }
-        text
+        comments
     }
 }
 

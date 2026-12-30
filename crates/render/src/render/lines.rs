@@ -1,3 +1,4 @@
+use super::listing::reads;
 use super::stmt::Assignment;
 use std::borrow::Cow;
 
@@ -190,9 +191,95 @@ pub(super) fn with_addresses(code: &str, origins: &[Option<u64>]) -> String {
     out
 }
 
+/// A comment of a project in the code of a function.
+#[derive(Clone, Debug)]
+pub(super) struct Remark {
+    /// How many lines there are from the one it stands above to the end, or more for the first.
+    left: usize,
+    text: String,
+}
+
+/// Each of `comments`, by the address of its instruction, above the first line of `body` read
+/// from that, or above the function at `entry` with the address where no line is.
+pub(super) fn remarks(
+    comments: &[(u64, String)],
+    instructions: &[u64],
+    entry: u64,
+    body: &Body,
+) -> Vec<Remark> {
+    let mut origins = vec![Some(entry)];
+    origins.extend(body.origins());
+    let read = reads(&origins, instructions);
+    let remark = |(address, text): &(u64, String)| {
+        let line = instructions.binary_search(address).ok().and_then(|at| {
+            read.iter()
+                .position(|read| read.as_ref().is_some_and(|read| read.contains(&at)))
+        });
+        Remark {
+            left: match line {
+                None | Some(0) => usize::MAX,
+                Some(line) => origins.len() + 1 - line,
+            },
+            text: match line {
+                Some(_) => text.clone(),
+                None => format!("0x{address:x}: {text}"),
+            },
+        }
+    };
+    let mut remarks: Vec<Remark> = comments.iter().map(remark).collect();
+    remarks.sort_by_key(|remark| std::cmp::Reverse(remark.left));
+    remarks
+}
+
+/// `code`, which ends in a body and its closing brace, with `remarks` above their lines.
+pub(super) fn with_remarks(code: &str, remarks: &[Remark]) -> String {
+    let count = code.lines().count();
+    let mut remarks = remarks.iter().peekable();
+    let mut out = String::with_capacity(code.len());
+    for (at, line) in code.lines().enumerate() {
+        let indent = &line[..line.len() - line.trim_start().len()];
+        while let Some(remark) = remarks.next_if(|remark| remark.left >= count - at) {
+            let text = remark.text.replace('\n', &format!("\n{indent}   "));
+            out.push_str(&format!("{indent}/* {text} */\n"));
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_remark_stands_above_the_first_line_read_from_its_instruction() {
+        let mut body = Body::default();
+        body.line(1, "int x;", None);
+        body.line(1, "if (a) {", Some(0x14));
+        body.line(2, "x = 1;", Some(0x1c));
+        body.line(1, "}", None);
+        body.line(1, "x = 2;", Some(0x1c));
+        let code = format!("int f(int a)\n{{\n{}}}\n", body.text());
+        let comments = [
+            (0x20, "after"),
+            (0x18, "one\ntwo"),
+            (0x10, "entry"),
+            (0x14, "same"),
+            (0x15, "within"),
+            (0x1c, "last"),
+        ]
+        .map(|(at, text)| (at, text.to_owned()));
+        let instructions = [0x10, 0x12, 0x14, 0x18, 0x1c, 0x20];
+        let placed = remarks(&comments, &instructions, 0x10, &body);
+        assert_eq!(
+            with_remarks(&code, &placed),
+            "/* 0x20: after */\n/* entry */\n/* 0x15: within */\nint f(int a)\n{\n    int x;\n    \
+             /* same */\n    if (a) {\n        /* one\n           two */\n        /* last */\n        \
+             x = 1;\n    }\n    x = 2;\n}\n"
+        );
+        assert_eq!(with_remarks(&code, &[]), code);
+    }
 
     #[test]
     fn comments_align_when_they_fit_and_wide_statements_keep_one_space() {

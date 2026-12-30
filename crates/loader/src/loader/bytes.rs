@@ -19,7 +19,7 @@ pub struct Bytes {
 enum Storage {
     #[cfg(target_os = "linux")]
     Mapped(Arc<Mmap>),
-    Owned(Arc<[u8]>),
+    Owned(Arc<Vec<u8>>),
 }
 
 /// What a binary is read from.
@@ -75,7 +75,7 @@ impl From<Vec<u8>> for Bytes {
     fn from(bytes: Vec<u8>) -> Self {
         Self {
             range: 0..bytes.len(),
-            storage: Storage::Owned(bytes.into()),
+            storage: Storage::Owned(Arc::new(bytes)),
         }
     }
 }

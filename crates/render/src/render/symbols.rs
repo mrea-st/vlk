@@ -12,6 +12,10 @@ pub struct FunctionSymbols<'symbols> {
     pub addresses: bool,
     /// Comments printed after the call an instruction makes.
     pub call_comments: std::collections::BTreeMap<u64, Vec<String>>,
+    /// Comments of a project, each with the instruction it is about.
+    pub comments: Vec<(u64, String)>,
+    /// The instructions of the function, where there are such comments.
+    pub instructions: Vec<u64>,
 }
 
 impl<'symbols> FunctionSymbols<'symbols> {
@@ -20,6 +24,8 @@ impl<'symbols> FunctionSymbols<'symbols> {
             symbols,
             addresses: false,
             call_comments: Default::default(),
+            comments: Vec::new(),
+            instructions: Vec::new(),
         }
     }
 }

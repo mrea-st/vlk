@@ -76,8 +76,9 @@ analysis](ANALYSIS_CACHE.md).
 
 Names, types and comments set with `--annotate` are stored in a project file,
 `<binary>.vlk.json` by default; `--project PATH` selects another file. Each slice of a universal
-Mach-O file has its own, `<binary>.vlk.arm64.json` for one. The
-`binary` topic of `vlk --api-docs` describes the annotation targets.
+Mach-O file has its own, `<binary>.vlk.arm64.json` for one. A comment is printed above the line
+that comes from its instruction. The `binary` topic of `vlk --api-docs` describes the annotation
+targets.
 
 ## Scripts and the JSON server
 

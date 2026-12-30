@@ -833,6 +833,11 @@ summary:hover {
 #help dt {
   color: var(--text);
 }
+#help a {
+  display: block;
+  margin-top: 12px;
+  color: var(--accent);
+}
 
 @media (max-width: 1100px) {
   body {

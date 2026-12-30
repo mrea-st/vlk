@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 
 /// Maps one-based lines of pseudo-C to the hexadecimal addresses in their comments.
-/// Strings, character literals and comments with other contents are excluded.
+/// Strings, character literals and comments with other contents or without code before them
+/// are excluded.
 #[must_use]
 pub fn instruction_addresses(code: &str) -> BTreeMap<usize, Vec<String>> {
     let bytes = code.as_bytes();
@@ -37,6 +38,8 @@ pub fn instruction_addresses(code: &str) -> BTreeMap<usize, Vec<String>> {
             b'/' if bytes.get(position + 1) == Some(&b'*') => {
                 let start = position + 2;
                 let comment_line = line;
+                let before = code[..position].rsplit('\n').next();
+                let follows = before.is_some_and(|before| !before.trim().is_empty());
                 position = start;
                 while position < bytes.len()
                     && !(bytes[position] == b'*' && bytes.get(position + 1) == Some(&b'/'))
@@ -46,9 +49,10 @@ pub fn instruction_addresses(code: &str) -> BTreeMap<usize, Vec<String>> {
                     }
                     position += 1;
                 }
-                if let Some(digits) = code[start..position]
-                    .strip_prefix(" 0x")
-                    .and_then(|text| text.strip_suffix(' '))
+                if follows
+                    && let Some(digits) = code[start..position]
+                        .strip_prefix(" 0x")
+                        .and_then(|text| text.strip_suffix(' '))
                     && !digits.is_empty()
                     && digits.bytes().all(|byte| byte.is_ascii_hexdigit())
                     && let Ok(address) = u64::from_str_radix(digits, 16)

@@ -56,6 +56,8 @@ pub struct Unit {
     pub segment_bases: Vec<SegmentBaseRead>,
     /// Memory and string effects replaced by standard function calls.
     pub inline_functions: Vec<InlineFunction>,
+    /// The comments of a project in it.
+    pub(super) remarks: Vec<super::lines::Remark>,
     /// The calls, by address, whose comments are in `code`.
     pub(super) commented: Vec<u64>,
 }
@@ -143,6 +145,7 @@ impl Unit {
             entry_reads: Vec::new(),
             segment_bases: Vec::new(),
             inline_functions: Vec::new(),
+            remarks: Vec::new(),
             commented: Vec::new(),
         }
     }
@@ -442,6 +445,10 @@ fn written(globals: &Shared, unit: &Unit, closed: &str) -> String {
     let written = match &unit.origins {
         Some(origins) => super::lines::with_addresses(&written, origins),
         None => written,
+    };
+    let written = match &unit.remarks[..] {
+        [] => written,
+        remarks => super::lines::with_remarks(&written, remarks),
     };
     format!("{}{written}{}", unit.before, unit.after)
 }

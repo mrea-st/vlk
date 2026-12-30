@@ -293,6 +293,7 @@ impl Binary {
         let mut unapplied = Vec::new();
         if let Some((project, prepared)) = annotations {
             unapplied = project.apply(prepared, &mut ir, &mut symbols)?;
+            crate::prototypes::apply_records(&mut ir, self.program.image());
             apply_overrides(&mut ir, &declared.signatures)?;
         }
         let api_hashes = crate::api_hashes::recover(
@@ -317,7 +318,14 @@ impl Binary {
                 .or_default()
                 .push(text);
         }
-        let mut heading = self.heading(&ir, annotations);
+        if let Some((project, _)) = annotations {
+            function_symbols.comments = project.comments(&ir);
+        }
+        if !function_symbols.comments.is_empty() {
+            let lines = self.disasm(ir.addr, usize::MAX)?;
+            function_symbols.instructions = lines.iter().map(|line| line.addr).collect();
+        }
+        let mut heading = self.heading(&ir);
         let called = crate::project::called(&ir);
         let mut unit = render::render_owned(
             ir,
@@ -361,11 +369,7 @@ impl Binary {
     }
 
     /// The comments ahead of the function `ir`.
-    fn heading(
-        &self,
-        ir: &crate::ir::FunctionIr,
-        annotations: Option<(&Project, &Prepared)>,
-    ) -> Vec<String> {
+    fn heading(&self, ir: &crate::ir::FunctionIr) -> Vec<String> {
         let addr = ir.addr;
         let image = self.program.image();
         let mut comments = vec![
@@ -375,7 +379,6 @@ impl Binary {
             self.unresolved_comments(ir),
         ];
         comments.extend(self.identified(addr).map(identified_comment));
-        comments.extend(annotations.map(|(project, _)| project.comments(ir)));
         comments
     }
 

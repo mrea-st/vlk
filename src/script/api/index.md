@@ -340,7 +340,8 @@ An interrupted write can leave a temporary file.
 Declarations are laid out for the target: pointers are as wide as its addresses.
 Signature overrides require a 64-bit target. Types are the integers of C, printed by their
 width on the target, `char`, `bool`, `float`, `double`, `void`, types a system header
-declares (`FILE`), pointers (up to 16 levels), naturally aligned structs, enums and typedefs.
+declares (`FILE`, `struct stat`), pointers (up to 16 levels), naturally aligned structs, enums and
+typedefs.
 `const` and `volatile` go with what a pointer points to, as in `const char *`. Arrays,
 bit-fields, function pointers and arbitrary expressions are rejected.
 Declarations are processed in order; structure pointers may refer forward.
@@ -353,8 +354,10 @@ Names, comments and types preserve computation. A variable, a parameter or a res
 type that loses no bit of its values: one as wide, of either sign, or wider, and `bool` where
 only 0 and 1 are stored. A local on the stack takes one of its exact size. A type for data the
 function indexes is that of an element; where the C has the values of the array, it is an
-integer of their width. `main` keeps the types C gives it. Classification changes available entries. Comments
-appear above their owning function with unsafe delimiters escaped.
+integer of their width. `main` keeps the types C gives it. Classification changes available entries.
+A comment stands above the first line read from its instruction. One whose instruction has no
+line, or whose address begins none, stands above the function with the address. Nothing in the text
+ends the comment.
 
 
 ## Bytes and typed memory

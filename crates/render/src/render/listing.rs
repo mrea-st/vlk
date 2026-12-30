@@ -11,7 +11,7 @@ use super::unit::{Alone, Unit, Variable};
 use super::written::Written;
 
 /// The code of a function without the comments that only repeat what the lines or their
-/// marks tell.
+/// marks tell, and without those of a project.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Listing {
     pub lines: Vec<Line>,
@@ -117,6 +117,20 @@ const PLAIN: [&str; 12] = [
     "false",
     "nullptr",
 ];
+
+/// Which of `instructions` each line is read from, by the `origins` of all lines: those after
+/// the last one of the line before it in the program, up to its own.
+#[must_use]
+pub fn reads(origins: &[Option<u64>], instructions: &[u64]) -> Vec<Option<Range<usize>>> {
+    let mut ends: Vec<u64> = origins.iter().flatten().copied().collect();
+    ends.sort_unstable();
+    let after = |end: u64| instructions.partition_point(|at| *at <= end);
+    let read = |origin: u64| {
+        let before = ends[..ends.partition_point(|end| *end < origin)].last();
+        before.map_or(0, |end| after(*end))..after(origin)
+    };
+    origins.iter().map(|origin| origin.map(read)).collect()
+}
 
 impl Unit {
     /// The function as [`Unit::code`] prints it, with the names of `symbols`, which it was

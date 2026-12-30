@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde_json::{Value, json};
-use vlk::render::listing::{Kind, Line, Listing, Target, Token};
+use vlk::render::listing::{Kind, Line, Listing, Target, Token, reads};
 use vlk::service::Binary;
 
 use crate::index::hex;
@@ -58,15 +58,12 @@ pub(crate) fn of(binary: &mut Binary, address: u64) -> vlk::error::Result<Value>
         .iter()
         .map(|line| line.addr)
         .collect();
-    let ends: BTreeSet<u64> = listing
-        .lines
-        .iter()
-        .filter_map(|line| line.origin)
-        .collect();
+    let origins: Vec<_> = listing.lines.iter().map(|line| line.origin).collect();
     let mut seen: HashMap<u64, usize> = HashMap::new();
-    let lines = listing.lines.iter().map(|line| {
+    let read = reads(&origins, &instructions);
+    let lines = listing.lines.iter().zip(read).map(|(line, read)| {
         let content = tokens(&line.tokens, &names);
-        let Some(origin) = line.origin else {
+        let Some((origin, read)) = line.origin.zip(read) else {
             return json!([null, line.indent, content]);
         };
         let times = seen.entry(origin).or_default();
@@ -75,10 +72,7 @@ pub(crate) fn of(binary: &mut Binary, address: u64) -> vlk::error::Result<Value>
             times => format!("{origin:#x}.{times}"),
         };
         *times += 1;
-        let before = ends.range(..origin).next_back();
-        let from = before.map_or(0, |before| instructions.partition_point(|at| at <= before));
-        let to = instructions.partition_point(|at| *at <= origin);
-        json!([mark, line.indent, content, [from, to]])
+        json!([mark, line.indent, content, [read.start, read.end]])
     });
     let lines: Value = lines.collect();
     let folds = [

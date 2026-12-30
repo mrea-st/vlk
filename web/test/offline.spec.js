@@ -1,8 +1,8 @@
 // The page without a network, and a new version of it.
 import { expect, test as base } from "@playwright/test";
-import { fork } from "node:child_process";
+import { execFileSync, fork } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openFunction, openProgram } from "./page.js";
@@ -40,7 +40,7 @@ const test = base.extend({
       change(`${last}/worker.js`, `${name}/worker.js`, /^/, `// version ${name}\n`);
       writeFileSync(join(root, "offline.js"), offline);
     };
-    await use({ url, end, publish });
+    await use({ url, end, publish, root });
     await end();
     rmSync(root, { recursive: true });
   },
@@ -127,6 +127,23 @@ test("a page keeps to its own files when a version is published before it opens 
   expect(await versions(page)).toEqual([undefined, undefined]);
   await openProgram(page);
   await openFunction(page, "main");
+});
+
+test("the version that is published is put beside a new one", async ({ site }, info) => {
+  const directory = info.outputPath("new");
+  mkdirSync(directory);
+  const script = fileURLToPath(new URL("../../crates/wasm/keep.mjs", import.meta.url));
+  const keep = () => execFileSync(process.execPath, [script, site.url, directory], { stdio: "pipe" });
+  keep();
+  const [version, ...others] = readdirSync(directory);
+  expect(others).toEqual([]);
+  const files = (root) => readdirSync(join(root, version)).map((name) => [name, digest(readFileSync(join(root, version, name)))]);
+  expect(files(directory)).toEqual(files(BUILT));
+
+  rmSync(join(directory, version), { recursive: true });
+  writeFileSync(join(site.root, version, "text.js"), "// of another version");
+  expect(keep).toThrow();
+  expect(readdirSync(directory)).toEqual([]);
 });
 
 test("a page without one of its files says so", async ({ page, site }) => {

@@ -15,6 +15,7 @@ import { copyFileSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSy
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { licenses } from "./licenses.mjs";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const target = join(root, "target");
@@ -33,11 +34,14 @@ run(process.env.CARGO ?? "cargo", "build", "--release", "--locked", "--package",
   "--target", "wasm32-unknown-unknown", "--target-dir", target);
 run(process.env.WASM_BINDGEN ?? "wasm-bindgen", "--target", "web", "--out-dir", module,
   join(target, "wasm32-unknown-unknown/release/vlk_wasm.wasm"));
+const printed = (program, ...args) =>
+  execFileSync(program, args, { cwd: root, encoding: "utf8", maxBuffer: 2 ** 28, stdio: ["ignore", "pipe", "inherit"] });
+writeFileSync(join(module, "licenses.txt"), licenses(root, printed));
 const page = join(root, "web");
 const names = readdirSync(page).filter((name) => /\.(css|js)$/.test(name) && name !== "offline.js");
 const paths = [
   ...names.map((name) => [name, join(page, name)]),
-  ...["vlk_wasm.js", "vlk_wasm_bg.wasm"].map((name) => [name, join(module, name)]),
+  ...["vlk_wasm.js", "vlk_wasm_bg.wasm", "licenses.txt"].map((name) => [name, join(module, name)]),
 ];
 const digest = (content) => `sha256-${createHash("sha256").update(content).digest("base64")}`;
 const html = readFileSync(join(page, "index.html"), "utf8");
@@ -49,7 +53,7 @@ for (const name of readdirSync(directory))
   if (/^[0-9a-f]{16}$/.test(name)) rmSync(join(directory, name), { recursive: true });
 mkdirSync(join(directory, version));
 for (const [name, path] of paths) copyFileSync(path, join(directory, version, name));
-const index = html.replace(/(href|src)="(\w+\.(css|js))"/g, `$1="${version}/$2"`);
+const index = html.replace(/(href|src)="(\w+\.(css|js|txt))"/g, `$1="${version}/$2"`);
 writeFileSync(join(directory, "index.html"), index);
 
 const files = Object.fromEntries([

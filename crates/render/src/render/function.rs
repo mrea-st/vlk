@@ -1128,6 +1128,10 @@ fn render_with(
     unit.before = output.comments;
     unit.jumps = lines.jumps();
     unit.origins = symbols.addresses.then(|| lines.origins());
+    if !symbols.comments.is_empty() {
+        let (comments, instructions) = (&symbols.comments, &symbols.instructions);
+        unit.remarks = super::lines::remarks(comments, instructions, ir.addr, &lines);
+    }
     if symbols.addresses {
         unit.variables = named_variables(&ctx, &variable_types, &decls);
         let vectors = vector_groups

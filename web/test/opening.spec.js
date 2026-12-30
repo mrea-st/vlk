@@ -1,5 +1,5 @@
 // Opening a program: the order in which it appears, giving up, failing workers, and long functions.
-import { readFileSync } from "node:fs";
+import { readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { chosenLine, drop, expect, find, fixture, line, openFunction } from "./page.js";
 import { openProgram, PROGRAM, tab, test } from "./page.js";
 import { limited } from "./limited.js";
@@ -50,6 +50,14 @@ test("a file is chosen with the button", async ({ page }) => {
   await page.getByRole("button", { name: "Choose a file" }).click();
   await (await choosing).setFiles(fixture(PROGRAM));
   await expect(page.locator("#overview h2")).toHaveText(PROGRAM);
+});
+
+test("the licenses of what the page is made of are a click away", async ({ page, request }) => {
+  await openProgram(page);
+  await page.getByRole("button", { name: "Keys" }).click();
+  const address = await page.getByRole("link", { name: "Licenses" }).evaluate(({ href }) => href);
+  const text = await (await request.get(address)).text();
+  for (const name of ["vlk", "iced-x86 v", "the Rust standard library", "data about musl"]) expect(text).toContain(name);
 });
 
 test("a worker that does not start is started once more", async ({ page }) => {
@@ -196,9 +204,23 @@ for (const times of [1, 1000]) {
   });
 }
 
+test("a file that no module has room for is refused with its size", async ({ page }, testInfo) => {
+  const path = testInfo.outputPath("large");
+  writeFileSync(path, "");
+  truncateSync(path, 2 ** 31);
+  const choosing = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "Choose a file" }).click();
+  await (await choosing).setFiles(path);
+  await expect(page.locator("#start h1")).toHaveText("This file cannot be shown");
+  await expect(page.locator("#start p")).toHaveText(
+    "There was not enough memory in the browser for a file of 2,148 MB.",
+  );
+  rmSync(path);
+});
+
 test("a large program says that it takes long", async ({ page }) => {
   await hold(page, "divide");
-  await page.evaluate(() => Object.defineProperty(File.prototype, "size", { value: 200 << 20 }));
+  await page.evaluate(() => Object.defineProperty(File.prototype, "size", { value: 500 << 20 }));
   await openProgram(page);
   await expect(page.locator("#notice")).toContainText("Preparing its C takes about 5 minutes");
   await release(page);
@@ -208,7 +230,7 @@ test("a large program says that it takes long", async ({ page }) => {
 
 test("a program too large to compare all functions says so before it starts", async ({ page }) => {
   await hold(page, "divide");
-  await page.evaluate(() => Object.defineProperty(File.prototype, "size", { value: 1400 << 20 }));
+  await page.evaluate(() => Object.defineProperty(File.prototype, "size", { value: 2 ** 32 }));
   await openProgram(page);
   await expect(page.locator("#notice")).toContainText("not enough memory to compare all functions");
   await release(page);

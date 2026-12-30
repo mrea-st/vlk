@@ -175,6 +175,8 @@ test("a comment of an instruction stands at the line read from it", async ({ pag
   await openProject(page, project({ target: { ...COMMENT, address: "0x1480" }, text: "the same" }));
   await expect(comments(page)).toHaveText("the same");
   await expect(comments(page).locator("+ .line")).toHaveAttribute("data-line", "8");
+  const { text: code } = await save(page, "This function as C");
+  expect(code).toContain("\n        /* the same */\n        return 0;\n");
 
   // Taken away, it can be written again at the same place.
   await comments(page).click();
@@ -189,11 +191,11 @@ test("a comment of an instruction stands at the line read from it", async ({ pag
 
 test("a comment without a line stands above the function with its address", async ({ page }) => {
   await openFunction(page, "same_file");
-  await openProject(page, project({ target: { ...COMMENT, address: "0x14b4" }, text: "never shown" }));
-  await expect(comments(page)).toHaveText("0x14b4never shown");
+  await openProject(page, project({ target: { ...COMMENT, address: "0x14b4" }, text: "never */ *\\\n/ shown" }));
+  await expect(comments(page)).toHaveText("0x14b4never */ *\\\n/ shown");
   await expect(comments(page).locator("+ .line")).toContainText("same_file(");
   const { text } = await save(page, "This function as C");
-  expect(text).toMatch(/\/\* 0x14b4: never shown \*\/\n.*same_file\(/);
+  expect(text).toMatch(/\/\* 0x14b4: never \* \/ \* \\\n   \/ shown \*\/\n.*same_file\(/);
   await comments(page).click();
   await write(page, ";", "not read");
   await expect(comments(page)).toHaveText("0x14b4not read");

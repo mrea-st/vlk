@@ -7,14 +7,20 @@ let isAlone = false;
 /** Why the names and types it was given last are not those it has. */
 let refused;
 
+/** The bytes that a module has room for in one piece. */
+const ROOM = 2 ** 31 - 1;
+
 /** Opens the file, or tells between which architectures to choose. */
 async function open({ module, file, arch, ...options }) {
   isAlone = options.isAlone;
+  if (file.size > ROOM) throw new RangeError("out of memory");
   initSync({ module });
   const bytes = new Uint8Array(await file.arrayBuffer());
   const found = arch ? [arch] : JSON.parse(architectures(bytes));
   if (found.length > 1) return found;
   binary = new Binary(file.name, bytes, JSON.stringify({ arch }));
+  // Frees it at once.
+  bytes.buffer.transfer(0);
   if (isAlone) binary.shareNothing();
   return undefined;
 }
@@ -62,8 +68,11 @@ async function answer({ project, found, analyses, name, args }) {
 const partsOf = ({ message }) => (message.startsWith('{"code"') ? JSON.parse(message) : { message });
 
 /** A module that gets no more memory only stops. */
-function reasonOf({ message }) {
-  if (/unreachable|allocation|memory/i.test(message)) return "There was not enough memory.";
+function reasonOf({ message }, file) {
+  if (/unreachable|allocation|memory/i.test(message)) {
+    const size = file && Math.ceil(file.size / 1e6).toLocaleString("en");
+    return `There was not enough memory${file ? ` in the browser for a file of ${size} MB` : ""}.`;
+  }
   if (/stack|recursion/i.test(message)) return "This is nested too deeply for the browser.";
   return message;
 }
@@ -75,7 +84,7 @@ onmessage = async ({ data }) => {
   } catch (error) {
     // After anything but an error that vlk reports the instance cannot be used.
     const broken = error.constructor !== Error;
-    const { message, code } = broken ? { message: reasonOf(error) } : partsOf(error);
+    const { message, code } = broken ? { message: reasonOf(error, data.file) } : partsOf(error);
     postMessage({ error: message, code, broken });
   }
 };

@@ -82,7 +82,10 @@ impl Layout {
 
     /// Whether a header of the library declares the type `name`, which is no integer above.
     fn declares(self, name: &str) -> bool {
-        let declares = |platform| header(platform, Declared::Type, name).is_some();
+        let declares = |platform| {
+            let mut kinds = [Declared::Type, Declared::Record].into_iter();
+            kinds.any(|kind| header(platform, kind, name).is_some())
+        };
         self.integer(name).is_none()
             && fixed_width_integer(name).is_none()
             && self.platform.map_or_else(

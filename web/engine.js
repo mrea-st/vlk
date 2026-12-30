@@ -61,7 +61,10 @@ export async function open(file, choose, signal) {
 
 /** As vlk writes it into its project files. Only a page with https or on this computer has crypto.subtle. */
 async function hashOf(file) {
-  const hash = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
+  const bytes = await file.arrayBuffer();
+  const hash = await crypto.subtle.digest("SHA-256", bytes);
+  // Frees it at once.
+  bytes.transfer(0);
   return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
