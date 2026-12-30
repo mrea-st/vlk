@@ -1,10 +1,12 @@
 // @ts-check
-import { everyNote, load, moveTo } from "./notes.js";
+import { isName } from "./engine.js";
+import { everyComment, everyNote, functionsToMove, load, moveTo, moveVariables } from "./notes.js";
 
 /**
  * What is chosen: a name, a line, or a name on a line.
- * `nth` tells which of several places on the line was clicked, `found` the words that were looked for.
- * @typedef {{ ref?: string, line?: number, nth?: number, found?: string }} Chosen
+ * `nth` tells which of several places on the line was clicked, `found` the words that were looked for, and
+ * `comment` the address of a comment above the line.
+ * @typedef {{ ref?: string, line?: number, nth?: number, found?: string, comment?: string }} Chosen
  * `find` tells what is chosen at a stop, once its code is there.
  * @typedef {{ address: string | null, chosen: Chosen, place?: object, find?: (body: object) => Chosen }} Stop
  */
@@ -22,13 +24,17 @@ const views = [];
 /**
  * Every part of the page draws itself from the state. A change says what is new: `opened` that the program
  * is, `arrived` is the stop just reached, `isLate` that only its code is new, `isElsewhere` that the reader
- * went on to type or to choose something before it was reached, `changed` the key of a note, or "all".
+ * went on to type or to choose something before it was reached, `changed` the key of a note, or "all",
+ * `isRelisted` that what there is in the program is new.
  */
 export const view = (draw) => views.push(draw);
 export const update = (change = {}) => views.forEach((draw) => draw(change));
 
-/** The reader tells where it stands, so that coming back is exact, and writes a function ahead. */
-export const reader = { place: () => undefined, write: async (body) => {} };
+/**
+ * The reader tells where it stands, so that coming back is exact, writes a function ahead, and waits until
+ * no name or comment is being written.
+ */
+export const reader = { place: () => undefined, write: async (body) => {}, free: async () => {} };
 
 /** What the program does not list: a global without a name, .name for a member, or a variable. */
 function kindOf(ref) {
@@ -56,6 +62,33 @@ export function choose(chosen) {
 export const lineOf = (body, instruction) =>
   body.lines.findIndex(([, , , range]) => range && range[0] <= instruction && instruction < range[1]) + 1;
 
+/** The first line read from the instruction at an address, 0 where there is none. */
+const lineAt = (body, address) =>
+  lineOf(body, body.assembly.findIndex(([own]) => own === address));
+
+/** Where a comment stands. One whose address belongs to no line is above the function. */
+export function commentPlace(body, address) {
+  const line = lineAt(body, address);
+  const heading = body.lines.findIndex(([mark]) => mark === body.address) + 1;
+  return { address, line: line || heading, isAbove: !line };
+}
+
+/** The comments in a function, each with its place. */
+export function commentsIn(body) {
+  const from = BigInt(body.address);
+  const to = from + BigInt(state.program.things.get(body.address)?.size || 1);
+  const isInside = (address) => from <= BigInt(address) && BigInt(address) < to;
+  return everyComment()
+    .map(([address, text]) => ({ ...commentPlace(body, address), text }))
+    .filter(({ address, line, isAbove }) => line && (!isAbove || isInside(address)));
+}
+
+/** The line that another one became when C was written anew, nothing where it is gone. */
+export function sameLine(line, before, after) {
+  const mark = before.lines[line - 1]?.[0];
+  return (mark && after.lines.findIndex(([own]) => own === mark) + 1) || (after.lines[line - 1] && line);
+}
+
 /** A use comes before what is folded away, such as the declaration. */
 function firstLineWith(ref, { lines, folds }) {
   const isIn = ([, , tokens]) => tokens.some(([, , target]) => target === ref);
@@ -77,9 +110,12 @@ export const bodyOf = (address) =>
 /** The last stop that was asked for, so that a slow answer never replaces a later one. */
 let wanted = {};
 let writing;
+/** The function whose old names of variables are being moved to their targets. */
+let moving;
 
 /** What the page shows, or is about to show. */
-const isWanted = (address) => [wanted.address, state.here?.address, state.chosen.ref].includes(address);
+const isWanted = (address) =>
+  [wanted.address, state.here?.address, state.chosen.ref, moving].includes(address);
 
 /** Puts a program that was just opened on the page, together with its first stop. */
 let present;
@@ -158,6 +194,8 @@ async function show(at, stop, { isNew = false, follows = false, from = document.
   Object.assign(state, { at, here: body, chosen: stop.chosen });
   write();
   arrive({ arrived: stop, isLate, isElsewhere });
+  // Names may have been given while its lines were made.
+  if (body && state.program.isOld(body)) refresh();
 }
 
 /** The instructions of a function that waits for its C. */
@@ -167,13 +205,12 @@ async function showAssembly(body) {
 }
 
 /**
- * Opens a function, or the overview without one. The place is a name, a line, a mark that a line carries, or
- * the address of an instruction. What is opened from the code of a function follows it in the visited ones.
+ * Opens a function, or the overview without one. The place is a name, a line, or the address of an
+ * instruction. What is opened from the code of a function follows it in the visited ones.
  */
-export function go(address, { ref, line, mark, instruction, found, follows = false, from } = {}) {
+export function go(address, { ref, line, instruction, found, follows = false, from } = {}) {
   const find = (body) => {
-    if (instruction) line = lineOf(body, body.assembly.findIndex(([at]) => at === instruction));
-    else if (mark) line = body.lines.findIndex(([own]) => own === mark) + 1;
+    if (instruction) line = lineAt(body, instruction);
     else if (ref) line ??= firstLineWith(ref, body);
     return { ref, line: line || undefined, found };
   };
@@ -202,21 +239,80 @@ export async function start(program, makeVisible) {
   const isFirst = !state.program;
   present = makeVisible;
   program.isWanted = isWanted;
+  const is = () => state.program === program;
+  program.onlisted = () => is() && update({ changed: "all", isRelisted: true });
   const at = isFirst ? (history.state?.at ?? 0) : state.at;
   Object.assign(state, { program, here: null, chosen: {}, stops: [], at, visited: [] });
   load();
+  const listed = { isName, isFunction: (address) => program.things.get(address)?.kind === "function" };
+  const known = program.identity.then((identity) => (is() ? load(identity, listed) : undefined));
+  program.begin(known.then(everyNote));
   // The address of the page was written for the program that was open before.
   const place = isFirst ? placeInUrl() : undefined;
   const shown = show(at, place ?? { address: null, chosen: {} });
   const mine = wanted;
-  const identity = await program.identity;
-  if (state.program !== program) return;
-  const last = load(identity);
+  const last = await known;
+  if (!is()) return;
   if (everyNote().length) update({ changed: "all" });
+  moveAll();
   await shown;
   if (mine !== wanted) return;
   // The reader may have begun to look for something else by now.
   const from = document.body;
   if (!place?.address && program.things.has(last?.address)) await go(last.address, { line: last.line, from });
   else write();
+}
+
+/**
+ * After a change of the names, types and comments. A new name is on the page at once, and the C that vlk
+ * writes with it follows.
+ * @param {string} changed what is drawn at once: the name, ;address for a comment, or "all"
+ */
+export async function renew(changed) {
+  const { program } = state;
+  const news = program.setNotes(everyNote());
+  update({ changed });
+  if (!news) return;
+  await reader.free();
+  const { here, chosen } = state;
+  // A function that is waited for comes with the new names.
+  if (state.program !== program || !here || (here.isWaiting && news !== "code")) return;
+  if (news !== "code") return refresh();
+  const { address, assembly } = here;
+  Object.assign(state, { here: without(address, { isWaiting: true, assembly }), chosen: {} });
+  update({ changed: "all" });
+  refresh(here, chosen);
+}
+
+/**
+ * Puts the C of the open function as it is now in place of the one on show.
+ * @param {import("./engine.js").Body} [before] the C that `chosen` is about, where it is not on show any more
+ * @param {Chosen} [chosen]
+ */
+async function refresh(before, chosen) {
+  const { program, here } = state;
+  const body = await bodyOf(here.address);
+  await reader.write(body);
+  await reader.free();
+  if (state.here !== here) return;
+  if (program.isOld(body)) return refresh(before, chosen);
+  chosen ??= state.chosen;
+  const line = sameLine(chosen.line, before ?? here, body);
+  Object.assign(state, { here: body, chosen: chosen.line && !line ? {} : { ...chosen, line } });
+  update({ changed: "all" });
+}
+
+/** Whether all that is kept can be saved. */
+export const isWhole = () => !moving;
+
+/** The targets of variables whose names were kept by how they were printed are known with the C. */
+async function moveAll() {
+  const { program } = state;
+  for (moving of functionsToMove()) {
+    const body = await program.code(moving).catch(() => {});
+    if (state.program !== program) return;
+    if (body) moveVariables(moving, body.targets, isName);
+  }
+  if (moving) renew("all");
+  moving = undefined;
 }

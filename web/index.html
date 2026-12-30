@@ -29,7 +29,7 @@
       <button id="file" title="Overview of this program"></button>
       <small id="format"></small>
       <button id="open">Open file</button>
-      <button id="save" title="Save this function as C with your names and comments">Save</button>
+      <button id="save" popovertarget="saves">Save</button>
       <span class="space"></span>
       <small id="unkept" role="status" title="This browser does not let the page keep anything" hidden>Names are not kept</small>
       <button data-action="undo"></button>
@@ -72,6 +72,10 @@
         <h1 id="title"></h1>
         <small id="address"></small>
       </header>
+      <div id="told" hidden>
+        <p role="status"></p>
+        <button data-action="undo"></button>
+      </div>
       <p id="notice" role="status" hidden></p>
       <div id="caller" class="sub"></div>
       <div id="code" class="text" tabindex="0" role="document" aria-label="C"></div>
@@ -91,6 +95,7 @@
       <div id="actions" class="sub">
         <button class="framed" data-action="open"></button>
         <button class="framed" data-action="rename"></button>
+        <button class="framed" data-action="type"></button>
         <button class="framed" data-action="comment"></button>
       </div>
       <div id="tabs" class="tabs" role="tablist" aria-label="Details"></div>
@@ -100,6 +105,10 @@
     </aside>
 
     <div id="menu" role="menu" popover></div>
+    <div id="saves" role="menu" aria-label="Save" popover>
+      <button id="save-code" role="menuitem" autofocus>This function as C</button>
+      <button id="save-notes" role="menuitem" autofocus>Names and comments</button>
+    </div>
     <div id="help" popover><dl></dl></div>
   </body>
 </html>

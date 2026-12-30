@@ -557,6 +557,23 @@ main > .bar .icon:nth-child(2) {
   background: var(--side);
   border-bottom: 1px solid var(--rule);
 }
+#told {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-height: calc(var(--bar) - 8px);
+  padding: 4px 8px 4px 16px;
+  background: var(--remark);
+  border-bottom: 1px solid var(--rule);
+}
+#told:has([hidden]) {
+  background: var(--side);
+}
+#told p {
+  flex: 0 1 auto;
+  color: var(--text);
+}
 /* The reader holds its line itself. */
 #waiting {
   margin: auto;
@@ -680,6 +697,10 @@ summary:hover {
   overflow-wrap: anywhere;
   cursor: pointer;
 }
+.comment small {
+  margin-right: 1ch;
+  font-family: var(--mono);
+}
 .edit {
   all: unset;
   field-sizing: content;
@@ -691,7 +712,14 @@ summary:hover {
   background: var(--page);
   color: var(--text);
   outline: 2px solid var(--accent);
+  text-indent: 0;
   cursor: text;
+}
+.before {
+  margin-right: 1ch;
+}
+.edit:read-only {
+  color: var(--quiet);
 }
 .edit:invalid {
   outline-color: var(--wrong);
@@ -781,12 +809,16 @@ summary:hover {
   color: inherit;
   box-shadow: var(--shadow);
 }
-#menu button {
+[role="menu"] button {
   display: flex;
+  justify-content: start;
   width: 176px;
 }
 #menu kbd {
   margin-left: auto;
+}
+#saves {
+  top: calc(var(--bar) + 4px);
 }
 #help {
   top: calc(var(--bar) + 4px);

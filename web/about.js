@@ -1,10 +1,10 @@
 // @ts-check
 // The right side: what is chosen, and one answer about it.
 import { List } from "./list.js";
-import { keyOf } from "./notes.js";
 import { setOpen } from "./panes.js";
 import { bodyOf, choose, go, kind, lineOf, state, view } from "./state.js";
-import { blocks, count, element, folded, fullName, get, inParts, lineIn, textOf, tokenOf } from "./text.js";
+import { blocks, count, element, folded, fullName, get, inParts } from "./text.js";
+import { lineElement, textOf, tokenOf } from "./text.js";
 
 const TABS = {
   open: ["Callers", "Calls", "Assembly"],
@@ -102,8 +102,11 @@ function drawTabs() {
 
 let drawn = "";
 let asked = 0;
-async function draw({ opened, changed } = {}) {
+async function draw({ opened, changed, isRelisted } = {}) {
   if (opened) forget();
+  if (isRelisted) uses = { ref: undefined, users: [] };
+  // Those on show stay until they are found with the new names.
+  if (changed) for (const user of uses.users) user.isOld = true;
   const [name, what] = describe();
   get("chosen").replaceChildren(name);
   get("chosen").title = get("chosen").textContent;
@@ -114,7 +117,7 @@ async function draw({ opened, changed } = {}) {
   if (!shown) return;
 
   const ref = state.chosen.ref ?? state.here?.address;
-  const key = `${shown} ${keyOf(ref, state.here?.address)}`;
+  const key = `${shown} ${ref} ${state.here?.address}`;
   let body = state.here;
   let items;
   let empty = EMPTY[shown];
@@ -155,11 +158,11 @@ const places = new List(get("uses"), {
   draw: ({ user, line, tokens, times, heading }) => ({
     heading,
     lead: line,
-    main: tokens ? tokens.map((token) => tokenOf(token, user)) : [fullName(user)],
+    main: tokens ? tokens.map(tokenOf) : [fullName(user)],
     tail: times > 1 ? `${times} times` : undefined,
     chosen: tokens && user === state.here?.address && line === state.chosen.line,
   }),
-  textOf: ({ user, tokens = [] }) => textOf(tokens, user),
+  textOf: ({ tokens = [] }) => textOf(tokens),
   open: ({ user, from = user, place }) => go(from, { ...place, follows: true }),
 });
 
@@ -187,17 +190,31 @@ async function usersOf(ref) {
 
 /** The places need the C of each function that uses the name, so they are found for those in view. */
 let isFinding = false;
+let isAsked = false;
 async function findPlaces() {
+  isAsked = true;
   if (isFinding) return;
   isFinding = true;
+  while (isAsked) {
+    isAsked = false;
+    await findInView();
+  }
+  isFinding = false;
+}
+
+async function findInView() {
   for (;;) {
     const { ref, users } = uses;
-    const next = places.inView().find((item) => users.includes(item) && !item.rows);
-    if (!next) break;
+    const next = places.inView().find((item) => users.includes(item) && (!item.rows || item.isOld));
+    if (!next) return;
     const { user } = next;
+    next.isOld = false;
     const failed = ({ name, message }) => name !== "AbortError" && [[undefined, [["c", message]]]];
     const found = await state.program.places(ref, user).catch(failed);
-    if (!found) break;
+    if (!found) {
+      next.isOld = true;
+      return;
+    }
     // Rows that appear above the view would move it.
     if (!places.inView().includes(next)) continue;
     next.rows = found.map(([line, tokens]) => ({
@@ -208,7 +225,6 @@ async function findPlaces() {
     }));
     places.set(rowsOfUses(), true);
   }
-  isFinding = false;
 }
 get("uses").addEventListener("scroll", findPlaces);
 new ResizeObserver(findPlaces).observe(get("uses"));
@@ -232,7 +248,7 @@ const called = ({ address: from, calls }) =>
 
 function drawLook(body, same) {
   const look = get("look");
-  const content = folded(body.lines.slice(0, LOOK).map(lineIn(body.address)), body);
+  const content = folded(body.lines.slice(0, LOOK).map(lineElement), body);
   if (body.lines.length > LOOK) {
     const more = element("button", "framed", `Open all ${count(body.lines.length, "line")}`);
     more.onclick = () => go(body.address, { follows: true });
@@ -273,15 +289,17 @@ function assemblyRow([address, operation, operands, comment], at) {
 async function drawAssembly({ assembly: of }) {
   const box = get("assembly");
   if (assembly.of !== of) {
-    Object.assign(assembly, { of, rows: [], marked: [] });
-    box.replaceChildren();
+    const isSame = assembly.of?.[0]?.[0] === of[0]?.[0];
+    Object.assign(assembly, { of, rows: isSame ? assembly.rows : [], marked: isSame ? assembly.marked : [] });
+    if (!isSame) box.replaceChildren();
     // The code is painted first; the instructions of a long function follow.
     await new Promise((painted) => requestAnimationFrame(() => setTimeout(painted)));
     const rows = await inParts(of, assemblyRow);
     if (assembly.of !== of) return;
     assembly.rows = rows;
+    const { scrollTop } = box;
     box.replaceChildren(...blocks(assembly.rows));
-    box.scrollTop = 0;
+    box.scrollTop = isSame ? scrollTop : 0;
   }
   for (const row of assembly.marked) row.classList.remove("current");
   const range = state.here?.lines[state.chosen.line - 1]?.[3];

@@ -7,6 +7,7 @@
 mod body;
 mod index;
 mod outside;
+mod project;
 
 use vlk::service::Step;
 use wasm_bindgen::prelude::wasm_bindgen;
@@ -108,7 +109,7 @@ impl Binary {
 
     /// The C of the function at `address` line by line, as JSON: the words of each line with
     /// what they are and stand for, the instructions it is read from, the parts to fold, and
-    /// what it calls how often.
+    /// what it calls how often, and the target in a project file of each variable that has one.
     pub fn body(&mut self, address: u64) -> Result<String, JsError> {
         Ok(body::of(&mut self.0, address)?.to_string())
     }
@@ -170,6 +171,18 @@ impl Binary {
     #[wasm_bindgen(js_name = shareNothing)]
     pub fn share_nothing(&mut self) {
         self.0.share_nothing();
+    }
+
+    /// Takes the names, types and comments of a project file in place of those it has. False
+    /// where they change what is code, and what functions share is to be found again.
+    #[wasm_bindgen(js_name = setProject)]
+    pub fn set_project(&mut self, text: &str) -> Result<bool, JsError> {
+        Ok(project::set(&mut self.0, text)?)
+    }
+
+    /// The text of the project file with the names, types and comments it has.
+    pub fn project(&mut self) -> Result<String, JsError> {
+        Ok(project::text(&mut self.0)?)
     }
 
     /// The C of the function at `address`.

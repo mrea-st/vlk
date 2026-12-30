@@ -2,10 +2,11 @@
 // The middle: the C of the open function, its marks, and the names and comments written into it.
 import { showCallersHere } from "./about.js";
 import { isName } from "./engine.js";
-import { keyOf, note } from "./notes.js";
+import { changeOf, commentAt, everyNote, keyOf, typeOfTarget } from "./notes.js";
 import { setOpen } from "./panes.js";
-import { choose, go, kind, reader, state, view } from "./state.js";
-import { HIDDEN, count, element, folded, fullName, get, inParts, lineIn, nameOf, tokenOf } from "./text.js";
+import { choose, commentPlace, commentsIn, go, kind, reader, sameLine, state, view } from "./state.js";
+import { HIDDEN, count, element, folded, fullName, get, inParts, lineElement } from "./text.js";
+import { nameOf, textOf, tokenOf, typeInCode } from "./text.js";
 
 const code = get("code");
 
@@ -68,36 +69,40 @@ export function drawWaiting() {
 /** Lines made for the function that is shown next. */
 let written;
 reader.write = async (body) => {
-  if (body !== drawn) written = { body, lines: await inParts(body.lines, lineIn(body.address)) };
+  if (body !== drawn) written = { body, lines: await inParts(body.lines, lineElement) };
 };
 
 function draw(body) {
   drawn = body;
   sizes.disconnect();
-  lines = written?.body === body ? written.lines : body.lines.map(lineIn(body.address));
+  lines = written?.body === body ? written.lines : body.lines.map(lineElement);
   written = undefined;
   code.replaceChildren(...folded(lines, body));
-  body.lines.forEach(([mark], at) => mark && note(`;${mark}`) && drawComment(at));
+  comments = body.address ? commentsIn(body) : [];
+  for (const { line } of comments) drawComments(line);
   watch();
 }
 
 /** Only the lines that show the name or carry the comment are drawn again. */
-function patch(key) {
-  if (key === "all") {
+function patch(changed) {
+  if (changed === "all") {
+    const { here } = state;
+    if (here && here.address !== drawn.address) return;
     const place = reader.place();
-    draw(drawn);
+    const body = here && !here.isWaiting ? here : drawn;
+    if (body !== drawn) place.line = sameLine(place.line, drawn, body) ?? 1;
+    draw(body);
     if (!code.hidden) arrive(place, true);
-    return;
-  }
-  if (key.startsWith(";")) {
-    const at = drawn.lines.findIndex(([mark]) => `;${mark}` === key);
-    if (at >= 0) steady(lines[at], () => drawComment(at));
-    return;
-  }
-  drawn.lines.forEach(([, , tokens], at) => {
-    if (tokens.some(([, , ref]) => ref && keyOf(ref, drawn.address) === key))
-      lines[at].replaceChildren(...tokens.map((token) => tokenOf(token, drawn.address)));
-  });
+  } else if (changed.startsWith(";")) {
+    const lineOf = () => comments.find(({ address }) => `;${address}` === changed)?.line;
+    const before = lineOf();
+    comments = commentsIn(drawn);
+    const line = before ?? lineOf();
+    if (line) steady(lines[line - 1], () => drawComments(line));
+  } else
+    drawn.lines.forEach(([, , tokens], at) => {
+      if (tokens.some(([, , ref]) => ref === changed)) lines[at].replaceChildren(...tokens.map(tokenOf));
+    });
 }
 
 /** The call one came from, or the first one. */
@@ -122,7 +127,7 @@ async function drawCaller(body) {
   const [at, tokens] = places.find(([line]) => line === before?.chosen.line) ?? places[0] ?? [];
   if (!tokens) return;
   line = at;
-  call.replaceChildren(...tokens.map((token) => tokenOf(token, user)));
+  call.replaceChildren(...tokens.map(tokenOf));
 }
 
 // Marks
@@ -308,8 +313,18 @@ document.oncopy = (event) => {
 
 // Writing
 
-/** A field in the place of the text. Resolves to the new text, or to nothing when it was given up. */
-function edit(box, value, label, check = () => "") {
+/** What is being written is not taken away by C that comes anew. */
+let field, writing;
+reader.free = async () => {
+  while (field?.isConnected) await writing;
+};
+
+/**
+ * A field in the place of the text. Resolves to the new text, or to nothing when it was given up.
+ * @param {(text: string) => string} [check] tells while it is written what is wrong
+ * @param {(text: string) => Promise<string>} [accept] tells what is wrong with all of it
+ */
+function edit(box, value, label, check = () => "", accept) {
   const before = [...box.childNodes];
   const input = /** @type {HTMLInputElement} */ (element("input", "edit"));
   input.value = value;
@@ -319,18 +334,35 @@ function edit(box, value, label, check = () => "") {
   input.focus({ preventScroll: true });
   input.select();
   const { promise, resolve } = Promise.withResolvers();
+  field = input;
+  writing = promise;
+  value = input.value;
   const end = (text) => {
+    const isLeft = input !== document.activeElement;
     input.onblur = null;
     box.replaceChildren(...before);
+    if (!isLeft) code.focus({ preventScroll: true });
     resolve(text === value ? undefined : text);
   };
+  const submit = async () => {
+    const text = input.value.trim();
+    if (input.readOnly) return;
+    if (accept && text && text !== value) {
+      input.readOnly = true;
+      const wrong = await accept(text);
+      input.readOnly = false;
+      if (!input.isConnected) return end(undefined);
+      input.setCustomValidity(wrong);
+      if (!input.reportValidity()) return;
+    }
+    end(text);
+  };
   input.oninput = () => input.setCustomValidity(check(input.value.trim()));
-  input.onblur = () => end(input.validity.valid ? input.value.trim() : undefined);
+  input.onblur = () => (input.validity.valid ? submit() : end(undefined));
   input.onkeydown = (event) => {
     event.stopPropagation();
-    if (event.key === "Enter" && input.reportValidity()) end(input.value.trim());
+    if (event.key === "Enter" && input.reportValidity()) submit();
     if (event.key === "Escape") end(undefined);
-    if (!input.isConnected) code.focus({ preventScroll: true });
   };
   return promise;
 }
@@ -338,25 +370,58 @@ function edit(box, value, label, check = () => "") {
 function wrongName(ref, name) {
   if (name && !isName(name))
     return "Use letters, digits and _, a letter first, and no word of C or name like sub_12.";
-  const shown = (text, target) => note(keyOf(target, drawn.address)) ?? text;
   const taken = drawn?.lines.some(([, , tokens]) =>
-    tokens.some(
-      ([, text, target]) =>
-        target && target !== ref && !target.startsWith(".") && shown(text, target) === name,
-    ),
+    tokens.some((token) => {
+      const [, , target] = token;
+      return target && target !== ref && !target.startsWith(".") && textOf([token]) === name;
+    }),
   );
   return taken ? "Another name in this function is the same." : "";
 }
 
-/** The field stands where the name was chosen: in the code, in the title, or at the right. */
-export async function rename() {
-  const ref = state.chosen.ref ?? state.here.address;
-  const key = keyOf(ref, state.here?.address);
+const targetOf = (ref) => {
+  if (!ref.startsWith("0x")) return JSON.parse(ref);
+  return { kind: state.program.things.get(ref)?.kind === "function" ? "function" : "global", address: ref };
+};
+
+/** Some words of C are no variables, and a few variables have nothing that a name could be kept for. */
+export const canType = () =>
+  kind() === "global" || (kind() === "variable" && state.chosen.ref.startsWith("{"));
+export const canRename = () => ["open", "function"].includes(kind()) || canType();
+
+/** Where the name was chosen: in the code, in the title, or at the right. */
+function chosenName() {
   const token = chosenToken();
   if (!token && kind() !== "open") setOpen("about", true);
-  const box = token ?? get(kind() === "open" ? "title" : "chosen").querySelector(".own");
+  return token ?? get(kind() === "open" ? "title" : "chosen").querySelector(".own");
+}
+
+export async function rename() {
+  const ref = state.chosen.ref ?? state.here.address;
+  const box = chosenName();
   const name = nameOf(ref).own.replace(/\W+/g, "_");
-  return { key, text: await edit(box, name, "New name", (name) => wrongName(ref, name)) };
+  const text = await edit(box, name, "New name", (name) => wrongName(ref, name));
+  return { target: targetOf(ref), field: "name", text, changed: ref };
+}
+
+/** The field stands before the name, as the type does in a declaration. */
+export async function retype() {
+  const { program, here, chosen } = state;
+  const { ref } = chosen;
+  const target = targetOf(ref);
+  const given = typeOfTarget(target);
+  // A type of data concerns every function alike.
+  const inside = target.function ?? here?.address ?? program.functions[0]?.address;
+  const accept = async (text) => {
+    const [key, note] = changeOf(target, "c_type", text);
+    const others = everyNote().filter((other) => keyOf(other.target) !== key);
+    return inside ? program.against([...others, note], inside) : "";
+  };
+  const box = element("span", "before");
+  chosenName().before(box);
+  const text = await edit(box, given ?? typeInCode(ref), "Type", undefined, accept);
+  box.remove();
+  return { target, field: "c_type", text: text || given ? text : undefined, changed: ref };
 }
 
 const commentLine = () => state.chosen.line ?? drawn.lines.findIndex(([mark]) => mark === drawn.address) + 1;
@@ -365,26 +430,44 @@ const commentLine = () => state.chosen.line ?? drawn.lines.findIndex(([mark]) =>
 export const canComment = () =>
   Boolean(state.here && (state.chosen.line || kind() === "open") && drawn.lines[commentLine() - 1]?.[0]);
 
+/** Lines from one instruction share its comment, which stands at the first of them. */
 export async function comment() {
-  const at = commentLine() - 1;
-  const key = `;${drawn.lines[at][0]}`;
-  const box = steady(lines[at], () => drawComment(at, true));
-  const text = await edit(box, note(key) ?? "", "Comment");
-  if (text === undefined && box.isConnected) steady(lines[at], () => drawComment(at));
-  return { key, text };
+  const address = state.chosen.comment ?? drawn.lines[commentLine() - 1][0].split(".")[0];
+  const place = commentPlace(drawn, address);
+  const { line } = place;
+  if (state.chosen.line && state.chosen.line !== line) {
+    choose({ line });
+    reveal();
+  }
+  const box = steady(lines[line - 1], () => drawComments(line, place));
+  const text = await edit(box, commentAt(address) ?? "", "Comment");
+  if (text === undefined && box.isConnected) steady(lines[line - 1], () => drawComments(line));
+  return { target: { kind: "comment", address }, field: "text", text, changed: `;${address}` };
 }
 
-/** The comment above its line, at the indentation of the line. */
-function drawComment(at, always = false) {
-  const line = lines[at];
-  const [mark, indent] = drawn.lines[at];
-  const old = line.previousElementSibling;
-  if (old?.classList.contains("comment")) old.remove();
-  const text = note(`;${mark}`);
-  if (!text && !always) return undefined;
-  const made = element("div", "comment", text);
-  made.style.setProperty("--in", String(indent));
-  made.dataset.for = String(at + 1);
-  line.before(made);
-  return made;
+/** @type {ReturnType<typeof commentsIn>} those of the function that is drawn */
+let comments = [];
+
+/**
+ * The comments above their line, at the indentation of the line.
+ * @param {ReturnType<typeof commentPlace>} [written] where one is being written, which may have no text yet
+ * @returns {HTMLElement | undefined} that one
+ */
+function drawComments(line, written) {
+  const below = lines[line - 1];
+  while (below.previousElementSibling?.classList.contains("comment")) below.previousElementSibling.remove();
+  const here = comments.filter((comment) => comment.line === line);
+  const isNew = written && !here.some(({ address }) => address === written.address);
+  if (isNew) here.push({ ...written, text: "" });
+  let box;
+  for (const { address, text, isAbove } of here) {
+    const own = element("span", "", text);
+    const made = element("div", "comment", isAbove ? element("small", "", address) : undefined, own);
+    made.style.setProperty("--in", String(drawn.lines[line - 1][1]));
+    made.dataset.for = String(line);
+    made.dataset.address = address;
+    below.before(made);
+    if (address === written?.address) box = own;
+  }
+  return box;
 }

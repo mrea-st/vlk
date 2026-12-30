@@ -1,6 +1,5 @@
 // Reading a program: finding, following, coming back, naming, commenting, copying.
-import { readFileSync } from "node:fs";
-import { chosenLine, drop, expect, find, line, openFunction } from "./page.js";
+import { chosenLine, drop, expect, find, line, openFunction, save } from "./page.js";
 import { openProgram, PROGRAM, tab, test } from "./page.js";
 
 /** The page puts signs without width where C may wrap. */
@@ -59,9 +58,10 @@ test("instructions belong to lines", async ({ page }) => {
 
 test("a variable gets another name everywhere, and the old one back", async ({ page }) => {
   await openFunction(page, "main");
-  const first = page.locator("#code .line:visible [data-ref^=v]").first();
+  const first = page.locator("#code .line:visible [data-ref^='{']", { hasText: /^v\d+$/ }).first();
   const ref = await first.getAttribute("data-ref");
-  const places = page.locator(`#code [data-ref="${ref}"]`);
+  const name = await first.textContent();
+  const places = page.locator(`#code [data-ref='${ref}']`);
   await first.click();
   await page.keyboard.press("n");
   await page.locator("#code .edit").fill("argv");
@@ -71,7 +71,7 @@ test("a variable gets another name everywhere, and the old one back", async ({ p
   await page.keyboard.press("Enter");
   await expect(places).toHaveText(Array(await places.count()).fill("message"));
   await page.keyboard.press("ControlOrMeta+z");
-  await expect(places).toHaveText(Array(await places.count()).fill(ref));
+  await expect(places).toHaveText(Array(await places.count()).fill(name));
 });
 
 test("a name that vlk takes for no function or variable is refused", async ({ page }) => {
@@ -100,9 +100,7 @@ test("names and comments stay, are found and are saved", async ({ page }) => {
   await page.keyboard.press("Enter");
   await expect(page.locator("#code .comment")).toHaveText("of the program itself");
 
-  const waiting = page.waitForEvent("download");
-  await page.locator("#save").click();
-  const saved = readFileSync(await (await waiting).path(), "utf8");
+  const { text: saved } = await save(page, "This function as C");
   expect(saved).toContain("tell(");
   expect(saved).toMatch(/\/\* of the program itself \*\/\n.*file_size\(/);
 
@@ -113,6 +111,61 @@ test("names and comments stay, are found and are saved", async ({ page }) => {
   await page.locator("#kinds").getByRole("tab", { name: "Notes" }).click();
   await expect(page.locator("#results .row:not(.heading)")).toHaveCount(2);
   await openFunction(page, "tell");
+});
+
+/** Opens the program again with what a browser kept before there were project files. */
+async function keepAsBefore(page, notes) {
+  await page.evaluate((notes) => {
+    const [name] = Object.keys(localStorage).filter((name) => name.startsWith("vlk-program-"));
+    localStorage.setItem(name, JSON.stringify({ notes }));
+  }, notes);
+  await page.reload();
+  await openProgram(page);
+}
+
+test("what a browser kept before stays", async ({ page }) => {
+  await openFunction(page, "main");
+  await expect(line(page, "uint32_t v4")).toBeVisible();
+  await keepAsBefore(page, {
+    "0x16d0": "tell",
+    "0x1240/v4": "size",
+    "0x1240/v99": "gone",
+    ";0x1240": "where it begins",
+  });
+  await openFunction(page, "main");
+  await expect(line(page, "uint32_t size = file_size(")).toBeVisible();
+  await expect(line(page, "tell(")).toBeVisible();
+  await expect(page.locator("#code .comment")).toHaveText("where it begins; v99 was named gone");
+  await page.reload();
+  await openProgram(page);
+  await openFunction(page, "main");
+  await expect(line(page, "uint32_t size = file_size(")).toBeVisible();
+});
+
+test("lines from one instruction share its comment", async ({ page }) => {
+  await openFunction(page, "same_file");
+  const comments = page.locator("#code .comment");
+  const last = page.locator("#code .line", { hasText: "return 0;" }).last();
+  const write = async (text) => {
+    await last.click({ position: { x: 90, y: 8 } });
+    await page.keyboard.press(";");
+    const field = page.locator("#code .edit");
+    const before = await field.inputValue();
+    await field.fill(text);
+    await page.keyboard.press("Enter");
+    await expect(comments).toHaveText(text);
+    return before;
+  };
+  expect(await write("nothing found")).toBe("");
+  await expect(comments.locator("+ .line")).toHaveText("return 0;");
+  const lastLine = await last.getAttribute("data-line");
+  await expect(comments.locator("+ .line")).not.toHaveAttribute("data-line", lastLine);
+  expect(await write("not the same")).toBe("nothing found");
+
+  // Each of these lines once had a comment of its own.
+  await keepAsBefore(page, { ";0x149b": "the first", ";0x149b.2": "the last" });
+  await openFunction(page, "same_file");
+  await expect(comments).toHaveText("the first; the last");
 });
 
 /** Gives the function that main calls first another name. */
@@ -334,4 +387,12 @@ test("a file that is no program is told, and the program is still there", async 
   await expect(page.locator("#start h1")).toHaveText("This file cannot be shown");
   await page.getByRole("button", { name: "Back to the program" }).click();
   await openFunction(page, "report");
+});
+
+test("the menu of actions stays open and does what is chosen", async ({ page }) => {
+  await openFunction(page, "main");
+  await line(page, "uint32_t v4").getByText("v4", { exact: true }).click({ button: "right" });
+  await expect(page.locator("#menu")).toBeVisible();
+  await page.getByRole("menuitem", { name: "Type" }).click();
+  await expect(page.locator("#code .edit")).toHaveValue("uint32_t");
 });

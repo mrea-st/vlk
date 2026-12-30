@@ -290,8 +290,11 @@ test("the last place does not take the focus from what is typed at once", async 
   await openProgram(page);
   await openFunction(page, "main");
   await page.evaluate(() => {
+    let hasBegun = false;
     const watching = new MutationObserver(() => {
-      if (document.body.classList.contains("start")) return;
+      const isOpening = document.body.classList.contains("start");
+      hasBegun ||= isOpening;
+      if (isOpening || !hasBegun) return;
       watching.disconnect();
       document.getElementById("query").focus();
     });

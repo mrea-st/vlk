@@ -22,6 +22,9 @@ Served over HTTPS or from this computer, the page opens without a network once i
 program. The browser keeps its files, and takes those of a new version together once the page is
 closed. It never keeps the file that is opened. Without `offline.js` in the directory it keeps nothing.
 
+Names, types and comments given on the page stay in the browser, for each program. They are saved as the
+project file that the command line reads beside a program, and one is opened like a program.
+
 ## Interface
 
 `vlk_wasm.js` has the class `Binary`, a file that is open:
@@ -51,6 +54,10 @@ const code = binary.decompile(address);
   them may be left out to save memory: the C is the same.
 - After `shareNothing` a function waits only for those it calls, and its C has only the structures
   it shows itself. This is for hosts whose memory is not enough for what all functions share.
+- `setProject` takes the text of a project file and `project` gives it, the one the command line
+  reads beside the input. The names, types and comments apply at once. Where `setProject` returns
+  false, what is code changed and the structures are to be found again. Instances that share the
+  work need the same project. `variables` in `body` has the `target` of each variable.
 - `isName` tells whether a name can be given in a project file.
 - A failure vlk reports is thrown as an `Error`. Any other exception, such as a `RangeError` where
   the stack ran out or a `WebAssembly.RuntimeError` where the memory did, leaves the instance
@@ -58,7 +65,7 @@ const code = binary.decompile(address);
 
 ## What is left out
 
-- Files beside the input: PDB files, annotations and the saved analysis.
+- Files beside the input: PDB files and the saved analysis.
 - The `upx` program; the built-in decoder works.
 - Dyld shared caches, which are several files.
 - Scripts, the servers and the solver.

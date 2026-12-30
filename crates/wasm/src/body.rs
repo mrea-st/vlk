@@ -50,6 +50,7 @@ impl Names<'_> {
 
 pub(crate) fn of(binary: &mut Binary, address: u64) -> vlk::error::Result<Value> {
     let mut listing = binary.listing(address, None)?;
+    let variables = binary.variables(address, &listing, None)?;
     listing.lines[listing.heading].origin = Some(address);
     let names = Names { binary };
     let instructions: Vec<u64> = binary
@@ -101,7 +102,7 @@ pub(crate) fn of(binary: &mut Binary, address: u64) -> vlk::error::Result<Value>
         .into_iter()
         .map(|(called, times)| json!([hex(called), times]))
         .collect();
-    Ok(json!({ "lines": lines, "folds": folds, "calls": calls }))
+    Ok(json!({ "lines": lines, "folds": folds, "calls": calls, "variables": variables }))
 }
 
 /// The lines after the declarations, which name things without using them, each by its number.

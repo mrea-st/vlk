@@ -2,20 +2,24 @@
 // Everything that can be done with what is chosen: one table for buttons, menu, keys and the list of keys.
 import { showUses, switchAssembly, usesTab } from "./about.js";
 import { startSearch } from "./find.js";
-import { canUndo, setNote, undo } from "./notes.js";
+import { canUndo, change, changeOf, undo } from "./notes.js";
 import { closePassing } from "./panes.js";
-import { canComment, comment, rename } from "./reader.js";
-import { go, kind, state, update, view } from "./state.js";
+import { canComment, canRename, canType, comment, rename, retype } from "./reader.js";
+import { go, kind, renew, state, view } from "./state.js";
 import { element, get } from "./text.js";
 
 const mac = navigator.platform.startsWith("Mac");
 
-const write = async (written) => {
-  const { key, text } = await written;
+/** @param {Promise<{ target: any, field: string, text?: string, changed: string }>} writing */
+const write = async (writing) => {
+  const { program } = state;
+  const { target, field, text, changed } = await writing;
   if (text === undefined) return;
-  await state.program.identity;
-  get("unkept").hidden = setNote(key, text);
-  update({ changed: key });
+  await program.begun;
+  // Another program may have been opened while it was written.
+  if (state.program !== program) return;
+  get("unkept").hidden = change([changeOf(target, field, text)]);
+  renew(changed);
 };
 
 /**
@@ -34,9 +38,10 @@ export const actions = {
   rename: {
     label: "Rename",
     key: "n",
-    can: () => ["open", "function", "variable", "global"].includes(kind()),
+    can: canRename,
     run: () => write(rename()),
   },
+  type: { label: "Type", key: "t", can: canType, run: () => write(retype()) },
   comment: { label: "Comment", key: ";", can: canComment, run: () => write(comment()) },
   callers: {
     get label() {
@@ -64,10 +69,13 @@ export const actions = {
     label: "Undo",
     shown: mac ? "⌘Z" : "Ctrl Z",
     can: canUndo,
-    run: () => update({ changed: undo() }),
+    run: () => {
+      undo();
+      renew("all");
+    },
   },
 };
-const inMenu = ["open", "rename", "comment", "callers", "assembly"];
+const inMenu = ["open", "rename", "type", "comment", "callers", "assembly"];
 const keyText = ({ key, shown }) => shown ?? (key?.length === 1 ? key.toUpperCase() : key);
 
 export function run(name) {
@@ -114,7 +122,9 @@ document.addEventListener("keydown", (event) => {
 // Menu
 
 const menu = get("menu");
-export function openMenu({ clientX, clientY }) {
+export async function openMenu({ clientX, clientY, buttons }) {
+  // On some systems it is asked for when the button goes down, and going up would close it again.
+  if (buttons) await new Promise((next) => addEventListener("mouseup", next, { once: true }));
   menu.replaceChildren(
     ...inMenu.map((name) => {
       const button = /** @type {HTMLButtonElement} */ (element("button", ""));
@@ -129,14 +139,16 @@ export function openMenu({ clientX, clientY }) {
   menu.style.top = `${Math.min(clientY, innerHeight - menu.offsetHeight - 8)}px`;
   menu.querySelector("button:enabled")?.focus();
 }
-menu.onclick = () => menu.hidePopover();
-menu.onkeydown = ({ key }) => {
-  const step = { ArrowDown: 1, ArrowUp: -1 }[key];
-  if (!step) return;
-  const items = [...menu.querySelectorAll("button:enabled")];
-  const next = (items.indexOf(document.activeElement) + step) % items.length;
-  /** @type {HTMLElement} */ (items.at(next)).focus();
-};
+for (const menu of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[role=menu]"))) {
+  menu.onclick = () => menu.hidePopover();
+  menu.onkeydown = ({ key }) => {
+    const step = { ArrowDown: 1, ArrowUp: -1 }[key];
+    if (!step) return;
+    const items = [...menu.querySelectorAll("button:enabled")];
+    const next = (items.indexOf(document.activeElement) + step) % items.length;
+    /** @type {HTMLElement} */ (items.at(next)).focus();
+  };
+}
 
 // The list of keys
 

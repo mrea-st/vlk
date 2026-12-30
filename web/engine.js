@@ -1,5 +1,6 @@
 // @ts-check
 // A program as the page knows it, and the questions the page has about it.
+import { keyOf } from "./notes.js";
 import { Workers, isLarge, load, minutesFor } from "./workers.js";
 
 /**
@@ -20,6 +21,8 @@ export let isName;
  * @property {[from: number, to: number, name: string][]} folds
  * @property {Instruction[]} assembly
  * @property {[address: string, times: number][]} calls
+ * @property {Map<string, string>} [targets] what the tokens of each variable refer to, by its name
+ * @property {string} [names] the names and types it was written with
  * @property {boolean} [isWaiting] only the instructions are there so far
  */
 
@@ -32,13 +35,14 @@ export async function open(file, choose, signal) {
   file ??= new File([(await load()).bytes], "vlk");
   signal.throwIfAborted();
   let workers = new Workers(file);
+  let arch;
   const end = () => workers.end();
   signal.addEventListener("abort", end);
   try {
     const architectures = await workers.opened;
     if (architectures) {
       end();
-      const arch = await choose(architectures);
+      arch = await choose(architectures);
       signal.throwIfAborted();
       workers = new Workers(file, arch);
     }
@@ -46,7 +50,7 @@ export async function open(file, choose, signal) {
     const vlk = await import("./vlk_wasm.js");
     await vlk.default({ module_or_path: module });
     isName = vlk.isName;
-    return new Program(JSON.parse(await workers.ask("index")), file, workers);
+    return new Program(JSON.parse(await workers.ask({ name: "index" })), file, arch, workers);
   } catch (error) {
     end();
     throw error;
@@ -61,19 +65,60 @@ async function hashOf(file) {
   return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+/** The tokens of variables refer to their targets, which stay where the variables get other names. */
+function withTargets(body) {
+  if (body.targets) return;
+  body.targets = new Map(Object.entries(body.variables).map(([name, target]) => [name, keyOf(target)]));
+  for (const [, , tokens] of body.lines)
+    for (const token of tokens) token[2] = body.targets.get(token[2]) ?? token[2];
+}
+
+/** The page shows the comments itself, each at its line. */
+const isShown = ({ target }) => target.kind !== "comment";
+
 export class Program {
+  #file;
+  #arch;
   #workers;
   #answers = new Map();
   #prepared;
+  /** As a project file names the file. */
+  #hash;
+  /** The names and types that C is written with, and those of them that tell what is code, as text. */
+  #shown = "[]";
+  #code = "[]";
   /** How much of what the C of every function needs is found, up to 1. */
   progress = 0;
   onprogress = () => {};
+  /** Called where what is code was changed and the lists are new. */
+  onlisted = () => {};
   /** Whether what is on the page still waits for the C that is about an address. */
   isWanted = (address) => true;
 
-  constructor(index, file, workers) {
+  constructor(index, file, arch, workers) {
     this.name = index.name;
     this.format = index.format;
+    this.#file = file;
+    this.#arch = arch;
+    /** As the command line calls it, which has one for each program of a file. */
+    this.projectName = [index.name, "vlk", arch, "json"].filter(Boolean).join(".");
+    this.#workers = workers;
+    this.#list(index);
+    const hash = hashOf(file);
+    /** The same for the same content, whatever the file is called; nothing where it cannot be told. */
+    this.identity = hash.then(
+      (hash) => `${hash} ${index.format}`,
+      () => undefined,
+    );
+    this.#hash = hash.catch(async () => {
+      const project = await workers.ask({ name: "project" });
+      return JSON.parse(project).binary_sha256;
+    });
+    this.#hash.catch(() => {});
+  }
+
+  /** Takes in what there is in the program. */
+  #list(index) {
     this.start = index.start;
     this.functions = index.functions.map(([address, scope, own, more, size, group, count]) => ({
       kind: "function",
@@ -106,20 +151,108 @@ export class Program {
     const globals = index.globals.map(([address, scope, own]) => ({ kind: "global", address, scope, own }));
     const things = [...globals, ...this.functions, ...this.texts, ...this.imports];
     this.things = new Map(things.map((item) => [item.address, item]));
+    this.isLarge = isLarge(this.#file.size, this.functions.length);
+    this.minutes = minutesFor(this.#file.size, this.functions.length);
+  }
 
-    this.#workers = workers;
-    this.isLarge = isLarge(file.size, this.functions.length);
-    this.minutes = minutesFor(file.size, this.functions.length);
-    /** The same for the same content, whatever the file is called; nothing where it cannot be told. */
-    this.identity = hashOf(file).then(
-      (hash) => `${hash} ${index.format}`,
-      () => undefined,
-    );
+  /** Finds what the C of every function needs. */
+  #prepare() {
+    const workers = this.#workers;
+    const tell = (done) => {
+      if (workers !== this.#workers) return;
+      this.progress = done;
+      this.onprogress();
+    };
+    const prepared = workers.prepare(this.functions.length, tell);
+    tell(0);
     // Where this fails, the first function that is asked for finds it, or tells what is wrong.
-    this.#prepared = workers
-      .prepare(this.functions.length, (done) => this.#tell(done))
-      .catch(() => {})
-      .then(() => this.#tell(1));
+    this.#prepared = prepared.catch(() => {}).then(() => tell(1));
+  }
+
+  /** Until the C can be asked for, which may begin anew meanwhile. */
+  async #ready() {
+    let prepared;
+    do await (prepared = this.#prepared);
+    while (prepared !== this.#prepared);
+  }
+
+  /** @param {Promise<import("./notes.js").Note[]>} notes what is kept for the program */
+  begin(notes) {
+    const workers = this.#workers;
+    const take = ([notes, hash]) => {
+      this.#hash = hash;
+      this.setNotes(notes);
+    };
+    /** Whether names can be given. */
+    this.begun = Promise.all([notes, this.#hash]).then(take);
+    this.#prepared = this.begun.catch(() => {}).then(() => workers === this.#workers && this.#prepare());
+  }
+
+  /**
+   * What vlk has against writing the C of a function with these names and types, nothing where it takes them.
+   * @param {import("./notes.js").Note[]} notes
+   */
+  async against(notes, address) {
+    await this.#ready();
+    const workers = this.#workers;
+    const project = this.#projectOf(notes.filter(isShown));
+    try {
+      await workers.ask({ name: "body", args: [BigInt(address)], project }, { isUrgent: true });
+    } catch ({ code, message }) {
+      // Without a code it is not about them.
+      if (code) return `${message[0].toUpperCase()}${message.slice(1)}.`;
+      if (workers !== this.#workers) return this.against(notes, address);
+    }
+    return "";
+  }
+
+  #projectOf = (notes) => JSON.stringify({ version: 1, binary_sha256: this.#hash, annotations: notes });
+
+  /**
+   * Writes C with these names and types from now on.
+   * @param {import("./notes.js").Note[]} notes
+   * @returns {"" | "names" | "code"} what is new; with other code, all that functions share is found again
+   */
+  setNotes(notes) {
+    const shown = notes.filter(isShown);
+    const text = JSON.stringify(shown);
+    if (text === this.#shown) return "";
+    this.#shown = text;
+    this.#answers.clear();
+    const code = shown.filter(({ target }) => target.kind === "classification");
+    const isCodeNew = JSON.stringify(code) !== this.#code;
+    // What was found so far is of other functions.
+    if (isCodeNew) {
+      this.#workers.end();
+      this.#workers = new Workers(this.#file, this.#arch);
+    }
+    this.#workers.project = this.#projectOf(shown);
+    if (!isCodeNew) return "names";
+    this.#code = JSON.stringify(code);
+    this.#prepare();
+    // The lists have the names of the file, to which those of the reader come on the page.
+    const index = this.#workers.ask({ name: "index", project: this.#projectOf(code) });
+    const list = (index) => {
+      this.#list(JSON.parse(index));
+      this.onlisted();
+    };
+    index.then(list).catch(() => {});
+    return "code";
+  }
+
+  /** Whether other names were given since a function was written. */
+  isOld({ names = this.#shown }) {
+    return names !== this.#shown;
+  }
+
+  /**
+   * A project file as vlk writes it.
+   * @param {string | import("./notes.js").Note[]} project the contents of one, or what it is to hold
+   * @returns {Promise<string>} fails where vlk refuses it for this program
+   */
+  written(project) {
+    const text = typeof project === "string" ? project : this.#projectOf(project);
+    return this.#workers.ask({ name: "checked", args: [text] });
   }
 
   /** Whether the memory was not enough for what functions share. */
@@ -127,18 +260,22 @@ export class Program {
     return this.#workers.isAlone;
   }
 
-  #tell(done) {
-    this.progress = done;
-    this.onprogress();
-  }
-
   /** @returns {Promise<Body>} */
   async code(address) {
-    const [assembly, body] = await Promise.all([
-      this.assembly(address),
-      this.#prepared.then(() => this.#ask("body", [address], true)),
-    ]);
-    return Object.assign(body, { address, assembly });
+    for (;;) {
+      const shown = this.#shown;
+      try {
+        const [assembly, body] = await Promise.all([
+          this.assembly(address),
+          this.#ready().then(() => this.#ask("body", [address], true)),
+        ]);
+        if (shown !== this.#shown) continue;
+        withTargets(body);
+        return Object.assign(body, { address, assembly, names: shown });
+      } catch (error) {
+        if (shown === this.#shown) throw error;
+      }
+    }
   }
 
   /** @returns {Promise<Instruction[]>} */
@@ -153,7 +290,7 @@ export class Program {
 
   /** @returns {Promise<[line: number, tokens: Token[]][]>} the lines of a function that use it */
   async places(address, user) {
-    await this.#prepared;
+    await this.#ready();
     return this.#ask("places", [address, user]);
   }
 
@@ -170,9 +307,11 @@ export class Program {
   #ask(name, addresses, isUrgent) {
     const key = [name, ...addresses].join();
     if (!this.#answers.has(key)) {
-      const isWanted = () => this.isWanted(addresses[0]);
-      const answer = this.#workers.ask(name, addresses.map(BigInt), isUrgent, isWanted).then(JSON.parse);
-      answer.catch(() => this.#answers.delete(key));
+      const shown = this.#shown;
+      const isWanted = () => shown === this.#shown && this.isWanted(addresses[0]);
+      const question = { name, args: addresses.map(BigInt) };
+      const answer = this.#workers.ask(question, { isUrgent, isWanted }).then(JSON.parse);
+      answer.catch(() => this.#answers.get(key) === answer && this.#answers.delete(key));
       this.#answers.set(key, answer);
     }
     return this.#answers.get(key);

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Error, ProjectError, Result};
 
 pub(crate) use storage::{changed, load_at, no_file, passed_over, update_cached};
-pub use storage::{load, member_path, path, update};
+pub use storage::{load, member_path, path, read, text, update};
 pub(crate) use types::Layout;
 pub use types::is_name;
 

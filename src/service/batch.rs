@@ -316,6 +316,11 @@ impl Binary {
         Ok(())
     }
 
+    /// Whether what functions share is found, or left unknown.
+    pub fn is_shared(&self) -> bool {
+        self.derived.sharing.is_some()
+    }
+
     /// Leaves unknown what functions share, for hosts without the memory to find it: each is
     /// printed with the structures it shows itself.
     pub fn share_nothing(&mut self) {

@@ -14,7 +14,7 @@ const PER_MINUTE = 7000;
 const APART = 0.4;
 
 /** What needs only the instructions, and never waits for the C of a function. */
-const WITHOUT_C = ["index", "assembly", "users"];
+const WITHOUT_C = ["index", "assembly", "users", "project", "checked"];
 /** The milliseconds after which it is looked at again whether anybody waits for what is being written. */
 const PATIENCE = 500;
 
@@ -63,15 +63,19 @@ async function fetchModule() {
   return { module, bytes };
 }
 
-/** @typedef {{ name: string, args: any[] }} Question */
+/**
+ * @typedef {{ name: string, args?: any[], project?: string }} Question `project` where it is asked about
+ *   other names and types than those of the program
+ * @typedef {{ project?: string, found?: Uint8Array[], analyses?: Blob[] }} Known what an instance has to know
+ */
 
 /** A worker with the file open. */
 class Instance {
   #worker;
   #waiting = [];
   #ended;
-  /** How many of the results of others it was given. */
-  #given = { found: 0, analyses: 0 };
+  /** How many of the results of others it was given, and which project. */
+  #given = { project: undefined, found: 0, analyses: 0 };
 
   constructor(options) {
     this.#start(true);
@@ -87,7 +91,8 @@ class Instance {
     this.#worker = new Worker(new URL("worker.js", import.meta.url), { type: "module" });
     this.#worker.onmessage = ({ data }) => {
       const { resolve, reject } = this.#waiting.shift();
-      if ("error" in data) reject(Object.assign(new Error(data.error), { broken: data.broken }));
+      const { error, code, broken } = data;
+      if (error !== undefined) reject(Object.assign(new Error(error), { code, broken }));
       else resolve(data.result);
     };
     this.#worker.onerror = ({ message }) => {
@@ -112,15 +117,18 @@ class Instance {
 
   /**
    * @param {Question} question
-   * @param {Uint8Array[]} found
-   * @param {Blob[]} analyses
+   * @param {Known} known
    */
-  async ask(question, found, analyses = []) {
+  async ask({ name, args = [], project }, known) {
     await this.opened;
     const given = this.#given;
-    this.#given = { found: found.length, analyses: analyses.length };
+    const { found = [], analyses = [] } = known;
+    project ??= known.project;
+    this.#given = { project, found: found.length, analyses: analyses.length };
     return this.#send({
-      ...question,
+      name,
+      args,
+      project: project === given.project ? undefined : project,
       found: found.slice(given.found),
       analyses: analyses.slice(given.analyses),
     });
@@ -154,6 +162,8 @@ export class Workers {
   /** The analyses for an instance that writes C, and the bytes there is room for. */
   #analyses = [];
   #room = KEPT;
+  /** @type {string | undefined} the names and types that C is written with, as a project file */
+  project;
 
   /** @param {string} [arch] which program of a file that holds several */
   constructor(file, arch) {
@@ -168,14 +178,20 @@ export class Workers {
     return this.#first.opened;
   }
 
+  /** @returns {Known} */
+  get #known() {
+    return { project: this.project, found: this.#found, analyses: this.#analyses };
+  }
+
   /**
    * An urgent question goes before all others, so that the last thing asked for on the page is next.
-   * @param {() => boolean} isWanted whether anybody still waits for the answer
+   * `isWanted` tells whether anybody still waits for the answer.
+   * @param {Question} question
+   * @param {{ isUrgent?: boolean, isWanted?: () => boolean }} [how]
    * @returns {Promise<any>}
    */
-  ask(name, args = [], isUrgent = false, isWanted = () => true) {
-    const question = { name, args };
-    if (WITHOUT_C.includes(name)) return this.#askSecond(question);
+  ask(question, { isUrgent = false, isWanted = () => true } = {}) {
+    if (WITHOUT_C.includes(question.name)) return this.#askSecond(question);
     return this.#askFirst(question, isUrgent, isWanted);
   }
 
@@ -183,7 +199,7 @@ export class Workers {
   async #askSecond(question) {
     const second = this.#second;
     try {
-      return await second.ask(question, []);
+      return await second.ask(question, { project: this.project });
     } catch (error) {
       if (!error.broken) throw error;
       second.end();
@@ -218,8 +234,8 @@ export class Workers {
     this.#helpers.add(next);
     const timer = setInterval(() => isOpen() || next.end(), PATIENCE);
     try {
-      await next.ask({ name: "share", args: [] }, this.#found, this.#analyses);
-      wanted.resolve(await next.ask(wanted.question, this.#found, this.#analyses));
+      await next.ask({ name: "share" }, this.#known);
+      wanted.resolve(await next.ask(wanted.question, this.#known));
       this.#questions = this.#questions.filter((question) => question !== wanted);
       if ([asked, wanted].includes(this.#current)) {
         this.#first.end();
@@ -242,7 +258,7 @@ export class Workers {
       const { question, isWanted, resolve, reject, isAgain } = asked;
       try {
         if (!isWanted()) throw new DOMException("Nobody waits for this", "AbortError");
-        const answer = await this.#first.ask(question, this.#found, this.#analyses);
+        const answer = await this.#first.ask(question, this.#known);
         if (question.name === "share") this.#isShared = true;
         resolve(answer);
       } catch (error) {
@@ -260,7 +276,7 @@ export class Workers {
   #restart() {
     if (this.#isShared) {
       this.#isShared = false;
-      const question = { name: "share", args: [] };
+      const question = { name: "share" };
       this.#questions.unshift({ question, isWanted: () => true, resolve() {}, reject() {} });
     } else {
       this.isAlone = true;
@@ -285,7 +301,7 @@ export class Workers {
   async prepare(functions, tell) {
     if (isTooLarge(this.#size, functions)) {
       this.isAlone = true;
-      await this.ask("shareNothing");
+      await this.ask({ name: "shareNothing" });
     }
     const first = this.#first;
     const steps = this.isAlone ? STEPS.slice(0, -1).map((share) => share / APART) : STEPS;
@@ -293,7 +309,7 @@ export class Workers {
     try {
       let before = 0;
       for (const [step, share] of steps.entries()) {
-        const parts = await this.ask("divide", [step]);
+        const parts = await this.ask({ name: "divide", args: [step] });
         const isLast = step === steps.length - 1;
         await this.#find(parts, isLast, (done) => tell(before + (share * done) / parts.length));
         if (this.#first !== first) return;
@@ -302,7 +318,7 @@ export class Workers {
     } finally {
       this.#endHelpers();
     }
-    await this.ask("share");
+    await this.ask({ name: "share" });
   }
 
   /**
@@ -329,7 +345,8 @@ export class Workers {
         left.delete(next);
         try {
           const question = { name: "findPart", args: [parts[next].work, this.#room > 0] };
-          const { found, analyses } = await helper.ask(question, this.#found);
+          const known = { project: this.project, found: this.#found };
+          const { found, analyses } = await helper.ask(question, known);
           isProven = true;
           (awaited.has(next) ? this.#found : late).push(found);
           if (analyses.length && analyses.length <= this.#room) {

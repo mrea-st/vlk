@@ -47,6 +47,15 @@ export function drop(page, name, bytes) {
 export const openProgram = (page, name = PROGRAM, content = PROGRAM) =>
   drop(page, name, readFileSync(fixture(content)));
 
+/** Saves what an entry of the menu says. */
+export async function save(page, entry) {
+  const waiting = page.waitForEvent("download");
+  await page.locator("#save").click();
+  await page.getByRole("menuitem", { name: entry }).click();
+  const file = await waiting;
+  return { name: file.suggestedFilename(), text: readFileSync(await file.path(), "utf8") };
+}
+
 export async function find(page, words) {
   await page.locator("#query").fill(words);
   await page.locator("#query").press("Enter");

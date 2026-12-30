@@ -1,7 +1,7 @@
 // @ts-check
 // The left side: everything the program contains, search, and the functions visited.
 import { List } from "./list.js";
-import { everyNote } from "./notes.js";
+import { everyNote, keyOf } from "./notes.js";
 import { pass, setOpen } from "./panes.js";
 import { choose, go, state, view } from "./state.js";
 import { element, fullName, get, nameOf, plain } from "./text.js";
@@ -90,7 +90,7 @@ function linesHere() {
         kind: "line",
         inside: here.address,
         line: at + 1,
-        text: plain(line, here.address).trim(),
+        text: plain(line).trim(),
         isFolded: here.folds.some(([from, to]) => from <= at && at < to),
       })),
     };
@@ -98,18 +98,27 @@ function linesHere() {
 }
 
 /** A note inside of a function that this program does not have is left out. */
-function noteOf([key, text]) {
-  if (key.startsWith(";")) {
-    const mark = key.slice(1);
-    const inside = state.program.functionAt(mark.split(".")[0])?.address;
-    return inside ? { kind: "note", text, inside, place: { mark } } : [];
+function noteOf({ target, name, c_type, text }) {
+  const { kind, address, function: around } = target;
+  const { things } = state.program;
+  if (kind === "comment") {
+    const inside = state.program.functionAt(address)?.address;
+    return inside ? { kind: "note", text, inside, place: { instruction: address } } : [];
   }
-  const [address, variable] = key.split("/");
-  const thing = state.program.things.get(address);
-  if (variable && !thing) return [];
-  const inside = thing?.kind === "function" ? address : undefined;
-  const was = `was ${variable ?? thing?.own ?? address}`;
-  return { kind: "note", text, inside, place: { ref: variable ?? address }, was };
+  const said = name ?? c_type;
+  if (!said || (around && !things.has(around))) return [];
+  const before = name ? "was" : "type of";
+  if (around)
+    return {
+      kind: "note",
+      text: said,
+      inside: around,
+      place: { ref: keyOf(target) },
+      was: `${name ? "" : "type of a "}${kind === "parameter" ? "parameter" : "variable"}`,
+    };
+  const inside = kind === "function" ? address : undefined;
+  const was = `${before} ${things.get(address)?.own ?? address}`;
+  return { kind: "note", text: said, inside, place: { ref: address }, was };
 }
 
 // Search

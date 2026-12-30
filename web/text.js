@@ -1,5 +1,5 @@
 // @ts-check
-import { keyOf, note } from "./notes.js";
+import { nameOfRef } from "./notes.js";
 import { state } from "./state.js";
 
 const BLOCK = 64;
@@ -20,18 +20,34 @@ export function element(tag, className, ...content) {
   return made;
 }
 
-/** A global that the file does not name has a name only in the C. A member is written as .name. */
+/** A variable, and a global that the file does not name, have a name only in the C. A member is .name. */
 function nameInCode(ref) {
   if (ref.startsWith(".")) return ref.slice(1);
-  const tokens = ref.startsWith("0x") ? state.here?.lines.flatMap(([, , tokens]) => tokens) : undefined;
+  const tokens = state.here?.lines.flatMap(([, , tokens]) => tokens);
   return tokens?.find(([, , target]) => target === ref)?.[1] ?? ref;
 }
 
+/** The type that a variable or a global is declared with in the C. An array has none that could be given. */
+export function typeInCode(ref) {
+  for (const [, , tokens] of state.here?.lines ?? []) {
+    const at = tokens.findIndex(([, , target]) => target === ref);
+    if (at < 0) continue;
+    const before = tokens.slice(0, at);
+    const end = before.findLastIndex(([kind, text]) => (kind ? !/[kt]/.test(kind) : /[^\s*]/.test(text)));
+    const type = before.slice(end + 1);
+    if (!type.some(([kind]) => kind === "t")) continue;
+    const isArray = tokens[at + 1]?.[1].startsWith("[");
+    return isArray ? "" : type.map(([, text]) => text).join("").trim();
+  }
+  return "";
+}
+
 /** Scope, own name or the one given by the reader, and what tells functions of the same name apart. */
-export function nameOf(ref, inside = state.here?.address) {
-  const { scope = "", own = nameInCode(ref), more = "" } = state.program.things.get(ref) ?? {};
-  const given = note(keyOf(ref, inside));
-  return { scope, own: given ?? own, more, given: given !== undefined };
+export function nameOf(ref) {
+  const own = nameOfRef(ref);
+  if (own) return { scope: "", own, more: "", given: true };
+  const thing = state.program.things.get(ref) ?? { own: nameInCode(ref) };
+  return { scope: "", more: "", given: false, ...thing };
 }
 
 /** The parts of a name in their order; where there is no room for all of them, the own name stays. */
@@ -57,27 +73,28 @@ const breakable = (text) => text.replace(BREAKS, BREAK);
 /** The browser would wrap after every hyphen, also within -> and before a name. */
 const joined = (text) => text.replace(/-(?! )/g, `-${JOIN}`);
 
-/** One token of C, with the reader's name in place of the original. */
-export function tokenOf([kind, text, ref], inside) {
+/** A name just given is not in the C yet. In it, vlk may write name_2 or name.low for one. */
+const written = (text, given) =>
+  given && !(text.startsWith(given) && /^(_\d+$|\.|$)/.test(text.slice(given.length))) ? given : text;
+
+/** One token of C. */
+export function tokenOf([kind, text, ref]) {
   if (!kind) return joined(breakable(text));
-  const given = ref && note(keyOf(ref, inside));
+  const given = ref && nameOfRef(ref);
   const made = document.createElement("span");
   if (KINDS[kind]) made.className = KINDS[kind];
-  made.textContent = given ?? text;
+  made.textContent = written(text, given);
   if (ref) made.setAttribute("data-ref", ref);
   if (given) made.classList.add("mine");
   return made;
 }
 
 /** The text of the tokens as they are shown, with the places where it may wrap. */
-export const textOf = (tokens, inside) =>
-  tokens
-    .map(([kind, text, ref]) => (kind ? ((ref && note(keyOf(ref, inside))) ?? text) : breakable(text)))
-    .join("");
+export const textOf = (tokens) =>
+  tokens.map(([kind, text, ref]) => (kind ? written(text, ref && nameOfRef(ref)) : breakable(text))).join("");
 
-/** A line of C as text, with the names of the reader. */
-export const plain = ([, indent, tokens], inside) =>
-  " ".repeat(indent) + textOf(tokens, inside).replaceAll(BREAK, "");
+/** A line of C as text. */
+export const plain = ([, indent, tokens]) => " ".repeat(indent) + textOf(tokens).replaceAll(BREAK, "");
 
 /** Lines in blocks that the browser lays out only when they come into view. */
 export function blocks(lines) {
@@ -102,17 +119,15 @@ export async function inParts(items, make) {
   return made;
 }
 
-/** A line of C as an element, for the function around it. */
-export const lineIn =
-  (address) =>
-  ([, indent, tokens], at) => {
-    const line = document.createElement("div");
-    line.className = "line";
-    line.setAttribute("data-line", String(at + 1));
-    for (const token of tokens) line.append(tokenOf(token, address));
-    if (indent) line.style.setProperty("--in", String(indent));
-    return line;
-  };
+/** A line of C as an element. */
+export function lineElement([, indent, tokens], at) {
+  const line = document.createElement("div");
+  line.className = "line";
+  line.setAttribute("data-line", String(at + 1));
+  for (const token of tokens) line.append(tokenOf(token));
+  if (indent) line.style.setProperty("--in", String(indent));
+  return line;
+}
 
 /** The lines of a function, or the first of them, in blocks and folds. */
 export function folded(lines, { folds }) {

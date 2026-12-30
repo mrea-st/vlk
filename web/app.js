@@ -3,10 +3,10 @@ import "./overview.js";
 import { lineOfRow } from "./about.js";
 import { openMenu, run } from "./actions.js";
 import { open } from "./engine.js";
-import { note } from "./notes.js";
+import { change, changed, changesOf, everyNote } from "./notes.js";
 import { pass } from "./panes.js";
 import { drawWaiting, pick, reveal, step } from "./reader.js";
-import { choose, go, kind, start, state, view } from "./state.js";
+import { choose, commentsIn, go, isWhole, kind, renew, start, state, view } from "./state.js";
 import { keep } from "./storage.js";
 import { element, get, plain } from "./text.js";
 
@@ -46,8 +46,21 @@ function chooseProgram(architectures, signal) {
 
 /** The opening under way, which ends when it is given up or another file is opened. */
 let opening = new AbortController();
+let opened;
 
+/** @param {File} [file] a program, or a project file of the one on the page; nothing opens the example */
 async function openFile(file) {
+  if (file && (await isProject(file))) return openProject(file);
+  opened = openProgram(file);
+}
+
+/** A program never begins like that. */
+async function isProject(file) {
+  const begin = await file.slice(0, 64).text().catch(() => "");
+  return /\.json$/i.test(file.name) || begin.trimStart().startsWith("{");
+}
+
+async function openProgram(file) {
   opening.abort();
   opening = new AbortController();
   const { signal } = opening;
@@ -63,13 +76,63 @@ async function openFile(file) {
     const program = await open(file, choose, signal);
     program.onprogress = drawWaiting;
     state.program?.close();
-    await start(program, () => signal.aborted || showProgram());
+    start(program, () => signal.aborted || showProgram());
     // From now on the page opens without a network, where the browser and the server allow it.
     navigator.serviceWorker?.register("offline.js").catch(() => {});
   } catch (error) {
     if (!signal.aborted) showStart({ title: "This file cannot be shown", text: error.message });
   }
 }
+
+// Names and comments from a file
+
+const REFUSED = {
+  project_json: "This file holds no names and comments of vlk.",
+  binary_mismatch: "These names and comments belong to another program.",
+};
+
+async function openProject(file) {
+  await opened;
+  const { program } = state;
+  if (!program)
+    return showStart({ title: "This file holds names and comments", text: "Open their program first." });
+  let project;
+  try {
+    project = JSON.parse(await program.written(await file.text()));
+    await program.begun;
+  } catch ({ code, message }) {
+    if (state.program === program) tell(REFUSED[code] ?? `This file cannot be used: ${message}.`, false);
+    return;
+  }
+  if (state.program !== program) return;
+  if (!project.annotations.length) return tell(REFUSED.project_json, false);
+  const { changes, added, replaced } = changesOf(project.annotations);
+  if (changes.length) get("unkept").hidden = change(changes);
+  const names = added === 1 ? "1 name or comment" : `${added.toLocaleString("en")} names and comments`;
+  tell(
+    changes.length
+      ? `Added ${names}, replaced ${replaced.toLocaleString("en")}.`
+      : "All names and comments in this file were here already.",
+    changes.length > 0,
+  );
+  renew("all");
+}
+
+/** The line stays until something is changed; one that has nothing to undo, until the reader goes on. */
+let toldAt, toldOf;
+function tell(text, canUndo) {
+  toldAt = changed;
+  toldOf = state.program;
+  showProgram();
+  get("told").hidden = false;
+  get("told").querySelector("p").textContent = text;
+  get("told").querySelector("button").hidden = !canUndo;
+}
+view(({ opened, arrived }) => {
+  const told = get("told");
+  const isPassed = arrived && !opened && told.querySelector("button").hidden;
+  if (isPassed || toldOf !== state.program || toldAt !== changed) told.hidden = true;
+});
 
 function showProgram() {
   page.classList.remove("start");
@@ -108,7 +171,8 @@ get("file").onclick = () => go(null);
 view(() => {
   get("file").textContent = state.program.name;
   get("format").textContent = state.program.format;
-  get("save").toggleAttribute("disabled", !state.here || state.here.isWaiting);
+  get("save-code").toggleAttribute("disabled", !state.here || Boolean(state.here.isWaiting));
+  get("save-notes").toggleAttribute("disabled", !everyNote().length || !isWhole());
 });
 
 const root = document.documentElement;
@@ -129,19 +193,37 @@ get("theme").onclick = () => {
 system.onchange = showTheme;
 showTheme();
 
-get("save").onclick = () => {
-  const { address, lines } = state.here;
-  const text = lines.flatMap((line) => {
-    const [mark, indent] = line;
-    const written = mark && note(`;${mark}`);
-    const code = plain(line, address);
-    return written ? [`${" ".repeat(indent)}/* ${written.replaceAll("*/", "* /")} */`, code] : [code];
-  });
+get("saves").addEventListener("beforetoggle", () => {
+  get("saves").style.left = `${get("save").getBoundingClientRect().left}px`;
+});
+
+function save(text, type, name) {
   const link = document.createElement("a");
-  link.href = URL.createObjectURL(new Blob([`${text.join("\n")}\n`], { type: "text/x-c" }));
-  link.download = `${state.program.name}-${address}.c`;
+  link.href = URL.createObjectURL(new Blob([text], { type }));
+  link.download = name;
   link.click();
   URL.revokeObjectURL(link.href);
+}
+
+get("save-notes").onclick = async () => {
+  const { program } = state;
+  const text = await program.written(everyNote());
+  save(text, "application/json", program.projectName);
+};
+
+get("save-code").onclick = () => {
+  const { address, lines } = state.here;
+  const comments = commentsIn(state.here);
+  const text = lines.flatMap((line, at) => [
+    ...comments
+      .filter((comment) => comment.line === at + 1)
+      .map(({ address, text, isAbove }) => {
+        const words = (isAbove ? `${address}: ${text}` : text).replaceAll("*/", "* /");
+        return `${" ".repeat(line[1])}/* ${words} */`;
+      }),
+    plain(line),
+  ]);
+  save(`${text.join("\n")}\n`, "text/x-c", `${state.program.name}-${address}.c`);
 };
 
 // The code
@@ -160,7 +242,7 @@ function chooseIn(event) {
 code.onclick = (event) => {
   const comment = event.target.closest(".comment");
   if (comment && !event.target.matches("input")) {
-    choose({ line: Number(comment.dataset.for) });
+    choose({ line: Number(comment.dataset.for), comment: comment.dataset.address });
     run("comment");
   } else chooseIn(event);
 };

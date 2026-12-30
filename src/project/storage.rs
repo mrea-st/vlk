@@ -87,8 +87,7 @@ pub(crate) fn load_at(
         Err(cause) if cause.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(cause) => return Err(io(project_path, cause)),
     };
-    let project: Project =
-        serde_json::from_slice(&bytes).map_err(|cause| error("project_json", cause.to_string()))?;
+    let project = read(&bytes)?;
     project.validate()?;
     initialize_digest(binary, digest)?;
     if Some(&project.binary_sha256) != digest.as_ref() {
@@ -129,11 +128,20 @@ pub(crate) fn update_cached<T>(
     lock.lock().map_err(|cause| io(&file, cause))?;
     let project = load_at(binary, destination, digest)?;
     let (project, value) = changed(project, binary, digest, change)?;
-    let bytes = serde_json::to_vec_pretty(&project)
-        .map_err(|cause| error("project_json", cause.to_string()))?;
-    crate::replace::file(destination, |file| file.write_all(&bytes), true)
+    let text = text(&project)?;
+    crate::replace::file(destination, |file| file.write_all(text.as_bytes()), true)
         .map_err(|cause| io(destination, cause))?;
     Ok(value)
+}
+
+/// The project the contents of a file are, which nothing has checked against a binary.
+pub fn read(contents: &[u8]) -> Result<Project> {
+    serde_json::from_slice(contents).map_err(|cause| error("project_json", cause.to_string()))
+}
+
+/// What a project file holds.
+pub fn text(project: &Project) -> Result<String> {
+    serde_json::to_string_pretty(project).map_err(|cause| error("project_json", cause.to_string()))
 }
 
 /// `project`, or a new one for `binary`, after `change`, where it is still valid.

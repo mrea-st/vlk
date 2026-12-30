@@ -1,0 +1,79 @@
+//! The project file of a binary as text.
+
+use vlk::error::Result;
+use vlk::service::Binary;
+
+pub(crate) fn set(binary: &mut Binary, text: &str) -> Result<bool> {
+    let was_shared = binary.is_shared();
+    binary.import_project(vlk::project::read(text.as_bytes())?)?;
+    Ok(binary.is_shared() || !was_shared)
+}
+
+pub(crate) fn text(binary: &mut Binary) -> Result<String> {
+    vlk::project::text(&binary.export_project()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn opened() -> Binary {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/library_types_gcc"
+        );
+        let bytes = std::fs::read(path).unwrap();
+        Binary::from_bytes("library_types_gcc", bytes, &Default::default()).unwrap()
+    }
+
+    #[test]
+    fn a_variable_is_named_by_the_target_its_function_gives() {
+        const ADDRESS: u64 = 0x1450;
+        let mut binary = opened();
+        binary.share(None).unwrap();
+        let body = crate::body::of(&mut binary, ADDRESS).unwrap();
+        let mut project: Value = serde_json::from_str(&text(&mut binary).unwrap()).unwrap();
+        let named = json!({ "target": body["variables"]["v7"], "name": "given_here" });
+        project["annotations"].as_array_mut().unwrap().push(named);
+        assert!(set(&mut binary, &project.to_string()).unwrap());
+        let code = binary.decompile(ADDRESS, None).unwrap();
+        assert!(code.contains("given_here"), "{code}");
+
+        let saved = text(&mut binary).unwrap();
+        let mut again = opened();
+        assert!(set(&mut again, &saved).unwrap());
+        assert_eq!(text(&mut again).unwrap(), saved);
+        assert_eq!(again.decompile(ADDRESS, None).unwrap(), code);
+    }
+
+    #[test]
+    fn a_project_is_refused_as_a_whole_and_tells_what_is_found_again() {
+        let mut binary = opened();
+        binary.share(None).unwrap();
+        let before = text(&mut binary).unwrap();
+        let with = |annotation: Value| {
+            let mut project: Value = serde_json::from_str(&before).unwrap();
+            project["annotations"]
+                .as_array_mut()
+                .unwrap()
+                .push(annotation);
+            project.to_string()
+        };
+        let function = json!({ "kind": "function", "address": "0x1450" });
+        let bad = with(json!({ "target": function, "name": "no name" }));
+        for refused in ["{", &bad, &before.replace("sha256\": \"", "sha256\": \"0")] {
+            set(&mut binary, refused).unwrap_err();
+            assert_eq!(text(&mut binary).unwrap(), before);
+            assert!(binary.is_shared());
+        }
+        let code = json!({ "kind": "classification", "address": "0x1450" });
+        assert!(
+            !set(
+                &mut binary,
+                &with(json!({ "target": code, "text": "data" }))
+            )
+            .unwrap()
+        );
+    }
+}
