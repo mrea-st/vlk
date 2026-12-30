@@ -25,6 +25,7 @@ use instruction::Op;
 
 use super::flags::{Flags, Test};
 use super::{Decoded, Machine, Write};
+use crate::analysis::results::partial_write;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Block, Cond, Expr, ReturnInstruction, Stmt, StmtKind};
 #[cfg(test)]
@@ -529,14 +530,22 @@ fn select_writes(
             } else {
                 dest.width
             };
-            *value = Expr::select(
-                cond,
-                width,
-                lhs.clone(),
-                rhs.clone(),
-                written,
-                Expr::reg(dest.index, kept),
-            );
+            let kept = Expr::reg(dest.index, kept);
+            let choose = |then, els| Expr::select(cond, width, lhs.clone(), rhs.clone(), then, els);
+            // A write of one single leaves the other of its register alone in either case.
+            *value = match partial_write(&written, dest.index) {
+                Some((mask @ (0xffff_ffff | 0xffff_ffff_0000_0000), single)) => {
+                    let shift = Expr::number(if mask == 0xffff_ffff { 32 } else { 0 });
+                    let down = |value| Expr::bin(BinOp::Shr, value, shift.clone());
+                    let chosen = choose(down(single.clone()), low(down(kept.clone())));
+                    Expr::bin(
+                        BinOp::Or,
+                        Expr::bin(BinOp::And, kept, Expr::number(mask)),
+                        Expr::bin(BinOp::Shl, chosen, shift),
+                    )
+                }
+                _ => choose(written, kept),
+            };
         }
     }
     true
@@ -548,12 +557,8 @@ fn select_writes(
 /// nothing of what the register held. Nothing between them may change what decides.
 fn complete_choice(before: &mut [Stmt], write: &Stmt) {
     let chosen = |stmt: &Stmt| match &stmt.kind {
-        StmtKind::Assign {
-            dest,
-            value: Expr::Select(select),
-            ..
-        } if matches!(select.els, Expr::Reg { index, .. } if index == dest.index) => {
-            Some((dest.index, select.clone()))
+        StmtKind::Assign { dest, value } => {
+            super::choices::keeping(value, dest.index).map(|select| (dest.index, select.clone()))
         }
         _ => None,
     };
@@ -576,10 +581,11 @@ fn complete_choice(before: &mut [Stmt], write: &Stmt) {
             && other == register
         {
             if first.cond == write.cond.invert()
+                && first.els == write.els
                 && (first.width, &first.lhs, &first.rhs) == (write.width, &lhs, &rhs)
                 && let StmtKind::Assign { value, .. } = &mut stmt.kind
             {
-                *value = first.then;
+                super::choices::take_first(value);
             }
             return;
         }

@@ -627,7 +627,7 @@ fn partial_write_of(value: &Expr, register: RegisterIndex) -> bool {
 }
 
 /// The bits of `register` that `value` keeps, and what it puts into the others.
-pub(super) fn partial_write(value: &Expr, register: RegisterIndex) -> Option<(u64, &Expr)> {
+pub(crate) fn partial_write(value: &Expr, register: RegisterIndex) -> Option<(u64, &Expr)> {
     let Expr::Bin {
         op: vlk_ir::ir::BinOp::Or,
         lhs,

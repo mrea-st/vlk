@@ -315,6 +315,53 @@ fn a_float_past_a_switch_over_every_value_keeps_its_place() {
     assert!(code.contains("shown(a0, 0.0)"), "{code}");
 }
 
+/// A single is half of a double's register. An instruction that writes one only where a condition
+/// holds leaves the other half alone, and does not make a parameter of it.
+#[test]
+fn a_single_written_under_a_condition_leaves_the_other_of_its_register_alone() {
+    let functions = [
+        (
+            "chosen",
+            "cmp r0, #0; it lt; vmovlt.f32 s0, s1",
+            "float chosen(int32_t a0, float a1, float a2) {",
+        ),
+        (
+            "loaded",
+            "cmp r0, #0; vldr s15, [r1]; it lt; vmovlt.f32 s15, s0; vmov.f32 s0, s15",
+            " a1, float a2) {",
+        ),
+        (
+            "divided",
+            "cmp r0, #0; itt lt; vmovlt.f32 s15, #1.0; vdivlt.f32 s0, s15, s0",
+            "float divided(int32_t a0, float a1) {",
+        ),
+        (
+            "either",
+            "cmp r0, #0; ite lt; vmovlt.f32 s15, s0; vmovge.f32 s15, s1; vadd.f32 s0, s15, s1",
+            "float either(int32_t a0, float a1, float a2) {",
+        ),
+    ];
+    let mut source = String::from("__asm__(\".syntax unified\\n\"\n");
+    for (name, code, _) in functions {
+        source.push_str(&format!(
+            "\".globl {name}; .type {name}, %function; {name}: {code}; bx lr; \
+             .size {name}, .-{name}\\n\"\n"
+        ));
+    }
+    source.push_str(");\n");
+    for mode in ["-marm", "-mthumb"] {
+        let flags = ["--target=armv7-linux-gnueabihf", "-mfloat-abi=hard", mode];
+        let Some(mut binary) = common::compiler::object("half-chosen", &flags, &source) else {
+            return;
+        };
+        for (name, _, declared) in functions {
+            let address = binary.find(name).unwrap().addr;
+            let code = binary.decompile(address, None).unwrap();
+            assert!(code.contains(declared), "{mode}: {code}");
+        }
+    }
+}
+
 /// An instruction that moves a double to two core registers reads it whole, not two singles.
 #[test]
 fn a_double_moved_to_core_registers_is_one_parameter() {

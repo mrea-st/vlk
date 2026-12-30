@@ -1028,6 +1028,8 @@ pub(super) fn written_precision(value: &Expr, slot: RegisterIndex) -> Option<Pre
         Expr::Load { width: 4, .. } | Expr::Reg { width: 32, .. } => Some(Precision::Single),
         Expr::Load { width: 8, .. } => Some(Precision::Double),
         Expr::Const(1..=LOWER | UPPER..=0xffff_ffff_ffff_fffe, _) => Some(Precision::Single),
+        Expr::Select(select) => written_precision(&select.then, slot)
+            .filter(|then| written_precision(&select.els, slot) == Some(*then)),
         Expr::Bin {
             op: op @ (BinOp::And | BinOp::Or),
             lhs,

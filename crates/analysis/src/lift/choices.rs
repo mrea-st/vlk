@@ -8,8 +8,10 @@ use vlk_ir::ir::visit::{
     collect_reads, for_each_write, low_word, reads_memory, reads_register,
     statement_reads_register, statement_writes_register, substitute_values, unsupported_reads,
 };
-use vlk_ir::ir::{Block, Cond, Expr, Operation, RegRef, Stmt, StmtKind, is_temp};
+use vlk_ir::ir::{BinOp, Block, Cond, Expr, Operation, RegRef, Select, Stmt, StmtKind, is_temp};
 use vlk_types::types::Convention;
+
+use crate::analysis::results::partial_write;
 
 /// The stack pointer of 32-bit ARM.
 const STACK: RegisterIndex = 13;
@@ -63,9 +65,7 @@ pub(super) fn forget_unchosen(convention: Convention, blocks: &mut [Block]) {
     for ((index, position), dest) in unset.into_iter().rev() {
         let stmts = &mut blocks[index].stmts;
         if let StmtKind::Assign { value, .. } = &mut stmts[position].kind {
-            if let Expr::Select(select) = value {
-                *value = select.then.clone();
-            }
+            take_first(value);
         } else {
             let nothing = Expr::apply(Operation::Undefined, Vec::new());
             stmts.insert(position, Stmt::assign(dest, nothing));
@@ -88,7 +88,10 @@ fn choices(blocks: &[Block]) -> Vec<Choice> {
         for (position, stmt) in block.stmts.iter().enumerate() {
             let at = (index, position);
             let (next, written) = match &stmt.kind {
-                StmtKind::Assign { dest, value } if keeps(value, dest.index) => {
+                StmtKind::Assign { dest, value }
+                    if keeping(value, dest.index)
+                        .is_some_and(|select| !reads_register(&select.then, dest.index)) =>
+                {
                     ((index, position + 1), vec![*dest])
                 }
                 StmtKind::Brif { target, .. } => {
@@ -118,12 +121,60 @@ fn passes_on(stmt: &Stmt) -> bool {
     )
 }
 
-/// Whether `value` is a choice between another value and what `register` holds, which it is
-/// written to.
-fn keeps(value: &Expr, register: RegisterIndex) -> bool {
-    matches!(value, Expr::Select(select)
-        if matches!(select.els, Expr::Reg { index, .. } if index == register)
-            && !reads_register(&select.then, register))
+/// The choice that `value`, written to `register`, is or puts into a part of it.
+fn choice(value: &Expr, register: RegisterIndex) -> Option<&Select> {
+    match partial_write(value, register) {
+        Some((
+            _,
+            Expr::Bin {
+                op: BinOp::Shl,
+                lhs,
+                ..
+            },
+        )) => lhs.as_select(),
+        Some((_, part)) => part.as_select(),
+        None => value.as_select(),
+    }
+}
+
+/// Whether `value` is what `register` holds, or a part of that.
+fn held(value: &Expr, register: RegisterIndex) -> bool {
+    match value {
+        Expr::Reg { index, .. } => *index == register,
+        Expr::Bin {
+            op: BinOp::And | BinOp::Shr,
+            lhs,
+            rhs,
+            ..
+        } => matches!(rhs.as_ref(), Expr::Const(..)) && held(lhs, register),
+        _ => false,
+    }
+}
+
+/// The [`choice`] of `value` where that is one between another value and what `register` holds.
+pub(super) fn keeping(value: &Expr, register: RegisterIndex) -> Option<&Select> {
+    choice(value, register).filter(|select| held(&select.els, register))
+}
+
+/// Puts the first value in the place of the [`choice`] of `value`.
+pub(super) fn take_first(value: &mut Expr) {
+    let part = match value {
+        Expr::Bin {
+            op: BinOp::Or, rhs, ..
+        } => rhs.as_mut(),
+        value => value,
+    };
+    let chosen = match part {
+        Expr::Bin {
+            op: BinOp::Shl,
+            lhs,
+            ..
+        } => lhs.as_mut(),
+        part => part,
+    };
+    if let Expr::Select(select) = chosen {
+        *chosen = select.then.clone();
+    }
 }
 
 /// The registers that the block after `index` writes before it reads them, where it holds one
@@ -329,15 +380,15 @@ fn compared(stmt: &Stmt) -> Option<Condition> {
             rhs,
             ..
         } => Some(Condition::new(*cond, *width, lhs, rhs)),
-        StmtKind::Assign {
-            value: Expr::Select(select),
-            ..
-        } => Some(Condition::new(
-            select.cond,
-            select.width,
-            &select.lhs,
-            &select.rhs,
-        )),
+        StmtKind::Assign { dest, value } => {
+            let select = choice(value, dest.index)?;
+            Some(Condition::new(
+                select.cond,
+                select.width,
+                &select.lhs,
+                &select.rhs,
+            ))
+        }
         _ => None,
     }
 }
@@ -514,7 +565,7 @@ impl Follow<'_> {
         register: RegisterIndex,
         known: &Known,
     ) -> Option<After> {
-        let Expr::Select(select) = value else {
+        let Some(select) = choice(value, dest) else {
             return if reads_register(value, register) {
                 Some(After::Read)
             } else {
@@ -525,9 +576,7 @@ impl Follow<'_> {
             return Some(After::Read);
         }
         let chosen = self.conditions.holds(known, at);
-        let keeps = |value: &Expr| {
-            dest == register && matches!(value, Expr::Reg { index, .. } if *index == register)
-        };
+        let keeps = |value: &Expr| dest == register && held(value, register);
         let arms: &[&Expr] = match chosen {
             Some(true) => &[&select.then],
             Some(false) => &[&select.els],
@@ -535,7 +584,10 @@ impl Follow<'_> {
         };
         if (arms.iter()).any(|arm| !keeps(arm) && reads_register(arm, register)) {
             Some(After::Read)
-        } else if dest == register && !arms.iter().any(|arm| keeps(arm)) {
+        } else if dest == register
+            && matches!(value, Expr::Select(_))
+            && !arms.iter().any(|arm| keeps(arm))
+        {
             Some(After::Gone)
         } else {
             None
