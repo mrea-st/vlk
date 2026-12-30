@@ -17,15 +17,18 @@ fn reports(function: &Function) -> bool {
     })
 }
 
+/// Whether `stmt` calls the function that reports a changed guard, which reads nothing and never
+/// returns.
+pub(crate) fn fails(image: &Image, stmt: &Stmt) -> bool {
+    matches!(stmt.call(), Some(Call { target: Some(target), .. })
+        if image.functions.get(target).is_some_and(reports))
+}
+
 /// The starts of the blocks that report a changed guard, or do nothing but jump to one that does.
 fn failing(image: &Image, blocks: &[Block]) -> FxHashSet<u64> {
-    let fails = |stmt: &Stmt| {
-        matches!(stmt.call(), Some(Call { target: Some(target), .. })
-            if image.functions.get(target).is_some_and(reports))
-    };
     let mut failing: FxHashSet<u64> = blocks
         .iter()
-        .filter(|block| block.stmts.iter().any(fails))
+        .filter(|block| block.stmts.iter().any(|stmt| fails(image, stmt)))
         .map(|block| block.start)
         .collect();
     let leads = |block: &&Block| {

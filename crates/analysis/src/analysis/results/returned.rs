@@ -19,6 +19,8 @@ use vlk_loader::loader::{Image, Section};
 use vlk_program::program::Program;
 use vlk_types::types::{CType, Convention, Registers};
 
+use crate::analysis::stack_protector;
+
 /// Whether an assignment gives `register` a value that every path from there returns with
 /// and none reads: compilers leave no such value but a result, or what an instruction gives
 /// besides what it is there for. An assignment that makes the register's next value of it reads
@@ -121,6 +123,7 @@ fn leaves_counted(
     let before = |stmt: &Stmt, after: bool| match &stmt.kind {
         _ if idle(stmt) || updates(stmt) => after,
         StmtKind::Ret { .. } => false,
+        StmtKind::Call(_) if stack_protector::fails(program.image(), stmt) => false,
         StmtKind::Call(_) | StmtKind::Unsupported { .. } => true,
         _ => {
             after

@@ -2321,3 +2321,61 @@ fn a_definition_names_the_convention_of_its_declaration() {
         }
     }
 }
+
+/// Nothing calls these functions. The report of a changed guard after the two loads reads
+/// neither register.
+#[test]
+fn two_words_loaded_before_the_check_of_the_guard_are_both_returned() {
+    let source = "struct pair { long first, second; };\n\
+         void fill(struct pair *);\n\
+         struct pair both(void) { struct pair made; fill(&made); return made; }\n\
+         long one(void) { struct pair made; fill(&made); return made.first; }\n\
+         void none(void) { struct pair made; fill(&made); }\n";
+    for target in ["x86_64-linux-gnu", "aarch64-linux-gnu", "riscv64-linux-gnu"] {
+        for level in ["-O0", "-O2"] {
+            let target_flag = format!("--target={target}");
+            let flags = [target_flag.as_str(), level, "-fstack-protector-all"];
+            let Some(mut binary) = common::compiler::object("guarded-pair", &flags, source) else {
+                continue;
+            };
+            for (name, two) in [("both", true), ("one", false), ("none", false)] {
+                let code = common::printed(&mut binary, name);
+                assert_eq!(
+                    code.contains(&format!("struct vlk_results2 {name}(void) {{")),
+                    two,
+                    "{target} {level}: {code}"
+                );
+            }
+        }
+    }
+}
+
+/// A word that was stored is left in the second register, and one that was tested in the first.
+#[test]
+fn a_function_that_returns_nothing_keeps_what_two_registers_are_left_with() {
+    for (target, body) in [
+        (
+            "x86_64-linux-gnu",
+            "movzbl 152(%rcx), %eax\\n movb $78, 8(%rsi)\\n movq %rax, (%rsi)\\n movq %rax, %rdx\\n \
+             leaq watched(%rip), %rax\\n movl (%rax), %eax\\n testl %eax, %eax\\n jne 1f\\n ret\\n \
+             1: movq %rcx, %rdi\\n jmp free",
+        ),
+        (
+            "aarch64-linux-gnu",
+            "ldrb w8, [x3, #152]\\n mov w9, #78\\n strb w9, [x1, #8]\\n str x8, [x1]\\n mov x1, x8\\n \
+             adrp x0, watched\\n ldr w0, [x0, :lo12:watched]\\n cbnz w0, 1f\\n ret\\n 1: mov x0, x3\\n b free",
+        ),
+    ] {
+        let source = format!(
+            "int watched;\n\
+             __asm__(\".text\\n .globl left\\n .type left,%function\\n left: {body}\\n .size left, .-left\");\n"
+        );
+        let target_flag = format!("--target={target}");
+        let flags = [target_flag.as_str(), "-O2", "-fno-pic"];
+        let Some(mut binary) = common::compiler::object("left-registers", &flags, &source) else {
+            continue;
+        };
+        let code = common::printed(&mut binary, "left");
+        assert!(code.contains("\nvoid left("), "{target}: {code}");
+    }
+}
