@@ -57,7 +57,9 @@ const code = binary.decompile(address);
 - `setProject` takes the text of a project file and `project` gives it, the one the command line
   reads beside the input. The names, types and comments apply at once. Where `setProject` returns
   false, what is code changed and the structures are to be found again. Instances that share the
-  work need the same project. `variables` in `body` has the `target` of each variable.
+  work need the same project. `variables` in `body` has the `target` of each variable, and
+  `unapplied` the `target` of each entry that the function does not follow with a sentence that
+  says why, as a comment of the C does.
 - `isName` tells whether a name can be given in a project file.
 - A failure vlk reports is thrown as an `Error`. Any other exception, such as a `RangeError` where
   the stack ran out or a `WebAssembly.RuntimeError` where the memory did, leaves the instance

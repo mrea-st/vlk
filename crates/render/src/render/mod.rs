@@ -65,7 +65,7 @@ use names::{vacant_name, variable_name};
 use stmt::{argument, conformed, narrow_write, render_stmt, returned};
 pub use symbols::{FunctionSymbols, Symbols, callee_names};
 pub use unit::{Common, Joined, Printed, Unit, Variable, close, join, joined, knowing, pieces};
-pub use written::{Given, Write, Written};
+pub use written::{Given, Write, Written, loses};
 
 /// An x86 segment base supplied by the target execution context.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -171,6 +171,18 @@ pub fn data_ranges(image: &vlk_loader::loader::Image) -> Vec<(u64, u64)> {
 #[cfg(test)]
 mod tests;
 
+/// How many of the `size` bytes from `offset` on the frame of `ir` it uses, counted from there.
+pub fn stack_bytes_used(ir: &vlk_ir::ir::FunctionIr, offset: i64, size: u64) -> u64 {
+    let layout = vlk_analysis::passes::frame_objects::layout(ir, displacements(ir), &|_| None);
+    let accesses = layout.accesses.iter();
+    let ends = accesses.filter_map(|(slot, _, width, _)| {
+        let within = u64::try_from((*slot)?.checked_sub(offset)?).ok()?;
+        let end = within.checked_add(u64::from(*width))?;
+        (within < size).then_some(if *width == 0 { size } else { end })
+    });
+    ends.max().unwrap_or(0)
+}
+
 /// Inspect frame storage using the same layout that the renderer uses.
 pub fn project_locals(
     ir: &vlk_ir::ir::FunctionIr,
@@ -186,7 +198,7 @@ pub fn project_locals(
     locals
         .declarations
         .iter()
-        .flat_map(|local| local.named())
+        .flat_map(|local| std::iter::once(local).chain(&local.fields))
         .filter(|local| seen.insert(local.slot))
         .map(|local| {
             (

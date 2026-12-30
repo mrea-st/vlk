@@ -27,6 +27,18 @@ impl Binary {
         Ok(crate::project::targets(&ir, listing))
     }
 
+    /// What the annotations give that the function of `listing` does not follow, each with a
+    /// sentence that says why.
+    #[must_use]
+    pub fn unapplied<'a>(&'a self, listing: &'a Listing) -> Vec<(&'a Target, &'a str)> {
+        let entries = self.project.iter().flat_map(|project| &project.annotations);
+        let entries: Vec<_> = entries.collect();
+        let unapplied = listing.unapplied.iter();
+        unapplied
+            .map(|(number, sentence)| (&entries[*number].target, &**sentence))
+            .collect()
+    }
+
     /// Sets one annotation in place of any other of the same target.
     pub fn annotate(&mut self, annotation: Annotation) -> Result<()> {
         self.update_project(|project| {

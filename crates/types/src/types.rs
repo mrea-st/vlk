@@ -439,7 +439,8 @@ impl CType {
     }
 
     /// The type with one spelling for each integer of a fixed width.
-    fn canonical(&self) -> CType {
+    #[must_use]
+    pub fn canonical(&self) -> CType {
         match self {
             CType::Pointer(target) => CType::pointer_to(target.canonical()),
             CType::Named(name) => fixed_width_integer(name).unwrap_or_else(|| self.clone()),
@@ -467,6 +468,42 @@ impl CType {
             return from == to;
         }
         from == CType::Void || to == CType::Void || from == to
+    }
+
+    /// The bits and the sign of the integer it is or, on a target whose pointers have
+    /// `pointer` bytes, holds an address as.
+    fn number(&self, pointer: u8) -> Option<(u32, bool)> {
+        if self.is_pointer() {
+            Some((u32::from(pointer) * 8, false))
+        } else {
+            self.integer()
+        }
+    }
+
+    /// Whether a variable of this type loses no bit of what one of the type `held` holds.
+    #[must_use]
+    pub fn keeps(&self, held: &CType, pointer: u8) -> bool {
+        self.canonical() == held.canonical()
+            || !self.is_bool()
+                && self
+                    .number(pointer)
+                    .zip(held.number(pointer))
+                    .is_some_and(|((bits, _), (needed, _))| bits >= needed)
+    }
+
+    /// Whether C reads the values of `held` back from a variable of this type that keeps
+    /// their bits, however wide it reads them, and computes with them as with those.
+    #[must_use]
+    pub fn extends(&self, held: &CType, pointer: u8) -> bool {
+        self.canonical() == held.canonical()
+            || (held.is_pointer() || !self.is_pointer())
+                && self.number(pointer).zip(held.number(pointer)).is_some_and(
+                    |((bits, signed), (needed, negative))| {
+                        bits == 64
+                            || !self.is_plain_char()
+                                && (signed == negative || signed && bits > needed)
+                    },
+                )
     }
 
     #[must_use]

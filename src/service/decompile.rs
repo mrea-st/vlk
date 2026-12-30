@@ -112,7 +112,7 @@ impl Binary {
         } else {
             Vec::new()
         };
-        let overrides = self.declared_signatures(deadline)?;
+        let declared = self.declared_signatures(deadline)?;
         let mut analysis = self.analysis(addr, deadline)?.clone();
         let callees: Vec<u64> = defined_callees(self.program.image(), &analysis.ir)
             .into_iter()
@@ -124,7 +124,7 @@ impl Binary {
             Some(analysis.ir.clone())
         };
         let (mut unit, api_hashes) =
-            self.render_analysis(analysis, &overrides, &decoded_strings, &kept, deadline)?;
+            self.render_analysis(analysis, &declared, &decoded_strings, &kept, deadline)?;
         if decoded_strings.is_empty() && !self.printing.instruction_addresses {
             self.derived.unsettled.insert(addr, Some(unit.clone()));
         }
@@ -273,13 +273,14 @@ impl Binary {
 
     pub(super) fn render_analysis(
         &self,
-        analysis: Analysis,
-        overrides: &BTreeMap<u64, DeclaredSignature>,
+        mut analysis: Analysis,
+        declared: &Declared,
         decoded_strings: &[crate::eval::emulation::DecodedString],
         kept: crate::api_hashes::Kept<'_>,
         deadline: Option<Instant>,
     ) -> Result<(render::Unit, Vec<ApiHash>)> {
         passed(deadline)?;
+        crate::analysis::sharing::apply(&mut analysis, &declared.placed);
         let mut ir = analysis.ir;
         let annotations = self.annotations()?;
         let mut symbols = std::borrow::Cow::Borrowed(
@@ -289,10 +290,10 @@ impl Binary {
         for (target, results) in callee_results {
             ir.callee_mut(target).results = Some(results);
         }
-        let mut missing = Vec::new();
+        let mut unapplied = Vec::new();
         if let Some((project, prepared)) = annotations {
-            missing = project.apply(prepared, &mut ir, &mut symbols)?;
-            apply_overrides(&mut ir, overrides)?;
+            unapplied = project.apply(prepared, &mut ir, &mut symbols)?;
+            apply_overrides(&mut ir, &declared.signatures)?;
         }
         let api_hashes = crate::api_hashes::recover(
             &self.program,
@@ -317,10 +318,7 @@ impl Binary {
                 .push(text);
         }
         let mut heading = self.heading(&ir, annotations);
-        let missing = missing.into_iter();
-        heading.extend(missing.map(|entry| crate::project::missing_comment(entry, &ir)));
-        let written = annotations.filter(|_| !function_symbols.written.is_empty());
-        let written = written.map_or(Vec::new(), |(project, _)| project.write_comments(&ir));
+        let called = crate::project::called(&ir);
         let mut unit = render::render_owned(
             ir,
             &analysis.references,
@@ -330,11 +328,15 @@ impl Binary {
         )?;
         if let Some((project, _)) = annotations {
             project.validate_names(&unit)?;
+            unapplied.append(&mut unit.unapplied);
+            unit.unapplied = project.unapplied(unapplied, &unit.unprinted, &called);
+            let comments = unit.unapplied.iter();
+            heading.extend(
+                comments.map(|(_, sentence)| {
+                    format!("/* {} */\n", vlk_base::text::in_comment(sentence))
+                }),
+            );
         }
-        let unprinted = written
-            .into_iter()
-            .filter(|(write, _)| unit.unprinted.contains(write));
-        heading.extend(unprinted.map(|(_, comment)| comment));
         for comment in heading {
             unit.comment(&comment);
         }
@@ -400,35 +402,46 @@ impl Binary {
             .collect()
     }
 
-    /// The signatures the annotations declare functions to have, by address.
+    /// How the annotations declare functions.
     pub(super) fn declared_signatures(
         &mut self,
         deadline: Option<Instant>,
-    ) -> Result<Arc<BTreeMap<u64, DeclaredSignature>>> {
+    ) -> Result<Arc<Declared>> {
         if let Some(signatures) = &self.derived.declared_signatures {
             return Ok(Arc::clone(signatures));
         }
         let Some(project) = &self.project else {
             return Ok(Arc::default());
         };
-        let targets: std::collections::BTreeSet<_> = project
-            .annotations
-            .iter()
-            .filter_map(|annotation| match annotation.target {
+        let mut targets = BTreeMap::new();
+        for annotation in &project.annotations {
+            match annotation.target {
                 crate::project::Target::Parameter { function, .. }
                     if annotation.c_type.is_some() =>
                 {
-                    Some(function)
+                    targets.entry(function).or_insert(false);
                 }
-                crate::project::Target::Signature { function } => Some(function),
-                _ => None,
-            })
-            .collect();
-        let mut signatures = BTreeMap::new();
-        for target in targets {
+                crate::project::Target::Signature { function } => {
+                    targets.insert(function, true);
+                }
+                _ => {}
+            }
+        }
+        let mut declared = Declared::default();
+        for (target, is_signature) in targets {
             let ir = self.annotated_ir(target, deadline)?;
-            let parameters = crate::project::scalar_parameters(&ir)?;
-            signatures.insert(
+            let parameters = match crate::project::scalar_parameters(&ir) {
+                Ok(parameters) => parameters,
+                Err(error) if is_signature => return Err(error),
+                Err(_) => {
+                    let placed = definition(&self.program, &ir);
+                    declared
+                        .placed
+                        .extend(placed.map(|placed| (target, placed)));
+                    continue;
+                }
+            };
+            declared.signatures.insert(
                 target,
                 DeclaredSignature {
                     params: parameters,
@@ -438,10 +451,18 @@ impl Binary {
                 },
             );
         }
-        let signatures = Arc::new(signatures);
-        self.derived.declared_signatures = Some(Arc::clone(&signatures));
-        Ok(signatures)
+        let declared = Arc::new(declared);
+        self.derived.declared_signatures = Some(Arc::clone(&declared));
+        Ok(declared)
     }
+}
+
+/// How the annotations declare functions, by their addresses.
+#[derive(Default)]
+pub(super) struct Declared {
+    signatures: BTreeMap<u64, DeclaredSignature>,
+    /// Those with parameters that a signature does not describe.
+    placed: FxHashMap<u64, Placed>,
 }
 
 /// Gives `ir` the declared signatures of its callees. A direct call whose argument

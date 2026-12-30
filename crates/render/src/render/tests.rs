@@ -3143,6 +3143,7 @@ fn a_write_names_the_variable_that_is_printed_for_it() {
     };
     let store = |address| Stmt::store(Expr::address(address), Expr::reg(variable, 64), 8);
     let given = |at, is_first, name: &str| Given {
+        number: 5,
         write: Write {
             variable,
             at: Some(at),
@@ -3183,8 +3184,7 @@ fn a_write_names_the_variable_that_is_printed_for_it() {
     assert_eq!((named.conflict, named.unprinted), (None, Vec::new()));
 
     let missing = given(3, false, "third");
-    let write = missing.write;
-    assert_eq!(unit(apart(), vec![missing]).unprinted, [write]);
+    assert_eq!(unit(apart(), vec![missing]).unprinted, [5]);
 
     // Both write the variable of a loop.
     let next = Expr::bin(BinOp::Add, Expr::reg(variable, 64), Expr::number(3));

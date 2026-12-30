@@ -325,8 +325,8 @@ with `function` and `storage`, `signature` with `function`, or `declaration` wit
 annotation edits and restarts with the same analysis version, not across upgrades.
 Any write of a variable is a `definition` of it, of which `origins()` gives the first;
 where the printer has several variables for its independent values, each write names its own.
-A name or type for a variable the function no longer has is not applied; a comment
-before the function says which.
+A name or type for a variable the function no longer has, and a type it cannot follow, are
+not applied; a comment before the function says which and why. They stay in the project.
 Function names use `name`; parameters, locals and globals use `name`/`c_type`;
 other kinds use `text`. Classification accepts `code` or `data` and adds/removes
 only the entry at that address; it does not rewrite instructions.
@@ -338,19 +338,22 @@ unchanged during a session. Direct editors must follow the same locking protocol
 An interrupted write can leave a temporary file.
 
 Declarations are laid out for the target: pointers are as wide as its addresses.
-Signature overrides require a 64-bit target. Types support fixed-width integers, signed/unsigned char, short, int and long long,
-void, pointers (up to 16 levels), naturally aligned structs, enums and typedefs. Arrays,
-bit-fields, qualifiers, floating types and arbitrary expressions are rejected.
+Signature overrides require a 64-bit target. Types are the integers of C, printed by their
+width on the target, `char`, `bool`, `float`, `double`, `void`, types a system header
+declares (`FILE`), pointers (up to 16 levels), naturally aligned structs, enums and typedefs.
+`const` and `volatile` go with what a pointer points to, as in `const char *`. Arrays,
+bit-fields, function pointers and arbitrary expressions are rejected.
 Declarations are processed in order; structure pointers may refer forward.
 Signature text uses a return type and parameter list, e.g. `int32_t (int32_t value)`.
 Signatures require the existing nonvariadic scalar argument count and known
-storage; parameter edits propagate to direct callers. Stack types must fit an
-existing object exactly. Ambiguous storage and declarations whose name
+storage; parameter edits propagate to direct callers. Ambiguous storage and declarations whose name
 is taken fail during rendering; the name of a function, a global or a parameter that is
 taken, or that a known library function has, is printed with a suffix, as in `name_2`.
-Names and comments preserve computation. **Declared types can change computation**
-through width, signedness, pointer arithmetic, layouts and return conversions;
-they are user assertions. Classification changes available entries. Comments
+Names, comments and types preserve computation. A variable, a parameter or a result takes a
+type that loses no bit of its values: one as wide, of either sign, or wider, and `bool` where
+only 0 and 1 are stored. A local on the stack takes one of its exact size. A type for data the
+function indexes is that of an element; where the C has the values of the array, it is an
+integer of their width. `main` keeps the types C gives it. Classification changes available entries. Comments
 appear above their owning function with unsafe delimiters escaped.
 
 

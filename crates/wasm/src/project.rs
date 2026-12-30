@@ -48,6 +48,31 @@ mod tests {
     }
 
     #[test]
+    fn a_type_that_a_function_does_not_follow_is_told_with_its_target() {
+        const ADDRESS: u64 = 0x1450;
+        let mut binary = opened();
+        let plain = crate::body::of(&mut binary, ADDRESS).unwrap();
+        assert_eq!(plain["unapplied"], json!([]));
+        let mut project: Value = serde_json::from_str(&text(&mut binary).unwrap()).unwrap();
+        let target = &plain["variables"]["v7"];
+        project["annotations"] = json!([{ "target": target, "c_type": "float", "name": "given" }]);
+        set(&mut binary, &project.to_string()).unwrap();
+        let body = crate::body::of(&mut binary, ADDRESS).unwrap();
+        let code = binary.decompile(ADDRESS, None).unwrap();
+        let [told] = body["unapplied"].as_array().unwrap().as_slice() else {
+            panic!("{body}");
+        };
+        assert_eq!(told[0], *target);
+        let sentence = told[1].as_str().unwrap();
+        assert!(
+            sentence.starts_with("`float` is not applied: "),
+            "{sentence}"
+        );
+        assert!(code.contains(&format!("/* {sentence} */")), "{code}");
+        assert!(code.contains("given"), "{code}");
+    }
+
+    #[test]
     fn a_project_is_refused_as_a_whole_and_tells_what_is_found_again() {
         let mut binary = opened();
         binary.share(None).unwrap();

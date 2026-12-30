@@ -1,6 +1,7 @@
 use super::{
     CType, Ctx, abi, declaration, expr, stack_bytes, type_of, union_declaration, variables,
 };
+use crate::render::written::Declared;
 use rustc_hash::FxHashSet;
 use vlk_arch::arch::RegisterIndex;
 
@@ -51,17 +52,19 @@ impl Declaration {
     }
 }
 
-pub(super) fn emit(input: Input<'_>) -> Vec<Declaration> {
+/// The declarations, and the registers they are of.
+pub(super) fn emit(input: Input<'_>) -> (Vec<Declaration>, Declared) {
     let Input {
         go_groups,
         vector_groups,
         ..
     } = input;
-    let mut out = Vec::new();
+    let (mut out, mut declared) = (Vec::new(), Declared::new());
     declare_entry_values(input, &mut out);
-    declare_machine_registers(input, &mut out);
+    declare_machine_registers(input, &mut out, &mut declared);
     declare_call_values(input, &mut out);
     for group in go_groups {
+        declared.extend(group.fields.iter().map(|(field, ..)| (*field, None)));
         out.push(Declaration::Fixed(if group.initial.is_empty() {
             format!("{} {};", group.ty, group.name)
         } else {
@@ -73,9 +76,10 @@ pub(super) fn emit(input: Input<'_>) -> Vec<Declaration> {
             )
         }));
     }
-    declare_variables(input, &mut out);
+    declare_variables(input, &mut out, &mut declared);
     for group in vector_groups {
         if input.mentions.contains(&group.name) {
+            declared.extend(group.fields.iter().map(|(field, _)| (*field, None)));
             out.push(Declaration::Variable {
                 name: group.name.clone(),
                 text: format!("struct vlk_vector {}", group.name),
@@ -83,7 +87,7 @@ pub(super) fn emit(input: Input<'_>) -> Vec<Declaration> {
         }
     }
     declare_locals(input, &mut out);
-    out
+    (out, declared)
 }
 
 /// Declares what the body holds from entry: the variable argument list,
@@ -154,7 +158,11 @@ fn declare_entry_values(input: Input<'_>, out: &mut Vec<Declaration>) {
     }
 }
 
-fn declare_machine_registers(input: Input<'_>, out: &mut Vec<Declaration>) {
+fn declare_machine_registers(
+    input: Input<'_>,
+    out: &mut Vec<Declaration>,
+    declared: &mut Declared,
+) {
     let Input {
         ctx,
         mentions,
@@ -166,6 +174,7 @@ fn declare_machine_registers(input: Input<'_>, out: &mut Vec<Declaration>) {
     } = input;
     for (index, name) in machine {
         if mentions.contains(name) && !variable_types.contains_key(index) {
+            declared.insert(*index, None);
             if float_entries.contains(index) {
                 let param = ctx
                     .interface
@@ -216,7 +225,7 @@ fn declare_call_values(input: Input<'_>, out: &mut Vec<Declaration>) {
     }
 }
 
-fn declare_variables(input: Input<'_>, out: &mut Vec<Declaration>) {
+fn declare_variables(input: Input<'_>, out: &mut Vec<Declaration>, declared: &mut Declared) {
     let Input {
         ctx,
         mentions,
@@ -261,6 +270,7 @@ fn declare_variables(input: Input<'_>, out: &mut Vec<Declaration>) {
         } else {
             ty
         };
+        declared.insert(*index, Some(ty.clone()));
         let text = declaration(ty, &name);
         out.push(if matches!(ty, CType::Array(_)) {
             Declaration::Fixed(format!("{text};"))

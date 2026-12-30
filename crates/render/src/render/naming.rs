@@ -299,7 +299,7 @@ pub(crate) fn member_access(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Pla
 
 fn member_access_anew(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Place> {
     if let Expr::Const(address, _) = addr
-        && let Some((pointer, ty)) = ctx.globals.header_object(*address, width)
+        && let Some((pointer, ty)) = ctx.globals.whole_object(*address, width)
     {
         return Some(Place::behind(&pointer, ty));
     }
@@ -695,7 +695,7 @@ fn pointer_target_anew(expr: &Expr, ctx: &Ctx<'_>) -> Option<CType> {
         Expr::Load { addr, width, .. } if ctx.whole_address(width.saturating_mul(8)) => {
             if let Expr::Const(address, _) = addr.as_ref()
                 && let Some((_, CType::Pointer(target))) =
-                    ctx.globals.header_object(*address, *width)
+                    ctx.globals.whole_object(*address, *width)
             {
                 return Some(*target);
             }

@@ -1,11 +1,18 @@
 use rustc_hash::FxHashSet;
 use std::collections::BTreeMap;
 
+use crate::arch::DataModel;
 use crate::error::Result;
+use crate::prototypes::headers::{Declared, Platform, header};
 use crate::target::{Format, Isa};
-use crate::types::{AbiIssue, CType, Convention, DeclaredSignature, Definition, Member};
+use crate::types::{
+    AbiIssue, CType, Convention, DeclaredSignature, Definition, Member, fixed_width_integer,
+};
 
 use super::{Project, Target, error};
+
+const MISPLACED: &str =
+    "`const` and `volatile` are kept only of what a pointer points to, as in `const char *`";
 
 /// Whether an annotation can give `name`: an identifier of C that vlk does not use itself.
 #[must_use]
@@ -26,25 +33,67 @@ pub fn is_name(name: &str) -> bool {
         })
 }
 
-/// How the target lays out the scalars whose layout differs between targets.
+/// The scalars and the library types of a target.
 #[derive(Clone, Copy)]
 pub(crate) struct Layout {
-    pointer: u64,
+    pointer: u8,
+    long: u8,
     /// The alignment of an 8-byte integer.
     wide: u64,
+    /// Whose headers declare its library types, or either where that is open.
+    platform: Option<Platform>,
 }
 
 impl Layout {
+    /// That of a target of which no more is known.
+    pub(super) const ANY: Self = Self {
+        pointer: 8,
+        long: 8,
+        wide: 8,
+        platform: None,
+    };
+
     pub(crate) fn of(isa: Isa, format: Format) -> Self {
+        let model = DataModel::of(isa, format);
         Self {
-            pointer: u64::from(crate::arch::pointer_bytes(isa)),
+            pointer: model.pointer,
+            long: model.long,
             wide: match (isa, format) {
                 (Isa::I386, Format::Pe | Format::Coff) => 8,
                 (Isa::I386, _) => 4,
                 _ => 8,
             },
+            platform: Some(Platform::of(Some(format))),
         }
     }
+
+    /// The integer `name` is where its width differs between targets, or has more than 32 bits.
+    fn integer(self, name: &str) -> Option<CType> {
+        Some(match name {
+            "int64_t" | "long long" | "long long int" => CType::I64,
+            "uint64_t" | "unsigned long long" | "unsigned long long int" => CType::U64,
+            "long" | "long int" => CType::int(self.long, true),
+            "unsigned long" | "unsigned long int" => CType::int(self.long, false),
+            "ssize_t" | "intptr_t" | "ptrdiff_t" => CType::int(self.pointer, true),
+            "size_t" | "uintptr_t" => CType::int(self.pointer, false),
+            _ => return None,
+        })
+    }
+
+    /// Whether a header of the library declares the type `name`, which is no integer above.
+    fn declares(self, name: &str) -> bool {
+        let declares = |platform| header(platform, Declared::Type, name).is_some();
+        self.integer(name).is_none()
+            && fixed_width_integer(name).is_none()
+            && self.platform.map_or_else(
+                || declares(Platform::Linux) || declares(Platform::MacOs),
+                declares,
+            )
+    }
+}
+
+pub(super) fn unsupported(reason: String) -> crate::error::Error {
+    error("unsupported_type", reason)
 }
 
 pub(super) struct Types {
@@ -99,67 +148,81 @@ impl Types {
         Ok(types)
     }
 
-    pub fn parse(&self, text: &str) -> Result<CType> {
+    /// The type `text` is, or why it is none that can be given.
+    pub fn parse(&self, text: &str) -> std::result::Result<CType, String> {
         let text = text.trim();
         if text.len() > 4096 || text.bytes().filter(|b| *b == b'*').count() > 16 {
-            return Err(error(
-                "unsupported_type",
-                "type exceeds supported length or pointer depth",
-            ));
+            return Err("type exceeds supported length or pointer depth".to_owned());
         }
-        if let Some(base) = text.strip_suffix('*') {
-            let ty = self.parse(base)?;
+        let ty = self.target(text)?;
+        if ty.is_const() || ty.is_volatile() {
+            return Err(MISPLACED.to_owned());
+        }
+        Ok(ty)
+    }
+
+    /// The type `text`, which a pointer may point to.
+    fn target(&self, text: &str) -> std::result::Result<CType, String> {
+        if let Some(base) = text.trim_end().strip_suffix('*') {
+            let ty = self.target(base)?;
             let mut depth = 1;
             let mut target = &ty;
             while let CType::Pointer(inner) = target {
                 depth += 1;
                 if depth > 16 {
-                    return Err(error(
-                        "unsupported_type",
-                        "expanded type exceeds supported pointer depth",
-                    ));
+                    return Err("expanded type exceeds supported pointer depth".to_owned());
                 }
                 target = inner;
             }
             return Ok(CType::pointer_to(ty));
         }
-        let ty = match text {
-            "void" => CType::Void,
-            "int8_t" | "signed char" => CType::int(1, true),
-            "uint8_t" | "unsigned char" => CType::int(1, false),
-            "int16_t" | "short" | "short int" => CType::int(2, true),
-            "uint16_t" | "unsigned short" => CType::int(2, false),
-            "int32_t" | "int" | "signed int" => CType::int(4, true),
-            "uint32_t" | "unsigned" | "unsigned int" => CType::int(4, false),
-            "int64_t" | "long long" => CType::int(8, true),
-            "uint64_t" | "unsigned long long" => CType::int(8, false),
-            name => match self.known.get(name) {
-                Some((ty, _, _)) => ty.clone(),
-                None => {
-                    return Err(error(
-                        "unsupported_type",
-                        format!("unsupported C type: {text}"),
-                    ));
-                }
-            },
+        let (qualifiers, words): (Vec<&str>, Vec<&str>) = text
+            .split_whitespace()
+            .partition(|word| matches!(*word, "const" | "volatile"));
+        let name = words.join(" ");
+        let ty = if let Some((ty, _, _)) = self.known.get(&name) {
+            ty.clone()
+        } else if name == "void" {
+            CType::Void
+        } else if matches!(name.as_str(), "char" | "bool" | "float" | "double")
+            || self.layout.declares(&name)
+        {
+            CType::Named(name)
+        } else if let Some(ty) = fixed_width_integer(&name).or_else(|| self.layout.integer(&name)) {
+            ty
+        } else if name.contains('*') {
+            return Err(MISPLACED.to_owned());
+        } else {
+            return Err(format!("unsupported C type: {}", text.trim()));
         };
-        Ok(ty)
+        match qualifiers.as_slice() {
+            [] => Ok(ty),
+            _ if ty.is_pointer() => Err(MISPLACED.to_owned()),
+            qualifiers => Ok(CType::Named(format!("{} {ty}", qualifiers.join(" ")))),
+        }
     }
 
     pub fn layout(&self, ty: &CType) -> Result<(u64, u64)> {
-        match ty {
-            CType::Pointer(_) => Ok((self.layout.pointer, self.layout.pointer)),
-            CType::Int { bytes: 8, .. } => Ok((8, self.layout.wide)),
-            CType::Int { bytes, .. } => Ok((u64::from(*bytes), u64::from(*bytes))),
-            CType::Named(name) => match self.known.get(name) {
-                Some((_, size, align)) if *size > 0 => Ok((*size, *align)),
-                _ => Err(error("unknown_layout", format!("incomplete type: {name}"))),
-            },
-            _ => Err(error(
-                "unsupported_type",
-                format!("no object layout for {ty}"),
-            )),
+        self.object(ty)
+            .ok_or_else(|| error("unknown_layout", format!("the size of {ty} is not known")))
+    }
+
+    /// The size and the alignment of an object of the type `ty`, where they are known and any
+    /// bytes are a value of it.
+    pub fn object(&self, ty: &CType) -> Option<(u64, u64)> {
+        if let CType::Named(name) = ty
+            && let Some((_, size, align)) = self.known.get(name)
+        {
+            return (*size > 0).then_some((*size, *align));
         }
+        let size = ty.size(self.layout.pointer).filter(|_| !ty.is_bool())?;
+        let wide = size == 8 && !ty.is_pointer();
+        let align = if wide {
+            self.layout.wide
+        } else {
+            u64::from(size)
+        };
+        Some((u64::from(size), align))
     }
 
     fn parse_named_declaration(&self, text: &str) -> Result<(String, CType)> {
@@ -180,7 +243,8 @@ impl Types {
                 format!("expected a named scalar declaration: {text}"),
             ));
         }
-        Ok((name.to_owned(), self.parse(text[..start].trim())?))
+        let ty = self.parse(&text[..start]).map_err(unsupported)?;
+        Ok((name.to_owned(), ty))
     }
 
     pub fn signature(&self, text: &str) -> Result<DeclaredSignature> {
@@ -193,7 +257,7 @@ impl Types {
         let Some(params) = params.strip_suffix(')') else {
             return Err(error("invalid_signature", "signature must end with ')'"));
         };
-        let ret = self.parse(ret)?;
+        let ret = self.parse(ret).map_err(unsupported)?;
         if ret != CType::Void && !ret.is_pointer() && ret.integer().is_none() {
             return Err(error(
                 "unsupported_signature",

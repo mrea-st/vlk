@@ -2,7 +2,7 @@
 // The middle: the C of the open function, its marks, and the names and comments written into it.
 import { showCallersHere } from "./about.js";
 import { isName } from "./engine.js";
-import { changeOf, commentAt, everyNote, keyOf, typeOfTarget } from "./notes.js";
+import { changeOf, commentAt, everyNote, typeOfTarget } from "./notes.js";
 import { setOpen } from "./panes.js";
 import { choose, commentPlace, commentsIn, go, kind, reader, sameLine, state, view } from "./state.js";
 import { HIDDEN, count, element, folded, fullName, get, inParts, lineElement } from "./text.js";
@@ -413,9 +413,8 @@ export async function retype() {
   // A type of data concerns every function alike.
   const inside = target.function ?? here?.address ?? program.functions[0]?.address;
   const accept = async (text) => {
-    const [key, note] = changeOf(target, "c_type", text);
-    const others = everyNote().filter((other) => keyOf(other.target) !== key);
-    return inside ? program.against([...others, note], inside) : "";
+    const notes = everyNote([changeOf(target, "c_type", text)]);
+    return inside ? program.against(notes, target, inside) : "";
   };
   const box = element("span", "before");
   chosenName().before(box);

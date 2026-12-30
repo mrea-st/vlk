@@ -152,9 +152,9 @@ struct Derived {
     /// The analyses a pass over the whole binary made, or a batch that ran out of time, for
     /// what is asked next.
     spill: Option<spill::Spill>,
-    /// The annotation project as read for the binary, and the signatures it declares.
+    /// The annotation project as read for the binary, and how it declares functions.
     prepared: OnceLock<crate::project::Prepared>,
-    declared_signatures: Option<std::sync::Arc<BTreeMap<u64, crate::types::DeclaredSignature>>>,
+    declared_signatures: Option<std::sync::Arc<decompile::Declared>>,
 }
 
 pub struct Identification {

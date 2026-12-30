@@ -360,7 +360,7 @@ impl<'shared> Globals<'shared> {
             .or_else(|| self.base.names.get(address))
     }
 
-    fn ty(&self, address: &u64) -> Option<&CType> {
+    pub(super) fn ty(&self, address: &u64) -> Option<&CType> {
         self.types
             .get(address)
             .or_else(|| self.base.types.get(address))
@@ -580,15 +580,15 @@ impl<'shared> Globals<'shared> {
         })
     }
 
-    /// The variable of a header at `address`, as a pointer to it and its type.
-    pub(super) fn header_object(&self, address: u64, width: u8) -> Option<(String, CType)> {
-        if !self.base.headers.contains_key(&address)
-            || self.size(&address) != Some(u64::from(width))
-        {
+    /// The variable of a header or the pointer at `address`, as a pointer to it and its type.
+    pub(super) fn whole_object(&self, address: u64, width: u8) -> Option<(String, CType)> {
+        let ty = self.ty(&address)?;
+        let is_whole = self.size(&address) == Some(u64::from(width))
+            && (self.base.headers.contains_key(&address) || ty.is_pointer() && width == 8);
+        if !is_whole {
             return None;
         }
-        let pointer = self.object_pointer(address)?;
-        Some((pointer, self.ty(&address)?.clone()))
+        Some((self.object_pointer(address)?, ty.clone()))
     }
 
     pub(super) fn containing(&self, address: u64) -> Option<(u64, u64)> {

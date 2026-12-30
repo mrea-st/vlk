@@ -102,7 +102,12 @@ pub(crate) fn of(binary: &mut Binary, address: u64) -> vlk::error::Result<Value>
         .into_iter()
         .map(|(called, times)| json!([hex(called), times]))
         .collect();
-    Ok(json!({ "lines": lines, "folds": folds, "calls": calls, "variables": variables }))
+    let unapplied = binary.unapplied(&listing).into_iter();
+    let unapplied: Value = unapplied.map(|entry| json!(entry)).collect();
+    Ok(json!({
+        "lines": lines, "folds": folds, "calls": calls, "variables": variables,
+        "unapplied": unapplied
+    }))
 }
 
 /// The lines after the declarations, which name things without using them, each by its number.

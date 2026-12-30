@@ -1,6 +1,7 @@
 use super::{Assignment, conformed, stored_value, value_precision};
 use crate::render::int::{Form, Printed};
 use crate::render::lines::Code;
+use crate::render::naming::pointer_target;
 use crate::render::{Ctx, expr, type_of};
 use vlk_ir::ir::Expr;
 use vlk_types::types::CType;
@@ -37,6 +38,9 @@ pub(super) fn assignment(
         _ => integer.clone(),
     };
     let mut place = expr::lvalue(addr, &wanted, ctx)?;
+    if pointer_target(addr, ctx).is_some_and(|target| target.is_const()) {
+        place = place.seen_as(&wanted, addr, ctx);
+    }
     if let Some(held) = place.ty.precision() {
         // A variable takes the float an integer holds the bits of.
         if precision == Some(held) || precision.is_none() && place.variable {

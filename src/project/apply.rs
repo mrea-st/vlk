@@ -7,11 +7,12 @@ use vlk_arch::arch::RegisterIndex;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::error::Result;
-use crate::ir::FunctionIr;
+use crate::ir::{BinOp, ConstantTable, Expr, FunctionIr};
 use crate::loader::{Function, Image};
 use crate::render::listing::Listing;
 use crate::render::{Given, Symbols, Variable, Write};
-use crate::types::{CType, Convention, DebugLocal};
+use crate::target::Format;
+use crate::types::{CType, Convention, DebugLocal, StackParam};
 
 use super::types::{Layout, Types};
 use super::{Annotation, Project, Storage, Target, error};
@@ -76,7 +77,6 @@ impl Project {
     pub(crate) fn prepare(&self, layout: Layout, symbols: &Symbols) -> Result<Prepared> {
         let types = Types::new(self, layout)?;
         let mut symbols = symbols.clone();
-        let mut globals = Vec::new();
         let mut names = SymbolNames::of(&symbols);
         for name in &types.ordinary_names {
             if names.0.contains_key(name) {
@@ -110,32 +110,23 @@ impl Project {
                         symbols.constant_names.remove(&address);
                         symbols.data.insert(address, name);
                     }
-                    if let Some(ty) = &entry.c_type {
-                        let ty = types.parse(ty)?;
-                        let (size, _) = types.layout(&ty)?;
-                        globals.push((address, ty, size));
-                    }
                 }
                 _ => {}
             }
         }
         symbols.renamed();
-        Ok(Prepared {
-            types,
-            symbols,
-            globals,
-        })
+        Ok(Prepared { types, symbols })
     }
 
     /// Applies the annotations to `ir`. `symbols` start as those of `prepared` and
-    /// take the names of the function's own parameters and locals. Gives those for
-    /// variables that the function does not have.
+    /// take the names of the function's own parameters and locals. Gives those that the
+    /// function cannot follow, by their numbers, each with the reason.
     pub(crate) fn apply(
         &self,
         prepared: &Prepared,
         ir: &mut FunctionIr,
         symbols: &mut Cow<'_, Symbols>,
-    ) -> Result<Vec<&Annotation>> {
+    ) -> Result<Vec<(usize, String)>> {
         let types = &prepared.types;
         for definition in &types.definitions {
             if let Some(tag) = definition.name.strip_prefix("struct ")
@@ -162,65 +153,64 @@ impl Project {
             ir.types.definitions.push(definition.clone());
         }
         ir.types.members.extend(types.members.clone());
-        for (address, ty, size) in &prepared.globals {
-            ir.types.debug_globals.retain(|(old, _, _)| old != address);
-            ir.types.debug_globals.push((*address, ty.clone(), *size));
-        }
+        let declares = self.annotations.iter().any(|entry| {
+            matches!(entry.target, Target::Parameter { function, .. } | Target::Signature { function } if function == ir.addr)
+        });
+        let is_main = declares
+            && crate::passes::signature::standard_main(
+                ir,
+                (prepared.symbols)
+                    .original_or_printed_function_name(ir.addr)
+                    .map(String::as_str),
+                prepared.symbols.target_format == Some(Format::MachO),
+            );
         if self
             .get(&Target::Function { address: ir.addr })
             .is_some_and(|entry| entry.name.is_some())
         {
             ir.name = prepared.symbols.functions.get(&ir.addr).cloned();
         }
-        let signatures = self
-            .annotations
-            .iter()
-            .filter(|entry| matches!(entry.target, Target::Signature { .. }));
-        let others = self
-            .annotations
-            .iter()
-            .filter(|entry| !matches!(entry.target, Target::Signature { .. }));
-        let ty = |entry: &Annotation| -> Result<Option<CType>> {
-            entry
-                .c_type
-                .as_deref()
-                .map(|ty| types.parse(ty))
-                .transpose()
-        };
-        let mut missing = Vec::new();
-        for entry in signatures.chain(others) {
-            let is_there = match &entry.target {
+        let mut entries: Vec<_> = self.annotations.iter().enumerate().collect();
+        entries.sort_by_key(|(_, entry)| !matches!(entry.target, Target::Signature { .. }));
+        let mut unapplied = Vec::new();
+        for (number, entry) in entries {
+            let ty = match entry.c_type.as_deref().map(|ty| types.parse(ty)) {
+                None => None,
+                Some(Ok(ty)) => Some(ty),
+                Some(Err(reason)) => {
+                    unapplied.push((number, reason));
+                    None
+                }
+            };
+            let reason = match &entry.target {
                 Target::Parameter { function, storage } if *function == ir.addr => {
-                    annotate_parameter(entry, ty(entry)?, storage, ir, symbols)?
+                    annotate_parameter(entry, ty, storage, is_main, ir, symbols)
                 }
                 Target::Local { function, storage } if *function == ir.addr => match storage {
                     Storage::Stack { offset } => {
-                        annotate_stack_local(entry, ty(entry)?, *offset, types, ir, symbols)?
+                        annotate_stack_local(entry, ty, *offset, types, ir, symbols)
                     }
-                    _ => annotate_register_local(entry, ty(entry)?, storage, ir, symbols)?,
+                    _ => annotate_register_local(number, entry, ty, storage, ir, symbols)?,
                 },
-                Target::Signature { function } => {
-                    signatures::apply(
-                        types,
-                        entry.text.as_deref().unwrap_or_default(),
-                        function,
-                        ir,
-                        symbols,
-                    )?;
-                    true
+                Target::Global { address } => {
+                    ty.and_then(|ty| type_datum(*address, ty, types, ir, &prepared.symbols))
                 }
-                _ => true,
+                Target::Signature { function } => signatures::apply(
+                    types,
+                    entry.text.as_deref().unwrap_or_default(),
+                    *function,
+                    is_main,
+                    ir,
+                    symbols,
+                )?,
+                _ => None,
             };
-            if !is_there {
-                missing.push(entry);
-            }
+            unapplied.extend(reason.map(|reason| (number, reason)));
         }
-        if self.annotations.iter().any(|entry| {
-            matches!(entry.target, Target::Parameter { function, .. } | Target::Signature { function } if function == ir.addr)
-        }) {
+        if declares {
             name_parameters_apart(ir, symbols);
         }
-        Ok(missing)
+        Ok(unapplied)
     }
 
     pub(crate) fn validate_names(&self, unit: &crate::render::Unit) -> Result<()> {
@@ -246,21 +236,26 @@ impl Project {
         Ok(())
     }
 
-    /// The comment for each annotated write of `ir`, should it stand for no printed variable.
-    pub(crate) fn write_comments(&self, ir: &FunctionIr) -> Vec<(Write, String)> {
-        let locals = self
-            .annotations
-            .iter()
-            .filter_map(|entry| match &entry.target {
-                Target::Local { function, storage } if *function == ir.addr => {
-                    Some((entry, storage))
-                }
-                _ => None,
-            });
-        let comments = locals.filter_map(|(entry, storage)| {
-            Some((write_at(ir, storage)?, missing_comment(entry, ir)))
-        });
-        comments.collect()
+    /// Those that the function `called` does not follow, which are `refused`, each with the
+    /// reason, or for writes of no printed variable, as sentences.
+    pub(crate) fn unapplied(
+        &self,
+        refused: Vec<(usize, String)>,
+        unprinted: &[usize],
+        called: &str,
+    ) -> Vec<(usize, String)> {
+        let unprinted = unprinted.iter();
+        let unprinted = unprinted.map(|at| (*at, missing(&self.annotations[*at], called)));
+        let all = refused.into_iter().chain(unprinted);
+        all.map(|(number, reason)| {
+            let entry = &self.annotations[number];
+            let given = [&entry.c_type, &entry.name, &entry.text]
+                .into_iter()
+                .flatten();
+            let given = given.map(String::as_str).next().unwrap_or_default();
+            (number, format!("`{given}` is not applied: {reason}"))
+        })
+        .collect()
     }
 
     pub(crate) fn comments(&self, ir: &FunctionIr) -> String {
@@ -289,23 +284,143 @@ impl Project {
     }
 }
 
-/// The comment that `entry` is for a variable the function `ir` does not have.
-pub(crate) fn missing_comment(entry: &Annotation, ir: &FunctionIr) -> String {
+/// That `function` has no variable where `entry` names one.
+pub(crate) fn missing(entry: &Annotation, function: &str) -> String {
     let (kind, storage) = match &entry.target {
         Target::Parameter { storage, .. } => ("parameter", storage),
         Target::Local { storage, .. } => ("local", storage),
         _ => unreachable!("only variables can be missing"),
     };
-    let given = entry.name.as_ref().or(entry.c_type.as_ref());
-    let unnamed = format!("sub_{:x}", ir.addr);
-    let text = format!(
-        "`{}` is not applied: {} at 0x{:x} has no {kind} at {}",
-        given.map_or("", String::as_str),
-        ir.name.as_ref().unwrap_or(&unnamed),
-        ir.addr,
-        serde_json::json!(storage),
-    );
-    format!("/* {} */\n", vlk_base::text::in_comment(&text))
+    format!("{function} has no {kind} at {}", serde_json::json!(storage))
+}
+
+/// The name and the address of the function `ir`.
+pub(crate) fn called(ir: &FunctionIr) -> String {
+    let name = ir.name.clone();
+    let name = name.unwrap_or_else(|| format!("sub_{:x}", ir.addr));
+    format!("{name} at 0x{:x}", ir.addr)
+}
+
+/// Where a parameter is and whether C declares it, which bounds the types it can have.
+#[derive(Clone, Copy)]
+struct Room {
+    pointer: u8,
+    is_main: bool,
+    /// The bytes of it that the function uses, where it is on the stack.
+    on_stack: Option<u64>,
+}
+
+fn stack_use(ir: &FunctionIr, param: &StackParam) -> u64 {
+    crate::render::stack_bytes_used(ir, param.offset, param.size)
+}
+
+impl Room {
+    /// Gives what is called `name` and has the type `held` the type `given`, or tells why not.
+    /// The type it had is returned where C no longer reads the same values without it.
+    fn retype(
+        self,
+        given: CType,
+        name: &str,
+        held: &mut CType,
+    ) -> std::result::Result<Option<CType>, String> {
+        let is_same = given.canonical() == held.canonical();
+        if self.is_main {
+            let reason = || format!("C declares `{name}` of `main` as `{held}`");
+            return is_same.then_some(None).ok_or_else(reason);
+        }
+        let (size, room) = (given.size(self.pointer), held.size(self.pointer));
+        let is_narrow = (self.on_stack.zip(size))
+            .is_some_and(|(used, size)| used <= u64::from(size))
+            && !given.is_bool()
+            && given.integer().is_some()
+            && held.integer().is_some();
+        if !is_narrow && !given.keeps(held, self.pointer) {
+            return Err(crate::render::loses(held, name));
+        }
+        if self.on_stack.is_some() && size > room {
+            return Err(format!("`{name}` has the place of a `{held}` on the stack"));
+        }
+        if self.on_stack.is_none() && !is_same && size > Some(self.pointer) {
+            return Err(format!(
+                "the register of `{name}` has {} bytes",
+                self.pointer
+            ));
+        }
+        let extends = given.extends(held, self.pointer);
+        let held = std::mem::replace(held, given);
+        Ok((!extends).then_some(held))
+    }
+}
+
+/// Declares the datum at `address` with the type `ty`, that of an element where `ir` indexes
+/// it, or tells why not.
+fn type_datum(
+    address: u64,
+    ty: CType,
+    types: &Types,
+    ir: &mut FunctionIr,
+    symbols: &Symbols,
+) -> Option<String> {
+    let Some((mut size, _)) = types.object(&ty) else {
+        return Some(format!("nothing tells that the datum holds a `{ty}`"));
+    };
+    let (mut is_used, mut is_array) = (false, false);
+    for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
+        for operand in stmt.operands() {
+            walk(operand, &mut |expr| {
+                is_used |= (expr.place()).is_some_and(|at| at.wrapping_sub(address) < size);
+                if let Expr::Bin { op: BinOp::Add, .. } = expr {
+                    let mut terms = Vec::new();
+                    crate::ir::visit::sum_terms(expr, false, &mut terms);
+                    is_array |= terms.iter().any(|(term, _)| term.place() == Some(address))
+                        && terms
+                            .iter()
+                            .any(|(term, _)| !matches!(term, Expr::Const(..)));
+                }
+            });
+        }
+    }
+    if !is_used {
+        return None;
+    }
+    if let Some(variable) = symbols.library_variables.get(&address) {
+        return (variable.ty.canonical() != ty.canonical())
+            .then(|| format!("a header declares `{}` as `{}`", variable.name, variable.ty));
+    }
+    let tables = ir.code.constant_tables.iter();
+    let mut tables = tables.filter(|table| table.address == address).peekable();
+    if tables.peek().is_some() {
+        let width = |table: &ConstantTable| u64::from(table.width);
+        let Some(table) = tables.find(|table| ty.integer().is_some() && width(table) == size)
+        else {
+            return Some(format!(
+                "the values of the array are printed as integers of the width they are read in, and `{ty}` is none"
+            ));
+        };
+        size *= table.values.len() as u64;
+        is_array = true;
+    } else if is_array && let Some(known) = symbols.data_sizes.get(&address) {
+        size = size.max(*known);
+    }
+    let apart = |(start, _, bytes): &(u64, CType, u64)| {
+        start.saturating_add(*bytes) <= address || address.saturating_add(size) <= *start
+    };
+    ir.types.debug_globals.retain(apart);
+    ir.types.data.retain(apart);
+    let ty = if is_array {
+        CType::Array(Box::new(ty))
+    } else {
+        ty
+    };
+    ir.types.data.push((address, ty, size));
+    None
+}
+
+fn walk<'a>(expr: &'a Expr, see: &mut impl FnMut(&'a Expr)) {
+    see(expr);
+    for child in crate::ir::visit::children(expr) {
+        walk(child, see);
+    }
 }
 
 /// A project read for one binary.
@@ -313,8 +428,6 @@ pub(crate) struct Prepared {
     types: Types,
     /// The symbols of the binary with the names the project gives them.
     pub(crate) symbols: Symbols,
-    /// The type and the size of the data the project types, by address.
-    globals: Vec<(u64, CType, u64)>,
 }
 
 impl Prepared {
@@ -724,64 +837,72 @@ fn passes_aggregate(ir: &FunctionIr) -> bool {
     })
 }
 
-/// Gives the parameter of `ir` at `storage` the name and the type of the
-/// annotation; false where there is none. The type must be an integer or a pointer, and where there
-/// is one, the declared signature must pass no aggregate.
+/// Gives the parameter of `ir` at `storage` the name and the type of the annotation, or tells
+/// why not.
 fn annotate_parameter(
     entry: &Annotation,
     ty: Option<CType>,
     storage: &Storage,
+    is_main: bool,
     ir: &mut FunctionIr,
     symbols: &mut Cow<'_, Symbols>,
-) -> Result<bool> {
-    if ty.is_some() && passes_aggregate(ir) {
-        return Err(error(
-            "unsupported_signature",
-            "parameter storage has an aggregate or unresolved source ABI",
-        ));
-    }
+) -> Option<String> {
+    let room = Room {
+        pointer: crate::arch::pointer_bytes(ir.isa),
+        is_main,
+        on_stack: match storage {
+            Storage::Stack { offset } => {
+                let mut params = ir.declaration.stack_params.iter();
+                let param = params.find(|param| param.offset == *offset);
+                param.map(|param| stack_use(ir, param))
+            }
+            _ => None,
+        },
+    };
+    let has_aggregates = passes_aggregate(ir);
     let function = ir.addr;
+    let declaration = &mut ir.declaration;
     let param = match storage {
-        Storage::Register { register } => ir
-            .declaration
-            .params
-            .iter_mut()
-            .find(|p| p.index == *register)
-            .map(|p| (&mut p.name, &mut p.ty)),
-        Storage::Stack { offset } => ir
-            .declaration
-            .stack_params
-            .iter_mut()
-            .find(|p| p.offset == *offset)
-            .map(|p| (&mut p.name, &mut p.ty)),
+        Storage::Register { register } => {
+            let mut params = declaration.params.iter_mut();
+            let param = params.find(|param| param.index == *register);
+            param.map(|param| (&mut param.name, &mut param.ty))
+        }
+        Storage::Stack { offset } => {
+            let mut params = declaration.stack_params.iter_mut();
+            let param = params.find(|param| param.offset == *offset);
+            param.map(|param| (&mut param.name, &mut param.ty))
+        }
         Storage::Definition { .. } => None,
     };
-    let Some((name, param_type)) = param else {
-        return Ok(false);
+    let Some((name, held)) = param else {
+        return Some(missing(entry, &called(ir)));
     };
     if let Some(given) = &entry.name {
-        *name = given.clone();
+        name.clone_from(given);
         if let Storage::Register { register } = storage {
-            symbols
-                .to_mut()
-                .variable_names
-                .insert((function, *register), given.clone());
+            let names = &mut symbols.to_mut().variable_names;
+            names.insert((function, *register), given.clone());
         }
     }
-    if let Some(ty) = ty {
-        if !ty.is_pointer() && ty.integer().is_none() {
-            return Err(error(
-                "unsupported_type",
-                "register and stack parameters require integer or pointer types",
-            ));
-        }
-        *param_type = ty;
+    let ty = ty?;
+    if has_aggregates {
+        return Some("the function takes or returns a structure by value".to_owned());
     }
-    Ok(true)
+    match room.retype(ty, name, held) {
+        Ok(Some(held)) => {
+            if let Storage::Register { register } = storage {
+                symbols.to_mut().held.insert((function, *register), held);
+            }
+            None
+        }
+        Ok(None) => None,
+        Err(reason) => Some(reason),
+    }
 }
 
-/// Gives the local of `ir` at stack `offset` the name and the type of the
-/// annotation; false where there is none. The type must fill one existing local exactly.
+/// Gives the local of `ir` at stack `offset` the name and the type of the annotation, or
+/// tells why not. The type must fill one existing local exactly.
 fn annotate_stack_local(
     entry: &Annotation,
     ty: Option<CType>,
@@ -789,47 +910,44 @@ fn annotate_stack_local(
     types: &Types,
     ir: &mut FunctionIr,
     symbols: &mut Cow<'_, Symbols>,
-) -> Result<bool> {
+) -> Option<String> {
     let locals = crate::render::project_locals(ir);
-    if !locals.iter().any(|(slot, _, _, _)| *slot == offset) {
-        return Ok(false);
-    }
+    let mut here = locals
+        .iter()
+        .filter(|(slot, ..)| *slot == offset)
+        .peekable();
+    let Some((_, name, held, room)) = here.peek() else {
+        return Some(missing(entry, &called(ir)));
+    };
+    let reason = match room {
+        0 => format!("the function uses the bytes of `{name}` as several types"),
+        _ => format!("the local is a `{held}` of {room} bytes"),
+    };
     if let Some(name) = &entry.name {
         symbols
             .to_mut()
             .stack_names
             .insert((ir.addr, offset), name.clone());
     }
-    let Some(ty) = ty else {
-        return Ok(true);
+    let name = entry.name.as_ref().unwrap_or(name).clone();
+    let ty = ty?;
+    let Some((size, _)) = types
+        .object(&ty)
+        .filter(|(size, _)| here.any(|(.., room)| room == size))
+    else {
+        return Some(reason);
     };
-    let (size, _) = types.layout(&ty)?;
-    if !locals
-        .iter()
-        .any(|(slot, _, _, available)| *slot == offset && *available == size)
-    {
-        return Err(error(
-            "unsupported_stack_type",
-            "stack type must fit one existing storage object exactly",
-        ));
+    let is_scalar = ty.is_pointer() || ty.integer().is_some() || ty.precision().is_some();
+    if is_scalar {
+        let types = &mut symbols.to_mut().stack_types;
+        types.insert((ir.addr, offset), ty.clone());
     }
-    if ty.is_pointer() || ty.integer().is_some() {
-        symbols
-            .to_mut()
-            .stack_types
-            .insert((ir.addr, offset), ty.clone());
+    let holds = |(slot, _, _, room): &(i64, String, CType, u64)| {
+        *slot < offset && slot.saturating_add_unsigned(*room) > offset
+    };
+    if locals.iter().any(holds) {
+        return (!is_scalar).then(|| "the local is a part of another".to_owned());
     }
-    let name = entry
-        .name
-        .clone()
-        .or_else(|| {
-            ir.frame
-                .debug_locals
-                .iter()
-                .find(|local| local.slot == offset)
-                .map(|local| local.name.clone())
-        })
-        .unwrap_or_else(|| format!("stack_{:x}", offset.unsigned_abs()));
     ir.frame.debug_locals.retain(|local| local.slot != offset);
     ir.frame.debug_locals.push(DebugLocal {
         name,
@@ -837,43 +955,46 @@ fn annotate_stack_local(
         slot: offset,
         size,
     });
-    Ok(true)
+    None
 }
 
-/// Gives the local of `ir` that `storage` holds in a register the name and
-/// the type of the annotation; false where there is none. The type must be an integer or a
-/// pointer.
+/// Gives the local of `ir` that `storage` holds in a register the name and the type of the
+/// annotation `number`, or tells why not.
 fn annotate_register_local(
+    number: usize,
     entry: &Annotation,
     ty: Option<CType>,
     storage: &Storage,
     ir: &FunctionIr,
     symbols: &mut Cow<'_, Symbols>,
-) -> Result<bool> {
+) -> Result<Option<String>> {
     let index = resolve_local_storage(ir, storage)?;
-    let write = write_at(ir, storage);
-    if index.is_none() && write.is_none() {
-        return Ok(false);
-    }
-    if ty
-        .as_ref()
-        .is_some_and(|ty| !ty.is_pointer() && ty.integer().is_none())
-    {
-        return Err(error(
-            "unsupported_type",
-            "register locals require integer or pointer types",
-        ));
-    }
-    let symbols = symbols.to_mut();
     let name = entry.name.clone();
-    if let Some(write) = write {
-        symbols.written.push(Given { write, name, ty });
-    } else if let Some(index) = index {
-        let variable = (ir.addr, index);
-        symbols
-            .variable_names
-            .extend(name.map(|name| (variable, name)));
-        symbols.variable_types.extend(ty.map(|ty| (variable, ty)));
+    if let Some(write) = write_at(ir, storage) {
+        let given = Given {
+            number,
+            write,
+            name,
+            ty,
+        };
+        symbols.to_mut().written.push(given);
+        return Ok(None);
     }
-    Ok(true)
+    let Some(index) = index else {
+        return Ok(Some(missing(entry, &called(ir))));
+    };
+    let symbols = symbols.to_mut();
+    let variable = (ir.addr, index);
+    symbols
+        .variable_names
+        .extend(name.map(|name| (variable, name)));
+    let Some(ty) = ty else {
+        return Ok(None);
+    };
+    // It has what the caller left in the register.
+    if !ty.keeps(&CType::U64, 8) {
+        return Ok(Some("the function reads the whole register".to_owned()));
+    }
+    symbols.variable_types.insert(variable, ty);
+    Ok(None)
 }

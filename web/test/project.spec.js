@@ -150,6 +150,9 @@ test("a variable gets another type, one that is refused stays to be corrected", 
   await expect.poll(reason).toBe("Unsupported C type: quaternion.");
   await expect(field).toHaveValue("quaternion");
   await expect(field).toBeFocused();
+  await field.fill("int16_t");
+  await page.keyboard.press("Enter");
+  await expect.poll(reason).toMatch(/^`int16_t` is not applied: .*`v4`, which is `uint32_t`\.$/);
   await field.fill("int32_t");
   await page.keyboard.press("Enter");
   await expect(line(page, "int32_t v4 = ")).not.toContainText("uint32_t v4");

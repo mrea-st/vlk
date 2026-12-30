@@ -22,9 +22,9 @@ impl Fixture {
         Self { directory, binary }
     }
     fn native() -> Self {
-        let fixture = Self::new();
-        let source = fixture.directory.join("input.c");
-        std::fs::write(&source, r#"
+        Self::of_source(
+            &["-g"],
+            r#"
 #include <stdint.h>
 struct pair { int32_t first; int32_t second; };
 __attribute__((noinline)) int32_t add_pair(struct pair *p) { return p->first + p->second; }
@@ -38,12 +38,17 @@ int32_t total;
 int32_t global_add(int32_t x) { return total + x; }
 __attribute__((noinline)) void touch(int32_t *p) { *p += 7; }
 __attribute__((nodebug)) int32_t stack_work(int32_t x) { int32_t slots[4]; slots[0]=x; slots[1]=x+1; touch(slots); return slots[0] + slots[1]; }
-"#).expect("test source can be written");
+"#,
+        )
+    }
+    fn of_source(options: &[&str], text: &str) -> Self {
+        let fixture = Self::new();
+        let source = fixture.directory.join("input.c");
+        std::fs::write(&source, text).expect("test source can be written");
         let result = common::compiler::run(
             Command::new("clang")
                 .args([
                     "-O1",
-                    "-g",
                     "-fPIC",
                     if cfg!(target_os = "macos") {
                         "-dynamiclib"
@@ -51,6 +56,7 @@ __attribute__((nodebug)) int32_t stack_work(int32_t x) { int32_t slots[4]; slots
                         "-shared"
                     },
                 ])
+                .args(options)
                 // These tests annotate definitions and their direct data accesses.
                 .args(if cfg!(target_os = "linux") {
                     &["-Wl,-Bsymbolic"][..]
@@ -841,4 +847,282 @@ fn custom_project_path_supports_read_only_binary_directories() {
             .unwrap()
             .contains("renamed(")
     );
+}
+
+/// What the functions of [`GIVEN`] give for values of either sign, and what they leave.
+const CALLS: &str = r#"
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+extern int32_t total;
+extern const char *name;
+static const char text[] = "a\xc3z\xff bcdef";
+static const int32_t numbers[] = {-9, 1 << 30, 1 << 30, 7};
+static const int32_t values[] = {0, 1, 2, 5, 6, 77, 127, 128, 200, 255, 256, 40000, 70000, -1, -2, -7, -129, -70000, INT32_MIN, INT32_MAX};
+#define EACH for (size_t i = 0; i < sizeof values / sizeof *values; i++)
+#define SHOW(value) printf("%lld ", (long long)(value))
+void call_length(int (*f)(const char *)) { SHOW(f(text)); SHOW(f("")); }
+void call_signs(int (*f)(const signed char *, int)) { for (int n = -1; n < 9; n++) SHOW(f((const signed char *)text, n)); }
+void call_letters(int (*f)(const unsigned char *)) { SHOW(f((const unsigned char *)text)); }
+void call_sum(int (*f)(const int *, int)) { for (int n = -1; n < 4; n++) SHOW(f(numbers, n)); }
+void call_half(int (*f)(int)) { EACH SHOW(f(values[i])); }
+void call_shift(unsigned (*f)(unsigned)) { EACH SHOW(f((unsigned)values[i])); }
+void call_wide(uint64_t (*f)(uint64_t)) { EACH SHOW(f((uint64_t)values[i] * 3)); }
+void call_look(int (*f)(unsigned)) { EACH SHOW(f((unsigned)values[i])); }
+void call_first(int (*f)(void)) { total = -44; SHOW(f()); name = "\xf0"; SHOW(f()); name = "abc"; }
+void call_word(const char *(*f)(unsigned)) { EACH printf("%s ", f((unsigned)values[i])); }
+void call_flag(int (*f)(int)) { EACH SHOW(f(values[i])); }
+void call_scale(double (*f)(double, const int *, int)) { printf("%a ", f(1.5, numbers, 4)); }
+void call_slots(int (*f)(int)) { EACH { total = 5; SHOW(f(values[i])); SHOW(total); } }
+void call_frame(int (*f)(int)) { EACH SHOW(f(values[i])); }
+void call_letter(int (*f)(int)) { EACH SHOW(f(values[i])); }
+void call_both(int (*f)(int)) { EACH SHOW(f(values[i])); }
+void call_part(int (*f)(int)) { EACH { SHOW(f(values[i])); SHOW(total); } }
+void call_fill(void (*f)(char *, int)) { char b[8] = "abcdefg"; f(b, 6); EACH if (i < 8) SHOW(b[i]); }
+void call_reads(int (*f)(int *)) { int v = -3; SHOW(f(&v)); }
+"#;
+
+const GIVEN: &str = r#"
+#include <stdint.h>
+#define KEEP __attribute__((noinline))
+int32_t total;
+const char *name = "abc";
+int32_t numbers[4] = {3, -7, 9, 90};
+const int32_t table[5] = {3, -1, 4, 1, -5};
+const char *const words[3] = {"one", "two", "three"};
+KEEP int length(const char *s) { int n = 0; while (*s != '/' && *s) s++, n += *s == 'b'; return n; }
+KEEP int signs(const signed char *s, int n) { int t = 0; for (int i = 0; i < n; i++) t += s[i]; return t; }
+KEEP int letters(const unsigned char *s) { int t = 0; for (unsigned char c; (c = *s); s++) if (c > 'a') t += c / 2; return t; }
+KEEP int sum(const int *v, int n) { int t = 0; for (int i = 0; i < n; i++) t += v[i]; return t; }
+KEEP int half(int x) { return x / 2 + (x > 3); }
+KEEP unsigned shift(unsigned x) { return x / 7 + (x >> 3) + (x > 100); }
+KEEP uint64_t wide(uint64_t x) { return x / 5 + (x >> 3); }
+KEEP int look(unsigned i) { return table[i % 5] / 2 + numbers[i % 4] / 3; }
+KEEP int first(void) { return name[0] + total / 3; }
+KEEP const char *word(unsigned i) { return words[i % 3]; }
+KEEP void touch(int *p) { *p += 7; }
+KEEP int flag(int x) { int f = 0; for (int i = 0; i < 9; i++) f = (x >> i & 1) ^ f; return f ? half(x) : 3; }
+KEEP double scale(double f, const int *v, int n) { double t = 0; for (int i = 0; i < n; i++) t += v[i] * f; return t; }
+KEEP int slots(int n) { int k = n; touch(&k); total += k / 3; return k; }
+KEEP void fill(char *p, int n) { for (int i = 0; i < n; i++) p[i] = (char)(i * 3); }
+KEEP void bump(char *p, int n) { for (int i = 0; i < n; i++) p[i] += 3; }
+KEEP int frame(int n) { struct { int a; float f; short s; signed char c, d; } k = {n, (float)n, (short)n, (signed char)n, 1}; bump((char *)&k, sizeof k); return (k.a & 255) + (k.f > 5) + k.s + k.c; }
+KEEP int letter(int n) { char c = (char)n; bump(&c, 1); return c == 'P' ? 7 : c & 15; }
+KEEP int both(int n) { union { int i; char b[4]; } u; u.i = n; bump(&u.b[1], 1); return (u.i & 0xffffff) + u.b[2]; }
+KEEP int part(int n) { char b[16]; int k = n; fill(b, 16); total = k; bump((char *)&k, 1); return b[3] + (k & 255); }
+KEEP int reads(int *p) { return half(*p) + (int)scale(2.0, p, 1); }
+"#;
+
+/// Whether `code` declares something of the type `given`, as the printer spells it.
+fn shows(code: &str, given: &str) -> bool {
+    let known = [
+        ("int", "int32_t"),
+        ("unsigned char", "uint8_t"),
+        ("long", "int64_t"),
+    ];
+    let (base, stars) = given.split_at(given.find(" *").unwrap_or(given.len()));
+    let words: Vec<_> = base.split(' ').filter(|word| *word != "const").collect();
+    let name = words.join(" ");
+    let name = known
+        .iter()
+        .find(|(c, _)| *c == name)
+        .map_or(&*name, |(_, printed)| printed);
+    let constant = if base.contains("const") { "const " } else { "" };
+    let declared = format!("{constant}{name}{stars}");
+    code.match_indices(&declared).any(|(at, _)| {
+        !code[..at].ends_with(|before: char| before.is_ascii_alphanumeric())
+            && !code[at + declared.len()..].starts_with('*')
+    })
+}
+
+#[test]
+fn a_given_type_shows_or_is_told_and_changes_nothing_of_what_is_computed() {
+    const TYPES: [&str; 14] = [
+        "char",
+        "int8_t",
+        "unsigned char",
+        "int",
+        "uint32_t",
+        "long",
+        "uint64_t",
+        "bool",
+        "float",
+        "double",
+        "char *",
+        "const char *",
+        "int const *",
+        "void *",
+    ];
+    let fixture = Fixture::of_source(&[], GIVEN);
+    let mut binary = Binary::open(&fixture.binary).unwrap();
+    let functions = GIVEN.lines().filter_map(|line| {
+        let (head, _) = line.strip_prefix("KEEP ")?.split_once('(')?;
+        Some(head.rsplit([' ', '*']).next().unwrap())
+    });
+    let calls = fixture.directory.join("calls.c");
+    let mut sources = vec![calls.clone(), fixture.binary.clone()];
+    let mut main = CALLS.to_owned();
+    let mut body = String::new();
+    let (mut variants, mut count) = (Vec::new(), 0);
+    for function in functions.filter(|function| !["touch", "bump"].contains(function)) {
+        let address = binary.find(function).unwrap().addr;
+        let listing = binary.listing(address, None).unwrap();
+        let variables = binary.variables(address, &listing, None).unwrap();
+        let plain = binary.decompile(address, None).unwrap();
+        let data = binary.image().data_symbols.iter();
+        let data = data.map(|(at, name)| (name.trim_start_matches('_'), *at));
+        let data = data.filter(|(name, _)| {
+            let named = |word: &str| word == *name;
+            GIVEN.contains(&format!(" {name}"))
+                && plain.split(|c: char| !c.is_alphanumeric()).any(named)
+        });
+        let data = data.map(|(name, at)| (name.to_owned(), Target::Global { address: at }));
+        let mut targets: Vec<_> = data.chain(variables).collect();
+        let own = targets.len();
+        // What it calls is given types too.
+        for callee in ["half", "scale"].iter().filter(|_| function == "reads") {
+            let address = binary.find(callee).unwrap().addr;
+            let listing = binary.listing(address, None).unwrap();
+            targets.extend(binary.variables(address, &listing, None).unwrap());
+        }
+        let mut seen: Vec<String> = Vec::new();
+        let mut print = |name: String, what: String, target: Option<(&Target, &str)>| {
+            let mut annotations =
+                vec![json!({"target":{"kind":"function","address":address},"name":name})];
+            annotations.extend(target.map(|(target, ty)| json!({"target":target,"c_type":ty})));
+            project::update(&fixture.binary, |project| {
+                project.annotations = serde_json::from_value(json!(annotations)).unwrap();
+                Ok(())
+            })
+            .unwrap();
+            let code = binary.decompile(address, None).unwrap();
+            let listing = binary.listing(address, None).unwrap();
+            let told: Vec<_> = listing
+                .unapplied
+                .iter()
+                .map(|(_, told)| format!("/* {told} */"))
+                .collect();
+            let comments = code
+                .lines()
+                .filter(|line| line.contains(" is not applied: "));
+            assert_eq!(comments.collect::<Vec<_>>(), told);
+            let lines = code.lines().filter(|line| !line.starts_with("/*"));
+            let computed = lines.collect::<Vec<_>>().join("\n").replace(&name, "");
+            if seen.contains(&computed) {
+                assert!(told.is_empty() || seen[0] == computed, "{what}\n{code}");
+                return code;
+            }
+            assert!(told.is_empty(), "{what}\n{code}");
+            seen.push(computed);
+            variants.push(what);
+            let source = fixture.directory.join(format!("{name}.c"));
+            std::fs::write(&source, &code).unwrap();
+            sources.push(source);
+            main.push_str(&format!("void {name}(void);\n"));
+            body.push_str(&format!("call_{function}((void *){name}); puts(\"\");\n"));
+            code
+        };
+        print(
+            format!("plain_{function}"),
+            format!("{function} as it is"),
+            None,
+        );
+        for (at, (variable, target)) in targets.iter().enumerate() {
+            for ty in TYPES {
+                let what = format!("{ty} for {variable} of {function}");
+                count += 1;
+                let code = print(format!("given_{count}"), what.clone(), Some((target, ty)));
+                assert!(
+                    at >= own || code.contains(" is not applied: ") || shows(&code, ty),
+                    "{what}\n{code}"
+                );
+            }
+        }
+    }
+    std::fs::write(
+        &calls,
+        format!("{main}int main(void) {{\n{body}return 0; }}\n"),
+    )
+    .unwrap();
+    let program = fixture.directory.join("verify");
+    let result = common::compiler::run(
+        Command::new("clang")
+            .args(["-std=c11", "-O1", "-fno-strict-aliasing", "-w"])
+            .args([
+                "-Werror=incompatible-pointer-types",
+                "-Werror=int-conversion",
+            ])
+            .args(&sources)
+            .arg("-o")
+            .arg(&program),
+        None,
+    );
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let output = Command::new(program).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let output = String::from_utf8(output.stdout).unwrap();
+    let mut expected = "";
+    for (line, what) in output.lines().zip(&variants) {
+        if what.ends_with(" as it is") {
+            expected = line;
+        }
+        assert_eq!(line, expected, "{what}");
+    }
+    assert_eq!(output.lines().count(), variants.len());
+}
+
+#[test]
+fn main_keeps_its_types_and_parameters_on_the_stack_take_others() {
+    let mut fixture = Fixture::new();
+    let source = fixture.directory.join("input.c");
+    let text = "__attribute__((noinline)) int half(int x) { return x / 2; }
+int main(int argc, char **argv) { return half(argc) + argv[0][0]; }
+";
+    std::fs::write(&source, text).unwrap();
+    for target in ["i386-linux-gnu", "x86_64-linux-gnu"] {
+        fixture.binary = fixture.directory.join(format!("{target}.o"));
+        let result = common::compiler::run(
+            Command::new("clang")
+                .args([&format!("--target={target}"), "-O1", "-c"])
+                .arg(&source)
+                .arg("-o")
+                .arg(&fixture.binary),
+            None,
+        );
+        assert!(result.status.success(), "{result:?}");
+        let mut binary = Binary::open(&fixture.binary).unwrap();
+        let [half, main] = ["half", "main"].map(|name| binary.find(name).unwrap().addr);
+        let mut parameters = |address| {
+            let listing = binary.listing(address, None).unwrap();
+            let variables = binary.variables(address, &listing, None).unwrap();
+            let is_parameter = |target: &Target| matches!(target, Target::Parameter { .. });
+            let mut found: Vec<_> = variables.into_iter().collect();
+            found.retain(|(_, target)| is_parameter(target));
+            found
+        };
+        let (of_half, of_main) = (parameters(half), parameters(main));
+        for (name, target) in &of_main {
+            let given = format!("given_{name}");
+            fixture.set(json!({"target":target,"name":given,"c_type":"uint32_t"}));
+        }
+        fixture.set(json!({"target":of_half[0].1,"name":"whole","c_type":"uint32_t"}));
+        let code = binary.decompile(main, None).unwrap();
+        assert!(
+            code.contains("main(int given_argc, char **given_argv)"),
+            "{code}"
+        );
+        assert_eq!(
+            code.matches("`uint32_t` is not applied: C declares")
+                .count(),
+            2,
+            "{code}"
+        );
+        let code = binary.decompile(half, None).unwrap();
+        assert!(code.contains("half(uint32_t whole)"), "{code}");
+        assert!(code.contains("(int32_t)whole"), "{code}");
+    }
 }

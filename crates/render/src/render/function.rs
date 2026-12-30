@@ -492,19 +492,19 @@ fn render_with(
     let registers_read_narrow = registers_read_narrow(ir);
     let params = &ir.declaration.params;
     let is_parameter = |index: &RegisterIndex| params.iter().any(|param| param.index == *index);
-    let written_registers = std::cell::LazyCell::new(|| {
-        let mut found: FxHashSet<RegisterIndex> = FxHashSet::default();
-        for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
-            vlk_ir::ir::visit::for_each_write(stmt, |register| {
-                found.insert(register);
-            });
-        }
-        found
-    });
-    let annotated = Annotated::new(ir, symbols, written.as_ref(), |variable| {
+    // Any other machine register the body uses is a variable of its own;
+    // Go keeps the running goroutine in r14.
+    let (used_registers, written_registers) = machine_registers(ir);
+    let mut annotated = Annotated::new(ir, symbols, written.as_ref(), |variable| {
         !is_parameter(&variable)
-            && (variable_types.contains_key(&variable) || written_registers.contains(&variable))
+            && (variable_types.contains_key(&variable) || used_registers.contains(&variable))
     });
+    let mut value_bits = vlk_analysis::types::value_width::value_bits(ir);
+    annotated.check(
+        &variable_types,
+        &value_bits,
+        vlk_arch::arch::pointer_bytes(ir.isa),
+    );
     declare_types(
         ir,
         interface,
@@ -516,9 +516,6 @@ fn render_with(
     locals.type_char_reloads(ir, &mut variable_types);
     add_types(&mut taken, interface, &variable_types, &locals);
     let (variable_names, stack_name) = variable_reservations(ir, &variable_types, &mut taken);
-    // Any other machine register the body uses is a variable of its own;
-    // Go keeps the running goroutine in r14.
-    let (used_registers, written_registers) = machine_registers(ir);
     let readonly_floats = readonly_floats(ir, interface, &float_entries);
     let project_names = project_names(&annotated, &variable_types, &names, &mut taken);
     for (index, name) in &project_names {
@@ -611,10 +608,19 @@ fn render_with(
     for (index, constant) in readonly_floats {
         registers.at(index).constant = Some(constant);
     }
+    let held = symbols.held.iter().filter(|((of, _), _)| *of == ir.addr);
+    for (index, held) in held.map(|((_, index), held)| (index, held)) {
+        registers.at(*index).held = Some(held.clone());
+    }
+    for (index, held) in &annotated.held {
+        registers.at(*index).held = Some(held.clone());
+    }
     for (variable, parameter) in parameter_variables {
+        let held = registers.at(parameter).held.clone();
         let single = registers.at(parameter).single.clone();
         let known = registers.at(variable);
         known.parameter = Some(parameter);
+        known.held = held.or(known.held.take());
         known.single = single.or(known.single.take());
     }
     for (index, _, _) in go_groups.iter().flat_map(|group| &group.fields) {
@@ -680,7 +686,6 @@ fn render_with(
     for value in &exception_providers {
         names.insert(value.register, &value.read);
     }
-    let mut value_bits = vlk_analysis::types::value_width::value_bits(ir);
     let mut sign_extended = vlk_analysis::types::value_width::sign_extended(ir);
     for index in &float_entries {
         value_bits.remove(index);
@@ -1005,7 +1010,7 @@ fn render_with(
         .extend(super::calls::system::definitions(|name| {
             code_names.contains(name)
         }));
-    let mut declarations = declarations::emit(declarations::Input {
+    let (mut declarations, declared_registers) = declarations::emit(declarations::Input {
         ctx: &ctx,
         mentions: &mentions,
         variadic,
@@ -1099,6 +1104,8 @@ fn render_with(
         (None, None) => interface.parameters().map(|(_, ty)| ty).collect(),
     };
     output.definitions.name(parameters.iter().copied());
+    let conflict = annotated.conflict.take();
+    let unapplied = annotated.unapplied(&declared_registers, |variable| ctx.register(variable, 64));
     let mut unit = Unit::new(
         output.definitions,
         text,
@@ -1135,8 +1142,8 @@ fn render_with(
             .extend(groups.map(|(name, first)| (name.clone(), Variable::Register(first))));
         unit.written = written.unwrap_or_default();
     }
-    unit.unprinted = annotated.unprinted;
-    unit.conflict = annotated.conflict;
+    unit.conflict = conflict;
+    (unit.unprinted, unit.unapplied) = unapplied;
     unit.commented = lines.commented;
     unit.inline_functions = ctx.inline_functions.take();
     unit.entry_reads = entry_reads;

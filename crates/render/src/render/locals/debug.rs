@@ -35,7 +35,9 @@ pub(super) fn apply(
         {
             continue;
         }
-        local.name = crate::render::names::source_name(&var.name, names);
+        if local.name != var.name {
+            local.name = crate::render::names::source_name(&var.name, names);
+        }
         applied.insert(var.slot);
         if let Some((bits, signed)) = var.ty.integer() {
             if u64::from(bits) == var.size.saturating_mul(8) {

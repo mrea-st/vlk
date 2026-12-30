@@ -78,7 +78,7 @@ struct Request<'a> {
     recent: Mutex<VecDeque<(u64, Arc<Analysis>)>>,
     spill: &'a Spill,
     sharing: &'a Sharing,
-    overrides: &'a std::collections::BTreeMap<u64, crate::types::DeclaredSignature>,
+    declared: &'a super::decompile::Declared,
     deadline: Option<Instant>,
 }
 
@@ -367,12 +367,12 @@ impl Binary {
         if addresses.is_empty() {
             return Ok(Vec::new());
         }
-        let overrides = self.declared_signatures(deadline)?;
+        let declared = self.declared_signatures(deadline)?;
         self.prepare_summaries(deadline)?;
         // The analyses a cache holds come with the structures.
         let held = self.held_sharing();
         let spill = self.derived.spill.take().unwrap_or_else(Spill::new);
-        let results = self.render_spilled(addresses, &overrides, (&spill, kept), held, deadline);
+        let results = self.render_spilled(addresses, &declared, (&spill, kept), held, deadline);
         self.derived.spill = Some(spill);
         results
     }
@@ -380,7 +380,7 @@ impl Binary {
     fn render_spilled(
         &mut self,
         addresses: &[u64],
-        overrides: &std::collections::BTreeMap<u64, crate::types::DeclaredSignature>,
+        declared: &super::decompile::Declared,
         (spill, kept): (&Spill, bool),
         held: Option<Arc<Sharing>>,
         deadline: Option<Instant>,
@@ -399,7 +399,7 @@ impl Binary {
             recent: Mutex::default(),
             spill,
             sharing: &sharing,
-            overrides,
+            declared,
             deadline,
         };
         let results = self.render_program(addresses, &request)?;
@@ -699,7 +699,7 @@ impl Binary {
         Ok(self
             .render_analysis(
                 analysis,
-                request.overrides,
+                request.declared,
                 &decoded_strings,
                 &|addr| Some(request.spill.load(addr)?.ok()?.ok()?.ir),
                 request.deadline,

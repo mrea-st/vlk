@@ -452,7 +452,7 @@ fn an_analysis_read_back_from_its_bytes_renders_as_it_did() {
         let binary = fixture(name);
         let render = |analysis: &Analysis| {
             binary
-                .render_analysis(analysis.clone(), &BTreeMap::new(), &[], &|_| None, None)
+                .render_analysis(analysis.clone(), &Default::default(), &[], &|_| None, None)
                 .expect("the analysis renders")
                 .0
                 .code()

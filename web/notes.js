@@ -52,7 +52,8 @@ export const nameOfRef = (ref) => names.get(ref);
 export const typeOfTarget = (target) => notes[keyOf(target)]?.c_type;
 export const commentAt = (address) => comments.get(address);
 export const everyComment = () => [...comments];
-export const everyNote = () => Object.values(notes);
+export const everyNote = (changes = []) =>
+  Object.values({ ...notes, ...Object.fromEntries(changes) }).filter(Boolean);
 export const canUndo = () => past.length > 0;
 
 const byTarget = (list) => Object.fromEntries(list.map((note) => [keyOf(note.target), note]));

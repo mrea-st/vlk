@@ -24,18 +24,18 @@ pub struct Prototypes {
 
 /// Gives `main` the parameters and result the C standard names: `name` is
 /// what the program calls the function, and `apple` whether its loader
-/// passes the fourth, `apple`.
-pub fn standard_main(ir: &mut FunctionIr, name: Option<&str>, apple: bool) {
+/// passes the fourth, `apple`. False where it is another function.
+pub fn standard_main(ir: &mut FunctionIr, name: Option<&str>, apple: bool) -> bool {
     let name = name.or(ir.name.as_deref());
     if !matches!(name, Some("main" | "_main")) {
-        return;
+        return false;
     }
     crate::observer::checked("passes::signature::standard_main", ir, |ir| {
-        name_main_parameters(ir, apple);
-    });
+        name_main_parameters(ir, apple)
+    })
 }
 
-fn name_main_parameters(ir: &mut FunctionIr, apple: bool) {
+fn name_main_parameters(ir: &mut FunctionIr, apple: bool) -> bool {
     let arguments = ir.declaration.convention.arguments();
     let register_count = ir
         .declaration
@@ -59,7 +59,7 @@ fn name_main_parameters(ir: &mut FunctionIr, apple: bool) {
     let count = register_count.max(stack_count);
     let max_count = if apple { 4 } else { 3 };
     if count > max_count {
-        return;
+        return false;
     }
     let count = if count == 1 { 2 } else { count };
     for (position, name) in ["argc", "argv", "envp", "apple"]
@@ -80,8 +80,11 @@ fn name_main_parameters(ir: &mut FunctionIr, apple: bool) {
             .iter_mut()
             .find(|param| param.position == position)
         {
-            param.name = name.into();
-            param.ty = ty;
+            // A project may have named one that has the type already.
+            if param.ty != ty {
+                param.name = name.into();
+                param.ty = ty;
+            }
         } else if let Some(index) = arguments.get(position) {
             if let Some(param) = ir
                 .declaration
@@ -123,6 +126,7 @@ fn name_main_parameters(ir: &mut FunctionIr, apple: bool) {
     ir.declaration.ret_type = vlk_types::types::CType::Named("int".into());
     ir.declaration.signature = None;
     ir.declaration.variadic = false;
+    true
 }
 
 /// Reads a parameter through a variable of its own where the body assigns its register

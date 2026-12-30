@@ -246,7 +246,7 @@ export async function start(program, makeVisible) {
   load();
   const listed = { isName, isFunction: (address) => program.things.get(address)?.kind === "function" };
   const known = program.identity.then((identity) => (is() ? load(identity, listed) : undefined));
-  program.begin(known.then(everyNote));
+  program.begin(known.then(() => everyNote()));
   // The address of the page was written for the program that was open before.
   const place = isFirst ? placeInUrl() : undefined;
   const shown = show(at, place ?? { address: null, chosen: {} });

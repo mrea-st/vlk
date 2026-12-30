@@ -45,6 +45,9 @@ pub struct Symbols {
     pub original_functions: FxHashMap<u64, String>,
     pub variable_names: FxHashMap<(u64, RegisterIndex), String>,
     pub variable_types: FxHashMap<(u64, RegisterIndex), vlk_types::types::CType>,
+    /// The types of the parameters that a project gives others, which C does not read the
+    /// same values from.
+    pub held: FxHashMap<(u64, RegisterIndex), vlk_types::types::CType>,
     /// What the variables of the function being printed are given by their writes.
     pub written: Vec<super::Given>,
     pub stack_types: FxHashMap<(u64, i64), vlk_types::types::CType>,
@@ -260,7 +263,7 @@ impl Symbols {
             .collect()
     }
 
-    pub(crate) fn original_or_printed_function_name(&self, address: u64) -> Option<&String> {
+    pub fn original_or_printed_function_name(&self, address: u64) -> Option<&String> {
         self.original_functions
             .get(&address)
             .or_else(|| self.functions.get(&address))

@@ -118,6 +118,12 @@ pub(super) fn name_storage(
         if let Some(local) = slot_names.get_mut(offset) {
             local.ty = Some(ty.clone());
             local.signed = ty.integer().is_some_and(|(_, signed)| signed);
+            if let [field] = local.fields.as_slice()
+                && i64::from(field.width) == local.size
+            {
+                (local.width, local.size) = (field.width, 0);
+                local.fields.clear();
+            }
         } else {
             for local in slot_names.values_mut() {
                 if let Some(field) = local.fields.iter_mut().find(|field| field.slot == *offset) {

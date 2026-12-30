@@ -189,21 +189,23 @@ export class Program {
   }
 
   /**
-   * What vlk has against writing the C of a function with these names and types, nothing where it takes them.
+   * What vlk has against what these names and types say of a target in the C of a function, nothing where
+   * it takes them.
    * @param {import("./notes.js").Note[]} notes
    */
-  async against(notes, address) {
+  async against(notes, target, address) {
     await this.#ready();
     const workers = this.#workers;
-    const project = this.#projectOf(notes.filter(isShown));
+    let reason;
     try {
-      await workers.ask({ name: "body", args: [BigInt(address)], project }, { isUrgent: true });
+      const { unapplied } = await this.#ask("body", [address], true, notes.filter(isShown));
+      reason = unapplied.find(([other]) => keyOf(other) === keyOf(target))?.[1];
     } catch ({ code, message }) {
+      if (workers !== this.#workers) return this.against(notes, target, address);
       // Without a code it is not about them.
-      if (code) return `${message[0].toUpperCase()}${message.slice(1)}.`;
-      if (workers !== this.#workers) return this.against(notes, address);
+      reason = code && message;
     }
-    return "";
+    return reason ? `${reason[0].toUpperCase()}${reason.slice(1)}.` : "";
   }
 
   #projectOf = (notes) => JSON.stringify({ version: 1, binary_sha256: this.#hash, annotations: notes });
@@ -218,7 +220,7 @@ export class Program {
     const text = JSON.stringify(shown);
     if (text === this.#shown) return "";
     this.#shown = text;
-    this.#answers.clear();
+    for (const key of this.#answers.keys()) if (!key.endsWith(`,${text}`)) this.#answers.delete(key);
     const code = shown.filter(({ target }) => target.kind === "classification");
     const isCodeNew = JSON.stringify(code) !== this.#code;
     // What was found so far is of other functions.
@@ -303,13 +305,13 @@ export class Program {
     });
   }
 
-  /** An answer is kept; a question that failed is asked again when it comes again. */
-  #ask(name, addresses, isUrgent) {
-    const key = [name, ...addresses].join();
+  /** An answer is kept, also one for notes that are tried; a question that failed is asked again. */
+  #ask(name, addresses, isUrgent, tried) {
+    const shown = tried ? JSON.stringify(tried) : this.#shown;
+    const key = [name, ...addresses, shown].join();
     if (!this.#answers.has(key)) {
-      const shown = this.#shown;
-      const isWanted = () => shown === this.#shown && this.isWanted(addresses[0]);
-      const question = { name, args: addresses.map(BigInt) };
+      const isWanted = () => Boolean(tried) || (shown === this.#shown && this.isWanted(addresses[0]));
+      const question = { name, args: addresses.map(BigInt), project: tried && this.#projectOf(tried) };
       const answer = this.#workers.ask(question, { isUrgent, isWanted }).then(JSON.parse);
       answer.catch(() => this.#answers.get(key) === answer && this.#answers.delete(key));
       this.#answers.set(key, answer);

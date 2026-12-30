@@ -11,6 +11,10 @@ pub(crate) struct Register {
     pub(super) declared: Option<Declared>,
     /// The type it is declared with, where that is a pointer.
     pub(super) pointer: Option<CType>,
+    /// The type of its values, where a project declares it with another that C does not read
+    /// them from: a read wider than the declared type, and arithmetic on a pointer that is no
+    /// address, go through this one.
+    pub(super) held: Option<CType>,
     /// What it points at, where that may be read through it.
     pub(super) element: Option<CType>,
     /// Whether C scales what is added to it by more than a byte.

@@ -11,7 +11,7 @@ use vlk_types::types::CType;
 
 use super::calls::{Part, Parts};
 use super::globals::{Data, Shared, Uses};
-use super::written::{Write, Written};
+use super::written::Written;
 use super::{EntryRead, Global, InlineFunction, Rendered, SegmentBaseRead};
 
 mod definition;
@@ -46,8 +46,10 @@ pub struct Unit {
     pub(super) variables: Vec<(String, Variable)>,
     /// The variables its writes are of, where the instructions are printed too.
     pub(super) written: Written,
-    /// The writes a project annotates that stand for no variable of it.
-    pub unprinted: Vec<Write>,
+    /// The entries of a project for writes that stand for no variable of it.
+    pub unprinted: Vec<usize>,
+    /// The entries of a project it does not follow, by their numbers, each with the reason.
+    pub unapplied: Vec<(usize, String)>,
     /// Two names a project gives one variable.
     pub conflict: Option<(String, String)>,
     pub entry_reads: Vec<EntryRead>,
@@ -136,6 +138,7 @@ impl Unit {
             variables: Vec::new(),
             written: Written::default(),
             unprinted: Vec::new(),
+            unapplied: Vec::new(),
             conflict: None,
             entry_reads: Vec::new(),
             segment_bases: Vec::new(),

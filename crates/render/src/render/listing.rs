@@ -27,6 +27,8 @@ pub struct Listing {
     pub names: Vec<(String, Variable)>,
     /// Which of them its writes are of.
     pub written: Written,
+    /// The entries of a project it does not follow, by their numbers, each with the reason.
+    pub unapplied: Vec<(usize, String)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -145,6 +147,7 @@ impl Unit {
         let mut listing = Listing {
             names: self.variables.clone(),
             written: self.written.clone(),
+            unapplied: self.unapplied.clone(),
             ..Listing::default()
         };
         let mut reader = Reader::default();

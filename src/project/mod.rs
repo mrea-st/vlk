@@ -1,6 +1,6 @@
 mod apply;
 pub use apply::origins;
-pub(crate) use apply::{Prepared, missing_comment, scalar_parameters, targets};
+pub(crate) use apply::{Prepared, called, scalar_parameters, targets};
 mod storage;
 mod types;
 
@@ -202,11 +202,10 @@ impl Project {
             }
         }
         // Whether a declaration is valid does not depend on the target.
-        let layout = Layout::of(crate::target::Isa::X86_64, crate::target::Format::Elf);
-        let types = types::Types::new(self, layout)?;
+        let types = types::Types::new(self, Layout::ANY)?;
         for entry in &self.annotations {
             if let Some(ty) = &entry.c_type {
-                types.parse(ty)?;
+                types.parse(ty).map_err(types::unsupported)?;
             }
             if let Target::Signature { .. } = entry.target {
                 types.signature(entry.text.as_deref().unwrap_or_default())?;
@@ -272,8 +271,10 @@ mod tests {
             c_type: Some("int32_t *".to_owned()),
             text: None,
         });
+        let datum = crate::ir::Expr::address(0x1234);
+        ir.code.blocks[0].stmts = vec![crate::ir::Stmt::ret(datum)];
         apply(&project, &mut ir).unwrap();
-        assert_eq!(ir.types.debug_globals[0].2, 4);
+        assert_eq!(ir.types.data[0].2, 4);
     }
 
     #[test]

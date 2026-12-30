@@ -508,6 +508,7 @@ fn unfitted(value: &Expr, ctx: &Ctx<'_>, bits: u32, usage: ConstantUse) -> Print
                 && value.is_address()
                 && let Some(page) = value.place()
                 && page.is_multiple_of(0x1000)
+                && ctx.globals.ty(&page).is_none()
                 && let Some(start) = ctx.data_after(page) =>
         {
             before_data(page, start, ctx)
@@ -853,7 +854,8 @@ fn arithmetic(
     }
     let side = |expr: &Expr| {
         let printed = print_in(expr, ctx, bits, usage);
-        if printed.is_pointer() {
+        let is_number = matches!(expr, Expr::Reg { index, .. } if ctx.known(*index).held.is_some());
+        if printed.is_pointer() && !is_number {
             printed
         } else {
             printed.address_integer()
@@ -1189,6 +1191,16 @@ fn widen(printed: Printed, constant: bool, unsigned: WidenSign) -> Printed {
     }
 }
 
+/// What a variable of the type `held` would be declared, for one that is `declared`.
+fn values_of(held: &CType, declared: Declared) -> Declared {
+    let (bits, signed) = held.integer().unwrap_or((64, false));
+    Declared {
+        bits,
+        signed,
+        ..declared
+    }
+}
+
 /// A register read `width` bits wide, as the variable or parameter that
 /// holds it is declared, or as the call read in its place.
 fn register(index: RegisterIndex, width: u8, ctx: &Ctx<'_>) -> Printed {
@@ -1228,6 +1240,9 @@ fn register(index: RegisterIndex, width: u8, ctx: &Ctx<'_>) -> Printed {
         let ty = if read <= 32 { Int::U32 } else { Int::U64 };
         return call.unwrap_or_else(|| Printed::new(text, ty, ALL, 13));
     };
+    let held = ctx.known(index).held.as_ref();
+    let held = held.filter(|_| read > declared.bits);
+    let declared = held.map_or(declared, |held| values_of(held, declared));
     // A parameter arrives extended to 64 bits as its type says; a variable
     // holds no more than its own bits, which are all of a value that fits.
     let fits = !declared.param
@@ -1254,12 +1269,12 @@ fn register(index: RegisterIndex, width: u8, ctx: &Ctx<'_>) -> Printed {
     };
     match call {
         Some(call) => call.cast(declared.bits, declared.signed, exact),
-        None => Printed::new(
-            text,
-            Int::promoted(declared.bits, declared.signed),
-            exact,
-            13,
-        ),
+        None => {
+            let (text, precedence) =
+                held.map_or((text.clone(), 13), |held| (format!("({held}){text}"), 12));
+            let ty = Int::promoted(declared.bits, declared.signed);
+            Printed::new(text, ty, exact, precedence)
+        }
     }
     .ranging(if fits {
         Range::Unsigned(ctx.value_bits[&index])
@@ -1506,9 +1521,11 @@ pub(crate) fn fits(expr: &Expr, bits: u32, ctx: &Ctx<'_>) -> bool {
 fn value_range(expr: &Expr, ctx: &Ctx<'_>) -> Option<vlk_analysis::ssa::ranges::Fact> {
     vlk_analysis::ssa::ranges::expression(expr, &|index, width| {
         let known = ctx.value_bits.get(&index).copied().unwrap_or(64);
-        let parameter = ctx
-            .known(index)
+        let register = ctx.known(index);
+        let held = register.held.as_ref();
+        let parameter = register
             .declared
+            .map(|declared| held.map_or(declared, |held| values_of(held, declared)))
             .filter(|declared| declared.param && declared.integer && !declared.signed)
             .map_or(64, |declared| declared.bits);
         Some(vlk_analysis::ssa::ranges::Fact::width(
