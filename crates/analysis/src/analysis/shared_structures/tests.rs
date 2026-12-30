@@ -690,6 +690,59 @@ fn repeated_field_loads_merge_only_observed_compatible_fields() {
     }
 }
 
+/// What one field holds is of one type where all of it can be.
+#[test]
+fn a_field_whose_pointers_agree_keeps_their_type() {
+    let mut ir = function(1, &[]);
+    let held = Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(8));
+    for (register, (offset, width)) in (VARIABLE_BASE..).zip([(0, 8), (16, 4), (24, 4)]) {
+        let load = Stmt::assign(RegRef::new(register, 64), Expr::load(held.clone(), 8));
+        let stmts = &mut ir.code.blocks[0].stmts;
+        stmts.extend([load, put(register, offset, width)]);
+        ir.types.pointer_values.push(register);
+    }
+    share(&mut [&mut ir], &[]);
+    assert_eq!(ir.types.structures[0].fields.len(), 3);
+}
+
+/// Each function puts its parameter where a call tells it to, as a write barrier has it: what
+/// is put there is of one type only where all of it can be.
+#[test]
+fn pointers_put_in_one_buffer_are_of_one_type_only_where_all_agree() {
+    let types = |layouts: [&[(u64, u8)]; 3]| {
+        let mut buffer = function(9, &[]);
+        buffer.declaration.ret_type = buffer.declaration.params[0].ty.clone();
+        let result = Stmt::ret(Expr::reg(7, 64));
+        buffer.code.blocks[0].stmts.push(result);
+        let mut users = [1, 2, 3].map(|addr| {
+            let mut user = function(addr, layouts[addr as usize - 1]);
+            let mut invoke = call(9, Expr::number(16));
+            if let Some(Call { outputs, .. }) = invoke.call_mut() {
+                outputs.push(CallOutput {
+                    register: 0,
+                    dest: RegRef::new(VARIABLE_BASE, 64),
+                });
+            }
+            let place = Expr::reg(VARIABLE_BASE, 64);
+            let kept = Stmt::store(place, Expr::reg(7, 64), 8);
+            user.code.blocks[0].stmts.extend([invoke, kept]);
+            user
+        });
+        let [first, second, third] = &mut users;
+        share(&mut [first, second, third, &mut buffer], &[]);
+        users.map(|user| user.declaration.params[0].ty.clone())
+    };
+    let long: &[(u64, u8)] = &[(0, 8), (8, 4)];
+    let short: &[(u64, u8)] = &[(16, 4), (24, 8)];
+    let [first, second, third] = types([long, short, &[(0, 8), (32, 4)]]);
+    assert_eq!(first, second);
+    assert_eq!(second, third);
+    let [first, second, third] = types([long, short, &[(4, 4), (12, 4)]]);
+    assert_ne!(first, second);
+    assert_ne!(second, third);
+    assert_ne!(first, third);
+}
+
 #[test]
 fn changing_field_bases_and_narrow_loads_do_not_connect_layouts() {
     for narrow in [false, true] {
@@ -834,6 +887,51 @@ fn a_pointer_passed_from_its_frame_slot_unifies_the_callees_fields() {
         let code = render(ir);
         assert!(!code.contains("(uint8_t *)"), "{code}");
     }
+}
+
+/// What a call returns in the register is no value of it where nothing reads it, and gives
+/// its type to nothing.
+#[test]
+fn a_parameter_loaded_again_from_its_frame_slot_is_still_one_pointer() {
+    let returned = |read: bool| {
+        let mut first = function(1, &[]);
+        let invoke = |target, arg| {
+            let mut invoke = call(target, arg);
+            if let Some(Call { outputs, .. }) = invoke.call_mut() {
+                outputs.push(CallOutput {
+                    register: 0,
+                    dest: RegRef::new(7, 64),
+                });
+            }
+            invoke
+        };
+        let stmts = &mut first.code.blocks[0].stmts;
+        stmts.extend([spill(8, Expr::reg(7, 64)), invoke(3, Expr::number(1))]);
+        if read {
+            stmts.push(put(7, 0x20, 8));
+        }
+        stmts.extend([
+            Stmt::assign(RegRef::new(7, 64), kept(8)),
+            put(7, 8, 8),
+            invoke(2, Expr::reg(7, 64)),
+        ]);
+        let mut second = function(2, &[(0x10, 8), (0x18, 4)]);
+        let mut other = function(3, &[(0x30, 8), (0x38, 4)]);
+        other.declaration.ret_type = other.declaration.params[0].ty.clone();
+        let result = Stmt::ret(Expr::reg(7, 64));
+        other.code.blocks[0].stmts.push(result);
+        share(&mut [&mut first, &mut second, &mut other], &[]);
+        (first, second)
+    };
+    let (first, second) = returned(false);
+    let ty = |ir: &FunctionIr| ir.declaration.params[0].ty.clone();
+    assert_eq!(ty(&first), ty(&second));
+    assert_eq!(
+        second.types.structures[0].fields,
+        [(8, CType::U64), (0x10, CType::U64), (0x18, CType::U32)]
+    );
+    let (first, second) = returned(true);
+    assert_ne!(ty(&first), ty(&second));
 }
 
 #[test]
@@ -1013,6 +1111,36 @@ fn a_parameter_read_only_at_its_start_may_point_at_the_first_member() {
         first.types.structures.last().expect("its structure").fields,
         fields
     );
+}
+
+/// One passed on to such a parameter is one as well, and a variable that shows nothing itself
+/// joins the function that reads more of what it holds, in whatever order the calls are.
+#[test]
+fn a_parameter_read_only_at_its_start_takes_no_structure_through_another_call() {
+    for (order, start, passes) in [
+        ([3, 4], 2, 3),
+        ([4, 3], 2, 3),
+        ([3, 4], 5, 3),
+        ([2, 4], 3, 2),
+    ] {
+        let mut start = function(start, &[(0, 4)]);
+        let target = start.addr;
+        let mut passes = function(passes, &[]);
+        passes.code.blocks[0]
+            .stmts
+            .push(call(target, Expr::reg(7, 64)));
+        let mut whole = function(4, &[(8, 8), (16, 8)]);
+        let mut user = function(1, &[]);
+        let calls = order.map(|target| call(target, Expr::reg(7, 64)));
+        user.code.blocks[0].stmts.extend(calls);
+        let mut functions = [&mut start, &mut passes, &mut whole, &mut user];
+        functions.sort_by_key(|ir| ir.addr);
+        share(&mut functions, &[]);
+        let ty = |ir: &FunctionIr| ir.declaration.params[0].ty.clone();
+        assert_eq!(ty(&user), ty(&whole));
+        assert_ne!(ty(&start), ty(&whole));
+        assert_ne!(ty(&passes), ty(&whole));
+    }
 }
 
 /// A function whose result or parameter is used with conflicting structures by its

@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use vlk_arch::arch::RegisterIndex;
 
+use vlk_ir::ir::cfg::Cfg;
 use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::{CType, CallKind, Structure};
 
@@ -162,7 +163,7 @@ impl Summary {
         let frame = FrameSlots::of(ir);
         let copies = Copies::of(ir, &frame);
         let chosen = chosen(ir, &settings, &frame, &data_address);
-        let stable = |register| settings.single(register) || chosen.contains(&register);
+        let stable = |register| settings.single(register) || chosen.registers.contains(&register);
         let slot_node = |slot: i64| match frame.held.get(&slot) {
             Some(register) => stable(*register).then_some(Node::Register(0, *register)),
             None => Some(Node::Slot(0, slot)),
@@ -280,7 +281,10 @@ impl Summary {
             && ir.code.blocks.iter().flat_map(|block| &block.stmts).all(
                 |stmt| !matches!(&stmt.kind, StmtKind::Ret { value, .. } if node(value).is_none()),
             );
-        for stmt in ir.code.blocks.iter().flat_map(|block| &block.stmts) {
+        let stmts = (ir.code.blocks.iter().enumerate())
+            .flat_map(|(block, code)| code.stmts.iter().enumerate().map(move |at| (block, at)));
+        for (block, (position, stmt)) in stmts {
+            let read = |register| !chosen.unread.contains(&(register, block, position));
             match &stmt.kind {
                 StmtKind::Store { addr, value, .. }
                     if frame
@@ -293,7 +297,9 @@ impl Summary {
                     }
                 }
                 StmtKind::Assign { dest, value, .. }
-                    if holds_pointer(dest.width, bits) && stable(dest.index) =>
+                    if holds_pointer(dest.width, bits)
+                        && stable(dest.index)
+                        && read(dest.index) =>
                 {
                     if let Some(from) = node(value) {
                         edges.push(Edge::Flow(Node::Register(0, dest.index), from));
@@ -343,6 +349,7 @@ impl Summary {
                         if Some(&output.register) == convention.results().first()
                             && holds_pointer(output.dest.width, bits)
                             && stable(output.dest.index)
+                            && read(output.dest.index)
                         {
                             edges.push(Edge::Result(Node::Register(0, output.dest.index), *target));
                         }
@@ -435,13 +442,21 @@ impl Summary {
 
 /// The variables that are set more than once, to one of several pointers each time: their type is
 /// that of all of them, as with a slot of the frame. What memory holds is none of them: code that
-/// walks along a list starts at its head, which is no element.
+/// walks along a list starts at its head, which is no element. A register used again for another
+/// value is none of them either.
+#[derive(Default)]
+struct Chosen {
+    registers: FxHashSet<RegisterIndex>,
+    /// Where one is set to what nothing reads, by block and position: that is of any type.
+    unread: FxHashSet<(RegisterIndex, usize, usize)>,
+}
+
 fn chosen(
     ir: &FunctionIr,
     settings: &Settings,
     frame: &FrameSlots,
     is_data: &dyn Fn(u64) -> bool,
-) -> FxHashSet<RegisterIndex> {
+) -> Chosen {
     let bits = vlk_arch::arch::pointer_bits(ir.isa);
     let mut copied: FxHashMap<RegisterIndex, Vec<RegisterIndex>> = FxHashMap::default();
     let mut others: FxHashSet<RegisterIndex> = FxHashSet::default();
@@ -473,13 +488,180 @@ fn chosen(
         }
     }
     copied.retain(|register, _| !others.contains(register));
+    if copied.is_empty() {
+        return Chosen::default();
+    }
+    let mut unread = FxHashSet::default();
+    let cfg = Cfg::of(ir);
+    for (register, mut values) in values(ir, frame, &copied) {
+        let given = (ir.declaration.params.iter()).any(|param| param.index == register);
+        values.follow(&cfg, given);
+        if values.are_one(given) {
+            unread.extend(values.unread().map(|(block, at)| (register, block, at)));
+        } else {
+            copied.remove(&register);
+        }
+    }
     loop {
         let known: FxHashSet<RegisterIndex> = copied.keys().copied().collect();
         let holds = |source: &RegisterIndex| settings.single(*source) || known.contains(source);
         copied.retain(|_, sources| sources.iter().all(holds));
         if copied.len() == known.len() {
-            return known;
+            return Chosen {
+                registers: known,
+                unread,
+            };
         }
+    }
+}
+
+/// What a register holds at some place.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Value {
+    /// What the function is given in it.
+    Given,
+    /// What the statement at a position of a block sets it to.
+    Set(usize, usize),
+    /// What it holds where a block begins.
+    Entering(usize),
+    /// What a slot of the frame, another register or an address is.
+    Slot(i64),
+    Register(RegisterIndex),
+    Address(u64),
+}
+
+/// The values of one register, joined where they are the same or meet at a read.
+#[derive(Default)]
+struct Values {
+    /// A value nearer to the one that stands for its set, for each that does not itself.
+    joined: FxHashMap<Value, Value>,
+    /// The positions in each block that set it, in order.
+    sets: BTreeMap<usize, Vec<usize>>,
+    nulls: FxHashSet<Value>,
+    read: FxHashSet<Value>,
+    /// The blocks it is read from the beginning of whose predecessors are not looked at yet.
+    open: Vec<usize>,
+}
+
+/// The values of `registers`, each followed within its block.
+fn values<T>(
+    ir: &FunctionIr,
+    frame: &FrameSlots,
+    registers: &FxHashMap<RegisterIndex, T>,
+) -> BTreeMap<RegisterIndex, Values> {
+    let mut values: BTreeMap<RegisterIndex, Values> = BTreeMap::new();
+    for (block, code) in ir.code.blocks.iter().enumerate() {
+        for (at, stmt) in code.stmts.iter().enumerate() {
+            vlk_ir::ir::visit::for_each_read(stmt, |register| {
+                if registers.contains_key(&register) {
+                    let values = values.entry(register).or_default();
+                    values.reads(values.leaving(block, usize::MAX));
+                }
+            });
+            if let StmtKind::Store { addr, value, .. } = &stmt.kind
+                && let Expr::Reg { index, .. } = value
+                && let Some(slot) = frame.places.get(addr)
+                && let Some(values) = values.get_mut(index)
+            {
+                values.join(values.leaving(block, usize::MAX), Value::Slot(*slot));
+            }
+            vlk_ir::ir::visit::for_each_write(stmt, |register| {
+                if registers.contains_key(&register) {
+                    let sets = &mut values.entry(register).or_default().sets;
+                    sets.entry(block).or_default().push(at);
+                }
+            });
+            if let StmtKind::Assign { dest, value } = &stmt.kind
+                && let Some(values) = values.get_mut(&dest.index)
+            {
+                let set = Value::Set(block, at);
+                match value {
+                    Expr::Reg { index, .. } => values.join(set, Value::Register(*index)),
+                    Expr::Const(0, _) => {
+                        values.nulls.insert(set);
+                    }
+                    Expr::Const(address, _) => values.join(set, Value::Address(*address)),
+                    _ => {
+                        if let Some(slot) = frame.loaded(value) {
+                            values.join(set, Value::Slot(slot));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    values
+}
+
+impl Values {
+    fn root(&self, mut value: Value) -> Value {
+        while let Some(next) = self.joined.get(&value) {
+            value = *next;
+        }
+        value
+    }
+
+    fn join(&mut self, value: Value, with: Value) {
+        let (value, with) = (self.root(value), self.root(with));
+        if value != with {
+            self.joined.insert(value, with);
+        }
+    }
+
+    fn reads(&mut self, value: Value) {
+        if self.read.insert(value)
+            && let Value::Entering(block) = value
+        {
+            self.open.push(block);
+        }
+    }
+
+    /// What it holds in `block` before the statement at `position`.
+    fn leaving(&self, block: usize, position: usize) -> Value {
+        let sets = self.sets.get(&block).map_or(&[][..], Vec::as_slice);
+        let before = sets.partition_point(|set| *set < position);
+        match sets[..before].last() {
+            Some(set) => Value::Set(block, *set),
+            None => Value::Entering(block),
+        }
+    }
+
+    /// Follows what is read back to where it is set.
+    fn follow(&mut self, cfg: &Cfg, given: bool) {
+        while let Some(block) = self.open.pop() {
+            if block == 0 && given {
+                self.join(Value::Given, Value::Entering(block));
+            }
+            for &from in &cfg.predecessors[block] {
+                let branch = cfg.branches(from).contains(&block).then_some(usize::MAX);
+                let calls = cfg.unwinds[from].iter().filter(|call| call.pad == block);
+                for position in branch.into_iter().chain(calls.map(|call| call.position)) {
+                    let value = self.leaving(from, position);
+                    self.join(value, Value::Entering(block));
+                    self.reads(value);
+                }
+            }
+        }
+    }
+
+    fn sets(&self) -> impl Iterator<Item = (usize, usize)> {
+        (self.sets.iter()).flat_map(|(block, sets)| sets.iter().map(|at| (*block, *at)))
+    }
+
+    fn unread(&self) -> impl Iterator<Item = (usize, usize)> {
+        self.sets()
+            .filter(|(block, at)| !self.read.contains(&Value::Set(*block, *at)))
+    }
+
+    /// Whether all it is set to that is read, and what is `given` in it, is one.
+    fn are_one(&self, given: bool) -> bool {
+        let mut values = (self.sets())
+            .map(|(block, at)| Value::Set(block, at))
+            .filter(|set| self.read.contains(set) && !self.nulls.contains(set))
+            .chain(given.then_some(Value::Given))
+            .map(|value| self.root(value));
+        let first = values.next();
+        values.all(|value| Some(value) == first)
     }
 }
 
@@ -633,6 +815,9 @@ struct Class {
     /// Whether the evidence of the nodes agrees with the element size, so that
     /// the layout holds all of it. A node alone may have evidence of no layout.
     agrees: bool,
+    /// Whether a function reads only the start of it through a parameter, which may as well
+    /// point at the first member of anything.
+    start_only: bool,
 }
 
 /// What the evidence of some nodes shows together for an element size.
@@ -667,7 +852,17 @@ impl Class {
             seeded: false,
             accessed: 0,
             agrees: true,
+            start_only: false,
         }
+    }
+
+    /// Whether one of them is known only as the start of something and the other as more.
+    fn apart(&self, other: &Class) -> bool {
+        let more = |class: &Class| {
+            !class.layout.arrays.is_empty()
+                || class.layout.fields.iter().any(|(offset, _)| *offset != 0)
+        };
+        self.start_only && more(other) || other.start_only && more(self)
     }
 
     fn shown(&self) -> Shown {
@@ -832,13 +1027,12 @@ impl<'s> Unifier<'_, 's> {
             seeded: shown.seeded,
             accessed: shown.accessed,
             agrees,
+            start_only: false,
         }
     }
 
-    /// Joins the classes of `a` and `b` when their evidence agrees. Where `a` is an
-    /// argument for the parameter `b`, a parameter read only at offset 0 may take the
-    /// first member of the structure the argument points at, rather than the structure.
-    fn join(&mut self, a: usize, b: usize, argument: bool) -> bool {
+    /// Joins the classes of `a` and `b` when their evidence agrees.
+    fn join(&mut self, a: usize, b: usize) -> bool {
         self.start(a);
         self.start(b);
         let (a, b) = (self.classes.find(a), self.classes.find(b));
@@ -849,11 +1043,12 @@ impl<'s> Unifier<'_, 's> {
         else {
             return false;
         };
-        let Some(shown) = self.merged(&first, &second, argument) else {
+        let Some(shown) = self.merged(&first, &second) else {
             self.classes.of[a] = Some(first);
             self.classes.of[b] = Some(second);
             return false;
         };
+        let start_only = first.start_only || second.start_only;
         let mut nodes = match Rc::try_unwrap(first) {
             Ok(first) => first.nodes,
             Err(first) => first.nodes.clone(),
@@ -869,18 +1064,15 @@ impl<'s> Unifier<'_, 's> {
             seeded: shown.seeded,
             accessed: shown.accessed,
             agrees: true,
+            start_only,
         }));
         true
     }
 
     /// What the nodes of `first` and `second` show together, or None where their evidence
     /// conflicts.
-    fn merged(&mut self, first: &Class, second: &Class, argument: bool) -> Option<Shown> {
-        if argument
-            && second.layout.first_member_only()
-            && (first.layout.fields.iter().any(|(offset, _)| *offset != 0)
-                || !first.layout.arrays.is_empty())
-        {
+    fn merged(&mut self, first: &Class, second: &Class) -> Option<Shown> {
+        if first.apart(second) {
             return None;
         }
         // A recovered layout's element size is its own; a stride shows only a
@@ -934,10 +1126,177 @@ impl<'s> Unifier<'_, 's> {
             None => Cow::Owned(self.alone(node)),
         }
     }
+
+    /// Finds the parameters through which only the start of what they point at is read, by
+    /// their function or by those it passes them on to. Returns whether each node is in the
+    /// class of one.
+    fn start_only(&mut self) -> Vec<bool> {
+        let calls = &self.flow.calls;
+        let mut start = vec![false; self.flow.nodes.len()];
+        let mut read = start.clone();
+        for &(_, callee, argument) in calls {
+            self.start(callee);
+            let of = self.classes.find(callee);
+            if argument && let Some(class) = &self.classes.of[of] {
+                read[of] = class.layout.first_member_only();
+                start[of] = class.agrees && (read[of] || class.layout.is_empty());
+            }
+        }
+        let roots: Vec<(usize, usize, bool)> = (calls.iter())
+            .map(|&(a, b, argument)| (self.classes.find(a), self.classes.find(b), argument))
+            .collect();
+        for &(_, callee, argument) in &roots {
+            start[callee] &= argument;
+        }
+        loop {
+            let mut changed = false;
+            for &(caller, callee, _) in &roots {
+                if start[caller] && !start[callee] {
+                    start[caller] = false;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        loop {
+            let mut changed = false;
+            for &(caller, callee, _) in &roots {
+                if start[caller] && read[callee] && !read[caller] {
+                    read[caller] = true;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        for (class, (start, read)) in self.classes.of.iter_mut().zip(start.iter_mut().zip(read)) {
+            *start &= read;
+            if *start && let Some(class) = class {
+                Rc::make_mut(class).start_only = true;
+            }
+        }
+        (0..start.len())
+            .map(|node| start[self.classes.find(node)])
+            .collect()
+    }
+
+    /// Unifies arguments with parameters and results with what they are kept in. A parameter
+    /// or result that the callers' types meet at, where they conflict among themselves while
+    /// the callee's own code shows nothing they conflict with, is generic, as an allocator's
+    /// result is: it takes none of them.
+    fn join_calls(&mut self, calls: &[(usize, usize)]) {
+        let within = self.classes.clone();
+        let mut generic: FxHashSet<usize> = FxHashSet::default();
+        loop {
+            let mut found = Vec::new();
+            for &(a, b) in calls.iter().filter(|(_, b)| !generic.contains(b)) {
+                if self.join(a, b) {
+                    continue;
+                }
+                let (first, second) = (self.classes.find(a), self.classes.find(b));
+                let of = &self.classes.of;
+                if first == second
+                    || matches!((&of[first], &of[second]), (Some(a), Some(b)) if a.apart(b))
+                {
+                    continue;
+                }
+                let (caller, callee) = (self.class_in(&within, a), self.class_in(&within, b));
+                if !self.evidenced(&callee) || self.merged(&caller, &callee).is_some() {
+                    found.push(b);
+                }
+            }
+            if found.is_empty() {
+                return;
+            }
+            generic.extend(found);
+            self.classes.clone_from(&within);
+        }
+    }
+
+    /// Whether the classes the nodes `roots` stand for agree all together.
+    fn agree(&mut self, roots: &[usize]) -> bool {
+        let classes = roots
+            .iter()
+            .filter_map(|root| self.classes.of[*root].clone());
+        let mut classes = classes.collect::<Vec<_>>().into_iter();
+        let Some(mut all) = classes.next() else {
+            return true;
+        };
+        while let Some(class) = classes.next() {
+            let Some(shown) = self.merged(&all, &class) else {
+                return false;
+            };
+            if classes.len() > 0 {
+                all = Rc::new(Class {
+                    nodes: [&all.nodes[..], &class.nodes].concat(),
+                    telling: shown.telling,
+                    layout: shown.layout,
+                    size: shown.size,
+                    seeded: shown.seeded,
+                    accessed: shown.accessed,
+                    agrees: true,
+                    start_only: false,
+                });
+            }
+        }
+        true
+    }
+
+    /// Joins the classes of what one field holds. Where they conflict it holds pointers to
+    /// anything, as a buffer of them does, and joins none.
+    fn join_held(&mut self, nodes: &[usize]) -> bool {
+        let mut held: Vec<usize> = nodes.iter().map(|node| self.classes.find(*node)).collect();
+        held.sort_unstable();
+        held.dedup();
+        let of = &self.classes.of;
+        held.sort_by_key(|root| of[*root].as_ref().is_some_and(|class| class.start_only));
+        let whole = held
+            .partition_point(|root| !(of[*root].as_ref()).is_some_and(|class| class.start_only));
+        if !self.agree(&held[..whole]) {
+            return false;
+        }
+        let mut joined = false;
+        for root in &held[1..] {
+            joined |= self.join(held[0], *root);
+        }
+        joined
+    }
+
+    /// The same field of one structure holds the same pointers.
+    fn join_fields(&mut self) {
+        loop {
+            let mut fields: BTreeMap<(usize, u64), Vec<usize>> = BTreeMap::new();
+            for (node, of) in self.flow.nodes.iter().enumerate() {
+                let (base, offset) = match *of {
+                    Node::Field(i, register, offset) => (Node::Register(i, register), offset),
+                    Node::SlotField(i, slot, offset) => (Node::Slot(i, slot), offset),
+                    _ => continue,
+                };
+                if self.classes.started(node)
+                    && let Ok(base) = self.flow.nodes.binary_search(&base)
+                    && self.classes.started(base)
+                {
+                    let class = self.classes.find(base);
+                    fields.entry((class, offset)).or_default().push(node);
+                }
+            }
+            let mut joined = false;
+            for nodes in fields.values() {
+                joined |= self.join_held(nodes);
+            }
+            if !joined {
+                return;
+            }
+        }
+    }
 }
 
 /// Unifies the nodes along the edges, in order, wherever the evidence of both sides
 /// agrees, and then the fields of each class reached through several of its pointers.
+/// What only the start is read of joins last, when what it may be is known.
 fn unify(flow: &Flow<'_>, summaries: &[&Summary]) -> Vec<Class> {
     let count = flow.nodes.len();
     let mut unifier = Unifier {
@@ -954,61 +1313,17 @@ fn unify(flow: &Flow<'_>, summaries: &[&Summary]) -> Vec<Class> {
         unifier.start(node);
     }
     for (a, b) in &flow.edges {
-        unifier.join(*a, *b, false);
+        unifier.join(*a, *b);
     }
-    // A parameter or result that the callers' types meet at, where they conflict among
-    // themselves while the callee's own code shows nothing they conflict with, is
-    // generic, as an allocator's result is: it takes none of them.
-    let within = unifier.classes.clone();
-    let mut generic = vec![false; count];
-    loop {
-        let mut found = Vec::new();
-        for &(a, b, argument) in flow.calls.iter().filter(|(_, b, _)| !generic[*b]) {
-            let joined = unifier.join(a, b, argument);
-            if joined || unifier.classes.find(a) == unifier.classes.find(b) {
-                continue;
-            }
-            let (caller, callee) = (unifier.class_in(&within, a), unifier.class_in(&within, b));
-            if !unifier.evidenced(&callee) || unifier.merged(&caller, &callee, argument).is_some() {
-                found.push(b);
-            }
-        }
-        if found.is_empty() {
-            break;
-        }
-        for node in found {
-            generic[node] = true;
-        }
-        unifier.classes.clone_from(&within);
+    let start_only = unifier.start_only();
+    for last in [false, true] {
+        let calls: Vec<(usize, usize)> = (flow.calls.iter())
+            .filter(|(_, callee, _)| start_only[*callee] == last)
+            .map(|(caller, callee, _)| (*caller, *callee))
+            .collect();
+        unifier.join_calls(&calls);
+        unifier.join_fields();
     }
-    loop {
-        // The same field of one structure holds the same pointers.
-        let mut fields: BTreeMap<(usize, u64), Vec<usize>> = BTreeMap::new();
-        for node in 0..count {
-            let (base, offset) = match flow.nodes[node] {
-                Node::Field(i, register, offset) => (Node::Register(i, register), offset),
-                Node::SlotField(i, slot, offset) => (Node::Slot(i, slot), offset),
-                _ => continue,
-            };
-            if unifier.classes.started(node)
-                && let Ok(base) = flow.nodes.binary_search(&base)
-                && unifier.classes.started(base)
-            {
-                let class = unifier.classes.find(base);
-                fields.entry((class, offset)).or_default().push(node);
-            }
-        }
-        let mut joined = false;
-        for nodes in fields.values() {
-            for pair in nodes.windows(2) {
-                joined |= unifier.join(pair[0], pair[1], false);
-            }
-        }
-        if !joined {
-            break;
-        }
-    }
-    drop(within);
     let classes = unifier.classes.of.into_iter().flatten();
     classes.map(Rc::unwrap_or_clone).collect()
 }

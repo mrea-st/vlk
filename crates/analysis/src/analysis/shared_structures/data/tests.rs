@@ -1,4 +1,4 @@
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, RegRef, Stmt, VARIABLE_BASE};
+use vlk_ir::ir::{BinOp, Block, Cond, Expr, FunctionIr, RegRef, Stmt, VARIABLE_BASE};
 
 use super::super::super::refs::Reference;
 use super::super::tests::{call, function, put, recover};
@@ -207,19 +207,36 @@ fn bytes_an_index_moves_between_are_no_words_to_whom_they_are_passed() {
 
 #[test]
 fn a_variable_that_takes_one_of_several_pointers_holds_one_type() {
-    let chosen = |other: Expr| {
+    let held = RegRef::new(VARIABLE_BASE, 64);
+    let chosen = |code: [Vec<Stmt>; 3]| {
         let mut ir = function(1, &[]);
-        let held = RegRef::new(VARIABLE_BASE, 64);
-        ir.code.blocks[0].stmts.extend([
-            Stmt::assign(held, Expr::address(DATA)),
-            Stmt::assign(held, other),
-            put(held.index, 0, 4),
-            put(held.index, 8, 8),
-        ]);
+        let blocks = code.into_iter().zip([0, 0x10, 0x20]);
+        *ir.code.blocks = blocks
+            .map(|(stmts, start)| Block { start, stmts })
+            .collect();
         recover(&mut ir);
         found(&[&ir])
     };
-    assert_eq!(chosen(Expr::reg(7, 64)), [(0, 16)]);
+    let data = || Stmt::assign(held, Expr::address(DATA));
+    let skip = || Stmt::branch_if(Cond::Eq, 64, Expr::reg(7, 64), Expr::number(0), 0x20);
+    let used = || vec![put(held.index, 0, 4), put(held.index, 8, 8)];
+    let or = |other: Expr| {
+        chosen([
+            vec![data(), skip()],
+            vec![Stmt::assign(held, other)],
+            used(),
+        ])
+    };
+    assert_eq!(or(Expr::reg(7, 64)), [(0, 16)]);
     let next = Expr::bin(BinOp::Add, Expr::reg(VARIABLE_BASE, 64), Expr::number(8));
-    assert_eq!(chosen(Expr::load(next, 8)), []);
+    assert_eq!(or(Expr::load(next, 8)), []);
+
+    // Used again for another value, it holds two of them.
+    let other = || Stmt::assign(held, Expr::reg(7, 64));
+    let first = || vec![data(), put(held.index, 0, 4)];
+    assert_eq!(chosen([first(), vec![other()], used()]), []);
+    assert_eq!(
+        chosen([[first(), vec![other()]].concat(), used(), vec![]]),
+        []
+    );
 }
