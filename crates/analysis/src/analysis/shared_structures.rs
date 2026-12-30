@@ -1216,6 +1216,55 @@ impl<'s> Unifier<'_, 's> {
         }
     }
 
+    /// Whether the classes the nodes `roots` stand for agree all together.
+    fn agree(&mut self, roots: &[usize]) -> bool {
+        let classes = roots
+            .iter()
+            .filter_map(|root| self.classes.of[*root].clone());
+        let mut classes = classes.collect::<Vec<_>>().into_iter();
+        let Some(mut all) = classes.next() else {
+            return true;
+        };
+        while let Some(class) = classes.next() {
+            let Some(shown) = self.merged(&all, &class) else {
+                return false;
+            };
+            if classes.len() > 0 {
+                all = Rc::new(Class {
+                    nodes: [&all.nodes[..], &class.nodes].concat(),
+                    telling: shown.telling,
+                    layout: shown.layout,
+                    size: shown.size,
+                    seeded: shown.seeded,
+                    accessed: shown.accessed,
+                    agrees: true,
+                    start_only: false,
+                });
+            }
+        }
+        true
+    }
+
+    /// Joins the classes of what one field holds. Where they conflict it holds pointers to
+    /// anything, as a buffer of them does, and joins none.
+    fn join_held(&mut self, nodes: &[usize]) -> bool {
+        let mut held: Vec<usize> = nodes.iter().map(|node| self.classes.find(*node)).collect();
+        held.sort_unstable();
+        held.dedup();
+        let of = &self.classes.of;
+        held.sort_by_key(|root| of[*root].as_ref().is_some_and(|class| class.start_only));
+        let whole = held
+            .partition_point(|root| !(of[*root].as_ref()).is_some_and(|class| class.start_only));
+        if !self.agree(&held[..whole]) {
+            return false;
+        }
+        let mut joined = false;
+        for root in &held[1..] {
+            joined |= self.join(held[0], *root);
+        }
+        joined
+    }
+
     /// The same field of one structure holds the same pointers.
     fn join_fields(&mut self) {
         loop {
@@ -1236,9 +1285,7 @@ impl<'s> Unifier<'_, 's> {
             }
             let mut joined = false;
             for nodes in fields.values() {
-                for pair in nodes.windows(2) {
-                    joined |= self.join(pair[0], pair[1]);
-                }
+                joined |= self.join_held(nodes);
             }
             if !joined {
                 return;

@@ -15,6 +15,7 @@ use crate::ir;
 use crate::ir::{Expr, FunctionIr, StmtKind};
 use crate::passes::deobfuscation::Simplification;
 use crate::project::Target;
+use crate::types::CType;
 use crate::xrefs::{Failure, ReferencedString};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -142,32 +143,12 @@ fn addresses<S: Serializer>(
     serializer.collect_seq(addresses.iter().map(|addr| crate::addr::format(*addr)))
 }
 
-pub(crate) fn signature(ir: &FunctionIr) -> Signature {
-    let parameter = |name: &str, ty: &crate::types::CType| Parameter {
-        name: name.to_owned(),
+fn signature(ir: &FunctionIr) -> Signature {
+    let parameter = |(name, ty): (String, CType)| Parameter {
+        name,
         r#type: ty.to_string(),
     };
-    let params = match crate::project::scalar_parameters(ir) {
-        Ok(scalar) => scalar
-            .iter()
-            .map(|(name, ty)| parameter(name, ty))
-            .collect(),
-        Err(_) => {
-            let mut params: Vec<_> = ir
-                .declaration
-                .params
-                .iter()
-                .map(|param| parameter(&param.name, &param.ty))
-                .collect();
-            let mut stack: Vec<_> = ir.declaration.stack_params.iter().collect();
-            stack.sort_by_key(|param| param.position);
-            for param in stack {
-                let position = param.position.min(params.len());
-                params.insert(position, parameter(&param.name, &param.ty));
-            }
-            params
-        }
-    };
+    let params: Vec<_> = parameters(ir).into_iter().map(parameter).collect();
     Signature {
         calling_convention: format!("{:?}", ir.declaration.convention),
         parameter_count: params.len(),
@@ -175,6 +156,23 @@ pub(crate) fn signature(ir: &FunctionIr) -> Signature {
         r#return: ir.declaration.ret_type.to_string(),
         variadic: ir.declaration.variadic,
     }
+}
+
+/// The names and types of the parameters in their order.
+pub(crate) fn parameters(ir: &FunctionIr) -> Vec<(String, CType)> {
+    crate::project::scalar_parameters(ir).unwrap_or_else(|_| {
+        let declared = ir.declaration.params.iter();
+        let mut params: Vec<_> = declared
+            .map(|param| (param.name.clone(), param.ty.clone()))
+            .collect();
+        let mut stack: Vec<_> = ir.declaration.stack_params.iter().collect();
+        stack.sort_by_key(|param| param.position);
+        for param in stack {
+            let position = param.position.min(params.len());
+            params.insert(position, (param.name.clone(), param.ty.clone()));
+        }
+        params
+    })
 }
 
 fn calls(ir: &FunctionIr) -> Vec<Call> {

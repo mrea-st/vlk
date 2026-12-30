@@ -153,6 +153,21 @@ impl Places {
         self.starts.get(&key)
     }
 
+    /// The locals of one value that are no part of another, each with its distance from `sp`
+    /// and its bytes.
+    pub(super) fn variables_of_their_own(
+        &self,
+        sp: RegisterIndex,
+    ) -> impl Iterator<Item = (i64, u8)> {
+        self.starts
+            .iter()
+            .filter_map(move |(&(base, offset), place)| {
+                let variable = place.variable.as_ref()?;
+                (base == sp && variable.within.is_none() && variable.views.is_empty())
+                    .then_some((offset, variable.width))
+            })
+    }
+
     pub(super) fn end_at(&mut self, start: i64, size: i64) -> &mut Place {
         self.ends.entry((start, size)).or_default()
     }

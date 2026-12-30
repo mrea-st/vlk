@@ -76,6 +76,9 @@ pub(crate) struct Ctx<'a> {
     pub(in crate::render) given: Vec<(String, usize)>,
     /// What is known of the loops, once asked for.
     pub(in crate::render) loops: std::cell::OnceCell<vlk_analysis::analysis::loop_tests::Loops>,
+    /// The steps of the locals that stay within their type, once asked for.
+    pub(in crate::render) slot_steps:
+        std::cell::OnceCell<vlk_analysis::analysis::counters::ExactSlotSteps>,
     pub(in crate::render) scales: Scales<'a>,
     pub(in crate::render) transfer_values: rustc_hash::FxHashSet<(RegisterIndex, Expr)>,
     /// For each variable of the IR that holds the significand of a `long double`,
@@ -118,6 +121,16 @@ impl Ctx<'_> {
     pub(in crate::render) fn loops(&self) -> &vlk_analysis::analysis::loop_tests::Loops {
         self.loops
             .get_or_init(|| vlk_analysis::analysis::loop_tests::Loops::of(self.ir))
+    }
+
+    pub(in crate::render) fn slot_steps(
+        &self,
+    ) -> &vlk_analysis::analysis::counters::ExactSlotSteps {
+        self.slot_steps.get_or_init(|| {
+            let sp = vlk_arch::arch::stack_pointer(self.isa);
+            let slots = self.places.variables_of_their_own(sp);
+            vlk_analysis::analysis::counters::exact_slot_steps(self.ir, slots)
+        })
     }
 
     /// Whether a register read at `width` bits reads a whole address: all

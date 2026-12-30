@@ -639,6 +639,56 @@ impl CType {
         self.record()?.strip_prefix("struct ").map(str::trim)
     }
 
+    /// The type with each of the recovered `structures` in it as its layout instead of its tag,
+    /// which another program or version gives to another. A member that points to a structure
+    /// says only that, so structures that point to each other have an end.
+    #[must_use]
+    pub fn by_layout(&self, structures: &[Structure]) -> CType {
+        self.described(
+            structures,
+            &|structure, _| structure.layout(structures),
+            false,
+        )
+    }
+
+    /// The type with what `text` says of each of the `structures` in it and of whether it is
+    /// behind a pointer.
+    fn described(
+        &self,
+        structures: &[Structure],
+        text: &dyn Fn(&Structure, bool) -> String,
+        pointed: bool,
+    ) -> CType {
+        let part = |ty: &CType| ty.described(structures, text, pointed);
+        match self {
+            CType::Pointer(target) => {
+                CType::pointer_to(target.described(structures, text, /* pointed */ true))
+            }
+            CType::Array(element) => CType::Array(Box::new(part(element))),
+            CType::Function {
+                params,
+                ret,
+                variadic,
+                convention,
+            } => CType::Function {
+                params: params.iter().map(part).collect(),
+                ret: Box::new(part(ret)),
+                variadic: *variadic,
+                convention: *convention,
+            },
+            CType::Named(name) => {
+                let recovered = name
+                    .strip_prefix("struct ")
+                    .and_then(|tag| structures.iter().find(|known| known.name == tag));
+                recovered.map_or_else(
+                    || self.clone(),
+                    |structure| CType::Named(text(structure, pointed)),
+                )
+            }
+            CType::Void | CType::Int { .. } => self.clone(),
+        }
+    }
+
     /// Whether it is a pointer to `void`, whatever the qualifiers of that.
     #[must_use]
     pub fn is_void_pointer(&self) -> bool {
@@ -877,6 +927,28 @@ pub struct Structure {
     pub size: Option<u64>,
     /// The variables that point at the start of an element of that array.
     pub elements: Vec<RegisterIndex>,
+}
+
+impl Structure {
+    fn layout(&self, structures: &[Structure]) -> String {
+        let member = |structure: &Structure, pointed: bool| {
+            if pointed {
+                "struct".to_owned()
+            } else {
+                structure.layout(structures)
+            }
+        };
+        let mut text = "struct {".to_owned();
+        for (offset, ty) in &self.fields {
+            let ty = ty.described(structures, &member, false);
+            text.push_str(&format!(" {offset:#x}: {ty};"));
+        }
+        if let Some(size) = self.size {
+            text.push_str(&format!(" size {size:#x};"));
+        }
+        text.push_str(" }");
+        text
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

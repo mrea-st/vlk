@@ -1,15 +1,22 @@
 //! Updates of a variable by a constant that stay within the values of its signed type.
 
+use std::collections::BTreeMap;
+
 use rustc_hash::{FxHashMap, FxHashSet};
-use vlk_arch::arch::RegisterIndex;
+use vlk_arch::arch::{RegisterIndex, stack_pointer};
 
 use super::loop_tests::{Test, Values};
 use crate::ssa::ENTRY;
 use crate::ssa::ranges::{Fact, MAX_GUARD_DEPTH};
 
+use vlk_ir::ir::cfg::Cfg;
+use vlk_ir::ir::frame::{Address, VolatileSlots, frame_slot};
 use vlk_ir::ir::semantics::{mask, sign_extend};
-use vlk_ir::ir::visit::{collect_reads, reads_memory, unmasked};
-use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Operation, Select, Stmt, StmtKind};
+use vlk_ir::ir::visit::{
+    children, children_mut, collect_reads, reads_memory, statement_writes_register, unmasked,
+    unused_temporaries,
+};
+use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Operation, RegRef, Select, Stmt, StmtKind};
 
 /// The steps of a function that never leave the values of a signed type: by the instruction
 /// each comes from, the register and the width of the type, what it adds.
@@ -78,6 +85,117 @@ pub(super) fn exact_steps(ir: &FunctionIr, values: &Values<'_>) -> ExactSteps {
         .into_iter()
         .filter_map(|(key, by)| Some((key, by?)))
         .collect()
+}
+
+/// The steps of slots of the frame that never leave the values of a signed type: by the
+/// instruction each comes from, the slot and the width of the type, what it adds.
+pub type ExactSlotSteps = FxHashMap<(u64, i64, u32), i64>;
+
+/// The exact steps of `slots`, each a variable of its own in C with its distance from the
+/// stack pointer and its bytes: nothing changes one but the stores that name it.
+#[must_use]
+pub fn exact_slot_steps(
+    ir: &FunctionIr,
+    slots: impl IntoIterator<Item = (i64, u8)>,
+) -> ExactSlotSteps {
+    let sp = stack_pointer(ir.isa);
+    let volatile = VolatileSlots::of(ir);
+    let mut slots: BTreeMap<i64, u8> = slots
+        .into_iter()
+        .filter(|&(slot, bytes)| !volatile.hold(Address::stack(slot), bytes))
+        .collect();
+    let code = ir.code.blocks.iter().flat_map(|block| &block.stmts);
+    let cfg = Cfg::of(ir);
+    if code.clone().any(|stmt| statement_writes_register(stmt, sp))
+        || (0..cfg.len()).any(|block| !cfg.landing_pads(block).is_empty())
+    {
+        return ExactSlotSteps::default();
+    }
+    let whole = |addr: &Expr, bytes: u8, slots: &BTreeMap<i64, u8>| {
+        frame_slot(addr, 0, sp).filter(|slot| slots.get(slot) == Some(&bytes))
+    };
+    for stmt in code {
+        let stored = match &stmt.kind {
+            StmtKind::Store { addr, width, .. } => whole(addr, *width, &slots).map(|_| addr),
+            _ => None,
+        };
+        let mut pending: Vec<&Expr> = stmt.operands().into_iter().collect();
+        pending.retain(|operand| stored.is_none_or(|addr| !std::ptr::eq(*operand, addr)));
+        while let Some(expr) = pending.pop() {
+            match expr {
+                Expr::Load { addr, width, .. } if whole(addr, *width, &slots).is_some() => {}
+                _ => match frame_slot(expr, 0, sp) {
+                    Some(place) => {
+                        slots.retain(|slot, bytes| {
+                            !(*slot..*slot + i64::from(*bytes)).contains(&place)
+                        });
+                    }
+                    None => pending.extend(children(expr)),
+                },
+            }
+        }
+    }
+    let variables: BTreeMap<i64, (RegisterIndex, u8)> = (slots.into_iter())
+        .zip(unused_temporaries(ir))
+        .map(|((slot, bytes), register)| (slot, (register, bytes)))
+        .collect();
+    let mut ir = ir.clone();
+    for stmt in ir.code.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+        for operand in stmt.operands_mut() {
+            read_variables(operand, &variables, sp);
+        }
+        if let StmtKind::Store {
+            addr, value, width, ..
+        } = &stmt.kind
+            && let Some(&(index, bytes)) =
+                frame_slot(addr, 0, sp).and_then(|slot| variables.get(&slot))
+            && bytes == *width
+        {
+            stmt.kind = StmtKind::Assign {
+                dest: RegRef::new(index, bytes * 8),
+                value: value.clone(),
+            };
+        }
+    }
+    let Some(ssa) = crate::ssa::build(&ir) else {
+        return ExactSlotSteps::default();
+    };
+    let steps = exact_steps(&ir, &Values::of(&ir, &ssa));
+    let slots: FxHashMap<RegisterIndex, i64> = (variables.iter())
+        .map(|(slot, (register, _))| (*register, *slot))
+        .collect();
+    (steps.into_iter())
+        .filter_map(|((at, register, bits), by)| Some(((at, *slots.get(&register)?, bits), by)))
+        .collect()
+}
+
+fn read_variables(
+    expr: &mut Expr,
+    variables: &BTreeMap<i64, (RegisterIndex, u8)>,
+    sp: RegisterIndex,
+) {
+    if let Expr::Load {
+        addr,
+        width,
+        signed,
+    } = expr
+        && let Some(&(index, bytes)) = frame_slot(addr, 0, sp).and_then(|slot| variables.get(&slot))
+        && bytes == *width
+    {
+        let value = Expr::reg(index, bytes * 8);
+        *expr = if *signed {
+            Expr::SignExtend {
+                value: Box::new(value),
+                width: bytes,
+            }
+        } else {
+            value
+        };
+        return;
+    }
+    for child in children_mut(expr) {
+        read_variables(child, variables, sp);
+    }
 }
 
 /// A statement that adds `by` to the value `before`, which gives `after`, as signed numbers

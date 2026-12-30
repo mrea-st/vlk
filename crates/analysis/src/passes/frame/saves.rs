@@ -19,6 +19,10 @@ enum Use {
     Save(RegisterIndex),
     /// The register is loaded whole.
     Restore(RegisterIndex),
+    /// Something is stored there.
+    Set,
+    /// Its address is stored in a slot that nothing reads.
+    Linked,
     Other,
 }
 
@@ -85,10 +89,25 @@ fn elide(ir: &mut FunctionIr) {
         if !popped.clone().all(|(place, _)| unread.contains(place)) {
             continue;
         }
+        // What a register that passes nothing holds on entry is of use to the caller alone.
+        // Go's goroutine is one the function has a use for, such as a closure on its frame.
+        let callers = !ir.declaration.convention.arguments().contains(&register)
+            && ir.declaration.convention.goroutine() != Some(register)
+            && !ir
+                .declaration
+                .params
+                .iter()
+                .any(|param| param.index == register);
         let whole = |touch: &&Touch| {
             touch.address == address
-                && touch.bytes == bytes
-                && matches!(touch.used, Use::Save(other) | Use::Restore(other) if other == register)
+                && match touch.used {
+                    Use::Save(other) | Use::Restore(other) => {
+                        other == register && touch.bytes == bytes
+                    }
+                    // A frame set up for a callee links to where the frame pointer is saved.
+                    Use::Linked => passed && callers,
+                    Use::Set | Use::Other => false,
+                }
         };
         if !round_trip.iter().all(whole) {
             continue;
@@ -98,19 +117,12 @@ fn elide(ir: &mut FunctionIr) {
             .filter(|touch| touch.used == Use::Restore(register))
             .map(|touch| touch.place)
             .collect();
-        // A register that holds no parameter on entry is stored for nothing where nothing
-        // loads it, as a push that only aligns the stack does. What one that a call may
-        // change holds on entry is nothing a callee could be passed. Go's goroutine is one
-        // the function has a use for, such as a closure on its frame.
+        // Such a register is stored for nothing where nothing loads it, as a push that only
+        // aligns the stack does. What one that a call may change holds on entry is nothing a
+        // callee could be passed.
         let idle = restores.is_empty()
             && (passed || ir.declaration.convention.clobbers_register(None, register))
-            && !ir.declaration.convention.arguments().contains(&register)
-            && ir.declaration.convention.goroutine() != Some(register)
-            && !ir
-                .declaration
-                .params
-                .iter()
-                .any(|param| param.index == register);
+            && callers;
         let last = |place: &Place| unread.contains(place) || returns_through(ir, *place, register);
         if !idle && !(!restores.is_empty() && restores.iter().all(last)) {
             let Some(overwritten) = kept_but_for_restores(ir, register, bytes, &restores, &unread)
@@ -213,6 +225,7 @@ fn unread_assignments(ir: &FunctionIr) -> FxHashSet<Place> {
 fn touches(ir: &FunctionIr, frame: &Frame, unread: &FxHashSet<Place>) -> Vec<Touch> {
     let sp = stack_pointer(ir.isa);
     let mut touches = Vec::new();
+    let mut links = Vec::new();
     frame.visit(&ir.code.blocks, |state, place, stmt| {
         let mut reach = |address: Address, bytes: u8, used: Use| {
             touches.push(Touch {
@@ -233,7 +246,7 @@ fn touches(ir: &FunctionIr, frame: &Frame, unread: &FxHashSet<Place>) -> Vec<Tou
             } => touch(
                 addr,
                 *width,
-                saved(value, sp, state).map_or(Use::Other, Use::Save),
+                saved(value, sp, state).map_or(Use::Set, Use::Save),
             ),
             StmtKind::Assign {
                 dest,
@@ -255,11 +268,17 @@ fn touches(ir: &FunctionIr, frame: &Frame, unread: &FxHashSet<Place>) -> Vec<Tou
             touch(addr, width, Use::Other);
         }
         // An address that is a value, not one that is loaded or stored through.
-        let named = |expr: &Expr| named(expr, state, &mut |address| reach(address, 1, Use::Other));
+        let mut named =
+            |expr: &Expr| named(expr, state, &mut |address| reach(address, 1, Use::Other));
         match &stmt.kind {
             StmtKind::Assign { dest, .. } if dest.index == sp || unread.contains(&place) => {}
-            StmtKind::Store { addr, value, .. } if state.value(addr).in_frame().is_some() => {
-                [value].into_iter().for_each(named);
+            StmtKind::Store {
+                addr, value, width, ..
+            } if let Some(holder) = state.value(addr).in_frame() => {
+                match state.value(value).in_frame() {
+                    Some(address) => links.push((holder, *width, address, place)),
+                    None => named(value),
+                }
             }
             StmtKind::Brif { lhs, rhs, .. } => {
                 compared([lhs, rhs], state).for_each(named);
@@ -267,6 +286,25 @@ fn touches(ir: &FunctionIr, frame: &Frame, unread: &FxHashSet<Place>) -> Vec<Tou
             _ => stmt.operands().into_iter().for_each(named),
         }
     });
+    let link = |address: Address, place: Place, used: Use| Touch {
+        address,
+        bytes: 1,
+        place,
+        used,
+    };
+    while let Some(read) = links.iter().position(|&(holder, width, ..)| {
+        touches.iter().any(|touch: &Touch| {
+            touch.address.base == holder.base
+                && !touch.address.apart(touch.bytes, holder, width)
+                && !matches!(touch.used, Use::Save(_) | Use::Set)
+                && !unread.contains(&touch.place)
+        })
+    }) {
+        let (.., address, place) = links.swap_remove(read);
+        touches.push(link(address, place, Use::Other));
+    }
+    let unread = links.into_iter();
+    touches.extend(unread.map(|(.., address, place)| link(address, place, Use::Linked)));
     touches
 }
 

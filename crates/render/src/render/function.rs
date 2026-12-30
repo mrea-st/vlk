@@ -843,6 +843,7 @@ fn render_with(
         read_once: Default::default(),
         given: given_names(ir, &annotated),
         loops: Default::default(),
+        slot_steps: Default::default(),
         scales,
         transfer_values,
         extended_values: Default::default(),

@@ -6,8 +6,12 @@ use crate::render::{Ctx, expr, type_of};
 use vlk_ir::ir::Expr;
 use vlk_types::types::CType;
 
-pub(super) fn render(addr: &Expr, value: &Expr, width: u8, ctx: &Ctx<'_>) -> Code {
-    if let Some(assignment) = assignment(addr, value, width, ctx) {
+/// The address, the value and the bytes of a store.
+type Store<'e> = (&'e Expr, &'e Expr, u8);
+
+pub(super) fn render(at: Option<u64>, store: Store<'_>, ctx: &Ctx<'_>) -> Code {
+    let (addr, value, width) = store;
+    if let Some(assignment) = assignment(at, store, ctx) {
         return assignment.into();
     }
     let address = expr::copy_address(addr, width, ctx).expect("a store of bytes has an address");
@@ -25,9 +29,8 @@ pub(super) fn render(addr: &Expr, value: &Expr, width: u8, ctx: &Ctx<'_>) -> Cod
 /// The store as an assignment, `None` where it copies the bytes of a place no
 /// lvalue of its width names.
 pub(super) fn assignment(
-    addr: &Expr,
-    value: &Expr,
-    width: u8,
+    at: Option<u64>,
+    (addr, value, width): Store<'_>,
     ctx: &Ctx<'_>,
 ) -> Option<Assignment> {
     let bits = u32::from(width) * 8;
@@ -62,7 +65,11 @@ pub(super) fn assignment(
     if (matches!(value, Expr::Const(..)) || local) && !printed.is_literal() {
         printed.form = Form::Address;
     }
-    Some(Assignment::of(place.text, printed, bits, || false))
+    Some(Assignment::of(place.text, printed, bits, || {
+        let sp = vlk_arch::arch::stack_pointer(ctx.isa);
+        let slot = vlk_ir::ir::frame::frame_slot(addr, 0, sp);
+        (at.zip(slot)).is_some_and(|(at, slot)| ctx.slot_steps().contains_key(&(at, slot, bits)))
+    }))
 }
 
 /// The value stored into an integer object of `bits` bits, which converts

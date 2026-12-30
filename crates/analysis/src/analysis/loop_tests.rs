@@ -83,7 +83,7 @@ pub(super) struct Values<'a> {
 }
 
 impl<'a> Values<'a> {
-    fn of(ir: &'a FunctionIr, ssa: &'a Ssa) -> Self {
+    pub(super) fn of(ir: &'a FunctionIr, ssa: &'a Ssa) -> Self {
         let mut blocks = FxHashMap::default();
         let mut assigned = FxHashMap::default();
         for (block, contents) in ssa.ir.code.blocks.iter().enumerate() {

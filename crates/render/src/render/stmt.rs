@@ -371,7 +371,7 @@ pub(super) fn assignment(stmt: &Stmt, ctx: &Ctx<'_>) -> Option<Assignment> {
         StmtKind::Assign { dest, value, .. } => (dest, value),
         StmtKind::Store {
             addr, value, width, ..
-        } => return stores::assignment(addr, value, *width, ctx),
+        } => return stores::assignment(stmt.at, (addr, value, *width), ctx),
         _ => return None,
     };
     if ctx.known(dest.index).bound
@@ -568,7 +568,7 @@ pub(super) fn render_stmt(stmt: &Stmt, ctx: &Ctx<'_>) -> Body {
         }
         StmtKind::Store {
             addr, value, width, ..
-        } => return Body::of(stores::render(addr, value, *width, ctx)),
+        } => return Body::of(stores::render(stmt.at, (addr, value, *width), ctx)),
         StmtKind::Brif {
             cond,
             width,

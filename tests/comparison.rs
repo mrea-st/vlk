@@ -587,3 +587,75 @@ fn transferred_names_and_scalar_types_compile_and_preserve_results() {
             .success()
     );
 }
+
+#[test]
+fn annotations_transfer_where_only_the_tags_of_structures_changed() {
+    let source = |earlier: &str| {
+        format!(
+            "struct node {{ struct node *next; long key; int value; short flags; }};
+             struct pair {{ struct pair *other; struct node *nodes; int count; }};
+             {earlier}
+             struct node *find(struct node *n, long key) {{
+                 while (n && n->key != key) n = n->next;
+                 if (n) n->flags |= 2;
+                 return n;
+             }}
+             int counted(struct pair *p) {{
+                 p->count++;
+                 return p->count + p->other->count + p->nodes->value;
+             }}"
+        )
+    };
+    let earlier = "struct log { int level; int count; char *text; long when; };
+                   int logged(struct log *l, long now) {
+                       if (l->level < 2) return 0;
+                       l->when = now;
+                       return ++l->count + l->text[0];
+                   }";
+    let flags = ["--target=x86_64-unknown-linux-gnu", "-O2"];
+    let build =
+        |name: &str, earlier: &str| common::compiler::object_file(name, &flags, &source(earlier));
+    let (Some(old), Some(new)) = (build("tags-old", ""), build("tags-new", earlier)) else {
+        return;
+    };
+    let mut first = Binary::open(&old).expect("the object opens");
+    let mut second = Binary::open(&new).expect("the object opens");
+    let declared = |binary: &mut Binary, name: &str| {
+        let address = binary.find(name).expect("the function is there").addr;
+        let ir = &binary.analysis(address, None).expect("it analyzes").ir;
+        (address, ir.declaration.params[0].ty.clone())
+    };
+    let mut targets = Vec::new();
+    for name in ["find", "counted"] {
+        let (address, before) = declared(&mut first, name);
+        let (_, after) = declared(&mut second, name);
+        assert!(before.pointee_struct().is_some(), "{name}: {before}");
+        assert_ne!(before, after, "{name}: the tags are to differ");
+        let ir = &first.analysis(address, None).expect("it analyzes").ir;
+        let parameter = project::origins(ir)
+            .into_iter()
+            .find(|origin| origin["target"]["kind"] == "parameter")
+            .expect("the function has a parameter");
+        targets.push(parameter["target"].clone());
+
+        let similar = vlk::similar::search(&mut first, address, &mut second, 1, None)
+            .expect("the search ends");
+        let evidence = similar.matches[0].evidence.iter();
+        let prototype = evidence.last().expect("the prototype is a feature");
+        assert_eq!(
+            (prototype.feature, prototype.similarity),
+            ("prototype", 1.0)
+        );
+    }
+    project::update(&old, |project| {
+        for target in &targets {
+            let annotation = json!({"target": target, "name": "given"});
+            project.set(serde_json::from_value(annotation).expect("the annotation is valid"));
+        }
+        Ok(())
+    })
+    .expect("the project is written");
+    let report = compare::compare(&mut first, &mut second, true, None).expect("it compares");
+    let transfer = report.transfer.expect("a transfer was requested");
+    assert_eq!(transfer.copied.len(), 2);
+}

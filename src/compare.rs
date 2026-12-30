@@ -88,13 +88,14 @@ impl Entry {
     fn record_analysis(&mut self, ir: &crate::ir::FunctionIr) {
         self.hash = Some(crate::shape::shape_hash(ir));
         self.blocks = ir.render();
+        let laid_out = |ty: &CType| ty.by_layout(&ir.types.structures);
         self.layout = Some(StorageLayout {
             convention: ir.declaration.convention,
             parameters: ir
                 .declaration
                 .params
                 .iter()
-                .map(|parameter| (parameter.index, parameter.ty.clone()))
+                .map(|parameter| (parameter.index, laid_out(&parameter.ty)))
                 .collect(),
             stack_parameters: ir
                 .declaration
@@ -105,11 +106,11 @@ impl Entry {
                         parameter.offset,
                         parameter.size,
                         parameter.position,
-                        parameter.ty.clone(),
+                        laid_out(&parameter.ty),
                     )
                 })
                 .collect(),
-            result: ir.declaration.ret_type.clone(),
+            result: laid_out(&ir.declaration.ret_type),
             variadic: ir.declaration.variadic,
         });
         for origin in crate::project::origins(ir) {

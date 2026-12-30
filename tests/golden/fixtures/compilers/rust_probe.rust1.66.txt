@@ -524,12 +524,12 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S16;
+struct S15;
 struct S4;
 
 extern uint8_t g_4a3b0; /* address: 0x4a3b0 */
 
-int64_t fmt__hfc70ec386a676510(uint32_t *a0, struct S16 *a1);
+int64_t fmt__hfc70ec386a676510(uint32_t *a0, struct S15 *a1);
 int64_t stdio___print(struct S4 *a0);
 /* end vlk prelude */
 

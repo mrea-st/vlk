@@ -690,6 +690,59 @@ fn repeated_field_loads_merge_only_observed_compatible_fields() {
     }
 }
 
+/// What one field holds is of one type where all of it can be.
+#[test]
+fn a_field_whose_pointers_agree_keeps_their_type() {
+    let mut ir = function(1, &[]);
+    let held = Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(8));
+    for (register, (offset, width)) in (VARIABLE_BASE..).zip([(0, 8), (16, 4), (24, 4)]) {
+        let load = Stmt::assign(RegRef::new(register, 64), Expr::load(held.clone(), 8));
+        let stmts = &mut ir.code.blocks[0].stmts;
+        stmts.extend([load, put(register, offset, width)]);
+        ir.types.pointer_values.push(register);
+    }
+    share(&mut [&mut ir], &[]);
+    assert_eq!(ir.types.structures[0].fields.len(), 3);
+}
+
+/// Each function puts its parameter where a call tells it to, as a write barrier has it: what
+/// is put there is of one type only where all of it can be.
+#[test]
+fn pointers_put_in_one_buffer_are_of_one_type_only_where_all_agree() {
+    let types = |layouts: [&[(u64, u8)]; 3]| {
+        let mut buffer = function(9, &[]);
+        buffer.declaration.ret_type = buffer.declaration.params[0].ty.clone();
+        let result = Stmt::ret(Expr::reg(7, 64));
+        buffer.code.blocks[0].stmts.push(result);
+        let mut users = [1, 2, 3].map(|addr| {
+            let mut user = function(addr, layouts[addr as usize - 1]);
+            let mut invoke = call(9, Expr::number(16));
+            if let Some(Call { outputs, .. }) = invoke.call_mut() {
+                outputs.push(CallOutput {
+                    register: 0,
+                    dest: RegRef::new(VARIABLE_BASE, 64),
+                });
+            }
+            let place = Expr::reg(VARIABLE_BASE, 64);
+            let kept = Stmt::store(place, Expr::reg(7, 64), 8);
+            user.code.blocks[0].stmts.extend([invoke, kept]);
+            user
+        });
+        let [first, second, third] = &mut users;
+        share(&mut [first, second, third, &mut buffer], &[]);
+        users.map(|user| user.declaration.params[0].ty.clone())
+    };
+    let long: &[(u64, u8)] = &[(0, 8), (8, 4)];
+    let short: &[(u64, u8)] = &[(16, 4), (24, 8)];
+    let [first, second, third] = types([long, short, &[(0, 8), (32, 4)]]);
+    assert_eq!(first, second);
+    assert_eq!(second, third);
+    let [first, second, third] = types([long, short, &[(4, 4), (12, 4)]]);
+    assert_ne!(first, second);
+    assert_ne!(second, third);
+    assert_ne!(first, third);
+}
+
 #[test]
 fn changing_field_bases_and_narrow_loads_do_not_connect_layouts() {
     for narrow in [false, true] {
@@ -842,22 +895,25 @@ fn a_pointer_passed_from_its_frame_slot_unifies_the_callees_fields() {
 fn a_parameter_loaded_again_from_its_frame_slot_is_still_one_pointer() {
     let returned = |read: bool| {
         let mut first = function(1, &[]);
-        let mut invoke = call(3, Expr::number(1));
-        if let Some(Call { outputs, .. }) = invoke.call_mut() {
-            outputs.push(CallOutput {
-                register: 0,
-                dest: RegRef::new(7, 64),
-            });
-        }
+        let invoke = |target, arg| {
+            let mut invoke = call(target, arg);
+            if let Some(Call { outputs, .. }) = invoke.call_mut() {
+                outputs.push(CallOutput {
+                    register: 0,
+                    dest: RegRef::new(7, 64),
+                });
+            }
+            invoke
+        };
         let stmts = &mut first.code.blocks[0].stmts;
-        stmts.extend([spill(8, Expr::reg(7, 64)), invoke]);
+        stmts.extend([spill(8, Expr::reg(7, 64)), invoke(3, Expr::number(1))]);
         if read {
             stmts.push(put(7, 0x20, 8));
         }
         stmts.extend([
             Stmt::assign(RegRef::new(7, 64), kept(8)),
             put(7, 8, 8),
-            call(2, Expr::reg(7, 64)),
+            invoke(2, Expr::reg(7, 64)),
         ]);
         let mut second = function(2, &[(0x10, 8), (0x18, 4)]);
         let mut other = function(3, &[(0x30, 8), (0x38, 4)]);

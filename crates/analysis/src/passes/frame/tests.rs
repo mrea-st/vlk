@@ -213,6 +213,48 @@ fn a_frame_pointer_save_goes_unless_the_body_reads_it_back() {
     }
 }
 
+#[test]
+fn a_frame_linked_to_the_save_of_the_frame_pointer_does_not_read_it() {
+    let at = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(RSP, 64), Expr::number(offset as u64));
+    // The callee's frame is set up here: [rsp - 16] = rbp; rbp = rsp - 16; f(passed).
+    let saves = |passed: Expr, after: Vec<Stmt>| {
+        let mut stmts = vec![
+            adjust(-32),
+            Stmt::store(at(24), Expr::reg(RBP, 64), 8),
+            assign(RBP, at(24)),
+            Stmt::store(at(-16), Expr::reg(RBP, 64), 8),
+            assign(RBP, at(-16)),
+            Call::to(0x100, Convention::GoAmd64)
+                .with_args(vec![passed])
+                .into(),
+            assign(RBP, Expr::load(Expr::reg(RBP, 64), 8)),
+        ];
+        stmts.extend(after);
+        stmts.extend([
+            assign(RBP, Expr::load(at(24), 8)),
+            adjust(32),
+            Stmt::ret(Expr::number(0)),
+        ]);
+        let mut ir = FunctionIr::new(
+            Isa::X86_64,
+            Convention::GoAmd64,
+            vec![Block { start: 0, stmts }],
+        );
+        settle(&mut ir);
+        ir.code.blocks[0].stmts.iter().any(|stmt| {
+            matches!(&stmt.kind, StmtKind::Store { value, .. } if *value == Expr::reg(RBP, 64))
+        })
+    };
+    let one = || Expr::number(1);
+    assert!(!saves(one(), vec![]));
+    // The callee may follow the link, or read the save itself.
+    assert!(saves(at(-16), vec![]));
+    assert!(saves(at(24), vec![]));
+    let walked = Expr::load(Expr::load(at(-16), 8), 8);
+    let walk = Stmt::store(Expr::number(0x1000), walked, 8);
+    assert!(saves(one(), vec![walk]));
+}
+
 /// The array lies 36 bytes below the frame pointer, which points at its own save.
 #[test]
 fn an_index_counted_from_the_frame_pointer_does_not_read_its_save() {

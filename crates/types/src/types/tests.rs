@@ -1,4 +1,4 @@
-use super::CType;
+use super::{CType, Structure};
 use crate::types::{Convention, Precision};
 use vlk_arch::arch::RegisterIndex;
 
@@ -251,4 +251,62 @@ fn an_integer_of_16_bytes_has_the_name_compilers_give_it() {
     let pointer = CType::pointer_to(wide);
     assert_eq!(pointer.to_string(), "unsigned __int128 *");
     assert_eq!(CType::int(16, true).to_string(), "__int128");
+}
+
+#[test]
+fn structures_laid_out_alike_are_equal_under_other_tags() {
+    let pointer = |tag: &str| CType::pointer_to(CType::Named(format!("struct {tag}")));
+    let structure = |tag: &str, fields: Vec<(u64, CType)>| Structure {
+        name: tag.to_owned(),
+        fields,
+        size: None,
+        elements: Vec::new(),
+    };
+    let returning = |tag: &str| {
+        CType::pointer_to(CType::Function {
+            params: vec![pointer(tag)],
+            ret: Box::new(CType::Named(format!("struct {tag}"))),
+            variadic: false,
+            convention: Convention::SysV,
+        })
+    };
+    // Each points to itself and to the other, one also as what a function returns.
+    let program = |list: &str, owner: &str, last: CType| {
+        vec![
+            structure(
+                list,
+                vec![
+                    (0, pointer(list)),
+                    (8, pointer(owner)),
+                    (16, returning(list)),
+                ],
+            ),
+            structure(owner, vec![(0, pointer(list)), (8, last)]),
+        ]
+    };
+    let first = program("S1", "S2", CType::U64);
+    let second = program("S2", "S3", CType::U64);
+    let third = program("S1", "S2", CType::U32);
+    assert_eq!(
+        pointer("S1").by_layout(&first),
+        pointer("S2").by_layout(&second)
+    );
+    assert_eq!(
+        pointer("S2").by_layout(&first),
+        pointer("S3").by_layout(&second)
+    );
+    assert_ne!(
+        pointer("S1").by_layout(&first),
+        pointer("S2").by_layout(&first)
+    );
+    assert_ne!(
+        pointer("S2").by_layout(&first),
+        pointer("S2").by_layout(&third)
+    );
+    let library = |tag: &str| {
+        let member = structure("S1", vec![(0, pointer(tag))]);
+        pointer("S1").by_layout(&[member])
+    };
+    assert_ne!(library("tm"), library("stat"));
+    assert_eq!(pointer("FILE").by_layout(&first), pointer("FILE"));
 }

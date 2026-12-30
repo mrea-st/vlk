@@ -2,7 +2,8 @@ use super::*;
 use crate::analysis::loop_tests::Loops;
 use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{Block, RegRef};
+use vlk_ir::ir::{Block, Call};
+use vlk_types::types::Convention;
 
 const COUNTER: RegisterIndex = vlk_ir::ir::VARIABLE_BASE + 1;
 const BOUND: RegisterIndex = 4;
@@ -346,4 +347,40 @@ fn a_bound_tested_with_another_condition_bounds_the_counter() {
     assert!(!both(Cond::Le, 0));
     // Below the bound or before the end.
     assert!(!both(Cond::Lt, 1));
+}
+
+#[test]
+fn a_slot_tested_below_any_bound_takes_one_more_step() {
+    let sp = stack_pointer(Isa::Mips32);
+    let place = || Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(-16_i64 as u64));
+    let held = || Expr::load(place(), 4);
+    let step = || Stmt {
+        at: Some(STEP_AT),
+        ..Stmt::store(place(), Expr::bin(BinOp::Add, held(), Expr::number(1)), 4)
+    };
+    // for (i = 0; i < [n]; ++i) inside;
+    let exact = |left: Cond, inside: Vec<Stmt>, slots: &[(i64, u8)]| {
+        let bound = Expr::load(Expr::reg(BOUND, 64), 4);
+        let mut body = inside;
+        body.extend([step(), jump(1)]);
+        let ir = function(vec![
+            vec![Stmt::store(place(), Expr::number(0), 4)],
+            vec![branch(left, held(), bound, 3)],
+            body,
+            vec![Stmt::ret(held())],
+        ]);
+        exact_slot_steps(&ir, slots.iter().copied()).contains_key(&(STEP_AT, -16, 32))
+    };
+    let call = |arg| Stmt::from(Call::to(0x500, Convention::O32).with_args(vec![arg]));
+    let slot = [(-16, 4)];
+    assert!(exact(Cond::Ge, vec![], &slot));
+    assert!(exact(Cond::Ge, vec![call(held())], &slot));
+    // The bound may be the largest value.
+    assert!(!exact(Cond::Gt, vec![], &slot));
+    // The callee may change it.
+    assert!(!exact(Cond::Ge, vec![call(place())], &slot));
+    // Part of another object.
+    assert!(!exact(Cond::Ge, vec![], &[]));
+    let again = Stmt::store(place(), Expr::reg(BOUND, 32), 4);
+    assert!(!exact(Cond::Ge, vec![again], &slot));
 }

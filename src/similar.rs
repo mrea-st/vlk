@@ -11,6 +11,7 @@ use crate::error::{Error, Result};
 use crate::ir::{Expr, FunctionIr, Stmt, StmtKind};
 use crate::loader::{Function, Image};
 use crate::service::Binary;
+use crate::types::CType;
 
 const FEATURES: [(&str, f64); 6] = [
     ("cfg", 0.15),
@@ -258,16 +259,15 @@ impl Features {
                 }
             }
         }
-        let signature = crate::service::function_signature(ir);
-        let types: Vec<&str> = signature
-            .params
+        let laid_out = |ty: &CType| ty.by_layout(&ir.types.structures);
+        let types: Vec<String> = crate::service::parameters(ir)
             .iter()
-            .map(|parameter| parameter.r#type.as_str())
+            .map(|(_, ty)| laid_out(ty).to_string())
             .collect();
         bags[5].insert(
             format!(
                 "{}({}){}",
-                ir.declaration.ret_type,
+                laid_out(&ir.declaration.ret_type),
                 types.join(", "),
                 if ir.declaration.variadic {
                     " variadic"

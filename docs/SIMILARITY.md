@@ -38,7 +38,8 @@ weighted sum of these overlaps:
 
 CFG edges include exception edges. Addresses, register numbers, parameter names, calling
 conventions and the function's own name are not features; names of called functions are. The
-prototype comes from analysis, without project type overrides.
+prototype comes from analysis, without project type overrides, and recovered structures stand in
+it as their members instead of their tags.
 
 The score ranges from 0 to 1. Missing calls or strings earn no agreement, so even identical leaf
 functions may score below 1. Evidence gives each weight, overlap and up to sixteen shared tokens.
