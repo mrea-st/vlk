@@ -66,19 +66,14 @@
 #include <string.h>
 
 struct S1 { uint8_t gap_0x0[0x10]; uint64_t f_10; uint64_t f_18; uint64_t f_20; };
-struct S2 { uint8_t gap_0x0[0x20]; uint8_t f_20; uint8_t gap_0x21[0x7]; uint64_t f_28; };
-struct S3 { uint8_t gap_0x0[0x10]; uint64_t f_10; uint64_t f_18; };
+struct S2 { uint8_t gap_0x0[0x10]; uint64_t f_10; uint64_t f_18; };
+struct S3 { uint8_t gap_0x0[0x20]; uint8_t f_20; uint8_t gap_0x21[0x7]; uint64_t f_28; };
 struct S4 { uint64_t f_0; uint64_t f_8; };
 struct S5 { uint32_t f_0; uint8_t gap_0x4[0xc]; uint8_t f_10; };
 struct S6 { uint64_t f_0; uint64_t f_8; uint8_t f_10; };
 struct S7 { uint64_t f_0; uint8_t f_8; };
 struct S8 { uint32_t f_0; uint8_t gap_0x4[0x4]; uint8_t f_8; uint8_t f_9; };
 struct S9 { uint64_t f_0; uint8_t f_8; uint8_t f_9; };
-struct shapes_record_Swift_Int8__Swift_Int____Swift_Int_s1 {
-    uint8_t gap_0x0[0x10];
-    void *f_10;
-    uint64_t f_18;
-};
 struct vlk_results2 { int64_t r0; int64_t r1; };
 
 extern uint64_t _swiftEmptyArrayStorage_41d8; /* address: 0x41d8 */
@@ -97,7 +92,7 @@ int64_t shapes_Point_x_getter___Swift_Int(int64_t a0);
 int64_t shapes_Point_y_setter___Swift_Int(int64_t a0);
 int64_t sub_10c4(uint64_t *a0, uint64_t *a1);
 int64_t sub_cec(int64_t a0);
-int64_t sub_e34(int32_t a0, int64_t a1, int32_t a2, struct S3 *a3);
+int64_t sub_e34(int32_t a0, int64_t a1, int32_t a2, struct S2 *a3);
 struct S6 *sub_f7c(struct S6 *a0, uint32_t a1, int32_t a2);
 uint64_t malloc_size();
 uint64_t objc_opt_self();
@@ -435,19 +430,19 @@ int64_t shapes_record_Swift_Int8__Swift_Int____Swift_Int(int32_t a0, int64_t a1)
     int64_t v3 = _swiftEmptyArrayStorage_41d8;
     local_0.f_0 = (void *)v3;
     /* unknown call arguments */ swift_beginAccess(&local_0.f_0, local_1, 33, 0);
-    struct shapes_record_Swift_Int8__Swift_Int____Swift_Int_s1 *v4 = (struct shapes_record_Swift_Int8__Swift_Int____Swift_Int_s1 *)sub_e34(0, 1, 1, (void *)v3);
-    uint64_t v5 = (uintptr_t)v4->f_10;
+    struct S2 *v4 = (struct S2 *)sub_e34(0, 1, 1, (void *)v3);
+    uint64_t v5 = v4->f_10;
     uint64_t v6 = v4->f_18;
     int64_t v13 = v5 + 1;
     if (v5 >= v6 >> 1) {
-        v4 = (struct shapes_record_Swift_Int8__Swift_Int____Swift_Int_s1 *)sub_e34(v6 > 1, v13, 1, (struct S3 *)v4);
+        v4 = (struct S2 *)sub_e34(v6 > 1, v13, 1, v4);
     }
-    v4->f_10 = (void *)v13;
-    struct S2 *v8 = (struct S2 *)((uint8_t *)v4 + (v5 << 4));
+    v4->f_10 = v13;
+    struct S3 *v8 = (struct S3 *)((uint8_t *)v4 + (v5 << 4));
     v8->f_20 = v2;
     v8->f_28 = a1;
     swift_endAccess(local_1);
-    int64_t v14 = (uintptr_t)v4->f_10;
+    int64_t v14 = v4->f_10;
     swift_bridgeObjectRelease(v4);
     return v14;
 }
@@ -460,9 +455,9 @@ int64_t shapes_record_Swift_Int8__Swift_Int____Swift_Int(int32_t a0, int64_t a1)
 /* ref: 0x11f0 __const */
 /* ref: 0x41d8 __got */
 /* ref: 0x82d8 __data */
-int64_t sub_e34(int32_t a0, int64_t a1, int32_t a2, struct S3 *a3) {
+int64_t sub_e34(int32_t a0, int64_t a1, int32_t a2, struct S2 *a3) {
     int64_t v4;
-    struct S3 *v12;
+    struct S2 *v12;
 
     if ((a2 & 0x1) == 0) {
         v4 = a1;
@@ -480,14 +475,14 @@ int64_t sub_e34(int32_t a0, int64_t a1, int32_t a2, struct S3 *a3) {
     uint64_t v6 = a3->f_10;
     uint64_t v18 = (v4 > (int64_t)v6 ? v4 : v6);
     if (v18 == 0) {
-        v12 = (struct S3 *)_swiftEmptyArrayStorage_41d8;
+        v12 = (struct S2 *)_swiftEmptyArrayStorage_41d8;
     } else {
         uint64_t v19 = v18 << 4;
         if (v18 >> 60 != 0 || v19 >= -32) {
             __builtin_trap();
         }
         int64_t v11 = sub_10c4((uint64_t *)&g_82d8, (uint64_t *)&g_11f0);
-        v12 = (struct S3 *)swift_allocObject(v11, v19 + 32, 7);
+        v12 = (struct S2 *)swift_allocObject(v11, v19 + 32, 7);
         int64_t v20 = /* unknown call arguments */ malloc_size();
         v12->f_10 = v6;
         v12->f_18 = (uint64_t)((v20 < 32 ? (int64_t)((uint64_t)v20 - 17) : (int64_t)((uint64_t)v20 - 32)) >> 4) << 1;

@@ -1447,15 +1447,15 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S597 { uint8_t gap_0x0[0x10]; uint32_t f_10; };
+struct S617 { uint8_t gap_0x0[0x10]; uint32_t f_10; };
 struct go_string { uint8_t * ptr; int64_t len; };
 struct vlk_results2 { int64_t r0; int64_t r1; };
 
-extern struct S597 type_int; /* address: 0x120778 */
+extern struct S617 type_int; /* address: 0x120778 */
 extern uint8_t g_97e18; /* address: 0x97e18 */
 extern uint8_t type_string; /* address: 0x120538 */
 
-int32_t main_kindName(struct S597 *a0, int64_t a1);
+int32_t main_kindName(struct S617 *a0, int64_t a1);
 int64_t main_add(uint64_t a0, uint64_t a1);
 int64_t main_sumSlice(uint64_t *a0, int64_t a1);
 int64_t runtime_gwrite(int64_t a0, int64_t a1, int64_t a2);
@@ -1510,7 +1510,7 @@ int64_t main_sumSlice(uint64_t *a0, int64_t a1) {
 /* vlk pseudo-C: main.kindName @ 0x88000 */
 /* ref: 0x120538 .go.type */
 /* ref: 0x120778 .go.type */
-int32_t main_kindName(struct S597 *a0, int64_t a1) {
+int32_t main_kindName(struct S617 *a0, int64_t a1) {
     if (a0 == 0) {
         return 0;
     }
