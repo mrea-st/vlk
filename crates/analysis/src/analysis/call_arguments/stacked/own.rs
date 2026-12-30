@@ -168,14 +168,17 @@ fn unread_after(code: &Code<'_>, at: Place, register: RegisterIndex, drops: bool
 pub(super) fn padding(
     code: &Code<'_>,
     passed: &FxHashMap<Place, super::Passed>,
-    bytes: &dyn Fn(&Stmt) -> Option<i64>,
+    takes: &dyn Fn(&Stmt) -> Option<super::Taken>,
 ) -> FxHashSet<Place> {
     let own = Own::of(code, None);
     let sp = vlk_arch::arch::stack_pointer(code.isa);
+    let word = vlk_arch::arch::pointer_bytes(code.isa);
     let mut found = FxHashMap::default();
-    let mut taken = FxHashSet::default();
+    let mut uses: Vec<Vec<(usize, Use)>> = Vec::new();
     for (index, block) in code.blocks.iter().enumerate() {
+        let mut here = Vec::new();
         let Some(mut state) = code.frame.entry(index).cloned() else {
+            uses.push(here);
             continue;
         };
         for (position, stmt) in block.stmts.iter().enumerate() {
@@ -183,6 +186,12 @@ pub(super) fn padding(
                 block: index,
                 position,
             };
+            if let StmtKind::Store { addr, width, .. } = &stmt.kind
+                && *width >= word
+                && let Some(place) = state.value(addr).in_frame()
+            {
+                here.push((position, Use::Stored(place)));
+            }
             if let Some((addr, register)) =
                 pushed(code.isa, code.convention, &block.stmts, position)
                 && as_entered(&state, register)
@@ -195,13 +204,48 @@ pub(super) fn padding(
                 && let Some(passed) = passed.get(&at)
                 && let Some(sp) = state.register(sp).in_frame()
             {
-                taken.extend(passed.sure(code.isa, call, sp, bytes(stmt)));
+                let sure = passed.sure(code.isa, call, sp, takes(stmt)).into_iter();
+                here.extend(sure.map(|place| (position, Use::Passed(place))));
             }
             state.step(at, stmt);
         }
+        uses.push(here);
     }
-    found.retain(|_, place| !taken.contains(place));
+    found.retain(|at, place| !reaches_call(code, &uses, *at, *place));
     found.into_keys().collect()
+}
+
+/// What a statement does with a word of the frame.
+enum Use {
+    Stored(Address),
+    Passed(Address),
+}
+
+/// Whether a call is passed the word at `place` as the statement at `at` left it. Each block
+/// has its `uses` in order.
+fn reaches_call(code: &Code<'_>, uses: &[Vec<(usize, Use)>], at: Place, place: Address) -> bool {
+    let mut seen = FxHashSet::default();
+    let mut left = vec![(at.block, at.position + 1)];
+    while let Some((block, from)) = left.pop() {
+        let next = uses[block].iter().find_map(|(position, one)| match one {
+            _ if *position < from => None,
+            Use::Stored(other) => (*other == place).then_some(false),
+            Use::Passed(other) => (*other == place).then_some(true),
+        });
+        match next {
+            Some(true) => return true,
+            Some(false) => {}
+            None => {
+                let after = code.cfg.successors[block].iter();
+                left.extend(
+                    after
+                        .filter(|next| seen.insert(**next))
+                        .map(|next| (*next, 0)),
+                );
+            }
+        }
+    }
+    false
 }
 
 /// Where the statement at `position` stores an argument register, and which, if its

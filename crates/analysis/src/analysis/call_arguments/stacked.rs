@@ -186,17 +186,49 @@ fn first(isa: vlk_base::target::Isa, call: &Call) -> Option<i64> {
         .checked_sub_unsigned(call.stack_depth)
 }
 
+/// What a call takes from the stack, as its callee or a format tells.
+#[derive(Clone, Copy)]
+pub(crate) enum Taken {
+    Bytes(i64),
+    /// The bytes of its named arguments and further ones that nothing counts, the last of which
+    /// may only keep the stack aligned.
+    Further(i64),
+}
+
+/// The bytes on the stack up to the last argument that `call` lists there.
+pub(crate) fn listed_on_stack(isa: vlk_base::target::Isa, call: &Call) -> Option<i64> {
+    let first = first(isa, call)?;
+    let sp = vlk_arch::arch::stack_pointer(isa);
+    let mut end = 0;
+    for (addr, width) in call
+        .args
+        .iter()
+        .flatten()
+        .flat_map(vlk_ir::ir::visit::loads)
+    {
+        if let (Expr::Reg { index, .. }, offset) = vlk_ir::ir::memory::split_offset(addr)
+            && *index == sp
+        {
+            end = end.max(offset - first + i64::from(width));
+        }
+    }
+    Some(end)
+}
+
 impl Passed {
     /// Where in the frame those are that are known to be arguments, `sp` being the stack
-    /// pointer at `call`, which takes the bytes `taken`.
+    /// pointer at `call`, which takes what `taken` tells.
     fn sure(
         &self,
         isa: vlk_base::target::Isa,
         call: &Call,
         sp: Address,
-        taken: Option<i64>,
+        taken: Option<Taken>,
     ) -> Vec<Address> {
-        let sure = self.places.len() - usize::from(!self.certain && !self.places.is_empty());
+        let open = self.places.last().is_some_and(|(last, _)| {
+            !self.certain || matches!(taken, Some(Taken::Further(named)) if *last >= named)
+        });
+        let sure = self.places.len() - usize::from(open);
         let start = first(isa, call).unwrap_or(0);
         let address = |(at, _): &(i64, u8)| Address {
             base: sp.base,
@@ -204,7 +236,7 @@ impl Passed {
         };
         let places = self.places[..sure].iter();
         places
-            .filter(|(at, _)| taken.is_none_or(|taken| *at < taken))
+            .filter(|(at, _)| !matches!(taken, Some(Taken::Bytes(bytes)) if *at >= bytes))
             .map(address)
             .collect()
     }
@@ -835,14 +867,14 @@ pub(crate) fn pass_on_stack(
 
 /// The stores in `blocks`, by their block and position, that push an argument register only for
 /// the room it takes, as code does to keep the stack aligned: nothing reads what they store,
-/// and no call is passed it. `taken` gives the bytes a call takes from the stack, where that is
+/// and no call is passed it. `taken` gives what a call takes from the stack, where that is
 /// known.
 pub(crate) fn padding(
     isa: vlk_base::target::Isa,
     convention: Convention,
     landing_pads: &LandingPads,
     blocks: &[Block],
-    taken: &dyn Fn(&Stmt) -> Option<i64>,
+    taken: &dyn Fn(&Stmt) -> Option<Taken>,
 ) -> FxHashSet<(usize, usize)> {
     let pushes = |stmts: &[Stmt]| {
         (0..stmts.len()).any(|position| own::pushed(isa, convention, stmts, position).is_some())

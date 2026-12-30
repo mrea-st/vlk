@@ -1977,6 +1977,7 @@ fn variadic_call_lifted(
         convention,
         args: args @ None,
         floats_named,
+        formatted,
         ..
     }) = call.call_mut()
     else {
@@ -1998,6 +1999,7 @@ fn variadic_call_lifted(
         return;
     };
     *args = format_call_arguments(image, *kind, *convention, prototype, &format);
+    *formatted = args.is_some();
     *floats_named = args.is_some() && names_floats(*convention);
 }
 

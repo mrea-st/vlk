@@ -1066,6 +1066,54 @@ __asm__(".text; .type other, @function; other: movl $9, %eax; ret; .size other, 
     assert_passed(&mut binary, "one", "full", &[8]);
 }
 
+/// A register pushed before a call of a variadic function only to keep the stack aligned is no
+/// parameter where the format asks for no more, whatever another call finds in its place. One
+/// that it asks for is, one that each caller sets, and the format itself.
+#[test]
+fn a_word_pushed_past_what_a_format_asks_for_is_no_parameter() {
+    let source = r#"
+__attribute__((noinline)) void full(long a, long b, long c, long d, long e, long f,
+    const char *format, ...) {
+    extern long g; extern void sink(const char *, __builtin_va_list);
+    __builtin_va_list l; g = a + b * c - d + e * f; __builtin_va_start(l, format);
+    sink(format, l); __builtin_va_end(l); }
+#define PASS "movl $2, %esi; movl $3, %edx; movl $4, %ecx; movl $5, %r8d; movl $6, %r9d;"
+#define CALL(name, format) ".globl " name "; .type " name ", @function; " name ": subq $8, %rsp; pushq %rdx;" \
+    PASS format "pushq %rax; xorl %eax, %eax; call full; addq $24, %rsp; ret;" \
+    ".size " name ", .-" name ";"
+__asm__(".text;" CALL("aligned", "leaq plain(%rip), %rax;") CALL("asked", "leaq number(%rip), %rax;")
+    CALL("untold", "movq chosen(%rip), %rax;") CALL("set", "movq chosen(%rip), %rax;")
+    ".globl format; .type format, @function; format: pushq %rdx;" PASS
+    "xorl %eax, %eax; call full; addq $8, %rsp; ret; .size format, .-format;"
+    ".globl either; .type either, @function; either: pushq %rbx; movq %rdi, %rbx; testq %rdi, %rdi;"
+    "je 1f; pushq %rdx;" PASS "leaq plain(%rip), %rax; pushq %rax; xorl %eax, %eax; call full;"
+    "addq $16, %rsp; popq %rbx; ret; 1: pushq %rbx;" PASS "leaq number(%rip), %rax; pushq %rax;"
+    "xorl %eax, %eax; call full; addq $16, %rsp; popq %rbx; ret; .size either, .-either;"
+    ".section .rodata.str1.1, \"aMS\", @progbits, 1;"
+    "plain: .asciz \"nothing asked for\"; number: .asciz \"%ld units\";");
+const char *chosen;
+void set(long, long, long);
+void caller(long a, long b) { set(a, 1, b * 3); set(b, 2, a * 5); }
+"#;
+    let mut binary = functions("x86_64-linux-gnu", "variadic-aligned", &[], source);
+    for (name, count) in [
+        ("aligned", 1),
+        ("asked", 3),
+        ("untold", 1),
+        ("set", 3),
+        ("format", 3),
+        ("either", 1),
+    ] {
+        let code = printed(&mut binary, name);
+        let list = code
+            .split_once(&format!(" {name}("))
+            .expect("a definition")
+            .1;
+        let list = list.split_once(')').expect("a list").0;
+        assert_eq!(list.split(", ").count(), count, "{name}\n{code}");
+    }
+}
+
 /// A System V variadic function may move the stack by a push and a pop of the register with the
 /// count of float registers before it looks at that.
 #[test]

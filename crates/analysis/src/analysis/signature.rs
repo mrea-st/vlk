@@ -8,6 +8,7 @@ use vlk_ir::ir::{Block, Call, Expr, Operation, Select, Stmt, StmtKind};
 use vlk_prototypes::prototypes::preferred;
 use vlk_types::types::{Access, CType, Convention, Param, Precision, Registers};
 
+use super::call_arguments::Taken;
 use crate::registers::RegisterMap;
 use crate::types::pointer_return::CalleePrototypeLookup;
 use crate::types::variables::unwrapped;
@@ -462,14 +463,23 @@ pub(super) fn recover_for(
     let set = |register| {
         super::import_arguments::set_by_callers(program, function.addr, register) == (true, true)
     };
-    // The bytes a call takes from the stack, where its callee tells.
     let taken = |stmt: &Stmt| {
         let call = stmt.call()?;
+        if call.formatted {
+            return super::call_arguments::listed_on_stack(image.isa, call).map(Taken::Bytes);
+        }
         let arguments = summaries(call.target?).arguments?;
+        if arguments.source == vlk_program::program::Source::Calls {
+            return None;
+        }
         let words = arguments.stack(call.convention);
-        let end = words.map(|(at, bytes)| at + i64::from(bytes)).max();
-        (arguments.source != vlk_program::program::Source::Calls && arguments.further.is_none())
-            .then_some(end.unwrap_or(0))
+        let named = words.map(|(at, bytes)| at + i64::from(bytes)).max();
+        let named = named.unwrap_or(0);
+        Some(if arguments.further.is_some() {
+            Taken::Further(named)
+        } else {
+            Taken::Bytes(named)
+        })
     };
     let mut signature = recover_in(
         blocks,
@@ -869,7 +879,7 @@ fn drop_padding(
     isa: Isa,
     convention: Convention,
     set: &dyn Fn(RegisterIndex) -> bool,
-    taken: &dyn Fn(&Stmt) -> Option<i64>,
+    taken: &dyn Fn(&Stmt) -> Option<Taken>,
 ) {
     let padding = super::call_arguments::padding(isa, convention, landing_pads, blocks, taken);
     let dropped: Vec<RegisterIndex> = inputs
@@ -1066,7 +1076,7 @@ fn only_saved(blocks: &[Block], registers: &[RegisterIndex]) -> bool {
 /// `takes_single` tells whether a call takes a float of single precision in a register,
 /// and `stored` are the registers whose value on entry the body stores and never reads. Of
 /// another, `unset` tells whether the calls show that nothing passes one there, and `set`
-/// whether each puts something there for it alone. `taken` gives the bytes a call takes from the
+/// whether each puts something there for it alone. `taken` gives what a call takes from the
 /// stack. In the registers of `returned` the function returns what it finds there.
 #[expect(
     clippy::too_many_arguments,
@@ -1084,7 +1094,7 @@ fn recover_in(
     stored: Registers,
     unset: &dyn Fn(RegisterIndex, bool) -> bool,
     set: &dyn Fn(RegisterIndex) -> bool,
-    taken: &dyn Fn(&Stmt) -> Option<i64>,
+    taken: &dyn Fn(&Stmt) -> Option<Taken>,
     returned: &[(RegisterIndex, Option<Precision>)],
 ) -> Signature {
     let (arguments, float_arguments) = match isa {
