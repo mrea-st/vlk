@@ -1479,6 +1479,8 @@ mips64r6be/tail_calls.O2.nodebug.elf: 12 lines, 5 prelude lines, 0 variables, 1 
 mips64r6be/tail_indirect.O0.elf: 11 lines, 3 prelude lines, 1 variables, 2 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 mips64r6be/tail_indirect.O2.elf: 11 lines, 3 prelude lines, 1 variables, 2 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 mips64r6be/tail_indirect.O2.nodebug.elf: 8 lines, 3 prelude lines, 0 variables, 2 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 1 indirect calls, 0 unknowns, 0 nesting
+named_conventions.O0.elf: 93 lines, 26 prelude lines, 6 variables, 30 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
+named_conventions.O2.elf: 82 lines, 25 prelude lines, 4 variables, 32 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 objc_arm64_O0: 40 lines, 10 prelude lines, 0 variables, 1 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 objc_arm64_O0_stripped: 40 lines, 10 prelude lines, 0 variables, 1 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 objc_arm64_O2: 34 lines, 7 prelude lines, 0 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting

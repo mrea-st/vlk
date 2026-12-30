@@ -86,6 +86,7 @@ fn application(before: Vec<Block>, after: Vec<Block>) -> Application {
         returned: Some(64),
         narrow_results: BTreeSet::new(),
         single_arguments: BTreeMap::new(),
+        declared_calls: BTreeSet::new(),
         scratch_reads: BTreeMap::new(),
         narrow_registers: BTreeSet::new(),
         entry_pairs: BTreeMap::new(),

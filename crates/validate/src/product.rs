@@ -148,6 +148,9 @@ pub struct Application {
     /// The arguments, by position and the vector register that holds each, of which a
     /// callee takes a single-precision float.
     pub single_arguments: BTreeMap<u64, BTreeSet<(usize, RegisterIndex)>>,
+    /// The calls of the original side, by address, that pass what the type declared for their
+    /// pointer takes.
+    pub declared_calls: BTreeSet<u64>,
     /// Registers each call of the original side, by block start and
     /// position, reads unnamed that hold only scratch it passes by, as
     /// `split_variables` takes them.
@@ -243,6 +246,7 @@ impl Application {
             returned,
             narrow_results,
             single_arguments,
+            declared_calls,
             scratch_reads,
             narrow_registers,
             entry_pairs,
@@ -277,7 +281,7 @@ impl Application {
              frames {frames:?}\nconvention {convention:?}\n\
              entry_alignment {entry_alignment:?}\nreturned {returned:?}\n\
              narrow_results {narrow_results:?}\n\
-             single_arguments {single_arguments:?}\n\
+             single_arguments {single_arguments:?}\ndeclared_calls {declared_calls:?}\n\
              scratch_reads {scratch_reads:?}\nnarrow_registers {narrow_registers:?}\n\
              entry_pairs {entry_pairs:?}\nentry_halves {entry_halves:?}\n\
              entry_extensions {entry_extensions:?}\ntyped_parameters {typed_parameters:?}\nresult_extensions {result_extensions:?}\n\

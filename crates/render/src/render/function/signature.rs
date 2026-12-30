@@ -25,9 +25,17 @@ pub(super) fn definition_heading(
         },
     };
     format!(
-        "{} {{\n",
+        "{}{} {{\n",
+        attribute(ir, &[ir.addr]),
         declaration(&return_type, &format!("{}({parameters})", sanitize(name)))
     )
+}
+
+/// What names the convention of a function at one of `addresses`.
+pub(super) fn attribute(ir: &FunctionIr, addresses: &[u64]) -> &'static str {
+    (addresses.iter())
+        .find_map(|address| ir.callee(*address)?.convention)
+        .map_or("", vlk_types::types::Convention::attribute)
 }
 
 /// The types of what its callers pass a function that reads none of it.

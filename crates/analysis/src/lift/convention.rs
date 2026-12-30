@@ -13,14 +13,7 @@ pub fn convention_of(program: &Program, addr: u64) -> vlk_types::types::Conventi
         return i386::properties(program, addr).0;
     }
     if !image.go_code(addr) {
-        let named = || {
-            let named = &program.facts().named_conventions;
-            let named = named.get_or_init(|| vlk_loader::loader::dwarf::named_conventions(image));
-            named.get(&addr).copied()
-        };
-        return (image.isa == Isa::X86_64)
-            .then(named)
-            .flatten()
+        return named_convention(program, addr)
             .unwrap_or_else(|| vlk_types::types::Convention::of(image.isa, image.format, false));
     }
     if matches!(image.isa, Isa::X86_64 | Isa::AArch64)
@@ -44,6 +37,22 @@ pub fn convention_of(program: &Program, addr: u64) -> vlk_types::types::Conventi
         };
     }
     vlk_types::types::Convention::of(image.isa, image.format, true)
+}
+
+/// The convention the function at `addr` is declared to follow, where that is not the
+/// platform's.
+pub fn named_convention(program: &Program, addr: u64) -> Option<vlk_types::types::Convention> {
+    let image = program.image();
+    let named = || {
+        let named = &program.facts().named_conventions;
+        let named = named.get_or_init(|| vlk_loader::loader::dwarf::named_conventions(image));
+        named.get(&addr).copied()
+    };
+    match image.isa {
+        Isa::I386 => i386::decorated_convention(image.functions.get(&addr)?).or_else(named),
+        Isa::X86_64 => named(),
+        _ => None,
+    }
 }
 
 /// The registers the function at `addr` takes its arguments in, if it is a write barrier

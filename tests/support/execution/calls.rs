@@ -312,6 +312,7 @@ fn result_type(code: &str, name: &str) -> Option<String> {
         .filter(|line| !line.starts_with(char::is_whitespace))
         .filter(|line| line.ends_with(");") || line.ends_with(") {"))
         .find_map(|line| {
+            let line = super::after_attribute(line);
             let before = &line[..line.find(&format!("{name}("))?];
             before.ends_with([' ', '*']).then(|| {
                 let ty = before.trim();

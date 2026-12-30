@@ -1012,6 +1012,7 @@ fn whole(
             .map(|alignment| (sp, alignment)),
         narrow_results: callees.narrow_results.iter().copied().collect(),
         single_arguments: single_arguments(original, &callees.single_arguments),
+        declared_calls: declared_calls(original, &callees.pointer_arguments),
         scratch_reads,
         narrow_registers: vlk_arch::arch::narrow_registers(original.isa)
             .chain(vlk_arch::arch::word_registers(original.isa))
@@ -1042,14 +1043,15 @@ fn whole(
 }
 
 /// Has each call of `before` that is declared to pass what `declared` lists pass that and
-/// nothing more, which is true of it before the pass too. Where `after` lists less, it passes a
-/// value of no register for the rest.
-fn declare_pointer_calls(
-    before: &mut FunctionIr,
-    after: &mut FunctionIr,
-    declared: &BTreeMap<u64, PointerArguments>,
-) {
-    for (call, passed) in calls_at(before, declared) {
+/// nothing more, which is true of it before the pass too.
+fn declare_pointer_calls(before: &mut FunctionIr, declared: &BTreeMap<u64, PointerArguments>) {
+    for stmt in (before.code.blocks.iter_mut()).flat_map(|block| &mut block.stmts) {
+        let Some(passed) = stmt.at.and_then(|at| declared.get(&at)) else {
+            continue;
+        };
+        let Some(call) = stmt.call_mut() else {
+            continue;
+        };
         match &mut call.args {
             Some(args) if passed.renamed && args.len() < passed.values.len() => continue,
             Some(args) if passed.renamed => args.truncate(passed.values.len()),
@@ -1060,26 +1062,18 @@ fn declare_pointer_calls(
         call.undecided = false;
         call.result_address_known = call.convention.indirect_result().is_some();
     }
-    for (call, passed) in calls_at(after, declared) {
-        if let Some(args) = &mut call.args
-            && call.floats_named
-            && args.len() < passed.values.len()
-        {
-            args.resize(passed.values.len(), Expr::number(0));
-        }
-    }
 }
 
-fn calls_at<'a>(
-    ir: &'a mut FunctionIr,
-    declared: &'a BTreeMap<u64, PointerArguments>,
-) -> impl Iterator<Item = (&'a mut vlk_ir::ir::Call, &'a PointerArguments)> {
-    (ir.code.blocks.iter_mut())
-        .flat_map(|block| &mut block.stmts)
+/// The calls of `ir` that [`declare_pointer_calls`] has pass what `declared` lists.
+fn declared_calls(ir: &FunctionIr, declared: &BTreeMap<u64, PointerArguments>) -> BTreeSet<u64> {
+    (ir.code.blocks.iter().flat_map(|block| &block.stmts))
         .filter_map(|stmt| {
-            let passed = declared.get(&stmt.at?)?;
-            Some((stmt.call_mut()?, passed))
+            let (at, call) = (stmt.at?, stmt.call()?);
+            let passed = declared.get(&at)?;
+            let listed = call.args.as_ref()?.len() == passed.values.len();
+            (listed && !call.undecided).then_some(at)
         })
+        .collect()
 }
 
 fn record(
@@ -1092,15 +1086,9 @@ fn record(
     constant_reads: &BTreeMap<u64, u8>,
 ) {
     let changed = differ(&before, ir);
-    let told;
-    let ir = if changed && !callees.pointer_arguments.is_empty() {
-        let mut after = ir.clone();
-        declare_pointer_calls(&mut before, &mut after, &callees.pointer_arguments);
-        told = after;
-        &told
-    } else {
-        ir
-    };
+    if changed {
+        declare_pointer_calls(&mut before, &callees.pointer_arguments);
+    }
     // The checks see what the architecture does where the IR leaves it
     // open.
     let checked;

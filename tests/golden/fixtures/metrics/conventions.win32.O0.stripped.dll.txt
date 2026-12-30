@@ -7,8 +7,8 @@
 /* vlk prelude */
 #include <stdint.h>
 
-int32_t _fastcall_add_12(uint32_t a0, uint32_t a1, uint32_t a2);
-int32_t _stdcall_add_8(uint32_t a0, uint32_t a1);
+__attribute__((fastcall)) int32_t _fastcall_add_12(uint32_t a0, uint32_t a1, uint32_t a2);
+__attribute__((stdcall)) int32_t _stdcall_add_8(uint32_t a0, uint32_t a1);
 int32_t cdecl_add(uint32_t a0, uint32_t a1);
 int32_t thiscall_add(uint32_t a0, uint32_t a1);
 /* end vlk prelude */
@@ -23,14 +23,14 @@ int32_t cdecl_add(uint32_t a0, uint32_t a1) {
 == 0x10001020 _stdcall_add@8
 -- decompile
 /* vlk pseudo-C: _stdcall_add@8 @ 0x10001020 */
-int32_t _stdcall_add_8(uint32_t a0, uint32_t a1) {
+__attribute__((stdcall)) int32_t _stdcall_add_8(uint32_t a0, uint32_t a1) {
     return a0 + a1;
 }
 
 == 0x10001040 @fastcall_add@12
 -- decompile
 /* vlk pseudo-C: @fastcall_add@12 @ 0x10001040 */
-int32_t _fastcall_add_12(uint32_t a0, uint32_t a1, uint32_t a2) {
+__attribute__((fastcall)) int32_t _fastcall_add_12(uint32_t a0, uint32_t a1, uint32_t a2) {
     return a0 + a1 + a2;
 }
 

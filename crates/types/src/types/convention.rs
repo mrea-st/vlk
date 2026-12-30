@@ -285,6 +285,20 @@ impl Convention {
         }
     }
 
+    /// What a declaration in C names the convention by, with a space after it.
+    #[must_use]
+    pub fn attribute(self) -> &'static str {
+        match self {
+            Self::Stdcall => "__attribute__((stdcall)) ",
+            Self::Fastcall => "__attribute__((fastcall)) ",
+            Self::Thiscall => "__attribute__((thiscall)) ",
+            Self::Regparm => "__attribute__((regparm(3))) ",
+            Self::Win64 => "__attribute__((ms_abi)) ",
+            Self::SysV => "__attribute__((sysv_abi)) ",
+            _ => "",
+        }
+    }
+
     /// The convention of C functions on the target whose code follows this
     /// one: a target has one layout of its types, whatever a call follows.
     #[must_use]

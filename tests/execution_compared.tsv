@@ -568,6 +568,7 @@ metrics/windows.win64.O0.debug.dll	5
 metrics/windows.win64.O0.stripped.dll	5
 metrics/windows.win64.O2.debug.dll	5
 metrics/windows.win64.O2.stripped.dll	5
+named_conventions.O0.elf	1
 objc_arm64_O0	9
 objc_arm64_O0_stripped	9
 objc_arm64_O2	8

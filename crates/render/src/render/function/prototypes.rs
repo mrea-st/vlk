@@ -1,6 +1,7 @@
 use rustc_hash::FxHashMap;
 use std::collections::BTreeSet;
 
+use super::signature::attribute;
 use super::{CType, FunctionIr, declaration, variables};
 use crate::render::symbols::FunctionSymbols;
 use crate::render::unit::Definition;
@@ -107,10 +108,11 @@ pub(super) fn callees(input: &Input<'_>) -> Vec<Definition> {
                 params.join(", ")
             };
             let prototype = declaration(&signature.ret, &format!("{callee}({params})"));
+            let attribute = attribute(ir, &[*target]);
             let types = signature.params.iter().map(|(_, ty)| ty);
             let declared = Definition::function(
                 &callee,
-                format!("{prototype};"),
+                format!("{attribute}{prototype};"),
                 Some(&signature.ret),
                 types,
             )
@@ -169,6 +171,7 @@ pub(super) fn callees(input: &Input<'_>) -> Vec<Definition> {
             return entry();
         }
         let addresses = symbols.addresses(taken);
+        let attribute = attribute(ir, &addresses);
         let called = || addresses.iter().filter_map(|address| ir.callee(*address));
         let undeclared = || crate::render::calls::undeclared_result(ir, &addresses);
         if let Some(types) = called().find_map(|callee| callee.import_arguments.as_ref()) {
@@ -176,8 +179,13 @@ pub(super) fn callees(input: &Input<'_>) -> Vec<Definition> {
             let params = unnamed(types);
             let specified = declaration(&ty, &format!("{taken}({params})"));
             let unspecified = declaration(&ty, &format!("{taken}()"));
-            return Definition::function(taken, format!("{specified};"), Some(&ty), types)
-                .unspecified(format!("{unspecified};"));
+            return Definition::function(
+                taken,
+                format!("{attribute}{specified};"),
+                Some(&ty),
+                types,
+            )
+            .unspecified(format!("{attribute}{unspecified};"));
         }
         if let Some(types) = called().find_map(|callee| callee.unread.as_ref()) {
             let several = called().any(|callee| callee.results.is_some());
@@ -204,7 +212,12 @@ pub(super) fn callees(input: &Input<'_>) -> Vec<Definition> {
             } else {
                 &types.params
             };
-            return Definition::function(taken, format!("{prototype};"), Some(&ret), named);
+            return Definition::function(
+                taken,
+                format!("{attribute}{prototype};"),
+                Some(&ret),
+                named,
+            );
         }
         if let Some((callee, types)) =
             called().find_map(|callee| Some((callee, callee.arguments.as_ref()?)))
@@ -235,7 +248,10 @@ pub(super) fn callees(input: &Input<'_>) -> Vec<Definition> {
             let params = unnamed(&ordered);
             return Definition::function(
                 taken,
-                format!("{};", declaration(&ret, &format!("{taken}({params})"))),
+                format!(
+                    "{attribute}{};",
+                    declaration(&ret, &format!("{taken}({params})"))
+                ),
                 Some(&ret),
                 &ordered,
             );
@@ -256,7 +272,10 @@ pub(super) fn callees(input: &Input<'_>) -> Vec<Definition> {
             CType::Void
         };
         let ty = returned(taken).unwrap_or(unknown);
-        let text = format!("{};", declaration(&ty, &format!("{taken}({further})")));
+        let text = format!(
+            "{attribute}{};",
+            declaration(&ty, &format!("{taken}({further})"))
+        );
         Definition::function(taken, text, Some(&ty), named.iter().flatten())
     };
     let mut prototypes: Vec<Definition> = taken

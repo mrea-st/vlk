@@ -39,6 +39,11 @@ pub(super) fn definitions_with_sources(
         } else {
             Padding::Declared
         };
+    // On x86-64 a function may name the convention that is not the platform's.
+    let conventions = abi.map_or_else(Vec::new, |abi| match abi.convention {
+        Convention::SysV | Convention::Win64 => vec![Convention::SysV, Convention::Win64],
+        own => vec![own],
+    });
     let mut found = Vec::new();
     for (offset, name, union, size) in named_aggregates(dwarf, unit) {
         let keyword = if union { "union" } else { "struct" };
@@ -54,16 +59,17 @@ pub(super) fn definitions_with_sources(
         let Some(parts) = parts(dwarf, unit, offset, aggregate, 16) else {
             continue;
         };
-        let compatible_with = abi
-            .filter(|abi| {
-                let (Ok(original), Ok(generated)) = (&original, &generated) else {
-                    return false;
-                };
-                vlk_types::types::abi::compatible(*abi, original, generated).is_ok()
-            })
-            .map(|abi| abi.convention)
-            .into_iter()
-            .collect();
+        let passed_alike = |convention: &Convention| {
+            let (Some(abi), Ok(original), Ok(generated)) = (abi, &original, &generated) else {
+                return false;
+            };
+            let abi = Abi {
+                convention: *convention,
+                ..abi
+            };
+            vlk_types::types::abi::compatible(abi, original, generated).is_ok()
+        };
+        let compatible_with = conventions.iter().copied().filter(passed_alike).collect();
         let name = format!("{keyword} {name}");
         if let Some((definition, members)) = definition(name, parts, aggregate, compatible_with) {
             found.push((offset, definition, members));

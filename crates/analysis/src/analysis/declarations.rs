@@ -10,8 +10,9 @@ use vlk_loader::loader::Image;
 use vlk_program::program::Program;
 use vlk_types::types::CType;
 
-/// Gives the function at `root` among `functions` what their calls tell of the parameters
-/// of the imports and the functions it mentions, which are `mentioned`.
+/// Gives the function at `root` among `functions` the conventions named for it and for the
+/// functions it mentions, which are `mentioned`, and what the calls of `functions` tell of
+/// their parameters.
 pub fn recover(
     program: &Program,
     functions: &mut [Arc<Analysis>],
@@ -25,6 +26,16 @@ pub fn recover(
     else {
         return;
     };
+    let named: Vec<_> = std::iter::once(&root)
+        .chain(mentioned)
+        .filter_map(|target| Some((*target, crate::lift::named_convention(program, *target)?)))
+        .collect();
+    if !named.is_empty() {
+        let ir = &mut Arc::make_mut(&mut functions[at]).ir;
+        for (target, convention) in named {
+            ir.callee_mut(target).convention = Some(convention);
+        }
+    }
     let mut targets = told_by_calls(image, functions, mentioned);
     if targets.is_empty() {
         return;

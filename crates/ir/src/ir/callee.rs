@@ -53,6 +53,8 @@ pub struct Callee {
     pub import_arguments: Option<Vec<CType>>,
     /// No call to it returns.
     pub noreturn: bool,
+    /// The convention it is declared to follow, where that is not the platform's.
+    pub convention: Option<vlk_types::types::Convention>,
     pub unread: Option<Unread>,
 }
 

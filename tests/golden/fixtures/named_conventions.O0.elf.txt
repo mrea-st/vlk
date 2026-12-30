@@ -1,0 +1,178 @@
+# named_conventions.O0.elf: elf x86_64 0x201480, 14 functions, 0 lift failures, 0 unsupported, 0 gotos
+0x201320 23 less symtab,dwarf,unwind
+0x201340 76 stacked symtab,dwarf,unwind
+0x201390 39 swapped symtab,dwarf,unwind
+0x2013c0 177 back symtab,dwarf,unwind
+0x201480 36 direct symtab,entry,dwarf,unwind
+0x2014b0 73 direct_stacked symtab,dwarf,unwind
+0x201500 115 direct_pair symtab,dwarf,unwind
+0x201580 36 direct_back symtab,dwarf,unwind
+0x2015b0 41 pointer symtab,dwarf,unwind
+0x2015e0 76 pointer_stacked symtab,dwarf,unwind
+0x201630 66 branch symtab,dwarf,unwind
+0x201680 42 member symtab,dwarf,unwind
+0x2016b0 80 member_pair symtab,dwarf,unwind
+0x201700 62 given symtab,dwarf,unwind
+/* vlk prelude */
+#include <stdint.h>
+
+struct pair;
+struct pair { long a; long b; };
+struct table {
+    long tag;
+    int __attribute__((ms_abi)) (*ordered)(int, int);
+    struct pair __attribute__((ms_abi)) (*turned)(struct pair);
+};
+
+#ifndef VLK_INT64_FROM_DOUBLE_OR_MIN
+#define VLK_INT64_FROM_DOUBLE_OR_MIN
+static inline int64_t vlk_int64_from_double_or_min(double x) {
+    if (x != x) return INT64_MIN;
+    if (x < -0x1p63) return INT64_MIN;
+    if (x > 0x1.fffffffffffffp62) return INT64_MIN;
+    return (int64_t)x;
+}
+#endif
+__attribute__((ms_abi)) int back(int x, int (*f)(int, int));
+__attribute__((ms_abi)) int less(int a, int b);
+__attribute__((ms_abi)) long stacked(long a, long b, long c, long d, long e, double f);
+__attribute__((ms_abi)) struct pair swapped(struct pair p);
+int member(struct table *t, int x);
+/* end vlk prelude */
+
+== 0x201320 less
+-- decompile
+/* vlk pseudo-C: less @ 0x201320 */
+__attribute__((ms_abi)) int less(int a, int b) {
+    return (uint32_t)a - b;
+}
+
+== 0x201340 stacked
+-- decompile
+/* vlk pseudo-C: stacked @ 0x201340 */
+__attribute__((ms_abi)) long stacked(long a, long b, long c, long d, long e, double f) {
+    return (uint64_t)a + (int64_t)((uint64_t)b * c) - (int64_t)((uint64_t)d * e) + vlk_int64_from_double_or_min(f);
+}
+
+== 0x201390 swapped
+-- decompile
+/* vlk pseudo-C: swapped @ 0x201390 */
+/* struct: rdx +0x0:uint64_t, +0x8:uint64_t */
+__attribute__((ms_abi)) struct pair swapped(struct pair p) {
+    struct pair result = {0};
+
+    result.a = p.b;
+    result.b = p.a;
+    return result;
+}
+
+== 0x2013c0 back
+-- decompile
+/* vlk pseudo-C: back @ 0x2013c0 */
+__attribute__((ms_abi)) int back(int x, int (*f)(int, int)) {
+    return (uint32_t)f((uint32_t)x + 1, 7) + 1;
+}
+
+== 0x201480 direct
+-- decompile
+/* vlk pseudo-C: direct @ 0x201480 */
+int direct(int x) {
+    return (uint32_t)less((uint32_t)x + 1, 7) + 1;
+}
+
+== 0x2014b0 direct_stacked
+-- decompile
+/* vlk pseudo-C: direct_stacked @ 0x2014b0 */
+long direct_stacked(long x) {
+    return (uint64_t)stacked(x, 1, (int64_t)((uint64_t)x + 2), 3, 4, 5.5e0) + 1;
+}
+
+== 0x201500 direct_pair
+-- decompile
+/* vlk pseudo-C: direct_pair @ 0x201500 */
+long direct_pair(long x) {
+    long x_2; /* [sp-10] */
+    _Alignas(16) struct pair p; /* [sp-20] */
+    _Alignas(16) struct __attribute__((packed)) { int64_t f_0; int64_t f_8; int64_t f_10; uint8_t gap_18[0x8]; } local_2; /* [sp-40] */
+    int64_t local_3; /* [sp-68] */
+    _Alignas(16) struct __attribute__((packed)) { int64_t f_0; int64_t f_8; } local_4; /* [sp-60] */
+    _Alignas(16) struct __attribute__((packed)) { uint8_t gap_0[0x8]; int64_t f_8; } local_5; /* [sp-50] */
+
+    x_2 = x;
+    *(uint64_t *)((uint8_t *)&p) = x;
+    *(uint64_t *)((uint8_t *)&p + 0x8) = 7;
+    local_2.f_0 = x;
+    local_2.f_8 = 7;
+    *(struct pair *)(&local_2.f_10) = swapped(*(struct pair *)(&local_2.f_0));
+    local_3 = (uint64_t)local_2.f_10 * 3;
+    local_4 = (__typeof__(local_4)){ *(uint64_t *)((uint8_t *)&p), *(uint64_t *)((uint8_t *)&p + 0x8) };
+    *(struct pair *)(local_5.gap_0) = swapped(*(struct pair *)(&local_4.f_0));
+    return (uint64_t)local_3 + local_5.f_8;
+}
+
+== 0x201580 direct_back
+-- decompile
+/* vlk pseudo-C: direct_back @ 0x201580 */
+int direct_back(int x, int (*f)(int, int)) {
+    return (uint32_t)back(x, f) + 1;
+}
+
+== 0x2015b0 pointer
+-- decompile
+/* vlk pseudo-C: pointer @ 0x2015b0 */
+int pointer(int x, int __attribute__((ms_abi)) (*f)(int, int)) {
+    return (uint32_t)f((uint32_t)x + 1, 7) + 1;
+}
+
+== 0x2015e0 pointer_stacked
+-- decompile
+/* vlk pseudo-C: pointer_stacked @ 0x2015e0 */
+long pointer_stacked(long x, long __attribute__((ms_abi)) (*f)(long, long, long, long, long, double)) {
+    return (uint64_t)f(x, 1, 2, 3, 4, 5.5e0) + 1;
+}
+
+== 0x201630 branch
+-- decompile
+/* vlk pseudo-C: branch @ 0x201630 */
+int branch(int x, int __attribute__((ms_abi)) (*f)(int, int)) {
+    if (x > 9) {
+        return 3;
+    }
+    return (uint32_t)f((uint32_t)x + 1, 0) + 1;
+}
+
+== 0x201680 member
+-- decompile
+/* vlk pseudo-C: member @ 0x201680 */
+int member(struct table *t, int x) {
+    return (uint32_t)t->ordered(x, 7) + 1;
+}
+
+== 0x2016b0 member_pair
+-- decompile
+/* vlk pseudo-C: member_pair @ 0x2016b0 */
+long member_pair(struct table *t, long x) {
+    struct table *t_2; /* [sp-10] */
+    long x_2; /* [sp-18] */
+    _Alignas(16) struct pair p; /* [sp-28] */
+    _Alignas(16) struct __attribute__((packed)) { int64_t f_0; int64_t f_8; int64_t f_10; uint8_t gap_18[0x8]; } local_3; /* [sp-48] */
+
+    t_2 = t;
+    x_2 = x;
+    p.a = x;
+    p.b = 7;
+    int64_t v1 = (uintptr_t)t->turned;
+    local_3.f_0 = x;
+    local_3.f_8 = 7;
+    *(struct pair *)(&local_3.f_10) = ((struct pair __attribute__((ms_abi)) (*)(struct pair))v1)(*(struct pair *)(&local_3.f_0));
+    return (uint64_t)local_3.f_10 + 1;
+}
+
+== 0x201700 given
+-- decompile
+/* vlk pseudo-C: given @ 0x201700 */
+int given(struct table *t) {
+    t->ordered = (int __attribute__((ms_abi)) (*)(int, int))less;
+    t->turned = (struct pair __attribute__((ms_abi)) (*)(struct pair))swapped;
+    return member(t, 3);
+}

@@ -3048,7 +3048,7 @@ pub fn function_address_declarations(code: &str) -> Vec<FunctionAddressDeclarati
         }
         let Some((declaration, _)) = line
             .strip_suffix(");")
-            .and_then(|declaration| declaration.split_once('('))
+            .and_then(|declaration| after_attribute(declaration).split_once('('))
         else {
             continue;
         };
@@ -3128,6 +3128,13 @@ pub fn scoped_type(ty: &str, source: &str, index: usize) -> String {
     code
 }
 
+/// What follows the attribute that names a convention at the start of a declaration.
+pub fn after_attribute(line: &str) -> &str {
+    line.strip_prefix("__attribute__((")
+        .and_then(|rest| rest.split_once(")) "))
+        .map_or(line, |(_, declaration)| declaration)
+}
+
 pub fn renamed(code: &str, index: usize) -> String {
     let code = scoped_type(code, code, index);
     let mut out = String::new();
@@ -3137,8 +3144,10 @@ pub fn renamed(code: &str, index: usize) -> String {
             && !line.starts_with([' ', '/'])
             && !line.starts_with("static inline ")
             && line.trim_end().ends_with('{')
-            && let Some(open) = line.find('(')
+            && let declaration = after_attribute(line)
+            && let Some(open) = declaration.find('(')
         {
+            let open = line.len() - declaration.len() + open;
             let start = line[..open]
                 .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
                 .map_or(0, |at| at + 1);

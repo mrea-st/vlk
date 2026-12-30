@@ -221,6 +221,25 @@ fn indirect_jumps(
     Some((indirect, tables))
 }
 
+/// Gives the calls of `before` the convention that the type declared for their pointer names,
+/// which no code tells. What they were lifted to pass is in the registers of another.
+fn name_conventions(before: &mut vlk_ir::ir::FunctionIr, after: &vlk_ir::ir::FunctionIr) {
+    use vlk_types::types::Convention;
+    for stmt in (before.code.blocks.iter_mut()).flat_map(|block| &mut block.stmts) {
+        let declared = stmt.at.and_then(|at| after.calls.pointer_calls.get(&at));
+        if let Some(CType::Function {
+            convention: named @ (Convention::SysV | Convention::Win64),
+            ..
+        }) = declared
+            && let Some(call) = stmt.call_mut()
+            && call.convention != *named
+        {
+            call.convention = *named;
+            call.args = None;
+        }
+    }
+}
+
 fn check(fixture: &Path, program: &vlk_program::program::Program, function: &Function) -> Check {
     let mut result = Check {
         lifted: false,
@@ -233,8 +252,9 @@ fn check(fixture: &Path, program: &vlk_program::program::Program, function: &Fun
         return result;
     };
     result.lifted = true;
-    let before = lifted.ir.clone();
+    let mut before = lifted.ir.clone();
     let after = optimize(program, lifted, None).unwrap().ir;
+    name_conventions(&mut before, &after);
     for ir in [&before, &after] {
         let Some(ssa) = crate::ssa::build(ir) else {
             continue;
@@ -515,8 +535,9 @@ fn explain_function() {
         .get(&addr)
         .expect("a function at that address");
     let lifted = lift_function(&program, function).unwrap_or_else(|error| panic!("{error}"));
-    let before = lifted.ir.clone();
+    let mut before = lifted.ir.clone();
     let after = optimize(&program, lifted, None).unwrap().ir;
+    name_conventions(&mut before, &after);
     let structured = vlk_render::render::structure::lower::lower(
         &after,
         &vlk_render::render::structure::structure_best(&after),

@@ -491,7 +491,13 @@ mod tests {
                     .find(|definition| definition.name == "struct flags")
                     .expect("flags definition");
                 assert_eq!((definition.size, definition.alignment), (4, Some(4)));
-                assert_eq!(definition.compatible_with, [convention]);
+                let either = [Convention::SysV, Convention::Win64];
+                let conventions = if isa == "x86_64" {
+                    &either[..]
+                } else {
+                    &[convention]
+                };
+                assert_eq!(definition.compatible_with, conventions);
                 assert!(
                     definition
                         .members

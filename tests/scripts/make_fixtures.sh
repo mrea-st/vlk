@@ -106,6 +106,13 @@ for isa in a64 x64; do
   rm "$OUT/member_types_$isa.o"
 done
 
+# Calls that follow another convention than the platform's.
+for opt in O0 O2; do
+  "${CC[@]}" -g $X64 "-$opt" -c "$CASES/dwarf/named_conventions.c" -o "$OUT/named_conventions.o"
+  ld.lld -m elf_x86_64 -e direct -o "$OUT/named_conventions.$opt.elf" "$OUT/named_conventions.o"
+  rm "$OUT/named_conventions.o"
+done
+
 # Stripped objects: function discovery after returns, tail calls and indirect tail calls.
 llvm-strip -s "$OUT/arm64_loops.o" -o "$OUT/arm64_loops_stripped.o"
 llvm-strip -s "$OUT/x64_loops.o" -o "$OUT/x64_loops_stripped.o"

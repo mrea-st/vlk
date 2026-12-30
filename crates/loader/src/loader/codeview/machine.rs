@@ -86,7 +86,7 @@ impl Machine {
                 Convention::Fastcall,
                 Convention::Thiscall,
             ],
-            Self::X64 => &[Convention::Win64],
+            Self::X64 => &[Convention::SysV, Convention::Win64],
             Self::Arm64 => &[Convention::WindowsArm64],
         }
     }

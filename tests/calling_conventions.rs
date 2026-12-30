@@ -1955,3 +1955,45 @@ fn registers_saved_above_a_probed_block_are_kept() {
     assert!(code.contains("holds(int64_t a0, int64_t a1)"), "{code}");
     assert!(!code.contains("undefined"), "{code}");
 }
+
+/// Without it the definition would compile to a function that takes its arguments elsewhere
+/// than its declaration, and its callers, say.
+#[test]
+fn a_definition_names_the_convention_of_its_declaration() {
+    let source = "#define OTHER __attribute__((CONVENTION, noinline))\n\
+                  struct three { int a, b, c; };\n\
+                  void take(void *);\n\
+                  int OTHER less(int a, int b) { return a - b; }\n\
+                  struct three plain(int a) { struct three t = { a, a + 1, a + 2 }; return t; }\n\
+                  int calls(int x) { return less(x, 3) + plain(x).c; }\n\
+                  void gives(void) { take((void *)less); take((void *)plain); }\n";
+    for (target, convention) in [
+        ("x86_64-linux-gnu", "ms_abi"),
+        ("x86_64-pc-windows-gnu", "sysv_abi"),
+        ("i386-linux-gnu", "fastcall"),
+        ("i386-linux-gnu", "stdcall"),
+        ("i686-pc-windows-gnu", "fastcall"),
+        ("i686-pc-windows-gnu", "stdcall"),
+    ] {
+        let target_flag = format!("--target={target}");
+        let define = format!("-DCONVENTION={convention}");
+        let flags = [target_flag.as_str(), "-O2", "-g", define.as_str()];
+        let Some(mut binary) = common::compiler::object("named-definition", &flags, source) else {
+            continue;
+        };
+        let attribute = format!("__attribute__(({convention})) ");
+        for name in ["less", "calls", "gives", "plain"] {
+            let address = binary.find(name).expect("a function").addr;
+            let code = binary.decompile(address, None).expect("decompiled");
+            let named = |function: &str| {
+                let of_function = format!("{function}(");
+                let mut lines = code.lines().filter(|line| !line.starts_with([' ', '/']));
+                let declared = lines.find(|line| line.contains(&of_function));
+                declared.map(|line| line.starts_with(&attribute))
+            };
+            let less = (name != "plain").then_some(true);
+            assert_eq!(named("less"), less, "{target} {convention}\n{code}");
+            assert_ne!(named("plain"), Some(true), "{target} {convention}\n{code}");
+        }
+    }
+}

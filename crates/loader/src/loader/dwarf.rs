@@ -712,7 +712,7 @@ pub fn entry_registers(image: &Image) -> rustc_hash::FxHashMap<u64, u32> {
     found
 }
 
-/// The functions declared to follow another convention of x86-64 than the platform's, with it.
+/// The functions declared to follow another convention than the platform's, with it.
 #[must_use]
 pub fn named_conventions(
     image: &Image,
@@ -728,18 +728,14 @@ pub fn named_conventions(
             let Ok(entry) = unit.entry(entry) else {
                 continue;
             };
-            let named = named_convention(&unit, &entry);
-            found.extend(
-                named
-                    .filter(|named| *named != platform)
-                    .map(|named| (low, named)),
-            );
+            let named = named_convention(&unit, &entry).filter(|named| *named != platform);
+            found.extend(named.map(|named| (low, named)));
         }
     }
     found
 }
 
-/// The convention of x86-64 that the function `entry` or the one it is a copy of names.
+/// The convention that the function `entry` or the one it is a copy of names.
 fn named_convention(
     unit: &Unit<EndianSlice<'_, RunTimeEndian>>,
     entry: &gimli::DebuggingInformationEntry<EndianSlice<'_, RunTimeEndian>>,
@@ -750,7 +746,7 @@ fn named_convention(
     let mut stated = std::iter::once(own).chain(
         (origins.iter()).filter_map(|origin| Some(declared_convention(&unit.entry(*origin).ok()?))),
     );
-    stated.find(|convention| matches!(convention, Convention::SysV | Convention::Win64))
+    stated.find(|convention| *convention != Convention::Cdecl)
 }
 
 /// How deep the types that a signature names are followed.
@@ -883,7 +879,8 @@ fn read_function_types(image: &Image, addr: u64, details: TypeDetails) -> Option
                 unit.entry(offset)
                     .is_ok_and(|origin| attribute(&origin, gimli::DW_AT_type).is_some())
             });
-        let abi = match named_convention(&unit, entry) {
+        let x86_64 = image.isa == vlk_base::target::Isa::X86_64;
+        let abi = match named_convention(&unit, entry).filter(|_| x86_64) {
             Some(named) => layout::plain_types(&unit).map(|()| image.abi(named)),
             None => image
                 .platform_abi()

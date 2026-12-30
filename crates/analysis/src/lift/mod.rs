@@ -79,7 +79,9 @@ use vlk_ir::ir::{Block, Call, Expr, Stmt, StmtKind, visit};
 use vlk_loader::loader::Image;
 use vlk_program::program::{Program, Returned, Summary};
 
-pub use convention::{callee_cleanup, convention_of, language_convention, pointer_convention};
+pub use convention::{
+    callee_cleanup, convention_of, language_convention, named_convention, pointer_convention,
+};
 pub(crate) use convention::{only_stored, write_barrier_arguments, write_barrier_buffer};
 
 /// A signed operand in the text of an instruction.

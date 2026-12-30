@@ -112,6 +112,7 @@ fn application_of_blocks(
         returned: Some(64),
         narrow_results: BTreeSet::new(),
         single_arguments: BTreeMap::new(),
+        declared_calls: BTreeSet::new(),
         scratch_reads: BTreeMap::new(),
         narrow_registers: BTreeSet::new(),
         entry_pairs: BTreeMap::new(),
@@ -551,7 +552,7 @@ fn a_call_through_a_declared_pointer_passes_all_that_the_declaration_names() {
     };
     let whole = |register: &RegisterIndex| Expr::reg(*register, 64);
     let named = |count: usize| Some(registers[..count].iter().map(whole).collect::<Vec<_>>());
-    let verdict = |before, args, declared: Option<usize>| {
+    let application = |before, after: &FunctionIr, declared: Option<usize>| {
         let pointer_arguments = declared.map(|count| {
             let values = registers[..count].iter().map(whole).collect();
             let renamed = false;
@@ -567,23 +568,36 @@ fn a_call_through_a_declared_pointer_passes_all_that_the_declaration_names() {
             pointer_arguments: pointer_arguments.into_iter().collect(),
             ..Default::default()
         };
-        let application = application_with("test", of(before, false), &of(args, true), &callees);
+        application_with("test", before, after, &callees)
+    };
+    let verdict = |before, args, declared: Option<usize>| {
+        let application = application(of(before, false), &of(args, true), declared);
         product::check(&application, 50_000_000, 1_000_000_000)
     };
     for before in [None, named(2), named(3)] {
-        assert_eq!(
-            verdict(before.clone(), named(2), Some(2)),
-            product::Verdict::Proved,
-            "{before:?}"
-        );
+        let application = application(of(before.clone(), false), &of(named(2), true), Some(2));
+        let check = product::check_measured(&application, 50_000_000, 1_000_000_000, None, None);
+        assert_eq!(check.verdict, product::Verdict::Proved, "{before:?}");
+        let assumed = product::Assumption::DeclaredPointer;
+        assert!(check.assumed.contains(&assumed), "{before:?}");
     }
     // The address of a result in memory is the first of them: the list of the declared
     // parameters alone is one short.
     let short = verdict(None, named(1), Some(2));
-    assert!(
-        matches!(short, product::Verdict::NotProved { .. }),
-        "{short:?}"
-    );
+    assert_ne!(short, product::Verdict::Proved);
+    // So is one that leaves out an argument that is zero.
+    let zero = |mut ir: FunctionIr| {
+        let second = RegRef {
+            index: registers[1],
+            width: 64,
+        };
+        let set = Stmt::assign(second, Expr::number(0));
+        ir.code.blocks[0].stmts.insert(0, set);
+        ir
+    };
+    let short = application(zero(of(None, false)), &zero(of(named(1), true)), Some(2));
+    let short = product::check(&short, 50_000_000, 1_000_000_000);
+    assert_ne!(short, product::Verdict::Proved);
     let swapped = named(2).map(|args| args.into_iter().rev().collect());
     let swapped = verdict(None, swapped, Some(2));
     assert!(

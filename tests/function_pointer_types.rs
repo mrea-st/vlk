@@ -595,3 +595,36 @@ fn a_called_member_of_a_union_is_none_of_them() {
         }
     }
 }
+
+/// What a unit defines is read once for all its functions, whichever is first.
+#[test]
+fn a_structure_is_passed_alike_whichever_function_is_read_first() {
+    let source = "#define OTHER __attribute__((CONVENTION))\n\
+                  struct pair { long long a, b; };\n\
+                  long long OTHER other(struct pair p) { return p.a - p.b; }\n\
+                  long long calls(struct pair (OTHER *f)(struct pair), long long x) {\n\
+                      struct pair p = { x, 7 }; return f(p).a + 1; }\n\
+                  long long own(struct pair (*f)(struct pair), long long x) {\n\
+                      struct pair p = { x, 7 }; return f(p).a + 1; }\n";
+    for (target, convention) in [
+        ("x86_64-linux-gnu", "ms_abi"),
+        ("x86_64-pc-windows-gnu", "sysv_abi"),
+    ] {
+        let target_flag = format!("--target={target}");
+        let define = format!("-DCONVENTION={convention}");
+        let flags = [target_flag.as_str(), "-O2", "-g", define.as_str()];
+        let printed = |names: [&str; 3]| {
+            let mut binary = common::compiler::object("first-read", &flags, source)?;
+            let mut printed = names.map(|name| (name.to_owned(), decompiled(&mut binary, name)));
+            printed.sort();
+            Some(printed)
+        };
+        let Some(first) = printed(["calls", "own", "other"]) else {
+            continue;
+        };
+        for (_, code) in &first {
+            assert!(!code.contains("unknown call arguments"), "{target}\n{code}");
+        }
+        assert_eq!(Some(first), printed(["other", "own", "calls"]), "{target}");
+    }
+}

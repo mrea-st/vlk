@@ -351,7 +351,12 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
             || ret.clone(),
             |results| CType::Named(super::super::results::type_name(results)),
         );
-        let pointer = super::super::declaration(&ret, "(*)()");
+        let convention = match pointer_type(call, ctx) {
+            Some(CType::Function { convention, .. }) => Some(*convention),
+            _ => direct.and_then(|target| ctx.ir.callee(target)?.convention),
+        };
+        let attribute = convention.map_or("", vlk_types::types::Convention::attribute);
+        let pointer = super::super::declaration(&ret, &format!("({attribute}*)()"));
         format!("/* unresolved call signature */ (({pointer}){callee})")
     } else {
         callee

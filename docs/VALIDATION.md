@@ -504,6 +504,8 @@ The whole-function check assumes the following:
   memory. The concrete runs that rule out invariant candidates start the stack pointer at a
   full-width value, apart from the small values they may give other registers and memory, so that
   no run starts with a frame address outside the frame bases.
+- A pointer a call goes through has the type the pass finds declared for it: the call passes what
+  that type takes, on both sides. The check does not find the declaration itself.
 - For a pass that replaces loads of constant addresses by what they read, memory holds the bytes
   of the binary's constant data those loads read, on entry and after every call, and a store leaves
   them as they are, so a load of a constant address among them reads them. Constant data is the

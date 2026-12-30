@@ -34,6 +34,9 @@ pub enum Assumption {
     ExtendedResult,
     /// A callee takes no result address, as its summary or declaration has it.
     NoResultAddress,
+    /// A pointer a call goes through has the type the pass finds declared for it, which
+    /// tells what the call passes.
+    DeclaredPointer,
     /// A callee takes a single-precision float in the low half of a register, as its
     /// declaration or summary has it.
     SingleArgument,
@@ -80,7 +83,7 @@ pub enum Assumption {
 }
 
 impl Assumption {
-    pub const ALL: [Self; 33] = [
+    pub const ALL: [Self; 34] = [
         Self::UnreadResult,
         Self::UnseenCallers,
         Self::AlignedStack,
@@ -95,6 +98,7 @@ impl Assumption {
         Self::NarrowCallee,
         Self::ExtendedResult,
         Self::NoResultAddress,
+        Self::DeclaredPointer,
         Self::SingleArgument,
         Self::PassedByScratch,
         Self::VectorScratch,
@@ -146,6 +150,7 @@ impl Assumption {
             Self::NarrowCallee => "a callee's summary: it returns a 32-bit value",
             Self::ExtendedResult => "a callee extends a narrow result",
             Self::NoResultAddress => "a callee's summary: it takes no result address",
+            Self::DeclaredPointer => "a called pointer has the type the pass finds declared for it",
             Self::SingleArgument => "a callee's parameters: it takes a single-precision float",
             Self::PassedByScratch => "a call takes no argument in scratch it passes by",
             Self::VectorScratch => {

@@ -1070,6 +1070,13 @@ fn case(
         return Err(UNPRINTED.to_owned().into());
     };
     let optimized = analysis.ir.clone();
+    if names_another_convention(&optimized, binary.image().format) {
+        return Err(
+            "follows another convention than the program's, or calls a function that does"
+                .to_owned()
+                .into(),
+        );
+    }
     let Ok(rendered) = binary.decompile_with_dependencies(function.addr, None) else {
         return Err(UNPRINTED.to_owned().into());
     };
@@ -1684,6 +1691,18 @@ fn case(
     })
 }
 
+/// Whether `ir`, x86-64 code, or a function it calls follows the convention of the other
+/// platforms: arguments and results are placed and read as the program's own has them.
+fn names_another_convention(ir: &FunctionIr, format: Format) -> bool {
+    let another = |convention: Convention| {
+        matches!(convention, Convention::SysV | Convention::Win64)
+            && convention != Convention::of(ir.isa, format, false)
+    };
+    let stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
+    let mut calls = stmts.filter_map(vlk::ir::Stmt::call);
+    another(ir.declaration.convention) || calls.any(|call| another(call.convention))
+}
+
 /// The bytes of the float each call of `lifted`, i386 code, returns on the
 /// x87 stack, by the callee's address; or why its calls are not run.
 fn x87_results(lifted: &FunctionIr, optimized: &FunctionIr) -> Result<BTreeMap<u64, u8>, String> {
@@ -2193,6 +2212,7 @@ fn function_name(code: &str, address: u64) -> Option<String> {
     let mut lines = code.lines();
     lines.find(|line| line.starts_with("/* vlk pseudo-C: ") && line.ends_with(&marker))?;
     let line = lines.find(|line| line.ends_with('{') && line.contains('('))?;
+    let line = super::after_attribute(line);
     let before = &line[..line.find('(')?];
     let start = before
         .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))

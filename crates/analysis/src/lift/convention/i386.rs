@@ -36,7 +36,7 @@ pub(super) fn properties(program: &Program, addr: u64) -> (Convention, Option<u1
     {
         return (properties.0, Some(properties.1));
     }
-    let named = named_convention(function);
+    let named = super::named_convention(program, addr);
     let Some(size) = function.size else {
         return (named.unwrap_or(Convention::Cdecl), None);
     };
@@ -109,7 +109,7 @@ fn declared_registers(program: &Program) -> &FxHashMap<u64, u32> {
 }
 
 /// The convention a decorated name tells.
-fn named_convention(function: &Function) -> Option<Convention> {
+pub(super) fn decorated_convention(function: &Function) -> Option<Convention> {
     decoration(function).map(|(convention, _)| convention)
 }
 
@@ -140,7 +140,7 @@ fn on_the_stack(program: &Program, target: u64, bytes: u16) -> Option<u16> {
     for caller in crate::lift::transfers::callers(program, target).iter() {
         let function = image.functions.get(caller);
         let size = function.and_then(|function| function.size);
-        let hands_on = function.and_then(named_convention) == Some(Convention::Fastcall);
+        let hands_on = function.and_then(decorated_convention) == Some(Convention::Fastcall);
         let flow_with = |removed: u16| {
             flow_calling(program, *caller, size?, |called| {
                 if called == target {
@@ -1110,7 +1110,7 @@ fn register_inputs(program: &Program) -> FxHashMap<u64, I386Inputs> {
             && image
                 .functions
                 .get(&addr)
-                .is_some_and(|function| named_convention(function).is_none())
+                .is_some_and(|function| decorated_convention(function).is_none())
     };
     solve(
         &flows,

@@ -534,7 +534,11 @@ fn structures_with_unions_enumerations_and_bit_fields_are_defined() {
                 .iter()
                 .find(|definition| definition.name == name)
                 .unwrap_or_else(|| panic!("{extension}: {name}"));
-            assert_eq!(definition.compatible_with, [Convention::Win64], "{name}");
+            assert_eq!(
+                definition.compatible_with,
+                [Convention::SysV, Convention::Win64],
+                "{name}"
+            );
             definition.members.join(" ")
         };
         assert_eq!(members("struct bits"), "uint8_t gap_0x0[0x1];");
@@ -791,7 +795,10 @@ fn members_that_overlap_are_laid_out_as_the_union_they_were_in() {
     let narrow = read(leaf::UNION, &[inner[0], inner[1], (0x74, "c", 0)], 8);
     let (definition, _) = &narrow.definitions()[&0x1001];
     assert_eq!(definition.members, ["int32_t c;", "uint8_t gap_0x0[0x8];"]);
-    assert_eq!(definition.compatible_with, [Convention::Win64]);
+    assert_eq!(
+        definition.compatible_with,
+        [Convention::SysV, Convention::Win64]
+    );
 
     let shifted = inner.map(|(ty, name, at)| (ty, name, at + 8));
     let members = [&[(0x74, "first", 0)][..], &shifted, &[(0x74, "last", 16)]].concat();
@@ -813,7 +820,10 @@ fn members_that_overlap_are_laid_out_as_the_union_they_were_in() {
             "uint8_t gap_0x14[0x4];"
         ]
     );
-    assert_eq!(definition.compatible_with, [Convention::Win64]);
+    assert_eq!(
+        definition.compatible_with,
+        [Convention::SysV, Convention::Win64]
+    );
     // A member in the middle of another is of no union that starts there.
     let types = read(leaf::STRUCTURE, &[(0x13, "a", 0), (0x74, "b", 4)], 8);
     assert!(types.layout(0x1001, 16).is_none());
