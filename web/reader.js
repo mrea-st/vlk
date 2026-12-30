@@ -78,7 +78,7 @@ function draw(body) {
   written = undefined;
   code.replaceChildren(...folded(lines, body));
   body.lines.forEach(([mark], at) => mark && note(`;${mark}`) && drawComment(at));
-  for (const block of code.querySelectorAll(".block")) sizes.observe(block);
+  watch();
 }
 
 /** Only the lines that show the name or carry the comment are drawn again. */
@@ -188,7 +188,19 @@ function hold(place = held) {
   placed = code.scrollTop;
 }
 
-const sizes = new ResizeObserver(() => hold());
+/** @type {WeakMap<Element, number>} */
+const heights = new WeakMap();
+const watch = () => code.querySelectorAll(".block").forEach((block) => sizes.observe(block));
+
+/** To hold a line may bring other blocks near the view, whose heights are seen in the next frame. */
+const sizes = new ResizeObserver((entries) => {
+  const changed = entries.filter(({ target, contentRect }) => heights.get(target) !== contentRect.height);
+  if (!changed.length) return;
+  for (const { target, contentRect } of changed) heights.set(target, contentRect.height);
+  sizes.disconnect();
+  hold();
+  requestAnimationFrame(watch);
+});
 
 /** The first line in view; closed folds have no height. */
 function firstLine() {

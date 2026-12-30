@@ -382,6 +382,10 @@ main,
   font-size: 12px;
   cursor: pointer;
 }
+/* The width that rows wrap at does not depend on how many lines they take. */
+.wrapping {
+  overflow: hidden scroll;
+}
 .wrapping .row {
   align-items: start;
   padding-block: calc((var(--row) - var(--line)) / 2);
