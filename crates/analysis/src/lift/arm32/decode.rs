@@ -1,5 +1,6 @@
 use super::instruction::{self, Instruction, Op};
 use crate::lift::Decoded;
+use rustc_hash::FxHashSet;
 use vlk_ir::ir::Cond;
 use vlk_loader::loader::{ArmMode, Image};
 
@@ -31,8 +32,42 @@ pub(in crate::lift) fn decode(
     bytes: &[u8],
     addr: u64,
 ) -> (Vec<Decoded<Step>>, Option<String>) {
-    let (decoded, stop) = instructions(image, bytes, addr);
+    let (mut decoded, stop) = instructions(image, bytes, addr);
+    end_before_literals(&mut decoded);
     (guard(decoded), stop)
+}
+
+/// Drops what the words the function itself loads as data decode as where code would run
+/// into them: no instruction does, so the one before does not go on.
+fn end_before_literals(decoded: &mut Vec<Decoded<Step>>) {
+    let mut words: FxHashSet<u64> = FxHashSet::default();
+    let mut targets: FxHashSet<u64> = FxHashSet::default();
+    let mut runs = true;
+    decoded.retain(|step| {
+        let entered = targets.contains(&step.pc);
+        if entered {
+            words.remove(&(step.pc & !3));
+        }
+        let data = |at: u64| words.contains(&(at & !3));
+        if runs && !entered && (data(step.pc) || data(step.next - 1)) {
+            runs = false;
+            return false;
+        }
+        runs |= entered;
+        if runs
+            && let Step::Execute {
+                condition,
+                instruction,
+                target,
+                ..
+            } = &step.instruction
+        {
+            words.extend(instruction.literal_word(step.pc));
+            targets.extend(target);
+            runs = condition.is_some() || !instruction.ends();
+        }
+        true
+    });
 }
 
 /// Whether the instruction may need a branch past it to run under a

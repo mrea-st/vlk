@@ -819,6 +819,28 @@ fn decoding_goes_on_past_an_undecodable_instruction() {
     assert!(decoded.iter().any(|d| d.pc == 12 && d.next == 14));
 }
 
+/// A call before it does not return, and what goes on elsewhere may still follow the word.
+#[test]
+fn code_does_not_run_into_a_word_it_loads() {
+    let pcs = |halves: &[u16]| -> Vec<u64> {
+        let code: Vec<u8> = halves.iter().flat_map(|half| half.to_le_bytes()).collect();
+        let mut image = Image::from_code(Isa::Arm32, 0, code.clone());
+        image.arm_modes.insert(0, ArmMode::Thumb);
+        let (decoded, stop) = decode(&image, &code, 0);
+        assert!(stop.is_none(), "{stop:?}");
+        decoded.iter().map(|step| step.pc).collect()
+    };
+    // ldr r3, [pc, #4]; str r3, [r3]; isb; the word 0xe000ed08, which decodes as stc
+    let word = [0x4b01, 0x601b, 0xf3bf, 0x8f6f, 0xed08, 0xe000];
+    assert_eq!(pcs(&word), [0, 2, 4]);
+    // cbz r0, 12; ldr r3, [pc, #4]; bl 0x100; the word; bx lr
+    let past = [0xb120, 0x4b01, 0xf000, 0xf87c, 0xed08, 0xe000, 0x4770];
+    assert_eq!(pcs(&past), [0, 2, 4, 12]);
+    // ldr r3, [pc, #0]; b 4; movs r0, #1; bx lr: a branch enters the word.
+    let entered = [0x4b00, 0xe7ff, 0x2001, 0x4770];
+    assert_eq!(pcs(&entered), [0, 2, 4, 6]);
+}
+
 #[test]
 fn vector_and_fixed_point_encodings_print_as_the_assembler() {
     for (word, text) in [

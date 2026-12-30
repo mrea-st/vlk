@@ -1949,20 +1949,38 @@ pub(super) fn set_by_callers(
 
 /// Whether the calls of the function at `addr` show that `register` passes it nothing: none has
 /// anything put there for it alone, and one finds there what other code left. What each still
-/// holds from the entry of its own function may be a parameter that it hands on.
+/// holds from the entry of its own function may be a parameter that it hands on, unless the
+/// calls of that function show that it is none.
 pub(super) fn left_over(program: &Program, addr: u64, register: RegisterIndex) -> bool {
+    found_left(program, addr, register, &mut FxHashSet::default())
+}
+
+fn found_left(
+    program: &Program,
+    addr: u64,
+    register: RegisterIndex,
+    seen: &mut FxHashSet<u64>,
+) -> bool {
+    if !seen.insert(addr) {
+        return false;
+    }
     let callers = crate::lift::transfers::callers(program, addr);
     if written_by(program, &callers, addr, register) {
         return false;
     }
-    let states: Vec<Vec<Register>> = callers
-        .iter()
-        .filter_map(|caller| states_in(program, *caller, addr, register, false))
-        .flatten()
-        .collect();
-    let mut last = states.iter().filter_map(|states| states.last());
-    last.clone().all(|state| *state != Register::Set)
-        && last.any(|state| *state != Register::Entered)
+    let mut left = false;
+    let mut handing = Vec::new();
+    for caller in callers.iter() {
+        let sites = states_in(program, *caller, addr, register, false).unwrap_or_default();
+        for state in sites.iter().filter_map(|states| states.last()) {
+            match state {
+                Register::Set => return false,
+                Register::Entered => handing.push(*caller),
+                _ => left = true,
+            }
+        }
+    }
+    left || (handing.iter()).any(|caller| found_left(program, *caller, register, seen))
 }
 
 fn shown_unset(program: &Program, addr: u64, register: RegisterIndex, handed: bool) -> bool {

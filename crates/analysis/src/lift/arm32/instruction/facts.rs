@@ -369,7 +369,10 @@ impl Instruction {
     pub fn ends(&self) -> bool {
         self.condition.is_none()
             && self.written() >> PC != 0
-            && !matches!(self.op, Op::Call { .. } | Op::CallRegister { .. })
+            && !matches!(
+                self.op,
+                Op::Call { .. } | Op::CallRegister { .. } | Op::BranchZero { .. }
+            )
     }
 
     /// Whether the instruction goes back to the caller where it runs: through the link

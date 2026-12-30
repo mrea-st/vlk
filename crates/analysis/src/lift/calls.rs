@@ -2036,6 +2036,10 @@ pub(crate) fn call(
         target,
         args,
         floats_named,
+        undecided: known.as_ref().is_some_and(|summary| {
+            let taken = summary.arguments.as_ref();
+            summary.first_unsettled && taken.is_none_or(|taken| taken.values.is_empty())
+        }),
         outputs,
         clobbers,
         argument_bytes,

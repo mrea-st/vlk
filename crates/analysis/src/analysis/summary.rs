@@ -1087,6 +1087,7 @@ fn merge(current: Summary, next: Summary, convention: Convention) -> Summary {
         },
         noreturn: current.noreturn || next.noreturn,
         stack_results: current.stack_results.max(next.stack_results),
+        first_unsettled: next.first_unsettled,
         stack_bytes: next.stack_bytes,
         indirect_result: current.indirect_result || next.indirect_result,
         narrow_return: current.narrow_return && next.narrow_return,
@@ -1188,14 +1189,23 @@ fn recover_signature(
                 | vlk_types::types::Convention::Elfv2
                 | vlk_types::types::Convention::GoArm64
         );
-    let nothing = super::results::ignored_by_callers(program, function.addr)
-        && (alone || super::import_arguments::left_over(program, function.addr, result));
-    if !beside && !nothing {
+    let ignored = super::results::ignored_by_callers(program, function.addr);
+    let nothing =
+        ignored && (alone || super::import_arguments::left_over(program, function.addr, result));
+    let unsettled = !beside
+        && !nothing
+        && ignored
+        && signature.only_returned.contains(result)
+        && !super::import_arguments::set_by_callers(program, function.addr, result).0;
+    if !beside && !nothing && !unsettled {
         return signature;
     }
     let mut returning_nothing = blocks.to_vec();
     super::lifted::set_returns(&mut returning_nothing, &vlk_ir::ir::Expr::number(0));
-    recover(&returning_nothing)
+    signature::Signature {
+        first_unsettled: unsettled,
+        ..recover(&returning_nothing)
+    }
 }
 
 fn argument_count(
@@ -1519,6 +1529,7 @@ fn compute(
                 _ => (0, 0),
             }
         }),
+        first_unsettled: signature.first_unsettled,
         stack_bytes: signature.stack_bytes,
         indirect_result: signature.indirect_result,
         narrow_return,

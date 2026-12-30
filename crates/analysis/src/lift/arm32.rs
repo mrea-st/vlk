@@ -397,6 +397,10 @@ impl Lifter<'_> {
                 (cond, width, &lhs, &rhs),
             )
         {
+            let (before, chosen) = self.out.stmts.split_at_mut(first);
+            for write in chosen.iter() {
+                complete_choice(before, write);
+            }
             return false;
         }
         let mut body = self.out.stmts.split_off(first);
@@ -531,6 +535,53 @@ fn select_writes(
         }
     }
     true
+}
+
+/// Where `write` keeps the value of a register unless a condition holds, and the last write
+/// of the register in `before` was made where the opposite one holds, has that one write in
+/// either case: `write` replaces what it leaves wherever it did not run. The two then keep
+/// nothing of what the register held. Nothing between them may change what decides.
+fn complete_choice(before: &mut [Stmt], write: &Stmt) {
+    let chosen = |stmt: &Stmt| match &stmt.kind {
+        StmtKind::Assign {
+            dest,
+            value: Expr::Select(select),
+            ..
+        } if matches!(select.els, Expr::Reg { index, .. } if index == dest.index) => {
+            Some((dest.index, select.clone()))
+        }
+        _ => None,
+    };
+    let Some((register, write)) = chosen(write) else {
+        return;
+    };
+    let mut compared = FxHashSet::default();
+    vlk_ir::ir::visit::collect_reads(&write.lhs, &mut compared);
+    vlk_ir::ir::visit::collect_reads(&write.rhs, &mut compared);
+    if compared.contains(&register) || vlk_ir::ir::visit::reads_register(&write.then, register) {
+        return;
+    }
+    for stmt in before.iter_mut().rev() {
+        if let Some((other, first)) = chosen(stmt)
+            && other == register
+        {
+            if first.cond == write.cond.invert()
+                && (first.width, &first.lhs, &first.rhs) == (write.width, &write.lhs, &write.rhs)
+                && let StmtKind::Assign { value, .. } = &mut stmt.kind
+            {
+                *value = first.then;
+            }
+            return;
+        }
+        if !matches!(stmt.kind, StmtKind::Assign { .. })
+            || vlk_ir::ir::visit::statement_reads_register(stmt, register)
+            || vlk_ir::ir::visit::statement_writes_register(stmt, register)
+            || (compared.iter())
+                .any(|read| vlk_ir::ir::visit::statement_writes_register(stmt, *read))
+        {
+            return;
+        }
+    }
 }
 
 #[cfg(test)]

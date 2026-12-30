@@ -10,6 +10,9 @@ use super::Arguments;
 pub struct Summary {
     /// The arguments it takes, where anything tells them.
     pub arguments: Option<Arc<Arguments>>,
+    /// Nothing tells whether it takes a first one, which `arguments` leaves out: its code
+    /// leaves alone what is there, and its callers have there what they were entered with.
+    pub first_unsettled: bool,
     /// The results it writes past its stack arguments under Go's assembly
     /// ABI, in order: offset from the first argument, and width in bytes.
     /// A zero width ends them.

@@ -30,6 +30,8 @@ pub struct Signature {
     /// Those of them that only a return reads: the function may return an argument as it
     /// got it, or nothing.
     pub(super) only_returned: vlk_types::types::Registers,
+    /// Nothing tells whether it takes a first argument, which the parameters leave out.
+    pub(super) first_unsettled: bool,
     /// Those that only calls read, with the block and the statement of each.
     pub(super) only_passed: Vec<(RegisterIndex, Vec<(usize, usize)>)>,
     pub ret: CType,
@@ -1296,6 +1298,7 @@ fn recover_in(
     Signature {
         params,
         unset,
+        first_unsettled: false,
         inputs: known_inputs.then_some(incoming),
         only_passed: read_at
             .iter()

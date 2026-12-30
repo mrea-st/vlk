@@ -155,6 +155,7 @@ fn named(image: &Image, name: &str, imported: bool) -> Summary {
         arguments,
         noreturn,
         stack_results: [(0, 0); 9],
+        first_unsettled: false,
         stack_bytes: None,
         indirect_result: false,
         narrow_return: prototype.is_some_and(vlk_prototypes::prototypes::Prototype::narrow_return),

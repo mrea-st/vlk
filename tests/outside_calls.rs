@@ -1720,19 +1720,64 @@ fn an_unread_result_left_as_it_came_is_no_parameter() {
              1: movs r0, #3; bl ext; pop {r4, pc}",
             0,
         ),
-        ("handed", "cpsid i; bx lr", 1),
+        // Its caller has there what it was entered with, which settles nothing.
+        ("handed", "cpsid i; bx lr", 0),
         ("ignores", "bx lr", 1),
         ("same", "nop; bx lr", 1),
+        // Its only caller hands on what it was entered with, which is nothing.
+        ("below", "bx lr", 0),
+        (
+            "above",
+            "push {r4, lr}; bl below; movs r0, #7; bl ext; pop {r4, pc}",
+            0,
+        ),
+        // One of the two writes: the call after it finds nothing of what the register held.
+        ("beside", "bx lr", 0),
+        (
+            "chosen",
+            "push {r4, r5, r6, lr}; mov r5, r0; mov r4, r1; bl beside; cmp r4, #0; ite eq; \
+             moveq r0, r5; movne r0, #1; pop {r4, r5, r6, pc}",
+            2,
+        ),
     ];
-    let callers = "void quiet(void), perhaps(void), handed(int), ignores(int); int same(int); int ext(int);\n\
+    let callers = "void quiet(void), perhaps(void), handed(int), ignores(int); int same(int); void beside(void), above(void); int chosen(int, int); int ext(int);\n\
         void one(int a) { ext(a); quiet(); perhaps(); ignores(1); ext(5); }\n\
-        int two(int a) { handed(a); quiet(); perhaps(); ignores(2); return same(a) + 1; }";
+        int two(int a) { handed(a); quiet(); perhaps(); ignores(2); return same(a) + 1; }\n\
+        int three(int a, int b) { ext(a); beside(); return chosen(a, b) + 1; }\n\
+        void four(int a) { ext(a); above(); }";
     assert_parameters(
         "thumbv7m-none-eabi",
         ".thumb; .syntax unified;",
         &functions,
         callers,
     );
+}
+
+/// Where every caller has there what it was entered with, nothing tells whether such a function
+/// takes an argument. It is printed without one, and its calls have a note. A function that a
+/// caller sets one for takes it.
+#[test]
+fn a_call_whose_only_argument_nothing_settles_is_noted() {
+    let source = "__asm__(\".text; .thumb; .syntax unified; .globl vague; .type vague, %function; \
+        vague: cpsid i; bx lr; .size vague, .-vague; .globl told; .type told, %function; \
+        told: cpsid f; bx lr; .size told, .-told\");\n\
+        void vague(int), told(int); int ext(int);\n\
+        void one(int a) { vague(a); told(a); ext(5); }\n\
+        void two(int a) { vague(a); told(3); ext(6); }";
+    let flags = ["--target=thumbv7m-none-eabi", "-O2"];
+    let Some(mut binary) = common::compiler::object("unsettled", &flags, source) else {
+        return;
+    };
+    for (name, told) in [("one", ""), ("two", "3")] {
+        let address = binary.find(name).unwrap().addr;
+        let code = binary.decompile(address, None).unwrap();
+        let noted = code
+            .lines()
+            .find(|line| line.contains("unknown call arguments"));
+        let noted = noted.unwrap_or_else(|| panic!("{code}"));
+        assert!(noted.ends_with(" vague();"), "{code}");
+        assert!(code.contains(&format!("    told({told}")), "{code}");
+    }
 }
 
 /// The second word of a result that a function leaves as it came on one way, with a test of it

@@ -848,6 +848,17 @@ fn conditional_writes_select_between_the_written_and_kept_values() {
                 arm(&[0xe150_0001, k | 0x03a0_2001, n | 0x03a0_2000]),
             ),
         ];
+        // One of the two writes: the first keeps nothing of what the register held.
+        for (mode, bytes) in &selected {
+            let line = lifted_line(bytes.clone(), *mode);
+            let first = (line.iter())
+                .find(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, 2))
+                .expect("a write");
+            assert!(
+                !vlk_ir::ir::visit::statement_reads_register(first, 2),
+                "{mode:?}/{cond:?}: {line:?}"
+            );
+        }
         // mov r2, #1; cmp r0, r1; it !c; mov!c r2, #0
         let cleared = [
             (
