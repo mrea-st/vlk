@@ -840,6 +840,23 @@ pub(super) fn declared_calls(
     calls
 }
 
+/// The convention `call` follows where the function it reaches has the type `function`: on
+/// x86-64 a type may name another than the platform's, whatever that of the caller is.
+fn convention_named(
+    image: &vlk_loader::loader::Image,
+    function: &CType,
+    call: &Call,
+) -> Convention {
+    match function {
+        _ if image.isa != vlk_base::target::Isa::X86_64 => call.convention,
+        CType::Function {
+            convention: named @ (Convention::SysV | Convention::Win64),
+            ..
+        } => *named,
+        _ => Convention::of(image.isa, image.format, false),
+    }
+}
+
 /// What [`DeclaredCall::passed`] has for `call` of a function of the type `function`.
 fn declared_arguments(
     image: &vlk_loader::loader::Image,
@@ -851,18 +868,23 @@ fn declared_arguments(
     use crate::conventions::declared::{
         callee_declaration, has_aggregate, has_wide_scalar, integers_passed, pointed,
     };
-    let types = pointed(image, &declared.types, function, call.convention)?;
+    let convention = convention_named(image, function, call);
+    // The registers another convention passes arguments in may be gone.
+    if rewritten && convention != call.convention {
+        return None;
+    }
+    let types = pointed(image, &declared.types, function, convention)?;
     let plain = callee_declaration(&types);
-    let scalars = !call.convention.splits_wide_arguments()
-        && !has_aggregate(&types)
-        && !has_wide_scalar(&types);
+    let scalars =
+        !convention.splits_wide_arguments() && !has_aggregate(&types) && !has_wide_scalar(&types);
     let composite = super::abi::pointed_composite(&types, &declared.unit);
     if !rewritten && let Some(signature) = composite.as_ref().or(scalars.then_some(&plain)) {
         let abi = signature.abi.as_ref().ok()?;
         let none = |_: &[Expr]| Vec::new();
-        let values = super::composites::passed(image, call.kind, call.convention, abi, none)?;
+        let values = super::composites::passed(image, call.kind, convention, abi, none)?;
         let arguments = PointerArguments {
             values,
+            convention,
             renamed: false,
         };
         return Some((composite, arguments));
@@ -871,6 +893,7 @@ fn declared_arguments(
     let whole = |register| Expr::reg(register, vlk_arch::arch::register_bits(image.isa, register));
     let arguments = PointerArguments {
         values: registers.into_iter().map(whole).collect(),
+        convention,
         renamed: rewritten,
     };
     Some((None, arguments))
@@ -893,12 +916,18 @@ pub(super) fn pass_declared(
             // What is no integer may be in a register no list shows.
             if let CType::Function { params, .. } = &found.function {
                 let shown = |ty: &CType| ty.integer().is_some() || ty.is_pointer();
-                call.undecided |= !params.iter().all(shown);
+                call.undecided |= convention_named(image, &found.function, call) != call.convention
+                    || !params.iter().all(shown);
             }
             continue;
         };
-        let PointerArguments { values, renamed } = arguments;
+        let PointerArguments {
+            values,
+            convention,
+            renamed,
+        } = arguments;
         let count = values.len();
+        call.convention = convention;
         match &mut call.args {
             Some(args) if renamed && !call.floats_named && args.len() >= count => {
                 args.truncate(count);

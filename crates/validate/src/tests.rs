@@ -555,7 +555,13 @@ fn a_call_through_a_declared_pointer_passes_all_that_the_declaration_names() {
         let pointer_arguments = declared.map(|count| {
             let values = registers[..count].iter().map(whole).collect();
             let renamed = false;
-            (0x10, PointerArguments { values, renamed })
+            let convention = Convention::SysV;
+            let arguments = PointerArguments {
+                values,
+                convention,
+                renamed,
+            };
+            (0x10, arguments)
         });
         let callees = vlk_analysis::observer::Callees {
             pointer_arguments: pointer_arguments.into_iter().collect(),

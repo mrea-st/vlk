@@ -432,3 +432,71 @@ fn a_structure_a_declared_pointer_returns_is_taken_whole() {
         }
     }
 }
+
+/// On x86-64 a type may name another convention than the platform's.
+#[test]
+fn a_call_through_a_pointer_follows_the_convention_its_type_names() {
+    let source = "#define OTHER __attribute__((CONVENTION))\n\
+                  struct ops { long tag; long (OTHER *two)(int, int); };\n\
+                  int parameter(int x, long (OTHER *f)(int, int)) { return f(x + 1, 7) + 1; }\n\
+                  int member(int x, struct ops *o) { return o->two(x + 1, 7) + 1; }\n\
+                  long six(int x, long (OTHER *f)(int, int, int, int, int, int)) {\n\
+                      return f(x, 1, 2, 3, 4, 5); }\n\
+                  double real(double x, double (OTHER *f)(int, double)) { return f(3, x); }\n";
+    for (target, convention) in [
+        ("x86_64-linux-gnu", "ms_abi"),
+        ("x86_64-pc-windows-gnu", "sysv_abi"),
+    ] {
+        let target_flag = format!("--target={target}");
+        let define = format!("-DCONVENTION={convention}");
+        let flags = [target_flag.as_str(), "-O2", "-g", define.as_str()];
+        let Some(mut binary) = common::compiler::object("named-convention", &flags, source) else {
+            continue;
+        };
+        for (name, call) in [
+            ("parameter", "f((uint32_t)x + 1, 7) + 1"),
+            ("member", "o->two((uint32_t)x + 1, 7) + 1"),
+            ("six", "f(x, 1, 2, 3, 4, 5)"),
+            ("real", "f(3, x)"),
+        ] {
+            let code = decompiled(&mut binary, name);
+            assert!(code.contains(call), "{target}\n{code}");
+            assert!(!code.contains("unknown call arguments"), "{target}\n{code}");
+            assert!(
+                code.contains(&format!("__attribute__(({convention}))")),
+                "{target}\n{code}"
+            );
+        }
+    }
+}
+
+/// So may a function, which then calls other functions by the platform's all the same.
+#[test]
+fn a_function_follows_the_convention_it_names() {
+    let source = "#define OTHER __attribute__((CONVENTION, noinline))\n\
+                  long OTHER less(int a, int b) { return a - b; }\n\
+                  int OTHER through(int x, long (*f)(int, int)) { return f(x + 1, 7) + 1; }\n\
+                  long OTHER last(int a, int b, int c, int d, int e, int f) { return a + f; }\n\
+                  long calls(int x) { return less(x, 3) + 1; }\n";
+    for (target, convention) in [
+        ("x86_64-linux-gnu", "ms_abi"),
+        ("x86_64-pc-windows-gnu", "sysv_abi"),
+    ] {
+        let target_flag = format!("--target={target}");
+        let define = format!("-DCONVENTION={convention}");
+        let flags = [target_flag.as_str(), "-O2", "-g", define.as_str()];
+        let Some(mut binary) = common::compiler::object("own-convention", &flags, source) else {
+            continue;
+        };
+        for (name, text) in [
+            ("less", "a - b"),
+            ("through", "f((uint32_t)x + 1, 7) + 1"),
+            ("last", "a + f"),
+            ("calls", "less(x, 3)"),
+        ] {
+            let code = decompiled(&mut binary, name);
+            assert!(code.contains(text), "{target}\n{code}");
+            assert!(!code.contains("on entry"), "{target}\n{code}");
+        }
+    }
+}

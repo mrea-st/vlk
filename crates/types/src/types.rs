@@ -655,6 +655,7 @@ impl CType {
                     Convention::Thiscall => "__attribute__((thiscall)) ",
                     Convention::Regparm => "__attribute__((regparm(3))) ",
                     Convention::Win64 => "__attribute__((ms_abi)) ",
+                    Convention::SysV => "__attribute__((sysv_abi)) ",
                     _ => "",
                 };
                 ret.declaration(&format!("{attribute}{name}({})", params.join(", ")))

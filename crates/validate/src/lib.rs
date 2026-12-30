@@ -1055,6 +1055,7 @@ fn declare_pointer_calls(
             Some(args) if passed.renamed => args.truncate(passed.values.len()),
             args => *args = Some(passed.values.clone()),
         }
+        call.convention = passed.convention;
         call.floats_named = true;
         call.undecided = false;
         call.result_address_known = call.convention.indirect_result().is_some();

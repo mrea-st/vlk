@@ -13,7 +13,15 @@ pub fn convention_of(program: &Program, addr: u64) -> vlk_types::types::Conventi
         return i386::properties(program, addr).0;
     }
     if !image.go_code(addr) {
-        return vlk_types::types::Convention::of(image.isa, image.format, false);
+        let named = || {
+            let named = &program.facts().named_conventions;
+            let named = named.get_or_init(|| vlk_loader::loader::dwarf::named_conventions(image));
+            named.get(&addr).copied()
+        };
+        return (image.isa == Isa::X86_64)
+            .then(named)
+            .flatten()
+            .unwrap_or_else(|| vlk_types::types::Convention::of(image.isa, image.format, false));
     }
     if matches!(image.isa, Isa::X86_64 | Isa::AArch64)
         && program

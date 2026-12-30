@@ -410,8 +410,8 @@ fn type_name(
     }
 }
 
-/// The i386 convention a function type names. The numbers are those LLVM
-/// gives the conventions that DWARF leaves to its users.
+/// The convention a function type names, or `Cdecl` for that of the platform. The numbers
+/// are those LLVM gives the conventions that DWARF leaves to its users.
 fn declared_convention(
     entry: &gimli::DebuggingInformationEntry<EndianSlice<'_, RunTimeEndian>>,
 ) -> vlk_types::types::Convention {
@@ -420,6 +420,8 @@ fn declared_convention(
         Some(AttributeValue::CallingConvention(gimli::DwCc(0xb1))) => Convention::Stdcall,
         Some(AttributeValue::CallingConvention(gimli::DwCc(0xb3))) => Convention::Fastcall,
         Some(AttributeValue::CallingConvention(gimli::DwCc(0xb5))) => Convention::Thiscall,
+        Some(AttributeValue::CallingConvention(gimli::DwCc(0xc1))) => Convention::Win64,
+        Some(AttributeValue::CallingConvention(gimli::DwCc(0xc2))) => Convention::SysV,
         _ => Convention::Cdecl,
     }
 }
@@ -710,6 +712,47 @@ pub fn entry_registers(image: &Image) -> rustc_hash::FxHashMap<u64, u32> {
     found
 }
 
+/// The functions declared to follow another convention of x86-64 than the platform's, with it.
+#[must_use]
+pub fn named_conventions(
+    image: &Image,
+) -> rustc_hash::FxHashMap<u64, vlk_types::types::Convention> {
+    let platform = vlk_types::types::Convention::of(image.isa, image.format, false);
+    let mut found = rustc_hash::FxHashMap::default();
+    let dwarf = load(image);
+    for (unit, functions) in &Subprograms::of(image, &dwarf).units {
+        let Some(unit) = unit_at(&dwarf, *unit) else {
+            continue;
+        };
+        for &(low, entry) in functions {
+            let Ok(entry) = unit.entry(entry) else {
+                continue;
+            };
+            let named = named_convention(&unit, &entry);
+            found.extend(
+                named
+                    .filter(|named| *named != platform)
+                    .map(|named| (low, named)),
+            );
+        }
+    }
+    found
+}
+
+/// The convention of x86-64 that the function `entry` or the one it is a copy of names.
+fn named_convention(
+    unit: &Unit<EndianSlice<'_, RunTimeEndian>>,
+    entry: &gimli::DebuggingInformationEntry<EndianSlice<'_, RunTimeEndian>>,
+) -> Option<vlk_types::types::Convention> {
+    use vlk_types::types::Convention;
+    let own = declared_convention(entry);
+    let origins = origins(unit, entry);
+    let mut stated = std::iter::once(own).chain(
+        (origins.iter()).filter_map(|origin| Some(declared_convention(&unit.entry(*origin).ok()?))),
+    );
+    stated.find(|convention| matches!(convention, Convention::SysV | Convention::Win64))
+}
+
 /// How deep the types that a signature names are followed.
 const DEPTH: usize = 16;
 
@@ -840,9 +883,12 @@ fn read_function_types(image: &Image, addr: u64, details: TypeDetails) -> Option
                 unit.entry(offset)
                     .is_ok_and(|origin| attribute(&origin, gimli::DW_AT_type).is_some())
             });
-        let abi = image
-            .platform_abi()
-            .and_then(|abi| layout::plain_function(&unit, entry).map(|()| abi));
+        let abi = match named_convention(&unit, entry) {
+            Some(named) => layout::plain_types(&unit).map(|()| image.abi(named)),
+            None => image
+                .platform_abi()
+                .and_then(|abi| layout::plain_function(&unit, entry).map(|()| abi)),
+        };
         let value =
             |ty: Option<Entry>| ty.map_or(Value::UNKNOWN, |ty| Value::of(&dwarf, &unit, ty));
         // A subprogram without a type returns nothing.

@@ -39,6 +39,7 @@ pub struct Callees {
 #[derive(Clone, Debug)]
 pub struct PointerArguments {
     pub values: Vec<vlk_ir::ir::Expr>,
+    pub convention: vlk_types::types::Convention,
     /// Whether a call that lists arguments passes as many of those instead, as other
     /// variables may hold the values.
     pub renamed: bool,
