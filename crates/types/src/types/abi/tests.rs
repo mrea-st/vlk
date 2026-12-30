@@ -705,7 +705,9 @@ fn packed_structures_are_placed() {
         kind: LayoutKind::Union(vec![field(0, integer(8)), field(0, late.clone())]),
         trivial: true,
     };
+    let whole = open(8, vec![field(0, integer(1)), field(1, integer(4))]);
     assert_eq!(canonical(&head).unwrap().alignment, Some(1));
+    assert_eq!(canonical(&whole).unwrap().alignment, Some(1));
     assert_eq!(candidates(&late).unwrap(), [canonical(&late).unwrap()]);
     assert_eq!(candidates(&when).unwrap(), [canonical(&when).unwrap()]);
     let word = |offset, bytes| (offset, bytes, Integer);

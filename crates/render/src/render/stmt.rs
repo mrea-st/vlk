@@ -516,8 +516,10 @@ fn returned_value(value: &Expr, ctx: &Ctx<'_>) -> Option<(String, String)> {
     if ctx.void_return {
         return None;
     }
-    let Some((first, further)) = several.split_first() else {
-        return Some((one(value), String::new()));
+    let (first, further) = match several {
+        [] => return Some((one(value), String::new())),
+        [only] => return Some((one(only), String::new())),
+        [first, further @ ..] => (first, further),
     };
     let further: Vec<String> = further.iter().map(|arg| render_value(arg, ctx)).collect();
     let note = format!(" /* also returns {} */", further.join(", "));

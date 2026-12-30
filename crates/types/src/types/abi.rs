@@ -61,8 +61,8 @@ impl TypeLayout {
 
 /// The layout with the alignment filled in where it is not given: an
 /// array takes its element's, a structure or union the largest of its
-/// fields', or 1 where its size shows that it is packed. Fails where a scalar has none
-/// or an alignment is not valid.
+/// fields', or 1 where its size or the place of a field shows that it is packed. Fails
+/// where a scalar has none or an alignment is not valid.
 pub fn canonical(layout: &TypeLayout) -> Result<TypeLayout, AbiIssue> {
     fn resolve(layout: &TypeLayout, depth: u8, budget: &mut usize) -> Result<TypeLayout, AbiIssue> {
         spend(budget)?;
@@ -99,7 +99,7 @@ pub fn canonical(layout: &TypeLayout) -> Result<TypeLayout, AbiIssue> {
         };
         if resolved.alignment.is_none() {
             let natural = members_alignment(&resolved.kind)?;
-            let packed = !resolved.size.is_multiple_of(natural);
+            let packed = !resolved.size.is_multiple_of(natural) || misplaced(&resolved.kind);
             resolved.alignment = Some(if packed { 1 } else { natural });
         }
         valid_alignment(&resolved)?;
@@ -120,6 +120,17 @@ fn members_alignment(kind: &LayoutKind) -> Result<u64, AbiIssue> {
         _ => None,
     };
     alignment.ok_or(AbiIssue::UnknownLayout)
+}
+
+/// Whether a member other than a bit-field lies at no multiple of its alignment.
+fn misplaced(kind: &LayoutKind) -> bool {
+    let (LayoutKind::Struct(fields) | LayoutKind::Union(fields)) = kind else {
+        return false;
+    };
+    fields.iter().any(|field| {
+        let bits = (field.layout.alignment).and_then(|alignment| alignment.checked_mul(8));
+        field.bit_size.is_none() && bits.is_some_and(|bits| !field.bit_offset.is_multiple_of(bits))
+    })
 }
 
 /// Every layout the given one may stand for: where an alignment is not

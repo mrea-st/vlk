@@ -1750,6 +1750,10 @@ fn returns_of_different_counts_keep_the_further_values_in_a_comment() {
     ir.declaration.convention = vlk_types::types::Convention::Win64;
     let text = rendered(&ir);
     assert!(text.contains("return 1; /* also returns 2 */"), "{text}");
+    let mut one = FunctionIr::single_block(Isa::X86_64, vec![results(&[Expr::number(1)])]);
+    one.declaration.convention = vlk_types::types::Convention::Win64;
+    let text = rendered(&one);
+    assert!(text.contains("    return 1;\n"), "{text}");
     // The words of one value.
     ir.declaration.convention = vlk_types::types::Convention::Ilp32;
     let text = rendered(&ir);

@@ -226,20 +226,23 @@ pub(super) fn laid_out(parts: Vec<Part>, original: &TypeLayout) -> Result<TypeLa
         let value = value.checked_next_multiple_of(alignment);
         value.ok_or(AbiIssue::UnknownLayout)
     };
+    let laid = parts.into_iter().map(|part| match part {
+        Part::Field { at, layout, .. } => Ok((at, layout?)),
+        Part::Gap { at, width } => Ok((at, bytes(width))),
+    });
+    let laid = laid.collect::<Result<Vec<_>, AbiIssue>>()?;
+    let alignment = original.alignment.ok_or(AbiIssue::UnknownLayout)?;
+    // A definition aligned to less than its members is written as packed, where each
+    // follows the one before.
+    let packed = (laid.iter()).any(|(_, layout)| layout.alignment > Some(alignment));
     let mut fields = Vec::new();
     let mut end = 0u64;
-    let mut natural_alignment = 1;
-    for part in parts {
-        let (at, layout) = match part {
-            Part::Field { at, layout, .. } => (at, layout?),
-            Part::Gap { at, width } => (at, bytes(width)),
-        };
+    for (at, layout) in laid {
         if layout.size == 0 {
             continue;
         }
-        let alignment = layout.alignment.ok_or(AbiIssue::UnknownLayout)?;
-        natural_alignment = natural_alignment.max(alignment);
-        if !union && rounded(end, alignment)? != at {
+        let own = layout.alignment.ok_or(AbiIssue::UnknownLayout)?;
+        if !union && rounded(end, if packed { 1 } else { own })? != at {
             return Err(AbiIssue::IncompatibleDefinition);
         }
         let after = at.checked_add(layout.size);
@@ -250,10 +253,6 @@ pub(super) fn laid_out(parts: Vec<Part>, original: &TypeLayout) -> Result<TypeLa
             layout,
             defined: true,
         });
-    }
-    let alignment = original.alignment.ok_or(AbiIssue::UnknownLayout)?;
-    if alignment < natural_alignment {
-        return Err(AbiIssue::IncompatibleDefinition);
     }
     Ok(TypeLayout {
         size: rounded(end, alignment)?,
