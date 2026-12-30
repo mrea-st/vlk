@@ -50,14 +50,17 @@ fn simplify_unchecked(ir: &mut FunctionIr) {
         _ => None,
     };
     for block in &mut ir.code.blocks {
+        let made_of = MadeOf::of(&block.stmts);
         let mut constants: FxHashMap<RegisterIndex, Expr> = FxHashMap::default();
         let mut signs = Signs::default();
         let mut words = Words::default();
         let mut packed = Packed::default();
         for stmt in &mut block.stmts {
-            for operand in stmt.operands_mut() {
-                unpack(operand, &packed);
-                rejoin(operand, &words);
+            if made_of.unions {
+                for operand in stmt.operands_mut() {
+                    unpack(operand, &packed);
+                    rejoin(operand, &words);
+                }
             }
             simplify_stmt(stmt, &mut constants);
             if let (Some(kept), StmtKind::Ret { value, .. }) = (returned, &mut stmt.kind) {
@@ -66,12 +69,16 @@ fn simplify_unchecked(ir: &mut FunctionIr) {
             if narrow {
                 unmask_frame_addresses(stmt, sp);
             }
-            for operand in stmt.operands_mut() {
-                narrow_divisions(operand, &signs);
+            if made_of.wide_divisions {
+                for operand in stmt.operands_mut() {
+                    narrow_divisions(operand, &signs);
+                }
+                record_signs(stmt, &mut signs);
             }
-            record_signs(stmt, &mut signs);
-            record_word(stmt, &mut words);
-            record_packed(stmt, &mut packed);
+            if made_of.unions {
+                record_word(stmt, &mut words);
+                record_packed(stmt, &mut packed);
+            }
             if let Stmt {
                 at,
                 kind:
@@ -92,6 +99,37 @@ fn simplify_unchecked(ir: &mut FunctionIr) {
         block
             .stmts
             .retain(|stmt| !stores_what_it_holds(stmt, &volatile));
+    }
+}
+
+/// Which operations the statements of a block have, of those that only some blocks have and
+/// that simplifying never makes from others.
+#[derive(Default)]
+struct MadeOf {
+    /// `|`, which alone joins the words of a value.
+    unions: bool,
+    wide_divisions: bool,
+}
+
+impl MadeOf {
+    fn of(stmts: &[Stmt]) -> Self {
+        let mut found = Self::default();
+        for operand in stmts.iter().flat_map(Stmt::operands) {
+            found.see(operand);
+        }
+        found
+    }
+
+    fn see(&mut self, expr: &Expr) {
+        match expr {
+            Expr::Bin { op: BinOp::Or, .. } => self.unions = true,
+            Expr::Apply {
+                op: Operation::WideDivide { .. },
+                ..
+            } => self.wide_divisions = true,
+            _ => {}
+        }
+        vlk_ir::ir::visit::for_each_child(expr, |child| self.see(child));
     }
 }
 

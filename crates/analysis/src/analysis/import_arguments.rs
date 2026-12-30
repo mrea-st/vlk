@@ -1966,6 +1966,19 @@ pub(super) fn set_by_callers(
         .fold((false, true), |(some, each), set| (some | set, each & set))
 }
 
+/// Whether some call of the function at `addr` has something in `register` that was put there
+/// for it alone, which the code right before most such calls shows.
+pub(super) fn set_by_some(program: &Program, addr: u64, register: RegisterIndex) -> bool {
+    let callers = crate::lift::transfers::callers(program, addr);
+    let shown = |caller: &u64| writes_for(program, *caller, addr, register) == Some(true);
+    callers.iter().any(shown)
+        || callers.iter().any(|caller| {
+            let sites = states_in(program, *caller, addr, register, false);
+            let mut sites = sites.iter().flatten();
+            sites.any(|states| states.last() == Some(&Register::Set))
+        })
+}
+
 /// Whether the calls of the function at `addr` show that `register` passes it nothing: none has
 /// anything put there for it alone, and one finds there what other code left. What each still
 /// holds from the entry of its own function may be a parameter that it hands on, unless the
@@ -2329,15 +2342,20 @@ fn states_in(
 /// for that alone. The states of all calls of a caller cost much more than what its body shows.
 fn written_by(program: &Program, callers: &[u64], addr: u64, register: RegisterIndex) -> bool {
     callers.iter().any(|caller| {
-        let convention = crate::lift::convention_of(program, *caller);
-        let registers = convention.arguments();
-        let Some(place) = registers.iter().position(|each| *each == register) else {
-            return !float_registers(program.image(), convention).contains(&register);
-        };
-        super::body_shown::of(program, *caller)
-            .and_then(|shown| Some(shown.written_for.get(addr)?.some))
-            .is_some_and(|written| written >> place & 1 != 0)
+        writes_for(program, *caller, addr, register).unwrap_or_else(|| {
+            let convention = crate::lift::convention_of(program, *caller);
+            !float_registers(program.image(), convention).contains(&register)
+        })
     })
+}
+
+/// The same for one caller; none where `register` is no integer argument register of it.
+fn writes_for(program: &Program, caller: u64, addr: u64, register: RegisterIndex) -> Option<bool> {
+    let registers = crate::lift::convention_of(program, caller).arguments();
+    let place = registers.iter().position(|each| *each == register)?;
+    let shown = super::body_shown::of(program, caller);
+    let written = shown.and_then(|shown| Some(shown.written_for.get(addr)?.some));
+    Some(written.is_some_and(|written| written >> place & 1 != 0))
 }
 
 /// [`left_unset`], or [`handed_unset`] where the function only has `handed` the register on;
@@ -3433,12 +3451,10 @@ fn sites_of(
     let mut results: FxHashSet<(usize, usize)> = FxHashSet::default();
     let mut calls = Vec::new();
     // Further arguments, which the function has no name for and takes from its list.
-    let unnamed = crate::passes::register_saves::first_listed(
-        image.isa,
-        convention,
-        blocks,
-        &landing_pads(image, blocks),
-    );
+    let unnamed =
+        crate::passes::register_saves::first_listed(image.isa, convention, blocks, || {
+            landing_pads(image, blocks)
+        });
     let mut floats_given = given::Floats::default();
     let mut read = Vec::new();
     let mut sources = Sources::new();

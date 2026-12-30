@@ -8,14 +8,14 @@ use vlk_arch::arch::RETURN;
 use vlk_ir::ir::visit::{statement_reads_register, statement_writes_register, unsupported_reads};
 use vlk_ir::ir::{Block, Stmt, StmtKind, cfg};
 use vlk_loader::loader::Image;
-use vlk_program::program::{EnteredFirst, FirstRegister, Program, ResultFate as Fate};
+use vlk_program::program::{BodyShown, EnteredFirst, FirstRegister, Program, ResultFate as Fate};
 
 use super::super::{body_shown, import_arguments};
 use super::kept::values_used;
 use crate::lift::transfers::callers;
 
 /// What `blocks`, the code of the function at `addr`, do with the first argument register as it
-/// was on entry; none where no result comes back in it.
+/// was on entry; none where they use it or no result comes back in it.
 pub(in crate::analysis) fn entered_first(
     image: &Image,
     addr: u64,
@@ -25,7 +25,7 @@ pub(in crate::analysis) fn entered_first(
     if convention.go_registers() || convention.arguments().first() != Some(&RETURN) {
         return None;
     }
-    let mut found = EnteredFirst::default();
+    let mut found = Entered::default();
     let successors = cfg::Cfg::normal(blocks).successors;
     let mut seen = FxHashSet::default();
     let mut work = vec![0];
@@ -37,19 +37,28 @@ pub(in crate::analysis) fn entered_first(
             .stmts
             .iter()
             .any(|stmt| pass(&mut found, image, stmt));
+        if found.used || !ends && successors[index].is_empty() {
+            return None;
+        }
         if !ends {
-            found.used |= successors[index].is_empty();
             work.extend(successors[index].iter().copied());
         }
-        if found.used {
-            break;
-        }
     }
-    Some(found)
+    Some(EnteredFirst {
+        returned: found.returned,
+        handed: found.handed.into(),
+    })
+}
+
+#[derive(Default)]
+struct Entered {
+    used: bool,
+    returned: bool,
+    handed: Vec<u64>,
 }
 
 /// Takes in what `stmt` does with the register, and tells whether that ends there.
-fn pass(found: &mut EnteredFirst, image: &Image, stmt: &Stmt) -> bool {
+fn pass(found: &mut Entered, image: &Image, stmt: &Stmt) -> bool {
     match &stmt.kind {
         StmtKind::Ret { .. } => {
             found.returned = true;
@@ -77,8 +86,17 @@ fn pass(found: &mut EnteredFirst, image: &Image, stmt: &Stmt) -> bool {
 /// call puts anything there for it, and no caller computes with what is there after a call.
 /// A caller that returns it in turn reads it where one of its own callers does.
 pub(crate) fn passes_nothing(program: &Program, addr: u64) -> bool {
-    body_shown::of_code(program, addr).is_some_and(|shown| shown.first.is_some())
+    // Most functions show by themselves that they are of another kind.
+    body_shown::of_code(program, addr).is_some_and(|shown| leaves_alone(&shown))
+        && !super::declared(program.image(), addr)
         && settled(program, addr).nothing
+}
+
+/// Whether a function returns or hands on the register as it was on entry and never uses or
+/// sets it.
+fn leaves_alone(shown: &BodyShown) -> bool {
+    let first = shown.first.as_ref();
+    !shown.returns_value && first.is_some_and(|first| first.returned || !first.handed.is_empty())
 }
 
 /// The functions an answer depends on.
@@ -86,7 +104,7 @@ pub(crate) fn passes_nothing(program: &Program, addr: u64) -> bool {
 struct Depends {
     /// Whether the register is returned as it was on entry.
     returned: bool,
-    handed: Vec<u64>,
+    handed: Box<[u64]>,
     /// The callers that return what is there after a call.
     returned_by: Vec<u64>,
 }
@@ -109,9 +127,12 @@ fn settled(program: &Program, addr: u64) -> FirstRegister {
         answers.insert(addr, first);
         open.push((addr, depends));
     }
-    // Each answer changes one way only, so the order makes no difference.
+    // Each answer changes one way only, so the order makes no difference. What the calls set
+    // costs the most to find and is only asked where nothing else decides.
+    let mut asked = FxHashSet::default();
     let mut changed = true;
-    while std::mem::take(&mut changed) {
+    while changed {
+        changed = false;
         for (addr, depends) in &open {
             let before = answers[addr];
             let handed = depends.handed.iter().any(|callee| answers[callee].taken);
@@ -125,6 +146,19 @@ fn settled(program: &Program, addr: u64) -> FirstRegister {
             };
             changed |= now != before;
             answers.insert(*addr, now);
+        }
+        if changed {
+            continue;
+        }
+        for (addr, _) in &open {
+            let answer = answers.get_mut(addr).expect("each open function has one");
+            if answer.nothing
+                && asked.insert(*addr)
+                && import_arguments::set_by_some(program, *addr, RETURN)
+            {
+                answer.nothing = false;
+                changed = true;
+            }
         }
     }
     facts.extend(open.iter().map(|(addr, _)| (*addr, answers[addr])));
@@ -140,7 +174,7 @@ fn by_itself(program: &Program, addr: u64) -> (FirstRegister, Depends) {
     for &caller in callers(program, addr).iter() {
         let Some(shown) = body_shown::of_code(program, caller) else {
             read = true;
-            continue;
+            break;
         };
         // One that only takes the address of the function calls nothing.
         let Some((fate, _)) = shown.results.get(addr).copied() else {
@@ -148,25 +182,28 @@ fn by_itself(program: &Program, addr: u64) -> (FirstRegister, Depends) {
         };
         called = true;
         match (fate, super::declares_result(image, caller, RETURN)) {
-            (Fate::Read, _) | (Fate::Returned, Some(true)) => read = true,
+            (Fate::Read, _) | (Fate::Returned, Some(true)) => {
+                read = true;
+                break;
+            }
             (Fate::Returned, None) => depends.returned_by.push(caller),
             (Fate::Returned, Some(false)) | (Fate::Unused, _) => {}
         }
     }
+    if read {
+        depends.returned_by.clear();
+    }
     let shown = body_shown::of_code(program, addr);
+    let nothing = called
+        && !read
+        && shown.as_ref().is_some_and(|shown| leaves_alone(shown))
+        && !super::declared(image, addr);
     let first = shown.as_ref().and_then(|shown| shown.first.as_ref());
-    if let Some(first) = first {
+    let taken = first.is_none_or(|first| first.returned && !nothing);
+    if let Some(first) = first.filter(|_| !taken) {
         depends.returned = first.returned;
         depends.handed.clone_from(&first.handed);
     }
-    let taken = first.is_none_or(|first| first.used);
-    let nothing = called
-        && !read
-        && !taken
-        && (depends.returned || !depends.handed.is_empty())
-        && shown.is_some_and(|shown| !shown.returns_value)
-        && !super::declared(image, addr)
-        && !import_arguments::set_by_callers(program, addr, RETURN).0;
     let first = FirstRegister {
         nothing,
         read,

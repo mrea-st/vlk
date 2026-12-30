@@ -713,7 +713,7 @@ pub(crate) fn first_listed(
     isa: vlk_base::target::Isa,
     convention: Convention,
     blocks: &[Block],
-    landing_pads: &LandingPads,
+    landing_pads: impl FnOnce() -> Vec<(u64, Vec<(u64, u64)>)>,
 ) -> usize {
     let arguments = convention.arguments();
     let count = arguments.len();
@@ -738,7 +738,7 @@ pub(crate) fn first_listed(
     if !saved.contains(last) {
         return count;
     }
-    let kept = addresses_kept(isa, convention, blocks, landing_pads, area);
+    let kept = addresses_kept(isa, convention, blocks, &landing_pads(), area);
     let saves = arguments
         .iter()
         .rev()

@@ -27,7 +27,7 @@ pub struct BodyShown {
     /// function, and whether it does that.
     pub results: ByCallee<(ResultFate, bool)>,
     /// What it does with the first argument register as it was on entry, where the first
-    /// result comes back in it.
+    /// result comes back in it and it does not use that.
     pub first: Option<EnteredFirst>,
     /// What it does with the results past the first integer one of the functions it calls,
     /// by their addresses.
@@ -121,10 +121,9 @@ impl Callees {
 /// What a function does on its paths with a register as it was on entry.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnteredFirst {
-    pub used: bool,
     pub returned: bool,
     /// The functions it calls while the register still holds that.
-    pub handed: Vec<u64>,
+    pub handed: Box<[u64]>,
 }
 
 /// What a function takes and returns in the register of its first argument and result.

@@ -10,7 +10,7 @@ use vlk_ir::ir::visit::{
     children, faults, reads_memory, statement_loads, statement_reads_register,
     statement_writes_register,
 };
-use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Select, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Select, Stmt, StmtKind, VARIABLE_BASE};
 use vlk_types::types::CallKind;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -43,11 +43,12 @@ pub fn elide_callee_saves(ir: &mut FunctionIr) {
 }
 
 fn elide(ir: &mut FunctionIr) {
-    // Only a store of a whole register saves one.
+    // Only a store of a whole register saves one, and a variable holds nothing on entry.
     let sp = stack_pointer(ir.isa);
     let mut stmts = ir.code.blocks.iter().flat_map(|block| &block.stmts);
     if !stmts.any(|stmt| {
-        matches!(&stmt.kind, StmtKind::Store { value: Expr::Reg { index, .. }, .. } if *index != sp)
+        matches!(&stmt.kind, StmtKind::Store { value: Expr::Reg { index, .. }, .. }
+            if *index != sp && *index < VARIABLE_BASE)
     }) {
         return;
     }

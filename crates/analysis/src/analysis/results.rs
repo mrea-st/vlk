@@ -22,8 +22,8 @@ pub(crate) fn ignored_by_callers(program: &Program, addr: u64) -> bool {
         return false;
     }
     let result = Followed::integer(program.image());
-    left_alone::passes_nothing(program, addr)
-        || !reads(program, addr, result, &mut FxHashSet::default()).0
+    !reads(program, addr, result, &mut FxHashSet::default()).0
+        || left_alone::passes_nothing(program, addr)
 }
 
 /// Whether the known callers of `addr` all leave alone what it returns with in
