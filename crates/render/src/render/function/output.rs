@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use super::super::unit::{Definition, Definitions};
 
 /// A function's text in the parts it is written in, and what they need defined.
@@ -14,15 +16,16 @@ pub(super) struct Output {
 }
 
 impl Output {
-    /// Defines the recovered structures the code names, and those they name in turn:
-    /// folding values into their readers can leave one without its variable.
-    pub(super) fn define_structures(&mut self) {
+    /// Defines the recovered structures the code names and those `held` by data, and those
+    /// they name in turn: folding values into their readers can leave one without its
+    /// variable.
+    pub(super) fn define_structures(&mut self, held: &BTreeSet<String>) {
         let mut code = self.code();
         let mut left = std::mem::take(&mut self.structures);
         loop {
-            let (used, unused): (Vec<_>, Vec<_>) = left
-                .into_iter()
-                .partition(|(record, _)| code.contains(&format!("{record} ")));
+            let (used, unused): (Vec<_>, Vec<_>) = left.into_iter().partition(|(record, _)| {
+                held.contains(record) || code.contains(&format!("{record} "))
+            });
             if used.is_empty() {
                 break;
             }

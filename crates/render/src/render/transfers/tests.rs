@@ -2,8 +2,8 @@ use super::filled_range;
 use crate::render::{InlineFunction, Symbols, render_with_dependencies};
 use vlk_arch::arch::RegisterIndex;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, StmtKind};
-use vlk_types::types::{CType, Param};
+use vlk_ir::ir::{BinOp, Expr, FunctionIr, RegRef, Stmt, StmtKind, VARIABLE_BASE};
+use vlk_types::types::{CType, Param, Structure};
 
 fn address(offset: u64) -> Expr {
     Expr::bin(BinOp::Add, Expr::reg(0, 64), Expr::number(offset))
@@ -330,4 +330,42 @@ fn stores_in_a_function_are_not_printed_as_a_call_of_itself() {
         "{}",
         code("memset")
     );
+}
+
+#[test]
+fn a_copy_within_a_structure_of_data_is_one_statement() {
+    let copied = |from: u64, known: u64| {
+        let words = [0, 1].map(|part| RegRef::new(VARIABLE_BASE + part, 64));
+        let at = |offset| Expr::address(0x1000 + from + offset);
+        let mut ir = FunctionIr::single_block(
+            Isa::X86_64,
+            vec![
+                Stmt::assign(words[0], Expr::load(at(0), 8)),
+                Stmt::assign(words[1], Expr::load(at(8), 8)),
+                Stmt::store(address(0), Expr::reg(words[0].index, 64), 8),
+                Stmt::store(address(8), Expr::reg(words[1].index, 64), 8),
+                Stmt::ret(Expr::number(0)),
+            ],
+        );
+        ir.declaration.params = vec![Param::new(0, "to", CType::pointer_to(CType::U64))];
+        ir.types.structures = vec![Structure {
+            name: "S1".to_owned(),
+            fields: [0, 8, 0x10, 0x18].map(|at| (at, CType::U64)).to_vec(),
+            size: None,
+            elements: Vec::new(),
+        }];
+        ir.types.data = vec![(0x1000, CType::Named("struct S1".to_owned()), known)];
+        crate::render::render(&ir, &[], &Symbols::default(), &[(0x1000, 0x100)])
+    };
+    let start = copied(0, 0x20);
+    assert!(
+        start.contains("__builtin_memmove(to, &g_1000, 16);"),
+        "{start}"
+    );
+    let later = copied(0x10, 0x20);
+    let bytes = "__builtin_memmove(to, (uint8_t *)&g_1000 + 0x10, 16);";
+    assert!(later.contains(bytes), "{later}");
+    // What follows the datum is no part of it.
+    let beyond = copied(0x10, 0x18);
+    assert!(!beyond.contains("memmove"), "{beyond}");
 }

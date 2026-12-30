@@ -738,3 +738,50 @@ fn printed_global_copies_read_the_named_objects() {
         "uint64_t dst[2] = {0}; copy_objects(dst); return dst[0] != first || dst[1] != second;",
     );
 }
+
+/// Its symbols have no size, and other functions read only the first word of what one copies
+/// or fills.
+#[test]
+fn data_copied_or_filled_at_once_is_declared_as_far_as_that_reaches() {
+    let source = "struct pair { unsigned long first, second; } kept, cleared;
+        void keep(struct pair *from) { kept = *from; }
+        void clear(void) { cleared = (struct pair){0}; }
+        unsigned long first(void) { return kept.first + cleared.first; }";
+    let flags = [
+        "-target",
+        "arm64-apple-macos13",
+        "-O2",
+        "-fno-common",
+        "-mgeneral-regs-only",
+    ];
+    let Some(mut binary) = common::compiler::object("reaching-copies", &flags, source) else {
+        return;
+    };
+    let program = common::Program::default();
+    let mut code = String::new();
+    for name in ["keep", "clear", "first"] {
+        let address = binary.find(name).unwrap().addr;
+        code += &program.decompile(&mut binary, address, None).unwrap();
+    }
+    let code = program.joined(&code);
+    for part in [
+        "extern uint64_t kept[];",
+        "extern uint64_t cleared[];",
+        "__builtin_memmove(((uint8_t *)kept), a0, 16);",
+        "__builtin_memset(cleared, 0x0, 16);",
+    ] {
+        assert!(code.contains(part), "{part}\n{code}");
+    }
+    let checks = "uint64_t kept[2], cleared[2] = {7, 7};
+        int main(void) {
+            uint64_t from[2] = {3, 5};
+            keep((void *)from);
+            clear(0);
+            return kept[0] != 3 || kept[1] != 5 || cleared[0] || cleared[1] || first() != 3;
+        }";
+    common::compiler::run_c_with(
+        "reaching-copies",
+        &["-fsanitize=undefined", "-fno-sanitize-recover=all"],
+        &format!("{HEADER}{code}\n{checks}"),
+    );
+}

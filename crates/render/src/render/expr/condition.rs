@@ -85,7 +85,12 @@ pub(crate) fn condition(cond: Cond, width: u8, lhs: &Expr, rhs: &Expr, ctx: &Ctx
         && let Some(name) =
             crate::render::naming::global_pointer(rhs, crate::render::globals::View::Address, ctx)
     {
-        b = Printed::new(format!("(uintptr_t){name}"), Int::U64, ALL, 13);
+        b = Printed::new(
+            format!("(uintptr_t){}", crate::render::naming::whole(name)),
+            Int::U64,
+            ALL,
+            13,
+        );
     }
     // C compares in the common type of the two sides: an unsigned test of
     // values one of which may be negative there reads one side unsigned,

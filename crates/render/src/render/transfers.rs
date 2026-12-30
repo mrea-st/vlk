@@ -135,6 +135,44 @@ fn is_transfer_address(value: &Expr, bytes: u64, ctx: &Ctx<'_>) -> bool {
     is_pure_address(value, ctx)
 }
 
+/// Whether all `bytes` from the address `value` are known to be one object, where that is known
+/// of data at all.
+fn is_one_object(value: &Expr, bytes: u64, ctx: &Ctx<'_>) -> bool {
+    let (Expr::Const(start, _), Some(extents)) = (value, &ctx.ir.types.data_extents) else {
+        return true;
+    };
+    let end = start.saturating_add(bytes);
+    data_address(value, bytes, ctx).is_some()
+        || extents.iter().any(|(from, to)| from <= start && end <= *to)
+            && !(start + 1..end).any(|address| ctx.globals.is_named(address))
+}
+
+/// The address `value` in an object of data that holds all `bytes` from there.
+fn data_address(value: &Expr, bytes: u64, ctx: &Ctx<'_>) -> Option<String> {
+    if ctx.is_volatile(value) {
+        return None;
+    }
+    // A structure is declared no longer than its members are known.
+    if let Some((start, offset, structure)) = naming::data_structure(value, ctx)
+        && !ctx.globals.is_array(start)
+        && let Some(known) = (ctx.ir.types.structures.iter()).find(|known| known.name == structure)
+    {
+        let pointer = vlk_arch::arch::pointer_bytes(ctx.isa);
+        let ends = known.fields.iter().map(|(at, ty)| match ty {
+            CType::Array(_) => u64::MAX,
+            _ => at + ty.size(pointer).map_or(0, u64::from),
+        });
+        if offset + bytes > known.size.or_else(|| ends.max())? {
+            return None;
+        }
+    }
+    ctx.globals.bytes_at(value.place()?, bytes)
+}
+
+fn is_copy_address(value: &Expr, bytes: u64, ctx: &Ctx<'_>) -> bool {
+    is_transfer_address(value, bytes, ctx) || data_address(value, bytes, ctx).is_some()
+}
+
 pub(super) fn copy_address(value: &Expr, bytes: u64, view: View, ctx: &Ctx<'_>) -> Option<String> {
     if !is_transfer_address(value, bytes, ctx) {
         return None;
@@ -224,7 +262,10 @@ fn record_value(value: &Expr, pointer: &str, bytes: u64, ctx: &Ctx<'_>) -> Strin
     {
         return format!("{base}[{}]", super::render_expr(&index, ctx));
     }
-    format!("*({pointer})")
+    match naming::object(pointer) {
+        Some(object) => object.to_owned(),
+        None => format!("*({pointer})"),
+    }
 }
 
 fn copyable_record_type(
@@ -363,6 +404,9 @@ fn string_copy(nodes: &[Node], ctx: &Ctx<'_>) -> Option<Transfer> {
                 byte => literal.push(char::from(*byte)),
             }
         }
+        if !is_one_object(next.start, bytes, ctx) {
+            continue;
+        }
         let Some(destination) = copy_address(next.start, bytes, View::Unsigned(1), ctx) else {
             continue;
         };
@@ -404,6 +448,16 @@ fn filled_range<'a>(
         start: if next_start < start { next } else { first },
         bytes: bytes as u64,
     })
+}
+
+/// Whether another datum starts where the `bytes` from `first` and the store to `next` meet.
+fn ends_datum(first: &Expr, next: &Expr, bytes: u64, ctx: &Ctx<'_>) -> bool {
+    let (Some(first), Some(next)) = (first.place(), next.place()) else {
+        return false;
+    };
+    let later = if next < first { first } else { next };
+    let meet = next < first || next == first.wrapping_add(bytes);
+    meet && (ctx.ir.types.data_starts.contains(&later) || ctx.globals.is_named(later))
 }
 
 fn fill(nodes: &[Node], ctx: &Ctx<'_>) -> Option<Transfer> {
@@ -453,6 +507,11 @@ fn fill(nodes: &[Node], ctx: &Ctx<'_>) -> Option<Transfer> {
         let Some(next) = next else {
             break;
         };
+        if let Some(first) = start
+            && ends_datum(first, addr, bytes, ctx)
+        {
+            break;
+        }
         start = Some(next.start);
         byte = Some(pattern);
         bytes = next.bytes;
@@ -464,6 +523,9 @@ fn fill(nodes: &[Node], ctx: &Ctx<'_>) -> Option<Transfer> {
     let (Some(start), Some(byte)) = (start, byte) else {
         return None;
     };
+    if !is_one_object(start, bytes, ctx) {
+        return None;
+    }
     let destination = copy_address(start, bytes, View::Unsigned(*first_width), ctx)?;
     let text = format!("__builtin_memset({destination}, 0x{byte:x}, {bytes});");
     Some(Transfer {
@@ -493,7 +555,7 @@ fn copied_words<'a>(nodes: &'a [Node], ctx: &Ctx<'_>) -> Vec<(Option<RegisterInd
                     },
                 ..
             }) if eligible_load(dest, value, ctx)
-                && is_transfer_address(addr, 8, ctx)
+                && is_copy_address(addr, 8, ctx)
                 && words.iter().all(|(word, _)| *word != Some(dest.index)) =>
             {
                 words.push((Some(dest.index), addr));
@@ -511,7 +573,7 @@ fn copied_words<'a>(nodes: &'a [Node], ctx: &Ctx<'_>) -> Vec<(Option<RegisterInd
                         ..
                     },
                 ..
-            }) if is_transfer_address(addr, 8, ctx) => {
+            }) if is_copy_address(addr, 8, ctx) => {
                 words.push((None, addr));
                 break;
             }
@@ -601,7 +663,7 @@ fn copy(nodes: &[Node], ctx: &Ctx<'_>) -> Option<Transfer> {
             _ => return None,
         };
         let word = words.iter().position(|(word, _)| *word == read)?;
-        if stores.iter().any(|(other, _)| *other == word) || !is_transfer_address(addr, 8, ctx) {
+        if stores.iter().any(|(other, _)| *other == word) || !is_copy_address(addr, 8, ctx) {
             return None;
         }
         stores.push((word, addr));
@@ -676,9 +738,19 @@ fn print_copy(
     intervening_statements: &[&Stmt],
     ctx: &Ctx<'_>,
 ) -> Option<Transfer> {
+    if ![source, destination]
+        .iter()
+        .all(|address| is_one_object(address, bytes, ctx))
+    {
+        return None;
+    }
     let record = copyable_record_type(source, destination, bytes, ctx);
+    let part = |address| data_address(address, bytes, ctx);
     // Statements for each member name them, and the bytes of several name none.
     let beyond_member = |address| {
+        if part(address).is_some() {
+            return false;
+        }
         let member = naming::member_pointer(address, ctx).or_else(|| {
             let starts_element = naming::element_index(address, ctx).is_some();
             naming::array_field(address, ctx).filter(|_| !starts_element)
@@ -692,8 +764,10 @@ fn print_copy(
         disjoint(source, destination, bytes) || whole_elements(source, destination, bytes, ctx);
     let source_value = source;
     let destination_value = destination;
-    let source = copy_address(source, bytes, View::Unsigned(1), ctx)?;
-    let destination = copy_address(destination, bytes, View::Unsigned(1), ctx)?;
+    let address =
+        |value| part(value).or_else(|| copy_address(value, bytes, View::Unsigned(1), ctx));
+    let source = address(source)?;
+    let destination = address(destination)?;
     if !intervening_statements.is_empty() {
         if super::string_functions::is_current_function("memcpy", ctx) {
             return None;

@@ -1033,14 +1033,15 @@ fn render_with(
         output.declarations.push('\n');
     }
     output.body = lines.text();
-    output.define_structures();
     let text = output.text();
     let mut places = text.clone();
     places.extend(ctx.opened.borrow().starts());
     let uses = ctx.globals.uses(&places);
+    let held = uses.held();
+    output.define_structures(&held);
     output
         .definitions
-        .extend(debug_definitions(ir, &output.code(), &uses.held(), &ctx));
+        .extend(debug_definitions(ir, &output.code(), &held, &ctx));
     output.definitions.extend(ctx.helpers.definitions(&text));
     if let Some(check) = long_double_check(ir.isa, symbols.long_double, &output.code()) {
         output.definitions.add(Definition::helper(check));

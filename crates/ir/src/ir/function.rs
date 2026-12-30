@@ -101,6 +101,14 @@ pub struct Types {
     pub union_members: Vec<Member>,
     /// Fixed-address objects with source types from debug information.
     pub debug_globals: Vec<(u64, CType, u64)>,
+    /// Those the code shows to be structures: the address, the type and how many bytes are
+    /// known of each.
+    pub data: Vec<(u64, CType, u64)>,
+    /// The addresses it stores to at which a datum starts, as all functions show them.
+    pub data_starts: BTreeSet<u64>,
+    /// The bytes it names a place in that are known to be one datum, where all functions are
+    /// known: where each starts and ends.
+    pub data_extents: Option<Vec<(u64, u64)>>,
 }
 
 /// The stack frame, by offset from the stack pointer on entry.

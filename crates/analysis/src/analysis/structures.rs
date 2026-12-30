@@ -18,6 +18,7 @@ mod pointers;
 use accesses::Held;
 pub(crate) use accesses::Strides;
 pub(super) use accesses::{Accesses, Copies, Settings, constant_of, summed_constant};
+pub(super) use members::{Indexed, place as place_members};
 pub use members::{Layout, element_name, extent};
 
 /// What the names of the structures of the function at `addr` start with: no other
@@ -453,7 +454,7 @@ pub(crate) fn declare_slot_values(ir: &mut FunctionIr) {
 
 /// One field per access no other overlaps; overlaps within an aligned 2-, 4- or 8-byte
 /// cell become a union, and other overlaps or misaligned fields give `None`.
-fn settle(fields: &BTreeMap<(u64, u8), bool>) -> Option<Vec<(u64, CType)>> {
+pub(super) fn settle(fields: &BTreeMap<(u64, u8), bool>) -> Option<Vec<(u64, CType)>> {
     let mut settled = Vec::new();
     let entries: Vec<((u64, u8), bool)> =
         fields.iter().map(|(key, signed)| (*key, *signed)).collect();

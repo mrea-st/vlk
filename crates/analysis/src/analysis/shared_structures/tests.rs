@@ -8,7 +8,7 @@ use vlk_ir::ir::{
 use vlk_prototypes::prototypes;
 use vlk_types::types::{CType, CallKind, Convention, Param};
 
-fn recover(ir: &mut FunctionIr) {
+pub(super) fn recover(ir: &mut FunctionIr) {
     let prefix = vlk_types::types::structure_prefix(ir.name.as_deref(), ir.addr);
     super::super::structures::recover(ir, &prefix, &|_| false);
 }
@@ -27,7 +27,7 @@ fn share_returning(
 ) {
     let summaries: Vec<Summary> = functions
         .iter()
-        .map(|ir| Summary::of(ir, data_ranges, returns_any))
+        .map(|ir| Summary::of(ir, data_ranges, &[], returns_any, &|_| Vec::new()))
         .collect();
     let sharing = Sharing::of(&summaries.iter().collect::<Vec<_>>());
     for ir in functions.iter_mut() {
@@ -35,7 +35,7 @@ fn share_returning(
     }
 }
 
-fn put(register: RegisterIndex, offset: u64, width: u8) -> Stmt {
+pub(super) fn put(register: RegisterIndex, offset: u64, width: u8) -> Stmt {
     Stmt::store(
         Expr::bin(BinOp::Add, Expr::reg(register, 64), Expr::number(offset)),
         Expr::number(offset + 1),
@@ -43,7 +43,7 @@ fn put(register: RegisterIndex, offset: u64, width: u8) -> Stmt {
     )
 }
 
-fn function(addr: u64, fields: &[(u64, u8)]) -> FunctionIr {
+pub(super) fn function(addr: u64, fields: &[(u64, u8)]) -> FunctionIr {
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,
         fields
@@ -61,7 +61,7 @@ fn function(addr: u64, fields: &[(u64, u8)]) -> FunctionIr {
     ir
 }
 
-fn call(target: u64, arg: Expr) -> Stmt {
+pub(super) fn call(target: u64, arg: Expr) -> Stmt {
     Stmt::from(Call {
         floats_named: true,
         ..Call::to(target, Convention::SysV).with_args(vec![arg])

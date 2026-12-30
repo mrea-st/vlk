@@ -484,6 +484,11 @@ impl<'shared> Globals<'shared> {
         pointer
     }
 
+    /// Whether the program has a name for the datum at `address`.
+    pub(super) fn is_named(&self, address: u64) -> bool {
+        self.base.names.contains_key(&address)
+    }
+
     pub(super) fn add_types(
         &mut self,
         ir: &vlk_ir::ir::FunctionIr,
@@ -517,6 +522,15 @@ impl<'shared> Globals<'shared> {
                 self.types.insert(*address, ty.clone());
                 self.sizes.insert(*address, *size);
             }
+        }
+        for (address, ty, size) in &ir.types.data {
+            if self.base.is_typed(*address) {
+                continue;
+            }
+            self.names
+                .insert(*address, self.base.settled_name(*address));
+            self.types.insert(*address, ty.clone());
+            self.sizes.insert(*address, *size);
         }
         self.used.borrow_mut().names.extend(
             self.base
@@ -595,6 +609,25 @@ impl<'shared> Globals<'shared> {
             return None;
         }
         Some((*start, address - *start))
+    }
+
+    /// Whether the datum at `start` is declared as an array.
+    pub(super) fn is_array(&self, start: u64) -> bool {
+        matches!(self.ty(&start), Some(CType::Array(_)))
+    }
+
+    /// The address `address` as one in the object that holds all `bytes` from there.
+    pub(super) fn bytes_at(&self, address: u64, bytes: u64) -> Option<String> {
+        let (start, offset) = self.containing(address)?;
+        if self.size(&start)? - offset < bytes {
+            return None;
+        }
+        let object = super::naming::whole(self.object_pointer(start)?);
+        Some(if offset == 0 {
+            object
+        } else {
+            format!("(uint8_t *){object} + 0x{offset:x}")
+        })
     }
 
     pub(super) fn object_pointer(&self, address: u64) -> Option<String> {

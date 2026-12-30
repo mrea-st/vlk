@@ -9,7 +9,7 @@ pub(in crate::render) use context::Scales;
 pub(crate) use context::{Ctx, Declared};
 
 use crate::render::globals::View;
-use crate::render::naming::global_pointer;
+use crate::render::naming::{global_pointer, object, whole};
 use condition::logic;
 pub(crate) use condition::{condition, switch_index};
 pub(crate) use memo::Memo;
@@ -177,7 +177,11 @@ fn function_at(value: &Expr, ctx: &Ctx<'_>) -> Option<Printed> {
 /// The address `value` of data, that of its first byte where its type is not known.
 fn datum(value: &Expr, ctx: &Ctx<'_>) -> Option<Printed> {
     if let Some(name) = (value.place()).and_then(|address| ctx.globals.object_pointer(address)) {
-        return Some(pointer(value, name, 13, ctx));
+        let precedence = if object(&name).is_some() { 12 } else { 13 };
+        return Some(pointer(value, whole(name), precedence, ctx));
+    }
+    if let Some((member, _)) = crate::render::naming::member_pointer(value, ctx) {
+        return Some(Printed::pointer(member.text, 12, Some(member.ty)));
     }
     let bytes = global_pointer(value, View::Unsigned(1), ctx)?;
     let address = global_pointer(value, View::Address, ctx)?;
@@ -478,7 +482,7 @@ fn print_anew(expr: &Expr, ctx: &Ctx<'_>, bits: u32, usage: ConstantUse) -> Prin
 
 /// The address `place` as the distance before the data at `start`.
 fn before_data(place: u64, start: u64, ctx: &Ctx<'_>) -> Printed {
-    let pointer = ctx.globals.pointer(start, View::Address);
+    let pointer = whole(ctx.globals.pointer(start, View::Address));
     Printed::new(
         format!("(uintptr_t){pointer} - 0x{:x}", start - place),
         Int::U64,

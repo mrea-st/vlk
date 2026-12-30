@@ -93,6 +93,16 @@ impl Object {
     }
 }
 
+fn taken_at(address: u64) -> Access {
+    Access {
+        address,
+        form: Form::Taken,
+        array: None,
+        step: 0,
+        fills: false,
+    }
+}
+
 /// How a view reads under the declaration of its datum, which is at `datum` among those shared.
 struct Written {
     datum: usize,
@@ -133,15 +143,23 @@ impl Data {
             })
             .map(|distance| distance.start)
             .collect();
-        let taken = measured.iter().map(|start| Access {
-            address: *start,
-            form: Form::Taken,
-            array: None,
-        });
+        let taken = measured.iter().map(|start| taken_at(*start));
         let symbols: BTreeSet<u64> = base.names.keys().copied().collect();
+        let is_typed = |address| base.is_typed(address) || accesses.in_structure(address);
+        let given = accesses.given.iter().filter(|(start, bytes)| {
+            let from = (accesses.accesses).partition_point(|access| access.address < **start);
+            let there = accesses.accesses[from..].iter();
+            let mut there = there.take_while(|access| access.address == **start);
+            !there.any(|access| View::of(access.form).width() == **bytes)
+        });
+        let given = given.map(|(start, bytes)| Access {
+            array: Some(*bytes),
+            ..taken_at(*start)
+        });
         let views = (accesses.accesses.iter().copied())
+            .chain(given)
             .chain(taken)
-            .filter(|access| !base.is_typed(access.address))
+            .filter(|access| !is_typed(access.address))
             .map(|access| {
                 let view = View::of(access.form);
                 // What is copied or filled at once may be several data with names of their own.
@@ -152,7 +170,7 @@ impl Data {
                 ((access.address, view.key()), (view, array))
             })
             .collect();
-        let groups = groups(&base, &|start| base.is_typed(start), &|_| true, &views)
+        let groups = groups(&base, &is_typed, &|_| true, &views)
             .into_iter()
             .map(|group| {
                 let first = group.base.min(group.views[0].0);
@@ -674,9 +692,9 @@ mod tests {
     #[test]
     fn a_function_that_reads_bytes_writes_them_under_the_words_others_read() {
         let access = |form, array| Access {
-            address: 0xb50,
-            form,
             array,
+            form,
+            ..taken_at(0xb50)
         };
         let accesses = DataAccesses {
             pointer: 8,

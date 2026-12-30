@@ -485,7 +485,9 @@ fn an_interrupted_sharing_pass_keeps_no_structures_and_a_retry_goes_on_from_it()
             expected.push(analysis::shared_structures::Summary::of(
                 &analysis.ir,
                 &binary.data_ranges,
+                &analysis.references,
                 analysis::returns_any_pointer(&binary.program, function.addr),
+                &|stmt| analysis::data_accesses::bytes_given(binary.program.image(), stmt),
             ));
         }
     }

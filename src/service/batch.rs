@@ -249,7 +249,16 @@ impl Pass<'_> {
             Ok(analysis) => (
                 self.summarized.then(|| {
                     let returns_any = analysis::returns_any_pointer(program, addr);
-                    Summary::of(&analysis.ir, &self.binary.data_ranges, returns_any)
+                    let given =
+                        |stmt: &_| analysis::data_accesses::bytes_given(program.image(), stmt);
+                    let ranges = &self.binary.data_ranges;
+                    Summary::of(
+                        &analysis.ir,
+                        ranges,
+                        &analysis.references,
+                        returns_any,
+                        &given,
+                    )
                 }),
                 if role == Role::Requested {
                     neighbors(program, analysis)

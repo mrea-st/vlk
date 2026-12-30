@@ -90,7 +90,7 @@ pub(crate) fn array_access(addr: &Expr, view: View, ctx: &Ctx<'_>) -> Option<Pri
                 .into_iter()
                 .cloned()
                 .reduce(|sum, term| Expr::bin(BinOp::Add, sum, term))?;
-            let address = format!("(uintptr_t){name}");
+            let address = format!("(uintptr_t){}", whole(name));
             let text = format!(
                 "*({} *)({address} + {})",
                 view.ty(),
@@ -345,6 +345,14 @@ fn member_access_anew(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Place> {
     if let Some(place) = array_member(addr, width, ctx) {
         return Some(place);
     }
+    if let Some((start, offset, structure)) = data_structure(addr, ctx)
+        && !ctx.arrays.contains_key(&structure)
+        && let Some(member) = field_of(&structure, offset as i64, u64::from(width), ctx)
+        && let Some(pointer) = ctx.globals.object_pointer(start)
+    {
+        return Place::named(arrow(&pointer, member, ctx), member.ty.clone())
+            .scalar(u64::from(width));
+    }
     if let Some((base, offset)) = member_address(addr, ctx)
         && let Some(pointee) = pointee_of(&Expr::reg(base, 64), ctx)
         && !ctx.arrays.contains_key(&pointee)
@@ -390,6 +398,15 @@ fn array_member(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Place> {
     let mut constant: i64 = 0;
     let mut indexes: Vec<(Expr, u64)> = Vec::new();
     for (term, negative) in terms {
+        if base.is_none()
+            && !negative
+            && let Some((_, offset, structure)) = data_structure(term, ctx)
+            && ctx.array_members.contains_key(&structure)
+        {
+            constant = constant.wrapping_add(offset as i64);
+            base = Some((term, structure));
+            continue;
+        }
         if let Expr::Const(value, _) = term {
             constant = if negative {
                 constant.wrapping_sub(*value as i64)
@@ -469,10 +486,17 @@ fn array_member(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Place> {
             Some(name) => name.clone(),
             None => member_access(addr, 8, ctx)?.operand(),
         },
-        _ => return None,
+        _ => {
+            let (start, ..) = data_structure(base, ctx)?;
+            ctx.globals.object_pointer(start)?
+        }
+    };
+    let member = match object(&pointer) {
+        Some(object) => format!("{object}.f_{start:x}"),
+        None => format!("{pointer}->f_{start:x}"),
     };
     let array = format!(
-        "{pointer}->f_{start:x}[{}]",
+        "{member}[{}]",
         crate::render::expr::integer_sum(&index, ctx).text
     );
     let place = match element.structure() {
@@ -484,6 +508,14 @@ fn array_member(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Place> {
         None => return None,
     };
     place.scalar(u64::from(width))
+}
+
+/// The datum the address `expr` is in where that is a structure or an array of them: its start,
+/// how far into it the address is, and the structure.
+pub(super) fn data_structure(expr: &Expr, ctx: &Ctx<'_>) -> Option<(u64, u64, String)> {
+    let (start, offset) = ctx.globals.containing(expr.place()?)?;
+    let target = ctx.globals.target(start)?;
+    Some((start, offset, target.structure()?.to_owned()))
 }
 
 /// The sum `expr` without its constant terms, and their total; None when nothing else
@@ -553,7 +585,11 @@ pub(crate) fn array_field(addr: &Expr, ctx: &Ctx<'_>) -> Option<(Place, u64)> {
     Some((
         Place::named(
             match index {
-                Expr::Const(0, _) => arrow(&name, member, ctx),
+                Expr::Const(0, _)
+                    if data_structure(base, ctx).is_none() || object(&name).is_some() =>
+                {
+                    arrow(&name, member, ctx)
+                }
                 index => format!(
                     "{name}[{}].{}",
                     crate::render::expr::integer_sum(&index, ctx).text,
@@ -572,7 +608,10 @@ pub(crate) fn array_field(addr: &Expr, ctx: &Ctx<'_>) -> Option<(Place, u64)> {
 /// first element. At offset 0 the address is the pointer's own, and a member
 /// of unknown type has no type for its address.
 pub(crate) fn member_pointer(addr: &Expr, ctx: &Ctx<'_>) -> Option<(Place, u64)> {
-    let (pointer, base, offset) = if let Some((base, offset)) = member_address(addr, ctx) {
+    let (pointer, base, offset) = if let Some((start, offset, _)) = data_structure(addr, ctx) {
+        let pointer = ctx.globals.object_pointer(start)?;
+        (pointer, Expr::address(start), offset as i64)
+    } else if let Some((base, offset)) = member_address(addr, ctx) {
         (ctx.register(base, 64), Expr::reg(base, 64), offset)
     } else {
         let (base, offset) = held_member_address(addr, ctx)?;
@@ -611,8 +650,11 @@ pub(crate) fn member_pointer(addr: &Expr, ctx: &Ctx<'_>) -> Option<(Place, u64)>
 /// The address of a field inside an element of an array of structures,
 /// `&p[i].f_8`; the start of an element reads as `p + i`.
 pub(crate) fn field_address(addr: &Expr, ctx: &Ctx<'_>) -> Option<String> {
-    if element_index(addr, ctx).is_some() {
-        return None;
+    if let Some((name, _, index, 0, base)) = element_terms(addr, ctx) {
+        // The name of an array is no pointer to add to where numbers are.
+        data_structure(base, ctx)?;
+        let index = crate::render::expr::integer_sum(&index, ctx).text;
+        return Some(format!("&{name}[{index}]"));
     }
     let (field, _) = array_field(addr, ctx)?;
     Some(format!("&{}", field.text))

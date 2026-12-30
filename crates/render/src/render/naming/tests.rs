@@ -537,6 +537,26 @@ fn a_recovered_structure_shows_a_member_by_a_field_outside_the_data() {
     }
 }
 
+/// The address of a datum is an operand of its own wherever no postfix operator follows it.
+#[test]
+fn the_address_of_a_structure_of_data_takes_no_parentheses_as_a_value() {
+    let mut ir = function(vec![
+        Stmt::store(Expr::reg(6, 64), Expr::address(0x1000), 8),
+        ret(Expr::address(0x1000)),
+    ]);
+    ir.types.structures = vec![Structure {
+        name: "S1".to_owned(),
+        fields: vec![(0, CType::U32), (4, CType::U32)],
+        size: Some(8),
+        elements: Vec::new(),
+    }];
+    ir.types.data = vec![(0x1000, CType::Named("struct S1".to_owned()), 8)];
+    let symbols = crate::render::Symbols::default();
+    let text = crate::render::render(&ir, &[], &symbols, &[(0x1000, 0x100)]);
+    assert_eq!(text.matches("&g_1000").count(), 2, "{text}");
+    assert!(!text.contains("(&g_1000)"), "{text}");
+}
+
 /// A member's address names the member and an array's names the array, while
 /// an access there that is not the member's own stays bytes from the
 /// structure's pointer.

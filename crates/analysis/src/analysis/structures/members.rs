@@ -9,11 +9,11 @@ use vlk_types::types::{CType, Structure};
 
 /// An access through the structure's pointer at `constant` plus an index scaled by
 /// `stride`, or by an unknown multiple when `stride` is 0.
-pub(super) struct Indexed {
-    pub(super) constant: u64,
-    pub(super) width: u8,
-    pub(super) stride: u64,
-    pub(super) signed: bool,
+pub(in crate::analysis) struct Indexed {
+    pub(in crate::analysis) constant: u64,
+    pub(in crate::analysis) width: u8,
+    pub(in crate::analysis) stride: u64,
+    pub(in crate::analysis) signed: bool,
 }
 
 /// An array inside a structure: where it starts, the size of its elements, the fields
@@ -143,6 +143,29 @@ impl Layout {
             })
     }
 
+    /// Whether all it has are values of so many `bytes` at whole multiples of that.
+    pub(crate) fn is_array_of(&self, bytes: u64, pointer: u8) -> bool {
+        let mut fields = self.fields.iter();
+        fields.all(|(offset, ty)| offset % bytes == 0 && width_or_zero(ty, pointer) == bytes)
+            && self.arrays.iter().all(|array| array.stride == bytes)
+    }
+
+    /// Whether it has a value of so many `bytes` at `offset`.
+    pub(crate) fn has(&self, offset: u64, bytes: u64, pointer: u8) -> bool {
+        let mut fields = self.fields.iter();
+        fields.any(|(start, ty)| *start == offset && width_or_zero(ty, pointer) == bytes)
+    }
+
+    /// Where the last of its members ends.
+    pub(crate) fn end(&self, pointer: u8) -> u64 {
+        let fields = self.fields.iter();
+        let fields = fields.map(|(offset, ty)| offset.saturating_add(width_or_zero(ty, pointer)));
+        fields
+            .chain(self.arrays.iter().map(ArrayMember::end))
+            .max()
+            .unwrap_or(0)
+    }
+
     /// How many members the structure declares.
     pub(crate) fn members(&self, pointer: u8) -> usize {
         Cells::of(&self.fields, pointer).iter().count() + self.arrays.len()
@@ -158,7 +181,7 @@ pub fn element_name(name: &str, offset: u64) -> String {
 /// fields inside the first element of one are fields of its elements, while one in a
 /// later element the accesses reach contradicts the array. An access that fits no array
 /// is left out.
-pub(super) fn place(
+pub(in crate::analysis) fn place(
     indexed: &[Indexed],
     fields: &mut BTreeMap<(u64, u8), bool>,
 ) -> Vec<ArrayMember> {
