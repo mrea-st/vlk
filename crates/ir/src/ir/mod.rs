@@ -1,3 +1,4 @@
+pub mod arm32;
 mod blocks;
 mod build;
 mod callee;
@@ -1288,7 +1289,7 @@ pub enum MachineInstruction {
         write: bool,
     },
     /// Another system register of the 32-bit ARM floating-point unit, by its number, read
-    /// into the output or written with the input. [`arm_float_register`] names it.
+    /// into the output or written with the input. [`arm32::float_register`] names it.
     ArmFloatSystem {
         register: u8,
         write: bool,
@@ -1298,6 +1299,28 @@ pub enum MachineInstruction {
     /// Windows keeps its thread block, and 3 the thread pointer of other systems.
     ArmThreadRegister {
         number: u8,
+    },
+    /// A status or banked register of 32-bit ARM read into the output (`mrs`) or written with
+    /// the input (`msr`). The flags among its bits also have registers of their own, which the
+    /// statements after it write.
+    ArmSpecial {
+        register: arm32::Special,
+        write: bool,
+    },
+    /// CPS of 32-bit ARM.
+    ArmStateChange(arm32::StateChange),
+    /// An access of a coprocessor of 32-bit ARM by its number; `second` for the forms such as
+    /// `mrc2`. The inputs are the registers sent or the address, the outputs those received.
+    ArmCoprocessor {
+        number: u8,
+        second: bool,
+        operation: arm32::Coprocessor,
+    },
+    /// A call into a supervisor, hypervisor or monitor, with the number the instruction holds.
+    /// Which registers it takes and gives back is for the system to say.
+    ArmPrivilegedCall {
+        call: arm32::PrivilegedCall,
+        number: u32,
     },
     PowerPcFloatStatus(FloatStatus),
     /// The x87 status or control word read into the output. The status word's
@@ -1315,6 +1338,12 @@ pub enum MachineInstruction {
     /// whose features are on, and gives what is left.
     ArmHint {
         number: u8,
+    },
+    /// `msr` of a constant to a field of the `AArch64` processor state, by the field's
+    /// op1:op2. [`arm_state_field`] names it.
+    ArmState {
+        field: u8,
+        value: u8,
     },
     /// Orders the memory accesses before it and after it for other threads.
     Fence(Ordering),
@@ -1401,19 +1430,22 @@ pub enum MachineInstruction {
     },
 }
 
-/// The name of a system register of the 32-bit ARM floating-point unit.
+/// The name of a field of the `AArch64` processor state that `msr` writes a constant to, by
+/// its op1:op2; none for the flags, and for the mode that changes the vector registers.
 #[must_use]
-pub fn arm_float_register(number: u8) -> &'static str {
-    match number {
-        0 => "fpsid",
-        1 => "fpscr",
-        5 => "mvfr2",
-        6 => "mvfr1",
-        7 => "mvfr0",
-        8 => "fpexc",
-        9 => "fpinst",
-        _ => "fpinst2",
-    }
+pub fn arm_state_field(field: u8) -> Option<&'static str> {
+    Some(match field {
+        0o03 => "uao",
+        0o04 => "pan",
+        0o05 => "spsel",
+        0o10 => "allint",
+        0o31 => "ssbs",
+        0o32 => "dit",
+        0o34 => "tco",
+        0o36 => "daifset",
+        0o37 => "daifclr",
+        _ => return None,
+    })
 }
 
 /// The memory a machine instruction accesses.
@@ -1474,6 +1506,11 @@ impl MachineInstruction {
             // Growing makes addresses valid that were not.
             Self::ArmCacheZero
             | Self::ArmSemihost { .. }
+            | Self::ArmCoprocessor {
+                operation: arm32::Coprocessor::Memory { .. },
+                ..
+            }
+            | Self::ArmPrivilegedCall { .. }
             | Self::VaStart(_)
             | Self::VaArg(_)
             | Self::VaCopy(_)
@@ -1485,10 +1522,14 @@ impl MachineInstruction {
             | Self::ArmFloatStatus { .. }
             | Self::ArmFloatSystem { .. }
             | Self::ArmThreadRegister { .. }
+            | Self::ArmSpecial { .. }
+            | Self::ArmStateChange(_)
+            | Self::ArmCoprocessor { .. }
             | Self::PowerPcFloatStatus(_)
             | Self::X87Word { .. }
             | Self::ArmBarrier { .. }
             | Self::ArmHint { .. }
+            | Self::ArmState { .. }
             | Self::Fence(_)
             | Self::X86Fence { .. }
             | Self::ArmPacGeneric
@@ -1525,6 +1566,11 @@ impl MachineInstruction {
             | Self::ArmExclusive { .. }
             | Self::ArmBarrier { .. }
             | Self::ArmHint { .. }
+            | Self::ArmState { .. }
+            | Self::ArmSpecial { .. }
+            | Self::ArmStateChange(_)
+            | Self::ArmCoprocessor { .. }
+            | Self::ArmPrivilegedCall { .. }
             | Self::Fence(_)
             | Self::X86Fence { .. } => true,
             Self::ArmSystem { .. }

@@ -204,7 +204,7 @@ fn the_lists_of_opcodes_cover_what_lifting_does() {
         if flags.written && !leaves && !super::sets_flags(&instruction) {
             missing.insert(format!("{opcode:?} sets flags"));
         }
-        if flags.wanted.get() != 0 && !super::uses_flags(opcode) {
+        if flags.wanted.get() != 0 && !super::uses_flags(&instruction) {
             missing.insert(format!("{opcode:?} reads flags"));
         }
         if (ended || called) && !leaves {
@@ -447,6 +447,33 @@ fn a_system_register_write_reads_the_register_its_word_names() {
 }
 
 #[test]
+fn a_write_of_a_state_field_is_named_and_keeps_the_flags() {
+    // cmp w0, #0; msr pan, #1 or msr daifset, #2; cset w0, eq; ret
+    for (word, name) in [(0xd500_419fu32, "pan"), (0xd503_42df, "daifset")] {
+        let ir = lifted(&[0x7100_001f, word, 0x1a9f_17e0, RET]);
+        let fields: Vec<_> = ir.code.blocks[0]
+            .stmts
+            .iter()
+            .filter_map(|stmt| match stmt.kind {
+                StmtKind::Machine {
+                    instruction: vlk_ir::ir::MachineInstruction::ArmState { field, .. },
+                    ..
+                } => vlk_ir::ir::arm_state_field(field),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(fields, [name]);
+        for (input, expected) in [(0, 1), (7, 0)] {
+            let nothing = |_: vlk_ir::ir::MachineInstruction, _: &[u64]| Ok(Vec::new());
+            match eval::run_with_machine(&ir, &setup(&[(0, input)]), &nothing) {
+                Outcome::Return { value, .. } => assert_eq!(value, expected),
+                other => panic!("{other:?}\n{}", ir.render()),
+            }
+        }
+    }
+}
+
+#[test]
 fn a_read_of_a_random_number_sets_the_flags() {
     use vlk_ir::ir::MachineInstruction;
     // cmp w1, #0; mrs x8, rndr or rndrrs; cset w0, ne, cs, mi or vs; ret
@@ -473,6 +500,76 @@ fn a_read_of_a_random_number_sets_the_flags() {
                 }
             }
         }
+    }
+}
+
+/// The code decides the flags, the register the rest.
+#[test]
+fn the_flags_register_reads_as_what_set_the_flags() {
+    use vlk_ir::ir::MachineInstruction;
+    let read = MachineInstruction::ArmSystem {
+        register: 0x5a10,
+        write: false,
+    };
+    let write = MachineInstruction::ArmSystem {
+        register: 0x5a10,
+        write: true,
+    };
+    for (words, expected) in [
+        // cmp x1, #0; mrs x0, nzcv; ret
+        (vec![0xf100_003fu32, 0xd53b_4200, RET], 0x6000_0000),
+        // msr nzcv, x1; mrs x0, nzcv; ret
+        (vec![0xd51b_4201, 0xd53b_4200, RET], 0),
+        // msr nzcv, x2; mrs x0, nzcv; ret
+        (vec![0xd51b_4202, 0xd53b_4200, RET], 0x9000_0000),
+        // msr nzcv, x2; cset x0, vs; ret
+        (vec![0xd51b_4202, 0x9a9f_77e0, RET], 1),
+        // msr nzcv, x2; cset x0, hs; ret
+        (vec![0xd51b_4202, 0x9a9f_37e0, RET], 0),
+        // mrs x0, nzcv; ret
+        (vec![0xd53b_4200, RET], 0xa000_0000),
+    ] {
+        let ir = lifted(&words);
+        let source = |instruction: MachineInstruction, _: &[u64]| {
+            if instruction == read {
+                Ok(vec![0xa000_0000])
+            } else {
+                assert_eq!(instruction, write);
+                Ok(Vec::new())
+            }
+        };
+        let registers = [(1, 0), (2, 0x9000_0000)];
+        match eval::run_with_machine(&ir, &setup(&registers), &source) {
+            Outcome::Return { value, .. } => assert_eq!(value, expected, "{words:x?}"),
+            other => panic!("{other:?}\n{}", ir.render()),
+        }
+    }
+}
+
+#[test]
+fn a_read_of_the_float_status_is_lifted_before_computations_that_set_it() {
+    for (words, lifted_whole) in [
+        // mrs x0, fpsr; msr fpsr, xzr; ret
+        (vec![0xd53b_4420u32, 0xd51b_443f, RET], true),
+        // mrs x0, fpsr; fadd d0, d0, d1; ret
+        (vec![0xd53b_4420, 0x1e61_2800, RET], true),
+        // ldr d0, [x1]; mrs x0, fpsr; ret
+        (vec![0xfd40_0020, 0xd53b_4420, RET], true),
+        // fadd d0, d0, d1; mrs x0, fpsr; ret
+        (vec![0x1e61_2800, 0xd53b_4420, RET], false),
+        // fadd d0, d0, d1; msr fpsr, xzr; mrs x0, fpsr; ret
+        (vec![0x1e61_2800, 0xd51b_443f, 0xd53b_4420, RET], true),
+        // sqadd v0.8b, v0.8b, v1.8b; mrs x0, fpsr; ret
+        (vec![0x0e21_0c00, 0xd53b_4420, RET], false),
+    ] {
+        let ir = lifted(&words);
+        let noted = ir
+            .code
+            .blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .any(|stmt| matches!(&stmt.kind, StmtKind::Unsupported { .. }));
+        assert_eq!(!noted, lifted_whole, "{words:x?}\n{}", ir.render());
     }
 }
 
@@ -717,7 +814,7 @@ fn a_consistent_conditional_branch_goes_where_a_plain_one_does() {
 }
 
 #[test]
-fn sqdmulh_status_accesses_stay_unsupported_after_optimization() {
+fn a_status_read_after_sqdmulh_stays_unsupported_after_optimization() {
     const SQDMULH: u32 = 0x4ea2_b420;
     const MRS: u32 = 0xd53b_4420;
     const MSR: u32 = 0xd51b_4420;
@@ -745,13 +842,16 @@ fn sqdmulh_status_accesses_stay_unsupported_after_optimization() {
                 ir.render()
             );
             if words.contains(&MSR) {
-                assert!(statements.iter().any(|stmt| matches!(&stmt.kind,
-                    StmtKind::Unsupported { text, .. } if text.starts_with("MSR"))));
+                assert!(
+                    statements
+                        .iter()
+                        .any(|stmt| matches!(&stmt.kind, StmtKind::Machine { .. }))
+                );
             }
             assert!(statements.iter().any(|stmt| matches!(&stmt.kind,
                 StmtKind::Assign { dest, .. } if dest.index == V0)));
             assert_eq!(
-                eval::run(&ir, &setup(&[(0, 0x55)])),
+                eval::run_with_machine(&ir, &setup(&[(0, 0x55)]), &|_, _| Ok(Vec::new())),
                 Outcome::Unknown("unsupported instruction")
             );
             assert!(crate::ssa::entry_demands(&ir, &[]).is_none());
@@ -1257,5 +1357,49 @@ fn a_vector_load_reads_each_doubleword_once() {
             crate::analysis::lifts::lift(&program, 0, 8, &FxHashSet::default()).expect("lift");
         let text = ir.render();
         assert_eq!(text.matches("load").count(), 2, "{order:?}\n{text}");
+    }
+}
+
+#[test]
+fn only_a_whole_authentication_check_loses_its_trap() {
+    const AUTIBSP: u32 = 0xd503_23ff;
+    const DOUBLED: u32 = 0xca1e_07d0; // eor x16, x30, x30, lsl #1
+    const TEST: u32 = 0xb6f0_0050; // tbz x16, #62, #8
+    const EQUAL: u32 = 0x5400_0040; // b.eq #8
+    const AUTIA: u32 = 0xdac1_1030; // autia x16, x1
+    const AUTDA: u32 = 0xdac1_1830; // autda x16, x1
+    const COPY: u32 = 0xaa10_03f1; // mov x17, x16
+    const XPACI: u32 = 0xdac1_43f1; // xpaci x17
+    const XPACD: u32 = 0xdac1_47f1; // xpacd x17
+    const COMPARE: u32 = 0xeb11_021f; // cmp x16, x17
+    let trap = |immediate: u32| 0xd420_0000 | immediate << 5;
+    let traps = |code: &[u32]| {
+        let blocks = lifted(&[code, &[RET]].concat()).code.blocks;
+        blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .any(|stmt| matches!(stmt.kind, StmtKind::Trap { .. }))
+    };
+    for check in [
+        &[AUTIBSP, DOUBLED, TEST, trap(0xc471)][..],
+        &[DOUBLED, TEST, trap(0xc471)],
+        &[AUTIBSP, 0xb6f0_005e, trap(0xc471)], // tbz x30, #62, #8
+        &[AUTIA, COPY, XPACI, COMPARE, EQUAL, trap(0xc470)],
+        &[AUTDA, COPY, XPACD, COMPARE, EQUAL, trap(0xc472)],
+        // autdza x16
+        &[0xdac1_3bf0, COPY, XPACD, COMPARE, EQUAL, trap(0xc472)],
+    ] {
+        assert!(!traps(check), "{check:x?}");
+    }
+    for other in [
+        &[AUTIBSP, DOUBLED, TEST, trap(1)][..],
+        &[AUTIBSP, DOUBLED, 0xb6e8_0050, trap(0xc471)], // tbz x16, #61, #8
+        &[AUTIBSP, 0xca1d_07b0, TEST, trap(0xc471)],    // eor x16, x29, x29, lsl #1
+        &[COPY, XPACI, COMPARE, EQUAL, trap(0xc470)],
+        &[AUTIA, COPY, XPACI, COMPARE, EQUAL, trap(0xc472)],
+        &[AUTDA, COPY, XPACI, COMPARE, EQUAL, trap(0xc472)],
+        &[AUTIA, COPY, XPACI, COMPARE, 0x5400_0041, trap(0xc470)], // b.ne #8
+    ] {
+        assert!(traps(other), "{other:x?}");
     }
 }

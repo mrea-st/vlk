@@ -108,6 +108,7 @@ fn machine(instruction: MachineInstruction) -> String {
         MachineInstruction::ArmFloatSystem { register: _, write } => {
             format!("ArmFloatSystem:{write}")
         }
+        MachineInstruction::ArmSpecial { register: _, write } => format!("ArmSpecial:{write}"),
         other => format!("{other:?}"),
     }
 }

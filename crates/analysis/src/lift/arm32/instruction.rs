@@ -3,6 +3,7 @@
 
 use super::{float, media, simd};
 use vlk_ir::ir::Cond;
+use vlk_ir::ir::arm32::{Special, StateChange};
 use vlk_loader::loader::ArmMode;
 
 mod a32;
@@ -465,13 +466,7 @@ pub(in crate::lift) enum Op {
     SetEndian {
         big: bool,
     },
-    /// CPS: whether the interrupts `mask` names are enabled, if any are,
-    /// and the mode changed to, if one is.
-    ChangeState {
-        enable: Option<bool>,
-        mask: u8,
-        mode: Option<u8>,
-    },
+    ChangeState(StateChange),
     /// MRS of a register other than the application's status.
     ReadSpecial {
         d: u8,
@@ -491,33 +486,6 @@ pub(in crate::lift) enum Op {
     Media(media::Instruction),
     Float(float::Instruction),
     Simd(simd::Instruction),
-}
-
-/// A status register, or a register of another mode, that only privileged
-/// code reaches.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::lift) enum Special {
-    /// The current or the saved status, with the fields a write changes.
-    Status { saved: bool, fields: u8 },
-    /// A banked register, by the encoding's mode and number.
-    Banked { saved: bool, encoding: u8 },
-    /// A special register of the M profile.
-    System { number: u8, mask: u8 },
-}
-
-impl Special {
-    fn banked(saved: bool, encoding: u8) -> Option<Self> {
-        let named = if saved {
-            matches!(encoding, 14 | 16 | 18 | 20 | 22 | 28 | 30)
-        } else {
-            matches!(encoding, 0..=6 | 8..=14 | 16..=23 | 28..=31)
-        };
-        named.then_some(Self::Banked { saved, encoding })
-    }
-
-    fn system(number: u8, mask: u8) -> Option<Self> {
-        text::system_register(number).map(|_| Self::System { number, mask })
-    }
 }
 
 /// The instruction at the start of `bytes`, whose words are little-endian.
@@ -608,11 +576,11 @@ fn change_state(enable: u32, mask: u8, mode: u8, changes: bool) -> Option<Op> {
         || (enable & 2 != 0) != (mask != 0)
         || enable == 1
         || (enable == 0 && !changes);
-    (!unpredictable).then_some(Op::ChangeState {
+    (!unpredictable).then_some(Op::ChangeState(StateChange {
         enable: (enable != 0).then_some(enable == 2),
         mask,
         mode: changes.then_some(mode),
-    })
+    }))
 }
 
 /// The instructions of the coprocessor space other than those of the

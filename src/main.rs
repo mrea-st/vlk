@@ -381,6 +381,35 @@ mod tests {
     }
 
     #[test]
+    fn an_objective_c_method_is_a_function_and_a_mistyped_option_is_not() {
+        let parsed =
+            |args: &[&str]| parse(args) == parse(&[&args[..1], &["--"], &args[1..]].concat());
+        assert!(parsed(&[
+            "-D",
+            "binary",
+            "-[Thing name]",
+            "+[Thing new]",
+            "-[Thing setName:]"
+        ]));
+        assert!(parsed(&["-d", "binary", "-[Thing name]"]));
+        assert!(parsed(&["--constants", "binary", "-1"]));
+        assert_eq!(
+            parse(&["-D", "binary", "-[Thing name]", "--addresses"]),
+            parse(&["-D", "--addresses", "binary", "--", "-[Thing name]"])
+        );
+        for typo in ["--adresses", "-Z"] {
+            assert_eq!(
+                error(&["-D", "binary", typo]).kind(),
+                ErrorKind::ValueValidation
+            );
+            assert_eq!(
+                error(&["-D", "binary", "main", typo]).kind(),
+                ErrorKind::ValueValidation
+            );
+        }
+    }
+
+    #[test]
     fn navigation_operations_validate_arguments() {
         assert_eq!(
             parse(&["--path", "binary", "a", "b"]),

@@ -2,6 +2,7 @@ use super::expr::{Ctx, render_expr, render_word};
 use super::int::Printed;
 use super::lines::{Body, Code, Line};
 use super::stmt::Assignment;
+use vlk_ir::ir::arm32::Coprocessor;
 use vlk_ir::ir::{AtomicOp, Expr, FloatStatus, MachineInstruction, Ordering, RegRef};
 
 /// A generic authentication code, made with a key only the machine the
@@ -73,6 +74,91 @@ fn expected_in_output(inputs: &[Expr], outputs: &[RegRef], width: u8, ctx: &Ctx<
     !reads.contains(&result.index)
 }
 
+fn arm_coprocessor(
+    number: u8,
+    second: bool,
+    operation: Coprocessor,
+    input: &impl Fn(usize) -> String,
+    output: &impl Fn(usize) -> String,
+) -> String {
+    let second = if second { "2" } else { "" };
+    match operation {
+        Coprocessor::Operation {
+            opc1,
+            d,
+            n,
+            m,
+            opc2,
+        } => format!(
+            "__asm__ volatile (\"cdp{second} p{number}, {opc1}, c{d}, c{n}, c{m}, {opc2}\" : : : \"memory\");"
+        ),
+        Coprocessor::Transfer {
+            load,
+            flags,
+            opc1,
+            n,
+            m,
+            opc2,
+        } => {
+            let transfer = |register| {
+                let name = if load { "mrc" } else { "mcr" };
+                format!("{name}{second} p{number}, {opc1}, {register}, c{n}, c{m}, {opc2}")
+            };
+            if flags {
+                format!(
+                    "__asm__ volatile (\"{}\\n\\tmrs %0, apsr\" : \"=r\"({}) : : \"cc\", \"memory\");",
+                    transfer("APSR_nzcv"),
+                    output(0)
+                )
+            } else if load {
+                format!(
+                    "__asm__ volatile (\"{}\" : \"=r\"({}) : : \"memory\");",
+                    transfer("%0"),
+                    output(0)
+                )
+            } else {
+                format!(
+                    "__asm__ volatile (\"{}\" : : \"r\"((uint32_t)({})) : \"memory\");",
+                    transfer("%0"),
+                    input(0)
+                )
+            }
+        }
+        Coprocessor::TransferPair {
+            load: true,
+            opc1,
+            m,
+        } => format!(
+            "__asm__ volatile (\"mrrc{second} p{number}, {opc1}, %0, %1, c{m}\" : \"=r\"({}), \"=r\"({}) : : \"memory\");",
+            output(0),
+            output(1)
+        ),
+        Coprocessor::TransferPair {
+            load: false,
+            opc1,
+            m,
+        } => format!(
+            "__asm__ volatile (\"mcrr{second} p{number}, {opc1}, %0, %1, c{m}\" : : \"r\"((uint32_t)({})), \"r\"((uint32_t)({})) : \"memory\");",
+            input(0),
+            input(1)
+        ),
+        Coprocessor::Memory {
+            load,
+            long,
+            d,
+            option,
+        } => {
+            let name = if load { "ldc" } else { "stc" };
+            let long = if long { "l" } else { "" };
+            let option = option.map_or_else(String::new, |option| format!(", {{{option}}}"));
+            format!(
+                "__asm__ volatile (\"{name}{second}{long} p{number}, c{d}, [%0]{option}\" : : \"r\"((uint32_t)({})) : \"memory\");",
+                input(0)
+            )
+        }
+    }
+}
+
 pub(super) fn render(
     instruction: MachineInstruction,
     inputs: &[Expr],
@@ -101,6 +187,49 @@ pub(super) fn render(
         Body::of(Assignment::plain(output(index), Printed::opaque(value, 0)))
     };
     let text = match instruction {
+        MachineInstruction::ArmExclusive {
+            load,
+            width,
+            ordered,
+            ..
+        } if ctx.ir.isa == vlk_base::target::Isa::Arm32 => {
+            let mnemonic = format!(
+                "{}{}{}",
+                match (load, ordered) {
+                    (true, false) => "ldrex",
+                    (true, true) => "ldaex",
+                    (false, false) => "strex",
+                    (false, true) => "stlex",
+                },
+                match width {
+                    1 => "b",
+                    2 => "h",
+                    8 => "d",
+                    _ => "",
+                },
+                if load { " %0" } else { " %0, %2" }
+            );
+            let pair = match (width, load) {
+                (8, true) => ", %H0",
+                (8, false) => ", %H2",
+                _ => "",
+            };
+            if load {
+                format!(
+                    "__asm__ volatile (\"{mnemonic}{pair}, [%1]\" : \"=&r\"({}) : \"r\"({}) : \"memory\");",
+                    output(0),
+                    address()
+                )
+            } else {
+                let size = if width == 8 { 64 } else { 32 };
+                format!(
+                    "__asm__ volatile (\"{mnemonic}{pair}, [%1]\" : \"=&r\"({}) : \"r\"({}), \"r\"((uint{size}_t)({})) : \"memory\");",
+                    output(0),
+                    address(),
+                    input(1)
+                )
+            }
+        }
         MachineInstruction::ArmExclusive {
             load,
             width,
@@ -181,7 +310,7 @@ pub(super) fn render(
             output(0)
         ),
         MachineInstruction::ArmFloatSystem { register, write } => {
-            let name = vlk_ir::ir::arm_float_register(register);
+            let name = vlk_ir::ir::arm32::float_register(register);
             if write {
                 format!(
                     "__asm__ volatile (\"vmsr {name}, %0\" : : \"r\"((uint32_t)({})));",
@@ -198,6 +327,47 @@ pub(super) fn render(
             "__asm__ volatile (\"mrc p15, 0, %0, c13, c0, {number}\" : \"=r\"({}));",
             output(0)
         ),
+        MachineInstruction::ArmSpecial { register, write } => {
+            if write {
+                let flags = if register.holds_flags() {
+                    "\"cc\", "
+                } else {
+                    ""
+                };
+                format!(
+                    "__asm__ volatile (\"msr {register}, %0\" : : \"r\"((uint32_t)({})) : {flags}\"memory\");",
+                    input(0)
+                )
+            } else {
+                format!(
+                    "__asm__ volatile (\"mrs %0, {}\" : \"=r\"({}) : : \"memory\");",
+                    register.read_name(),
+                    output(0)
+                )
+            }
+        }
+        MachineInstruction::ArmStateChange(change) => {
+            let mut operands = change.interrupts();
+            if let Some(mode) = change.mode {
+                if !operands.is_empty() {
+                    operands.push_str(", ");
+                }
+                operands.push_str(&format!("#{mode}"));
+            }
+            format!(
+                "__asm__ volatile (\"{} {operands}\" : : : \"memory\");",
+                change.mnemonic()
+            )
+        }
+        MachineInstruction::ArmPrivilegedCall { call, number } => format!(
+            "__asm__ volatile (\"{} #{number}\" : : : \"memory\");",
+            call.mnemonic()
+        ),
+        MachineInstruction::ArmCoprocessor {
+            number,
+            second,
+            operation,
+        } => arm_coprocessor(number, second, operation, &input, &output),
         MachineInstruction::PowerPcFloatStatus(status) => match status {
             FloatStatus::Read => {
                 format!("__asm__ volatile (\"mffs %0\" : \"=d\"({}));", output(0))
@@ -243,8 +413,9 @@ pub(super) fn render(
                 register & 7
             );
             if write {
+                let flags = if register == 0x5a10 { "\"cc\", " } else { "" };
                 format!(
-                    "__asm__ volatile (\"msr {name}, %0\" : : \"r\"({}) : \"memory\");",
+                    "__asm__ volatile (\"msr {name}, %0\" : : \"r\"({}) : {flags}\"memory\");",
                     word(0)
                 )
             } else if outputs.len() == 2 {
@@ -287,6 +458,10 @@ pub(super) fn render(
                 )
             }
         }
+        MachineInstruction::ArmState { field, value } => format!(
+            "__asm__ volatile (\"msr {}, #{value}\" : : : \"memory\");",
+            vlk_ir::ir::arm_state_field(field).expect("a named field")
+        ),
         MachineInstruction::Fence(ordering) => {
             format!("__atomic_thread_fence({});", ordering.builtin())
         }

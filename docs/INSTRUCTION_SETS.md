@@ -27,7 +27,8 @@ cannot express, such as `cpuid`, is printed as a compiler intrinsic.
 ## AArch64
 
 - **arm64e:** pointer-authentication instructions are lifted as if authentication succeeds: signing
-  and authentication keep the address. `pacga` computes a code from a key C cannot read, so it is
+  and authentication keep the address, and the check compilers add after an authentication, which
+  traps when it failed, is left out. `pacga` computes a code from a key C cannot read, so it is
   printed as a call of `vlk_pacga`, which the output defines with the instruction when compiled for
   AArch64 and leaves to the environment elsewhere.
 
@@ -56,7 +57,15 @@ cannot express, such as `cpuid`, is printed as a compiler intrinsic.
   writes of the register are. VFP arithmetic is taken to run with the register's defaults. After a
   write in the same block, VCVTR rounds as the written value says, and other arithmetic that the
   written rounding, flushing or NaN handling would change is unsupported.
-- **Not supported:** some SIMD and system instructions.
+- **System instructions:** reads and writes of special registers, `cps` and coprocessor accesses are
+  printed as inline assembly, in their order. The flags of a status register that the function sets
+  itself come from its variables. A write that may replace registers, such as one of `msp` or of the
+  processor mode, is unsupported where the function reads such a register afterwards.
+- **Calls into the system:** `svc`, `hvc` and `smc` are printed as inline assembly, beside a note
+  that the registers they take and give back are not known.
+- **Exclusive accesses:** the loops around `ldrex` and `strex` become atomic operations, and those
+  that fit none are printed as inline assembly.
+- **Not supported:** some SIMD instructions, returns from exceptions, and changes of the byte order.
 
 ## RISC-V
 

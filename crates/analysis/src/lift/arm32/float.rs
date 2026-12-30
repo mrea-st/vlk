@@ -893,7 +893,7 @@ impl Instruction {
                     Expr::reg(FPSCR_FLAGS, 32),
                     Expr::number(0xf000_0000),
                 );
-                super::media::set_status_flags(lifter, &flags);
+                lifter.set_flags(crate::lift::flags::Flags::of_status(&flags));
             }
             Self::Transfer {
                 register,
@@ -1230,7 +1230,7 @@ impl fmt::Display for Instruction {
                 core,
                 write,
             } => {
-                let (name, core) = (vlk_ir::ir::arm_float_register(*register), Name(*core));
+                let (name, core) = (vlk_ir::ir::arm32::float_register(*register), Name(*core));
                 if *write {
                     write!(f, "vmsr {name}, {core}")
                 } else {

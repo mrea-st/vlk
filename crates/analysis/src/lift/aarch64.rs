@@ -1,4 +1,5 @@
 mod atomic;
+mod authentication;
 mod exclusive;
 mod float;
 mod integer;
@@ -35,6 +36,7 @@ use super::calls::bare;
 use super::flags::{Flags, Test};
 use super::{Decoded, Machine, Write, flags, reverse_bytes, rotate};
 use vlk_arch::arch::aarch64::LR;
+use vlk_ir::ir::arm32::PrivilegedCall;
 use vlk_ir::ir::{
     BinOp, Cond, Expr, LaneOp, Operation, RegRef, ReturnInstruction, Rounding, Stmt, StmtKind,
 };
@@ -315,13 +317,15 @@ fn sets_flags(instruction: &Instruction) -> bool {
             | O::FCMPE
             | O::FCCMP
             | O::FCCMPE
-            | O::MSR
             | O::RMIF
             | O::SETF8
             | O::SETF16
             | O::SUBPS
+            | O::HVC
+            | O::SMC
             | O::Invalid
     ) || system::reads_random(instruction)
+        || instruction.opcode == O::MSR && !system::writes_state_field(instruction)
 }
 
 fn possibly_written_registers(instruction: &Instruction) -> Vec<RegisterIndex> {
@@ -496,6 +500,11 @@ fn lift_instruction(lifter: &mut Lifter, instruction: &Instruction, pc: u64) -> 
             lifter.out.stmts.push(Stmt::branch(target));
             return Some(true);
         }
+        O::TBZ | O::Bcc(_) if authentication::ends_check(lifter.image, pc) => {
+            let target = lifter.target_of(instruction, pc)?;
+            lifter.out.stmts.push(Stmt::branch(target));
+            return Some(true);
+        }
         O::Bcc(code) | O::BCcc(code) => {
             let target = lifter.target_of(instruction, pc)?;
             let test = lifter.test_code(code);
@@ -664,6 +673,15 @@ fn lift_instruction(lifter: &mut Lifter, instruction: &Instruction, pc: u64) -> 
             );
             lifter.out.push_writing(call);
         }
+        O::SVC | O::HVC | O::SMC => {
+            let call = match instruction.opcode {
+                O::SVC => PrivilegedCall::Supervisor,
+                O::HVC => PrivilegedCall::Hypervisor,
+                _ => PrivilegedCall::Monitor,
+            };
+            let number = immediate(operands[0])? as u32;
+            lifter.out.privileged_call(call, number, pc);
+        }
         _ => system::lift(lifter, instruction)?,
     }
     Some(false)
@@ -751,7 +769,7 @@ fn flags_read_from(image: &vlk_loader::loader::Image, address: u64) -> bool {
     instructions(image, address, OUTLINED_LIMIT)
         .find_map(|step| {
             let opcode = step.instruction.opcode;
-            if uses_flags(opcode) {
+            if uses_flags(&step.instruction) {
                 Some(true)
             } else {
                 (sets_flags(&step.instruction) || leaves(opcode)).then_some(false)
@@ -865,10 +883,10 @@ pub(crate) fn left_by_sequence(
     left.into_iter().collect()
 }
 
-fn uses_flags(opcode: a64::Opcode) -> bool {
+fn uses_flags(instruction: &Instruction) -> bool {
     use a64::Opcode as O;
     matches!(
-        opcode,
+        instruction.opcode,
         O::Bcc(0..14)
             | O::BCcc(0..14)
             | O::CSEL
@@ -884,7 +902,7 @@ fn uses_flags(opcode: a64::Opcode) -> bool {
             | O::ADCS
             | O::SBC
             | O::SBCS
-    )
+    ) || system::reads_flags(instruction)
 }
 
 /// Whether control may go elsewhere than to the next instruction.
@@ -1167,7 +1185,9 @@ impl Machine for Lifter<'_> {
     }
 
     fn written(&mut self, instruction: &Instruction) -> Option<Vec<RegisterIndex>> {
-        (!undecodable(instruction)).then(|| possibly_written_registers(instruction))
+        use a64::Opcode as O;
+        let opaque = matches!(instruction.opcode, O::Invalid | O::SVC | O::HVC | O::SMC);
+        (!opaque).then(|| possibly_written_registers(instruction))
     }
 
     fn used(&mut self, instruction: &Instruction) -> Option<Vec<RegisterIndex>> {
@@ -1175,14 +1195,17 @@ impl Machine for Lifter<'_> {
     }
 
     fn sets_flags(&self, instruction: &Instruction) -> bool {
-        sets_flags(instruction)
+        // Darwin tells by the carry whether a call failed.
+        let darwin = self.image.format == vlk_base::target::Format::MachO;
+        sets_flags(instruction) || darwin && instruction.opcode == a64::Opcode::SVC
     }
 
     fn reads_flags(&self, instruction: &Instruction) -> bool {
-        uses_flags(instruction.opcode)
+        uses_flags(instruction)
     }
 
     fn finish(&self, blocks: &mut Vec<vlk_ir::ir::Block>) {
+        system::refuse_changed_status(blocks);
         let observed = vlk_ir::ir::temporaries::AARCH64_ATOMIC;
         super::exclusive_loops::recover(blocks, observed, self.image.isa);
     }

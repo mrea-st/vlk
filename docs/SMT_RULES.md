@@ -108,7 +108,8 @@ calls, atomics, arbitrary control-flow graphs or ABI object transformations.
 Authenticated pointer operations on arm64e are modeled as their value on successful
 authentication: the lifter gives signing, authenticating and stripping the pointer unchanged, so
 both sides of a rewrite see the same value. A failed authentication faults, which the model leaves
-out as it leaves out other faults. A generic authentication code (`pacga`) depends on a key the IR
+out as it leaves out other faults; the check that compilers add after an authentication, for
+processors that do not fault, always passes. A generic authentication code (`pacga`) depends on a key the IR
 does not hold; it is a machine instruction whose output both sides take as the same unknown value.
 
 Single- and double-precision constant folding uses SMT floating-point operations with

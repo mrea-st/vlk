@@ -88,7 +88,7 @@ impl Lifter<'_> {
         register == 13 || self.frames >> register & 1 != 0
     }
 
-    fn read(&self, register: u8, place: Place) -> Expr {
+    pub(super) fn read(&self, register: u8, place: Place) -> Expr {
         if register == 15 {
             Expr::address(u64::from(place.counter()))
         } else {
@@ -229,7 +229,11 @@ impl Lifter<'_> {
 
     /// The address of a transfer, and the base register's new value if it
     /// gets one.
-    fn address(&mut self, address: Address, place: Place) -> Option<(Expr, Option<(u8, Expr)>)> {
+    pub(super) fn address(
+        &mut self,
+        address: Address,
+        place: Place,
+    ) -> Option<(Expr, Option<(u8, Expr)>)> {
         let base = if address.base == 15 {
             Expr::address(u64::from(place.counter() & !3))
         } else {
@@ -761,27 +765,27 @@ impl Lifter<'_> {
                 ));
                 self.assign(t, Expr::reg(output.index, 32));
             }
-            Op::TransferMultiple { .. }
-            | Op::Synchronize { .. }
+            Op::Synchronize { .. }
             | Op::Swap { .. }
             | Op::Checksum { .. }
             | Op::ClearExclusive
             | Op::SupervisorCall(_)
             | Op::HypervisorCall(_)
             | Op::MonitorCall(_)
+            | Op::ChangeState(_)
+            | Op::ReadSpecial { .. }
+            | Op::WriteSpecial { .. }
+            | Op::Coprocessor { .. } => self.system(instruction.op, place)?,
+            Op::TransferMultiple { .. }
             | Op::ExceptionReturn { .. }
             | Op::ReturnFromException { .. }
             | Op::StoreReturnState { .. }
-            | Op::SetEndian { .. }
-            | Op::ChangeState { .. }
-            | Op::ReadSpecial { .. }
-            | Op::WriteSpecial { .. }
-            | Op::Coprocessor { .. } => return None,
+            | Op::SetEndian { .. } => return None,
         }
         Some(false)
     }
 
-    fn write_back(&mut self, back: Option<(u8, Expr)>) {
+    pub(super) fn write_back(&mut self, back: Option<(u8, Expr)>) {
         if let Some((base, value)) = back {
             self.assign(base, value);
         }

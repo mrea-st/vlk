@@ -4,7 +4,7 @@ use std::path::Path;
 use std::process::Command;
 
 use vlk_eval::eval;
-use vlk_ir::ir::FunctionIr;
+use vlk_ir::ir::{FunctionIr, MachineInstruction};
 
 fn compile(assembly: &Path, executable: &Path, entry: &str) {
     compile_with(assembly, executable, entry, &[]);
@@ -217,7 +217,16 @@ fn integer_instructions_match_arm_linux() {
             let ir = &functions[*index];
             let expected = u32::from_le_bytes(*bytes);
             let registers = [(0, u64::from(*left)), (1, u64::from(*right))];
-            let result = eval::run(ir, &super::setup(&registers));
+            // The program's own bits of the status register are those the IR holds.
+            let result =
+                eval::run_with_machine(ir, &super::setup(&registers), &|instruction, _| {
+                    match instruction {
+                        MachineInstruction::ArmSpecial { write, .. } => {
+                            Ok(vec![0; usize::from(!write)])
+                        }
+                        _ => Err("another machine instruction"),
+                    }
+                });
             compared += 1;
             let floating_result = instructions[*index].contains("vmov r0, s0")
                 && !instructions[*index].contains("vcvt.s32");

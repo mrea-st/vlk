@@ -161,9 +161,14 @@ pub fn memory_ordering_barrier(stmt: &Stmt) -> bool {
                 | MachineInstruction::MipsFloatControl { .. }
                 | MachineInstruction::ArmFloatStatus { .. }
                 | MachineInstruction::ArmFloatSystem { .. }
+                | MachineInstruction::ArmSpecial { .. }
+                | MachineInstruction::ArmStateChange(_)
+                | MachineInstruction::ArmCoprocessor { .. }
+                | MachineInstruction::ArmPrivilegedCall { .. }
                 | MachineInstruction::PowerPcFloatStatus(_)
                 | MachineInstruction::ArmBarrier { .. }
                 | MachineInstruction::ArmHint { .. }
+                | MachineInstruction::ArmState { .. }
                 | MachineInstruction::Fence(_)
                 | MachineInstruction::X86Fence { .. }
                 | MachineInstruction::ArmExclusive { .. }

@@ -865,18 +865,38 @@ fn slot_functions(program: &Program, slot: u64) -> std::sync::Arc<[u64]> {
         .get_or(slot, || find_slot_functions(program, slot).into())
 }
 
+/// The address points of [`vtables`], each with the end of the functions and null words
+/// that follow it.
+fn table_extents(program: &Program) -> &[(u64, u64)] {
+    let image = program.image();
+    program.facts().virtual_tables.extents.get_or_init(|| {
+        let w = pointer_bytes(image);
+        // Tables that overlap end together, unless their words do not line up.
+        let mut ends = vec![0; w as usize];
+        let extents = vtables(program).iter().map(|&point| {
+            let end = &mut ends[(point % w) as usize];
+            if *end <= point {
+                *end = point;
+                while read_only_word(image, *end)
+                    .is_some_and(|word| word == 0 || image.functions.contains_key(&word))
+                {
+                    *end += w;
+                }
+            }
+            (point, *end)
+        });
+        extents.collect()
+    })
+}
+
 fn find_slot_functions(program: &Program, slot: u64) -> Vec<u64> {
     let image = program.image();
     let w = pointer_bytes(image);
-    let mut found: Vec<u64> = vtables(program)
+    let mut found: Vec<u64> = table_extents(program)
         .iter()
-        .filter(|point| {
-            (0..slot).all(|earlier| {
-                read_only_word(image, *point + w * earlier)
-                    .is_some_and(|word| word == 0 || image.functions.contains_key(&word))
-            })
-        })
-        .filter_map(|point| read_only_word(image, point + w * slot))
+        .map(|(point, end)| (point + w * slot, *end))
+        .filter(|(at, end)| at < end)
+        .filter_map(|(at, _)| read_only_word(image, at))
         .filter(|word| image.functions.contains_key(word))
         .collect();
     found.sort_unstable();

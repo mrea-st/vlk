@@ -48,7 +48,7 @@ pub const AARCH64_ATOMIC: RegisterIndex = TEMP_BASE + 0x60;
 pub const MIPS_OUTPUT: RegisterIndex = TEMP_BASE + 0x60;
 pub const RISCV_OUTPUT: RegisterIndex = TEMP_BASE + 0x60;
 /// What a compare-exchange found that replaces an exclusive load and store of
-/// MIPS, PowerPC or RISC-V.
+/// ARM32, MIPS, PowerPC or RISC-V.
 pub const EXCLUSIVE_OBSERVED: RegisterIndex = TEMP_BASE + 0x61;
 /// The outputs of an x86 atomic instruction, and the accumulator and data
 /// registers `cmpxchg16b` writes.
@@ -187,6 +187,7 @@ pub const ALL: &[Temporary] = &[
         "exclusive observed",
         EXCLUSIVE_OBSERVED,
         &[
+            Isa::Arm32,
             Isa::RiscV32,
             Isa::RiscV64,
             Isa::Mips32,

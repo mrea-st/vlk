@@ -2,12 +2,13 @@ use rustc_hash::FxHashSet;
 use vlk_arch::arch::RegisterIndex;
 
 use vlk_base::target::Isa;
+use vlk_ir::ir::arm32::PrivilegedCall;
 use vlk_ir::ir::temporaries::X86_READ;
 use vlk_ir::ir::visit::{
     children, children_mut, collect_reads, for_each_write, reads_memory, reads_register, unmasked,
 };
 use vlk_ir::ir::{
-    Block, Cond, Expr, FLAG_OPERANDS, MachineInstruction, Operation, Ordering, RegRef,
+    BinOp, Block, Cond, Expr, FLAG_OPERANDS, MachineInstruction, Operation, Ordering, RegRef,
     ReturnInstruction, Rounding, Stmt, StmtKind,
 };
 
@@ -342,9 +343,46 @@ impl Emitter {
         self.stmts.push(stmt);
     }
 
+    /// Adds a call into software of a higher privilege. The call is certain; which registers
+    /// it uses is for that software to say.
+    pub(super) fn privileged_call(&mut self, call: PrivilegedCall, number: u32, pc: u64) {
+        self.push_writing(Stmt::machine(
+            MachineInstruction::ArmPrivilegedCall { call, number },
+            Vec::new(),
+            Vec::new(),
+        ));
+        self.stmts.push(Stmt::unsupported(format!(
+            "registers that {} {number:#x} takes and gives back at {pc:#x}",
+            call.mnemonic()
+        )));
+    }
+
     pub(super) fn store(&mut self, addr: Expr, value: Expr, width: u8) {
         self.preserve(Write::Memory);
         self.stmts.push(Stmt::store(addr, value, width));
+    }
+
+    /// The condition flags the code decides, at bits 31 to 28 as a status register of ARM has
+    /// them, after a mask of their places.
+    pub(super) fn status_flags(&self, isa: Isa) -> (u64, Expr) {
+        let places = [
+            (Cond::Mi, 31),
+            (Cond::Eq, 30),
+            (Cond::Cs, 29),
+            (Cond::Vs, 28),
+        ];
+        places
+            .into_iter()
+            .fold((0, Expr::number(0)), |(decided, flags), (cond, at)| {
+                let test = self.test(cond, isa);
+                match test.select(Expr::number(1), Expr::number(0)) {
+                    Some(flag) => {
+                        let flag = Expr::bin(BinOp::Shl, flag, Expr::number(at));
+                        (decided | 1 << at, Expr::bin(BinOp::Or, flags, flag))
+                    }
+                    None => (decided, flags),
+                }
+            })
     }
 
     /// `cond` under the pending flags; flags set in another block are

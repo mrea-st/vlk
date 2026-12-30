@@ -2,8 +2,8 @@
 
 use super::{
     Accumulate, Address, Alu, Amount, Cond, Direction, Index, Offset, Op, Operand, PC, Reversal,
-    SP, Shift, Special, a32, barrier, bit, change_state, coprocessor, float, immediate_shift,
-    media, register, signed, simd,
+    SP, Shift, Special, StateChange, a32, barrier, bit, change_state, coprocessor, float,
+    immediate_shift, media, register, signed, simd,
 };
 
 fn low(word: u32, shift: u32) -> u8 {
@@ -292,11 +292,11 @@ fn narrow_miscellaneous(word: u32) -> Option<Op> {
             }
         }
         0b0110 if word & 0xf7 == 0x50 => Op::SetEndian { big: bit(word, 3) },
-        0b0110 if word & 0xe8 == 0x60 && word & 7 != 0 => Op::ChangeState {
+        0b0110 if word & 0xe8 == 0x60 && word & 7 != 0 => Op::ChangeState(StateChange {
             enable: Some(!bit(word, 4)),
             mask: (word & 7) as u8,
             mode: None,
-        },
+        }),
         0b1010 => match word >> 6 & 3 {
             0 => reverse(Reversal::Bytes),
             1 => reverse(Reversal::HalfwordBytes),

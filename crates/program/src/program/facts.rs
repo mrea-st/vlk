@@ -316,6 +316,10 @@ pub struct VirtualTables {
     /// The address points of the tables, guessed from the code where nothing names one.
     #[serde(with = "whole")]
     pub points: OnceLock<BTreeSet<u64>>,
+    /// The address points in order, each with the end of the functions and null words that
+    /// follow it.
+    #[serde(skip)]
+    pub extents: OnceLock<Vec<(u64, u64)>>,
     /// The functions each slot holds in the tables, the smallest first.
     #[serde(skip)]
     pub slots: Memo<u64, Arc<[u64]>>,

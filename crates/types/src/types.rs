@@ -799,6 +799,11 @@ impl fmt::Display for CType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             CType::Void => f.write_str("void"),
+            CType::Int { bytes: 16, signed } => f.write_str(if *signed {
+                "__int128"
+            } else {
+                "unsigned __int128"
+            }),
             CType::Int { bytes, signed } => {
                 write!(
                     f,

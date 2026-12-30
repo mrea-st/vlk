@@ -13,8 +13,8 @@ use super::{Lifter, signed_word};
 use crate::lift::flags::Flags;
 use crate::lift::lanes::{Halving, complement, halved, lanewise, replicated};
 use vlk_arch::arch::arm32::{GE, Q};
-use vlk_base::target::Isa;
-use vlk_ir::ir::{BinOp, Cond, Expr, LaneOp, Operation, Stmt};
+use vlk_ir::ir::arm32::Special;
+use vlk_ir::ir::{BinOp, Cond, Expr, LaneOp, Operation};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::lift) enum Arithmetic {
@@ -598,19 +598,36 @@ fn dual_product(n: u8, m: u8, op: BinOp, exchange: bool) -> Expr {
     )
 }
 
-/// The condition flags from bits 31 to 28 of a status register's value.
-pub(super) fn set_status_flags(lifter: &mut Lifter<'_>, value: &Expr) {
-    // N and Z at bits 7 and 6, and the carry inverted.
-    let byte = Expr::bin(
-        BinOp::Or,
-        Expr::bin(
+fn ge_in_status() -> Expr {
+    let ge = Expr::apply(Operation::SignBits(8), vec![Expr::reg(GE, 32)]);
+    Expr::bin(BinOp::Shl, ge, Expr::number(16))
+}
+
+fn q_in_status() -> Expr {
+    let q = Expr::bin(BinOp::And, q(), Expr::number(1));
+    Expr::bin(BinOp::Shl, q, Expr::number(27))
+}
+
+/// The flags that have a slot of their own: the slot, their bits of the status register and
+/// their value there.
+pub(super) const HELD: [(RegisterIndex, u64, fn() -> Expr); 2] =
+    [(GE, 0xf << 16, ge_in_status), (Q, 1 << 27, q_in_status)];
+
+/// Sets the condition and Q flags, the GE flags, or both, from a value written to the
+/// application's status.
+pub(super) fn set_status(lifter: &mut Lifter<'_>, value: &Expr, flags: bool, ge: bool) {
+    if ge {
+        let bits = Expr::bin(
             BinOp::And,
-            Expr::bin(BinOp::Shr, value.clone(), Expr::number(24)),
-            Expr::number(0xc0),
-        ),
-        Expr::bin(BinOp::Xor, bit(value, 29), Expr::number(1)),
-    );
-    lifter.set_flags(Flags::stored(byte, Some(bit(value, 28))));
+            Expr::bin(BinOp::Shr, value.clone(), Expr::number(16)),
+            Expr::number(15),
+        );
+        set_ge(lifter, Expr::apply(Operation::LaneMask(8), vec![bits]));
+    }
+    if flags {
+        set_q(lifter, bit(value, 27));
+        lifter.set_flags(Flags::of_status(value));
+    }
 }
 
 fn bit(value: &Expr, index: u64) -> Expr {
@@ -869,39 +886,10 @@ impl Instruction {
                 lifter.assign(d, value);
             }
             Self::ReadStatus { d } => {
-                let flag = |cond| {
-                    lifter
-                        .out
-                        .test(cond, Isa::Arm32)
-                        .select(Expr::number(1), Expr::number(0))
-                };
-                let Some(flags) = [Cond::Mi, Cond::Eq, Cond::Cs, Cond::Vs]
-                    .into_iter()
-                    .map(flag)
-                    .collect::<Option<Vec<Expr>>>()
-                else {
-                    lifter
-                        .out
-                        .stmts
-                        .push(Stmt::unsupported("ARM MRS without known flags"));
-                    return;
-                };
-                // The bits User mode reads as UNKNOWN read as zero.
-                let ge = Expr::apply(Operation::SignBits(8), vec![Expr::reg(GE, 32)]);
-                let value = flags
-                    .into_iter()
-                    .chain([Expr::bin(BinOp::And, q(), Expr::number(1))])
-                    .zip((27..32).rev())
-                    .fold(
-                        Expr::bin(BinOp::Shl, ge, Expr::number(16)),
-                        |value, (flag, at)| {
-                            Expr::bin(
-                                BinOp::Or,
-                                value,
-                                Expr::bin(BinOp::Shl, flag, Expr::number(at)),
-                            )
-                        },
-                    );
+                let value = lifter.read_special(Special::Status {
+                    saved: false,
+                    fields: 15,
+                });
                 lifter.assign(d, value);
             }
             Self::WriteStatus { source, flags, ge } => {
@@ -909,18 +897,12 @@ impl Instruction {
                     Status::Register(n) => read(n),
                     Status::Immediate(value) => Expr::number(u64::from(value)),
                 };
-                if ge {
-                    let bits = Expr::bin(
-                        BinOp::And,
-                        Expr::bin(BinOp::Shr, value.clone(), Expr::number(16)),
-                        Expr::number(15),
-                    );
-                    set_ge(lifter, Expr::apply(Operation::LaneMask(8), vec![bits]));
-                }
-                if flags {
-                    set_q(lifter, bit(&value, 27));
-                    set_status_flags(lifter, &value);
-                }
+                let fields = if flags { 8 } else { 0 } | if ge { 4 } else { 0 };
+                let register = Special::Status {
+                    saved: false,
+                    fields,
+                };
+                lifter.write_special(register, &value);
             }
         }
     }

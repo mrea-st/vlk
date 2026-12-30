@@ -16,6 +16,7 @@ mod argument_places;
 mod arm32;
 mod arm32_be32;
 mod arm32_float;
+mod arm32_system;
 mod calling_conventions;
 mod cgo;
 mod chained_fixups;

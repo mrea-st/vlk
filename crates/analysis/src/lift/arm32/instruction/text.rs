@@ -4,20 +4,16 @@ use std::fmt::{self, Display, Formatter};
 
 use super::{
     Accumulate, Address, Alu, Amount, Barrier, Cond, Coprocessor, Direction, Index, Instruction,
-    Offset, Op, Operand, PC, Reversal, SP, Shift, Special, media,
+    Offset, Op, Operand, PC, Reversal, SP, Shift, media,
 };
-
-const REGISTERS: [&str; 16] = [
-    "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "sp", "lr",
-    "pc",
-];
+use vlk_ir::ir::arm32::general_register;
 
 /// A general register by its name.
 pub(in crate::lift::arm32) struct Name(pub(in crate::lift::arm32) u8);
 
 impl Display for Name {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.write_str(REGISTERS[usize::from(self.0 & 15)])
+        f.write_str(general_register(self.0))
     }
 }
 
@@ -26,9 +22,9 @@ struct List(u16);
 
 impl Display for List {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        let names: Vec<&str> = (0..16)
+        let names: Vec<&str> = (0..16u8)
             .filter(|index| self.0 >> index & 1 != 0)
-            .map(|index| REGISTERS[index])
+            .map(general_register)
             .collect();
         write!(f, "{{{}}}", names.join(", "))
     }
@@ -146,97 +142,6 @@ fn size(width: u8, signed: bool) -> &'static str {
     }
 }
 
-fn status_fields(saved: bool, fields: u8) -> String {
-    match (saved, fields) {
-        (false, 0b1000) => "apsr_nzcvq".to_owned(),
-        (false, 0b0100) => "apsr_g".to_owned(),
-        (false, 0b1100) => "apsr_nzcvqg".to_owned(),
-        _ => {
-            let named: String = [(8, 'f'), (4, 's'), (2, 'x'), (1, 'c')]
-                .into_iter()
-                .filter(|(bit, _)| fields & bit != 0)
-                .map(|(_, name)| name)
-                .collect();
-            format!("{}_{named}", if saved { "spsr" } else { "cpsr" })
-        }
-    }
-}
-
-/// The name of a special register of the M profile.
-pub(super) fn system_register(number: u8) -> Option<&'static str> {
-    Some(match number {
-        0 => "apsr",
-        1 => "iapsr",
-        2 => "eapsr",
-        3 => "xpsr",
-        5 => "ipsr",
-        6 => "epsr",
-        7 => "iepsr",
-        8 => "msp",
-        9 => "psp",
-        10 => "msplim",
-        11 => "psplim",
-        16 => "primask",
-        17 => "basepri",
-        18 => "basepri_max",
-        19 => "faultmask",
-        20 => "control",
-        0x88 => "msp_ns",
-        0x89 => "psp_ns",
-        0x8a => "msplim_ns",
-        0x8b => "psplim_ns",
-        0x90 => "primask_ns",
-        0x91 => "basepri_ns",
-        0x93 => "faultmask_ns",
-        0x94 => "control_ns",
-        0x98 => "sp_ns",
-        _ => return None,
-    })
-}
-
-fn banked_register(saved: bool, encoding: u8) -> String {
-    let mode = |code: u8| match code {
-        0 => "irq",
-        1 => "svc",
-        2 => "abt",
-        _ => "und",
-    };
-    if saved {
-        return match encoding {
-            0b01110 => "spsr_fiq".to_owned(),
-            0b11100 => "spsr_mon".to_owned(),
-            0b11110 => "spsr_hyp".to_owned(),
-            _ => format!("spsr_{}", mode(encoding >> 1 & 3)),
-        };
-    }
-    match encoding {
-        0b00000..=0b00110 => format!("{}_usr", Name(8 + encoding)),
-        0b01000..=0b01110 => format!("{}_fiq", Name(encoding)),
-        0b11100 | 0b11101 => format!("{}_mon", Name(14 - (encoding & 1))),
-        0b11110 => "elr_hyp".to_owned(),
-        0b11111 => "sp_hyp".to_owned(),
-        _ => format!("{}_{}", Name(14 - (encoding & 1)), mode(encoding >> 1 & 3)),
-    }
-}
-
-impl Display for Special {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.write_str(&match *self {
-            Self::Status { saved, fields } => status_fields(saved, fields),
-            Self::Banked { saved, encoding } => banked_register(saved, encoding),
-            Self::System { number, mask } => {
-                let part = match (number, mask) {
-                    (0..=3, 1) => "_g",
-                    (0..=3, 2) => "_nzcvq",
-                    (0..=3, 3) => "_nzcvqg",
-                    _ => "",
-                };
-                format!("{}{part}", system_register(number).unwrap_or_default())
-            }
-        })
-    }
-}
-
 impl Display for media::Status {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
@@ -244,15 +149,6 @@ impl Display for media::Status {
             Self::Immediate(value) => write!(f, "{value:#x}"),
         }
     }
-}
-
-/// The interrupts a CPS names.
-fn interrupts(mask: u8) -> String {
-    [(4, 'a'), (2, 'i'), (1, 'f')]
-        .into_iter()
-        .filter(|(bit, _)| mask & bit != 0)
-        .map(|(_, name)| name)
-        .collect()
 }
 
 impl Coprocessor {
@@ -290,7 +186,7 @@ impl Display for Coprocessor {
                 let t = if t == PC {
                     "apsr_nzcv"
                 } else {
-                    REGISTERS[usize::from(t)]
+                    general_register(t)
                 };
                 write!(f, "{opc1}, {t}, c{n}, c{m}, {opc2}")
             }
@@ -727,28 +623,20 @@ impl Instruction {
                 "setend".to_owned(),
                 if big { "be" } else { "le" }.to_owned(),
             ),
-            Op::ChangeState { enable, mask, mode } => {
-                let mnemonic = match enable {
-                    Some(true) => "cpsie",
-                    Some(false) => "cpsid",
-                    None => "cps",
-                };
-                let mode = mode.map(|mode| format!("{mode:#x}"));
-                let operands: Vec<String> = enable
-                    .map(|_| interrupts(mask))
+            Op::ChangeState(change) => {
+                let mode = change.mode.map(|mode| format!("{mode:#x}"));
+                let operands: Vec<String> = change
+                    .enable
+                    .map(|_| change.interrupts())
                     .into_iter()
                     .chain(mode)
                     .collect();
-                (mnemonic.to_owned(), operands.join(", "))
+                (change.mnemonic().to_owned(), operands.join(", "))
             }
-            Op::ReadSpecial { d, source } => {
-                let source = match source {
-                    Special::Status { saved: false, .. } => "cpsr".to_owned(),
-                    Special::Status { saved: true, .. } => "spsr".to_owned(),
-                    other => other.to_string(),
-                };
-                ("mrs".to_owned(), format!("{}, {source}", name(d)))
-            }
+            Op::ReadSpecial { d, source } => (
+                "mrs".to_owned(),
+                format!("{}, {}", name(d), source.read_name()),
+            ),
             Op::WriteSpecial { to, source } => ("msr".to_owned(), format!("{to}, {source}")),
             Op::Coprocessor {
                 number,

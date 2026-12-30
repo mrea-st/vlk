@@ -117,7 +117,7 @@ impl Instruction {
             | Op::HypervisorCall(_)
             | Op::MonitorCall(_)
             | Op::SetEndian { .. }
-            | Op::ChangeState { .. }
+            | Op::ChangeState(_)
             | Op::WriteSpecial { .. } => 0,
         }
     }
@@ -126,21 +126,10 @@ impl Instruction {
     /// where only general ones may be. That is not known of a call into the system or a
     /// monitor, nor of the coprocessors 10 and 11, which hold the floating-point registers.
     pub fn changed(&self) -> Option<u16> {
-        // What each processor mode has of its own.
-        let banked = 0x7f00;
+        let mask = |registers: std::ops::Range<_>| registers.fold(0, |mask, at| mask | 1u16 << at);
         Some(match self.op {
-            Op::WriteSpecial { to, .. } => match to {
-                Special::Status {
-                    saved: false,
-                    fields,
-                } if fields & 1 != 0 => banked,
-                // MSP, PSP and CONTROL, which says which of the two is the stack pointer.
-                Special::System {
-                    number: 8 | 9 | 20, ..
-                } => 1 << SP,
-                _ => 0,
-            },
-            Op::ChangeState { mode: Some(_), .. } => banked,
+            Op::WriteSpecial { to, .. } => mask(to.replaces()),
+            Op::ChangeState(change) if change.mode.is_some() => mask(vlk_ir::ir::arm32::BANKED),
             Op::SupervisorCall(_)
             | Op::HypervisorCall(_)
             | Op::MonitorCall(_)
@@ -163,7 +152,7 @@ impl Instruction {
         };
         Some(match self.op {
             Op::ReadSpecial { .. }
-            | Op::ChangeState { .. }
+            | Op::ChangeState(_)
             | Op::SetEndian { .. }
             | Op::ClearExclusive => 0,
             Op::WriteSpecial { source, .. } => match source {
@@ -283,7 +272,7 @@ impl Instruction {
             | Op::ReturnFromException { .. }
             | Op::StoreReturnState { .. }
             | Op::SetEndian { .. }
-            | Op::ChangeState { .. }
+            | Op::ChangeState(_)
             | Op::ReadSpecial { .. }
             | Op::WriteSpecial { .. }
             | Op::Coprocessor { .. }

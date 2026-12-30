@@ -109,6 +109,8 @@ pub(super) struct Cli {
     #[arg(
         long,
         value_name = "FUNCTION",
+        allow_hyphen_values = true,
+        value_parser = function_argument,
         help_heading = "Operations (choose one)"
     )]
     similar: Option<String>,
@@ -132,6 +134,8 @@ pub(super) struct Cli {
         long,
         requires = "find",
         value_name = "FUNCTION",
+        allow_hyphen_values = true,
+        value_parser = function_argument,
         help_heading = "Operations (choose one)"
     )]
     explore: Option<String>,
@@ -140,6 +144,8 @@ pub(super) struct Cli {
         long,
         requires = "returns",
         value_name = "FUNCTION",
+        allow_hyphen_values = true,
+        value_parser = function_argument,
         help_heading = "Operations (choose one)"
     )]
     solve: Option<String>,
@@ -147,6 +153,8 @@ pub(super) struct Cli {
     #[arg(
         long,
         value_name = "FUNCTION",
+        allow_hyphen_values = true,
+        value_parser = function_argument,
         help_heading = "Operations (choose one)"
     )]
     opaque: Option<String>,
@@ -351,6 +359,8 @@ pub(super) struct Cli {
     /// Function, address, constant, second binary, annotation/target JSON, or project import file.
     #[arg(
         value_name = "FUNCTION",
+        allow_hyphen_values = true,
+        value_parser = function_argument,
         required_if_eq_any([
             ("compare", "true"),
             ("annotate", "true"), ("annotation", "true"), ("unannotate", "true"), ("import_project", "true"), ("origins", "true"),
@@ -360,10 +370,15 @@ pub(super) struct Cli {
         ]))]
     pub(super) function: Option<String>,
     /// Destination for --path, or a second function to decompile.
-    #[arg(value_name = "FUNCTION", required_if_eq("path", "true"))]
+    #[arg(
+        value_name = "FUNCTION",
+        allow_hyphen_values = true,
+        value_parser = function_argument,
+        required_if_eq("path", "true")
+    )]
     destination: Option<String>,
     /// Additional functions to decompile; use '*' for all functions.
-    #[arg(value_name = "FUNCTION")]
+    #[arg(value_name = "FUNCTION", allow_hyphen_values = true, value_parser = function_argument)]
     additional_functions: Vec<String>,
     /// Maximum results (similarity: 10, functions: 40, signatures: 100) or instructions (default: all).
     #[arg(long, value_name = "N")]
@@ -817,6 +832,18 @@ pub(super) fn parse_arguments(
         return Err(command.error(ErrorKind::ArgumentConflict, message));
     }
     Cli::from_arg_matches(&matches)
+}
+
+/// The name of an Objective-C method starts as an option does, and a constant can be
+/// negative; anything else that starts so is a mistyped option.
+fn function_argument(text: &str) -> std::result::Result<String, String> {
+    let mistyped = text
+        .strip_prefix('-')
+        .is_some_and(|rest| rest.starts_with(|first: char| first == '-' || first.is_alphabetic()));
+    if mistyped {
+        return Err("unknown option".into());
+    }
+    Ok(text.to_owned())
 }
 
 fn parse_return_condition(

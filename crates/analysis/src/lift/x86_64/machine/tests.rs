@@ -98,9 +98,14 @@ fn source(instruction: MachineInstruction, inputs: &[u64]) -> Result<Vec<u64>, &
         | MachineInstruction::ArmFloatStatus { .. }
         | MachineInstruction::ArmFloatSystem { .. }
         | MachineInstruction::ArmThreadRegister { .. }
+        | MachineInstruction::ArmSpecial { .. }
+        | MachineInstruction::ArmStateChange(_)
+        | MachineInstruction::ArmCoprocessor { .. }
+        | MachineInstruction::ArmPrivilegedCall { .. }
         | MachineInstruction::PowerPcFloatStatus(_)
         | MachineInstruction::ArmBarrier { .. }
         | MachineInstruction::ArmHint { .. }
+        | MachineInstruction::ArmState { .. }
         | MachineInstruction::ArmExclusive { .. }
         | MachineInstruction::ArmCacheZero
         | MachineInstruction::ArmSemihost { .. }

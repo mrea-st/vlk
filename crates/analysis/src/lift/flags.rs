@@ -294,6 +294,25 @@ impl Flags {
         )
     }
 
+    /// The flags that bits 31 to 28 of `status` hold, as a status register of ARM has them.
+    pub fn of_status(status: &Expr) -> Self {
+        let bit = |at| {
+            let shifted = Expr::bin(BinOp::Shr, status.clone(), Expr::number(at));
+            Expr::bin(BinOp::And, shifted, Expr::number(1))
+        };
+        // N and Z at bits 7 and 6, and the carry inverted.
+        let byte = Expr::bin(
+            BinOp::Or,
+            Expr::bin(
+                BinOp::And,
+                Expr::bin(BinOp::Shr, status.clone(), Expr::number(24)),
+                Expr::number(0xc0),
+            ),
+            Expr::bin(BinOp::Xor, bit(29), Expr::number(1)),
+        );
+        Self::stored(byte, Some(bit(28)))
+    }
+
     /// The carry a bit test leaves; it keeps the zero flag.
     pub fn bit_tested(bit: Expr, earlier: Option<&Flags>) -> Self {
         Self::carry(bit)

@@ -6,6 +6,7 @@ mod instruction;
 mod literals;
 mod media;
 mod simd;
+mod system;
 
 pub use disassembly::disassembly;
 pub(in crate::lift) use instruction::{
@@ -290,6 +291,10 @@ impl Machine for Lifter<'_> {
             refuse_writing_jump(block);
         }
         float::status_on_entry(blocks);
+        system::flags_on_entry(blocks);
+        system::refuse_replaced(blocks);
+        let observed = vlk_ir::ir::temporaries::EXCLUSIVE_OBSERVED;
+        super::exclusive_loops::recover(blocks, observed, self.image.isa);
         disassembly::refuse_unplaced_declarations(self.image, blocks);
     }
 
